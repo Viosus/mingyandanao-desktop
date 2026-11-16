@@ -532,7 +532,7 @@ def _fake_reading_model(monkeypatch, calls: list) -> None:
               "rows": [["BL-77", "1500", "900", "3"]], "doc_type": "料单", "fields": [],
               "tables": [{"title": "明细", "headers": ["编号"], "rows": [["BL-77"]]}], "texts": []}
 
-    def text_x(prompt, *, cfg=None, progress=None, pdf=None, should_stop=None):
+    def text_x(prompt, *, cfg=None, progress=None, pdf=None, should_stop=None, model=""):
         calls.append(("text", pdf is not None, 0, prompt))
         if prompt.startswith(_COPY_PROMPTS):
             return {"text": _COPIED}, "", False

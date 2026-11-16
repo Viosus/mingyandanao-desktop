@@ -23,6 +23,14 @@
 不收它**：那一条是零模型把文件里的电子文字原样抽出来，人手写的字本来就是字、抽一遍什么都不多，
 混进去还会让产物上那句「文字是从文件里直接抽出来的」变成假话——整理页对它说「临时信息这一次没用上」。
 不给 `notes` 的调用方（AI 工具、用例）行为逐字不变。
+
+2026-11-13 用户「整理功能只有转 excel-合同的工作流最完整」（判据同 `docs/claude/阶段/02-格式.md` 一之四）：
+- 「其他」（`_plan_custom`）多一个 `template_kind`（空白表是什么单据，人放表后的小窗定的）——交进
+  `custom_form.fill_blank_form(kind=)` 挑那一类的规则；填完的缺漏确认窗问两样：表上标签右边空着的格子、
+  跑两遍不一样 / 只有一遍填了的格子（两遍的值摆成下拉）。
+- 订货明细走 plan（`_plan_table`，`plan_doc_with_layout(layout_key="detail")` 那一支）：`to_table` 跑两遍、
+  逐格比一比，不一样的格子清空、摆成下拉问人；落文件 `_render_table`（`render_plan` 的 `kind == "table"` 分支）。
+  带「原始表」的工作簿照旧一次写成「最终表」（`planner.is_doc_plan` 不认 detail，由页面那一侧判）。
 """
 
 from __future__ import annotations
@@ -209,11 +217,16 @@ class DocPlan:
     判据是确定性的（扫模板的 `{{key}}`，减掉模块自己填的那几格），不是让模型自评缺不缺。
     """
 
-    kind: str = "layout"          # layout = 厂里那几种版式；custom = 人放进来的空白表
+    kind: str = "layout"          # layout = 厂里那几种版式；custom = 人放进来的空白表；table = 订货明细（2026-11-13 跑两遍）
     layout_key: str = ""
     title: str = ""
     form: object = None           # FormResult（layout）/ CustomFill（custom）
     blank: object = None          # custom 那条的 BlankForm
+    #: table 那条（订货明细）整理出来的表，与「说明」页要用的原文、来源（2026-11-13）
+    table: object = None
+    content: object = None
+    source_label: str = ""
+    stem: str = ""
     asks: list = field(default_factory=list)      # [(key, label, value)]
     flags: list = field(default_factory=list)
     ok: bool = False
@@ -295,6 +308,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          progress: Callable[[str], None] | None = None,
                          should_stop=None, notes: str | None = None, reviewed=None,
                          scope: str = "", bubbles: bool = True, order_no: str = "",
+                         template_kind: str = "",
                          **_ignored) -> DocPlan:
     """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
 
@@ -303,10 +317,15 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。
     `reviewed`：人在逐格核对窗里核过的料单表（2026-10-06），逐片明细用它，见 `fill_doc_form`。
     `bubbles`：原文里的图纸上程序数出了孔或门夹时，另画一份编号对照图（2026-10-21，见 `DocPlan.bubbles_pdf`）；
-    试规则那条（`bll/rules/trial`）不要它。"""
+    试规则那条（`bll/rules/trial`）不要它。
+    `template_kind`（2026-11-13）：「其他」那条的空白表是什么单据（人放表后的小窗定的版式 key），
+    按它挑那一类的 AI 规则；空 = 只带「都适用」的（老行为）。"""
     if layout_key == CUSTOM_LAYOUT:
         return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
-                            notes=notes, order_no=order_no)
+                            notes=notes, order_no=order_no, template_kind=template_kind)
+    if layout_key == "detail":
+        # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）：跑两遍 → 不一样的格子问人 → 落文件
+        return _plan_table(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes)
 
     from bll.formats.ai_form import fill_doc_form
 
@@ -433,10 +452,11 @@ def plan_docs_with_layout(src, *, layout_key: str, progress: Callable[[str], Non
     """几份委外单一起转时**一份委外单一份单据**（2026-10-16 用户拍板，`order_split`），别的情形就一份。
 
     每一份照常走 `plan_doc_with_layout`；不是委外单的那几份（扫描件、图纸、截图）每一份都带上，
-    并告诉模型这一份只开哪一张委外单（`scope`）。「其他」版式不拆（人放进来的空白表就一张）。"""
+    并告诉模型这一份只开哪一张委外单（`scope`）。「其他」版式不拆（人放进来的空白表就一张）；
+    订货明细也不拆（2026-11-13 起它走 plan，原先的一次出表不拆）。"""
     from bll.formats.order_split import split_by_order
 
-    groups = (split_by_order(_paths_of(src)) if layout_key != CUSTOM_LAYOUT else [("", _paths_of(src))])
+    groups = (split_by_order(_paths_of(src)) if layout_key in DOC_LAYOUTS else [("", _paths_of(src))])
     if len(groups) <= 1:
         return [plan_doc_with_layout(src, layout_key=layout_key, progress=progress,
                                      should_stop=should_stop, **kwargs)]
@@ -488,9 +508,14 @@ def _apply_memory(plan: DocPlan, form, layout_key: str) -> None:
 
 def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | None,
                  progress: Callable[[str], None] | None, should_stop,
-                 notes: str | None = None, order_no: str = "") -> DocPlan:
-    """「其他」：人放进来的那张空白表当版式，让 qwen 逐格填。"""
-    from bll.formats.custom_form import fill_blank_form, read_blank_form
+                 notes: str | None = None, order_no: str = "",
+                 template_kind: str = "") -> DocPlan:
+    """「其他」：人放进来的那张空白表当版式，让 qwen 逐格填。
+
+    `template_kind`（2026-11-13）：这张表是什么单据（人放表后的小窗定的版式 key），按它挑那一类的
+    AI 规则；空 = 只带「都适用」的（老行为）。填完与转 excel-合同同形：跑两遍、标签右边空着的格子
+    与两遍不一样的格子摆进缺漏确认窗问人。"""
+    from bll.formats.custom_form import fill_blank_form, label_of, read_blank_form
 
     plan = DocPlan(kind="custom", layout_key=CUSTOM_LAYOUT, title="其他（自己放的版式）")
     if not template:
@@ -505,7 +530,8 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
     content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
-    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop, order_no=order_no)
+    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop, order_no=order_no,
+                          kind=template_kind)
     plan.form = got
     plan.flags = list(got.flags)
     if blank.truncated:
@@ -513,6 +539,113 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
     if not got.ok:
         plan.note = got.note or "没按这张表填出任何一格。"
         return plan
+    # 缺漏确认（2026-11-13 与转 excel-合同同形）：跑两遍不一样 / 只有一遍填了的格子先问
+    # （两遍的值摆成下拉）；表上标签右边空着、模型没填出来的格子再问。铁律 3：不替人挑一个印上去
+    filled = {ref for ref, _v in got.cells}
+    asked: set = set()
+    for ref, a, b in ((getattr(got, "twice", None) or {}).get("cells") or []):
+        plan.asks.append((ref, label_of(blank, ref) or ref, ""))
+        plan.choices[ref] = [v for v in (a, b) if str(v).strip()]
+        asked.add(ref)
+    for ref, label in blank.slots:
+        if ref not in filled and ref not in asked:
+            plan.asks.append((ref, f"{str(label).rstrip('：:')}：＿＿", ""))
+            asked.add(ref)
+    plan.ok = True
+    return plan
+
+
+#: 订货明细跑两遍时、两遍不一样的格子交给缺漏确认窗的键：「twice:第几行:第几列」（行、列都从 0 数）
+_TWICE_ROW = "twice:"
+
+
+def _second_table(content, cfg, layout, should_stop):
+    """订货明细的第二遍（2026-11-13）：按先后试第二个模型（`twice.second_models`，同填表那一遍的口径），
+    都没成就照第一遍的模型再整理一遍——没得比比慢一点糟。整份 PDF 直发那一支照第一遍的模型
+    （kimi 不收 file 段）。回 (表, (实际用的模型, 第二个模型没成的原因))。"""
+    from bll.formats import twice
+    from bll.formats.ai_convert import to_table
+
+    if getattr(content, "raw_pdf", None) is not None:
+        models: list = []           # 整份 PDF 直发那一支照第一遍的模型（kimi 不收 file 段）
+    else:
+        # 有字走 text 段、只有图走 vision 段（同 `twice.second_models` 的口径）
+        models = twice.second_models(cfg, vision=not str(getattr(content, "text", "") or "").strip())
+    whys: list[str] = []
+    for model in models:
+        table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop, model=model)
+        if table.ok or (should_stop is not None and should_stop()):
+            return table, (model, "；".join(whys))
+        whys.append(f"{model}：{table.note or '没整理出表。'}")
+        twice.mark_unavailable(model, table.note or "")
+    table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop)
+    return table, ("", "；".join(whys))
+
+
+def _plan_table(src, *, cfg: dict | None, progress, should_stop,
+                notes: str | None = None) -> DocPlan:
+    """订货明细（2026-11-13 用户「让别的转 excel 与转 excel-合同的工作流一致」）：跑两遍、逐格比一比，
+    两遍不一样的格子清空、摆成下拉交给缺漏确认窗问人（铁律 3：不替人挑一个印上去）；
+    行数对不上 / 第二遍没成就不比、照第一遍。"""
+    from bll.formats import twice as twice_mod
+    from bll.formats.ai_convert import needs_transcribe, to_table, transcribe_first
+    from bll.formats.content import recap
+    from bll.formats.excel_layouts import load_layout
+
+    layout_key = "detail"
+    plan = DocPlan(kind="table", layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
+    layout = load_layout(layout_key)
+    content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
+    if progress is not None:
+        progress(f"已读出文件内容：{content.note or ''}")
+    twice_on = twice_mod.enabled_for(layout_key, cfg)
+    content_b = None
+    if needs_transcribe(content):
+        # 图片、扫描件两遍各抄一份字（同合同那条：两遍共用一份抄错的字就比不出来）
+        if twice_on:
+            from bll.formats.ai_form import _transcribe_both
+
+            content, content_b = _transcribe_both(content, cfg=cfg, progress=progress,
+                                                  should_stop=should_stop)
+        else:
+            content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                              progress=(lambda n: progress(n))
+                                              if progress is not None else None)
+    content = recap(content)
+    if content_b is not None:
+        content_b = recap(content_b) if str(getattr(content_b, "text", "") or "").strip() else None
+
+    table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop)
+    plan.table = table
+    plan.content = content
+    plan.source_label = _src_label(src, notes)
+    plan.stem = _src_stem(src, notes) if _has_notes(notes) else ""
+    if not table.ok:
+        plan.note = table.note or "没整理出表。"
+        return plan
+    plan.flags = list(table.flags)
+    if twice_on:
+        second, _used = _second_table(content_b or content, cfg, layout, should_stop)
+        if not second.ok:
+            plan.flags.append("第二遍没整理出表：" + (second.note or "没交回表。"))
+        elif len(second.rows) != len(table.rows):
+            plan.flags.append(f"两遍行数不一样（{len(table.rows)} 行对 {len(second.rows)} 行），没有比。")
+        else:
+            differ: list[tuple[int, int, str, str]] = []
+            for i, (row_a, row_b) in enumerate(zip(table.rows, second.rows)):
+                for j in range(max(len(row_a), len(row_b))):
+                    a = (str(row_a[j]).strip() if j < len(row_a) else "")
+                    b = (str(row_b[j]).strip() if j < len(row_b) else "")
+                    if a != b:
+                        differ.append((i, j, a, b))
+            for i, j, a, b in differ:
+                if j < len(table.rows[i]):
+                    table.rows[i][j] = ""
+                head = (table.headers[j] if j < len(table.headers) and str(table.headers[j]).strip()
+                        else f"第 {j + 1} 列")
+                key = f"{_TWICE_ROW}{i}:{j}"
+                plan.asks.append((key, f"第 {i + 1} 行 · {head}", ""))
+                plan.choices[key] = [v for v in (a, b) if v]
     plan.ok = True
     return plan
 
@@ -529,6 +662,8 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         return "", plan.note or "没填出这份单据。"
     if plan.kind == "custom":
         return _render_custom(plan, conn=conn, out_path=out_path, filled=filled)
+    if plan.kind == "table":
+        return _render_table(plan, conn=conn, out_path=out_path, filled=filled)
 
     import importlib
 
@@ -607,6 +742,35 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
     _register(conn, out)
     # 只说填了几格（`render_blank_form` 最后一句恒是它）；拒填了哪几格、flags 不拼上去（2026-10-15）
     return str(out), f"已按你放进来的《{blank.name}》{notes[-1] if notes else '填好了。'}"
+
+
+def _render_table(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:
+    """订货明细（2026-11-13）：两遍不一样、在确认窗里补过的那几格写回表里，再照原来那条路落文件。
+    `filled` 的键是「twice:第几行:第几列」。"""
+    from bll.exports import doc_file_name
+
+    table = plan.table
+    table.rows = [list(r) for r in (table.rows or [])]
+    if filled:
+        for key, value in filled.items():
+            value = str(value).strip()
+            if not value or not str(key).startswith(_TWICE_ROW):
+                continue
+            parts = str(key)[len(_TWICE_ROW):].split(":", 1)
+            try:
+                i, j = int(parts[0]), int(parts[1])
+            except (ValueError, IndexError):
+                continue
+            if 0 <= i < len(table.rows) and 0 <= j < len(table.rows[i]):
+                table.rows[i][j] = value
+    if out_path is None:
+        out_path = doc_file_name("订货明细",
+                                 _column_value(table, ("客户名称", "客户", "需方")),
+                                 _column_value(table, ("项目名称", "工程名称", "项目")),
+                                 suffix=".xlsx",
+                                 fallback=plan.stem or Path(plan.source_label).stem)
+    return export_table(table, fmt="xlsx", source_name=plan.source_label, conn=conn,
+                        out_path=out_path, content=plan.content, stem=plan.stem)
 
 
 def export_doc_with_layout(src: str | Path, *, layout_key: str,

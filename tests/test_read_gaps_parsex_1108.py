@@ -521,7 +521,7 @@ def test_rescue_raw_pdf_only_when_qwen_failed_on_a_bare_pdf(monkeypatch) -> None
 def test_to_table_retries_with_the_parsex_transcript_after_a_whole_pdf_failure(monkeypatch) -> None:
     calls = []
 
-    def fake_ask_text(prompt, *, cfg, progress, pdf=None, should_stop=None):
+    def fake_ask_text(prompt, *, cfg, progress, pdf=None, should_stop=None, model=None):
         calls.append(pdf is not None)
         if pdf is not None:
             return None, "模型这一次没有按格式回答，请再试一次。"

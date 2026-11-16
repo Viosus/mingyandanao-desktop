@@ -369,6 +369,8 @@ def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
     # 2026-10-12：图片走同一扇预览窗、Excel 页「保存会丢东西」那一问，两条也要在名单上
     assert "image_preview_entry(" in body
     assert "excel_lossy_save_case(" in body
+    # 2026-11-13：「其他」那条放空白表之后问单据类型那扇窗也要在名单上
+    assert "custom_kind_case(" in body
 
 
 def test_dialog_sweep_image_preview_is_a_real_modal(monkeypatch, tmp_path) -> None:
@@ -444,6 +446,25 @@ def test_dialog_sweep_excel_lossy_case_fails_when_it_would_run_empty(tmp_path) -
         _label, run = sweep.excel_lossy_save_case(excel, tmp_path)
         with pytest.raises(RuntimeError, match="没弹出来"):
             run()
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_really_pops_the_custom_kind_dialog() -> None:
+    """「其他」那条放空白表之后问单据类型那扇窗（2026-11-13 加）：走真入口 `_ask_custom_kind`、真 exec 到、
+    点了「订单」入口回 order；跑完整理页的开关复位。"""
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    win = MainWindow()
+    try:
+        fmt = win._pages["format"]                                    # noqa: SLF001
+        before = fmt._exec_dialogs                                    # noqa: SLF001
+        label, run = sweep.custom_kind_case(fmt)
+        assert "是什么单据" in label
+        with _CloseModals() as _closer:
+            run()                                                     # 自己点「订单」、没弹出来 / 回错都当场抛
+        assert fmt._exec_dialogs == before                            # noqa: SLF001
     finally:
         win.close()
 

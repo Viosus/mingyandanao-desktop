@@ -104,6 +104,8 @@ class FormatSession:
         self.reviewed_for = ""
         #: 「其他」那张空白表
         self.template: Entry | None = None
+        #: 「其他」那张空白表是什么单据（2026-11-13 放表后的小窗定的版式 key；空 = 没定，只带「都适用」的规则）
+        self.template_kind = ""
         #: 「按图上的比例」：{src, stamp, mm, note, at}
         self.pending_scale: dict | None = None
         self.scale_busy = False
@@ -171,12 +173,15 @@ class FormatSession:
 
             return final_sheet.detect(primary.path) is not None
 
+        with self.lock:
+            kind = self.template_kind
         return planner.Box(
             primary=primary.path if primary else "", name=primary.name if primary else "",
             sniff=primary.sniff if primary else None,
             kinds=tuple(getattr(e.sniff, "kind", "") or "" for e in entries),
             notes=str(notes or "").strip(), table=self.has_table_for(primary),
-            scale_busy=self.scale_busy, final_sheet=final, can_convert_pdf=self.can_convert_pdf)
+            scale_busy=self.scale_busy, final_sheet=final, can_convert_pdf=self.can_convert_pdf,
+            custom_kind=kind)
 
     # ---------------------------------------------------------------- 料单表
 

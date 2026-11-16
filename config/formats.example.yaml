@@ -91,7 +91,8 @@ wording:
 # 代价：每份多一次填表的模型调用（图片与扫描件再多一次抄字），两遍并着跑、墙上时间差不多。规则学习的试转不跑。代码层有同样一份缺省（`twice.DEFAULTS`）。
 twice:
   enabled: true
-  layouts: [contract, contract_flat, order, statement, statement_plain, big_contract]
+  # 订货明细（detail）与「其他」（other）也跑两遍（2026-11-13 用户：让别的转 excel 与转 excel-合同的工作流一致）
+  layouts: [contract, contract_flat, order, statement, statement_plain, big_contract, detail, other]
   # 比不比逐片明细、比不比产品名称
   compare_items: true
   compare_configs: true

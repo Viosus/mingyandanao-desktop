@@ -128,6 +128,15 @@ worker 不碰控件）。
 - 对照（同日第三件）：转好了的那一条或「转出来的文件」里那一份右键「对照」，开 `ui/widgets/compare_dialog.py`：
   左边原件、右边产物。
 - 退出：有排着 / 待补的，关窗那道问一句（`unsaved_reason`）；在转的那一条照旧等它停（`stop_workers`），排着的不跑。
+
+2026-11-13 用户两条（「整理功能只有转 excel-合同的工作流最完整」）：
+- 「其他」那条：空白表放进「当版式的空白表」框之后自动弹 `_CustomKindDialog` 问这张表是什么单据
+  （加工承揽合同 / 订单 / 对账单 / 订货明细 / 其他），定下的版式 key 记在 `self._custom_kind`、
+  随任务交进 bll（`template_kind`）——填表按它挑那一类的 AI 规则（`custom_form.fill_blank_form(kind=)`），
+  「转换规则」小窗跟着列那一类；换一份空白表重新问，拿掉 / 读不了回到「其他」。
+- 订货明细（detail）与「其他」与合同同形：跑两遍比一比（`twice`）、两遍不一样的格子清空摆成下拉问人、
+  空白表上标签右边空着的格子问人，缺漏确认窗过了才落文件（`any_export._plan_table` / `_plan_custom`）。
+  订货明细走 `_run_doc_plan`（`_export_content` 里那条分支），带「原始表」的工作簿照旧一次写成「最终表」。
 """
 
 from __future__ import annotations
@@ -396,6 +405,68 @@ class _DrawingsPdfModeDialog(QDialog):
         return self._choice if self.result() == 1 else ""
 
 
+class _CustomKindDialog(QDialog):
+    """「其他」那条：空白表放进框里之后问这张表是什么单据（2026-11-13 用户：「放进格式后自动弹出的小窗
+    以确认这点并连接上相应的 ai 规则」）。
+
+    样子照 `_DrawingsPdfModeDialog`（同一个 objectName、同一套样式，窗上只写问题 + 键名，铁律 12）。
+    五颗键各是一种单据，点哪颗 `choice()` 回哪个版式 key（「其他」= 空串 = 不按哪一种）；
+    取消 / Esc / 关窗回 None（照原来那份，不改）。
+    """
+
+    #: 键名 → 版式 key（同 `ai_form._DOC_ZH` 的那几种；「其他」没有固定的版式）
+    _KINDS = (("contract", "加工承揽合同"), ("order", "订单"), ("statement", "对账单"),
+              ("detail", "订货明细"), ("", "其他"))
+
+    def __init__(self, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from bll.widgets.theme import T
+
+        self._choice = None
+        self.setObjectName("confirmDialog")
+        self.setWindowTitle("这张表是什么单据")
+        self.setModal(True)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
+        v.setSpacing(T.px(14))
+        body = QLabel()
+        body.setObjectName("confirmBody")
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setText(f"《{name}》是什么单据？")
+        body.setWordWrap(True)
+        v.addWidget(body)
+        want = body.fontMetrics().horizontalAdvance(body.text()) + T.px(48)
+        self.setMinimumWidth(min(max(T.px(420), want), T.px(760)))
+        row = QHBoxLayout()
+        row.addStretch()
+        self._cancel = QPushButton("取消")
+        set_btn_role(self._cancel, "muted")
+        self._cancel.clicked.connect(self.reject)
+        row.addWidget(self._cancel)
+        last: QPushButton | None = None
+        for key, label in self._KINDS:
+            btn = QPushButton(label)
+            set_btn_role(btn, "outline")
+            btn.clicked.connect(lambda _checked=False, k=key: self._pick(k))
+            row.addWidget(btn)
+            if key == "":
+                last = btn          # 「其他」（不按哪一种）当缺省：回车落在它上面（同原先只带「都适用」规则的行为）
+        v.addLayout(row)
+        if last is not None:
+            last.setDefault(True)
+            last.setAutoDefault(True)
+            last.setFocus()
+        wire_button_cursors(self)
+
+    def _pick(self, choice) -> None:
+        self._choice = choice
+        self.accept()
+
+    def choice(self):
+        """人点的那一种版式 key（「其他」= 空串）；取消、Esc、关窗都是 None（照原来那份）。"""
+        return self._choice if self.result() == 1 else None
+
+
 def _file_stamp(path: str) -> tuple | None:
     """(改动时间, 大小)：「按图上的比例」那次回显认的是**这一份文件的这一个样子**。"""
     try:
@@ -603,6 +674,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._carry_review: tuple = (None, "")
         #: 「放进云文件夹」那一趟正在跑（2026-11-02，`_on_to_folder`）：跑着时那颗键灰着，同一批不放两回
         self._packing = False
+        #: 「其他」那张空白表是什么单据（2026-11-13 用户：放进格式后自动弹小窗确认、连上相应的 ai 规则）。
+        #: 版式 key（contract / order / statement / detail），空串 = 没定（「其他」，只带「都适用」的规则）。
+        #: 换一份空白表重新弹窗问；空白表拿掉 / 读不了时回到空串
+        self._custom_kind = ""
 
         layout = QVBoxLayout(self)
         # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 转换那一页(约 560) + 左右留白，
@@ -1669,6 +1744,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         title = self._fmt_combo.currentText()
         if self._layout_combo.count():
             title += " · " + self._layout_combo.currentText()
+        if option == _CUSTOM_LAYOUT and getattr(self, "_custom_kind", ""):
+            # 空白表定成了哪一种单据，窗名里带上它（2026-11-13）
+            from bll.formats.ai_form import _DOC_ZH
+
+            title += " · " + _DOC_ZH.get(self._custom_kind, self._custom_kind)
         got = _planner.rules_scope(self._plan_box(), target, option,
                                    busy=self._export_worker is not None,
                                    blocked=lambda: self._convert_blocked(target))
@@ -1690,7 +1770,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             notes=self._notes_text(), table=bool(self._table_data and self._table_data.rows),
             scale_busy=self._scale_worker is not None, layouts=self._layouts,
             final_sheet=lambda: self._final_sheet_plan() is not None,
-            can_convert_pdf=self._can_convert_pdf)
+            can_convert_pdf=self._can_convert_pdf,
+            custom_kind=getattr(self, "_custom_kind", ""))
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -3495,6 +3576,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 判据只在 `planner.is_doc_plan`（2026-11-01 起大合同在「转 Word」下面也走这一条）
             self._run_doc_plan(doc_label(option), layout_key=option)
             return
+        if target == "xlsx" and option == "detail" and not self._final_sheet_plan():
+            # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）也走「跑两遍 → 问缺漏 → 落文件」；
+            # 带「原始表」的工作簿照旧一次写成同一份工作簿的「最终表」
+            self._run_doc_plan(doc_label("detail"), layout_key="detail")
+            return
         title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,
                          f"{what}（qwen 整理·{title}）" if option else f"{what}（qwen 整理）",
@@ -3611,24 +3697,43 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _on_custom_template_changed(self) -> None:
         """放进来就**当场读一遍**，读不了立刻说——别等人点了「确认转换」、
-        白等一分钟的模型调用之后才告诉他这份表用不了。"""
+        白等一分钟的模型调用之后才告诉他这份表用不了。读成了接着弹小窗问这张表是什么单据
+        （2026-11-13 用户：放进格式后自动弹出的小窗，确认这点并连上相应的 ai 规则）。"""
         path = self._custom_template_path()
         if not path:
             # 空白表被拿掉了：别让「这张表读出来 N 行 × M 列」还挂在提示条上（2026-09-27 复核）
             self._hint.setText("空白表已从框里拿掉。")
+            self._custom_kind = ""
             self._sync_convert_choices()
             return
         from bll.formats.custom_form import read_blank_form
 
         got = read_blank_form(path)
         if not got.ok:
+            self._custom_kind = ""
             self._hint.setText(got.why)
         else:
             # 只说读出了什么（印着字的格子不会被动，那是 `custom_form` 的规矩，不在这里讲）
             said = (f"这张表读出来 {got.nrows} 行 × {got.ncols} 列，"
                     f"印着字的格子有 {len(got.printed)} 个。")
             self._hint.setText(said + ("　" + got.truncated if got.truncated else ""))
+            # 放进格式后自动弹小窗：定了就照那一种单据挑规则、跑两遍（与转 excel-合同同一份口径）
+            kind = self._ask_custom_kind(got.name)
+            if kind is not None:
+                self._custom_kind = kind
         self._sync_convert_choices()
+
+    def _ask_custom_kind(self, name: str):
+        """空白表放进「当版式的空白表」框之后问它是什么单据。回版式 key（「其他」= 空串）；
+        取消 / Esc / 关窗回 None（照原来那份）。离屏（`_exec_dialogs=False`）不弹、回 None。"""
+        if not self._exec_dialogs:
+            return None
+        dlg = _CustomKindDialog(name, self.dialog_parent())
+        try:
+            dlg.exec()
+            return dlg.choice()
+        finally:
+            dlg.deleteLater()
 
     # ---------------------------------------------------- 填单据 → 确认缺漏 → 落文件
 
@@ -3662,7 +3767,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         job = self._new_job("plan", label, multi=True, notes=text, params={
             "src": src, "layout_key": layout_key, "template": template, "notes": text or None,
             "reviewed": reviewed, "sheets": self._sheet_picks(), "unused": unused,
-            "file_ids": file_ids})
+            "file_ids": file_ids,
+            # 「其他」那张空白表是什么单据（2026-11-13 放表后的小窗定的），交给填表那一步挑规则
+            "template_kind": self._custom_kind if layout_key == _CUSTOM_LAYOUT else ""})
         self._submit(job)
 
     def _start_plan(self, job) -> None:
@@ -3672,6 +3779,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         worker = _DocPlanWorker(p["src"], self, sheets=dict(p.get("sheets") or {}),
                                 layout_key=p["layout_key"], template=p.get("template"),
                                 notes=p.get("notes"), reviewed=p.get("reviewed"),
+                                template_kind=p.get("template_kind"),
                                 order_file_ids=list(p.get("file_ids") or ()))
         self._export_worker = worker
         job.worker = worker

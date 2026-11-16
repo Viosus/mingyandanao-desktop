@@ -447,9 +447,61 @@ def drawings_pdf_choice_case(fmt):
     return label, run
 
 
+def custom_kind_case(fmt):
+    """整理页「其他」那条：空白表放进框里之后问它是什么单据的小窗（2026-11-13 加，QDialog 不是 QMessageBox）。
+
+    走**真入口** `_ask_custom_kind`：自己排的计时器认出那扇窗、点「订单」，入口要回 order；
+    没 exec 到就抛（不许空跑报绿）。跑完把整理页的开关复位。返回 (说明, 可调对象)。
+    """
+    label = "整理页 空白表是什么单据（加工承揽合同 / 订单 / 对账单 / 订货明细 / 其他）"
+
+    def run() -> None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from activity.format_activity import _CustomKindDialog
+
+        saved = fmt._exec_dialogs                                     # noqa: SLF001
+        seen: list = []
+        clicked: list = []
+        over: list = []
+        real_exec = _CustomKindDialog.exec
+
+        def spy(self, *a, **k):
+            seen.append(True)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                               # noqa: B006 - 一次 run 里共用的计数
+            m = QApplication.activeModalWidget()
+            if isinstance(m, _CustomKindDialog):
+                clicked.append(True)
+                m._pick("order")                                      # noqa: SLF001
+                return
+            tries[0] += 1
+            if tries[0] < 200 and not over:
+                QTimer.singleShot(30, closer)
+
+        _CustomKindDialog.exec = spy
+        try:
+            fmt._exec_dialogs = True                                  # noqa: SLF001
+            QTimer.singleShot(30, closer)
+            got = fmt._ask_custom_kind("送货单空白.xlsx")             # noqa: SLF001
+        finally:
+            over.append(True)                                         # 还排着的计时器不再接着找
+            _CustomKindDialog.exec = real_exec
+            fmt._exec_dialogs = saved                                 # noqa: SLF001
+        if not seen:
+            raise RuntimeError("「这张表是什么单据」那扇窗没有真弹出来")
+        if clicked and got != "order":
+            raise RuntimeError(f"点了「订单」，入口回的是「{got}」")
+        if not clicked and got is not None:
+            raise RuntimeError(f"窗被关掉了，入口回的却是「{got}」")
+
+    return label, run
+
+
 def compare_window_case(fmt, workdir):
     """整理页「对照」窗（2026-10-21 加，QDialog 不是 QMessageBox）：左边原件、右边产物，读文件在线程里。
-
     样本现造（一份一页的 PDF 当原件，reportlab 现画；一份带合并格的 xlsx 当产物，openpyxl 现写；不读 samples、不联网），
     走**真入口** `_open_compare`（队里转好了的一条、「转出来的文件」右键「对照」都走它）；自己排的计时器认出那扇窗、
     等两边都读完摆上、核对左边是 PDF（一页）、右边是表（合并格并起来了），再关掉。没 exec 到就抛（不许空跑报绿）。
@@ -969,6 +1021,8 @@ def main() -> int:
         cases.append(rotate_dialog_case(fmt, sandbox))
         # 几份图纸转 PDF 先问「分开转 / 并成一份」（2026-10-14 加，QDialog）。见 `drawings_pdf_choice_case`
         cases.append(drawings_pdf_choice_case(fmt))
+        # 「其他」那条放空白表之后问它是什么单据（2026-11-13 加，QDialog）。见 `custom_kind_case`
+        cases.append(custom_kind_case(fmt))
         # 文件框里 PDF 选页的平铺窗（2026-10-21 加，QDialog）。见 `pdf_pages_case`
         cases.append(pdf_pages_case(fmt, sandbox))
         # 原件与产物「对照」窗（2026-10-21 加，QDialog，读文件在线程里）。见 `compare_window_case`

@@ -48,6 +48,10 @@
 「回查只查了…」「每个字都要人对着原件核」「模型说明」、抄字那一步的说明与 flags、读法里的「qwen / 视觉模型」都删了，
 知识层那句改进日志；`transcribe_first` 的第二格从此恒为空串。逐格查出的「第 N 行…在原文里找不到」照旧进 flags（数据），
 回查本身、needs_review 一条没松。
+
+2026-11-13 用户「整理功能只有转 excel-合同的工作流最完整」：订货明细跑两遍（`any_export._plan_table`）——
+`to_table` 与 `_ask_text` / `_ask_text_x` 新加 `model=`（换第二遍的模型，空串 = 照配置），`_ask_vision_x` 本来就有；
+整份 PDF 直发那一支调用方不换模型（kimi 不收 file 段）。
 """
 
 from __future__ import annotations
@@ -941,10 +945,11 @@ def strip_own_marks(rows: list[list[str]]) -> int:
 def to_table(content: Content, *, cfg: dict | None = None,
              layout: ExcelLayout | None = None,
              progress: Callable[[int], None] | None = None,
-             should_stop=None) -> AiTable:
+             should_stop=None, model: str = "") -> AiTable:
     """把内容整理成一张表。Excel / CSV 直接摆；文字与图片交给 qwen。
 
     `layout`：用户在「导出 Excel 的格式」里选的厂里单据版式；给了就把那套表头钉死。
+    `model`（2026-11-13 订货明细跑两遍）：换用的模型名，空串 = 照配置（`_text_model()` / vision 段）。
     """
     out = AiTable()
     if not content.ok:
@@ -1015,23 +1020,24 @@ def to_table(content: Content, *, cfg: dict | None = None,
         prompt = ("下面是从一份文件里抽出来的文字，请把其中的内容整理成一张表。"
                   + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
                   + _notes_tail(content))
-        obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
+        obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop, model=model)
         method = _METHOD_ORGANIZE_TEXT
     elif content.raw_pdf is not None:
         obj, err = _ask_text("请把这份 PDF 里的内容整理成一张表。" + template,
                              cfg=cfg, progress=progress, pdf=content.raw_pdf,
-                             should_stop=should_stop)
+                             should_stop=should_stop, model=model)
         method = _METHOD_ORGANIZE_PDF
         rescued = rescue_raw_pdf(content, err, should_stop=should_stop) if err else None
         if rescued is not None:
             # 整份直发没成：文档解析服务抄成了字，照有字那一支整理（2026-11-08）
-            return to_table(rescued, cfg=cfg, layout=layout, progress=progress, should_stop=should_stop)
+            return to_table(rescued, cfg=cfg, layout=layout, progress=progress, should_stop=should_stop,
+                            model=model)
     elif content.images:
         prompt = ("请把图上的内容整理成一张表。" + template
                   + ("这是多页文件，各页的行按顺序接在同一张表里。"
                      if len(content.images) > 1 else ""))
-        obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress,
-                               should_stop=should_stop)
+        obj, err, _transient = _ask_vision_x(prompt, content.images, cfg=cfg, progress=progress,
+                                             should_stop=should_stop, model=model)
         method = _METHOD_ORGANIZE_IMAGE
     else:
         out.note = content.note or "这份文件里既没有文字也没有图。"
@@ -1172,16 +1178,18 @@ def _text_model() -> str:
 
 def _ask_text(prompt: str, *, cfg: dict | None, progress,
               pdf: tuple[str, bytes] | None = None,
-              should_stop=None) -> tuple[dict | None, str]:
-    """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去（走 text 段——vision 段拒收 PDF）。"""
-    obj, err, _transient = _ask_text_x(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
+              should_stop=None, model: str = "") -> tuple[dict | None, str]:
+    """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去（走 text 段——vision 段拒收 PDF）。
+    `model`：换用的模型名（订货明细跑两遍的第二遍，2026-11-13），空串 = `_text_model()`。"""
+    obj, err, _transient = _ask_text_x(prompt, cfg=cfg, progress=progress, pdf=pdf,
+                                       should_stop=should_stop, model=model)
     return obj, err
 
 
 def _ask_text_x(prompt: str, *, cfg: dict | None, progress,
                 pdf: tuple[str, bytes] | None = None,
-                should_stop=None) -> tuple[dict | None, str, bool]:
-    """同 `_ask_text`，多交一格「没成是不是一时的」（见 `AiText.transient`）。"""
+                should_stop=None, model: str = "") -> tuple[dict | None, str, bool]:
+    """同 `_ask_text`，多交一格「没成是不是一时的」（见 `AiText.transient`）。`model` 同 `_ask_text`。"""
     from bll.ai.llm_client import LlmError, attach_pdf, chat, extract_json_object
 
     received: list[str] = []
@@ -1196,7 +1204,7 @@ def _ask_text_x(prompt: str, *, cfg: dict | None, progress,
         messages = attach_pdf(messages, pdf[0], pdf[1])
     try:
         result = chat(messages, cfg=cfg, json_mode=True,
-                      temperature=0.0, stream_cb=_cb, model=_text_model(),
+                      temperature=0.0, stream_cb=_cb, model=model or _text_model(),
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return None, str(exc), getattr(exc, "retryable", True)

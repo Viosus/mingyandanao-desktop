@@ -32,6 +32,8 @@ export const formatState = reactive({
   keep: '',
   /** 「其他」那张空白表 */
   template: null as FmtSource | null,
+  /** 那张空白表是什么单据（2026-11-13 放表后的小窗定的版式 key；空 = 没定，只带「都适用」的规则） */
+  templateKind: '',
   /** 别处点名交过来的那一单，与点名那一刻资源页开着的文件夹（资源页的当前单一变，点名的就作废，同电脑版 order_context） */
   pinned: null as { orderId: number; base: number | null } | null,
   hint: '',

@@ -327,6 +327,13 @@ export const zh = {
     replaceOriginal: '换一份',
     applyCol: '应用',
     applySelected: '应用选中',
+    // 「当版式的空白表」放进框之后问它是什么单据（2026-11-13；与电脑版 _CustomKindDialog 同五项）
+    templateKindTitle: '这张表是什么单据',
+    kindContract: '加工承揽合同',
+    kindOrder: '订单',
+    kindStatement: '对账单',
+    kindDetail: '订货明细',
+    kindOther: '其他',
   },
   ph: {
     username: '账号',
@@ -387,6 +394,7 @@ export const zh = {
     noTools: '这一轮没有调用工具',
     toolLine: (zh: string) => `· ${zh}`,
     deleteModeAsk: (name: string) => `删除工作模式「${name}」？`,
+    templateKindAsk: (name: string) => `《${name}》是什么单据？`,
     // AI 收件箱与规则中心（第 7 期；窗题带「：」的照数据摆，同电脑版）
     fillTitle: (label: string) => `填写：${label}`,
     inferredValue: (value: string) => `推断的值：${value}`,

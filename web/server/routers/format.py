@@ -75,6 +75,8 @@ class BoxBody(BaseModel):
     #: 「当版式的空白表」那个框里勾了哪几张工作表（None / 空 = 没勾过，照打开时那一张；同电脑版 `_sheet_picks` 把
     #: 那个框的勾选并进这一次转换的 `sheet_pick.only`，`custom_form.read_blank_form` 按 `first_kept` 用勾的那一张）
     template_sheets: list[str] | None = None
+    #: 「其他」那张空白表是什么单据（2026-11-13 放表后的小窗定的版式 key；空 = 没定，只带「都适用」的规则）
+    template_kind: str = ""
 
 
 class ConvertBody(BoxBody):
@@ -326,6 +328,8 @@ def add(body: AddBody, request: Request, user: WebUser = Depends(current_user)) 
                                                                          got.truncated))
                 with sess.lock:
                     sess.template = e if got.ok else None
+                    if got.ok:
+                        sess.template_kind = ""       # 换一份空白表，类型等小窗重新问（2026-11-13）
             else:
                 sess.remember(e)
                 if getattr(e.sniff, "kind", "") not in ("sheet", "csv"):
@@ -412,6 +416,9 @@ def _state(sess, body: BoxBody) -> dict:
     """第二个框、闸门、确认键、料单表。改了框、换了目标、勾了表都走这一条（零模型、只读、毫秒级；读 Excel 料单是逐格读）。"""
     from bll.formats import planner
 
+    # 「其他」那张空白表是什么单据（2026-11-13 放表后的小窗定的）：客户端每次交下来都带上，这里记进这一趟的会话
+    with sess.lock:
+        sess.template_kind = str(body.template_kind or "").strip()
     entries = sess.resolve([s.model_dump() for s in body.sources])
     sheets, _pages = _picks(entries, body)
     table_said = sess.sync_table(entries, sheets)
@@ -720,7 +727,9 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
                         params={"fn": fn, "table": sess.table_copy(), "unused": unused, "doc_kind": "export"})
     elif r.kind == "content":
         tgt, opt = r.args
-        if planner.is_doc_plan(tgt, opt):
+        if planner.is_doc_plan(tgt, opt) or (tgt == "xlsx" and opt == "detail" and not box.is_final_sheet()):
+            # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）也走「跑两遍 → 问缺漏 → 落文件」；
+            # 带「原始表」的工作簿照旧一次写成同一份工作簿的「最终表」
             template = None
             if opt == planner.CUSTOM_LAYOUT:
                 with sess.lock:
@@ -732,13 +741,16 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
                 if picked_tpl:
                     sheets = {**sheets, tpl.path: picked_tpl}
             reviewed = None
-            if (opt != planner.CUSTOM_LAYOUT and len(entries) == 1 and sess.has_table_for(primary)
-                    and not sess.needs_review(primary)):
+            if (opt not in (planner.CUSTOM_LAYOUT, "detail") and len(entries) == 1
+                    and sess.has_table_for(primary) and not sess.needs_review(primary)):
                 reviewed = sess.table_copy()
             out = queue("plan", planner.doc_label(opt),
                         params={"src": [effective(e) for e in entries], "layout_key": opt, "template": template,
                                 "notes": notes_run or None, "reviewed": reviewed, "sheets": sheets,
-                                "unused": bool(own) and not notes_run, "file_ids": [e.fid for e in entries]},
+                                "unused": bool(own) and not notes_run, "file_ids": [e.fid for e in entries],
+                                # 「其他」那张空白表是什么单据（2026-11-13 放表后的小窗定的），交给填表那一步挑规则
+                                "template_kind": (body.template_kind
+                                                  if opt == planner.CUSTOM_LAYOUT else "")},
                         multi=True, notes=notes_run)
         else:
             from bll.formats.any_export import export_content_as
@@ -896,7 +908,7 @@ def _run(state, user, sess, job, rjob) -> None:
         plan, why = cj.plan_docs(p["src"], progress=progress, should_stop=should_stop,
                                  sheets=dict(p.get("sheets") or {}), order_file_ids=list(p.get("file_ids") or ()),
                                  layout_key=p["layout_key"], template=p.get("template"), notes=p.get("notes"),
-                                 reviewed=p.get("reviewed"))
+                                 reviewed=p.get("reviewed"), template_kind=p.get("template_kind"))
         if should_stop():
             with sess.lock:
                 job.finish([], ft.STOPPING)
@@ -1489,6 +1501,7 @@ def template_drop(body: TemplateDropBody, request: Request, user: WebUser = Depe
     with sess.lock:
         if sess.template is not None and (not body.src or sess.template.src == body.src):
             sess.template = None
+            sess.template_kind = ""
     return {"said": ft.TEMPLATE_GONE}
 
 
@@ -1523,6 +1536,11 @@ def _rules_scope(sess, body: BoxBody):
     title = dict(planner.TARGETS).get(body.target, body.target)
     if st["options"]:
         title += " · " + by_value.get(option, "")
+    if option == planner.CUSTOM_LAYOUT and body.template_kind:
+        # 空白表定成了哪一种单据，窗名里带上它（2026-11-13，同电脑版）
+        from bll.formats.ai_form import _DOC_ZH
+
+        title += " · " + _DOC_ZH.get(body.template_kind, body.template_kind)
     scope = planner.rules_scope(box, body.target, option, busy=sess.running is not None, blocked=st["blocked"])
     return title, scope, _swaps({e.path: {"name": e.name} for e in entries})
 

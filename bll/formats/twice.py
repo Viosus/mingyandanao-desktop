@@ -57,7 +57,11 @@ TWICE_ASK = "twice:"
 
 DEFAULTS = {
     "enabled": True,
-    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain", "big_contract"],
+    # 2026-11-13 用户「让其他转 excel 功能与转 excel-合同的工作流一致」：订货明细（detail）与「其他」（other）也跑两遍。
+    # 「其他」那张空白表真用哪个版式的规矩由人放表后的小窗定（`custom_form.fill_blank_form(kind=)`），这里认的是它报的版式
+    # （没报 = "other"）。
+    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain", "big_contract",
+                "detail", "other"],
     "compare_items": True,
     "compare_configs": True,
     # 产品名称里改了就是另一种玻璃的几个字：每一项里用「/」分开的算同一个（写成哪一个都一样）

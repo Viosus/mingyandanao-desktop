@@ -39,6 +39,14 @@
 2026-10-23 只用订单号（用户：纸面合同上的合同号彻底不读，导出的合同上「合同号」那一格印这一单的订单号）：
 表上印着「合同号：」「合同编号：」的那一格，模型填的不用（`_drop_contract_no`）；调用方知道这份表是给哪一单填的
 （`fill_blank_form(order_no=)`）就由程序填那一单的订单号，不知道就空着。
+
+2026-11-13 用户「整理功能只有转 excel-合同的工作流最完整」：
+- `fill_blank_form(kind=)`：人放表后的小窗定的单据类型（版式 key）——知识装配按它挑那一类的 AI 规则与页
+  （原来只带「都适用」的），提示词写明照《…》的写法与内容填；空 = 老行为一个字节不变。
+- 跑两遍比一比（`twice`，开关与第二遍的模型照那一份）：两遍各抄一份字、各过一遍占位话 / 数字回查 / 合同号那三道闸
+  （`_cells_of`），同一格里两遍一样才直接用；两遍不一样、只有一遍填了的格子空着、两遍的值交给缺漏确认窗问人
+  （`CustomFill.twice`）。回执写进「转格式记录.log」。
+- `BlankForm.slots`：表上标签右边空着的格子（[(格子号, 标签的字)]），给缺漏确认窗当「这张表上的空格」。
 """
 
 from __future__ import annotations
@@ -82,6 +90,9 @@ class BlankForm:
     #: 合并区里不是左上角的那些格 → 左上角那一格（2026-10-14 真跑：模型往 B2:C2 里的 C2 写，openpyxl 当场抛、
     #: 整份一格都没写出来）。写到这些格的值改写到左上角（左上角空着时），不然拒填
     merged: dict = field(default_factory=dict)
+    #: 印着「客户：」这类标签的格子右边、空着的那一格（合并格算左上角）→ [(格子号, 标签的字)]。
+    #: 给缺漏确认窗当「这张表上的空格」（2026-11-13 用户：别的转 excel 与转 excel-合同的工作流一致）
+    slots: list = field(default_factory=list)
     truncated: str = ""
     ok: bool = False
     why: str = ""
@@ -89,13 +100,17 @@ class BlankForm:
 
 @dataclass
 class CustomFill:
-    """模型填出来的格子。`cells` 是 [(格子号, 值)]，已经过数字回查。"""
+    """模型填出来的格子。`cells` 是 [(格子号, 值)]，已经过数字回查；跑两遍时只留两遍一样的。
+
+    `twice`（2026-11-13 跑两遍比一比）：两遍不一样 / 只有一遍填了的格子 → `cells`（[(格子号, 第一遍, 第二遍)]，
+    交给缺漏确认窗问人），以及回执要记的几格；没跑两遍是 None。"""
 
     cells: list = field(default_factory=list)
     flags: list = field(default_factory=list)
     ok: bool = False
     note: str = ""
     raw: dict = field(default_factory=dict)
+    twice: dict | None = None
 
 
 def col_letter(col: int) -> str:
@@ -185,8 +200,10 @@ def read_blank_form(path: str | Path) -> BlankForm:
         slots = _label_slots(out)
         if slots:
             # 标签右边空着的那一格点出来（2026-10-14 真跑：模型把客户 / 日期 / 单号写进了标签那一格，全被拒填）
+            out.slots = list(slots)
             lines.append("")
-            lines.append("标签后面空着、等着填的格子：" + "、".join(slots))
+            lines.append("标签后面空着、等着填的格子："
+                         + "、".join(f"{ref}（{label}）" for ref, label in slots))
         out.picture = "\n".join(lines)
     finally:
         wb.close()
@@ -201,9 +218,11 @@ def read_blank_form(path: str | Path) -> BlankForm:
 _LABEL_END = ("：", ":")
 
 
-def _label_slots(form: BlankForm) -> list[str]:
-    """印着「客户：」「日期：」这类标签的格子右边、空着的那一格（合并格算左上角）。只点名，不替模型决定填什么。"""
-    out: list[str] = []
+def _label_slots(form: BlankForm) -> list[tuple[str, str]]:
+    """印着「客户：」「日期：」这类标签的格子右边、空着的那一格（合并格算左上角）。只点名，不替模型决定填什么。
+    回 [(格子号, 标签的字)]——标签的字给缺漏确认窗当这一格的叫法（2026-11-13）。"""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for (r, c), text in sorted(form.texts.items()):
         if not text.endswith(_LABEL_END):
             continue
@@ -212,9 +231,10 @@ def _label_slots(form: BlankForm) -> list[str]:
             nc += 1                     # 标签自己横着合并了几格：跳过
         target = form.merged.get((r, nc), (r, nc))
         if nc <= form.ncols and target not in form.printed:
-            label = f"{col_letter(target[1])}{target[0]}（{text}）"
-            if label not in out:
-                out.append(label)
+            ref = f"{col_letter(target[1])}{target[0]}"
+            if ref not in seen:
+                seen.add(ref)
+                out.append((ref, text))
     return out[:40]
 
 
@@ -306,13 +326,22 @@ _NOTES_RULE = (
 )
 
 
-def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False) -> str:
+def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False,
+                 kind: str = "") -> str:
     """问法。`knowledge` 是公司知识层挑出来的页（2026-09-26），接在原始资料之前；空串 = 与以前逐字相同。
 
     `notes`（2026-10-05）：原始资料里有整理页的「临时信息」、旁边还有文件的字（`content.notes_beside_files`），
-    「怎么填」里多一条 `_NOTES_RULE`；缺省 False，与以前逐字相同。"""
+    「怎么填」里多一条 `_NOTES_RULE`；缺省 False，与以前逐字相同。
+    `kind`（2026-11-13）：人放表后的小窗定的单据类型（「加工承揽合同」这类），写一句这张表照《kind》填；
+    空串 = 与以前逐字相同。"""
     # 接在模板上、再填空白表那几格：表上碰巧印着同一句话也不会被接错地方
     template = _PROMPT.replace(_NOTES_ANCHOR, _NOTES_ANCHOR + _NOTES_RULE, 1) if notes else _PROMPT
+    if kind:
+        template = template.replace(
+            "这张表一共 {nrows} 行 × {ncols} 列。{truncated}\n",
+            "这张表一共 {nrows} 行 × {ncols} 列。{truncated}\n"
+            f"这张空白表是一份《{kind}》单据：抬头、表体照《{kind}》的写法与内容填。\n",
+            1)
     head = template.format(picture=form.picture, nrows=form.nrows, ncols=form.ncols,
                            truncated=(" " + form.truncated) if form.truncated else "")
     if knowledge.strip():
@@ -320,60 +349,14 @@ def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False) -
     return head
 
 
-def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
-                    progress=None, should_stop=None, order_no: str = "") -> CustomFill:
-    """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查）。
-
-    `order_no`（2026-10-23）：这份表是给哪一单填的那一单的订单号，填进表上「合同号」那一格（`_drop_contract_no`）。"""
-    from bll.formats.ai_convert import (check_numbers, is_placeholder, needs_transcribe,
-                                        transcribe_first)
-    from bll.formats.ai_form import _ask  # noqa: PLC2701 - 同一套模型调用，别写第二份
-
-    out = CustomFill()
-    if not form.ok:
-        out.note = form.why
-        return out
-    if not content.ok:
-        out.note = content.note
-        return out
-    if needs_transcribe(content):
-        # 只有图的那几份先让视觉模型抄一道（同 ai_form：判据是「有没有图」不是「有没有文字」）；
-        # 2026-10-05 起也含「整份扫描 PDF + 临时信息」里挂着的那份 PDF（判据见 `needs_transcribe`）
-        content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
-                                          progress=progress)
-        from bll.formats.content import recap
-
-        content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
-    if not content.text.strip() and content.raw_pdf is None:
-        out.note = "这份原始资料里没读出文字。"
-        return out
-
-    # 公司知识层（2026-09-26）：「其他」版式没有版式 key，只带「都适用」的页
-    from bll.formats.conversion_context import probe_text as _probe_text
-    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
-
-    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="",
-                                                      text_probe=_probe_text(content)))
-    if knowledge.note:
-        out.flags.append(knowledge.note)
-    from bll.formats.content import notes_beside_files, notes_filled_line
-
-    beside_notes = notes_beside_files(content)
-    head = build_prompt(form, knowledge.text, notes=beside_notes)
-    if content.text.strip():
-        obj, err = _ask(head + content.text + "\n【原始资料结束】",
-                        cfg=cfg, progress=progress, should_stop=should_stop)
-    else:
-        obj, err = _ask(head.replace("【原始资料开始】", "原始资料是一份扫描件，附在后面。"),
-                        cfg=cfg, progress=progress, pdf=content.raw_pdf,
-                        should_stop=should_stop)
-    if err:
-        out.note = err
-        return out
-    out.raw = obj
-    out.flags.extend(content.flags)
+def _cells_of(form: BlankForm, obj: dict, source_text: str, order_no: str) -> tuple[list, list[str]]:
+    """一份模型交回的 JSON → (逐格的值, 要如实说的几句)。占位话当没填（2026-09-23 复核抓出来的，铁律 3）、
+    认不出的格子号丢掉、数字回原文查（铁律 1）、合同号那一格换成程序给的订单号（2026-10-23）——
+    两道闸门，跑两遍时两遍各走一遍（2026-11-13）。"""
+    from bll.formats.ai_convert import check_numbers, is_placeholder
 
     cells: list[tuple[str, str]] = []
+    flags: list[str] = []
     bad_ref = 0
     placeholders = 0
     for raw in (obj.get("cells") or []):
@@ -400,27 +383,137 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
             continue
         cells.append((ref, value))
     if bad_ref:
-        out.flags.append(f"有 {bad_ref} 个认不出的格子号，已丢掉。")
+        flags.append(f"有 {bad_ref} 个认不出的格子号，已丢掉。")
     if placeholders:
-        out.flags.append(f"有 {placeholders} 格填的是「无」「未提供」这类占位话，按没填处理，"
-                         "那几格空着。")
-
+        flags.append(f"有 {placeholders} 格填的是「无」「未提供」这类占位话，按没填处理，"
+                     "那几格空着。")
     # **数字回原文查**（铁律 1 那道闸门：提示词里禁算只是第一道）。
     # **一格一次调用**：`check_numbers` 按「第 N 行」回报，一次全送进去就得从那句中文里
     # 把行号抠回来——那是把判据的**措辞**当接口用，改一个字这里就悄悄失灵。
     # 每格一次的代价只是对原文多跑几次正则（实测一份一万多字的原文、几十格，几毫秒）。
-    if content.text.strip():
+    if source_text.strip():
         kept = [(ref, value) for ref, value in cells
-                if not check_numbers([[value]], content.text)]
+                if not check_numbers([[value]], source_text)]
         if len(kept) != len(cells):
-            out.flags.append(f"有 {len(cells) - len(kept)} 格里的数字在原文里查不到，已整格丢掉。")
+            flags.append(f"有 {len(cells) - len(kept)} 格里的数字在原文里查不到，已整格丢掉。")
         cells = kept
     # 数字回查之后：订单号是程序填的，不在原文里
     cells = _drop_contract_no(form, cells, order_no)
+    return cells, flags
 
+
+def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
+                    progress=None, should_stop=None, order_no: str = "",
+                    kind: str = "") -> CustomFill:
+    """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查；跑两遍时只留两遍一样的）。
+
+    `order_no`（2026-10-23）：这份表是给哪一单填的那一单的订单号，填进表上「合同号」那一格（`_drop_contract_no`）。
+    `kind`（2026-11-13）：人放表后的小窗定的单据类型（版式 key：contract / order / statement / detail；空 = 没定）——
+    按它挑那一类的 AI 规则与知识页（原先只带「都适用」的），提示词里说清这张表照《…》的写法与内容填。
+    跑两遍比一比照 `twice` 那一段（开关、第二遍的模型），与转 excel-合同同一条口径。"""
+    from bll.formats.ai_convert import (from_drawing, needs_transcribe,
+                                        transcribe_first)
+    from bll.formats.ai_form import _ask_both, _model_name  # noqa: PLC2701 - 同一套模型调用，别写第二份
+    from bll.formats.content import recap
+
+    out = CustomFill()
+    if not form.ok:
+        out.note = form.why
+        return out
+    if not content.ok:
+        out.note = content.note
+        return out
+    from bll.formats import twice
+
+    twice_on = twice.enabled_for(kind or "other", cfg)
+    content_b = None
+    if needs_transcribe(content):
+        # 只有图的那几份先让视觉模型抄一道（同 ai_form：判据是「有没有图」不是「有没有文字」）；
+        # 2026-10-05 起也含「整份扫描 PDF + 临时信息」里挂着的那份 PDF（判据见 `needs_transcribe`）。
+        # 跑两遍时两遍各抄一份（2026-11-13，同合同那条：两遍共用一份抄错的字就比不出来）
+        if twice_on:
+            from bll.formats.ai_form import _transcribe_both
+
+            content, content_b = _transcribe_both(content, cfg=cfg, progress=progress,
+                                                  should_stop=should_stop)
+        else:
+            content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                              progress=(lambda n: progress(n))
+                                              if progress is not None else None)
+        content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
+        if content_b is not None:
+            content_b = recap(content_b) if str(getattr(content_b, "text", "") or "").strip() else None
+    if not content.text.strip() and content.raw_pdf is None:
+        out.note = "这份原始资料里没读出文字。"
+        return out
+
+    # 公司知识层与 AI 规则（2026-09-26 知识层；2026-11-13 起按 `kind` 挑那一类的规则——此前只带「都适用」的页；
+    # 原文来自 CAD 图纸时图纸那一族也带，同填单据那条）
+    from bll.formats.conversion_context import probe_text as _probe_text
+    from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
+
+    knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=kind,
+                                                      drawing=bool(kind) and from_drawing(content),
+                                                      text_probe=_probe_text(content)))
+    if knowledge.note:
+        out.flags.append(knowledge.note)
+    from bll.formats.content import notes_beside_files, notes_filled_line
+
+    beside_notes = notes_beside_files(content)
+    kind_zh = ""
+    if kind:
+        from bll.formats.ai_form import _DOC_ZH
+
+        kind_zh = _DOC_ZH.get(kind, kind)
+    head = build_prompt(form, knowledge.text, notes=beside_notes, kind=kind_zh)
+    if content.text.strip():
+        asked = head + content.text + "\n【原始资料结束】"
+        asked_b = (head + content_b.text + "\n【原始资料结束】") if content_b is not None else None
+        obj, err, second, used = _ask_both(asked, twice_on, cfg=cfg, progress=progress,
+                                           should_stop=should_stop, prompt_b=asked_b)
+    else:
+        asked = head.replace("【原始资料开始】", "原始资料是一份扫描件，附在后面。")
+        obj, err, second, used = _ask_both(asked, twice_on, cfg=cfg, progress=progress,
+                                           pdf=content.raw_pdf, should_stop=should_stop)
+    model_b, why_b = used
+    if err and second is not None and not second[1] and not (should_stop is not None and should_stop()):
+        (obj, err), second = second, None       # 第一遍没成、另一遍成了：照另一遍（没得比）
+    if err:
+        out.note = err
+        return out
+    out.raw = obj
+    out.flags.extend(content.flags)
+
+    cells, flags = _cells_of(form, obj, content.text, order_no)
+    out.flags.extend(f for f in flags if f not in out.flags)
+    if second is not None:
+        # **跑两遍比一比**（2026-11-13 用户：与转 excel-合同的工作流一致）：同一格里两遍一样才直接用；
+        # 两遍不一样、只有一遍填了的，那一格空着、两遍的值摆成下拉交给缺漏确认窗问人（铁律 3：不替人挑一个印上去）
+        if second[1] or not isinstance(second[0], dict):
+            out.twice = {"compared": 0, "differ": 0, "cells": [], "model_b": model_b,
+                         "why": "第二遍没成：" + str(second[1] or "没交回 JSON")}
+        else:
+            cells_b, _flags_b = _cells_of(form, second[0],
+                                          content_b.text if content_b is not None else content.text,
+                                          order_no)
+            by_b = {ref: value for ref, value in cells_b}
+            kept: list[tuple[str, str]] = []
+            differ: list[tuple[str, str, str]] = []
+            for ref, value in cells:
+                other = by_b.get(ref)
+                if other is not None and other == value:
+                    kept.append((ref, value))
+                else:
+                    differ.append((ref, value, other or ""))
+            extra = [(ref, "", other) for ref, other in by_b.items()
+                     if ref not in {ref for ref, _v in cells}]
+            cells = kept
+            out.twice = {"compared": len(cells) + len(differ) + len(extra),
+                         "differ": len(differ) + len(extra), "cells": differ + extra,
+                         "model_b": model_b, "why": ""}
     out.cells = cells
     out.ok = True
-    if not cells:
+    if not cells and not (out.twice and out.twice.get("cells")):
         out.note = "没从这份原始资料里填出任何一格。"
         out.ok = False
     if beside_notes and cells:
@@ -428,6 +521,21 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         said = notes_filled_line(content, [(label_of(form, ref), value) for ref, value in cells])
         if said:
             out.flags.append(said)
+    # 回执（只记格子数与模型名，不记值）：跑两遍的几格写进「转格式记录.log」（`twice=` 那一列）
+    try:
+        import json
+
+        from bll.formats.convert_log import record
+
+        t = out.twice or {}
+        twice_rec = ({"比了几格": t.get("compared"), "不一样的格": t.get("differ"),
+                      "第二遍的模型": t.get("model_b") or "（同第一遍）", "第二个模型没成": t.get("why") or ""}
+                     if out.twice is not None else None)
+        record(layout_key=kind or "other", model=_model_name(), prompt_chars=len(head),
+               source_chars=len(content.text), reply_chars=len(json.dumps(obj, ensure_ascii=False)),
+               obj=obj, rules=knowledge.rules, twice=twice_rec)
+    except Exception:  # noqa: BLE001 - 回执写不进不该拦住转换
+        pass
     return out
 
 

@@ -19,6 +19,12 @@
 - 原因只说原因（铁律 12），不接下一步。
 
 模块级只 import 标准库：电脑版的整理页在启动路上建，`any_export` 一进来就拖着 openpyxl 一大串，用到时再现导。
+
+2026-11-13 用户「整理功能只有转 excel-合同的工作流最完整」：`Box` 多一格 `custom_kind`（「其他」那条的空白表
+是什么单据，人放表后的小窗定的版式 key；空 = 没定）——`rules_scope` 对「其他」照它列那一类的规则（没定只带
+「都适用」的，老行为），转换真带的那一份同 `custom_form.fill_blank_form(kind=)`。订货明细与「其他」的跑两遍 /
+缺漏确认在 `any_export` 那一侧（`_plan_table` / `_plan_custom`），这里的分路（`route` 的 kind 还是 content、
+`is_doc_plan` 不认 detail）不动。
 """
 from __future__ import annotations
 
@@ -125,6 +131,8 @@ class Box:
     - `final_sheet`：主文件是不是带「原始表」的工作簿（True / False，或零参数的函数——判它要打开文件，用到才问）；
     - `can_convert_pdf`：矢量 PDF 转 DXF 那两条转不转得了（`exporters.can_convert_pdf` 那样的函数，回 (能不能, 为什么)）；
       None = 用到时现调 `exporters.can_convert_pdf`。
+    - `custom_kind`（2026-11-13）：「其他」那条的空白表是什么单据（人放表后的小窗定的版式 key）；
+      空 = 没定（只带「都适用」的规则）。
     """
 
     primary: str = ""
@@ -137,6 +145,7 @@ class Box:
     layouts: Optional[Sequence] = None
     final_sheet: object = False
     can_convert_pdf: Optional[Callable[[str], tuple]] = None
+    custom_kind: str = ""
 
     @property
     def kind(self) -> str:
@@ -539,7 +548,9 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
     if option in DOC_LAYOUTS:
         return uses(option)
     if option == CUSTOM_LAYOUT:
-        return uses("", drawing=False)
+        # 「其他」那张空白表是什么单据由人放表后的小窗定（2026-11-13，`Box.custom_kind`）：
+        # 定了就照那一种版式列规则（转换真带的那一份同 `custom_form.fill_blank_form`），没定只带「都适用」的
+        return uses(box.custom_kind or "", drawing=bool(box.custom_kind) and box.has_cad)
     if target == "xlsx" and option == "detail" and one and box.is_final_sheet():
         return uses("detail")
     if box.single_table():

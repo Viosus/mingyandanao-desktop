@@ -278,6 +278,7 @@ function body(extra: Record<string, unknown> = {}) {
     order_id: ctx.value.order_id,
     template: fs.template?.src || '',
     template_sheets: fs.template?.pickSheets ?? null,
+    template_kind: fs.templateKind,
     ...extra,
   }
 }
@@ -662,6 +663,23 @@ function onPagesPicked(pages: number[]) {
 
 // ---- 「其他」那张空白表 ----
 
+/** 空白表放进框里之后问它是什么单据（2026-11-13 用户：放进格式后自动弹出的小窗，确认这点并连上相应的 ai 规则）。
+ *  点哪一项记哪个版式 key（「其他」= 空串 = 只带「都适用」的规则）；关掉 = 照原来那份 */
+const TEMPLATE_KINDS = [
+  { key: 'contract', label: zh.name.kindContract },
+  { key: 'order', label: zh.name.kindOrder },
+  { key: 'statement', label: zh.name.kindStatement },
+  { key: 'detail', label: zh.name.kindDetail },
+  { key: '', label: zh.name.kindOther },
+]
+
+async function askTemplateKind(name: string) {
+  const kind = await askChoice({ title: zh.name.templateKindTitle, prompt: zh.data.templateKindAsk(name),
+    options: TEMPLATE_KINDS, value: fs.templateKind || '' })
+  if (kind !== null) fs.templateKind = kind
+  void sync(false)
+}
+
 /** 放进「当版式的空白表」那个框（只装一份 xlsx；工作簿多于一张表时文件名下面那一格勾用哪一张，同电脑版那个框）。
  *  回放成了没有（服务端读得出这张空白表） */
 function addTemplate(items: { src: string; name: string }[]): Promise<boolean> {
@@ -672,8 +690,10 @@ function addTemplate(items: { src: string; name: string }[]): Promise<boolean> {
       const ok = !!(r.template_ok && e)
       fs.template = ok && e ? { src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: 0, sheets: e.sheets || [],
         pickSheets: null, pickPages: null } : null
+      if (!ok) fs.templateKind = ''
       say(r.said || '', !ok)
       void sync(false)
+      if (ok && e) void askTemplateKind(e.name)
       resolve(ok)
     }
     api<{ entries?: Entry[]; said?: string; job_id?: string; template_ok?: boolean }>('format/add',
@@ -768,6 +788,7 @@ function templateSheetMenu(ev: MouseEvent) {
 async function dropTemplate() {
   const tpl = fs.template
   fs.template = null
+  fs.templateKind = ''
   try {
     const got = await api<{ said: string }>('format/template/drop', { method: 'POST', body: { src: tpl?.src || '' } })
     say(got.said)
