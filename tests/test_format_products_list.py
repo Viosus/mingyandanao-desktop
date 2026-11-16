@@ -111,7 +111,7 @@ def test_newest_product_sits_on_top_bold_with_short_time(page, tmp_path):
     assert table.item(0, 2).toolTip() == second.name, "悬停是全名"
     assert len(table.item(0, 0).text()) == 8, "时间只写时分秒"
     assert len(table.item(0, 0).toolTip()) == 19, "悬停是完整时间"
-    from ui.widgets.tips import is_data_item
+    from tests.probes_shell import is_data_item
 
     assert is_data_item(table.item(0, 2)) and is_data_item(table.item(0, 0))
     # 拖出去、存进本单的是真文件
