@@ -45,6 +45,15 @@ def log_path() -> Path | None:
         return None
 
 
+def _db_key() -> str:
+    try:
+        from bll.store.db_identity import db_key
+
+        return db_key()
+    except Exception:  # noqa: BLE001 - 认不出是哪个库就空着，补传时这一行不归任何一家
+        return ""
+
+
 def _rotate(path: Path) -> None:
     try:
         if path.is_file() and path.stat().st_size > MAX_BYTES:
@@ -110,6 +119,9 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
             "带了哪几条规则": list(rules),
             "逐片行数": len(items),
             "回空的字段": _empty_keys(obj or {}),
+            # 这一次转换用的是哪个库的规则（2026-11-15）：同一台电脑先后登录几家公司时，补传规则效果账
+            # 只把这一家的回执补进这一家的库（`bll/rules/usage.sync`），别家的规则编号不许混进来
+            "库": _db_key(),
         }
         if verify is not None:
             row["落地前核对"] = {

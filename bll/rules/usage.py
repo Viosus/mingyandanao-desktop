@@ -119,30 +119,84 @@ def _rows_of(receipt: dict, legacy: dict[str, str], machine: str, actor: str) ->
     return out
 
 
-def sync(conn, *, actor: str = "") -> tuple[int, str]:
-    """把本机回执里还没补传的行补进 `rule_usage`。返回 (补了几行, 没成的原因)。永不抛。"""
+def _legacy_state_path() -> Path | None:
+    """2026-11-15 之前整台电脑一份的补传记账（`<data_root>/knowledge/usage_synced.json`）。"""
     try:
+        from bll.config import data_root
+
+        root = data_root()
+        return root / "knowledge" / STATE_FILE if root.is_dir() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _state_for_this_db() -> dict:
+    """这家公司（这个库）的补传记账。
+
+    按库分开之后（2026-11-15，`snapshot.shared_dir`）第一次补传时：老的那份整台电脑一份的记账由**第一家来补传的**
+    接过去（`legacy: True`，只有它补那些没标库的老回执），老文件改名收起来，别的公司不再接；没接到的公司
+    只补标着自己这个库的回执。"""
+    state = _read_state()
+    if state:
+        return state
+    old = _legacy_state_path()
+    if old is not None and old.is_file():
+        try:
+            got = json.loads(old.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            got = {}
+        got = got if isinstance(got, dict) else {}
+        got["legacy"] = True
+        _write_state(got)
+        if _read_state():
+            try:
+                from bll.store.db_identity import db_key
+
+                old.replace(old.with_name(f"{old.name}.claimed-{db_key()}"))
+            except OSError:
+                pass
+        return got
+    return {"legacy": False}
+
+
+def _ours(receipt: dict, key: str, legacy: bool) -> bool:
+    """这一行回执是不是这个库的：标着库的看库；没标的老回执只归接了老记账的那一家。"""
+    if "库" in receipt:
+        return str(receipt.get("库") or "") == key
+    return legacy
+
+
+def sync(conn, *, actor: str = "") -> tuple[int, str]:
+    """把本机回执里还没补传的、**这个库的**行补进 `rule_usage`。返回 (补了几行, 没成的原因)。永不抛。"""
+    try:
+        from bll.store.db_identity import db_key
+
+        key = db_key()
         receipts = _receipts()
-        state = _read_state()
+        state = _state_for_this_db()
+        legacy_owner = bool(state.get("legacy"))
         last_at, last_n = str(state.get("at") or ""), int(state.get("n") or 0)
         fresh: list[dict] = []
         seen_at: dict[str, int] = {}
+        newest = ""
         for row in receipts:
             at = str(row.get("时间"))
             seen_at[at] = seen_at.get(at, 0) + 1
             if at > last_at or (at == last_at and seen_at[at] > last_n):
-                fresh.append(row)
-        if not fresh:
+                newest = at
+                if _ours(row, key, legacy_owner):
+                    fresh.append(row)
+        if not newest:
             return 0, ""
-        legacy = _legacy_map(conn)
+        legacy = _legacy_map(conn) if fresh else {}
         machine = socket.gethostname()
         rows = [r for receipt in fresh for r in _rows_of(receipt, legacy, machine, actor)]
         for start in range(0, len(rows), BATCH):
             conn.executemany(f"INSERT INTO {USAGE}(at, machine, actor, feature, layout, ref, fp, checked, violated,"
                              " fixed) VALUES(?,?,?,?,?,?,?,?,?,?)", rows[start:start + BATCH])
         conn.commit()
-        newest = fresh[-1]["时间"]
-        _write_state({"at": newest, "n": seen_at.get(newest, 0)})
+        # 游标走过整份回执（别家的行也走过去：那几行永远不归这一家）
+        _write_state({"at": newest, "n": seen_at.get(newest, 0), "legacy": legacy_owner})
         return len(rows), ""
     except Exception as exc:  # noqa: BLE001 - 补不上就下次再补
         try:

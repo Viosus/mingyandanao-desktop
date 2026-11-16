@@ -122,11 +122,74 @@ def _still_using_old(target_name: str) -> str:
     try:
         from bll.config import user_config_dir
 
-        if (user_config_dir() / target_name).is_file():
+        path = user_config_dir() / target_name
+        if path.is_file():
+            if target_name in _PER_COMPANY and _is_foreign(path):
+                # 写着别家公司标识的那份读的时候就不用（`bll.config._for_this_company`，2026-11-15），别说成「还在用」
+                return "本机那份是另一家公司的，没有用。"
             return "本机仍在用之前取回的那一份。"
     except Exception:  # noqa: BLE001 - 说不了就不说
         pass
     return ""
+
+
+def _is_foreign(path: Path) -> bool:
+    try:
+        import yaml
+
+        from bll.config import foreign_company
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        return bool(foreign_company(data if isinstance(data, dict) else {}))
+    except Exception:  # noqa: BLE001
+        return False
+
+def _company_on_disk() -> str:
+    """数据盘上现在那份 auth.yaml 写的公司标识（没有、读不出就是空串）。登录 / 刷新配置开头先记下，
+    用来认「这一次是不是换了一家公司」。"""
+    try:
+        import yaml
+
+        from bll.config import user_config_dir
+
+        path = user_config_dir() / "auth.yaml"
+        if not path.is_file():
+            return ""
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        return str(data.get("server_id") or "").strip() if isinstance(data, dict) else ""
+    except Exception:  # noqa: BLE001 - 认不出就当没换
+        return ""
+
+
+def _retire_old(target_name: str) -> str:
+    """换了一家公司、新公司在服务器上又没给这一份：上一家的那份收起来（改名成备份），不再用。
+
+    2026-11-15 用户：「同一台电脑先后登录不同公司不能通用本厂资料」「后续会有别的公司加入明言大脑」。
+    原先这种时候只说一句「本机仍在用之前取回的那一份」，于是明之言的合同上印着锦绣前程的厂名与收款账号
+    （本厂资料），换一家公司时连库口令、云存储、模型密钥也可能接着用上一家的。"""
+    try:
+        from bll.config import _forget_yaml, user_config_dir
+
+        target = user_config_dir() / target_name
+        if not target.is_file():
+            return ""
+        bak = target.with_name(f"{target_name}.{datetime.now():%Y%m%d-%H%M%S}.bak")
+        os.replace(target, bak)
+        _forget_yaml(target)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[provision] 上一家公司的 {target_name} 没能收起来: {exc!r}", file=sys.stderr, flush=True)
+        return "本机那份是上一家公司的，没能收起来，还在用。"
+    _prune_backups(target, keep=bak)
+    _after_install(target_name)
+    return "本机那份是上一家公司的，已收起来不再用。"
+
+
+def _old_copy(target_name: str, switched: bool) -> str:
+    """某一份没换成时说什么：换了公司就把上一家的那份收起来，没换公司照旧说本机还在用之前那份。"""
+    if switched and target_name != "auth.yaml":
+        return _retire_old(target_name)
+    return _still_using_old(target_name)
+
 
 #: 取配置的顺序。**auth.yaml 必须第一个**：它带着 `cloud_secret` 与 `server_id`，
 #: 后面几份「取回来的是不是本公司那一份」全靠它验；它自己取不回来就别往下走。
@@ -227,6 +290,8 @@ def login_and_provision(username: str, password: str, *,
     lines: list[str] = []
     any_ok = False
     server_id = ""
+    old_sid = _company_on_disk()        # 换没换公司，按登录之前数据盘上那份 auth.yaml 认（2026-11-15）
+    switched = False
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
             r = client.post(base + _LOGIN_PATH, json=service.login_payload(username, password))
@@ -254,16 +319,16 @@ def login_and_provision(username: str, password: str, *,
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
                                      "账号配置。")
                         return False, lines, ""     # 没有它，后面三份没法确认是不是本公司的
-                    lines.append(f"{what}：服务器上还没有这一份。{_still_using_old(target)}")
+                    lines.append(f"{what}：服务器上还没有这一份。{_old_copy(target, switched)}")
                     continue
                 if fr.status_code != 200:
-                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_old_copy(target, switched)}")
                     if target == "auth.yaml":
                         return False, lines, ""
                     continue
                 parsed, why = validators[target](fr.text)
                 if parsed is None:
-                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     if target == "auth.yaml":
                         return False, lines, ""
                     continue
@@ -273,9 +338,10 @@ def login_and_provision(username: str, password: str, *,
                         lines.append(f"{what}：{why}")
                         return False, lines, ""
                     server_id = str(parsed.get("server_id") or "")
+                    switched = bool(old_sid and server_id and old_sid != server_id)
                 ok, why = _company_ok(target, parsed, server_id)
                 if not ok:
-                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     continue
                 _target, backed = install_private_file(fr.text, target)
                 _after_install(target)
@@ -325,6 +391,8 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     lines: list[str] = []
     any_ok = False
     server_id = str(cred.get("server_id") or "")
+    old_sid = _company_on_disk() or server_id    # 换没换公司（2026-11-15，同 login_and_provision）
+    switched = False
     timeout = float(cfg.get("timeout_s") or 10)
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
@@ -340,16 +408,16 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                         lines.append(f"{what}：这个账号还没有绑定公司，或服务器上还没放这家公司的"
                                      "账号配置。")
                         return False, lines
-                    lines.append(f"{what}：服务器上还没有这一份。{_still_using_old(target)}")
+                    lines.append(f"{what}：服务器上还没有这一份。{_old_copy(target, switched)}")
                     continue
                 if fr.status_code != 200:
-                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_still_using_old(target)}")
+                    lines.append(f"{what}：取不回来（服务器返回 {fr.status_code}）。{_old_copy(target, switched)}")
                     if target == "auth.yaml":
                         return False, lines
                     continue
                 parsed, why = validators[target](fr.text)
                 if parsed is None:
-                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     if target == "auth.yaml":
                         return False, lines
                     continue
@@ -361,9 +429,10 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                         lines.append(f"{what}：{why}")
                         return False, lines
                     server_id = str(parsed.get("server_id") or "") or server_id
+                    switched = bool(old_sid and server_id and old_sid != server_id)
                 ok, why = _company_ok(target, parsed, server_id)
                 if not ok:
-                    lines.append(f"{what}：{why}{_still_using_old(target)}")
+                    lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     continue
                 _target, backed = install_private_file(fr.text, target)
                 _after_install(target)

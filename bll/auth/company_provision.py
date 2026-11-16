@@ -60,6 +60,13 @@ def validate_company_yaml(text: str) -> tuple[dict | None, str]:
             return None, f"本厂资料的「{key}」应当是一段文字，整份拒收。"
     if _is_blank(data.get("name")):
         return None, "本厂资料里没有厂名（name），整份拒收——没有厂名的资料印不到任何一张单据上。"
+    if data.get("logo") is not None:
+        # Word 合同上的本厂 logo（2026-11-15，`bll/company_logo.py`）：PNG / JPEG 图片的 base64
+        from bll.company_logo import decode
+
+        _image, why = decode(data.get("logo"))
+        if why:
+            return None, f"本厂资料的 logo（logo）{why}，整份拒收。"
     wording = data.get("contract_wording")
     if wording is not None:
         why = _wording_problem(wording)

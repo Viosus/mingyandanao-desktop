@@ -101,11 +101,12 @@ def settings(cfg: dict | None = None) -> dict:
 # ---------- 本机状态（上一次总结 / 上一次试） ----------
 
 def _state_path() -> Path | None:
+    """按库分开（2026-11-15）：画像写进的是这家公司的库，上一次写的正文、上一次试的时间也跟着这家走。"""
     try:
-        from bll.config import data_root
+        from bll.knowledge import snapshot
 
-        root = data_root()
-        return root / "knowledge" / STATE_NAME if root.is_dir() else None
+        d = snapshot.shared_dir()
+        return d / STATE_NAME if d is not None else None
     except Exception:  # noqa: BLE001
         return None
 

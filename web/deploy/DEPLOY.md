@@ -44,7 +44,8 @@ for sid in jxqc mzy; do
   for f in auth db oss company plant; do   # 只链真有的：明之言测试版没有 company / plant
     [ -f /opt/erpf/private/$sid/$f.yaml ] && ln -sfn /opt/erpf/private/$sid/$f.yaml /opt/brain-web/data/$sid/config/$f.yaml
   done
-  ln -sf /opt/erpf/private/llm.yaml /opt/brain-web/data/$sid/config/llm.yaml
+  # 模型密钥 2026-11-15 起按公司：<公司>/llm.yaml（锦绣前程那份是指回共用 llm.yaml 的链接，明之言是自己的 key）
+  ln -sf /opt/erpf/private/$sid/llm.yaml /opt/brain-web/data/$sid/config/llm.yaml
 done
 echo BRAIN_WEB_PORT=8660 > /opt/brain-web/data/jxqc/web/port.env
 echo BRAIN_WEB_PORT=8661 > /opt/brain-web/data/mzy/web/port.env

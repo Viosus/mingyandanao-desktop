@@ -1,4 +1,4 @@
-"""公司库里知识页的本机快照：`<data_root>/knowledge/pages.json`。
+"""公司库里知识页的本机快照：`<data_root>/knowledge/by_db/<库的短名>/pages.json`。
 
 为什么要有它：转格式那条路**不在转换那一刻走 RDS**（2026-09-20 立的口径：「转一份文书要读
 规则，走一次 RDS 往返等于把『模型慢』变成『连库慢也算进去』，而网断了本来就该照上一次的
@@ -15,6 +15,9 @@
 别人转格式时「我自己」的规则就带不上。所以绑着网页请求上下文（`bll/context`，有账号）时快照落在这个人自己的目录
 （`<data_root>/web/users/<人>/knowledge/pages.json`）；没绑（电脑版、网页的后台那一个系统账号）照旧 `<data_root>/knowledge/`。
 体检缓存、规则用量的上传记账跟着公司走，取 `shared_dir()`，不按人分（按人分会让同一批用量重复上传）。
+
+**电脑版按库各存一份**（2026-11-15）：`<data_root>/knowledge/by_db/<库的短名>/pages.json`，见 `shared_dir`。
+同一台电脑先后登录几家公司，每家读自己那一份；2026-11-15 之前那份 `<data_root>/knowledge/pages.json` 认不出是哪家的，不读。
 写是原子的（先写 .tmp 再 replace，同 `bll/config._save_yaml`）。**写不下去不抛**——
 记快照这一步绝不能成为第二个故障点。
 """
@@ -33,13 +36,24 @@ from bll.knowledge.model import Page
 FILE_NAME = "pages.json"
 
 
+#: 按库分开存的那一层目录名（2026-11-15）：`<data_root>/knowledge/by_db/<库的短名>/`
+BY_DB = "by_db"
+
+
 def shared_dir() -> Path | None:
-    """公司共用的那一处 `<data_root>/knowledge`（体检缓存、用量记账放这儿）。取不到数据盘就返回 None。"""
+    """这家公司（这个库）共用的那一处：`<data_root>/knowledge/by_db/<库的短名>`（快照、体检缓存、用量记账放这儿）。
+    取不到数据盘就返回 None。
+
+    **按库分开**（2026-11-15 用户：「ai规则也是必须分家的，后续会有别的公司加入明言大脑」）：原先整台电脑一份
+    `<data_root>/knowledge/pages.json`，同一台电脑先登锦绣前程、再登明之言，明之言转格式读到的就是锦绣前程的规则
+    （启动那一下刷快照没刷成时）；用量记账也会把一家的回执补传进另一家的库。现在按连的是哪个库
+    （`bll.store.db_identity.db_key`，库的配置摘要、不含口令）各存一份；老的那一份认不出是哪家的，不再读。"""
     try:
         from bll.config import data_root
+        from bll.store.db_identity import db_key
 
         root = data_root()
-        return root / "knowledge" if root.is_dir() else None
+        return root / "knowledge" / BY_DB / db_key() if root.is_dir() else None
     except Exception:  # noqa: BLE001 - 配置坏了就不记
         return None
 

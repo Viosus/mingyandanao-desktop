@@ -248,6 +248,7 @@
   服务器私有目录，客户端登录公司账号后经 `bll/auth/llm_provision.py` 拉取落到
   `<data_root>/config/llm.yaml`——这是 `_WRITABLE` 白名单外**唯一**的人工发起写密钥通道，
   AI 工具够不着；客户端带两家官方 https 白名单（测试锁定，不得放宽）。安装包/git 仍然绝不带 key。
+  **2026-11-15 起按公司分**：明之言用它自己的百炼 key（服务器 `mzy/llm.yaml`），锦绣前程照旧共用那份，见「公司分家」那条。
 - 数据根目录由 `config/app.yaml` 的 `data_root` 指定（专门硬盘）；库 = `<data_root>/erpf.db`，
   云端文件的本机缓存在 `<data_root>/cache/blobs/`，导出产物在 `<data_root>/exports/`。
   **2026-09-15 起不再有 `archive/` 备份目录**（用户「本机备份目录去掉」，见「本机盘的接口全部弃用」
@@ -5256,6 +5257,39 @@
   已给 `mzy_erpf` 补列，脚本改成 `--print-ddl` 多印「补列」一段、`--check` 也核（`tests/test_second_company_tools.py`）。
   **以后建新库：`--print-ddl` 整份执行到最后那段补列，再 `--check`。** 开发机的数据盘自那次登录起就是 mzy 的配置
   （锦绣前程那份在同目录 `db.yaml.<时间戳>.bak`）。没做的：`company.yaml` / `plant.yaml`、更多测试账号。
+
+- **公司分家：本厂资料、规则快照、logo、模型密钥、明言大脑地址都按公司走；明之言的 AI 规则从锦绣前程抄一份（2026-11-15）**。
+  用户先问「登录明之言的账号，整理功能能不能照常用、但所有格式里都没有锦绣前程的抬头」，查下来三处会带出锦绣前程；随后拍板：
+  「明之言的ai规则需要从锦绣前程这边复制。所有锦绣前程的logo图在明之言这边都要扣掉。同一台电脑先后登录不同公司不能通用本厂资料。
+  ai规则也是必须分家的，后续会有别的公司加入明言大脑」「明之言的明言大脑链接的api都要变成这个：sk-ws-…」（百炼的 key，只放服务器）。
+  **别退回去的**：
+  ① **按公司下发的配置读的时候也核公司**（`bll.config._for_this_company`，`load_company_config` / `load_plant_config` 都过）：本厂资料、
+  工厂能力写着 `server_id`、而这台电脑现在配的是另一家（数据盘那份 auth.yaml 的 `server_id`，`bll.config.logged_in_company`），就当没有；
+  没写公司标识的、单机照旧用。原先只在下载那一刻核——同一台电脑先登锦绣前程、再登明之言（服务器上明之言没放 company.yaml），
+  明之言转出的合同上印着锦绣前程的厂名、地址和**收款账号**。单据那句缺格子的话多一句「这台电脑上的本厂资料是另一家公司的，没有用。」
+  ② **换公司登录、新公司在服务器上没给某一份**（库、云存储、模型、本厂资料、工厂能力）：上一家的那份收起来（改名成 `.bak`），
+  说「本机那份是上一家公司的，已收起来不再用」（`bll.auth.provision._retire_old`；换没换按登录 / 刷新之前数据盘那份 auth.yaml 的
+  `server_id` 认）。没换公司照旧「本机仍在用之前取回的那一份」——这是 2026-09-13「人属 A 库属 B」那一族最后一个口子。
+  ③ **规则快照、体检缓存、用量记账、用户画像状态、词典判过的记录按库分开**：`<data_root>/knowledge/by_db/<库的短名>/`
+  （`snapshot.shared_dir`，库的短名 = `db_identity.db_key`）；2026-11-15 之前那份整台电脑一份的 `knowledge/pages.json` 认不出是哪家的、
+  不再读。转格式回执多一格「库」（`convert_log`），补传规则效果账只补这个库的；老回执（没标库）只归第一家来补传、接过老记账的那一家
+  （`usage._state_for_this_db`）。网页版本来就一家一个进程，不受影响。
+  ④ **Word 合同的 logo 按公司配**（`bll/company_logo.py`）：两份 Word 模板里锦绣前程那张 logo 换成打着记号的 70 字节空白占位图
+  （`tools/neutralize_template_logo.py`，生成模板的两个工具最后也调；大合同那份用生成工具重出、`test_generator_reproduces_the_shipped_template`
+  照过），出合同时本厂资料配了 `logo`（PNG / JPEG 的 base64）就换上、按原图比例缩进原来那个框，没配就整个拿掉。下发校验
+  `company_provision` 认这一格。**锦绣前程的 logo 写进了服务器上它那份 company.yaml 的 `logo`**（2026-11-16 用户点头后加的，原模板里那张 JPEG；
+  别的厂要 logo 照这样在它那份本厂资料里写）。
+  ⑤ **模型密钥按公司**：nginx `/erpf-private/llm.yaml` 改成按公司目录下发（`/opt/erpf/private/<公司>/llm.yaml`），锦绣前程那一份是指回
+  共用 `/opt/erpf/private/llm.yaml` 的链接，明之言 `mzy/llm.yaml` 是自己的百炼 key（2026-11-15 用户给的，qwen3.8-max / flash、kimi-k3、
+  向量都调通了）；明之言网页版的 `config/llm.yaml` 链到它。**每接一家新公司，私有目录里要放一份 llm.yaml（或链接），不然登录取不到模型配置**。
+  客户端一行没改。已登录的明之言电脑要点「刷新配置」或重新登录才换 key。
+  ⑥ **明言大脑服务器地址按公司**：auth.yaml 可写 `brain_base_url`（`bll/brain/settings.company_brain_url`，压过 `brain.yaml`，名单外主机
+  不认、下发时整份拒收）；明之言那份写 `https://106.15.230.133/sales-mzy`（手机销售仓 11-14 通报：明之言的客户 / 会话记录 / 待办在那个实例上，
+  原先电脑版、网页版都连到锦绣前程的 `/sales`、回 403）。老版本不认这一格，照 brain.yaml。
+  ⑦ **规则抄过去的**：`tools/copy_company_rules.py`（缺省只列计划）把锦绣前程生效的公司共享规则 48 条（转格式 27、收件检查项级别 21）
+  抄进 `mzy_erpf`，当场生效、审计记「从锦绣前程复制」；个人规则、等审的、关掉的不抄，目标库已有同名的不动，收件检查项键 `c<编号>` 换成新编号。
+  抄完两边各管各的。服务器记录在《账号系统上线_管理员落地》第 15 节。测试 `tests/test_company_switch_1115.py`、`test_company_logo_1115.py`、
+  `test_copy_company_rules.py`，`test_rules_usage.py` / `test_web_knowledge_snapshot.py` 跟着按库分开改了。
 
 - **参考资料接上向量：百炼 text-embedding-v4，字面 + 语义两路融合；段改按 token 估、缺省 1000；按意思切段的准备
   （2026-10-10 用户：「找一个中文的通用 embedding 模块去做，chunking 的话我预想的是 1000 token 左右的默认大小，现在看下来

@@ -205,6 +205,11 @@ def make_template(src: Path, dst: Path) -> dict[str, int]:
                     note("customer_bank")
 
     _company_placeholders(doc, note)
+    # 原版上那张厂家 logo 换成打着记号的空白占位图（2026-11-15，`bll/company_logo.py`）：模板随包发给每一家，
+    # 不许带某一家的 logo；出合同时照本厂资料的 logo 换上或拿掉
+    from bll.company_logo import neutralize_template
+
+    neutralize_template(doc)
     dst.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(dst))
     scrub_metadata(dst)

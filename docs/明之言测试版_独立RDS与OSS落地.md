@@ -357,3 +357,11 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 | `docs/账号系统上线_管理员落地.md` 第 6 节、`docs/发版与运维.md`、`docs/claude/平台/11-账号与权限.md`、`config/db.example.yaml` | 指路到本文 / 说明没有若依的库也行 |
 
 **没做的**：客户端选公司（第 4 节那段）；`llm.yaml` 按公司分；按公司下发单据模板；给测试版在界面上标「测试版」（没要）。
+
+## 9. 2026-11-15 分家那一笔
+
+- **AI 规则**：锦绣前程生效的公司共享规则 48 条抄进 `mzy_erpf`（`tools/copy_company_rules.py`），抄完各管各的。
+- **模型密钥**：明之言用自己的百炼 key（`/opt/erpf/private/mzy/llm.yaml`，nginx 按公司目录发 llm.yaml），网页版同链到它。
+- **明言大脑服务器**：`mzy/auth.yaml` 写 `brain_base_url: https://106.15.230.133/sales-mzy`（1.15.0 起电脑版、网页版都认）。
+- **本厂资料**仍没放（`company.yaml`）：单据上本厂那几格空着并点名；Word 合同上不再有锦绣前程的 logo（模板里只剩空白占位图）。
+- 同一台电脑先后登录两家：本厂资料、规则快照不再串用（见《账号系统上线_管理员落地》第 15 节、CLAUDE.md「公司分家」）。

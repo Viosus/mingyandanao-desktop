@@ -23,6 +23,10 @@
   填一份放进数据盘的 config 目录。
 - 缺哪一格就空着并说清（铁律 3），**绝不拿别家的顶上**。下发的那份带 `server_id` 时要与
   登录的公司对得上，对不上整份拒收（`bll/auth/company_provision.company_matches`）。
+- **读的时候也核公司**（2026-11-15 用户：「同一台电脑先后登录不同公司不能通用本厂资料」）：数据盘上那份写着
+  别家公司的 `server_id`、而这台电脑现在配的是另一家（`bll.config.logged_in_company`），就当没有
+  （`bll.config.load_company_config` 里那道 `_for_this_company`）；换公司登录、新公司又没给这一份时，
+  上一家的那份收起来（`bll.auth.provision._retire_old`）。
 - 合同话术：本厂资料的 `contract_wording` > `formats.yaml` 里的老位置 > 空（`contract_wording`）。
   老位置留着当后备：已经装好的锦绣前程机器上，那份 formats.yaml 里写的就是它自己的话术。
 
@@ -161,6 +165,18 @@ def fetch_said() -> str:
     return _fetch_said
 
 
+def foreign_said() -> str:
+    """这台电脑上那份本厂资料是另一家公司的、没有用时说的那一句（2026-11-15，`bll.config._for_this_company`）。"""
+    try:
+        from bll import config as _cfg
+
+        if _cfg.foreign_company(_cfg._load_yaml("company")):
+            return "这台电脑上的本厂资料是另一家公司的，没有用。"
+    except Exception:  # noqa: BLE001 - 说不了就不说
+        pass
+    return ""
+
+
 def reset_fetch_state() -> None:
     """让下一次 `ensure_profile` 重新去取（测试用；登录 / 刷新配置之后也该调）。"""
     global _fetch_tried, _fetch_said
@@ -195,7 +211,7 @@ class Filled:
             return ""
         # 2026-09-28 铁律 12：只说缺了哪几格、去服务器取没取到（结果与原因），原先接在后面的
         # 「到设置页「账号与权限」点「刷新配置」取回…」那句怎么补（HOW_TO_GET）删了
-        return "；".join(parts) + "。" + fetch_said()
+        return "；".join(parts) + "。" + foreign_said() + fetch_said()
 
 
 def _value_for(key: str, prof: dict, filled: Filled | None) -> str:

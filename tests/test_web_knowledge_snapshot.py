@@ -2,7 +2,7 @@
 
 快照里装的是「公司共享 + 刷它那个人自己的规则」：电脑版一台机器一个人，一份就够；网页版一个服务进程里好几个人，
 共用一份的话谁最后刷谁的个人规则才在里面。所以绑着网页请求上下文（有账号）时快照落在这个人自己的目录，
-没绑照旧 `<data_root>/knowledge/pages.json`；体检缓存、用量记账跟着公司走（`snapshot.shared_dir()`）。
+没绑照旧这家公司那一份（2026-11-15 起按库分开：`<data_root>/knowledge/by_db/<库>/pages.json`）；体检缓存、用量记账跟着公司走（`snapshot.shared_dir()`）。
 `sources.freshen` 给只读快照的那几条路（网页转格式、AI 核对）开跑之前叫：新鲜的不连库，没有或旧了才刷。
 
 conftest 把 `snapshot.path` 换成了临时目录里的一份，这里从源码另载一份原函数换回去
@@ -43,9 +43,15 @@ def _page(slug: str, owner: str = "") -> Page:
                 source="db", status="confirmed")
 
 
+def _company_dir():
+    from bll.store.db_identity import db_key
+
+    return data_root() / "knowledge" / snapshot.BY_DB / db_key()
+
+
 def test_unbound_keeps_the_one_company_snapshot():
     assert context.current() is None
-    assert snapshot.path() == data_root() / "knowledge" / snapshot.FILE_NAME
+    assert snapshot.path() == _company_dir() / snapshot.FILE_NAME
 
 
 def test_each_web_user_gets_their_own_snapshot():
@@ -56,7 +62,7 @@ def test_each_web_user_gets_their_own_snapshot():
         theirs = snapshot.path()
         pages, _taken = snapshot.read()
     assert mine != theirs
-    assert mine != data_root() / "knowledge" / snapshot.FILE_NAME
+    assert mine != _company_dir() / snapshot.FILE_NAME
     assert pages == [], "李四读不到张三那一份（张三的个人规则不会混进李四的转格式）"
     with context.bind(_ctx("张三")):
         assert {p.slug for p in snapshot.read()[0]} == {"common", "zs-own"}
@@ -65,7 +71,7 @@ def test_each_web_user_gets_their_own_snapshot():
 def test_audit_cache_and_usage_state_stay_with_the_company():
     from bll.rules import audit, usage
 
-    shared = data_root() / "knowledge"
+    shared = _company_dir()
     assert audit.cache_path().parent == shared
     assert usage._state_path().parent == shared
     with context.bind(_ctx("张三")):

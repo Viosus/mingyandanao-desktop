@@ -34,7 +34,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from bll import exports as _exports
-from bll import company
+from bll import company, company_logo
 from bll.exports_order import collect_order_sheet, zh_date
 from bll.numfmt import fmt_num
 
@@ -632,6 +632,8 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
             filled_values["deposit_wan"] = _fmt(round(got / 10000, 4), 4)
 
     doc = Document(str(template))
+    # 本厂 logo：配了换成这家公司的，没配整个拿掉（2026-11-15，模板里只有一张打着记号的空白占位图）
+    company_logo.apply(doc)
     _filled, blank = fill_placeholders(doc, filled_values)
     mode_raw = str(values.get("delivery_mode") or "").strip()
     if not _apply_delivery_mode(doc, mode_raw):

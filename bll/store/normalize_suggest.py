@@ -297,10 +297,12 @@ def _group_key(g: Group) -> str:
 
 
 def _judged_path():
+    """按库分开（2026-11-15）：判过「不是同一个」的组是这家公司词典里的词，换一家公司不算数。"""
     try:
-        from bll.config import data_path
+        from bll.knowledge import snapshot
 
-        return data_path("knowledge", _JUDGED_NAME)
+        d = snapshot.shared_dir()
+        return d / _JUDGED_NAME if d is not None else None
     except Exception:  # noqa: BLE001
         return None
 

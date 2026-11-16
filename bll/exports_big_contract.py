@@ -36,7 +36,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from bll import company
+from bll import company, company_logo
 from bll import exports as _exports
 
 TEMPLATE_NAME = "大合同.docx"
@@ -615,6 +615,8 @@ def render_big_contract(data: dict, values: dict, *, out_path: str | Path | None
         str(values.get("requirements") or data.get("requirements") or ""))
 
     doc = Document(str(template))
+    # 本厂 logo：配了换成这家公司的，没配整个拿掉（2026-11-15，模板里只有一张打着记号的空白占位图）
+    company_logo.apply(doc)
     _fill_table(doc, rows, remark)
     blank = _fill_placeholders(doc, filled)
     ship = SHIP_MODES.get(str(values.get("delivery_mode") or "").strip())

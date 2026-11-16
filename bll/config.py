@@ -307,8 +307,9 @@ def load_inbox_config() -> dict:
 
 def load_plant_config() -> dict:
     """工厂加工能力（plant.yaml，2026-09-28，来源：玻璃深加工厂标准加工工艺）。只读；
-    设备参数大多还是 TODO(plant)，合并口径在 `bll/inbox/config.py`。"""
-    return _load_yaml("plant")
+    设备参数大多还是 TODO(plant)，合并口径在 `bll/inbox/config.py`。
+    写着别家公司标识的那份不用（`_for_this_company`，2026-11-15）。"""
+    return _for_this_company(_load_yaml("plant"))
 
 
 def load_template_yaml(stem: str) -> dict:
@@ -379,8 +380,44 @@ def load_forms_config() -> dict:
 
 
 def load_company_config() -> dict:
-    """我方固定信息（抬头、落款、开户）。未填的字段留 TODO(plant)。"""
-    return _load_yaml("company")
+    """我方固定信息（抬头、落款、开户）。未填的字段留 TODO(plant)。
+    写着别家公司标识的那份不用（`_for_this_company`，2026-11-15）。"""
+    return _for_this_company(_load_yaml("company"))
+
+
+# ── 按公司下发的几份：只给那一家用（2026-11-15） ─────────────────────
+#
+# 用户：「同一台电脑先后登录不同公司不能通用本厂资料」「后续会有别的公司加入明言大脑」。
+# 本厂资料（company.yaml）与工厂能力（plant.yaml）登录时按公司下发，原先只在下载那一刻核对公司：
+# 同一台电脑先登锦绣前程、再登明之言，明之言服务器上没放这一份时，数据盘上留着的锦绣前程那份照样用，
+# 明之言转出的合同上印着锦绣前程的厂名、地址和收款账号。现在读的时候也核：这份写了 `server_id`、
+# 而这台电脑现在配的是另一家公司（数据盘上那份 auth.yaml 的 `server_id`，登录时最先换掉的就是它），
+# 就当没有。没写公司标识的（单机手填的那份）、没启用账号系统的单机照旧用。
+
+def logged_in_company() -> str:
+    """这台电脑现在配的是哪家公司：下发到数据盘的 auth.yaml 里的 `server_id`。单机、没启用账号系统是空串。"""
+    try:
+        from bll.auth import service
+
+        cfg = service.load_auth_config()
+    except Exception:  # noqa: BLE001 - 读不出账号配置就认不出是哪家，不拦
+        return ""
+    if not cfg.get("enabled"):
+        return ""
+    return str(cfg.get("server_id") or "").strip()
+
+
+def foreign_company(data: dict) -> str:
+    """这份按公司下发的配置是不是别家的：是就交回它写的公司标识，不是（或认不出）就是空串。"""
+    want = str((data or {}).get("server_id") or "").strip() if isinstance(data, dict) else ""
+    if not want:
+        return ""
+    got = logged_in_company()
+    return want if got and got != want else ""
+
+
+def _for_this_company(data: dict) -> dict:
+    return {} if foreign_company(data) else data
 
 
 # ── 界面配置（可写） ───────────────────────────────────────────────

@@ -371,7 +371,37 @@ def load_settings() -> BrainSettings:
     except Exception as exc:  # noqa: BLE001 - 配置模块自己出错也不该让页面起不来
         _log(f"读 brain.yaml 出错（{exc!r}），全部按缺省走")
         cfg = {}
+    company_url = company_brain_url()
+    if company_url:
+        cfg = {**(cfg if isinstance(cfg, dict) else {}), "base_url": company_url}
     return settings_from(cfg)
+
+
+def company_brain_url() -> str:
+    """这家公司的明言大脑服务器地址：按公司下发的 auth.yaml 里那一格 `brain_base_url`（2026-11-15）。没写就是空串。
+
+    用户：「ai规则也是必须分家的，后续会有别的公司加入明言大脑」；手机销售仓 11-14 的通报：明之言的客户 / 会话记录 /
+    待办在 `/sales-mzy` 那个实例上，而 `brain.yaml` 是装机那天铺的、一台电脑一个地址——同一台电脑换了公司登录，
+    原先照旧连上一家的实例（账号只进自己那一家，回 403）。auth.yaml 登录时最先按公司换掉，这一格跟着它走，
+    写了就压过 `brain.yaml`；不在授权名单里的主机不认（令牌只发给白名单主机，`auth_provision.base_url_allowed`）。"""
+    try:
+        from bll.auth import service
+        from bll.auth.auth_provision import base_url_allowed, secure_url
+
+        cfg = service.load_auth_config()
+        if not cfg.get("enabled"):
+            return ""
+        url = cfg.get("brain_base_url")
+        if not isinstance(url, str) or not url.strip():
+            return ""
+        url = secure_url(url.strip().rstrip("/"))
+        if not base_url_allowed(url):
+            _log(f"auth.yaml 的 brain_base_url 指向授权名单外的主机（{url!r}），不用")
+            return ""
+        return url
+    except Exception as exc:  # noqa: BLE001 - 读不出就照 brain.yaml
+        _log(f"读 auth.yaml 的 brain_base_url 出错（{exc!r}），照 brain.yaml 走")
+        return ""
 
 
 def defaults() -> BrainSettings:

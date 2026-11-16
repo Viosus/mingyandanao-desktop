@@ -5,7 +5,7 @@
 # 别家的端口这个进程看数据盘根旁边那几家的 port.env 认出来（web/server/peers.py），登录时把会话交给那一家。
 #
 # 读本厂私有配置：/opt/erpf/private/<公司>/*.yaml 是 640 root:www-data、目录 750——本服务的用户在 www-data 组里才读得到；
-# <data_root>/config/ 下的 auth/db/oss/company/plant.yaml 是指过去的符号链接（DEPLOY.md 第 3 步），llm.yaml 指共用那份。
+# <data_root>/config/ 下的 auth/db/oss/company/plant.yaml 是指过去的符号链接（DEPLOY.md 第 3 步），llm.yaml 指自己那家的 <公司>/llm.yaml（2026-11-15 起按公司；锦绣前程那份是指回共用 llm.yaml 的链接，所以下面照旧挂共用那份）。
 #
 # 【不得加 --workers】会话里的长任务（转格式、核对）、对话挂起等确认卡的状态都在进程内存里，多 worker 会静默串掉
 # （同销售端 sales.service 那条理由）。要扩容另说。

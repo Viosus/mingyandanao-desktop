@@ -179,6 +179,11 @@ def validate_auth_yaml(text: str) -> tuple[dict | None, str]:
     if sent_base and not _host_allowed(_host_of(sent_base)):
         return None, (f"下发的账号配置把账号服务指到了不在授权名单里的地址"
                       f"（{_host_of(sent_base) or '未提供'}），已整份拒收。")
+    brain = cfg.get("brain_base_url")
+    if brain is not None and (not isinstance(brain, str) or (brain.strip() and not _host_allowed(_host_of(brain)))):
+        # 这家公司的明言大脑服务器地址（2026-11-15，`bll/brain/settings.company_brain_url`）：令牌要发过去，同一份白名单
+        return None, ("下发的账号配置把明言大脑服务器（brain_base_url）指到了不在授权名单里的地址"
+                      f"（{_host_of(str(brain)) or '未提供'}），已整份拒收。")
     for key, upper, what in (("cache_ttl_s", _MAX_CACHE_TTL_S, "离线沿用时长"),
                              ("timeout_s", _MAX_TIMEOUT_S, "登录超时")):
         why = _clamp(cfg, key, upper, what)

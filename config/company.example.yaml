@@ -49,6 +49,11 @@ court: ""
 # 与上面是同一种写法就留空（留空 = 用上面那个）。
 word_court: ""
 
+# Word 合同（大合同、工程玻璃定作加工合同）左上角的本厂 logo（2026-11-15）：PNG 或 JPEG 图片的 base64，
+# 可带「data:image/png;base64,」前缀，不超过 1 MB。没写就不印任何图（模板里只有一张空白占位图）。
+# 例：logo: "iVBORw0KGgo…"（一整行，不换行）
+# logo: ""
+
 # 法定代表人 / 委托代理人
 legal_person: "TODO(plant)"
 
