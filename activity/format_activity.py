@@ -2391,11 +2391,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         self._products = FileDragTable(0, 3)
         mark_anchor(self._products, "products")     # 新手引导的锚
-        self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
+        self._products.setHorizontalHeaderLabels(list(_ft.PRODUCT_COLUMNS))
         # 怎么用这一栏（双击打开、按住拖走、选中存进本单）一句不写（2026-09-28 铁律 12）
         self._products.verticalHeader().setVisible(False)
         self._products.setAlternatingRowColors(True)
         self._products.horizontalHeader().setStretchLastSection(True)
+        # 2026-11-14 用户「输出一多，用户就不知道哪个文件是最新的，而输出的时候文件名字往往显示不全，文件的前几个字又同质化严重」：
+        # 最新的排最上面、最新那一批加粗；「时间」只写时分秒（量着字宽给），「格式」给一个固定宽，剩下的全给文件名；
+        # 放不下的从中间省略（开头是日期与客户、结尾是「_2」与后缀，两头都要看得见），全名在悬停（`_refresh_product_cells`）
+        from PySide6.QtWidgets import QHeaderView
+
+        from bll.widgets.theme import T
+
+        head = self._products.horizontalHeader()
+        head.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        head.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self._products.setColumnWidth(1, T.px(96))
+        self._products.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self._product_batch = 0          # 不是从队里落进来的那几份（「存为本单料单」、用例直接调出口），一次一批
         self._products.itemDoubleClicked.connect(self._open_product)
         mark_table(self._products)
         self._product_rows: list[dict] = []
@@ -3206,34 +3219,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if path:
             self.notify_stage_changed()
 
-    def _add_product(self, path: str, fmt: str, *, doc_kind: str = "export") -> None:
+    def _add_product(self, path: str, fmt: str, *, doc_kind: str = "export", _batch=None) -> None:
         """右栏：记一条「转出来的文件」。只记真转成了的（path 非空）。
 
         `doc_kind` 要跟着这一条转换走（2026-09-16 审出来的）：转换那一刻已经按
         `converted` / `drawing_sheets` 登记过了，右栏原先一律硬写 `export`，
         再点「存进本单」就把它改写成 `export`——交付阶段数的正是那个码，
         转一份 PDF 就能把交付判成 done。
+
+        **最新的排最上面**（2026-11-14，`format_text.product_order` 那一份口径）：一次转换落出来的几份是一批
+        （队里那一条的编号；不是从队里落进来的一次调用一批，编号对照图跟着它那一份走 `_batch`），新的一批插在最上面，
+        同一批里照落出来的先后。`_product_rows` 与表上的行一一对应、同一个先后（右键、队列选中都按下标对）。
         """
         if not path:
             return
         from bll import clock
         from PySide6.QtWidgets import QTableWidgetItem as _Item
 
-        row = self._products.rowCount()
         # 这一份是哪一条任务转出来的、原件是哪几份（2026-10-21：队列里点一下选中它、右键「对照」左边摆原件）。
         # 不是从队里落进来的（「存为本单料单」、用例直接调出口）记眼下框里那几份
         job = self._landing_job
-        self._product_rows.append({"src_path": str(path), "archive_path": "",
-                                   "kind": "export", "doc_kind": doc_kind,
-                                   "job": job.seq if job is not None else None,
-                                   "sources": list(job.sources) if job is not None else self._source_pairs(),
-                                   "notes": job.notes if job is not None else self._notes_text(),
-                                   "erp": (getattr(self, "_erp_by_path", None) or {}).pop(path, None)})
+        if _batch is None:
+            if job is not None:
+                _batch = ("job", job.seq)
+            else:
+                self._product_batch += 1
+                _batch = ("loose", self._product_batch)
+        row = 0
+        while row < len(self._product_rows) and self._product_rows[row].get("batch") == _batch:
+            row += 1
+        self._product_rows.insert(row, {"src_path": str(path), "archive_path": "",
+                                        "kind": "export", "doc_kind": doc_kind,
+                                        "job": job.seq if job is not None else None,
+                                        "batch": _batch, "time": clock.now_str(),
+                                        "sources": list(job.sources) if job is not None else self._source_pairs(),
+                                        "notes": job.notes if job is not None else self._notes_text(),
+                                        "erp": (getattr(self, "_erp_by_path", None) or {}).pop(path, None)})
         self._products.insertRow(row)
-        for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
+        for col, text in enumerate(("", fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
         self._products.set_row_path(row, str(path))
-        self._products.scrollToBottom()
+        self._refresh_product_cells()
+        self._products.scrollToTop()
         # 2026-09-25 起第一份转出来时在提示条后面接过一句「已列进那一栏，可以直接拖出去」；
         # 2026-09-28 铁律 12 删了（那是用法说明）。提示条上留的是调用方刚写的这一次转换的结果。
         # 编号对照图（2026-10-21，bll/dwg/bubbles）：图纸清单 / 玻璃尺寸统计 / 图纸来的单据旁边那一份，跟着摆一行
@@ -3241,7 +3268,34 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         extra = companion_of(path)
         if extra:
-            self._add_product(extra, "PDF（编号对照图）", doc_kind=_BUBBLES_KIND)
+            self._add_product(extra, "PDF（编号对照图）", doc_kind=_BUBBLES_KIND, _batch=_batch)
+
+    def _refresh_product_cells(self) -> None:
+        """「转出来的文件」每一行摆什么（2026-11-14，`format_text` 那几个函数，网页版同一份）：时间只写时分秒、
+        文件名折掉几份共同的开头、全名与完整时间在悬停（数据）、最新那一批加粗。真文件名（拖走、打开、存进本单）不动。"""
+        from bll import clock
+
+        rows = self._product_rows
+        names = [Path(str(r.get("src_path") or "")).name for r in rows]
+        shown = _ft.product_shown_names(names)
+        today = clock.today_str()
+        newest = rows[0].get("batch") if rows else None
+        for i, r in enumerate(rows):
+            cells = [self._products.item(i, c) for c in range(3)]
+            if any(c is None for c in cells):
+                continue
+            when = str(r.get("time") or "")
+            cells[0].setText(_ft.product_time(when, today))
+            item_data_tip(cells[0], when)
+            item_data_tip(cells[1], cells[1].text())
+            cells[2].setText(shown[i])
+            item_data_tip(cells[2], names[i])
+            bold = r.get("batch") == newest
+            for cell in cells:
+                font = cell.font()
+                if font.bold() != bold:
+                    font.setBold(bold)
+                    cell.setFont(font)
 
     def _open_product(self, item) -> None:
         path = self._products.path_of(item.row())

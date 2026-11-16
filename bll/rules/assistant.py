@@ -29,6 +29,7 @@ import json
 import re
 import unicodedata
 
+from bll import naming
 from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, RULE_KIND, STAGE_ZH, Page, slugify, validate_keys
 from bll.rules import program
 
@@ -125,6 +126,10 @@ def with_base_scope(args: dict, base=None) -> dict:
             out[key] = norm_layout(out.get(key))
         else:
             out[key] = _code_of(out.get(key), table)
+    if (str(out.get("enforce") or "") == "program" and str(out.get("type") or "") == naming.TYPE_CODE
+            and str(out.get("feature") or "") not in ("format", "any")):
+        # 起名的规则（2026-11-14）只在转出单据那一刻用（挑的现场是转格式）：「用在哪」写成对话的照样认不上，钉成转格式
+        out["feature"] = "format"
     return out
 
 
@@ -171,6 +176,14 @@ def catalog() -> dict:
             "value": "本厂的写法：天数那几格填一个数（如 3）；付款方式填一句，最多 30 个字（如 发货前付清全款）",
             "管什么": "原件没写这一格时，缺漏确认窗里预填这个（人可以改）；大合同（Word）上才有这几格",
         },
+        "params（file_name）": {
+            "pattern": ("转出来的单据起什么文件名（不带 .xlsx），由这几块拼成，别的字照写（最多 20 个）："
+                        + "".join(f"〈{k}〉（{zh}）" for k, zh in naming.PIECES.items())
+                        + "；如 〈两位年月日〉〈客户〉 写成 261031某某玻璃有限公司，〈两位年月日〉〈客户〉-〈项目〉 写成 261031某某玻璃有限公司-某某工程"),
+            "管什么": ("转出来的合同、订单、对账单、订货明细起什么文件名；管哪几种看 layout（contract / order / statement / detail，"
+                    "几种用逗号接，都管填 forms 或 any），feature 填 format。认不出的那一块不写、紧挨在它前面的字跟着不写；"
+                    "同名的已经有了程序接「_2」。只管文件名，单据里的内容管不了"),
+        },
         # 2026-11-14 加的两种（`program_more`）
         "params（config_word）": {
             "find": "产品名称里原件的写法，最多 8 个字、不带数字（如 C、黑色铝条）",
@@ -182,7 +195,8 @@ def catalog() -> dict:
             "how": "none（加工要求不编号，模型编了的程序去掉）/ number（按「1、2、3」编号）",
             "管什么": "加工要求那一栏编不编号；管哪几种单据看 layout（contract / order…）",
         },
-        "只管哪几种单据": "合同、不附明细的合同、订单（有加工要求那一栏的）；layout 填 contract / order / forms",
+        "只管哪几种单据": ("when_missing：合同、不附明细的合同、订单（有加工要求那一栏的），layout 填 contract / order / forms；"
+                     "file_name：看 layout 管哪几种单据"),
         "只管什么": ("加工要求那一栏里的一项工序（磨边、钢化标、中空、结构胶、膜面……）：原件的加工要求里没写这一项时，"
                    "往那一栏补一行或在缺漏确认窗里问。金额、单价、数量、面积、合计、定金、需方、订单号、日期、交期这些格子"
                    "它管不了"),

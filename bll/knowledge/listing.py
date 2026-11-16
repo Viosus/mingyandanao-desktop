@@ -34,10 +34,15 @@ def status_choices() -> list[tuple[str, str]]:
 def feature_choices(rules: bool) -> list[tuple[str, str]]:
     """「用在哪」筛子的几项 (键, 中文)，不含「全部功能」：「都适用」不单列；「收件核对」只在「AI 规矩」页签
     （收件规则只能是规矩）；「报价」只在「公司知识」页签（规则不许标报价，2026-10-22）。"""
+    from bll import naming
     from bll.knowledge.model import FEATURE_ZH, INBOX_FEATURE, QUOTE_FEATURE
 
-    return [(k, zh) for k, zh in FEATURE_ZH.items()
-            if k != "any" and (rules or k != INBOX_FEATURE) and not (rules and k == QUOTE_FEATURE)]
+    out = [(k, zh) for k, zh in FEATURE_ZH.items()
+           if k != "any" and (rules or k != INBOX_FEATURE) and not (rules and k == QUOTE_FEATURE)]
+    if rules:
+        # 「文件起名」（2026-11-14 用户「关于各种文件起名的规则可以单开一类」）：只在「AI 规矩」页签，选它只列起名的规则
+        out.append((naming.FILTER_KEY, naming.CATEGORY_ZH))
+    return out
 
 
 #: 「标签」那一列的名字（2026-11-08，只在「公司知识」「行业通识」两个页签）
@@ -68,13 +73,17 @@ def belongs(page, rules: bool, *, industry: bool = False) -> bool:
 def feature_hit(page, feature: str) -> bool:
     """按「用在哪」筛（2026-10-04）：「全部功能」都列；「收件核对」**只列收件规则**（严格相等：被老版编辑器强转成「都适用」的
     也认正文首行）；选别的功能时**不列收件规则**，其余照旧「等于所选或都适用」。"""
+    from bll import naming
     from bll.knowledge.model import INBOX_FEATURE, is_inbox_page
 
     if not feature:
         return True
     if feature == INBOX_FEATURE:
         return is_inbox_page(page)
-    return not is_inbox_page(page) and page.feature in (feature, "any")
+    if feature == naming.FILTER_KEY:
+        # 「文件起名」（2026-11-14）：只列起名的规则；选别的功能时不列它们（同收件规则，单开一类）
+        return naming.is_naming_rule(page)
+    return not is_inbox_page(page) and not naming.is_naming_rule(page) and page.feature in (feature, "any")
 
 
 def keyword_hit(page, keyword: str, tags=()) -> bool:
@@ -139,9 +148,13 @@ def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = 
         return [str(v) for v in (page.db_id if page.db_id is not None else "",
                                  STATUS_ZH.get(page.status, page.status), SOURCE_ZH.get(page.source, page.source),
                                  page.updated_by if page.db_id is not None else "", tags_text(tags), page.title)]
+    from bll import naming
+
     inbox = is_inbox_rule(page)
+    # 起名的规则「适用」那一格写「文件起名」（2026-11-14，单开一类；存的是转格式）
+    feature_zh = naming.CATEGORY_ZH if naming.is_naming_rule(page) else FEATURE_ZH.get(page.feature, page.feature)
     values = [page.db_id if page.db_id is not None else "",
-              FEATURE_ZH.get(page.feature, page.feature), layout_zh(page.layout),
+              feature_zh, layout_zh(page.layout),
               STAGE_ZH.get(page.stage, page.stage)]
     if not rules:
         values += [page.customer, kind_zh(page)]

@@ -250,7 +250,7 @@ def test_landing_a_planned_document_really_reaches_the_right_click(page, monkeyp
     path, said, ok = page._render_planned(plan, "")                              # noqa: SLF001
     assert ok and path == str(out)
     page._add_product(path, "Excel（订单）", doc_kind="converted")               # noqa: SLF001
-    row = page._product_rows[-1]                                                  # noqa: SLF001
+    row = page._product_rows[0]                                                  # noqa: SLF001
     assert row["erp"]["layout"] == "order"
     assert row["erp"]["data"]["customer"] == "人补的客户"
     assert row["erp"]["values"]["salesman"] == "李经理"
@@ -262,4 +262,4 @@ def test_landing_a_planned_document_really_reaches_the_right_click(page, monkeyp
         assert acts[0].isEnabled()
     # 只认这一次落的那一份：别的路径摆进来不带 erp
     page._add_product(str(tmp_path / "别的.pdf"), "PDF")                          # noqa: SLF001
-    assert page._product_rows[-1]["erp"] is None                                  # noqa: SLF001
+    assert page._product_rows[0]["erp"] is None                                  # noqa: SLF001

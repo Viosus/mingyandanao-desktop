@@ -100,7 +100,11 @@ interface QueueJob {
   stopping: boolean
 }
 
-interface Product { id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean }
+interface Product {
+  id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean
+  /** 2026-11-14：完整时间（悬停）、折掉几份共同开头的名字（那一格摆它）、是不是最新那一批（加粗）；`name` 照旧是真文件名 */
+  when?: string; shown?: string; newest?: boolean
+}
 
 interface Ctx { order_id: number | null; line: string; who: string; said?: string }
 
@@ -156,7 +160,10 @@ const pageTitle = computed(() => session.shell?.pages?.format || meta.value?.pag
 const running = computed(() => jobs.value.find((j) => j.state === 'running') || null)
 /** 在转的那一条正在停（同电脑版 `_stop_job`：键写「正在停…」、灰着，转完收起） */
 const stopping = computed(() => !!running.value && (running.value.stopping || stopAsked.value === running.value.seq))
-const productRows = computed(() => products.value.map((p) => ({ id: p.id, values: [p.time, p.label, p.name] })))
+/** 「转出来的文件」（2026-11-14，摆法只在服务端 `format_text`）：最新的一批在最上面、加粗；时间只写时分秒、文件名折掉几份共同的开头，
+ *  完整时间与真文件名在悬停 */
+const productRows = computed(() => products.value.map((p) => ({
+  id: p.id, values: [p.time, p.label, p.shown || p.name], tips: [p.when || p.time, p.label, p.name], strong: !!p.newest })))
 /** 第二个框里选中那一条在下拉里的值：空串那几条（不指定 / 图纸清单 / 原样纯文字、灰着的版式）各占一个占位值 */
 const optionValue = computed(() => {
   const opts = st.value?.options ?? []
@@ -1064,7 +1071,8 @@ function askable(): boolean {
 
 /** 选中那几行的字（复制整行：一行一行、格与格之间一个制表符，同电脑版 table_menu） */
 function productRowsText(ids: string[]): string {
-  const by = new Map(productRows.value.map((r) => [r.id, r.values.join('\t')]))
+  // 复制的是真文件名与完整时间，不是那一格折过的样子（2026-11-14）
+  const by = new Map(products.value.map((p) => [p.id, [p.when || p.time, p.label, p.name].join('\t')]))
   return ids.map((x) => by.get(x) ?? '').filter(Boolean).join('\n')
 }
 

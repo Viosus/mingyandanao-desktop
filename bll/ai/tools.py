@@ -1541,8 +1541,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "enforce": {"type": "string",
                              "description": "prompt（缺省，发给 AI 照做）/ program（程序执行：原件的加工要求里没写某一项工序时"
                                             "补本厂写法或问一句，不发给 AI；钱、数量、日期、抬头这些格子管不了；"
+                                            "转出来的单据起什么文件名也是程序执行（type=file_name）；"
                                             "参数先用 skill_check 问清并校验）"},
-                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度、胶片颜色或玻璃颜色）/ field_default（大合同上定金几天内付、付款方式、生产工期原件没写时预填）/ config_word（产品名称里某一种写法换成本厂的写法，参数 find / replace / where）/ req_numbering（加工要求编不编号，参数 how）"},
+                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度、胶片颜色或玻璃颜色）/ field_default（大合同上定金几天内付、付款方式、生产工期原件没写时预填）/ file_name（转出来的单据起什么文件名，参数 pattern）/ config_word（产品名称里某一种写法换成本厂的写法，参数 find / replace / where）/ req_numbering（加工要求编不编号，参数 how）"},
                  "params": {"type": "object",
                             "description": "enforce=program 时的参数：name / detect / value / mode / when（/ n），"
                                            "格式见 skill_check 交回的类型目录"},

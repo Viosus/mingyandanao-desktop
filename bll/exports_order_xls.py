@@ -220,7 +220,8 @@ def render_order_sheet(data: dict, values: dict, *,
     if out_path is None:
         # 缺省产物名：日期 + 客户 + 项目 + 「订单」（`exports.doc_file_name`，2026-11-05 规则「输出文件命名规则」写进程序）
         out_path = _exports.doc_file_name("订单", sheet.text_of(data.get("customer")),
-                                          sheet.text_of(data.get("project_name")))
+                                          sheet.text_of(data.get("project_name")),
+                                          order_no=sheet.text_of(data.get("contract_no")))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))

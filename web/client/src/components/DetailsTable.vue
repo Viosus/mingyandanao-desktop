@@ -7,7 +7,8 @@
      - Ctrl+A 全选（页面交 `@selectall` 才认，选中由页面管）；
      - Ctrl+C（`copyKeys`，缺省开）：选中一行复制键盘停着的那一格、几行复制整行（格间制表符、每行一行），那一句结果交给页面
        （`copied`）；资源页文件那一张交给页面自己复制（连文件一起），关掉它；
-     - 一行可以带悬停：`tips[i]` = 第 i 格的悬停、`tip` = 整行的悬停（收件那一句），都没有就是那一格的全文（都是数据）。 -->
+     - 一行可以带悬停：`tips[i]` = 第 i 格的悬停、`tip` = 整行的悬停（收件那一句），都没有就是那一格的全文（都是数据）；
+     - `strong` = 这一行加粗（2026-11-14，整理页「转出来的文件」最新那一批）。 -->
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import { copyCell, copyText } from '../composables/copy'
@@ -20,6 +21,8 @@ interface DetailsRow {
   tip?: string
   /** 第 i 格的悬停（数据），压过整行那一句 */
   tips?: string[]
+  /** 这一行加粗（界面元素，不写字：整理页「转出来的文件」最新那一批，2026-11-14） */
+  strong?: boolean
 }
 
 const props = withDefaults(defineProps<{
@@ -200,7 +203,7 @@ function onKey(ev: KeyboardEvent) {
         <tr
           v-for="row in rows"
           :key="row.id"
-          :class="{ on: selected.includes(row.id), cur: cursor === row.id }"
+          :class="{ on: selected.includes(row.id), cur: cursor === row.id, strong: !!row.strong }"
           :data-card-key="row.id"
           :draggable="dragOut"
           @dragstart="(ev: DragEvent) => emit('dragout', ev, row.id)"
@@ -266,6 +269,10 @@ tbody tr:hover {
 
 tbody tr.on {
   background: var(--table-sel);
+}
+
+tbody tr.strong td {
+  font-weight: 600;
 }
 
 /* 键盘停着的那一行（表有焦点时才画，同电脑版表格的当前行虚框） */

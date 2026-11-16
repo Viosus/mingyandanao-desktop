@@ -157,7 +157,7 @@ def test_each_dxf_exit_runs_off_the_gui_thread(threaded, monkeypatch, tmp_path, 
         assert call[0]["src"] == str(src), "交给出口的是原件，不是转正的副本"
     if exit_name in ("underlay", "sketch"):
         assert pngs and pngs[0] != threading.get_ident(), "落 PNG 那一步也在线程里"
-    row = page._product_rows[-1]                                     # noqa: SLF001
+    row = page._product_rows[0]                                     # noqa: SLF001
     assert row["doc_kind"] == "export" and row["src_path"] == str(rec[exit_name].out)
     assert page._products.item(page._products.rowCount() - 1, 1).text() == label  # noqa: SLF001
     assert page._hint.text().startswith(rec[exit_name].said)         # noqa: SLF001
@@ -217,7 +217,7 @@ def test_the_confirming_scaled_click_does_not_look_for_the_scale_again(threaded,
     _wait(page)
     assert len(calls) == 1, "第二下用第一下找到的那个数，不再找一遍"
     assert len(rec["pdf"].calls) == 1 and rec["pdf"].calls[0]["mm_per_pt"] == 1.763889
-    assert page._product_rows[-1]["doc_kind"] == "export"           # noqa: SLF001
+    assert page._product_rows[0]["doc_kind"] == "export"           # noqa: SLF001
 
     # 文件被改过（大小变了）：回显作废，重新找、重新回显，不按旧的数出图
     page._export_pdf_dxf_scaled()                                    # noqa: SLF001

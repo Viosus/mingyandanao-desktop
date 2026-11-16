@@ -854,20 +854,25 @@ def _eval_one(expr: str, value_of, depth: int):
 
 # ================================================================ 存进本单
 
-def save_into_order(conn, order_id: int, path, *, name: str, progress=None) -> tuple[bool, str]:
+def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layout: str = "") -> tuple[bool, str]:
     """把现在这一份预览存成这一单的一份文件（落导出目录、登记 `converted`、上云；同收件箱合同草稿「存进本单」）。
-    回 (成没成, 那一句结果)。"""
+    回 (成没成, 那一句结果)。`layout` 给了、「AI 规矩」里有管这一种单据的「文件起名」规则（2026-11-14，`bll/naming.py`）
+    就照它起名（客户、项目、订单号取这一单的）；没有照原来的名字（`name` + 时间）。"""
     import shutil
 
-    from bll import clock
+    from bll import clock, naming
     from bll.exports import export_root, fresh_path
     from bll.store import stores
 
     src = Path(str(path or ""))
     if not src.is_file():
         return False, SAVE_FAILED.format(why="这一份预览已经不在了。")
-    safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in str(name or "")).strip() or f"单{int(order_id)}"
-    dest = fresh_path(Path(export_root()) / f"{safe}_{clock.stamp()}.xlsx")
+    stem = naming.saved_stem(layout, conn=conn, order_id=order_id) if layout else None
+    if stem:
+        dest = fresh_path(Path(export_root()) / f"{stem}.xlsx")
+    else:
+        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in str(name or "")).strip() or f"单{int(order_id)}"
+        dest = fresh_path(Path(export_root()) / f"{safe}_{clock.stamp()}.xlsx")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)

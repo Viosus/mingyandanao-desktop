@@ -231,10 +231,12 @@ def _rule_rank(page: Page) -> int:
 
 #: 规则归哪一组（`rule_group`）。顺序就是格式页「转换规则」小窗里摆的顺序（2026-10-05）。
 #: `scoped` = 写了阶段或单据种类的（对话、核对那几条路才有），转格式碰不到这一组。
-RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer", "program")
+#: 「文件起名」（`naming`，2026-11-14 用户「关于各种文件起名的规则可以单开一类」）：程序执行的规则里起名的那一类
+#: （`bll/naming.py`），单列一组排在最后
+RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer", "program", "naming")
 #: 2026-10-15：「程序执行」原先写「程序执行（不发给模型）」，括号里那半句是说明，删了（铁律 12 延伸）
 RULE_GROUP_ZH = {"any": "通用", "forms": "各种单据", "layout": "这一种版式", "scoped": "按阶段或单据",
-                 "drawing": "图纸", "customer": "客户专用", "program": "程序执行"}
+                 "drawing": "图纸", "customer": "客户专用", "program": "程序执行", "naming": "文件起名"}
 
 
 def rule_group(page) -> str:
@@ -351,12 +353,17 @@ def _rule_lines(pages: list[Page], ctx: Context, owner: str, probe: str,
     return lines
 
 
+def program_pages_for(pages: list[Page], ctx: Context, owner: str) -> list[Page]:
+    """这一次该由程序执行的规则那几页：已确认、键对得上（同 `_keys_ok`），照交进来的先后。
+    起名（`bll/naming.py`，2026-11-14）要看页上的归属与版式定先后，所以交页；别的调用方用 `program_rules_for`。"""
+    return [page for page in pages or []
+            if is_program(page) and page.status == "confirmed" and _keys_ok(page, ctx, owner)]
+
+
 def program_rules_for(pages: list[Page], ctx: Context, owner: str) -> list[tuple[str, str, dict]]:
     """这一次该由程序执行的规则：已确认、键对得上（同 `_keys_ok`）的程序规则 → [(编号, 类型, 参数)]。"""
     out = []
-    for page in pages or []:
-        if not is_program(page) or page.status != "confirmed" or not _keys_ok(page, ctx, owner):
-            continue
+    for page in program_pages_for(pages, ctx, owner):
         extra = page.extra or {}
         params = extra.get("params") if isinstance(extra.get("params"), dict) else {}
         out.append((page.id, str(extra.get("type_code") or ""), dict(params)))
@@ -399,7 +406,11 @@ def rules_for(ctx: Context, pages: list[Page] | None = None, *, conn=None,
     lines = _rule_lines(list(pages), ctx, owner, probe, folded_customers)
     # 程序执行的规则（2026-10-09）：键对得上的也列出来（组 `program`，排在最后），不进提示词；
     # `executes` 判据同 `program_rules_for`（已确认、键对得上）
-    lines += [RuleLine(page=page, group="program", carried=False, index=i, executes=page.status == "confirmed")
+    # 起名的规则（2026-11-14，`bll/naming.py`）是程序执行的规则里单列的一类：组 `naming`
+    from bll.naming import is_naming_rule
+
+    lines += [RuleLine(page=page, group="naming" if is_naming_rule(page) else "program", carried=False, index=i,
+                       executes=page.status == "confirmed")
               for i, page in enumerate(pages) if is_program(page) and _keys_ok(page, ctx, owner)]
     return lines
 

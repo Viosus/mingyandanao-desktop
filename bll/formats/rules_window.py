@@ -54,9 +54,10 @@ def group_said(line) -> str:
     from bll.knowledge.model import layout_zh
 
     page = line.page
-    if line.group == "program":
-        # 程序执行的规则（2026-10-09）：不发给模型，「带不带」说的是这一次程序照不照它做
-        said = RULE_GROUP_ZH["program"]
+    if line.group in ("program", "naming"):
+        # 程序执行的规则（2026-10-09）：不发给模型，「带不带」说的是这一次程序照不照它做；
+        # 起名的那一类（2026-11-14）单列「文件起名」
+        said = RULE_GROUP_ZH[line.group]
         if page.status == "confirmed" and not line.executes:
             said += "（被你关掉了，这一次不做）"
         return said

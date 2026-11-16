@@ -338,11 +338,11 @@ def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("text"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
     wait_workers(page)
-    assert page._product_rows and page._product_rows[-1]["src_path"].endswith(".txt")   # noqa: SLF001
+    assert page._product_rows and page._product_rows[0]["src_path"].endswith(".txt")   # noqa: SLF001
     page._fmt_combo.setCurrentIndex(page._fmt_combo.findData("xlsx"))          # noqa: SLF001
     page._on_confirm()                                                            # noqa: SLF001
     wait_workers(page)
-    assert page._product_rows[-1]["src_path"].endswith(".xlsx")                  # noqa: SLF001
+    assert page._product_rows[0]["src_path"].endswith(".xlsx")                  # noqa: SLF001
     assert page._export_worker is None                                            # noqa: SLF001
     assert "1 行" in page._hint.text()                                            # noqa: SLF001
 

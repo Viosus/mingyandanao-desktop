@@ -285,8 +285,16 @@ def draft_save(oid: int, body: SaveBody, request: Request, user: WebUser = Depen
             return {"ok": False, "said": STALE_DRAFT}
         no = order_no_of(conn, int(oid)) or f"单{int(oid)}"
         who = order_said_of(conn, int(oid))
-        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{int(oid)}"
-        dest = Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
+        # 「AI 规矩」里有管合同的「文件起名」规则（2026-11-14，`bll/naming.py`）就照它起，客户与项目取这一单的；没有照原来的名字
+        from bll import naming
+        from bll.exports import fresh_path
+
+        stem = naming.saved_stem("contract", conn=conn, order_id=int(oid))
+        if stem:
+            dest = fresh_path(Path(export_root()) / f"{stem}.xlsx")
+        else:
+            safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{int(oid)}"
+            dest = Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, dest)

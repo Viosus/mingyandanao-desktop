@@ -474,7 +474,9 @@ def test_the_page_saves_picked_products_into_the_chosen_folder(page, tmp_path, m
     other = _txt(tmp_path / "另一份.xlsx", "另一份")
     page._add_product(str(made), "Excel", doc_kind="converted")   # noqa: SLF001
     page._add_product(str(other), "Excel", doc_kind="converted")  # noqa: SLF001
-    page._products.selectRow(0)                                 # noqa: SLF001
+    # 最新的排最上面（2026-11-14）：照路径找 made 那一行
+    page._products.selectRow(next(i for i in range(page._products.rowCount())   # noqa: SLF001
+                                  if page._products.path_of(i) == str(made)))   # noqa: SLF001
     monkeypatch.setattr(page, "_ask_folder", lambda orders, current, can_new: ("picked", oid))
     said = page._on_products_to_folder()                        # noqa: SLF001
     assert said.startswith("1 份已存进") and said == page._hint.text()   # noqa: SLF001

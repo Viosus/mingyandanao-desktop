@@ -152,7 +152,8 @@ def test_a_second_confirm_while_converting_is_queued_not_refused(monkeypatch, tm
     assert [c["fmt"] for c in calls] == ["txt", "xlsx"], "前一条转完自动接着转下一条"
     assert all(c["thread"] != threading.get_ident() for c in calls)
     assert len(page._product_rows) == 2                              # noqa: SLF001
-    assert [r["job"] for r in page._product_rows] == [jobs[0].seq, jobs[1].seq]   # noqa: SLF001
+    # 最新的排最上面（2026-11-14「输出一多，用户就不知道哪个文件是最新的」）
+    assert [r["job"] for r in page._product_rows] == [jobs[1].seq, jobs[0].seq]   # noqa: SLF001
 
 
 def test_the_queued_job_converts_what_was_in_the_box_when_it_was_queued(monkeypatch, tmp_path):
@@ -263,7 +264,7 @@ def test_jobs_that_skip_the_model_have_two_steps(monkeypatch, tmp_path):
     job = page._jobs[0]                                              # noqa: SLF001
     assert job.kind == "dxf" and job.steps == ("读原件", "出文件")
     assert job.state == fq.DONE and job.marks() == [("读原件", "done"), ("出文件", "done")]
-    assert page._product_rows[-1]["job"] == job.seq                 # noqa: SLF001
+    assert page._product_rows[0]["job"] == job.seq                 # noqa: SLF001
     assert fq.steps_for("plan") == fq.MODEL_STEPS
     assert fq.steps_for("sheet") == fq.steps_for("table") == fq.PLAIN_STEPS
 
@@ -346,7 +347,7 @@ def test_a_queued_contract_with_gaps_waits_and_the_rest_carry_on(monkeypatch, tm
     page._on_queue_clicked(contract.seq)                             # noqa: SLF001
     assert _FakeMissing.made == [("加工承揽合同", 2)]
     assert contract.state == fq.DONE and contract.products == [str(rendered[0])]
-    assert page._product_rows[-1]["job"] == contract.seq             # noqa: SLF001
+    assert page._product_rows[0]["job"] == contract.seq             # noqa: SLF001
     assert page.unsaved_reason() == ""
 
 

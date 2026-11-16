@@ -77,6 +77,8 @@ class Product:
     sources: list = field(default_factory=list)
     notes: str = ""
     erp: dict | None = None
+    #: 哪一批（2026-11-14）：同一条任务落出来的几份同一批（编号对照图跟着它那一份），排「转出来的文件」用
+    batch: str = ""
 
     def public(self) -> dict:
         from bll import erp_entry
@@ -365,25 +367,46 @@ class FormatSession:
             return out
 
     def products_payload(self) -> list:
+        """「转出来的文件」那张表（2026-11-14，同电脑版 `format_activity._refresh_product_cells`，摆法只在 `format_text`）：
+        最新的一批排最上面（同一条任务落出来的几份挨着、照落出来的先后），`newest` = 最新那一批（页面上加粗）；
+        `time` 只写时分秒、`when` 是完整时间（悬停）；`shown` 是折掉几份共同开头的名字，`name` 照旧是真文件名。"""
+        from bll import clock
+        from bll.widgets import format_text as ft
+
         with self.lock:
-            return [p.public() for p in self.products]
+            prods = list(self.products)
+        batches = [p.batch for p in prods]
+        order = ft.product_order(batches)
+        ranked = [prods[i] for i in order]
+        shown = ft.product_shown_names([p.name for p in ranked])
+        today = clock.today_str()
+        newest = ranked[0].batch if ranked else None
+        out = []
+        for p, label in zip(ranked, shown):
+            got = p.public()
+            got.update({"time": ft.product_time(p.time, today), "when": p.time, "shown": label,
+                        "newest": p.batch == newest})
+            out.append(got)
+        return out
 
     def product(self, pid: str) -> Product | None:
         with self.lock:
             return next((p for p in self.products if p.id == str(pid)), None)
 
-    def add_product(self, user, path: str, label: str, *, doc_kind: str, job=None, erp=None) -> None:
-        """记一份转出来的文件（只记真转成了的）；编号对照图那一份跟着摆一行（同电脑版 `_add_product`）。"""
+    def add_product(self, user, path: str, label: str, *, doc_kind: str, job=None, erp=None, _batch: str = "") -> None:
+        """记一份转出来的文件（只记真转成了的）；编号对照图那一份跟着摆一行（同电脑版 `_add_product`）。
+        `batch`（2026-11-14）：同一条任务落出来的几份一批；不是从队里落进来的一次一批，编号对照图跟着它那一份走。"""
         if not path or not Path(path).is_file():
             return
         from bll import clock
         from web.server import staging
 
         token = staging.adopt(user, Path(path))
+        batch = _batch or (f"job:{job.seq}" if job is not None else f"loose:{token}")
         prod = Product(id=token, path=str(path), name=Path(path).name, label=label, doc_kind=doc_kind,
                        time=clock.now_str(), job=job.seq if job is not None else None,
                        sources=list(job.sources) if job is not None else [],
-                       notes=job.notes if job is not None else "", erp=erp)
+                       notes=job.notes if job is not None else "", erp=erp, batch=batch)
         with self.lock:
             self.products.append(prod)
             while len(self.products) > KEEP_PRODUCTS:
@@ -392,7 +415,7 @@ class FormatSession:
 
         extra = companion_of(path)
         if extra:
-            self.add_product(user, extra, "PDF（编号对照图）", doc_kind=BUBBLES_KIND, job=job)
+            self.add_product(user, extra, "PDF（编号对照图）", doc_kind=BUBBLES_KIND, job=job, _batch=batch)
 
 
 _LOCK = threading.Lock()

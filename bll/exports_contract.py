@@ -679,7 +679,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     if out_path is None:
         # 缺省产物名：日期 + 客户 + 项目 + 「合同」（`exports.doc_file_name`，2026-11-05）
         out_path = _exports.doc_file_name("合同", data.get("customer") or "", data.get("project_name") or "",
-                                          suffix=".docx")
+                                          suffix=".docx", order_no=data.get("contract_no") or "")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     _wipe_doc_properties(doc)

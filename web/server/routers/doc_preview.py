@@ -228,7 +228,7 @@ def save_preview(oid: int, body: BuildBody, request: Request, user: WebUser = De
 
         conn = db.connect()
         try:
-            ok, said = dp.save_into_order(conn, int(oid), path, name=name, progress=progress)
+            ok, said = dp.save_into_order(conn, int(oid), path, name=name, progress=progress, layout=layout)
         finally:
             conn.close()
         if ok:

@@ -38,7 +38,12 @@ from dataclasses import dataclass, field
 #: 「付款方式」写「发货前付清全款」——用户拍板「当本厂缺省预填」，人改了照人填的；不弹窗的那条路照它填）。
 #: 管哪几格由开发者写死（`FIELD_DEFAULTS`）；执行在 `any_export._plan_asks`（`field_defaults` 把参数交过去）。
 #: 1.9.0 及以前的程序不认这一类型：`apply` 只执行 when_missing、`config_defaults` 只认 config_default，照旧跳过
-TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时", "field_default": "合同上的格子没写时"}
+#: `file_name`（2026-11-14 用户：「现在合同的输出名字需要跟着锦绣前程的标准走，关于各种文件起名的规则可以单开一类」）：
+#: 转出来的单据起什么文件名（参数 `pattern`，几块与校验只在 `bll/naming.py`）；管哪几种单据看这一条的「版式」，执行在
+#: `naming.rule_pattern`（`exports.doc_file_name` 那几个出口都问它）。「AI 规矩」页签「用在哪」写「文件起名」、单列一类
+#: （`listing.feature_hit`）。1.14.0 及以前的程序不认这一类型：页签上写「认不出这一种程序规则」，`apply` 照旧跳过，起名照老样子
+TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时", "field_default": "合同上的格子没写时",
+         "file_name": "输出文件的名字"}
 
 #: 「合同上的格子没写时」管哪几格：模板上的键 → (名字, 值的样子：days = 一到三位的天数，text = 三十个字以内的一句)
 FIELD_DEFAULTS = {
@@ -127,6 +132,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         return _validate_config_default(p)
     if type_code == "field_default":
         return _validate_field_default(p)
+    if type_code == "file_name":
+        from bll import naming
+
+        return naming.problems(p.get("pattern"))
     bad: list[str] = []
     name = str(p.get("name") or "").strip()
     if not name or len(name) > 12:
@@ -225,6 +234,13 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     p = params or {}
     if type_code in _more.TYPES:
         return _more.render(type_code, p)
+    if type_code == "file_name":
+        from bll import naming
+
+        pattern = str(p.get("pattern") or "").strip()
+        return (f"文件名照「{pattern}」起",
+                f"转出来的单据，程序照「{pattern}」起文件名（例：{naming.example(pattern)}.xlsx）；"
+                "认不出的那一截不写，同名的已经有了就接「_2」。管哪几种单据看这一条的「版式」。")
     if type_code == "field_default":
         zh = FIELD_DEFAULTS.get(str(p.get("field") or "").strip(), (str(p.get("field") or ""), ""))[0]
         value = str(p.get("value") or "").strip()
@@ -280,6 +296,8 @@ def summary(type_code: str, params: dict) -> str:
     if type_code == "field_default":
         zh = FIELD_DEFAULTS.get(str(p.get("field") or "").strip(), (str(p.get("field") or ""), ""))[0]
         return f"合同上的格子 {zh}｜原件没写时预填「{str(p.get('value') or '').strip()}」"
+    if type_code == "file_name":
+        return f"文件名 {str(p.get('pattern') or '').strip()}"
     words = "、".join(str(w).strip() for w in p.get("detect") or [] if str(w).strip())
     value = str(p.get("value") or "").strip()
     mode = str(p.get("mode") or "")

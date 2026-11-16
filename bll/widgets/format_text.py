@@ -18,6 +18,96 @@ SAVE_MATERIAL = "存为本单料单"
 RULES = "转换规则"
 PRODUCTS = "转出来的文件"
 PRODUCT_COLUMNS = ("时间", "格式", "文件名")
+
+# ---------------------------------------------------------------- 「转出来的文件」那一栏怎么摆（2026-11-14）
+# 用户：「现在整理功能的输出一多，用户就不知道哪个文件是最新的，而输出的时候文件名字往往显示不全，文件的前几个字又同质化严重」。
+# 三件，两边（电脑版 `format_activity._add_product`、网页版 `format_work.products_payload`）同一份：
+# - 最新的排最上面（一次转换落出来的几份——单据 + 编号对照图——挨在一起、照落出来的先后），最新那一批加粗（界面元素，不写字）；
+# - 「时间」那一格只写时分秒（原先「2026-11-14 10:23:45」十九个字把文件名挤得只剩几个字），不是今天的写「月-日 时:分」，全文在悬停；
+# - 几份的开头一模一样（日期 + 同一家客户）时「文件名」那一格把共同的开头折成「…」、摆不一样的那一截（`product_shown_names`），
+#   全名在悬停（数据）；拖出去、打开、复制、存进本单照旧是真文件名。
+
+#: 折掉共同的开头时这一份至少还留几个字（不然只剩「_2.xlsx」，看不出是什么）
+SHOWN_KEEP = 8
+#: 共同的开头至少这么长才折（短的折了反倒看不懂）
+SHOWN_MIN_FOLD = 6
+FOLD_MARK = "…"
+#: 名字里当分隔的字（折到它们的边上）
+_SEPS = set(" _-.、，,·（）()[]【】")
+
+
+def product_time(when, today: str = "") -> str:
+    """「时间」那一格：`when` 是「YYYY-MM-DD HH:MM:SS」（`clock.now_str()`）；今天（`today`，「YYYY-MM-DD」）的只写
+    「时:分:秒」，别的写「月-日 时:分」；认不出照原样。"""
+    text = str(when or "").strip()
+    day, _sep, hms = text.partition(" ")
+    if len(day) != 10 or len(hms) < 5:
+        return text
+    if today and day == today:
+        return hms
+    return f"{day[5:]} {hms[:5]}"
+
+
+def _char_kind(ch: str) -> str:
+    if ch in _SEPS:
+        return "s"
+    if ch.isascii() and ch.isalnum():
+        return "a"
+    return "c"
+
+
+def _boundaries(stem: str) -> list[int]:
+    """能折到的位置：开头、字的种类换了的地方（数字字母 / 汉字 / 分隔）。"""
+    out = [0]
+    for i in range(1, len(stem)):
+        if _char_kind(stem[i - 1]) != _char_kind(stem[i]):
+            out.append(i)
+    return out
+
+
+def _split_ext(name: str) -> tuple[str, str]:
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext) > 5 or not ext.isalnum():
+        return name, ""
+    return stem, f".{ext}"
+
+
+def product_shown_names(names) -> list[str]:
+    """「文件名」那一格摆什么：几份文件名开头一模一样时（「261114某某玻璃有限公司…」「20261114…」），共同的开头折成「…」，
+    折到一个词的边上，这一份至少还留 `SHOWN_KEEP` 个字；只有一份、开头不一样、能折掉的不到 `SHOWN_MIN_FOLD` 个字时照原名。
+    交回的与交进来的一一对应。只管摆，真文件名一个字不改（悬停照旧是全名）。"""
+    import os
+
+    names = [str(n or "") for n in names or []]
+    if len(names) < 2:
+        return list(names)
+    common = os.path.commonprefix(names)
+    if len(common) < SHOWN_MIN_FOLD:
+        return list(names)
+    out: list[str] = []
+    for name in names:
+        stem, ext = _split_ext(name)
+        limit = min(len(common), len(stem))
+        cuts = [b for b in _boundaries(stem) if b <= limit and len(stem) - b >= SHOWN_KEEP]
+        cut = max(cuts) if cuts else 0
+        out.append(name if cut < SHOWN_MIN_FOLD else f"{FOLD_MARK}{stem[cut:]}{ext}")
+    return out
+
+
+def product_order(batches) -> list[int]:
+    """几份转出来的文件怎么排：`batches` 是照落出来的先后、每一份是哪一批（一次转换落出来的几份同一批）；
+    交回下标的顺序——最新那一批在最上面，同一批里照落出来的先后。"""
+    batches = list(batches or [])
+    order: list[int] = []
+    seen: list = []
+    for b in reversed(batches):
+        if b not in seen:
+            seen.append(b)
+    for b in seen:
+        order += [i for i, x in enumerate(batches) if x == b]
+    return order
+
+
 SAVE_TO_ORDER = "存进本单（云文件夹）"
 
 #: 「要转的文件」那个框点一下弹的菜单

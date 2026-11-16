@@ -322,9 +322,17 @@ def _render(layout_key: str, data: dict, values: dict, *,
         missing.append(company_said)
 
     if out_path is None:
-        tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
-        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无订单号"
-        out_path = _exports.fresh_path(_exports.export_root() / f"对账单_{tag}_{no}_{clock.stamp()}.xlsx")
+        # 「AI 规矩」里有管对账单的「文件起名」规则（2026-11-14，`bll/naming.py`）就照它起；没有照原来的名字
+        from bll import naming
+
+        stem = naming.rule_stem("对账单", sheet.text_of(data.get("customer")), "",
+                                order_no=sheet.text_of(data.get("contract_no")))
+        if stem:
+            out_path = _exports.fresh_path(_exports.export_root() / f"{stem}.xlsx")
+        else:
+            tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
+            no = safe_part(sheet.text_of(data.get("contract_no"))) or "无订单号"
+            out_path = _exports.fresh_path(_exports.export_root() / f"对账单_{tag}_{no}_{clock.stamp()}.xlsx")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))

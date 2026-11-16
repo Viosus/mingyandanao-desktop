@@ -55,18 +55,18 @@ def export_root() -> Path:
     return out
 
 
-def doc_file_name(kind: str, customer, project, suffix: str = ".xlsx", fallback: str = "") -> Path:
-    """合同、订单、订货明细缺省的产物名（2026-11-05，一位员工个人的 AI 规则「输出文件命名规则」：「日期（年份+月份+日）+客户名称+
-    项目名称+订单/合同」——文件名是程序起的，写在规则里模型管不着，所以写进程序）。
-    `<导出目录>/<北京时间 yyyymmdd><客户><项目><合同 / 订单 / 订货明细><suffix>`；客户、项目没有就不写那一截，两样都没有时
-    中间写 `fallback`（来源文件名）；撞名接「_2」（`fresh_path`）。"""
-    from bll import clock
-    from bll.exports_order import safe_part
+def doc_file_name(kind: str, customer, project, suffix: str = ".xlsx", fallback: str = "", *,
+                  layout: str = "", order_no="") -> Path:
+    """合同、订单、订货明细缺省的产物名。
 
-    middle = safe_part(str(customer or ""), 40) + safe_part(str(project or ""), 40)
-    if not middle:
-        middle = safe_part(str(fallback or ""), 40)
-    return fresh_path(export_root() / f"{clock.today_str().replace('-', '')}{middle}{kind}{suffix}")
+    2026-11-14 起照「AI 规矩」里「文件起名」那一类的规则起（`bll/naming.py`，程序执行的规则 `file_name`；锦绣前程的合同是
+    「两位年月日 + 需方全称」）；这一种单据没有那类规则时照缺省的样子 `<北京时间 yyyymmdd><客户><项目><合同 / 订单 / 订货明细>`
+    （2026-11-05 写死的那一种，行为一字不变）。客户、项目没有就不写那一截，两样都没有时客户那一块写 `fallback`（来源文件名）；
+    撞名接「_2」（`fresh_path`）。`layout` 不给就照 `kind` 的叫法认是哪一种单据（`naming.KIND_LAYOUT`）。"""
+    from bll import naming
+
+    stem = naming.doc_stem(kind, customer, project, fallback=fallback, layout=layout, order_no=order_no)
+    return fresh_path(export_root() / f"{stem}{suffix}")
 
 
 def fresh_path(path: Path | str) -> Path:

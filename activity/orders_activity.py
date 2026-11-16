@@ -3885,7 +3885,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         def job(conn, report):
             from bll.inbox import doc_preview as dp
 
-            ok, said = dp.save_into_order(conn, oid, path, name=name,
+            ok, said = dp.save_into_order(conn, oid, path, name=name, layout=str(pv.layout or ""),
                                           progress=lambda sent, total: report(sent, total, Path(path).name))
             return ok, said, ok
 
@@ -3951,20 +3951,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         再登记进这一单（`converted`，同整理页「存进本单」）、上云——登记与上云在后台线程上。返回中文结果。"""
         import shutil
 
-        from bll import clock
-        from bll.exports import export_root
-
         oid = self._current_inbox_oid()
         if oid is None or not path or not Path(path).is_file():
             said = "这份草稿已经不在了。"
             self._hint.setText(said)
             return said
-        no = self._order_contract.get(oid, "") or f"单{oid}"
-        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{oid}"
-        dest = Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
         from bll.formats.contract_draft import edited_since_made
 
         plan = self._drafts.plan_for(oid, path)
+        dest = self._draft_dest(oid, plan)
         st = self._draft_state(oid) or {}
         if st.get("stale"):
             said = "这一单的原件变了，这份草稿没存。"
@@ -4023,6 +4018,26 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             except OSError as exc:
                 _log.warning("编号对照图没跟着带过去：%r", exc)
         return self._register_draft(oid, str(dest), path, extra=extra)
+
+    def _draft_dest(self, oid: int, plan) -> Path:
+        """合同草稿存进本单落在哪儿：「AI 规矩」里有管合同的「文件起名」规则（2026-11-14，`bll/naming.py`）就照它起——
+        需方、项目先取草稿上认出的，空着的照列着的那一行补（界面线程上不查库）；没有那类规则照原来的名字。撞名接「_2」。"""
+        from bll import clock, naming
+        from bll.exports import export_root, fresh_path
+
+        form = getattr(plan, "form", None)
+        data = getattr(form, "data", None) if form is not None else None
+        data = data if isinstance(data, dict) else {}
+        row = dict(self._row_of(self._order_rows_all, oid) or self._row_of(self._order_rows, oid) or {})
+        values = {"customer": str(data.get("customer") or getattr(plan, "customer", "") or row.get("customer") or ""),
+                  "project": str(data.get("project_name") or row.get("project_name") or ""),
+                  "order_no": self._order_no_of(oid)}
+        stem = naming.saved_stem(str(getattr(plan, "layout_key", "") or "contract"), values=values)
+        if stem:
+            return fresh_path(Path(export_root()) / f"{stem}.xlsx")
+        no = self._order_contract.get(oid, "") or f"单{oid}"
+        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{oid}"
+        return Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
 
     def _register_draft(self, oid: int, dest: str, draft_path: str, *, extra: str = "") -> str:
         from activity import upload_tasks
