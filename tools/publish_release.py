@@ -317,11 +317,10 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
     另一个变体的事实**以服务器上现挂的那份为准**（见 `_page_for_all_variants`），
     连不上才退回本机现算并明说。两条都拿不到就不出那张卡，绝不写猜来的哈希。
 
-    **2026-11-08 起要登录才能下**（安全评估：用户「担心网页上的下载包被解析」→「不考虑任何未登录的使用情况」）：
-    页面本身公开，安装包与备选文件由 nginx 在下载前问账号服务（`/api/auth/download-check`）。页上先是登录框，
-    登录成功 → `/api/auth/download-ticket` 换一张半小时的下载票（账号服务用 HttpOnly 的 cookie 种在 `/erpf/` 上，
-    页面脚本读不到）→ 马上注销那个登录会话 → 摆出下载卡片，之后照常点链接下载。半小时内再开这一页，
-    先用 HEAD 问一下第一个安装包，票还在就直接摆卡片。脚本内联、不引任何外部文件（页面里有口令框）。
+    **2026-11-17 起又不用登录了**（用户「下载页要账号密码登录，其实完全没必要」）：11-08 安全评估加的登录框、
+    下载票脚本整段拿掉，卡片直接摆出来，与手机版下载页（销售仓 `/sales/dist`）一样谁打开都能下。包里不放密钥
+    （打包剥说明文字、`verify_dist` 扫 key 形态）这一条照旧——判据一直是「拆开了也没用」，不是「拿不到」。
+    页面上没有脚本、没有表单，CSP 只放内联样式。
     """
     cards_html = "".join(_variant_card(version, v, info, now) for v, info in cards)
     return f"""<!DOCTYPE html>
@@ -329,7 +328,7 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <title>明言大脑电脑版 下载</title>
 <style>
@@ -358,31 +357,13 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
   code {{ font-family: Consolas, monospace; color: #e8edf4;
           background: #0e131d; padding: 1px 4px; border-radius: 2px; }}
   a {{ color: #53b2cf; }}
-  [hidden] {{ display: none !important; }}
-  form.card label {{ display: block; color: #8b95a5; font-size: 13px; margin: 12px 0 4px; }}
-  form.card input {{ width: 100%; box-sizing: border-box; padding: 9px 10px; font-size: 14px;
-                     background: #05070c; color: #e8edf4; border: 1px solid #1c2534; border-radius: 2px; }}
-  form.card button {{ width: 100%; border: 0; cursor: pointer; font-size: 14px; }}
-  form.card button:disabled {{ opacity: 0.6; cursor: default; }}
-  .msg {{ color: #f0a35a; font-size: 13px; min-height: 18px; margin-top: 4px; }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>明言大脑电脑版</h1>
   <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows 64 位）· 当前版本 {version}</div>
-  <form class="card" id="login" autocomplete="on">
-    <div class="ver">用公司账号登录后下载</div>
-    <label for="u">账号</label>
-    <input id="u" name="username" autocomplete="username" required>
-    <label for="p">密码</label>
-    <input id="p" name="password" type="password" autocomplete="current-password" required>
-    <button class="btn" type="submit">登录</button>
-    <div class="msg" id="msg"></div>
-  </form>
-  <div id="files" hidden>
-{cards_html}  </div>
-  <div class="note">
+{cards_html}  <div class="note">
     <b>不知道该下哪个</b><br>
     在键盘上按 <code>Win</code>+<code>R</code>，输入 <code>winver</code> 回车，
     弹出来的窗口第二行写着系统版本。写 Windows 10 或 11 的下第一个，
@@ -404,50 +385,6 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
     数据与本机配置全部保留。下载后可用清单里的 SHA-256 核对文件完整性。
   </div>
 </div>
-<script>
-(function () {{
-  var form = document.getElementById("login"), files = document.getElementById("files"),
-      msg = document.getElementById("msg"), btn = form.querySelector("button");
-  function show() {{ form.hidden = true; files.hidden = false; }}
-  function said(r, fallback) {{
-    return r.json().catch(function () {{ return {{}}; }}).then(function (d) {{
-      if (!r.ok) {{ throw new Error((d && d.detail) || (fallback + "（" + r.status + "）")); }}
-      return d;
-    }});
-  }}
-  var probe = files.querySelector("a.btn");
-  if (probe) {{
-    fetch(probe.getAttribute("href"), {{ method: "HEAD", credentials: "same-origin", cache: "no-store" }})
-      .then(function (r) {{ if (r.ok) {{ show(); }} }}).catch(function () {{}});
-  }}
-  form.addEventListener("submit", function (e) {{
-    e.preventDefault();
-    msg.textContent = "";
-    var u = form.username.value.trim(), p = form.password.value;
-    if (!u || !p) {{ msg.textContent = "账号与密码不能为空"; return; }}
-    btn.disabled = true;
-    fetch("/api/auth/login", {{ method: "POST", credentials: "same-origin",
-      headers: {{ "Content-Type": "application/json" }},
-      body: JSON.stringify({{ username: u, password: p, client: "download" }}) }})
-      .then(function (r) {{ return said(r, "登录没成功"); }})
-      .then(function (d) {{
-        var tok = d.token;
-        return fetch("/api/auth/download-ticket", {{ method: "POST", credentials: "same-origin",
-          headers: {{ "X-Token": tok }} }})
-          .then(function (r) {{
-            fetch("/api/auth/logout", {{ method: "POST", credentials: "same-origin",
-              headers: {{ "X-Token": tok }} }}).catch(function () {{}});
-            return said(r, "没拿到下载权限");
-          }});
-      }})
-      .then(function () {{ form.password.value = ""; show(); }})
-      .catch(function (err) {{
-        msg.textContent = (err && err.name !== "TypeError" && err.message) ? err.message : "连不上服务器";
-      }})
-      .then(function () {{ btn.disabled = false; }});
-  }});
-}})();
-</script>
 </body>
 </html>
 """
