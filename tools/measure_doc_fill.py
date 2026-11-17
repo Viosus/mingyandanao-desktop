@@ -25,6 +25,9 @@
 回执与这份基准都落在沙箱里（跑完打印目录）——验证动作不许往真数据盘写（memory 与 CLAUDE.md 反复记的那条）。
 **模型配置只认 `<data_root>/config/llm.test.yaml`**（测试那把 key，与下发给所有公司的 `llm.yaml` 分开记账，
 2026-10-24 用户拍板）；没有就停，`--shared-key` 明说才用下发的那把。
+**本厂资料与规则快照一律是测试那一家的**（`TEST_COMPANY`，2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）：
+这台电脑登录着哪一家都一样——数据盘正配着它就用数据盘上的并刷新留底 `docs/比对组/测试用本厂资料/`，配着别家就用留底，
+留底也没有就停；`--any-company` 明说才照数据盘上现在这一家的跑（那几行评测闸门不认）。
 
 真值从哪来（`CASES`）
 --------------------
@@ -366,8 +369,27 @@ def tally_lines(t: dict) -> list[str]:
 #: `llm.yaml` 分开记账，形状一样，放在数据盘同一个目录。量法、探针、对比一律只认它；没有这份就停，不悄悄用下发的那把
 TEST_LLM_NAME = "llm.test.yaml"
 
+#: 真跑测试按哪一家的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）：样本、比对组、人工真值
+#: 全是这一家的单据。2026-11-15 公司分家之后，开发机登录到别家时数据盘上的 company.yaml 与规则快照跟着换家，照那一份
+#: 转出来的固定话术、订货时间、最低计费面积、规则都不一样，和以前的结果没法比（11-16 晚开发机登录到测试版，比对组当场
+#: 多出一批假差异）。`tools/eval_gate.TEST_COMPANY` 是同一个值（用例钉着两份相等）
+TEST_COMPANY = "jxqc"
+#: 这一家的本厂资料与规则快照留底（`docs/比对组/` 整个 gitignore，跟着真实单据走）：数据盘正配着这一家时每次沙箱真跑
+#: 顺手刷成数据盘上那一份；配着别家（或单机）时用它，它也没有就停下——不悄悄拿别家的顶上（`--any-company` 明说才照
+#: 数据盘上现在这一家的跑）
+TEST_PROFILE_DIR = ROOT / "docs" / "比对组" / "测试用本厂资料"
+#: 这一轮沙箱里用的是哪一家的本厂资料与规则（`_sandbox` 记下，写进基准的每一行，评测闸门只认测试那一家的）
+MATERIALS = ""
 
-def _real_snapshot(real_root: Path) -> Path | None:
+
+def _taken_at(path: Path) -> str:
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8-sig")).get("taken_at") or "不知道哪天")
+    except (OSError, ValueError, AttributeError):
+        return "读不出哪天"
+
+
+def _real_snapshot(real_root: Path, *, say_missing: bool = True) -> Path | None:
     """真数据盘上这家公司的规则快照：先认按库分开存的那一份（2026-11-15 起），这台电脑还没在新版里连过公司库、
     只有老的那一份 `knowledge/pages.json` 时用老的并说一句（那是 11-15 之前最后一次刷的，`taken_at` 写着哪天）。
     要在把数据盘根换成沙箱**之前**调（按库的短名要读真的库配置，只读、不连库）。"""
@@ -376,16 +398,95 @@ def _real_snapshot(real_root: Path) -> Path | None:
     for p, said in ((snapshot.path(), ""), (real_root / "knowledge" / snapshot.FILE_NAME, "（2026-11-15 之前那份，")):
         if p is not None and p.is_file():
             if said:
-                try:
-                    taken = json.loads(p.read_text(encoding="utf-8")).get("taken_at") or "不知道哪天"
-                except (OSError, ValueError):
-                    taken = "读不出哪天"
-                print(f"规则快照：{p}{said}{taken} 刷的）", flush=True)
+                print(f"规则快照：{p}{said}{_taken_at(p)} 刷的）", flush=True)
             else:
                 print(f"规则快照：{p}", flush=True)
             return p
-    print("真数据盘上没有规则快照，沙箱里一条公司规则都没有", flush=True)
+    if say_missing:
+        print("真数据盘上没有规则快照，沙箱里一条公司规则都没有", flush=True)
     return None
+
+
+def _company_of(path: Path) -> str:
+    """这份本厂资料写着是哪一家的（`server_id`）；没写、读不出是空串。"""
+    import yaml
+
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return ""
+    return str(data.get("server_id") or "").strip() if isinstance(data, dict) else ""
+
+
+def _keep_pin(src: Path | None, name: str) -> None:
+    """数据盘正配着测试那一家时，把它那一份留一份底（内容没变不写；写不进只说一句，不拦这一轮）。"""
+    if src is None:
+        return
+    dst = TEST_PROFILE_DIR / name
+    try:
+        data = src.read_bytes()
+        if dst.is_file() and dst.read_bytes() == data:
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        part = dst.with_name(dst.name + ".part")
+        part.write_bytes(data)
+        part.replace(dst)
+        print(f"留底刷新：{dst}", flush=True)
+    except OSError as exc:
+        print(f"留底没刷成（{dst}）：{exc}", file=sys.stderr, flush=True)
+
+
+def _test_materials(real_root: Path, *, any_company: bool = False) -> tuple[Path | None, Path | None, str]:
+    """沙箱里用哪一份本厂资料与规则快照：`(本厂资料, 规则快照, 是哪一家的)`，没有的那一样是 None。
+    要在把数据盘根换成沙箱**之前**调（认这台电脑现在配的是哪一家、按库找快照都要读真的配置，只读）。
+
+    一律是测试那一家（`TEST_COMPANY`）的：数据盘正配着它 → 用数据盘上的、顺手刷新留底（数据盘上缺的那一样用留底补）；
+    配着别家或单机 → 用留底 `TEST_PROFILE_DIR`，缺一样就停下说清。`any_company`（`--any-company`）才照数据盘上
+    现在这一家的跑——量别家的规则时用，结果不能和以前的直接比，评测闸门也不认。"""
+    import bll.config as cfg_mod
+    from bll.knowledge import snapshot
+
+    live_company = real_root / "config" / "company.yaml"
+    now = cfg_mod.logged_in_company()
+    if any_company:
+        print(f"本厂资料与规则：照数据盘上现在这一家的（{now or '单机'}），不是测试那一家（{TEST_COMPANY}）"
+              "——结果不能和以前的直接比，评测闸门不认", flush=True)
+        if not live_company.is_file():
+            print("真数据盘上没有 company.yaml，沙箱里就没有它", flush=True)
+        return (live_company if live_company.is_file() else None), _real_snapshot(real_root), (now or "单机")
+
+    pin_company = TEST_PROFILE_DIR / "company.yaml"
+    pin_snap = TEST_PROFILE_DIR / snapshot.FILE_NAME
+    company = snap = None
+    if now == TEST_COMPANY:
+        if live_company.is_file() and _company_of(live_company) in ("", TEST_COMPANY):
+            company = live_company
+        snap = _real_snapshot(real_root, say_missing=False)
+        _keep_pin(company, pin_company.name)
+        _keep_pin(snap, pin_snap.name)
+        if company is None and pin_company.is_file():
+            company = pin_company
+            print(f"本厂资料：数据盘上没有 {TEST_COMPANY} 的 company.yaml，用留底 {pin_company}", flush=True)
+        if snap is None and pin_snap.is_file():
+            snap = pin_snap
+            print(f"规则快照：数据盘上没有，用留底 {pin_snap}（{_taken_at(pin_snap)} 刷的）", flush=True)
+        if company is None:
+            print("真数据盘上没有 company.yaml，沙箱里就没有它", flush=True)
+        if snap is None:
+            print("真数据盘上没有规则快照，沙箱里一条公司规则都没有", flush=True)
+        return company, snap, TEST_COMPANY
+
+    lacking = [p.name for p in (pin_company, pin_snap) if not p.is_file()]
+    if lacking:
+        raise SystemExit(f"真跑测试一律按 {TEST_COMPANY} 的本厂资料与规则算，这台电脑现在配的是「{now or '单机'}」，"
+                         f"留底 {TEST_PROFILE_DIR} 里又没有 {'、'.join(lacking)}；把那一家的本厂资料（company.yaml）与"
+                         f"规则快照（{snapshot.FILE_NAME}）放进去，或者明说 --any-company 照数据盘上现在这一家的跑。")
+    whose = _company_of(pin_company)
+    if whose not in ("", TEST_COMPANY):
+        raise SystemExit(f"留底 {pin_company} 写着是「{whose}」的，不是测试那一家（{TEST_COMPANY}）；换成那一家的再跑。")
+    print(f"本厂资料与规则：这台电脑现在配的是「{now or '单机'}」，测试一律按 {TEST_COMPANY} 的算——用留底 "
+          f"{TEST_PROFILE_DIR}（规则快照 {_taken_at(pin_snap)} 刷的）", flush=True)
+    return pin_company, pin_snap, TEST_COMPANY
 
 
 def sandbox_snapshot_path() -> Path:
@@ -400,11 +501,14 @@ def sandbox_snapshot_path() -> Path:
 
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
-             text_model: str | None = None, vision_model: str = "") -> Path:
+             text_model: str | None = None, vision_model: str = "", any_company: bool = False) -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
-    规则快照与本厂资料从真数据盘**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
+    规则快照与本厂资料**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
     （合同草稿、画像、向量补算、本厂资料与工厂能力的取回）一律关掉。回那个沙箱目录。
+
+    本厂资料与规则快照一律是测试那一家的（`TEST_COMPANY`，2026-11-17，`_test_materials`）：这台电脑登录着哪一家都一样；
+    `any_company=True`（`--any-company`）才照数据盘上现在这一家的。
 
     模型配置读 `<data_root>/config/llm.test.yaml`（测试那把 key，`TEST_LLM_NAME`）；没有这份就停下说清，
     `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。"""
@@ -429,16 +533,14 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     if vision_model and isinstance(real_llm.get("vision"), dict):
         real_llm["vision"]["model"] = vision_model          # 看图那一段换哪个模型（对比用；base_url 与 key 不动）
     print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else ""), flush=True)
-    real_snap = _real_snapshot(real_root)
+    global MATERIALS
+    company_src, real_snap, MATERIALS = _test_materials(real_root, any_company=any_company)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
     cfg_box = sandbox / "config"
     cfg_box.mkdir(parents=True)
     (sandbox / "knowledge").mkdir()
-    company_src = real_root / "config" / "company.yaml"
-    if company_src.is_file():
+    if company_src is not None:
         shutil.copy2(company_src, cfg_box / "company.yaml")
-    else:
-        print("真数据盘上没有 company.yaml，沙箱里就没有它", flush=True)
     tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
     tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
     if form_model:
@@ -885,14 +987,23 @@ def main() -> int:
                     help="整理成文 / 订货明细 / 图纸第一层那一档（formats.yaml 的 model.text）换哪个模型；只在 --sandbox 下管用")
     ap.add_argument("--vision-model", default="",
                     help="看图那一段（llm.yaml 的 vision.model）换哪个模型，base_url 与 key 不动；只在 --sandbox 下管用")
+    ap.add_argument("--any-company", action="store_true",
+                    help=f"本厂资料与规则照数据盘上现在登录的这一家的（缺省一律按测试那一家 {TEST_COMPANY} 的算）；"
+                         "结果不能和以前的直接比、评测闸门不认；只在 --sandbox 下管用")
     args = ap.parse_args()
-    if (args.source_first or args.form_model or args.second_model is not None or args.no_twice
+    if (args.source_first or args.form_model or args.second_model is not None or args.no_twice or args.any_company
             or args.shared_key or args.no_direct_pdf or args.text_model is not None or args.vision_model) and not args.sandbox:
         print("--source-first / --form-model / --second-model / --no-twice / --shared-key / --no-direct-pdf / --text-model / --vision-model"
-              " 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
+              " / --any-company 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model, any_company=args.any_company)}", flush=True)
+    else:
+        # 不进沙箱时用的就是数据盘上现在这一家的（评测闸门只认测试那一家的那几行）
+        import bll.config as cfg_mod
+
+        global MATERIALS
+        MATERIALS = cfg_mod.logged_in_company() or "单机"
 
     from bll.ai.llm_client import llm_ready, load_llm_config
 
@@ -926,6 +1037,7 @@ def main() -> int:
             row = run_case(case, verify=not args.no_verify)
             row["逐格核对"] = "关" if args.no_verify else "开"
             row["跑两遍"] = "关" if args.no_twice else "开"
+            row["本厂资料"] = MATERIALS
             row["用量"] = tally(TAPE.since(mark))
             rows.append(row)
             print(json.dumps(row, ensure_ascii=False, indent=1))

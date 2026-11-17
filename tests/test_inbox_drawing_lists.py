@@ -110,6 +110,20 @@ def test_a_pdf_drawing_still_asks_the_model_for_the_product_but_not_for_sizes_or
     assert keys.count("sizes") == 3 and keys.count("shape") == 1 and "product_detail" in keys
 
 
+def test_glass_numbers_handed_back_as_products_are_not_products(monkeypatch):
+    """2026-11-16 真模型读一张没写逐片配置的异形图：flash 把程序已经读出的六个玻璃编号交成了六种「产品明细」，
+    页签上多出六行「宽高未提供」。编号不是产品；真写着配置的那一条照收。"""
+    text = "\n".join(_pdf_outline().digest_lines()) + "\n\n【第 1 页】\nB-1\nN-1\n玻璃配置：8mm超白钢化玻璃"
+    nos = [it["no"] for it in ai_read.drawing_items(text) if it.get("no")]
+    assert len(nos) >= 2
+    fake = _FakeModel([{"key": "product_detail", "value": nos[0], "quote": nos[0]},
+                       {"key": "product_detail", "value": nos[1].lower(), "quote": nos[1]},
+                       {"key": "product_detail", "value": "8mm超白钢化玻璃", "quote": "玻璃配置：8mm超白钢化玻璃"}])
+    facts = _read(monkeypatch, text, fake)
+    got = [it["value"] for it in facts.items if it["key"] == "product_detail"]
+    assert got == ["8mm超白钢化玻璃"], got
+
+
 def test_a_stopped_shape_item_gets_no_program_answer(monkeypatch):
     text = "\n".join(_pdf_outline().digest_lines())
     specs = [s for s in checklist.load_specs(inbox_settings()) if s.key != "shape"]
@@ -143,3 +157,11 @@ def test_drawings_read_with_the_old_reader_are_read_again():
     assert ai_read.stale(drawing_now, {"id": 1}, settings) == ""
     older = {"ok": True, "rev": ai_read._REV_QUALITY - 1, "origin": "", "items": []}  # noqa: SLF001
     assert ai_read.stale(older, {"id": 1}, settings) == ai_read.STALE_REV
+    # 2026-11-16（`_REV_SHAPES`）：圆形 / 不写编号的片、弯玻璃的宽、「R1143」不当编号——只有图纸再读，别的文件不为它再读
+    before_shapes = ai_read._REV_SHAPES - 1  # noqa: SLF001
+    assert ai_read.stale({"ok": True, "rev": before_shapes, "origin": ai_read.ORIGIN_DRAWING, "items": []},
+                         {"id": 1}, settings) == ai_read.STALE_REV
+    assert ai_read.stale({"ok": True, "rev": before_shapes, "origin": "", "items": []}, {"id": 1}, settings) == ""
+    # 解析器已经结构化过的那一份（交给模型的是库里的正文）不为图纸再读
+    assert ai_read.stale({"ok": True, "rev": before_shapes, "origin": ai_read.ORIGIN_DRAWING, "items": []},
+                         {"id": 1}, settings, parsed=True) == ""

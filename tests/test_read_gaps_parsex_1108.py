@@ -843,8 +843,10 @@ def test_inbox_rereads_pdf_and_word_read_before_the_gap_fixes(monkeypatch) -> No
 def test_inbox_logic_version_moved_with_the_reader() -> None:
     from bll.inbox import ai_read, service
 
-    # 2026-11-08 又各加了一（读文件时另抄质量要求原句、客户加工要求对内控标准）
-    assert ai_read._REV_READ_GAPS == 6 and ai_read.READER_REV == 7 and service.LOGIC_VERSION == 15  # noqa: SLF001
+    # 2026-11-08 又各加了一（读文件时另抄质量要求原句、客户加工要求对内控标准）；2026-11-16 再各加一（图纸上的形状、弯玻璃的宽、
+    # 「R1143」不当编号——只有图纸再读）。读法的版本抬了，判法的版本要跟着抬，不然资料没变的单轮不到再读
+    assert ai_read._REV_READ_GAPS == 6 and ai_read._REV_QUALITY == 7  # noqa: SLF001
+    assert ai_read.READER_REV == 8 and service.LOGIC_VERSION == 16
 
 
 # ---------------------------------------------------------------- 明言AI 读文件：只有图的文件要指路

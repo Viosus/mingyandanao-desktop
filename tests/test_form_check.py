@@ -484,3 +484,17 @@ def test_the_custom_form_never_takes_the_paper_contract_number(tmp_path, monkeyp
     assert got.cells == [("B2", "青岛沐鑫")], got.cells
     got = fill_blank_form(content, blank, order_no="JX260918001")
     assert dict(got.cells) == {"B2": "青岛沐鑫", "B3": "JX260918001"}, got.cells
+
+
+def test_a_comma_between_two_numbers_is_not_always_a_thousands_separator() -> None:
+    """2026-11-17 真跑：临时信息「高 2400，380 元一平方」，逗号一律当千分位去掉之后成了「2400380」，单价 380 被判成
+    原文里没有、清掉了。逗号两种读法都认：千分位照旧找得到，隔开两个数的也找得到；原文里压根没有的数照旧找不到。"""
+    from bll.formats.ai_convert import num_in_text
+
+    src = "YX-05 是弯钢化玻璃，高 2400，380 元一平方；另一行合计 1,782.50 元，面积１，２３４.5"
+    for n in ("2400", "380", "1782.50", "1782.5", "1234.5"):
+        assert num_in_text(n, src), n
+    for n in ("400", "38", "999", "240"):                         # 原文里压根没有的数照旧找不到
+        assert not num_in_text(n, src), n
+    # 只多认、不少认：老读法（逗号全当千分位）认得出的照旧认；「1,782」照分隔读出来的那一截也认
+    assert num_in_text("2400380", src) and num_in_text("782", src)

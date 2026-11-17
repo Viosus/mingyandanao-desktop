@@ -327,7 +327,8 @@ def test_reader_asks_for_quality_and_old_records_are_read_again(monkeypatch) -> 
     monkeypatch.setattr(llm_client, "chat", fake)
     items, reqs, quality, err, _retry = ai_read.ask_parts("胶深不小于12mm", [], inbox_settings())
     assert quality == ["胶深不小于12mm"] and not err and items == [] and reqs == []
-    old = {"ok": True, "rev": ai_read.READER_REV - 1, "items": []}
+    # 「老读法」= 另抄质量要求原句那一版（`_REV_QUALITY`）之前；原先写 READER_REV - 1，2026-11-16 READER_REV 到 8（只管图纸）之后那就是 7 了
+    old = {"ok": True, "rev": ai_read._REV_QUALITY - 1, "items": []}  # noqa: SLF001
     assert ai_read.stale(old, {"src_path": "a.txt"}, inbox_settings()) == ai_read.STALE_REV
     assert ai_read.stale(dict(old, rev=ai_read.READER_REV), {"src_path": "a.txt"}, inbox_settings()) == ""
 

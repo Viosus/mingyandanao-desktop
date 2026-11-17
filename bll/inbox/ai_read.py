@@ -101,15 +101,19 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 近几天读成了的 PDF 与 Word 再读一遍；**读失败过的 Word、PDF、图片不论多老都再读一遍**（只有十几份，原先永远挂着「读不了」）
 #: 7 = 2026-11-08 客户加工要求对内控标准（`bll/inbox/internal_std`）：另抄原文里对质量、检验、包装提的要求原句（`quality`）
 #: ——原先只抄加工方式那几句（`requirements`，包装不算），尺寸偏差、胶深、应力这些话没人抄。近几天读成了的文件都再读一遍
-READER_REV = 7
+#: 8 = 2026-11-16 图纸上的圆 / 椭圆、不写编号的闭合轮廓也是一片玻璃，「R3340」不再当编号，斜着量的标注不顶宽高，
+#: 弯玻璃的平面宽取外面那一面的弧长，矢量图纸 PDF 上的弧边认得出是什么形（`bll/dwg/features`、`pdf_figures`）——
+#: 程序整理的那几张清单变了，近几天读过的图纸再读一遍
+READER_REV = 8
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
-#: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片
+#: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
 _REV_DRAWINGS = 5
 _REV_READ_GAPS = 6
 _REV_QUALITY = 7
+_REV_SHAPES = 8
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -573,6 +577,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-11-08 PDF 有几种页、Word 里贴的图原先没读进来
         if rev < _REV_QUALITY:
             return STALE_REV                # 2026-11-08 质量、检验、包装要求原句（`quality`）原先没抄，比内控标准要它
+        if rev < _REV_SHAPES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
+            return STALE_REV                # 2026-11-16 图纸上的圆形 / 不写编号的片、弯玻璃的宽、假编号「R1143」读法改了
         return ""
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
@@ -1099,7 +1105,9 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     # 图纸上程序整理好的玻璃清单（2026-10-14）：程序照那一段读「尺寸」，模型不再问「产品明细」「尺寸」这两项
     # （它只会把清单逐行抄回来，见 `drawing_items`）；别的项照旧交给模型
     skip_keys: tuple = ()
+    prog_nos: set = set()
     if origin == ORIGIN_DRAWING and not transcribed:
+        from bll.dwg.features import norm_no
         from bll.inbox.products import PRODUCT_KEY, PRODUCT_KEYS, SIZES_KEY
 
         active = {s.key for s in specs}
@@ -1107,6 +1115,9 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         prog = [it for it in drawing_items(text) if it["key"] in PRODUCT_KEYS or it["key"] in active]
         if prog:
             kept.extend(prog)
+            # 程序读出的那几个玻璃编号：模型把编号当成「产品明细」交回来的不算产品（2026-11-16 真模型读一张没写逐片配置的
+            # 异形图：flash 把 YX-01…YX-06 六个编号交成了六种产品，页签上多出六行「宽高未提供」）
+            prog_nos = {norm_no(str(it["no"])) for it in prog if it.get("no")}
             # 程序读了哪几项就不问模型哪几项（2026-10-28）：清单里没有配置那一列（矢量图纸 PDF 那张只有编号、块数、高宽、形状）时
             # 「产品明细」照旧交给模型从图上的文字里读（原先两项一起不问，PDF 图纸的产品配置就没了）；
             # 程序判出了异形 / 孔与门夹，那两项也不问
@@ -1133,6 +1144,9 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         if skip_keys:
             # 程序已经读了这两项、没问模型；它照样交回来的不算「不是清单上的项」，悄悄不要
             items = [it for it in items if not (isinstance(it, dict) and str(it.get("key") or "") in skip_keys)]
+        if prog_nos:
+            items = [it for it in items if not (isinstance(it, dict) and str(it.get("key") or "") == PRODUCT_KEY
+                                                and norm_no(str(it.get("value") or "")) in prog_nos)]
         # 每一段只拿它自己那一段原文过闸门：quote 必须逐字在**交给模型的那一段**里
         got, lost = gate(items, cut, specs, own=own, negations=negations)
         for item in got:

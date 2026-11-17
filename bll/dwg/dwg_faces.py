@@ -62,6 +62,8 @@ class Seg:
     curve: bool
     obj: int
     r: float = 0.0
+    #: 这一段原来那条圆弧的圆心（直线是 None）：走出来的那一圈拿它认形状、配半径标注（2026-11-16）
+    c: tuple | None = None
 
 
 def _dist(a, b) -> float:
@@ -143,19 +145,20 @@ def _segments(layout, window: tuple) -> list[Seg]:
     def near(p, q) -> bool:
         return not (max(p[0], q[0]) < x0 or min(p[0], q[0]) > x1 or max(p[1], q[1]) < y0 or min(p[1], q[1]) > y1)
 
-    def add_line(a, b, obj: int, curve: bool = False, r: float = 0.0) -> None:
+    def add_line(a, b, obj: int, curve: bool = False, r: float = 0.0, c=None) -> None:
         if _dist(a, b) <= 1e-6 or not near(a, b):
             return
-        out.append(Seg(a, b, [a, b], curve, obj, r))
+        out.append(Seg(a, b, [a, b], curve, obj, r, c))
 
     def add_arc(e, obj: int) -> None:
         try:
             r = float(e.dxf.radius)
+            c = xy(e, e.dxf.center)
         except Exception:  # noqa: BLE001
-            r = 0.0
+            r, c = 0.0, None
         pts = arc_points(e)
         for i in range(len(pts) - 1):
-            add_line(pts[i], pts[i + 1], obj, True, r)
+            add_line(pts[i], pts[i + 1], obj, True, r, c)
 
     for k, e in enumerate(layout):
         t = e.dxftype()
@@ -332,8 +335,9 @@ def _outgoing(grid: _Grid, v, tol: float) -> list:
     return out
 
 
-def trace(grid: _Grid, p, *, reach: float, tol: float):
-    """从 p 出发走出围着它的那一圈：回 [(点, 这一段原来是不是曲线)]（逆时针），走不出回 None。"""
+def trace(grid: _Grid, p, *, reach: float, tol: float, legs: list | None = None):
+    """从 p 出发走出围着它的那一圈：回 [(点, 这一段原来是不是曲线)]（逆时针），走不出回 None。
+    `legs` 给一个空表时，走成了就往里填每一段走的是哪条线（`grid.segs` 的下标，与回的那一圈一一对应）。"""
     first = _ray_hit(grid, p, reach, tol)
     if first is None:
         return None
@@ -346,6 +350,7 @@ def trace(grid: _Grid, p, *, reach: float, tol: float):
     first_leg = cur
     first_vertex = None
     ring: list = []
+    walked: list = []
     for _step in range(MAX_STEPS):
         v = _next_vertex(grid, cur[0], cur[1], frm, tol)
         if not (lim[0] <= v[0] <= lim[2] and lim[1] <= v[1] <= lim[3]):
@@ -355,8 +360,14 @@ def trace(grid: _Grid, p, *, reach: float, tol: float):
             first_vertex = v
         elif cur == first_leg and _dist(v, first_vertex) <= tol:
             ring.append((frm, curve))
-            return ring[1:] if len(ring) >= 4 else None     # 第一个点是射线碰到的那一点，在一条边的中间
+            walked.append(cur[0])
+            if len(ring) < 4:
+                return None
+            if legs is not None:
+                legs.extend(walked[1:])
+            return ring[1:]                                 # 第一个点是射线碰到的那一点，在一条边的中间
         ring.append((frm, curve))
+        walked.append(cur[0])
         # 到了 v：从「回头的方向」开始顺时针转，第一条能走的线（= 往左拐得最急的那条）
         seg = grid.segs[cur[0]]
         come = math.atan2((seg.b[1] - seg.a[1]) * cur[1], (seg.b[0] - seg.a[0]) * cur[1])
@@ -430,6 +441,29 @@ class FaceHit:
     box: tuple
     poly: list
     shape: str
+    #: 这一圈的每条边（`bll/dwg/shapes.Edge`，圆弧带着圆心与半径）：认具体是什么形、量弧边用（2026-11-16）；拼不出是 None
+    edges: list | None = None
+
+
+def ring_edges(grid: _Grid, ring: list, legs: list) -> list | None:
+    """走出来的那一圈 → 一条条边：直线段照直线，圆弧展开的那几小段带着原来那条弧的圆心与半径（`shapes.describe` 再把它们并回一条弧）。"""
+    from bll.dwg import shapes
+
+    if not ring or len(legs) != len(ring):
+        return None
+    out = []
+    n = len(ring)
+    for k in range(n):
+        p, q = ring[k][0], ring[(k + 1) % n][0]
+        if _dist(p, q) <= 1e-9:
+            continue
+        s = grid.segs[legs[k]]
+        if s.curve and s.c is not None and s.r > 0:
+            ccw = _cross(p[0] - s.c[0], p[1] - s.c[1], q[0] - s.c[0], q[1] - s.c[1]) > 0
+            out.append(shapes.arc(s.c, s.r, p, q, ccw))
+        else:
+            out.append(shapes.line(p, q))
+    return out or None
 
 
 def faces_for_labels(layout, labels: list, others: list, *, lo: float, hi: float, snap: float,
@@ -456,11 +490,18 @@ def faces_for_labels(layout, labels: list, others: list, *, lo: float, hi: float
     numeric = [a for a, s in others if _looks_numeric(s)]
     out: list[FaceHit] = []
     for i, a, th in labels:
-        ring = trace(grid, a, reach=hi, tol=tol)
+        legs: list = []
+        ring = trace(grid, a, reach=hi, tol=tol, legs=legs)
         if not ring or _ring_area([p for p, _c in ring]) <= 0:
             continue                            # 走不出来、或碰到的是面里的一个小岛
         poly = [p for p, _c in ring]
         box = (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
+        edges = ring_edges(grid, ring, legs)
+        if edges and any(e.kind == "arc" for e in edges):
+            # 带弧边的：外接框连拱出去的那一截一起算（圆弧展开成折线，拱顶会少一点点）
+            from bll.dwg import shapes
+
+            box = shapes.bbox(edges)
         w, h = box[2] - box[0], box[3] - box[1]
         if w < lo or h < lo or w > hi or h > hi or not _inside(a, poly):
             continue
@@ -472,7 +513,7 @@ def faces_for_labels(layout, labels: list, others: list, *, lo: float, hi: float
             continue
         if th and h < TABLE_ROW_TEXT * th and _row_of_numbers(numeric, box):
             continue
-        out.append(FaceHit(label=i, box=box, poly=poly, shape=shape_of(ring, small_frac)))
+        out.append(FaceHit(label=i, box=box, poly=poly, shape=shape_of(ring, small_frac), edges=edges))
     return out
 
 

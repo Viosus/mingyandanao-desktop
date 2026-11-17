@@ -154,7 +154,10 @@ def worth_marking(fig) -> bool:
     没编号也没孔没夹的闭合矩形多半是图框、表格框（画出来的 A4 图框就在 100～20000 那个范围里），
     标成「第 N 号玻璃」就是替图编了一片玻璃。图纸清单「孔与门夹」那张表也按这一条挑行。
     """
-    return bool(getattr(fig, "glass_no", "") or getattr(fig, "holes", 0) or getattr(fig, "clamps", 0))
+    if getattr(fig, "glass_no", "") or getattr(fig, "holes", 0) or getattr(fig, "clamps", 0):
+        return True
+    # 2026-11-16：没写编号、可图上给它标了半径 / 直径 / 弧长的，或认出是圆、椭圆的（有标注或编号作凭据才认成一片）也值得标
+    return bool(getattr(fig, "curve_dims", None)) or str(getattr(fig, "kind", "") or "") in ("圆形", "椭圆形")
 
 
 # ---------------------------------------------------------------- 三种清单 → Plan

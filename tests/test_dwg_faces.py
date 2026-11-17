@@ -191,6 +191,12 @@ def test_traced_panes_say_their_holes_were_not_counted():
     fx = features.read_features(_grid_doc())
     traced = [f for f in fx.figures if f.glass_no.startswith("D-XY")]
     assert traced and not any(f.counted for f in traced)
-    row = next(line for line in fx.digest_lines() if line.startswith("D-XY-01"))
+    lines = fx.digest_lines()
+    head = [c.strip() for c in next(line for line in lines if line.startswith("玻璃编号")).split("|")]
+    row = next(line for line in lines if line.startswith("D-XY-01"))
     cells = [c.strip() for c in row.split("|")]
-    assert cells[6] == "-" and cells[8] == "-"
+    # 按列名取（2026-11-16：认出了具体形状的图多出两列，孔与门夹那两格往后挪了）
+    assert cells[head.index("孔（个/片）")] == "-" and cells[head.index("门夹（个/片）")] == "-"
+    # 这一片是三条线围出来的三角形：除了「异形」，还说得出是什么形、每条边多长
+    assert cells[head.index("形状")] == "异形"
+    assert cells[head.index(features.SHAPE_COLUMN)].startswith("直角三角形：直角边 ")

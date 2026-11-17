@@ -721,7 +721,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 抄得太短换强一档、千问读不成交给文档解析服务）——同上，加一让列着的单那天整批重算，近几天的 PDF / Word 与读失败过的跟着再读。
 #: 15 = 2026-11-08 客户加工要求对内控标准（`bll/inbox/internal_std`、`ai_read.READER_REV` 7：读文件时另抄质量 / 检验 / 包装要求原句）
 #: ——同上，加一让列着的单那天整批重算，近几天读成了的文件再读一遍、跟着比内控标准。
-LOGIC_VERSION = 15
+#: 16 = 2026-11-16 图纸再读一遍（`ai_read.READER_REV` 8：圆形 / 不写编号的片、弯玻璃的宽、「R1143」不当编号、PDF 上的弧边）——
+#: 同 13，加一让列着的单升级那天整批重算一遍（近几天的图纸跟着再读）。
+LOGIC_VERSION = 16
 
 
 def knowledge_version(pages) -> str:

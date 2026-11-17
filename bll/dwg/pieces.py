@@ -37,6 +37,17 @@ BL-105 1971×4653.8×8、BL-217 ×11、BL-408 ×10，图上读出来的与料单
   「要注意的」写明「图上只有编号，没找到围着它的轮廓」。真实 `北立面异形玻璃尺寸.dwg`
   的 56 条编号里大多数是这种——形是用散线画的、还缺口，读不出就说读不出。
 
+2026-11-16 补的（用户：「没法读出 CAD 文件里面的半径直径弧长等内容，需要对于圆形、椭圆形、梯形、平行四边形等形状进行读取上的加强」）
+--------------------------------------------------------------------------------------
+- **圆（CIRCLE）、整个椭圆（ELLIPSE）里写着编号也是一片**：宽高是直径（椭圆是外接框），`shape` 写「圆形」「椭圆形」、
+  `shape_dims` 写「直径 1200、半径 600」。索引圈、轴号圈不算（圈的短边不到编号字高的 `features.round_min_text_ratio` 倍）。
+- **带凸度的多段线按圆弧算**：外接框连拱出去的那一截一起算（原先只按顶点：拱形玻璃的高少一截拱高；两个顶点、凸度是 1 的
+  闭合多段线是一个圆，原先点太少、不算轮廓）。
+- **异形轮廓说得出是什么形**（`bll/dwg/shapes`）：梯形、平行四边形、三角形、拱形、圆角矩形…，关键尺寸写在 `shape_dims`
+  （图上量的）；宽高照旧是外接矩形。
+- **「R800」「Ø1200」这种写成字的半径 / 直径不当玻璃编号**（判据同 `features.curve_notes`）：真图上一条「R1143」原先被认成
+  一片只有编号的玻璃。
+
 做不到的（写在这里免得后人顺手取，铁律 3）
 ------------------------------------------
 - **加工图上不读尺寸**。参数化加工图的玻璃轮廓是同一个占位矩形（真实 01 图 59 张全是
@@ -63,11 +74,12 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
+from bll.dwg import shapes
 from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import SNAP as _SNAP
 from bll.dwg.geom import anchor as _anchor
 from bll.dwg.geom import bbox as _bbox
-from bll.dwg.geom import dropped_tch, dwg_params, tags_of
+from bll.dwg.geom import dropped_tch, dwg_params, flip, tags_of
 from bll.dwg.geom import is_axis_rect as _is_axis_rect
 from bll.dwg.geom import point_in_polygon as _point_in_polygon
 from bll.dwg.geom import poly_points as _poly_points
@@ -149,6 +161,10 @@ class Piece:
     #: 这一片在图上画在哪几处：(布局名, x, y)，一处一条（块是块内最大矩形的中心、轮廓是包围盒中心、
     #: 只有编号 / 表格的是那条文字的位置）。编号对照图在这几处画圈（`bll/dwg/bubbles`，2026-10-21）
     marks: list[tuple[str, float, float]] = field(default_factory=list)
+    #: 轮廓具体是什么形（圆形 / 椭圆形 / 梯形 / 平行四边形 / 拱形…，`bll/dwg/shapes`，2026-11-16）；正放的矩形、块、只有编号的空着
+    shape: str = ""
+    #: 这种形状的关键尺寸，图上量的（「直径 1200、半径 600」「上底 800、下底 1200、高 1500…」）
+    shape_dims: str = ""
 
 
 @dataclass
@@ -245,6 +261,47 @@ def _line_loops(lines, limit: int) -> tuple[list[list[tuple[float, float]]], str
         if len(ring) == len(comp):
             loops.append([coord[k] for k in ring])
     return loops, ""
+
+
+def _bulged_ring(e) -> list | None:
+    """带凸度（圆弧段）的闭合多段线 → 一圈的边（`shapes.Edge`）；没有凸度、不闭合、拼不成一圈回 None（照旧按顶点读）。"""
+    t = e.dxftype()
+    try:
+        if t == "LWPOLYLINE":
+            if not e.has_arc:
+                return None
+            closed = bool(e.closed)
+        elif t == "POLYLINE":
+            if not e.is_2d_polyline or not any(abs(float(v.dxf.get("bulge", 0.0) or 0.0)) > 1e-9 for v in e.vertices):
+                return None
+            closed = bool(e.is_closed)
+        else:
+            return None
+        edges = []
+        for v in e.virtual_entities():
+            vt = v.dxftype()
+            if vt == "LINE":
+                a, b = _xy(v, v.dxf.start), _xy(v, v.dxf.end)
+                if abs(a[0] - b[0]) + abs(a[1] - b[1]) > 1e-9:
+                    edges.append(shapes.line(a, b))
+            elif vt == "ARC":
+                sp, ep = v.start_point, v.end_point
+                edges.append(shapes.arc(_xy(v, v.dxf.center), float(v.dxf.radius), (float(sp.x), float(sp.y)),
+                                        (float(ep.x), float(ep.y)), ccw=not flip(v)))
+            if len(edges) > 400:
+                return None
+        if len(edges) < 2:
+            return None
+        if not closed and abs(edges[0].a[0] - edges[-1].b[0]) + abs(edges[0].a[1] - edges[-1].b[1]) > _SNAP:
+            return None
+        return shapes.chain(edges, 0.5)
+    except Exception:                        # noqa: BLE001 - 畸形多段线：照旧按顶点读
+        return None
+
+
+def _poly_shape(pts: list[tuple[float, float]]):
+    """只有直边的轮廓（顶点表）是什么形。"""
+    return shapes.describe([shapes.line(pts[k], pts[(k + 1) % len(pts)]) for k in range(len(pts))])
 
 
 # ── 块属性件 ──────────────────────────────────────────────────────────────
@@ -381,10 +438,19 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
     """
     cfg = load_params(params)
     out = PieceIndex(path=str(path or getattr(doc, "filename", "") or ""))
+    from bll.dwg import features as _features
+
+    fcfg = _features.load_params()
     try:
-        label_re = re.compile(cfg["label_pattern"])
+        # 「R800」「Ø1200」这种写成字的半径 / 直径不当编号（2026-11-16；判据同 features 那一份）
+        label_re = _features.label_matcher(cfg["label_pattern"], fcfg)
         size_re = re.compile(cfg["size_text_pattern"])
         qty_re = re.compile(cfg["qty_text_pattern"])
+        # 轮廓里写的「2块」「3片」（`features` 段的 `qty_pattern`，孔与门夹那张清单认的就是它，2026-11-16）：原先这边只认本仓
+        # 编号图的「数量8片」，客户图上写「2块」的按画了几次数成 1——同一份图两张清单的数量对不上，收件箱取的是这一张
+        # （真模型跑现画的异形图时查出）。**「N块」写的是这个编号一共几片，不是这一处几片**：同一个编号画了几处
+        # （内外两片、两个视图）各写一遍的不相加（真图上 BL-01 两处各写「8块」，立面上正是 8 片）
+        total_re = re.compile(str(fcfg["qty_pattern"]))
     except re.error as exc:
         out.note = f"config/dwg.yaml 的 pieces 段里有一条正则写错了（{exc}），这一次没读玻璃。"
         return out
@@ -458,27 +524,64 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
     for space_name, space in spaces:
         outlines: list[tuple[list[tuple[float, float]], tuple[float, float, float, float]]] = []
         lines = []
+        # 带弧的多段线、圆、椭圆（2026-11-16）：这一圈是什么形（按顶点表那个 list 对象认）；圆与椭圆另记短边，挡索引圈用
+        shape_of: dict[int, object] = {}
+        round_short: dict[int, float] = {}
+        lo, hi = float(cfg["min_outline"]), float(cfg["max_outline"])
         for e in space:
             t = e.dxftype()
             if t in ("LWPOLYLINE", "POLYLINE"):
+                ring = _bulged_ring(e)
+                if ring:
+                    pts = shapes.polygon(ring)
+                    outlines.append((pts, shapes.bbox(ring)))
+                    shape_of[id(pts)] = shapes.describe(ring)
+                    continue
                 pts = _poly_points(e)
                 if pts:
                     outlines.append((pts, _bbox(pts)))
             elif t == "LINE":
                 lines.append(e)
+            elif t == "CIRCLE":
+                try:
+                    c, r = _xy(e, e.dxf.center), float(e.dxf.radius)
+                except Exception:            # noqa: BLE001
+                    continue
+                if lo <= 2 * r <= hi:
+                    pts = shapes.polygon(shapes.circle_edges(c, r))
+                    outlines.append((pts, (c[0] - r, c[1] - r, c[0] + r, c[1] + r)))
+                    shape_of[id(pts)] = shapes.describe_circle(r)
+                    round_short[id(pts)] = 2 * r
+            elif t == "ELLIPSE":
+                try:
+                    span = (float(e.dxf.end_param) - float(e.dxf.start_param)) % (2 * 3.141592653589793)
+                    if 1e-6 < span < 2 * 3.141592653589793 - 1e-6:
+                        continue             # 椭圆弧：不是一圈
+                    c = e.dxf.center
+                    major = (float(e.dxf.major_axis.x), float(e.dxf.major_axis.y))
+                    ratio = float(e.dxf.ratio)
+                    cx = -float(c.x) if flip(e) else float(c.x)
+                    mj = (-major[0], major[1]) if flip(e) else major
+                    box = shapes.ellipse_bbox((cx, float(c.y)), mj, ratio)
+                    half = (major[0] ** 2 + major[1] ** 2) ** 0.5
+                except Exception:            # noqa: BLE001
+                    continue
+                if lo <= box[2] - box[0] <= hi and lo <= box[3] - box[1] <= hi:
+                    pts = shapes.ellipse_points((cx, float(c.y)), mj, ratio)[:-1]
+                    outlines.append((pts, box))
+                    shape_of[id(pts)] = shapes.describe_ellipse(half, half * ratio)
+                    round_short[id(pts)] = min(box[2] - box[0], box[3] - box[1])
         loops, why_no_loops = _line_loops(lines, int(cfg["max_lines_for_loops"]))
         if why_no_loops:
             out.unreadable.append(f"{space_name}：{why_no_loops}")
         outlines.extend((pts, _bbox(pts)) for pts in loops)
-        lo, hi = float(cfg["min_outline"]), float(cfg["max_outline"])
         outlines = [(pts, bb) for pts, bb in outlines
                     if lo <= (bb[2] - bb[0]) <= hi and lo <= (bb[3] - bb[1]) <= hi]
         # 同一片画成里外两道线的只留外圈（2026-10-28 组4 北立面：原先编号归了里圈，B-XY-03 读成 1907，员工写 1955；
         # 判据与 `features` 同一份）
-        from bll.dwg.features import double_inners, load_params as feature_params
-
-        inners = double_inners([bb for _pts, bb in outlines], float(feature_params()["double_outline_mm"]))
+        inners = _features.double_inners([bb for _pts, bb in outlines], float(fcfg["double_outline_mm"]))
         outlines = [o for k, o in enumerate(outlines) if k not in inners]
+        round_ratio = float(fcfg["round_min_text_ratio"])
 
         texts: list[tuple[str, float, float, float]] = []      # (文字, x, y, 字高)
         for e in space.query("TEXT MTEXT"):
@@ -507,12 +610,15 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 texts.append((text, pt[0], pt[1], h))
 
         # 每条文字落在哪个（最里面的）轮廓里
-        def innermost(x: float, y: float) -> int | None:
+        def innermost(x: float, y: float, h: float = 0.0) -> int | None:
             best, best_area = None, None
             for i, (pts, bb) in enumerate(outlines):
                 if not (bb[0] <= x <= bb[2] and bb[1] <= y <= bb[3]):
                     continue
                 if not _point_in_polygon(x, y, pts):
+                    continue
+                # 索引圈、轴号圈：圈里的字几乎占满整个圈，不是一片玻璃（2026-11-16）
+                if h > 0 and id(pts) in round_short and round_short[id(pts)] < round_ratio * h:
                     continue
                 area = (bb[2] - bb[0]) * (bb[3] - bb[1])
                 if best_area is None or area < best_area:
@@ -524,7 +630,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         bare: list[tuple[str, float, float]] = []
         stray: list[tuple[str, float, float]] = []      # 尺寸 / 数量文字，却不在任何轮廓里
         for text, x, y, _h in texts:
-            i = innermost(x, y)
+            i = innermost(x, y, _h)
             if label_re.match(text):
                 if i is None:
                     bare.append((text, x, y))
@@ -540,6 +646,11 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 by_outline[i]["size"] = (float(m_size.group(1)), float(m_size.group(2)))
             elif m_qty:
                 by_outline[i]["qty"] = int(m_qty.group(1))
+            elif by_outline[i]["qty"] is None:
+                m_total = total_re.match(text)
+                if m_total:
+                    by_outline[i]["qty"] = int(m_total.group(1))
+                    by_outline[i]["total"] = True
 
         # 轮廓**正下方、同一列**里的尺寸 / 数量文字也算它的（本仓 `numbering_plan.py` 出的
         # 编号图把 `1736×4653.8` / `数量8片` 写在片的下面，不在框里）。判据收得很窄：
@@ -595,17 +706,26 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 continue                     # 块那一路已经读到了，块是权威形态
             piece = Piece(glass_no=no, method="outline", space=space_name)
             qty = 0
+            totals: list[int] = []                     # 图上写成「8块」的那几处：写的是这个编号一共几片
             sizes: list[tuple[float, float]] = []
             froms: set[str] = set()
+            kinds: list[tuple[str, str]] = []          # 每一处轮廓是什么形、关键尺寸（正放的矩形不记）
             tol = float(cfg["size_tol"])
             for i, info, x, y in hits:
                 pts, bb = outlines[i]
                 if len(info["labels"]) > 1:
                     piece.flags.append("一个轮廓里落着 " + "、".join(t for t, _x, _y in info["labels"])
                                        + f" 共 {len(info['labels'])} 个编号，分不清哪个是它的")
-                qty += info["qty"] if info["qty"] else 1
+                if info.get("total"):
+                    totals.append(int(info["qty"]))
+                else:
+                    qty += info["qty"] if info["qty"] else 1
                 rect_size = (round(bb[2] - bb[0], 2), round(bb[3] - bb[1], 2))
                 axis = _is_axis_rect(pts)
+                if not axis:
+                    sh = shape_of.get(id(pts)) or _poly_shape(pts)
+                    if sh.kind and sh.kind != "矩形":
+                        kinds.append((sh.kind, sh.text))
                 if info["size"]:
                     sizes.append(info["size"])
                     froms.add("轮廓下方的文字" if info["below"] else "轮廓里的文字")
@@ -625,7 +745,14 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 piece.sheets.extend(_sheets_of(index, space_name, x, y))
                 if _in_frame_sheet(index, space_name, x, y) and _FRAME_CAVEAT not in piece.flags:
                     piece.flags.append(_FRAME_CAVEAT)
-            piece.qty = qty
+            if totals:
+                # 写着「N块」的：照写的（几处写的不一样取大的并说出来），不和画了几处相加
+                piece.qty = max(totals)
+                if len(set(totals)) > 1:
+                    piece.flags.append("图上这个编号几处写的块数不一样：" + " / ".join(str(n) for n in dict.fromkeys(totals))
+                                       + f"，按 {max(totals)} 算")
+            else:
+                piece.qty = qty
             uniq = list(dict.fromkeys(sizes))
             if len(uniq) == 1:
                 piece.width, piece.height = uniq[0]
@@ -637,6 +764,10 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 out.conflicts.append(f"{no}：图上有 {len(uniq)} 种尺寸")
             if "轮廓外接矩形（异形）" in froms:
                 piece.flags.append("轮廓不是正放的矩形（异形），给的是外接矩形的宽高")
+            uniq_kinds = list(dict.fromkeys(kinds))
+            if uniq_kinds:
+                piece.shape = " / ".join(dict.fromkeys(k for k, _t in uniq_kinds))
+                piece.shape_dims = " / ".join(t for _k, t in uniq_kinds if t)
             piece.dims = sorted(set(piece.dims))
             piece.sheets = list(dict.fromkeys(piece.sheets))
             out.pieces.append(piece)

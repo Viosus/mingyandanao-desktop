@@ -10,6 +10,8 @@
 1. 有记录；
 2. 不超过 `MAX_AGE_DAYS` 天；
 3. 三份有人工真值的样本（`REQUIRED`）都在、每份 `错` 为零、「本该空着却填了」为空；
+   那一轮得是照测试那一家（`TEST_COMPANY`）的本厂资料与规则跑的（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」；
+   行里的「本厂资料」记着是哪一家，老记录没有这一格的照旧认——那时这台电脑只登录过这一家）；
 4. 那一轮记着的 `git_head` 之后，`WATCHED` 里那几处（转格式与规则那一层、随包规则、模板）**一处都没改过**
    （`git diff --name-only <head> HEAD -- …` 为空）；老记录没有 `git_head` 的按第 2 条管。
 不过就把理由逐条交回；`publish_release.py` 在闸门之后、签名之前问它，`--allow-stale-eval` 是逃生口（用过记进 publish.log）。
@@ -36,6 +38,8 @@ WATCHED: tuple[str, ...] = ("bll/formats", "bll/rules", "bll/knowledge/assemble.
                             "config/prompt_knowledge_rules.md", "config/formats.example.yaml", "templates")
 #: 三份有人工真值的样本（`measure_doc_fill.CASES` 里的 name）
 REQUIRED: tuple[str, ...] = ("青岛沐鑫", "金昌达", "冠鲁两份")
+#: 评测只认照这一家的本厂资料与规则跑的那几行（样本与真值全是它的单据；`measure_doc_fill.TEST_COMPANY` 同一个值，用例钉着）
+TEST_COMPANY = "jxqc"
 MAX_AGE_DAYS = 30
 #: 最后一行往前这么多秒内的几行算同一轮
 RUN_WINDOW_S = 600
@@ -112,6 +116,11 @@ def problems(rows: list[dict], *, now: datetime, changed=changed_since) -> list[
             continue
         if r.get("跳过") or r.get("崩了") or r.get("没出来"):
             reasons.append(f"「{name}」那一份没跑成：{r.get('跳过') or r.get('崩了') or r.get('没出来')}")
+            continue
+        whose = str(r.get("本厂资料") or "").strip()
+        if whose and whose != TEST_COMPANY:
+            reasons.append(f"「{name}」那一份是照「{whose}」的本厂资料与规则跑的，评测一律以 {TEST_COMPANY} 的为准："
+                           f"重跑一遍 {HOW_TO_RUN}")
             continue
         wrong = int(r.get("错") or 0)
         filled = list(r.get("本该空着却填了") or [])

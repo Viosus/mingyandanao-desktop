@@ -61,6 +61,19 @@ def test_a_missing_or_crashed_truth_case_is_a_reason():
     assert any("没有「冠鲁两份」" in r for r in reasons)
 
 
+def test_a_run_on_another_companys_profile_and_rules_does_not_count():
+    """2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」——照别家的本厂资料与规则跑出来的那一轮不算数；
+    老记录没有「本厂资料」这一格的照旧认。"""
+    rows = _good_run(**{"本厂资料": eval_gate.TEST_COMPANY})
+    assert eval_gate.problems(rows, now=NOW, changed=lambda head: []) == []
+    assert eval_gate.problems(_good_run(), now=NOW, changed=lambda head: []) == []      # 老记录
+    rows = _good_run(**{"本厂资料": eval_gate.TEST_COMPANY})
+    rows[0]["本厂资料"] = "other"
+    reasons = eval_gate.problems(rows, now=NOW, changed=lambda head: [])
+    assert len(reasons) == 1
+    assert "「青岛沐鑫」" in reasons[0] and "「other」" in reasons[0] and eval_gate.TEST_COMPANY in reasons[0]
+
+
 def test_changes_to_the_watched_layer_after_the_run_are_a_reason_but_ui_changes_are_not():
     rows = _good_run()
     reasons = eval_gate.problems(rows, now=NOW, changed=lambda head: ["bll/formats/ai_form.py"])

@@ -25,6 +25,8 @@ key 的百炼账户欠费。用户问「欠费都是在哪里花的 token？」�
 - `--snapshot-patch 名字`：沙箱里那份规则快照先照 `tools/<名字>.py` 的 `patch_snapshot(pages)` 改过再跑——还没写进公司库的
   规则改动先在沙箱里量。
 - 模型配置只认 `<data_root>/config/llm.test.yaml`（测试那把 key，2026-10-24 拍板）；真数据盘一个字节不写。
+- 本厂资料与规则快照一律是测试那一家的（`measure_doc_fill.TEST_COMPANY`，2026-11-17 用户：「所有的测试以锦绣前程这边的
+  结果为准」）：这台电脑登录着哪一家都一样，登录着别家时用留底 `docs/比对组/测试用本厂资料/`（`measure_doc_fill._test_materials`）。
 """
 
 from __future__ import annotations

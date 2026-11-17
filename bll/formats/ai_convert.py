@@ -183,20 +183,27 @@ def num_in_text(num: str, source_text: str) -> bool:
     `22.99140` 而模型规规矩矩回 `22.9914` 时，第一版判「找不到」，于是**把一个正确的面积
     清空**。280 组输入的差分实测见 `tests/test_form_check.py` 末两条。
     代价是退化输入上更松（`0.00` 会在含 `0.5` 的原文里算找到），那一族由算术那道闸门兜着。
+
+    **逗号两种读法都认**（2026-11-17 真跑）：原文的逗号可能是千分位（「1,782」），也可能只是隔开两个数
+    （临时信息「高 2400，380 元一平方」）。原先一律当千分位去掉，后一种并成「2400380」，单价 380 被判成原文里没有、
+    清掉了。现在去掉逗号的那一份里找不到，再照「逗号就是分隔」的那一份找一遍——只会多认、不会少认。
     """
     import unicodedata
 
     n = _norm_num(unicodedata.normalize("NFKC", str(num or "")).strip())
     if not n:
         return False
-    src = _expand_cn_units(_norm_num(unicodedata.normalize("NFKC", source_text or "")))
-    if re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", src):
-        return True
     trimmed = n.rstrip("0").rstrip(".") if "." in n else n
     if not trimmed:
         trimmed = "0"
     tail = r"0*(?![\d])" if "." in trimmed else r"(?:\.0+)?(?![\d])"
-    return bool(re.search(r"(?<![\d.])" + re.escape(trimmed) + tail, src))
+    raw = unicodedata.normalize("NFKC", source_text or "")
+    for src in (_expand_cn_units(_norm_num(raw)), _expand_cn_units(raw.replace(",", " "))):
+        if re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", src):
+            return True
+        if re.search(r"(?<![\d.])" + re.escape(trimmed) + tail, src):
+            return True
+    return False
 
 
 def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:

@@ -62,6 +62,9 @@ from pathlib import Path
 
 from bll import clock, errtext
 
+#: 给模型看的摘要里「具体形状与尺寸」那一列的列名（与 `features.SHAPE_COLUMN` 同一个字，用例钉着）
+_SHAPE_COLUMN = "具体形状与尺寸（图上量的）"
+
 #: 图纸清单那一段的标题开头。几份并在一起时别处靠它认「这份原文来自 CAD 图纸」（`ai_convert.from_drawing`、
 #: `drawing_brief`），只此一份
 LIST_TITLE = "【模块从图上读出的玻璃清单"
@@ -71,6 +74,9 @@ _GLASS_COLUMNS = (
     ("qty", "数量（片）"),
     ("width", "宽（mm）"),
     ("height", "高（mm）"),
+    # 2026-11-16：轮廓具体是什么形（圆形 / 梯形 / 平行四边形 / 拱形…）与它的关键尺寸（`bll/dwg/shapes`，图上量的）
+    ("shape", "形状"),
+    ("shape_dims", "形状尺寸（图上量的）"),
     ("config", "玻璃配置"),
     ("drawing_no", "加工图号"),
     ("note", "备注"),
@@ -91,6 +97,10 @@ _FEATURE_COLUMNS = (
     ("qty", "数量（块）"),
     ("width", "宽（mm）"),
     ("height", "高（mm）"),
+    # 2026-11-16：矩形 / 异形、具体形状与尺寸（图上量的）、图上给这一片标的半径直径弧长（标注印的字与写成字的「R3340」）
+    ("shape", "形状"),
+    ("kind", "具体形状与尺寸（图上量的）"),
+    ("curves", "半径直径弧长（图上标的）"),
     ("holes", "孔（个/片）"),
     ("hole_marks", "孔的图上编号"),
     ("dias", "孔径"),
@@ -301,9 +311,19 @@ def export_sheet_index_xlsx(drawing_path, *,
 
 def _has_anything(o: _One) -> bool:
     r = o.read
+    fx = getattr(r, "features", None)
     return bool((r.sheets is not None and r.sheets.sheets)
                 or (r.pieces is not None and r.pieces.ok)
-                or (r.doc is not None and any(str(t.text or "").strip() for t in r.doc.texts)))
+                or (r.doc is not None and any(str(t.text or "").strip() for t in r.doc.texts))
+                # 不写编号、也没有一个字的加工图（多段线画外形 + 圆孔 + 标注，2026-11-16）：按轮廓认出了玻璃也算
+                or (fx is not None and (any(_listed(f) for f in fx.figures) or getattr(fx, "loose_dims", None))))
+
+
+def _listed(f) -> bool:
+    """`features` 认出的一个轮廓进不进「孔与门夹」那张表（判据在 `bubbles.worth_marking`）。"""
+    from bll.dwg.bubbles import worth_marking
+
+    return worth_marking(f)
 
 
 def _fmt_num(v) -> object:
@@ -384,6 +404,8 @@ def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
                     "qty": p.qty,
                     "width": _fmt_num(p.width),
                     "height": _fmt_num(p.height),
+                    "shape": getattr(p, "shape", ""),
+                    "shape_dims": getattr(p, "shape_dims", ""),
                     "config": p.config,
                     "drawing_no": p.drawing_no,
                     "note": p.note,
@@ -412,6 +434,8 @@ def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
                 "qty": d.qty,
                 "width": _fmt_num(d.width),
                 "height": _fmt_num(d.height),
+                "shape": "异形" if d.shape == "异形" else "",
+                "shape_dims": "",
                 "config": x.config,
                 "drawing_no": "",
                 "note": d.remark,
@@ -443,6 +467,9 @@ def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
                 "qty": f.qty,
                 "width": _fmt_num(f.width),
                 "height": _fmt_num(f.height),
+                "shape": f.shape,
+                "kind": getattr(f, "shape_cell", ""),
+                "curves": "、".join(getattr(f, "curve_dims", None) or []),
                 # 没数过的（详图那一片没对上正面那一圈、沿线走出来的那几片）写「-」：空着读着像「数过了、没有」
                 # （2026-11-09 复核 critic-5 / 第二轮复核）
                 "holes": f.holes if counted else _NOT_COUNTED,
@@ -639,6 +666,15 @@ def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
         if fx is not None and any(f.holes or f.clamps for f in (getattr(fx, "figures", None) or [])):
             rows.append({"item": "孔与门夹", "value": fx.note})
             rows += [{"item": "孔与门夹 · 要注意的", "value": f} for f in fx.flags]
+        figs = [f for f in (getattr(fx, "figures", None) or []) if _listed(f)] if fx is not None else []
+        if any(getattr(f, "shape_cell", "") or getattr(f, "curve_dims", None) for f in figs):
+            rows.append({"item": "形状与半径直径弧长", "value":
+                         "「具体形状与尺寸」是程序按轮廓量的（圆的直径、梯形的上下底与高、每条弧边的半径弧长弦长拱高）；"
+                         "「半径直径弧长」是图上标注印的字与图上写的字（R3340 就是半径 3340），按圆心半径配到那一片，"
+                         "配不上的挂给最近的那一片。量的与标的两样都摆，对不上以标的为准、对着图纸核。"})
+        loose = getattr(fx, "_loose_lines", None)
+        if loose is not None and getattr(fx, "loose_dims", None):
+            rows.append({"item": "没挂到哪一片上的半径、直径、弧长", "value": (loose() or ["", ""])[1]})
         det = getattr(r, "details", None)
         n_det = len(_details(o))
         if n_det:
@@ -704,6 +740,11 @@ def _said(written: Path, ones: list[_One], readable: list[_One], xref: list[dict
                and any(f.holes or f.clamps for f in o.read.features.figures)]
     if counted:
         parts.append("；".join(counted) + "。")
+    shaped = sum(1 for o in readable if getattr(o.read, "features", None) is not None
+                 for f in o.read.features.figures
+                 if _listed(f) and (getattr(f, "shape_cell", "") or getattr(f, "curve_dims", None)))
+    if shaped:
+        parts.append(f"{shaped} 片轮廓读出了具体形状或半径、直径、弧长。")
     if xref:
         found = sum(1 for r in xref if r["glass"] and r["where"])
         missing = sum(1 for r in xref if r["glass"] and not r["where"])
@@ -762,17 +803,23 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
     lines: list[str] = []
     px = getattr(read, "pieces", None)
     if px is not None and (px.pieces or px.labels_only):
-        lines.append(LIST_TITLE + "（未经核对，宽高只在图上有块内矩形或闭合轮廓时才有）】")
+        # 有一片认出了具体形状（圆形 / 梯形 / 平行四边形…）才多一列（2026-11-16）；没有的图逐字照旧
+        shaped = any(getattr(p, "shape", "") for p in px.pieces)
+        lines.append(LIST_TITLE + "（未经核对，宽高只在图上有块内矩形或闭合轮廓时才有"
+                     + ("；具体形状与尺寸是程序按轮廓量的，宽高是外接矩形" if shaped else "") + "）】")
         lines.append(px.note)
-        lines.append("玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的")
+        lines.append("玻璃编号 | 数量 | 宽 | 高 | " + (f"{_SHAPE_COLUMN} | " if shaped else "")
+                     + "玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的")
         for p in list(px.pieces)[:max_pieces]:
+            cell = ((p.shape + ("：" + p.shape_dims if p.shape_dims else "")) if getattr(p, "shape", "") else "")
             lines.append(" | ".join(str(v) if v not in (None, "") else "-" for v in (
-                p.glass_no, p.qty, _fmt_num(p.width), _fmt_num(p.height), p.config, p.drawing_no,
-                p.note, "、".join(p.sheets), "；".join(p.flags))))
+                (p.glass_no, p.qty, _fmt_num(p.width), _fmt_num(p.height)) + ((cell,) if shaped else ())
+                + (p.config, p.drawing_no, p.note, "、".join(p.sheets), "；".join(p.flags)))))
         if len(px.pieces) > max_pieces:
             lines.append(f"（还有 {len(px.pieces) - max_pieces} 种没列）")
         for p in px.labels_only[:60]:
-            lines.append(f"{p.glass_no} | {p.qty} | - | - | - | - | - | {'、'.join(p.sheets)} | 只有编号文字，没找到轮廓")
+            lines.append(f"{p.glass_no} | {p.qty} | - | - | " + ("- | " if shaped else "")
+                         + f"- | - | - | {'、'.join(p.sheets)} | 只有编号文字，没找到轮廓")
         if px.drawing_refs:
             lines.append("【加工图号 → 玻璃编号】")
             for dn, nos in list(px.drawing_refs.items())[:120]:
@@ -780,7 +827,8 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
     fx = getattr(read, "features", None)
     det = getattr(read, "details", None)
     det_notes = list(getattr(det, "notes", None) or [])
-    if fx is not None and (getattr(fx, "figures", None) or getattr(getattr(fx, "details", None), "notes", None)):
+    if fx is not None and (getattr(fx, "figures", None) or getattr(getattr(fx, "details", None), "notes", None)
+                           or getattr(fx, "loose_dims", None)):
         # 程序按几何数出来的孔与门夹（2026-10-20 电动门）：也在散文字之前，第二层转换的骨架带着它。
         # 认出了编号表、一片都没按详图读（不在外框里、一框两张表…）时 `fx.digest_lines()` 只交那几句原因——轮廓一圈都没读出来
         # 也要摆（2026-11-09 第二轮复核：原先只在读出了轮廓时才调它，「提取文字」和给模型看的摘要里看不到没按详图读的原因）

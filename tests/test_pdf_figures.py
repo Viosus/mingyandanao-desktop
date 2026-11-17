@@ -366,8 +366,10 @@ def test_digest_lines_list_height_width_and_shape_without_hole_columns(tmp_path,
     fx = pf.read_pdf_figures(p, read_dims=True, reader=reader, strong_reader=reader)
     lines = fx.digest_lines()
     assert lines[0].startswith(features.OUTLINE_TITLE)
-    assert "玻璃编号 | 数量 | 高 | 宽 | 形状 | 要注意的" in lines
-    assert "B-1 | 1 | 6890 | 1283 | 异形 | -" in lines
+    # 2026-11-16：有一片认出了具体的形状就多两列（B-1 顶上那道是随手拉的曲线、不是圆弧，照「带曲线边」说、只列直边，不报假半径）
+    assert f"玻璃编号 | 数量 | 高 | 宽 | 形状 | {features.SHAPE_COLUMN} | {features.CURVE_COLUMN} | 要注意的" in lines
+    assert "B-1 | 1 | 6890 | 1283 | 异形 | 异形（带曲线边）：直边 6890 / 1283 / 6816 | - | -" in lines
+    assert "N-1 | 2 | 5070 | 1430 | 矩形 | - | - | -" in lines
     assert not any("孔" in line for line in lines)        # 孔与门夹没数，不摆那几列
 
 

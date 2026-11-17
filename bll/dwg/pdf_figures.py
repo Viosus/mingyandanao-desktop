@@ -25,6 +25,18 @@
    B-1 左 6890、右 6816 写 6890；B-6 顶上那道弧长 1410 不算、写底边 1400）；没有标注的那一向
    按比例量那一向最长的直边，说一句。
 
+**2026-11-16 补的：每一片具体是什么形、弧边的半径弧长**（原先 PDF 上只判「矩形 / 异形」）：
+8. PDF 里的弧边是贝塞尔曲线。落在同一段圆弧上的认回圆心与半径（`shapes.fit_arc`：离三点圆不超过 0.1 pt 与半径万分之四里大的那个；
+   椭圆弧、随手拉的样条落不上，照「带曲线边」说、不报假半径），整圈交给 `shapes.describe` 认（拱形 / 圆形 / 梯形 / 平行四边形…，
+   与 DWG 那条路同一份认法）；整圈都是曲线、落在一个正放椭圆上的是椭圆形（`_ellipse_of`）。写进 `Figure.kind` / `shape_text`；
+9. 尺寸**按第 6 步定下的比例量、取整到毫米**——比例本身差着千分之几，弧越平半径越是约数（清单标题里说明）；
+   没定比例的只说是什么形、不给数。真图（组9）上量出来的弧长 1410 与图上印的弧长标注一毫米不差，底边 1401 / 1398 对标注的 1400；
+10. 文字层里**写成字的**「R3340」「Ø1200」「弧长1570」读成那一片的 `curve_dims`（`features` 段的 `curve_note_patterns`），
+    不再被当成玻璃编号；挨不上哪一片的进 `FeatureIndex.loose_dims`。认出来的**弧长标注**（尺寸线是曲线的、模型标了小弧线的）
+    要和那一片某条弧边按比例量的长对得上才收（`_attach_curve_marks`）。
+**认不了的**：描出来的「R3340」（字炸成了线条：认字那一步只认数）、沿着弧斜着写的弧长数字（`_as_number` 只收横排竖排的）——
+这两种的半径 / 弧长看「具体形状与尺寸」里按比例量的那个数。
+
 产出是 `features.FeatureIndex`（一片一个 `Figure`，`shape` 写「异形」「矩形」），交给整理页的转换
 （`content._read_pdf` 接进正文与 `Content.features`，`ai_form._apply_drawing_features` 按编号并进逐片行）。
 **恒「未经核对」**——样本只有组9 这一家绘图室。读不了、认不成都不抛，原因写进 `FeatureIndex.flags`。
@@ -45,6 +57,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.dwg import shapes
 from bll.dwg.features import Figure, FeatureIndex
 from bll.dwg.geom import dwg_params
 from bll.numfmt import fmt_num
@@ -583,6 +596,66 @@ def _shape(face: _Face, small_frac: float) -> str:
     return "矩形"
 
 
+def _face_edges(face: _Face, k: float, tol: float) -> list:
+    """轮廓走一圈的每一段 → `shapes.Edge`，坐标乘上 `k`（毫米 / 点；没定比例时是 1）。
+    PDF 里的弧边是贝塞尔曲线：落在同一段圆弧上的当圆弧（`shapes.fit_arc`），落不上的照曲线。"""
+    out = []
+    for s, fwd in face.edges:
+        pts = [(x * k, y * k) for x, y in (s.pts if fwd else reversed(s.pts))]
+        if not s.curve:
+            out.append(shapes.line(pts[0], pts[-1]))
+            continue
+        e = shapes.fit_arc(pts, tol) or shapes.curve(pts)
+        if e is not None:
+            out.append(e)
+    return out
+
+
+def _ellipse_of(face: _Face, k: float, tol: float):
+    """整圈都是曲线、每个点都落在同一个**正放**的椭圆上：椭圆形。斜着放的椭圆认不出（照「带曲线边」说）。"""
+    if not face.edges or any(not s.curve for s, _fwd in face.edges):
+        return None
+    pts = [(x * k, y * k) for s, _fwd in face.edges for x, y in s.pts]
+    x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+    y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+    a, b = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+    if a <= tol or b <= tol:
+        return None
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    slack = max(tol, 0.002 * max(a, b))
+    for p in pts:
+        v = math.sqrt(((p[0] - cx) / a) ** 2 + ((p[1] - cy) / b) ** 2)
+        if abs(v - 1.0) * min(a, b) > slack:
+            return None
+    return shapes.describe_ellipse(a, b)
+
+
+def _apply_shape(f: Figure, face: _Face, scale: float | None, snap: float) -> list:
+    """按轮廓认这一片具体是什么形（`Figure.kind` / `shape_text`，2026-11-16：原先 PDF 上只判「矩形 / 异形」）。
+
+    定了比例的，尺寸按比例量、**取整到毫米**（比例本身就差着千分之几，写小数是假的精确）；没定比例只说是什么形、不给数。
+    `f.shape`（矩形 / 异形）不在这儿改——小圆角、小缺口照旧算矩形（`_shape`），只有认出是圆角矩形才另说。
+    回这一片每条弧边按比例量的长（毫米；没定比例回 []）：核图上认出来的弧长标注用。"""
+    k = scale or 1.0
+    tol = max(snap * k, 1.0) if scale else snap
+    fit = max(0.1 * k, 0.5) if scale else 0.1
+    sh = shapes.describe(_face_edges(face, k, fit), tol)
+    if sh.kind.startswith("异形（带曲线边"):
+        sh = _ellipse_of(face, k, fit) or sh
+    arcs = [a.length for a in sh.arcs] if scale else []
+    f.arc_radii = [a.radius for a in sh.arcs] if scale else []
+    if f.shape == "矩形":
+        if not sh.kind.startswith("圆角矩形"):
+            f.kind = "矩形"
+            return arcs
+    elif not sh.kind or sh.kind == "矩形":
+        return arcs
+    f.kind = sh.kind
+    if scale:
+        f.shape_text = shapes.rounded(sh).text
+    return arcs
+
+
 def _straight_extent(face: _Face, vertical: bool) -> float:
     """轮廓上那一向最长的直边（并过共线的）。"""
     best = 0.0
@@ -1082,6 +1155,7 @@ def _spec_figures(page: _Page, specs: list, faces: list, params: dict, flags: li
         f = Figure(glass_no=sp.no, qty=sp.qty, space=f"第{page.no}页", width=width, height=height, counted=False)
         f.shape = _shape(face, float(params["small_curve_frac"]))
         f.bbox = face.box
+        _apply_shape(f, face, s, float(params["snap_pt"]))
         f.flags.append("尺寸按标题上写的，横竖照图上的轮廓")
         out.append(f)
     if odd:
@@ -1131,7 +1205,7 @@ def _qty_texts(texts: list, qty_re) -> list:
 
 def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, *, read_dims: bool,
                        reader, strong_reader, should_stop, sha: str, flags: list,
-                       unread: dict | None = None) -> list:
+                       unread: dict | None = None, notes: list | None = None, loose: list | None = None) -> list:
     g = _glyph_height(page)
     snap = float(params["snap_pt"])
     tick = _tick_length(page, g) if g else None
@@ -1344,11 +1418,13 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
                 (owner[1].hs if n.horizontal else owner[1].vs).append(n)
 
     figures = []
+    arc_lens: dict = {}
     for p in pieces:
         f = Figure(glass_no=p.no, qty=p.qty, space=f"第{page.no}页", counted=False)
         f.shape = p.shape
         if p.face is not None:
             f.bbox = p.face.box
+            arc_lens[id(p)] = _apply_shape(f, p.face, scale, snap)
         if scale is not None and p.face is not None:
             for vertical, got in ((False, p.hs), (True, p.vs)):
                 cand = [n for n in got if n.value]
@@ -1373,7 +1449,65 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
         elif p.face is None:
             f.flags.append("图上只有编号，没找到围着它的轮廓")
         figures.append(f)
+    _attach_curve_marks(page, pieces, figures, nums, arc_lens, scale, gh, params, notes, used_text, loose)
     return figures
+
+
+def _attach_curve_marks(page: _Page, pieces: list, figures: list, nums: list, arc_lens: dict, scale, g: float,
+                        params: dict, notes, used_text: set, loose) -> None:
+    """图上给一片标的弧长、写成字的半径 / 直径，挂到那一片的 `Figure.curve_dims`（2026-11-16）。
+
+    - **文字层里写成字的**「R3340」「Ø1200」「弧长1570」（`features` 段的 `curve_note_patterns`，同 DWG 那条路一份认法）：
+      落在哪一片的轮廓里、或贴着哪一片（不超过 6 个字高）就是哪一片的；都挨不上的交回 `loose`，清单里单列；
+    - **认出来的弧长标注**（尺寸线是曲线的、模型标了小弧线的那几个数）：数要和那一片某条弧边按比例量的长对得上才收——
+      对不上的不用（看图认的数会认错，直线标注有比例可核，弧长只有这一样）。没定比例的一条都不收。
+    描出来的「R3340」（字炸成了线条）认不了：认字那一步只认数；那一片的半径看「具体形状与尺寸」里按比例量的。"""
+    owners = [(p, f) for p, f in zip(pieces, figures) if p.face is not None]
+    if not owners:
+        return
+
+    def owner_of(c, reach: float):
+        best = None
+        for p, f in owners:
+            b = p.face.box
+            if b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3] and _inside(c, p.face.poly):
+                return p, f
+            d = _poly_dist(c, p.face.poly)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, p, f)
+        return (best[1], best[2]) if best is not None else None
+
+    def add(f: Figure, text: str) -> None:
+        if text and text not in f.curve_dims:
+            f.curve_dims.append(text)
+
+    if notes:
+        from bll.dwg.features import curve_notes
+
+        for i, t in enumerate(page.texts):
+            if i in used_text:
+                continue
+            parts = curve_notes(t.text, notes)
+            if not parts:
+                continue
+            h = max(1e-6, min(t.box[2] - t.box[0], t.box[3] - t.box[1]))
+            got = owner_of(t.center, 6.0 * h)
+            for part in parts:
+                if got is not None:
+                    add(got[1], part)
+                elif loose is not None:
+                    loose.append((f"第{page.no}页", t.center, part))
+    if scale is None:
+        return
+    tol_mm, tol_ratio = float(params["dim_tol_mm"]), float(params["scale_tol"])
+    for n in nums:
+        if not n.arc or not n.value:
+            continue
+        got = owner_of(n.center, 10.0 * g)
+        if got is None:
+            continue
+        if any(abs(length - n.value) <= max(tol_mm, tol_ratio * n.value) for length in arc_lens.get(id(got[0]), ())):
+            add(got[1], f"弧长 {fmt_num(n.value)}")
 
 
 def _crops_for(path: Path, page: _Page, nums: list, g: float, params: dict, *, flip: bool) -> list:
@@ -1450,7 +1584,11 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
     from bll.dwg.features import load_params as feature_params
 
     fp = feature_params()
-    label_re = re.compile(str(fp["label_pattern"]))
+    # 写成字的半径 / 直径（「R1143」）长得像编号：不当编号、读成那一片的半径（同 DWG 那条路，2026-11-16）
+    from bll.dwg.features import label_matcher, note_patterns
+
+    label_re = label_matcher(str(fp["label_pattern"]), fp)
+    note_pats = note_patterns(fp)
     qty_re = re.compile(str(fp["qty_pattern"]))
     pages, total, why = _read_pages(p, int(prm["max_pages"]), int(prm["max_objects"]))
     if why:
@@ -1482,7 +1620,7 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
         try:
             figs = _read_page_figures(p, page, prm, label_re, qty_re, read_dims=read_dims, reader=reader,
                                       strong_reader=strong_reader, should_stop=should_stop, sha=sha,
-                                      flags=out.flags, unread=unread)
+                                      flags=out.flags, unread=unread, notes=note_pats, loose=out.loose_dims)
         except Exception as exc:            # noqa: BLE001 - 一页读坏了别拖累别的页
             print(f"[pdf_figures] {p.name} 第 {page.no} 页读坏了: {exc!r}", file=sys.stderr, flush=True)
             out.flags.append(f"第 {page.no} 页的线条没读成")
@@ -1498,7 +1636,12 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
         sized = sum(1 for f in out.figures if f.width and f.height)
         bits = [f"图上读出 {len(out.figures)} 片玻璃"]
         if odd:
-            bits.append(f"其中异形 {odd} 片")
+            kinds: dict = {}
+            for f in out.figures:
+                if f.shape == "异形" and f.kind and not f.kind.startswith("异形"):
+                    kinds[f.kind] = kinds.get(f.kind, 0) + 1
+            named = "、".join(f"{k} {n} 片" for k, n in kinds.items())
+            bits.append(f"其中异形 {odd} 片" + (f"（{named}）" if named else ""))
         bits.append(f"{sized} 片有高宽" if sized else "高宽没读出")
         out.note = "，".join(bits)
     return out

@@ -1483,6 +1483,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         drawing_fixed = _drawing_configs(obj, content)
         if second is not None and isinstance(second[0], dict):
             _drawing_configs(second[0], content_b if content_b is not None else content)
+    # **编号下面的半径正是这一片平板玻璃轮廓上一条弧边的半径：它不是弯钢半径，拿掉**（2026-11-17 真跑，`_drop_edge_radius`）：
+    # 两遍各自拿，排在写法整理之前（那一步按编号下面有没有半径认弯玻璃）
+    edge_radius_dropped: list[str] = []
+    if isinstance(obj, dict) and not facts.has_rows:
+        edge_radius_dropped = _drop_edge_radius(obj, content)
+        if second is not None and isinstance(second[0], dict):
+            _drop_edge_radius(second[0], content_b if content_b is not None else content)
     out.raw = obj
     twice_res = None
     if second is not None and isinstance(obj, dict):
@@ -1525,6 +1532,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if drawing_fixed:
         out.flags.append(f"{len(drawing_fixed)} 片的产品名称照加工图上认出的配置写：" + "、".join(drawing_fixed[:6])
                          + ("等" if len(drawing_fixed) > 6 else ""))
+    if edge_radius_dropped:
+        out.flags.append("这几片编号下面的半径是图上那一片弧边的半径、不是弯钢半径，没有印："
+                         + "、".join(edge_radius_dropped[:6]) + ("等" if len(edge_radius_dropped) > 6 else ""))
     if why_no_rules:
         out.flags.append(why_no_rules)
     if knowledge.note:
@@ -1642,6 +1652,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
+    # 原件一个「飞边」都没提过，编号后面的「；飞边」不印（2026-11-17 真跑照出来的）
+    _drop_unsaid_fly(out, obj, content)
     from bll.formats import frame_text
 
     frame_hints = frame_text.hints_of(content)
@@ -1892,6 +1904,59 @@ def _drawing_configs(obj, content) -> list[str]:
     return changed
 
 
+#: 编号那一格里单独一截的半径：「R3340」「R=3340」「R 3340mm」
+_R_ONLY_RE = re.compile(r"^\s*R\s*[=＝]?\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)?\s*$", re.IGNORECASE)
+
+
+def _drop_edge_radius(obj, content) -> list[str]:
+    """编号下面单独一行的半径（「R3340」）照规则是**弯钢半径**。图上这一片是平板玻璃、那个数正是它轮廓上一条弧边的半径
+    （拱形的弧顶、圆形玻璃的半径、圆角）时，它说的是外形、不是弯钢——从编号那一格拿掉（就地改），回「编号 R数」。
+
+    2026-11-17 真跑（锦绣前程的规则）：现画的拱形玻璃旁边写着「R3340」，三遍里两遍模型把它写进了编号下面，这一行跟着被当成
+    弯玻璃、产品名称成了「弯」。图上读出弯钢半径的那几片（弯玻璃的平面、加工图详图）不动；同一个编号图上画了几处的，
+    处处是平板、处处有这条弧边才拿；轮廓上没有这条弧边的（立面上一个矩形、旁边写着弯钢的 R）不动——那多半真是弯钢半径。
+    排在写法整理之前：那一步按「编号下面有没有半径」认弯玻璃。"""
+    figs = [f for f in _figures_of(content) if getattr(f, "glass_no", "") and hasattr(f, "edge_radii")]
+    if not figs or not isinstance(obj, dict):
+        return []
+    from bll.dwg.features import norm_no
+
+    by_no: dict = defaultdict(list)
+    for f in figs:
+        by_no[norm_no(f.glass_no)].append(f)
+
+    def edge(value: float, key: str) -> bool:
+        got = by_no.get(key) or []
+        if not got or any(getattr(f, "curved", False) or _figure_radius(f) for f in got):
+            return False
+        tol = max(2.0, 0.01 * value)
+        return all(any(abs(r - value) <= tol for r in f.edge_radii()) for f in got)
+
+    dropped: list[str] = []
+    for raw in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
+        no = str(raw.get("glass_no") or "")
+        lines = no.split("\n")
+        tokens = [t for t in _NO_SPLIT_RE.split(lines[0]) if t]
+        key = norm_no(tokens[0].split("/")[0]) if tokens else ""
+        if not key or key not in by_no:
+            continue
+        gone: list[str] = []
+
+        def keep(piece: str) -> bool:
+            m = _R_ONLY_RE.match(piece)
+            if m and edge(float(m.group(1)), key):
+                gone.append(re.sub(r"\s+", "", piece))
+                return False
+            return True
+
+        head = "；".join(t for t in tokens[:1] + [t for t in tokens[1:] if keep(t)])
+        tail = [ln for ln in lines[1:] if keep(ln)]
+        if gone:
+            raw["glass_no"] = "\n".join([head] + tail)
+            dropped.append(f"{tokens[0]} {'、'.join(gone)}")
+    return dropped
+
+
 def _group_drawing_rows(obj: dict, drawing_nos: set) -> None:
     """逐片行**全是加工图上的那几片**时，同一种玻璃（`_config_kind`）排在一起，照每一种第一次出现的先后（就地改，行一行不删不改）。
     加工图那份清单按编号排，弯的和平的交替（「下沉电梯玻璃-01」平、「-02」弯…），明细表按连着的同一种分组，原先一种玻璃切成十几组、
@@ -1926,7 +1991,10 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     高宽两列不换位）、面积与金额清掉由 `price_fill` 重算并说出来——差得多（`dwg.yaml` features 段 `size_tolerance_mm` /
     `size_tolerance_ratio`，2026-10-23 比对组组4 星创把整面幕墙的框认成了一片）就不认这一个轮廓，尺寸照料单、孔与门夹不用；编号后面接「N孔M夹」与「图N」（已经写了孔 / 夹的不动）；
     孔、门夹按每行的数量乘出来做附加计费行，单价只认原文里写着的，没写就空着并说出来。
-    合同原件上的钱加得平那条路（`facts.money`）附加计费由程序照原件读，这里不另加。"""
+    合同原件上的钱加得平那条路（`facts.money`）附加计费由程序照原件读，这里不另加。
+    **弯玻璃**（2026-11-16）：图上读出了弯钢半径的那几片（加工图详图那一层、图上那一圈是弯玻璃平面的），半径写在编号下一行
+    「R1500」（同 Excel 料单半径列那一条 `sheet_facts._line_row` 的写法；模型已经在这一格里写了的不动）；弯玻璃平面那几片
+    行里没写宽的，宽照图上外面那一面的弧长填（高在平面上看不出，不填）。"""
     figs = _figures_of(content)
     if not figs or not isinstance(obj, dict):
         return
@@ -1978,6 +2046,8 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     far: list[str] = []
     kept: list[str] = []
     filled: list[str] = []
+    bent_w: list[str] = []
+    radii = 0
     tagged = 0
     holes = clamps = 0
     qty_unknown = False
@@ -2007,6 +2077,13 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             raw["amount"] = None
             filled.append(f"{no} {_fmt(nh)}×{_fmt(nw)}")
             h, w = nh, nw
+        elif getattr(f, "curved", False) and f.width and not f.height and w is None:
+            # 弯玻璃的平面：宽 = 外面那一面的弧长（`features.settle_bent_plan`），高在这一圈上看不出
+            raw["width_mm"] = f.width
+            raw["area_m2"] = None
+            raw["amount"] = None
+            bent_w.append(f"{no} {_fmt(f.width)}")
+            w = f.width
         if f.width and f.height and h is not None and w is not None:
             fl, fs = max(f.width, f.height), min(f.width, f.height)
             if not (close(fl, max(h, w)) and close(fs, min(h, w))):
@@ -2040,6 +2117,11 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             if len(bits) > 1:
                 raw["glass_no"] = "/".join(bits)
                 tagged += 1
+        r_line = _figure_radius(f)
+        cur = str(raw.get("glass_no") or "").strip()
+        if r_line and cur and not _radius_said(cur, r_line):
+            raw["glass_no"] = cur + "\n" + r_line
+            radii += 1
         shape = getattr(f, "shape", "")
         if shape:
             shaped.append((raw, shape))
@@ -2064,6 +2146,10 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
         clamps += f.clamps * q
     if filled:
         out.flags.append(f"{len(filled)} 行的高宽是按图纸上的标注填的")
+    if bent_w:
+        out.flags.append("弯玻璃的宽按图上外面那一面的弧长填的：" + "；".join(bent_w))
+    if radii:
+        out.flags.append(f"{radii} 行的弯钢半径照图纸写在编号下面")
     if resized:
         out.flags.append("尺寸照图纸：" + "；".join(resized) + "（面积、金额按图纸尺寸算）")
         # 料单上的合计是按旧尺寸写的（电动门那份 83.2049 对改完的 83.114）：不再采信模型抄回的那两个数，
@@ -2092,6 +2178,31 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     if facts is not None and getattr(facts, "money", None):
         return
     _ensure_feature_extras(out, obj, holes, clamps, str(getattr(content, "text", "") or ""))
+
+
+def _figure_radius(f) -> str:
+    """图上读出的这一片的弯钢半径写成「R1500」：加工图详图那一层照图上印的字（`radius_text`，「R1578.0」），
+    别的照数（同 `sheet_facts._r_text`）。没有弯钢半径回空串。"""
+    d = getattr(f, "detail", None)
+    text = re.sub(r"\s+", "", str(getattr(d, "radius_text", "") or "")) if d is not None else ""
+    if re.fullmatch(r"R\d+(?:\.\d+)?", text):
+        return text
+    r = getattr(f, "radius", None)
+    if not r:
+        return ""
+    from bll.formats.sheet_facts import _r_text  # noqa: PLC2701 - 同仓，半径怎么写只此一份
+
+    return _r_text(r)
+
+
+def _radius_said(no: str, r_line: str) -> bool:
+    """编号这一格里是不是已经写了半径：下面哪一行以「R+数」开头，或哪儿写着同一个数的「R…」（模型照规则写进去的）。"""
+    lines = no.split("\n")
+    if any(re.match(r"\s*R\s*[=＝]?\s*\d", ln) for ln in lines[1:]):
+        return True
+    num = r_line[1:]
+    whole = num.split(".")[0]
+    return bool(re.search(r"R\s*[=＝]?\s*" + re.escape(whole) + r"(?!\d)", no))
 
 
 # 原文里像玻璃单价的「N元」「N/平」：后面紧跟「一个 / 个 / 片 / 块 / 米」的是按个按米计的附加费，前面是合计、定金、孔、夹、
@@ -2975,6 +3086,38 @@ def _mark_rows_from_grids(obj, content) -> None:
                 if fly and "飞边" not in no:
                     first, nl, tail = no.partition("\n")
                     it["glass_no"] = f"{first}；飞边{nl}{tail}"
+
+
+def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:
+    """编号后面的「；飞边」原件里得提过飞边（就地改 `obj`）。2026-11-17 真跑：一张现画的异形图，原件一个「飞边」都没写，
+    模型照规则里编号的写法给三片异形玻璃各接了「；飞边」。交给模型的原文（各份文件的字、临时信息、抄出来的字）、并起来之前
+    每一份的字、原件的表格里一个「飞边」都没有，就把编号里的拿掉、说一句。只管「提没提过」这一道——提过了，接在哪一片上
+    照旧由模型与 `_mark_rows_from_grids` 定；没有原文可查的（整份扫描 PDF 直发、正文空着）不动。"""
+    if not isinstance(obj, dict):
+        return
+    marked = []
+    for it in obj.get("items") or []:
+        if isinstance(it, dict) and "飞边" in _NO_SPLIT_RE.split(str(it.get("glass_no") or "").partition("\n")[0]):
+            marked.append(it)
+    if not marked:
+        return
+    text = str(getattr(content, "text", "") or "")
+    if getattr(content, "raw_pdf", None) or not text.strip():
+        return
+    seen = [text] + [str(getattr(p, "text", "") or "") for p in (getattr(content, "parts", None) or [])]
+    for grid in getattr(content, "grids", None) or []:
+        rows = grid[1] if isinstance(grid, tuple) and len(grid) == 2 else grid
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, (list, tuple)):
+                seen.extend(str(c or "") for c in row)
+    if any("飞边" in s for s in seen):
+        return
+    for it in marked:
+        first, nl, tail = str(it.get("glass_no") or "").partition("\n")
+        it["glass_no"] = "；".join(t for t in _NO_SPLIT_RE.split(first) if t and t != "飞边") + nl + tail
+    note = f"原件里没有提到飞边，{len(marked)} 行编号后面的「飞边」没有印。"
+    if note not in out.flags:
+        out.flags.append(note)
 
 
 _CN_FACE = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八"}

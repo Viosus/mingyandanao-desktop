@@ -5,6 +5,10 @@
 `bll.knowledge.snapshot.shared_dir`），沙箱还往老地方 `knowledge/pages.json` 复制——不报错，只是沙箱里一条公司规则
 都带不上，比对组与评测基准量出来的就是「没有规则时」的样子。测试那把 key 恢复之后头一回真跑之前查出来的。
 
+2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」——沙箱里的本厂资料与规则快照一律是测试那一家的
+（`mdf.TEST_COMPANY`）：数据盘正配着它用数据盘上的并刷新留底，配着别家用留底，留底也没有就停（`_test_materials`）。
+由来是 11-16 晚开发机登录到了测试版，数据盘上的 company.yaml 与规则快照换了家，比对组当场多出一批假差异。
+
 不打网：模型配置是 mock；`_sandbox` 换掉的几样全局先用 monkeypatch 占住，收尾原样放回。
 """
 
@@ -46,6 +50,10 @@ def real_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "load_db_config", lambda: {"engine": "sqlite"})
     monkeypatch.setattr(client, "load_llm_config", client.load_llm_config)
     monkeypatch.setattr(mdf, "TAPE", None)
+    monkeypatch.setattr(mdf, "MATERIALS", "")
+    # 这块盘缺省「正登录着测试那一家」（老用例量的是数据盘上那一份怎么进沙箱）；留底指到临时目录，绝不碰仓库里真的那一份
+    monkeypatch.setattr(cfg_mod, "logged_in_company", lambda: mdf.TEST_COMPANY)
+    monkeypatch.setattr(mdf, "TEST_PROFILE_DIR", tmp_path / "pin")
     for mod, attr in (("bll.formats.contract_draft", "AUTO"), ("bll.onboarding.seen", "AUTO"),
                       ("bll.company", "FETCH_ENABLED"), ("bll.knowledge.profile", "AUTO"),
                       ("bll.knowledge.vectors", "AUTO_FILL"), ("bll.knowledge.vectors", "BACKGROUND")):
@@ -95,3 +103,105 @@ def test_no_snapshot_at_all_is_said_out_loud(real_disk, capsys):
     mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
     assert "一条公司规则都没有" in capsys.readouterr().out
     assert not _sandbox_sees_the_rule()
+
+
+# ---------------------------------------------------------------- 一律按测试那一家的算（2026-11-17）
+
+def _write_company(path: Path, server_id: str, name: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    yaml.safe_dump({"server_id": server_id, "name": name}, open(path, "w", encoding="utf-8"), allow_unicode=True)
+
+
+def _sandbox_company(sb: Path) -> dict:
+    p = sb / "config" / "company.yaml"
+    return yaml.safe_load(open(p, encoding="utf-8")) if p.is_file() else {}
+
+
+def test_logged_into_another_company_the_sandbox_still_gets_the_test_company(real_disk, monkeypatch, capsys):
+    """数据盘上是别家的本厂资料与规则快照：沙箱里用的是留底那一份，别家的一个字不进来。"""
+    monkeypatch.setattr(cfg_mod, "logged_in_company", lambda: "other")
+    _write_company(real_disk / "config" / "company.yaml", "other", "别家")
+    other = dict(RULE, title="别家的规则")
+    snapshot.path().parent.mkdir(parents=True, exist_ok=True)
+    snapshot.path().write_text(json.dumps({"pages": [other]}, ensure_ascii=False), encoding="utf-8")
+    _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", mdf.TEST_COMPANY, "测试那一家")
+    _write_snap(mdf.TEST_PROFILE_DIR / snapshot.FILE_NAME)
+
+    sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_company(sb) == {"server_id": mdf.TEST_COMPANY, "name": "测试那一家"}
+    assert _sandbox_sees_the_rule()
+    pages, _status = sources.load_pages(owner="")
+    assert not any(p.title == "别家的规则" for p in pages)
+    assert mdf.MATERIALS == mdf.TEST_COMPANY
+    said = capsys.readouterr().out
+    assert "other" in said and "留底" in said and "2026-11-08 18:42:04" in said     # 说了现在配的是哪家、快照哪天刷的
+
+
+@pytest.mark.parametrize("now", ["other", ""])
+def test_without_the_kept_copy_it_stops_instead_of_borrowing_another_company(real_disk, monkeypatch, now):
+    """配着别家（或单机）、留底又没有：停下说清放哪儿，不悄悄拿数据盘上那一家的顶上。"""
+    monkeypatch.setattr(cfg_mod, "logged_in_company", lambda: now)
+    _write_company(real_disk / "config" / "company.yaml", "other", "别家")
+    _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", mdf.TEST_COMPANY, "测试那一家")   # 只有一样，还缺规则快照
+    with pytest.raises(SystemExit) as stop:
+        mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+    said = str(stop.value)
+    assert str(mdf.TEST_PROFILE_DIR) in said and "--any-company" in said
+    lacking = said.split("又没有")[1].split("；")[0]
+    assert snapshot.FILE_NAME in lacking and "company.yaml" not in lacking          # 缺的点名，有的那一样不点名
+
+
+def test_a_kept_copy_that_belongs_to_someone_else_is_refused(real_disk, monkeypatch):
+    monkeypatch.setattr(cfg_mod, "logged_in_company", lambda: "other")
+    _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", "other", "放错了的")
+    _write_snap(mdf.TEST_PROFILE_DIR / snapshot.FILE_NAME)
+    with pytest.raises(SystemExit) as stop:
+        mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+    assert "other" in str(stop.value) and mdf.TEST_COMPANY in str(stop.value)
+
+
+def test_on_the_test_company_the_live_copies_are_used_and_the_kept_copy_refreshed(real_disk):
+    """数据盘正配着测试那一家：用数据盘上的；留底跟着刷新（原先留的是旧的），内容没变不重写。"""
+    live_company = real_disk / "config" / "company.yaml"
+    _write_company(live_company, mdf.TEST_COMPANY, "数据盘上新的")
+    live_snap = snapshot.path()
+    _write_snap(live_snap)
+    _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", mdf.TEST_COMPANY, "留底里旧的")
+
+    sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_company(sb)["name"] == "数据盘上新的"
+    assert _sandbox_sees_the_rule()
+    pin = mdf.TEST_PROFILE_DIR / "company.yaml"
+    assert pin.read_bytes() == live_company.read_bytes()
+    assert (mdf.TEST_PROFILE_DIR / snapshot.FILE_NAME).read_bytes() == live_snap.read_bytes()
+    assert not list(mdf.TEST_PROFILE_DIR.glob("*.part"))
+    stamp = pin.stat().st_mtime_ns
+    mdf._keep_pin(live_company, "company.yaml")  # noqa: SLF001 - 内容没变
+    assert pin.stat().st_mtime_ns == stamp
+
+
+def test_on_the_test_company_a_foreign_company_file_on_disk_is_not_used(real_disk):
+    """登录着测试那一家、数据盘上那份本厂资料却写着别家（换公司之后没取回来）：不用它，用留底。"""
+    _write_company(real_disk / "config" / "company.yaml", "other", "别家")
+    _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", mdf.TEST_COMPANY, "留底")
+    sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+    assert _sandbox_company(sb)["name"] == "留底"
+
+
+def test_any_company_takes_whatever_the_disk_has_and_says_so(real_disk, monkeypatch, capsys):
+    monkeypatch.setattr(cfg_mod, "logged_in_company", lambda: "other")
+    _write_company(real_disk / "config" / "company.yaml", "other", "别家")
+    _write_snap(snapshot.path())
+    sb = mdf._sandbox(source_first=False, twice_on=False, any_company=True)  # noqa: SLF001
+    assert _sandbox_company(sb)["name"] == "别家"
+    assert _sandbox_sees_the_rule()
+    assert mdf.MATERIALS == "other"
+    assert "评测闸门不认" in capsys.readouterr().out
+
+
+def test_the_gate_and_the_measuring_tool_name_the_same_company():
+    from tools import eval_gate
+
+    assert eval_gate.TEST_COMPANY == mdf.TEST_COMPANY
