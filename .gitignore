@@ -118,3 +118,6 @@ node_modules/
 /erpf_pytest_session_*/
 /tmp*/
 /pytest-of-*/
+# 量法（tools/measure_doc_fill.py）的沙箱与现造文件的临时目录，同上
+/measure-doc-fill-*/
+/measure_doc_fill_*/
