@@ -71,7 +71,7 @@ PLANS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ("read", "plant_params 看哪几格还没填（知识库里写了的不再问）", ("plant_params",)),
         ("ask", "先问第一批（设备清单、平钢化炉、夹胶、中空、Low-E、单片最重、3C 证书），回答攒几题用 plant_answer 记",
          ("plant_answer",)),
-        ("confirm", "把记下的数念一遍请用户确认（plant_params only_missing=false）", ()),
+        ("confirm", "把记下的数念一遍请用户确认（plant_params only_missing=false；只念一遍，他说对就接着回测）", ()),
         ("backtest", "plant_backtest 拿做完的单子回测，判成外协、要确认的逐条问是填错了还是本来就外协", ("plant_backtest",)),
     ),
 }

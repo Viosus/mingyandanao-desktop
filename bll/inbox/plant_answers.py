@@ -112,6 +112,30 @@ def coerce(slot, raw):
     return _number(slot, raw)
 
 
+#: 估计值的说法（2026-11-15 用户拍板「估计值就是估计值，说明精确数字没那么重要」）：数前后带着这些照收那个数。
+#: 2026-11-16 真跑撞到：「大概 15 平方米」原先被当成「要一个数」拒掉，模型只好去掉「大概」再交一次、人多点一张确认卡
+_ESTIMATE_HEAD = ("大概是", "大约是", "差不多是", "估计是", "应该是", "大概", "大约", "差不多", "估计", "约", "大致")
+_ESTIMATE_TAIL = ("左右吧", "左右", "上下", "吧", "的样子", "那样")
+#: 照着问法答的界限说法（「5 毫米及以下算薄玻璃」「超过 18 米以上要确认」）：这一格本来就是那条界，照收那个数。
+#: 2026-11-16 第二遍真跑撞到：「5毫米及以下」原先被当成单位对不上拒掉
+_BOUND_TAIL = ("及以下", "及以上", "以下", "以上", "以内", "之内")
+
+
+def _strip_estimate(text: str) -> str:
+    """数前后的「大概」「左右」这类估计词去掉（只去头尾那几个说法，数与单位一个字不动）。"""
+    for head in _ESTIMATE_HEAD:
+        if text.startswith(head):
+            text = text[len(head):].lstrip()
+            break
+    text = text.rstrip("。.!！")
+    for tails in (_ESTIMATE_TAIL, _BOUND_TAIL):
+        for tail in tails:
+            if text.endswith(tail):
+                text = text[: -len(tail)].rstrip()
+                break
+    return text
+
+
 def _number(slot, raw):
     title = getattr(slot, "title", "")
     unit = getattr(slot, "unit", "")
@@ -120,7 +144,7 @@ def _number(slot, raw):
     if isinstance(raw, (int, float)):
         value = float(raw)
     else:
-        text = unicodedata.normalize("NFKC", str(raw)).strip().replace(",", "")
+        text = _strip_estimate(unicodedata.normalize("NFKC", str(raw)).strip().replace(",", ""))
         m = re.match(rf"^({NUM})\s*(.*?)\s*$", text)
         if not m:
             return None, f"{title}要一个数，收到的是「{raw}」"
@@ -234,6 +258,12 @@ def latest(conn):
     return page, values
 
 
+def _says_clear(raw) -> bool:
+    """人明说要清掉（「清掉」「删掉」这类），不是「不知道」「没填」——后者问卷里本来没有就不用说什么。"""
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    return text in ("清掉", "清空", "删掉")
+
+
 def merge(current: dict, answers, table: list | None = None) -> tuple[dict, list, list]:
     """把这一批回答并进现有的答案。回 (并完的, 改了哪几格 [(slot, 原值, 新值)], 说不通的几句)。
 
@@ -261,6 +291,10 @@ def merge(current: dict, answers, table: list | None = None) -> tuple[dict, list
             if path in out:
                 out.pop(path)
                 changes.append((slot, old, None))
+            elif _says_clear(item.get("value")):
+                # 要清的那一格问卷里本来就没记（现在的值多半来自别的知识页）：照实说，别回「和已经记下的一样」
+                # （2026-11-16 真跑：人说知识库里那个数不对，模型交「清掉」，原先回的是「没有改动」那一句）
+                problems.append(f"{getattr(slot, 'title', path)}问卷里本来就没记，没有清")
             continue
         if old != value:
             out[path] = value

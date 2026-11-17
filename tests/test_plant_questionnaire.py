@@ -246,6 +246,31 @@ def test_answers_with_units_are_converted_and_nonsense_is_refused() -> None:
     assert pa.coerce(by["equipment.temper_flat.params.hs_ok"], "看情况")[1]
 
 
+def test_estimates_are_taken_at_face_value() -> None:
+    """2026-11-16 真跑：「大概 15 平方米」被当成「要一个数」拒掉，模型去掉「大概」重交、人多点一张卡。估计值照收那个数。"""
+    by = {s.path: s for s in pr.catalog()}
+    area = by["ccc.tempered_t12_max_area_m2"]
+    assert pa.coerce(area, "大概 15 平方米") == (15, "")
+    assert pa.coerce(area, "约15㎡") == (15, "")
+    assert pa.coerce(by["equipment.insulating_line.params.max_weight_kg"], "2吨左右") == (2000, "")
+    assert pa.coerce(by["equipment.temper_flat.params.thickness_max"], "19 毫米吧") == (19, "")
+    assert pa.coerce(by["equipment.temper_flat.params.thickness_max"], "大概十九")[1], "汉字数照旧不认"
+    assert pa.coerce(area, "大概")[1]
+    # 照着问法答的界限说法（第二遍真跑：「5毫米及以下」被当成单位对不上）
+    assert pa.coerce(by["equipment.temper_flat.params.thin_below_mm"], "5毫米及以下") == (5, "")
+    assert pa.coerce(by["equipment.laminating.params.confirm_long"], "18米以上") == (18000, "")
+    assert pa.coerce(by["equipment.laminating.params.confirm_long"], "大概18米以上吧") == (18000, "")
+
+
+def test_clearing_a_cell_the_questionnaire_never_recorded_says_so() -> None:
+    """人说知识库里那个数不对、模型交「清掉」：问卷里本来没有这一格，原先回「和已经记下的一样，没有改动」。"""
+    out, changes, problems = pa.merge({}, [{"path": "equipment.temper_flat.params.confirm_long", "value": "清掉"}])
+    assert out == {} and changes == []
+    assert problems == ["平钢化炉长边超过多少要跟车间确认问卷里本来就没记，没有清"]
+    _out, _changes, quiet = pa.merge({}, [{"path": "equipment.temper_flat.params.confirm_long", "value": "不知道"}])
+    assert quiet == [], "「不知道」问卷里本来就没有，不用说什么"
+
+
 def test_merge_absent_device_drops_its_params_and_a_param_implies_present() -> None:
     table = pr.catalog()
     cur = {"equipment.waterjet.params.max_long": 3000, "equipment.waterjet.present": True}
