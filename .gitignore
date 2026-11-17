@@ -121,3 +121,10 @@ node_modules/
 # 量法（tools/measure_doc_fill.py）的沙箱与现造文件的临时目录，同上
 /measure-doc-fill-*/
 /measure_doc_fill_*/
+# 各会话落在仓库根上的草稿与一次性核对目录（只是残留）
+/scratchpad/
+/_idxcheck/
+
+# 2026-11-17：docs 下的真实报价单（供应商报价）与专利申请稿，不进 git
+docs/报价文件/
+docs/DFI269036-*.docx
