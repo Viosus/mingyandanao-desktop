@@ -108,7 +108,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QThread, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -142,7 +142,7 @@ from activity.outsource_activity import OutsourceActivity
 from bll import errtext
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
-from ui.widgets.back_fab import BackFab, GeometryWatch
+from ui.widgets.back_fab import BackFab, GeometryWatch, ObstacleWatch
 from ui.widgets.content_header import ContentHeader
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.sidebar import TIMING_DEFAULT as SIDEBAR_TIMING_DEFAULT
@@ -604,6 +604,13 @@ class MainWindow(QMainWindow):
         self._back_fab.clicked.connect(self._on_back)
         self._split.splitterMoved.connect(lambda *_a: self._place_back_fab())
         self._fab_watch = GeometryWatch((body, self._work_cell, self._chat_holder), self._place_back_fab, self)
+        # 让开当前页右下角的键（2026-11-16「权限管理右下角的按键和返回键重叠了」）：那几颗键挪了 / 藏了、
+        # 页里切了页签，排到下一轮再摆一次（布局是排队生效的，当场量到的是旧位置）
+        self._fab_soon = QTimer(self)
+        self._fab_soon.setSingleShot(True)
+        self._fab_soon.setInterval(0)
+        self._fab_soon.timeout.connect(self._place_back_fab)
+        self._fab_obstacle_watch = ObstacleWatch(self._fab_soon.start, self)
         root.addWidget(column, stretch=1)
 
         for key, page in self._pages.items():
@@ -1014,6 +1021,9 @@ class MainWindow(QMainWindow):
                 ((bool(self._history) and history_counts) or self.is_chat_page() or self._page_handles_back())
                 if hasattr(self, "_history") else False)
             self._place_back_fab()
+            soon = getattr(self, "_fab_soon", None)
+            if soon is not None:
+                soon.start()                    # 刚换上来的那一页布局排队生效：下一轮按它真正的位置再让一次键
         # 分屏时「开窗」、侧栏高亮、Ctrl+W 都跟着活动的那一格（`active_page_key`），没分屏时就是栈当前那一页
         key = self.active_page_key()
         # 明言AI 占满工作区时眼前这一页是明言AI，不是栈里压着的那一页：「开窗」对它没有意义。
@@ -2143,11 +2153,14 @@ class MainWindow(QMainWindow):
         return QRect(top_left, cell.size())
 
     def _place_back_fab(self) -> None:
-        """返回圆钮摆到眼前那一格的右下角，往上让开当前页自己的底部控件（`back_fab_lift`，对话页是输入框）。"""
+        """返回圆钮摆到眼前那一格的右下角，往上让开当前页自己的底部控件（`back_fab_lift`，对话页是输入框），
+        再让开那个角上露着的键 / 下拉 / 输入框（2026-11-16，`back_fab.obstacles` / `clear_top`）。"""
         fab = getattr(self, "_back_fab", None)
         if fab is None:
             return
-        from ui.widgets.back_fab import MARGIN
+        from PySide6.QtCore import QRect
+
+        from ui.widgets.back_fab import CLEAR_GAP, MARGIN, clear_top, obstacles
 
         region = self.back_fab_region()
         page = self._chat if self.is_chat_page() else self._pages.get(self.active_page_key() or "")
@@ -2156,11 +2169,35 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 页面量不出来就不让，别让一颗返回键拖垮整个壳
             lift = 0
         gap = T.px(MARGIN)
-        x = region.right() + 1 - gap - fab.width()
-        y = region.bottom() + 1 - gap - lift - fab.height()
-        fab.move(max(region.left(), x), max(region.top(), y))
+        x = max(region.left(), region.right() + 1 - gap - fab.width())
+        y = max(region.top(), region.bottom() + 1 - gap - lift - fab.height())
+        # 圆钮从这儿往上能挪到的那一整条（同宽、到这一格顶上）里的键都量一遍：让开一颗，上面可能还摞着一颗
+        lane = QRect(x, region.top(), fab.width(), y + fab.height() - region.top())
+        found = obstacles(page, self._body, lane, skip=fab)
+        y = clear_top(QRect(x, y, fab.width(), fab.height()), [r for _w, r in found],
+                      T.px(CLEAR_GAP), region.top())
+        watch = getattr(self, "_fab_obstacle_watch", None)
+        if watch is not None:
+            watch.watch(w for w, _r in found)
+            self._watch_page_switches(page)
+        fab.move(x, y)
         if fab.isVisible():
             fab.raise_()
+
+    def _watch_page_switches(self, page) -> None:
+        """当前页里的页签 / 栈换了一面（权限管理的人员 / 岗位 / 文件夹），底下的键跟着换了：排到下一轮再摆一次圆钮。
+        每个栈只接一次（动态属性记着）。"""
+        if page is None:
+            return
+        from PySide6.QtWidgets import QStackedWidget, QTabWidget
+
+        try:
+            for w in page.findChildren(QStackedWidget) + page.findChildren(QTabWidget):
+                if not w.property("backFabWatched"):
+                    w.setProperty("backFabWatched", True)
+                    w.currentChanged.connect(lambda _i: self._fab_soon.start())
+        except RuntimeError:
+            pass
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

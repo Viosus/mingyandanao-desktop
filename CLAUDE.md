@@ -6079,6 +6079,16 @@
   测试：`test_back_button_offscreen`、`test_order_status`、`test_date_field_offscreen`、`test_todos_page_offscreen`、`test_todo_reminder_offscreen`、
   `test_dict_first_entry_offscreen`、`test_rule_conflict_window_offscreen`、`test_rules_audit` 摘句两条。自检 `menus ok: 16`；Win7 三关
   （137 导入名 / 261 枚举、点 47 处、模态 40 个）过。**没用真模型跑过摘句；提醒小窗、返回圆钮没在真显示器上看过**（离屏合成）。
+- **返回圆钮让开当前页右下角的键；小眼睛被别家的置顶窗压住时顶回去（2026-11-16 用户：「权限管理右下角的按键和返回键重叠了」
+  「以及修正一下小眼睛没法悬浮在所有窗口之上的问题」）**。代码地图 `docs/claude/平台/17-界面与视觉.md` 返回圆钮那一节与第八节末尾。
+  ① 逐页量下来同病四页：权限管理（「保存」「保存这个岗位」）、整理页右栏两颗「存进…」、报价页「存成报价文件」、外协管理「外协可见…」。
+  不一页一页补 `back_fab_lift`：壳层 `_place_back_fab` 拿圆钮往上那一条交给 `back_fab.obstacles` 找露着的键 / 下拉 / 输入框，`clear_top`
+  往上挪过它们；表格文本框这种大块的、滚动区里的不算。让开的键挪了藏了（`ObstacleWatch`）、当前页的栈 / 页签换了一面、切页之后都排到下一轮再摆。
+  **新页右下角放键不用另做什么**；`tests/test_back_fab_clear_offscreen.py` 每一页、页里每个栈的每一面都量。
+  ② 眼睛的原生窗口一直带着置顶位（探针实查），被压是因为置顶窗之间照样按先后排、Qt 只在显示时置顶一次。`ui/widgets/topmost.py`：
+  追鼠标的计时器每秒问一次「z 序在眼睛上面有没有别的进程的、看得见的、叠着的窗」，有才 `SetWindowPos(HWND_TOPMOST)`（不激活、名下的泡与小窗跟着上来）；
+  自己进程的窗（右键菜单）、系统弹出层（任务栏、开始菜单、通知中心、Alt+Tab、输入法…）、点得穿的透明叠层不算。`tests/test_topmost_native.py`
+  用真 Win32 窗口在屏幕外验过被压、顶回、自己的窗不算、丢了置顶位也算。**没在真显示器上对着别家悬浮窗看过**；两个都要最上面的程序叠在一起时会互相顶。
 - **所有日期格都能点月历（2026-10-25 用户：「在所有的有日期填写 / 筛选的界面都加上日历表点选填写」）**。10-12 只接了检索栏、新建订单、
   眼睛新建文件夹、待办页；剩下的四处这次接上，分两种（代码地图 `docs/claude/平台/17` 日期点选那节）：**只能是日期的格**照旧只读点选
   （合同 / 订单表单 `kind: date` 的签订日期、订货日期从 `QDateEdit` 换成 `DateField`，`wasEmpty` 那套删了——空着就是空串）；

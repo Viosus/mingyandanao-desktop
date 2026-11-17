@@ -17,15 +17,27 @@
   按下时箭头往下沉 `press_offset`、底色压暗一档。
 - 不抢焦点（`NoFocus`）：键盘上 Alt+左 是同一个动作。
 - 位置由壳层摆（`MainWindow._place_back_fab`）：它只管自己多大、怎么画。
+- **让开当前页右下角的键**（2026-11-16 用户：「权限管理右下角的按键和返回键重叠了」）：同病的还有整理页右栏的
+  「存进本单 / 存进指定云文件夹」、报价页「存成报价文件」、外协管理「外协可见…」。不一页一页补 `back_fab_lift`，
+  壳层摆的时候按 `obstacles` 找出圆钮底下露着的键 / 下拉 / 输入框，`clear_top` 往上挪到它们上面；页里切页签、
+  键挪了藏了，`ObstacleWatch` 与壳层接的 `currentChanged` 再摆一次。表格、文本框这种大块的不算（圆钮浮在它们的
+  角上本来就是这么设计的），滚动区里的不算（会跟着滚，摆了也不准）。
 
 纯界面，零 IO。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath
-from PySide6.QtWidgets import QAbstractButton, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QComboBox,
+    QLineEdit,
+    QWidget,
+)
 
 from bll.widgets.theme import T
 from ui.widgets.arrow_marks import paint_chevron
@@ -41,6 +53,62 @@ SHADOW = 6
 MARGIN = 24
 #: 名字（悬停与读屏名）
 NAME = "返回"
+#: 让开底下的键时，圆钮（连阴影那一圈）与键之间留多少（缩放前）
+CLEAR_GAP = 4
+#: 圆钮要让开的控件：能点、能填的那几种
+OBSTACLE_KINDS = (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox)
+
+
+def obstacles(page: QWidget | None, target: QWidget, area: QRect, skip: QWidget | None = None) -> list:
+    """`page` 里此刻露着、落进 `area`（`target` 坐标）的键 / 下拉 / 输入框：[(控件, target 坐标的矩形)]。
+
+    不算的：藏着的、`skip`（圆钮自己）、不在 `target` 那扇窗里的（页面被拎到单独的窗口、或控件被眼睛小窗借走）、
+    长在滚动区里的（`QAbstractScrollArea` 的子孙：会跟着滚）、下拉里面那个输入框（算外面那颗下拉就够了）。
+    """
+    if page is None:
+        return []
+    try:
+        window = target.window()
+        if page.window() is not window:
+            return []
+        found = []
+        for w in page.findChildren(QWidget):
+            if w is skip or not isinstance(w, OBSTACLE_KINDS) or not w.isVisible():
+                continue
+            if w.window() is not window or _scrolls(w, page):
+                continue
+            r = QRect(w.mapTo(target, w.rect().topLeft()), w.size())
+            if r.intersects(area):
+                found.append((w, r))
+        return found
+    except RuntimeError:            # 页面正在拆
+        return []
+
+
+def _scrolls(widget: QWidget, page: QWidget) -> bool:
+    a = widget.parentWidget()
+    while a is not None and a is not page:
+        if isinstance(a, (QAbstractScrollArea, QComboBox, QAbstractSpinBox)):
+            return True
+        a = a.parentWidget()
+    return False
+
+
+def clear_top(fab: QRect, blocks: list, gap: int, ceiling: int) -> int:
+    """圆钮（矩形 `fab`）往上挪到不压着 `blocks` 里任何一块为止，返回新的上沿；顶到 `ceiling` 就停在那儿。
+
+    一次挪到压着的那几块最高那块的上面，挪完再看一遍（上面可能还摞着一颗键）。纯算术，离屏可测。
+    """
+    r = QRect(fab)
+    for _ in range(len(blocks) + 1):
+        hit = [b for b in blocks if b.intersects(r)]
+        if not hit:
+            break
+        r.moveBottom(min(b.top() for b in hit) - gap - 1)
+        if r.top() <= ceiling:
+            r.moveTop(ceiling)
+            break
+    return r.top()
 
 
 class BackFab(QAbstractButton):
@@ -151,3 +219,25 @@ class GeometryWatch(QObject):
         except Exception:  # noqa: BLE001 - 过滤器里抛了，那个控件的每个事件都跟着坏
             pass
         return False
+
+
+class ObstacleWatch(GeometryWatch):
+    """盯着圆钮这一次让开的那几颗键：它们挪了、变了大小、藏了（页里切走了页签）就调 `callback` 再摆一次。
+    每摆一次换一批（`watch`），上一批的过滤器摘掉。"""
+
+    def __init__(self, callback, parent: QObject | None = None) -> None:
+        super().__init__((), callback, parent)
+        self._watched: list[QWidget] = []
+
+    def watch(self, widgets) -> None:
+        widgets = list(widgets)
+        if widgets == self._watched:
+            return
+        for w in self._watched:
+            try:
+                w.removeEventFilter(self)
+            except RuntimeError:        # 那颗键已经拆了
+                pass
+        self._watched = widgets
+        for w in widgets:
+            w.installEventFilter(self)

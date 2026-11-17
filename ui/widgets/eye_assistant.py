@@ -29,6 +29,9 @@
 - 缺省位置从「右下角 (16, 96)」改成「右下角 (0, 200)」：横向 0 = 贴着屏幕右边，画成得到那种
   半胶囊的边签；200 让开 Windows 右下角弹通知的那一块。原先那个 96 是为了让开主窗口底部两条栏，
   浮到桌面上之后那条理由不存在了。
+- **置顶要自己守**（2026-11-16 用户：「修正一下小眼睛没法悬浮在所有窗口之上的问题」）：置顶位一直在，可别家后来
+  顶上来的置顶窗会压在它上面，Qt 只在显示那一刻置顶一次。追鼠标的计时器每秒顺手问一次 `topmost.keep_on_top`，
+  真被别家的窗口压着才顶回去（自己的菜单、系统的开始菜单与任务栏不算），见 `ui/widgets/topmost.py`。
 - 「颜色一律读 token」照旧（v0.1 在 paintEvent 里硬编码了三处 QColor，切浅色时眼睛还是深色的）；
   画法全在 `eye_paint`，颜色是写明的唯一例外 `eye.*` 那一族蓝（`tests/test_single_accent.py`）。
 
@@ -85,6 +88,7 @@ from bll.version import AI_NAME
 from bll.widgets.theme import T, tokens
 from ui.widgets import eye_geometry as geo
 from ui.widgets import eye_paint as paint
+from ui.widgets import topmost
 
 #: 眼睛那一段配置的代码层缺省。**必须与 config/ui.example.yaml 的 eye 段逐格相等**
 #: （tests/test_eye_free_position.py 锁着）：升级上来的机器那份 ui.yaml 是当初写出来的，
@@ -293,6 +297,8 @@ class EyeAssistant(QWidget):
         #: 桌面合成开着吗（没开 = Win7 经典主题：退回圆形遮罩、不画阴影）
         self._composited = True
         self._comp_checked = -1e9
+        #: 上一次查「有没有被别家的窗口压着」是什么时候（`topmost.keep_on_top`）
+        self._topmost_checked = -1e9
         self._last_cursor = QPoint(-99999, -99999)
         self._cursor_at = self._now()
         self._hooked_handle = None
@@ -666,6 +672,10 @@ class EyeAssistant(QWidget):
             self.update()
         if now - self._comp_checked > self._COMPOSITION_RECHECK_S:
             self._sync_composition()
+        if now - self._topmost_checked >= topmost.CHECK_S:
+            # 被别家后来顶上来的置顶窗压住了就顶回去（2026-11-16「小眼睛没法悬浮在所有窗口之上」，见 topmost.py）
+            self._topmost_checked = now
+            topmost.keep_on_top(self)
         want = self._TRACK_MS if self._wants_fast(now) else self._IDLE_MS
         if self._timer.interval() != want:
             self._timer.setInterval(want)
