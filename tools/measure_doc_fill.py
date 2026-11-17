@@ -367,6 +367,37 @@ def tally_lines(t: dict) -> list[str]:
 TEST_LLM_NAME = "llm.test.yaml"
 
 
+def _real_snapshot(real_root: Path) -> Path | None:
+    """真数据盘上这家公司的规则快照：先认按库分开存的那一份（2026-11-15 起），这台电脑还没在新版里连过公司库、
+    只有老的那一份 `knowledge/pages.json` 时用老的并说一句（那是 11-15 之前最后一次刷的，`taken_at` 写着哪天）。
+    要在把数据盘根换成沙箱**之前**调（按库的短名要读真的库配置，只读、不连库）。"""
+    from bll.knowledge import snapshot
+
+    for p, said in ((snapshot.path(), ""), (real_root / "knowledge" / snapshot.FILE_NAME, "（2026-11-15 之前那份，")):
+        if p is not None and p.is_file():
+            if said:
+                try:
+                    taken = json.loads(p.read_text(encoding="utf-8")).get("taken_at") or "不知道哪天"
+                except (OSError, ValueError):
+                    taken = "读不出哪天"
+                print(f"规则快照：{p}{said}{taken} 刷的）", flush=True)
+            else:
+                print(f"规则快照：{p}", flush=True)
+            return p
+    print("真数据盘上没有规则快照，沙箱里一条公司规则都没有", flush=True)
+    return None
+
+
+def sandbox_snapshot_path() -> Path:
+    """沙箱里的规则快照在哪（`_sandbox` 之后调；`run_compare_groups --snapshot-patch` 改的就是它）。"""
+    from bll.knowledge import snapshot
+
+    p = snapshot.path()
+    if p is None:
+        raise SystemExit("沙箱里取不到规则快照的位置")
+    return p
+
+
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
              text_model: str | None = None, vision_model: str = "") -> Path:
@@ -398,16 +429,16 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     if vision_model and isinstance(real_llm.get("vision"), dict):
         real_llm["vision"]["model"] = vision_model          # 看图那一段换哪个模型（对比用；base_url 与 key 不动）
     print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else ""), flush=True)
+    real_snap = _real_snapshot(real_root)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
     cfg_box = sandbox / "config"
     cfg_box.mkdir(parents=True)
     (sandbox / "knowledge").mkdir()
-    for src, dst in ((real_root / "knowledge" / "pages.json", sandbox / "knowledge" / "pages.json"),
-                     (real_root / "config" / "company.yaml", cfg_box / "company.yaml")):
-        if src.is_file():
-            shutil.copy2(src, dst)
-        else:
-            print(f"真数据盘上没有 {src.name}，沙箱里就没有它", flush=True)
+    company_src = real_root / "config" / "company.yaml"
+    if company_src.is_file():
+        shutil.copy2(company_src, cfg_box / "company.yaml")
+    else:
+        print("真数据盘上没有 company.yaml，沙箱里就没有它", flush=True)
     tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
     tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
     if form_model:
@@ -428,6 +459,12 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     cfg_mod.user_config_dir = lambda: cfg_box
     db.default_db_path = lambda: sandbox / "erpf.db"
     db.load_db_config = lambda: {"engine": "sqlite"}
+    # 快照放到沙箱里真正读的那一处（2026-11-15 起按库分开：`knowledge/by_db/<库的短名>/pages.json`）。
+    # 放错地方不报错，只是一条公司规则都带不上——11-15 之后头一回真跑时查出来的（2026-11-16）
+    if real_snap is not None:
+        dst = sandbox_snapshot_path()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(real_snap, dst)
     import bll.ai.llm_client as client
 
     client.load_llm_config = lambda: real_llm

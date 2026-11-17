@@ -99,7 +99,7 @@ def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch
             import importlib
 
             patcher = importlib.import_module(snapshot_patch)
-            snap = sandbox / "knowledge" / "pages.json"
+            snap = mdf.sandbox_snapshot_path()     # 按库分开存之后的那一处（2026-11-15）
             data = json.loads(snap.read_text(encoding="utf-8"))
             before = len(data["pages"])
             data["pages"] = patcher.patch_snapshot(data["pages"])
