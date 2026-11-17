@@ -370,6 +370,8 @@ export const zh = {
     copyCell: (shown: string) => `复制「${shown}」`,
     copyFileN: (n: number) => `复制文件（${n} 份）`,
     noFolders: '没有订单文件夹',
+    /** 会话记录「汇报 PPT」交给浏览器存时的文件名 */
+    pptFile: (mid: number) => `汇报_记录${mid}.pptx`,
     currentOrder: (x: string) => `当前单：${x}`,
     /** 「从列表中删除（3 条）」后面那半截（名字本身在 name.deleteFromList） */
     rowsCount: (n: number) => `（${n} 条）`,

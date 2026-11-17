@@ -318,6 +318,8 @@ class FakeBrain:
     meetings: dict = field(default_factory=dict)           # {mid: {...全量...}}
     segments: dict = field(default_factory=dict)           # {mid: [{"seq":0,"text":"..."}]}
     minutes: dict = field(default_factory=dict)            # {mid: "纪要原文"}
+    client_minutes: dict = field(default_factory=dict)     # {mid: "对客纪要原文"}（手机 v0.30；没有 = 409）
+    ppt_plans: dict = field(default_factory=dict)          # {mid: plan}（手机 v0.30；POST /ppt 生成一份）
     attachments: dict = field(default_factory=dict)        # {mid: [{"id":7,"filename":"a.pdf","kind":"pdf"}]}
     files: dict = field(default_factory=dict)              # {aid: (bytes, content_type)}
     archive: list = field(default_factory=list)            # [{"meeting_id":5,"title":"..."}]
@@ -528,6 +530,20 @@ class FakeBrain:
             return httpx.Response(200, json={"segments": list(self.segments.get(mid, []))})
         if tail == ["minutes.md"]:
             return httpx.Response(200, text=self.minutes.get(mid, ""), headers={"content-type": "text/markdown"})
+        if tail == ["client_minutes.md"]:
+            if mid not in self.client_minutes:
+                return httpx.Response(409, json={"detail": "这条记录还没有对客纪要，先点『重新整理』"})
+            return httpx.Response(200, text=self.client_minutes[mid], headers={"content-type": "text/markdown"})
+        if tail == ["ppt"] and method == "GET":
+            return httpx.Response(200, json={"plan": self.ppt_plans.get(mid), "generated_at": None})
+        if tail == ["ppt"] and method == "POST":
+            self.ppt_plans[mid] = {"slides": [{"kind": "cover", "title": "汇报", "bullets": []}], "warnings": []}
+            return httpx.Response(200, json={"plan": self.ppt_plans[mid], "generated_at": "2026-11-16 12:00:00"})
+        if tail == ["minutes.pptx"]:
+            if mid not in self.ppt_plans:
+                return httpx.Response(409, json={"detail": "还没生成 PPT，先点『生成』"})
+            return httpx.Response(200, content=b"PK\x03\x04fake-pptx", headers={
+                "content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"})
         if tail == ["share"]:
             m["share_state"] = "shared" if body.get("shared") else "private"
             return httpx.Response(200, json=m)

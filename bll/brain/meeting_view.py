@@ -111,6 +111,11 @@ def when_text(m: Any) -> str:
 # ── 详情（visit_detail.py） ───────────────────────────────────────────────
 
 COPY_LABEL = "复制纪要"
+#: 手机销售仓 v0.30：对客纪要（服务端确定性拼、只带客户能确认的）与汇报 PPT（没生成过先生成）
+CLIENT_MINUTES_LABEL = "复制对客纪要"
+PPT_LABEL = "汇报 PPT"
+CLIENT_MINUTES_COPIED_TEXT = "对客纪要已复制，可以直接发给客户。"
+PPT_BUSY = "正在准备汇报 PPT……"
 FINISH_LABEL = "生成复盘"
 DELETE_LABEL = "删除这场录音"
 INFO_LABEL = "本场信息"
@@ -455,19 +460,47 @@ def _minutes_block(m: Any, line: str) -> Optional[Dict[str, Any]]:
         items.append(_t("muted", MINUTES_MISSING_TEXT + line))
         return _section(present.MINUTES_TITLE, items)
     warnings = present.warnings_of(minutes)
-    topics = present.minutes_topics(minutes)
-    decisions = present.decision_rows(minutes)
+    topics = present.minutes_outline(m)
     _warns(items, warnings)
-    if not topics and not decisions and not warnings:
+    if not topics and not warnings:
         items.append(_t("muted", present.MINUTES_EMPTY))
-    for title, detail in topics:
+    # v0.30（手机销售仓契约）：议题 + 要点，发言人是要点末尾的归属括注；「定下的事」不再挂在纪要里——
+    # 承诺单列「我方承诺」、待办在「待跟进」、成交信号在「成交信号」，同手机 App 与 minutes.md
+    for title, detail, points in topics:
         items.append(_t("topic", title))
         if detail:
             items.append(_t("body", detail))
-    if decisions:
-        items.append(_t("sub", DECISIONS_TITLE))
-        items.extend(_row(r) for r in decisions)
+        items.extend(_t("body", f"· {p}") for p in points)
     return _section(present.MINUTES_TITLE, items)
+
+
+def _overview_block(m: Any) -> Optional[Dict[str, Any]]:
+    """摘要（v0.30）：纪要页第一块；老纪要没有就不摆。"""
+    text = present.overview_text(_get(m, "minutes"))
+    return _section(present.OVERVIEW_TITLE, [_t("body", text)]) if text else None
+
+
+def _visitors_block(m: Any) -> Optional[Dict[str, Any]]:
+    lines = present.visitor_lines(_get(m, "minutes"))
+    return _section(present.VISITORS_TITLE, [_t("body", line) for line in lines]) if lines else None
+
+
+def _qa_block(m: Any) -> Optional[Dict[str, Any]]:
+    """问答回顾（v0.30）：问答模式或本场问过明言才摆。"""
+    if not present.qa_shown(m):
+        return None
+    pairs = present.qa_pairs(m)
+    if not pairs:
+        return _section(present.QA_TITLE, [_t("muted", present.QA_EMPTY)])
+    items: List[Dict[str, Any]] = []
+    for q, a in pairs:
+        items.append(_t("body", q))
+        items.append(_t("muted", a))
+    return _section(present.QA_TITLE, items)
+
+
+def _promises_block(m: Any) -> Optional[Dict[str, Any]]:
+    return _rows_block(present.PROMISES_TITLE, present.promise_rows(_get(m, "minutes")))
 
 
 def _summary_block(m: Any) -> Optional[Dict[str, Any]]:
@@ -514,7 +547,7 @@ def _todos_block(m: Any) -> Optional[Dict[str, Any]]:
                       "text": present.plain(_get(c, "title")) or "（这条待办没有标题）",
                       "done": _get(c, "resolved") is True,
                       "details": list(present.todo_details(c))})
-    return _section(NOTE_TODOS_TITLE if is_note(m) else present.TODOS_TITLE, items)
+    return _section(NOTE_TODOS_TITLE if is_note(m) else present.FOLLOWUP_TITLE, items)
 
 
 def _order_block(m: Any) -> Dict[str, Any]:
@@ -604,10 +637,14 @@ def _content(m: Any, tab: str, line: str) -> List[Dict[str, Any]]:
         if failed:
             blocks = [_failed_block(m, line)]
         else:
-            blocks = [_minutes_block(m, line), _summary_block(m),
+            # v0.30 顺序（同手机 App 纪要页与 minutes.md）：摘要 → 纪要 → 来访客户 → 问答回顾 → 待跟进 → 我方承诺
+            # → 高亮时刻 → 关系线索 → 成交信号 → 订单核对 → 复盘
+            blocks = [_overview_block(m), _minutes_block(m, line), _visitors_block(m), _qa_block(m),
+                      _todos_block(m), _promises_block(m),
                       _rows_block(present.HIGHLIGHTS_TITLE, present.highlight_rows(_get(m, "highlights") or [])),
+                      _summary_block(m),
                       _rows_block(present.SIGNALS_TITLE, present.signal_rows(_get(m, "deal_signals") or [])),
-                      _todos_block(m), _order_block(m), *_debrief_blocks(m, line), _alerts_block(m)]
+                      _order_block(m), *_debrief_blocks(m, line), _alerts_block(m)]
     elif tab == "note":
         if failed:
             blocks = [_failed_block(m, line), _note_text_block(m)]
@@ -707,6 +744,8 @@ def detail(m: Any, *, rerun_state: str = "", uploading: bool = False,
         "actions": {
             "play": {"show": not note, "enabled": not uploading and not play_block_reason(m)},
             "copy": {"enabled": _s(_get(m, "status")) == "analyzed"},
+            "client_minutes": {"show": not note, "enabled": _s(_get(m, "status")) == "analyzed" and not uploading},
+            "ppt": {"show": not note, "enabled": _s(_get(m, "status")) == "analyzed" and not uploading},
             "finish": {"show": show_finish, "enabled": show_finish and has_audio and not uploading},
             "rerun": {"show": can_rerun(m), "enabled": can_rerun(m) and not held_or_busy and not uploading},
             "delete": {"enabled": not uploading},

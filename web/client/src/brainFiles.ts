@@ -62,6 +62,25 @@ export async function downloadAttachment(mid: number, aid: number, name: string)
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
+/** 汇报 PPT（手机 v0.30）：没生成过服务端先生成（十几秒），取回来交给浏览器存。 */
+export async function downloadPpt(mid: number, name?: string): Promise<void> {
+  let resp: Response
+  try {
+    resp = await fetch(`api/meetings/${mid}/ppt`, { credentials: 'same-origin' })
+  } catch {
+    throw new ApiError(0, zh.result.unreachable)
+  }
+  if (!resp.ok) throw new ApiError(resp.status, await detailOf(resp))
+  const url = URL.createObjectURL(await resp.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name || zh.data.pptFile(mid)
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
 /** 录音放不了的时候（<audio> 只会报错、不说为什么）：再问一次，把那句原因拿回来。 */
 export async function audioProblem(mid: number): Promise<string> {
   try {

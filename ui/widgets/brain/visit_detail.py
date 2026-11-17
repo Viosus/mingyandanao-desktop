@@ -102,6 +102,7 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     BUILD_CUSTOMER,
     CHAPTERS_TITLE,
     CHILD_CALL_LINK,
+    CLIENT_MINUTES_LABEL,
     COLLAPSE,
     COPY_LABEL,
     DEBRIEF_MISSING_HEAD,
@@ -125,6 +126,7 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     OPEN_ATTACHMENT,
     ORDER_CHECK_SKIPPED_TEXT,
     PLAY_LABEL,
+    PPT_LABEL,
     PRECHECK_TITLE,
     RECORDING_STUCK_TEXT,
     RERUN_BUSY_LINE,
@@ -240,6 +242,9 @@ class VisitDetail(QWidget):
     info_requested = Signal()
     play_requested = Signal()
     copy_minutes_requested = Signal()
+    #: 手机 v0.30：复制对客纪要 / 下载汇报 PPT 交电脑上的程序打开（取、下载都归页面）
+    copy_client_minutes_requested = Signal()
+    ppt_requested = Signal()
     finish_requested = Signal()
     #: 「重新生成复盘」（先问一句、跑模型都归页面）
     rerun_requested = Signal()
@@ -320,6 +325,14 @@ class VisitDetail(QWidget):
         self._btn_play.clicked.connect(self.play_requested)
         self._btn_copy = IconButton("copy", label=COPY_LABEL)
         self._btn_copy.clicked.connect(self.copy_minutes_requested)
+        self._btn_client = QPushButton(CLIENT_MINUTES_LABEL)
+        self._btn_client.setObjectName("visitClientMinutesBtn")
+        set_btn_role(self._btn_client, "outline")
+        self._btn_client.clicked.connect(self.copy_client_minutes_requested)
+        self._btn_ppt = QPushButton(PPT_LABEL)
+        self._btn_ppt.setObjectName("visitPptBtn")
+        set_btn_role(self._btn_ppt, "outline")
+        self._btn_ppt.clicked.connect(self.ppt_requested)
         self._btn_finish = QPushButton(FINISH_LABEL)
         set_btn_role(self._btn_finish, "primary")
         self._btn_finish.clicked.connect(self.finish_requested)
@@ -331,7 +344,7 @@ class VisitDetail(QWidget):
         self._btn_delete.setObjectName("visitDeleteBtn")
         set_btn_role(self._btn_delete, "muted")
         self._btn_delete.clicked.connect(self.delete_requested)
-        for b in (self._btn_play, self._btn_copy, self._btn_finish, self._btn_rerun):
+        for b in (self._btn_play, self._btn_copy, self._btn_client, self._btn_ppt, self._btn_finish, self._btn_rerun):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             row.addWidget(b)
         row.addStretch(1)
@@ -579,6 +592,9 @@ class VisitDetail(QWidget):
         self._btn_play.setVisible(not note)
         self._btn_play.setEnabled(not uploading and not play_block_reason(m))
         self._btn_copy.setEnabled(status == "analyzed")
+        for b in (self._btn_client, self._btn_ppt):
+            b.setVisible(not note)
+            b.setEnabled(status == "analyzed" and not uploading)
         # 「生成复盘」：超时被停的场；导入的场停在「录音中」也给（整份一次传上来，没有手机上的块；
         # 云端收到录音才能点）
         show_finish = not note and not local and (
@@ -747,8 +763,11 @@ class VisitDetail(QWidget):
             if failed:
                 blocks = [self._failed_block()]
             else:
-                blocks = [self._minutes_block(), self._summary_block(), self._highlights_block(),
-                          self._signals_block(), self._todos_block(), self._order_check_block(),
+                # v0.30 顺序（同手机 App 纪要页、minutes.md 与 meeting_view）：摘要 → 纪要 → 来访客户 → 问答回顾
+                # → 待跟进 → 我方承诺 → 高亮时刻 → 关系线索 → 成交信号 → 订单核对 → 复盘
+                blocks = [self._overview_block(), self._minutes_block(), self._visitors_block(), self._qa_block(),
+                          self._todos_block(), self._promises_block(), self._highlights_block(),
+                          self._summary_block(), self._signals_block(), self._order_check_block(),
                           *self._debrief_blocks(), self._alerts_block()]
         elif self._tab == "note":
             if failed:
@@ -832,19 +851,59 @@ class VisitDetail(QWidget):
             v.addWidget(_flow(MINUTES_MISSING_TEXT + self._rerun_line(), "visitMuted"))
             return box
         warnings = present.warnings_of(minutes)
-        topics = present.minutes_topics(minutes)
-        decisions = present.decision_rows(minutes)
+        topics = present.minutes_outline(m)
         self._warn_lines(v, warnings)
-        if not topics and not decisions and not warnings:
+        if not topics and not warnings:
             v.addWidget(_flow(present.MINUTES_EMPTY, "visitMuted"))
-        for title, detail in topics:
+        # v0.30：议题 + 要点（发言人是末尾的归属括注）；「定下的事」不再挂在纪要里（承诺单列、待办在待跟进、
+        # 成交信号在成交信号那一节），同 meeting_view / 手机 App
+        for title, detail, points in topics:
             v.addWidget(_flow(title, "visitTopicTitle"))
             if detail:
                 v.addWidget(_flow(detail, "visitBody"))
-        if decisions:
-            v.addWidget(_label(DECISIONS_TITLE, "visitSubTitle"))
-            for row in decisions:
-                v.addWidget(self._note_row(row))
+            for p in points:
+                v.addWidget(_flow(f"· {p}", "visitBody"))
+        return box
+
+    def _overview_block(self) -> Optional[QWidget]:
+        """摘要（v0.30）：复盘页签第一块；老纪要没有就不摆。"""
+        text = present.overview_text(_get(self._m, "minutes"))
+        if not text:
+            return None
+        box, v = self._section(present.OVERVIEW_TITLE)
+        v.addWidget(_flow(text, "visitBody"))
+        return box
+
+    def _visitors_block(self) -> Optional[QWidget]:
+        lines = present.visitor_lines(_get(self._m, "minutes"))
+        if not lines:
+            return None
+        box, v = self._section(present.VISITORS_TITLE)
+        for line in lines:
+            v.addWidget(_flow(line, "visitBody"))
+        return box
+
+    def _qa_block(self) -> Optional[QWidget]:
+        """问答回顾（v0.30）：问答模式或本场问过明言才摆。"""
+        m = self._m
+        if not present.qa_shown(m):
+            return None
+        box, v = self._section(present.QA_TITLE)
+        pairs = present.qa_pairs(m)
+        if not pairs:
+            v.addWidget(_flow(present.QA_EMPTY, "visitMuted"))
+        for q, a in pairs:
+            v.addWidget(_flow(q, "visitBody"))
+            v.addWidget(_flow(a, "visitMuted"))
+        return box
+
+    def _promises_block(self) -> Optional[QWidget]:
+        rows = present.promise_rows(_get(self._m, "minutes"))
+        if not rows:
+            return None
+        box, v = self._section(present.PROMISES_TITLE)
+        for row in rows:
+            v.addWidget(self._note_row(row))
         return box
 
     def _summary_block(self) -> Optional[QWidget]:
@@ -902,7 +961,7 @@ class VisitDetail(QWidget):
         if not todos:
             return None
         note = is_note(m)
-        box, v = self._section(NOTE_TODOS_TITLE if note else present.TODOS_TITLE)
+        box, v = self._section(NOTE_TODOS_TITLE if note else present.FOLLOWUP_TITLE)
         for card in todos:
             cid = _get(card, "id")
             row = QHBoxLayout()

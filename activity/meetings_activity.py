@@ -602,6 +602,7 @@ def _archive_limit_max() -> int:
 
 
 #: 分段取的两个挪到 `bll/brain/meeting_flow.py`（2026-10-26：网页版加载更多也这么取），这里转引
+from bll.brain.meeting_view import CLIENT_MINUTES_COPIED_TEXT, PPT_BUSY  # noqa: E402
 from bll.brain.meeting_flow import archive_in_segments as _archive_in_segments  # noqa: E402,F401
 from bll.brain.meeting_flow import list_in_segments as _list_in_segments  # noqa: E402,F401
 
@@ -758,6 +759,8 @@ class MeetingsActivity(PageActivity):
         #: 正在下载的录音 / 资料 → 它挂的那句忙碌提示的 tag（再点一下只把那句挪到人眼前，不再发请求）
         self._play_tags: Dict[int, object] = {}
         self._opening: Dict[int, object] = {}
+        #: 正在准备汇报 PPT 的场 → 它那句忙碌提示的 tag（生成要十几秒，连点只把那句挪到人眼前）
+        self._ppt_busy: Dict[int, object] = {}
         #: 挂着忙碌提示、任务还没收尾的 tag
         self._busy_live: Set[object] = set()
         #: 待办：每张卡最新那一次写的序号（C22：回滚按卡判，不按场判）
@@ -992,6 +995,8 @@ class MeetingsActivity(PageActivity):
         d.info_requested.connect(self.open_info)
         d.play_requested.connect(lambda: self.play(self._detail_mid))
         d.copy_minutes_requested.connect(lambda: self.copy_minutes(self._detail_mid))
+        d.copy_client_minutes_requested.connect(lambda: self.copy_client_minutes(self._detail_mid))
+        d.ppt_requested.connect(lambda: self.open_ppt(self._detail_mid))
         d.finish_requested.connect(lambda: self.finish(self._detail_mid))
         d.rerun_requested.connect(lambda: self.rerun(self._detail_mid))
         d.delete_requested.connect(lambda: self.delete(self._detail_mid))
@@ -2833,6 +2838,58 @@ class MeetingsActivity(PageActivity):
             return
         QGuiApplication.clipboard().setText(clean)
         self._panel_say(mid, MINUTES_COPIED_TEXT)
+
+    def copy_client_minutes(self, mid: Any = None) -> None:
+        """对客纪要（手机 v0.30）：取服务端确定性拼的那一份、变纯文字放进剪贴板，好直接发给客户。
+        还没生成过（老场）服务端回 409 的原话照实说。"""
+        mid = _int(mid)
+        m = self._meeting_for(mid)
+        if m is None:
+            return
+        if _s(_get(m, "status")) != "analyzed":
+            self._panel_say(mid, MINUTES_NOT_READY_TEXT, "warn")
+            return
+        tag = object()
+        self._panel_busy(mid, "正在取对客纪要……", tag)
+        task = self._task(lambda c, _cancel, _progress: c.client_minutes_text(mid), "取对客纪要")
+        task.done.connect(lambda r, e, m_=mid: self._on_client_minutes(m_, r, e))
+        self._busy_until_finished(task, tag)
+        self._start(task)
+
+    def _on_client_minutes(self, mid: Optional[int], text: Any, err: Any) -> None:
+        if err is not None:
+            self._panel_fail(mid, err, "对客纪要没取回来：", lambda m_=mid: self.copy_client_minutes(m_))
+            return
+        clean = present.plain(text)
+        if not clean:
+            self._panel_say(mid, "服务器返回的对客纪要是空的。", "warn")
+            return
+        QGuiApplication.clipboard().setText(clean)
+        self._panel_say(mid, CLIENT_MINUTES_COPIED_TEXT)
+
+    def open_ppt(self, mid: Any = None) -> None:
+        """汇报 PPT（手机 v0.30）：没生成过先让服务端生成（一次模型调用），下到本机缓存交给电脑上的 PowerPoint / WPS 打开。"""
+        mid = _int(mid)
+        m = self._meeting_for(mid)
+        if m is None:
+            return
+        if _s(_get(m, "status")) != "analyzed":
+            self._panel_say(mid, MINUTES_NOT_READY_TEXT, "warn")
+            return
+        if mid in self._ppt_busy:
+            self._announce_busy(mid, PPT_BUSY, self._ppt_busy[mid])
+            return
+        tag = object()
+        self._ppt_busy[mid] = tag
+        self._panel_busy(mid, PPT_BUSY, tag)
+        task = self._task(lambda c, cancel, progress: c.download_ppt(mid, cancel=cancel, progress=progress),
+                          "准备汇报 PPT")
+        task.progress.connect(lambda text, t=tag: self._busy_progress(text, t))
+        task.done.connect(lambda r, e, m_=mid: self._on_file_ready(
+            m_, r, e, "汇报 PPT", "演示程序", retry=lambda x=m_: self.open_ppt(x)))
+        task.finished.connect(lambda m_=mid: self._ppt_busy.pop(m_, None))
+        self._busy_until_finished(task, tag)
+        self._start(task)
 
     def finish(self, mid: Any = None) -> None:
         """「生成复盘」（`finish_meeting`）：录音超时已停、云端有录音的那种；外加导入的录音（从这台电脑传的、

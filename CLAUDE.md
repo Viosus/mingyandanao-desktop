@@ -5295,6 +5295,25 @@
   抄完两边各管各的。服务器记录在《账号系统上线_管理员落地》第 15 节。测试 `tests/test_company_switch_1115.py`、`test_company_logo_1115.py`、
   `test_copy_company_rules.py`，`test_rules_usage.py` / `test_web_knowledge_snapshot.py` 跟着按库分开改了。
 
+- **明言大脑 v0.30 的纪要在电脑版 / 网页版上看得到，加「复制对客纪要」「汇报 PPT」；订单号形态按公司（2026-11-16，手机销售仓会话做的，1.16.0 发）**。
+  用户：明之言要向自己的客户演示，「明之言的库在电脑和手机端都互通，可以顺利展示所有录音的纲要以及上传的文件」；拍板「电脑版补 v0.30 摘要 / 对客纪要 / PPT、
+  不做导图」「明之言订单号 MY 开头」。手机端的契约在销售仓 `shared/contract.md`「v0.30」节。**别退回去的**：
+  ① **纪要页签顺序照手机端 `meeting_share.summary_text`**：摘要 → 纪要（议题要点末尾括注谁说的）→ 来访登记（只展会模式）→ 问答回顾（问答模式，或录音里问过明言）
+  → 待跟进（带谁来办，todo `payload.owner` me / plant / customer）→ 我方承诺（`decisions` 里 `source=promise`）→ 高亮 → 总结 → 成交信号 → 订单 → 复盘 → 提醒。
+  字在 `bll/brain/present.py`（`minutes_outline` / `qa_pairs` / `promise_rows` / `visitor_lines` / `todo_owner_text`），块在 `meeting_view.detail()`，
+  Qt `ui/widgets/brain/visit_detail.py` 与网页 `MeetingsPage.vue` 同用；**`MeetingDetail` 多 `speakers` / `rec_mode` / `assistant_qa` 三格**（模型里没写的键取回来就丢了）。
+  问答回顾里还没执行的指令只写「还没执行」（铁律 12，不写去哪点）。老服务端没有这些键：块不出、其余照旧。
+  ② **「复制对客纪要」**读手机服务端 `client_minutes.md`（没生成过回 409，照实说这场没有对客纪要）；**「汇报 PPT」**先 `POST /ppt`（等 `settings.rerun_s`）
+  再取 `minutes.pptx`，存进附件缓存 `<记录号>_汇报.pptx` 用系统程序打开（`bll/brain/client.py` 的 `client_minutes_text` / `ensure_ppt` / `download_ppt`）；
+  网页版 `GET /brain/api/meetings/{mid}/client_minutes`、`/ppt`（`routers/brain_pages.py`），上游 409 照 `_fail` 惯例回 502 带人话。导图不做（手机契约写明）。
+  ③ **订单号形态按公司**：`order_ops.order_no_pattern()` 先读本厂资料 company.yaml 的 `order_no_pattern`、再读 app.yaml、最后 JX + 9 位；
+  `order_no_example` 给报错里的举例，报错与手机端 `server/erpf_text.order_no_problem` 逐字一样（JX 缺省那句一字没改）；
+  下发校验 `company_provision._TEXT_KEYS` 认这两格。明之言服务器那份 company.yaml 写的 MY，锦绣前程没写、行为不变。
+  ④ **`tools/copy_knowledge_pages.py`**（缺省只列计划）：把一个库的公司知识页抄到另一个库，只抄参考资料 / 文档 / 案例（`ALLOWED_KINDS`，规则走 `copy_company_rules`），
+  页里写着源头公司名的不抄，`file_id` 置空（原件在源头的桶里）；**`--by` 缺省空、写着公司名就停**——11-17 第一次抄时写了「从锦绣前程复制」，
+  手机端纪要「相关知识」把它当出处印了出来，事后清掉。
+  测试 `tests/test_brain_v030_minutes.py`、`test_order_no_per_company.py`、`test_copy_knowledge_pages.py`，`test_meetings_page_offscreen.py` / `test_web_brain_pages.py` 跟着改。
+
 - **参考资料接上向量：百炼 text-embedding-v4，字面 + 语义两路融合；段改按 token 估、缺省 1000；按意思切段的准备
   （2026-10-10 用户：「找一个中文的通用 embedding 模块去做，chunking 的话我预想的是 1000 token 左右的默认大小，现在看下来
   有点超了。国标用条款切问题不大，但是以后有很多零碎的文档一个文档就写一个主题，可能语义去切会更好，要做好准备。

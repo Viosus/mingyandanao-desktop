@@ -587,7 +587,6 @@ MINUTES_EMPTY = "这场没整理出纪要内容"
 HIGHLIGHTS_TITLE = "高亮时刻"
 HIGHLIGHT_NOT_VERBATIM_NOTE = "AI 整理，未对上原话，请回听核实"
 SIGNALS_TITLE = "成交信号"
-TODOS_TITLE = "会后待办"
 ORDER_CHECK_TITLE = "订单信息核对"
 TRANSCRIPT_EMPTY = "没有可显示的转写内容。"
 DEBRIEF_MISSING_TITLE = "复盘内容缺失"
@@ -716,6 +715,117 @@ def minutes_topics(minutes: Any) -> List[Tuple[str, str]]:
         title = plain(_get(t, "title"))
         if title:
             out.append((title, plain(_get(t, "detail"))))
+    return out
+
+
+# ── 纪要 v0.30（手机销售仓契约「v0.30 纪要改版」：摘要 / 议题要点带归属 / 来访客户 / 问答回顾 / 待跟进 / 我方承诺）──
+# 段名与字逐字照手机服务端 `server/meeting_share.summary_text`（minutes.md 同源），电脑版、网页版、手机三处说法一样。
+
+OVERVIEW_TITLE = "摘要"
+FOLLOWUP_TITLE = "待跟进"          # 详情页那一节的名字（v0.30 原「会后待办」；待办页等别处照旧叫会后待办）
+PROMISES_TITLE = "我方承诺"
+QA_TITLE = "问答回顾"
+VISITORS_TITLE = "来访客户"
+QA_EMPTY = "这场没整理出问答"
+TOPIC_OUTCOME_ZH = {"agreed": "已定", "open": "未定", "disputed": "有分歧"}
+#: 待跟进「谁来办」（todo payload.owner）
+TODO_OWNER_ZH = {"me": "我", "plant": "厂里", "customer": "客户"}
+
+
+def overview_text(minutes: Any) -> str:
+    """摘要：两三句话说清这场和谁、为什么、结果、下一步；老纪要没有这一键 → 空串。"""
+    return plain(_get(minutes, "overview")) if minutes is not None else ""
+
+
+def speaker_names(m: Any) -> Dict[str, str]:
+    """说话人 key → 显示的称呼（`speakers[].display`）；没分离说话人 → {}。"""
+    out: Dict[str, str] = {}
+    for s in _get(m, "speakers") or []:
+        key, name = _text(_get(s, "key")), plain(_get(s, "display"))
+        if key and name:
+            out[key] = name
+    return out
+
+
+def _by(names: Dict[str, str], key: Any) -> str:
+    """要点的归属括注（v0.30：发言人不再打头）。"""
+    name = names.get(_text(key)) if key is not None else None
+    return f"（{name}）" if name else ""
+
+
+def minutes_outline(m: Any) -> List[Tuple[str, str, List[str]]]:
+    """纪要议题（v0.17 起带要点与结论）：[(标题（结论）, 详情, [要点（谁说的）…])]，都已过 plain()。"""
+    minutes = _get(m, "minutes")
+    names = speaker_names(m)
+    out = []
+    for t in (_get(minutes, "topics") if minutes is not None else None) or []:
+        title = plain(_get(t, "title"))
+        if not title:
+            continue
+        outcome = TOPIC_OUTCOME_ZH.get(_text(_get(t, "outcome")))
+        points = []
+        for p in _get(t, "points") or []:
+            text = plain(_get(p, "text"))
+            if text:
+                points.append(text + _by(names, _get(p, "speaker")))
+        out.append((title + (f"（{outcome}）" if outcome else ""), plain(_get(t, "detail")), points))
+    return out
+
+
+def promise_rows(minutes: Any) -> List[NoteRow]:
+    """我方承诺：定下的事里来源是 promise 的原话 + 时间（todo 来源的在待跟进里、signal 在成交信号里，不重复摆）。"""
+    out = []
+    for d in (_get(minutes, "decisions") if minutes is not None else None) or []:
+        text = plain(_get(d, "text"))
+        if not text or _text(_get(d, "source")) != "promise":
+            continue
+        ms = _ms(_get(d, "start_ms"))
+        out.append(NoteRow(tag="", text=text, clock=clock(ms) if ms is not None else "", start_ms=ms))
+    return out
+
+
+def visitor_lines(minutes: Any) -> List[str]:
+    """来访客户（展会模式）：「[mm:ss] 姓名 · 单位 · 联系方式：需求；下一步：…」。"""
+    out = []
+    for v in (_get(minutes, "visitors") if minutes is not None else None) or []:
+        needs = plain(_get(v, "needs"))
+        if not needs:
+            continue
+        who = " · ".join(x for x in (plain(_get(v, k)) for k in ("name", "company", "contact")) if x)
+        follow = plain(_get(v, "follow_up"))
+        ms = _ms(_get(v, "start_ms"))
+        stamp = f"[{clock(ms)}] " if ms is not None else ""
+        out.append(f"{stamp}{who + '：' if who else ''}{needs}{'；下一步：' + follow if follow else ''}")
+    return out
+
+
+def qa_shown(m: Any) -> bool:
+    """问答回顾那一节摆不摆：问答模式，或本场问过明言（`assistant_qa` 非空，服务端只给本人）。"""
+    return _text(_get(m, "rec_mode")) == "qa" or bool(_get(m, "assistant_qa"))
+
+
+def qa_pairs(m: Any) -> List[Tuple[str, str]]:
+    """问答回顾：[(问那一行, 答那一行)]——对话里的问答（minutes.qa）在前，问明言的（assistant_qa）在后。"""
+    minutes = _get(m, "minutes")
+    names = speaker_names(m)
+    out = []
+    for q in (_get(minutes, "qa") if minutes is not None else None) or []:
+        text = plain(_get(q, "q"))
+        if not text:
+            continue
+        ms = _ms(_get(q, "start_ms"))
+        stamp = f"[{clock(ms)}] " if ms is not None else ""
+        ans = plain(_get(q, "a"))
+        out.append((f"{stamp}问{_by(names, _get(q, 'asker'))}：{text}",
+                    f"答{_by(names, _get(q, 'answerer'))}：{ans}" if ans else "当场没答上"))
+    for q in _get(m, "assistant_qa") or []:
+        text = plain(_get(q, "q"))
+        if not text:
+            continue
+        ms = _ms(_get(q, "start_ms"))
+        stamp = f"[{clock(ms)}] " if ms is not None else ""
+        ans = plain(_get(q, "a"))
+        out.append((f"{stamp}问明言：{text}", f"明言：{ans}" if ans else "还没执行"))   # 铁律 12：只说事实，不接下一步
     return out
 
 
@@ -977,12 +1087,22 @@ def todo_details(card: Any) -> List[str]:
         out.append("手动加的")
     payload = _get(card, "payload") or {}
     due = plain(payload.get("due_text")) if isinstance(payload, dict) else ""
-    owner = plain(payload.get("owner_text")) if isinstance(payload, dict) else ""
+    owner = todo_owner_text(payload)
     if due:
         out.append(f"时间要求：{due}")
     if owner:
         out.append(f"谁来办：{owner}")
     return out
+
+
+def todo_owner_text(payload: Any) -> str:
+    """待跟进的「谁来办」：v0.30 归类（我 / 厂里 / 客户）+ 原话称呼括注；老卡只有原话就照原话（照手机服务端 `owner_text`）。"""
+    p = payload if isinstance(payload, dict) else {}
+    zh = TODO_OWNER_ZH.get(_text(p.get("owner")))
+    said = plain(p.get("owner_text"))
+    if zh and said and said not in (zh, "我"):
+        return f"{zh}（{said}）"
+    return zh or said
 
 
 # ── 下载进度 ───────────────────────────────────────────────────────────────

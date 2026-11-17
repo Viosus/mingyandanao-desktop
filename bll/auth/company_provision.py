@@ -27,7 +27,8 @@ FETCH_PATH = "/erpf-private/company.yaml"
 #: 一段文字的字段（印在单据上的）
 _TEXT_KEYS = ("name", "short_name", "tax_id", "address", "phone", "fax", "email",
               "bank_name", "bank_account", "bank_code", "word_bank_name", "word_bank_account",
-              "court", "word_court", "legal_person", "default_agent", "server_id")
+              "court", "word_court", "legal_person", "default_agent", "server_id",
+              "order_no_pattern", "order_no_example")
 #: 这几格长得像数字，不加引号就会被 YAML 当成数（开头的 0 丢掉）
 _NUMBERISH = ("tax_id", "phone", "fax", "bank_account", "bank_code", "word_bank_account")
 _KEY_ZH = {"tax_id": "统一社会信用代码", "phone": "电话", "fax": "传真",

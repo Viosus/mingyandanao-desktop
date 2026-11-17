@@ -480,3 +480,29 @@ def test_team_view_is_admin_only_and_others_send_nothing():
         assert [c["id"] for c in got["cards"]] == [5] and got["cards"][0]["open"] == mv.OPEN_SUMMARY
         detail = boss.get("/api/archive/5").json()
     assert detail["summary"] == "要点一" and detail["can_copy"] is True
+
+
+def test_client_minutes_and_ppt_follow_the_phone_v030():
+    """2026-11-16 跟手机 v0.30（明之言对客演示准备）：复制对客纪要、汇报 PPT（没生成过先生成、生成过不再花一次）。"""
+    from bll.brain import meeting_view as mv
+
+    brain = testing.FakeBrain(meetings={5: _meeting(5), 6: _meeting(6)},
+                              client_minutes={5: "# 沟通纪要\n\n## 本次沟通\n\n谈了**报价**。"})
+    app = _app(brain)
+    client, _h = _logged_in(app)
+    with client:
+        meta = client.get("/api/meetings/meta").json()
+        assert meta["names"]["client_minutes"] == mv.CLIENT_MINUTES_LABEL and meta["names"]["ppt"] == mv.PPT_LABEL
+        body = client.get("/api/meetings/5").json()
+        detail = body.get("detail", body)
+        assert detail["actions"]["client_minutes"] == {"show": True, "enabled": True}
+        got = client.get("/api/meetings/5/client_minutes").json()
+        assert got["ok"] is True and "**" not in got["text"] and got["said"] == mv.CLIENT_MINUTES_COPIED_TEXT
+        old = client.get("/api/meetings/6/client_minutes")
+        # `_fail` 的口径：明言大脑那边不是 401 / 404 的一律 502，话 = 开头 + 服务端原话
+        assert old.status_code == 502 and old.json()["detail"].startswith("对客纪要没取回来：")
+        assert "还没有对客纪要" in old.json()["detail"]
+        ppt = client.get("/api/meetings/5/ppt")
+        assert ppt.status_code == 200 and ppt.content.startswith(b"PK")
+        assert "attachment" in ppt.headers["content-disposition"]
+        assert 5 in brain.ppt_plans

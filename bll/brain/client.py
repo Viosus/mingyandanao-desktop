@@ -428,6 +428,44 @@ class BrainClient:
             raise bad_response(f"纪要回的不是文字（{ctype}）")
         return resp.text
 
+    def client_minutes_text(self, mid: int) -> str:
+        """对客纪要（手机销售仓契约 v0.30）：`GET /api/meetings/{mid}/client_minutes.md` → Markdown 原文。
+        服务端确定性拼、只带客户能确认的；还没生成过回 409「这条记录还没有对客纪要…」（照原话交给页面）。"""
+        resp = self._send("GET", f"/api/meetings/{int(mid)}/client_minutes.md")
+        ctype = str(resp.headers.get("content-type", "")).lower()
+        if ctype and not (ctype.startswith("text/") and "html" not in ctype):
+            raise bad_response(f"对客纪要回的不是文字（{ctype}）")
+        return resp.text
+
+    def ensure_ppt(self, mid: int) -> bool:
+        """这一场有没有生成过汇报 PPT（v0.30 `GET /ppt`）；没有就让服务端生成一份（`POST /ppt`，一次模型调用、十几秒）。
+        返回这一次是不是新生成的。"""
+        got = self._json("GET", f"/api/meetings/{int(mid)}/ppt")
+        if isinstance(got, dict) and got.get("plan"):
+            return False
+        # 一次模型调用，与「重新生成复盘」同一个等法（brain.yaml 的 rerun_s）
+        self._json("POST", f"/api/meetings/{int(mid)}/ppt", body={}, timeout=self.settings.rerun_s)
+        return True
+
+    def download_ppt(self, mid: int, username: str = "", *,
+                     cancel: Optional[Callable[[], bool]] = None,
+                     progress: Optional[Callable[[str], None]] = None) -> Path:
+        """汇报 PPT：没生成过先生成，再 `GET /api/meetings/{mid}/minutes.pptx` 下到本机缓存（同补充资料那个目录），
+        交给电脑上的 PowerPoint / WPS 打开。每次都重下（重新生成之后内容会变）。"""
+        self.ensure_ppt(mid)
+        directory = cache.attachment_dir(username or self.username)
+
+        def name_for(resp: httpx.Response) -> str:
+            if cache.is_html(resp.headers.get("content-type", "")):
+                raise BrainError("bad_response", GOT_A_WEB_PAGE)
+            return f"{int(mid)}_汇报.pptx"
+
+        dest = self._download(f"/api/meetings/{int(mid)}/minutes.pptx", directory, name_for,
+                              cancel=cancel, progress=progress, what="PPT")
+        cache.mark_from_internet(dest)
+        cache.prune(directory, self.settings.attachment_cache_max_mb, keep=[dest])
+        return dest
+
     def patch_meeting(self, mid: int, *, customer_id: Any = _UNSET, contact_id: Any = _UNSET,
                       visit_purpose: Any = _UNSET, conversation_kind: Any = _UNSET,
                       title: Any = _UNSET, tags: Any = _UNSET) -> MeetingDetail:

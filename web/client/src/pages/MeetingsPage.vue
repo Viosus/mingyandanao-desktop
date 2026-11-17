@@ -16,7 +16,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
-import { audioProblem, downloadAttachment, headOf, uploadRecording } from '../brainFiles'
+import { audioProblem, downloadAttachment, downloadPpt, headOf, uploadRecording } from '../brainFiles'
 import type {
   ArchiveCard, ArchiveDetail, ArchivePayload, AttachmentRow, InfoRow, JobResult, MeetingCard, MeetingDetail,
   MeetingsMeta, MeetingsPayload, PickRow, TranscriptLine,
@@ -452,6 +452,28 @@ async function copyMinutes(mid: number, panel = detailState) {
     panel.value = { text: got.said, tone: got.ok ? 'info' : 'warn' }
   } catch (err) {
     panel.value = { text: errorText(err), tone: 'error' }
+  }
+}
+
+// 手机 v0.30：对客纪要（服务端确定性拼、只带客户能确认的）与汇报 PPT（没生成过先生成）
+async function copyClientMinutes(mid: number) {
+  detailState.value = { text: said.value.client_minutes_busy || '', tone: 'info', busy: true }
+  try {
+    const got = await api<{ text: string; said: string; ok: boolean }>(`meetings/${mid}/client_minutes`)
+    if (got.ok) await copyText(got.text, '')
+    detailState.value = { text: got.said, tone: got.ok ? 'info' : 'warn' }
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'error' }
+  }
+}
+
+async function openPpt(mid: number) {
+  detailState.value = { text: said.value.ppt_busy || '', tone: 'info', busy: true }
+  try {
+    await downloadPpt(mid)
+    detailState.value = { text: '', tone: 'info' }
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'warn' }
   }
 }
 
@@ -1058,6 +1080,10 @@ onBeforeUnmount(() => {
                       :disabled="!detail.actions.play.enabled" @click="play" />
           <IconButton icon="copy" :name="names.copy || ''" :disabled="!detail.actions.copy.enabled"
                       @click="copyMinutes(detail.id)" />
+          <a-button v-if="detail.actions.client_minutes?.show" :disabled="!detail.actions.client_minutes.enabled"
+                    @click="copyClientMinutes(detail.id)">{{ names.client_minutes }}</a-button>
+          <a-button v-if="detail.actions.ppt?.show" :disabled="!detail.actions.ppt.enabled"
+                    @click="openPpt(detail.id)">{{ names.ppt }}</a-button>
           <a-button v-if="detail.actions.finish.show" :disabled="!detail.actions.finish.enabled" @click="finish">
             {{ names.finish }}</a-button>
           <a-button v-if="detail.actions.rerun.show && can('meetings.rerun')" :disabled="!detail.actions.rerun.enabled" @click="rerun">

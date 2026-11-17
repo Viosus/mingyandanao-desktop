@@ -60,17 +60,35 @@ _BIND_TABLES = {
 
 # ---------------------------------------------------------------- 订单号的形态
 
+def _company_value(key: str) -> str:
+    """本厂资料（company.yaml，按公司下发）里的一格；读不出 / 占位 → 空串。"""
+    try:
+        from bll import company
+
+        return company.value_of(key)
+    except Exception:  # noqa: BLE001 - 本厂资料坏了不该拦住接单，回落 app.yaml
+        return ""
+
+
 def order_no_pattern() -> re.Pattern:
-    """订单号的形态：现读 config/app.yaml 的 `order_no.external_pattern`；缺失或写坏回落 `^JX\\d{9}$`。"""
+    """订单号的形态：先看本厂资料（company.yaml 的 `order_no_pattern`，按公司下发——2026-11-16 明之言有自己的前缀，
+    不能每台电脑手改 app.yaml），再看本机 config/app.yaml 的 `order_no.external_pattern`；都没有或写坏回落 `^JX\\d{9}$`。"""
+    for text in (_company_value("order_no_pattern"), _app_pattern()):
+        if not text:
+            continue
+        try:
+            return re.compile(text)
+        except re.error:
+            continue
+    return re.compile(_DEFAULT_PATTERN)
+
+
+def _app_pattern() -> str:
     try:
         raw = load_app_config().get("order_no")
     except Exception:  # noqa: BLE001 - 配置坏了不该拦住接单
         raw = None
-    text = str(raw.get("external_pattern") or "") if isinstance(raw, dict) else ""
-    try:
-        return re.compile(text or _DEFAULT_PATTERN)
-    except re.error:
-        return re.compile(_DEFAULT_PATTERN)
+    return str(raw.get("external_pattern") or "") if isinstance(raw, dict) else ""
 
 
 def normalize_order_no(text) -> str:
@@ -95,8 +113,15 @@ def order_no_problem(text) -> str:
     no = normalize_order_no(text)
     if not no:
         return "订单号是空的。"
-    if not order_no_pattern().match(no):
-        return f"「{str(text or '').strip()}」不是订单号的形态（要像 JX260801004 这样：JX 后面 9 位数字）。"
+    pattern = order_no_pattern()
+    if not pattern.match(no):
+        shown = str(text or "").strip()
+        if pattern.pattern == _DEFAULT_PATTERN:
+            return f"「{shown}」不是订单号的形态（要像 JX260801004 这样：JX 后面 9 位数字）。"
+        # 改了形态（别家公司自己的前缀）：不拿缺省那家的号举例，举例用本厂资料的 order_no_example，没写就不举
+        # （与手机销售仓 `erpf_text.order_no_problem` 逐字一样）
+        sample = _company_value("order_no_example")
+        return f"「{shown}」不是订单号的形态（要像 {sample} 这样）。" if sample else f"「{shown}」不是订单号的形态。"
     return ""
 
 

@@ -546,6 +546,7 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "upload_pick": mf.UPLOAD_PICK_TITLE,
             "menu_view": mf.MENU_VIEW, "menu_link": mf.MENU_LINK, "menu_copy": mf.MENU_COPY,
             "menu_delete": mf.MENU_DELETE, "play": mv.PLAY_LABEL, "copy": mv.COPY_LABEL, "finish": mv.FINISH_LABEL,
+            "client_minutes": mv.CLIENT_MINUTES_LABEL, "ppt": mv.PPT_LABEL,
             "delete": mv.DELETE_LABEL, "info": mv.INFO_LABEL, "rerun": mv.RERUN_LABEL,
             "minutes_link": mv.MINUTES_LINK, "transcript_link": mv.TRANSCRIPT_LINK, "more": mv.MORE_LABEL,
             "link_customer": mv.LINK_CUSTOMER, "build_customer": mv.BUILD_CUSTOMER,
@@ -568,6 +569,7 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "upload_receiving": mf.UPLOAD_RECEIVING, "upload_no_kind": mf.UPLOAD_NO_KIND,
             "upload_one": mf.UPLOAD_ONE_AT_A_TIME, "rerun_busy": mf.RERUN_BUSY, "finish_busy": mf.FINISH_BUSY,
             "audio_busy": mf.AUDIO_BUSY, "attachment_busy": mf.ATTACHMENT_BUSY, "minutes_busy": mf.MINUTES_BUSY,
+            "client_minutes_busy": "正在取对客纪要……", "ppt_busy": mv.PPT_BUSY,
             "deleting": mf.DELETING, "transcript_loading": mv.TRANSCRIPT_LOADING,
             "attachments_loading": mv.ATTACHMENTS_LOADING, "attachments_empty": mv.ATTACHMENTS_EMPTY,
             "team_copied": mf.TEAM_COPIED, "team_copy_empty": mf.TEAM_COPY_EMPTY,
@@ -738,6 +740,37 @@ def meeting_minutes(mid: int, request: Request, user: WebUser = Depends(current_
     if not text:
         return {"text": "", "said": mf.MINUTES_EMPTY_TEXT, "ok": False}
     return {"text": text, "said": mf.MINUTES_COPIED_TEXT, "ok": True}
+
+
+@router.get("/meetings/{mid}/client_minutes")
+def meeting_client_minutes(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """复制对客纪要（手机 v0.30）：服务端确定性拼、只带客户能确认的；还没生成过的老场，服务端那句 409 原话照实说。"""
+    from bll.brain import meeting_flow as mf
+    from bll.brain import meeting_view as mv
+
+    with _brain(request, "对客纪要没取回来：") as c:
+        m = c.get_meeting(mid)
+        if getattr(m, "status", "") != "analyzed":
+            return {"text": "", "said": mf.MINUTES_NOT_READY_TEXT, "ok": False}
+        text = _plain(c.client_minutes_text(mid))
+    if not text:
+        return {"text": "", "said": "服务器返回的对客纪要是空的。", "ok": False}
+    return {"text": text, "said": mv.CLIENT_MINUTES_COPIED_TEXT, "ok": True}
+
+
+@router.get("/meetings/{mid}/ppt")
+def meeting_ppt(mid: int, request: Request, user: WebUser = Depends(current_user)):
+    """汇报 PPT（手机 v0.30）：没生成过先让服务端生成（一次模型调用、十几秒），下到按人分的缓存，当附件交给浏览器。"""
+    from bll.brain import meeting_flow as mf
+
+    with _brain(request, "汇报 PPT 没准备好：") as c:
+        m = c.get_meeting(mid)
+        if getattr(m, "status", "") != "analyzed":
+            raise HTTPException(status_code=409, detail=mf.MINUTES_NOT_READY_TEXT)
+        path = c.download_ppt(mid, username=user.key)
+    p = Path(str(path))
+    return _file_response(p, name=f"汇报_记录{mid}.pptx", inline=False,
+                          media="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
 
 class CardBody(BaseModel):

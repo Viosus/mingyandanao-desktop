@@ -57,6 +57,13 @@ word_court: ""
 # 法定代表人 / 委托代理人
 legal_person: "TODO(plant)"
 
+# 本厂订单号的形态（正则，2026-11-16）：写了就压过本机 config/app.yaml 的 order_no.external_pattern——
+# 各家公司订单号前缀不一样，按公司下发，不用每台电脑手改。空着 = 照 app.yaml（再没有就是 JX+9 位数字）。
+# 例：order_no_pattern: "^MY\\d{9}$"
+order_no_pattern: ""
+# 订单号填错时报错里举的例子（改了上面的形态才用得上；空着 = 不举例）。例：order_no_example: "MY260801004"
+order_no_example: ""
+
 # 合同落款处的默认经办人（可在表单里改）
 default_agent: ""
 

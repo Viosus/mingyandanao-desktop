@@ -423,6 +423,12 @@ class MeetingDetail(MeetingSummary):
     highlights: List[Dict[str, Any]] = field(default_factory=list)
     order_context_skipped: bool = False
     cards: List[Card] = field(default_factory=list)
+    #: 说话人（手机销售仓契约 v0.17）：[{key, display, role, …}]；纪要要点末尾的归属括注靠它把 key 换成称呼
+    speakers: List[Dict[str, Any]] = field(default_factory=list)
+    #: 听录模式（v0.30）：meeting / qa / translate / expo；老服务端没这一键为 None（当普通）
+    rec_mode: Optional[str] = None
+    #: 本场问过明言的（v0.30，服务端只给记录本人）：问答回顾的第二路
+    assistant_qa: List[Dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_api(cls, d: Any) -> "MeetingDetail":
@@ -444,6 +450,8 @@ class MeetingDetail(MeetingSummary):
             order_context_skipped=_bool(b.get("order_context_skipped")),
             cards=[Card.from_api(x) for x in cards if isinstance(x, dict)]
             if isinstance(cards, list) else [],
+            speakers=_dicts(b.get("speakers")), rec_mode=_str(b.get("rec_mode")),
+            assistant_qa=_dicts(b.get("assistant_qa")),
         )
 
     def todos(self) -> List[Card]:

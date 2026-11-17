@@ -244,6 +244,9 @@ export interface MeetingDetail {
   actions: {
     play: { show: boolean; enabled: boolean }
     copy: { enabled: boolean }
+    /** 手机 v0.30：复制对客纪要 / 汇报 PPT（老网页版服务端没这两键，可选） */
+    client_minutes?: { show: boolean; enabled: boolean }
+    ppt?: { show: boolean; enabled: boolean }
     finish: { show: boolean; enabled: boolean }
     rerun: { show: boolean; enabled: boolean }
     delete: { enabled: boolean }

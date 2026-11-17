@@ -742,14 +742,16 @@ def test_detail_renders_every_block_from_a_contract_shaped_fixture() -> None:
     assert [TAB_LABELS[k] for k in d._tab_keys] == ["复盘", "纲要与转写", "补充资料"]  # noqa: SLF001
     assert d.current_tab() == "review"
     titles = d.section_titles()
-    for t in ("纪要", "关系线索", "高亮时刻", "成交信号", "会后待办", "订单信息核对", "复盘点评",
+    # 2026-11-16 跟手机 v0.30：「会后待办」那一节在详情里叫「待跟进」，承诺单列「我方承诺」（不再挂在纪要的「定下的事」里）
+    for t in ("纪要", "关系线索", "高亮时刻", "成交信号", "待跟进", "我方承诺", "订单信息核对", "复盘点评",
               "过程提醒"):
         assert t in titles, t
+    assert titles.index("待跟进") < titles.index("我方承诺") < titles.index("高亮时刻") < titles.index("关系线索")
     texts = pb.visible_texts(d)
     joined = "\n".join(texts)
     for piece in ("幕墙玻璃报价与交期", "记录 #11", "录音 2026-09-23 10:36", "联系人 王总",
                   "报价跟进", "生意洽谈", "本场信息",
-                  "录音中有 1 通来电或语音通话", "定下的事", "「9 月底交货」",
+                  "录音中有 1 通来电或语音通话", "「9 月底交货」",
                   "03:12", "「老王的儿子今年高考」", "「交期能不能提前」",
                   "「370 可以接受」", "发报价单", "原话：「回去把报价发我」", "时间要求：明天",
                   "玻璃明细", "明细 1 · 6+12A+6 超白钢化中空", "1200 × 2400 mm · 12 片 · 加工：磨边",
