@@ -214,7 +214,7 @@ def test_waiving_once_moves_the_row_and_the_count_and_can_be_withdrawn(page, swi
     assert row.text(1) == "未提供" and row.text(2).startswith("人工（")
     assert "不算缺：这一单人工（" in row.toolTip(0) and "这家从来不谈返利" in row.toolTip(0)
     assert _missing(page, "A") == before - 1 and _chip(page, "A") == f"缺 {before - 1} 项"
-    assert "不算缺 1（人工 1）" in panel.summary_text()
+    assert "不算缺 1（人工 1）" in panel._summary.toolTip()      # noqa: SLF001 - 完整那一句在悬停里（2026-11-17）
     assert "不算缺…" not in _menu(panel, "rebate") and "撤回不算缺" in _menu(panel, "rebate")
     conn = _conn(page)
     try:

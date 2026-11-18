@@ -389,7 +389,7 @@ function itemsChanged() {
 <template>
   <div class="inbox">
     <div class="keys">
-      <span class="summary" data-kind="data">{{ data?.summary }}</span>
+      <span class="summary" data-kind="data" :title="data?.summary_full || ''">{{ data?.summary }}</span>
       <span class="gap" />
       <a-button v-if="data?.busy" @click="post('stop')">{{ zh.name.stop }}</a-button>
       <a-button @click="copyFollowup">{{ zh.name.copyFollowup }}</a-button>
@@ -424,7 +424,7 @@ function itemsChanged() {
         <tbody v-for="g in groups" :key="g.key">
           <tr class="head">
             <td colspan="3">
-              <button type="button" class="group-head" @click="toggle(g.key, g.open)">
+              <button type="button" class="group-head" :class="{ problem: g.problem }" @click="toggle(g.key, g.open)">
                 <LineIcon :name="isOpen(g.key, g.open) ? 'chevron-down' : 'chevron-right'" :size="12" />
                 <span data-kind="data">{{ g.title }}</span>
               </button>
@@ -437,14 +437,14 @@ function itemsChanged() {
             <template v-for="item in g.items ?? []" :key="item.key">
               <tr class="data item" :title="item.tooltip" data-kind="data" @dblclick="onDouble(item)"
                   @contextmenu.prevent="(ev: MouseEvent) => onMenu(ev, item)">
-                <td class="d1 label" :class="{ important: item.important_missing }">
+                <td class="d1 label" :class="{ important: item.important_missing || item.problem, strong: item.important_missing }">
                   <button v-if="item.pieces?.length" type="button" class="expander" :aria-label="item.name"
                           @click.stop="togglePieces(item)">
                     <LineIcon :name="piecesOpen(item) ? 'chevron-down' : 'chevron-right'" :size="10" />
                   </button>
                   {{ item.name }}
                 </td>
-                <td class="value" :class="{ important: item.important_missing }">
+                <td class="value" :class="{ important: item.important_missing || item.problem }">
                   <a-select v-if="item.choice" class="choice" :value="item.choice.picked || undefined"
                             :placeholder="zh.data.notProvided" :options="item.options" :aria-label="item.name"
                             @change="(v: unknown) => choose(item, v)" />
@@ -454,7 +454,8 @@ function itemsChanged() {
                 <td class="where">{{ item.where }}</td>
               </tr>
               <template v-if="item.pieces?.length && piecesOpen(item)">
-                <tr v-for="(p, i) in item.pieces" :key="`${item.key}-${i}`" class="data piece" data-kind="data"
+                <tr v-for="(p, i) in item.pieces" :key="`${item.key}-${i}`" class="data piece" :class="{ important: p.problem }"
+                    data-kind="data"
                     @dblclick="locate(p.file_id, p.quote)"
                     @contextmenu.prevent="(ev: MouseEvent) => pieceMenu(ev, item, p)">
                   <td v-for="(c, j) in p.cells" :key="j" :class="{ d2: j === 0 }" :title="c">{{ c }}</td>
@@ -472,14 +473,15 @@ function itemsChanged() {
             <template v-for="s in g.subs" :key="s.key">
               <tr class="head sub">
                 <td colspan="3">
-                  <button type="button" class="sub-head" @click="toggle(s.key, s.open)">
+                  <button type="button" class="sub-head" :class="{ problem: s.problem }" @click="toggle(s.key, s.open)">
                     <LineIcon :name="isOpen(s.key, s.open) ? 'chevron-down' : 'chevron-right'" :size="10" />
                     <span data-kind="data">{{ s.title }}</span>
                   </button>
                 </td>
               </tr>
               <template v-if="isOpen(s.key, s.open)">
-                <tr v-for="(r, i) in s.rows" :key="`${s.key}-${i}`" class="data" data-kind="data"
+                <tr v-for="(r, i) in s.rows" :key="`${s.key}-${i}`" class="data" :class="{ important: r.important }"
+                    data-kind="data"
                     @dblclick="locate(r.file_id, r.quote || '')"
                     @contextmenu.prevent="(ev: MouseEvent) => rowMenu(ev, r, [g.key, s.key])">
                   <td v-if="r.span" colspan="3" class="d2" :title="r.tooltip">{{ r.cells[0] }}</td>
@@ -714,8 +716,15 @@ function itemsChanged() {
 
 .data.item .label.important,
 .data.item .value.important,
-tr.data.important td {
+tr.data.important td,
+.group-head.problem,
+.sub-head.problem {
   color: var(--state-error);
+}
+
+/* 重要的项没收到：另加粗（2026-11-17 起标红的不止它了） */
+.data.item .label.strong {
+  font-weight: 600;
 }
 
 .missing {

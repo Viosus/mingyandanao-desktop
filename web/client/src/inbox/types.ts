@@ -16,6 +16,8 @@ export interface InboxPiece {
   cells: string[]
   file_id: number | null
   quote: string
+  /** 没写宽高或数量的那一行：标红（2026-11-17） */
+  problem?: boolean
   /** 右键那几项（电脑版这一行的菜单：有出处文件时「打开出处文件」） */
   menu?: InboxMenuEntry[]
 }
@@ -30,6 +32,8 @@ export interface InboxItem {
   tooltip: string
   status: string
   important_missing: boolean
+  /** 有问题（算缺 / 有冲突）：名字与值标红（2026-11-17，`bll/inbox/view.row_problem`） */
+  problem?: boolean
   file_id: number | null
   quote: string
   menu: InboxMenuEntry[]
@@ -59,7 +63,7 @@ export interface InboxRow {
   menu?: InboxMenuEntry[]
   /** 跨三列摆（「说明」那几行，同电脑版 setFirstColumnSpanned） */
   span?: boolean
-  /** 标红（「不存在的玻璃」那几行，2026-11-17，同电脑版） */
+  /** 标红（有问题的那几行：不存在的玻璃、外协 / 要确认、与标准不同，2026-11-17，同电脑版） */
   important?: boolean
 }
 
@@ -67,6 +71,8 @@ export interface InboxSub {
   title: string
   key: string
   open: boolean
+  /** 这一小组有问题（外协 / 要确认）：名字标红（2026-11-17） */
+  problem?: boolean
   rows: InboxRow[]
 }
 
@@ -74,6 +80,8 @@ export interface InboxGroup {
   title: string
   key: string
   open: boolean
+  /** 这一组有问题：组名标红（收着也看得见，2026-11-17） */
+  problem?: boolean
   kind: 'review' | 'capability' | 'standards' | 'items' | 'notes' | string
   lead: string
   subs: InboxSub[]
@@ -102,7 +110,10 @@ export interface InboxPickPlan {
 }
 
 export interface InboxPayload {
+  /** 顶上那一句：只说有问题的几样（2026-11-17 `InboxResult.headline`） */
   summary: string
+  /** 完整那一句（悬停） */
+  summary_full?: string
   columns: string[]
   groups: InboxGroup[]
   has_items?: boolean

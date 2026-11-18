@@ -96,6 +96,15 @@ def _signature(result, ai_said: str) -> tuple:
     return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig, gx_sig)
 
 
+def _paint_red(item: QTreeWidgetItem, columns) -> None:
+    """这一行（这几格）的字标红（2026-11-17 审单详情标红，判据在 `bll/inbox/view.py`）。颜色是界面元素，每次摆时现取。"""
+    from ui.widgets.line_icons import token_color
+
+    red = QBrush(token_color("state.error"))
+    for c in columns:
+        item.setForeground(c, red)
+
+
 _inline = _view.inline
 _sources = _view.sources
 _tooltip = _view.tooltip
@@ -573,6 +582,7 @@ class InboxPanel(QWidget):
         self._shown_sig = None
         self._tree.clear()
         self._summary.setText(text)
+        data_tip(self._summary, "")
         self._copy_btn.setEnabled(False)
         self._read_btn.setEnabled(bool(text))
         # 「重新核对」空着时也能点：第一轮就没核对成（连不上库）时，页签上得有办法再来一次
@@ -747,7 +757,9 @@ class InboxPanel(QWidget):
         self._copy_btn.setEnabled(True)
         self._read_btn.setEnabled(True)
         self._recheck_btn.setEnabled(True)
-        self._summary.setText(result.summary())
+        # 顶上只说有问题的几样（2026-11-17 用户「字太多」，`InboxResult.headline`）；完整那一句在悬停里（数据）
+        self._summary.setText(result.headline())
+        data_tip(self._summary, result.summary())
         # 摆的东西一个字没变就不重摆（补答一格会连发两三次 changed，每次都整棵重摆，滚动回顶、选中丢了）
         sig = _signature(result, ai_said)
         if sig == getattr(self, "_shown_sig", None):
@@ -776,7 +788,7 @@ class InboxPanel(QWidget):
         self._internal(result, expanded)
         self._standards(result, expanded)
         for name, rows in result.groups():
-            group = self._group(f"{name}（{len(rows)}）")
+            group = self._group(f"{name}（{len(rows)}）", problem=_view.group_problem(name))
             for r in rows:
                 self._row(group, r, pieces, expanded)
             # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
@@ -796,13 +808,17 @@ class InboxPanel(QWidget):
                 self._tree.setCurrentItem(item)
         self._tree.verticalScrollBar().setValue(scroll)
 
-    def _group(self, text: str) -> QTreeWidgetItem:
+    def _group(self, text: str, *, problem: bool = False) -> QTreeWidgetItem:
+        """一组的标题行（加粗）。`problem`：这一组里有问题（2026-11-17 标红，`view.group_problem` 那几样）——组名也标红，
+        收着也看得见。"""
         it = QTreeWidgetItem(self._tree, [text, "", ""])
         font = QFont(it.font(0))
         font.setBold(True)
         it.setFont(0, font)
         it.setFirstColumnSpanned(True)
         it.setData(0, _ROLE, None)
+        if problem:
+            _paint_red(it, (0,))
         return it
 
     def _row(self, group: QTreeWidgetItem, res, pieces=(), expanded: dict | None = None) -> None:
@@ -811,15 +827,14 @@ class InboxPanel(QWidget):
         tip = _tooltip(res)
         for c in range(len(_COLUMNS)):
             item_data_tip(it, tip, c)
-        if _view.important_missing(res):
-            # 重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片（颜色是界面元素，不是字）
-            from PySide6.QtGui import QBrush
-
-            from ui.widgets.line_icons import token_color
-
-            red = QBrush(token_color("state.error"))
-            it.setForeground(0, red)
-            it.setForeground(1, red)
+        if _view.row_problem(res):
+            # 有问题的项（2026-11-17：算缺的——没收到、没收齐——与有冲突的，`view.row_problem`）名字与值标红；
+            # 重要的项没收到（2026-10-14 起标红）另加粗。颜色是界面元素，不是字
+            _paint_red(it, (0, 1))
+            if _view.important_missing(res):
+                font = QFont(it.font(0))
+                font.setBold(True)
+                it.setFont(0, font)
         self._product_rows(it, res.spec.key, pieces, expanded or {})
         if _inline(res) and not self._read_only:
             self._choice_cell(it, res, tip)
@@ -855,11 +870,13 @@ class InboxPanel(QWidget):
         rows = _view.piece_rows(key, pieces)
         if not rows:
             return
-        for cells, file_id, quote in rows:
+        for cells, file_id, quote, bad in rows:
             sub = QTreeWidgetItem(it, list(cells))
             for c, text in enumerate(cells):
                 if text:
                     item_data_tip(sub, text, c)
+            if bad:
+                _paint_red(sub, (0, 1))      # 没写宽高或数量的那一行（2026-11-17）
             sub.setData(0, _ROLE, {"piece": True, "file_id": file_id, "quote": quote})
         if rows:
             it.setExpanded(expanded.get(_group_key(it.text(0)), False))
@@ -872,17 +889,14 @@ class InboxPanel(QWidget):
         if not found:
             return
         from bll.inbox.glass_exists import GROUP
-        from ui.widgets.line_icons import token_color
 
-        red = QBrush(token_color("state.error"))
-        group = self._group(_view.exists_title(found))
-        group.setForeground(0, red)
+        group = self._group(_view.exists_title(found), problem=True)
         for f in found:
             cells, tip = _view.exists_cells(f)
             it = QTreeWidgetItem(group, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
-                it.setForeground(c, red)
+            _paint_red(it, range(len(_COLUMNS)))
             it.setData(0, _ROLE, {"piece": True, "file_id": f.file_id, "quote": f.quote})
         group.setExpanded(expanded.get(GROUP, True))
 
@@ -896,14 +910,15 @@ class InboxPanel(QWidget):
         rv = getattr(result, "review", None)
         if rv is None:
             return
-        group = self._group(_view.review_title(rv))
+        group = self._group(_view.review_title(rv), problem=_view.review_has_problem(rv))
         if rv.note:
             it = QTreeWidgetItem(group, [rv.note, "", ""])
             it.setFirstColumnSpanned(True)
             item_data_tip(it, rv.note, 0)
         # 分组与先后在 `view.review_groups`（认不得的结论码照原样另摆一组，不丢）
         for title, zh, rows, opened in _view.review_groups(rv):
-            self._review_status(group, rows, title, expanded.get(zh, opened))
+            self._review_status(group, rows, title, expanded.get(zh, opened),
+                                problem=bool(rows) and _view.status_problem(rows[0].status))
         if rv.missing:
             sub = QTreeWidgetItem(group, [_view.review_missing_title(rv), "", ""])
             sub.setFirstColumnSpanned(True)
@@ -911,7 +926,8 @@ class InboxPanel(QWidget):
                 pi = QTreeWidgetItem(sub, [title, "", ""])
                 item_data_tip(pi, title, 0)
             sub.setExpanded(expanded.get("知识库里没写的参数", False))
-        group.setExpanded(expanded.get("工艺审核", True))
+        # 有外协 / 要确认的片才缺省展开（2026-11-17 用户「字太多」）：全是能做 / 判断不了时收着，只露那一行标题
+        group.setExpanded(expanded.get("工艺审核", _view.review_has_problem(rv)))
 
     def _standards(self, result, expanded: dict) -> None:
         """客户加工标准与国标的逐条比对（2026-10-25，`bll/inbox/standards`）：不同的一组排在工厂判断下面、一条一行
@@ -921,9 +937,9 @@ class InboxPanel(QWidget):
         if not found:
             return
         head, diff, parts = _view.standards_parts(found)
-        group = self._group(head)
+        group = self._group(head, problem=bool(diff))
         for d in diff:
-            self._standard_row(group, d)
+            _paint_red(self._standard_row(group, d), range(len(_COLUMNS)))
         for title, rows in parts:
             sub = QTreeWidgetItem(group, [title, "", ""])
             sub.setFirstColumnSpanned(True)
@@ -931,16 +947,17 @@ class InboxPanel(QWidget):
             for d in rows:
                 self._standard_row(sub, d)
             sub.setExpanded(expanded.get(_group_key(title), False))
-        group.setExpanded(expanded.get("客户标准与国标不同", True))
+        group.setExpanded(expanded.get("客户标准与国标不同", bool(diff)))
 
     @staticmethod
-    def _standard_row(parent: QTreeWidgetItem, d) -> None:
+    def _standard_row(parent: QTreeWidgetItem, d) -> QTreeWidgetItem:
         cells, _tip = _view.standard_cells(d)
         it = QTreeWidgetItem(parent, list(cells))
         # 三格各自的悬停在 `view.standard_tips`（网页版同一份）；空串 = 那一格不挂
         for c, text in enumerate(_view.standard_tips(d)):
             item_data_tip(it, text, c)
         it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
+        return it
 
     def _internal(self, result, expanded: dict) -> None:
         """客户加工要求与本厂内控标准的逐条比对（2026-11-08，`bll/inbox/internal_std`）：不同的一组排在「客户标准与国标不同」
@@ -950,9 +967,9 @@ class InboxPanel(QWidget):
         if not found:
             return
         head, diff, parts = _view.internal_parts(found)
-        group = self._group(head)
+        group = self._group(head, problem=bool(diff))
         for d in diff:
-            self._internal_row(group, d)
+            _paint_red(self._internal_row(group, d), range(len(_COLUMNS)))
         for title, rows, opened in parts:
             sub = QTreeWidgetItem(group, [title, "", ""])
             sub.setFirstColumnSpanned(True)
@@ -960,41 +977,48 @@ class InboxPanel(QWidget):
             for d in rows:
                 self._internal_row(sub, d)
             sub.setExpanded(expanded.get(_group_key(title), opened))
-        group.setExpanded(expanded.get(_view.INTERNAL_GROUP, True))
+        group.setExpanded(expanded.get(_view.INTERNAL_GROUP, bool(diff)))
 
     @staticmethod
-    def _internal_row(parent: QTreeWidgetItem, d) -> None:
+    def _internal_row(parent: QTreeWidgetItem, d) -> QTreeWidgetItem:
         cells, _tip = _view.internal_cells(d)
         it = QTreeWidgetItem(parent, list(cells))
         for c, text in enumerate(_view.internal_tips(d)):
             item_data_tip(it, text, c)
         it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
+        return it
 
     @staticmethod
-    def _review_status(group: QTreeWidgetItem, rows: list, title: str, opened: bool) -> None:
+    def _review_status(group: QTreeWidgetItem, rows: list, title: str, opened: bool, *, problem: bool = False) -> None:
         """工艺审核下面结论相同的那几片：「外协（2 片）」一行，下面一片一行（三格与悬停在 `view.review_cells`：
         编号一格、尺寸 × 数量与配置一格——第一列窄、又缩进了两层，编号与尺寸挤在一起时尺寸被截掉）。"""
         sub = QTreeWidgetItem(group, [title, "", ""])
         sub.setFirstColumnSpanned(True)
         sub.setData(0, _ROLE, None)
+        if problem:
+            _paint_red(sub, (0,))            # 外协 / 要确认那一小组（2026-11-17 标红）
         for r in rows:
             cells, tip = _view.review_cells(r)
             it = QTreeWidgetItem(sub, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
+            if problem:
+                _paint_red(it, range(len(_COLUMNS)))
         sub.setExpanded(opened)
 
     def _capability(self, result, expanded: dict) -> None:
         cap = result.capability
-        if cap is None:
-            return
-        group = self._group(_view.capability_title(cap))
+        if not _view.capability_shown(cap):
+            return                          # 一种都没判、也没有要填的参数：整组不摆（2026-11-17 用户「字太多」）
+        group = self._group(_view.capability_title(cap), problem=_view.capability_has_problem(cap))
         for g in cap.groups:
             # 2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种不写「0 行」（`view.capability_cells`）
             cells, tip = _view.capability_cells(g)
             it = QTreeWidgetItem(group, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
+            if _view.status_problem(g.status):
+                _paint_red(it, range(len(_COLUMNS)))
         if cap.missing:
             sub = QTreeWidgetItem(group, [_view.capability_missing_title(cap), "", ""])
             sub.setFirstColumnSpanned(True)
@@ -1002,7 +1026,7 @@ class InboxPanel(QWidget):
                 pi = QTreeWidgetItem(sub, [p.title, p.unit, ""])
                 item_data_tip(pi, p.ask, 0)
             sub.setExpanded(expanded.get("还没填的设备参数", False))
-        group.setExpanded(expanded.get("工厂能不能做", True))
+        group.setExpanded(expanded.get("工厂能不能做", _view.capability_has_problem(cap)))
 
     # ------------------------------------------------------------ 查（测试与菜单用）
 

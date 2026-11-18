@@ -141,8 +141,56 @@ def row_where(res) -> str:
 
 
 def important_missing(res) -> bool:
-    """重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片。"""
+    """重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片。2026-11-17 起另加粗（标红的不止它了）。"""
     return bool(getattr(res.spec, "important", False) and res.counts_as_missing)
+
+
+# ---------------------------------------------------------------- 标红（2026-11-17）
+#
+# 用户：「在 ai 审单的详情界面里面加入标红的功能，以提醒用户哪些地方有问题，这样比较直观。」有问题 = 要人去补、去问、去定的：
+# 算缺的项（没收到、没收齐，含必答与重要）、有冲突的项、世上没有的玻璃、工艺审核与工厂判断里外协 / 要确认的、
+# 客户标准 / 客户要求与国标 / 内控标准不同的那几条、尺寸展开里没写宽高或数量的那几行。这几样所在的组，组名也标红
+# （组收着也看得见）。可推断、判断不了（多半是设备参数没填，不是这一单的问题）、已收到、不用问的不标。
+# 颜色是界面元素（铁律 5 / 12 都不在射程里）；电脑版画 `state.error`，网页版 `--state-error`，判据只此一份。
+
+#: 组名标红的那几组（`InboxResult.groups` 的组名）
+PROBLEM_GROUPS = ("没收到", "有冲突")
+
+
+def row_problem(res) -> bool:
+    """这一项有问题吗：算缺（没收到、没收齐）或有冲突。"""
+    return res.status == "conflict" or bool(getattr(res, "counts_as_missing", False))
+
+
+def group_problem(name: str) -> bool:
+    return str(name or "") in PROBLEM_GROUPS
+
+
+def status_problem(status: str) -> bool:
+    """工艺审核 / 工厂能不能做的结论码有问题吗：外协、要确认。判断不了不算（多半是设备参数还没填）。"""
+    from bll.inbox.capability import CONFIRM, OUTSOURCE
+
+    return status in (OUTSOURCE, CONFIRM)
+
+
+def piece_problem(key: str, piece) -> bool:
+    """尺寸展开的那一行有问题吗：逐片的一行没写宽高或没写数量（同 `evidence.rows_evidence` 判没收齐的口径）。"""
+    from bll.inbox import products as pm
+
+    if key != pm.SIZES_KEY or not getattr(piece, "row", False):
+        return False
+    return not piece.has_size or not str(getattr(piece, "qty", "") or "").strip()
+
+
+def short_reasons(reasons) -> str:
+    """工艺审核那一格的理由（2026-11-17 用户「字太多」）：「某设备：某参数还没填」那一串（参数表没读全时每一片都列十来条、
+    一模一样）收成一句「设备参数缺 N 项」，别的理由照原样；全文在悬停里。"""
+    reasons = [str(x) for x in (reasons or ()) if str(x)]
+    unfilled = [x for x in reasons if x.endswith("还没填")]
+    rest = [x for x in reasons if not x.endswith("还没填")]
+    if unfilled:
+        rest.append(f"设备参数缺 {len(unfilled)} 项")
+    return "；".join(rest)
 
 
 def first_source(res):
@@ -299,19 +347,32 @@ def piece_fold_key(res) -> str:
 
 
 def piece_rows(key: str, pieces) -> list:
-    """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14）。回 [(三格, 文件编号, 停到哪一句)]；
-    别的项回空列表。字与排法全在 `bll/inbox/products`。"""
+    """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14）。回 [(三格, 文件编号, 停到哪一句, 有没有问题)]；
+    别的项回空列表。字与排法全在 `bll/inbox/products`。
+
+    2026-11-17（用户「字太多」）：「从哪来」那一格和上一行是同一份就空着（一份料单几十行，原先每一行都写一遍
+    「料单《…xls》」）；没写宽高或数量的那一行标红（`piece_problem`）。"""
     from bll.inbox import products as pm
 
     if key == pm.PRODUCT_KEY:
-        return [(pm.product_cells(p), p.file_id, piece_quote(p)) for p in pm.products(pieces)]
-    if key == pm.SIZES_KEY:
+        rows = [(pm.product_cells(p), p.file_id, piece_quote(p), False) for p in pm.products(pieces)]
+    elif key == pm.SIZES_KEY:
         sized = pm.sized(pieces)
-        rows = [(pm.size_cells(i, p), p.file_id, piece_quote(p)) for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
+        rows = [(pm.size_cells(i, p), p.file_id, piece_quote(p), piece_problem(key, p))
+                for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
         if len(sized) > pm.MAX_SIZE_ROWS:
-            rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None, ""))
-        return rows
-    return []
+            rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None, "", False))
+    else:
+        return []
+    out, last = [], None
+    for cells, fid, quote, bad in rows:
+        src = cells[2]
+        if src and src == last:
+            cells = (cells[0], cells[1], "")
+        else:
+            last = src
+        out.append((cells, fid, quote, bad))
+    return out
 
 
 # ---------------------------------------------------------------- 工艺审核 / 工厂能不能做 / 客户标准对国标
@@ -355,13 +416,17 @@ def review_groups(rv) -> list:
     return out
 
 
+def review_has_problem(rv) -> bool:
+    """工艺审核这一组里有外协 / 要确认的片吗（组名标红）。"""
+    return any(status_problem(r.status) for r in (getattr(rv, "rows", None) or ()))
+
+
 def review_cells(r) -> tuple[tuple, str]:
     """工艺审核下面一片一行：((编号, 尺寸 × 数量与配置, 理由), 悬停全文)。"""
     size = r.size + (f" × {r.qty}" if r.qty else "")
     what = "　".join(x for x in (size, r.name or "") if x)
-    reasons = "；".join(r.reasons)
     tip = "\n".join([f"{r.no} · {size}", r.name or "", r.status_zh] + list(r.reasons))
-    return (r.no, what, reasons), tip
+    return (r.no, what, short_reasons(r.reasons)), tip
 
 
 def review_missing_title(rv) -> str:
@@ -370,6 +435,16 @@ def review_missing_title(rv) -> str:
 
 def capability_title(cap) -> str:
     return f"工厂能不能做：{cap.summary}"
+
+
+def capability_shown(cap) -> bool:
+    """「工厂能不能做」那一组摆不摆（2026-11-17 用户「字太多」）：一种产品都没判、也没有要填的参数时整组不摆——
+    原先摆一行空着的「工厂能不能做：判断不了」，什么都没说。"""
+    return cap is not None and bool(getattr(cap, "groups", None) or getattr(cap, "missing", None))
+
+
+def capability_has_problem(cap) -> bool:
+    return any(status_problem(g.status) for g in (getattr(cap, "groups", None) or ()))
 
 
 def capability_cells(g) -> tuple[tuple, str]:
@@ -490,7 +565,8 @@ def _row_json(res, pieces, *, read_only: bool = False) -> dict:
     item = {
         "key": res.spec.key, "label": row_label(res), "name": res.spec.label, "value": row_value(res),
         "where": row_where(res), "tooltip": tooltip(res), "status": res.status,
-        "important_missing": important_missing(res), "file_id": d["file_id"], "quote": d["quote"],
+        "important_missing": important_missing(res), "problem": row_problem(res),
+        "file_id": d["file_id"], "quote": d["quote"],
         "menu": _menu_json(d),
         "double": double_click(d), "kind": res.spec.kind, "shown": res.value or "",
         "can_clear": can_clear(d) and not read_only, "excusable": d["excusable"],
@@ -506,8 +582,8 @@ def _row_json(res, pieces, *, read_only: bool = False) -> dict:
     subs = piece_rows(res.spec.key, pieces)
     if subs:
         item["fold_key"] = piece_fold_key(res)
-        item["pieces"] = [{"cells": list(cells), "file_id": fid, "quote": quote, "menu": _menu_json(
-            {"piece": True, "file_id": fid})} for cells, fid, quote in subs]
+        item["pieces"] = [{"cells": list(cells), "file_id": fid, "quote": quote, "problem": bad, "menu": _menu_json(
+            {"piece": True, "file_id": fid})} for cells, fid, quote, bad in subs]
     return item
 
 
@@ -540,26 +616,29 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
                     "menu": _menu_json({"piece": True, "file_id": f.file_id})}
 
         groups.append({"title": exists_title(found), "key": GROUP, "open": True, "kind": "exists", "lead": "",
-                       "subs": [], "rows": [gx(f) for f in found]})
+                       "problem": True, "subs": [], "rows": [gx(f) for f in found]})
     rv = getattr(result, "review", None)
     if rv is not None:
-        subs = [{"title": title, "key": zh, "open": opened,
-                 "rows": [dict(zip(("cells", "tooltip"), (list(c), tip))) for c, tip in (review_cells(r) for r in rows)]}
+        subs = [{"title": title, "key": zh, "open": opened, "problem": status_problem(rows[0].status),
+                 "rows": [{"cells": list(c), "tooltip": tip, "important": status_problem(r.status)}
+                          for r, (c, tip) in ((r, review_cells(r)) for r in rows)]}
                 for title, zh, rows, opened in review_groups(rv)]
         if rv.missing:
             subs.append({"title": review_missing_title(rv), "key": group_key(review_missing_title(rv)), "open": False,
                          "rows": [{"cells": [t, "", ""], "tooltip": t} for t in rv.missing]})
-        groups.append({"title": review_title(rv), "key": "工艺审核", "open": True, "kind": "review",
-                       "lead": rv.note or "", "subs": subs, "rows": []})
+        groups.append({"title": review_title(rv), "key": "工艺审核", "open": review_has_problem(rv), "kind": "review",
+                       "problem": review_has_problem(rv), "lead": rv.note or "", "subs": subs, "rows": []})
     cap = getattr(result, "capability", None)
-    if cap is not None:
-        rows = [{"cells": list(c), "tooltip": tip} for c, tip in (capability_cells(g) for g in cap.groups)]
+    if capability_shown(cap):
+        rows = [{"cells": list(c), "tooltip": tip, "important": status_problem(g.status)}
+                for g, (c, tip) in ((g, capability_cells(g)) for g in cap.groups)]
         subs = []
         if cap.missing:
             subs.append({"title": capability_missing_title(cap), "key": group_key(capability_missing_title(cap)),
                          "open": False, "rows": [{"cells": [p.title, p.unit, ""], "tooltip": p.ask} for p in cap.missing]})
-        groups.append({"title": capability_title(cap), "key": "工厂能不能做", "open": True, "kind": "capability",
-                       "lead": "", "subs": subs, "rows": rows})
+        groups.append({"title": capability_title(cap), "key": "工厂能不能做", "open": capability_has_problem(cap),
+                       "kind": "capability", "problem": capability_has_problem(cap), "lead": "", "subs": subs,
+                       "rows": rows})
     found = list(getattr(result, "internal", None) or ())
     if found:
         title, diff, parts = internal_parts(found)
@@ -567,11 +646,12 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
         def ics(d) -> dict:
             cells, tip = internal_cells(d)
             return {"cells": list(cells), "tooltip": tip, "tips": list(internal_tips(d)), "file_id": d.file_id,
-                    "quote": d.quote, "menu": _menu_json({"piece": True, "file_id": d.file_id})}
+                    "quote": d.quote, "important": bool(d.different),
+                    "menu": _menu_json({"piece": True, "file_id": d.file_id})}
 
         # 行的样子同「客户标准与国标不同」那一组（kind 也写 standards：网页版照同一种摆法摆）
-        groups.append({"title": title, "key": group_key(title), "open": True, "kind": "standards", "lead": "",
-                       "rows": [ics(d) for d in diff],
+        groups.append({"title": title, "key": group_key(title), "open": bool(diff), "kind": "standards", "lead": "",
+                       "problem": bool(diff), "rows": [ics(d) for d in diff],
                        "subs": [{"title": t, "key": group_key(t), "open": opened, "rows": [ics(d) for d in rows]}
                                 for t, rows, opened in parts]})
     found = list(getattr(result, "standards", None) or ())
@@ -581,29 +661,32 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
         def std(d) -> dict:
             cells, tip = standard_cells(d)
             return {"cells": list(cells), "tooltip": tip, "tips": list(standard_tips(d)), "file_id": d.file_id,
-                    "quote": d.quote, "menu": _menu_json({"piece": True, "file_id": d.file_id})}
+                    "quote": d.quote, "important": bool(d.different),
+                    "menu": _menu_json({"piece": True, "file_id": d.file_id})}
 
-        groups.append({"title": title, "key": group_key(title), "open": True, "kind": "standards", "lead": "",
-                       "rows": [std(d) for d in diff],
+        groups.append({"title": title, "key": group_key(title), "open": bool(diff), "kind": "standards", "lead": "",
+                       "problem": bool(diff), "rows": [std(d) for d in diff],
                        "subs": [{"title": t, "key": group_key(t), "open": False, "rows": [std(d) for d in rows]}
                                 for t, rows in parts]})
     pieces = list(getattr(result, "products", None) or ())
     for name, rows in result.groups():
         groups.append({"title": f"{name}（{len(rows)}）", "key": name, "open": not result.folded(name), "kind": "items",
-                       "lead": "", "subs": [], "items": [_row_json(r, pieces, read_only=read_only) for r in rows],
-                       "rows": []})
+                       "problem": group_problem(name), "lead": "", "subs": [],
+                       "items": [_row_json(r, pieces, read_only=read_only) for r in rows], "rows": []})
     notes = list(result.notes) + ([ai_said] if ai_said else [])
     if notes:
         groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],
                        "rows": [{"cells": [t, "", ""], "tooltip": t, "span": True} for t in notes]})
-    return {"summary": result.summary(), "columns": list(COLUMNS), "groups": groups,
+    # 顶上那一句只说有问题的几样（2026-11-17 用户「字太多」，`InboxResult.headline`）；完整那一句交 `summary_full`（悬停）
+    return {"summary": result.headline(), "summary_full": result.summary(), "columns": list(COLUMNS), "groups": groups,
             "has_items": bool(result.items), "order_id": int(result.order_id),
             "read_only": read_only, "loose": loose, "audit_key": str(getattr(result, "audit_key", "") or "")}
 
 
 __all__ = [
     "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "TAB_NAME", "ask_about", "can_clear", "capability_cells",
-    "exists_cells", "exists_title",
+    "exists_cells", "exists_title", "PROBLEM_GROUPS", "capability_has_problem", "capability_shown", "group_problem",
+    "piece_problem", "review_has_problem", "row_problem", "short_reasons", "status_problem",
     "cell_rest", "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup",
     "group_key", "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_fold_key", "piece_quote",
     "piece_rows", "quote_of", "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where",

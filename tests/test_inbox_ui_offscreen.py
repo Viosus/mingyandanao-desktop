@@ -62,10 +62,11 @@ def test_groups_rows_and_tooltips(shown):
     panel, _ = shown
     groups = [panel.tree().topLevelItem(i).text(0) for i in range(panel.tree().topLevelItemCount())]
     # 2026-10-20 起工艺审核与工厂能不能做排在最上面（用户：「工艺审查的结果并没有显示」），清单那几组跟在后面
-    assert groups[0].startswith("工艺审核：") and groups[1].startswith("工厂能不能做：")
-    assert groups[2].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
-    # 2026-10-15 起工厂能不能做由 AI 照知识库判：这份临时库里一页公司知识都没有，那一组照实说判断不了
-    assert any(g.startswith("工厂能不能做：") and "判断不了" in g for g in groups)
+    assert groups[0].startswith("工艺审核：")
+    assert groups[1].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
+    # 2026-10-15 起工厂能不能做由 AI 照知识库判：这份临时库里一页公司知识都没有，一种都没判——2026-11-17 起这种空着的
+    # 「工厂能不能做：判断不了」整组不摆（用户「字太多」，`view.capability_shown`）
+    assert not any(g.startswith("工厂能不能做：") for g in groups)
     # 2026-10-21 起业务员可不填：没收到的那一组里是必查的几项（联系人电话、交货日期……）
     sm = panel.row_for("contact_phone")
     assert sm.text(1) == "未提供" and sm.parent().text(0).startswith("没收到")
@@ -74,7 +75,9 @@ def test_groups_rows_and_tooltips(shown):
     assert gas.parent().text(0).startswith("有冲突") and "R 代表充氩气" in gas.toolTip(1)
     edge = panel.row_for("edge")
     assert edge.text(1) == "精磨四边" and "冠鲁合同.xls" in edge.text(2)
-    assert panel.summary_text().startswith("收到 ")
+    # 顶上只说有问题的几样（2026-11-17 `InboxResult.headline`），完整那一句在悬停里
+    assert panel.summary_text().startswith("缺 ") and "有冲突" in panel.summary_text()
+    assert panel._summary.toolTip().startswith("收到 ")         # noqa: SLF001
 
 
 def test_panel_texts_are_plain(shown):

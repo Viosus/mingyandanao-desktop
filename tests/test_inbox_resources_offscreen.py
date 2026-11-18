@@ -83,7 +83,7 @@ def test_entering_the_folder_shows_the_inbox_tab(page):
     assert "已切到「审单详情」页签" in page.show_section("AI收件箱")
     assert page.current_section() == "inbox"
     panel = page._inbox_panel        # noqa: SLF001
-    assert panel.summary_text().startswith("收到 ")
+    assert panel._summary.toolTip().startswith("收到 ")      # noqa: SLF001 - 完整那一句在悬停里（2026-11-17）
     assert panel.row_for("edge").text(1) == "精磨四边"
     assert panel.row_for("salesman").text(1) == "未提供"
 

@@ -147,14 +147,16 @@ def test_panel_puts_the_review_on_top_grouped_by_verdict(tmp_path) -> None:
     tree = panel.tree()
     top = tree.topLevelItem(0)
     assert top.text(0) == "工艺审核：2 片能做、1 片外协", "工艺审核排在最上面"
-    assert tree.topLevelItem(1).text(0).startswith("工厂能不能做："), "按产品判的那一段紧跟着"
+    # 按产品判的那一段一种都没判时整组不摆（2026-11-17 用户「字太多」，`view.capability_shown`）
+    assert not any(tree.topLevelItem(i).text(0).startswith("工厂能不能做：") for i in range(tree.topLevelItemCount()))
     subs = {top.child(j).text(0): top.child(j) for j in range(top.childCount())}
     assert list(subs) == ["外协（1 片）", "能做（2 片）"], "外协在前"
     assert subs["外协（1 片）"].isExpanded() and not subs["能做（2 片）"].isExpanded()
     out = subs["外协（1 片）"].child(0)
     assert out.text(0) == "BL-2" and out.text(1).startswith("5000 × 2000 × 1") and out.text(2)
     assert "6钢+12A+6钢" in out.text(1)
-    assert panel._summary.text().endswith("工艺审核：2 片能做、1 片外协")      # noqa: SLF001
+    assert panel._summary.toolTip().endswith("工艺审核：2 片能做、1 片外协")   # noqa: SLF001 - 完整那一句在悬停里
+    assert "外协 1 片" in panel._summary.text()                          # noqa: SLF001 - 顶上只说有问题的
     # 人收起 / 展开过的照人的来（换一单再摆也一样）
     subs["能做（2 片）"].setExpanded(True)
     top.child(0).setExpanded(False)

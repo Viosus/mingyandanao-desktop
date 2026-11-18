@@ -79,7 +79,8 @@ DONE_CHIP = "完单"
 #: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
 EXCUSED_GROUP = "不算缺"
 REST_GROUP = "不用问 / 待定 / 可不填"
-FOLDED_GROUPS = (EXCUSED_GROUP, REST_GROUP)
+#: 2026-11-17 起「已收到」也缺省收起（用户「字太多」）：审单详情一打开先看见的是有问题的那几组，收到了的点开再看
+FOLDED_GROUPS = (EXCUSED_GROUP, REST_GROUP, "已收到")
 
 #: 被放过之后、工厂能不能做按「没有」判的两项：(项的键, 说的时候叫什么, 按什么判的)。`_judge` 只认有着落的值，
 #: 这两项没着落就是 shape=False、drill=False 交给 `capability.judge`
@@ -252,8 +253,58 @@ class InboxResult:
             text += f"；工艺审核：{rv.summary}"
         return text
 
+    def headline(self) -> str:
+        """审单详情顶上那一句（2026-11-17 用户：「审单细节可能过于啰嗦了，字太多」）：只说有问题的几样——世上没有的玻璃、
+        缺几项、有冲突、外协 / 要确认、与内控标准 / 国标不同、待确认；收到几项、可推断、待定、不用问这些下面各组的标题上都有，
+        这里不再数一遍。完整那一句（`summary`）在它的悬停里、卡片悬停与明言AI 照旧用它。"""
+        t = self.tally
+        if not self.items:
+            return self.summary()
+        bits = [DONE_CHIP] if self.done else []
+        if not self.files:
+            bits.append("文件夹里还没有文件")
+        if self.nonexistent:
+            from bll.inbox.glass_exists import summary_text as _exists_said
+
+            bits.append(_exists_said(self.nonexistent))
+        if t.missing:
+            bits.append(f"缺 {t.missing} 项" + (f"（重要 {t.important_missing}）" if t.important_missing else ""))
+        if t.conflict:
+            bits.append(f"有冲突 {t.conflict} 项")
+        from bll.inbox.capability import CONFIRM, OUTSOURCE
+
+        rv, cap = self.review, self.capability
+        rows = list(getattr(rv, "rows", None) or ())
+        if rows:
+            for code, word in ((OUTSOURCE, "外协"), (CONFIRM, "要确认")):
+                n = sum(1 for r in rows if r.status == code)
+                if n:
+                    bits.append(f"{word} {n} 片")
+        elif cap is not None:
+            for code, word in ((OUTSOURCE, "外协"), (CONFIRM, "要确认")):
+                n = sum(1 for g in (getattr(cap, "groups", None) or ()) if g.status == code)
+                if n:
+                    bits.append(f"{word} {n} 种")
+        n = sum(1 for d in (self.internal or ()) if getattr(d, "different", False))
+        if n:
+            bits.append(f"与内控标准不同 {n} 处")
+        n = sum(1 for d in (self.standards or ()) if getattr(d, "different", False))
+        if n:
+            bits.append(f"与国标不同 {n} 处")
+        if t.to_confirm:
+            bits.append(f"待确认 {t.to_confirm} 项")
+        if len(bits) == (1 if self.done else 0) + (0 if self.files else 1):
+            # 一样问题都没有：同卡片那一句（可不填的缺几项、几项不算缺照说，数据）
+            if t.optional_missing:
+                bits.append(f"齐了，可不填的缺 {t.optional_missing} 项")
+            elif self.excused():
+                bits.append(f"齐了（{self.excused()} 项不算缺）")
+            else:
+                bits.append("齐了")
+        return "、".join(bits)
+
     def tooltip(self) -> str:
-        """卡片悬停里那一行（与页签顶上同一句）。"""
+        """卡片悬停里那一行（完整那一句；页签顶上摆的是它的精简版 `headline`，这一句在它的悬停里）。"""
         return f"收件：{self.summary()}" if self.items else ""
 
     def followup_text(self) -> str:
