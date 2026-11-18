@@ -1109,7 +1109,7 @@ def scan_json_objects(text: str) -> list[dict]:
             depth -= 1
             if depth == 0 and start >= 0:
                 try:
-                    obj = json.loads(text[start:i + 1])
+                    obj = json.loads(text[start:i + 1], strict=False)
                     if isinstance(obj, dict):
                         out.append(obj)
                 except ValueError:
@@ -1131,10 +1131,14 @@ def extract_json_object(text: str) -> dict | None:
     **顶层交回数组时不拿里面第一项顶上**（2026-11-17）：qwen4-max 关着思考链常交回 `[{…},{…}]`——那是把该装在对象里的一串
     直接交出来了，拿第一项当整份结果，键对不上的那一路就静默变空、谁都不报错。数组里恰好一个对象才用它，别的交回 None，
     调用方照「没按格式回答」那条路说（交成一串也认的几处自己另读，如 `pdf_excel_scan._json_list`）。
+
+    **字符串里的控制字符照收**（`strict=False`，2026-11-17）：不发 json_object 之后，qwen4-max 把原文里的制表符、换行
+    原样抄进 quote（料单是按 `\\t` 接格子的），严格解析当场拒收、一整份 75 行的料单成了「没按格式回答」。
+    放宽的只有这一条，别的 JSON 语法照旧。
     """
     cleaned = text.replace("```json", "").replace("```", "").strip()
     try:
-        obj = json.loads(cleaned)
+        obj = json.loads(cleaned, strict=False)
     except ValueError:
         obj = None
     else:
@@ -1146,7 +1150,7 @@ def extract_json_object(text: str) -> dict | None:
     bracket, brace = cleaned.find("["), cleaned.find("{")
     if bracket >= 0 and (brace < 0 or bracket < brace):
         try:
-            got, _end = json.JSONDecoder().raw_decode(cleaned[bracket:])
+            got, _end = json.JSONDecoder(strict=False).raw_decode(cleaned[bracket:])
         except ValueError:
             got = None
         if isinstance(got, list) and any(isinstance(x, dict) for x in got):

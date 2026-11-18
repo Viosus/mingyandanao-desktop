@@ -1058,7 +1058,7 @@ def _json_list(text: str) -> list | None:
 
     cleaned = text.replace("```json", "").replace("```", "").strip()
     try:
-        got = json.loads(cleaned)
+        got = json.loads(cleaned, strict=False)
     except ValueError:
         return None
     return got if isinstance(got, list) else None

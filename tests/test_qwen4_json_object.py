@@ -97,6 +97,25 @@ def test_ordinary_replies_read_as_before(text, want):
     assert c.extract_json_object(text) == want
 
 
+def test_raw_tabs_and_newlines_inside_strings_are_read():
+    """不发 json_object 之后 qwen4-max 把料单原文的制表符原样抄进 quote（2026-11-17 冠鲁料单实见，整份 75 行读不成）。"""
+    reply = '{"items": [{"key": "sizes", "value": "1736×4653.8", "quote": "BL-101\t8超白\t1736\t4653.8\t1"}],\n"note": "两行\n说明"}'
+    got = c.extract_json_object(reply)
+    assert got is not None and got["items"][0]["quote"] == "BL-101\t8超白\t1736\t4653.8\t1"
+    assert c.extract_json_object('好的：' + reply) == got, "前面带一句话、走平衡扫描那一路也一样"
+
+
+def test_tool_arguments_with_raw_control_characters_are_read():
+    """工具调用的参数也是模型写的，同样不经 json_object 转义。"""
+    import json
+
+    from bll.ai import chat_service
+
+    src = open(chat_service.__file__, encoding="utf-8").read()
+    assert "json.loads(arguments)" not in src and "json.loads(call.arguments)" not in src
+    assert json.loads('{"cells": "A1\t值"}', strict=False) == {"cells": "A1\t值"}
+
+
 def test_a_list_of_strings_still_reaches_the_line_reader():
     """照原样排版逐行认字那一问交成一串字时，自己另读（`pdf_excel_scan._json_list`）——这一处不能被挡住。"""
     from bll.formats import pdf_excel_scan

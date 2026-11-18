@@ -1291,7 +1291,7 @@ def _salvage_text_reply(prompt: str, content: str) -> dict | None:
 
     cleaned = str(content or "").replace("```json", "").replace("```", "").strip()
     try:
-        got = json.loads(cleaned)
+        got = json.loads(cleaned, strict=False)
     except ValueError:
         return None
     if isinstance(got, str):

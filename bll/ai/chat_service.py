@@ -676,7 +676,7 @@ class ChatService:
         查不到就返回空串——卡片照常弹，别因为这一句拦住确认。
         """
         try:
-            args = json.loads(arguments)
+            args = json.loads(arguments, strict=False)
             ids = args.get("file_ids") or args.get("file_id")
         except (ValueError, AttributeError):
             return ""
@@ -716,7 +716,7 @@ class ChatService:
         if fn is None:
             return ""
         try:
-            args = json.loads(arguments) if arguments.strip() else {}
+            args = json.loads(arguments, strict=False) if arguments.strip() else {}
         except ValueError:
             return ""
         if not isinstance(args, dict):
@@ -740,7 +740,7 @@ class ChatService:
         if name not in ("skill_propose", "skill_update"):
             return ""
         try:
-            args = json.loads(arguments)
+            args = json.loads(arguments, strict=False)
         except ValueError:
             return ""
         if not isinstance(args, dict):
@@ -1498,7 +1498,7 @@ class ChatService:
 
     def _exec_tool(self, call: ToolCall, on_event, state: TurnState | None = None) -> str:
         try:
-            args = json.loads(call.arguments) if call.arguments.strip() else {}
+            args = json.loads(call.arguments, strict=False) if call.arguments.strip() else {}
             if not isinstance(args, dict):
                 args = {}
         except ValueError:
@@ -1930,7 +1930,7 @@ def _deny_reason(spec, state: TurnState) -> str:
 def _parse_args(arguments: str) -> dict:
     """工具参数 → dict（解析不出就给空 dict，绝不猜内容）。"""
     try:
-        obj = json.loads(arguments) if arguments.strip() else {}
+        obj = json.loads(arguments, strict=False) if arguments.strip() else {}
     except ValueError:
         return {}
     return obj if isinstance(obj, dict) else {}
@@ -1945,7 +1945,7 @@ def _one_line(text, limit: int) -> str:
 def _pretty_args(arguments: str) -> str:
     """工具参数 → 确认卡片上的原值回显（解析失败原样给，不遮不改）。"""
     try:
-        obj = json.loads(arguments)
+        obj = json.loads(arguments, strict=False)
         return json.dumps(obj, ensure_ascii=False, indent=1)
     except ValueError:
         return arguments
