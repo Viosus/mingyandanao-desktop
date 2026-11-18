@@ -461,7 +461,7 @@ function itemsChanged() {
                 </tr>
               </template>
             </template>
-            <tr v-for="(r, i) in g.rows" :key="`r${i}`" class="data" data-kind="data"
+            <tr v-for="(r, i) in g.rows" :key="`r${i}`" class="data" :class="{ important: r.important }" data-kind="data"
                 @dblclick="locate(r.file_id, r.quote || '')"
                 @contextmenu.prevent="(ev: MouseEvent) => rowMenu(ev, r, [g.key])">
               <td v-if="r.span" colspan="3" class="d1" :title="r.tooltip">{{ r.cells[0] }}</td>
@@ -713,7 +713,8 @@ function itemsChanged() {
 }
 
 .data.item .label.important,
-.data.item .value.important {
+.data.item .value.important,
+tr.data.important td {
   color: var(--state-error);
 }
 

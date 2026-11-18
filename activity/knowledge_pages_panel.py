@@ -161,6 +161,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -169,7 +170,11 @@ from PySide6.QtWidgets import (
 )
 
 from bll import errtext
+from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role
+from ui.widgets.fold_bar import FoldBar
+from ui.widgets.fold_bar import remember as _fold_remember
+from ui.widgets.fold_bar import remembered as _fold_remembered
 from ui.widgets.line_icons import IconButton
 from ui.widgets.row_drag_table import RowDragTable
 from ui.widgets.table_menu import install_row_menu
@@ -180,6 +185,10 @@ from ui.widgets.tips import bare_placeholder
 
 #: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
 _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
+#: 编辑小窗里「改法对比」那一块收没收，记在 ui.yaml `folds` 的这一格（2026-11-17）
+_BENCH_FOLD_KEY = "knowledge.bench"
+#: 改法对比、冲突那几句最高占多高（逻辑像素，随字号缩放；再长在自己那一块里滚）。手感参数
+_BENCH_MAX_PX = 180
 
 #: 交给写入口之前怎么拼那一页、写完那一句怎么说、冲突那一列与那个框的拼字 2026-10-27 挪进 `bll/knowledge/maintain.py`
 #: （网页版知识库同一份），这里转引
@@ -786,7 +795,29 @@ class PagesPanel(QWidget):
         self.workbench.setWordWrap(True)
         self.workbench.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.workbench.setVisible(False)
-        e.addWidget(self.workbench)
+        # 对比那一段能收起来、最高只占这么多（2026-11-17 用户：「知识库……很多列表被遮挡、只露出一两行」）：原先一长段
+        # 逐行对比直接摆在编辑区里，正文那一栏被它挤到一两行。现在套一层滚动区（最高 `_BENCH_MAX_PX`）、上面一行能收的标题，
+        # 收没收记在 ui.yaml（每个人自己的界面习惯）
+        self._bench_box = QWidget()
+        self._bench_box.setObjectName("dictRuleBenchBox")
+        bench_col = QVBoxLayout(self._bench_box)
+        bench_col.setContentsMargins(0, 0, 0, 0)
+        bench_col.setSpacing(T.px(2))
+        self._bench_fold = FoldBar("改法对比", folded=_fold_remembered(_BENCH_FOLD_KEY))
+        self._bench_fold.setObjectName("dictRuleBenchFold")
+        self._bench_fold.fold_toggled.connect(self._on_bench_fold)
+        bench_col.addWidget(self._bench_fold)
+        self._bench_scroll = QScrollArea()
+        self._bench_scroll.setObjectName("dictRuleBenchScroll")
+        self._bench_scroll.setWidgetResizable(True)
+        self._bench_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._bench_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._bench_scroll.setMaximumHeight(T.px(_BENCH_MAX_PX))
+        self._bench_scroll.setWidget(self.workbench)
+        self._bench_scroll.setVisible(not self._bench_fold.folded())
+        bench_col.addWidget(self._bench_scroll)
+        self._bench_box.setVisible(False)
+        e.addWidget(self._bench_box)
         if self.scope is not None:
             v.addWidget(edit, 1)
         # 知识库那两个页签：编辑区整块交给编辑小窗（下面 `editor_window`），列表下面只摆规则表与结果那一行
@@ -800,7 +831,15 @@ class PagesPanel(QWidget):
         self.conflict_text.setObjectName("dictRuleConflict")
         self.conflict_text.setProperty("class", "infoText")
         self.conflict_text.setWordWrap(True)
-        cb.addWidget(self.conflict_text)
+        # 冲突那几句也套一层有上限的滚动区（2026-11-17，同上面的对比）：两条规则的原文都摆出来时不再把正文挤没
+        conflict_scroll = QScrollArea()
+        conflict_scroll.setObjectName("dictRuleConflictScroll")
+        conflict_scroll.setWidgetResizable(True)
+        conflict_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        conflict_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        conflict_scroll.setMaximumHeight(T.px(_BENCH_MAX_PX))
+        conflict_scroll.setWidget(self.conflict_text)
+        cb.addWidget(conflict_scroll)
         pick = QHBoxLayout()
         # 键上写的是数据（规则标题 + 编号，收件规则的标题恒带「：」）：给对象名，铁律 12 那道扫描才登记得了它们
         self.keep_a_btn = QPushButton("留这一条")
@@ -2119,8 +2158,7 @@ class PagesPanel(QWidget):
         self.editing.setText(text)
         # 小窗（2026-10-12）：等审改法的对比、二选一、历史版本都在知识库「AI 规矩」页签做，这里不摆
         bench = self._workbench_text(p) if self.scope is None else ""
-        self.workbench.setText(bench)
-        self.workbench.setVisible(bool(bench))
+        self._show_bench(bench)
         self.history_btn.setVisible(self.rules and self.scope is None and self._history_rule(p) is not None)
         if self.classify_pane is not None:
             self.classify_pane.show_page(p)        # 文件夹 / 标签那一行与原件那一行（2026-11-08）
@@ -2142,6 +2180,17 @@ class PagesPanel(QWidget):
             logging.getLogger(__name__).exception("客户名册没读成")
             return
         self._customer_names.setStringList(names)
+
+    def _show_bench(self, text: str) -> None:
+        """等审改法的逐行对比摆不摆（数据）：有字才摆那一块（标题 + 滚动区），收着时只剩标题。"""
+        text = str(text or "")
+        self.workbench.setText(text)
+        self.workbench.setVisible(bool(text))
+        self._bench_box.setVisible(bool(text))
+
+    def _on_bench_fold(self, folded: bool) -> None:
+        self._bench_scroll.setVisible(not folded)
+        _fold_remember(_BENCH_FOLD_KEY, folded)
 
     def _workbench_text(self, p) -> str:
         """选中一条等审的改法时摆的数据：它和生效那一版的逐行对比（`maintain.workbench_text`）。原话不摆（2026-10-26）。"""
@@ -2173,7 +2222,7 @@ class PagesPanel(QWidget):
         if self.classify_pane is not None:
             self.classify_pane.show_new()          # 文件夹缺省是树上选中的那个，标签空着，没有原件那一行（2026-11-08）
         self.editing.setText(self._new_label())
-        self.workbench.setVisible(False)
+        self._show_bench("")
         self.history_btn.setVisible(False)
         self._sync_inbox_option()                   # 刚才那一条若是收件规则、开关又关着：这一项收回去
         self._sync_readout()

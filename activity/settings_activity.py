@@ -1473,7 +1473,17 @@ class SettingsActivity(PageActivity):
         self._prices = PriceBooksPanel(self)
         self._prices.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
         self._prices.ask_ai.connect(self.ask_ai)
-        return self._prices
+        # 套一层只在窗口矮时才滚的滚动区（2026-11-17）：这一组自己要 530 多高（两排键 + 表单 + 表），原先把设置页的下限
+        # 顶到 646、整个主窗口跟着不许矮——窗口高过屏幕，各页底下那截落在屏幕外面。窗口够高时它照旧铺满、表照旧拉伸
+        from PySide6.QtWidgets import QFrame, QScrollArea
+
+        holder = QScrollArea()
+        holder.setObjectName("settingsPricesScroll")
+        holder.setWidgetResizable(True)
+        holder.setFrameShape(QFrame.Shape.NoFrame)
+        holder.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder.setWidget(self._prices)
+        return holder
 
     # ------------------------------------------------------------ 关于（只能看）
 

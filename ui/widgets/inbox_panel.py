@@ -91,7 +91,9 @@ def _signature(result, ai_said: str) -> tuple:
     rv = getattr(result, "review", None)
     rv_sig = (rv.summary, rv.note, tuple(rv.missing),
               tuple((r.no, r.size, r.name, r.status, tuple(r.reasons)) for r in rv.rows)) if rv is not None else None
-    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig)
+    # 世上没有的玻璃（2026-11-17）：摆的是哪几种、哪几层
+    gx_sig = tuple((f.config, f.layers, f.source) for f in (getattr(result, "nonexistent", None) or ()))
+    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig, gx_sig)
 
 
 _inline = _view.inline
@@ -767,6 +769,8 @@ class InboxPanel(QWidget):
         pieces = list(getattr(result, "products", None) or ())
         # 工艺审核与工厂能不能做摆在最上面（2026-10-20 用户：「工艺审查的结果并没有显示」——原先排在几组清单之后，
         # 三四十行以下，页签露出来的那一截里根本看不到）
+        # 世上没有的玻璃（2026-11-17）排在最最上面：规格对不上，下面几组判的都可能跟着变
+        self._nonexistent(result, expanded)
         self._review(result, expanded)
         self._capability(result, expanded)
         self._internal(result, expanded)
@@ -859,6 +863,28 @@ class InboxPanel(QWidget):
             sub.setData(0, _ROLE, {"piece": True, "file_id": file_id, "quote": quote})
         if rows:
             it.setExpanded(expanded.get(_group_key(it.text(0)), False))
+
+    def _nonexistent(self, result, expanded: dict) -> None:
+        """世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists`）：一种产品一行——配置 / 哪几层（21mm 的单片玻璃、
+        PVB 1.0mm、中空层 35mm）/ 从哪来；每一层为什么算没有在悬停里（数据：标准里有哪几种）。整行标红（同卡片上那枚
+        状态片，颜色是界面元素）。双击 / 右键打开出处那份文件、停在那一句上（同产品明细那几行）。"""
+        found = list(getattr(result, "nonexistent", None) or ())
+        if not found:
+            return
+        from bll.inbox.glass_exists import GROUP
+        from ui.widgets.line_icons import token_color
+
+        red = QBrush(token_color("state.error"))
+        group = self._group(_view.exists_title(found))
+        group.setForeground(0, red)
+        for f in found:
+            cells, tip = _view.exists_cells(f)
+            it = QTreeWidgetItem(group, list(cells))
+            for c in range(len(_COLUMNS)):
+                item_data_tip(it, tip, c)
+                it.setForeground(c, red)
+            it.setData(0, _ROLE, {"piece": True, "file_id": f.file_id, "quote": f.quote})
+        group.setExpanded(expanded.get(GROUP, True))
 
     def _review(self, result, expanded: dict) -> None:
         """工艺审核（2026-10-19，`bll/inbox/process_review`）：按结论分几组（外协 / 要确认 / 判断不了 / 能做），

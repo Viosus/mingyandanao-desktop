@@ -116,6 +116,8 @@ UNBOUND_TEXT = "订单文件夹没有接上"
 NONE_TEXT = "没有订单文件夹"
 #: 打不开库时网格正中那句话（列不出不等于没有）
 GATE_TEXT = "列不出订单：打不开数据库——{why}"
+#: 文件夹网格最矮多高（逻辑像素，随字号缩放；2026-11-17 从「整整一排卡片」降下来，见 `_new_grid`）。手感参数
+_GRID_MIN_PX = 56
 
 
 class _NoteLabel(QLabel):
@@ -495,8 +497,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
         # 也就不会出现资源页那种「放进这一单」的虚线框——那是在说一件首页不做的事
         grid.setAcceptDrops(False)
         grid.viewport().setAcceptDrops(False)
-        # 窗口再矮也留得下一排卡片（上面那截不动，挤的是网格）
-        grid.setMinimumHeight(grid.card_height() + T.px(grid.config()["gap"]))
+        # 窗口矮时挤的是网格（上面那截不动），但只保到一截卡片高（2026-11-17）：原先保到整整一排（约 170px），
+        # 首页的下限因此加到 693、整个主窗口不许矮过 783——1366×768 的屏幕可用区只有 728，150% 缩放的笔记本只有 690
+        # 上下，窗口底下那截（各页列表的下半截、底栏）落在屏幕外面，用户报「列表被遮挡、只露出一两行」。网格自己能滚
+        grid.setMinimumHeight(T.px(_GRID_MIN_PX))
         grid.set_empty_text(UNBOUND_TEXT)
         # 单击不接（见文件头）：只有双击 / 回车有事做
         grid.open_requested.connect(self._on_card_open)

@@ -39,6 +39,7 @@ from bll.inbox import doc_preview as dp
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
 from ui.widgets.busy_spinner import BusySpinner
+from ui.widgets.fold_bar import FoldBar
 from ui.widgets.line_icons import token_color
 from ui.widgets.tips import item_data_tip
 
@@ -48,6 +49,8 @@ _ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHC
           "right": Qt.AlignmentFlag.AlignRight}
 #: 「加工要求」那种多行框至少多高（像素，随字号缩放）
 _MULTILINE_MIN_PX = 140
+#: 预览那张表最矮多高（像素，随字号缩放；手感参数，2026-11-17）
+_TABLE_MIN_PX = 36
 
 
 class _Delegate(QStyledItemDelegate):
@@ -113,6 +116,8 @@ class DocPreviewView(QWidget):
     layout_changed = Signal(str)
     edited = Signal(dict, str)
     save_requested = Signal()
+    #: 人点了「合同预览」那一行标题收 / 展（2026-11-17）：现在收着没有。记不记住、分栏怎么让由页面定
+    fold_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -125,6 +130,12 @@ class DocPreviewView(QWidget):
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
+        # 「合同预览」那一行标题能收起来（2026-11-17 用户：「预览功能不能折叠，导致页面拥挤」）：收着只剩这一行
+        # （标题、转圈、「空着 N 格」那一格），文件那一块拿到全部高度
+        self._fold = FoldBar(dp.PREVIEW_NAME)
+        self._fold.setObjectName("docPreviewFold")
+        self._fold.fold_toggled.connect(self._on_fold)
+        bar.addWidget(self._fold)
         self._layout_box = QComboBox()
         self._layout_box.setObjectName("docPreviewLayout")
         self._layout_box.activated.connect(self._on_layout_activated)
@@ -160,7 +171,38 @@ class DocPreviewView(QWidget):
                                     | QTableWidget.EditTrigger.EditKeyPressed)
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setItemDelegate(_Delegate(self))
+        # 表最矮只要这么高（2026-11-17）：放在分栏里时它的下限会一路加到整个主窗口的下限上，原先 85px 加上文件那一块，
+        # 进一个文件夹主窗口就不许矮过 836——屏幕放不下，各页底下那截落到屏幕外面。要多看就拖分栏，不看就收起来
+        self._table.setMinimumHeight(T.px(_TABLE_MIN_PX))
         col.addWidget(self._table, stretch=1)
+        #: 「存进本单」该不该摆（页面定的）：收着时藏起来，展开时照这个摆回去
+        self._save_wanted = True
+
+    # ------------------------------------------------------------ 收 / 展（2026-11-17）
+
+    def set_folded(self, on: bool) -> None:
+        """程序摆收 / 展（不发 `fold_toggled`）。收着：版式下拉、表名、表格、「存进本单」都藏起来，整块只剩标题那一行高
+        （`setMaximumHeight`：放在分栏里时，分栏把让出来的高度交给上面那一块）。"""
+        self._fold.set_folded(on)
+        self._apply_fold()
+
+    def _on_fold(self, on: bool) -> None:
+        # 先交出去、再收：页面要在收起之前记下分栏原来的样子（展开时摆回去）
+        self.fold_toggled.emit(bool(on))
+        self._apply_fold()
+
+    def _apply_fold(self) -> None:
+        on = self._fold.folded()
+        self._layout_box.setVisible(not on)
+        self._sheet_tabs.setVisible(not on and self._sheet_tabs.count() > 1)
+        self._table.setVisible(not on)
+        self._save_btn.setVisible(self._save_wanted and not on)
+        if on:
+            m = self.layout().contentsMargins()
+            self.setMaximumHeight(max(self._fold.sizeHint().height(), self._layout_box.sizeHint().height())
+                                  + m.top() + m.bottom())
+        else:
+            self.setMaximumHeight(16777215)
 
     # ------------------------------------------------------------ 版式
 
@@ -191,7 +233,8 @@ class DocPreviewView(QWidget):
             self._spinner.stop()
 
     def set_save_visible(self, on: bool) -> None:
-        self._save_btn.setVisible(bool(on))
+        self._save_wanted = bool(on)
+        self._save_btn.setVisible(self._save_wanted and not self._fold.folded())
 
     def preview(self):
         return self._preview
@@ -234,7 +277,7 @@ class DocPreviewView(QWidget):
             self._sheet_tabs.setCurrentIndex(self._sheet_index)
         finally:
             self._sheet_tabs.blockSignals(False)
-        self._sheet_tabs.setVisible(len(sheets) > 1)
+        self._sheet_tabs.setVisible(len(sheets) > 1 and not self._fold.folded())
         self._note.setText(dp.blanks_said(preview.blanks))
         self._save_btn.setEnabled(True)
         self._fill(sheets[self._sheet_index] if sheets else None)

@@ -613,6 +613,11 @@ def inbox_status(conn, args: dict) -> str:
             else:
                 rows.append({"项": label, "状态": STATUS_ZH.get(r.status, "未提供"), "说明": r.note or "未提供"})
         out[name] = rows
+    # 世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists`）：一种产品一条
+    gx = list(getattr(res, "nonexistent", None) or ())
+    if gx:
+        out["不存在的玻璃"] = [{"玻璃配置": f.config, "没有的那几层": list(f.layers), "为什么": list(f.why),
+                            "出处": f.source or "未提供"} for f in gx]
     # 客户加工要求与本厂内控标准的逐条比对（2026-11-08，`bll/inbox/internal_std`）
     from bll.inbox.internal_std import std_said
 

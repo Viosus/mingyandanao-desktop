@@ -166,6 +166,8 @@ from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_co
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.details_table import DetailsTable
 from ui.widgets.drag_feedback import PageDragFeedback
+from ui.widgets.fold_bar import remember as _fold_remember
+from ui.widgets.fold_bar import remembered as _fold_remembered
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
@@ -203,6 +205,10 @@ _SCOPE = "scope"
 #: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱，2026-09-28；final = 已制合同，2026-10-19；
 #: 这两个按一单看，「当前范围」视图里藏着）
 _FOLDER_TABS = folder_text.FOLDER_TABS
+#: 「文件」页签下面那张合同预览收没收，记在 ui.yaml `folds` 的这一格（2026-11-17）
+_PREVIEW_FOLD_KEY = "orders.preview"
+#: 文件那一块（卡片 / 详细信息）至少多高：预览再高也压不到它下面去（逻辑像素，随字号缩放；手感参数）
+_FILES_MIN_PX = 88
 #: 六个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
 _SECTION_TITLES = folder_text.SECTION_TITLES
 #: 只按一单看的那两个页签（范围视图里藏起来、进文件夹时亮出来）
@@ -1310,7 +1316,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._summary.setWordWrap(True)
         self._summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._summary.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        col.addWidget(self._summary, stretch=1)
+        # 概况那一大段套一层滚动区（2026-11-17）：折行的长标签自己要 260 多高，原先它的下限一路加到主窗口上——
+        # 进一个文件夹主窗口就不许矮过 763，屏幕放不下，各页底下那截落到屏幕外面。窗口够高时照旧整段摆开
+        from PySide6.QtWidgets import QFrame, QScrollArea
+
+        scroll = QScrollArea()
+        scroll.setObjectName("summaryScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(self._summary)
+        col.addWidget(scroll, stretch=1)
 
         # 客户资料（2026-09-05 用户第 4 条「录入客户信息」）：看 / 录 / 改联系人、电话、地址、开户行…
         # 2026-09-26 起是图标键（人像）；悬停与读屏名就是「客户资料」
@@ -1423,8 +1439,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
 
-        # 两行按钮（2026-09-07 用户反馈：半屏时一行八颗挤不下、文字被裁）：
-        # 第一行「看与找」，第二行「改与删」；每颗按钮不许被压到比自身文字还窄
+        # 按钮一行（2026-09-07 曾因「半屏时一行八颗挤不下、文字被裁」拆成两行；2026-09-26 起除「预览」都是图标键，
+        # 2026-11-17 并回一行）：先「看与找」、后「改与删」；每颗按钮不许被压到比自身文字还窄
         bar = QHBoxLayout()
         preview = QPushButton("预览")
         set_btn_role(preview, "primary")
@@ -1440,27 +1456,25 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         bind = IconButton("link", "归到订单")
         bind.clicked.connect(self.bind_selected_files_to_order)
         bar.addWidget(bind)
-        bar.addStretch()
-        col.addLayout(bar)
-
-        bar2 = QHBoxLayout()
+        # 2026-11-17 起六颗并回一行（五颗早就是图标键，一行 300 来像素，半屏也放得下）：原先两行多占的那一截
+        # 加到页面下限上，进一个文件夹主窗口就高过 1366×768 的屏幕（用户报「列表被遮挡、只露出一两行」）
         kind_btn = IconButton("edit", "改单据类型")
         kind_btn.clicked.connect(lambda: self._change_doc_kind(self._selected_files()))
-        bar2.addWidget(kind_btn)
+        bar.addWidget(kind_btn)
         sync_btn = IconButton("upload", "同步到云端")
         sync_btn.clicked.connect(self.sync_files_to_cloud)
-        bar2.addWidget(sync_btn)
+        bar.addWidget(sync_btn)
         self._sync_btn = sync_btn               # 后台同步那一趟跑着时灰着（2026-10-04 W05）
         delete = IconButton("trash", "删除文件")
         delete.clicked.connect(self.delete_selected_files)
-        bar2.addWidget(delete)
-        bar2.addStretch()
+        bar.addWidget(delete)
+        bar.addStretch()
         self._files_note = QLabel("")
         self._files_note.setObjectName("filesNote")
         self._files_note.setProperty("class", "infoText")
         self._files_note.setWordWrap(True)
-        bar2.addWidget(self._files_note, stretch=2)
-        col.addLayout(bar2)
+        bar.addWidget(self._files_note, stretch=2)
+        col.addLayout(bar)
         for b in (preview, open_btn, bind, kind_btn, sync_btn, delete):
             b.setMinimumWidth(b.sizeHint().width())
         self._files_buttons = (preview, open_btn, bind, kind_btn, sync_btn, delete)
@@ -1536,7 +1550,32 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 3)
         col.addWidget(split, stretch=1)
+        # 文件那一块至少留两排（2026-11-17 用户：「列表被遮挡、只露出一两行」）：预览再高也压不到它下面去
+        self._files_stack.setMinimumHeight(T.px(_FILES_MIN_PX))
+        # 预览能收起来（2026-11-17 用户：「预览功能不能折叠，导致页面拥挤」）：收着只剩「合同预览」那一行标题，
+        # 文件那一块拿到全部高度；收没收记在 ui.yaml（每个人自己的界面习惯），下次进文件夹照上一次
+        self._files_split = split
+        self._preview_open_sizes: list | None = None
+        self._preview_view.set_folded(_fold_remembered(_PREVIEW_FOLD_KEY))
+        self._preview_view.fold_toggled.connect(self._on_preview_fold)
         return page
+
+    def _on_preview_fold(self, folded: bool) -> None:
+        """人点了「合同预览」那一行标题：记下来；展开时把分栏摆回收起之前那样（没有就照缺省 2 : 3）。"""
+        _fold_remember(_PREVIEW_FOLD_KEY, folded)
+        split = getattr(self, "_files_split", None)
+        if split is None:
+            return
+        if folded:
+            sizes = split.sizes()
+            if len(sizes) == 2 and min(sizes) > 0:
+                self._preview_open_sizes = list(sizes)
+            return
+        total = sum(split.sizes()) or split.height()
+        sizes = self._preview_open_sizes
+        if not sizes or sum(sizes) <= 0:
+            sizes = [total * 2 // 5, total - total * 2 // 5]
+        split.setSizes([int(total * sizes[0] / max(1, sum(sizes))), int(total * sizes[1] / max(1, sum(sizes)))])
 
     # ================================================================ 刷新
 

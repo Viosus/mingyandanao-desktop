@@ -120,6 +120,7 @@ from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
 from ui.widgets.coach_mark import mark_anchor
+from ui.widgets.fold_bar import FoldBar
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
@@ -354,6 +355,16 @@ class CheckActivity(PageActivity):
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
+        # 那一排核对框能收起来（2026-11-17 用户：「核对功能的界面……很多列表被遮挡、只露出一两行」——框里放了文件，
+        # 框区占掉上半截，核对报告只露出抬头那两三行）。框里有文件才摆这一行标题（空着的框是放文件的地方，不许收）；
+        # 收着时标题后面写各框几份（数据）。框全空了自己展开。不记进 ui.yaml：下次进来框多半是空的
+        head.addSpacing(T.px(12))
+        self._boxes_folded = False
+        self._boxes_fold = FoldBar("核对框")
+        self._boxes_fold.setObjectName("checkBoxesFold")
+        self._boxes_fold.fold_toggled.connect(self._on_boxes_fold)
+        self._boxes_fold.hide()
+        head.addWidget(self._boxes_fold)
         head.addStretch()
         #: 此刻按哪一级筛着（「只看错误」）——状态，不是说明；没筛时是空的
         self._filter_hint = QLabel("")
@@ -587,6 +598,7 @@ class CheckActivity(PageActivity):
         if len(self._boxes) < 2:
             mark_anchor(box, f"box{len(self._boxes) + 1}")
         box.changed.connect(self._schedule_check)
+        box.changed.connect(self._sync_boxes_fold)
         box.rows_resized.connect(self._schedule_box_fit)
         # 框里一份 Excel 勾的工作表变了（2026-10-21）、「核对项」勾的变了（2026-11-04）：照放了文件一样重核
         box.picks_changed.connect(lambda _p: self._schedule_check())
@@ -602,7 +614,10 @@ class CheckActivity(PageActivity):
         # 加了一个框，那一排可能要横着滚了：框区按新样子重排一次（2026-11-09 checkui-7，同 `remove_box`）
         self._schedule_box_fit()
         if not quiet:
+            # 人点「增加核对框」是要往新框里放东西：收着就展开（2026-11-17）
+            self._boxes_folded = False
             self._hint.setText(f"已加到 {len(self._boxes)} 个核对框。")
+        self._sync_boxes_fold()
         return box
 
     def remove_box(self, box: CheckDropBox) -> str:
@@ -620,9 +635,36 @@ class CheckActivity(PageActivity):
             b.set_role(box_role_text(i))      # 去掉一个框之后，谁是范本跟着变
         self._schedule_check()
         self._schedule_box_fit()
+        self._sync_boxes_fold()
         said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
         self._hint.setText(said)
         return said
+
+    # ---- 那一排核对框收 / 展（2026-11-17） ----
+
+    def _on_boxes_fold(self, folded: bool) -> None:
+        self._boxes_folded = bool(folded)
+        self._sync_boxes_fold()
+
+    def _sync_boxes_fold(self) -> None:
+        """框里有没有文件、人收没收，摆那一行标题与框区：框全空 → 标题藏起来、框区摆着（空着的框是放文件的地方）；
+        有文件 → 标题摆着，收着时框区藏起来、标题后面写各框几份（数据）。"""
+        bar = getattr(self, "_boxes_fold", None)
+        area = getattr(self, "_box_area", None)
+        if bar is None or area is None:
+            return
+        counts = [(b.title(), len(b.paths())) for b in self._boxes]
+        has = any(n for _t, n in counts)
+        if not has:
+            self._boxes_folded = False
+        folded = self._boxes_folded and has
+        bar.setVisible(has)
+        bar.set_folded(folded)
+        bar.set_summary("　".join(f"{t}：{n} 份" for t, n in counts))
+        if area.isHidden() != folded:
+            area.setVisible(not folded)
+            if not folded:
+                self._schedule_box_fit()
 
     def _schedule_box_fit(self) -> None:
         timer = getattr(self, "_box_fit_timer", None)
@@ -657,8 +699,8 @@ class CheckActivity(PageActivity):
         借到眼睛小窗里的框不算（它们的高度归小窗管）。页面没露出来不算——量不准。"""
         area = getattr(self, "_box_area", None)
         table = getattr(self, "_table", None)
-        if area is None or table is None or not self.isVisible():
-            return
+        if area is None or table is None or not self.isVisible() or area.isHidden():
+            return                      # 框区收着（2026-11-17）：不量，展开那一下再排
         base = T.px(_BOX_AREA_MIN_PX)
         need = max((b.wanted_height() for b in self._boxes if area.isAncestorOf(b)), default=0)
         bar = area.horizontalScrollBar()

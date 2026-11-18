@@ -202,11 +202,17 @@ def test_a_multi_selection_follows_the_orders_when_the_cards_are_relisted(home) 
     assert keys == sorted([k0, k1]), keys
 
 
-def test_the_grid_keeps_room_for_one_row_of_cards(home) -> None:
+def test_the_grid_keeps_a_strip_but_no_longer_a_whole_row(home) -> None:
+    """2026-11-17 起网格只保一截卡片高（`_GRID_MIN_PX`）：原先保整整一排，首页的下限把主窗口顶到 783px，
+    1366×768 的屏幕放不下（`tests/test_fold_and_fit_offscreen.py` 钉着主窗口的下限）。两种视图下限一样。"""
+    from activity import home_activity
+    from bll.widgets.theme import T
+
     _bound(home)
     grid = folder_grid(home)
-    assert grid.minimumHeight() >= grid.card_height()
-    assert rows_table(home).minimumHeight() >= grid.card_height()
+    want = T.px(home_activity._GRID_MIN_PX)          # noqa: SLF001
+    assert 0 < grid.minimumHeight() == want < grid.card_height()
+    assert rows_table(home).minimumHeight() == want
 
 
 def test_selftest_and_the_win7_sweep_pop_the_home_sort_menu() -> None:

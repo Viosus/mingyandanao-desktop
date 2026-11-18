@@ -59,6 +59,8 @@ export interface InboxRow {
   menu?: InboxMenuEntry[]
   /** 跨三列摆（「说明」那几行，同电脑版 setFirstColumnSpanned） */
   span?: boolean
+  /** 标红（「不存在的玻璃」那几行，2026-11-17，同电脑版） */
+  important?: boolean
 }
 
 export interface InboxSub {

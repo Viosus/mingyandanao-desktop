@@ -51,6 +51,11 @@ INBOX_DEFAULTS: dict = {
     # 客户加工要求对内控标准（2026-11-08，`bll/inbox/internal_std.DEFAULTS` 同值）
     "internal_std": {"enabled": True, "model": "", "full_chars": 24000, "top_k": 3, "excerpt_chars": 800,
                      "max_lines": 40, "batch": 12},
+    # 世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists.DEFAULTS` 同值）：单片玻璃的公称厚度按 GB 11614、
+    # PVB 只有 0.38 的整数倍、中空层按 6～30mm。进指纹（改了清单列着的单整批重算一遍，这是要的）
+    "glass_exists": {"enabled": True, "pane_mm": [2, 3, 4, 5, 6, 8, 10, 12, 15, 19, 22, 25],
+                     "pane_source": "GB 11614《平板玻璃》", "pvb_step_mm": 0.38, "spacer_min_mm": 6,
+                     "spacer_max_mm": 30, "tolerance_mm": 0.05},
     # 散件审单（2026-11-08，`bll/inbox/loose.py` 同值）：一次最多审几份、后台一批读几份（与哪一单的结论都无关，不进指纹）
     "loose": {"max_files": 20, "chunk_files": 5},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。

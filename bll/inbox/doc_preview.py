@@ -90,6 +90,8 @@ AUTO = True
 
 #: 界面上的名字与那几句（铁律 12：名字 / 数据 / 结果）
 SAVE_LABEL = "存进本单"
+#: 那一块的名字（2026-11-17 起是一行能收起来的标题，`ui/widgets/fold_bar.FoldBar`）
+PREVIEW_NAME = "合同预览"
 NOT_A_NUMBER = "「{text}」不是数，没有改。"
 SAVE_FAILED = "没存上：{why}"
 NOTHING_TO_SAVE = "眼前没有能存的预览。"

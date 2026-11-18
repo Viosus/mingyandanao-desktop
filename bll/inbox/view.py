@@ -316,6 +316,21 @@ def piece_rows(key: str, pieces) -> list:
 
 # ---------------------------------------------------------------- 工艺审核 / 工厂能不能做 / 客户标准对国标
 
+def exists_title(found) -> str:
+    """「不存在的玻璃（N 种）」那一组的名字（2026-11-17，`bll/inbox/glass_exists`）。"""
+    from bll.inbox.glass_exists import GROUP
+
+    return f"{GROUP}（{len(list(found or ()))} 种）"
+
+
+def exists_cells(f) -> tuple[tuple, str]:
+    """一种世上没有的玻璃：((配置, 哪几层, 从哪来), 悬停全文：每一层为什么算没有、标准里有哪几种)。"""
+    lines = [f.config] + [f"{layer}：{why}" for layer, why in zip(f.layers, f.why)]
+    if f.lines:
+        lines.append(f"{f.lines} 行")
+    return (f.config, f.layer_text, f.source), "\n".join(lines)
+
+
 def review_title(rv) -> str:
     return f"工艺审核：{rv.summary or '没得判'}"
 
@@ -514,6 +529,18 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
     loose = bool(getattr(result, "loose", False))
     read_only = loose if read_only is None else bool(read_only)
     groups: list = []
+    # 世上没有的玻璃（2026-11-17）摆在最上面、标红（`important`），同电脑版那棵树
+    found = list(getattr(result, "nonexistent", None) or ())
+    if found:
+        from bll.inbox.glass_exists import GROUP
+
+        def gx(f) -> dict:
+            cells, tip = exists_cells(f)
+            return {"cells": list(cells), "tooltip": tip, "file_id": f.file_id, "quote": f.quote, "important": True,
+                    "menu": _menu_json({"piece": True, "file_id": f.file_id})}
+
+        groups.append({"title": exists_title(found), "key": GROUP, "open": True, "kind": "exists", "lead": "",
+                       "subs": [], "rows": [gx(f) for f in found]})
     rv = getattr(result, "review", None)
     if rv is not None:
         subs = [{"title": title, "key": zh, "open": opened,
@@ -576,6 +603,7 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
 
 __all__ = [
     "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "TAB_NAME", "ask_about", "can_clear", "capability_cells",
+    "exists_cells", "exists_title",
     "cell_rest", "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup",
     "group_key", "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_fold_key", "piece_quote",
     "piece_rows", "quote_of", "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where",

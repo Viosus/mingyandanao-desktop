@@ -134,6 +134,9 @@ class InboxResult:
     customer_link: object | None = None
     #: 散件审单（2026-11-08，`bll/inbox/loose.py`）：几份不属于任何一单的文件的审单键（这几份文件内容的摘要）；有订单的是空串
     audit_key: str = ""
+    #: 世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists.Finding`）：一种产品一条（21mm 的单片玻璃、PVB 1.0mm、
+    #: 中空层 35mm）。和工艺审核（这家厂能不能做）是两件事：这里只看这种玻璃世上有没有，有产品名就判、零模型。没有是空表
+    nonexistent: list = field(default_factory=list)
 
     @property
     def loose(self) -> bool:
@@ -163,6 +166,11 @@ class InboxResult:
             return "正在读", LEVEL_BUSY
         if not self.items:
             return "", ""
+        if self.nonexistent:
+            # 世上没有的玻璃（2026-11-17）：排在缺项前面、标红——要向客户问清楚的是这一样，问清之前别的都谈不上
+            from bll.inbox.glass_exists import GROUP
+
+            return f"{GROUP} {len(self.nonexistent)} 种", LEVEL_IMPORTANT
         if t.missing:
             # 文件夹里一份文件都没有（2026-10-05 用户拍板）：缺的是「文件」，不是 31 项里的哪几项——数出来的
             # 「缺 20 项」只是订单本身那几格之外全空，给不了任何线索。只换这一句，有冲突 / 外协 / 齐了照旧。
@@ -203,6 +211,10 @@ class InboxResult:
         if self.done:
             # 数据：已制合同那一格里有几份（卡片上那句「完单」的依据）
             bits.insert(0, f"{DONE_CHIP}（已制合同 {len(self.final_files)} 份）")
+        if self.nonexistent:
+            from bll.inbox.glass_exists import summary_text as _exists_said
+
+            bits.append(_exists_said(self.nonexistent))
         bits.append(f"收到 {t.settled}")
         if t.inferred:
             bits.append(f"可推断 {t.inferred}")
@@ -245,25 +257,33 @@ class InboxResult:
         return f"收件：{self.summary()}" if self.items else ""
 
     def followup_text(self) -> str:
-        """复制追问清单：没收到 + 有冲突，一段能直接发出去的话。什么都不缺返回空串。"""
+        """复制追问清单：没收到 + 世上没有的玻璃 + 有冲突，一段能直接发出去的话。什么都没有返回空串。"""
         o = self.order
         head = " · ".join(x for x in (str(o.get("order_no") or ""), str(o.get("project_name") or "")) if x)
         missing = [r for r in self.items if r.counts_as_missing]
         # 重要的排前面、标出来（2026-10-14）：发给业务员的这一段，最要紧的那几项先补
         missing = [r for r in missing if r.spec.important] + [r for r in missing if not r.spec.important]
         conflicts = [r for r in self.items if r.status == CONFLICT]
-        if not missing and not conflicts:
+        from bll.inbox.glass_exists import followup_lines
+
+        exists = followup_lines(self.nonexistent)
+        if not missing and not conflicts and not exists:
             return ""
         if self.loose:
             # 散件审单（2026-11-08）：还没有订单，说「这几份文件」
             lines = ["这几份文件还缺下面这几项，麻烦补一下。"]
         else:
             lines = [f"{head}：还缺下面这几项，麻烦补一下。" if head else "这一单还缺下面这几项，麻烦补一下。"]
+        if not missing:
+            # 什么都不缺、只有世上没有的玻璃 / 写的不一样的：开头那句不说「还缺」（2026-11-17）
+            lines[0] = lines[0].replace("还缺下面这几项，麻烦补一下。", "有几样要确认一下。")
         for i, r in enumerate(missing, 1):
             extra = ""
             if r.status == PARTIAL and r.note:
                 extra = f"（{r.note}）"
             lines.append(f"{i}. {r.spec.label}{extra}" + ("（重要）" if r.spec.important else ""))
+        # 世上没有的玻璃（2026-11-17，`glass_exists.followup_lines`）：一种一行
+        lines += exists
         if conflicts:
             lines.append("下面几项几份资料写的不一样，请确认以哪个为准：")
             for r in conflicts:
@@ -446,9 +466,26 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         # 「加工」这一项停掉了（2026-10-14 收件检查项：别的行业把随程序发的那份玻璃清单整份停掉）：
         # 工厂能不能做那一段按玻璃的工序与设备判，跟着不判、一句话都不说
         return result
+    _check_exists(result, settings)
     _judge_by_knowledge(conn, data, result, settings, looked=cap_looked)
     _review_rows(conn, data, result, settings, looked=plant_looked)
     return result
+
+
+def _check_exists(result: InboxResult, settings: dict) -> None:
+    """世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists`）：每一种产品拆层，21mm 的单片玻璃、PVB 1.0mm、
+    中空层 35mm 这类记进 `result.nonexistent`。零模型、不看尺寸、不看哪家厂。出了岔子不拦结论（堆栈进日志）。"""
+    from bll.inbox import glass_exists
+
+    if not result.products or not glass_exists.enabled(settings):
+        return
+    try:
+        result.nonexistent = glass_exists.check(result.products, settings)
+    except Exception:  # noqa: BLE001 - 旁路：判不了就不摆这一组
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱判玻璃规格有没有出错")
+        result.nonexistent = []
 
 
 def _review_rows(conn, data, result: InboxResult, settings: dict, *, looked: tuple | None = None) -> None:
@@ -723,7 +760,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: ——同上，加一让列着的单那天整批重算，近几天读成了的文件再读一遍、跟着比内控标准。
 #: 16 = 2026-11-16 图纸再读一遍（`ai_read.READER_REV` 8：圆形 / 不写编号的片、弯玻璃的宽、「R1143」不当编号、PDF 上的弧边）——
 #: 同 13，加一让列着的单升级那天整批重算一遍（近几天的图纸跟着再读）。
-LOGIC_VERSION = 16
+#: 17 = 2026-11-17 审单多判一样「世界上有没有这种玻璃」（`bll/inbox/glass_exists`：21mm 的单片玻璃、PVB 1.0mm、中空层 35mm）
+#: ——同样的资料卡片可能从「缺 N 项」变成「不存在的玻璃 N 种」，升级那天列着的单零模型重算一遍
+LOGIC_VERSION = 17
 
 
 def knowledge_version(pages) -> str:
