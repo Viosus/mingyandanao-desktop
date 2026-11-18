@@ -341,13 +341,8 @@ def test_a_customer_number_missing_from_the_cached_list_is_looked_up():
     fake = FakeErp()
     with _session(fake) as s:
         catalog.customers(s, refresh=True)                       # 缓存里有三家
-        from tests import erp_fake
-
-        erp_fake.CUSTOMERS.append({"CTNo": "09999", "CTName": "新客户", "CTFName": "新客户"})
-        try:
-            plan = order_push.make_plan(s, dict(DRAFT, customer="新客户", customer_no="09999"), prof=PROF)
-        finally:
-            erp_fake.CUSTOMERS.pop()
+        fake.customers.append({"CTNo": "09999", "CTName": "新客户", "CTFName": "新客户", "Placed": "T"})
+        plan = order_push.make_plan(s, dict(DRAFT, customer="新客户", customer_no="09999"), prof=PROF)
     assert plan.customer["CTNo"] == "09999"
 
 

@@ -94,6 +94,10 @@ def draft_from_form(data: dict, *, layout_key: str, source_file: str = "", custo
         draft["salesman"] = _s(values.get("salesman")) or _s(salesman)
     draft["delivery_mode"] = _s(values.get("delivery_mode"))
     draft["customer_no"] = _s(data.get("customer_no")) or _s(customer_no)
+    for key in ("customer_rep", "customer_tel"):        # 需方代表人、电话：ERP 里新建客户时预填（2026-11-18）
+        value = _s(data.get(key)) or _s(values.get(key))
+        if value:
+            draft[key] = value
     draft["requirements"] = _lines(data.get("requirements") or values.get("requirements"))
     items = []
     for row in data.get("items") or []:

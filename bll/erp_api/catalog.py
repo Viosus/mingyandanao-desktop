@@ -19,8 +19,9 @@ import time
 
 _SAFE = re.compile(r"[^\w.\-]")
 PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName")
-#: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）
-CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT")
+#: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）；
+#: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）
+CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort")
 
 
 def _cache_path(host: str, name: str):
@@ -92,6 +93,25 @@ def customers(session, *, refresh: bool = False, max_hours: float = 24) -> list[
             items.append({k: str(row.get(k) or "").strip() for k in CUSTOMER_KEYS})
     _save_cache(session.host, "customers.json", items)
     return items
+
+
+def remember_customer(host: str, customer: dict) -> None:
+    """刚在 ERP 里建的客户补进本机缓存（不然缓存过期之前同一个名字还对不上它）。缓存取回的时刻不变（不替旧清单续命）。"""
+    path = _cache_path(host, "customers.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return
+    row = {k: str(customer.get(k) or "").strip() for k in CUSTOMER_KEYS}
+    data["items"] = [c for c in data["items"] if isinstance(c, dict) and c.get("CTNo") != row["CTNo"]] + [row]
+    try:
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
 
 
 def customer_by_no(session, ct_no: str) -> dict | None:

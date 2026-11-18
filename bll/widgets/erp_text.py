@@ -26,6 +26,13 @@ FIELD_LINES = "明细"
 FIELD_NEW_CONTRACT = "新建的销售合同"
 
 NO_PROJECT = "不挂项目"
+#: 项目下拉里「新建」那一项的数据（`ui/widgets/erp_push_dialog.py` 认它）
+NEW_PROJECT_KEY = "__new_project__"
+#: 客户下拉里「新建」那一项的数据；新建客户那一块的标题与几格的名字
+NEW_CUSTOMER_KEY = "__new_customer__"
+FIELD_NEW_CUSTOMER = "新建客户"
+NEW_CUSTOMER_FIELDS = {"name": "名称", "fcat": "统计分类", "province": "省份", "city": "城市", "region": "地区",
+                       "salesman": "业务员", "contract": "合同户", "linkman": "联系人", "tel": "电话"}
 NEW_CONTRACT = "新建一张"
 UNMATCHED = "未对上"
 NOT_GIVEN = "未提供"
@@ -53,6 +60,16 @@ ACCOUNT_ROW = "ERP 账号"
 def num(value) -> str:
     """表里的数：给人看的写法，没有写「未提供」。"""
     return NOT_GIVEN if value in (None, "") else str(fmt_num(value))
+
+
+def new_customer(name: str) -> str:
+    """客户下拉里「在 ERP 里新建这个客户」那一项。"""
+    return f"新建客户「{name}」"
+
+
+def new_project(name: str) -> str:
+    """项目下拉里「在 ERP 里新建这个名字的项目」那一项。"""
+    return f"新建项目「{name}」"
 
 
 def not_pushed(problems: list[str]) -> str:

@@ -159,6 +159,11 @@ erp:
   contract_defaults: {}
   # 审核销售合同按哪一项（空着 = 只有一项时就是它）
   contract_approve_item: ""
+  # 新建客户（录进 ERP 那一窗里客户对不上、人点了「新建客户」才建）：LKD 里「客户管理」的菜单编号
+  customer_menu_code: "2008"
+  # 新客户档案的缺省值：键是 ERP 客户档案的字段名（FCtry 国家 / Curcy 币种 / FSaved 开票 / IsCountAR / IsQrcode /
+  # MinMJ / JSType 结算方式 …），值原样交给 ERP；空着 = 不新建客户
+  customer_defaults: {}
   # 审核订单按哪一项：「按流程审批」一级一级走；写「免批」才跳过流程
   approve_item: "按流程审批"
   # 缺省审到哪一级：F 不审 / 1 / 2 / 3 / T 生效（录进 ERP 那一窗里可以改）

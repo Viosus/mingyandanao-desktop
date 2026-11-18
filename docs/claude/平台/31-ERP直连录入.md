@@ -33,7 +33,9 @@ ERP 是 LKD 的 ASP.NET + ExtJS 5（前端应用命名空间 `XZ`，`/App/app.js
 | 删 | POST `/SellOrder/DelLine` {djno, ids}；POST `/SellOrder/Delete`（整条记录 JSON） | 自己建的、没审核的单删得掉 |
 | 审核（11-18 测试单上走过、再反审回去） | 先查 `/SellOrder/JudgeSoRepeat` {DJNo: 单号 + "`SizeTGYz"} → 尺寸确认 `/SellOrder/SizeQR` {djno, placed: T} → 查 `/BaseItem/VerifyWipSort` {Wips: 单号, Xtype: SopWipPass} → 工艺确认 `/SellOrder/SopWipPass` {djno, type: pass} → 查账款 `/SellOrder/AccountsCheck` {DJNo, DJType: 2502} → `/BillOperate/SHItem` {menucode: 2502, djno} 给出能按的审核项 → `/BillOperate/BillPass` {djno, placed, …那一项原样} | 检查回 `msg` / `message` 是拦、`error` 是提醒；「按流程审批」一级一级走（F → 1 → 2 → T，内部试制一级到 T）；反审 = BillPass 用「反审」那一项，退到制单时 ERP 自己把工艺 / 尺寸确认也退回 |
 | 销售合同（11-18 建过一张测试合同、挂测试单、全删掉） | 取号 `/CodeFormat/MaxCode` {code: 2500, FPrefix: S} → 表头 `/SaleSoCtrl/Edit`（`XZ.model.SaleSoCtrl` 整条 JSON）→ 明细 `/SaleSoCtrl/AddDtl` {djno, Needinv, CTNo} 加空行 → `/SaleSoCtrl/EditDtl` 整条 JSON（`EditField`）→ 审核 SHItem 菜单 2500（只有「免批」）+ BillPass；候选 `/SellOrder/SaleSoTurn?xtype=1`（只列审过的、CTName 按包含筛），明细 `xtype=2&djno=`；挂 `/SellOrder/SaleSoTurnAdd` {DJNo: S 号, Lids: 合同行, Ids: 订单明细, xtype: loadsale, SoNo: JX 号}；删 DeleteDtl + Delete | 审核要每行有「核定提成点」（Commission1）和「返利平方单价」（FLPrice）；xtype=add 是按合同行往订单**新加**空尺寸的行，我们用 loadsale 挂已录好的明细（带上 TransNo / TransID、合同价进 PFPrice、我们的单价不动） |
-| 产品 / 客户 / 项目 | `/BaseItemKind/List?Placed=T`、`/BaseItem/List?kind=<顶层>&often=-1&Placed=T`；`/Customer/List`（按 CTNo 查得到，按名称查不到，不带条件回全部 1889 家）；`/Project/List?ctno=` | 新建是 `/BaseItem/Add`（分层构造器）、`/Customer/Add`、`/Project/Add`（第 4 期） |
+| 产品 / 客户 / 项目 | `/BaseItemKind/List?Placed=T`、`/BaseItem/List?kind=<顶层>&often=-1&Placed=T`；`/Customer/List`（按 CTNo 查得到，按名称查不到，不带条件回全部 1889 家）；`/Project/List?ctno=` | 新建产品是 `/BaseItem/Add`（分层构造器，还没做）；客户、项目见下两行 |
+| 新建项目（11-18 19:53 在「样品」名下建过一个、删掉） | POST `/Project/Add` JSON（`XZ.model.Project`：ProjectCode 与 ProjectName 都交名字、CTNo、CTName、Placed T、BPID 业务员编号）；删 `/Project/Delete`（那一行 JSON） | 编号（6 位流水）由 ERP 出；`LinkMan` / `LinkTel` 不在模型里、交了不认 |
+| 新建客户（11-18 20:09 整条走过、删掉） | `/CodeFormat/MaxCode` {code: 2008} → `ExistCode` → POST `/Customer/Add`（`XZ.model.Customer` 全字段 + PrimaryNo / PrimaryName）→ 给它建第一个项目 → 启用 = 那一行 Placed 改 T 再 POST `/Customer/Edit`；删要先停用（Edit Placed F）、删项目、`/Customer/Delete` | ERP 把新客户存成**未启用**（交 T 也回 F）；**启用之前名下要有一个项目**（否则「编辑失败：项目名称不能为空!!」）。近两周新建的客户每家都在同一分钟建了第一个项目（名字是客户名或简称） |
 
 **三个差点用错的**：① 明细 `ItemID` 是产品表的 **`ItemID`**，不是 `FID`（两个数都在产品表里，6mm白玻 FID 196 / ItemID 186）；
 ② **`Length` = 宽、`Width` = 高**（ERP 编辑表格列头 Length =「宽(弧长)」、Width =「高」；samples 里 ERP 打的生产任务单 DB-BL14
@@ -82,6 +84,7 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 | `activity/format_activity.py` | 「转出来的文件」右键：本厂资料有 ERP 地址时是「录进 ERP…」（`_erp_push_for` 收成待录入单交给 `erp_flow()`），没有才是老的「录入 ERP…」（存待录入单给扩展） |
 | `activity/orders_activity.py` + `bll/erp_api/from_contract.py` | 资源页文件夹「已制合同」右键「录进 ERP…」（一次一份）：后台取回员工开好的那份合同、`draft_from_file` 读成待录入单（读法借 `contract_diff.read_contract`，编号下面一行的半径不进编号）、交给 `erp_flow()`，录进这个文件夹那一单 |
 | `bll/ai/tools.py` `erp_push` + `activity/ui_actions.py` + `OrdersActivity.erp_push_order` | 明言AI：说「把这一单录进 ERP」，工具（界面动作、不弹确认卡——那一窗就是确认）进那一单的文件夹、弹同一扇「录进 ERP」窗；给了 file_id 录那一份，不给用这一单存着的待录入单，没有就用它唯一的一份已制合同，几份分不开、录过了、没有可录的照实回给模型；网页版回「要在电脑版上录」 |
+| `masterdata.py` | 第 4 期：在 ERP 里新建项目（`create_project`，先按名字查、有就用）与客户（`NewCustomer` 那几格、`customer_options` 从 ERP 字典取统计分类 / 地区 / 省份 / 业务员、`guess_place` / `region_of` 照 ERP 自己的客户档案猜省市与地区、`set_up_customer` 建客户 → 第一个项目 → 启用；同名的已经有了就用它、不替别人的档案建项目或启用）。`order_push` 里 `choose_new_project` / `choose_new_customer`，执行时 `_ensure_customer` → `_ensure_project` → `_ensure_contract` → 订单；客户编号一拿到就记进 `erp_state.customer_new`，断了再录接着用这一家 |
 | `activity/settings_activity.py` | 「账号」那一组下面「ERP 账号 / ERP 密码 / 保存 ERP 账号 / 删掉 ERP 账号」（先在后台登一次，账号口令不对不存；ERP 连不上照样存、说一句），信息行里多一行「ERP 账号」 |
 
 `bll/erp_entry.py` 多了 `load` / `set_erp_state`（JX 号一拿到就记进 `erp_state`，状态记成 filled——插件把认不出的状态当 pending 摆，所以不新造状态）/
@@ -99,7 +102,10 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 ## 五、还没做的（分期）
 
 - 三处入口 11-18 都接上了（整理页、「已制合同」与审单详情「合同草稿」那一行、明言AI 的 `erp_push`；草稿就是一份渲染好的加工承揽合同，
-  照已制合同那样读成待录入单；原件变了的草稿不录）。第 4 期在 ERP 里新建产品 / 客户 / 项目（窗里候选都不对时）；
+  照已制合同那样读成待录入单；原件变了的草稿不录）。第 4 期新建项目、客户 11-18 做了（窗里项目下拉「新建项目「名」」、
+  客户下拉「新建客户「名」」露出一块让人填统计分类、省市、地区、业务员、合同户、联系人电话；本厂资料要配 `customer_defaults`，
+  锦绣前程那份 11-18 20:24 写在服务器上）；**新建产品还没做**：ERP 产品定义是按产品结构树逐层填厚度、颜色、工艺流程（Wip），
+  建错了车间按错的结构排产，要先拿真 ERP 探 `/BaseItem/Add` 与 `/BaseItem/CopybsItem`；
   第 5 期附加计费 `/SellOrder/AddFJFee`、扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
 - 工艺路线：ERP 每行明细的工艺照产品缺省（`Wips`），合同加工要求里的打孔、开夹没对进 ERP 的工艺。
 - 一次真单还没录过：要员工在场，挑一张真合同录、营运在 ERP 里核。

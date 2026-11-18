@@ -28,7 +28,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from bll.erp_api import catalog, match, sales_contract
+from bll.erp_api import catalog, masterdata, match, sales_contract
 from bll.erp_api.session import ErpError
 from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
@@ -62,8 +62,12 @@ class Plan:
     settings: dict
     customer: dict | None = None
     customer_candidates: list = field(default_factory=list)
+    #: 人点了「新建客户」、在窗里填的那几格（`masterdata.NewCustomer`）；录的时候先建客户、第一个项目、启用
+    new_customer: "masterdata.NewCustomer | None" = None
     project: dict | None = None
     project_candidates: list = field(default_factory=list)
+    #: 人点了「新建项目」：录的时候先在 ERP 里建这个名字的项目（`masterdata.create_project`）；"" = 不新建
+    new_project: str = ""
     lines: list = field(default_factory=list)       # [{glass_no, product, item, candidates, width, height, qty, price}]
     order_date: str = ""
     delivery_date: str = ""
@@ -87,9 +91,13 @@ class Plan:
         out = []
         if not self.settings.get("order_defaults"):
             out.append(NO_DEFAULTS.rstrip("。"))
-        if self.customer is None:
+        if self.customer is None and self.new_customer is None:
             out.append(f"客户「{_s(self.draft.get('customer')) or '未提供'}」在 ERP 里没对上")
         else:
+            if self.new_customer is not None and self.customer is None:
+                out.extend(self.new_customer.problems())
+                if not self.settings.get("customer_defaults"):
+                    out.append("本厂资料里没配 ERP 新客户的缺省值（erp.customer_defaults）")
             if not self.salesman:
                 out.append("单据上没写业务员，ERP 客户档案上也没有")
             out.extend(self.contract_problems())
@@ -194,6 +202,7 @@ def choose_contract(plan: Plan, choice: "sales_contract.Choice | None") -> None:
         code = _s(choice.head.get("ProjectCode"))
         if code:
             plan.project = {"ProjectCode": code, "ProjectName": _s(choice.head.get("ProjectName"))}
+            plan.new_project = ""
     _derive(plan)
 
 
@@ -241,8 +250,10 @@ def _derive(plan: Plan) -> None:
     own = _s(draft.get("salesman"))
     signed = _s(plan.contract.head.get("BizOpName")) if plan.contract is not None else ""
     keeper = _s((plan.customer or {}).get("BPName"))
+    fresh = _s(plan.new_customer.salesman) if plan.new_customer is not None and plan.customer is None else ""
     plan.salesman, plan.salesman_from = next(((v, f) for v, f in ((own, "单据"), (signed, "ERP 销售合同"),
-                                                                   (keeper, "ERP 客户档案")) if v), ("", ""))
+                                                                   (keeper, "ERP 客户档案"), (fresh, "新建客户"))
+                                              if v), ("", ""))
     plan.pack_text, tail = pack_parts(draft.get("requirements"))
     table = {match.norm(k): _s(v) for k, v in (settings.get("pack_types") or {}).items() if _s(v)}
     plan.pack_type = (table.get(match.norm(plan.pack_text)) or _s(settings.get("pack_type_other"))) if plan.pack_text else ""
@@ -259,13 +270,14 @@ def _derive(plan: Plan) -> None:
 
 def _fill_projects(session, plan: Plan, conn) -> None:
     ct_no = plan.customer["CTNo"]
+    plan.new_project = ""
     found = match.match_project(plan.draft.get("project_name"), ct_no, catalog.projects(session, ct_no), conn=conn)
     plan.project, plan.project_candidates = found["item"], found["candidates"]
 
 
 def choose_customer(session, plan: Plan, customer: dict, *, conn=None) -> None:
     """人挑了客户：记下（下次同名直接对上）、重取这个客户的项目，销售合同重挑一遍。"""
-    plan.customer = customer
+    plan.customer, plan.new_customer = customer, None
     if conn is not None and _s(plan.draft.get("customer")):
         match.remember(conn, "c", plan.draft["customer"], customer["CTNo"], customer.get("CTName", ""))
     _fill_projects(session, plan, conn)
@@ -275,11 +287,35 @@ def choose_customer(session, plan: Plan, customer: dict, *, conn=None) -> None:
 
 def choose_project(plan: Plan, project: dict | None, *, conn=None) -> None:
     """人挑了项目（None = 这一单不挂项目）。"""
-    plan.project = project
+    plan.project, plan.new_project = project, ""
     name = _s(plan.draft.get("project_name"))
     if conn is not None and project is not None and name and plan.customer is not None:
         match.remember(conn, "j", name, project["ProjectCode"], project.get("ProjectName", ""),
                        scope=plan.customer["CTNo"])
+
+
+def choose_new_customer(plan: Plan, new: "masterdata.NewCustomer") -> None:
+    """人点了「新建客户」（或改了窗里那几格）：录的时候先在 ERP 里建客户、第一个项目（名字是这一单的项目名，没有就用客户名）、
+    启用；这一单挂那个项目。新客户没有已有的销售合同：要挂合同的就新建一张。"""
+    was = plan.customer is None and plan.new_customer is not None
+    plan.customer, plan.new_customer = None, new
+    plan.project, plan.project_candidates, plan.new_project = None, [], ""
+    if not _s(new.project):
+        new.project = _s(plan.draft.get("project_name"))
+    _derive(plan)
+    required = bool(new.contract) or bool(plan.settings.get("contract_required"))
+    if was and required == plan.contract_required:
+        return                                      # 只是改了那几格：人在新建合同那几行填的提成点、返利不丢
+    plan.contract_required = required
+    plan.contract, plan.contract_candidates = None, []
+    plan.new_contract = sales_contract.new_lines(plan.lines, rebate=_s(plan.draft.get("rebate")))
+    plan.contract_mode = ("new" if plan.lines and all(ln["item"] is not None and ln["price"] is not None
+                                                      for ln in plan.lines) else "") if plan.contract_required else "none"
+
+
+def choose_new_project(plan: Plan, name: str) -> None:
+    """人点了「新建项目」：录的时候在 ERP 里给这个客户建这个名字的项目（同名的已经有了就用它）。"""
+    plan.project, plan.new_project = None, _s(name)
 
 
 def choose_product(plan: Plan, index: int, item: dict, *, conn=None) -> None:
@@ -427,6 +463,8 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         if on_state is not None:
             on_state(dict(state))
 
+    _ensure_customer(session, plan, state, keep, say, should_stop)
+    _ensure_project(session, plan, state, keep, say, should_stop)
     _ensure_contract(session, plan, state, keep, say, should_stop)
     if head is not None and plan.contract is not None and _s(head.get("TransNo")) not in ("", plan.contract.djno):
         raise ErpError(f"ERP 里的 {state['djno']} 已经挂着销售合同 {head.get('TransNo')}，没有改挂。", code="refused")
@@ -503,7 +541,40 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
     keep(djno=djno, djid=djid, step="verified")
     return {"djno": djno, "djid": djid, "header": head, "lines": len(plan.lines),
             "contract": plan.contract.djno if plan.contract is not None else "",
-            "contract_new": bool(state.get("contract_new"))}
+            "contract_new": bool(state.get("contract_new")),
+            "project_new": _s(state.get("project_new")),
+            "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name"))}
+
+
+def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
+    """人点了「新建客户」的，先在 ERP 里建客户、第一个项目、启用（客户编号一拿到就记账：断了再录接着用这一家，不另建）。"""
+    if plan.customer is not None or plan.new_customer is None:
+        return
+    new = plan.new_customer
+    _check_stop(should_stop)
+    say(f"正在 ERP 里新建客户「{new.name}」")
+    customer, project, _ = masterdata.set_up_customer(
+        session, new, plan.settings, known=_s(state.get("customer_new")),
+        on_created=lambda no: keep(customer_new=no, customer_new_name=new.name))
+    plan.customer = customer
+    if project is not None:
+        plan.project, plan.new_project = project, ""
+    _derive(plan)
+
+
+def _ensure_project(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
+    """人点了「新建项目」的，建合同、建订单之前先在 ERP 里建好（同名已经有了就用它；建成的名字记账，结果那句话说出来）。"""
+    if not plan.new_project or plan.project is not None:
+        return
+    from bll.erp_api import masterdata
+
+    _check_stop(should_stop)
+    say(f"正在 ERP 里新建项目「{plan.new_project}」")
+    project, created = masterdata.create_project(session, plan.new_project, plan.customer,
+                                                 salesman_id=sales_contract.salesman_id(session, plan.salesman))
+    plan.project = project
+    if created:
+        keep(project_new=project.get("ProjectName") or plan.new_project)
 
 
 def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
@@ -574,6 +645,13 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
            **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")}}
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
     said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
+    if result.get("customer_new"):
+        said += f"，新建了客户「{result['customer_new_name'] or result['customer_new']}」"
+        if _s(plan.draft.get("customer")):
+            match.remember(conn, "c", plan.draft["customer"], result["customer_new"],
+                           result["customer_new_name"] or plan.draft["customer"])
+    if result.get("project_new"):
+        said += f"，新建了项目「{result['project_new']}」"
     if result["contract"]:
         said += f"，{'新建并' if result['contract_new'] else ''}挂上销售合同 {result['contract']}"
     said += "。"

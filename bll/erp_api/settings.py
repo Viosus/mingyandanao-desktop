@@ -27,6 +27,9 @@
       contract_defaults:              #   新合同表头的缺省值（DJType 合同类型 / OursNo / OursName / IsQrcode …）
         DJType: "内销"
       contract_approve_item: ""       #   审核销售合同按哪一项（空着 = 只有一项时就是它）
+      customer_menu_code: "2008"      # 新建客户（masterdata.py）：LKD 里「客户管理」的菜单编号（取客户编号要它）
+      customer_defaults:              #   新客户档案的缺省值（FCtry 国家 / Curcy 币种 / FSaved 开票 / IsCountAR / IsQrcode /
+        FCtry: "中国"                 #   MinMJ / JSType 结算方式 …），值原样交给 ERP；没配 = 不新建客户、说一句
       approve_item: "按流程审批"       # 审核订单按哪一项（approve.py）：缺省「按流程审批」，写「免批」才跳过流程
       approve_until: "2"              # 缺省审到哪一级（F 不审 / 1 / 2 / 3 / T 生效）；录单窗里可以改
 
@@ -55,6 +58,9 @@ DEFAULTS: dict = {
     "contract_scan": 10,
     "contract_defaults": {},
     "contract_approve_item": "",
+    # 新建客户（2026-11-18，masterdata.py）
+    "customer_menu_code": "2008",
+    "customer_defaults": {},
     # 审核（approve.py）
     "approve_item": "按流程审批",
     "approve_until": "T",
@@ -76,11 +82,11 @@ def order_settings(prof: dict | None = None) -> dict:
     section = section if isinstance(section, dict) else {}
     out = dict(DEFAULTS)
     for key in ("menu_code", "order_prefix", "requirements_join", "pack_type_other", "contract_menu_code",
-                "contract_prefix", "contract_approve_item", "approve_item", "approve_until"):
+                "contract_prefix", "contract_approve_item", "approve_item", "approve_until", "customer_menu_code"):
         value = section.get(key)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             out[key] = str(value).strip() if key != "requirements_join" else str(value)
-    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults"):
+    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults"):
         value = section.get(key)
         if isinstance(value, dict):
             out[key] = {str(k): v for k, v in value.items() if not isinstance(v, (dict, list))}

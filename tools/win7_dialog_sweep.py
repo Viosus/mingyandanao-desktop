@@ -629,6 +629,27 @@ def erp_push_case(fmt):
     return label, run
 
 
+def erp_push_new_customer_case(fmt):
+    """同一扇「录进 ERP」窗，客户对不上、人点了「新建客户」之后的样子（新建客户那一块露出来；2026-11-18 第 4 期）。
+    静态 Plan，不连 ERP（那一块的下拉要从 ERP 取，这里空着）。返回 (说明, 可调对象)。"""
+    label = "整理页 录进 ERP（新建客户）"
+
+    def run() -> None:
+        from bll.erp_api import masterdata, order_push, sales_contract
+        from bll.erp_api.settings import order_settings
+        from ui.widgets.erp_push_dialog import ErpPushDialog
+
+        lines = [{"glass_no": "B-1", "product": "6mm白玻钢化", "item": {"ItemID": 1, "ItemName": "6mm白玻钢化"},
+                  "candidates": [], "width": 1200, "height": 2400, "qty": 2, "price": 100, "area": None, "amount": None}]
+        plan = order_push.Plan(draft={"customer": "示例新客户"}, settings=order_settings({"erp": {}}), lines=lines,
+                               delivery_date="2026-11-25")
+        plan.new_contract = sales_contract.new_lines(lines)
+        order_push.choose_new_customer(plan, masterdata.NewCustomer(name="示例新客户", province="河北省"))
+        ErpPushDialog(plan, parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -1056,6 +1077,7 @@ def main() -> int:
         cases.append(erp_entry_case(fmt))
         # 「录进 ERP…」那一窗（2026-11-18，ErpPushDialog）。见 `erp_push_case`
         cases.append(erp_push_case(fmt))
+        cases.append(erp_push_new_customer_case(fmt))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

@@ -129,11 +129,11 @@ def _erp_problem(erp) -> str:
     if not isinstance(erp, dict):
         return "不是「字段: 值」的清单"
     for key in ("url", "menu_code", "order_prefix", "requirements_join", "pack_type_other", "contract_menu_code",
-                "contract_prefix", "contract_approve_item", "approve_item", "approve_until"):
+                "contract_prefix", "contract_approve_item", "approve_item", "approve_until", "customer_menu_code"):
         value = erp.get(key)
         if value is not None and (isinstance(value, (bool, dict, list)) or not isinstance(value, (str, int))):
             return f"里的 {key} 应当是一段文字"
-    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults"):
+    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults"):
         value = erp.get(key)
         if value is None:
             continue

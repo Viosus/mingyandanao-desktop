@@ -15,11 +15,14 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QGroupBox,
     QLabel,
+    QLineEdit,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -51,6 +54,7 @@ class ErpPushDialog(QDialog):
         self._session = session
         self._conn_factory = conn_factory
         self._filling = False
+        self._options: dict | None = None        # 新建客户那几格能挑的（第一次点「新建客户」时从 ERP 取）
         self._build()
         self._fill()
 
@@ -66,6 +70,8 @@ class ErpPushDialog(QDialog):
         self._customer.setAccessibleName(_et.FIELD_CUSTOMER)
         self._customer.activated.connect(self._on_customer)
         form.addRow(_et.FIELD_CUSTOMER, self._customer)
+        self._build_new_customer()
+        form.addRow(self._new_cust)
         self._project = QComboBox()
         self._project.setObjectName("erpPushProject")
         self._project.setAccessibleName(_et.FIELD_PROJECT)
@@ -130,6 +136,33 @@ class ErpPushDialog(QDialog):
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
 
+    def _build_new_customer(self) -> None:
+        """新建客户那一块：人点了客户下拉里的「新建客户」才露出来；几格的值改了就交回 `order_push.choose_new_customer`。"""
+        names = _et.NEW_CUSTOMER_FIELDS
+        self._new_cust = QGroupBox(_et.FIELD_NEW_CUSTOMER)
+        self._new_cust.setObjectName("erpPushNewCustomer")
+        grid = QFormLayout(self._new_cust)
+        grid.setSpacing(6)
+        self._nc: dict = {}
+        for key in ("name", "fcat", "province", "city", "region", "salesman", "contract", "linkman", "tel"):
+            if key == "contract":
+                w = QCheckBox(names[key])
+                w.toggled.connect(self._on_new_customer_field)
+            elif key in ("fcat", "province", "region", "salesman"):
+                w = QComboBox()
+                w.activated.connect(self._on_new_customer_field)
+            else:
+                w = QLineEdit()
+                w.editingFinished.connect(self._on_new_customer_field)
+            w.setObjectName(f"erpPushNewCustomer_{key}")
+            w.setAccessibleName(names[key])
+            self._nc[key] = w
+            if key == "contract":
+                grid.addRow(w)
+            else:
+                grid.addRow(names[key], w)
+        self._new_cust.hide()
+
     def _fill(self) -> None:
         plan = self._plan
         self._filling = True
@@ -140,13 +173,38 @@ class ErpPushDialog(QDialog):
             for c in options:
                 self._customer.addItem(str(c.get("CTName") or c.get("CTNo")), c)
             self._customer.setCurrentIndex(0 if plan.customer is not None else -1)
+            wanted = str(plan.draft.get("customer") or "").strip()
+            from bll.erp_api import match
+
+            if wanted and not any(match.norm(c.get("CTName")) == match.norm(wanted)
+                                  or match.norm(c.get("CTFName")) == match.norm(wanted) for c in options):
+                self._customer.addItem(_et.new_customer(wanted), {_et.NEW_CUSTOMER_KEY: wanted})
+                if plan.customer is None and plan.new_customer is not None:
+                    self._customer.setCurrentIndex(self._customer.count() - 1)
+            self._new_cust.setVisible(plan.customer is None and plan.new_customer is not None)
             self._project.clear()
             projects = ([plan.project] if plan.project else []) + [
                 p for p in plan.project_candidates if not plan.project or p.get("ProjectCode") != plan.project.get("ProjectCode")]
             for p in projects:
                 self._project.addItem(str(p.get("ProjectName") or p.get("ProjectCode")), p)
+            wanted = str(plan.draft.get("project_name") or "").strip()
+            new_at = -1
+            if plan.customer is not None and wanted and not any(
+                    str(p.get("ProjectName") or "").strip() == wanted for p in projects):
+                new_at = self._project.count()
+                self._project.addItem(_et.new_project(wanted), {_et.NEW_PROJECT_KEY: wanted})
             self._project.addItem(_et.NO_PROJECT, None)
-            self._project.setCurrentIndex(0 if plan.project else self._project.count() - 1)
+            if plan.project:
+                self._project.setCurrentIndex(0)
+            elif plan.new_project and new_at >= 0:
+                self._project.setCurrentIndex(new_at)
+            else:
+                self._project.setCurrentIndex(self._project.count() - 1)
+            fresh = plan.customer is None and plan.new_customer is not None
+            if fresh:                               # 新客户：第一个项目跟客户一起建，这一单挂它
+                self._project.clear()
+                self._project.addItem(_et.new_project(plan.new_customer.first_project()), None)
+            self._project.setEnabled(not fresh)
             who = plan.salesman or _et.NOT_GIVEN
             self._salesman.setText(f"{who}（{plan.salesman_from}）" if plan.salesman and plan.salesman_from else who)
             self._delivery.setText(plan.delivery_date or _et.NOT_GIVEN)
@@ -253,6 +311,9 @@ class ErpPushDialog(QDialog):
         from bll.erp_api.session import ErpError
 
         customer = self._customer.itemData(index)
+        if isinstance(customer, dict) and _et.NEW_CUSTOMER_KEY in customer:
+            self._start_new_customer(customer[_et.NEW_CUSTOMER_KEY])
+            return
         if not customer or (self._plan.customer and customer.get("CTNo") == self._plan.customer.get("CTNo")):
             return
         try:
@@ -262,10 +323,85 @@ class ErpPushDialog(QDialog):
             return
         self._fill()
 
+    def _start_new_customer(self, name: str) -> None:
+        """点了「新建客户」：取 ERP 里能挑的那几样（第一次）、照 ERP 已有客户档案预填省市与地区，摆出那一块。"""
+        from bll.erp_api import catalog, masterdata, order_push
+        from bll.erp_api.session import ErpError
+
+        plan = self._plan
+        if plan.new_customer is None or plan.customer is not None:
+            try:
+                if self._options is None:
+                    self._options = masterdata.customer_options(self._session)
+                known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
+            except ErpError as exc:
+                self._status.setText(exc.said)
+                return
+            province, city = masterdata.guess_place(name, known)
+            new = masterdata.NewCustomer(
+                name=name, province=province, city=city, region=masterdata.region_of(province, known),
+                salesman=plan.salesman if any(n == plan.salesman for n, _i in self._options["salesmen"]) else "",
+                linkman=str(plan.draft.get("customer_rep") or "").strip(),
+                tel=str(plan.draft.get("customer_tel") or "").strip())
+            new.salesman_id = dict(self._options["salesmen"]).get(new.salesman, "")
+            order_push.choose_new_customer(plan, new)
+            self._put_new_customer(new)
+        self._fill()
+
+    def _put_new_customer(self, new) -> None:
+        """把 `NewCustomer` 摆进那一块（下拉里没有的值也摆上，人一眼看得到填的是什么）。"""
+        opts = self._options or {"fcats": [], "regions": [], "provinces": [], "salesmen": []}
+        lists = {"fcat": opts["fcats"], "province": opts["provinces"], "region": opts["regions"],
+                 "salesman": [n for n, _i in opts["salesmen"]]}
+        self._filling = True
+        try:
+            for key, values in lists.items():
+                box = self._nc[key]
+                box.clear()
+                current = str(getattr(new, key) or "")
+                for v in values:
+                    box.addItem(v, v)
+                if current and box.findData(current) < 0:
+                    box.addItem(current, current)
+                box.setCurrentIndex(box.findData(current) if current else -1)
+            for key in ("name", "city", "linkman", "tel"):
+                self._nc[key].setText(str(getattr(new, key) or ""))
+            self._nc["contract"].setChecked(bool(new.contract))
+        finally:
+            self._filling = False
+
+    def _on_new_customer_field(self, *_args) -> None:
+        """那一块里改了一格：照窗里现在的值重交一份（省份换了、地区没动过就照同省客户重填地区）。"""
+        from bll.erp_api import catalog, masterdata, order_push
+
+        plan = self._plan
+        if self._filling or plan.new_customer is None or plan.customer is not None:
+            return
+        old = plan.new_customer
+        pick = {k: (self._nc[k].currentData() or "") for k in ("fcat", "province", "region", "salesman")}
+        new = masterdata.NewCustomer(
+            name=self._nc["name"].text().strip(), fcat=pick["fcat"], province=pick["province"],
+            city=self._nc["city"].text().strip(), region=pick["region"], salesman=pick["salesman"],
+            salesman_id=dict((self._options or {}).get("salesmen") or []).get(pick["salesman"], ""),
+            contract=self._nc["contract"].isChecked(), linkman=self._nc["linkman"].text().strip(),
+            tel=self._nc["tel"].text().strip(), project=old.project)
+        if new.province != old.province and new.region == old.region:
+            try:
+                known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
+            except Exception:                                      # noqa: BLE001 - 取不到就不替人改地区
+                known = []
+            new.region = masterdata.region_of(new.province, known) or new.region
+            self._put_new_customer(new)
+        order_push.choose_new_customer(plan, new)
+        self._fill()
+
     def _on_project(self, index: int) -> None:
         from bll.erp_api import order_push
 
         project = self._project.itemData(index)
+        if isinstance(project, dict) and _et.NEW_PROJECT_KEY in project:
+            order_push.choose_new_project(self._plan, project[_et.NEW_PROJECT_KEY])
+            return
         self._with_conn(lambda conn: order_push.choose_project(self._plan, project, conn=conn))
 
     def _on_contract(self, index: int) -> None:

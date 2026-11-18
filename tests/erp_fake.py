@@ -94,12 +94,28 @@ PRODUCTS = [
 CUSTOMERS = [
     {"CTNo": "00031", "CTName": "样品", "CTFName": "样品", "FCat": "散户", "BPName": "", "IsHT": "F"},
     {"CTNo": "01169", "CTName": "嘉林建设集团有限公司", "CTFName": "嘉林", "FCat": "幕墙公司", "BPName": "翟某",
-     "IsHT": "F"},
+     "IsHT": "F", "FProvince": "山东省", "FCITY": "烟台市", "FSort": "华东地区"},
     {"CTNo": "00300", "CTName": "沧州耀达玻璃制品有限公司", "CTFName": "耀达", "FCat": "玻璃公司", "BPName": "邱某",
-     "IsHT": "F"},
+     "IsHT": "F", "FProvince": "河北省", "FCITY": "沧州市", "FSort": "京津冀地区"},
     {"CTNo": "01909", "CTName": "天津盛某建筑工程有限公司", "CTFName": "天津盛某建筑工程有限公司", "FCat": "幕墙公司",
-     "BPName": "邱某", "IsHT": "T"},
+     "BPName": "邱某", "IsHT": "T", "FProvince": "天津市", "FCITY": "天津市", "FSort": "京津冀地区"},
 ]
+CUSTOMER_MODEL_JS = """Ext.define('XZ.model.Customer', {
+    extend: 'Framework.base.DirectModel',
+    fields: [{ name: 'Id', type: 'int', defaultValue: '0' }, { name: 'CTNo', type: 'string' },
+        { name: 'CTName', type: 'string' }, { name: 'CTFName', type: 'string' }, { name: 'FCtry', type: 'string' },
+        { name: 'FProvince', type: 'string' }, { name: 'FCITY', type: 'string' }, { name: 'FSort', type: 'string' },
+        { name: 'FCat', type: 'string' }, { name: 'BPID', type: 'string' }, { name: 'BPName', type: 'string' },
+        { name: 'Linkman', type: 'string' }, { name: 'FTel', type: 'string' }, { name: 'Placed', type: 'string' },
+        { name: 'IsHT', type: 'string', defaultValue: 'F' }, { name: 'Curcy', type: 'string' },
+        { name: 'MinMJ', type: 'float' }, { name: 'IsQrcode', type: 'int', defaultValue:1 }],
+    keyFields: ['CTNo'],
+    maxCode: 'CTNo',
+    proxy: { type: 'ajax', api: { create: '/Customer/Add', update: '/Customer/Edit' } }
+})"""
+CUSTOMER_CATEGORIES = ["幕墙公司", "玻璃公司", "散户"]
+REGIONS = ["华东地区", "京津冀地区", "西南地区"]
+CN_PROVINCES = ["北京市", "天津市", "河北省", "山东省", "湖北省"]
 PROJECTS = {"01169": [{"ProjectCode": "002620", "ProjectName": "尊御府", "Placed": "T"},
                       {"ProjectCode": "002794", "ProjectName": "烟台富饶中心", "Placed": "T"}],
             "01909": [{"ProjectCode": "003100", "ProjectName": "盛某项目", "Placed": "T"}]}
@@ -187,6 +203,15 @@ class FakeErp:
         self.accounts_warning = ""
         self.judge_error = ""
         self.bill_passes: list = []
+        # 项目：每个假 ERP 一份（新建的项目不漏到别的用例里），编号照真 ERP 6 位流水
+        self.projects = {k: [dict(p) for p in v] for k, v in PROJECTS.items()}
+        self.projects_added: list = []
+        self.next_project = 4300
+        self.fail_project_add_once = False        # 建项目那一下 ERP 回失败一次（测断了再录）
+        # 客户：每个假 ERP 一份；新建的照真 ERP 先存成未启用，名下没有项目时不许启用
+        self.customers = [dict(c, Placed="T") for c in CUSTOMERS]
+        self.customers_added: list = []
+        self.next_customer = 1915
 
     def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
                      salesman: str = "邱某", day: str = "2026-11-01") -> None:
@@ -258,6 +283,11 @@ class FakeErp:
             return httpx.Response(200, text=MODEL_JS, headers={"content-type": "application/javascript"})
         if path == "/app/model/SaleSoCtrl.js":
             return httpx.Response(200, text=CONTRACT_MODEL_JS, headers={"content-type": "application/javascript"})
+        if path == "/app/model/Customer.js":
+            return httpx.Response(200, text=CUSTOMER_MODEL_JS, headers={"content-type": "application/javascript"})
+        handled = self._customers(request, path, params)
+        if handled is not None:
+            return handled
         handled = self._contract_and_approval(request, path, params)
         if handled is not None:
             return handled
@@ -266,10 +296,21 @@ class FakeErp:
         if path == "/BaseItem/List":
             return self._json(PRODUCTS if params.get("kind") == "01" else [])
         if path == "/Customer/List":
-            rows = [c for c in CUSTOMERS if not params.get("CTNo") or c["CTNo"] == params["CTNo"]]
+            rows = [c for c in self.customers if not params.get("CTNo") or c["CTNo"] == params["CTNo"]]
             return self._json({"success": True, "records": rows})
         if path == "/Project/List":
-            return self._json(PROJECTS.get(params.get("ctno", ""), []))
+            return self._json(self.projects.get(params.get("ctno", ""), []))
+        if path == "/Project/Add":
+            body = json.loads(request.content.decode("utf-8"))
+            if self.fail_project_add_once:
+                self.fail_project_add_once = False
+                return self._json({"success": False, "error": "保存失败：测试"})
+            self.next_project += 1
+            row = {"ProjectCode": f"{self.next_project:06d}", "ProjectName": body["ProjectName"], "Placed": "T",
+                   "CTNo": body["CTNo"], "BPID": body.get("BPID", "")}
+            self.projects.setdefault(body["CTNo"], []).append(row)
+            self.projects_added.append(body)
+            return self._json({"success": True})
         if path == "/CodeFormat/MaxCode" and self._form(request).get("code") == "2500":
             self.next_s += 1
             prefix = self._form(request).get("FPrefix", "")
@@ -330,6 +371,37 @@ class FakeErp:
             self._sum(form["djno"])
             return self._json({"success": True})
         return httpx.Response(404, text="not found")
+
+    # ---- 新建客户 ----
+    def _customers(self, request: httpx.Request, path: str, params: dict):
+        if path == "/CodeFormat/MaxCode" and self._form(request).get("code") == "2008":
+            self.next_customer += 1
+            return self._json({"usercode": "2026017", "username": "张三", "shortdate": "2026-11-18",
+                               "maxcode": f"0{self.next_customer}", "Id": "0", "attachcode": "B-1"})
+        if path == "/Customer/Add":
+            body = json.loads(request.content.decode("utf-8"))
+            self.customers_added.append(body)
+            self.customers.append(dict(body, Placed="F"))
+            return self._json({"success": True, "data": {"Field": "Id", "CrID": 1900 + len(self.customers)}})
+        if path == "/Customer/Edit":
+            body = json.loads(request.content.decode("utf-8"))
+            row = next((c for c in self.customers if c["CTNo"] == body.get("CTNo")), None)
+            if row is None:
+                return self._json({"success": False, "error": "编辑失败：没有这个客户"})
+            if body.get("Placed") == "T" and not self.projects.get(body["CTNo"]):
+                return self._json({"success": False, "error": "编辑失败：项目名称不能为空!!"})
+            row.update(body)
+            return self._json({"success": True})
+        if path == "/DataDict/List":
+            names = {"sdCTFL": CUSTOMER_CATEGORIES, "sdCTWL": REGIONS}.get(params.get("dicttype", ""), [])
+            return self._json([{"Name": n, "Placed": "T"} for n in names])
+        if path == "/Province/ListByParent":
+            if params.get("parent") == "0":
+                return self._json([{"Code": "01", "Names": "中国"}, {"Code": "02", "Names": "英国"}])
+            if params.get("parent") == "01":
+                return self._json([{"Code": f"01{i:02d}", "Names": n} for i, n in enumerate(CN_PROVINCES)])
+            return self._json([])
+        return None
 
     # ---- 销售合同与审核 ----
     def _contract_and_approval(self, request: httpx.Request, path: str, params: dict):
