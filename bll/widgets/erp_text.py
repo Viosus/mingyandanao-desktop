@@ -32,6 +32,8 @@ NO_PROJECT = "不挂项目"
 NEW_PROJECT_KEY = "__new_project__"
 #: 客户下拉里「新建」那一项的数据；新建客户那一块的标题与几格的名字
 NEW_CUSTOMER_KEY = "__new_customer__"
+#: 明细那一列产品下拉里「新建」那一项的数据
+NEW_PRODUCT_KEY = "__new_product__"
 FIELD_NEW_CUSTOMER = "新建客户"
 NEW_CUSTOMER_FIELDS = {"name": "名称", "fcat": "统计分类", "province": "省份", "city": "城市", "region": "地区",
                        "salesman": "业务员", "contract": "合同户", "linkman": "联系人", "tel": "电话"}
@@ -67,6 +69,11 @@ def num(value) -> str:
 def new_customer(name: str) -> str:
     """客户下拉里「在 ERP 里新建这个客户」那一项。"""
     return f"新建客户「{name}」"
+
+
+def new_product(name: str) -> str:
+    """明细那一列产品下拉里「照 ERP 现成的产品新建这一个」那一项；挑了之后那一格也这么写。"""
+    return f"新建产品「{name}」"
 
 
 def new_project(name: str) -> str:

@@ -91,6 +91,80 @@ PRODUCTS = [
     {"FID": 300, "ItemID": 310, "ItemNo": "T8(SC)", "ItemName": "8mm超白钢化", "KindName": "钢化", "Placed": "T"},
     {"FID": 301, "ItemID": 311, "ItemNo": "T8(SC)-X", "ItemName": "8mm超白钢化（旧）", "KindName": "钢化", "Placed": "F"},
 ]
+#: 产品的层（`/BaseItem/Line`）：照 2026-11-18 在真 ERP 上读的那几格造的一小份
+LAYER_MODEL_JS = """Ext.define('XZ.model.BaseItemDtl', {
+    extend: 'Framework.base.DirectModel',
+    fields: [{ name: 'FID', type: 'int' }, { name: 'ItemID', type: 'int' }, { name: 'ItemTag', type: 'string' },
+        { name: 'PreID', type: 'int' }, { name: 'LvlID', type: 'int' }, { name: 'CItemNo', type: 'string' },
+        { name: 'CItemName', type: 'string' }, { name: 'LayType', type: 'string' }, { name: 'LayCptn', type: 'string' },
+        { name: 'FLine', type: 'int' }, { name: 'Ply', type: 'float' }, { name: 'UseNum', type: 'int' },
+        { name: 'PieceNum', type: 'int' }, { name: 'Color', type: 'string' }, { name: 'Wip', type: 'string' },
+        { name: 'Ply1', type: 'string' }, { name: 'ItemGSType', type: 'string' }, { name: 'ItemJType', type: 'string' },
+        { name: 'ItemHGas', type: 'string' }, { name: 'ItemHJType', type: 'string' }, { name: 'ItemHJPly', type: 'string' },
+        { name: 'EndTag', type: 'string' }, { name: 'GPly', type: 'float' }, { name: 'PlySelect', type: 'boolean' },
+        { name: 'ColorSelect', type: 'boolean', defaultValue: true }, { name: 'StructureType', type: 'string' }
+    ],
+    identityField: 'FID',
+    keyFields: ['FID']
+})"""
+_INT_LAYER_KEYS = ("FID", "ItemID", "PreID", "LvlID", "FLine", "UseNum", "PieceNum")
+HJ_DICT = [{"FName": "8mm", "Code": "8", "Name": "8mm(8)"}, {"FName": "10mm", "Code": "10", "Name": "10mm(10)"},
+           {"FName": "12mm", "Code": "12", "Name": "12mm(12)"}, {"FName": "7mm", "Code": "14", "Name": "7mm(14)"}]
+KIND_NAMES = {"0403": "双钢中空", "0419": "双银中空", "0309": "白玻夹层", "0404": "夹层中空"}
+
+
+def _glass(no, name, ply, color, wip, gs="钢化"):
+    return {"LayType": "玻璃", "LayCptn": "玻璃", "CItemNo": no, "CItemName": name, "Ply": float(ply), "UseNum": 1.0,
+            "PieceNum": 1.0, "Color": color, "Wip": wip, "Ply1": f"{ply}mm", "ItemGSType": gs, "ItemJType": "",
+            "ItemHGas": "", "ItemHJType": "", "ItemHJPly": "", "GPly": float(ply), "PreID": 0, "LvlID": 1}
+
+
+def _film(no, name, ply):
+    return {"LayType": "夹层", "LayCptn": "夹层", "CItemNo": no, "CItemName": name, "Ply": float(ply), "UseNum": 1.0,
+            "PieceNum": 0.0, "Color": "透明(C)", "Wip": "", "Ply1": f"{ply}mm", "ItemGSType": "", "ItemJType": "PVB(PVB)",
+            "ItemHGas": "", "ItemHJType": "", "ItemHJPly": "", "GPly": float(ply), "PreID": 0, "LvlID": 1}
+
+
+def _gap(no, ply, gas, hj):
+    return {"LayType": "中空", "LayCptn": "中空间隔物", "CItemNo": no, "CItemName": no, "Ply": float(ply), "UseNum": 1.0,
+            "PieceNum": 0.0, "Color": "", "Wip": "", "Ply1": f"{ply}mm", "ItemGSType": "", "ItemJType": "",
+            "ItemHGas": gas, "ItemHJType": "结(结)", "ItemHJPly": hj, "GPly": float(ply), "PreID": 0, "LvlID": 1}
+
+
+_HOLLOW_WIP = "切割,磨边,钢化,中空,包装"
+_LAM_HOLLOW_WIP = "切割,磨边,钢化,夹层合片,夹层下架,中空,包装"
+#: 中空产品（`FakeErp(composites=True)` 才有，免得改了别的用例对产品的候选）：编号、名字照 ERP 的拼法
+COMPOSITES = [
+    ({"ItemID": 3001, "ItemNo": "T8(SY)+12A(结)+T8(SC)-10", "ItemName": "8mm超白双银Low-e钢化+12A(结)+8mm超白钢化",
+      "FKind": "0403", "PMJRate": 0.0, "JGDays": 0, "ZKType": "", "ItemFName": "8mm超白双银Low-e钢化+12A(结)+8mm超白钢化"},
+     [_glass("T8(SY)", "8mm超白双银Low-e钢化", 8, "超白双银Low-e", _HOLLOW_WIP), _gap("12A(结)", 12, "空气(A)", "10mm"),
+      _glass("T8(SC)", "8mm超白钢化", 8, "超白", _HOLLOW_WIP)]),
+    ({"ItemID": 3002, "ItemNo": "T12(SC)+12Ar(结)+T12(SC)-10", "ItemName": "12mm超白钢化+12Ar(结)+12mm超白钢化",
+      "FKind": "0403", "PMJRate": 0.0, "JGDays": 0, "ZKType": "单腔", "ItemFName": "12mm超白钢化+12Ar(结)+12mm超白钢化"},
+     [_glass("T12(SC)", "12mm超白钢化", 12, "超白", _HOLLOW_WIP), _gap("12Ar(结)", 12, "氩气(Ar)", "10mm"),
+      _glass("T12(SC)", "12mm超白钢化", 12, "超白", _HOLLOW_WIP)]),
+    # 夹层中空：ERP 存成虚拟层 A（LvlID 1）挂着 AA / A1 / AB（LvlID 2），名字里常见只剩半边的分组括号（真库 3392 就这样）
+    ({"ItemID": 3003, "ItemNo": "(T8(SC)+1.52PVB(C)+T8(SC))+16A(结)+T12(SC)-9",
+      "ItemName": "8mm超白钢化+1.52PVB(透明)+8mm超白钢化)+16A(结)+12mm超白钢化", "FKind": "0404", "PMJRate": 0.0,
+      "JGDays": 0, "ZKType": "", "ItemFName": "8mm超白钢化+1.52PVB(透明)+8mm超白钢化)+16A(结)+12mm超白钢化"},
+     [dict(_glass("T8(SC)+1.52PVB(C)+T8(SC)", "8mm超白钢化+1.52PVB(透明)+8mm超白钢化", 17.52, "", ""),
+           LayType="虚拟", LayCptn="夹层", PieceNum=2.0, Ply1="", ItemGSType="", GPly=16.0),
+      dict(_glass("T8(SC)", "8mm超白钢化", 8, "超白", _LAM_HOLLOW_WIP), LvlID=2),
+      dict(_film("1.52PVB(C)", "1.52PVB(透明)", 1.52), LvlID=2),
+      dict(_glass("T8(SC)", "8mm超白钢化", 8, "超白", _LAM_HOLLOW_WIP), LvlID=2),
+      _gap("16A(结)", 16, "空气(A)", "9mm"), _glass("T12(SC)", "12mm超白钢化", 12, "超白", _HOLLOW_WIP)]),
+    ({"ItemID": 3004, "ItemNo": "(T8(SC)+1.52PVB(C)+T8(SY))+16A(结)+T10(SC)-9",
+      "ItemName": "8mm超白钢化+1.52PVB(透明)+8mm超白双银Low-e钢化+16A(结)+10mm超白钢化", "FKind": "0404", "PMJRate": 0.0,
+      "JGDays": 0, "ZKType": "", "ItemFName": "8mm超白钢化+1.52PVB(透明)+8mm超白双银Low-e钢化+16A(结)+10mm超白钢化"},
+     [dict(_glass("T8(SC)+1.52PVB(C)+T8(SY)", "8mm超白钢化+1.52PVB(透明)+8mm超白双银Low-e钢化", 17.52, "", ""),
+           LayType="虚拟", LayCptn="夹层", PieceNum=2.0, Ply1="", ItemGSType="", GPly=16.0),
+      dict(_glass("T8(SC)", "8mm超白钢化", 8, "超白", _LAM_HOLLOW_WIP), LvlID=2),
+      dict(_film("1.52PVB(C)", "1.52PVB(透明)", 1.52), LvlID=2),
+      dict(_glass("T8(SY)", "8mm超白双银Low-e钢化", 8, "超白双银Low-e", _LAM_HOLLOW_WIP), LvlID=2),
+      _gap("16A(结)", 16, "空气(A)", "9mm"), _glass("T10(SC)", "10mm超白钢化", 10, "超白", _HOLLOW_WIP)]),
+]
+_NESTED_TAGS = ("A", "AA", "A1", "AB", "1", "B")
+
 CUSTOMERS = [
     {"CTNo": "00031", "CTName": "样品", "CTFName": "样品", "FCat": "散户", "BPName": "", "IsHT": "F"},
     {"CTNo": "01169", "CTName": "嘉林建设集团有限公司", "CTFName": "嘉林", "FCat": "幕墙公司", "BPName": "翟某",
@@ -180,7 +254,7 @@ def contract_line(lid: int, djno: str, item_id: int, name: str, price: float, mj
 class FakeErp:
     """`FakeErp().transport()` 交给 `ErpSession(transport=…)`。"""
 
-    def __init__(self, *, password: str = "pw", min_mj: float = 0.5):
+    def __init__(self, *, password: str = "pw", min_mj: float = 0.5, composites: bool = False):
         self.password = password
         self.min_mj = min_mj
         self.sessions: set = set()
@@ -224,6 +298,18 @@ class FakeErp:
         self.base_wip = "切割,磨边,钢化,中空,包装"
         self.bad_wip_sort = ""
         self.wip_edits: list = []
+        # 产品：中空那几个（composites 开着才有）、各层；新建的照真 ERP 建出来就启用；
+        # 层里 int 格交成 1.0 时照真 ERP 回错，而产品那一行照样存下（11-18 真 ERP 上见过建到一半）
+        self.composites = composites
+        self.items = [dict(p, KindName=KIND_NAMES.get(p["FKind"], ""), Placed="T", FMemo="") for p, _ in COMPOSITES] \
+            if composites else []
+        self.item_lines = {p["ItemID"]: [dict(r, ItemID=p["ItemID"], ItemTag=t, FLine=i + 1, FID=p["ItemID"] * 10 + i)
+                                         for i, (r, t) in enumerate(zip(rows, _NESTED_TAGS if len(rows) == 6
+                                                                         else ("A", "1", "B")))]
+                           for p, rows in COMPOSITES} if composites else {}
+        self.items_added: list = []
+        self.next_item = 3433
+        self.fail_item_lines_once = False
 
     def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
                      salesman: str = "邱某", day: str = "2026-11-01") -> None:
@@ -303,13 +389,23 @@ class FakeErp:
         handled = self._fee_routes(request, path, params)
         if handled is not None:
             return handled
+        handled = self._item_routes(request, path, params)
+        if handled is not None:
+            return handled
         handled = self._contract_and_approval(request, path, params)
         if handled is not None:
             return handled
         if path == "/BaseItemKind/List":
-            return self._json([{"KindNo": "01", "KindName": "玻璃", "children": []}])
+            kinds = [{"KindNo": "01", "KindName": "玻璃", "children": []}]
+            return self._json(kinds + ([{"KindNo": "04", "KindName": "中空", "children": []}] if self.composites else []))
         if path == "/BaseItem/List":
-            return self._json(PRODUCTS if params.get("kind") == "01" else [])
+            kind = params.get("kind", "")
+            if kind == "01":
+                return self._json(PRODUCTS)
+            rows = [r for r in self.items if kind and r["FKind"].startswith(kind)]
+            if params.get("Placed") != "All":
+                rows = [r for r in rows if r["Placed"] == "T"]
+            return self._json(rows)
         if path == "/Customer/List":
             rows = [c for c in self.customers if not params.get("CTNo") or c["CTNo"] == params["CTNo"]]
             return self._json({"success": True, "records": rows})
@@ -419,6 +515,50 @@ class FakeErp:
             if params.get("parent") == "01":
                 return self._json([{"Code": f"01{i:02d}", "Names": n} for i, n in enumerate(CN_PROVINCES)])
             return self._json([])
+        return None
+
+    # ---- 产品 ----
+    def _item_routes(self, request: httpx.Request, path: str, params: dict):
+        if path == "/app/model/BaseItemDtl.js":
+            return httpx.Response(200, text=LAYER_MODEL_JS, headers={"content-type": "application/javascript"})
+        if path == "/DataDict/DefinePro" and params.get("dicttype") == "ddItemHJPly":
+            return self._json(HJ_DICT)
+        if path == "/BaseItem/Line":
+            return self._json(self.item_lines.get(int(params.get("itemid") or 0), []))
+        if path == "/BaseItem/Add":
+            form = self._form(request)
+            self.items_added.append(form)
+            self.next_item += 1
+            iid = self.next_item
+            row = {"ItemID": iid, "ItemNo": form["itemno"], "ItemName": form["itemname"], "ItemFName": form["itemfname"],
+                   "CompileItemName": form["CompileItemName"], "FKind": form["fkind"],
+                   "KindName": KIND_NAMES.get(form["fkind"], ""), "PMJRate": float(form["pmjrate"] or 0),
+                   "JGDays": float(form["jgdays"] or 0), "ZKType": form["ZKType"], "Placed": "T", "FMemo": form["fmemo"],
+                   "QuickQy": form["kscx"]}
+            self.items.append(row)
+            layers = json.loads(form["line"])
+            bad = next((k for r in layers for k in _INT_LAYER_KEYS if isinstance(r.get(k), float)), "")
+            if bad or self.fail_item_lines_once:
+                self.fail_item_lines_once = False
+                return self._json({"success": False,
+                                   "error": f"Input string '1.0' is not a valid integer. Path '[0].{bad or 'UseNum'}'"})
+            self.item_lines[iid] = [dict(r, ItemID=iid, FID=iid * 10 + i) for i, r in enumerate(layers)]
+            return self._json({"success": True, "ItemId": iid, "error": ""})
+        if path == "/BaseItem/Placed":
+            form = self._form(request)
+            row = next((r for r in self.items if r["ItemID"] == int(form["itemid"])), None)
+            if row is None:
+                return self._json({"success": False, "error": "没有这个产品"})
+            row["Placed"] = form["placed"]
+            return self._json({"success": True, "error": ""})
+        if path == "/BaseItem/Delete":
+            body = json.loads(request.content.decode("utf-8"))
+            row = next((r for r in self.items if r["ItemID"] == body.get("ItemID")), None)
+            if row is None or row["Placed"] == "T":
+                return self._json({"success": False, "error": "启用的产品不能删除"})
+            self.items.remove(row)
+            self.item_lines.pop(row["ItemID"], None)
+            return self._json({"success": True})
         return None
 
     # ---- 附加费 ----

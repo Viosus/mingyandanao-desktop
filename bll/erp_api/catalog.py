@@ -18,7 +18,8 @@ import re
 import time
 
 _SAFE = re.compile(r"[^\w.\-]")
-PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName")
+#: 后几格（产品类别、计价面积系数、加工天数、中空类型、打印名称）给新建产品照着样板填（new_product.plan_product）
+PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName", "FKind", "PMJRate", "JGDays", "ZKType", "ItemFName")
 #: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）；
 #: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）
 CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort")
@@ -64,11 +65,11 @@ def _top_kinds(tree) -> list[str]:
 
 
 def products(session, *, refresh: bool = False, max_hours: float = 24) -> list[dict]:
-    """启用的产品 [{ItemID, ItemNo, ItemName, KindName}]，按 ItemID 去重。"""
+    """启用的产品（`PRODUCT_KEYS` 那几格），按 ItemID 去重。"""
     if not refresh:
         cached = _load_cache(session.host, "products.json", max_hours)
-        if cached is not None:
-            return cached
+        if cached is not None and all(k in (cached[0] if cached else {}) for k in PRODUCT_KEYS):
+            return cached                       # 老缓存少那几格的整份重取
     seen: dict = {}
     for kind in _top_kinds(session.get_json("/BaseItemKind/List", {"Placed": "T"})):
         rows = session.get_json("/BaseItem/List", {"kind": kind, "often": -1, "ctNo": "", "Placed": "T"})
@@ -106,6 +107,25 @@ def remember_customer(host: str, customer: dict) -> None:
         return
     row = {k: str(customer.get(k) or "").strip() for k in CUSTOMER_KEYS}
     data["items"] = [c for c in data["items"] if isinstance(c, dict) and c.get("CTNo") != row["CTNo"]] + [row]
+    try:
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def remember_product(host: str, item: dict) -> None:
+    """刚在 ERP 里建的产品补进本机缓存（同 remember_customer：取回的时刻不变）。"""
+    path = _cache_path(host, "products.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return
+    row = {k: item.get(k) for k in PRODUCT_KEYS}
+    data["items"] = [i for i in data["items"] if isinstance(i, dict) and i.get("ItemID") != row["ItemID"]] + [row]
     try:
         tmp = path.with_name(path.name + ".part")
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

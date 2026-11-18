@@ -1,7 +1,8 @@
 """合同上的产品名称、客户、项目对 ERP 的哪一条（2026-11-17）。
 
 判据只在这里，**确定性、不猜**（铁律 1 / 3）：
-- **产品**：名称归一（NFKC 全半角、大小写、去空白、`L0W` 写成 `low`）之后**逐字相等、恰好一个**才算对上；没有或几个 = 摆候选
+- **产品**：名称归一（NFKC 全半角、大小写、去空白、`L0W` 写成 `low`、层外面的分组括号去掉）之后**逐字相等、恰好一个**才算对上
+  （同名几个时按合同上写的胶深挑编号末尾那一个）；没有或几个 = 摆候选
   （按「+」拆成层、按相同层数排最像的几条；一层都对不上时按字面相近排，2026-11-18），交给人挑。ERP 产品名的写法与我们转出的产品名称同一套（「12mm超白双银Low-e钢化+
   12Ar(结)+…」），差的多是大小写与括号全半角，归一之后多数对得上。
 - **客户**：先认合同上带的 ERP 客户编号（本机客户资料 `customers.customer_no`，插件从 ERP 同步来的）；再按名称——ERP 档案的
@@ -29,8 +30,31 @@ def norm(text) -> str:
     return s.replace("l0w", "low")
 
 
+_GROUP_OPEN, _GROUP_CLOSE = "(（", ")）"
+
+
+def leaves(name) -> list[str]:
+    """产品名按「+」拆成各层，层外面套着的**分组括号**去掉（2026-11-18）：夹层中空在 ERP 里写成「(8mm…+1.52PVB(透明)+8mm…)+16A…」，
+    名字里还常见只剩半边的「8mm超白钢化+1.52PVB(透明)+8mm超白钢化)+16A黑铝(结)+…」；层自己的括号（「1.52PVB(透明)」「(结)」）不动。"""
+    out = []
+    for token in str(name or "").split("+"):
+        t = token.strip()
+        if t[:1] in _GROUP_OPEN and t[1:2].isdigit():
+            t = t[1:].strip()
+        while t and t[-1] in _GROUP_CLOSE and (
+                sum(t.count(c) for c in _GROUP_OPEN) < sum(t.count(c) for c in _GROUP_CLOSE)):
+            t = t[:-1].strip()
+        out.append(t)
+    return out
+
+
+def product_key(name) -> str:
+    """比产品名用的写法：去掉分组括号再归一（`leaves` + `norm`）。"""
+    return norm("+".join(leaves(name)))
+
+
 def _layers(name: str) -> list[str]:
-    return [p for p in norm(name).split("+") if p]
+    return [p for p in product_key(name).split("+") if p]
 
 
 def _score(a: list[str], b: list[str]) -> float:
@@ -70,18 +94,24 @@ def remember(conn, kind: str, name: str, chosen_id, chosen_name: str, scope: str
                title=f"ERP 对应：{name}")
 
 
-def match_product(name: str, catalog: list[dict], *, conn=None, limit: int = 8) -> dict:
-    """{"item": 对上的产品或 None, "candidates": [最像的几条], "how": exact / remembered / ""}。"""
-    want = norm(name)
+def match_product(name: str, catalog: list[dict], *, conn=None, limit: int = 8, glue_depth: str = "") -> dict:
+    """{"item": 对上的产品或 None, "candidates": [最像的几条], "how": exact / remembered / glue / ""}。
+    同名的有几个（ERP 里同一个名字常按胶深各建一个，编号末尾「-8」「-10」）、合同上写了胶深（`glue_depth`，数）：编号末尾正是这个胶深的
+    恰好一个就用它（how = glue）。"""
+    want = product_key(name)
     if not want:
         return {"item": None, "candidates": [], "how": ""}
     by_id = {p.get("ItemID"): p for p in catalog}
     memo = remembered(conn, "p", name)
     if memo and memo.get("id") in by_id:
         return {"item": by_id[memo["id"]], "candidates": [], "how": "remembered"}
-    exact = [p for p in catalog if norm(p.get("ItemName")) == want]
+    exact = [p for p in catalog if product_key(p.get("ItemName")) == want]
     if len(exact) == 1:
         return {"item": exact[0], "candidates": [], "how": "exact"}
+    if exact and str(glue_depth or "").strip():
+        same = [p for p in exact if re.search(rf"-{re.escape(str(glue_depth).strip())}$", str(p.get("ItemNo") or ""))]
+        if len(same) == 1:
+            return {"item": same[0], "candidates": [], "how": "glue"}
     if exact:
         return {"item": None, "candidates": exact[:limit], "how": ""}
     layers = _layers(name)
@@ -98,7 +128,7 @@ def _near(want: str, catalog: list[dict], limit: int, floor: float = 0.6) -> lis
 
     scored = []
     for p in catalog:
-        ratio = SequenceMatcher(None, want, norm(p.get("ItemName"))).ratio()
+        ratio = SequenceMatcher(None, want, product_key(p.get("ItemName"))).ratio()
         if ratio >= floor:
             scored.append((ratio, p))
     scored.sort(key=lambda x: -x[0])

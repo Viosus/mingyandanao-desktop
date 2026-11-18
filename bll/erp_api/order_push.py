@@ -28,7 +28,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from bll.erp_api import catalog, fees as erp_fees, masterdata, match, sales_contract
+from bll.erp_api import catalog, fees as erp_fees, masterdata, match, new_product, sales_contract
 from bll.erp_api.session import ErpError
 from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
@@ -40,6 +40,10 @@ _TYPE = re.compile(r"type\s*:\s*'([a-z]+)'")
 _DEFAULT = re.compile(r"defaultValue\s*:\s*('([^']*)'|-?[0-9.]+)")
 _FUNC_DEFAULT = re.compile(r"defaultValue\s*:\s*\(")
 _EPS = 1e-6
+#: 一单里最多给几种没对上的产品预备「新建」（每一种要读几个现成产品的层，几次请求）
+MAX_NEW_PRODUCTS = 10
+NEW_PRODUCT_MEMO = "明言大脑按合同新建"
+NEW_ITEM_PREFIX = "new:"
 
 
 def _s(value) -> str:
@@ -86,6 +90,8 @@ class Plan:
     new_contract: list = field(default_factory=list)      # [sales_contract.NewLine]
     #: 合同上的附加计费，各录成 ERP 的哪一项（`fees.py`）
     fees: list = field(default_factory=list)              # [fees.FeeLine]
+    #: 没对上的产品，照 ERP 现成的产品拼好的「新建」草稿（`new_product.ProductDraft`），按归一的产品名
+    product_drafts: dict = field(default_factory=dict)
     approve_until: str = "T"
 
     def problems(self) -> list[str]:
@@ -112,7 +118,9 @@ class Plan:
         out.extend(erp_fees.problems(self.fees))
         for i, line in enumerate(self.lines, 1):
             if line["item"] is None:
-                out.append(f"第 {i} 行的产品「{line['product'] or '未提供'}」在 ERP 里没对上")
+                draft = self.product_drafts.get(match.norm(line["product"]))
+                why = f"（没法照现成的产品新建：{draft.problems[0]}）" if draft is not None and draft.problems else ""
+                out.append(f"第 {i} 行的产品「{line['product'] or '未提供'}」在 ERP 里没对上{why}")
             missing = [n for n, k in (("宽", "width"), ("高", "height"), ("数量", "qty")) if not line[k]]
             if missing:
                 out.append(f"第 {i} 行没写{'、'.join(missing)}")
@@ -160,10 +168,11 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     if plan.customer is not None:
         _fill_projects(session, plan, conn)
     _derive(plan)
+    glue = new_product.glue_depth(draft.get("requirements"))
     for row in draft.get("items") or []:
         if not isinstance(row, dict):
             continue
-        hit = match.match_product(row.get("product_config"), products, conn=conn)
+        hit = match.match_product(row.get("product_config"), products, conn=conn, glue_depth=glue)
         qty = _num(row.get("qty"))
         plan.lines.append({"glass_no": _s(row.get("glass_no")), "product": _s(row.get("product_config")),
                            "item": hit["item"], "candidates": hit["candidates"],
@@ -171,6 +180,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
                            "price": _num(row.get("unit_price")), "area": _num(row.get("area_m2")),
                            "amount": _num(row.get("amount"))})
+    _plan_new_products(session, plan, products)
     plan.approve_until = _s(settings.get("approve_until")) or "T"
     extras = [e for e in (draft.get("contract_extras") or []) if isinstance(e, dict)]
     if extras:
@@ -178,6 +188,63 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     if plan.customer is not None:
         _prepare_contract(session, plan)
     return plan
+
+
+def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
+    """没对上的产品，各照 ERP 现成的产品拼一个「新建」草稿（只读 ERP；拼不成的理由留在草稿里，`problems()` 说出来）。"""
+    names = []
+    for line in plan.lines:
+        key = match.norm(line["product"])
+        same = any(match.product_key(c.get("ItemName")) == match.product_key(line["product"]) for c in line["candidates"])
+        if line["item"] is None and key and key not in names and not same:     # ERP 里已经有同名的：人在候选里挑，不另建
+            names.append(key)
+    if not names:
+        return
+    hj = new_product.hj_options(session)
+    for key in names[:MAX_NEW_PRODUCTS]:
+        name = next(ln["product"] for ln in plan.lines if match.norm(ln["product"]) == key)
+        try:
+            plan.product_drafts[key] = new_product.plan_product(
+                session, name, products, requirements=plan.draft.get("requirements"), hj_values=hj)
+        except ErpError as exc:
+            if exc.code == "stopped":
+                raise
+            failed = new_product.ProductDraft(name=name)
+            failed.problems.append(f"读 ERP 现成产品的层时没成（{exc.said.rstrip('。')}）")
+            plan.product_drafts[key] = failed
+
+
+def new_product_item(draft: "new_product.ProductDraft") -> dict:
+    """还没建的产品在这一份里先用的占位（ItemID 是「new:名字」，录的时候换成 ERP 给的）。"""
+    return {"ItemID": NEW_ITEM_PREFIX + match.norm(draft.name), "ItemNo": draft.form.get("itemno", ""),
+            "ItemName": draft.form.get("itemname", draft.name), "KindName": draft.kind, "new": True}
+
+
+def is_new_item(item: dict | None) -> bool:
+    return isinstance(item, dict) and str(item.get("ItemID") or "").startswith(NEW_ITEM_PREFIX)
+
+
+def can_create_product(plan: Plan, index: int) -> "new_product.ProductDraft | None":
+    """第 index 行（从 0 数）的产品能不能「新建」：能就交回那一份草稿。"""
+    draft = plan.product_drafts.get(match.norm(plan.lines[index]["product"]))
+    return draft if draft is not None and not draft.problems and draft.layers else None
+
+
+def choose_new_product(plan: Plan, index: int) -> bool:
+    """人给第 index 行（从 0 数）点了「新建产品」：同名的几行一起先用占位，录的时候在 ERP 里照草稿建好再换上。
+    要挂合同、还没定挂哪一张、明细都有产品和单价了：新建一张（新产品不在任何一张现成合同里）。"""
+    draft = can_create_product(plan, index)
+    if draft is None:
+        return False
+    name = plan.lines[index]["product"]
+    for line in plan.lines:
+        if match.norm(line["product"]) == match.norm(name):
+            line["item"], line["candidates"] = new_product_item(draft), []
+    refresh_contract(plan)
+    if plan.contract_required and plan.contract_mode == "" and plan.lines \
+            and all(ln["item"] is not None and ln["price"] is not None for ln in plan.lines):
+        choose_contract(plan, None)
+    return True
 
 
 def choose_fee(plan: Plan, index: int, target: str) -> None:
@@ -358,11 +425,15 @@ def refresh_contract(plan: Plan) -> None:
 
 # ---- 表头 ----
 def model_fields(js: str) -> dict:
-    """从 ERP 前端模型脚本读出 {字段: 缺省值}（calculate 字段不要）。读不出回 {}。"""
-    try:
-        part = js[js.index("fields"):js.index("proxy")]
-    except ValueError:
+    """从 ERP 前端模型脚本读出 {字段: 缺省值}（calculate 字段不要）。读不出回 {}。
+    没有 proxy 的模型（产品的层 BaseItemDtl）读到 identityField 为止。"""
+    start = js.find("fields")
+    end = js.find("proxy", start) if start >= 0 else -1
+    if end < 0 and start >= 0:
+        end = js.find("identityField", start)
+    if start < 0 or end < 0:
         return {}
+    part = js[start:end]
     out: dict = {}
     for block in _FIELD_SPLIT.split(part):
         name = _NAME.search(block)
@@ -478,6 +549,7 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
 
     _ensure_customer(session, plan, state, keep, say, should_stop)
     _ensure_project(session, plan, state, keep, say, should_stop)
+    _ensure_products(session, plan, state, keep, say, should_stop)
     _ensure_contract(session, plan, state, keep, say, should_stop)
     if head is not None and plan.contract is not None and _s(head.get("TransNo")) not in ("", plan.contract.djno):
         raise ErpError(f"ERP 里的 {state['djno']} 已经挂着销售合同 {head.get('TransNo')}，没有改挂。", code="refused")
@@ -565,6 +637,7 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "contract_new": bool(state.get("contract_new")),
             "project_new": _s(state.get("project_new")),
             "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
+            "products_new": list(state.get("products_new") or []),
             "routes": dict(state.get("routes") or {})}
 
 
@@ -597,6 +670,33 @@ def _ensure_project(session, plan: Plan, state: dict, keep, say, should_stop) ->
     plan.project = project
     if created:
         keep(project_new=project.get("ProjectName") or plan.new_project)
+
+
+def _ensure_products(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
+    """人点了「新建产品」的，建合同、建订单之前先在 ERP 里照草稿建好（同名的已经有了就用它），把占位换成 ERP 给的产品。
+    建成的名字记账（结果那句话说出来；断了再录时 `create_product` 按名字认出上一次建的那一个，不另建）。"""
+    swap: dict = {}
+    for line in plan.lines:
+        item = line["item"]
+        if not is_new_item(item) or item["ItemID"] in swap:
+            continue
+        draft = plan.product_drafts.get(match.norm(line["product"]))
+        if draft is None:
+            raise ErpError(f"产品「{line['product']}」要新建，但没有拼好的草稿，订单没有录。", code="plan")
+        _check_stop(should_stop)
+        say(f"正在 ERP 里新建产品「{draft.form.get('itemname') or draft.name}」")
+        real, created = new_product.create_product(session, draft, memo=NEW_PRODUCT_MEMO)
+        swap[item["ItemID"]] = {k: real.get(k) for k in catalog.PRODUCT_KEYS}
+        if created:
+            keep(products_new=[*(state.get("products_new") or []), real.get("ItemName") or draft.name])
+    if not swap:
+        return
+    for line in plan.lines:
+        if is_new_item(line["item"]) and line["item"]["ItemID"] in swap:
+            line["item"] = swap[line["item"]["ItemID"]]
+    for row in plan.new_contract:
+        if is_new_item(row.item) and row.item["ItemID"] in swap:
+            row.item = swap[row.item["ItemID"]]
 
 
 def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
@@ -674,6 +774,8 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
                            result["customer_new_name"] or plan.draft["customer"])
     if result.get("project_new"):
         said += f"，新建了项目「{result['project_new']}」"
+    if result.get("products_new"):
+        said += "，新建了产品" + "、".join(f"「{n}」" for n in result["products_new"])
     if result["contract"]:
         said += f"，{'新建并' if result['contract_new'] else ''}挂上销售合同 {result['contract']}"
     said += "。"

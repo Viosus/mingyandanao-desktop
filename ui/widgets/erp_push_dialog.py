@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets import erp_text as _et
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.tips import item_data_tip
 
 
 def _item(text: str, *, editable: bool = False) -> QTableWidgetItem:
@@ -288,7 +289,7 @@ class ErpPushDialog(QDialog):
         self._new.resizeColumnsToContents()
 
     def _fill_lines(self) -> None:
-        from bll.erp_api import sales_contract
+        from bll.erp_api import match, order_push, sales_contract
 
         plan = self._plan
         self._lines.setRowCount(len(plan.lines))
@@ -298,14 +299,22 @@ class ErpPushDialog(QDialog):
                      _et.num(line["qty"]), _et.num(line["price"]), "")
             for c, text in enumerate(cells):
                 self._lines.setItem(r, c, _item(text))
-            if line["item"] is not None:
+            fresh = order_push.can_create_product(plan, r) if line["item"] is None else None
+            if order_push.is_new_item(line["item"]):
+                cell = _item(_et.new_product(line["item"].get("ItemName", "")))
+                draft = plan.product_drafts.get(match.norm(line["product"]))
+                item_data_tip(cell, draft.summary() if draft is not None else "")
+                self._lines.setItem(r, 2, cell)
+            elif line["item"] is not None:
                 self._lines.setItem(r, 2, _item(line["item"].get("ItemName", "")))
-            elif line["candidates"]:
+            elif line["candidates"] or fresh is not None:
                 box = QComboBox()
                 box.setObjectName("erpPushProductPick")
                 box.setAccessibleName(_et.LINE_COLUMNS[2])
                 for cand in line["candidates"]:
                     box.addItem(str(cand.get("ItemName")), cand)
+                if fresh is not None:
+                    box.addItem(_et.new_product(fresh.form.get("itemname") or line["product"]), {_et.NEW_PRODUCT_KEY: r})
                 box.setCurrentIndex(-1)
                 box.activated.connect(lambda i, row=r, b=box: self._on_product(row, b.itemData(i)))
                 put_cell_widget(self._lines, r, 2, box)
@@ -449,7 +458,10 @@ class ErpPushDialog(QDialog):
 
         if not item:
             return
-        self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
+        if isinstance(item, dict) and _et.NEW_PRODUCT_KEY in item:
+            order_push.choose_new_product(self._plan, row)
+        else:
+            self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
         self._fill()
 
     def _on_fee(self, row: int, target) -> None:
