@@ -1184,6 +1184,45 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             flow = self._erp_flow = ErpPushFlow(self, self._hint.setText)
         return flow
 
+    def erp_push_order(self, oid: int, file_id=None) -> str:
+        """明言AI「录进 ERP」（2026-11-18）：点名了一份文件就录它；没点名用这一单存着的待录入单；
+        都没有用它唯一的一份已制合同。读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。"""
+        if not self._erp_push_usable():
+            return "没有录进 ERP：本厂资料里没有 ERP 地址，或这个岗位用不了录入 ERP"
+        if file_id not in (None, "") and not isinstance(file_id, bool):
+            try:
+                fid = int(file_id)
+            except (TypeError, ValueError):
+                return f"没有录进 ERP：文件编号「{file_id}」不是一个数"
+            row = next((r for r in list(self._final_files) + list(self._files) if _as_id(r.get("id")) == fid),
+                       {"id": fid, "file_name": f"#{fid}"})
+            said = self._erp_push_final([row])
+            return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录"
+        from bll import erp_entry
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return f"没有录进 ERP：{errtext.said(exc)}"
+        try:
+            saved = erp_entry.load(conn, oid)
+        finally:
+            conn.close()
+        if saved and saved.get("status") == "done":
+            return f"这一单已经录进 ERP 了（{saved.get('order_no') or ''}），没有再录"
+        if saved and saved.get("items"):
+            self.erp_flow().start(oid, saved)
+            return "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是这一单存着的待录入单）"
+        finals = [r for r in self._final_files if _as_id(r.get("id")) is not None]
+        if len(finals) == 1:
+            said = self._erp_push_final(finals)
+            return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是这一单的已制合同）"
+        if finals:
+            ids = "、".join(f"#{r.get('id')}" for r in finals)
+            return f"没有录进 ERP：这一单有 {len(finals)} 份已制合同（{ids}），没点名录哪一份"
+        return "没有录进 ERP：这一单没有待录入单，也没有已制合同"
+
     def _erp_push_final(self, rows: list[dict]) -> str:
         """「已制合同」右键「录进 ERP…」：员工开好的那份合同取回本机、在后台读成待录入单（`bll/erp_api/from_contract`），
         交给 `ErpPushFlow`。录进的是这个文件夹那一单（不在文件夹里就没有当前单、不起）。"""
@@ -5959,6 +5998,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 said.append("正在新建订单文件夹")
             else:
                 said.append("没有新建订单文件夹：离屏模式不弹对话框")
+        elif focus == "erp_push":
+            # 明言AI「录进 ERP」（2026-11-18）：进了那一单的文件夹才弹窗，没进成不录到别的单上
+            if order_missing or order_id is None or self._folder_key != order_id:
+                said.append("没有录进 ERP：点名的那一单没打开")
+            else:
+                said.append(self.erp_push_order(order_id, params.get("file_id")))
         elif focus == "customer":
             said.append(self.customer_profile_dialog())
         elif focus == "scope":

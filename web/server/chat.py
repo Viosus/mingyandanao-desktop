@@ -244,6 +244,10 @@ class Relay:
     def _navigate(self, payload: dict) -> None:
         from activity.ui_actions import PAGE_TITLES, resolve
 
+        if str(payload.get("action") or "") == "erp_push":
+            # 录进 ERP（2026-11-18）只有电脑版：员工自己的 ERP 口令只存在本人电脑上
+            self.nav_result = "网页版还没有「录进 ERP」，要在电脑版上录"
+            return
         page, params, problem = resolve(str(payload.get("action") or ""), payload.get("arguments") or {})
         if problem:
             self.nav_result = problem

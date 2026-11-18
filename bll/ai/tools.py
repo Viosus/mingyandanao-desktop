@@ -1903,6 +1903,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"},
                  "keyword": {"type": "string", "description": "订单号（JX 开头）/客户名/项目名"}}),
              _ui_only, True, surface="ui", ui_action="open_order"),
+    # 录进 ERP（2026-11-18，`bll/erp_api`）：只替人打开资源页那一单的「录进 ERP」那一窗——客户、产品、销售合同、审核到哪一级
+    # 都在窗里给人看、给人挑，人点了「录进 ERP」才录，所以这里不弹确认卡（窗就是那一道确认）。网页版没有（ERP 口令只在本人电脑上）
+    ToolSpec("erp_push",
+             "把某一单录进公司的 ERP（不用人打开 ERP）：打开资源页这一单的「录进 ERP」那一窗，客户、产品、销售合同、"
+             "审核到哪一级都在窗里给用户看、给用户挑，用户点了才录、录完审核。要哪一份单据由 file_id 点名（已制合同、"
+             "转出来的合同，order_files 列得出编号）；不给就用这一单存着的待录入单，没有待录入单时用它唯一的一份已制合同。"
+             "**打开窗不写任何数据**，ERP 那边也没动",
+             _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"},
+                 "file_id": {"type": "integer", "description": "要录的那份合同的文件编号（可不给）"}}, ["order_id"]),
+             _ui_only, True, surface="ui", ui_action="erp_push"),
     ToolSpec("open_form",
              "在会话里打开一张可填写的表单（目前只有 contract 加工承揽合同）。"
              "表单会按库里的订单与报价预填，带不出来的字段留空并说明原因，用户填完"
@@ -2303,7 +2313,7 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
                "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论",
                ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
-                "order_export_readiness", "open_order", "open_form",
+                "order_export_readiness", "open_order", "open_form", "erp_push",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
     "pricing": ("报价与价目表",
                 "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）",

@@ -314,3 +314,45 @@ def test_pushing_a_contract_draft_reads_it_like_a_finished_contract(fake, tmp_pa
     finally:
         page.close()
         page.deleteLater()
+
+
+# ---------------------------------------------------------------- 明言AI「录进 ERP」
+
+def test_the_ai_action_opens_the_push_window_for_that_order(fake, tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity import ui_actions
+    from activity.orders_activity import OrdersActivity
+    from bll.ai import tool_names, tools
+
+    assert ui_actions.resolve("erp_push", {"order_id": "x"})[2]                    # 编号不是数：照实说
+    page_key, params, problem = ui_actions.resolve("erp_push", {"order_id": 5, "file_id": 9})
+    assert (page_key, params, problem) == ("orders", {"order_id": 5, "focus": "erp_push", "file_id": 9}, "")
+    spec = tools.TOOLS["erp_push"]
+    assert spec.surface == "ui" and spec.readonly and tool_names.TOOL_NAME_ZH["erp_push"] == "录进 ERP"
+    oid = _order()
+    conn = db.connect()
+    try:
+        erp_entry.save(conn, oid, erp_entry.draft_from_form(DATA, layout_key="contract"))
+    finally:
+        conn.close()
+    page = OrdersActivity()
+    try:
+        page._exec_dialogs = False                                                # noqa: SLF001
+        said = page.apply_params({"order_id": oid, "focus": "erp_push"})
+        assert "正在读 ERP" in said and "待录入单" in said
+        plan = page.erp_flow().last_dialog.plan()
+        assert plan.customer["CTNo"] == "01169" and len(plan.lines) == 2
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_the_web_chat_says_it_cannot_push_to_erp():
+    from web.server.chat import Relay
+
+    holder = Relay.__new__(Relay)
+    holder.nav_result = ""
+    Relay._navigate(holder, {"action": "erp_push", "arguments": {"order_id": 1}})
+    assert holder.nav_result == "网页版还没有「录进 ERP」，要在电脑版上录"

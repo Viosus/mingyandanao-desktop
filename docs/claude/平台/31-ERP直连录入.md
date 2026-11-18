@@ -81,6 +81,7 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 | `activity/erp_push_flow.py` | 界面上那一串（两处入口共用）：`ErpPushFlow.start(订单, 待录入单)` → 后台 `make_plan` → 窗 → `go` 存待录入单、后台录、审 → 有提醒 `_ask_approve` 问「照样审核」→ `approve_go` |
 | `activity/format_activity.py` | 「转出来的文件」右键：本厂资料有 ERP 地址时是「录进 ERP…」（`_erp_push_for` 收成待录入单交给 `erp_flow()`），没有才是老的「录入 ERP…」（存待录入单给扩展） |
 | `activity/orders_activity.py` + `bll/erp_api/from_contract.py` | 资源页文件夹「已制合同」右键「录进 ERP…」（一次一份）：后台取回员工开好的那份合同、`draft_from_file` 读成待录入单（读法借 `contract_diff.read_contract`，编号下面一行的半径不进编号）、交给 `erp_flow()`，录进这个文件夹那一单 |
+| `bll/ai/tools.py` `erp_push` + `activity/ui_actions.py` + `OrdersActivity.erp_push_order` | 明言AI：说「把这一单录进 ERP」，工具（界面动作、不弹确认卡——那一窗就是确认）进那一单的文件夹、弹同一扇「录进 ERP」窗；给了 file_id 录那一份，不给用这一单存着的待录入单，没有就用它唯一的一份已制合同，几份分不开、录过了、没有可录的照实回给模型；网页版回「要在电脑版上录」 |
 | `activity/settings_activity.py` | 「账号」那一组下面「ERP 账号 / ERP 密码 / 保存 ERP 账号 / 删掉 ERP 账号」（先在后台登一次，账号口令不对不存；ERP 连不上照样存、说一句），信息行里多一行「ERP 账号」 |
 
 `bll/erp_entry.py` 多了 `load` / `set_erp_state`（JX 号一拿到就记进 `erp_state`，状态记成 filled——插件把认不出的状态当 pending 摆，所以不新造状态）/
@@ -97,8 +98,8 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 
 ## 五、还没做的（分期）
 
-- 第 3 期明言AI 那个入口（「已制合同」与审单详情「合同草稿」那一行的「录进 ERP」11-18 接上了：草稿就是一份渲染好的加工承揽合同，
-  照已制合同那样读成待录入单；原件变了的草稿不录）；第 4 期在 ERP 里新建产品 / 客户 / 项目（窗里候选都不对时）；
+- 三处入口 11-18 都接上了（整理页、「已制合同」与审单详情「合同草稿」那一行、明言AI 的 `erp_push`；草稿就是一份渲染好的加工承揽合同，
+  照已制合同那样读成待录入单；原件变了的草稿不录）。第 4 期在 ERP 里新建产品 / 客户 / 项目（窗里候选都不对时）；
   第 5 期附加计费 `/SellOrder/AddFJFee`、扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
 - 工艺路线：ERP 每行明细的工艺照产品缺省（`Wips`），合同加工要求里的打孔、开夹没对进 ERP 的工艺。
 - 一次真单还没录过：要员工在场，挑一张真合同录、营运在 ERP 里核。

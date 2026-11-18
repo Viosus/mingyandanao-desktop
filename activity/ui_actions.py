@@ -110,6 +110,22 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
             return ("", {}, "没给要找的订单编号、订单号或客户名，无法定位")
         return ("orders", {"focus": "row", "keyword": keyword}, "")
 
+    if action == "erp_push":
+        # 录进 ERP（2026-11-18）：进那一单的文件夹、弹「录进 ERP」那一窗（人点了才录）
+        raw_id = args.get("order_id")
+        try:
+            oid = int(raw_id)
+        except (TypeError, ValueError):
+            return ("", {}, f"订单编号「{raw_id if raw_id not in (None, '') else '未提供'}」不是一个数")
+        params = {"order_id": oid, "focus": "erp_push"}
+        raw_file = args.get("file_id")
+        if raw_file not in (None, "") and not isinstance(raw_file, bool):
+            try:
+                params["file_id"] = int(raw_file)
+            except (TypeError, ValueError):
+                return ("", {}, f"文件编号「{raw_file}」不是一个数")
+        return ("orders", params, "")
+
     if action == "open_form":
         form = str(args.get("form") or "contract").strip()
         if form not in KNOWN_FORMS:

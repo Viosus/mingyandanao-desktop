@@ -25,6 +25,7 @@ TOOL_NAME_ZH = {
     "memory_list": "查看用户记忆", "memory_save": "记进用户记忆", "memory_forget": "删掉记忆",
     "show_check_errors": "带你看核对问题",
     "open_order": "定位订单",
+    "erp_push": "录进 ERP",
     "open_form": "打开表单",
     "focus_dict": "定位词典",
     "db_stats": "统计库存量", "query_task_sheets": "查任务单",
