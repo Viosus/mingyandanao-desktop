@@ -604,6 +604,31 @@ def erp_entry_case(fmt):
     return label, run
 
 
+def erp_push_case(fmt):
+    """整理页「录进 ERP…」那一窗（2026-11-18，`ui/widgets/erp_push_dialog.py`，QDialog，真 exec 得到）。
+    喂一份静态的 Plan（不连 ERP：客户对上、一行产品没对上摆候选、合同户新建一张销售合同），关掉按取消算。
+    返回 (说明, 可调对象)。"""
+    label = "整理页 录进 ERP（挑选窗）"
+
+    def run() -> None:
+        from bll.erp_api import order_push, sales_contract
+        from bll.erp_api.settings import order_settings
+        from ui.widgets.erp_push_dialog import ErpPushDialog
+
+        lines = [{"glass_no": "B-1", "product": "6mm钢化", "item": None,
+                  "candidates": [{"ItemID": 1, "ItemName": "6mm白玻钢化"}], "width": 1200, "height": 2400, "qty": 2,
+                  "price": 100, "area": None, "amount": None},
+                 {"glass_no": "B-2", "product": "8mm钢化", "item": {"ItemID": 2, "ItemName": "8mm白玻钢化"},
+                  "candidates": [], "width": 600, "height": 900, "qty": 1, "price": 150, "area": None, "amount": None}]
+        plan = order_push.Plan(draft={}, settings=order_settings({"erp": {}}),
+                               customer={"CTNo": "1", "CTName": "示例客户", "IsHT": "T"}, lines=lines,
+                               delivery_date="2026-11-25", contract_required=True, contract_mode="new")
+        plan.new_contract = sales_contract.new_lines(lines)
+        ErpPushDialog(plan, parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -1029,6 +1054,8 @@ def main() -> int:
         cases.append(compare_window_case(fmt, sandbox))
         # 「录入 ERP…」存成待录入单之前的确认窗（2026-10-24 加，ConfirmDialog）。见 `erp_entry_case`
         cases.append(erp_entry_case(fmt))
+        # 「录进 ERP…」那一窗（2026-11-18，ErpPushDialog）。见 `erp_push_case`
+        cases.append(erp_push_case(fmt))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

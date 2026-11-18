@@ -145,6 +145,24 @@ erp:
   by_category: {}
   # ERP 产品 / 客户清单在本机缓存几个小时
   catalog_hours: 24
+  # 销售合同（LKD「加工销售合同」，S 号）：订单录进 ERP 时挂到这个客户的哪一张，没有合适的就按合同价档新建一张。
+  # 新单号前缀；空着 = 不新建（只挂已有的）
+  contract_prefix: ""
+  # LKD 里「加工销售合同」的菜单编号
+  contract_menu_code: "2500"
+  # 订单都要挂销售合同（false = 只有 ERP 客户档案上标了合同户的要挂，ERP 自己也这么拦）
+  contract_required: false
+  # 挑已有合同时看多少天内的、看最新的几张的明细
+  contract_days: 365
+  contract_scan: 10
+  # 新合同表头的缺省值：键是 ERP 销售合同表头的字段名（DJType 合同类型 / OursNo / OursName / IsQrcode …）
+  contract_defaults: {}
+  # 审核销售合同按哪一项（空着 = 只有一项时就是它）
+  contract_approve_item: ""
+  # 审核订单按哪一项：「按流程审批」一级一级走；写「免批」才跳过流程
+  approve_item: "按流程审批"
+  # 缺省审到哪一级：F 不审 / 1 / 2 / 3 / T 生效（录进 ERP 那一窗里可以改）
+  approve_until: "T"
 
 # AI 收件箱（2026-10-04）
 inbox:

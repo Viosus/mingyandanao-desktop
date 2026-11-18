@@ -187,5 +187,7 @@ def test_there_is_exactly_one_login_entry_point():
             text = path.read_text(encoding="utf-8")
             for name in dead:
                 assert name not in text, f"{path.name} 又接上了单份取配置的老路：{name}"
-            # 密码输入框只该有一个（账号面板那个）
-            assert text.count("EchoMode.Password") <= 1, f"{path.name} 里有不止一个密码框"
+            # 密码输入框只该有一个（账号面板那个）。设置页「ERP 账号」那一格（2026-11-18，`_erp_pass`）是员工自己的
+            # ERP 口令、只存本机给「录进 ERP」用，不取公司配置，不算第二条登录的路，点名放过
+            boxes = [ln for ln in text.splitlines() if "EchoMode.Password" in ln and "_erp_pass" not in ln]
+            assert len(boxes) <= 1, f"{path.name} 里有不止一个密码框"

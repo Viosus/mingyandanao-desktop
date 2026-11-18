@@ -20,6 +20,15 @@
       by_category:                    # 按 ERP 客户档案的分类（FCat：玻璃公司 / 幕墙公司 / 散户）改的那几格，压过 order_defaults
         散户: {Needinv: 0}
       catalog_hours: 24               # ERP 产品 / 客户清单在本机缓存几个小时
+      contract_prefix: "S"            # 销售合同（sales_contract.py）：新单号前缀；空着 = 不新建（只挂已有的）
+      contract_menu_code: "2500"      #   LKD 里「加工销售合同」的菜单编号
+      contract_required: true         #   订单都要挂销售合同（不写 = 只有合同户要挂，ERP 自己也这么拦）
+      contract_days: 365              #   挑已有合同时看多少天内的；contract_scan：看最新的几张的明细
+      contract_defaults:              #   新合同表头的缺省值（DJType 合同类型 / OursNo / OursName / IsQrcode …）
+        DJType: "内销"
+      contract_approve_item: ""       #   审核销售合同按哪一项（空着 = 只有一项时就是它）
+      approve_item: "按流程审批"       # 审核订单按哪一项（approve.py）：缺省「按流程审批」，写「免批」才跳过流程
+      approve_until: "2"              # 缺省审到哪一级（F 不审 / 1 / 2 / 3 / T 生效）；录单窗里可以改
 
 表头里几格不由配置给（2026-11-18 拿锦绣前程 35 张真单对过）：**统计分类**（StatisticsType）取 ERP 客户档案上的分类
 （33 / 35 一样）；**业务员**（BizOpName）先取单据上的「业务经理」，没写取 ERP 客户档案上记的业务员，都没有就不录——
@@ -38,7 +47,21 @@ DEFAULTS: dict = {
     "pack_type_other": "",
     "by_category": {},
     "catalog_hours": 24,
+    # 销售合同（2026-11-18，sales_contract.py）
+    "contract_menu_code": "2500",
+    "contract_prefix": "",
+    "contract_required": False,
+    "contract_days": 365,
+    "contract_scan": 10,
+    "contract_defaults": {},
+    "contract_approve_item": "",
+    # 审核（approve.py）
+    "approve_item": "按流程审批",
+    "approve_until": "T",
 }
+
+#: 「审核到」那一格能填的：不审 F、第几级、生效 T
+APPROVE_LEVELS = ("F", "1", "2", "3", "T")
 
 NO_DEFAULTS = "本厂资料里没有配 ERP 新单的缺省值（erp.order_defaults），没有录。"
 
@@ -52,11 +75,12 @@ def order_settings(prof: dict | None = None) -> dict:
     section = (prof or {}).get("erp")
     section = section if isinstance(section, dict) else {}
     out = dict(DEFAULTS)
-    for key in ("menu_code", "order_prefix", "requirements_join", "pack_type_other"):
+    for key in ("menu_code", "order_prefix", "requirements_join", "pack_type_other", "contract_menu_code",
+                "contract_prefix", "contract_approve_item", "approve_item", "approve_until"):
         value = section.get(key)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             out[key] = str(value).strip() if key != "requirements_join" else str(value)
-    for key in ("order_defaults", "delivery_fh", "pack_types"):
+    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults"):
         value = section.get(key)
         if isinstance(value, dict):
             out[key] = {str(k): v for k, v in value.items() if not isinstance(v, (dict, list))}
@@ -64,6 +88,14 @@ def order_settings(prof: dict | None = None) -> dict:
     if isinstance(by_cat, dict):
         out["by_category"] = {str(cat): {str(k): v for k, v in fields.items() if not isinstance(v, (dict, list))}
                               for cat, fields in by_cat.items() if isinstance(fields, dict)}
+    if out["approve_until"] not in APPROVE_LEVELS:
+        out["approve_until"] = DEFAULTS["approve_until"]
+    if isinstance(section.get("contract_required"), bool):
+        out["contract_required"] = section["contract_required"]
+    for key, top in (("contract_days", 3650), ("contract_scan", 50)):
+        value = section.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= top:
+            out[key] = value
     hours = section.get("catalog_hours")
     if isinstance(hours, (int, float)) and not isinstance(hours, bool) and 0 < hours <= 24 * 30:
         out["catalog_hours"] = float(hours)

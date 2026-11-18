@@ -603,6 +603,34 @@ class SettingsActivity(PageActivity):
         self._account_hint.setProperty("class", "infoText")
         self._account_hint.setWordWrap(True)
         grid.addWidget(self._account_hint, 91, 0, 1, 2)
+
+        # ERP 账号（2026-11-18，`bll/erp_api/account.py`）：员工自己的 ERP 账号，口令用 Windows DPAPI 加密存在这台电脑；
+        # 本厂资料里没有 ERP 地址时整块不摆（`_refresh_account` 判）
+        from bll.widgets import erp_text
+
+        self._erp_box = QWidget()
+        erp_row = QHBoxLayout(self._erp_box)
+        erp_row.setContentsMargins(0, 0, 0, 0)
+        self._erp_user = QLineEdit()
+        bare_placeholder(self._erp_user, erp_text.ACCOUNT_USER)
+        self._erp_pass = QLineEdit()
+        bare_placeholder(self._erp_pass, erp_text.ACCOUNT_PASS)
+        self._erp_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self._erp_save_btn = QPushButton(erp_text.ACCOUNT_SAVE)
+        set_btn_role(self._erp_save_btn, "outline")
+        self._erp_save_btn.clicked.connect(self._do_erp_save)
+        self._erp_forget_btn = QPushButton(erp_text.ACCOUNT_FORGET)
+        set_btn_role(self._erp_forget_btn, "ghost")
+        self._erp_forget_btn.clicked.connect(self._do_erp_forget)
+        for w in (self._erp_user, self._erp_pass, self._erp_save_btn, self._erp_forget_btn):
+            erp_row.addWidget(w)
+        erp_row.addStretch()
+        grid.addWidget(self._erp_box, 92, 0, 1, 2)
+        self._erp_hint = QLabel("")
+        self._erp_hint.setObjectName("erpAccountHint")         # 存 / 删 ERP 账号的结果（开页空着）
+        self._erp_hint.setProperty("class", "infoText")
+        self._erp_hint.setWordWrap(True)
+        grid.addWidget(self._erp_hint, 93, 0, 1, 2)
         # 「维护权限」那一块 2026-11-01 挪去侧栏「权限管理」（`activity/access_activity.py`，用户「全部权限一页管」）
         return page
 
@@ -611,12 +639,13 @@ class SettingsActivity(PageActivity):
     def _job_buttons(self, key: str) -> list:
         """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
         所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
-        names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn")}.get(key, ())
+        names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn"),
+                 "erp": ("_erp_save_btn", "_erp_forget_btn")}.get(key, ())
         return [b for b in (getattr(self, n, None) for n in names) if b is not None]
 
     def _sync_job_buttons(self) -> None:
         """按「哪件活在跑」摆每颗键的灰亮。"""
-        for key in ("auth",):
+        for key in ("auth", "erp"):
             idle = key not in self._jobs
             for btn in self._job_buttons(key):
                 try:
@@ -681,12 +710,97 @@ class SettingsActivity(PageActivity):
 
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
+        self._refresh_erp_account()
         # 侧栏的身份也一起刷：登录/登出之后不该要人重启才看得到（走 `_shell`：设置页可能开在单独窗口里）
         refresh = self._shell("refresh_identity")
         if refresh is not None:
             refresh()
         # 底栏那句连库状态**不在这里刷**（2026-10-04 W12）：这里每次进门都走，而刷底栏要连一次库
         # （云库上新建一条连接 0.6～0.75 秒）。它只在登录 / 登出 / 刷新配置做完之后刷（`_refresh_footer`）
+
+    @staticmethod
+    def _erp_host() -> str:
+        """本厂资料里 ERP 地址的主机；没配、地址不对回空串（ERP 那一块不摆）。"""
+        from urllib.parse import urlsplit
+
+        from bll.erp_api.session import ErpError, origin_of
+        from bll.erp_web import configured_url
+
+        url = configured_url()
+        if not url:
+            return ""
+        try:
+            return urlsplit(origin_of(url)).hostname or ""
+        except ErpError:
+            return ""
+
+    def _refresh_erp_account(self) -> None:
+        box = getattr(self, "_erp_box", None)
+        if box is None:
+            return
+        host = self._erp_host()
+        box.setVisible(bool(host))
+        self._erp_hint.setVisible(bool(host))
+        if host and not self._erp_user.text().strip():
+            from bll.erp_api import account as erp_account
+
+            self._erp_user.setText(erp_account.saved(host))
+
+    def _do_erp_save(self) -> str:
+        """存 ERP 账号：先在后台登一次 ERP（账号口令不对就不存）；ERP 这会儿连不上照样存、说一句。"""
+        from bll.erp_api import account as erp_account
+        from bll.erp_api.session import ErpError, ErpSession
+        from bll.erp_web import configured_url
+        from bll.widgets import erp_text
+
+        host, user, password = self._erp_host(), self._erp_user.text().strip(), self._erp_pass.text()
+        if not host:
+            self._erp_hint.setText("本厂资料里没有 ERP 地址。")
+            return self._erp_hint.text()
+        if not user or not password:
+            self._erp_hint.setText("ERP 账号和口令都要填。")
+            return self._erp_hint.text()
+        url = configured_url()
+
+        def job():
+            try:
+                with ErpSession(url, user, password) as session:
+                    session.login()
+            except ErpError as exc:
+                return exc.code, exc.said
+            return "ok", ""
+
+        def done(result, failed: bool) -> None:
+            code, why = result if isinstance(result, tuple) else ("", "")
+            if failed or code in ("login", "config", "blocked"):
+                self._erp_hint.setText(f"没存：{why or 'ERP 那一步出错了。'}")
+                return
+            try:
+                erp_account.save(host, user, password)
+            except (OSError, ValueError) as exc:
+                self._erp_hint.setText(f"没存：{errtext.said(exc)}")
+                return
+            self._erp_pass.clear()
+            if code == "ok":
+                self._erp_hint.setText(erp_text.ACCOUNT_SAVED.format(user=user))
+            else:
+                self._erp_hint.setText(erp_text.ACCOUNT_SAVED_UNCHECKED.format(user=user, why=why))
+            _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
+
+        if not self._run_job("erp", job, label="正在登 ERP", writes=False, on_done=done):
+            self._erp_hint.setText("上一次还没做完。")
+        return self._erp_hint.text()
+
+    def _do_erp_forget(self) -> str:
+        from bll.erp_api import account as erp_account
+        from bll.widgets import erp_text
+
+        gone = erp_account.forget()
+        self._erp_user.clear()
+        self._erp_pass.clear()
+        self._erp_hint.setText(erp_text.ACCOUNT_FORGOTTEN if gone else erp_text.ACCOUNT_NONE)
+        _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
+        return self._erp_hint.text()
 
     def _refresh_footer(self) -> None:
         """底栏那句连库状态（2026-09-15）：公司库要登录才连，登录成功那一刻底栏还写着「还没登录过公司账号」，
@@ -801,6 +915,16 @@ class SettingsActivity(PageActivity):
                 shown = sid or mine or "未配置（这台机器还没取回账号配置）"
             rows.append(("所属公司", shown))
             rows.append(("账号服务", str(cfg.get("base_url") or "未配置")))
+        try:
+            # 这台电脑上存的 ERP 账号（2026-11-18，`bll/erp_api/account.py`）：本厂资料里有 ERP 地址才摆这一行
+            from bll.erp_api import account as erp_account
+            from bll.widgets import erp_text
+
+            host = SettingsActivity._erp_host()
+            if host:
+                rows.append((erp_text.ACCOUNT_ROW, erp_account.saved(host) or "未提供"))
+        except Exception:  # noqa: BLE001 - 判不出来就不摆这一行
+            pass
         # 原先这里还有一行「下车间视图：提料分单等下车间单据一律不含价格……」——那是口径说明，
         # 不是这台机器、这个账号的状态，2026-09-28 铁律 12 删了（口径本身留在 CLAUDE.md「数据口径」）
         # 「单机模式 · 全功能可用」这句在 2026-09-12 加了登录闸门之后就不再全对了：

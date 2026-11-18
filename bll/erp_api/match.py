@@ -2,7 +2,7 @@
 
 判据只在这里，**确定性、不猜**（铁律 1 / 3）：
 - **产品**：名称归一（NFKC 全半角、大小写、去空白、`L0W` 写成 `low`）之后**逐字相等、恰好一个**才算对上；没有或几个 = 摆候选
-  （按「+」拆成层、按相同层数排最像的几条），交给人挑。ERP 产品名的写法与我们转出的产品名称同一套（「12mm超白双银Low-e钢化+
+  （按「+」拆成层、按相同层数排最像的几条；一层都对不上时按字面相近排，2026-11-18），交给人挑。ERP 产品名的写法与我们转出的产品名称同一套（「12mm超白双银Low-e钢化+
   12Ar(结)+…」），差的多是大小写与括号全半角，归一之后多数对得上。
 - **客户**：先认合同上带的 ERP 客户编号（本机客户资料 `customers.customer_no`，插件从 ERP 同步来的）；再按名称——ERP 档案的
   全称或简称归一后逐字相等、恰好一家才算；否则摆候选（名称互相包含的）。
@@ -86,7 +86,23 @@ def match_product(name: str, catalog: list[dict], *, conn=None, limit: int = 8) 
         return {"item": None, "candidates": exact[:limit], "how": ""}
     layers = _layers(name)
     scored = sorted(((_score(layers, _layers(p.get("ItemName"))), p) for p in catalog), key=lambda x: -x[0])
-    return {"item": None, "candidates": [p for s, p in scored[:limit] if s > 0], "how": ""}
+    found = [p for s, p in scored[:limit] if s > 0]
+    if not found:                       # 层一层都对不上（多一个字、括号写法不同）：按字相近排几条给人挑
+        found = _near(want, catalog, limit)
+    return {"item": None, "candidates": found, "how": ""}
+
+
+def _near(want: str, catalog: list[dict], limit: int, floor: float = 0.6) -> list[dict]:
+    """归一之后字面相近（difflib 的相似度不低于 `floor`）的几条，最像的在前。只当候选，从不当「对上了」。"""
+    from difflib import SequenceMatcher
+
+    scored = []
+    for p in catalog:
+        ratio = SequenceMatcher(None, want, norm(p.get("ItemName"))).ratio()
+        if ratio >= floor:
+            scored.append((ratio, p))
+    scored.sort(key=lambda x: -x[0])
+    return [p for _r, p in scored[:limit]]
 
 
 def match_customer(name: str, customer_no: str, catalog: list[dict], *, conn=None, limit: int = 8) -> dict:

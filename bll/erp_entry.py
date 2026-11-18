@@ -180,6 +180,11 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "") ->
     before, _when = load_draft(conn, FORM_KEY, order_id=oid)
     payload = dict(draft or {})
     payload["status"] = "pending"
+    # 上一次直连 ERP 录到一半（拿到了 JX 号、也许建了销售合同）：号照留、状态照旧是「正在录」——
+    # 不然再存一次就把号丢了，再录就是 ERP 里两张单（2026-11-18）
+    if isinstance(before, dict) and before.get("status") == "filled" and isinstance(before.get("erp_state"), dict):
+        payload["erp_state"] = dict(before["erp_state"])
+        payload["status"] = "filled"
     payload["saved_by"] = _actor()
     payload["saved_at"] = clock.now_str()
     for key in ("order_no", "done_by", "done_at", "filled_by", "filled_at", "entering_by", "entering_at", "erp"):

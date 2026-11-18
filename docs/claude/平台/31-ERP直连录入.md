@@ -31,7 +31,8 @@ ERP 是 LKD 的 ASP.NET + ExtJS 5（前端应用命名空间 `XZ`，`/App/app.js
 | 逐格 | POST `/SellOrder/QuickEditLine` {djno, column, val, fid: 明细 ID, preventDJCalc, isBillChange: 0, acad/ucad/drawingThumbnail/base64dxf 空} | 楼层编号 `Item`、单价 `Price`；回 `info` 是这一行重算后的样子。中间几格 `preventDJCalc=1`，最后一格 0 让 ERP 重算整单 |
 | 回读 | GET `/SellOrder/List?DJNo=`、`/SellOrder/Line?djno=` | 表头 SumNum / SumMJ / ZJSMJ / ZTaxAmt 是 ERP 算的 |
 | 删 | POST `/SellOrder/DelLine` {djno, ids}；POST `/SellOrder/Delete`（整条记录 JSON） | 自己建的、没审核的单删得掉 |
-| 审核（第 2 期，没试） | `/SellOrder/SizeQR` → `/SellOrder/SopWipPass`（工艺确认，普通订单不过它不许审）→ `/SellOrder/AccountsCheck`、`/SellOrder/JudgeSoRepeat`、单价为 0 → `/BillOperate/SHItem` → `/BillOperate/BillPass` | |
+| 审核（11-18 测试单上走过、再反审回去） | 先查 `/SellOrder/JudgeSoRepeat` {DJNo: 单号 + "`SizeTGYz"} → 尺寸确认 `/SellOrder/SizeQR` {djno, placed: T} → 查 `/BaseItem/VerifyWipSort` {Wips: 单号, Xtype: SopWipPass} → 工艺确认 `/SellOrder/SopWipPass` {djno, type: pass} → 查账款 `/SellOrder/AccountsCheck` {DJNo, DJType: 2502} → `/BillOperate/SHItem` {menucode: 2502, djno} 给出能按的审核项 → `/BillOperate/BillPass` {djno, placed, …那一项原样} | 检查回 `msg` / `message` 是拦、`error` 是提醒；「按流程审批」一级一级走（F → 1 → 2 → T，内部试制一级到 T）；反审 = BillPass 用「反审」那一项，退到制单时 ERP 自己把工艺 / 尺寸确认也退回 |
+| 销售合同（11-18 建过一张测试合同、挂测试单、全删掉） | 取号 `/CodeFormat/MaxCode` {code: 2500, FPrefix: S} → 表头 `/SaleSoCtrl/Edit`（`XZ.model.SaleSoCtrl` 整条 JSON）→ 明细 `/SaleSoCtrl/AddDtl` {djno, Needinv, CTNo} 加空行 → `/SaleSoCtrl/EditDtl` 整条 JSON（`EditField`）→ 审核 SHItem 菜单 2500（只有「免批」）+ BillPass；候选 `/SellOrder/SaleSoTurn?xtype=1`（只列审过的、CTName 按包含筛），明细 `xtype=2&djno=`；挂 `/SellOrder/SaleSoTurnAdd` {DJNo: S 号, Lids: 合同行, Ids: 订单明细, xtype: loadsale, SoNo: JX 号}；删 DeleteDtl + Delete | 审核要每行有「核定提成点」（Commission1）和「返利平方单价」（FLPrice）；xtype=add 是按合同行往订单**新加**空尺寸的行，我们用 loadsale 挂已录好的明细（带上 TransNo / TransID、合同价进 PFPrice、我们的单价不动） |
 | 产品 / 客户 / 项目 | `/BaseItemKind/List?Placed=T`、`/BaseItem/List?kind=<顶层>&often=-1&Placed=T`；`/Customer/List`（按 CTNo 查得到，按名称查不到，不带条件回全部 1889 家）；`/Project/List?ctno=` | 新建是 `/BaseItem/Add`（分层构造器）、`/Customer/Add`、`/Project/Add`（第 4 期） |
 
 **三个差点用错的**：① 明细 `ItemID` 是产品表的 **`ItemID`**，不是 `FID`（两个数都在产品表里，6mm白玻 FID 196 / ItemID 186）；
@@ -49,7 +50,19 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 送货地址 DlyAddr 取包装那一行「送至…」；包装方式照包装那一行逗号前面那一截查 `pack_types`，查不到用 `pack_type_other`；
 运输方式先认合同上勾的提货方式、再认包装那一行逗号后面的说法，都认不出空着（ERP 前端模型缺省「自提」，不让它替人选）。
 **合同户**（客户档案 IsHT = T，1889 家里 85 家，比对组 9 家里 4 家）：ERP 要这一单先关联它的**销售合同**（TransNo = S 号，35 张真单里 31 张有），
-程序还建不了销售合同，`problems()` 拦下说一句——这是下一步最大的一块。
+2026-11-18 晚接上了，见下面「销售合同」。
+
+**销售合同**（`sales_contract.py`）：锦绣前程 35 张真单里 31 张普通订单**全挂了**销售合同（客户是不是合同户都挂），只有内部试制不挂；
+一个客户有很多张（三河兴耀飞两年 70 张，有的一张挂十几张订单）。所以本厂资料 `contract_required: true` 时每一单都挂，否则只有合同户挂。
+怎么挑：候选 = 这个客户 `contract_days` 天内审过的合同（客户编号逐字相等），看最新 `contract_scan` 张的明细；盖得住这一单（每行产品恰好对上一行，
+同产品几行按单价认）、单价也都一样的恰好一张 → 自动挑它；否则每行都有单价 → 缺省「新建一张」（我们这份合同就是新合同，按「ERP 产品 + 单价」
+收成几行，面积 / 金额取合同上印的）；人在窗里可以改挑已有的。新建要人填每行的核定提成点、返利平方单价（合同上没有这两个数，审核要它们；
+合同上写了返利就预填）。挑了已有的：项目跟合同走，业务员先单据上的、再合同上的、再客户档案上的。新建的 S 号一拿到就记进待录入单
+（`erp_state.contract`），断了再录接着用这一张。
+
+**审核**（`approve.py`）：录完、回读对上、写回 JX 之后审到 `approve_until`（本厂资料给缺省，锦绣前程 "2"；窗里「审核到」能改）。
+审核项按 `approve_item`（缺省「按流程审批」，写「免批」才跳过流程）；这个账号不能再往下按了就停（「审到第 1 级，下一级这个账号审不了」）。
+审核前的提醒（单价是 0、明细几格没填、账款余额不足）**不替人决定**：有一条就不审、把 ERP 原话交回，整理页问一句「照样审核 JX…？」，点了才审。
 
 ## 三、代码
 
@@ -60,7 +73,15 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 | `settings.py` | `order_settings()`：`erp:` 段与代码缺省（menu_code 2502、order_prefix、requirements_join `&`、order_defaults、delivery_fh、catalog_hours） |
 | `catalog.py` | 产品、客户整份缓存 `<data_root>/cache/erp/<主机>/`；`customer_by_no`；`projects` |
 | `match.py` | 名称归一（NFKC、大小写、去空白、L0W→low）后逐字相等、恰好一个才算对上；否则候选；人挑过的记 `form_drafts(form_key="erp-map:<种类>:<sha1 前 16>")` |
-| `order_push.py` | `make_plan`（逐格对上、`problems()`）→ `choose_*`（人挑）→ `execute`（取号、查重、表头、明细、逐格、回读核对）→ `push_for_order`（接着上一次的号录、记账、写回 JX） |
+| `order_push.py` | `make_plan`（逐格对上、挑销售合同、`problems()`）→ `choose_*` / `choose_contract` / `choose_contract_line` / `set_new_contract_line`（人挑）→ `execute`（要新建的合同先建好审好 → 取号、查重、表头、明细、逐格、挂合同、回读核对）→ `push_for_order`（接着上一次的号录、记账、写回 JX、审核）；`approve_only`（人点了「照样审核」） |
+| `sales_contract.py` | 候选、一张合同盖不盖得住（`assign` / `evaluate`，纯函数）、新建合同那几行（`new_lines`）、建合同 / 补明细 / 审核（`create` / `fill_lines` / `approve_contract`）、挂（`link`） |
+| `approve.py` | 审核前三道检查（拦的抛、提醒交回）、尺寸确认、工艺确认、按审核项一级一级审到指定那一级 |
+| `bll/widgets/erp_text.py` | 窗与设置页上的字 |
+| `ui/widgets/erp_push_dialog.py` | 「录进 ERP」挑选窗（客户、项目、销售合同、新建合同那几行、明细的 ERP 产品与合同行、审核到）；零业务逻辑 |
+| `activity/erp_push_flow.py` | 界面上那一串（两处入口共用）：`ErpPushFlow.start(订单, 待录入单)` → 后台 `make_plan` → 窗 → `go` 存待录入单、后台录、审 → 有提醒 `_ask_approve` 问「照样审核」→ `approve_go` |
+| `activity/format_activity.py` | 「转出来的文件」右键：本厂资料有 ERP 地址时是「录进 ERP…」（`_erp_push_for` 收成待录入单交给 `erp_flow()`），没有才是老的「录入 ERP…」（存待录入单给扩展） |
+| `activity/orders_activity.py` + `bll/erp_api/from_contract.py` | 资源页文件夹「已制合同」右键「录进 ERP…」（一次一份）：后台取回员工开好的那份合同、`draft_from_file` 读成待录入单（读法借 `contract_diff.read_contract`，编号下面一行的半径不进编号）、交给 `erp_flow()`，录进这个文件夹那一单 |
+| `activity/settings_activity.py` | 「账号」那一组下面「ERP 账号 / ERP 密码 / 保存 ERP 账号 / 删掉 ERP 账号」（先在后台登一次，账号口令不对不存；ERP 连不上照样存、说一句），信息行里多一行「ERP 账号」 |
 
 `bll/erp_entry.py` 多了 `load` / `set_erp_state`（JX 号一拿到就记进 `erp_state`，状态记成 filled——插件把认不出的状态当 pending 摆，所以不新造状态）/
 `mark_done`（`order_ops.fill_order_no` 写回订单号，同插件那条口径）。本厂资料下发校验 `company_provision._erp_problem`。
@@ -76,14 +97,15 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 
 ## 五、还没做的（分期）
 
-- 第 1 期剩下的界面接入：设置页「ERP 账号」、整理页右键「录进 ERP…」+ 挑选窗 `ui/widgets/erp_push_dialog.py`、后台任务与底栏进度、
-  `main._isolate_db_for_selftest` 里断网——2026-11-17 那几份文件别的会话正改着，等它们提交再接（`tests/test_no_dead_code.py` 的 `RESERVED` 里登着这几个入口）。
-- **合同户的销售合同**：ERP「销售合同」那一张（S 号）怎么建还没探；建不了之前合同户一律不录（`problems()`）。
-- 第 2 期审核那一串（先在真 ERP 上用测试单探，审核过的单可能删不掉，要用户点头）。
-- 第 3 期资源页「已制合同」、明言AI 两个入口；第 4 期新建产品 / 客户 / 项目；第 5 期附加计费 `/SellOrder/AddFJFee`、扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
+- `main._isolate_db_for_selftest` 里断网（`erp_api.session.block_network`）——main.py 那家还没提交。
+- 第 3 期审单详情、明言AI 两个入口（「已制合同」11-18 接上了）；第 4 期在 ERP 里新建产品 / 客户 / 项目（窗里候选都不对时）；
+  第 5 期附加计费 `/SellOrder/AddFJFee`、扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
+- 工艺路线：ERP 每行明细的工艺照产品缺省（`Wips`），合同加工要求里的打孔、开夹没对进 ERP 的工艺。
+- 一次真单还没录过：要员工在场，挑一张真合同录、营运在 ERP 里核。
 - 网页版：服务端要按人存 ERP 口令，另拍板。
 - 登录页提醒「ERP 租的阿里云服务器服务费已逾期，超期 10 天回收」——2026-11-18 告诉了用户。
 
 ## 六、测试
 
-`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_entry.py tests/test_erp_web.py -q`；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。
+`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py -q`；
+弹窗关 `tools/win7_dialog_sweep.py`（「整理页 录进 ERP（挑选窗）」）；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。

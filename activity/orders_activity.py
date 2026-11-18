@@ -1159,7 +1159,54 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         这个岗位用不了的那几项根本不摆（整理 / 核对按那两页的钥匙，2026-11-02）。"""
         if self._feat.ok("orders.final"):
             menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
+        # 录进 ERP（2026-11-18，`bll/erp_api`）：本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆；一次录一份
+        from bll.auth import features
+        from bll.erp_web import configured_url
+
+        if configured_url() and features.allowed("format.erp_entry"):
+            from bll.widgets import erp_text
+
+            act = menu.addAction(erp_text.PUSH_MENU, lambda: self._erp_push_final(rows))
+            act.setEnabled(len(self._library_rows(rows)) == 1)
         self._add_send_actions(menu, rows)
+
+    def erp_flow(self):
+        """「录进 ERP」那一串（`activity/erp_push_flow.py`，整理页同一份）：一页一个，结果写提示条。"""
+        flow = getattr(self, "_erp_flow", None)
+        if flow is None:
+            from activity.erp_push_flow import ErpPushFlow
+
+            flow = self._erp_flow = ErpPushFlow(self, self._hint.setText)
+        return flow
+
+    def _erp_push_final(self, rows: list[dict]) -> str:
+        """「已制合同」右键「录进 ERP…」：员工开好的那份合同取回本机、在后台读成待录入单（`bll/erp_api/from_contract`），
+        交给 `ErpPushFlow`。录进的是这个文件夹那一单（不在文件夹里就没有当前单、不起）。"""
+        from activity.file_fetch import fetch_then
+
+        lib = self._library_rows(rows)
+        if len(lib) != 1:
+            self._hint.setText("一次录一份已制合同。")
+            return self._hint.text()
+        oid = self.current_order_id()
+        if oid is None:
+            self._hint.setText("没有当前单，没有录进 ERP。")
+            return self._hint.text()
+        name = str(lib[0].get("name") or "")
+
+        def prepare(path: str):
+            from bll.erp_api.from_contract import draft_from_file
+
+            return draft_from_file(path, name)
+
+        def ready(_path: str, _note: str, extra) -> str:
+            draft, why = extra if isinstance(extra, tuple) else (None, "这份合同读不出来。")
+            if draft is None:
+                return why
+            self.erp_flow().start(oid, draft)
+            return ""
+
+        return fetch_then(self, {"id": lib[0]["id"]}, ready, say=self._hint.setText, name=name, prepare=prepare)
 
     def _add_send_actions(self, menu, rows: list[dict]) -> None:
         """文件右键里「放进整理 / 放进核对框 1 / 2」那三项：整理那一项要用得了整理页、核对那两项要用得了核对页。"""

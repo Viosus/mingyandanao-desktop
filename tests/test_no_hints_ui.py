@@ -442,6 +442,9 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py",
     # 2026-10-24 待录入单（整理页右键「录入 ERP…」的结果句）
     "bll/erp_entry.py",
+    # 2026-11-18 ERP 直连录入：录完 / 没录成那一句、窗里的字进整理页提示条与「录进 ERP」那一窗
+    "bll/erp_api/order_push.py", "bll/erp_api/approve.py", "bll/erp_api/sales_contract.py", "bll/erp_api/session.py",
+    "bll/widgets/erp_text.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-20 图上数孔与门夹：「按轮廓数出 N 片…」那一句进整理页的提示条

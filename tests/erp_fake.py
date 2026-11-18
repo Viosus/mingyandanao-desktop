@@ -4,6 +4,10 @@
 表头 `/SellOrder/Edit` 收整条 JSON；`/SellOrder/RapidInput` 收 lines JSON、明细 FLine 是字串；`/SellOrder/QuickEditLine`
 按 column 改一格、改宽高数量单价时重算面积金额（面积不足 MinMJ 按 MinMJ）。前端模型脚本是照真 ERP 的写法造的一小份，
 **不是 LKD 的源码**。
+
+2026-11-18 补上销售合同（`/SaleSoCtrl/*`、转合同 `/SellOrder/SaleSoTurn*`）与审核（尺寸确认、工艺确认、账款检查、
+`/BillOperate/SHItem` + `BillPass`）：形状照那天在真 ERP 上建测试合同、挂测试单、审核再反审时看到的——合同审核要每行
+填了核定提成点与返利；订单审核「按流程审批」一级一级走（`order_flow`），`max_level` 是这个账号最多能审到哪一级。
 """
 
 from __future__ import annotations
@@ -97,7 +101,61 @@ CUSTOMERS = [
      "BPName": "邱某", "IsHT": "T"},
 ]
 PROJECTS = {"01169": [{"ProjectCode": "002620", "ProjectName": "尊御府", "Placed": "T"},
-                      {"ProjectCode": "002794", "ProjectName": "烟台富饶中心", "Placed": "T"}]}
+                      {"ProjectCode": "002794", "ProjectName": "烟台富饶中心", "Placed": "T"}],
+            "01909": [{"ProjectCode": "003100", "ProjectName": "盛某项目", "Placed": "T"}]}
+
+CONTRACT_MODEL_JS = """Ext.define('XZ.model.SaleSoCtrl', {
+    extend: 'Framework.base.DirectModel',
+    idProperty: 'DJNo',
+    fields: [{
+        name: 'ID',
+        type: 'int'
+    }, {
+        name: 'DJNo',
+        type: 'string'
+    }, {
+        name: 'DJDate',
+        type: 'date',
+        defaultValue:() => '2099-01-01'
+    }, {
+        name: 'CTNo',
+        type: 'string'
+    }, {
+        name: 'CTName',
+        type: 'string'
+    }, {
+        name: 'DJType',
+        type: 'string'
+    }, {
+        name: 'BizOpId',
+        type: 'string'
+    }, {
+        name: 'BizOpName',
+        type: 'string'
+    }, {
+        name: 'ZAmt',
+        type: 'float'
+    }, {
+        name: 'Placed',
+        type: 'string'
+    }, {
+        name: 'Needinv',
+        type: 'string'
+    }],
+    identityField: 'ID',
+    keyFields: ['DJNo'],
+    proxy: {
+        type: 'ajax',
+        api: { create: '/SaleSoCtrl/Edit' }
+    }
+})"""
+
+SALESPEOPLE = [{"OpName": "邱某", "OpID": "2021003"}, {"OpName": "翟某", "OpID": "2021007"}]
+
+
+def contract_line(lid: int, djno: str, item_id: int, name: str, price: float, mj: float = 10.0) -> dict:
+    return {"LID": lid, "DJNo": djno, "ItemID": item_id, "ItemNo": "", "ItemName": name, "Price": price, "MJ": mj,
+            "ZAmt": round(price * mj, 2), "Commission1": "2", "FLPrice": "0", "SoNum": 0}
 
 
 class FakeErp:
@@ -117,6 +175,26 @@ class FakeErp:
         self.existing_code = False
         self.wrong_length_on_line: int | None = None
         self.expire_once_at: str = ""
+        # 销售合同：{S 号: 表头}、{S 号: [明细]}
+        self.contracts: dict = {}
+        self.contract_lines: dict = {}
+        self.next_lid = 15000
+        self.next_s = 0
+        self.contract_edit_field_only = False     # 真 ERP 若只认 EditField 那一格（测「没跟上的再各改一次」）
+        # 审核：订单「按流程审批」走的几级、这个账号最多审到哪一级、账款检查的提醒
+        self.order_flow = ["1", "2", "T"]
+        self.max_level = "T"
+        self.accounts_warning = ""
+        self.judge_error = ""
+        self.bill_passes: list = []
+
+    def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
+                     salesman: str = "邱某", day: str = "2026-11-01") -> None:
+        self.contracts[djno] = {"ID": len(self.contracts) + 1, "DJNo": djno, "DJDate": day, "DJType": "内销",
+                                "CTNo": ctno, "CTName": ctname, "ProjectCode": project[0], "ProjectName": project[1],
+                                "InsNo": "", "BizOpId": "", "BizOpName": salesman, "DQDate": day, "Placed": placed,
+                                "Needinv": "1", "FMemo": ""}
+        self.contract_lines[djno] = list(lines)
 
     # ---- 工具 ----
     def transport(self) -> httpx.MockTransport:
@@ -178,6 +256,11 @@ class FakeErp:
         params = dict(request.url.params)
         if path == "/app/model/SellOrder.js":
             return httpx.Response(200, text=MODEL_JS, headers={"content-type": "application/javascript"})
+        if path == "/app/model/SaleSoCtrl.js":
+            return httpx.Response(200, text=CONTRACT_MODEL_JS, headers={"content-type": "application/javascript"})
+        handled = self._contract_and_approval(request, path, params)
+        if handled is not None:
+            return handled
         if path == "/BaseItemKind/List":
             return self._json([{"KindNo": "01", "KindName": "玻璃", "children": []}])
         if path == "/BaseItem/List":
@@ -187,6 +270,12 @@ class FakeErp:
             return self._json({"success": True, "records": rows})
         if path == "/Project/List":
             return self._json(PROJECTS.get(params.get("ctno", ""), []))
+        if path == "/CodeFormat/MaxCode" and self._form(request).get("code") == "2500":
+            self.next_s += 1
+            prefix = self._form(request).get("FPrefix", "")
+            return self._json({"usercode": "2026017", "username": "张三", "shortdate": "2026-11-18",
+                               "maxcode": f"{prefix}261118{self.next_s:04d}", "Id": str(9000 + self.next_s),
+                               "attachcode": "C-1", "Currency": "人民币", "ExRate": 1.0, "versionno": 0})
         if path == "/CodeFormat/MaxCode":
             self.next_no += 1
             return self._json({"usercode": "2026017", "username": "张三", "shortdate": "2026-11-18",
@@ -198,7 +287,7 @@ class FakeErp:
             body = json.loads(request.content.decode("utf-8"))
             self.headers_posted.append(body)
             head = dict(body)
-            head.update({"SumNum": 0, "SumMJ": 0, "ZJSMJ": 0, "ZTaxAmt": 0})
+            head.update({"SumNum": 0, "SumMJ": 0, "ZJSMJ": 0, "ZTaxAmt": 0, "SizeQR": "F", "GyQR": " "})
             self.orders[body["DJNo"]] = head
             return self._json({"success": True})
         if path == "/SellOrder/List":
@@ -217,7 +306,8 @@ class FakeErp:
                 length = spec["Length"] + (1 if self.wrong_length_on_line == spec["FLine"] else 0)
                 row = {"ID": self.next_line_id, "DJNo": form["DJNo"], "FLine": str(spec["FLine"]),
                        "ItemID": spec["ItemID"], "ItemName": spec["ItemName"], "Item": "", "Length": float(length),
-                       "Width": float(spec["Width"]), "Num": spec["Num"], "Price": 0.0}
+                       "Width": float(spec["Width"]), "Num": spec["Num"], "Price": 0.0, "PFPrice": 0.0,
+                       "TransNo": "", "TransID": ""}
                 self._recalc(row)
                 rows.append(row)
             self._sum(form["DJNo"])
@@ -240,3 +330,142 @@ class FakeErp:
             self._sum(form["djno"])
             return self._json({"success": True})
         return httpx.Response(404, text="not found")
+
+    # ---- 销售合同与审核 ----
+    def _contract_and_approval(self, request: httpx.Request, path: str, params: dict):
+        if path == "/ReportForm/CombData":
+            return self._json(SALESPEOPLE if params.get("code") == "88" else [])
+        if path == "/SellOrder/SaleSoTurn":
+            if params.get("xtype") == "1":
+                name = params.get("CTName", "")
+                rows = [h for h in self.contracts.values() if h["Placed"] == "T" and name in h["CTName"]]
+                return self._json({"success": True, "records": rows})
+            return self._json({"success": True, "records": list(self.contract_lines.get(params.get("djno", ""), []))})
+        if path == "/SaleSoCtrl/List":
+            if params.get("DJNo"):
+                head = self.contracts.get(params["DJNo"])
+                return self._json({"success": True, "records": [head] if head else []})
+            return self._json({"success": True, "records": [{"DJNo": "S2601010001", "ID": 1, "FCat": "玻璃公司",
+                                                             "IsQrcode": 1, "LinkMan": ""}]})
+        if path == "/SaleSoCtrl/Line":
+            return self._json(list(self.contract_lines.get(params.get("djno", ""), [])))
+        if path == "/SaleSoCtrl/Edit":
+            body = json.loads(request.content.decode("utf-8"))
+            self.contracts[body["DJNo"]] = dict(body)
+            self.contract_lines.setdefault(body["DJNo"], [])
+            return self._json({"success": True})
+        if path == "/SaleSoCtrl/AddDtl":
+            form = self._form(request)
+            self.next_lid += 1
+            self.contract_lines.setdefault(form["djno"], []).append(
+                {"LID": self.next_lid, "DJNo": form["djno"], "ItemID": 0, "ItemNo": "", "ItemName": "", "Price": 0.0,
+                 "MJ": 0.0, "ZAmt": 0.0, "Commission1": "", "FLPrice": "", "SoNum": 0})
+            return self._json({"success": True})
+        if path == "/SaleSoCtrl/EditDtl":
+            body = json.loads(request.content.decode("utf-8"))
+            for row in self.contract_lines.get(body.get("DJNo", ""), []):
+                if row["LID"] == body.get("LID"):
+                    keys = ("ItemID", "ItemNo", "ItemName", "Price", "MJ", "ZAmt", "Commission1", "FLPrice")
+                    if self.contract_edit_field_only:
+                        field = body.get("EditField")
+                        keys = ("ItemID", "ItemNo", "ItemName") if field == "ItemID" else (field,)
+                        if field == "Price":
+                            keys = ("Price", "ZAmt")
+                    for key in keys:
+                        if key in body:
+                            row[key] = body[key]
+                    return self._json({"success": True, "records": [dict(row)]})
+            return self._json({"success": False, "error": "找不到明细"})
+        if path == "/SaleSoCtrl/DeleteDtl":
+            form = self._form(request)
+            ids = set(form["ids"].split(","))
+            self.contract_lines[form["djno"]] = [r for r in self.contract_lines.get(form["djno"], [])
+                                                 if str(r["LID"]) not in ids]
+            return self._json({"success": True})
+        if path == "/SaleSoCtrl/Delete":
+            body = json.loads(request.content.decode("utf-8"))
+            self.contracts.pop(body.get("DJNo"), None)
+            return self._json({"success": True})
+        if path == "/SellOrder/SaleSoTurnAdd":
+            form = self._form(request)
+            cline = next((c for c in self.contract_lines.get(form["DJNo"], []) if str(c["LID"]) == form["Lids"]), None)
+            if cline is None or form.get("xtype") != "loadsale":
+                return self._json({"success": False, "error": "找不到合同明细"})
+            ids = set(form.get("Ids", "").split(","))
+            for row in self.lines.get(form["SoNo"], []):
+                if str(row["ID"]) in ids:
+                    row.update({"TransNo": form["DJNo"], "TransID": str(cline["LID"]), "PFPrice": cline["Price"]})
+            if form["SoNo"] in self.orders:
+                self.orders[form["SoNo"]]["TransNo"] = form["DJNo"]
+            return self._json({"success": True})
+        if path == "/SellOrder/JudgeSoRepeat":
+            return self._json({"success": False, "error": self.judge_error} if self.judge_error else {"success": True})
+        if path == "/SellOrder/SizeQR":
+            form = self._form(request)
+            head = self.orders[form["djno"]]
+            if head.get("GyQR") == "T" and form["placed"] == "T":
+                return self._json({"success": False, "error": "工序已确认，不允许该操作！"})
+            head["SizeQR"] = form["placed"]
+            return self._json({"success": True})
+        if path == "/BaseItem/VerifyWipSort":
+            return self._json({"success": True})
+        if path == "/SellOrder/SopWipPass":
+            form = self._form(request)
+            self.orders[form["djno"]]["GyQR"] = "T" if form["type"] == "pass" else "F"
+            return self._json({"success": True})
+        if path == "/SellOrder/AccountsCheck":
+            if self.accounts_warning:
+                return self._json({"success": False, "error": self.accounts_warning})
+            return self._json({"success": True})
+        if path == "/BillOperate/SHItem":
+            form = self._form(request)
+            return self._json({"items": self._sh_items(form["menucode"], form["djno"]), "LockInfo": {}})
+        if path == "/BillOperate/BillPass":
+            return self._json(self._bill_pass(self._form(request)))
+        return None
+
+    def _level_rank(self, placed: str) -> int:
+        return 0 if placed in ("", "F") else (len(self.order_flow) if placed == "T" else self.order_flow.index(placed) + 1)
+
+    def _sh_items(self, menucode: str, djno: str) -> list:
+        if menucode == "2500":
+            head = self.contracts.get(djno) or {}
+            if head.get("Placed") == "T":
+                return [{"moduleid": 2500, "shline": 5, "shbtn": 1, "shtype1": 2, "shtitle": "反审", "placed": "T"}]
+            return [{"moduleid": 2500, "shline": 5, "shbtn": 0, "shtype1": 1, "shtitle": "免批", "placed": "F"}]
+        head = self.orders.get(djno) or {}
+        placed = head.get("Placed") or "F"
+        out = []
+        if placed != "F":
+            out.append({"moduleid": 2502, "shline": 4, "shbtn": 1, "shtype1": 2, "shtitle": "反审", "placed": placed})
+        if placed != "T" and self._level_rank(placed) < self._level_rank(self.max_level):
+            out += [{"moduleid": 2502, "shline": 4, "shbtn": 0, "shtype1": 1, "shtitle": "按流程审批", "placed": placed},
+                    {"moduleid": 2502, "shline": 5, "shbtn": 0, "shtype1": 1, "shtitle": "免批", "placed": placed}]
+        return out
+
+    def _bill_pass(self, form: dict) -> dict:
+        self.bill_passes.append(dict(form))
+        djno, back = form["djno"], form.get("shbtn") not in ("0", 0, None)
+        if form.get("moduleid") == "2500":
+            head = self.contracts[djno]
+            if back:
+                head["Placed"] = "F"
+                return {"success": True, "result": []}
+            bad = [r["ItemName"] for r in self.contract_lines.get(djno, [])
+                   if str(r.get("Commission1") or "") == "" or str(r.get("FLPrice") or "") == ""]
+            if bad:
+                return {"success": False, "error": "<br/>" + "".join(f"产品：{n} 核定提成点和返利平方单价不能为空；"
+                                                                      for n in bad)}
+            head["Placed"] = "T"
+            return {"success": True, "result": []}
+        head = self.orders[djno]
+        placed = head.get("Placed") or "F"
+        if back:
+            rank = self._level_rank(placed)
+            head["Placed"] = "F" if rank <= 1 else self.order_flow[rank - 2]
+            head["SizeQR"], head["GyQR"] = "F", "F"
+            return {"success": True, "result": []}
+        if head.get("GyQR") != "T":
+            return {"success": True, "result": [{"errmsg": "工艺未确认，不允许审核！"}]}
+        head["Placed"] = "T" if form.get("shtitle") == "免批" else self.order_flow[self._level_rank(placed)]
+        return {"success": True, "result": []}

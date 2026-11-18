@@ -193,7 +193,8 @@ def test_contract_customers_missing_salesman_and_unknown_packing_block_the_push(
     draft = dict(DRAFT, customer="天津盛某建筑工程有限公司", project_name="", requirements=["铁架+珍珠棉，自提。"])
     with _session(FakeErp()) as s:
         said = "；".join(order_push.make_plan(s, draft, prof=DERIVE_PROF).problems())
-    assert "合同户" in said and "销售合同" in said and "包装「铁架+珍珠棉」" in said
+    # 合同户没有已有的销售合同：缺省「新建一张」，核定提成点、返利没人填、本厂资料没配新合同那几格就不录（2026-11-18）
+    assert "销售合同" in said and "核定提成点" in said and "包装「铁架+珍珠棉」" in said
     other = {"erp": dict(DERIVE_PROF["erp"], pack_type_other="特殊包装（见任务单）")}
     with _session(FakeErp()) as s:
         plan = order_push.make_plan(s, dict(draft, customer="样品", salesman=""), prof=other)

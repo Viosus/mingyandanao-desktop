@@ -1,0 +1,70 @@
+"""「录进 ERP」那一窗与设置页「ERP 账号」上的字（2026-11-18，`bll/erp_api`；纯 bll、零 Qt）。
+
+字只在这一份：窗是 `ui/widgets/erp_push_dialog.py`，入口在整理页「转出来的文件」右键（`activity/format_activity.py`）
+与设置页「账号」那一组（`activity/settings_activity.py`）。铁律 12：窗上只有名字、数据（ERP 那边的产品 / 客户 / 合同、
+合同上的值、「未对上」这种状态）和点完之后的一句结果；不写怎么用。网页版还没有直连 ERP（ERP 口令只存在本人电脑上）。
+"""
+
+from __future__ import annotations
+
+from bll.numfmt import fmt_num
+
+PUSH_MENU = "录进 ERP…"
+PUSH_TITLE = "录进 ERP"
+PUSH_OK = "录进 ERP"
+PUSH_CANCEL = "取消"
+
+FIELD_CUSTOMER = "客户"
+FIELD_PROJECT = "项目"
+FIELD_SALESMAN = "业务员"
+FIELD_DELIVERY = "交货日期"
+FIELD_PACK = "包装方式"
+FIELD_FH = "运输方式"
+FIELD_CONTRACT = "销售合同"
+FIELD_APPROVE = "审核到"
+FIELD_LINES = "明细"
+FIELD_NEW_CONTRACT = "新建的销售合同"
+
+NO_PROJECT = "不挂项目"
+NEW_CONTRACT = "新建一张"
+UNMATCHED = "未对上"
+NOT_GIVEN = "未提供"
+
+LINE_COLUMNS = ("编号", "合同上的产品", "ERP 产品", "宽", "高", "数量", "单价", "合同行")
+NEW_CONTRACT_COLUMNS = ("产品", "面积", "单价", "金额", "核定提成点", "返利平方单价")
+#: 新建合同那张表里人要填的两列（下标）
+NEW_CONTRACT_EDITABLE = (4, 5)
+
+#: 「审核到」能挑的几级（值是 ERP 的 Placed：F 不审 / 1 / 2 / 3 / T 生效）
+APPROVE_LEVELS = (("F", "不审核"), ("1", "审到第 1 级"), ("2", "审到第 2 级"), ("3", "审到第 3 级"), ("T", "审到生效"))
+
+#: 设置页「账号」那一组里 ERP 那一块
+ACCOUNT_USER = "ERP 账号"
+ACCOUNT_PASS = "ERP 密码"
+ACCOUNT_SAVE = "保存 ERP 账号"
+ACCOUNT_FORGET = "删掉 ERP 账号"
+ACCOUNT_SAVED = "已存好 ERP 账号 {user}，登上了 ERP。"
+ACCOUNT_SAVED_UNCHECKED = "已存好 ERP 账号 {user}。没登上 ERP：{why}"
+ACCOUNT_FORGOTTEN = "ERP 账号已删掉。"
+ACCOUNT_NONE = "这台电脑上没有存 ERP 账号。"
+ACCOUNT_ROW = "ERP 账号"
+
+
+def num(value) -> str:
+    """表里的数：给人看的写法，没有写「未提供」。"""
+    return NOT_GIVEN if value in (None, "") else str(fmt_num(value))
+
+
+def not_pushed(problems: list[str]) -> str:
+    return "没有录：" + "；".join(p.rstrip("。") for p in problems) + "。"
+
+
+def approve_question(djno: str) -> str:
+    return f"照样审核 {djno}？"
+
+
+def approve_body(djno: str, warnings: list[str]) -> str:
+    return "\n".join([approve_question(djno), *warnings])
+
+
+APPROVE_ANYWAY = "照样审核"

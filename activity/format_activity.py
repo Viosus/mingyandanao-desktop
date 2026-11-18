@@ -4322,8 +4322,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not features.allowed("format.erp_entry"):   # 岗位用不了「录入 ERP」（2026-11-02）：那一项根本不摆
             return
         erp = (row or {}).get("erp") if isinstance(row, dict) else None
-        act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
-        act.setEnabled(bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict)))
+        usable = bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))
+        # 本厂资料里有 ERP 地址：程序直连 ERP 录（2026-11-18，`bll/erp_api`）；没有才是老的「存为待录入单」
+        from bll.erp_web import configured_url
+        from bll.widgets import erp_text
+
+        if configured_url():
+            act = menu.addAction(erp_text.PUSH_MENU, lambda r=row: self._erp_push_for(r))
+        else:
+            act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
+        act.setEnabled(usable)
 
     @staticmethod
     def _erp_of(plan):
@@ -4385,6 +4393,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
         finally:
             if conn is not None:
                 conn.close()
+
+    # ---- 录进 ERP（2026-11-18，`bll/erp_api`；代码地图 31 号） ----
+
+    def _erp_draft_of(self, row):
+        """这一份填好的值收成待录入单（同「录入 ERP…」那一份）；收不成回 (None, 一句原因)。"""
+        from bll import erp_entry
+
+        erp = (row or {}).get("erp") if isinstance(row, dict) else None
+        if not erp or not isinstance(erp.get("data"), dict):
+            return None, "这一份不是按合同 / 订单版式填出来的，没有录进 ERP。"
+        conn, _why = self._db_or_why()
+        try:
+            customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer")) if conn is not None else ""
+        finally:
+            if conn is not None:
+                conn.close()
+        draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
+                                          source_file=Path(str(row.get("src_path") or "")).name,
+                                          customer_no=customer_no, values=erp.get("values"))
+        return draft, ""
+
+    def erp_flow(self):
+        """「录进 ERP」那一串（`activity/erp_push_flow.py`，资源页「已制合同」同一份）：一页一个，结果写提示条。"""
+        flow = getattr(self, "_erp_flow", None)
+        if flow is None:
+            from activity.erp_push_flow import ErpPushFlow
+
+            flow = self._erp_flow = ErpPushFlow(self, self._hint.setText)
+        return flow
+
+    def _erp_push_for(self, row) -> None:
+        """「录进 ERP…」：这一份填好的值收成待录入单，交给 `ErpPushFlow`（读 ERP → 挑选窗 → 点了才录、审核）。"""
+        from bll.auth import features
+
+        if not features.allowed("format.erp_entry"):
+            self._hint.setText(features.hidden_said("format.erp_entry") + "。")
+            return
+        draft, why = self._erp_draft_of(row)
+        if draft is None:
+            self._hint.setText(why)
+            return
+        self.erp_flow().start(self.order_context().get("order_id"), draft)
 
     def _compare_product(self, row) -> None:
         if not row or not row.get("src_path"):

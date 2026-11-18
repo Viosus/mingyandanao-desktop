@@ -73,11 +73,6 @@ RESERVED: dict = {
                                                    "一直没接上；也是 config/plant.example.yaml 里 raw_glass.brands 唯一的读者。2026-11-15 问卷做成了，"
                                                    "但它问的是 process_review.catalog 那张表（知识库读成的形状，带第几批、怎么问），"
                                                    "这个按 plant.yaml 列没填的旧接口仍只剩测试在用，删不删等用户定",
-    **{("bll/erp_api/" + rel, qual): "ERP 直连录入（2026-11-17）第 1 期的入口：整理页 / 已制合同 / 明言AI 三处界面接入要等"
-                                     "别家提交 format_activity、orders_activity、settings_activity 再接，接上就从这里删"
-       for rel, qual in (("order_push.py", "make_plan"), ("order_push.py", "choose_customer"),
-                         ("order_push.py", "choose_project"), ("order_push.py", "choose_product"),
-                         ("order_push.py", "push_for_order"), ("session.py", "open_session"))},
 }
 
 #: (文件, 限定名)。别的会话还没提交的改动里扫出来的（2026-11-15 那一轮没动别人的文件）——主人收完把这几行删掉；

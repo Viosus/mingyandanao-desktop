@@ -1,0 +1,191 @@
+"""订单录好之后在 ERP 里审核（2026-11-18，用户拍板「程序一并审核」）。
+
+ERP 里一张订单审核前要过三步，界面上是营运一颗一颗点的（2026-11-18 在真 ERP 的测试单上走过一遍、再反审回去）：
+1. **尺寸确认** `/SellOrder/SizeQR` {djno, placed: T}。之前 ERP 自己查一道 `/SellOrder/JudgeSoRepeat` {DJNo: 单号 + "`SizeTGYz"}：
+   回 `msg` 的是拦（例：合同户没挂销售合同），回 `error` 的是提醒（例：明细几格没填），界面上问「是否继续」；
+2. **工艺确认** `/SellOrder/SopWipPass` {djno, type: pass}。之前查一道 `/BaseItem/VerifyWipSort` {Wips: 单号, Xtype: SopWipPass}：
+   `message` 是拦、`error` 是提醒。普通订单不过工艺确认不许审；
+3. **审核** `/BillOperate/SHItem` {menucode: 2502, djno} 给出这个人此刻能按的审核项（`shbtn` 0 是审、非 0 是反审），
+   `/BillOperate/BillPass` {djno, placed, …那一项原样}。审之前 ERP 查一道账款 `/SellOrder/AccountsCheck` {DJNo, DJType: 2502}：
+   余额不足回 `success: false` 和一段话，界面上问「是否继续审核」。
+
+审核是**一级一级走**的（「按流程审批」：制单 F → 1 → 2 → 生效 T；内部试制一级就到 T）。锦绣前程的营运平时自己点到第 2 级、
+最后一级多半是别人点（2026-11-18 看了几张真单的审核记录 `/BillOperate/SHRecord`），也有营运一路点到生效的。所以
+**审到哪一级由人定**（`until`：本厂资料 `approve_until` 给缺省，录单窗里可以改）；ERP 不让这个人再往下按了就停。
+「免批」是另一项（一下到生效、跳过流程），只在本厂资料 `approve_item` 写了它才用；缺省用「按流程审批」那一项。
+
+提醒（单价是 0、明细几格没填、账款余额不足……）**不替人决定**：有一条就不审、把原话交回（`warnings`），人点了
+「照样审核」再来一次（`accept_warnings=True`）。拦的（`msg` / `message`、ERP 审核回的错）照原话抛。
+反审没做成功能：ERP 里是 `BillPass` 用 SHItem 给的「反审」那一项（`shbtn` 非 0），一级一级退到制单，
+反审到制单时 ERP 自己把工艺确认、尺寸确认也退回（2026-11-18 测试单上走过）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from bll.erp_api import catalog
+from bll.erp_api.session import ErpError
+
+MENU_CODE = "2502"
+_TAG = re.compile(r"<[^>]+>")
+_SPACE = re.compile(r"\s+")
+#: Placed 的先后：制单 F（或空）< 1 < 2 < … < 生效 T
+LEVEL_ZH = {"": "制单", "F": "制单", "T": "已审核"}
+
+
+def _s(value) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def rank(placed: str) -> int:
+    p = _s(placed)
+    if p in ("", "F"):
+        return 0
+    if p == "T":
+        return 99
+    return int(p) if p.isdigit() else 0
+
+
+def level_zh(placed: str) -> str:
+    p = _s(placed)
+    return LEVEL_ZH.get(p) or (f"第 {p} 级" if p.isdigit() else p)
+
+
+def plain(text) -> str:
+    """ERP 回的那段话去掉 HTML（`</br>`、`<span>`），连着的空白收成一个，句末的「是否继续审核！」那类问句去掉。"""
+    s = _TAG.sub("；", str(text or ""))
+    s = _SPACE.sub(" ", s)
+    s = re.sub(r"\s*[；;]\s*", "；", s)
+    s = re.sub(r"；+", "；", s).strip("；; ")
+    s = re.sub(r"[；;]?\s*是否继续[^；;]*$", "", s).strip("；; ")
+    return s
+
+
+def _raw(session, path: str, data: dict):
+    """不按 `success: false` 抛（审核前那几道检查要看它说了什么）；回来的不是 JSON 照 session 的口径抛。"""
+    resp = session._request("POST", path, data=data)
+    text = resp.text or ""
+    if not text.strip():
+        return {}
+    try:
+        got = json.loads(text)
+    except ValueError as exc:
+        raise ErpError("ERP 回来的不是数据。", code="data") from exc
+    return got if isinstance(got, dict) else {}
+
+
+def head(session, djno: str) -> dict:
+    rows = catalog.records(session.get_json("/SellOrder/List", {"DJNo": djno, "page": 1, "start": 0, "limit": 5}))
+    got = next((r for r in rows if _s(r.get("DJNo")) == djno), None)
+    if got is None:
+        raise ErpError(f"ERP 里查不到 {djno}。", code="verify")
+    return got
+
+
+def checks(session, djno: str, row: dict) -> list[str]:
+    """审核前的几道检查：拦的抛 ErpError，提醒一条一句交回。"""
+    warnings = []
+    lines = catalog.records(session.get_json("/SellOrder/Line", {"djno": djno}))
+    zero = [_s(r.get("FLine")) for r in lines if not (r.get("Price") or 0)]
+    if zero:
+        warnings.append(f"第 {'、'.join(zero[:8])} 行单价是 0")
+    if _s(row.get("SizeQR")) != "T":
+        got = _raw(session, "/SellOrder/JudgeSoRepeat", {"DJNo": djno + "`SizeTGYz"})
+        if not got.get("success"):
+            if _s(got.get("msg")):
+                raise ErpError("ERP 说：" + plain(got["msg"]), code="refused")
+            if plain(got.get("error")):
+                warnings.append(plain(got.get("error")))
+    if _s(row.get("GyQR")) != "T":
+        got = _raw(session, "/BaseItem/VerifyWipSort", {"Wips": djno, "Xtype": "SopWipPass"})
+        if not got.get("success"):
+            if _s(got.get("message")):
+                raise ErpError("ERP 说：" + plain(got["message"]), code="refused")
+            if plain(got.get("error")):
+                warnings.append(plain(got.get("error")))
+    got = _raw(session, "/SellOrder/AccountsCheck", {"DJNo": djno, "DJType": MENU_CODE})
+    if not got.get("success") and plain(got.get("error")):
+        warnings.append(plain(got.get("error")))
+    return warnings
+
+
+def _pass(session, djno: str, item: dict, placed: str) -> None:
+    param = {"djno": djno, "placed": placed}
+    param.update(item)
+    got = _raw(session, "/BillOperate/BillPass", param)
+    errs = [plain(r.get("errmsg")) for r in (got.get("result") or []) if isinstance(r, dict) and _s(r.get("errmsg"))]
+    if errs:
+        raise ErpError("ERP 说：" + "；".join(errs), code="refused")
+    if got.get("success") is False:
+        raise ErpError("ERP 说：" + (plain(got.get("error")) or "没审成"), code="refused")
+
+
+def _items(session, djno: str) -> list[dict]:
+    got = _raw(session, "/BillOperate/SHItem", {"menucode": MENU_CODE, "djno": djno})
+    return [i for i in (got.get("items") or []) if isinstance(i, dict)]
+
+
+def approve(session, djno: str, *, until: str = "T", item_title: str = "按流程审批", accept_warnings: bool = False,
+            progress=None, should_stop=None) -> dict:
+    """把 ERP 里的这张订单审到 `until` 那一级（F / 1 / 2 / … / T）。返回
+    {"done": 审到了没有, "placed": 现在的 Placed, "warnings": [提醒…], "said": 一句给人看的}。拦的抛 ErpError。"""
+
+    def say(text: str) -> None:
+        if progress is not None:
+            progress(text)
+
+    def stop() -> None:
+        if should_stop is not None and should_stop():
+            raise ErpError("已停下来了。", code="stopped")
+
+    target = rank(until)
+    row = head(session, djno)
+    if target == 0 or rank(row.get("Placed")) >= target:
+        return {"done": True, "placed": _s(row.get("Placed")), "warnings": [], "said": ""}
+    say("正在查审核前的几道检查")
+    warnings = checks(session, djno, row)
+    if warnings and not accept_warnings:
+        return {"done": False, "placed": _s(row.get("Placed")), "warnings": warnings,
+                "said": "没有审核：" + "；".join(warnings) + "。"}
+    stop()
+    if _s(row.get("SizeQR")) != "T":
+        say("正在尺寸确认")
+        got = _raw(session, "/SellOrder/SizeQR", {"djno": djno, "placed": "T"})
+        if not got.get("success"):
+            raise ErpError("尺寸确认没成：" + (plain(got.get("error")) or "ERP 没说原因"), code="refused")
+    stop()
+    if _s(head(session, djno).get("GyQR")) != "T":
+        say("正在工艺确认")
+        got = _raw(session, "/SellOrder/SopWipPass", {"djno": djno, "type": "pass"})
+        if not got.get("success"):
+            raise ErpError("工艺确认没成：" + (plain(got.get("error")) or "ERP 没说原因"), code="refused")
+    placed = _s(head(session, djno).get("Placed"))
+    for _ in range(8):
+        stop()
+        if rank(placed) >= target:
+            break
+        items = [i for i in _items(session, djno) if int(i.get("shbtn") or 0) == 0]
+        pick = [i for i in items if _s(i.get("shtitle")) == item_title] if item_title else items
+        if len(pick) != 1:
+            if not items:
+                break                                  # 这个人不能再往下审了（下一级是别人的）
+            names = "、".join(_s(i.get("shtitle")) for i in items)
+            raise ErpError(f"ERP 里能按的审核项是 {names}，本厂资料里配的是「{item_title or '未提供'}」，没有审核。",
+                           code="config")
+        say(f"正在审核（{level_zh(placed)}）")
+        _pass(session, djno, pick[0], "T")
+        now = _s(head(session, djno).get("Placed"))
+        if rank(now) <= rank(placed):
+            break
+        placed = now
+    done = rank(placed) >= target
+    if placed == "T":
+        said = "已审核。"
+    elif rank(placed) > 0:
+        said = f"已审到{level_zh(placed)}。" if done else f"审到{level_zh(placed)}，下一级这个账号审不了。"
+    else:
+        said = "没有审核：这个账号在 ERP 里审不了这一单。"
+    return {"done": done, "placed": placed, "warnings": warnings, "said": said}
+
