@@ -24,6 +24,8 @@ import re
 #: 加工要求里能并成一行的那几道工序（行首「工序：」）。膜系那一行「膜系X，膜面…；」不带冒号，按一字不差去重就够了
 MERGE_HEADS = ("钢化", "彩釉", "均质", "夹层", "中空")
 _HEAD_RE = re.compile(r"^(" + "|".join(MERGE_HEADS) + r")\s*[：:]\s*(.*)$")
+#: 只写了工序名、后面什么都没有的一行（「中空；」，2026-11-17 换 qwen4-max 真跑组9 实见）
+_BARE_RE = re.compile(r"^(" + "|".join(MERGE_HEADS) + r")\s*[；;。.，,]?\s*$")
 _NO_RE = re.compile(r"^(\s*)(\d{1,2})(\s*[、.．]\s*)")
 _ENDS = "。；;.，, "
 
@@ -111,7 +113,8 @@ def merge_lines(lines: list[str]) -> list[str]:
     """**加工要求里同一样不写两遍**（程序逻辑，写死）：
     - 一字不差的行只留第一行（去掉编号与句末标点之后比）；
     - 同一道工序（`MERGE_HEADS`：钢化、彩釉、均质、夹层、中空）写了几行的并成一行，放在第一行的位置，每一项只写一次；
-    - 原来带编号的（订单上「1、」「2、」那种），并完之后重新连号。
+    - 原来带编号的（订单上「1、」「2、」那种），并完之后重新连号；
+    - 只写了工序名、后面什么都没有的一行（「中空；」）并进同一道工序那一行，没有那一行就拿掉。
     别的一个字不动；先后不变（排先后是 `program.sort_by_process` 的事）。"""
     out: list[str] = []
     seen: set[str] = set()
@@ -129,6 +132,16 @@ def merge_lines(lines: list[str]) -> list[str]:
         if key in seen:
             continue
         seen.add(key)
+        bare = _BARE_RE.match(body)
+        if bare:
+            # 只写了工序名：说不出任何东西，并进同一道工序那一行（没有那一行就整行不要，见下面）
+            head = bare.group(1)
+            count[head] = count.get(head, 0) + 1
+            if head not in at:
+                at[head] = len(out)
+                segs[head] = []
+                out.append(no + body)
+            continue
         m = _HEAD_RE.match(body)
         if m:
             head = m.group(1)
@@ -144,6 +157,9 @@ def merge_lines(lines: list[str]) -> list[str]:
     for head, i in at.items():
         merged = _dedupe_segments(segs[head])
         _body, no = _strip_no(out[i])
+        if not merged and _BARE_RE.match(_body):
+            out[i] = None            # 这道工序哪一行都没写出东西：光秃秃的那一行拿掉
+            continue
         if count[head] == 1 and merged == segs[head]:
             # 只有一行、里面也没有重复的：原样不动，只把句末的「。」写成「；」（工序那几行一律分号收尾，
             # 2026-11-05 真跑一遍写成「中空：…；飞边见图纸，飞边涂黑。」）
@@ -151,6 +167,7 @@ def merge_lines(lines: list[str]) -> list[str]:
                 out[i] = no + _body[:-1] + "；"
             continue
         out[i] = no + (_join_line(head, merged) if merged else _body)
+    out = [x for x in out if x is not None]
     if numbered:
         out = _renumber(out)
     return out

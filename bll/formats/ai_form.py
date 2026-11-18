@@ -3127,7 +3127,8 @@ _FACE_WORD_RE = re.compile(r"第\s*([一二三四五六七八]|\d)\s*面")
 def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, source_text: str) -> str:
     """加工要求「膜面在室外看第〈几〉面」那一行：原件一个面都没写（模型照规则的缺省写的）、产品名称只有一片镀膜而那一片
     朝中空层的面能算出来（`sheet_facts.lowe_face`）、与行里写的不一样，就换成算出来的那一面并说一句。几种产品算出来
-    不一样、写的是「每个单片的外视第2面」（多层 Low-E）、原件写了第几面的，一个字不动。
+    不一样、原件写了第几面的，一个字不动。写的是「每个单片的外视第2面」（几片都镀膜时的写法）而每种产品都只有一片镀膜的，
+    同样换成算出来的那一面（2026-11-17 qwen4-max 照规则缺省套用）。
     **加工要求里一句膜面都没写的，照算出来的那一面补上**（2026-11-14 武清合同：原件只在配置里写了「Low-e」、没有膜系号，模型连
     膜系膜面那一行都没写；规则写明「底单没写才用默认」，三份有 Low-E 的员工合同都写了「膜面在室外看第二面」这一句）：
     已有「膜系…」那一行的接在它后面，没有的另起一行排在开头。只看镀了膜的那几种产品（同一单里的夹胶、白玻不算进来）。"""
@@ -3148,8 +3149,18 @@ def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, sourc
         return _add_face_line(out, text, want)
     lines = text.split("\n")
     for k, line in enumerate(lines):
-        if "膜面" not in line or "室外" not in line or "单片" in line or "每片" in line:
+        if "膜面" not in line or "室外" not in line:
             continue
+        if "单片" in line or "每片" in line:
+            # 「每个单片的外视第2面」是几片都镀膜时的写法；走到这儿说明镀了膜的每种产品都只有一片镀膜、面算得出来（`lowe_face`
+            # 几片都镀膜回 None，上面早退了）——这句就是照规则缺省套错了（2026-11-17 换 qwen4-max 真跑：组9 员工写「第四面」、
+            # 武清写「第二面」，qwen4-max 两组都写成「每个单片的外视第2面」；qwen3.8-max 不写、由程序补对的那一面）
+            m = re.search(r"膜面[^，,；;。]*", line)
+            if not m:
+                return text
+            lines[k] = line[:m.start()] + f"膜面在室外看第{_CN_FACE[want]}面" + line[m.end():]
+            out.flags.append(f"膜面写成在室外看第{_CN_FACE[want]}面：原件没写，镀膜那一片朝中空层的是这一面")
+            return "\n".join(lines)
         tail = line.split("膜面", 1)[1]
         found = _FACE_WORD_RE.findall(tail)
         if len(found) != 1:
@@ -3209,6 +3220,8 @@ def _orient_items(out: FormResult, items: list[dict], requirements: str) -> None
 _WARM_ITEM_RE = re.compile(r"^(.*?)暖边(?:铝条|间隔条|隔条|条)?$")
 #: 配置里的充氩中空层（「12Ar」「16AR」）
 _AR_LAYER_RE = re.compile(r"\d+(?:\.\d+)?\s*A[Rr](?![A-Za-z])")
+#: 「中空：」那一行里抄进来的整串产品名称：「+」两边都是带厚度的一层（「12mm超白钢化+12Ar」「6+12A+6」）
+_CONFIG_IN_LINE_RE = re.compile(r"\d[^+，,；;]*\+\s*\d")
 
 
 def _fold_item(text: str) -> str:
@@ -3421,6 +3434,13 @@ def _tidy_insulating(requirements: str, items: list[dict], source_text: str = ""
         return str(requirements or "")
     head, parts, rest = _split_insulating(lines[at])
     changed = False
+    # 整串产品名称抄进了这一行（2026-11-17 换 qwen4-max 真跑武清加工图：「中空：折弯铝条，黑色结构胶，12mm超白Low-e弯钢化+12Ar+…
+    # +12mm超白弯钢化充氩气，12mm超白Low-e钢化+…充氩气；」）：用「+」连着的、带厚度的那几截拿掉——产品名称在表上有；
+    # 跟在后面的「充氩气」由下面照配置补回
+    glued = [p for p in parts if _CONFIG_IN_LINE_RE.search(p)]
+    if glued:
+        parts = [p for p in parts if p not in glued]
+        changed = True
     # 「飞边见图纸」用逗号接在铝条、结构胶后面的，挪到分号后面那半句（规则 38：〈铝条〉，〈结构胶〉…；〈飞边见图纸，飞边涂黑〉；）
     fly = [p for p in parts if p.startswith("飞边")]
     if fly and len(fly) < len(parts):
