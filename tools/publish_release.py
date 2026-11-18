@@ -18,7 +18,7 @@ ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 inde
 
 云端发布动作：
 1. 生成静态下载页 index.html（版本号/大小/SHA-256/发布时间都烤在页里，
-   工控绿黑、纯文字，与应用一个风格）；
+   2026-11-17 起与官网同一套 VI 三蓝深底、顶栏链官网 / 使用手册 / 手机版下载页）；
 2. 把安装包装一份 zip（2026-09-06 加，理由见 build_zip：http 站点上浏览器会拦 exe）；
 3. scp 传 带版本号的安装包 + zip + ERPF-最新版本.txt + index.html 到 remote_dir
    （两个恒定名 ERPF-Setup-latest.exe / .zip 由服务器端 cp 复制出来）；
@@ -271,6 +271,140 @@ def update_manifest_text(doc: dict) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
+#: 顶栏四项（2026-11-17 用户「把电脑版和手机版的下载页和公司介绍页做链接，美术风格要统一」）。
+#: 顺序与字跟官网那边（明之言官网 / 使用手册）对过：官网首页、使用手册、本页、手机版下载页四处同一套。
+#: 都是同一台机上的站内路径；域名备案下来、官网换了地址时改这里（手机版下载页那份在销售仓 config `app_dist.site_nav`）。
+#: 手机版指明之言自己那台（/sales-mzy/dist）：电脑版安装包两家公司共用，手机版下载页上写着那一台的服务器地址。
+SITE_NAV = (
+    ("首页", "/mzy/"),
+    ("使用手册", "/mzy/manual.html"),
+    ("电脑版下载", "/erpf/"),
+    ("手机版下载", "/sales-mzy/dist"),
+)
+
+#: 明之言标志（VI 矢量源取出的纯图形，与官网 `assets/mark.svg`、App 主页那枚同一组多边形）。
+#: 放进页内 defs，顶栏与页脚各 `<use>` 一次；读屏不念（旁边有「明之言」三个字）。
+_MARK_DEFS = """<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false"><defs><g id="mark">
+  <polygon fill="#48C0F0" points="0,116.67 56.42,116.67 135.09,0 78.67,0"/>
+  <polygon fill="#0E8AC0" points="214.67,37.33 271.09,37.33 326.10,116.57 269.68,116.57"/>
+  <polygon fill="#48C0F0" points="212.99,196.22 269.41,196.22 382.49,37.33 326.07,37.33"/>
+  <polygon fill="#0E4F92" points="326.10,116.57 269.68,116.57 298.24,76.44"/>
+  <polygon fill="#48C0F0" points="159.59,116.57 216.01,116.57 271.02,37.33 214.60,37.33"/>
+  <polygon fill="#0E8AC0" points="78.67,0 135.09,0 216.01,116.57 159.59,116.57"/>
+  <polygon fill="#0E4F92" points="135.09,0 78.67,0 107.29,41.23"/>
+  <polygon fill="#0E4F92" points="214.67,37.33 242.88,77.97 271.09,37.33"/>
+</g></defs></svg>"""
+
+#: 页面样式：色值与字体栈照抄官网 `css/site.css` 顶上那组令牌（VI 三蓝 + 深底 #0C1220），
+#: 手机版下载页（销售仓 `server/templates/download.html`）用的是同一份，改一处记得两处一起改。
+_PAGE_CSS = """
+  :root {
+    --sky: #48C0F0; --mid: #0E8AC0; --deep: #0E4F92; --sky-2: #7FD3F6;
+    --bg: #0C1220; --bg-alt: #0F1828; --card: #131F33;
+    --line: rgba(72, 192, 240, .14); --line-strong: rgba(72, 192, 240, .32);
+    --text: #E6EEF7; --text-2: #A3B3C8; --text-3: #7C8DA4;
+    --warn: #B48CF0; --on-sky: #071423;
+    --radius-sm: 10px; --radius: 16px;
+    --font: Arial, "Source Han Sans SC", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: Consolas, Menlo, monospace;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font);
+         font-size: 15px; line-height: 1.75; -webkit-font-smoothing: antialiased; }
+  a { color: var(--sky); }
+  :focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; border-radius: 6px; }
+  .defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 16px; }
+  @media (min-width: 720px) { .wrap { padding: 0 32px; } }
+
+  .nav { position: sticky; top: 0; z-index: 10; background: rgba(12, 18, 32, .94); border-bottom: 1px solid var(--line); }
+  .nav::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+                background: linear-gradient(90deg, var(--deep), var(--mid) 45%, var(--sky)); opacity: .8; }
+  @media (max-width: 719px) { .nav { position: relative; } }
+  .nav-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+               gap: 4px 24px; min-height: 64px; padding-top: 8px; padding-bottom: 8px; }
+  .brand { display: inline-flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }
+  .brand-mark { display: block; width: 48px; height: auto; flex: none; }
+  .brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+  .brand-name { font-weight: 800; font-size: 17px; letter-spacing: .08em; }
+  .brand-sub { font-size: 11px; color: var(--text-3); letter-spacing: .12em; }
+  .nav-links { display: flex; flex-wrap: wrap; gap: 0 22px; font-size: 14px; }
+  .nav-links a { color: var(--text-2); text-decoration: none; padding: 8px 0; border-bottom: 2px solid transparent; }
+  .nav-links a:hover { color: var(--text); }
+  .nav-links a[aria-current="page"] { color: var(--sky); border-bottom-color: var(--sky); font-weight: 700; }
+
+  .hero { padding: 44px 0 28px; }
+  .eyebrow { display: flex; align-items: center; gap: 10px; color: var(--sky); font-size: 13px;
+             font-weight: 700; letter-spacing: .14em; margin: 0 0 12px; }
+  .eyebrow::before { content: ""; width: 22px; height: 2px; background: linear-gradient(90deg, var(--sky), transparent); }
+  h1 { font-size: clamp(26px, 5vw, 38px); font-weight: 800; line-height: 1.25; margin: 0; letter-spacing: .01em; }
+  .grad { background: linear-gradient(100deg, var(--sky), var(--sky-2) 50%, var(--sky));
+          -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { color: var(--text-2); font-size: 16px; margin: 12px 0 0; }
+
+  .cards { display: grid; gap: 16px; margin-bottom: 16px; }
+  @media (min-width: 760px) { .cards.two { grid-template-columns: 1fr 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 22px; margin: 0 0 16px; }
+  .cards .card { margin: 0; }
+  .card h2 { font-size: 17px; font-weight: 700; margin: 0 0 8px; color: var(--text); }
+  .card h3 { font-size: 15px; font-weight: 700; margin: 18px 0 4px; color: var(--text); }
+  .card p { margin: 0 0 8px; }
+  .pick { color: var(--text-3); font-size: 13px; margin: 0 0 14px; }
+  .btn { display: flex; align-items: center; justify-content: center; min-height: 50px; padding: 8px 22px;
+         border-radius: 999px; background: var(--sky); color: var(--on-sky); font-weight: 700; font-size: 16px;
+         text-align: center; text-decoration: none; margin: 18px 0 10px; box-shadow: 0 8px 30px rgba(72, 192, 240, .22); }
+  .btn:hover { box-shadow: 0 12px 36px rgba(72, 192, 240, .36); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 7px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: none; }
+  td:first-child { color: var(--text-3); width: 92px; white-space: nowrap; padding-right: 12px; }
+  td a { word-break: break-all; }
+  .sha { font-family: var(--mono); font-size: 12px; color: var(--text-2); word-break: break-all; }
+  .note { color: var(--text-2); font-size: 14px; }
+  .note b { color: var(--text); }
+  code { font-family: var(--mono); color: var(--text); background: var(--bg-alt); border: 1px solid var(--line);
+         padding: 1px 6px; border-radius: 6px; }
+
+  .footer { border-top: 1px solid var(--line); margin-top: 40px; padding: 28px 0 36px; }
+  .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+  .footer .brand-mark { width: 40px; }
+  .muted { color: var(--text-3); font-size: 13px; }
+"""
+
+
+def _nav_html(current: str) -> str:
+    """顶栏：标志 + 明之言，右边四项（`SITE_NAV`），本页那一项标 aria-current。"""
+    links = "".join(
+        f'\n      <a href="{href}"' + (' aria-current="page"' if label == current else "") + f">{label}</a>"
+        for label, href in SITE_NAV)
+    home = SITE_NAV[0][1]
+    return f"""<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="{home}" aria-label="明之言 首页">
+      <svg class="brand-mark" viewBox="0 0 382.489 196.218" aria-hidden="true"><use href="#mark"/></svg>
+      <span class="brand-text"><span class="brand-name">明之言</span><span class="brand-sub">My DECISION</span></span>
+    </a>
+    <nav class="nav-links" aria-label="站点导航">{links}
+    </nav>
+  </div>
+</header>"""
+
+
+def _footer_html(year: int) -> str:
+    """页脚：与官网页脚同一个样子（标志 + 公司全称）。"""
+    return f"""<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 382.489 196.218" aria-hidden="true"><use href="#mark"/></svg>
+      <span class="brand-text"><span class="brand-name">明之言</span><span class="brand-sub">上海明之言玻璃技术有限公司</span></span>
+    </div>
+    <p class="muted">© {year} 上海明之言玻璃技术有限公司</p>
+  </div>
+</footer>"""
+
+
 def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
     """下载页上的一张卡片（一个变体一张）。
 
@@ -285,30 +419,30 @@ def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
     published = str(info.get("published") or f"{now:%Y-%m-%d %H:%M}")
     setup_name = v.setup_name(version)
     zip_row = (
-        f'      <tr><td>备选一</td><td><a href="{v.latest_zip}">{v.latest_zip}</a>'
+        f'        <tr><td>备选一</td><td><a href="{v.latest_zip}">{v.latest_zip}</a>'
         f"（同一个安装包，装在 zip 里）</td></tr>\n" if info.get("zip") else "")
     raw_row = (
-        f'      <tr><td>备选二</td><td><a href="{v.latest_raw}">{v.latest_raw}</a>'
+        f'        <tr><td>备选二</td><td><a href="{v.latest_raw}">{v.latest_raw}</a>'
         f"（同一个安装包，下完把扩展名改回 .exe）</td></tr>\n")
-    return f"""  <div class="card">
-    <div class="ver">{v.title}</div>
-    <div class="pick">{v.note}</div>
-    <table>
-      <tr><td>发布时间</td><td>{published}</td></tr>
-      <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
-      <tr><td>SHA-256</td><td class="sha">{info["sha"]}</td></tr>
-    </table>
-    <a class="btn" href="{v.latest}">下载安装包（{version}·{v.title}）</a>
-    <table>
-{zip_row}{raw_row}      <tr><td>带版本号包</td><td><a href="{quote(setup_name)}">{setup_name}</a></td></tr>
-      <tr><td>版本清单</td><td><a href="{quote(v.manifest)}">{v.manifest}</a></td></tr>
-    </table>
-  </div>
+    return f"""    <div class="card">
+      <h2>{v.title}</h2>
+      <p class="pick">{v.note}</p>
+      <table>
+        <tr><td>发布时间</td><td>{published}</td></tr>
+        <tr><td>安装包大小</td><td>{mb:.1f} MB</td></tr>
+        <tr><td>SHA-256</td><td class="sha">{info["sha"]}</td></tr>
+      </table>
+      <a class="btn" href="{v.latest}">下载安装包（{version}·{v.title}）</a>
+      <table>
+{zip_row}{raw_row}        <tr><td>带版本号包</td><td><a href="{quote(setup_name)}">{setup_name}</a></td></tr>
+        <tr><td>版本清单</td><td><a href="{quote(v.manifest)}">{v.manifest}</a></td></tr>
+      </table>
+    </div>
 """
 
 
 def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> str:
-    """静态下载页。纯文字、工控绿黑，禁 emoji/图形记号（产品线约定同样管网页）。
+    """静态下载页。纯文字（标志除外），禁 emoji/图形记号（产品线约定同样管网页）。
 
     所有事实（版本/大小/SHA-256/时间）在发布时烤进页面——没有服务端进程，
     页面永远和旁边的安装包同一次发布产出，不会互相说不上话。
@@ -318,11 +452,16 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
     连不上才退回本机现算并明说。两条都拿不到就不出那张卡，绝不写猜来的哈希。
 
     **2026-11-17 起又不用登录了**（用户「下载页要账号密码登录，其实完全没必要」）：11-08 安全评估加的登录框、
-    下载票脚本整段拿掉，卡片直接摆出来，与手机版下载页（销售仓 `/sales/dist`）一样谁打开都能下。包里不放密钥
+    下载票脚本整段拿掉，卡片直接摆出来，与手机版下载页一样谁打开都能下。包里不放密钥
     （打包剥说明文字、`verify_dist` 扫 key 形态）这一条照旧——判据一直是「拆开了也没用」，不是「拿不到」。
     页面上没有脚本、没有表单，CSP 只放内联样式。
+
+    **同日改成官网那套样子**（用户「下载页和公司介绍页做链接，美术风格要统一」）：原先的工控绿黑换成
+    官网的 VI 三蓝 + 深底，顶栏是明之言标志 + `SITE_NAV` 四项（官网首页 / 使用手册 / 本页 / 手机版下载页），
+    页脚同官网。样式在 `_PAGE_CSS`，与手机版下载页是同一份。
     """
     cards_html = "".join(_variant_card(version, v, info, now) for v, info in cards)
+    two = " two" if len(cards) > 1 else ""
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -330,61 +469,51 @@ def build_download_page(version: str, now: datetime, cards: "list[tuple]") -> st
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
-<title>明言大脑电脑版 下载</title>
-<style>
-  body {{ background: #05070c; color: #e8edf4; margin: 0;
-         font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }}
-  .wrap {{ max-width: 640px; margin: 0 auto; padding: 48px 24px; }}
-  h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 4px; }}
-  .sub {{ color: #8b95a5; font-size: 13px; margin-bottom: 32px; }}
-  .card {{ background: #0e131d; border: 1px solid #1c2534;
-           border-radius: 3px; padding: 24px; }}
-  .ver {{ font-size: 16px; margin-bottom: 4px; }}
-  .pick {{ color: #8b95a5; font-size: 13px; margin-bottom: 14px; }}
-  .card + .card {{ margin-top: 16px; }}
-  .btn {{ display: block; text-align: center; background: #27c06b;
-          color: #05070c; text-decoration: none; font-weight: 600;
-          padding: 12px 0; border-radius: 2px; margin: 20px 0 8px; }}
-  .btn:hover {{ background: #2fd97b; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  td {{ padding: 6px 0; vertical-align: top; }}
-  td:first-child {{ color: #8b95a5; width: 88px; white-space: nowrap; }}
-  .sha {{ word-break: break-all; font-family: Consolas, monospace;
-          font-size: 12px; color: #b7c0cd; }}
-  .note {{ color: #8b95a5; font-size: 13px; line-height: 1.8;
-           margin-top: 28px; }}
-  .note b {{ color: #c8d1dd; }}
-  code {{ font-family: Consolas, monospace; color: #e8edf4;
-          background: #0e131d; padding: 1px 4px; border-radius: 2px; }}
-  a {{ color: #53b2cf; }}
-</style>
+<title>电脑版下载 · 明言大脑</title>
+<style>{_PAGE_CSS}</style>
 </head>
 <body>
-<div class="wrap">
-  <h1>明言大脑电脑版</h1>
-  <div class="sub">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows 64 位）· 当前版本 {version}</div>
-{cards_html}  <div class="note">
-    <b>不知道该下哪个</b><br>
-    在键盘上按 <code>Win</code>+<code>R</code>，输入 <code>winver</code> 回车，
+{_MARK_DEFS}
+{_nav_html("电脑版下载")}
+<main class="wrap">
+  <section class="hero">
+    <p class="eyebrow">电脑版下载</p>
+    <h1>明言大脑 <span class="grad">电脑版</span></h1>
+    <p class="lead">钢化玻璃厂订单核对与 AI 交互桌面应用（Windows 64 位）· 当前版本 {version}</p>
+  </section>
+  <div class="cards{two}">
+{cards_html}  </div>
+  <div class="card note">
+    <h2>不知道该下哪个</h2>
+    <p>在键盘上按 <code>Win</code>+<code>R</code>，输入 <code>winver</code> 回车，
     弹出来的窗口第二行写着系统版本。写 Windows 10 或 11 的下第一个，
-    写 Windows 7 或 8 的下第二个。下错了装不上或打不开，换另一个再装即可，不会弄坏数据。<br><br>
-    <b>下载被拦住了怎么办</b><br>
-    这个安装包是公司自己出的，没有买对外的代码签名证书，
-    Edge 与 Chrome 会把它当成「不常规的下载」挡下来（有时连提示都不给）。
-    文件本身没问题，按下面的顺序试：<br><br>
-    <b>一、让浏览器放行（最快）</b>：点下载后，在浏览器右上角或右下角的下载列表里找到被挡的那条，
-    点它右边的「…」，选「保留」；如果又弹出一句「此文件可能有害」，
-    点「显示更多」再点「仍然保留」。两步点完文件就下下来了。<br>
-    <b>二、下上面的 zip</b>：解压出来就是同一个安装包。<br>
-    <b>三、下上面的 .dat</b>：这个扩展名浏览器不拦。下完把文件名末尾的
-    <code>.dat</code> 改成 <code>.exe</code> 再双击。看不到扩展名的话，
-    在文件资源管理器的「查看」里勾上「文件扩展名」。<br><br>
-    在微信里点开本页是下不了的，请复制地址到 Edge 或 Chrome 里打开。
-    装的时候 Windows 若提示「已保护你的电脑」，点「更多信息」再点「仍要运行」。<br><br>
-    升级说明：直接运行新安装包覆盖安装即可，不用先卸载；
-    数据与本机配置全部保留。下载后可用清单里的 SHA-256 核对文件完整性。
+    写 Windows 7 或 8 的下第二个。下错了装不上或打不开，换另一个再装即可，不会弄坏数据。</p>
   </div>
-</div>
+  <div class="card note">
+    <h2>下载被拦住了怎么办</h2>
+    <p>这个安装包是公司自己出的，没有买对外的代码签名证书，
+    Edge 与 Chrome 会把它当成「不常规的下载」挡下来（有时连提示都不给）。
+    文件本身没问题，按下面的顺序试：</p>
+    <h3>一、让浏览器放行（最快）</h3>
+    <p>点下载后，在浏览器右上角或右下角的下载列表里找到被挡的那条，
+    点它右边的「…」，选「保留」；如果又弹出一句「此文件可能有害」，
+    点「显示更多」再点「仍然保留」。两步点完文件就下下来了。</p>
+    <h3>二、下上面的 zip</h3>
+    <p>解压出来就是同一个安装包。</p>
+    <h3>三、下上面的 .dat</h3>
+    <p>这个扩展名浏览器不拦。下完把文件名末尾的
+    <code>.dat</code> 改成 <code>.exe</code> 再双击。看不到扩展名的话，
+    在文件资源管理器的「查看」里勾上「文件扩展名」。</p>
+    <p>在微信里点开本页是下不了的，请复制地址到 Edge 或 Chrome 里打开。
+    装的时候 Windows 若提示「已保护你的电脑」，点「更多信息」再点「仍要运行」。</p>
+  </div>
+  <div class="card note">
+    <h2>升级</h2>
+    <p>升级说明：直接运行新安装包覆盖安装即可，不用先卸载；
+    数据与本机配置全部保留。下载后可用清单里的 SHA-256 核对文件完整性。</p>
+  </div>
+</main>
+{_footer_html(now.year)}
 </body>
 </html>
 """
