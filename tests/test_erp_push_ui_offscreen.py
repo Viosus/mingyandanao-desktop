@@ -266,3 +266,51 @@ def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path
     finally:
         page.close()
         page.deleteLater()
+
+
+# ---------------------------------------------------------------- 审单详情「合同草稿」那一行
+
+def test_the_inbox_draft_row_offers_push_only_when_the_page_says_so():
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.inbox_panel import InboxPanel
+
+    panel = InboxPanel()
+    try:
+        got = []
+        panel.draft_erp_requested.connect(got.append)
+        f = {"name": "合同草稿_JX.xlsx", "path": r"D:\x\合同草稿_JX.xlsx"}
+        assert panel._draft_file_row(f).findChild(QPushButton, "inboxDraftErp") is None   # noqa: SLF001
+        panel.set_erp_push(True)
+        row = panel._draft_file_row(f)                                                    # noqa: SLF001
+        btn = row.findChild(QPushButton, "inboxDraftErp")
+        assert btn is not None and btn.text() == "录进 ERP"
+        btn.click()
+        assert got == [f["path"]]
+        assert panel._draft_file_row(f, can_save=False).findChild(QPushButton, "inboxDraftErp") is None  # noqa: SLF001
+    finally:
+        panel.deleteLater()
+
+
+def test_pushing_a_contract_draft_reads_it_like_a_finished_contract(fake, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity.orders_activity import OrdersActivity
+
+    path = _final_contract(tmp_path)
+    oid = _order()
+    page = OrdersActivity()
+    try:
+        page._exec_dialogs = False                                            # noqa: SLF001
+        monkeypatch.setattr(page, "_current_inbox_oid", lambda: oid)
+        monkeypatch.setattr(page, "_draft_state", lambda o: {"stale": True})
+        assert page._draft_erp(str(path)) == "这一单的原件变了，这份草稿没有录进 ERP。"   # noqa: SLF001
+        monkeypatch.setattr(page, "_draft_state", lambda o: {"stale": False})
+        page._draft_erp(str(path))                                            # noqa: SLF001
+        plan = page.erp_flow().last_dialog.plan()
+        assert plan.customer["CTNo"] == "01169" and plan.draft["source_file"] == path.name
+    finally:
+        page.close()
+        page.deleteLater()

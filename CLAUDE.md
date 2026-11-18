@@ -5252,7 +5252,8 @@
   `ui/widgets/erp_push_dialog.py` 挑客户 / 项目 / 产品 / 销售合同 / 新建合同那几格 / 审核到 → 后台录、审；设置页「账号」组下面存 ERP 账号
   （先登一次，账号口令不对不存）；再存一次待录入单时录到一半记下的 ERP 单号照留（`erp_entry.save`）。
   资源页文件夹「已制合同」右键也有「录进 ERP…」（员工开好的合同读成待录入单，`bll/erp_api/from_contract.py`；两处入口共用 `activity/erp_push_flow.py`）。
-  **还没做的**：审单详情、明言AI 两个入口；在 ERP 里新建产品 / 客户 / 项目；附加计费；工艺路线（打孔开夹没对进 ERP 工艺）；
+  审单详情「合同草稿」那一行多一颗「录进 ERP」（草稿照已制合同那样读，原件变了的不录；`InboxPanel.set_erp_push` 由页面说摆不摆）。
+  **还没做的**：明言AI 那个入口；在 ERP 里新建产品 / 客户 / 项目；附加计费；工艺路线（打孔开夹没对进 ERP 工艺）；
   一张真单还没录过（要员工在场）。自检与截图断 ERP 网（`main._isolate_db_for_selftest`）。
   登录页提醒「ERP 租的阿里云服务器服务费已逾期，超期 10 天回收」，告诉了用户。测试 `tests/test_erp_api.py`、`test_erp_contract_approve.py`、
   `test_erp_push_ui_offscreen.py`（假 ERP `tests/erp_fake.py`）；Win7 弹窗关多一扇「整理页 录进 ERP（挑选窗）」。

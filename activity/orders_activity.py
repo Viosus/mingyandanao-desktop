@@ -1160,15 +1160,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if self._feat.ok("orders.final"):
             menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
         # 录进 ERP（2026-11-18，`bll/erp_api`）：本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆；一次录一份
-        from bll.auth import features
-        from bll.erp_web import configured_url
-
-        if configured_url() and features.allowed("format.erp_entry"):
+        if self._erp_push_usable():
             from bll.widgets import erp_text
 
             act = menu.addAction(erp_text.PUSH_MENU, lambda: self._erp_push_final(rows))
             act.setEnabled(len(self._library_rows(rows)) == 1)
         self._add_send_actions(menu, rows)
+
+    @staticmethod
+    def _erp_push_usable() -> bool:
+        """「录进 ERP」摆不摆：本厂资料有 ERP 地址、岗位用得了「录入 ERP」。"""
+        from bll.auth import features
+        from bll.erp_web import configured_url
+
+        return bool(configured_url()) and features.allowed("format.erp_entry")
 
     def erp_flow(self):
         """「录进 ERP」那一串（`activity/erp_push_flow.py`，整理页同一份）：一页一个，结果写提示条。"""
@@ -1472,6 +1477,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.draft_open_requested.connect(self._draft_open)
         panel.draft_save_requested.connect(self._draft_save)
         panel.draft_redo_requested.connect(self._draft_redo)
+        panel.draft_erp_requested.connect(self._draft_erp)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.status_changed.connect(self._on_order_status_changed)
@@ -3742,6 +3748,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.auth import limits
 
         panel.set_rules_enabled(self._inbox_rules_on(), visible=limits.can_view_rules())
+        panel.set_erp_push(self._erp_push_usable())
         panel.show_draft(self._draft_state(oid))
 
     @staticmethod
@@ -3998,7 +4005,29 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _on_draft_changed(self, oid: int) -> None:
         if oid == self._current_inbox_oid():
+            self._inbox_panel.set_erp_push(self._erp_push_usable())
             self._inbox_panel.show_draft(self._draft_state(oid))
+
+    def _draft_erp(self, path: str) -> str:
+        """草稿那一行「录进 ERP」（2026-11-18）：那一份合同草稿读成待录入单（同「已制合同」那一条，`from_contract`），
+        交给 `erp_flow()`。原件变了的草稿不录（同「存进本单」）。"""
+        oid = self._current_inbox_oid()
+        if oid is None or not path or not Path(path).is_file():
+            said = "这份草稿已经不在了。"
+            self._hint.setText(said)
+            return said
+        if (self._draft_state(oid) or {}).get("stale"):
+            said = "这一单的原件变了，这份草稿没有录进 ERP。"
+            self._hint.setText(said)
+            return said
+        from bll.erp_api.from_contract import draft_from_file
+
+        draft, why = draft_from_file(path, Path(path).name)
+        if draft is None:
+            self._hint.setText(why)
+            return why
+        self.erp_flow().start(oid, draft)
+        return self._hint.text()
 
     def _draft_state(self, oid: int):
         """草稿那一行要摆的（`DraftBoard.state`），带上这一单文件夹里此刻的原件编号判「原件变了」。
@@ -4029,6 +4058,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             return ""
         self._drafts.redo(oid)
+        self._inbox_panel.set_erp_push(self._erp_push_usable())
         self._inbox_panel.show_draft(self._draft_state(oid))
         return ""
 
