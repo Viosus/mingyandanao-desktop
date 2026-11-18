@@ -59,7 +59,26 @@ def test_a_confirmed_only_account_gets_no_new_folder_key(app, monkeypatch):
     client, _h = _logged_in(app)
     with client:
         got = client.get("/api/format/folders", params={"mode": "pack"}).json()
+        meta = client.get("/api/format/meta").json()
+        new = client.get("/api/format/folders", params={"mode": "new"}).json()
     assert got["skip"] == ""
+    assert [m["key"] for m in meta["products_folder_menu"]] == ["order", "existing"], "「存进云文件夹」没有「新建文件夹」"
+    assert "new" not in new
+
+
+def test_the_products_menu_modes_existing_and_new(app):
+    """「存进云文件夹」（2026-11-17）：「存进已有文件夹」那一扇只挑一单、不摆第三颗键；「新建文件夹」不列订单、只交新建那几格。"""
+    from bll.widgets import format_text as ft
+
+    oid = _seed_order()
+    client, _h = _logged_in(app)
+    with client:
+        existing = client.get("/api/format/folders", params={"mode": "existing", "current": oid}).json()
+        new = client.get("/api/format/folders", params={"mode": "new"}).json()
+    assert existing["title"] == ft.TO_FOLDER_TITLE and existing["skip"] == "" and "new" not in existing
+    assert [r["id"] for r in existing["rows"]] == [oid] and existing["current"] == oid
+    assert new["rows"] == [] and new["new"]["title"] == ft.NEW_FOLDER_TITLE
+    assert [f["label"] for f in new["new"]["fields"]] == [label for _k, label in ft.NEW_FOLDER_FIELDS]
 
 
 def test_putting_the_box_into_a_picked_folder(app, tmp_path):

@@ -8,7 +8,9 @@
   **在别的文件夹里的不挪**（经它解析出来的料单挂在别的单上也算在别的单里——五路并集），库里没有了的点名；
 - 同一份放两次只放一次；
 - 页面：框空着键灰着；挑了一单 / 新建一单之后那一单钉成这一页的当前单（右上角那一行跟着换）；取消什么都不做；
-- 资源页「新建订单」与这一扇是同一个类：客户空着「新建」灰着。
+- 资源页「新建订单」与这一扇是同一个类：客户空着「新建」灰着；
+- 「转出来的文件」下面一颗「存进云文件夹」（2026-11-17 两颗并成一颗）：点了三项——存进本单（没有当前单灰着）/
+  存进已有文件夹（挑一单，那一扇不再摆「新建文件夹」）/ 新建文件夹（直接填几格，不先挑）；不能新建的账号没有第三项。
 """
 
 from __future__ import annotations
@@ -488,3 +490,147 @@ def test_the_page_saves_picked_products_into_the_chosen_folder(page, tmp_path, m
         conn.close()
     assert page.order_context()["order_id"] == oid, "存进去的那一单钉成这一页的当前单"
     assert btn.isEnabled()
+
+
+# ---------------------------------------------------------------- 「存进云文件夹」三项（2026-11-17）
+
+
+def _menu_action(page, label: str):
+    for act in page.build_products_folder_menu().actions():
+        if act.text() == label:
+            return act
+    return None
+
+
+def _pick_product(page, path: Path) -> None:
+    page._products.clearSelection()                              # noqa: SLF001
+    page._products.selectRow(next(i for i in range(page._products.rowCount())   # noqa: SLF001
+                                  if page._products.path_of(i) == str(path)))   # noqa: SLF001
+
+
+def test_one_products_button_with_three_choices(page) -> None:
+    """原先「存进本单（云文件夹）」「存进指定云文件夹」两颗并成一颗；点了三项，没有当前单时「存进本单」灰着。"""
+    from bll.widgets import format_text as ft
+
+    assert not hasattr(page, "_save_btn"), "「存进本单（云文件夹）」那颗并进来了"
+    btn = page._save_folder_btn                                  # noqa: SLF001
+    assert btn.text() == ft.PRODUCTS_TO_FOLDER == "存进云文件夹"
+    acts = page.build_products_folder_menu().actions()
+    assert [a.text() for a in acts] == ["存进本单", "存进已有文件夹", "新建文件夹"]
+    assert [a.isEnabled() for a in acts] == [False, True, True]
+    assert page.show_products_folder_menu() is not None, "离屏只建不弹"
+
+
+def test_existing_choice_picks_a_folder_without_offering_new(page, tmp_path, monkeypatch) -> None:
+    from bll.widgets import format_text as ft
+
+    conn = _conn()
+    try:
+        oid = _new_order(conn, "三项·已有客户", "九号楼")
+    finally:
+        conn.close()
+    made = _txt(tmp_path / "订单.xlsx", "订单")
+    page._add_product(str(made), "Excel", doc_kind="converted")   # noqa: SLF001
+    _pick_product(page, made)
+    seen = {}
+
+    def ask(orders, current, can_new):
+        seen["can_new"] = can_new
+        return "picked", oid
+
+    monkeypatch.setattr(page, "_ask_folder", ask)
+    monkeypatch.setattr(page, "_ask_new_folder", lambda customers: pytest.fail("挑已有的不弹新建那一扇"))
+    _menu_action(page, ft.PRODUCTS_INTO_EXISTING).trigger()
+    assert seen["can_new"] is False, "新建是菜单里另一项，挑文件夹那一扇不再摆第三颗键"
+    conn = _conn()
+    try:
+        assert _doc_kind_and_order(conn, made) == ("converted", oid)
+    finally:
+        conn.close()
+    assert page.order_context()["order_id"] == oid
+
+
+def test_new_choice_goes_straight_to_the_new_folder_form(page, tmp_path, monkeypatch) -> None:
+    from bll.widgets import format_text as ft
+
+    made = _txt(tmp_path / "对账单.xlsx", "对账")
+    page._add_product(str(made), "Excel", doc_kind="converted")   # noqa: SLF001
+    _pick_product(page, made)
+    monkeypatch.setattr(page, "_ask_folder", lambda *a: pytest.fail("新建不先挑一单"))
+    seen = {}
+
+    def ask_new(customers):
+        seen["asked"] = True
+        return {"customer": "三项·新建客户", "order_no": "", "project_name": "十号楼",
+                "order_date": "2026-11-17", "delivery_date": ""}
+
+    monkeypatch.setattr(page, "_ask_new_folder", ask_new)
+    _menu_action(page, ft.TO_FOLDER_NEW).trigger()
+    assert seen.get("asked")
+    assert page._hint.text().startswith("已新建一单（订单号未提供）。1 份已存进")   # noqa: SLF001
+    conn = _conn()
+    try:
+        row = conn.execute("SELECT id FROM orders WHERE customer = ?", ("三项·新建客户",)).fetchone()
+        assert row is not None
+        assert _doc_kind_and_order(conn, made) == ("converted", int(row["id"]))
+    finally:
+        conn.close()
+    assert page.order_context()["order_id"] == int(row["id"])
+
+
+def test_new_choice_cancelled_saves_nothing(page, tmp_path, monkeypatch) -> None:
+    from bll.widgets import format_text as ft
+
+    made = _txt(tmp_path / "合同.xlsx", "合同")
+    page._add_product(str(made), "Excel", doc_kind="converted")   # noqa: SLF001
+    _pick_product(page, made)
+    monkeypatch.setattr(page, "_ask_new_folder", lambda customers: None)
+    _menu_action(page, ft.TO_FOLDER_NEW).trigger()
+    assert page._hint.text() == ft.TO_FOLDER_CANCELLED              # noqa: SLF001
+    conn = _conn()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+        assert _doc_kind_and_order(conn, made) is None
+    finally:
+        conn.close()
+
+
+def test_order_choice_saves_into_the_current_order(page, tmp_path, monkeypatch) -> None:
+    """「存进本单」：有当前单才点得动，存进当前单（之前「存进已有文件夹」挑过的那一单就钉成了当前单）。"""
+    from bll.widgets import format_text as ft
+
+    conn = _conn()
+    try:
+        oid = _new_order(conn, "三项·本单客户", "十一号楼")
+    finally:
+        conn.close()
+    first, second = _txt(tmp_path / "一.xlsx", "一"), _txt(tmp_path / "二.xlsx", "二")
+    page._add_product(str(first), "Excel", doc_kind="converted")   # noqa: SLF001
+    page._add_product(str(second), "Excel", doc_kind="converted")  # noqa: SLF001
+    _pick_product(page, first)
+    monkeypatch.setattr(page, "_ask_folder", lambda orders, current, can_new: ("picked", oid))
+    _menu_action(page, ft.PRODUCTS_INTO_EXISTING).trigger()
+    assert page.order_context()["order_id"] == oid
+    act = _menu_action(page, ft.PRODUCTS_INTO_ORDER)
+    assert act is not None and act.isEnabled(), "有了当前单「存进本单」点得动"
+    _pick_product(page, second)
+    act.trigger()
+    assert "1 份已存进" in page._hint.text()                         # noqa: SLF001
+    conn = _conn()
+    try:
+        assert _doc_kind_and_order(conn, second) == ("converted", oid)
+    finally:
+        conn.close()
+
+
+def test_who_cannot_create_a_folder_gets_no_new_choice(page, monkeypatch) -> None:
+    """只看标过「信息收集完全」的账号、岗位用不了「新建订单」的：没有「新建文件夹」那一项（`to_folder.can_new_folder`）。"""
+    from bll.auth import features, limits
+    from bll.widgets import format_text as ft
+
+    monkeypatch.setattr(limits, "confirmed_only", lambda *a, **k: True)
+    assert ft.TO_FOLDER_NEW not in [a.text() for a in page.build_products_folder_menu().actions()]
+    monkeypatch.setattr(limits, "confirmed_only", lambda *a, **k: False)
+    real = features.allowed
+    monkeypatch.setattr(features, "allowed", lambda key, ident=None: key != "orders.new" and real(key, ident))
+    assert [a.text() for a in page.build_products_folder_menu().actions()] == ["存进本单", "存进已有文件夹"]

@@ -108,8 +108,6 @@ def product_order(batches) -> list[int]:
     return order
 
 
-SAVE_TO_ORDER = "存进本单（云文件夹）"
-
 #: 「要转的文件」那个框点一下弹的菜单
 SOURCE_MENU = (
     ("order", "从这一单的文件里选（含云端）"),
@@ -446,9 +444,22 @@ TO_FOLDER_CANCELLED = "没有放进云文件夹。"
 TO_FOLDER_NO_TARGET = "没有选文件夹，没有放进去。"
 TO_FOLDER_GONE = "库里没有这一单，没有放进去。"
 TO_FOLDER_BUSY = "上一趟还在放。"
-#: 「转出来的文件」那一栏：选中的几份存进挑的那一单 / 新建的一单（同日第二件）
-PRODUCTS_TO_FOLDER = "存进指定云文件夹"
+#: 「转出来的文件」那一栏：选中的几份存进当前单 / 挑的那一单 / 新建的一单（同日第二件）。
+#: 2026-11-17 用户：「目前只能把文件放到已有文件夹里，且有两个键，需要把目前的两个放文件夹的键和创建文件夹的功能放进一个按键里面，
+#: 按了以后出现三个选项」——原先「存进本单（云文件夹）」「存进指定云文件夹」两颗（新建藏在挑文件夹那一扇的第三颗键里）
+#: 并成这一颗，点了弹 `PRODUCTS_FOLDER_MENU` 那三项（摆哪几项只在 `products_folder_menu`，电脑版、网页版同一份）
+PRODUCTS_TO_FOLDER = "存进云文件夹"
+PRODUCTS_INTO_ORDER = "存进本单"
+PRODUCTS_INTO_EXISTING = "存进已有文件夹"
+PRODUCTS_FOLDER_MENU = (("order", PRODUCTS_INTO_ORDER), ("existing", PRODUCTS_INTO_EXISTING), ("new", TO_FOLDER_NEW))
 PRODUCTS_TO_FOLDER_VERB = "正在存进云文件夹"
+
+
+def products_folder_menu(*, can_save: bool, can_new: bool) -> tuple[tuple[str, str], ...]:
+    """「存进云文件夹」点了弹的几项（键, 名字）：岗位用不了「存为本单料单 / 存进本单」（`format.save_material`）的没有「存进本单」，
+    不能新建文件夹的（`to_folder.can_new_folder`）没有「新建文件夹」；「存进已有文件夹」恒在。"""
+    return tuple((k, label) for k, label in PRODUCTS_FOLDER_MENU
+                 if (k != "order" or can_save) and (k != "new" or can_new))
 #: 首页会话框「收入文件夹」（2026-11-04 用户：「在首页上在ai对话框里面多加一个按键“收入文件夹”……点击后会有
 #: “追加进已有”和“新建文件夹”两个功能选项」）：键名与菜单第一项（第二项就是上面的 `TO_FOLDER_NEW`）；
 #: 判据同整理页这一套（`bll/formats/to_folder.put_into_folder`），附件放进去之后照留在框里

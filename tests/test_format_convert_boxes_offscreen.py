@@ -539,7 +539,7 @@ def test_products_column_has_no_note_anywhere(page, tmp_path) -> None:
     texts = [w.text() for w in page.findChildren(QLabel)]
     assert not any("还没有转过" in t or "这一栏列本次" in t for t in texts), texts
     assert page._products.toolTip() == ""                          # noqa: SLF001
-    assert page._save_btn.toolTip() == ""                          # noqa: SLF001
+    assert page._save_folder_btn.toolTip() == ""                   # noqa: SLF001
 
     page._hint.setText("已转成一份合同，定金原件没写、空着。")       # noqa: SLF001
     page._add_product(str(tmp_path / "a.xlsx"), "Excel")           # noqa: SLF001

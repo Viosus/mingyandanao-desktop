@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from bll.auth import caps, features, limits  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
+from bll.widgets import format_text as ft  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -229,7 +230,9 @@ def test_format_targets_and_buttons_follow_their_keys(win, as_user):
     win.refresh_identity()
     combo = fmt._fmt_combo                                                          # noqa: SLF001
     assert [combo.itemData(i) for i in range(combo.count())] == ["pdf", "text"]
-    assert fmt._rules_btn.isHidden() and fmt._save_btn.isHidden()                   # noqa: SLF001
+    assert fmt._rules_btn.isHidden()                                                # noqa: SLF001
+    # 「存进云文件夹」照摆，点开没有「存进本单」那一项（2026-11-17 两颗并成一颗）
+    assert ft.PRODUCTS_INTO_ORDER not in [a.text() for a in fmt.build_products_folder_menu().actions()]
     fmt._table_data = None                                                          # noqa: SLF001
     fmt._sync_convert_choices()                                                     # noqa: SLF001
     assert fmt._save_order_btn.isHidden()                                           # noqa: SLF001
@@ -248,7 +251,8 @@ def test_format_targets_and_buttons_follow_their_keys(win, as_user):
     as_user(NO_ROLE)
     win.refresh_identity()
     assert combo.count() == len(planner.TARGETS)
-    assert not fmt._rules_btn.isHidden() and not fmt._save_btn.isHidden()           # noqa: SLF001
+    assert not fmt._rules_btn.isHidden() and not fmt._save_folder_btn.isHidden()    # noqa: SLF001
+    assert ft.PRODUCTS_INTO_ORDER in [a.text() for a in fmt.build_products_folder_menu().actions()]
     menu = QMenu()
     fmt._product_menu_extra(menu, [])                                               # noqa: SLF001
     assert "录入 ERP…" in [a.text() for a in menu.actions()]

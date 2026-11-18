@@ -5,9 +5,9 @@
      - 中「确认转换」（按图上的比例回显过一次就写「按 1:5 转换」）、在转的那一条的「停止」、「转成什么格式」六选一、下面那个框（没得选就整个藏起来，
        名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、「放进云文件夹」
        （2026-11-02：框里的全部文件放进挑的那一单，或新建一单再放；放成了那一单钉成这一页的当前单）、常驻的「转换规则」。
-       右栏「存进本单（云文件夹）」下面「存进指定云文件夹」：选中的几份存进挑的那一单 / 新建的一单（同一扇挑法）。
      - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
-       （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进本单（云文件夹）」。
+       （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进云文件夹」（2026-11-17 原先「存进本单（云文件夹）」
+       「存进指定云文件夹」两颗并成一颗）：点了弹三项——存进本单（没有当前单灰着）/ 存进已有文件夹（挑一单）/ 新建文件夹（填几格）。
      - 底下一行：这一下的结果。
      2026-11-05 网页版对齐电脑版：拖到页面任何地方 = 放进「要转的文件」（文件夹摊平成里面的单据，`format/folder` 照电脑版那一套口径挑）；
      框里一行点一下 = 框的菜单、右键「下载」、按住拖到桌面 = 下载；「临时信息」里 Ctrl+V 文件也放进框；「当版式的空白表」能勾工作表、
@@ -58,6 +58,8 @@ interface Meta {
   source_menu: { key: string; label: string }[]
   queue_menu: { key: string; label: string }[]
   product_menu: { key: string; label: string }[]
+  /** 「存进云文件夹」点了弹的那几项（存进本单 / 存进已有文件夹 / 新建文件夹，2026-11-17 两颗并成一颗；岗位不许的不摆） */
+  products_folder_menu: { key: string; label: string }[]
   drawings_pdf_choices: { value: string; label: string }[]
   rules_window: { columns: string[]; tabs: { key: string; label: string }[] }
   rotate: RotateWords
@@ -142,10 +144,12 @@ const compare = ref<{ open: boolean; title: string; originals: { src: string; na
 const rules = ref<{ open: boolean; payload: RulesPayload | null }>({ open: false, payload: null })
 const preview = ref<{ file: PreviewTarget; src: string } | null>(null)
 const scaleNote = ref('')
-/** 「放进云文件夹」/「存进指定云文件夹」：挑文件夹那一扇开着没有、为谁开的（框里的文件 / 选中的产物）、上一趟还在跑没有 */
+/** 「放进云文件夹」/「存进云文件夹」：挑文件夹那一扇开着没有、为谁开的（框里的文件 / 选中的产物）、上一趟还在跑没有；
+ *  `folderMode`：pack = 那一扇第三颗键「新建文件夹」（中间那颗）；existing = 只挑一单（「存进云文件夹」里的「存进已有文件夹」） */
 const folderPick = ref(false)
 const folderFor = ref<'box' | 'products'>('box')
-/** 点「存进指定云文件夹」那一刻选中的几份（挑文件夹那一会儿人可能又点了别的行） */
+const folderMode = ref<'pack' | 'existing'>('pack')
+/** 点「存进云文件夹」那一刻选中的几份（挑文件夹那一会儿人可能又点了别的行） */
 const folderProducts = ref<string[]>([])
 const packing = ref(false)
 
@@ -1217,10 +1221,24 @@ function toFolder() {
     return
   }
   folderFor.value = 'box'
+  folderMode.value = 'pack'
   folderPick.value = true
 }
 
-function productsToFolder() {
+/** 「存进云文件夹」（2026-11-17，同电脑版 `show_products_folder_menu`）：在键下面弹那三项；没有当前单时「存进本单」灰着 */
+function openProductsMenu(ev: MouseEvent) {
+  if (packing.value) return
+  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  const items: MenuEntry[] = (meta.value?.products_folder_menu ?? []).map((m) => ({
+    key: m.key, label: m.label, disabled: m.key === 'order' && ctx.value.order_id == null }))
+  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onProductsMenu(k) }
+}
+
+async function onProductsMenu(key: string) {
+  if (key === 'order') {
+    void saveToOrder()
+    return
+  }
   if (packing.value) return
   if (!picked.value.length) {
     say(meta.value?.said.no_product_picked || '', true)
@@ -1228,7 +1246,47 @@ function productsToFolder() {
   }
   folderProducts.value = picked.value.slice()
   folderFor.value = 'products'
-  folderPick.value = true
+  if (key === 'existing') {
+    folderMode.value = 'existing'
+    folderPick.value = true
+    return
+  }
+  if (key !== 'new') return
+  // 新建不先挑一单：只取新建那一扇的几格与客户名册（GET format/folders?mode=new）
+  let data: FolderWords
+  try {
+    data = await api<FolderWords>('format/folders?mode=new')
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  if (data.why) {
+    say(data.why, true)
+    return
+  }
+  const values = await askNewFolder(data)
+  if (values) await submitFolder({ new_order: values })
+}
+
+/** 新建那一扇（客户、订单号、项目、两个日期）；取消 / 不能新建都说「没有放进云文件夹。」交回 null */
+async function askNewFolder(data?: FolderWords | null): Promise<Record<string, string> | null> {
+  const cancelled = meta.value?.said.to_folder_cancelled || ''
+  const nf = data?.new
+  if (!nf) {
+    say(cancelled)
+    return null
+  }
+  const values = await askForm({
+    title: nf.title, ok: nf.ok,
+    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
+      options: f.key === 'customer' ? nf.customers : undefined })),
+    values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
+  })
+  if (!values) {
+    say(cancelled)
+    return null
+  }
+  return values as Record<string, string>
 }
 
 async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string,
@@ -1239,27 +1297,16 @@ async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'ski
     say(said || cancelled)
     return
   }
-  let target: Record<string, unknown>
   if (got.kind === 'picked') {
-    target = { order_id: got.id }
-  } else {
-    const nf = data?.new
-    if (!nf) {
-      say(cancelled)
-      return
-    }
-    const values = await askForm({
-      title: nf.title, ok: nf.ok,
-      fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
-        options: f.key === 'customer' ? nf.customers : undefined })),
-      values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
-    })
-    if (!values) {
-      say(cancelled)
-      return
-    }
-    target = { new_order: values }
+    await submitFolder({ order_id: got.id })
+    return
   }
+  const values = await askNewFolder(data)
+  if (values) await submitFolder({ new_order: values })
+}
+
+/** 挑定了那一单（或新建那几格）：框里的文件 / 选中的产物在后台放进去 */
+async function submitFolder(target: Record<string, unknown>) {
   packing.value = true
   try {
     const started = folderFor.value === 'products'
@@ -1492,8 +1539,7 @@ onBeforeUnmount(() => {
                         @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openProduct"
                         @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
         </div>
-        <a-button v-if="can('format.save_material')" :disabled="!picked.length" @click="saveToOrder">{{ names.save_to_order }}</a-button>
-        <a-button :disabled="!picked.length || packing" @click="productsToFolder">{{ names.products_to_folder }}</a-button>
+        <a-button :disabled="!picked.length || packing" @click="openProductsMenu">{{ names.products_to_folder }}</a-button>
       </section>
     </div>
 
@@ -1529,7 +1575,7 @@ onBeforeUnmount(() => {
     <RulesDialog :open="rules.open" :payload="rules.payload" :columns="meta?.rules_window.columns ?? []"
                  :tabs="meta?.rules_window.tabs ?? []" :request="() => body()" @close="rules.open = false" />
     <FilePreview :file="preview?.file ?? null" :src="preview?.src" @close="preview = null" />
-    <FolderPickerDialog :open="folderPick" what="" mode="pack" :current="ctx.order_id" @done="onFolderPicked" />
+    <FolderPickerDialog :open="folderPick" what="" :mode="folderMode" :current="ctx.order_id" @done="onFolderPicked" />
   </div>
 </template>
 

@@ -44,6 +44,15 @@ from pathlib import Path
 _CHUNK = 900
 
 
+def can_new_folder(ident=None) -> bool:
+    """「新建文件夹」那一项 / 那颗键摆不摆：岗位用得了「新建订单」（`orders.new`）、又不是只看标过「信息收集完全」的账号
+    （他建出来的单是「信息收集中」，自己看不见；`order_ops.create_order` 那道闸照旧在）。整理页「放进云文件夹」「存进云文件夹」、
+    首页「收入文件夹」同一份（电脑版；网页版给 `ident`）。"""
+    from bll.auth import features, limits
+
+    return features.allowed("orders.new", ident) and not limits.confirmed_only(ident)
+
+
 @dataclass
 class BoxFile:
     """框里的一份：路径（库里的文件是取回来的那份，不拿它导入）、给人看的名字、库里的编号（本机文件是 None）。"""

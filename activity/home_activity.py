@@ -1163,10 +1163,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
     @staticmethod
     def _can_new_folder() -> bool:
         """「新建文件夹」那一项摆不摆：岗位用得了「新建订单」、又不是只看标过「信息收集完全」的账号
-        （他建出来的单自己看不见，`order_ops.create_order` 那道闸照旧在）。"""
-        from bll.auth import features, limits
+        （他建出来的单自己看不见，`order_ops.create_order` 那道闸照旧在）。判据同整理页那两颗（`to_folder.can_new_folder`）。"""
+        from bll.formats.to_folder import can_new_folder
 
-        return features.allowed("orders.new") and not limits.confirmed_only()
+        return can_new_folder()
 
     def build_into_folder_menu(self) -> QMenu:
         """「收入文件夹」那两项：追加进已有 / 新建文件夹。框空着也照建（点了只说框里没有文件）。"""

@@ -130,7 +130,9 @@ def test_meta_is_the_planner_and_text_module(app):
     with client:
         got = client.get("/api/format/meta").json()
     assert [(t["value"], t["label"]) for t in got["targets"]] == list(planner.TARGETS)
-    assert got["names"]["confirm"] == ft.CONFIRM and got["names"]["save_to_order"] == ft.SAVE_TO_ORDER
+    assert got["names"]["confirm"] == ft.CONFIRM and got["names"]["products_to_folder"] == ft.PRODUCTS_TO_FOLDER
+    # 「存进云文件夹」那三项（2026-11-17 两颗并成一颗；同电脑版 `build_products_folder_menu`）
+    assert [m["label"] for m in got["products_folder_menu"]] == ["存进本单", "存进已有文件夹", "新建文件夹"]
     assert got["product_columns"] == list(ft.PRODUCT_COLUMNS)
 
 

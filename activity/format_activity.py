@@ -1686,16 +1686,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _apply_features(self) -> None:
         """用不了的根本不摆：第一个框只列 `format.<目标>` 能用的；`format.rules` → 「转换规则」不摆；
-        `format.save_material` → 「存为本单料单」「存进本单（云文件夹）」不摆；`format.erp_entry` → 右键没有「录入 ERP…」
+        `format.save_material` → 「存为本单料单」、「存进云文件夹」里的「存进本单」不摆；`format.erp_entry` → 右键没有「录入 ERP…」
         （`_product_menu_extra`）。建页跑一次、换账号再跑；目标换了就把第二个框与确认键重算一遍。"""
         from bll.auth import features
 
         before = self._current_target()
         self._fill_targets()
-        self._save_allowed = features.allowed("format.save_material")
-        btn = getattr(self, "_save_btn", None)
-        if btn is not None:
-            btn.setVisible(self._save_allowed)
+        self._save_allowed = features.allowed("format.save_material")   # 「存进云文件夹」点开时按它摆不摆「存进本单」
         self._sync_rule_entries()
         if getattr(self, "_choices_ready", False) and (before != self._current_target() or not self._save_allowed):
             self._on_target_changed()
@@ -2501,17 +2498,48 @@ class FormatActivity(PageDragFeedback, PageActivity):
         p_menu.ask_ai.connect(self.ask_ai)
         bv.addWidget(self._products, stretch=1)
 
-        self._save_btn = QPushButton("存进本单（云文件夹）")
-        self._save_btn.clicked.connect(self._save_selected_to_order)
-        bv.addWidget(self._save_btn)
-        # 「存进指定云文件夹」（2026-11-02 用户：「同时也需要有直接把制作好的合同/订单/其他格式添加进指定云文件夹的功能」）：
-        # 选中的几份存进挑的那一单，或新建一单再存（同左边「放进云文件夹」那一套挑法，判据 `to_folder.put_products_into_folder`）。
-        # 摞在「存进本单」下面不并排：这一栏 Qt5 上最窄 188，两颗并排撑宽整页、顶穿工作区 600 的下限
+        # 「存进云文件夹」（2026-11-17 用户：「目前只能把文件放到已有文件夹里，且有两个键，需要把目前的两个放文件夹的键和
+        # 创建文件夹的功能放进一个按键里面，按了以后出现三个选项」）：原先摞着的「存进本单（云文件夹）」与「存进指定云文件夹」
+        # （2026-11-02，新建藏在挑文件夹那一扇的第三颗键里）并成这一颗，点了弹三项——存进本单 / 存进已有文件夹 / 新建文件夹
+        # （`show_products_folder_menu`，摆哪几项只在 `format_text.products_folder_menu`，网页版同一份）。
+        # 手工 QMenu 不用 setMenu：Qt 会在按钮上画三角箭头（铁律 5，同首页「收入文件夹」）
         self._save_folder_btn = QPushButton(_ft.PRODUCTS_TO_FOLDER)
         self._save_folder_btn.setObjectName("formatProductsToFolder")
-        self._save_folder_btn.clicked.connect(self._on_products_to_folder)
+        self._save_folder_btn.clicked.connect(lambda _=False: self.show_products_folder_menu())
         bv.addWidget(self._save_folder_btn)
         return box
+
+    def build_products_folder_menu(self):
+        """「存进云文件夹」那三项：存进本单（当前单；没有当前单时灰着，不说为什么——同「要转的文件」框那个菜单）/
+        存进已有文件夹（挑一单）/ 新建文件夹（填几格再存）。岗位用不了「存进本单」、不能新建的人那一项不摆。
+        没选中文件也照建（点了只说「没有选中的文件」）。"""
+        from PySide6.QtWidgets import QMenu
+
+        from bll.formats.to_folder import can_new_folder
+
+        menu = QMenu(self.dialog_parent())
+        acts = {"order": self._save_selected_to_order,
+                "existing": lambda: self._on_products_to_folder("existing"),
+                "new": lambda: self._on_products_to_folder("new")}
+        for key, label in _ft.products_folder_menu(can_save=getattr(self, "_save_allowed", True),
+                                                   can_new=can_new_folder()):
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _=False, k=key: acts[k]())
+            if key == "order":
+                act.setEnabled(self.order_context().get("order_id") is not None)
+        return menu
+
+    def show_products_folder_menu(self, pos=None):
+        """在 `pos`（全局坐标；不给就在那颗键左下角）弹「存进云文件夹」那三项。**进了 `main.py --selftest` 的菜单闸门**。
+        离屏用例只建不弹（建出来就算数）。"""
+        menu = self.build_products_folder_menu()
+        if self._exec_dialogs:
+            if pos is None:
+                btn = self._save_folder_btn
+                pos = btn.mapToGlobal(btn.rect().bottomLeft())
+            menu.exec(pos)
+            menu.deleteLater()
+        return menu
 
     def _save_selected_to_order(self) -> str:
         """把右栏选中的文件存进当前单的云文件夹（登记 + 上云，走 stores.register_export）。"""
@@ -2599,7 +2627,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             btn.setEnabled(bool(self._src_box.paths()) and not self._packing)
             other = getattr(self, "_save_folder_btn", None)
             if other is not None:
-                # 右栏那颗没选中时不灰（同「存进本单」：点了说「没有选中的文件」），只在上一趟还在跑时灰
+                # 右栏「存进云文件夹」没选中时不灰（点了菜单里哪一项都说「没有选中的文件」），只在上一趟还在跑时灰
                 other.setEnabled(not self._packing)
         except RuntimeError:
             pass                                 # 页面已经没了（关主窗口时）
@@ -2640,8 +2668,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return [Made(path=str(p), doc_kind=kinds.get(str(p), "export"), name=Path(str(p)).name)
                 for p in self._products.selected_paths()]
 
-    def _on_products_to_folder(self) -> str:
-        """「存进指定云文件夹」：「转出来的文件」里选中的几份存进挑的那一单（或新建一单）。返回中文一句话。
+    def _on_products_to_folder(self, how: str = "existing") -> str:
+        """「存进云文件夹」里的「存进已有文件夹」（`how="existing"`，挑一单）/「新建文件夹」（`how="new"`，填几格）：
+        「转出来的文件」里选中的几份存进那一单。返回中文一句话。
         选中的是哪几份在点下去那一刻定下（挑文件夹那一会儿人可能点了别的行）。"""
         if self._packing:
             said = _ft.TO_FOLDER_BUSY
@@ -2652,21 +2681,23 @@ class FormatActivity(PageDragFeedback, PageActivity):
             said = _ft.NO_PRODUCT_PICKED
             self._hint.setText(said)
             return said
-        return self._list_folders(lambda **target: self._store_products(made, **target))
+        return self._list_folders(lambda **target: self._store_products(made, **target), how=how)
 
-    def _list_folders(self, act) -> str:
+    def _list_folders(self, act, how: str = "any") -> str:
         """先在后台列订单文件夹与客户名册（连库不卡界面），回来弹挑文件夹那一扇（`_on_folders_listed`），
-        挑定了交给 `act(order_id=…)` 或 `act(new_order=…)`。返回中文一句话。"""
+        挑定了交给 `act(order_id=…)` 或 `act(new_order=…)`。`how`：`any` = 挑一单、那一扇第三颗键「新建文件夹」
+        （中间「放进云文件夹」）；`existing` = 只挑一单；`new` = 只填新建那几格（「存进云文件夹」菜单里那两项）。
+        返回中文一句话。"""
         from activity import upload_tasks
 
         def job(conn, _report):
-            from bll.auth import limits
+            from bll.formats.to_folder import can_new_folder
             from bll.store import customer_overview, order_ops
 
-            orders = order_ops.orders_for_selector(conn, [])
-            customers = list(customer_overview.customer_choices(conn))
-            # 只看标过「信息收集完全」的文件夹的账号不能新建（`order_ops.create_order` 那道闸）：那颗键不摆
-            return {"orders": orders, "customers": customers, "can_new": not limits.confirmed_only()}, "", True
+            orders = order_ops.orders_for_selector(conn, []) if how != "new" else []
+            customers = list(customer_overview.customer_choices(conn)) if how != "existing" else []
+            # 岗位用不了「新建订单」、只看标过「信息收集完全」的文件夹的账号不能新建（`order_ops.create_order` 那道闸）：那颗键不摆
+            return {"orders": orders, "customers": customers, "can_new": can_new_folder()}, "", True
 
         outcome: list = []
 
@@ -2682,7 +2713,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._hint.setText(text)
                 outcome.append(text)
                 return
-            outcome.append(self._on_folders_listed(payload, act))
+            outcome.append(self._on_folders_listed(payload, act, how))
 
         # 从点下去到列回来这一会儿键就灰着：连点两下不会列两趟、弹两扇
         self._packing = True
@@ -2693,14 +2724,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return outcome[0]
         return ""
 
-    def _on_folders_listed(self, payload: dict, act=None) -> str:
-        """订单文件夹列回来了：挑一单（或点「新建文件夹」填几格），定了交给 `act`（缺省 = 放框里的文件）。返回中文一句话。"""
+    def _on_folders_listed(self, payload: dict, act=None, how: str = "any") -> str:
+        """订单文件夹列回来了：挑一单（或点「新建文件夹」填几格），定了交给 `act`（缺省 = 放框里的文件）。返回中文一句话。
+        `how="new"` 不挑、直接填新建那几格；`how="existing"` 那一扇不摆「新建文件夹」（新建是菜单里另一项）。"""
         act = act or self._pack_box
-        current = self.order_context().get("order_id")
-        how, oid = self._ask_folder(list(payload.get("orders") or ()), current, bool(payload.get("can_new")))
-        if how == "picked" and oid is not None:
-            return act(order_id=int(oid))
+        can_new = bool(payload.get("can_new"))
         if how == "new":
+            got, oid = ("new", None) if can_new else ("cancel", None)
+        else:
+            current = self.order_context().get("order_id")
+            got, oid = self._ask_folder(list(payload.get("orders") or ()), current, can_new and how == "any")
+        if got == "picked" and oid is not None:
+            return act(order_id=int(oid))
+        if got == "new":
             fields = self._ask_new_folder(list(payload.get("customers") or ()))
             if fields is not None:
                 return act(new_order=fields)

@@ -119,7 +119,7 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "names": {
             "source": ft.SOURCE_BOX, "notes": NOTES_NAME, "template": ft.TEMPLATE_BOX, "caption": ft.FORMAT_CAPTION,
             "confirm": ft.CONFIRM, "stop": ft.STOP, "stopping": ft.STOPPING_BUTTON, "save_material": ft.SAVE_MATERIAL,
-            "rules": ft.RULES, "products": ft.PRODUCTS, "save_to_order": ft.SAVE_TO_ORDER, "cancel": ft.CANCEL,
+            "rules": ft.RULES, "products": ft.PRODUCTS, "cancel": ft.CANCEL,
             "to_folder": ft.TO_FOLDER, "products_to_folder": ft.PRODUCTS_TO_FOLDER,
             "order_files_title": ft.ORDER_FILES_TITLE, "order_files_ok": ft.ORDER_FILES_OK,
             "review_title": ft.REVIEW_TITLE, "review_ok": ft.REVIEW_OK,
@@ -127,6 +127,10 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
             "compare_original": ft.COMPARE_ORIGINAL, "compare_product": ft.COMPARE_PRODUCT,
         },
         "product_columns": list(ft.PRODUCT_COLUMNS),
+        # 「存进云文件夹」点了弹的那几项（2026-11-17 两颗并成一颗，同电脑版 `build_products_folder_menu`）：存进本单 /
+        # 存进已有文件夹 / 新建文件夹；岗位用不了「存进本单」、不能新建的人那一项不摆（`format_text.products_folder_menu`）
+        "products_folder_menu": [{"key": k, "label": label} for k, label in ft.products_folder_menu(
+            can_save=fx.allowed("format.save_material", ident), can_new=_can_new_folder(ident))],
         # 文件名下面那一格（勾哪几张工作表）：同核对页 `orchestrate.SHEETS_ALL / SHEETS_SOME`
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
@@ -1299,6 +1303,8 @@ def to_folder(body: ToFolderBody, request: Request, user: WebUser = Depends(curr
         return {"said": ft.TO_FOLDER_NOTHING, "ok": False}
     if body.new_order is None and body.order_id is None:
         return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    if body.new_order is not None:
+        fx.check("orders.new", user.ctx.identity)      # 同「存进云文件夹」、首页「收入文件夹」
     sheets, _pages = _picks(entries, body)
     files = [BoxFile(path=e.path, name=e.name, file_id=e.fid) for e in entries]
     staged = [e.path for e in entries if e.fid is None]
@@ -1354,6 +1360,9 @@ def products_to_folder(body: ProductsToFolderBody, request: Request, user: WebUs
         return {"said": ft.NO_PRODUCT_PICKED, "ok": False}
     if body.new_order is None and body.order_id is None:
         return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    if body.new_order is not None:
+        # 岗位用不了「新建订单」：403 照实说（同首页「收入文件夹」）；只看标过「信息收集完全」的账号由 `order_ops.create_order` 说原因
+        fx.check("orders.new", user.ctx.identity)
     made = [Made(path=p.path, doc_kind=p.doc_kind, name=p.name) for p in picked]
     swaps = _swaps({p.path: {"name": p.name} for p in picked})
     order_id = body.order_id
@@ -1681,17 +1690,26 @@ def folders(what: str = Query(""), current: int | None = Query(None), mode: str 
     列不出来不等于没有单：说真原因。
 
     `mode=pack`：整理页「放进云文件夹」（2026-11-02，同电脑版 `format_activity._ask_folder`）——第三颗键叫「新建文件夹」
-    （只看标过「信息收集完全」的账号不能新建，那颗键不摆：`skip` 空着），另交回新建那一扇的几格、客户名册、今天。
+    （不能新建的账号那颗键不摆：`skip` 空着，`to_folder.can_new_folder`），另交回新建那一扇的几格、客户名册、今天。
+    `mode=existing` / `mode=new`：「存进云文件夹」菜单里的「存进已有文件夹」（只挑一单，不摆第三颗键）/「新建文件夹」
+    （只要新建那一扇的几格与客户名册，不列订单；不能新建时没有 `new`）——2026-11-17 两颗并成一颗。
     拼法在 `web/server/folder_pick.py`（首页会话框「收入文件夹」同一份）。"""
     from web.server import folder_pick
 
+    if mode == "existing":
+        return folder_pick.payload(current=current, pack=True, can_new=False, new_form=False)
+    if mode == "new":
+        return folder_pick.payload(pack=True, can_new=_can_new_folder(user.ctx.identity), rows=False, new_form=True)
     pack = mode == "pack"
-    can_new = True
-    if pack:
-        from bll.auth import limits
-
-        can_new = not limits.confirmed_only()
+    can_new = _can_new_folder(user.ctx.identity) if pack else True
     return folder_pick.payload(what=what, current=current, pack=pack, can_new=can_new)
+
+
+def _can_new_folder(ident) -> bool:
+    """「新建文件夹」摆不摆（判据只在 `bll/formats/to_folder.can_new_folder`，电脑版同一份）。"""
+    from web.server.routers.resources_write import _can_new_folder as can
+
+    return can(ident)
 
 
 # ── 方向确认窗的缩略图与大预览 ───────────────────────────────────────────

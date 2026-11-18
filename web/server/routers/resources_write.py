@@ -384,11 +384,14 @@ class IntoFolderBody(BaseModel):
 
 
 def _can_new_folder(ident) -> bool:
-    """「新建文件夹」那一项摆不摆：岗位用得了「新建订单」、又不是只看标过「信息收集完全」的账号（同电脑版 `_can_new_folder`）。"""
-    from bll.auth import limits
-    from web.server import features as fx
+    """「新建文件夹」那一项摆不摆：岗位用得了「新建订单」、又不是只看标过「信息收集完全」的账号（判据只在
+    `bll/formats/to_folder.can_new_folder`，电脑版首页、整理页同一份）。判不出来当不能新建（建单那道闸照旧在服务端）。"""
+    from bll.formats.to_folder import can_new_folder
 
-    return fx.allowed("orders.new", ident) and not limits.confirmed_only()
+    try:
+        return can_new_folder(ident)
+    except Exception:  # noqa: BLE001 - 判不出来不摆「新建文件夹」
+        return False
 
 
 @router.get("/resources/into_folder", dependencies=_needs("orders.import"))
