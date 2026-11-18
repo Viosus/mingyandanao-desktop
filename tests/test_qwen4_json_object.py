@@ -1,0 +1,106 @@
+# -*- coding: utf-8 -*-
+"""换 qwen4-max：要 JSON 时不发 json_object，顶层交回数组时不拿第一项顶上（2026-11-17）。
+
+由来：销售仓实测 qwen4-max 关着思考链、带 `response_format: json_object` 时常交回顶层数组、键名自改
+（复盘管线 10 次 7 次不是对象，实时分析 3 次全是数组）；不带 json_object 照样关思考链 10 次全对。
+电脑版 15 处 `json_mode=True` 几乎全是关着思考链的；而 `extract_json_object` 原先遇到顶层数组会交回数组里第一个对象——
+不报错，拿内层第一项当整份结果，键对不上的那一路就静默变空。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll import model_limits  # noqa: E402
+from bll.ai import llm_client as c  # noqa: E402
+
+CFG = {"text": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen4-max", "api_key": "k"},
+       "vision": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen3.8-flash", "api_key": "k"}}
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    c.reset_param_memo()
+    yield
+    c.reset_param_memo()
+
+
+def _capture(monkeypatch) -> list[dict]:
+    sent: list[dict] = []
+
+    def fake(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop):
+        sent.append(dict(payload))
+        return c.ChatResult(content='{"ok": 1}', finish_reason="stop")
+
+    monkeypatch.setattr(c, "_call_once", fake)
+    return sent
+
+
+@pytest.mark.parametrize("model, ok", [("qwen4-max", False), ("QWEN4-Max", False), (" qwen4-max ", False),
+                                       ("qwen3.8-max", True), ("qwen3.8-flash", True), ("kimi-k3", True), ("", True)])
+def test_which_models_get_json_object(model, ok):
+    assert model_limits.json_object_ok(model) is ok
+
+
+def test_the_template_and_the_code_default_agree():
+    from bll import config
+
+    tpl = config.load_template_yaml("model_limits") or {}
+    assert tpl.get("protocol") == model_limits.PROTOCOL
+
+
+def test_a_data_disk_copy_can_turn_it_back_on(monkeypatch):
+    from bll import config
+
+    monkeypatch.setattr(config, "load_model_limits_config", lambda: {"protocol": {"json_object_off": []}})
+    assert model_limits.json_object_ok("qwen4-max") is True
+    monkeypatch.setattr(config, "load_model_limits_config", lambda: {"protocol": {"json_object_off": "qwen4"}})
+    assert model_limits.json_object_ok("qwen4-max") is False, "写坏了（不是清单）就照代码缺省"
+
+
+def test_chat_leaves_json_object_out_for_qwen4_and_keeps_it_for_qwen3_8(monkeypatch):
+    sent = _capture(monkeypatch)
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False)
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False, model="qwen3.8-max")
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, use_vision=True, json_mode=True)
+    assert "response_format" not in sent[0]
+    assert sent[1]["response_format"] == {"type": "json_object"}
+    assert sent[2]["response_format"] == {"type": "json_object"} and sent[2]["model"] == "qwen3.8-flash"
+    assert all(p["enable_thinking"] is False for p in sent[:2])
+
+
+@pytest.mark.parametrize("text", [
+    '[{"name": "a", "quote": "x"}, {"name": "b", "quote": "y"}]',
+    '```json\n[{"name": "a"}, {"name": "b"}]\n```',
+    '结果如下：\n[{"name": "a"}, {"name": "b"}]',
+])
+def test_a_top_level_array_of_several_objects_is_not_taken_for_the_answer(text):
+    assert c.extract_json_object(text) is None
+
+
+@pytest.mark.parametrize("text, want", [
+    ('[{"items": [1, 2]}]', {"items": [1, 2]}),
+    ('{"items": [{"a": 1}, {"a": 2}]}', {"items": [{"a": 1}, {"a": 2}]}),
+    ('```json\n{"t": ["一", "二"]}\n```', {"t": ["一", "二"]}),
+    ('好的：{"a": 1} 以上', {"a": 1}),
+    ('[说明] {"a": 1}', {"a": 1}),
+    ('[1] {"a": 1}', {"a": 1}),
+])
+def test_ordinary_replies_read_as_before(text, want):
+    assert c.extract_json_object(text) == want
+
+
+def test_a_list_of_strings_still_reaches_the_line_reader():
+    """照原样排版逐行认字那一问交成一串字时，自己另读（`pdf_excel_scan._json_list`）——这一处不能被挡住。"""
+    from bll.formats import pdf_excel_scan
+
+    reply = '["第一行", "第二行"]'
+    assert c.extract_json_object(reply) is None
+    assert pdf_excel_scan._json_list(reply) == ["第一行", "第二行"]

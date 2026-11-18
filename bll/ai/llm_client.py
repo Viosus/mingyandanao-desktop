@@ -554,7 +554,12 @@ def chat(
     if tools:
         payload["tools"] = tools
     if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+        from bll import model_limits as _limits
+
+        # qwen4 那一族带 json_object、关着思考链时常交回顶层数组（2026-11-17 实测），只靠提示词要 JSON；
+        # 哪几族不发写在 model_limits.yaml 的 protocol 段（`json_object_ok`）
+        if _limits.json_object_ok(model):
+            payload["response_format"] = {"type": "json_object"}
     if thinking is not None:
         # 百炼的思考链开关。**缺省不传**（None）——对话页、料单识别那几条行为逐字不变。
         # 2026-09-16 实测：同一份一页合同、同一段提示词，开着思考链 216.9 秒
@@ -1113,14 +1118,38 @@ def scan_json_objects(text: str) -> list[dict]:
     return out
 
 
+def _lone_object(got) -> dict | None:
+    """顶层是数组时：里面恰好一个对象就是它，否则 None。"""
+    if isinstance(got, list) and len(got) == 1 and isinstance(got[0], dict):
+        return got[0]
+    return None
+
+
 def extract_json_object(text: str) -> dict | None:
-    """模型输出 → 单个 JSON 对象（剥代码围栏 → 直接解析 → 平衡扫描兜底）。失败返回 None。"""
+    """模型输出 → 单个 JSON 对象（剥代码围栏 → 直接解析 → 平衡扫描兜底）。失败返回 None。
+
+    **顶层交回数组时不拿里面第一项顶上**（2026-11-17）：qwen4-max 关着思考链常交回 `[{…},{…}]`——那是把该装在对象里的一串
+    直接交出来了，拿第一项当整份结果，键对不上的那一路就静默变空、谁都不报错。数组里恰好一个对象才用它，别的交回 None，
+    调用方照「没按格式回答」那条路说（交成一串也认的几处自己另读，如 `pdf_excel_scan._json_list`）。
+    """
     cleaned = text.replace("```json", "").replace("```", "").strip()
     try:
         obj = json.loads(cleaned)
+    except ValueError:
+        obj = None
+    else:
         if isinstance(obj, dict):
             return obj
-    except ValueError:
-        pass
+        if isinstance(obj, list):
+            return _lone_object(obj)
+    # 前面带了一句话、后面才是数组的（「结果如下：[{…},{…}]」）：数组开头比第一个对象早，照数组那样认
+    bracket, brace = cleaned.find("["), cleaned.find("{")
+    if bracket >= 0 and (brace < 0 or bracket < brace):
+        try:
+            got, _end = json.JSONDecoder().raw_decode(cleaned[bracket:])
+        except ValueError:
+            got = None
+        if isinstance(got, list) and any(isinstance(x, dict) for x in got):
+            return _lone_object(got)
     candidates = scan_json_objects(cleaned)
     return candidates[0] if candidates else None

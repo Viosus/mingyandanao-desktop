@@ -52,6 +52,14 @@ BUDGET = {
     "chat_keep_tool_results": 4,
 }
 
+#: 请求协议上各家模型不一样的地方（同上那份模板的 protocol 段）。
+#: `json_object_off`：模型名以这几段开头的（不分大小写），要 JSON 时**不发** `response_format: json_object`，只靠提示词要 JSON。
+#: 2026-11-17 实测 qwen4-max 关着思考链、带 json_object 时常交回顶层数组、键名自改（销售复盘 10 次 7 次不是对象，
+#: 实时分析 3 次全是数组）；不带 json_object 照样关思考链 10 次全对。qwen3.8 那几个带着它一直好好的，照发。
+PROTOCOL = {
+    "json_object_off": ["qwen4"],
+}
+
 #: budget 里哪几格不许超过 service 的哪一格。
 _CAPPED_BY = {
     "max_input_tokens": "max_input_tokens_thinking",
@@ -96,6 +104,29 @@ def load() -> dict:
     for key, cap in _CAPPED_BY.items():
         budget[key] = min(budget[key], service[cap])
     return {"service": service, "budget": budget}
+
+
+def protocol() -> dict:
+    """{"json_object_off": [模型名前缀…]}：代码缺省 ← 随包模板 ← 数据盘那份，后面的整格盖前面的（只认字符串清单）。"""
+    from bll import config
+
+    out = {key: list(value) for key, value in PROTOCOL.items()}
+    for layer in (config.load_template_yaml("model_limits"), config.load_model_limits_config()):
+        got = layer.get("protocol") if isinstance(layer, dict) else None
+        if not isinstance(got, dict):
+            continue
+        for key in PROTOCOL:
+            value = got.get(key)
+            if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                out[key] = [v.strip() for v in value if v.strip()]
+    return out
+
+
+def json_object_ok(model: str, proto: dict | None = None) -> bool:
+    """这个模型要 JSON 时能不能发 `response_format: json_object`（不能的只靠提示词要，见 PROTOCOL 的说明）。"""
+    name = str(model or "").strip().casefold()
+    offs = (proto or protocol()).get("json_object_off") or []
+    return not any(name.startswith(str(p).casefold()) for p in offs)
 
 
 def budget() -> dict:
