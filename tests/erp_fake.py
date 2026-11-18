@@ -113,6 +113,9 @@ CUSTOMER_MODEL_JS = """Ext.define('XZ.model.Customer', {
     maxCode: 'CTNo',
     proxy: { type: 'ajax', api: { create: '/Customer/Add', update: '/Customer/Edit' } }
 })"""
+#: 附加费两本字典（照锦绣前程那套 ERP 的名字取几个）
+LINE_FEE_TYPES = [("M01", "打孔"), ("M04", "挖缺"), ("M05", "普通粘附框"), ("M12", "开夹")]
+OTHER_FEES = ["运费", "其他费用", "粘附框", "调弧费", "木箱费用", "切边费"]
 CUSTOMER_CATEGORIES = ["幕墙公司", "玻璃公司", "散户"]
 REGIONS = ["华东地区", "京津冀地区", "西南地区"]
 CN_PROVINCES = ["北京市", "天津市", "河北省", "山东省", "湖北省"]
@@ -212,6 +215,10 @@ class FakeErp:
         self.customers = [dict(c, Placed="T") for c in CUSTOMERS]
         self.customers_added: list = []
         self.next_customer = 1915
+        # 附加费：{单号: [附加费行]}、{单号: {明细 ID: {SzMxx: 每片几个}}}
+        self.fees: dict = {}
+        self.next_fee = 7000
+        self.dtl_fee: dict = {}
 
     def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
                      salesman: str = "邱某", day: str = "2026-11-01") -> None:
@@ -286,6 +293,9 @@ class FakeErp:
         if path == "/app/model/Customer.js":
             return httpx.Response(200, text=CUSTOMER_MODEL_JS, headers={"content-type": "application/javascript"})
         handled = self._customers(request, path, params)
+        if handled is not None:
+            return handled
+        handled = self._fee_routes(request, path, params)
         if handled is not None:
             return handled
         handled = self._contract_and_approval(request, path, params)
@@ -393,7 +403,10 @@ class FakeErp:
             row.update(body)
             return self._json({"success": True})
         if path == "/DataDict/List":
-            names = {"sdCTFL": CUSTOMER_CATEGORIES, "sdCTWL": REGIONS}.get(params.get("dicttype", ""), [])
+            kind = params.get("dicttype", "")
+            if kind == "ddFeeType":
+                return self._json([{"Code": c, "Name": n, "Placed": "T"} for c, n in LINE_FEE_TYPES])
+            names = {"sdCTFL": CUSTOMER_CATEGORIES, "sdCTWL": REGIONS, "sdOtherFee": OTHER_FEES}.get(kind, [])
             return self._json([{"Name": n, "Placed": "T"} for n in names])
         if path == "/Province/ListByParent":
             if params.get("parent") == "0":
@@ -401,6 +414,81 @@ class FakeErp:
             if params.get("parent") == "01":
                 return self._json([{"Code": f"01{i:02d}", "Names": n} for i, n in enumerate(CN_PROVINCES)])
             return self._json([])
+        return None
+
+    # ---- 附加费 ----
+    def _fee_rows(self, djno: str) -> list:
+        return self.fees.setdefault(djno, [])
+
+    def _redo_line_fees(self, djno: str) -> None:
+        names = dict(LINE_FEE_TYPES)
+        totals: dict = {}
+        for row in self.lines.get(djno, []):
+            sz = self.dtl_fee.get(djno, {}).get(row["ID"], {})
+            for code in names:
+                value = float(sz.get(f"Sz{code}") or 0) * row["Num"]
+                row[code] = value
+                if value:
+                    totals[code] = totals.get(code, 0) + value
+        rows = self._fee_rows(djno)
+        kept = {r["FeeNo"]: r for r in rows if r.get("IsFT") == 1}
+        rows[:] = [r for r in rows if r.get("IsFT") != 1]
+        for code, total in totals.items():
+            old = kept.get(code)
+            if old is None:
+                self.next_fee += 1
+                old = {"FID": self.next_fee, "DJNo": djno, "FeeNo": code, "FeeName": names[code], "Price": 0.0,
+                       "IsFT": 1, "FMemo": "", "CTFKind": "", "Tax": 0.0}
+            old["Num"] = total
+            old["Amt"] = round(total * float(old["Price"]), 2)
+            rows.append(old)
+
+    def _fee_routes(self, request: httpx.Request, path: str, params: dict):
+        if path == "/SellOrder/FJFee":
+            return self._json(list(self.fees.get(params.get("djno", ""), [])))
+        form = self._form(request) if request.method == "POST" else {}
+        if path == "/SellOrder/AddFJFee":
+            self.next_fee += 1
+            self._fee_rows(form["djno"]).append({"FID": self.next_fee, "DJNo": form["djno"], "FeeNo": "", "FeeName": "",
+                                                 "Num": 0.0, "Price": 0.0, "Amt": 0.0, "IsFT": 0, "FMemo": "",
+                                                 "CTFKind": "", "Tax": 0.0})
+            return self._json({"success": True})
+        if path == "/SellOrder/EditFJFee":
+            row = next((r for r in self._fee_rows(form["djno"]) if str(r["FID"]) == form.get("fid")), None)
+            if row is None:
+                return self._json({"success": False, "error": "没有这一行"})
+            if form.get("field") == "FeeName":
+                if form.get("feename") not in OTHER_FEES:
+                    return self._json({"success": False, "error": "费用名称不对"})
+                row["FeeName"] = form["feename"]
+            row["Num"] = float(form.get("Num") or 0) if row.get("IsFT") != 1 else row["Num"]
+            row["Price"] = float(form.get("price") or 0)
+            row["Amt"] = round(row["Num"] * row["Price"], 2)
+            return self._json({"success": True, "datas": [row]})
+        if path == "/SellOrder/DelFJFee":
+            gone = {x for x in form.get("fids", "").split(",") if x}
+            self.fees[form["djno"]] = [r for r in self._fee_rows(form["djno"]) if str(r["FID"]) not in gone]
+            return self._json({"success": True})
+        if path == "/SellOrder/DtlFeeCfg" and form.get("qtype") == "load":
+            djno = form["djno"]
+            recs = []
+            for row in self.lines.get(djno, []):
+                sz = self.dtl_fee.setdefault(djno, {}).setdefault(row["ID"], {})
+                rec = {"DJNo": djno, "SoDtlID": row["ID"], "CalcType": "num", "CalcName": "成品数"}
+                for code, _n in LINE_FEE_TYPES:
+                    rec[f"Sz{code}"] = float(sz.get(f"Sz{code}") or 0)
+                    rec[code] = float(row.get(code) or 0)
+                recs.append(rec)
+            return self._json({"fees": [{"FeeCode": c, "FeeName": n} for c, n in LINE_FEE_TYPES], "records": recs})
+        if path == "/SellOrder/DtlFeeCtrlV":
+            djno = form["djno"]
+            known = {r["ID"] for r in self.lines.get(djno, [])}
+            for row in json.loads(form.get("lines") or "[]"):
+                if row["SoDtlID"] not in known:
+                    return self._json({"success": False, "error": "没有这一行明细"})
+                self.dtl_fee.setdefault(djno, {})[row["SoDtlID"]] = {k: v for k, v in row.items() if k.startswith("Sz")}
+            self._redo_line_fees(djno)
+            return self._json({"success": True})
         return None
 
     # ---- 销售合同与审核 ----

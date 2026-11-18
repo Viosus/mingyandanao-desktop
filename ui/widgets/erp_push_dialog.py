@@ -123,6 +123,16 @@ class ErpPushDialog(QDialog):
         self._lines.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         v.addWidget(self._lines, 2)
 
+        self._fees_title = QLabel(_et.FIELD_FEES)
+        self._fees_title.setObjectName("erpPushFeesTitle")
+        v.addWidget(self._fees_title)
+        self._fees = QTableWidget(0, len(_et.FEE_COLUMNS))
+        self._fees.setObjectName("erpPushFees")
+        self._fees.setHorizontalHeaderLabels(list(_et.FEE_COLUMNS))
+        self._fees.verticalHeader().setVisible(False)
+        self._fees.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        v.addWidget(self._fees, 1)
+
         self._status = QLabel("")
         self._status.setObjectName("erpPushStatus")
         self._status.setWordWrap(True)
@@ -214,8 +224,29 @@ class ErpPushDialog(QDialog):
             self._approve.setCurrentIndex(max(0, self._approve.findData(plan.approve_until)))
             self._fill_new()
             self._fill_lines()
+            self._fill_fees()
         finally:
             self._filling = False
+
+    def _fill_fees(self) -> None:
+        fees = self._plan.fees
+        self._fees_title.setVisible(bool(fees))
+        self._fees.setVisible(bool(fees))
+        self._fees.setRowCount(len(fees))
+        for r, fee in enumerate(fees):
+            for c, text in enumerate((fee.name, _et.num(fee.qty) + (fee.unit if fee.qty is not None else ""),
+                                      _et.num(fee.price), _et.num(fee.amount))):
+                self._fees.setItem(r, c, _item(text))
+            box = QComboBox()
+            box.setObjectName("erpPushFeePick")
+            box.setAccessibleName(_et.FEE_COLUMNS[4])
+            for target, label in fee.options:
+                box.addItem(label, target)
+            box.setCurrentIndex(box.findData(fee.target) if fee.target else -1)
+            box.activated.connect(lambda i, row=r, b=box: self._on_fee(row, b.itemData(i)))
+            put_cell_widget(self._fees, r, 4, box)
+        self._fees.resizeColumnsToContents()
+        fit_rows(self._fees)
 
     def _fill_contract(self) -> None:
         from bll.erp_api import sales_contract
@@ -420,6 +451,12 @@ class ErpPushDialog(QDialog):
             return
         self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
         self._fill()
+
+    def _on_fee(self, row: int, target) -> None:
+        from bll.erp_api import order_push
+
+        if target:
+            order_push.choose_fee(self._plan, row, str(target))
 
     def _on_contract_line(self, row: int, lid) -> None:
         from bll.erp_api import order_push

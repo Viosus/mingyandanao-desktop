@@ -164,6 +164,11 @@ erp:
   # 新客户档案的缺省值：键是 ERP 客户档案的字段名（FCtry 国家 / Curcy 币种 / FSaved 开票 / IsCountAR / IsQrcode /
   # MinMJ / JSType 结算方式 …），值原样交给 ERP；空着 = 不新建客户
   customer_defaults: {}
+  # 合同上的附加计费：按个收、每片写在编号里的那几样 → ERP 明细加工费。键是附加计费名字里的字，code 是 ERP 明细加工费的
+  # 编码（数据字典 ddFeeType），mark 是编号里跟在个数后面的字。例：打孔: {code: "M01", mark: "孔"}
+  line_fees: {}
+  # 合同附加计费的名字 → ERP 手填附加费的名称（数据字典 sdOtherFee）；不写就按名字互相包含认。例：副框: "粘附框"
+  fee_names: {}
   # 审核订单按哪一项：「按流程审批」一级一级走；写「免批」才跳过流程
   approve_item: "按流程审批"
   # 缺省审到哪一级：F 不审 / 1 / 2 / 3 / T 生效（录进 ERP 那一窗里可以改）

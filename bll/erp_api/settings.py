@@ -30,6 +30,11 @@
       customer_menu_code: "2008"      # 新建客户（masterdata.py）：LKD 里「客户管理」的菜单编号（取客户编号要它）
       customer_defaults:              #   新客户档案的缺省值（FCtry 国家 / Curcy 币种 / FSaved 开票 / IsCountAR / IsQrcode /
         FCtry: "中国"                 #   MinMJ / JSType 结算方式 …），值原样交给 ERP；没配 = 不新建客户、说一句
+      line_fees:                      # 附加计费（fees.py）：合同上按个收、每片写在编号里的那几样 → ERP 明细加工费
+        打孔: {code: "M01", mark: "孔"}  #   键是合同附加计费名字里的字，code 是 ERP 明细加工费的编码（ddFeeType），
+        开夹: {code: "M12", mark: "夹"}  #   mark 是编号里跟在个数后面的那个字（「3孔2夹」）
+      fee_names:                      #   合同附加计费的名字 → ERP 手填附加费的名称（sdOtherFee）；不写就按名字互相包含认
+        副框: "粘附框"
       approve_item: "按流程审批"       # 审核订单按哪一项（approve.py）：缺省「按流程审批」，写「免批」才跳过流程
       approve_until: "2"              # 缺省审到哪一级（F 不审 / 1 / 2 / 3 / T 生效）；录单窗里可以改
 
@@ -61,6 +66,9 @@ DEFAULTS: dict = {
     # 新建客户（2026-11-18，masterdata.py）
     "customer_menu_code": "2008",
     "customer_defaults": {},
+    # 附加计费（2026-11-18，fees.py）
+    "line_fees": {},
+    "fee_names": {},
     # 审核（approve.py）
     "approve_item": "按流程审批",
     "approve_until": "T",
@@ -86,10 +94,14 @@ def order_settings(prof: dict | None = None) -> dict:
         value = section.get(key)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             out[key] = str(value).strip() if key != "requirements_join" else str(value)
-    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults"):
+    for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults", "fee_names"):
         value = section.get(key)
         if isinstance(value, dict):
             out[key] = {str(k): v for k, v in value.items() if not isinstance(v, (dict, list))}
+    line_fees = section.get("line_fees")
+    if isinstance(line_fees, dict):
+        out["line_fees"] = {str(k): {"code": str(v.get("code") or "").strip(), "mark": str(v.get("mark") or "").strip()}
+                            for k, v in line_fees.items() if isinstance(v, dict)}
     by_cat = section.get("by_category")
     if isinstance(by_cat, dict):
         out["by_category"] = {str(cat): {str(k): v for k, v in fields.items() if not isinstance(v, (dict, list))}

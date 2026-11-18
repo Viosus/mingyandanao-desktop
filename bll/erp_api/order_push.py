@@ -28,7 +28,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from bll.erp_api import catalog, masterdata, match, sales_contract
+from bll.erp_api import catalog, fees as erp_fees, masterdata, match, sales_contract
 from bll.erp_api.session import ErpError
 from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
@@ -84,6 +84,8 @@ class Plan:
     contract: sales_contract.Choice | None = None
     contract_candidates: list = field(default_factory=list)
     new_contract: list = field(default_factory=list)      # [sales_contract.NewLine]
+    #: 合同上的附加计费，各录成 ERP 的哪一项（`fees.py`）
+    fees: list = field(default_factory=list)              # [fees.FeeLine]
     approve_until: str = "T"
 
     def problems(self) -> list[str]:
@@ -107,6 +109,7 @@ class Plan:
             out.append("没有明细")
         if not self.delivery_date:
             out.append("没有交货日期")
+        out.extend(erp_fees.problems(self.fees))
         for i, line in enumerate(self.lines, 1):
             if line["item"] is None:
                 out.append(f"第 {i} 行的产品「{line['product'] or '未提供'}」在 ERP 里没对上")
@@ -169,9 +172,19 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
                            "price": _num(row.get("unit_price")), "area": _num(row.get("area_m2")),
                            "amount": _num(row.get("amount"))})
     plan.approve_until = _s(settings.get("approve_until")) or "T"
+    extras = [e for e in (draft.get("contract_extras") or []) if isinstance(e, dict)]
+    if extras:
+        plan.fees = erp_fees.plan_fees(extras, plan.lines, settings, erp_fees.options_from(session))
     if plan.customer is not None:
         _prepare_contract(session, plan)
     return plan
+
+
+def choose_fee(plan: Plan, index: int, target: str) -> None:
+    """人给第 index 行附加计费（从 0 数）挑了录成 ERP 的哪一项（`fees.SKIP` = 不录）。"""
+    fee = plan.fees[index]
+    if target in dict(fee.options):
+        fee.target = target
 
 
 def _prepare_contract(session, plan: Plan) -> None:
@@ -533,8 +546,16 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
                 groups.setdefault(lid, []).append(row.get("ID"))
         sales_contract.link(session, djno, plan.contract.djno, groups)
 
+    if plan.fees or state.get("fees"):
+        _check_stop(should_stop)
+        say("正在录附加计费")
+        erp_fees.clear(session, djno)
+        erp_fees.enter(session, djno, plan.fees,
+                       {i: by_line[str(i + 1)].get("ID") for i in range(len(plan.lines)) if str(i + 1) in by_line})
+        keep(fees=True)
+
     say("正在回读核对")
-    got = verify(plan, _lines(session, djno))
+    got = verify(plan, _lines(session, djno)) + erp_fees.verify(session, djno, plan.fees)
     if got:
         raise ErpError(f"ERP 里的 {djno} 和合同对不上：" + "；".join(got[:5]) + "。", code="verify")
     head = _existing(session, djno) or head
@@ -655,6 +676,9 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     if result["contract"]:
         said += f"，{'新建并' if result['contract_new'] else ''}挂上销售合同 {result['contract']}"
     said += "。"
+    left = erp_fees.skipped(plan.fees)
+    if left:
+        said += f"附加计费没录进 ERP：{'、'.join(left)}。"
     ours, theirs = _money(plan.draft.get("total_amount")), _money(head.get("ZTaxAmt"))
     if ours is not None and theirs is not None and abs(ours - theirs) > 0.005:
         said += f"ERP 算的金额 {fmt_num(theirs)} 元，合同上 {fmt_num(ours)} 元。"
