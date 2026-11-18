@@ -117,13 +117,18 @@
   discard；缺省 True）；最近一次问的是什么记在 `last_confirm`（kind, 标题, 正文）。
 - `_exec_dialogs = False` 时卡片菜单只建不弹（记在 `_last_menu`）。
 - `unsaved_reason()`：有没保存的改动时说一句（壳层的退出确认接它）。
+- 营业执照与开票申请（契约 v0.31）的四个测试缝（实例属性，缺省 None = 弹真窗）：`pick_license_file()` → 路径、
+  `ask_license_fields(读出来的, 表单里现在的)` → 勾上的那几格、`ask_invoice_body(预检)` → 请求体、
+  `ask_save_path(缺省文件名)` → 存到哪；`open_path(路径)` → (成没成, 那句话)，缺省 `bll.files_open.open_file`。
 - Win7 排查：`show_card_menu()`（菜单）、`confirm_delete()` / `confirm_discard()` / `confirm_overwrite()`
   （三扇确认框，不需要任何服务器数据就能弹）。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import sys
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -149,6 +154,7 @@ from activity.brain_tasks import (
     discard_on_finish,
     session_reason,
 )
+from bll.brain import invoice_form as IF
 from bll.brain import present
 from bll.brain.drafts import NAME_REQUIRED, CustomerDraft
 from bll.brain.errors import BrainError
@@ -156,6 +162,7 @@ from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.brain.customer_editor import CustomerEditor, HistoryView
+from ui.widgets.brain.invoice_dialogs import InvoiceRequestDialog, LicenseReadDialog
 from ui.widgets.brain.plain_text import plain_tooltip
 from ui.widgets.brain.recap_view import RecapView
 from ui.widgets.brain.state_panel import StatePanel
@@ -188,6 +195,23 @@ from bll.brain.sync_view import (  # noqa: E402,F401
 )
 #: 页面上的字、保存时先重读 / 冲突 / 不确定存上没有那几道判据挪到 `bll/brain/customer_flow.py`
 #: （2026-10-26：网页版客户页说同一套、判同一套），这里转引；改一句两边一起变
+#: 营业执照与开票申请那几句（结果 / 进行中的事实，契约 v0.31）
+LICENSE_UPLOADING = "正在传营业执照…"
+LICENSE_FETCHING = "正在取营业执照…"
+LICENSE_READING = "正在从执照读…"
+LICENSE_DELETING = "正在删除营业执照…"
+LICENSE_SAVED = "营业执照已存上。"
+LICENSE_DELETED = "营业执照已删除。"
+LICENSE_FILLED = "已填进表单，还没保存。"
+LICENSE_DELETE_TITLE = "删除营业执照"
+LICENSE_UPLOAD_FAILED = "营业执照没传上："
+LICENSE_OPEN_FAILED = "营业执照没取回来："
+LICENSE_READ_FAILED = "没读出来："
+LICENSE_DELETE_FAILED = "营业执照没删掉："
+INVOICE_PREPARING = "正在取开票信息…"
+INVOICE_MAKING = "正在出开票申请…"
+INVOICE_FAILED = "开票申请没出成："
+
 from bll.brain.customer_flow import (  # noqa: E402,F401
     ALREADY_SAME,
     BACK_TEXT,
@@ -319,6 +343,12 @@ class CustomersActivity(PageActivity):
     confirm_answers: Dict[str, bool] = {}
     #: 测试时置 False：卡片菜单只建不弹
     _exec_dialogs = True
+    #: 营业执照与开票申请的测试缝（见文件头；None = 弹真窗 / 用系统程序打开）
+    pick_license_file: Optional[Callable[[], str]] = None
+    ask_license_fields: Optional[Callable[[dict, dict], Optional[dict]]] = None
+    ask_invoice_body: Optional[Callable[[dict], Optional[dict]]] = None
+    ask_save_path: Optional[Callable[[str], str]] = None
+    open_path: Optional[Callable[[Path], tuple]] = None
 
     # ================================================================ 搭界面
 
@@ -541,6 +571,11 @@ class CustomersActivity(PageActivity):
                                       enterprise_natures=s.enterprise_natures,
                                       contact_roles=s.contact_roles)
         self._editor.phone_committed.connect(self._on_phone_committed)
+        self._editor.license_upload_requested.connect(self.upload_license)
+        self._editor.license_open_requested.connect(self.open_license)
+        self._editor.license_read_requested.connect(self.read_license)
+        self._editor.license_delete_requested.connect(self.delete_license)
+        self._editor.invoice_requested.connect(self.invoice_request)
         bcol.addWidget(self._editor)
         self._history = HistoryView(body)
         self._history.meeting_requested.connect(self._open_meeting)
@@ -1282,6 +1317,8 @@ class CustomersActivity(PageActivity):
         # 编辑框里放原值（文件头第 10 条）；标题是显示用的，过 plain()
         self._editor.load(CustomerDraft.from_customer(c), last_contact=c.last_contact_at,
                           is_new=False)
+        self._editor.set_license(getattr(c, "license", None), is_new=False)
+        self._editor.set_license_busy("")
         self._pristine = self._editor.draft()
         self._detail_title.setText(present.plain(c.name) or UNNAMED)
 
@@ -2190,6 +2227,186 @@ class CustomersActivity(PageActivity):
         discard_on_finish(task, self._tasks)   # 弱引用：lambda 攥着任务本身，跑完的一个都放不掉（2026-10-04）
         task.start()
         return task
+
+    # ================================================================ 营业执照与开票申请（契约 v0.31）
+    #
+    # 传 / 删 = 改客户（「改 / 删客户」那把钥匙、本机身份锁着不让动）；打开 / 从执照读 / 出开票申请 = 看客户。
+    # 后台跑完回来人已经换了一家（或回了列表）：那一趟的结果不上屏（只认发出去时那一家）。
+    # 传 / 删会刷服务器上的改动时间：本页手里那份 `_original` 跟着换上新的改动时间与 license——自己这一下
+    # 不许被下次保存当成「手机上刚改过」去弹冲突框。
+
+    def _license_ready(self, *, write: bool) -> Optional[int]:
+        cid = self._cid
+        if cid is None or self._is_new or not self._editing or self._original is None:
+            return None
+        if self._editor.license_busy_text():
+            return None
+        if write and self._feat.off("customers.edit"):
+            self._detail_state.show_message(self._feat.said("customers.edit"), tone="warn")
+            return None
+        if write and (self._writing or self._still_locked()):
+            if self._locked_why:
+                self._show_lock()
+            return None
+        return cid
+
+    def _license_job(self, cid: int, busy: str, label: str, job: Callable, on_ok: Callable[[Any], None], *,
+                     writes: bool = False, prefix: str = "") -> None:
+        self._editor.set_license_busy(busy)
+
+        def done(result, err, want=cid):
+            if self._cid != want or not self._editing:
+                return
+            self._editor.set_license_busy("")
+            if err is not None:
+                self._detail_state.show_error(err, prefix=prefix)
+                return
+            on_ok(result)
+
+        self._start(job, label, done, writes=writes)
+
+    def _license_written(self, c: Any) -> None:
+        if self._original is not None:
+            self._original = dataclasses.replace(self._original, license=getattr(c, "license", None),
+                                                 updated_at=getattr(c, "updated_at", None) or self._original.updated_at)
+        self._editor.set_license(getattr(c, "license", None), is_new=False)
+
+    def upload_license(self) -> None:
+        """「传营业执照 / 换一张」：选一份 JPG / PNG / PDF → 传上去；开票信息那三格有空的就接着读一遍。"""
+        cid = self._license_ready(write=True)
+        if cid is None:
+            return
+        path = self.pick_license_file() if self.pick_license_file is not None else self._pick_license_file()
+        if not path:
+            return
+
+        def ok(c: Any) -> None:
+            self._license_written(c)
+            self._detail_state.show_message(LICENSE_SAVED)
+            if any(not str(v or "").strip() for v in self._editor.read_values().values()):
+                self.read_license()
+
+        self._license_job(cid, LICENSE_UPLOADING, "传营业执照", lambda c, _x, _p: c.upload_license(cid, path), ok,
+                          writes=True, prefix=LICENSE_UPLOAD_FAILED)
+
+    def _pick_license_file(self) -> str:
+        from PySide6.QtWidgets import QFileDialog
+
+        from activity.save_as import start_dir
+
+        path, _f = QFileDialog.getOpenFileName(self.dialog_parent(), IF.LICENSE_UPLOAD, start_dir(),
+                                               IF.LICENSE_FILE_FILTER)
+        return str(path or "")
+
+    def open_license(self) -> None:
+        """「打开」：下到本机缓存，交给电脑上的看图 / PDF 程序。"""
+        cid = self._license_ready(write=False)
+        meta = self._editor.license_meta()
+        if cid is None or not meta:
+            return
+        user = self._account[1] if self._account else ""
+
+        def ok(path: Any) -> None:
+            opener = self.open_path
+            if opener is None:
+                from bll.files_open import open_file as opener
+            good, said = opener(Path(str(path)))
+            if not good:
+                self._detail_state.show_message(said, tone="warn")
+
+        self._license_job(cid, LICENSE_FETCHING, "取营业执照",
+                          lambda c, x, pr: c.download_license(cid, user, file_name=str(meta.get("file_name") or ""),
+                                                              cancel=x, progress=pr),
+                          ok, prefix=LICENSE_OPEN_FAILED)
+
+    def read_license(self) -> None:
+        """「从执照读」：读出名称 / 统一社会信用代码 / 住所 → 核对窗 → 勾上的填进表单（还没保存）。"""
+        cid = self._license_ready(write=False)
+        if cid is None or not self._editor.license_meta():
+            return
+
+        def ok(result: Any) -> None:
+            current = self._editor.read_values()
+            if self.ask_license_fields is not None:
+                chosen = self.ask_license_fields(dict(result or {}), current)
+            else:
+                dlg = LicenseReadDialog(self.dialog_parent(), dict(result or {}), current)
+                try:
+                    chosen = dlg.chosen() if int(dlg.exec()) == 1 else None
+                finally:
+                    dlg.deleteLater()
+            if chosen:
+                self._editor.apply_license_read(chosen)
+                self._detail_state.show_message(LICENSE_FILLED)
+
+        self._license_job(cid, LICENSE_READING, "从执照读", lambda c, _x, _p: c.read_license(cid), ok,
+                          prefix=LICENSE_READ_FAILED)
+
+    def delete_license(self) -> None:
+        """「删除执照」：问一句 → 删掉服务器上那一份（开票信息里的字不动）。"""
+        cid = self._license_ready(write=True)
+        if cid is None or not self._editor.license_meta():
+            return
+        name = present.plain(self._original.name) or UNNAMED
+        if not self._ask("license_delete", LICENSE_DELETE_TITLE, f"「{name}」的营业执照",
+                         confirm_text=DELETE_OK, cancel_text=DELETE_CANCEL):
+            return
+
+        def ok(c: Any) -> None:
+            self._license_written(c)
+            self._detail_state.show_message(LICENSE_DELETED)
+
+        self._license_job(cid, LICENSE_DELETING, "删营业执照", lambda c, _x, _p: c.delete_license(cid), ok,
+                          writes=True, prefix=LICENSE_DELETE_FAILED)
+
+    def invoice_request(self) -> None:
+        """「出开票申请」：有没保存的改动先不出（按服务器上那一份出，人会以为改的进去了）；
+        取预检 → 明细窗 → 服务器出 Excel → 存到人选的地方 → 用电脑上的程序打开。"""
+        cid = self._license_ready(write=False)
+        if cid is None:
+            return
+        if self._is_dirty():
+            self._detail_state.show_message(f"没出开票申请：「{self._draft_name()}」的改动还没保存。", tone="warn")
+            return
+
+        def got_draft(draft: Any) -> None:
+            if self.ask_invoice_body is not None:
+                body = self.ask_invoice_body(dict(draft))
+            else:
+                dlg = InvoiceRequestDialog(self.dialog_parent(), dict(draft))
+                try:
+                    body = dlg.body() if int(dlg.exec()) == 1 else None
+                finally:
+                    dlg.deleteLater()
+            if body is None:
+                return
+            self._license_job(cid, INVOICE_MAKING, "出开票申请", lambda c, _x, _p: c.invoice_request_xlsx(cid, body),
+                              saved, prefix=INVOICE_FAILED)
+
+        def saved(result: Any) -> None:
+            data, name = result
+            if self.ask_save_path is not None:
+                target = self.ask_save_path(name)
+            else:
+                from activity.save_as import ask_file
+
+                target = ask_file(self.dialog_parent(), name)
+            if not target:
+                return
+            try:
+                Path(target).write_bytes(data)
+            except OSError as exc:
+                print(f"[customers] 开票申请没存进 {target}：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                self._detail_state.show_message(f"{INVOICE_FAILED}存不进「{target}」", tone="warn")
+                return
+            opener = self.open_path
+            if opener is None:
+                from bll.files_open import open_file as opener
+            opener(Path(target))
+            self._detail_state.show_message(f"已存为：{target}")
+
+        self._license_job(cid, INVOICE_PREPARING, "取开票信息", lambda c, _x, _p: c.invoice_request_draft(cid),
+                          got_draft, prefix=INVOICE_FAILED)
 
     # ================================================================ 查（测试与排查用）
 

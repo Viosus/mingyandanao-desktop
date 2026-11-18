@@ -81,6 +81,74 @@ export async function downloadPpt(mid: number, name?: string): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
+/** 交一个文件、把回来的那份交给浏览器存（营业执照：取回来；开票申请：带着明细出一份）。 */
+async function saveResponse(resp: Response, fallback: string): Promise<void> {
+  if (!resp.ok) throw new ApiError(resp.status, await detailOf(resp))
+  const disp = resp.headers.get('content-disposition') || ''
+  const m = /filename\*=UTF-8''([^;]+)/i.exec(disp)
+  const name = m ? decodeURIComponent(m[1]) : fallback
+  const url = URL.createObjectURL(await resp.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+/** 营业执照（契约 v0.31）：整份交上去；成了回客户那一份（带 license）。 */
+export async function uploadLicense<T>(cid: number, file: File): Promise<T> {
+  let resp: Response
+  try {
+    resp = await fetch(`api/customers/${cid}/license?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Requested-With': 'brain-web',
+        'X-CSRF-Token': session.me?.csrf || '',
+      },
+      body: file,
+    })
+  } catch {
+    throw new ApiError(0, zh.result.unreachable)
+  }
+  if (!resp.ok) throw new ApiError(resp.status, await detailOf(resp))
+  return (await resp.json()) as T
+}
+
+/** 营业执照：取回来交给浏览器存（一律当附件）。 */
+export async function downloadLicense(cid: number, name: string): Promise<void> {
+  let resp: Response
+  try {
+    resp = await fetch(`api/customers/${cid}/license`, { credentials: 'same-origin' })
+  } catch {
+    throw new ApiError(0, zh.result.unreachable)
+  }
+  await saveResponse(resp, name || `license_${cid}`)
+}
+
+/** 开票申请（契约 v0.31）：明细表里人填的字交上去，回来的 Excel 交给浏览器存。 */
+export async function downloadInvoiceRequest(cid: number, body: unknown): Promise<void> {
+  let resp: Response
+  try {
+    resp = await fetch(`api/customers/${cid}/invoice_request`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'brain-web',
+        'X-CSRF-Token': session.me?.csrf || '',
+      },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError(0, zh.result.unreachable)
+  }
+  await saveResponse(resp, zh.data.invoiceFile(cid))
+}
+
 /** 录音放不了的时候（<audio> 只会报错、不说为什么）：再问一次，把那句原因拿回来。 */
 export async function audioProblem(mid: number): Promise<string> {
   try {

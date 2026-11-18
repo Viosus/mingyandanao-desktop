@@ -115,6 +115,26 @@ UNSAFE_FILE_TYPE = "这种格式不在电脑上直接打开，为安全没下载
 GOT_A_WEB_PAGE = "服务器回来的不是这份资料，而是一张网页（可能是网络被拦截了），没存到本机。"
 #: 下下来的和服务器登记的大小 / 校验值对不上（连下两次都这样）
 CHECKSUM_MISMATCH = "下载下来的和服务器登记的对不上（校验没过），没存到本机。"
+#: 营业执照（契约 v0.31）：本机那份读不了
+LICENSE_FILE_UNREADABLE = "读不了这份营业执照文件，看看是不是被别的程序占着。"
+#: 传上去时按后缀给的类型（服务器按文件头判，这里只是给对方一个像样的 Content-Type）
+_LICENSE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf"}
+
+
+def disposition_name(header: str) -> str:
+    """Content-Disposition → 文件名：优先 RFC5987 `filename*=UTF-8''…`（中文名），其次 `filename="…"`；
+    去掉路径与 Windows 文件名里不许的字符；都没有回空串。"""
+    from urllib.parse import unquote
+
+    text = str(header or "")
+    m = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", text, re.IGNORECASE)
+    name = unquote(m.group(1).strip().strip('"')) if m else ""
+    if not name:
+        m = re.search(r'filename\s*=\s*"([^"]*)"', text, re.IGNORECASE)
+        name = m.group(1) if m else ""
+    name = re.split(r"[\\/]", name)[-1]
+    return re.sub(r'[:*?"<>|\r\n\t]+', "", name).strip(" .")
+
 
 #: 下载校验没过时最多下几次
 _DOWNLOAD_ATTEMPTS = 2
@@ -386,6 +406,74 @@ class BrainClient:
                           params={"phone": norm, "limit": int(limit)})
         self._need_list(data, "items", "按电话查联系人")
         return [PhoneHit.from_api(x) for x in data["items"] if isinstance(x, dict)]
+
+    # ------------------------------------------------------------------ 营业执照与开票申请单（契约 v0.31）
+
+    def upload_license(self, cid: int, path: Any, *, file_name: str = "") -> Customer:
+        """`PUT /api/customers/{cid}/license`：一家一份，换了覆盖。JPG / PNG / PDF 由服务器按文件头判
+        （不是这三种回 400「营业执照只收 JPG、PNG 图片或 PDF」，原句照说）。返回改后的客户（带 license）。
+        `file_name` 给了就用它当服务器上记的原名（网页版的临时文件名不是人认得的那个）。"""
+        p = Path(str(path))
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            _log(f"要传的营业执照文件打不开：{type(exc).__name__}")
+            raise BrainError("disk", LICENSE_FILE_UNREADABLE) from None
+        mime = _LICENSE_MIME.get(p.suffix.lower(), "application/octet-stream")
+        name = Path(str(file_name or "")).name or p.name or "营业执照"
+        return Customer.from_api(self._json("PUT", f"/api/customers/{int(cid)}/license",
+                                            files={"file": (name, data, mime)},
+                                            timeout=self.settings.upload_s))
+
+    def delete_license(self, cid: int) -> Customer:
+        """`DELETE /api/customers/{cid}/license`（没有也成）→ 改后的客户（license 为 None）。"""
+        return Customer.from_api(self._json("DELETE", f"/api/customers/{int(cid)}/license"))
+
+    def read_license(self, cid: int) -> Dict[str, Any]:
+        """`POST /api/customers/{cid}/license/read`：从已存的执照读出名称 / 统一社会信用代码 / 住所
+        （契约 license_read，只给建议、不落库）。看图模型慢，按「重新生成复盘」那个等法。"""
+        return self._json("POST", f"/api/customers/{int(cid)}/license/read", body={},
+                          timeout=self.settings.rerun_s)
+
+    def download_license(self, cid: int, username: str = "", *, file_name: str = "",
+                         cancel: Optional[Callable[[], bool]] = None,
+                         progress: Optional[Callable[[str], None]] = None) -> Path:
+        """`GET /api/customers/{cid}/license` → 本机缓存（同补充资料那个目录），交给系统程序打开。
+        后缀只认白名单（图片 / PDF），回来一张网页一律拒收（同 `download_attachment`）。每次都重下（换过就变了）。"""
+        directory = cache.attachment_dir(username or self.username)
+
+        def name_for(resp: httpx.Response) -> str:
+            ctype = resp.headers.get("content-type", "")
+            if cache.is_html(ctype):
+                raise BrainError("bad_response", GOT_A_WEB_PAGE)
+            ext = cache.attachment_ext(file_name, None, None, ctype)
+            if not ext:
+                raise BrainError("unsupported", UNSAFE_FILE_TYPE)
+            stem = cache.safe_name(Path(str(file_name or "")).stem, fallback="营业执照", limit=40)
+            return f"license_{int(cid)}_{stem}.{ext}"
+
+        dest = self._download(f"/api/customers/{int(cid)}/license", directory, name_for,
+                              cancel=cancel, progress=progress, what="营业执照")
+        cache.mark_from_internet(dest)
+        return dest
+
+    def invoice_request_draft(self, cid: int) -> Dict[str, Any]:
+        """`GET /api/customers/{cid}/invoice_request`：开票申请单预检（契约 invoice_request_draft：购买方五格、
+        没填的格、提醒、申请人 / 日期、单位候选、最多几行）。"""
+        data = self._json("GET", f"/api/customers/{int(cid)}/invoice_request")
+        if not isinstance(data.get("buyer"), dict):
+            raise bad_response("开票申请预检回的形状不对：没有 buyer")
+        return data
+
+    def invoice_request_xlsx(self, cid: int, body: Dict[str, Any]) -> Tuple[bytes, str]:
+        """`POST /api/customers/{cid}/invoice_request.xlsx`：按填的明细出开票申请单（数字服务器算、写值）。
+        回 (文件内容, 服务器给的文件名「<YYMMDD><抬头>开票申请.xlsx」)；请求体坏的 400 原句照说。"""
+        resp = self._send("POST", f"/api/customers/{int(cid)}/invoice_request.xlsx", body=dict(body or {}),
+                          timeout=self.settings.rerun_s)
+        if cache.is_html(resp.headers.get("content-type", "")):
+            raise BrainError("bad_response", GOT_A_WEB_PAGE)
+        name = disposition_name(resp.headers.get("content-disposition", "")) or f"开票申请_{int(cid)}.xlsx"
+        return resp.content, name
 
     # ------------------------------------------------------------------ 会话记录（服务器叫 meeting）
 

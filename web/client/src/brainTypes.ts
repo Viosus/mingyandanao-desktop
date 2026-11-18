@@ -26,6 +26,10 @@ export interface CustomerDraft {
   bank_account: string
   address: string
   credit_note: string
+  /** 开票信息三格（手机版服务器契约 v0.31） */
+  invoice_title: string
+  invoice_address: string
+  invoice_phone: string
   contacts: ContactDraft[]
 }
 
@@ -59,8 +63,39 @@ export interface CustomersMeta {
   names: Record<string, string>
   said: Record<string, string>
   choices: { company_types: string[]; enterprise_natures: string[]; contact_roles: string[] }
+  /** 营业执照与开票申请的名字与列（同电脑版 `bll/brain/invoice_form.py`） */
+  billing?: BillingMeta
   debounce_ms: number
   page_size: number
+}
+
+export interface BillingMeta {
+  [k: string]: unknown
+  read_labels: Record<string, string>
+  buyer_rows: [string, string][]
+  item_columns: [string, string][]
+}
+
+/** 营业执照原件的元数据（契约 customer.license） */
+export interface LicenseMeta {
+  file_name?: string
+  content_type?: string
+  size_bytes?: number
+  uploaded_at?: string
+  uploaded_by?: string
+}
+
+/** 开票申请预检（契约 invoice_request_draft + 网页版补的 tax_rate_text） */
+export interface InvoiceDraft {
+  customer_name?: string
+  buyer: Record<string, string | null>
+  missing: string[]
+  warnings: string[]
+  applicant?: string
+  date?: string
+  units?: string[]
+  max_items?: number
+  tax_rate_text?: string
 }
 
 export interface SaveOutcome {

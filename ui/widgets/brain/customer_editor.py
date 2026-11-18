@@ -5,7 +5,11 @@
 原先「客户名称（必填）」「人员规模（按客户说法记，如「五十来人」）」「来源渠道（展会/转介绍/上门等）」
 括号里那几句是怎么填的说明，删掉；没填名称时点保存，`CustomerDraft.validate` 那句结果照说）：
 - 基本信息：最近联系（已有客户才有）、客户名称、简称、客户类型、企业性质、行业、人员规模、来源渠道、地址；
-- 开票与账期：税号、开户银行、银行账号、账期/信用备注；
+- 开票信息（2026-11-18 契约 v0.31，原「开票与账期」）：发票抬头（名称）、纳税人识别号（税号）、开票地址、开票电话、
+  开户银行、银行账号、账期/信用备注；已有客户底下一颗「出开票申请」（`invoice_requested`，页面去取预检、弹明细窗）；
+- 营业执照（同上，已有客户才摆）：一行数据（文件名 · 上传时刻 · 上传人 / 还没传营业执照）+ 传营业执照（换一张）/ 打开 /
+  从执照读 / 删除执照四颗键，各发一个信号，传、取、读、删都是页面的事；读回来人勾过的那几格由 `apply_license_read` 填进框里
+  （发 `changed`，还要点保存才算）；
 - 联系人：每人一块「联系人 N」+ 主联系人 + 删除，姓名 / 职务、电话 / 微信、决策角色、备注；
   没有联系人时写「没有联系人」，底下一颗「添加联系人」。几颗键都不挂悬停说明。
 
@@ -63,6 +67,8 @@ from PySide6.QtWidgets import (
 from bll.brain.drafts import ContactDraft, CustomerDraft
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
+from bll.brain import invoice_form as IF
+from bll.brain import present
 from ui.widgets.brain.choice_chips import ChoiceChips
 from ui.widgets.brain.state_panel import StatePanel
 from ui.widgets.brain.status_chip import StatusChip
@@ -88,7 +94,8 @@ from bll.brain.meeting_view import HISTORY_FAILED, HISTORY_LOADING, HISTORY_NONE
 
 #: 自由文本字段：草稿属性名（= 服务器键名）的摆放顺序，(组, 键)
 _TEXT_KEYS = ("name", "short_name", "industry", "staff_size_text", "source_channel", "address",
-              "tax_no", "bank_name", "bank_account", "credit_note")
+              "invoice_title", "tax_no", "invoice_address", "invoice_phone",
+              "bank_name", "bank_account", "credit_note")
 
 
 def _label(text: str, object_name: str = "customerFieldLabel") -> QLabel:
@@ -298,6 +305,12 @@ class CustomerEditor(QWidget):
     changed = Signal()
     #: 某位联系人的电话改过、离开了焦点：(那一块 ContactRow, 电话原文)
     phone_committed = Signal(object, str)
+    #: 营业执照那四颗键与「出开票申请」（契约 v0.31；做事的是页面）
+    license_upload_requested = Signal()
+    license_open_requested = Signal()
+    license_read_requested = Signal()
+    license_delete_requested = Signal()
+    invoice_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None, *, company_types: Sequence[str] = (),
                  enterprise_natures: Sequence[str] = (), contact_roles: Sequence[str] = ()) -> None:
@@ -359,20 +372,65 @@ class CustomerEditor(QWidget):
         bcol.addLayout(grid2)
         col.addWidget(basic)
 
-        # ---- 开票与账期 ----
+        # ---- 开票信息（契约 v0.31） ----
         billing, lcol = _group(GROUP_BILLING)
         grid3 = QGridLayout()
         grid3.setContentsMargins(0, 0, 0, 0)
         grid3.setHorizontalSpacing(T.px(12))
         grid3.setVerticalSpacing(T.px(10))
-        grid3.addWidget(_field_box(LABELS["tax_no"], self._edits["tax_no"]), 0, 0, 1, 2)
-        grid3.addWidget(_field_box(LABELS["bank_name"], self._edits["bank_name"]), 1, 0)
-        grid3.addWidget(_field_box(LABELS["bank_account"], self._edits["bank_account"]), 1, 1)
-        grid3.addWidget(_field_box(LABELS["credit_note"], self._edits["credit_note"]), 2, 0, 1, 2)
+        grid3.addWidget(_field_box(LABELS["invoice_title"], self._edits["invoice_title"]), 0, 0)
+        grid3.addWidget(_field_box(LABELS["tax_no"], self._edits["tax_no"]), 0, 1)
+        grid3.addWidget(_field_box(LABELS["invoice_address"], self._edits["invoice_address"]), 1, 0)
+        grid3.addWidget(_field_box(LABELS["invoice_phone"], self._edits["invoice_phone"]), 1, 1)
+        grid3.addWidget(_field_box(LABELS["bank_name"], self._edits["bank_name"]), 2, 0)
+        grid3.addWidget(_field_box(LABELS["bank_account"], self._edits["bank_account"]), 2, 1)
+        grid3.addWidget(_field_box(LABELS["credit_note"], self._edits["credit_note"]), 3, 0, 1, 2)
         grid3.setColumnStretch(0, 1)
         grid3.setColumnStretch(1, 1)
         lcol.addLayout(grid3)
+        inv_row = QHBoxLayout()
+        self._invoice_btn = QPushButton(IF.INVOICE_BUTTON)
+        self._invoice_btn.setObjectName("customerInvoiceRequest")
+        set_btn_role(self._invoice_btn, "ghost")
+        self._invoice_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        bind_icon(self._invoice_btn, "contract")
+        self._invoice_btn.clicked.connect(lambda _c=False: self.invoice_requested.emit())
+        inv_row.addWidget(self._invoice_btn)
+        inv_row.addStretch()
+        lcol.addLayout(inv_row)
         col.addWidget(billing)
+
+        # ---- 营业执照（契约 v0.31，已有客户才摆） ----
+        lic, licol = _group(IF.LICENSE_GROUP)
+        self._license_group = lic
+        self._license_line = QLabel(IF.LICENSE_NONE)
+        self._license_line.setObjectName("customerHint")
+        self._license_line.setTextFormat(Qt.TextFormat.PlainText)
+        self._license_line.setWordWrap(True)
+        licol.addWidget(self._license_line)
+        self._license_busy = QLabel("")
+        self._license_busy.setObjectName("customerHint")
+        self._license_busy.setTextFormat(Qt.TextFormat.PlainText)
+        self._license_busy.hide()
+        licol.addWidget(self._license_busy)
+        lic_row = QHBoxLayout()
+        self._license_btns = {}
+        for key, text, icon, sig in (("upload", IF.LICENSE_UPLOAD, "upload", self.license_upload_requested),
+                                     ("open", IF.LICENSE_OPEN, "open-external", self.license_open_requested),
+                                     ("read", IF.LICENSE_READ, "eye", self.license_read_requested),
+                                     ("delete", IF.LICENSE_DELETE, "trash", self.license_delete_requested)):
+            btn = QPushButton(text)
+            btn.setObjectName(f"customerLicense_{key}")
+            set_btn_role(btn, "ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            bind_icon(btn, icon)
+            btn.clicked.connect(lambda _c=False, s=sig: s.emit())
+            self._license_btns[key] = btn
+            lic_row.addWidget(btn)
+        lic_row.addStretch()
+        licol.addLayout(lic_row)
+        col.addWidget(lic)
+        self._license_meta = None
 
         # ---- 联系人 ----
         contacts, ccol = _group(GROUP_CONTACTS)
@@ -421,6 +479,54 @@ class CustomerEditor(QWidget):
         for c in d.contacts:
             self._append_row(c)
         self._sync_rows()
+        if is_new:
+            self.set_license(None, is_new=True)
+            self.set_license_busy("")
+
+    # ------------------------------------------------------------------ 营业执照与开票申请（契约 v0.31）
+
+    def set_license(self, meta: Any, *, is_new: bool = False) -> None:
+        """摆营业执照那一组：新建（还没建档）整组藏起来、「出开票申请」也藏；已有客户摆那一行数据与四颗键
+        （没传过时只有「传营业执照」）。"""
+        self._license_meta = dict(meta) if isinstance(meta, dict) else None
+        self._license_group.setVisible(not is_new)
+        self._invoice_btn.setVisible(not is_new)
+        has = self._license_meta is not None
+        self._license_line.setText(present.plain(IF.license_meta_line(self._license_meta)))
+        self._license_btns["upload"].setText(IF.LICENSE_REPLACE if has else IF.LICENSE_UPLOAD)
+        for key in ("open", "read", "delete"):
+            self._license_btns[key].setVisible(has)
+
+    def license_meta(self) -> Optional[dict]:
+        return self._license_meta
+
+    def set_license_busy(self, text: str) -> None:
+        """营业执照那一组在传 / 读 / 删时的那一句（结果或进行中的事实）；空串 = 收起来、键放开。"""
+        text = str(text or "")
+        self._license_busy.setText(text)
+        self._license_busy.setVisible(bool(text))
+        for btn in self._license_btns.values():
+            btn.setEnabled(not text)
+
+    def license_busy_text(self) -> str:
+        return self._license_busy.text() if self._license_busy.isVisible() else ""
+
+    def read_values(self) -> dict:
+        """表单里现在那三格（核对窗比「现在」用）。"""
+        return {key: self._edits[key].text() for key in IF.READ_KEYS}
+
+    def apply_license_read(self, chosen: dict) -> None:
+        """核对窗里勾上的那几格填进框里（还没保存）；客户名称空着时名称也填上。发 `changed`。"""
+        title = chosen.get("invoice_title")
+        if title:
+            self._edits["invoice_title"].setText(title)
+            if not self._edits["name"].text().strip():
+                self._edits["name"].setText(title)
+        for key in ("tax_no", "invoice_address"):
+            if chosen.get(key):
+                self._edits[key].setText(chosen[key])
+        if chosen:
+            self.changed.emit()
 
     def rebase(self, draft: CustomerDraft, *, last_contact: Optional[str] = None) -> None:
         """换底（页面在「上一趟保存超时、其实已经存上了」之后调，`CustomerDraft.rebase_after`）：

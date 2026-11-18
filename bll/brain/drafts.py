@@ -43,7 +43,9 @@ CONTACT_NAME_REQUIRED = "有联系人没填姓名"
 
 #: 客户上的自由文本字段（草稿属性名 = 服务器键名）
 _TEXT_FIELDS = ("short_name", "staff_size_text", "industry", "source_channel", "tax_no",
-                "address", "credit_note")
+                "address", "credit_note",
+                # 开票信息三格（契约 v0.31）：与上面同一套「只发改了的、空串归 null」
+                "invoice_title", "invoice_address", "invoice_phone")
 #: 客户上的枚举字段（值原样保住，见文件头第 1 条）
 _ENUM_FIELDS = ("company_type", "enterprise_nature")
 #: 联系人上的自由文本字段
@@ -157,6 +159,10 @@ class CustomerDraft:
     bank_account: str = ""
     address: str = ""
     credit_note: str = ""
+    #: 开票信息三格（契约 v0.31）
+    invoice_title: str = ""
+    invoice_address: str = ""
+    invoice_phone: str = ""
     contacts: List[ContactDraft] = field(default_factory=list)
 
     # ---------------------------------------------------------------- 建
@@ -173,6 +179,8 @@ class CustomerDraft:
             source_channel=c.source_channel or "", tax_no=c.tax_no or "",
             bank_name=c.bank_name or "", bank_account=c.bank_account or "",
             address=c.address or "", credit_note=c.credit_note or "",
+            invoice_title=c.invoice_title or "", invoice_address=c.invoice_address or "",
+            invoice_phone=c.invoice_phone or "",
             contacts=[ContactDraft.from_contact(x) for x in c.contacts],
         )
 

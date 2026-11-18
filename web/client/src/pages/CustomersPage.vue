@@ -18,8 +18,9 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNo
 import { api, errorText } from '../api'
 import type {
   ContactDraft, CreatedVerdict, CustomerCard, CustomerDraft, CustomerPayload, CustomersMeta, CustomersPayload,
-  HistoryPayload, RecapPayload, RecheckResult, SaveOutcome,
+  HistoryPayload, InvoiceDraft, LicenseMeta, RecapPayload, RecheckResult, SaveOutcome,
 } from '../brainTypes'
+import { downloadInvoiceRequest, downloadLicense, uploadLicense } from '../brainFiles'
 import CardGrid from '../components/CardGrid.vue'
 import ChoiceChips from '../components/ChoiceChips.vue'
 import ConfirmBox from '../components/ConfirmBox.vue'
@@ -90,6 +91,14 @@ const ask = ref<{ title: string; body: string; ok: string; cancel: string; dange
   no?: () => void } | null>(null)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 let detailSeq = 0
+// ---- 营业执照与开票申请（契约 v0.31）
+const license = ref<LicenseMeta | null>(null)
+const licenseBusy = ref('')
+const licenseInput = ref<HTMLInputElement | null>(null)
+const readBox = ref<{ values: Record<string, string>; checked: string[]; warnings: string[] } | null>(null)
+const invoice = ref<{ draft: InvoiceDraft; rows: Record<string, string>[]; project: string; remark: string; fee: string;
+  error: string; busy: boolean } | null>(null)
+const billing = computed(() => (meta.value?.billing ?? null) as Record<string, any> | null)
 
 const names = computed(() => meta.value?.names ?? {})
 const said = computed(() => meta.value?.said ?? {})
@@ -102,7 +111,8 @@ const dirty = computed(() => view.value === 'detail' && pristine.value !== snaps
 function emptyDraft(): CustomerDraft {
   return {
     name: '', short_name: '', company_type: null, enterprise_nature: null, staff_size_text: '', industry: '',
-    source_channel: '', tax_no: '', bank_name: '', bank_account: '', address: '', credit_note: '', contacts: [],
+    source_channel: '', tax_no: '', bank_name: '', bank_account: '', address: '', credit_note: '',
+    invoice_title: '', invoice_address: '', invoice_phone: '', contacts: [],
   }
 }
 
@@ -290,6 +300,10 @@ function resetDetail() {
   unsureCreate.value = null
   unsureUpdate.value = null
   for (const k of Object.keys(phoneNotes)) delete phoneNotes[Number(k)]
+  license.value = null
+  licenseBusy.value = ''
+  readBox.value = null
+  invoice.value = null
 }
 
 function putOriginal(c: CustomerPayload) {
@@ -299,6 +313,155 @@ function putOriginal(c: CustomerPayload) {
   pristine.value = snapshot(draft.value)
   title.value = c.title
   lastContact.value = c.last_contact
+  license.value = (c.raw?.license as LicenseMeta | undefined) ?? null
+}
+
+// ================================================================ 营业执照与开票申请（契约 v0.31）
+
+function licenseLine(): string {
+  const m = license.value
+  if (!m) return String(billing.value?.license_none ?? '')
+  return [m.file_name || '', (m.uploaded_at || '').slice(0, 16), m.uploaded_by || ''].filter(Boolean).join(' · ')
+}
+
+function pickLicense() {
+  licenseInput.value?.click()
+}
+
+async function onLicensePicked(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const id = cid.value
+  if (!file || id === null || licenseBusy.value) return
+  licenseBusy.value = String(billing.value?.license_upload ?? '')
+  try {
+    const c = await uploadLicense<CustomerPayload>(id, file)
+    if (cid.value !== id) return
+    license.value = (c.raw?.license as LicenseMeta | undefined) ?? null
+    detailState.value = { text: '', tone: 'info' }
+    const empty = ['invoice_title', 'tax_no', 'invoice_address'].some((k) => !String((draft.value as any)[k] || '').trim())
+    if (empty) void readLicense()
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'error' }
+  } finally {
+    licenseBusy.value = ''
+  }
+}
+
+async function openLicense() {
+  const id = cid.value
+  if (id === null || licenseBusy.value) return
+  try {
+    await downloadLicense(id, license.value?.file_name || '')
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'error' }
+  }
+}
+
+async function readLicense() {
+  const id = cid.value
+  if (id === null || licenseBusy.value) return
+  licenseBusy.value = String(billing.value?.license_read ?? '')
+  const current = { invoice_title: draft.value.invoice_title, tax_no: draft.value.tax_no,
+    invoice_address: draft.value.invoice_address }
+  try {
+    const got = await api<{ values: Record<string, string>; checked: string[]; warnings: string[] }>(
+      `customers/${id}/license/read`, { method: 'POST', body: { current } })
+    if (cid.value !== id) return
+    readBox.value = got
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'error' }
+  } finally {
+    licenseBusy.value = ''
+  }
+}
+
+function applyRead() {
+  const box = readBox.value
+  readBox.value = null
+  if (!box) return
+  const d = draft.value
+  for (const k of box.checked) {
+    const v = box.values[k]
+    if (!v) continue
+    if (k === 'invoice_title') {
+      d.invoice_title = v
+      if (!d.name.trim()) d.name = v
+    } else if (k === 'tax_no') d.tax_no = v
+    else if (k === 'invoice_address') d.invoice_address = v
+  }
+}
+
+function toggleRead(k: string, on: boolean) {
+  const box = readBox.value
+  if (!box) return
+  box.checked = on ? [...new Set([...box.checked, k])] : box.checked.filter((x) => x !== k)
+}
+
+function deleteLicense() {
+  const id = cid.value
+  if (id === null || !license.value) return
+  ask.value = {
+    title: String(billing.value?.license_delete ?? ''), body: `「${title.value}」`, ok: names.value.delete_ok || '',
+    cancel: names.value.delete_cancel || '', danger: true,
+    then: async () => {
+      licenseBusy.value = String(billing.value?.license_delete ?? '')
+      try {
+        const c = await api<CustomerPayload>(`customers/${id}/license/delete`, { method: 'POST', body: {} })
+        if (cid.value === id) license.value = (c.raw?.license as LicenseMeta | undefined) ?? null
+      } catch (err) {
+        detailState.value = { text: errorText(err), tone: 'error' }
+      } finally {
+        licenseBusy.value = ''
+      }
+    },
+  }
+}
+
+function blankRow(rate: string): Record<string, string> {
+  const row: Record<string, string> = {}
+  for (const [k] of billing.value?.item_columns ?? []) row[k] = k === 'tax_rate' ? rate : ''
+  return row
+}
+
+async function openInvoice() {
+  const id = cid.value
+  if (id === null) return
+  if (dirty.value) {
+    detailState.value = { text: zh.result.invoiceUnsaved(draftName()), tone: 'warn' }
+    return
+  }
+  try {
+    const d = await api<InvoiceDraft>(`customers/${id}/invoice_request`)
+    if (cid.value !== id) return
+    invoice.value = { draft: d, rows: [blankRow(d.tax_rate_text || '')], project: '', remark: '', fee: '', error: '',
+      busy: false }
+  } catch (err) {
+    detailState.value = { text: errorText(err), tone: 'error' }
+  }
+}
+
+function addInvoiceRow() {
+  const inv = invoice.value
+  if (!inv || inv.rows.length >= (inv.draft.max_items || 20)) return
+  inv.rows.push(blankRow(inv.draft.tax_rate_text || ''))
+}
+
+async function makeInvoice() {
+  const inv = invoice.value
+  const id = cid.value
+  if (!inv || id === null || inv.busy) return
+  inv.busy = true
+  inv.error = ''
+  try {
+    await downloadInvoiceRequest(id, { rows: inv.rows, project: inv.project, remark: inv.remark, fee: inv.fee })
+    invoice.value = null
+  } catch (err) {
+    inv.error = errorText(err)
+  } finally {
+    inv.busy = false
+  }
 }
 
 async function openCustomer(id: number) {
@@ -887,7 +1050,8 @@ onBeforeUnmount(() => {
 })
 
 const TEXT_BASIC: (keyof CustomerDraft)[] = ['industry', 'staff_size_text', 'source_channel', 'address']
-const TEXT_BILLING: (keyof CustomerDraft)[] = ['tax_no', 'bank_name', 'bank_account', 'credit_note']
+const TEXT_BILLING: (keyof CustomerDraft)[] = ['invoice_title', 'tax_no', 'invoice_address', 'invoice_phone',
+  'bank_name', 'bank_account', 'credit_note']
 const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
 </script>
 
@@ -952,9 +1116,24 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
         <section class="group panel">
           <h2 class="group-title">{{ meta?.groups.billing }}</h2>
           <div class="grid2">
-            <label v-for="k in TEXT_BILLING" :key="k" class="field" :class="{ wide: k === 'tax_no' || k === 'credit_note' }">
+            <label v-for="k in TEXT_BILLING" :key="k" class="field" :class="{ wide: k === 'credit_note' }">
               <span>{{ labels[k] }}</span><a-input v-model:value="(draft[k] as string)" :disabled="writing" />
             </label>
+          </div>
+          <div v-if="!isNew && billing"><a-button :disabled="writing" @click="openInvoice">{{ billing.invoice_button }}</a-button></div>
+        </section>
+
+        <section v-if="!isNew && billing" class="group panel">
+          <h2 class="group-title">{{ billing.license_group }}</h2>
+          <div class="hint" data-kind="data">{{ licenseBusy || licenseLine() }}</div>
+          <input ref="licenseInput" type="file" :accept="String(billing.accept)" class="hidden-file" @change="onLicensePicked" />
+          <div class="license-keys">
+            <a-button v-if="can('customers.edit')" :disabled="writing || !!licenseBusy" @click="pickLicense">
+              {{ license ? billing.license_replace : billing.license_upload }}</a-button>
+            <a-button v-if="license" :disabled="!!licenseBusy" @click="openLicense">{{ billing.license_open }}</a-button>
+            <a-button v-if="license" :disabled="!!licenseBusy" @click="readLicense">{{ billing.license_read }}</a-button>
+            <a-button v-if="license && can('customers.edit')" danger :disabled="writing || !!licenseBusy"
+                      @click="deleteLicense">{{ billing.license_delete }}</a-button>
           </div>
         </section>
 
@@ -1031,12 +1210,108 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
     <ConfirmBox :open="!!conflict" :title="names.conflict_title || ''" :body="names.conflict_body || ''"
                 :ok="names.conflict_ok || ''" :cancel="names.conflict_reload || ''"
                 @ok="resolveConflict(true)" @cancel="resolveConflict(false)" />
+    <a-modal :open="!!readBox" :title="String(billing?.read_title ?? '')" :ok-text="String(billing?.read_apply ?? '')"
+             :cancel-text="zh.name.cancel" centered destroy-on-close @ok="applyRead" @cancel="readBox = null">
+      <template v-if="readBox">
+        <div v-for="(w, i) in readBox.warnings" :key="'w' + i" class="hint" data-kind="data">{{ w }}</div>
+        <div v-for="(label, k) in billing?.read_labels ?? {}" :key="k" class="read-row">
+          <a-checkbox :checked="readBox.checked.includes(String(k))" :disabled="!readBox.values[k]"
+                      @change="(e: any) => toggleRead(String(k), e.target.checked)">{{ label }}</a-checkbox>
+          <span class="read-value" data-kind="data">{{ readBox.values[k] || billing?.empty_cell }}</span>
+        </div>
+      </template>
+    </a-modal>
+    <a-modal :open="!!invoice" :title="String(billing?.invoice_title ?? '') + (invoice?.draft.customer_name ? ' · ' + invoice.draft.customer_name : '')"
+             :footer="null" centered destroy-on-close width="960px" @cancel="invoice = null">
+      <template v-if="invoice">
+        <div v-for="[k, label] in billing?.buyer_rows ?? []" :key="k" class="read-row">
+          <span class="buyer-label">{{ label }}</span>
+          <span class="read-value" data-kind="data">{{ invoice.draft.buyer[k] || billing?.empty_cell }}</span>
+        </div>
+        <div v-for="(w, i) in invoice.draft.warnings" :key="'iw' + i" class="hint" data-kind="data">{{ w }}</div>
+        <div v-if="invoice.draft.missing.length" class="hint" data-kind="data">{{ zh.data.missingCells(invoice.draft.missing.join('、')) }}</div>
+        <div class="hint" data-kind="data">{{ zh.data.applicantLine(invoice.draft.applicant || '', invoice.draft.date || '') }}</div>
+        <label class="field"><span>{{ billing?.field_project }}</span><a-input v-model:value="invoice.project" /></label>
+        <label class="field"><span>{{ billing?.field_remark }}</span><a-textarea v-model:value="invoice.remark" :rows="2" /></label>
+        <table class="items">
+          <thead><tr><th v-for="[k, label] in billing?.item_columns ?? []" :key="k">{{ label }}</th><th /></tr></thead>
+          <tbody>
+            <tr v-for="(row, i) in invoice.rows" :key="i">
+              <td v-for="[k] in billing?.item_columns ?? []" :key="k"><a-input v-model:value="row[k]" size="small" /></td>
+              <td><a-button size="small" @click="invoice.rows.splice(i, 1)">{{ billing?.drop_row }}</a-button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="license-keys">
+          <a-button :disabled="invoice.rows.length >= (invoice.draft.max_items || 20)" @click="addInvoiceRow">{{ billing?.add_row }}</a-button>
+          <span class="gap" />
+          <span>{{ billing?.field_fee }}</span><a-input v-model:value="invoice.fee" class="fee" />
+        </div>
+        <div v-if="invoice.error" class="hint error" data-kind="data">{{ invoice.error }}</div>
+        <div class="keys">
+          <span class="gap" />
+          <a-button @click="invoice = null">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :loading="invoice.busy" @click="makeInvoice">{{ billing?.invoice_make }}</a-button>
+        </div>
+      </template>
+    </a-modal>
     <CustomerSyncDialog :open="syncOpen" :meta="syncMeta" @sync="(c) => closeSync(true, c)"
                         @cancel="closeSync(false)" @failed="syncDialogFailed" />
   </div>
 </template>
 
 <style scoped>
+.hidden-file {
+  display: none;
+}
+
+.license-keys {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.read-row {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.buyer-label {
+  min-width: 7em;
+  color: var(--text-secondary);
+}
+
+.read-value {
+  word-break: break-all;
+}
+
+.items {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+}
+
+.items th {
+  font-weight: 500;
+  text-align: left;
+  padding: 2px 4px;
+}
+
+.items td {
+  padding: 2px 4px;
+}
+
+.fee {
+  width: 10em;
+}
+
+.hint.error {
+  color: var(--state-error);
+}
+
 .customers {
   height: 100%;
   box-sizing: border-box;

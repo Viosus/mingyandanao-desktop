@@ -372,6 +372,11 @@ export const zh = {
     noFolders: '没有订单文件夹',
     /** 会话记录「汇报 PPT」交给浏览器存时的文件名 */
     pptFile: (mid: number) => `汇报_记录${mid}.pptx`,
+    /** 客户页开票申请（手机版服务器契约 v0.31）：服务器没给文件名时的那个 */
+    invoiceFile: (cid: number) => `开票申请_${cid}.xlsx`,
+    /** 开票申请窗里购买方空着的那几格 */
+    missingCells: (list: string) => `没填：${list}`,
+    applicantLine: (who: string, day: string) => `申请人：${who} · 申请日期：${day}`,
     currentOrder: (x: string) => `当前单：${x}`,
     /** 「从列表中删除（3 条）」后面那半截（名字本身在 name.deleteFromList） */
     rowsCount: (n: number) => `（${n} 条）`,
@@ -417,6 +422,8 @@ export const zh = {
     /** 能进几家网页版的号登录时（2026-11-08 只有一个网址）：下面摆那几家的名字 */
     companiesFor: (n: number) => `这个账号能进 ${n} 家公司。`,
     serverError: (status: number) => `服务器返回异常（状态码 ${status}）。`,
+    /** 客户页：有没保存的改动时点「出开票申请」（按服务器上那一份出，人会以为改的进去了） */
+    invoiceUnsaved: (name: string) => `没出开票申请：「${name}」的改动还没保存。`,
     refreshed: '已刷新配置。',
     searching: '正在查',
     notFound: (q: string) => `没有找到「${q}」`,

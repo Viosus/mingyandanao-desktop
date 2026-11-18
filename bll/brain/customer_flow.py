@@ -111,7 +111,7 @@ PHONE_CHECK_FAILED = "没查成这个号码登记过没有："
 
 # ── 编辑区的名字（字段、分组、联系人那几颗键）──
 GROUP_BASIC = "基本信息"
-GROUP_BILLING = "开票与账期"
+GROUP_BILLING = "开票信息"     # 2026-11-18 契约 v0.31 起（原「开票与账期」），同手机端
 GROUP_CONTACTS = "联系人"
 GROUP_HISTORY = "历史记录"
 
@@ -124,7 +124,10 @@ LABELS = {
     "staff_size_text": "人员规模",
     "source_channel": "来源渠道",
     "address": "地址",
-    "tax_no": "税号",
+    "invoice_title": "发票抬头（名称）",
+    "tax_no": "纳税人识别号（税号）",
+    "invoice_address": "开票地址",
+    "invoice_phone": "开票电话",
     "bank_name": "开户银行",
     "bank_account": "银行账号",
     "credit_note": "账期/信用备注",

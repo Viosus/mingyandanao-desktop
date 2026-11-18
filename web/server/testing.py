@@ -339,6 +339,12 @@ class FakeBrain:
     personal: list = field(default_factory=list)
     #: 服务器认不认个人待办（False = 0.25.0 及以前：`POST /api/todos` 405、改卡不认 `title`）
     personal_api: bool = True
+    #: 营业执照与开票申请（契约 v0.31）：传上来的执照、从执照读回什么、出开票申请收到的请求体
+    license_uploads: list = field(default_factory=list)
+    license_read: dict = field(default_factory=lambda: {
+        "fields": {"invoice_title": "山东冠鲁门窗有限公司", "tax_no": "91350100M000100Y44", "invoice_address": "济南市某路"},
+        "tax_no_check": "bad", "source": "image", "warnings": ["统一社会信用代码的校验位对不上"]})
+    invoice_bodies: list = field(default_factory=list)
 
     def _now(self) -> str:
         from bll.clock import now
@@ -421,6 +427,8 @@ class FakeBrain:
             return httpx.Response(200, json={"meetings_scanned": 1, "todos_open": cards, "recent_topics": []})
         if row is None:
             return httpx.Response(404, json={"detail": "客户不存在"})
+        if len(rest) >= 2 and rest[1] in ("license", "invoice_request", "invoice_request.xlsx"):
+            return self._billing(request, method, cid, row, rest[1:], body)
         if method == "GET":
             return httpx.Response(200, json=row)
         if method == "PATCH":
@@ -436,6 +444,40 @@ class FakeBrain:
         if method == "DELETE":
             self.customers.remove(row)
             return httpx.Response(200, json={"ok": True})
+        return httpx.Response(405, json={"detail": "不支持"})
+
+    # ---- 营业执照与开票申请（手机版服务器契约 v0.31）
+    def _billing(self, request, method, cid, row, rest, body):
+        if rest == ["license"] and method == "PUT":
+            content = request.read()
+            name = "执照.jpg" if "执照" in content.decode("utf-8", "replace") else "license.bin"
+            self.license_uploads.append((cid, content))
+            row["license"] = {"file_name": name, "content_type": "image/jpeg", "size_bytes": len(content),
+                              "uploaded_at": self._now(), "uploaded_by": "czzs"}
+            row["updated_at"] = self._now()
+            return httpx.Response(200, json=row)
+        if rest == ["license"] and method == "GET":
+            if not row.get("license"):
+                return httpx.Response(404, json={"detail": "这家还没有传营业执照"})
+            return httpx.Response(200, content=b"\xff\xd8\xffJPEG", headers={"content-type": "image/jpeg"})
+        if rest == ["license"] and method == "DELETE":
+            row["license"] = None
+            return httpx.Response(200, json=row)
+        if rest == ["license", "read"]:
+            return httpx.Response(200, json=dict(self.license_read))
+        if rest == ["invoice_request"]:
+            return httpx.Response(200, json={"customer_id": cid, "customer_name": row.get("name"),
+                                             "buyer": {"title": row.get("invoice_title") or row.get("name")},
+                                             "missing": [], "warnings": [], "applicant": "张三", "date": "2026.11.18",
+                                             "tax_rate_default": 0.13, "units": ["平方米"], "max_items": 20})
+        if rest == ["invoice_request.xlsx"]:
+            self.invoice_bodies.append(body)
+            from urllib.parse import quote
+
+            return httpx.Response(200, content=b"PK\x03\x04", headers={
+                "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "content-disposition": "attachment; filename=\"invoice_request.xlsx\"; "
+                                       f"filename*=UTF-8''{quote('261118山东冠鲁开票申请.xlsx')}"})
         return httpx.Response(405, json={"detail": "不支持"})
 
     # ---- 待办（2026-11-05 三端互通）

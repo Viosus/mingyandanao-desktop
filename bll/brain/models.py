@@ -103,6 +103,13 @@ class Customer:
     bank_account: Optional[str] = None
     address: Optional[str] = None
     credit_note: Optional[str] = None
+    #: 开票信息三格（契约 v0.31）：发票抬头 / 开票地址 / 开票电话；纳税人识别号沿用 tax_no、开户行账号沿用 bank_info
+    invoice_title: Optional[str] = None
+    invoice_address: Optional[str] = None
+    invoice_phone: Optional[str] = None
+    #: 营业执照原件的元数据（契约 v0.31 customer.license：file_name / content_type / size_bytes / uploaded_at / uploaded_by）；
+    #: None = 没传过。原件走 `BrainClient.download_license`
+    license: Optional[Dict[str, Any]] = None
     owner_username: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
@@ -123,6 +130,9 @@ class Customer:
             source_channel=_str(b.get("source_channel")), tax_no=_str(b.get("tax_no")),
             bank_name=_str(bank.get("bank")), bank_account=_str(bank.get("account")),
             address=_str(b.get("address")), credit_note=_str(b.get("credit_note")),
+            invoice_title=_str(b.get("invoice_title")), invoice_address=_str(b.get("invoice_address")),
+            invoice_phone=_str(b.get("invoice_phone")),
+            license=dict(b["license"]) if isinstance(b.get("license"), dict) else None,
             owner_username=_str(b.get("owner_username")), created_at=_str(b.get("created_at")),
             updated_at=_str(b.get("updated_at")), last_contact_at=_str(b.get("last_contact_at")),
             contacts=[Contact.from_api(c) for c in contacts if isinstance(c, dict)]

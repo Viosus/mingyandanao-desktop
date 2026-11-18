@@ -20,6 +20,11 @@
 `download_attachment`，回的一律是附件。
 
 团队共享只给运营管理账号（`via == "cloud" and can("admin")`）；别人一个请求都不发、照实说为什么（同电脑版）。
+
+营业执照与开票申请（契约 v0.31，同电脑版客户页）：传执照时浏览器把文件整份交上来（请求体就是文件，落
+`<data_root>/web/uploads/<人>/`，传完就删），读 / 删 / 下执照与开票申请预检都是转手；出开票申请时浏览器交的是
+明细表里人填的字，认成请求体用电脑版同一份 `bll.brain.invoice_form.build_body`（认不出说是哪一格），
+金额由明言大脑服务器算、写进表里，这里一个数都不算。
 双端同步（写本厂公司库的客户表）第 2 期再做，这里没有它的接口。
 """
 
@@ -36,7 +41,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -173,7 +178,7 @@ def _draft_from(data: Optional[dict]):
     d = dict(data or {})
     out = CustomerDraft()
     for key in ("name", "short_name", "staff_size_text", "industry", "source_channel", "tax_no", "bank_name",
-                "bank_account", "address", "credit_note"):
+                "bank_account", "address", "credit_note", "invoice_title", "invoice_address", "invoice_phone"):
         setattr(out, key, _str(d.get(key)))
     for key in ("company_type", "enterprise_nature"):
         val = d.get(key)
@@ -222,6 +227,7 @@ def _customer_card(c: Any, admin: bool, index: int) -> dict:
 def customers_meta(user: WebUser = Depends(current_user)) -> dict:
     """编辑区要的名字与选项（名字与电脑版同一份 `customer_flow`；选项读 brain.yaml）。"""
     from bll.brain import customer_flow as cf
+    from bll.brain import invoice_form as IF
     from bll.brain.meeting_view import HISTORY_LOADING, RECAP_LOADING
 
     s = _settings()
@@ -250,6 +256,18 @@ def customers_meta(user: WebUser = Depends(current_user)) -> dict:
                  # 样子：`{name}` / `{lead}` 是空位，浏览器填（同一句由 customer_flow 的函数给电脑版）
                  "delete_body": cf.DELETE_BODY, "discard_body": cf.DISCARD_BODY, "checking": cf.CHECKING,
                  "more_busy_text": cf.MORE_BUSY, "more": cf.more_text(None)},
+        # 营业执照与开票申请（契约 v0.31）：名字与列同电脑版 `invoice_form`
+        "billing": {"license_group": IF.LICENSE_GROUP, "license_none": IF.LICENSE_NONE,
+                    "license_upload": IF.LICENSE_UPLOAD, "license_replace": IF.LICENSE_REPLACE,
+                    "license_open": IF.LICENSE_OPEN, "license_read": IF.LICENSE_READ,
+                    "license_delete": IF.LICENSE_DELETE, "invoice_button": IF.INVOICE_BUTTON,
+                    "invoice_title": IF.INVOICE_TITLE, "invoice_make": IF.INVOICE_MAKE,
+                    "add_row": IF.INVOICE_ADD_ROW, "drop_row": IF.INVOICE_DROP_ROW,
+                    "read_title": IF.READ_TITLE, "read_apply": IF.READ_APPLY, "empty_cell": IF.EMPTY_CELL,
+                    "read_labels": dict(IF.READ_LABELS), "buyer_rows": [list(x) for x in IF.BUYER_ROWS],
+                    "item_columns": [list(x) for x in IF.ITEM_COLUMNS], "field_project": IF.FIELD_PROJECT,
+                    "field_remark": IF.FIELD_REMARK, "field_fee": IF.FIELD_FEE,
+                    "accept": ".jpg,.jpeg,.png,.pdf"},
         "choices": {"company_types": list(s.company_types), "enterprise_natures": list(s.enterprise_natures),
                     "contact_roles": list(s.contact_roles)},
         "debounce_ms": int(s.search_debounce_ms), "page_size": int(s.customer_page_size),
@@ -336,6 +354,122 @@ def customer_recap(cid: int, request: Request, user: WebUser = Depends(current_u
 
     with _brain(request, mv.RECAP_FAILED) as c:
         return mv.recap(c.customer_recap(cid))
+
+
+# ---------------------------------------------------------------- 营业执照与开票申请（契约 v0.31）
+
+#: 营业执照文件最多收多大（明言大脑服务器那边缺省 10 MiB，那边超了照样 413 说原因；这里只挡住别往磁盘写个没完）
+_LICENSE_MAX_BYTES = 32 * 1024 * 1024
+LICENSE_TOO_LARGE = "营业执照文件太大了。"
+LICENSE_FAILED = "营业执照没传上："
+LICENSE_FETCH_FAILED = "营业执照没取回来："
+LICENSE_READ_FAILED = "没读出来："
+LICENSE_DELETE_FAILED = "营业执照没删掉："
+INVOICE_FAILED = "开票申请没出成："
+
+
+class LicenseReadBody(BaseModel):
+    current: dict = {}
+
+
+class InvoiceBody(BaseModel):
+    rows: list = []
+    project: str = ""
+    remark: str = ""
+    fee: str = ""
+
+
+@router.post("/customers/{cid}/license", dependencies=[Depends(require_feature("customers.edit"))])
+async def upload_license(cid: int, request: Request, name: str = Query(""),
+                         user: WebUser = Depends(current_user)) -> dict:
+    """传 / 换营业执照：请求体就是文件；落一份临时文件交给 `upload_license`，传完就删。"""
+    from starlette.concurrency import run_in_threadpool
+
+    suffix = Path(_SAFE_STEM.sub("_", name or "")).suffix[:8] or ".bin"
+    folder = _upload_dir(user)
+    stem = _SAFE_STEM.sub("_", Path(name or "").stem)[:40] or "license"
+    path = folder / f"{int(time.time())}_{secrets.token_hex(6)}" / f"{stem}{suffix}"
+    try:
+        await run_in_threadpool(path.parent.mkdir, parents=True, exist_ok=True)
+        total = 0
+        with open(path, "wb") as fh:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > _LICENSE_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail=f"{LICENSE_FAILED}{LICENSE_TOO_LARGE}")
+                fh.write(chunk)
+
+        def send() -> dict:
+            with _brain(request, LICENSE_FAILED) as c:
+                return _customer_payload(c.upload_license(cid, path, file_name=Path(name or "").name))
+
+        return await run_in_threadpool(send)
+    finally:
+        for target in (path, path.parent):
+            try:
+                target.unlink() if target.is_file() else target.rmdir()
+            except OSError:
+                pass
+
+
+@router.get("/customers/{cid}/license")
+def license_file(cid: int, request: Request, user: WebUser = Depends(current_user)):
+    """下营业执照：照电脑版落进按人分的缓存，一律当附件交给浏览器（同补充资料）。"""
+    with _brain(request, LICENSE_FETCH_FAILED) as c:
+        meta = c.get_customer(cid).license or {}
+        file_name = str(meta.get("file_name") or "")
+        path = c.download_license(cid, username=user.key, file_name=file_name)
+    p = Path(str(path))
+    name = _plain(file_name) or p.name
+    if not name.lower().endswith(p.suffix.lower()):
+        name += p.suffix
+    return _file_response(p, name=name, inline=False, media="application/octet-stream")
+
+
+@router.post("/customers/{cid}/license/delete", dependencies=[Depends(require_feature("customers.edit"))])
+def delete_license(cid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    with _brain(request, LICENSE_DELETE_FAILED) as c:
+        return _customer_payload(c.delete_license(cid))
+
+
+@router.post("/customers/{cid}/license/read")
+def read_license(cid: int, body: LicenseReadBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """从执照读：读出来的那几格 + 缺省勾哪几格（判据同电脑版 `invoice_form.default_checked`）+ 服务器的提醒。"""
+    from bll.brain import invoice_form as IF
+
+    with _brain(request, LICENSE_READ_FAILED) as c:
+        got = c.read_license(cid)
+    current = {k: _str(v) for k, v in dict(body.current or {}).items()}
+    return {"values": IF.read_values(got), "checked": sorted(IF.default_checked(got, current)),
+            "warnings": [_plain(w) for w in got.get("warnings") or []]}
+
+
+@router.get("/customers/{cid}/invoice_request")
+def invoice_request_draft(cid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """开票申请预检（转手），另给税率那一格的缺省字。"""
+    from bll.brain import invoice_form as IF
+
+    with _brain(request, INVOICE_FAILED) as c:
+        d = c.invoice_request_draft(cid)
+    return {**d, "tax_rate_text": IF.percent_text(d.get("tax_rate_default"))}
+
+
+@router.post("/customers/{cid}/invoice_request")
+def invoice_request_xlsx(cid: int, body: InvoiceBody, request: Request, user: WebUser = Depends(current_user)):
+    """出开票申请：人填的字认成请求体（认不出 400 说是哪一格）→ 明言大脑服务器出 Excel → 当附件交给浏览器。"""
+    from bll.brain import invoice_form as IF
+
+    rows = [r for r in body.rows if isinstance(r, dict)]
+    req, err = IF.build_body(rows, project=body.project, remark=body.remark, fee=body.fee)
+    if req is None:
+        raise HTTPException(status_code=400, detail=err)
+    with _brain(request, INVOICE_FAILED) as c:
+        data, name = c.invoice_request_xlsx(cid, req)
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; "
+                                                    f"filename*=UTF-8''{quote(name)}",
+                             "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 def _write_failed(exc: Any, *, creating: bool, sent_name: str = "", since: str = "") -> dict:
