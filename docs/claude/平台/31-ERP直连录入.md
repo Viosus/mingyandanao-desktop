@@ -97,7 +97,6 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 
 ## 五、还没做的（分期）
 
-- `main._isolate_db_for_selftest` 里断网（`erp_api.session.block_network`）——main.py 那家还没提交。
 - 第 3 期审单详情、明言AI 两个入口（「已制合同」11-18 接上了）；第 4 期在 ERP 里新建产品 / 客户 / 项目（窗里候选都不对时）；
   第 5 期附加计费 `/SellOrder/AddFJFee`、扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
 - 工艺路线：ERP 每行明细的工艺照产品缺省（`Wips`），合同加工要求里的打孔、开夹没对进 ERP 的工艺。

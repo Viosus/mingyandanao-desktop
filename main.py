@@ -524,6 +524,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.formats import parsex as _parsex
 
     _parsex.block_network("自检与截图不联网，这里不交文档解析服务。")
+    # 直连 ERP 录订单也不连（2026-11-18，`bll/erp_api`）：哪一关真点了「录进 ERP…」，就会拿这台电脑存的 ERP 账号登真 ERP
+    from bll.erp_api import session as _erp_session
+
+    _erp_session.block_network("自检与截图不联网，这里不连 ERP。")
     # 侧栏「ERP」也不起（2026-10-15）：哪一关真点了它，开发机桌面上就弹出一个 Edge 窗口
     from bll import erp_web as _erp_web
 
