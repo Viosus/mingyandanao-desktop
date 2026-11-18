@@ -5263,7 +5263,9 @@
   （`DtlFeeCfg` load → `DtlFeeCtrlV` 交每片几个，ERP 乘片数、附加费表自动出一行，单价 `EditFJFee`）——每行个数**只从编号原文里读**
   （「3孔2夹」），乘片数加起来要等于合同上的数量，对不上不替人分；别的录成手填附加费（`AddFJFee` + `EditFJFee`，名字从 ERP 字典挑）。
   编码与记号在本厂资料 `erp.line_fees`、别名在 `fee_names`（锦绣前程 11-18 20:53 写在服务器上）；没挑的不录，人挑「不录进 ERP」的结果里说出来。
-  **还没做的**：在 ERP 里新建产品（分层构造器，建错了车间按错的结构排产，要先探）；工艺路线（打孔开夹没对进 ERP 每行的工艺流程 Wips）；
+  录了打孔的那几行，审核时在尺寸确认之后、工艺确认之前每片工序加「打孔」（`approve.add_processes`，`line_fees` 的 wip / after，
+  先过 ERP 的工序先后核对；排不进去、ERP 说不对都停在工艺确认之前、说原因）。
+  **还没做的**：在 ERP 里新建产品（分层构造器，建错了车间按错的结构排产，要先探）；开夹等没配 wip 的、加工要求里别的工序没对进每行工艺；
   一张真单还没录过（要员工在场）。自检与截图断 ERP 网（`main._isolate_db_for_selftest`）。
   登录页提醒「ERP 租的阿里云服务器服务费已逾期，超期 10 天回收」，告诉了用户。测试 `tests/test_erp_api.py`、`test_erp_contract_approve.py`、
   `test_erp_push_ui_offscreen.py`（假 ERP `tests/erp_fake.py`）；Win7 弹窗关多一扇「整理页 录进 ERP（挑选窗）」。

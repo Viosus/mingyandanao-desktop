@@ -31,8 +31,9 @@
       customer_defaults:              #   新客户档案的缺省值（FCtry 国家 / Curcy 币种 / FSaved 开票 / IsCountAR / IsQrcode /
         FCtry: "中国"                 #   MinMJ / JSType 结算方式 …），值原样交给 ERP；没配 = 不新建客户、说一句
       line_fees:                      # 附加计费（fees.py）：合同上按个收、每片写在编号里的那几样 → ERP 明细加工费
-        打孔: {code: "M01", mark: "孔"}  #   键是合同附加计费名字里的字，code 是 ERP 明细加工费的编码（ddFeeType），
-        开夹: {code: "M12", mark: "夹"}  #   mark 是编号里跟在个数后面的那个字（「3孔2夹」）
+        打孔: {code: "M01", mark: "孔", wip: "打孔", after: "磨边"}  #   键是合同附加计费名字里的字，code 是 ERP 明细加工费的
+        开夹: {code: "M12", mark: "夹"}  #   编码（ddFeeType），mark 是编号里跟在个数后面的字（「3孔2夹」）；wip / after（可不写）：
+                                        #   这几行的工艺流程里加哪道工序、排在哪道后面（审核时工艺确认之前改上）
       fee_names:                      #   合同附加计费的名字 → ERP 手填附加费的名称（sdOtherFee）；不写就按名字互相包含认
         副框: "粘附框"
       approve_item: "按流程审批"       # 审核订单按哪一项（approve.py）：缺省「按流程审批」，写「免批」才跳过流程
@@ -100,7 +101,7 @@ def order_settings(prof: dict | None = None) -> dict:
             out[key] = {str(k): v for k, v in value.items() if not isinstance(v, (dict, list))}
     line_fees = section.get("line_fees")
     if isinstance(line_fees, dict):
-        out["line_fees"] = {str(k): {"code": str(v.get("code") or "").strip(), "mark": str(v.get("mark") or "").strip()}
+        out["line_fees"] = {str(k): {key: str(v.get(key) or "").strip() for key in ("code", "mark", "wip", "after")}
                             for k, v in line_fees.items() if isinstance(v, dict)}
     by_cat = section.get("by_category")
     if isinstance(by_cat, dict):

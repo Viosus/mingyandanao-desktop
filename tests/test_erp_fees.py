@@ -133,11 +133,59 @@ def test_line_fees_settings_are_read_and_checked_when_handed_down():
     from bll.auth.company_provision import validate_company_yaml
 
     got = order_settings({"erp": {"line_fees": {"打孔": {"code": "M01", "mark": "孔"}, "坏的": "M02"}}})
-    assert got["line_fees"] == {"打孔": {"code": "M01", "mark": "孔"}}
+    assert got["line_fees"] == {"打孔": {"code": "M01", "mark": "孔", "wip": "", "after": ""}}
     ok, why = validate_company_yaml('name: "某厂"\nerp:\n  line_fees:\n    打孔: {code: "M01", mark: "孔"}\n')
     assert ok is not None and why == ""
     bad, why = validate_company_yaml('name: "某厂"\nerp:\n  line_fees:\n    打孔: "M01"\n')
     assert bad is None and "line_fees" in why
+
+
+ROUTE_PROF = {"erp": dict(PROF["erp"], approve_until="2",
+                          line_fees={"打孔": {"code": "M01", "mark": "孔", "wip": "打孔", "after": "磨边"},
+                                     "开夹": {"code": "M12", "mark": "夹"}})}
+
+
+def test_lines_with_holes_get_drilling_into_their_process_before_process_confirmation(tmp_path):
+    fake = FakeErp()
+    conn = db.connect(tmp_path / "erpf.db")
+    try:
+        oid, _ = order_ops.create_order(conn, customer=DRAFT["customer"])
+        erp_entry.save(conn, oid, dict(DRAFT, status="pending"))
+        with _session(fake) as s:
+            result, said = order_push.push_for_order(conn, oid, s, order_push.make_plan(s, DRAFT, prof=ROUTE_PROF))
+        assert result["approval"]["placed"] == "2" and "已审到第 2 级" in said
+        djno = result["djno"]
+        ids = [ln["ID"] for ln in fake.lines[djno]]
+        assert result["routes"] == {str(ids[0]): [["打孔", "磨边"]], str(ids[1]): [["打孔", "磨边"]]}
+        for line_id in ids:
+            for tag in ("A", "B"):
+                assert fake.wips[(djno, line_id, tag)] == "切割,磨边,打孔,钢化,中空,包装"
+        paths = fake.paths()
+        assert paths.index("/SellOrder/SizeQR") < paths.index("/SellOrder/SopWipsEdit") < paths.index("/SellOrder/SopWipPass")
+        assert erp_entry.load(conn, oid)["erp_state"]["routes"] == result["routes"]
+    finally:
+        conn.close()
+
+
+def test_a_process_order_the_erp_refuses_stops_before_process_confirmation(tmp_path):
+    fake = FakeErp()
+    fake.bad_wip_sort = "打孔"
+    conn = db.connect(tmp_path / "erpf.db")
+    try:
+        oid, _ = order_ops.create_order(conn, customer=DRAFT["customer"])
+        erp_entry.save(conn, oid, dict(DRAFT, status="pending"))
+        with _session(fake) as s:
+            result, said = order_push.push_for_order(conn, oid, s, order_push.make_plan(s, DRAFT, prof=ROUTE_PROF))
+        assert not result["approval"]["done"] and "顺序不对" in said and "没有工艺确认" in said
+        assert fake.orders[result["djno"]].get("GyQR") != "T" and erp_entry.load(conn, oid)["status"] == "done"
+        fake.base_wip = "切割,钢化,中空,包装"                       # 产品的工序里没有「磨边」：排不进去，不替人排
+        fake.bad_wip_sort = ""
+        fake.wips.clear()
+        with _session(fake) as s:
+            got = order_push.approve_only(s, result["djno"], order_settings(ROUTE_PROF), routes=result["routes"])
+        assert not got["done"] and "没有「磨边」" in got["said"] and not fake.wip_edits
+    finally:
+        conn.close()
 
 
 def test_the_window_lists_the_fees_and_lets_the_person_pick():

@@ -142,19 +142,20 @@ class ErpPushFlow:
                 notify()
             approval = result.get("approval") if isinstance(result, dict) else None
             if approval and approval.get("warnings"):
-                self._ask_approve(result["djno"], approval["warnings"], plan.settings, plan.approve_until)
+                self._ask_approve(result["djno"], approval["warnings"], plan.settings, plan.approve_until,
+                                  routes=result.get("routes"))
 
         upload_tasks.run_task(self.page, job, label="正在录进 ERP", on_done=done, transfer=False)
 
     # ---- 4 ----
-    def _ask_approve(self, djno: str, warnings: list, settings: dict, until: str) -> None:
+    def _ask_approve(self, djno: str, warnings: list, settings: dict, until: str, *, routes=None) -> None:
         from bll.widgets import erp_text
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE, erp_text.approve_body(djno, warnings),
                             confirm_text=erp_text.APPROVE_ANYWAY)
         self.last_approve = dlg
-        self._approve_args = (djno, settings, until)
+        self._approve_args = (djno, settings, until, routes or {})
         if not getattr(self.page, "_exec_dialogs", True):
             return
         if int(dlg.exec()) != 1:
@@ -169,14 +170,14 @@ class ErpPushFlow:
         args, self._approve_args = self._approve_args, None
         if not args:
             return
-        djno, settings, until = args
+        djno, settings, until, routes = args
         from activity import upload_tasks
 
         def job(_conn, report):
             try:
                 with erp_session.open_session() as session:
                     got = order_push.approve_only(session, djno, settings, until=until, accept_warnings=True,
-                                                  progress=lambda text: report(0, -1, text))
+                                                  progress=lambda text: report(0, -1, text), routes=routes)
             except erp_session.ErpError as exc:
                 return {}, f"没有审核：{exc.said}", False
             return got, f"{djno}：{got.get('said') or ''}", bool(got.get("done"))

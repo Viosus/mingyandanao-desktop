@@ -550,9 +550,9 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         _check_stop(should_stop)
         say("正在录附加计费")
         erp_fees.clear(session, djno)
-        erp_fees.enter(session, djno, plan.fees,
-                       {i: by_line[str(i + 1)].get("ID") for i in range(len(plan.lines)) if str(i + 1) in by_line})
-        keep(fees=True)
+        line_ids = {i: by_line[str(i + 1)].get("ID") for i in range(len(plan.lines)) if str(i + 1) in by_line}
+        erp_fees.enter(session, djno, plan.fees, line_ids)
+        keep(fees=True, routes=erp_fees.routes(plan.fees, line_ids, plan.settings))
 
     say("正在回读核对")
     got = verify(plan, _lines(session, djno)) + erp_fees.verify(session, djno, plan.fees)
@@ -564,7 +564,8 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "contract": plan.contract.djno if plan.contract is not None else "",
             "contract_new": bool(state.get("contract_new")),
             "project_new": _s(state.get("project_new")),
-            "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name"))}
+            "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
+            "routes": dict(state.get("routes") or {})}
 
 
 def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
@@ -685,7 +686,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     said += back
     if approve:
         approval = approve_only(session, result["djno"], plan.settings, until=plan.approve_until,
-                                progress=progress, should_stop=should_stop)
+                                progress=progress, should_stop=should_stop, routes=result.get("routes"))
         result["approval"] = approval
         if approval.get("said"):
             said += approval["said"]
@@ -693,14 +694,14 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
 
 
 def approve_only(session, djno: str, settings: dict, *, until: str | None = None, accept_warnings: bool = False,
-                 progress=None, should_stop=None) -> dict:
+                 progress=None, should_stop=None, routes: dict | None = None) -> dict:
     """只审核（录完之后有提醒没审、人点了「照样审核」）。审核这一步出错不抛：订单已经在 ERP 里了，原因放进 `said`。"""
     from bll.erp_api import approve as erp_approve
 
     try:
         return erp_approve.approve(session, djno, until=until or _s(settings.get("approve_until")) or "T",
                                    item_title=_s(settings.get("approve_item")), accept_warnings=accept_warnings,
-                                   progress=progress, should_stop=should_stop)
+                                   progress=progress, should_stop=should_stop, routes=routes)
     except ErpError as exc:
         if exc.code == "stopped":
             raise

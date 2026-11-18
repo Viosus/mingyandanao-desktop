@@ -36,6 +36,7 @@ ERP 是 LKD 的 ASP.NET + ExtJS 5（前端应用命名空间 `XZ`，`/App/app.js
 | 产品 / 客户 / 项目 | `/BaseItemKind/List?Placed=T`、`/BaseItem/List?kind=<顶层>&often=-1&Placed=T`；`/Customer/List`（按 CTNo 查得到，按名称查不到，不带条件回全部 1889 家）；`/Project/List?ctno=` | 新建产品是 `/BaseItem/Add`（分层构造器，还没做）；客户、项目见下两行 |
 | 新建项目（11-18 19:53 在「样品」名下建过一个、删掉） | POST `/Project/Add` JSON（`XZ.model.Project`：ProjectCode 与 ProjectName 都交名字、CTNo、CTName、Placed T、BPID 业务员编号）；删 `/Project/Delete`（那一行 JSON） | 编号（6 位流水）由 ERP 出；`LinkMan` / `LinkTel` 不在模型里、交了不认 |
 | 附加计费（11-18 在测试单 JX261118008 上两条路各录过、删掉） | 明细加工费（字典 `ddFeeType`：M01 打孔、M12 开夹…）：POST `/SellOrder/DtlFeeCfg` {djno, qtype: load} → POST `/SellOrder/DtlFeeCtrlV` {djno, lines: [{CalcType, CalcName, SoDtlID, SzM01…SzM60}]}（每片几个，ERP 乘成品数得 M01），附加费表里自动出一行「打孔（明细合计）」（FeeNo M01、IsFT 1），单价 `/SellOrder/EditFJFee` {field: Price}；手填附加费（字典 `sdOtherFee`：运费、粘附框、木箱费用…）：POST `/SellOrder/AddFJFee` {djno} 加空行 → `EditFJFee` 依次改 FeeName / Num / Price；读 `/SellOrder/FJFee?djno=`、删 `/SellOrder/DelFJFee` {djno, fids: ",1,2,"} | 整行 `/SellOrder/EditLine` 交 M01 回「值不能为 null」、`QuickEditLine` 交 M01 回成功却没改上，这两条别再试；DtlFeeCfg 的 calcdtl 要先 load 才有那一行 |
+| 每行的工艺流程（11-18 在测试单上加过打孔、删掉） | 尺寸确认之后 POST `/SellOrder/SOWip` {djno, source: sellorderedit} 列出每行的每一片（FID、SoID = 明细 ID、SoLine、ItemTag A / B、Wip）→ `/BaseItem/VerifyWipSort` {Wips: 新工序串, Xtype: SopWipsEdit} 核先后 → `/SellOrder/SopWipsEdit` {fids, djno, wip} | 尺寸确认之前 SOWip 回空；工艺确认（SopWipPass）之后就改不了了，所以夹在两步之间。真单上带孔的行 A、B 两片都是「切割,磨边,打孔,…」 |
 | 新建客户（11-18 20:09 整条走过、删掉） | `/CodeFormat/MaxCode` {code: 2008} → `ExistCode` → POST `/Customer/Add`（`XZ.model.Customer` 全字段 + PrimaryNo / PrimaryName）→ 给它建第一个项目 → 启用 = 那一行 Placed 改 T 再 POST `/Customer/Edit`；删要先停用（Edit Placed F）、删项目、`/Customer/Delete` | ERP 把新客户存成**未启用**（交 T 也回 F）；**启用之前名下要有一个项目**（否则「编辑失败：项目名称不能为空!!」）。近两周新建的客户每家都在同一分钟建了第一个项目（名字是客户名或简称） |
 
 **三个差点用错的**：① 明细 `ItemID` 是产品表的 **`ItemID`**，不是 `FID`（两个数都在产品表里，6mm白玻 FID 196 / ItemID 186）；
@@ -87,6 +88,7 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
 | `bll/ai/tools.py` `erp_push` + `activity/ui_actions.py` + `OrdersActivity.erp_push_order` | 明言AI：说「把这一单录进 ERP」，工具（界面动作、不弹确认卡——那一窗就是确认）进那一单的文件夹、弹同一扇「录进 ERP」窗；给了 file_id 录那一份，不给用这一单存着的待录入单，没有就用它唯一的一份已制合同，几份分不开、录过了、没有可录的照实回给模型；网页版回「要在电脑版上录」 |
 | `masterdata.py` | 第 4 期：在 ERP 里新建项目（`create_project`，先按名字查、有就用）与客户（`NewCustomer` 那几格、`customer_options` 从 ERP 字典取统计分类 / 地区 / 省份 / 业务员、`guess_place` / `region_of` 照 ERP 自己的客户档案猜省市与地区、`set_up_customer` 建客户 → 第一个项目 → 启用；同名的已经有了就用它、不替别人的档案建项目或启用）。`order_push` 里 `choose_new_project` / `choose_new_customer`，执行时 `_ensure_customer` → `_ensure_project` → `_ensure_contract` → 订单；客户编号一拿到就记进 `erp_state.customer_new`，断了再录接着用这一家 |
 | `fees.py` | 第 5 期：合同附加计费 → ERP。名字里含本厂资料 `line_fees` 的键（打孔、开夹）、编号里写着记号（「3孔2夹」）→ 明细加工费，每行个数只从编号原文读、乘片数加起来要等于合同上的数量，对不上不替人分；别的 → 手填附加费，名字去掉「费 / 费用」互相包含恰好一个就预选（`fee_names` 先认）。窗里每行一个下拉（含「不录进 ERP」），没挑的不录；执行时先清掉这一单已有的附加费再录（断了再录不重复），回读核对名称数量单价 |
+| `approve.add_processes` | 审核时尺寸确认之后、工艺确认之前，给录了明细加工费的那几行的每一片加工序（`fees.routes` 按本厂资料 `line_fees` 的 `wip` / `after` 算出，记进 `erp_state.routes`，「照样审核」那条路也带着）；那一片的工序里没有 `after`、ERP 说先后不对，都停在工艺确认之前、说原因（订单照样在 ERP 里，不审） |
 | `activity/settings_activity.py` | 「账号」那一组下面「ERP 账号 / ERP 密码 / 保存 ERP 账号 / 删掉 ERP 账号」（先在后台登一次，账号口令不对不存；ERP 连不上照样存、说一句），信息行里多一行「ERP 账号」 |
 
 `bll/erp_entry.py` 多了 `load` / `set_erp_state`（JX 号一拿到就记进 `erp_state`，状态记成 filled——插件把认不出的状态当 pending 摆，所以不新造状态）/
@@ -110,7 +112,8 @@ Needinv 1（散户 0）、MinMJ 0.5（结算面积每片不足 0.5 按 0.5）；
   建错了车间按错的结构排产，要先拿真 ERP 探 `/BaseItem/Add` 与 `/BaseItem/CopybsItem`；附加计费 11-18 做了（`fees.py`，锦绣前程那份
   本厂资料 20:53 补了 `line_fees` / `fee_names`）；
   第 5 期还剩扩展收口（侧栏不再摆「录进 ERP」）、部署插件改动。
-- 工艺路线：ERP 每行明细的工艺照产品缺省（`Wips`），合同加工要求里的打孔、开夹没对进 ERP 的工艺。
+- 工艺路线：录了打孔的行，审核时每片工序加「打孔」（11-18 做了，锦绣前程 `line_fees` 写了 wip / after）；开夹、挖缺这类在本厂资料里
+  没写 wip 的不改工序；合同加工要求里别的工序（彩釉、外协镀膜…）照产品缺省，没对。
 - 一次真单还没录过：要员工在场，挑一张真合同录、营运在 ERP 里核。
 - 网页版：服务端要按人存 ERP 口令，另拍板。
 - 登录页提醒「ERP 租的阿里云服务器服务费已逾期，超期 10 天回收」——2026-11-18 告诉了用户。

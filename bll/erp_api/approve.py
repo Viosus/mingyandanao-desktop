@@ -127,8 +127,48 @@ def _items(session, djno: str) -> list[dict]:
     return [i for i in (got.get("items") or []) if isinstance(i, dict)]
 
 
+def add_processes(session, djno: str, routes: dict) -> None:
+    """工艺确认之前，给要加工序的那几行的每一片加上（`fees.routes`：{明细 ID: [[工序, 排在哪道后面]…]}）。
+    工艺确认表（`/SellOrder/SOWip`，尺寸确认之后才有那几片，每片带 SoID = 明细 ID）里那一片没有这道工序才加，插在
+    「排在哪道后面」那一道的后面；先过 ERP 自己的工序先后核对（`/BaseItem/VerifyWipSort`），再 `/SellOrder/SopWipsEdit`
+    {fids, djno, wip}，回读核对。那一片的工序里没有「排在哪道后面」那一道、ERP 说先后不对，都停下抛 ErpError（不替人排）。
+    2026-11-18 在测试单上加过打孔（磨边后面）、回读两片都对、删掉。"""
+    got = _raw(session, "/SellOrder/SOWip", {"djno": djno, "source": "sellorderedit"})
+    pieces = [r for r in (got.get("records") or []) if isinstance(r, dict)]
+    groups: dict = {}
+    for piece in pieces:
+        adds = routes.get(_s(piece.get("SoID"))) or []
+        wips = [w for w in _s(piece.get("Wip")).split(",") if w]
+        changed = False
+        for wip, after in adds:
+            if wip in wips:
+                continue
+            if after not in wips:
+                raise ErpError(f"第 {_s(piece.get('SoLine')) or '?'} 行的工艺流程里没有「{after}」，「{wip}」排不进去，"
+                               "没有工艺确认。", code="refused")
+            wips.insert(wips.index(after) + 1, wip)
+            changed = True
+        if changed:
+            groups.setdefault(",".join(wips), []).append(piece)
+    for wip, group in groups.items():
+        ok = _raw(session, "/BaseItem/VerifyWipSort", {"Wips": wip, "Xtype": "SopWipsEdit"})
+        if not ok.get("success"):
+            raise ErpError(f"工序「{wip}」ERP 说先后不对：{plain(ok.get('error')) or 'ERP 没说原因'}，没有工艺确认。",
+                           code="refused")
+        done = _raw(session, "/SellOrder/SopWipsEdit", {"fids": ",".join(_s(p.get("FID")) for p in group),
+                                                        "djno": djno, "wip": wip})
+        if not done.get("success"):
+            raise ErpError("改工艺流程没成：" + (plain(done.get("error")) or "ERP 没说原因"), code="refused")
+    if groups:
+        back = _raw(session, "/SellOrder/SOWip", {"djno": djno, "source": "sellorderedit"})
+        now = {_s(r.get("FID")): _s(r.get("Wip")) for r in (back.get("records") or []) if isinstance(r, dict)}
+        for wip, group in groups.items():
+            if any(now.get(_s(p.get("FID"))) != wip for p in group):
+                raise ErpError("改了工艺流程，回读对不上，没有工艺确认。", code="verify")
+
+
 def approve(session, djno: str, *, until: str = "T", item_title: str = "按流程审批", accept_warnings: bool = False,
-            progress=None, should_stop=None) -> dict:
+            progress=None, should_stop=None, routes: dict | None = None) -> dict:
     """把 ERP 里的这张订单审到 `until` 那一级（F / 1 / 2 / … / T）。返回
     {"done": 审到了没有, "placed": 现在的 Placed, "warnings": [提醒…], "said": 一句给人看的}。拦的抛 ErpError。"""
 
@@ -157,6 +197,9 @@ def approve(session, djno: str, *, until: str = "T", item_title: str = "按流�
             raise ErpError("尺寸确认没成：" + (plain(got.get("error")) or "ERP 没说原因"), code="refused")
     stop()
     if _s(head(session, djno).get("GyQR")) != "T":
+        if routes:
+            say("正在改工艺流程")
+            add_processes(session, djno, routes)
         say("正在工艺确认")
         got = _raw(session, "/SellOrder/SopWipPass", {"djno": djno, "type": "pass"})
         if not got.get("success"):

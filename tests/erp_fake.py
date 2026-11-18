@@ -219,6 +219,11 @@ class FakeErp:
         self.fees: dict = {}
         self.next_fee = 7000
         self.dtl_fee: dict = {}
+        # 工艺流程：{(单号, 明细 ID, 片): 工序}；产品缺省那一串；ERP 说先后不对的那道工序（测拦下）
+        self.wips: dict = {}
+        self.base_wip = "切割,磨边,钢化,中空,包装"
+        self.bad_wip_sort = ""
+        self.wip_edits: list = []
 
     def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
                      salesman: str = "邱某", day: str = "2026-11-01") -> None:
@@ -568,6 +573,30 @@ class FakeErp:
             head["SizeQR"] = form["placed"]
             return self._json({"success": True})
         if path == "/BaseItem/VerifyWipSort":
+            wips = self._form(request).get("Wips", "")
+            if self.bad_wip_sort and self.bad_wip_sort in wips:
+                return self._json({"success": False, "error": f"工序{self.bad_wip_sort}顺序不对"})
+            return self._json({"success": True})
+        if path == "/SellOrder/SOWip":
+            form = self._form(request)
+            head = self.orders.get(form["djno"]) or {}
+            if head.get("SizeQR") != "T":
+                return self._json({"success": True, "records": []})
+            out = []
+            for row in self.lines.get(form["djno"], []):
+                for tag in ("A", "B"):
+                    key = (form["djno"], row["ID"], tag)
+                    self.wips.setdefault(key, self.base_wip)
+                    out.append({"FID": f"{row['ID']}{tag}", "DJNo": form["djno"], "SoID": str(row["ID"]),
+                                "SoLine": str(row["FLine"]), "ItemTag": tag, "Wip": self.wips[key]})
+            return self._json({"success": True, "records": out})
+        if path == "/SellOrder/SopWipsEdit":
+            form = self._form(request)
+            self.wip_edits.append(dict(form))
+            for fid in form.get("fids", "").split(","):
+                for key in list(self.wips):
+                    if f"{key[1]}{key[2]}" == fid and key[0] == form["djno"]:
+                        self.wips[key] = form["wip"]
             return self._json({"success": True})
         if path == "/SellOrder/SopWipPass":
             form = self._form(request)

@@ -137,8 +137,9 @@ def _erp_problem(erp) -> str:
     if line_fees is not None:
         if not isinstance(line_fees, dict) or not all(
                 isinstance(v, dict) and isinstance(v.get("code"), str) and isinstance(v.get("mark"), str)
+                and all(isinstance(v.get(k, ""), str) for k in ("wip", "after"))
                 for v in line_fees.values()):
-            return "里的 line_fees 应当是「名字: {code: 编码, mark: 记号}」的清单"
+            return "里的 line_fees 应当是「名字: {code: 编码, mark: 记号}」的清单（wip、after 写的话也是文字）"
     for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults", "fee_names"):
         value = erp.get(key)
         if value is None:

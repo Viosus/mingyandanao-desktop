@@ -233,6 +233,27 @@ def verify(session, djno: str, fees: list) -> list[str]:
     return out
 
 
+def routes(fees: list, line_ids: dict, settings: dict) -> dict:
+    """录成明细加工费的那几样，本厂资料 `line_fees` 里写了 `wip` / `after` 的：{明细 ID（字）: [[工序, 排在哪道后面]…]}。
+    审核时工艺确认之前改上（`approve.add_processes`）。"""
+    specs = {_s(v.get("code")): v for v in (settings.get("line_fees") or {}).values() if isinstance(v, dict)}
+    out: dict = {}
+    for fee in fees:
+        if not fee.target.startswith("line:"):
+            continue
+        spec = specs.get(fee.target[5:]) or {}
+        wip, after = _s(spec.get("wip")), _s(spec.get("after"))
+        if not wip or not after:
+            continue
+        for index, count in fee.counts.items():
+            sid = line_ids.get(index)
+            if count and sid:
+                pair = [wip, after]
+                if pair not in out.setdefault(str(sid), []):
+                    out[str(sid)].append(pair)
+    return out
+
+
 def skipped(fees: list) -> list[str]:
     """人挑了「不录进 ERP」的那几行的名字。"""
     return [f.name for f in fees if f.target == SKIP]
