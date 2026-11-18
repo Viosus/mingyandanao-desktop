@@ -160,6 +160,10 @@ def pytest_configure(config):
     from bll.formats import parsex as _parsex
 
     _parsex.block_network("测试不联网，这里不交文档解析服务。")
+    # ERP 直连（2026-11-17，`bll/erp_api`）：没注 transport 的会话一律不建（用例都走 tests/erp_fake.py 的假 ERP）
+    from bll.erp_api import session as _erp_session
+
+    _erp_session.block_network("测试不联网，这里不连 ERP。")
     # 后台使用画像（2026-10-08）：测试全程不起定时器、不问模型（要测的用例直接调 `profile.run` 并传假模型配置）
     from bll.knowledge import profile as _profile
 

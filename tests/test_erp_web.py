@@ -187,7 +187,9 @@ def test_find_edge_prefers_the_registry_then_known_places(monkeypatch, tmp_path)
 def test_the_shipped_template_has_an_empty_erp_address() -> None:
     """随包发给每一家：哪一家的 ERP 地址都不许写进模板；空着 = 侧栏不摆。"""
     tpl = yaml.safe_load((ROOT / "config" / "company.example.yaml").read_text(encoding="utf-8"))
-    assert tpl["erp"] == {"url": ""}
+    assert tpl["erp"]["url"] == ""
+    # 2026-11-17 直连录订单多了几格：订单缺省值、发货方式对照是各家 ERP 自己的码，模板里一样不写
+    assert tpl["erp"]["order_defaults"] == {} and tpl["erp"]["delivery_fh"] == {} and tpl["erp"]["order_prefix"] == ""
     assert erp_web.configured_url(tpl) == ""
 
 

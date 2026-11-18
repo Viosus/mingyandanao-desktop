@@ -121,8 +121,30 @@ quote:
 # 公司自己的 ERP（2026-10-15）：侧栏「设置」上方的「ERP」用 Edge 开一个独立窗口打开这个网址，
 # 每个登录账号各记各的 ERP 登录。读法在 bll/erp_web.py。
 # 空着 = 侧栏不摆「ERP」。只认 http / https 开头的网址。
+# 程序直连 ERP 录订单（2026-11-17，bll/erp_api）也只认这个地址，而且只认 https（员工自己的 ERP 口令走表单）。
+# 下面几格是直连录订单用的，读法在 bll/erp_api/settings.py；order_defaults 没配就不录。
 erp:
   url: ""
+  # LKD 里「加工销售订单」的菜单编号（取新单号要它）
+  menu_code: "2502"
+  # 新单号前缀（ERP 菜单上配的那个）；空着交给 ERP 用它自己的缺省
+  order_prefix: ""
+  # 加工要求几行怎么连成 ERP 的「加工要求」一格
+  requirements_join: "&"
+  # 新单表头的缺省值：键是 ERP 表头的字段名，值原样交给 ERP（订单类型、订单性质、公司编号、包装方式、统计分类……）。
+  # 例：SoType: "001"、SoTypeName: "普通订单"、SoType2: "内销"、OursNo: "01"、OursName: "<本厂在 ERP 里的公司名>"
+  order_defaults: {}
+  # 提货方式 → ERP 的运输方式（FHType）：先认合同上勾的那一格，没勾就认加工要求里包装那一行逗号后面的说法。
+  # 例：乙方送货: "送货"、甲方自提: "自提"、送至: "送货"、工厂装柜: "工厂装柜"
+  delivery_fh: {}
+  # 加工要求里包装那一行逗号前面那一截 → ERP 的包装方式（PackType）。例：裸片: "不需包装"、木箱包装: "标准木箱"
+  pack_types: {}
+  # 有包装那一行、上面对照里没有时用的那一种（ERP 里「见任务单」那一项）；空着 = 不录、说一句
+  pack_type_other: ""
+  # 按 ERP 客户档案的分类改的那几格，压过 order_defaults。例：散户: {Needinv: 0}
+  by_category: {}
+  # ERP 产品 / 客户清单在本机缓存几个小时
+  catalog_hours: 24
 
 # AI 收件箱（2026-10-04）
 inbox:

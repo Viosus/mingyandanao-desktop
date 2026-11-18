@@ -1,0 +1,118 @@
+"""ERP 里的产品、客户、项目清单（2026-11-17）。
+
+接口（都是员工自己的会话，只读）：
+- 产品：`/BaseItemKind/List?Placed=T` 拿分类树，再按每个**顶层**分类 `/BaseItem/List?kind=<KindNo>&often=-1&ctNo=&Placed=T`
+  （不带分类回空；顶层分类回它下面全部）。2026-11-18 锦绣前程启用的 3371 个。明细要的是产品的 **`ItemID`**，不是 `FID`。
+- 客户：`/Customer/List`——按编号 `CTNo` 查得到一家；**按名称查不到**（`CTName` 回空，不带条件回全部，约 3.4 MB），
+  所以整份取回、本机对名字。
+- 项目：`/Project/List?ctno=<客户编号>`（按客户的项目档案，回一串）。
+
+产品、客户整份缓存在 `<data_root>/cache/erp/<ERP 主机>/`，`catalog_hours`（本厂资料，缺省 24）小时内不再取；
+人点「刷新」或这一单里有对不上的时候可以 `refresh=True` 重取。缓存只是加速，取不到就报，不拿过期的当真。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+_SAFE = re.compile(r"[^\w.\-]")
+PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName")
+#: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）
+CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT")
+
+
+def _cache_path(host: str, name: str):
+    from bll.config import data_path
+
+    return data_path("cache", "erp", _SAFE.sub("_", host or "erp"), name)
+
+
+def _load_cache(host: str, name: str, max_hours: float):
+    try:
+        data = json.loads(_cache_path(host, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return None
+    if time.time() - float(data.get("at") or 0) > max_hours * 3600:
+        return None
+    return data["items"]
+
+
+def _save_cache(host: str, name: str, items: list) -> None:
+    path = _cache_path(host, name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(json.dumps({"at": time.time(), "items": items}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass                                    # 缓存写不进去只是下次多取一次
+
+
+def records(data) -> list:
+    if isinstance(data, dict):
+        data = data.get("records") or data.get("data") or []
+    return [r for r in (data or []) if isinstance(r, dict)]
+
+
+def _top_kinds(tree) -> list[str]:
+    return [str(n.get("KindNo")) for n in (tree or []) if isinstance(n, dict) and n.get("KindNo")]
+
+
+def products(session, *, refresh: bool = False, max_hours: float = 24) -> list[dict]:
+    """启用的产品 [{ItemID, ItemNo, ItemName, KindName}]，按 ItemID 去重。"""
+    if not refresh:
+        cached = _load_cache(session.host, "products.json", max_hours)
+        if cached is not None:
+            return cached
+    seen: dict = {}
+    for kind in _top_kinds(session.get_json("/BaseItemKind/List", {"Placed": "T"})):
+        rows = session.get_json("/BaseItem/List", {"kind": kind, "often": -1, "ctNo": "", "Placed": "T"})
+        for row in records(rows):
+            item_id = row.get("ItemID")
+            if isinstance(item_id, int) and item_id > 0 and str(row.get("Placed") or "T") == "T":
+                seen.setdefault(item_id, {k: row.get(k) for k in PRODUCT_KEYS})
+    items = list(seen.values())
+    _save_cache(session.host, "products.json", items)
+    return items
+
+
+def customers(session, *, refresh: bool = False, max_hours: float = 24) -> list[dict]:
+    """ERP 客户档案 [{CTNo, CTName, CTFName, FCat, BPName, IsHT}]（整份）。"""
+    if not refresh:
+        cached = _load_cache(session.host, "customers.json", max_hours)
+        if cached is not None:
+            return cached
+    items = []
+    for row in records(session.get_json("/Customer/List", {"page": 1, "start": 0, "limit": -1})):
+        if str(row.get("CTNo") or "").strip():
+            items.append({k: str(row.get(k) or "").strip() for k in CUSTOMER_KEYS})
+    _save_cache(session.host, "customers.json", items)
+    return items
+
+
+def customer_by_no(session, ct_no: str) -> dict | None:
+    """按 ERP 客户编号查这一家（逐字相等才算）；查不到回 None。"""
+    no = str(ct_no or "").strip()
+    if not no:
+        return None
+    for row in records(session.get_json("/Customer/List", {"CTNo": no, "page": 1, "start": 0, "limit": 20})):
+        if str(row.get("CTNo") or "").strip() == no:
+            return {k: str(row.get(k) or "").strip() for k in CUSTOMER_KEYS}
+    return None
+
+
+def projects(session, ct_no: str) -> list[dict]:
+    """这个客户名下的项目 [{ProjectCode, ProjectName}]（启用的）。"""
+    out = []
+    rows = session.get_json("/Project/List", {"ctno": str(ct_no or "").strip(), "page": 1, "start": 0, "limit": 500})
+    for row in records(rows):
+        if str(row.get("Placed") or "T") != "T":
+            continue
+        code = str(row.get("ProjectCode") or "").strip()
+        if code:
+            out.append({"ProjectCode": code, "ProjectName": str(row.get("ProjectName") or "").strip()})
+    return out

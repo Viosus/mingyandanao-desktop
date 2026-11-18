@@ -9,7 +9,9 @@
 `form_drafts(form_key = "erp-entry", order_id)`——同 `bll/forms.py` 的草稿表，零 DDL（共库上 `erpf_app` 没有建表权）。
 一单一条（同一单再存一次就换掉原来那一份）。`values_json` 里：
 
-    status      pending（待录入）/ filled（插件开始录了：老扩展「填过表头」，1.4.0 起「开始自动录」）/ done（录完、JX 已写回）
+    status      pending（待录入）/ filled（开始录了：老扩展「填过表头」，1.4.0 起「开始自动录」，2026-11-17 起也是
+                程序直连 ERP 录到一半）/ done（录完、JX 已写回）
+    erp_state   程序直连 ERP 录到哪一步（{djno, djid, step}，`bll/erp_api/order_push`）：JX 号一拿到就记，接着录同一张
     layout      contract / contract_flat / order（哪一种单据转出来的）
     customer / customer_no / project_name / salesman / order_date / delivery_date / delivery_mode
     requirements  加工要求，一行一条（列表）
@@ -188,6 +190,54 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "") ->
     if before:
         said += "这一单原来那份待录入单已换成这一份。"
     return did, said
+
+
+def load(conn: sqlite3.Connection, order_id) -> dict:
+    """这一单的待录入单（值）；没有回 {}。"""
+    if order_id is None:
+        return {}
+    from bll.forms import load_draft
+
+    values, _when = load_draft(conn, FORM_KEY, order_id=int(order_id))
+    return values if isinstance(values, dict) else {}
+
+
+def _title(values: dict) -> str:
+    return " ".join(x for x in (values.get("customer"), values.get("project_name")) if x) or "待录入单"
+
+
+def set_erp_state(conn: sqlite3.Connection, order_id, state: dict) -> None:
+    """程序直连 ERP 录到哪一步了（2026-11-17，`bll/erp_api/order_push`）：JX 号一拿到就记进 `erp_state`
+    （{djno, djid, step}），中途断了再录是接着录同一张。状态记成 filled（插件那边就是「已开始录进 ERP」，
+    侧栏不会再拿它去录第二张——插件认不出的状态一律当 pending 摆，所以不新造状态）。"""
+    from bll.forms import save_draft
+
+    values = load(conn, order_id)
+    if not values:
+        raise ValueError("这一单没有待录入单。")
+    if values.get("status") == "done":
+        raise ValueError(f"这一单已经录进 ERP 了（{values.get('order_no') or ''}）。")
+    values["status"] = "filled"
+    values["erp_state"] = dict(state or {})
+    values["entering_by"] = _actor()
+    values["entering_at"] = clock.now_str()
+    save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
+
+
+def mark_done(conn: sqlite3.Connection, order_id, order_no: str, erp: dict | None = None) -> str:
+    """录成、回读对上之后：把 ERP 出的 JX 号写回这一单（`order_ops.fill_order_no`，同插件那条口径），待录入单记成 done。
+    返回一句结果。号写不回去（已有别的号、号在别的单上）照实说，待录入单照样记 done（ERP 里确实有这张单了）。"""
+    from bll.forms import save_draft
+    from bll.store.order_ops import fill_order_no
+
+    values = load(conn, order_id)
+    filled = fill_order_no(conn, int(order_id), order_no, note="明言大脑直连 ERP 录入")
+    values.update({"status": "done", "order_no": order_no, "done_by": _actor(), "done_at": clock.now_str(),
+                   "erp": dict(erp or {})})
+    save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))   # save_draft 会提交
+    if filled:
+        return f"订单号 {order_no} 已写回这一单。"
+    return f"订单号 {order_no} 没写回这一单：这一单已经有号，或这个号在别的单上。"
 
 
 def status_of(conn: sqlite3.Connection, order_id) -> str:

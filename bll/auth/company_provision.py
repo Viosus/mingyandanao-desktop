@@ -73,6 +73,11 @@ def validate_company_yaml(text: str) -> tuple[dict | None, str]:
         why = _wording_problem(wording)
         if why:
             return None, f"本厂资料的合同话术那一段（contract_wording）{why}，整份拒收。"
+    erp = data.get("erp")
+    if erp is not None:
+        why = _erp_problem(erp)
+        if why:
+            return None, f"本厂资料的 ERP 那一段（erp）{why}，整份拒收。"
     statement = data.get("statement")
     if statement is not None:
         if not isinstance(statement, dict):
@@ -115,6 +120,32 @@ def _wording_problem(wording) -> str:
     if unit is not None:
         if isinstance(unit, bool) or not isinstance(unit, (int, float)) or not 0 < unit <= 1000000:
             return "里的 deposit_round_to 应当是大于 0、不超过 1000000 的数（缺省定金四舍五入取整到多少元）"
+    return ""
+
+
+def _erp_problem(erp) -> str:
+    """`erp:` 段（2026-11-17 直连录订单，`bll/erp_api/settings.py`）：地址与几格编号是文字，缺省值、发货方式对照、
+    包装方式对照是「字段: 值」的清单、值不许再套清单（原样交给 ERP 的表头）；按客户分类改的那几格多套一层。"""
+    if not isinstance(erp, dict):
+        return "不是「字段: 值」的清单"
+    for key in ("url", "menu_code", "order_prefix", "requirements_join", "pack_type_other"):
+        value = erp.get(key)
+        if value is not None and (isinstance(value, (bool, dict, list)) or not isinstance(value, (str, int))):
+            return f"里的 {key} 应当是一段文字"
+    for key in ("order_defaults", "delivery_fh", "pack_types"):
+        value = erp.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict) or any(isinstance(v, (dict, list)) for v in value.values()):
+            return f"里的 {key} 应当是「字段: 值」的清单"
+    by_cat = erp.get("by_category")
+    if by_cat is not None:
+        if not isinstance(by_cat, dict) or not all(
+                isinstance(v, dict) and not any(isinstance(x, (dict, list)) for x in v.values()) for v in by_cat.values()):
+            return "里的 by_category 应当是「客户分类: {字段: 值}」的清单"
+    hours = erp.get("catalog_hours")
+    if hours is not None and (isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= 720):
+        return "里的 catalog_hours 应当是大于 0、不超过 720 的数"
     return ""
 
 
