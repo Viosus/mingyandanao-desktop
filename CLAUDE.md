@@ -169,6 +169,7 @@
   分流**只换模型名不换家**：base_url / api_key 恒取 llm.yaml 的 text 段，数据口径只授权了那两家。
   为什么另起 `ai_routing.yaml` 而不并进 llm.yaml：llm.yaml 由服务器整份下发覆盖，词表放进去
   下次一登录就没了。`fast_model` 留空 = 分流关掉，老机器行为逐字不变。
+  **2026-11-17 起随包口径的 `fast_model` 留空、分流关着**（换 qwen4：百炼上只有 qwen4-max，简单问题比过不比 flash 差；见下面「换 qwen4-max」那一节）。
 - **回答长度**（用户：「越简洁明了的回答越好」）：口径写在 `config/prompt_chat.md` 的
   【回答长度 · 越短越好】——默认 3 句 / 80 字内、第一句就是结论、不加开场白与结尾客套、
   不主动补用户没问的事；只有「详细说说 / 出文档」、逐条转述核对发现、起草正文才可以长。
@@ -214,6 +215,33 @@
 **新加一条往模型发东西的路**：数据走 `llm_client.chat` 就自动过闸；要是一次交很多图 / 整份文件，照 ②③ 在超之前自己让开，别等闸门报错。
 **改模型或换服务商时重测这几条**（探针在会话 scratchpad，没进仓库：纯文字堆到上限、带不同大小的 data URI、拿空白与扫描页 PDF 数页）。
 只证明了「找得到埋在中间的一句话」，**没证明长输入不出错**——规则、知识这些仍按原来的口径分段、按需带，别因为上限大就整份塞。
+
+## 换 qwen4-max（2026-11-17，**改模型、看模型名、加一条要 JSON 的调用之前先看这一节**）
+
+用户（销售仓会话 app-18 转达，本会话问过确认）：「把全端的 3.8 全面换成 4.0」；flash 那几处「时间和金钱成本可以不考量，如果质量过关，
+就全面替换 4.0，如果质量不过关，那么继续用 flash」；线上真配置这次一起改。百炼上只有 qwen4-max（qwen4-flash / plus 404 / 403）；
+平台上限（输入 991808 / 开思考 983616、请求体 16 MiB、单个 data URI 20 MiB、整份 PDF 的 file 段、每页 2147 token）与 3.8 一样，慢一截
+（同一份回传合同 90 秒对 34 秒、简单问题几秒对一秒）。
+- **结果**：llm.yaml 的 text、vision 两段都是 qwen4-max；flash 那四处（看图、`formats.yaml` 的 `model.text`、`ai_routing.yaml` 的 `fast_model`、
+  `inbox.yaml` 的 `ai.model`）拿真样本比过（测试 key、锦绣前程留底资料）都过关，后三格模板留空 = 跟 text 段走，对话分流从此关着。
+  比法与数在 `docs/claude/平台/10-AI对话与工具.md` 模型客户端那条；看图唯一比 flash 差的是组11 那张又小又糊的嵌图（两个模型都没读对）。
+  比对组只换文本模型差异数几乎一样，qwen4-max 多出的三种写法（膜面照规则缺省写「每个单片的外视第2面」、产品名称抄进「中空：」、
+  光秃秃的「中空；」）由程序兜住（`ai_form._lowe_face_line` / `_tidy_insulating`、`req_assemble.merge_lines`）。Low-e / Low-E 的大小写没改
+  （「无银Low-e」是锦绣前程拍板过的写法）。
+- **`llm_client` 为它改的五样，别退回去**：① 要 JSON 时对 `model_limits.yaml` 的 `protocol.json_object_off`（缺省 `["qwen4"]`）不发
+  `response_format: json_object`——销售仓实测关着思考链带它时常交回顶层数组；② `extract_json_object` 顶层是装着对象的数组时只有恰好一个对象才用，
+  别的交回 None（原先悄悄拿第一项，键对不上就静默变空）；③ 解析模型交回的 JSON 一律 `json.loads(strict=False)`（不发 json_object 之后它把原文的
+  制表符照抄进字符串，冠鲁 75 行料单整份读不成）；④ 只差末尾收尾括号的回复在 `chat()` 里照括号栈补齐（截断、停止的不补；不放进
+  `extract_json_object`——六个调用点解析前不判截断）；⑤ **退役名** `protocol.retired_models`（缺省 qwen3.8-flash / qwen3.8-max）出现在
+  「换模型名」的格子（都从 `chat(model=)` 进来）时用那一段自己的模型——装机那天冻进安装目录的老配置升级不覆盖，不这么认老电脑永远停在 3.8；
+  llm.yaml 那一段本身写着的照用。**新加一条要 JSON 的调用**：照常 `json_mode=True` + `extract_json_object`，别自己 `json.loads` 模型输出。
+  测试 `tests/test_qwen4_json_object.py`、`tests/test_qwen4_form_fixes.py`。
+- **已装的老电脑**：服务器 llm.yaml 一换就用 qwen4-max，老代码照发 json_object——量过电脑版收件箱读文件、按料单识别 15 次全交回对象
+  （数组那个坑在销售仓的提示词上才撞到）；冻在安装目录里的 flash 名字老代码照用，升级到带退役名的那一版才换。网页版同理（跑的是部署时那一版代码）。
+- **线上**（北京 2026-11-18 15:52）：`/opt/erpf/private/llm.yaml`（锦绣前程；`jxqc/llm.yaml` 与网页版锦绣前程链着它）、`mzy/llm.yaml`（明之言；网页版
+  明之言链着它）text / vision 两段改 qwen4-max，改前备份 `.20261118-155257-before-qwen4.bak`；两把生产 key 改前在服务器上探过 qwen4-max 四个 200。
+  各台电脑登录或点「刷新配置」才换。开发机测试那份 `llm.test.yaml` 两段也是 qwen4-max（改前备份 `.20261117-before-qwen4.bak`）。
+- **评测基准**：`measure_doc_fill --sandbox` 那一轮记在提交 bb24caf8，三份真值 12 格全对、没有本该空着却填了的，发版闸门放行（文本、看图都是 qwen4-max，跑两遍开着）。
 
 ## 数据口径
 
