@@ -5234,7 +5234,7 @@
   `/SellOrder/QuickEditLine`（楼层编号、单价；面积金额 ERP 服务端算）→ 回读。**别退回去的**：① 只走浏览器登录表单（isclient=0），不模仿 LKD 客户端签名，
   口令不进日志；② **`Length` = 宽、`Width` = 高**（ERP 列头与 samples 里 ERP 打的任务单实物核过）、明细 `ItemID` 是产品表的 ItemID 不是 FID、
   加工要求用 `&` 连——扩展 1.4.0 的 `LINE_MAP` 与插件服务 `lib/order_check.js` 原先都把宽高认反了（11-02 拿 10-24「长是指高」套英文字段名），
-  `D:\ERP拓展` 源码里改了、`npm test` 85/85，**没部署、没发扩展 1.4.1**；③ 名称归一后逐字相等恰好一个才算对上，不猜；`problems()` 有一条就不录；
+  `D:\ERP拓展` 源码里改了、`npm test` 85/85，**北京 11-18 21:27 部署了服务（8791 `releases/20261118212711`，只换 `lib/order_check.js`）、21:29 发了扩展 1.4.1**（电脑版 1.8.0 起一天内自动换上）；③ 名称归一后逐字相等恰好一个才算对上，不猜；`problems()` 有一条就不录；
   ④ JX 号建表头之前就记进待录入单（`erp_entry.set_erp_state`，状态记 filled——插件把认不出的状态当 pending 摆），再录接着录同一张；回读对上才写回 JX；
   ⑤ 订单缺省值（SoType / OursNo / PackType…）是各家 ERP 的码，只在本厂资料 `erp:` 段（`order_defaults` / `delivery_fh` / `pack_types` / `pack_type_other` /
   `by_category`），没配就不录；锦绣前程那份 2026-11-18 写在服务器上（用户「可以改服务器文件」，《账号系统上线_管理员落地》7.13）；
