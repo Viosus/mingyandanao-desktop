@@ -58,6 +58,13 @@
 #   provider: deepseek / base_url: https://api.deepseek.com / model: deepseek-chat。
 #   base_url 用经典域名；百炼新的 workspace 专属域名不在 llm_provision 白名单里，
 #   要迁移须先改白名单与测试。
+#
+# ⚠ 2026-11-17 用户拍板「把全端的 3.8 全面换成 4.0」：text 段换 qwen4-max；flash 那几处「质量过关就全面替换 4.0，
+#   不过关继续用 flash」——用测试 key 拿真样本比过（比对组 13 组、照原样排版 4 页扫描件、手写 / 截图料单识别、
+#   收件箱 7 份样本、订货明细 79 行、对话 12 问），qwen4-max 不比 qwen3.8-flash 差，vision 段也换 qwen4-max。
+#   百炼上只有 qwen4-max（没有 flash / plus）；比 3.8 慢一截（同一份回传合同 90 秒对 34 秒）。
+#   qwen4-max 带 json_object 时常交回顶层数组，程序对它不发 json_object（model_limits.yaml 的 protocol 段）。
+#   公司统一下发的那份同日已改（服务器上留有改前备份）。
 
 # mock: true 时全程不联网，返回固定演示样例（pytest / 离线演示用）
 mock: true
@@ -66,15 +73,15 @@ mock: true
 text:
   provider: dashscope
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-  model: "qwen3.8-max"
+  model: "qwen4-max"
   api_key: "TODO(plant)"
 
 # 视觉模型（扫描件/图片抽取；识别结果恒 needs_review 的护栏与模型无关，不解除）
-# 2026-09-16 起用 flash（见上面 ⚠ 块），比 max 快一倍多，识别几十行的料单约一分钟
+# 2026-11-17 起与 text 段一样用 qwen4-max（见上面 ⚠ 块；2026-09-16～11-17 用的是 qwen3.8-flash）
 vision:
   provider: dashscope
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-  model: "qwen3.8-flash"
+  model: "qwen4-max"
   api_key: "TODO(plant)"
 
 # 请求参数

@@ -31,7 +31,7 @@
 - **模型只复核**（`verify_group`）：一组一组问（一台设备一组，只给它那几句资料 + 这一组的格 + 程序读出来的值），
   逐格答「对 / 错」，资料写了而程序没读到的格补上；**同一组问 `review_runs`（缺省 2）遍，两遍都答「对」的程序值才留、
   两遍都补且值一样的才收**，有一遍不认的格丢掉并记进 `disagree`（那一片照旧「判断不了」并列出缺哪几格——宁可少填，不填错）；
-- 复核用强模型（`capability.review_model` 留空 = `ai_routing.yaml` 的 heavy_model，再空 = llm.yaml text 段，锦绣前程是 qwen3.8-max）；
+- 复核用强模型（`capability.review_model` 留空 = `ai_routing.yaml` 的 heavy_model，再空 = llm.yaml text 段，2026-11-17 起是 qwen4-max）；
 - 交给参数表的知识不带拖进来的文件写出来的「要点」页（那是模型写的摘要，不是厂里的资料；`knowledge_text` 过滤，
   `_for_params`）。
 花钱：知识库每变一次约「组数 × review_runs」次强模型调用（锦绣前程那页约 16 组 × 2），每一单零模型。

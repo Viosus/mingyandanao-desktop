@@ -27,7 +27,7 @@ INBOX_DEFAULTS: dict = {
                   "raw_glass": "否", "price": "无", "frit": "否", "laminated": "否", "insulated": "否",
                   "adhesive_frame": "否", "u_channel": "否", "packaging": "铁架裸片"},
     "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
-    "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
+    "ai": {"enabled": True, "model": "", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_chunks_per_file": 4,
            "max_files_per_pass": 20,
            # 图纸也交给 AI 读（2026-10-11，`ai_read.READ_DRAWINGS` 同值）：DWG / DXF 转成文字清单、矢量图纸 PDF 读文字层

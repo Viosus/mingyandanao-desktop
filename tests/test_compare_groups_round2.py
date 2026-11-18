@@ -98,7 +98,7 @@ def test_the_template_has_the_form_key_and_it_is_empty() -> None:
 
     data = yaml.safe_load((ROOT / "config" / "formats.example.yaml").read_text(encoding="utf-8"))
     assert data["model"]["form"] == ""
-    assert data["model"]["text"] == "qwen3.8-flash"                  # 整理成文那几条不动
+    assert data["model"]["text"] == ""                               # 整理成文那几条：2026-11-17 换 qwen4 时留空（= text 段）
 
 
 # ---------------------------------------------------------------- 11C 「提到某几个字时」

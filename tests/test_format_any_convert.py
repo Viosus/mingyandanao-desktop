@@ -218,7 +218,7 @@ def test_text_source_goes_to_qwen_and_numbers_are_checked(monkeypatch, tmp_path)
     assert t.ok and t.method == "按文字整理" and len(t.rows) == 2
     assert "qwen" not in t.note and "回查" not in t.note and "模型说明" not in t.note
     assert seen.get("json_mode") is True and callable(seen.get("stream_cb"))   # 流式 + JSON
-    assert seen.get("model") == "qwen3.8-flash"        # 2026-09-16 拍板：文字整理走 flash（formats.yaml model.text）
+    assert seen.get("model") == ""        # formats.yaml model.text：2026-09-16 走 flash，2026-11-17 换 qwen4 时留空（= llm.yaml text 段）
     assert "1,000" in seen["messages"][0]["content"]                            # 原文进了提示词
     assert t.needs_review and len(t.flags) == 1 and "650" in t.flags[0] and "第 2 行" in t.flags[0]
     assert check_numbers([["1000"]], "宽 1,000") == []                           # 千分位逗号不算不同

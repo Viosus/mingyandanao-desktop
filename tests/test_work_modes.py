@@ -243,9 +243,13 @@ def test_the_session_list_read_carries_the_modes_in_the_same_connection(tmp_path
 
 
 def test_rule_learn_mode_opens_its_groups_routes_heavy_and_adds_its_block(tmp_path, monkeypatch) -> None:
+    from bll import config as cfg_mod
     from bll.ai import chat_service as cs
     from bll.ai.llm_client import ChatResult
 
+    # 2026-11-17 起随包口径把分流关了（fast_model 留空）；要看「这个模式强制走强模型」得有个快模型可让
+    shipped = cfg_mod.load_ai_routing_config
+    monkeypatch.setattr(cfg_mod, "load_ai_routing_config", lambda: dict(shipped(), fast_model="快模型"))
     svc = _service(tmp_path)
     seen = {}
 

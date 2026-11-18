@@ -544,6 +544,15 @@ def chat(
         return _mock_result(messages, stream_cb)
     base_url, default_model, api_key, timeout_s = _pick_backend(cfg, use_vision)
     model = str(model or "").strip() or default_model
+    if model != default_model:
+        from bll import model_limits as _limits
+
+        # 「换模型名」那几格写着退役的名字（装机那天冻进安装目录的老配置里的 qwen3.8-flash 这类）：用这一段自己的模型。
+        # 唯一不动的：看图调用、名字正是 llm.yaml 文本段配着的那个——照原样排版看图认不出时换文本段那个模型再认一次
+        # （`pdf_excel_scan.strong_model`），那个名字是服务器下发的
+        text_model = str((cfg.get("text") or {}).get("model") or "").strip()
+        if not (use_vision and model == text_model) and _limits.retired(model):
+            model = default_model
     if not base_url or not model:
         raise LlmError("模型服务未配置（config/llm.yaml 的 text/vision 段）")
     if not api_key or api_key.startswith("TODO"):
@@ -630,7 +639,66 @@ def chat(
         else:
             _tell_usage(kind="chat", model=payload["model"], vision=use_vision,
                         seconds=time.monotonic() - t_call, usage=result.usage, finish=result.finish_reason)
+            if json_mode and "response_format" not in payload:
+                _close_json_tail(result, model)
             return result
+
+
+def _close_json_tail(result: "ChatResult", model: str) -> None:
+    """要 JSON、没发 json_object 的那一次（qwen4 那一族，见 `model_limits.json_object_ok`），交回的 JSON 只差末尾几个收尾括号时补齐
+    （就地改 `result.content`，打一行日志）。
+
+    2026-11-17 销售仓真跑：qwen4-max 不带 json_object 时，纪要那一路（约 5600 字）6 遍里 1 遍末尾少了最后一个「}」，前面一个字不缺。
+    只在这几样都成立时补：**不是被截断的**（`finish_reason` 不是 length——截断的那份照旧由调用方说「被截断」，补齐会把半截当成整份）、
+    不是按了停止的、原文本来解析不了、字符串都合上了、括号对得上、最后一个字是一个值的结尾（不是逗号冒号），补完是一个对象。"""
+    if result.stopped or result.truncated or result.finish_reason == "length":
+        return
+    text = str(result.content or "")
+    if not text.strip() or extract_json_object(text) is not None:
+        return
+    fixed = _closed_json(text)
+    if fixed is None:
+        return
+    print(f"[llm] model={model} 交回的 JSON 末尾少了收尾括号，已补齐", file=sys.stderr, flush=True)
+    result.content = fixed
+
+
+def _closed_json(text: str) -> str | None:
+    """`_close_json_tail` 的那一下：照字符串外的 `{` `[` 栈补齐收尾括号，补完能解析成对象才交回。"""
+    cleaned = text.replace("```json", "").replace("```", "").strip()
+    start = cleaned.find("{")
+    if start < 0:
+        return None
+    body = cleaned[start:]
+    stack: list[str] = []
+    in_str = escape = False
+    for ch in body:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if not stack or stack.pop() != ch:
+                return None
+    if in_str or not stack:
+        return None
+    last = body.rstrip()[-1:]
+    if not last or last in ",:{[":
+        return None
+    fixed = body.rstrip() + "".join(reversed(stack))
+    try:
+        obj = json.loads(fixed, strict=False)
+    except ValueError:
+        return None
+    return fixed if isinstance(obj, dict) else None
 
 
 #: 本次运行里学到的「这个模型不认哪个参数」：模型名 → 要改的（`drop_thinking`：去掉 enable_thinking；`temperature`：钉成这个数）。

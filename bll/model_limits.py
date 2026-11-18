@@ -58,6 +58,11 @@ BUDGET = {
 #: 实时分析 3 次全是数组）；不带 json_object 照样关思考链 10 次全对。qwen3.8 那几个带着它一直好好的，照发。
 PROTOCOL = {
     "json_object_off": ["qwen4"],
+    # 退役的模型名（2026-11-17 换 qwen4-max：用户「把全端的 3.8 全面换成 4.0」，flash 那几处比过质量都过关）。
+    # 配置里「换模型名」的那几格（ai_routing 的 fast_model、formats 的 model.text、inbox 的 ai.model…）写着它们时，
+    # 当没写、用 llm.yaml 那一段自己的模型——装机那天抄进安装目录的老配置之后升级不覆盖，不这么认，老电脑永远停在 3.8。
+    # llm.yaml 那一段本身写着它们的照用（那一份由服务器下发，服务器说了算）。
+    "retired_models": ["qwen3.8-flash", "qwen3.8-max"],
 }
 
 #: budget 里哪几格不许超过 service 的哪一格。
@@ -127,6 +132,12 @@ def json_object_ok(model: str, proto: dict | None = None) -> bool:
     name = str(model or "").strip().casefold()
     offs = (proto or protocol()).get("json_object_off") or []
     return not any(name.startswith(str(p).casefold()) for p in offs)
+
+
+def retired(model: str, proto: dict | None = None) -> bool:
+    """这个模型名是不是退役了（见 PROTOCOL 的说明；比的是整个名字，不分大小写）。"""
+    name = str(model or "").strip().casefold()
+    return bool(name) and name in {str(m).strip().casefold() for m in (proto or protocol()).get("retired_models") or []}
 
 
 def budget() -> dict:

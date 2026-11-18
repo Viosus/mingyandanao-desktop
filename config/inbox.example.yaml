@@ -519,8 +519,9 @@ infer:
 # qwen 读文件
 ai:
   enabled: true
-  # 留空 = llm.yaml 的 text 段
-  model: qwen3.8-flash
+  # 留空 = llm.yaml 的 text 段。2026-11-17 换 qwen4 时由 qwen3.8-flash 改成留空：7 份样本比过 qwen4-max 不比 flash 差
+  # （75 行料单一行不少、ALA 两遍更稳）；老机器安装目录里冻着的 qwen3.8-flash 程序当没写（model_limits.yaml 的 retired_models）
+  model: ""
   thinking: false
   # 只自动读登记时间在这么多天之内的文件；更老的要人点「让 AI 读一遍」
   auto_read_days: 14

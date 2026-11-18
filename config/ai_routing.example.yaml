@@ -15,10 +15,13 @@
 # 总开关。false 或 fast_model 留空 = 分流关掉，一律用 llm.yaml 的 text.model（老配置零影响）。
 enabled: true
 
-# 简单问题走的快模型（同一家、同一个 key，只是模型名不同）
-fast_model: "qwen3.8-flash"
+# 简单问题走的快模型（同一家、同一个 key，只是模型名不同）。
+# 2026-11-17 换 qwen4 时留空：百炼上只有 qwen4-max、没有 flash，简单问题拿真问题比过 qwen4-max 不比 qwen3.8-flash 差
+# （只是慢几秒），所以分流关掉、一律用 llm.yaml 的 text.model。老机器安装目录里冻着的 "qwen3.8-flash" 程序当没写
+# （model_limits.yaml 的 protocol.retired_models）。
+fast_model: ""
 
-# 长难问题走的强模型。留空 = 用 llm.yaml 的 text.model（当前就是 qwen3.8-max），
+# 长难问题走的强模型。留空 = 用 llm.yaml 的 text.model（2026-11-17 起是 qwen4-max），
 # 这样换主力模型只改一处。
 heavy_model: ""
 

@@ -64,3 +64,7 @@ protocol:
   # 模型名以这几段开头的（不分大小写），要 JSON 时不发 response_format: json_object、只靠提示词要（2026-11-17，见文件头）。
   # 写成空清单 [] = 一律照发。
   json_object_off: ["qwen4"]
+  # 退役的模型名（2026-11-17 换 qwen4-max）：配置里「换模型名」的那几格（ai_routing 的 fast_model、formats 的 model.text、
+  # inbox 的 ai.model…）写着它们时当没写、用 llm.yaml 那一段自己的模型——装机那天抄进安装目录的老配置升级不覆盖，
+  # 不这么认，老电脑永远停在 3.8。llm.yaml 那一段本身写着它们的照用（服务器下发的那份说了算）。写成 [] = 不认。
+  retired_models: ["qwen3.8-flash", "qwen3.8-max"]

@@ -67,13 +67,43 @@ def test_a_data_disk_copy_can_turn_it_back_on(monkeypatch):
 
 def test_chat_leaves_json_object_out_for_qwen4_and_keeps_it_for_qwen3_8(monkeypatch):
     sent = _capture(monkeypatch)
+    old = {"text": dict(CFG["text"], model="qwen3.8-max"), "vision": dict(CFG["vision"])}
     c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False)
-    c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False, model="qwen3.8-max")
+    c.chat([{"role": "user", "content": "x"}], cfg=old, json_mode=True, thinking=False)
     c.chat([{"role": "user", "content": "x"}], cfg=CFG, use_vision=True, json_mode=True)
     assert "response_format" not in sent[0]
     assert sent[1]["response_format"] == {"type": "json_object"}
     assert sent[2]["response_format"] == {"type": "json_object"} and sent[2]["model"] == "qwen3.8-flash"
     assert all(p["enable_thinking"] is False for p in sent[:2])
+
+
+def test_a_retired_model_name_in_a_slot_follows_the_segment(monkeypatch):
+    """装机那天冻进安装目录的老配置（ai_routing 的 fast_model、formats 的 model.text、inbox 的 ai.model 写着 qwen3.8-flash）
+    升级不覆盖：这些「换模型名」的格子写着退役名时，用那一段自己的模型。"""
+    sent = _capture(monkeypatch)
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="qwen3.8-flash")
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="QWEN3.8-MAX")
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="kimi-k3")
+    assert [p["model"] for p in sent] == ["qwen4-max", "qwen4-max", "kimi-k3"]
+
+
+def test_a_segment_still_on_a_retired_name_is_used_as_is(monkeypatch):
+    """llm.yaml 那一段本身写着的照用（服务器下发）；看图认不出时换文本段那个模型再认（`pdf_excel_scan.strong_model`）也不换。"""
+    sent = _capture(monkeypatch)
+    old = {"text": dict(CFG["text"], model="qwen3.8-max"), "vision": dict(CFG["vision"])}
+    c.chat([{"role": "user", "content": "x"}], cfg=old)
+    c.chat([{"role": "user", "content": "x"}], cfg=old, use_vision=True, model="qwen3.8-max")
+    c.chat([{"role": "user", "content": "x"}], cfg=old, use_vision=True)
+    assert [p["model"] for p in sent] == ["qwen3.8-max", "qwen3.8-max", "qwen3.8-flash"]
+
+
+def test_retirement_can_be_turned_off_on_the_data_disk(monkeypatch):
+    from bll import config
+
+    monkeypatch.setattr(config, "load_model_limits_config", lambda: {"protocol": {"retired_models": []}})
+    sent = _capture(monkeypatch)
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="qwen3.8-flash")
+    assert sent[0]["model"] == "qwen3.8-flash"
 
 
 @pytest.mark.parametrize("text", [
@@ -114,6 +144,43 @@ def test_tool_arguments_with_raw_control_characters_are_read():
     src = open(chat_service.__file__, encoding="utf-8").read()
     assert "json.loads(arguments)" not in src and "json.loads(call.arguments)" not in src
     assert json.loads('{"cells": "A1\t值"}', strict=False) == {"cells": "A1\t值"}
+
+
+def _reply(monkeypatch, content: str, finish: str = "stop") -> list[dict]:
+    sent: list[dict] = []
+
+    def fake(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop):
+        sent.append(dict(payload))
+        return c.ChatResult(content=content, finish_reason=finish)
+
+    monkeypatch.setattr(c, "_call_once", fake)
+    return sent
+
+
+def test_a_reply_missing_only_its_last_brace_is_closed(monkeypatch):
+    """销售仓真跑：qwen4-max 不带 json_object 时纪要那一路 6 遍里 1 遍末尾少了最后一个「}」，前面一个字不缺。"""
+    _reply(monkeypatch, '{"summary": "好", "points": [{"a": 1}, {"a": 2}]')
+    got = c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False)
+    assert c.extract_json_object(got.content) == {"summary": "好", "points": [{"a": 1}, {"a": 2}]}
+
+
+@pytest.mark.parametrize("content, finish", [
+    ('{"points": [{"a": 1}, {"a": 2}]', "length"),          # 被截断的：补齐会把半截当整份
+    ('{"points": [{"a": 1}, {"a": 2}],', "stop"),            # 停在逗号上：后面还有东西没写
+    ('{"points": [{"a": 1}, {"a": "半句', "stop"),           # 停在字符串中间
+    ('{"points": [{"a": 1}}', "stop"),                       # 括号对不上
+])
+def test_replies_that_are_not_just_missing_a_brace_are_left_alone(monkeypatch, content, finish):
+    _reply(monkeypatch, content, finish)
+    got = c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, thinking=False)
+    assert got.content == content
+
+
+def test_the_tail_is_not_touched_when_json_object_was_sent(monkeypatch):
+    content = '{"points": [{"a": 1}]'
+    _reply(monkeypatch, content)
+    got = c.chat([{"role": "user", "content": "x"}], cfg=CFG, json_mode=True, model="kimi-k3")
+    assert got.content == content
 
 
 def test_a_list_of_strings_still_reaches_the_line_reader():

@@ -57,7 +57,7 @@ THIN = "-" * 60
 TODO_HELP: dict[tuple[str, str], str] = {
     ("llm.yaml", "text.api_key"): (
         "阿里云百炼（dashscope）的 API Key（文本模型，日常对话与订单抽取都走它）。\n"
-        "        模板里文本段就是百炼的 qwen3.8-max，所以这里填的是**百炼的 key，和下面 vision.api_key\n"
+        "        模板里文本段就是百炼的 qwen4-max，所以这里填的是**百炼的 key，和下面 vision.api_key\n"
         "        是同一把**——按 vision.api_key 那条的步骤申请一次，两处填同一串（见《装机与部署》4.1）。\n"
         "        别填 DeepSeek 的 key：它会被发到百炼的地址去，每次调用都报「模型服务拒绝访问」。"
     ),
@@ -66,8 +66,8 @@ TODO_HELP: dict[tuple[str, str], str] = {
         "        申请：浏览器打开 https://bailian.console.aliyun.com -> 用阿里云账号登录 ->\n"
         "              开通「百炼」服务 -> 右上角「API-KEY」-> 「创建我的 API-KEY」->\n"
         "              复制 sk- 开头的那一串。\n"
-        "        注意：要在百炼控制台把 qwen3.8-max 与 qwen3.8-flash 两个模型都开通/授权，否则调用会报没权限。\n"
-        "              （视觉模型缺省是 qwen3.8-flash，文本是 qwen3.8-max，同一把 key。）"
+        "        注意：要在百炼控制台把 qwen4-max 开通/授权，否则调用会报没权限。\n"
+        "              （视觉、文本两段缺省都是 qwen4-max，同一把 key。）"
     ),
     ("auth.yaml", "base_url"): (
         "公司统一账号服务地址（形如 http://账号服务器IP:8630）。\n"

@@ -33,15 +33,24 @@ def _cfg() -> dict:
 
 # ---------------------------------------------------------------- 词表口径
 
-def test_shipped_config_is_enabled_with_a_fast_model() -> None:
+def _armed() -> dict:
+    """随包口径的词表与阈值，外加一个快模型名——下面几条测的是判法本身（2026-11-17 起随包口径把分流关了，见下一条）。"""
+    return dict(_cfg(), fast_model="快模型")
+
+
+def test_shipped_config_sends_everything_to_the_text_model() -> None:
+    """2026-11-17 换 qwen4：百炼上只有 qwen4-max、没有 flash，简单问题比过 qwen4-max 不比 qwen3.8-flash 差，
+    随包口径把快模型留空 = 分流关掉、一律用 llm.yaml 的 text.model（词表与阈值照留，哪天有了快模型填上就开）。"""
     cfg = _cfg()
     assert cfg.get("enabled") is True
-    assert cfg.get("fast_model"), "缺省口径里必须有快模型，否则分流等于没开"
+    assert cfg.get("fast_model") == ""
+    route = pick_route("你好", rounds=1, cfg=cfg)
+    assert route.model == "" and route.profile == HEAVY
 
 
 def test_simple_questions_go_fast() -> None:
     for text in ("JX260801004 是哪个客户的", "现在几张任务单", "你好", "打开订单页"):
-        route = pick_route(text, rounds=1, cfg=_cfg())
+        route = pick_route(text, rounds=1, cfg=_armed())
         assert route.profile == FAST, f"「{text}」不该走强模型（{route.why}）"
 
 
@@ -50,17 +59,17 @@ def test_the_three_named_categories_go_heavy() -> None:
     for text in ("帮我核对一下这一单",
                  "把这份料单转成 Excel",
                  "这个客户的历史订单调查一下，出个文档"):
-        route = pick_route(text, rounds=1, cfg=_cfg())
+        route = pick_route(text, rounds=1, cfg=_armed())
         assert route.profile == HEAVY, f"「{text}」该走强模型，实际 {route.why}"
 
 
 def test_money_questions_go_heavy() -> None:
     """财务上给错数比不给数严重（CLAUDE.md），钱的问题一律强模型。"""
-    assert pick_route("河北金昌达还欠多少钱，应收多少", rounds=1, cfg=_cfg()).profile == HEAVY
+    assert pick_route("河北金昌达还欠多少钱，应收多少", rounds=1, cfg=_armed()).profile == HEAVY
 
 
 def test_long_requests_go_heavy() -> None:
-    cfg = _cfg()
+    cfg = _armed()
     short, long_ = "这单什么时候交货", "这单什么时候交货" * 40
     assert pick_route(short, rounds=1, cfg=cfg).profile == FAST
     assert pick_route(long_, rounds=1, cfg=cfg).profile == HEAVY
@@ -69,14 +78,14 @@ def test_long_requests_go_heavy() -> None:
 # ---------------------------------------------------------------- 升级是单向的
 
 def test_escalates_after_enough_tool_rounds() -> None:
-    cfg = _cfg()
+    cfg = _armed()
     rounds = int(cfg["heavy_tool_rounds"])
     assert pick_route("这单什么时候交货", rounds=rounds - 1, cfg=cfg).profile == FAST
     assert pick_route("这单什么时候交货", rounds=rounds, cfg=cfg).profile == HEAVY
 
 
 def test_escalates_once_a_heavy_tool_was_used() -> None:
-    cfg = _cfg()
+    cfg = _armed()
     assert pick_route("这单什么时候交货", rounds=1, cfg=cfg).profile == FAST
     assert pick_route("这单什么时候交货", rounds=1, cfg=cfg,
                       tools_used=["get_order", "get_check_report"]).profile == HEAVY
@@ -84,7 +93,7 @@ def test_escalates_once_a_heavy_tool_was_used() -> None:
 
 def test_maintenance_sessions_go_heavy() -> None:
     """改本厂规矩要看全册，不给快模型做。"""
-    assert pick_route("看看规矩", rounds=1, mode="maintenance", cfg=_cfg()).profile == HEAVY
+    assert pick_route("看看规矩", rounds=1, mode="maintenance", cfg=_armed()).profile == HEAVY
 
 
 # ---------------------------------------------------------------- 关掉时零影响

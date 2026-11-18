@@ -221,6 +221,9 @@ CALL_LOG_NAME = "模型调用记录.log"
 #: 调查」那条），没算命中缓存的折扣、没算按输入长短分段的价；准的数只在百炼控制台「费用中心 · 账单详情」。
 #: 不在这张表上的模型只报 token、不估钱
 PRICES = {
+    # qwen4-max（2026-11-17 换上）：北京的人民币价没查到，按国际站报价「比 qwen3.8-max 两头都便宜 25%」（$1.50 / $4.50 对
+    # $2.00 / $6.00）照 qwen3.8-max 那一行推的，没核过控制台
+    "qwen4-max": (9.0, 27.0),
     "qwen3.8-max": (12.0, 36.0),
     "qwen3.8-flash": (0.8, 2.7),
     "kimi-k3": (20.0, 100.0),
@@ -501,7 +504,8 @@ def sandbox_snapshot_path() -> Path:
 
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
-             text_model: str | None = None, vision_model: str = "", any_company: bool = False) -> Path:
+             text_model: str | None = None, vision_model: str = "", any_company: bool = False,
+             llm_text_model: str = "") -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
@@ -532,7 +536,10 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     real_llm = yaml.safe_load(io.open(picked, encoding="utf-8")) or {}
     if vision_model and isinstance(real_llm.get("vision"), dict):
         real_llm["vision"]["model"] = vision_model          # 看图那一段换哪个模型（对比用；base_url 与 key 不动）
-    print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else ""), flush=True)
+    if llm_text_model and isinstance(real_llm.get("text"), dict):
+        real_llm["text"]["model"] = llm_text_model          # 文本那一段换哪个模型（2026-11-17 qwen3.8-max 对 qwen4-max 用）
+    print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else "")
+          + (f"（文本换成 {llm_text_model}）" if llm_text_model else ""), flush=True)
     global MATERIALS
     company_src, real_snap, MATERIALS = _test_materials(real_root, any_company=any_company)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
@@ -987,17 +994,21 @@ def main() -> int:
                     help="整理成文 / 订货明细 / 图纸第一层那一档（formats.yaml 的 model.text）换哪个模型；只在 --sandbox 下管用")
     ap.add_argument("--vision-model", default="",
                     help="看图那一段（llm.yaml 的 vision.model）换哪个模型，base_url 与 key 不动；只在 --sandbox 下管用")
+    ap.add_argument("--llm-text-model", default="",
+                    help="文本那一段（llm.yaml 的 text.model：填表、复查、写法整理、对话都用它）换哪个模型，base_url 与 key 不动；"
+                         "只在 --sandbox 下管用")
     ap.add_argument("--any-company", action="store_true",
                     help=f"本厂资料与规则照数据盘上现在登录的这一家的（缺省一律按测试那一家 {TEST_COMPANY} 的算）；"
                          "结果不能和以前的直接比、评测闸门不认；只在 --sandbox 下管用")
     args = ap.parse_args()
     if (args.source_first or args.form_model or args.second_model is not None or args.no_twice or args.any_company
-            or args.shared_key or args.no_direct_pdf or args.text_model is not None or args.vision_model) and not args.sandbox:
+            or args.shared_key or args.no_direct_pdf or args.text_model is not None or args.vision_model
+            or args.llm_text_model) and not args.sandbox:
         print("--source-first / --form-model / --second-model / --no-twice / --shared-key / --no-direct-pdf / --text-model / --vision-model"
               " / --any-company 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model, any_company=args.any_company)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model, any_company=args.any_company, llm_text_model=args.llm_text_model)}", flush=True)
     else:
         # 不进沙箱时用的就是数据盘上现在这一家的（评测闸门只认测试那一家的那几行）
         import bll.config as cfg_mod

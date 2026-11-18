@@ -85,14 +85,14 @@ def test_timeout_text_says_how_long() -> None:
     assert "秒" not in _conn_error_text(exc, False)
 
 
-def test_example_config_vision_is_flash_text_is_max() -> None:
-    """2026-09-16 用户拍板「可以换flash」：视觉段换 qwen3.8-flash（40 行料单 42～50 秒对 max 97 秒），
-    文本段不动仍是 qwen3.8-max（分流口径 09-11 定的：长难问题 max、简单问题 flash）。"""
+def test_example_config_uses_qwen4_max_for_both_segments() -> None:
+    """2026-09-16 视觉段曾换 qwen3.8-flash；2026-11-17 用户「把全端的 3.8 全面换成 4.0」、flash 那几处比过质量过关，
+    文本、视觉两段都是 qwen4-max（百炼上只有它，没有 flash）。"""
     import yaml
 
     cfg = yaml.safe_load((ROOT / "config" / "llm.example.yaml").read_text(encoding="utf-8"))
-    assert cfg["vision"]["model"] == "qwen3.8-flash"
-    assert cfg["text"]["model"] == "qwen3.8-max"
+    assert cfg["vision"]["model"] == "qwen4-max"
+    assert cfg["text"]["model"] == "qwen4-max"
 
 
 def test_worker_no_longer_reports_the_models_progress_on_screen() -> None:

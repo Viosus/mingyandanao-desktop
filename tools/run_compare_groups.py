@@ -75,7 +75,8 @@ def pick_groups(groups: dict[str, dict], wanted: str) -> list[str]:
 
 # ---------------------------------------------------------------- 一组（子进程里跑）
 
-def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch: str) -> int:
+def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch: str,
+              models: dict | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     log = open(out_dir / "run.txt", "w", encoding="utf-8")
 
@@ -94,7 +95,10 @@ def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch
     summary: dict = {"group": key, "name": spec.get("name") or key, "跑两遍": "关" if once else "开", "plans": []}
     t0 = time.time()
     try:
-        sandbox = mdf._sandbox(source_first=False, twice_on=not once)  # noqa: SLF001
+        models = {k: v for k, v in (models or {}).items() if v}
+        sandbox = mdf._sandbox(source_first=False, twice_on=not once, **models)  # noqa: SLF001
+        if models:
+            summary["模型"] = models
         summary["沙箱"] = str(sandbox)
         say("沙箱", sandbox, "跑两遍", "关" if once else "开")
         if snapshot_patch:
@@ -287,13 +291,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--against", default="", help="和上一次比：上一次的结果目录")
     ap.add_argument("--snapshot-patch", default="", help="沙箱里的规则快照先照 tools/<名字>.py 的 patch_snapshot 改过")
     ap.add_argument("--groups-file", default=str(GROUP_FILE), help="组清单（缺省 docs/比对组/比对组清单.json）")
+    ap.add_argument("--llm-text-model", default="", help="文本那一段换哪个模型（填表、复查、写法整理都用它）")
+    ap.add_argument("--vision-model", default="", help="看图那一段换哪个模型")
+    ap.add_argument("--text-model", default="", help="formats.yaml 的 model.text（整理成文 / 订货明细 / 图纸第一层）换哪个模型")
     ap.add_argument("--child", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     groups = load_groups(Path(args.groups_file))
     if args.child:
         return run_child(args.child, groups[args.child], Path(args.out), once=args.once,
-                         snapshot_patch=args.snapshot_patch)
+                         snapshot_patch=args.snapshot_patch,
+                         models={"llm_text_model": args.llm_text_model, "vision_model": args.vision_model,
+                                 "text_model": args.text_model or None})
 
     keys = pick_groups(groups, args.group)
     against = Path(args.against) if args.against else None
@@ -315,6 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"结果放在 {out}；{len(keys)} 组，" + ("只跑一遍" if args.once else "跑两遍") + f"，{max(1, args.jobs)} 组并着跑", flush=True)
 
     flags = (["--once"] if args.once else []) + (["--snapshot-patch", args.snapshot_patch] if args.snapshot_patch else [])
+    for opt, value in (("--llm-text-model", args.llm_text_model), ("--vision-model", args.vision_model),
+                       ("--text-model", args.text_model)):
+        if value:
+            flags += [opt, value]
     queue, running, failed = list(keys), [], []
     while queue or running:
         while queue and len(running) < max(1, args.jobs):
