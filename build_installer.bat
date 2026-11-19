@@ -17,6 +17,16 @@ echo ============================================================
 echo  明言大脑电脑版 安装包构建
 echo ============================================================
 echo.
+echo [0/3] 取回随包带的 7-Zip（解 rar / 7z，按钉死的 sha256 核过）...
+rem 2026-11-18：二进制与源码包不进 git，缓存在 packaging\7zip\.download；ERPF.spec 里再核一遍，缺一样都不许打包。
+".venv\Scripts\python.exe" "tools\fetch_7zip.py"
+if errorlevel 1 (
+  echo.
+  echo 【失败】7-Zip 没取回来，原因见上面几行；没有打包。
+  pause
+  exit /b 1
+)
+
 echo [1/3] 先用 PyInstaller 打程序包 ...
 rem 先把哨兵删掉再构建（2026-09-08 加）。下面那句 if not exist 原本只问「dist\ERPF\ERPF.exe 在不在」，
 rem 那回答的是「有没有一个 exe」，不是「这一轮有没有产出 exe」——上一轮留下的旧产物同样能

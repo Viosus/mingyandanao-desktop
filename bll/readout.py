@@ -188,6 +188,9 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
         return f"这份文件内容其实是网页表格，不是真的 Excel，{kept}。"
     if fmt == "unknown":
         return f"认不出这是什么格式，{kept}，没有解析。"
+    if fmt == "archive":
+        # 2026-11-18：整包登记的压缩包（只登记档案那几条路）。读的时候拆开读（`content.read_content`）
+        return f"这是一个压缩包，{kept}。"
     if fmt == "docx":
         return ("Word 里的表格结构读不出来（能力边界），只登记了全文供检索。"
                 if registered else "Word 里的表格结构读不出来（能力边界），只读到了全文。")
@@ -207,7 +210,8 @@ _FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "
            # 2026-10-04 W09：导入按内容判档之后多出来的几档
            "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
            "doc": "老版 Word（doc）", "csv": "CSV 表格", "text": "文本",
-           "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格"}
+           "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",
+           "archive": "压缩包"}
 
 
 

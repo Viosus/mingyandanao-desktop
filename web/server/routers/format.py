@@ -277,6 +277,36 @@ def _describe(path: Path, got) -> tuple[int, list]:
     return pages, sheets
 
 
+def _without_archives(user, entries: list) -> tuple[list, str]:
+    """压缩包换成里面的一份份（2026-11-18，同电脑版 `check_drop_box.add_paths` → `from_files.expand_paths`）：每一份挂一个暂存号
+    （`staging.adopt`），浏览器的框里摆的就是它们（`take` 按服务器交回的条目摆）。解不开的照原样留着，那一句说原因。"""
+    from bll import archive
+
+    out: list = []
+    saids: list[str] = []
+    for e in entries:
+        if getattr(e.sniff, "kind", "") != "archive":
+            out.append(e)
+            continue
+        exp = archive.expand_paths([e.path], names={e.path: e.name})
+        if exp.said:
+            saids.append(exp.said)
+        if not exp.unpacked:
+            out.append(e)
+            continue
+        for f in exp.files:
+            if f in exp.failed or archive.kind_of(f):
+                continue
+            name = Path(f).name
+            token = staging.adopt(user, Path(f), name)
+            staged = staging.take(user, [token])[0]
+            got = _sniff(staged)
+            pages, sheets = _describe(staged, got)
+            out.append(Entry(src=f"staged-{token}", name=name, path=str(staged), fid=None, sniff=got,
+                             pages=pages, sheets=sheets))
+    return out, "　".join(saids)
+
+
 def _accept_said(entry: Entry) -> str:
     from bll.formats.content import READABLE_KINDS
     from bll.widgets import format_text as ft
@@ -322,6 +352,9 @@ def add(body: AddBody, request: Request, user: WebUser = Depends(current_user)) 
 
     def finish(entries: list[Entry], failed: list[str]) -> dict:
         saids = []
+        entries, archive_said = _without_archives(user, entries)
+        if archive_said:
+            saids.append(archive_said)
         for e in entries:
             if body.template:
                 from bll.formats.custom_form import read_blank_form
@@ -336,7 +369,7 @@ def add(body: AddBody, request: Request, user: WebUser = Depends(current_user)) 
                         sess.template_kind = ""       # 换一份空白表，类型等小窗重新问（2026-11-13）
             else:
                 sess.remember(e)
-                if getattr(e.sniff, "kind", "") not in ("sheet", "csv"):
+                if getattr(e.sniff, "kind", "") not in ("sheet", "csv", "archive"):
                     saids.append(_accept_said(e))
         if failed:
             saids.append("没取回来：" + "；".join(failed))

@@ -1845,6 +1845,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return
         from bll.widgets.chat_text import remember_row
 
+        many = list(getattr(result, "file_ids", None) or [])
+        if len(many) > 1:
+            # 压缩包拆开解析入库的（2026-11-18，`importer._import_archive`）：里面每一份都记进这个对话
+            names = list(getattr(result, "file_names", None) or [])
+            sends = self._session_sends.get(session, 0)
+            role = self._file_roles.pop((session, path), "")
+            for i, one in enumerate(many):
+                remember_row(self._files_of(session), int(one), names[i] if i < len(names) else Path(path).name,
+                             sends, {}, role=role)
+            self._save_files(session)
+            return
+
         remember_row(self._files_of(session), int(fid), Path(path).name,
                      self._session_sends.get(session, 0), self._card_page_pick(card),
                      role=self._file_roles.pop((session, path), ""))

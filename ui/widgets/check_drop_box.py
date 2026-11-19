@@ -333,6 +333,7 @@ class CheckDropBox(QFrame):
         #: 路径 → 给人看的名字。云端取回的文件在缓存里叫 <sha256>.xlsx（内容寻址），
         #: 框里要显示它在库里登记的原名，不然人看到的是一串哈希（2026-09-15 实测踩到）
         self._names: dict[str, str] = {}
+        self.last_note = ""
         self.setObjectName("checkDropBox")
         mark_card(self)
         self.setAcceptDrops(True)
@@ -508,7 +509,9 @@ class CheckDropBox(QFrame):
         """
         from bll.check.from_files import expand_paths
 
-        files, note = expand_paths(paths)
+        files, note = expand_paths(paths, names=names)
+        # 上一次收文件时附带的那一句（文件夹里收进几份、压缩包解开了几份，2026-11-18）：整理页「收进 N 份」接在后面
+        self.last_note = note
         if self._single and files:
             # 只装一份：换掉前一份，而不是往上堆。不走 clear_files（那会多发一次 changed，
             # 页面就会先按空框重刷一遍，界面闪一下）

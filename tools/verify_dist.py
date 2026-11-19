@@ -32,6 +32,8 @@
 6. **Win7：LibreDWG 读图通道**（2026-10-22）：`_internal/toolchain/libredwg/` 里三个程序文件与两份源码包的
    sha256 对、许可证全文与测试图纸在（判据是 `tools/fetch_libredwg.check` 那一份）。它们在 Win7 上起不起得来，
    上一项 DLL 闭包已经一起扫过。
+7. **Win10：随包的 7-Zip**（2026-11-18，解 rar / 7z）：`_internal/toolchain/7zip/` 里 7z.exe、7z.dll、官方 License.txt
+   与源码包的 sha256 对、README 在（判据是 `tools/fetch_7zip.check` 那一份）。
 
 查完往包里写一份 `_internal/verify_stamp.json`（结果、提交、build_info 与 ERPF.exe 的 SHA-256）。
 `tools/publish_release.py` 的放行审要求这份戳在、结果是通过、而且和眼前这个包对得上
@@ -610,6 +612,12 @@ def verify(dist: Path, variant: str, repo: Path, selftest: bool = True) -> tuple
         record("libredwg", not problems,
                "LibreDWG 读图通道齐了" if not problems else "LibreDWG 读图通道：" + "；".join(problems))
 
+    # 7 Win10：随包带的 7-Zip（2026-11-18，解 rar / 7z）——程序文件、官方许可证、LGPL 要的源码包都得在、哈希都得对
+    if variant == "win10":
+        problems = sevenzip_problems(dist)
+        record("sevenzip", not problems,
+               "随包的 7-Zip 齐了" if not problems else "随包的 7-Zip：" + "；".join(problems))
+
     stamp = make_stamp(dist, variant, failed, checks)
     write_stamp(dist, stamp)
     return stamp, lines
@@ -623,6 +631,16 @@ def libredwg_problems(dist: Path) -> list:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.check(_internal(Path(dist)) / "toolchain" / "libredwg")
+
+
+def sevenzip_problems(dist: Path) -> list:
+    """包里 `toolchain/7zip/` 缺什么、哪份哈希不对（空表 = 齐了）。判据就是 `fetch_7zip.check` 那一份。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_fetch_7zip", str(Path(__file__).with_name("fetch_7zip.py")))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check(_internal(Path(dist)) / "toolchain" / "7zip")
 
 
 def build_parser() -> argparse.ArgumentParser:

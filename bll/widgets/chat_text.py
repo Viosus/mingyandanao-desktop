@@ -171,6 +171,7 @@ FMT_ZH = {
     "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
     "csv": "CSV 表格", "doc": "老版 Word", "text": "文本", "xls_html": "网页表格改名的假 Excel",
     "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",      # 2026-10-25 老格式
+    "archive": "压缩包",                                          # 2026-11-18
 }
 KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
@@ -220,10 +221,11 @@ def describe_file(path: str | Path, *, name: str | None = None) -> tuple[str, st
 
 
 def can_parse(fmt: str) -> bool:
-    """这一档能不能「解析入库」（扫描件、图片、矢量图纸不能：`scanner.can_auto_parse`）。"""
+    """这一档能不能「解析入库」（扫描件、图片、矢量图纸不能：`scanner.can_auto_parse`）。
+    压缩包能（2026-11-18）：拆开、里面每一份照各自的档解析（`importer._import_archive`），解析不了的那几份只登记。"""
     from bll.sources.scanner import can_auto_parse
 
-    return can_auto_parse(fmt)
+    return fmt == "archive" or can_auto_parse(fmt)
 
 
 def pdf_pages(path: str | Path) -> int:

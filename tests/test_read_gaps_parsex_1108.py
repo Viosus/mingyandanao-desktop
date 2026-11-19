@@ -844,9 +844,10 @@ def test_inbox_logic_version_moved_with_the_reader() -> None:
     from bll.inbox import ai_read, service
 
     # 2026-11-08 又各加了一（读文件时另抄质量要求原句、客户加工要求对内控标准）；2026-11-16 再各加一（图纸上的形状、弯玻璃的宽、
-    # 「R1143」不当编号——只有图纸再读）。读法的版本抬了，判法的版本要跟着抬，不然资料没变的单轮不到再读
+    # 「R1143」不当编号——只有图纸再读）；2026-11-18 再各加一（压缩包能读了，记成「是压缩包」的失败记录重读）。
+    # 读法的版本抬了，判法的版本要跟着抬，不然资料没变的单轮不到再读
     assert ai_read._REV_READ_GAPS == 6 and ai_read._REV_QUALITY == 7  # noqa: SLF001
-    assert ai_read.READER_REV == 8 and service.LOGIC_VERSION >= 16
+    assert ai_read.READER_REV == 9 and service.LOGIC_VERSION >= 18
 
 
 # ---------------------------------------------------------------- 明言AI 读文件：只有图的文件要指路

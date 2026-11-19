@@ -6867,6 +6867,36 @@
   对话 `read_file` 对整份直发的扫描件不指路（补了）。**真跑**（沙箱：千问走测试那把 key、ParseX 走明之言那把）：南玻加工单第 1 页、
   FAB 第 2～4 页孔位图与钢标、两份截图贴进的 Word 都读出来了；千问没成那两种情形 ParseX 都接住了。
   **数据那几样没动**（重复行、非单据文件、288 份插件上传没解析、超 20 MB）：都写生产库，要用户逐项点头。测试 `tests/test_read_gaps_parsex_1108.py`。
+- **所有功能都读得了压缩包（2026-11-18 用户：「现在需要可以在所有功能里面读压缩包」）**。做法是**在入口把压缩包换成里面的文件**，
+  下游一个字不改：判据与解压只在 `bll/archive.py`（`expand_paths` / `unpack` / `kind_of`），`sniff` 多一档 `archive`（「压缩包」）。
+  接的入口：文件框（`from_files.expand_paths`，整理、核对、报价、眼睛小窗、规则优化窗都走它，框里摆的是一份份成员）、读文件
+  （`content.read_contents` 先拆、`read_content` 碰到压缩包交给它；收件箱、明言AI `read_file`、整理页 qwen 那几条都受益）、核对
+  （`read_box`，明言AI `check_files` 与网页版）、导入（`importer.import_paths` 与 `import_file(parse=True)`：导成成员、压缩包本身不登记）、
+  明言AI 转格式（`file_tools.without_archives`）、报价（`quote.inputs.items_from_sources`，条数记到压缩包那一格）、
+  知识库（`doc_digest.import_item`、`maintain.import_file`）、网页版整理页（`routers/format._without_archives`：成员各挂一个暂存号交回浏览器）。
+  格式：zip / tar / gz / bz2 / xz 用 Python 自带的解；**rar / 7z 交给 7-Zip：安装包随带一份 7-Zip 26.06**（同日用户：「.rar需要能解，
+  安装包可以带」；`tools/fetch_7zip.py` 按钉死的 sha256 从官方 GitHub 发布取回，`build_installer.bat` 打包前自动跑，`ERPF.spec` 打进
+  `_internal/toolchain/7zip/`、少一份不许打包，`verify_dist` 再核一遍；LGPL 要的官方 License.txt 与源码包一起进包；网页版服务器带
+  Linux 静态版 `7zzs`，`publish_web.sh` 放进 `packaging/7zip/linux/`）。随包那份排第一，后面才是 `Program Files` 里的 7-Zip、WinRAR 的
+  UnRAR.exe、**Windows 10 1803 起自带的 `System32\tar.exe`**（Win10 那一版没带 lzma、常见的 7z 解不开），Linux 上 `/usr/bin` 的
+  7zz / 7z / bsdtar / unrar。**只认随包那份与固定的系统位置**（不搜 PATH、不认数据盘，同 B10），一个都没有就说「这台电脑上没有能解 rar 的程序」。
+  交给 7-Zip 时 `-t` 钉死格式（按魔数认出的 rar / rar5 / 7z / zip，它别的几十种格式的解析器不碰）、rar 加 `-smemx1g`（缺省肯占 4 GB，
+  网页版进程上限 700 MB）。没问用户、按这几条定的：
+  导入时压缩包拆成成员、不另存整包（不然收件箱、核对会把同一批东西读两遍）；只登记档案那几条路（对话「让 AI 读」、放入已制合同、
+  AI审单页的散件）照旧整包登记一份、读的时候拆开读。**别退回去的**：
+  ① 解到 `<data_root>/cache/archives/<内容指纹>/`，先进临时目录再整个换名、同一份内容只解一次（有清单 `.erpf-archive.json`、文件都在才算解好）；
+  **这个目录别手清**——导入的成员登记进库的就是这里的路径，没上云前本机只有这一份（设置页「清缓存」只清 `cache/blobs`）；
+  ② 闸：带 `..` 的不解、盘符与开头斜杠去掉、Windows 不认的字换「_」、保留名加「_」；份数 / 单份 / 总大小 / 压缩包本身有上限
+  （`sources.yaml` 的 `archive` 段，代码 `archive.DEFAULTS` 同值），外部程序边解边看目录多大、超了当场杀掉；外部程序解完删掉链接与指到外面的；
+  加了密码的 zip 逐份跳过、全锁了整包说「加了密码」；`__MACOSX`、`._*`、`Thumbs.db` 与扫文件夹跳过的那几种不收；GBK 存的 zip 名字按原字节重解；
+  ③ 包里套包接着解，最多 `max_depth` 层；**读的那一侧另有一道 `content._NEST`**：已经在一个压缩包里面时再碰到压缩包不解（不然「套娃」一层层读下去），
+  导入那一侧是 `importer._archives_done`（这一趟拆过了，剩下的压缩包只登记）；
+  ④ 解不开的压缩包照原样留在清单里（框里看得见、导入时只登记），那一句原因在 `Expansion.said` / `failed`；整理页对它说「是压缩包，没解开」
+  （`planner.ARCHIVE_NOT_OPENED`），不当成能转；
+  ⑤ 收件箱 `READER_REV` 9 / `LOGIC_VERSION` 18：原先记成「这是一个压缩包，不是单独的文件」的读失败记录重读一次（别的记录不动），升级那天列着的单零模型重算一遍。
+  **没做的**：网页版核对页、报价页的框里照旧摆整包一行（服务器读的时候拆）；收件箱读压缩包里的 PDF 不先摆正（只摆正最外面那一份）；
+  分卷压缩包（.part1.rar、.z01）不认。官方那份 readme.txt 不取（Windows 上文件名不分大小写，会盖掉进 git 的 `packaging/7zip/README.txt`）；
+  换 7-Zip 版本改 `fetch_7zip.py` 里的哈希。测试 `tests/test_archive.py`（随包 7z.exe 真解一份现造的 rar5、加密 7z 报「加了密码」）。
 
 - **审单多判一样「世界上有没有这种玻璃」（2026-11-17 用户：「对于 21mm、22mm 等世界上不存在的玻璃制作要求并没有识别到。审单审查的不仅是
   工厂能不能做，还有『世界上是否存在这样的玻璃』这种问题。」）**。追问拍板（别再问）：单片玻璃按 **GB 11614《平板玻璃》**——2、3、4、5、6、8、10、12、

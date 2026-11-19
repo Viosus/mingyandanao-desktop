@@ -30,11 +30,19 @@
    `register_file`，它的去重本来就不认原件；这里写单据类型 / 客户 / 订单号的那几句 UPDATE 再各带一道
    「不是原件」，防的是哪天有一条路绕开 register_file 把原件那一行的编号交进来——原件被改了类型、挂了单，
    就跑到业务那一边去了。
+7. **压缩包导成里面的一份份文件**（2026-11-18 用户「现在需要可以在所有功能里面读压缩包」）：`import_paths` 先把压缩包
+   换成里面的文件（`bll.archive.expand_paths`，解到 `<data_root>/cache/archives/`），每一份照常判档、解析、上云、挂单；
+   压缩包本身不登记（不然收件箱、核对会把同一批东西读两遍）。`import_file(parse=True)` 碰到压缩包同样拆开导
+   （`_import_archive`，交回一份合起来的结果，`file_ids` 是里面每一份的编号）；`parse=False`（只登记档案：对话「让 AI 读」、
+   放入已制合同、AI审单页的散件）照旧整包登记成一份——读它的时候 `content.read_content` 会拆开读。
+   解不开的压缩包照旧只登记档案，原因写进那一句。
 """
 
 from __future__ import annotations
 
 import sqlite3
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +71,9 @@ class ImportResult:
     archived_to: str = ""
     #: 没上成云时的中文原因（上成了是空串）。**上云失败不拦入库，但必须说出来**
     cloud_note: str = ""
+    #: 拆开导入的压缩包（2026-11-18，`_import_archive`）：里面每一份登记出来的编号（`file_id` 是第一份）与文件名
+    file_ids: list | None = None
+    file_names: list | None = None
 
 
 def _archive_root() -> Path:
@@ -122,8 +133,21 @@ def import_paths(
     （2026-10-23 起合同上的合同号彻底不读，合同不再按它另落一单。）
     """
     from bll.auth import limits
+    from bll import archive
 
     limits.ensure_can_write()          # 外协人员动不了（2026-11-02）
+    # 压缩包换成里面的文件（2026-11-18，文件头第 7 条）。解不开的照原样留着：下面 `import_file` 只登记它
+    exp = archive.expand_paths(list(paths))
+    lead = ""
+    if exp.any_archive:
+        paths = exp.files
+        lead = exp.said
+    with _archives_done():
+        return _import_each(conn, paths, customer=customer, order_id=order_id, progress=progress, lead=lead)
+
+
+def _import_each(conn, paths, *, customer, order_id, progress, lead: str = "") -> tuple[list[ImportResult], str, bool]:
+    """`import_paths` 拆完压缩包之后的本体。`lead`：「压缩包「x」解开了 N 份」那一句，接在汇总后面。"""
     lines: list[str] = []
     results: list[ImportResult] = []
     parsed_any = False
@@ -196,7 +220,8 @@ def import_paths(
         head += (f"；其中 {n} 份还没上云（记录已入库，本机没留备份）："
                  + "；".join(f"{why}（{k} 份）" for why, k in
                              sorted(why_counts.items(), key=lambda kv: -kv[1])))
-    return results, head + "。" + " ".join(lines) + elsewhere_note(conn, results, order_id), parsed_any
+    said = head + "。" + (lead + " " if lead else "") + " ".join(lines)
+    return results, said + elsewhere_note(conn, results, order_id), parsed_any
 
 
 def _size_of(path) -> int:
@@ -252,6 +277,18 @@ def import_file(
     if not src.is_file():
         return ImportResult(False, None, f"找不到文件：{src}")
     customer = (customer or "").strip()
+    if parse:
+        from bll import archive
+
+        if archive.kind_of(src):
+            # 压缩包拆开导（文件头第 7 条）。`import_paths` 已经拆过的这一趟里，还剩下的压缩包是解不开的、
+            # 或包里套得太深的：只登记，不再拆（不然包里套包的那种一层层解下去没个头）
+            if _archives_already_done():
+                res = _register_only(conn, src, "archive", classify_doc_kind(src.name), order_id, None,
+                                     asked_to_parse=False, customer=customer, progress=progress)
+                res.message = f"{src.name}：压缩包解不开，已只登记档案。"
+                return res
+            return _import_archive(conn, src, order_id=order_id, customer=customer, progress=progress)
     # 资料源链接 2026-09-15 撤掉之后，`import_file` 的 `source_id` 形参一处都没人传过，
     # 2026-10-04 随 D6 删了。下面那几个内部函数仍收这个位置参数（测试按位置调它们），
     # 一律交 None——与删之前每一次真实导入写进 `files.source_id` 的值相同。
@@ -334,6 +371,78 @@ def import_file(
 
     return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                           asked_to_parse=parse, customer=customer, progress=progress)
+
+
+# ---------------------------------------------------------------- 压缩包（2026-11-18，文件头第 7 条）
+
+#: 这条线程上正在一趟「已经拆过压缩包」的导入里（`import_paths` / `_import_archive`）：剩下的压缩包只登记
+_ARCHIVES = threading.local()
+
+
+@contextmanager
+def _archives_done():
+    depth = int(getattr(_ARCHIVES, "depth", 0) or 0)
+    _ARCHIVES.depth = depth + 1
+    try:
+        yield
+    finally:
+        _ARCHIVES.depth = depth
+
+
+def _archives_already_done() -> bool:
+    return int(getattr(_ARCHIVES, "depth", 0) or 0) > 0
+
+
+def _import_archive(conn, src: Path, *, order_id, customer: str, progress=None) -> ImportResult:
+    """一个压缩包拆开、里面每一份照常导入（解析、上云、挂单），交回一份合起来的结果。
+
+    `progress(已发, 总)` 的「总」是里面那几份加起来多大（不是压缩包本身多大），只往前走。
+    解不开的整包只登记档案，原因写进那一句。"""
+    from bll import archive
+
+    exp = archive.expand_paths([src])
+    if not exp.unpacked:
+        res = _register_only(conn, src, "archive", classify_doc_kind(src.name), order_id, None,
+                             asked_to_parse=False, customer=customer, progress=progress)
+        res.message = f"{exp.said.rstrip('。') or src.name + '：压缩包解不开'}，已只登记档案。"
+        return res
+    sizes = [_size_of(p) for p in exp.files]
+    total = max(1, sum(sizes))
+    results: list[ImportResult] = []
+    names: list[str] = []
+    lines: list[str] = []
+    done = 0
+    with _archives_done():
+        for member, size in zip(exp.files, sizes):
+            per = None
+            if progress is not None:
+                def per(sent, _member_total, _base=done):
+                    progress(min(total, _base + max(0, int(sent))), total)
+            try:
+                res = import_file(conn, member, parse=True, order_id=order_id, customer=customer, progress=per)
+            except Exception as exc:  # noqa: BLE001 - 一份坏文件不拖黄整包；细节进日志
+                import sys
+
+                print(f"[import] 压缩包里的 {member} 导入异常: {exc!r}", file=sys.stderr, flush=True)
+                lines.append(f"{Path(member).name}：导入时出错了")
+                res = None
+            done += size
+            if progress is not None:
+                progress(min(total, done), total)
+            if res is not None:
+                results.append(res)
+                names.append(Path(member).name)
+                lines.append(res.message)
+    ok = [r for r in results if r.ok]
+    first = ok[0] if ok else (results[0] if results else None)
+    return ImportResult(
+        bool(ok), first.file_id if first else None, (exp.said + " " + " ".join(lines)).strip(),
+        fmt="archive", doc_kind=first.doc_kind if first else "",
+        order_id=first.order_id if first else order_id,
+        parsed=any(r.parsed for r in results),
+        cloud_note=next((r.cloud_note for r in results if r.cloud_note), ""),
+        file_ids=[r.file_id for r in results if r.ok and r.file_id is not None],
+        file_names=[n for r, n in zip(results, names) if r.ok and r.file_id is not None])
 
 
 # ---------------------------------------------------------------- 判这是什么单据

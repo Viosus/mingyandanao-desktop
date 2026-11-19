@@ -242,12 +242,16 @@ def folder_note(name: str, n: int, truncated: str = "") -> str:
     return f"文件夹「{name}」里收进 {int(n)} 份单据" + (f"（{truncated.strip()}）" if truncated else "")
 
 
-def expand_paths(paths) -> tuple[list[str], str]:
+def expand_paths(paths, *, names: dict | None = None) -> tuple[list[str], str]:
     """把拖进框里的东西摊平成文件清单。返回 (文件路径, 一句中文说明)。
 
     拖文件夹进来是常事（「订单云文件夹」整个拖过来）。文件夹按客户资料源那套口径扫
     （`bll.sources.scanner.scan_folder`：跳过临时文件、认不出格式的不收），
     **扫到的上限与跳过词表都在 config/sources.yaml**，不在这里写死（铁律 4）。
+
+    压缩包（2026-11-18，直接放进来的、文件夹里扫到的都算）换成里面的文件（`bll.archive.expand_paths`：
+    解到缓存，包里套的接着解）；解不开的照原样留在清单里、原因进那一句。整理页、核对框、报价框、眼睛小窗的框
+    都走这里，下游看到的就是一份份普通文件。`names`：路径 → 原名（云端取回的压缩包本机叫哈希名，说的时候用原名）。
     """
     out: list[str] = []
     notes: list[str] = []
@@ -262,7 +266,13 @@ def expand_paths(paths) -> tuple[list[str], str]:
             notes.append(folder_note(p.name, len(found), result.truncated))
         else:
             out.append(str(p))
-    return out, "；".join(notes)
+    from bll import archive
+
+    exp = archive.expand_paths(out, names=names)
+    if exp.any_archive:
+        out = exp.files
+        notes.append(exp.said.rstrip("。"))
+    return out, "；".join(n for n in notes if n)
 
 
 # ---------------------------------------------------------------- 读一个框
@@ -386,6 +396,13 @@ def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = 
     """
     stop = should_stop if should_stop is not None else _qthread_interruption()
     box = Box(label=label)
+    # 压缩包换成里面的文件（2026-11-18）：框里放进来时已经拆过（`expand_paths`），明言AI 的 check_files 与网页版交进来的
+    # 是库里的文件、在这里拆；解不开的那一个照样列在框里，原因就是那一句
+    from bll import archive
+
+    exp = archive.expand_paths(list(paths or []))
+    if exp.any_archive:
+        paths = exp.files
     seen: set[str] = set()
     parsed: set[str] = set()             # 这一趟真解析过的（不含从备忘取的）
     sig = _memo_config_sig()             # 一个框读一次配置，不逐份读
@@ -403,6 +420,9 @@ def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = 
                 seen.add(key)
                 if stop is not None and _asked_to_stop(stop):
                     box.files.append(BoxFile(path=str(path), note="已停下，这一次没有读。"))
+                    continue
+                if str(raw) in exp.failed:
+                    box.files.append(BoxFile(path=str(path), fmt="archive", note=exp.failed[str(raw)]))
                     continue
                 _read_guarded(box, path, parsed, sig)
     finally:

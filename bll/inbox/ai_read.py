@@ -104,9 +104,12 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 8 = 2026-11-16 图纸上的圆 / 椭圆、不写编号的闭合轮廓也是一片玻璃，「R3340」不再当编号，斜着量的标注不顶宽高，
 #: 弯玻璃的平面宽取外面那一面的弧长，矢量图纸 PDF 上的弧边认得出是什么形（`bll/dwg/features`、`pdf_figures`）——
 #: 程序整理的那几张清单变了，近几天读过的图纸再读一遍
-READER_REV = 8
+#: 9 = 2026-11-18 压缩包读得了（`bll/archive.py`：拆开读里面那几份）：原先记成「这是一个压缩包，不是单独的文件」的
+#: 那几份读失败的记录再读一遍；别的记录不动
+READER_REV = 9
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
-#: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸
+#: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸；
+#: 9 那一版只涉及读失败过的压缩包
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
@@ -114,6 +117,7 @@ _REV_DRAWINGS = 5
 _REV_READ_GAPS = 6
 _REV_QUALITY = 7
 _REV_SHAPES = 8
+_REV_ARCHIVES = 9
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -580,6 +584,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
         if rev < _REV_SHAPES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
             return STALE_REV                # 2026-11-16 图纸上的圆形 / 不写编号的片、弯玻璃的宽、假编号「R1143」读法改了
         return ""
+    if rev < _REV_ARCHIVES and "压缩包" in str(got.get("note") or ""):
+        return STALE_REV                    # 2026-11-18 压缩包原先读不了（「这是一个压缩包，不是单独的文件」），现在拆开读
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
         return STALE_REV                    # 原先没有文字层的矢量图纸 PDF 不交给视觉模型认，现在认

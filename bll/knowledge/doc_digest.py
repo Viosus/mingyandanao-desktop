@@ -542,6 +542,40 @@ def _same_text(conn, out: Outcome, match, path: str, *, sha: str, ref: str, full
     return out
 
 
+def _import_archive(conn, path: str, name: str, **kw) -> Outcome:
+    """一个压缩包：拆开（`bll.archive.expand_paths`），里面每一份照 `import_item` 导，几份的结果并成一条。
+    解不开的说为什么；包里套得太深、解不开的那几个不导（原因在头一句里）。"""
+    from bll import archive
+
+    exp = archive.expand_paths([path], names={path: name})
+    out = Outcome(name=name)
+    if not exp.unpacked:
+        out.said = exp.said or f"「{name}」是压缩包，没解开。"
+        return out
+    saids = [exp.said]
+    stop = kw.get("should_stop") or (lambda: False)
+    for member in exp.files:
+        if member in exp.failed or archive.kind_of(member):
+            continue
+        if stop():
+            out.stopped = True
+            saids.append(f"「{name}」里后面的停下了，没有存。")
+            break
+        got = import_item(conn, Item(name=Path(member).name, path=member), **kw)
+        saids.append(got.said)
+        out.ok = out.ok or got.ok
+        out.page_ids += got.page_ids
+        out.new_ids += got.new_ids
+        out.saved += got.saved
+        if out.original_id is None:
+            out.original_id = got.original_id
+        if got.stopped or got.db_failed:
+            out.stopped, out.db_failed = got.stopped, got.db_failed
+            break
+    out.said = " ".join(s for s in saids if s)
+    return out
+
+
 def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf: dict | None = None,
                 llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None,
                 industry: bool | None = None, folder_id: int | None = None, heal: bool = True) -> Outcome:
@@ -565,6 +599,13 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     if not path:
         out.said = f"「{name}」没导入：{why}"
         return out
+    from bll import archive
+
+    if archive.kind_of(path):
+        # 压缩包（2026-11-18）：拆开，里面每一份各导一份，结果并成这一条（取件只取这一次）
+        return _import_archive(conn, path, name, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
+                               chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry, folder_id=folder_id,
+                               heal=heal)
     try:
         sha = originals.content_sha(path)          # 整份内容只算一遍：指纹是它的前 12 位
     except OSError as exc:

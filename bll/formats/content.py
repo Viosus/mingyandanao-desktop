@@ -68,12 +68,18 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 - **划表看裁剪框**（`_page_tables`）：一格装不下的字照样写进内容流、只给冒出格子的那几个字套一个就是那一格的裁剪框，
   pdfplumber 不看裁剪框、按字的中心分格，于是配置开头的「1」掉了、结尾的「)」跑进隔壁编号那一格。有字压着格子线的表
   问 pdfium 每个字的裁剪框，裁剪框正好是一格的字归那一格；别的表照旧由 pdfplumber 自己划，一个字都不变。
+
+2026-11-18 压缩包（用户：「现在需要可以在所有功能里面读压缩包」）：`read_contents` 先把压缩包换成里面的文件
+（`bll/archive.expand_paths`），再照几份文件那条路读；`read_content` 碰到压缩包交给 `read_contents`。
+见 `_read_archive` 上面那一段。
 """
 
 from __future__ import annotations
 
 import io
 import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,6 +116,7 @@ READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
     "sheet", "csv", "docx", "drawing", "text",
     "doc", "rtf", "xls_html", "xml_sheet",          # 2026-10-25 老格式
+    "archive",                                       # 2026-11-18 压缩包：读成里面那几份（`_read_archive`）
 })
 
 #: 整理页「要转的文件」框里那个小文本框的名字（2026-10-05）。并进内容时它就叫这个——标题行、
@@ -230,6 +237,9 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
         from dataclasses import replace
 
         got = replace(got, kind="pdf_text")
+    if got.kind == "archive":
+        return _read_archive(p, allow_direct=allow_direct, automatic=automatic, drawing_dims=drawing_dims,
+                             should_stop=should_stop)
     out = Content(path=str(p), kind=got.kind)
     if got.kind not in READABLE_KINDS:
         out.note = got.why or f"「{p.name}」这种文件这一页还不会读。"
@@ -260,6 +270,41 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
         out.ok = False
         out.note = out.note or f"这份文件打不开或读不了（可能损坏或加了密）：{p.name}"
     return out
+
+
+# ---------------------------------------------------------------- 压缩包（2026-11-18）
+#
+# 用户「现在需要可以在所有功能里面读压缩包」。压缩包本身不是一份单据：`read_contents` 先把它换成里面的文件
+# （`bll/archive.expand_paths`：解到缓存、包里套的接着解，最多 `archive.max_depth` 层），再照几份文件那条路读——
+# 每一份照样标出处、读不出的照样点名。只有一份时退回单份那条路（扫描件照样整份直发）。
+# 「解开了几份、哪几份没解」那一句排在 `flags` 第一条（结果，不是 AI 的工作状况）。
+# 解出来的文件里又冒出压缩包（层数超过上限的那几层）不再解：`_NEST` 记着这一趟是不是已经在一个压缩包里面了。
+
+_NEST = threading.local()
+
+
+def _nest_depth() -> int:
+    return int(getattr(_NEST, "depth", 0) or 0)
+
+
+@contextmanager
+def _inside_archive():
+    _NEST.depth = _nest_depth() + 1
+    try:
+        yield
+    finally:
+        _NEST.depth = _nest_depth() - 1
+
+
+def _read_archive(p: Path, *, allow_direct: bool = True, automatic: bool = False,
+                  drawing_dims: bool = False, should_stop=None) -> Content:
+    """一个压缩包读成里面那几份文件的内容。"""
+    if _nest_depth() > 0:
+        out = Content(path=str(p), kind="archive")
+        out.note = f"「{p.name}」是包里套的压缩包，层数太多，没再解。"
+        return out
+    return read_contents([p], automatic=automatic, drawing_dims=drawing_dims, should_stop=should_stop,
+                         allow_direct=allow_direct)
 
 
 def _printed_piece_list(p: Path) -> bool:
@@ -296,7 +341,8 @@ def notes_content(notes) -> Content:
 
 
 def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
-                  notes: str | None = None, drawing_dims: bool = False, should_stop=None) -> Content:
+                  notes: str | None = None, drawing_dims: bool = False, should_stop=None,
+                  allow_direct: bool = True, names: dict | None = None) -> Content:
     """几份文件读成**一份**内容（2026-09-18 用户「那就改成接受多份转」）。
 
     合并的口径，四条：
@@ -316,12 +362,48 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     读不出的那几份照第 2 条点名。只有一份整页扫描的 PDF 时保留整份直发（见文件头）。
     """
     items = [Path(str(p)) for p in paths]
+    if _nest_depth() == 0 and items:
+        # 压缩包换成里面的文件（2026-11-18，见 `_read_archive` 上面那一段）
+        from bll import archive as _archive
+
+        exp = _archive.expand_paths(items, names=names)
+        if exp.any_archive:
+            with _inside_archive():
+                return _read_expanded(exp, known=known, automatic=automatic, notes=notes,
+                                      drawing_dims=drawing_dims, should_stop=should_stop,
+                                      allow_direct=allow_direct)
+    return _read_items(items, known=known, automatic=automatic, notes=notes, drawing_dims=drawing_dims,
+                       should_stop=should_stop, allow_direct=allow_direct)
+
+
+def _read_expanded(exp, *, known, automatic, notes, drawing_dims, should_stop, allow_direct) -> Content:
+    """压缩包换成里面的文件之后照几份文件读；「解开了几份」那一句排在 flags 第一条，解不开的那几个点名。"""
+    items = [Path(f) for f in exp.files if f not in exp.failed]
+    if not items and not str(notes or "").strip():
+        first = next(iter(exp.failed), "")
+        out = Content(path=str(first), kind="archive")
+        out.note = exp.said or "压缩包里没有能读的文件。"
+        return out
+    if known is not None and not (len(items) == 1 and known.path == str(items[0])):
+        known = None
+    got = _read_items(items, known=known, automatic=automatic, notes=notes, drawing_dims=drawing_dims,
+                      should_stop=should_stop, allow_direct=allow_direct)
+    if exp.said:
+        got.flags.insert(0, exp.said)
+        if not got.ok:
+            got.note = exp.said + (" " + got.note if got.note else "")
+    return got
+
+
+def _read_items(items: list, *, known, automatic, notes, drawing_dims, should_stop,
+                allow_direct: bool = True) -> Content:
+    """`read_contents` 去掉压缩包那一步之后的本体（几份文件并成一份，见 `read_contents` 文件头那四条）。"""
     extra = notes_content(notes) if str(notes or "").strip() else None
     if not items:
         return extra if extra is not None else Content(note="一份文件都没有。")
     if len(items) == 1 and extra is None:
         return read_content(items[0], known=known, automatic=automatic, drawing_dims=drawing_dims,
-                            should_stop=should_stop)
+                            should_stop=should_stop, allow_direct=allow_direct)
 
     total = len(items) + (1 if extra is not None else 0)
     cfg = _cfg()

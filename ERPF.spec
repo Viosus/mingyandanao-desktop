@@ -109,11 +109,30 @@ _EXCLUDES = [
     "lxml.objectify", "lxml.html", "lxml.isoschematron",
 ]
 
+# ---- 随包带的 7-Zip（2026-11-18 用户：「.rar需要能解，安装包可以带」）----
+# 解 rar / 7z 交给它（为什么、怎么调见 bll/archive.py 文件头）。二进制与源码包不进 git，构建前由 tools/fetch_7zip.py
+# 按钉死的 sha256 取回（build_installer.bat 自动跑）；这里再核一遍，缺一样、哪一份哈希不对都不许打包。
+# LGPL 要的 License.txt 与对应源码一起进包（同 Win7 那份 LibreDWG 的做法）。
+import importlib.util as _ilu
+
+_spec_7z = _ilu.spec_from_file_location("_fetch_7zip", str(_ROOT / "tools" / "fetch_7zip.py"))
+_fetch_7zip = _ilu.module_from_spec(_spec_7z)
+_spec_7z.loader.exec_module(_fetch_7zip)
+_SEVENZIP = _ROOT / "packaging" / "7zip"
+_7z_problems = _fetch_7zip.check(_SEVENZIP)
+if _7z_problems:
+    raise SystemExit("[ERPF.spec] 随包的 7-Zip 不齐：" + "；".join(_7z_problems)
+                     + "。先跑 python tools/fetch_7zip.py（build_installer.bat 会自动跑）。")
+_SEVENZIP_DATAS = [(str(_SEVENZIP / _n), "toolchain/7zip")
+                   for _n in (*_fetch_7zip.MEMBERS, *_fetch_7zip.COMMITTED)]
+_SEVENZIP_DATAS += [(str(_SEVENZIP / "source" / _s["name"]), "toolchain/7zip/source")
+                    for _s in _fetch_7zip.SOURCES]
+
 a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[
+    datas=_SEVENZIP_DATAS + [
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),
@@ -252,9 +271,16 @@ if _rth:
 # 包里的 DLL / pyd 只能来自这个 venv 或它底下那份 Python——别的目录（Git、Windows Kits……）都是
 # PyInstaller 顺着 PATH 捡来的，换台机器、换个 shell 打出来的包就不一样（2026-10-04 F4-4）
 _homes = tuple(_slim_norm(_Path(_p).resolve()).rstrip("/") + "/" for _p in {_sys.prefix, _sys.base_prefix})
+# 随包的 7-Zip 是我们自己点名放进来的（datas 里的 PE 会被 PyInstaller 挪进 binaries），来源是 packaging/7zip/
+_homes += (_slim_norm(_SEVENZIP.resolve()).rstrip("/") + "/",)
 _stray = [str(_e[1]) for _e in a.binaries if not _slim_norm(_Path(_e[1]).resolve()).startswith(_homes)]
 if _stray:
     raise SystemExit(f"[ERPF.spec] 有 DLL 不是从 venv / Python 安装目录收的（顺着 PATH 捡来的）：{_stray[:10]}")
+_7z_kept = {_slim_norm(_e[0]) for _e in list(a.binaries) + list(a.datas)}
+_7z_gone = [f"toolchain/7zip/{_m}" for _m in _fetch_7zip.MEMBERS
+            if f"toolchain/7zip/{_m}".lower() not in _7z_kept]
+if _7z_gone:
+    raise SystemExit(f"[ERPF.spec] 随包的 7-Zip 没进包：{_7z_gone}")
 
 # ---- 剥掉我们自己代码里的说明文字（2026-11-08 安全评估：安装包在免登录下载页上，谁都拆得开）----
 # 做法与理由见 tools/strip_docstrings.py 文件头：只剥 bll / activity / ui / schemas 与入口 main.py，

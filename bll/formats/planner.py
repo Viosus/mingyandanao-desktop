@@ -331,6 +331,10 @@ def notes_only_blocked(box: Box, target: str, option: str) -> str:
     return f"还不会转成「{target}」。"
 
 
+#: 框里摆着一个解不开的压缩包（解得开的放进来时已经换成了里面的文件）。原因放进框那一刻已经说过
+ARCHIVE_NOT_OPENED = "「{name}」是压缩包，没解开。"
+
+
 def convert_blocked(box: Box, target: str, option: str) -> str:
     """这个目标现在能不能转：能转回空串，不能转回中文原因（铁律 6）。一律按内容判，不看后缀。
     转着的时候不拦（再点一次就排进队），只有找比例那一下要等。"""
@@ -362,6 +366,9 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
         if n > 1 and not box.all_cad:
             return ONLY_DRAWINGS_SAID
         return ""
+    if kind == "archive":
+        # 框里还摆着的压缩包都是解不开的（解得开的放进框时就换成了里面的文件，2026-11-18 `bll/archive`）
+        return ARCHIVE_NOT_OPENED.format(name=name)
     if kind not in READABLE_KINDS:
         why = getattr(box.sniff, "why", "") if box.sniff is not None else ""
         return f"「{name}」{why or '这种文件还不会读'}。"

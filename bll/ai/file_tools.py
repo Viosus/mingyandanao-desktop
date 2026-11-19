@@ -97,6 +97,23 @@ class Got:
         return first if len(self.names) == 1 else f"{first}等{len(self.names)}份"
 
 
+def without_archives(got):
+    """取回来的那几份里的压缩包换成里面的文件（2026-11-18，`bll.archive.expand_paths`）：转格式要按每一份的档挑做法。
+    解出来的那几份照它们自己的名字；「解开了几份」那一句接进取件说明。没有压缩包原样交回（任何带 paths / names / notes 的都行）。
+    读文件不用它（整包读成一份，见 `read_file`）。"""
+    from bll import archive
+
+    paths = list(getattr(got, "paths", None) or [])
+    names = list(getattr(got, "names", None) or [])
+    named = dict(zip(paths, names))
+    exp = archive.expand_paths(paths, names=named)
+    if not exp.any_archive:
+        return got
+    out_names = [named.get(f) or Path(f).name for f in exp.files]
+    notes = list(getattr(got, "notes", None) or [])
+    return Got(list(exp.files), out_names, notes + ([exp.said] if exp.said else []))
+
+
 def context_ids(ctx, *, batch_only: bool = True) -> list[int]:
     """本会话里用户放进对话的文件编号（新的在前）。拿不到 ctx 就是空。
 
@@ -337,7 +354,7 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     与表格直接抽，**一个模型都不叫**。扫描件与图片没有电子文字，如实说没有并指路
     ——它们要靠视觉模型逐字抄录，那条在 `convert_file(target="text")` 上。
     """
-    from bll.formats.content import read_content
+    from bll.formats.content import read_contents
 
     fid, defaulted = _default_ids(args, "file_id", ctx, first_only=True)
     page_map, bad = _page_map(args, ctx, fid)
@@ -355,7 +372,9 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     start_row = _clamp0(args.get("start_row"))
     table_want = str(args.get("table") or "").strip()
 
-    content = read_content(path, drawing_dims=True)
+    # 走 read_contents（一份时与 read_content 逐字相同）：压缩包整包读成里面那几份并起来的内容，
+    # 「解开了几份」那一句用库里的原名（2026-11-18）
+    content = read_contents([path], drawing_dims=True, names={path: got.names[0]})
     out: dict = {"文件": got.names[0], "这份是": content.zh}
     if got.notes:
         out["取件说明"] = "；".join(got.notes)
@@ -504,6 +523,7 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     got, why = _fetch(conn, ids, pages=page_map, refuse_kb=True)     # 知识库原件不转（2026-11-08 复核）
     if got is None:
         return why
+    got = without_archives(got)                                        # 压缩包换成里面的文件（2026-11-18）
     if defaulted:
         got.notes.insert(0, defaulted)
     paths, kinds = got.paths, _kinds(got.paths)
@@ -566,6 +586,7 @@ def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target
     got, why = _fetch(conn, ids, pages=page_map, refuse_kb=True)     # 知识库原件不转（2026-11-08 复核），同 convert_file
     if got is None:
         return why
+    got = without_archives(got)                                        # 压缩包换成里面的文件（2026-11-18）
     if defaulted:
         got.notes.insert(0, defaulted)
     path, said, fid = convert_more.run(layout, conn, got.paths, got.names,

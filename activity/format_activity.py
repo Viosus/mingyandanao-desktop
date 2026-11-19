@@ -973,14 +973,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return self.open_path(paths[0])
         self._filling_box = True
         try:
-            self._src_box.add_paths(paths)
+            _added, box_said = self._src_box.add_paths(paths)
         finally:
             self._filling_box = False
+        if not self._src_box.paths():
+            self._say_result(box_said)
+            return box_said
         self._accept_source(self._src_box.paths()[-1])
         n = len(self._source_paths)
         # 只说结果（2026-09-28 铁律 12）。框里有几份、每一份是什么，框自己那几行写着
-        # （`_show_source`：「N 份文件」+ 逐份一行）
-        said = f"收进 {n} 份文件。"
+        # （`_show_source`：「N 份文件」+ 逐份一行）；里面有压缩包时接上「解开了几份」那一句（2026-11-18）
+        said = f"收进 {n} 份文件。" + (self._src_box.last_note + "。" if self._src_box.last_note else "")
         self._say_result(said)
         return said
 
@@ -994,9 +997,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         self._filling_box = True
         try:
-            self._src_box.add_paths([path], names={path: name} if name else None)
+            _added, box_said = self._src_box.add_paths([path], names={path: name} if name else None)
         finally:
             self._filling_box = False
+        in_box = self._src_box.paths()
+        if in_box and not any(self._pkey(p) == self._pkey(path) for p in in_box):
+            # 压缩包（2026-11-18）：框里放的是里面的文件，最后那份当主文件；那句话说解开了几份
+            self._accept_source(in_box[-1], self._src_box.display_name(in_box[-1]), self._file_id_of(in_box[-1]))
+            self._say_result(box_said)
+            return box_said
         if file_id is not None:
             self._file_ids[self._pkey(path)] = int(file_id)
         return self._accept_source(path, name, file_id)
@@ -1069,6 +1078,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._show_source(path)
         from bll.formats.content import READABLE_KINDS
 
+        if kind == "archive":
+            # 解不开的压缩包（解得开的放进框时已经换成了里面的文件，2026-11-18）：说为什么解不开
+            from bll import archive
+            from bll.formats.planner import ARCHIVE_NOT_OPENED
+
+            why = archive.unpack(path).error
+            said = f"压缩包「{shown}」{why}" if why else ARCHIVE_NOT_OPENED.format(name=shown)
+            self._hint.setText(said)
+            return said
         if kind not in READABLE_KINDS:
             said = f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}。"
             self._hint.setText(said)

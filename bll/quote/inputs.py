@@ -747,11 +747,32 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
     from bll.dwg.features import norm_no
     from bll.formats.sniff import sniff
 
+    from bll import archive
+
     names = dict(names or {})
     primary: list[QuoteItem] = []
     drawings: list[QuoteItem] = []
     problems: list[str] = []
     seen_sheets: list[tuple[tuple, str]] = []
+
+    # 压缩包换成里面的文件（2026-11-18）：电脑版的框放进来时已经拆过；网页版框里是整包，在这里拆。
+    # 里面那几份读出的条目照数进压缩包那一格（框里那一行旁边摆的数）
+    exp = archive.expand_paths(list(paths or ()), names=names)
+    member_of: dict[str, str] = {}
+    if exp.any_archive:
+        problems.append(exp.said)
+        for un in exp.unpacked:
+            for f in un.files:
+                member_of.setdefault(f, un.path)
+        top = {str(Path(str(p))) for p in (paths or ())}
+
+        def root(f: str) -> str:
+            while f in member_of and f not in top:
+                f = member_of[f]
+            return f
+
+        member_of = {f: root(f) for f in member_of}
+        paths = [f for f in exp.files if f not in exp.failed]
 
     for raw in paths or ():
         p = Path(str(raw))
@@ -788,6 +809,9 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         (drawings if kind == "drawing" else primary).extend(got_items)
         if counts is not None:
             counts[str(raw)] = len(got_items)
+            if str(raw) in member_of:
+                top_key = member_of[str(raw)]
+                counts[top_key] = counts.get(top_key, 0) + len(got_items)
 
     if str(text or "").strip():
         got_items, said = parse_pasted(text)

@@ -75,6 +75,7 @@ KIND_ZH = {
     "xls_html": "网页表格改名的假 Excel",
     "rtf": "RTF 文档",
     "xml_sheet": "Excel 2003 XML 表格",
+    "archive": "压缩包",
     "unknown": "认不出",
     "multi": "多份文件",
 }
@@ -177,7 +178,7 @@ def sniff(path: str | Path) -> Sniff:
         out.why = "这是一份空文件。"
         return out
 
-    for probe in (_as_pdf, _as_zip, _as_ole2, _as_image, _as_dwg, _as_binary_dxf, _as_text):
+    for probe in (_as_pdf, _as_zip, _as_ole2, _as_archive, _as_image, _as_dwg, _as_binary_dxf, _as_text):
         kind, why = probe(p, head)
         if kind:
             out.kind, out.why = kind, why
@@ -229,8 +230,21 @@ def _as_zip(p: Path, head: bytes) -> tuple[str, str]:
         return "docx", ""
     if any(n.startswith("ppt/") for n in names):
         return "unknown", "这是一份 PowerPoint，这一页还不会读。"
-    # 2026-10-15：「请解压之后，把里面要转的那一份放进来」那句下一步删了（铁律 12：只说原因）
-    return "unknown", "这是一个压缩包，不是单独的文件。"
+    # 2026-11-18 起压缩包是读得了的一档（`bll/archive.py`：入口处换成里面的文件）。
+    # OpenDocument / epub 也是 zip，那几种照旧说读不了
+    from bll.archive import zip_is_archive
+
+    archive_like, why = zip_is_archive(names)
+    if not archive_like:
+        return "unknown", why
+    return "archive", ""
+
+
+def _as_archive(p: Path, head: bytes) -> tuple[str, str]:
+    """rar / 7z / tar / gz / bz2 / xz（2026-11-18）。只看魔数（`bll.archive.kind_of_head`）；zip 在 `_as_zip`。"""
+    from bll.archive import kind_of_head
+
+    return ("archive", "") if kind_of_head(head) else ("", "")
 
 
 def _as_ole2(p: Path, head: bytes) -> tuple[str, str]:

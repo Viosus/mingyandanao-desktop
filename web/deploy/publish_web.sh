@@ -38,10 +38,19 @@ find "$LOCAL/config" -type f ! -name '*.example.yaml' ! -name 'prompt_*.md' -del
 mkdir -p "$LOCAL/pkg" && cp -a "$LOCAL/bll" "$LOCAL/schemas" "$LOCAL/config" "$LOCAL/templates" "$LOCAL/activity" "$LOCAL/requirements-web.txt" "$LOCAL/docs" "$LOCAL/pkg/"
 mkdir -p "$LOCAL/pkg/web/client" && cp -a "$LOCAL/web/__init__.py" "$LOCAL/web/server" "$LOCAL/web/config" "$LOCAL/web/deploy" "$LOCAL/pkg/web/"
 cp -a "$LOCAL/web/client/dist" "$LOCAL/pkg/web/client/dist"
+# 7-Zip 的 Linux 静态版（2026-11-18：网页版解 rar / 7z 交给它，bll/archive.py 认 packaging/7zip/linux/7zzs）。
+# 二进制不进 git：tools/fetch_7zip.py --linux 按钉死的 sha256 取回、核过才带上；README、许可证、LGPL 要的源码一起带
+TOP="$(git rev-parse --show-toplevel)"
+"${PYTHON:-$TOP/.venv/Scripts/python.exe}" "$TOP/tools/fetch_7zip.py" --linux >/dev/null \
+  || { echo "   7-Zip（Linux 那份）没取回来，停止（python tools/fetch_7zip.py --linux 看原因）"; exit 1; }
+mkdir -p "$LOCAL/pkg/packaging/7zip/linux" "$LOCAL/pkg/packaging/7zip/source"
+cp "$TOP/packaging/7zip/README.txt" "$LOCAL/pkg/packaging/7zip/"
+cp "$TOP/packaging/7zip/linux/7zzs" "$TOP/packaging/7zip/linux/License.txt" "$LOCAL/pkg/packaging/7zip/linux/"
+cp "$TOP"/packaging/7zip/source/*.7z "$LOCAL/pkg/packaging/7zip/source/"
 
 echo "== 3) 传到线上临时目录 =="
 ssh "$HOST" "rm -rf $STAGE && mkdir -p $STAGE"
-tar czf - -C "$LOCAL/pkg" . | ssh "$HOST" "tar xzf - --no-same-owner -C $STAGE && chmod -R a+rX $STAGE"
+tar czf - -C "$LOCAL/pkg" . | ssh "$HOST" "tar xzf - --no-same-owner -C $STAGE && chmod -R a+rX $STAGE && chmod 755 $STAGE/packaging/7zip/linux/7zzs"
 ssh "$HOST" "grep -q 'VERSION = \"$EXPECT\"' $STAGE/bll/version.py && [ -f $STAGE/web/client/dist/index.html ]" \
   || { echo "   临时目录不完整，停止"; ssh "$HOST" "rm -rf $STAGE"; exit 1; }
 

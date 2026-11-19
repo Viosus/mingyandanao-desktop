@@ -1079,8 +1079,11 @@ def import_done(outs) -> str:
 
 def import_precheck(path) -> str:
     """开库之前先看一眼这份文件（同电脑版：读不出、是旧的转换规则文件，都不必开库）：有话要说回那一句，没有回空串。"""
+    from bll import archive
     from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file
 
+    if archive.kind_of(path):
+        return ""                        # 压缩包（2026-11-18）：`import_file` 拆开导，里面每一份再各过这一道
     try:
         raw = Path(path).read_bytes()
     except OSError as exc:
@@ -1101,9 +1104,22 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
     旧的转换规则文件在两个页签都只认出来、说一句、一条都不存（`pagefile.is_old_rules_file`）。
     `folder_id`（2026-11-08）：树上选中的文件夹——PDF / Word 那一页放进去；`.erpfkb.md` 里文件头没写分类的页也放进去
     （文件头写了的照文件头，`_apply_labels`）。"""
+    from bll import archive as _archive
     from bll.knowledge import listing
     from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file, parse_export, parse_labels
 
+    if _archive.kind_of(path):
+        # 压缩包（2026-11-18）：拆开，里面每一份照常导（解不开、套得太深的在那一句里说）
+        exp = _archive.expand_paths([path])
+        if not exp.unpacked:
+            return exp.said or "压缩包解不开，没有导入。"
+        saids = [exp.said]
+        for member in exp.files:
+            if member in exp.failed or _archive.kind_of(member):
+                continue
+            saids.append(import_precheck(member) or import_file(
+                conn, member, rules=rules, industry=industry, owner=owner, who=who, folder_id=folder_id))
+        return " ".join(s for s in saids if s)
     store = store_of(rules)
     try:
         raw = Path(path).read_bytes()

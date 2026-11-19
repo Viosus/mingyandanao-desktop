@@ -643,7 +643,14 @@ def decide_file(sid: int, body: FileBody, request: Request, user: WebUser = Depe
             if result.ok and result.file_id:
                 staging.drop_if_on_cloud(conn, path, result.file_id)
                 files, sends = session_files.load(sid)
-                chat_text.remember_row(files, int(result.file_id), path.name, sends, pick)
+                many = list(getattr(result, "file_ids", None) or [])
+                if len(many) > 1:
+                    # 压缩包拆开解析入库的（2026-11-18，`importer._import_archive`）：里面每一份都记进这个对话
+                    names = list(getattr(result, "file_names", None) or [])
+                    for i, one in enumerate(many):
+                        chat_text.remember_row(files, int(one), names[i] if i < len(names) else path.name, sends, {})
+                else:
+                    chat_text.remember_row(files, int(result.file_id), path.name, sends, pick)
                 session_files.save(sid, files, sends)
                 out["files"] = files
                 from web.server.routers.badges import invalidate_stages
