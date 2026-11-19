@@ -140,6 +140,18 @@ def _erp_problem(erp) -> str:
                 and all(isinstance(v.get(k, ""), str) for k in ("wip", "after"))
                 for v in line_fees.values()):
             return "里的 line_fees 应当是「名字: {code: 编码, mark: 记号}」的清单（wip、after 写的话也是文字）"
+    processes = erp.get("processes")
+    if processes is not None:
+        if not isinstance(processes, dict) or not all(
+                isinstance(v, dict) and isinstance(v.get("wip"), str) and isinstance(v.get("words"), list)
+                and all(isinstance(w, str) for w in v["words"]) and isinstance(v.get("panes"), str)
+                and all(isinstance(v.get(k, ""), str) for k in ("name", "at", "after"))
+                for v in processes.values()):
+            return ("里的 processes 应当是「名字: {wip: 工序, words: [认它的字…], panes: 做在哪几片}」的清单"
+                    "（name、at、after 写的话也是文字）")
+    not_words = erp.get("process_not_words")
+    if not_words is not None and not (isinstance(not_words, list) and all(isinstance(w, str) for w in not_words)):
+        return "里的 process_not_words 应当是一串文字"
     for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults", "fee_names"):
         value = erp.get(key)
         if value is None:

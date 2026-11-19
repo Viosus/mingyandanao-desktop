@@ -173,6 +173,15 @@ erp:
   approve_item: "按流程审批"
   # 缺省审到哪一级：F 不审 / 1 / 2 / 3 / T 生效（录进 ERP 那一窗里可以改）
   approve_until: "T"
+  # 工序：加工要求里写了这几样，录进 ERP 时那几片的工艺流程要有这一道（审核时工艺确认之前加，按 ERP 工序字典的先后排）。
+  # 键是给人看的名字；wip 是 ERP 的工序名；words 是加工要求里认它的字；panes 是做在哪几片：faces 按写的第几面 /
+  # tempered 钢化的那几片（写了厚度只算那个厚度）/ coated 镀膜的那几片 / all 每一片；name + at（可不写）：ERP 产品层名里
+  # 这道工序怎么写、写在钢化前（before_temper）还是后（after_temper），ERP 里有现成的带这道工序的产品就挑它；
+  # after（可不写）：排在哪道后面，不写按 ERP 工序字典的先后。
+  # 例：彩釉: {wip: "彩釉", words: ["彩釉", "烤漆"], panes: "faces", name: "彩釉", at: "before_temper"}
+  processes: {}
+  # 认工序时这几个字紧挨在前面的算「不做」（「不做彩釉」「无需均质」）
+  process_not_words: ["不做", "不要", "不需", "无需", "不用", "免", "不", "无", "未", "没有"]
 
 # AI 收件箱（2026-10-04）
 inbox:

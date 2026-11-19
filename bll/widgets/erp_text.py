@@ -26,6 +26,8 @@ FIELD_LINES = "明细"
 FIELD_NEW_CONTRACT = "新建的销售合同"
 FIELD_FEES = "附加计费"
 FEE_COLUMNS = ("名称", "数量", "单价", "金额", "录成")
+FIELD_PROCESSES = "工序"
+PROCESS_COLUMNS = ("工序", "产品", "加工要求", "做在哪几片")
 
 NO_PROJECT = "不挂项目"
 #: 项目下拉里「新建」那一项的数据（`ui/widgets/erp_push_dialog.py` 认它）

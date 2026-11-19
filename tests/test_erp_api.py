@@ -280,7 +280,7 @@ def test_an_approved_order_is_left_alone():
         first = order_push.execute(s, plan)
         fake.orders[first["djno"]]["Placed"] = "T"
         with pytest.raises(ErpError) as err:
-            order_push.execute(s, plan, state={"djno": first["djno"]})
+            order_push.execute(s, plan, state={"djno": first["djno"], "djid": first["djid"]})
     assert err.value.code == "refused" and "审核过" in err.value.said
 
 

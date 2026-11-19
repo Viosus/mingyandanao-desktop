@@ -128,26 +128,54 @@ def _items(session, djno: str) -> list[dict]:
 
 
 def add_processes(session, djno: str, routes: dict) -> None:
-    """工艺确认之前，给要加工序的那几行的每一片加上（`fees.routes`：{明细 ID: [[工序, 排在哪道后面]…]}）。
-    工艺确认表（`/SellOrder/SOWip`，尺寸确认之后才有那几片，每片带 SoID = 明细 ID）里那一片没有这道工序才加，插在
-    「排在哪道后面」那一道的后面；先过 ERP 自己的工序先后核对（`/BaseItem/VerifyWipSort`），再 `/SellOrder/SopWipsEdit`
-    {fids, djno, wip}，回读核对。那一片的工序里没有「排在哪道后面」那一道、ERP 说先后不对，都停下抛 ErpError（不替人排）。
+    """工艺确认之前，给要加工序的那几片加上。`routes`：{明细 ID: [[工序, 排在哪道后面, 第几片]…]}——打孔那几样来自
+    `fees.routes`（每一片都加，老的记账里只有前两格），彩釉、均质这类来自 `processes.routes`（第几片从 0 数，None = 每一片；
+    「排在哪道后面」空着 = 照 ERP 工序字典的先后插）。
+    工艺确认表（`/SellOrder/SOWip`，尺寸确认之后才有那几片，每片带 SoID = 明细 ID、ItemTag = 层号）里那一片没有这道工序才加；
+    第几片按这一行 ERP 产品各层里玻璃那几层的先后认（`processes.glass_tags`）。先过 ERP 自己的工序先后核对
+    （`/BaseItem/VerifyWipSort`），再 `/SellOrder/SopWipsEdit` {fids, djno, wip}，回读核对。排不进去（工序里没有「排在哪道后面」
+    那一道、ERP 工序字典里没有这道工序）、认不出是第几片、ERP 说先后不对，都停下抛 ErpError（不替人排）。
     2026-11-18 在测试单上加过打孔（磨边后面）、回读两片都对、删掉。"""
+    from bll.erp_api import processes
+
     got = _raw(session, "/SellOrder/SOWip", {"djno": djno, "source": "sellorderedit"})
     pieces = [r for r in (got.get("records") or []) if isinstance(r, dict)]
+    entries = {sid: [(list(e) + [None])[:3] for e in es] for sid, es in (routes or {}).items()}
+    by_pane = any(e[2] is not None for es in entries.values() for e in es)
+    by_order = any(not e[1] for es in entries.values() for e in es)
+    item_of = {_s(r.get("ID")): r.get("ItemID")
+               for r in catalog.records(session.get_json("/SellOrder/Line", {"djno": djno}))} if by_pane else {}
+    tags: dict = {}
+    order = processes.wip_order(session) if by_order else {}
     groups: dict = {}
     for piece in pieces:
-        adds = routes.get(_s(piece.get("SoID"))) or []
+        sid = _s(piece.get("SoID"))
+        adds = entries.get(sid) or []
         wips = [w for w in _s(piece.get("Wip")).split(",") if w]
         changed = False
-        for wip, after in adds:
+        row_no = _s(piece.get("SoLine")) or "?"
+        for wip, after, panes in adds:
             if wip in wips:
                 continue
-            if after not in wips:
-                raise ErpError(f"第 {_s(piece.get('SoLine')) or '?'} 行的工艺流程里没有「{after}」，「{wip}」排不进去，"
-                               "没有工艺确认。", code="refused")
-            wips.insert(wips.index(after) + 1, wip)
-            changed = True
+            if panes is not None:
+                item_id = item_of.get(sid)
+                if item_id not in tags:
+                    tags[item_id] = processes.glass_tags(session, item_id) if item_id is not None else []
+                glass = tags[item_id]
+                tag = _s(piece.get("ItemTag"))
+                if tag not in glass:
+                    raise ErpError(f"第 {row_no} 行认不出层号「{tag}」是第几片玻璃，「{wip}」没有加，没有工艺确认。",
+                                   code="refused")
+                if max(panes, default=-1) >= len(glass):
+                    raise ErpError(f"第 {row_no} 行的产品在 ERP 里只有 {len(glass)} 片玻璃，合同上第 "
+                                   f"{'、'.join(str(i + 1) for i in panes)} 片要做{wip}，没有工艺确认。", code="refused")
+                if glass.index(tag) not in panes:
+                    continue
+            new = processes.insert_wip(wips, wip, after, order)
+            if new is None:
+                why = f"工艺流程里没有「{after}」" if after else "ERP 工序字典里没有这道工序（或没有先后）"
+                raise ErpError(f"第 {row_no} 行{why}，「{wip}」排不进去，没有工艺确认。", code="refused")
+            wips, changed = new, True
         if changed:
             groups.setdefault(",".join(wips), []).append(piece)
     for wip, group in groups.items():
@@ -224,11 +252,33 @@ def approve(session, djno: str, *, until: str = "T", item_title: str = "按流�
             break
         placed = now
     done = rank(placed) >= target
+    tasks = tasks_of(session, djno) if placed == "T" else []
     if placed == "T":
         said = "已审核。"
+        if tasks:
+            said += "ERP 生成了生产任务单 " + "、".join(t["djno"] for t in tasks) + "。"
     elif rank(placed) > 0:
         said = f"已审到{level_zh(placed)}。" if done else f"审到{level_zh(placed)}，下一级这个账号审不了。"
     else:
         said = "没有审核：这个账号在 ERP 里审不了这一单。"
-    return {"done": done, "placed": placed, "warnings": warnings, "said": said}
+    return {"done": done, "placed": placed, "warnings": warnings, "said": said, "tasks": tasks}
+
+
+def tasks_of(session, djno: str) -> list[dict]:
+    """这张订单在 ERP 里的生产任务单（2026-11-18 拿锦绣前程最近 85 张任务单对过）：订单审到生效那一刻 ERP 自己生成，
+    **按「产品 + 工艺流程」分组、一组一张**，号是订单号接「.1」「.2」（同一个产品、有几行多了打孔，也分成两张）；
+    人还能在 ERP「任务单管理」里再拆。明言大脑这一单的订单号是订单号本身（不带 .n，`order_ops.normalize_order_no`
+    认任务单号时去掉 .n 对到这一单）。读不出回 []（只是说不出来，不算没审成）。"""
+    try:
+        rows = catalog.records(session.get_json("/ProduceTask/List", {"sodjno": djno, "page": 1, "start": 0, "limit": 50}))
+    except ErpError:
+        return []
+    out = [{"djno": _s(r.get("DJNo")), "item": _s(r.get("ItemName")), "pieces": r.get("ZNum"), "wip": _s(r.get("Wip"))}
+           for r in rows if _s(r.get("SoDJNo")) == djno and _s(r.get("DJNo"))]
+
+    def seq(task):
+        tail = task["djno"].rpartition(".")[2]
+        return int(tail) if tail.isdigit() else 0
+
+    return sorted(out, key=seq)
 

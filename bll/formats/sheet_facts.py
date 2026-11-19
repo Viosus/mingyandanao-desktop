@@ -1329,24 +1329,41 @@ def _cavity_like(parts: list[str]) -> set[int]:
     return set(unknown)
 
 
-def glass_layers(config: str) -> list[dict] | None:
-    """产品名称（程序写好的那一份）里每一片玻璃：{"thick": 厚度原文, "soaked": 做不做均质, "temper": 钢化 / 半钢化 / 空}；
-    另回不了的（有一层认不出、没有一片玻璃）回 None。只读写法，不改。
-    两片玻璃中间认不出的那一层在中空玻璃里当中空层（`_cavity_like`），不算认不出。"""
-    parts = [_norm_config(p).strip() for p in _split_top(layer_text(str(config or "")))]
+def split_panes(config: str) -> tuple[list[str], list[int]] | None:
+    """产品名称（程序写好的那一份）按括号外的「+」切开（`layer_text` 之后，各项原样），与其中是一片玻璃的那几项的下标
+    （从室外往室内）；有一层认不出、没有一片玻璃回 None。两片玻璃中间认不出的那一层在中空玻璃里当中空层（`_cavity_like`）。
+    `glass_layers` 与录 ERP 时插工序字样（`bll/erp_api/processes.py`）同用这一份判法。"""
+    raw = _split_top(layer_text(str(config or "")))
+    parts = [_norm_config(p).strip() for p in raw]
     cavities = _cavity_like(parts)
-    out: list[dict] = []
+    panes: list[int] = []
     for i, part in enumerate(parts):
         if not part:
             return None
         if i in cavities or _is_film(part) or _GAP_LAYER_RE.match(part) or _SPACER_PART_RE.search(part):
             continue
-        g = _GLASS_HEAD_RE.match(part)
-        if not g:
+        if not _GLASS_HEAD_RE.match(part):
             return None
+        panes.append(i)
+    return (raw, panes) if panes else None
+
+
+def glass_layers(config: str) -> list[dict] | None:
+    """产品名称（程序写好的那一份）里每一片玻璃：{"thick": 厚度原文, "soaked": 做不做均质, "temper": 钢化 / 半钢化 / 空,
+    "coated": 这一片写着 Low-E / 镀膜 / 几银}；另回不了的（有一层认不出、没有一片玻璃）回 None。只读写法，不改。
+    两片玻璃中间认不出的那一层在中空玻璃里当中空层（`_cavity_like`），不算认不出。"""
+    got = split_panes(config)
+    if got is None:
+        return None
+    raw, panes = got
+    out: list[dict] = []
+    for i in panes:
+        part = _norm_config(raw[i]).strip()
+        g = _GLASS_HEAD_RE.match(part)
         temper = "半钢化" if "半钢" in part else ("钢化" if "钢" in part else "")
-        out.append({"thick": g.group(2), "soaked": "均质" in part, "temper": temper})
-    return out or None
+        out.append({"thick": g.group(2), "soaked": "均质" in part, "temper": temper,
+                    "coated": bool(_COATING_TOKEN_RE.search(part))})
+    return out
 
 
 def structure_label(config: str) -> str:

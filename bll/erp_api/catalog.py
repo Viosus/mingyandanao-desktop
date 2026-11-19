@@ -22,7 +22,7 @@ _SAFE = re.compile(r"[^\w.\-]")
 PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName", "FKind", "PMJRate", "JGDays", "ZKType", "ItemFName")
 #: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）；
 #: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）
-CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort")
+CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort", "IsCountAR")
 
 
 def _cache_path(host: str, name: str):
@@ -86,8 +86,8 @@ def customers(session, *, refresh: bool = False, max_hours: float = 24) -> list[
     """ERP 客户档案 [{CTNo, CTName, CTFName, FCat, BPName, IsHT}]（整份）。"""
     if not refresh:
         cached = _load_cache(session.host, "customers.json", max_hours)
-        if cached is not None:
-            return cached
+        if cached is not None and all(k in (cached[0] if cached else {}) for k in CUSTOMER_KEYS):
+            return cached                       # 老缓存少那几格（IsCountAR：账款按项目分）的整份重取
     items = []
     for row in records(session.get_json("/Customer/List", {"page": 1, "start": 0, "limit": -1})):
         if str(row.get("CTNo") or "").strip():

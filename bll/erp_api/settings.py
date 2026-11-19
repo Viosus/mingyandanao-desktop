@@ -38,6 +38,14 @@
         副框: "粘附框"
       approve_item: "按流程审批"       # 审核订单按哪一项（approve.py）：缺省「按流程审批」，写「免批」才跳过流程
       approve_until: "2"              # 缺省审到哪一级（F 不审 / 1 / 2 / 3 / T 生效）；录单窗里可以改
+      processes:                      # 加工要求里写了这几样，那几片的工艺流程要有这一道（processes.py；键是给人看的名字）
+        彩釉: {wip: "彩釉", words: ["彩釉", "烤漆"], panes: "faces", name: "彩釉", at: "before_temper"}
+        均质: {wip: "均质", words: ["均质"], panes: "tempered", name: "均质", at: "after_temper"}
+                                      #   wip：ERP 工序名；words：加工要求里认它的字；panes：做在哪几片（faces 按写的第几面 /
+                                      #   tempered 钢化的那几片 / coated 镀膜的那几片 / all 每一片）；name + at（可不写）：ERP 产品层名里
+                                      #   这道工序怎么写、写在钢化前还是后（挑 ERP 现成的带这道工序的产品）；after（可不写）：排在哪道后面，
+                                      #   不写按 ERP 工序字典的先后
+      process_not_words: ["不", "无"] # 认工序时这几个字紧挨在前面的算「不做」（不写用代码缺省）
 
 表头里几格不由配置给（2026-11-18 拿锦绣前程 35 张真单对过）：**统计分类**（StatisticsType）取 ERP 客户档案上的分类
 （33 / 35 一样）；**业务员**（BizOpName）先取单据上的「业务经理」，没写取 ERP 客户档案上记的业务员，都没有就不录——
@@ -73,7 +81,15 @@ DEFAULTS: dict = {
     # 审核（approve.py）
     "approve_item": "按流程审批",
     "approve_until": "T",
+    # 工艺流程（2026-11-18，processes.py）
+    "processes": {},
+    "process_not_words": ["不做", "不要", "不需", "无需", "不用", "免", "不", "无", "未", "没有"],
 }
+
+#: 「做在哪几片」认得的写法（processes.py）
+PANE_MODES = ("faces", "tempered", "coated", "all")
+#: ERP 产品层名里工序字样写在哪儿（processes.py）
+NAME_AT = ("before_temper", "after_temper")
 
 #: 「审核到」那一格能填的：不审 F、第几级、生效 T
 APPROVE_LEVELS = ("F", "1", "2", "3", "T")
@@ -103,6 +119,23 @@ def order_settings(prof: dict | None = None) -> dict:
     if isinstance(line_fees, dict):
         out["line_fees"] = {str(k): {key: str(v.get(key) or "").strip() for key in ("code", "mark", "wip", "after")}
                             for k, v in line_fees.items() if isinstance(v, dict)}
+    processes = section.get("processes")
+    if isinstance(processes, dict):
+        out["processes"] = {}
+        for k, v in processes.items():
+            if not isinstance(v, dict) or not str(v.get("wip") or "").strip():
+                continue
+            words = [str(w).strip() for w in (v.get("words") or []) if isinstance(w, (str, int)) and str(w).strip()]                 if isinstance(v.get("words"), list) else []
+            panes = str(v.get("panes") or "").strip()
+            at = str(v.get("at") or "").strip()
+            if not words or panes not in PANE_MODES:
+                continue
+            out["processes"][str(k)] = {"wip": str(v["wip"]).strip(), "words": words, "panes": panes,
+                                        "name": str(v.get("name") or "").strip() if at in NAME_AT else "",
+                                        "at": at if at in NAME_AT else "", "after": str(v.get("after") or "").strip()}
+    not_words = section.get("process_not_words")
+    if isinstance(not_words, list) and all(isinstance(w, str) for w in not_words):
+        out["process_not_words"] = [w.strip() for w in not_words if w.strip()]
     by_cat = section.get("by_category")
     if isinstance(by_cat, dict):
         out["by_category"] = {str(cat): {str(k): v for k, v in fields.items() if not isinstance(v, (dict, list))}

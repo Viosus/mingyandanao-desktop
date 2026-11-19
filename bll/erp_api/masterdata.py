@@ -229,6 +229,11 @@ def set_up_customer(session, new: NewCustomer, settings: dict, *, known: str = "
         row = _full_record(session, _s(known))
         if row is None:
             raise ErpError(f"上一次建的客户 {known} 在 ERP 里查不到了，没有录。", code="verify")
+        from bll.erp_api.match import norm
+
+        if norm(row.get("CTName")) != norm(new.name):     # 号会被重新发出去：这个编号现在是别家的档案，不碰它
+            raise ErpError(f"上一次建的客户 {known} 在 ERP 里现在是「{_s(row.get('CTName'))}」，不是「{new.name}」，没有录。",
+                           code="verify")
         customer, created = {k: _s(row.get(k)) for k in catalog.CUSTOMER_KEYS}, True
     else:
         customer, created = create_customer(session, new, settings)

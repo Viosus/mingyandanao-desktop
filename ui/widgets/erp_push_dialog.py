@@ -134,6 +134,16 @@ class ErpPushDialog(QDialog):
         self._fees.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         v.addWidget(self._fees, 1)
 
+        self._procs_title = QLabel(_et.FIELD_PROCESSES)
+        self._procs_title.setObjectName("erpPushProcessesTitle")
+        v.addWidget(self._procs_title)
+        self._procs = QTableWidget(0, len(_et.PROCESS_COLUMNS))
+        self._procs.setObjectName("erpPushProcesses")
+        self._procs.setHorizontalHeaderLabels(list(_et.PROCESS_COLUMNS))
+        self._procs.verticalHeader().setVisible(False)
+        self._procs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        v.addWidget(self._procs, 1)
+
         self._status = QLabel("")
         self._status.setObjectName("erpPushStatus")
         self._status.setWordWrap(True)
@@ -226,8 +236,30 @@ class ErpPushDialog(QDialog):
             self._fill_new()
             self._fill_lines()
             self._fill_fees()
+            self._fill_processes()
         finally:
             self._filling = False
+
+    def _fill_processes(self) -> None:
+        needs = self._plan.processes
+        self._procs_title.setVisible(bool(needs))
+        self._procs.setVisible(bool(needs))
+        self._procs.setRowCount(len(needs))
+        for r, need in enumerate(needs):
+            quote = _item(need.quote)
+            item_data_tip(quote, need.quote)
+            for c, cell in enumerate((_item(need.wip), _item(need.product), quote)):
+                self._procs.setItem(r, c, cell)
+            box = QComboBox()
+            box.setObjectName("erpPushProcessPick")
+            box.setAccessibleName(_et.PROCESS_COLUMNS[3])
+            for target, label in need.options:
+                box.addItem(label, target)
+            box.setCurrentIndex(box.findData(need.target) if need.target else -1)
+            box.activated.connect(lambda i, row=r, b=box: self._on_process(row, b.itemData(i)))
+            put_cell_widget(self._procs, r, 3, box)
+        self._procs.resizeColumnsToContents()
+        fit_rows(self._procs)
 
     def _fill_fees(self) -> None:
         fees = self._plan.fees
@@ -463,6 +495,14 @@ class ErpPushDialog(QDialog):
         else:
             self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
         self._fill()
+
+    def _on_process(self, row: int, target) -> None:
+        if self._filling or target is None:
+            return
+        from bll.erp_api import order_push
+
+        order_push.choose_process(self._plan, row, str(target))
+        self._fill()                                    # 做在哪几片换了：ERP 产品可能跟着换（带这道工序的现成产品）
 
     def _on_fee(self, row: int, target) -> None:
         from bll.erp_api import order_push

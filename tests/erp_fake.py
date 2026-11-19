@@ -91,6 +91,23 @@ PRODUCTS = [
     {"FID": 300, "ItemID": 310, "ItemNo": "T8(SC)", "ItemName": "8mm超白钢化", "KindName": "钢化", "Placed": "T"},
     {"FID": 301, "ItemID": 311, "ItemNo": "T8(SC)-X", "ItemName": "8mm超白钢化（旧）", "KindName": "钢化", "Placed": "F"},
 ]
+#: kind 01 那几个产品的层（`/BaseItem/Line`；工艺流程按片改的时候认第几片用），只有玻璃与中空层的几格
+PRODUCT_LAYERS = {
+    310: [{"ItemTag": "A", "FLine": 1, "LayType": "玻璃", "CItemName": "8mm超白钢化"}],
+    2001: [{"ItemTag": "A", "FLine": 1, "LayType": "玻璃", "CItemName": "12mm超白双银Low-e钢化"},
+           {"ItemTag": "1", "FLine": 2, "LayType": "中空", "CItemName": "12Ar(结)"},
+           {"ItemTag": "B", "FLine": 3, "LayType": "玻璃", "CItemName": "12mm超白钢化"}],
+    2002: [{"ItemTag": "A", "FLine": 1, "LayType": "玻璃", "CItemName": "12mm超白双银Low-e钢化"},
+           {"ItemTag": "1", "FLine": 2, "LayType": "中空", "CItemName": "12Ar(结)"},
+           {"ItemTag": "B", "FLine": 3, "LayType": "玻璃", "CItemName": "12mm超白彩釉钢化"}],
+}
+#: 带彩釉的那一个（`FakeErp.extra_products` 里放它才有）：「挑 ERP 现成的带这道工序的产品」用
+GLAZED_PRODUCT = {"FID": 2019, "ItemID": 2002, "ItemNo": "T12(SY)+12Ar(结)+T12(CY)",
+                  "ItemName": "12mm超白双银Low-e钢化+12Ar(结)+12mm超白彩釉钢化", "KindName": "镀膜中空", "Placed": "T"}
+#: 工序字典（`/BaseItem/ProDict` 的 BaseWip）：照 2026-11-18 真 ERP 那一份的几道
+BASE_WIP = [("防火", 0), ("外协钢化单片", 0), ("切割", 10), ("磨边", 28), ("切边", 70), ("打孔", 80), ("彩釉", 100),
+            ("钢化", 160), ("外协钢化", 161), ("均质", 170), ("外协镀膜", 175), ("夹层合片", 201), ("夹层下架", 202),
+            ("中空", 300), ("粘副框", 350), ("包装", 400)]
 #: 产品的层（`/BaseItem/Line`）：照 2026-11-18 在真 ERP 上读的那几格造的一小份
 LAYER_MODEL_JS = """Ext.define('XZ.model.BaseItemDtl', {
     extend: 'Framework.base.DirectModel',
@@ -298,6 +315,7 @@ class FakeErp:
         self.base_wip = "切割,磨边,钢化,中空,包装"
         self.bad_wip_sort = ""
         self.wip_edits: list = []
+        self.extra_products: list = []           # kind 01 里多摆的产品（例：GLAZED_PRODUCT）
         # 产品：中空那几个（composites 开着才有）、各层；新建的照真 ERP 建出来就启用；
         # 层里 int 格交成 1.0 时照真 ERP 回错，而产品那一行照样存下（11-18 真 ERP 上见过建到一半）
         self.composites = composites
@@ -401,7 +419,7 @@ class FakeErp:
         if path == "/BaseItem/List":
             kind = params.get("kind", "")
             if kind == "01":
-                return self._json(PRODUCTS)
+                return self._json(PRODUCTS + list(self.extra_products))
             rows = [r for r in self.items if kind and r["FKind"].startswith(kind)]
             if params.get("Placed") != "All":
                 rows = [r for r in rows if r["Placed"] == "T"]
@@ -450,6 +468,8 @@ class FakeErp:
                                                              "ProjectName": "旧项目", "Needinv": 1}]})
         if path == "/SellOrder/Line":
             return self._json(self.lines.get(params.get("djno", ""), []))
+        if path == "/ProduceTask/List":
+            return self._json({"success": True, "records": self.tasks_of(params.get("sodjno", ""))})
         if path == "/SellOrder/RapidInput":
             form = self._form(request)
             rows = self.lines.setdefault(form["DJNo"], [])
@@ -524,7 +544,10 @@ class FakeErp:
         if path == "/DataDict/DefinePro" and params.get("dicttype") == "ddItemHJPly":
             return self._json(HJ_DICT)
         if path == "/BaseItem/Line":
-            return self._json(self.item_lines.get(int(params.get("itemid") or 0), []))
+            iid = int(params.get("itemid") or 0)
+            return self._json(self.item_lines.get(iid) or [dict(r, ItemID=iid) for r in PRODUCT_LAYERS.get(iid, [])])
+        if path == "/BaseItem/ProDict":
+            return self._json({"BaseWip": [{"WipName": n, "FLine": f} for n, f in BASE_WIP], "SType": [], "SurDeal": []})
         if path == "/BaseItem/Add":
             form = self._form(request)
             self.items_added.append(form)
@@ -724,7 +747,7 @@ class FakeErp:
                 return self._json({"success": True, "records": []})
             out = []
             for row in self.lines.get(form["djno"], []):
-                for tag in ("A", "B"):
+                for tag in self._glass_tags(row.get("ItemID")):
                     key = (form["djno"], row["ID"], tag)
                     self.wips.setdefault(key, self.base_wip)
                     out.append({"FID": f"{row['ID']}{tag}", "DJNo": form["djno"], "SoID": str(row["ID"]),
@@ -752,6 +775,25 @@ class FakeErp:
         if path == "/BillOperate/BillPass":
             return self._json(self._bill_pass(self._form(request)))
         return None
+
+    def _glass_tags(self, item_id) -> tuple:
+        """这个产品玻璃那几层的层号（工艺确认表里一片一行）；不知道层的产品当两片 A、B。"""
+        rows = self.item_lines.get(item_id) or PRODUCT_LAYERS.get(item_id) or []
+        tags = tuple(r["ItemTag"] for r in sorted(rows, key=lambda r: r["FLine"]) if r.get("LayType") == "玻璃")
+        return tags or ("A", "B")
+
+    def tasks_of(self, djno: str) -> list:
+        """照真 ERP：订单生效之后才有生产任务单，按「产品 + 每片的工艺流程」分组，一组一张，号是订单号接 .1、.2。"""
+        head = self.orders.get(djno) or {}
+        if head.get("Placed") != "T":
+            return []
+        groups: dict = {}
+        for row in sorted(self.lines.get(djno, []), key=lambda r: int(r["FLine"])):
+            route = tuple(self.wips.get((djno, row["ID"], t), self.base_wip) for t in self._glass_tags(row.get("ItemID")))
+            groups.setdefault((row.get("ItemID"), route), []).append(row)
+        return [{"DJNo": f"{djno}.{n}", "SoDJNo": djno, "ItemName": rows[0].get("ItemName", ""), "ItemId": key[0],
+                 "Wip": key[1][0] if key[1] else "", "ZNum": sum(r["Num"] for r in rows), "Placed": "F"}
+                for n, (key, rows) in enumerate(groups.items(), 1)]
 
     def _level_rank(self, placed: str) -> int:
         return 0 if placed in ("", "F") else (len(self.order_flow) if placed == "T" else self.order_flow.index(placed) + 1)

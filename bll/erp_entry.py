@@ -249,6 +249,20 @@ def mark_done(conn: sqlite3.Connection, order_id, order_no: str, erp: dict | Non
     return f"订单号 {order_no} 没写回这一单：这一单已经有号，或这个号在别的单上。"
 
 
+def note_tasks(conn: sqlite3.Connection, order_id, tasks: list) -> None:
+    """ERP 审到生效之后生成的生产任务单（JX….1、JX….2，`approve.tasks_of`）记进这一单录完的那一份（`erp.tasks`）。
+    状态不动；这一单没有待录入单、还没录完就不记。"""
+    from bll.forms import save_draft
+
+    values = load(conn, order_id)
+    if not values or values.get("status") != "done":
+        return
+    erp = dict(values.get("erp") or {})
+    erp["tasks"] = [dict(t) for t in tasks or [] if isinstance(t, dict)]
+    values["erp"] = erp
+    save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
+
+
 def status_of(conn: sqlite3.Connection, order_id) -> str:
     """这一单的待录入单处在哪一步（pending / filled / done），没有是空串。"""
     if order_id is None:

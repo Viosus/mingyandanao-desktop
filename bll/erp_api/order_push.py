@@ -29,6 +29,7 @@ import re
 from dataclasses import dataclass, field
 
 from bll.erp_api import catalog, fees as erp_fees, masterdata, match, new_product, sales_contract
+from bll.erp_api import processes as erp_processes
 from bll.erp_api.session import ErpError
 from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
@@ -92,7 +93,12 @@ class Plan:
     fees: list = field(default_factory=list)              # [fees.FeeLine]
     #: 没对上的产品，照 ERP 现成的产品拼好的「新建」草稿（`new_product.ProductDraft`），按归一的产品名
     product_drafts: dict = field(default_factory=dict)
+    #: 加工要求里要做的工序（彩釉、均质…），每一种玻璃做在哪几片（`processes.py`）
+    processes: list = field(default_factory=list)         # [processes.ProcessNeed]
     approve_until: str = "T"
+    #: ERP 产品清单（`processes.apply_variants` 按工序重挑产品时用；不摆、不存）与合同上写的胶深
+    catalog: list = field(default_factory=list, repr=False)
+    glue: str = ""
 
     def problems(self) -> list[str]:
         """不录的理由（一条一句，不带句号）；空 = 能录。"""
@@ -108,6 +114,11 @@ class Plan:
                     out.append("本厂资料里没配 ERP 新客户的缺省值（erp.customer_defaults）")
             if not self.salesman:
                 out.append("单据上没写业务员，ERP 客户档案上也没有")
+            if self.customer is not None and _s(self.customer.get("IsCountAR")) == "T" \
+                    and self.project is None and not self.new_project:
+                # ERP 客户档案「账款区分项目」：不挂项目的单录得进去、审不了（「客户账款区分项目，项目不能为空」，
+                # 2026-11-18 真 ERP 测试单上撞到；锦绣前程 1889 家客户全是 T、审过的单全挂着项目）
+                out.append(f"客户「{self.customer.get('CTName', '')}」在 ERP 里账款按项目分，这一单还没挑项目")
             out.extend(self.contract_problems())
         if self.pack_text and not self.pack_type:
             out.append(f"包装「{self.pack_text}」在 ERP 的包装方式里没对上")
@@ -116,6 +127,7 @@ class Plan:
         if not self.delivery_date:
             out.append("没有交货日期")
         out.extend(erp_fees.problems(self.fees))
+        out.extend(erp_processes.problems(self.processes))
         for i, line in enumerate(self.lines, 1):
             if line["item"] is None:
                 draft = self.product_drafts.get(match.norm(line["product"]))
@@ -169,17 +181,20 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
         _fill_projects(session, plan, conn)
     _derive(plan)
     glue = new_product.glue_depth(draft.get("requirements"))
+    plan.catalog, plan.glue = products, glue
     for row in draft.get("items") or []:
         if not isinstance(row, dict):
             continue
         hit = match.match_product(row.get("product_config"), products, conn=conn, glue_depth=glue)
         qty = _num(row.get("qty"))
         plan.lines.append({"glass_no": _s(row.get("glass_no")), "product": _s(row.get("product_config")),
-                           "item": hit["item"], "candidates": hit["candidates"],
+                           "item": hit["item"], "candidates": hit["candidates"], "how": hit["how"],
                            "width": _num(row.get("width_mm")), "height": _num(row.get("height_mm")),
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
                            "price": _num(row.get("unit_price")), "area": _num(row.get("area_m2")),
                            "amount": _num(row.get("amount"))})
+    plan.processes = erp_processes.plan_needs(draft.get("requirements"), [ln["product"] for ln in plan.lines], settings)
+    erp_processes.apply_variants(plan)
     _plan_new_products(session, plan, products)
     plan.approve_until = _s(settings.get("approve_until")) or "T"
     extras = [e for e in (draft.get("contract_extras") or []) if isinstance(e, dict)]
@@ -239,7 +254,7 @@ def choose_new_product(plan: Plan, index: int) -> bool:
     name = plan.lines[index]["product"]
     for line in plan.lines:
         if match.norm(line["product"]) == match.norm(name):
-            line["item"], line["candidates"] = new_product_item(draft), []
+            line["item"], line["candidates"], line["how"] = new_product_item(draft), [], "new"
     refresh_contract(plan)
     if plan.contract_required and plan.contract_mode == "" and plan.lines \
             and all(ln["item"] is not None and ln["price"] is not None for ln in plan.lines):
@@ -403,10 +418,20 @@ def choose_product(plan: Plan, index: int, item: dict, *, conn=None) -> None:
     name = plan.lines[index]["product"]
     for line in plan.lines:
         if match.norm(line["product"]) == match.norm(name):
-            line["item"], line["candidates"] = item, []
+            line["item"], line["candidates"], line["how"] = item, [], "chosen"
+            line.pop("plain", None)
+            line.pop("variant", None)
     if conn is not None and name:
         match.remember(conn, "p", name, item["ItemID"], item.get("ItemName", ""))
     refresh_contract(plan)
+
+
+def choose_process(plan: Plan, index: int, target: str) -> None:
+    """人给第 index 道工序（从 0 数，`plan.processes`）挑了做在哪几片（`processes.ALL` / "0" / `processes.SKIP`）：
+    按新的那几片重挑 ERP 产品（带这道工序的现成产品有就用它），销售合同那几行跟着重算。"""
+    if erp_processes.choose(plan.processes[index], str(target)):
+        erp_processes.apply_variants(plan)
+        refresh_contract(plan)
 
 
 def refresh_contract(plan: Plan) -> None:
@@ -539,6 +564,12 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
     settings = plan.settings
     state = dict(state or {})
     head = _existing(session, state["djno"]) if state.get("djno") else None
+    if head is not None and not _ours(head, state):
+        # ERP 会把删掉的单号再发给下一张新单（2026-11-18 实见：删掉的测试单号 JX261118007 第二天是别人的一张真单）。
+        # 上一次录的那一张已经不在了，这个号现在是别的单：一个字不碰它，另取号重录
+        state = {k: v for k, v in state.items() if k not in ("djno", "djid", "step", "fees", "routes")}
+        state["reissued"] = _s(head.get("DJNo"))
+        head = None
     if head is not None and _s(head.get("Placed")) not in ("", "F"):
         raise ErpError(f"ERP 里的 {state['djno']} 已经审核过，没有再动。", code="refused")
 
@@ -569,7 +600,7 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         if "DJNo" not in fields or "CTNo" not in fields:
             raise ErpError("读不出 ERP 订单的字段表，没有录。", code="data")
         sample = catalog.records(session.get_json("/SellOrder/List", {"page": 1, "start": 0, "limit": 1}))
-        keep(djno=djno, djid=djid, step="header")
+        keep(djno=djno, djid=djid, step="header", ctno=_s(plan.customer.get("CTNo")))
         _check_stop(should_stop)
         say(f"正在建 ERP 订单 {djno}")
         session.post_json("/SellOrder/Edit", header_payload(plan, issued, fields, sample[0] if sample else {}))
@@ -618,13 +649,15 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
                 groups.setdefault(lid, []).append(row.get("ID"))
         sales_contract.link(session, djno, plan.contract.djno, groups)
 
+    line_ids = {i: by_line[str(i + 1)].get("ID") for i in range(len(plan.lines)) if str(i + 1) in by_line}
     if plan.fees or state.get("fees"):
         _check_stop(should_stop)
         say("正在录附加计费")
         erp_fees.clear(session, djno)
-        line_ids = {i: by_line[str(i + 1)].get("ID") for i in range(len(plan.lines)) if str(i + 1) in by_line}
         erp_fees.enter(session, djno, plan.fees, line_ids)
-        keep(fees=True, routes=erp_fees.routes(plan.fees, line_ids, plan.settings))
+        keep(fees=True)
+    keep(routes=merge_routes(erp_fees.routes(plan.fees, line_ids, plan.settings),
+                             erp_processes.routes(plan.processes, plan.lines, line_ids)))
 
     say("正在回读核对")
     got = verify(plan, _lines(session, djno)) + erp_fees.verify(session, djno, plan.fees)
@@ -638,7 +671,27 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "project_new": _s(state.get("project_new")),
             "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
             "products_new": list(state.get("products_new") or []),
-            "routes": dict(state.get("routes") or {})}
+            "routes": dict(state.get("routes") or {}), "reissued": _s(state.get("reissued"))}
+
+
+def _ours(head: dict, state: dict) -> bool:
+    """ERP 里这个号的单是不是上一次录的那一张：取号时 ERP 给的单据 ID（DJID）一样才算（号会被重新发出去，ID 不会）。
+    记账里没有 ID 的（取号那一步之前断的不会有号；只有手造的记账才这样），客户对得上才算。"""
+    want = int(state.get("djid") or 0)
+    if want:
+        return int(head.get("DJID") or 0) == want
+    return bool(_s(state.get("ctno"))) and _s(head.get("CTNo")) == _s(state.get("ctno"))
+
+
+def merge_routes(*parts: dict) -> dict:
+    """几处算出来的要改的工艺流程并成一份（{明细 ID: [[工序, 排在哪道后面, 第几片]…]}，同一条不重复）。"""
+    out: dict = {}
+    for part in parts:
+        for sid, entries in (part or {}).items():
+            for entry in entries:
+                if entry not in out.setdefault(str(sid), []):
+                    out[str(sid)].append(entry)
+    return out
 
 
 def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
@@ -705,6 +758,8 @@ def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -
         return
     sno = _s(state.get("contract"))
     head = sales_contract.contract_head(session, sno) if sno else None
+    if head is not None and _s(head.get("CTNo")) != _s(plan.customer.get("CTNo")):
+        head = None                      # 上一次建的那一张不在了、S 号给了别家的合同（号会被重新发出去）：另建一张，不碰它
     _check_stop(should_stop)
     if head is None:
         sno = sales_contract.create(session, plan, say=say,
@@ -767,6 +822,8 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
            **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")}}
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
     said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
+    if result.get("reissued"):
+        said = f"上一次录的 {result['reissued']} 在 ERP 里已经不在了（这个号现在是别的单），这次另录成 {result['djno']}，{result['lines']} 行"
     if result.get("customer_new"):
         said += f"，新建了客户「{result['customer_new_name'] or result['customer_new']}」"
         if _s(plan.draft.get("customer")):
@@ -782,6 +839,9 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     left = erp_fees.skipped(plan.fees)
     if left:
         said += f"附加计费没录进 ERP：{'、'.join(left)}。"
+    left = erp_processes.skipped(plan.processes)
+    if left:
+        said += f"工序没录进 ERP：{'、'.join(left)}。"
     ours, theirs = _money(plan.draft.get("total_amount")), _money(head.get("ZTaxAmt"))
     if ours is not None and theirs is not None and abs(ours - theirs) > 0.005:
         said += f"ERP 算的金额 {fmt_num(theirs)} 元，合同上 {fmt_num(ours)} 元。"
@@ -792,6 +852,8 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
         result["approval"] = approval
         if approval.get("said"):
             said += approval["said"]
+        if approval.get("tasks"):
+            erp_entry.note_tasks(conn, order_id, approval["tasks"])
     return result, said
 
 
