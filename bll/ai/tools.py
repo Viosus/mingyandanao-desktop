@@ -1907,11 +1907,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 都在窗里给人看、给人挑，人点了「录进 ERP」才录，所以这里不弹确认卡（窗就是那一道确认）。网页版没有（ERP 口令只在本人电脑上）
     ToolSpec("erp_push",
              "把某一单录进公司的 ERP（不用人打开 ERP）：打开资源页这一单的「录进 ERP」那一窗，客户、产品、销售合同、"
-             "审核到哪一级都在窗里给用户看、给用户挑，用户点了才录、录完审核。要哪一份单据由 file_id 点名（已制合同、"
-             "转出来的合同，order_files 列得出编号）；不给就用这一单存着的待录入单，没有待录入单时用它唯一的一份已制合同。"
-             "**打开窗不写任何数据**，ERP 那边也没动",
+             "审核到哪一级都在窗里给用户看、给用户挑，用户点了才录、录完审核。**只录这一单「已制合同」里放着的最终合同**"
+             "（order_files 里单据类型是已制合同的那几份）：给 file_id 点名其中一份；不给就用唯一的那一份。"
+             "已制合同里还没有合同时录不了——转出来的合同、合同草稿、待录入单都不算。**打开窗不写任何数据**，ERP 那边也没动",
              _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"},
-                 "file_id": {"type": "integer", "description": "要录的那份合同的文件编号（可不给）"}}, ["order_id"]),
+                 "file_id": {"type": "integer", "description": "要录的那份已制合同的文件编号（这一单只有一份时可不给）"}},
+                ["order_id"]),
              _ui_only, True, surface="ui", ui_action="erp_push"),
     ToolSpec("open_form",
              "在会话里打开一张可填写的表单（目前只有 contract 加工承揽合同）。"

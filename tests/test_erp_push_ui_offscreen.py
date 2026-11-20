@@ -1,4 +1,7 @@
-"""ERP 直连录入的界面（2026-11-18）：整理页右键「录进 ERP…」、挑选窗、设置页「ERP 账号」那一块。
+"""ERP 直连录入的界面（2026-11-18）：「录进 ERP」那一串（`activity/erp_push_flow.py`）、挑选窗、设置页「ERP 账号」那一块。
+
+2026-11-20 起只录这一单「已制合同」里的合同（用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」）：
+整理页转出来的那一份、审单详情里的合同草稿、存着的待录入单都不再直接录（`bll/erp_entry.final_problem`）。
 
 全在假 ERP（`tests/erp_fake.py`）上跑，零联网；后台活在测试里同步跑（`upload_tasks.SYNC`，conftest 钉的）。
 """
@@ -70,6 +73,10 @@ def _row():
     return {"src_path": r"D:\x\合同.xlsx", "erp": {"layout": "contract", "data": DATA, "values": {"salesman": "翟某"}}}
 
 
+def _draft(data=None, salesman="翟某"):
+    return erp_entry.draft_from_form(data or DATA, layout_key="contract", values={"salesman": salesman})
+
+
 def _order():
     conn = db.connect()
     oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
@@ -77,34 +84,117 @@ def _order():
     return oid
 
 
-def test_the_menu_says_push_when_the_factory_has_an_erp_address(page, fake):
+def _final(oid, name="已制合同.xlsx") -> int:
+    """这一单「已制合同」里放一份（只登记那一行；读成待录入单那一步用例自己给）。"""
+    from tests.inbox_builders import add_file
+
+    conn = db.connect()
+    try:
+        return add_file(conn, oid, name, doc_kind="contract_final")
+    finally:
+        conn.close()
+
+
+class _Page:
+    """`ErpPushFlow` 要的那几样：离屏不 exec、模态窗的父件。"""
+    _exec_dialogs = False
+
+    def dialog_parent(self):
+        return None
+
+
+def _flow():
+    from activity.erp_push_flow import ErpPushFlow
+
+    said: list[str] = []
+    flow = ErpPushFlow(_Page(), said.append)
+    return flow, said
+
+
+def test_the_format_page_offers_no_erp_item_when_the_factory_records_straight_into_erp(page, fake):
+    """直连 ERP 的厂：整理页转出来的那一份不是定稿，右键既没有「录进 ERP…」也没有「录入 ERP…」（2026-11-20）。"""
     from PySide6.QtWidgets import QMenu
 
     menu = QMenu()
     menu.anchor_row = _row()
     page._product_menu_extra(menu, [menu.anchor_row])                         # noqa: SLF001
-    act = next(a for a in menu.actions() if a.text() == "录进 ERP…")
-    assert act.isEnabled() and not any(a.text() == "录入 ERP…" for a in menu.actions())
+    texts = [a.text() for a in menu.actions()]
+    assert "对照" in texts and "录进 ERP…" not in texts and "录入 ERP…" not in texts
+    page._erp_entry_for(_row())                                               # noqa: SLF001 - 代码硬调也不存
+    from bll.widgets import erp_text
+
+    assert page._hint.text() == erp_text.NOT_FINAL_ENTRY                     # noqa: SLF001
+    assert fake.calls == []
 
 
-def test_push_needs_a_current_order_and_a_saved_erp_account(page, fake, monkeypatch):
+def test_push_needs_a_current_order_and_a_saved_erp_account(fake, monkeypatch):
     from bll.erp_api import account
 
-    page.context_provider = lambda: {}
-    page._erp_push_for(_row())                                                # noqa: SLF001
-    assert page._hint.text() == "没有当前单，没有录进 ERP。"                  # noqa: SLF001
-    page.context_provider = lambda: {"order_id": _order()}
+    flow, said = _flow()
+    flow.start(None, _draft())
+    assert said[-1] == "没有当前单，没有录进 ERP。"
+    oid = _order()
     monkeypatch.setattr(account, "saved", lambda host, account=None: "")
-    page._erp_push_for(_row())                                                # noqa: SLF001
-    assert page._hint.text() == "这台电脑上还没有存 ERP 账号，没有录进 ERP。"  # noqa: SLF001
+    flow.start(oid, _draft(), final_id=_final(oid))
+    assert said[-1] == "这台电脑上还没有存 ERP 账号，没有录进 ERP。"
     assert fake.calls == []                                                   # 一个请求都没发
 
 
-def test_push_shows_the_plan_lets_the_person_pick_and_then_enters_and_approves(page, fake):
+def test_push_is_refused_without_a_final_contract_of_this_order(fake):
+    """只录这一单「已制合同」里的合同：已制合同里一份都没有 / 交来的不是其中一份，读 ERP 之前就停（2026-11-20）。"""
+    from bll.widgets import erp_text
+
+    flow, said = _flow()
     oid = _order()
-    page.context_provider = lambda: {"order_id": oid}
-    page._erp_push_for(_row())                                                # noqa: SLF001
-    dlg = page.erp_flow().last_dialog
+    flow.start(oid, _draft())                                                 # 没有已制合同
+    assert said[-1] == erp_text.NO_FINAL and flow.last_dialog is None
+    other = _order()
+    stranger = _final(other, "别家的合同.xlsx")
+    _final(oid)
+    flow.start(oid, _draft(), final_id=stranger)                             # 别的单的已制合同
+    assert said[-1] == erp_text.NOT_FINAL and flow.last_dialog is None
+    conn = db.connect()
+    try:
+        from tests.inbox_builders import add_file
+
+        plain = add_file(conn, oid, "转出来的合同.xlsx", doc_kind="converted")
+    finally:
+        conn.close()
+    flow.start(oid, _draft(), final_id=plain)                                 # 这一单的转格式产物
+    assert said[-1] == erp_text.NOT_FINAL and flow.last_dialog is None
+    assert fake.calls == []
+
+
+def test_a_contract_moved_out_while_the_window_is_open_is_not_recorded(fake):
+    """窗开着的时候那份合同被移出了已制合同：点「录进 ERP」时再核一遍，不录、待录入单也不存。"""
+    from bll.widgets import erp_text
+
+    flow, said = _flow()
+    oid = _order()
+    fid = _final(oid)
+    flow.start(oid, _draft(dict(DATA, items=[DATA["items"][0]])), final_id=fid)
+    plan = flow.last_dialog.plan()
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE files SET doc_kind = '' WHERE id = ?", (fid,))  # 人在资源页右键「移出已制合同」
+        conn.commit()
+    finally:
+        conn.close()
+    flow.go(plan)
+    assert said[-1] == erp_text.NO_FINAL                                      # 它是唯一一份：已制合同里空了
+    assert fake.orders == {}
+    conn = db.connect()
+    try:
+        assert erp_entry.load(conn, oid) == {}
+    finally:
+        conn.close()
+
+
+def test_push_shows_the_plan_lets_the_person_pick_and_then_enters_and_approves(fake):
+    flow, said = _flow()
+    oid = _order()
+    flow.start(oid, _draft(), final_id=_final(oid))
+    dlg = flow.last_dialog
     assert dlg is not None and dlg.findChild(type(dlg._customer), "erpPushCustomer").currentText() == "嘉林建设集团有限公司"
     plan = dlg.plan()
     assert plan.lines[1]["item"] is None                                      # 「8mm超白钢化（新）」ERP 里没有这个名字
@@ -119,9 +209,9 @@ def test_push_shows_the_plan_lets_the_person_pick_and_then_enters_and_approves(p
     dlg._fill()
     assert dlg._contract.currentText().startswith("S2611010003")
     assert dlg.try_accept()
-    page.erp_flow().go(dlg.plan())
-    said = page._hint.text()                                                  # noqa: SLF001
-    assert said.startswith("已录进 ERP：JX") and "挂上销售合同 S2611010003" in said and "已审到第 2 级" in said
+    flow.go(dlg.plan())
+    text = said[-1]
+    assert text.startswith("已录进 ERP：JX") and "挂上销售合同 S2611010003" in text and "已审到第 2 级" in text
     conn = db.connect()
     try:
         entry = erp_entry.load(conn, oid)
@@ -132,22 +222,21 @@ def test_push_shows_the_plan_lets_the_person_pick_and_then_enters_and_approves(p
     assert head["Placed"] == "2" and head["TransNo"] == "S2611010003" and head["BizOpName"] == "翟某"
 
 
-def test_approval_warnings_are_asked_before_approving_anyway(page, fake):
+def test_approval_warnings_are_asked_before_approving_anyway(fake):
     fake.accounts_warning = "账款余额不足！</br>是否继续审核！"
+    flow, said = _flow()
     oid = _order()
-    page.context_provider = lambda: {"order_id": oid}
-    data = dict(DATA, items=[DATA["items"][0]])
-    page._erp_push_for({"src_path": "x.xlsx", "erp": {"layout": "contract", "data": data, "values": {}}})  # noqa: SLF001
-    plan = page.erp_flow().last_dialog.plan()
+    flow.start(oid, _draft(dict(DATA, items=[DATA["items"][0]]), salesman=""), final_id=_final(oid))
+    plan = flow.last_dialog.plan()
     assert plan.problems() == []
-    page.erp_flow().go(plan)
-    assert "没有审核：账款余额不足！" in page._hint.text()                     # noqa: SLF001
+    flow.go(plan)
+    assert "没有审核：账款余额不足！" in said[-1]
     from PySide6.QtWidgets import QLabel
 
-    body = page.erp_flow().last_approve.findChild(QLabel, "confirmBody").text()
+    body = flow.last_approve.findChild(QLabel, "confirmBody").text()
     assert body.startswith("照样审核 JX") and "账款余额不足！" in body
-    page.erp_flow().approve_go()                                              # 人点了「照样审核」
-    assert page._hint.text().endswith("已审到第 2 级。")                       # noqa: SLF001
+    flow.approve_go()                                                         # 人点了「照样审核」
+    assert said[-1].endswith("已审到第 2 级。")
 
 
 def test_a_second_save_keeps_the_erp_number_already_taken(fake):
@@ -250,11 +339,12 @@ def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path
     path = _final_contract(tmp_path)
     monkeypatch.setattr(blobs, "materialize", lambda conn, row, **k: (str(path), ""))
     oid = _order()
+    fid = _final(oid)
     page = OrdersActivity()
     try:
         page._exec_dialogs = False                                            # noqa: SLF001
         monkeypatch.setattr(page, "current_order_id", lambda: oid)
-        rows = [{"id": 7, "file_name": "已制合同.xlsx", "src_path": str(path)}]
+        rows = [{"id": fid, "file_name": "已制合同.xlsx", "src_path": str(path)}]
         menu = QMenu()
         page._final_menu_extra(menu, rows)                                    # noqa: SLF001
         act = next(a for a in menu.actions() if a.text() == "录进 ERP…")
@@ -270,7 +360,8 @@ def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path
 
 # ---------------------------------------------------------------- 审单详情「合同草稿」那一行
 
-def test_the_inbox_draft_row_offers_push_only_when_the_page_says_so():
+def test_the_inbox_draft_row_has_no_erp_button():
+    """草稿是收件齐了程序先转的、没人核过：那一行只有「打开」「存进本单」，不录 ERP（2026-11-20）。"""
     from PySide6.QtWidgets import QApplication, QPushButton
 
     QApplication.instance() or QApplication([])
@@ -278,59 +369,33 @@ def test_the_inbox_draft_row_offers_push_only_when_the_page_says_so():
 
     panel = InboxPanel()
     try:
-        got = []
-        panel.draft_erp_requested.connect(got.append)
         f = {"name": "合同草稿_JX.xlsx", "path": r"D:\x\合同草稿_JX.xlsx"}
-        assert panel._draft_file_row(f).findChild(QPushButton, "inboxDraftErp") is None   # noqa: SLF001
-        panel.set_erp_push(True)
         row = panel._draft_file_row(f)                                                    # noqa: SLF001
-        btn = row.findChild(QPushButton, "inboxDraftErp")
-        assert btn is not None and btn.text() == "录进 ERP"
-        btn.click()
-        assert got == [f["path"]]
-        assert panel._draft_file_row(f, can_save=False).findChild(QPushButton, "inboxDraftErp") is None  # noqa: SLF001
+        assert [b.text() for b in row.findChildren(QPushButton)] == ["打开", "存进本单"]
+        assert not hasattr(panel, "draft_erp_requested") and not hasattr(panel, "set_erp_push")
     finally:
         panel.deleteLater()
 
 
-def test_pushing_a_contract_draft_reads_it_like_a_finished_contract(fake, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    from activity.orders_activity import OrdersActivity
-
-    path = _final_contract(tmp_path)
-    oid = _order()
-    page = OrdersActivity()
-    try:
-        page._exec_dialogs = False                                            # noqa: SLF001
-        monkeypatch.setattr(page, "_current_inbox_oid", lambda: oid)
-        monkeypatch.setattr(page, "_draft_state", lambda o: {"stale": True})
-        assert page._draft_erp(str(path)) == "这一单的原件变了，这份草稿没有录进 ERP。"   # noqa: SLF001
-        monkeypatch.setattr(page, "_draft_state", lambda o: {"stale": False})
-        page._draft_erp(str(path))                                            # noqa: SLF001
-        plan = page.erp_flow().last_dialog.plan()
-        assert plan.customer["CTNo"] == "01169" and plan.draft["source_file"] == path.name
-    finally:
-        page.close()
-        page.deleteLater()
-
-
 # ---------------------------------------------------------------- 明言AI「录进 ERP」
 
-def test_the_ai_action_opens_the_push_window_for_that_order(fake, tmp_path):
+def test_the_ai_action_opens_the_push_window_for_that_order(fake, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
     from activity import ui_actions
     from activity.orders_activity import OrdersActivity
     from bll.ai import tool_names, tools
+    from bll.store import blobs
+    from bll.widgets import erp_text
 
     assert ui_actions.resolve("erp_push", {"order_id": "x"})[2]                    # 编号不是数：照实说
     page_key, params, problem = ui_actions.resolve("erp_push", {"order_id": 5, "file_id": 9})
     assert (page_key, params, problem) == ("orders", {"order_id": 5, "focus": "erp_push", "file_id": 9}, "")
     spec = tools.TOOLS["erp_push"]
     assert spec.surface == "ui" and spec.readonly and tool_names.TOOL_NAME_ZH["erp_push"] == "录进 ERP"
+    path = _final_contract(tmp_path)
+    monkeypatch.setattr(blobs, "materialize", lambda conn, row, **k: (str(path), ""))
     oid = _order()
     conn = db.connect()
     try:
@@ -341,9 +406,15 @@ def test_the_ai_action_opens_the_push_window_for_that_order(fake, tmp_path):
     try:
         page._exec_dialogs = False                                                # noqa: SLF001
         said = page.apply_params({"order_id": oid, "focus": "erp_push"})
-        assert "正在读 ERP" in said and "待录入单" in said
+        assert erp_text.NO_FINAL.rstrip("。") in said, "存着的待录入单不算，已制合同里没有就不录"
+        assert getattr(page, "_erp_flow", None) is None or page.erp_flow().last_dialog is None
+        fid = _final(oid)
+        said = page.apply_params({"order_id": oid, "focus": "erp_push", "file_id": fid + 99})
+        assert erp_text.NOT_FINAL.rstrip("。") in said, "点名的不是这一单的已制合同"
+        said = page.apply_params({"order_id": oid, "focus": "erp_push"})
+        assert "正在读 ERP" in said and "已制合同" in said
         plan = page.erp_flow().last_dialog.plan()
-        assert plan.customer["CTNo"] == "01169" and len(plan.lines) == 2
+        assert plan.customer["CTNo"] == "01169" and plan.lines[0]["glass_no"] == "A-1"
     finally:
         page.close()
         page.deleteLater()

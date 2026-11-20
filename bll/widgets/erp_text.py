@@ -1,7 +1,7 @@
 """「录进 ERP」那一窗与设置页「ERP 账号」上的字（2026-11-18，`bll/erp_api`；纯 bll、零 Qt）。
 
-字只在这一份：窗是 `ui/widgets/erp_push_dialog.py`，入口在整理页「转出来的文件」右键（`activity/format_activity.py`）
-与设置页「账号」那一组（`activity/settings_activity.py`）。铁律 12：窗上只有名字、数据（ERP 那边的产品 / 客户 / 合同、
+字只在这一份：窗是 `ui/widgets/erp_push_dialog.py`，入口在资源页文件夹「已制合同」（右键、文件夹那一行的「录进 ERP」，
+`activity/orders_activity.py`；2026-11-20 起只录已制合同里的合同）与设置页「账号」那一组（`activity/settings_activity.py`）。铁律 12：窗上只有名字、数据（ERP 那边的产品 / 客户 / 合同、
 合同上的值、「未对上」这种状态）和点完之后的一句结果；不写怎么用。网页版还没有直连 ERP（ERP 口令只存在本人电脑上）。
 """
 
@@ -64,24 +64,21 @@ ACCOUNT_ROW = "ERP 账号"
 
 
 #: 资源页文件夹那一行的「录进 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」）：
-#: 这一单能录的几份、几份时问录哪一份那一扇、录不了时那一句（只说原因，铁律 12）
+#: 这一单能录的几份、几份时问录哪一份那一扇、录不了时那一句（只说原因，铁律 12）。
+#: 2026-11-20 起只录「已制合同」里的合同（用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」，
+#: 判据 `bll/erp_entry.final_problem`）：待录入单、合同草稿、整理页转出来的那一份都不再直接录
 PICK_TITLE = "录哪一份"
 NOT_PICKED = "没有录进 ERP。"
 NO_ERP_URL = "本厂资料里没有 ERP 地址，没有录进 ERP。"
 FILES_NOT_READ = "这一单的文件还没读出来，没有录进 ERP。"
-NOTHING_TO_PUSH = "这一单没有已制合同、待录入单或合同草稿，没有录进 ERP。"
+NO_FINAL = "这一单的「已制合同」里还没有合同，没有录进 ERP。"
+NOT_FINAL = "这份文件不在这一单的「已制合同」里，没有录进 ERP。"
+#: 直连 ERP 的厂（本厂资料有 ERP 地址）在整理页 / 网页版存待录入单：只认已制合同，转出来的那一份不存
+NOT_FINAL_ENTRY = "这一份不在这一单的「已制合同」里，没有存待录入单。"
 
 
 def final_label(name: str) -> str:
     return f"已制合同：{name or NOT_GIVEN}"
-
-
-def saved_label(source_file: str) -> str:
-    return f"待录入单：{source_file or NOT_GIVEN}"
-
-
-def draft_label(name: str) -> str:
-    return f"合同草稿：{name or NOT_GIVEN}"
 
 
 def already_pushed(order_no: str) -> str:

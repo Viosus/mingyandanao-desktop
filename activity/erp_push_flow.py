@@ -1,12 +1,17 @@
-"""「录进 ERP」那一串在界面上的走法（2026-11-18，`bll/erp_api`；代码地图 31 号）：整理页「转出来的文件」右键、
-资源页「已制合同」右键共用这一份——两处只管把手上那份单据收成待录入单（`draft`），交给 `ErpPushFlow.start`。
+"""「录进 ERP」那一串在界面上的走法（2026-11-18，`bll/erp_api`；代码地图 31 号）：资源页「已制合同」右键、文件夹那一行的
+「录进 ERP」、明言AI 共用这一份——入口只管把这一单「已制合同」里那份合同读成待录入单（`draft`），连同它的文件编号交给
+`ErpPushFlow.start`。
+
+**只录已制合同里的合同**（2026-11-20 用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」）：`final_id` 不是这一单
+已制合同里的一份就不录（`bll/erp_entry.final_problem`）——读 ERP 之前问一次、真录之前再问一次（窗开着的时候合同可能被移出去了）。
+整理页转出来的那一份、审单详情里的合同草稿、存着的待录入单都不再直接录。
 
 一步一步：
-1. `start(order_id, draft)`：没有当前单、本厂资料没 ERP 地址、这台电脑没存 ERP 账号都不起，说原因；否则后台开 ERP 会话、
-   `order_push.make_plan`（读产品 / 客户 / 项目 / 销售合同、逐格对上）；
+1. `start(order_id, draft, final_id=)`：没有当前单、本厂资料没 ERP 地址、这台电脑没存 ERP 账号都不起，说原因；后台先核
+   已制合同、这一单录过没有、有没有订单号，再开 ERP 会话、`order_push.make_plan`（读产品 / 客户 / 项目 / 销售合同、逐格对上）；
 2. `_open`：弹 `ui/widgets/erp_push_dialog.ErpPushDialog` 给人看、挑；取消 = 什么都不写；
-3. `go(plan)`：点了「录进 ERP」——存待录入单（录到一半记下的 ERP 单号照留）→ 后台 `push_for_order`（要新建的销售合同先建好审好、
-   订单、明细、挂合同、回读、写回 JX、审到「审核到」那一级）→ 一句结果；
+3. `go(plan)`：点了「录进 ERP」——再核一遍已制合同 → 存待录入单（录到一半记下的 ERP 单号照留）→ 后台 `push_for_order`
+   （要新建的销售合同先建好审好、订单、明细、挂合同、回读、写回 JX、审到「审核到」那一级）→ 一句结果；
 4. 审核前 ERP 提醒了几句：`_ask_approve` 问「照样审核 JX…？」，点了 `approve_go` 才审。
 
 后台活一律 `upload_tasks.run_task`（测试里 `SYNC` 同步跑）；页面上 `_exec_dialogs` 为 False（离屏）时窗建好不 exec，
@@ -30,7 +35,8 @@ class ErpPushFlow:
         self._approve_args = None
 
     # ---- 1 ----
-    def start(self, order_id, draft: dict) -> None:
+    def start(self, order_id, draft: dict, *, final_id=None) -> None:
+        """`final_id`：读出这份待录入单的那份已制合同的文件编号（不是这一单已制合同里的一份就不录）。"""
         from urllib.parse import urlsplit
 
         from bll.erp_api import account as erp_account
@@ -55,18 +61,21 @@ class ErpPushFlow:
 
         def job(conn, _report):
             # 这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）：读 ERP 之前就停，
-            # 不让人挑完一整窗才在存待录入单那一步被拦下（2026-11-19；`erp_entry.save` 那道闸照旧在）
-            if conn is not None:
-                from bll import erp_entry
-                from bll.store.order_ops import order_no_of
-                from bll.widgets import erp_text
+            # 不让人挑完一整窗才在存待录入单那一步被拦下（2026-11-19；`erp_entry.save` 那道闸照旧在）；
+            # 要录的那一份不是这一单「已制合同」里的也停（2026-11-20）
+            from bll import erp_entry
+            from bll.store.order_ops import order_no_of
+            from bll.widgets import erp_text
 
-                saved = erp_entry.load(conn, order_id) or {}
-                if saved.get("status") == "done":
-                    return None, erp_text.already_pushed(str(saved.get("order_no") or "")), False
-                has_no = order_no_of(conn, order_id)
-                if has_no:
-                    return None, erp_text.has_order_no(has_no), False
+            saved = erp_entry.load(conn, order_id) or {}
+            if saved.get("status") == "done":
+                return None, erp_text.already_pushed(str(saved.get("order_no") or "")), False
+            has_no = order_no_of(conn, order_id)
+            if has_no:
+                return None, erp_text.has_order_no(has_no), False
+            problem = erp_entry.final_problem(conn, order_id, final_id)
+            if problem:
+                return None, problem, False
             try:
                 session = erp_session.open_session()
             except erp_session.ErpError as exc:
@@ -83,7 +92,7 @@ class ErpPushFlow:
                 self.say(said or "没有读到 ERP。")
                 return
             self.say("")
-            self._open(order_id, draft, *payload)
+            self._open(order_id, draft, *payload, final_id=final_id)
 
         upload_tasks.run_task(self.page, job, label="正在读 ERP", on_done=done, transfer=False, ask_on_quit=False)
 
@@ -96,12 +105,12 @@ class ErpPushFlow:
         except OSError:
             return None
 
-    def _open(self, order_id, draft, session, plan) -> None:
+    def _open(self, order_id, draft, session, plan, *, final_id=None) -> None:
         from ui.widgets.erp_push_dialog import ErpPushDialog
 
         dlg = ErpPushDialog(plan, session=session, conn_factory=self._conn, parent=self.page.dialog_parent())
         self.last_dialog = dlg
-        self._pending = (order_id, draft, session)
+        self._pending = (order_id, draft, session, final_id)
         if not getattr(self.page, "_exec_dialogs", True):     # 离屏：窗建好留给用例，用例自己调 `go`
             return
         if int(dlg.exec()) != 1:
@@ -120,13 +129,19 @@ class ErpPushFlow:
         pending, self._pending = self._pending, None
         if not pending:
             return
-        order_id, draft, session = pending
+        order_id, draft, session, final_id = pending
         conn = self._conn()
         if conn is None:
             session.close()
             self.say("没有录进 ERP：打不开数据库。")
             return
         try:
+            # 窗开着的时候那份合同可能被移出了已制合同（别的电脑上、或人在资源页右键「移出」）：录之前再核一遍
+            problem = erp_entry.final_problem(conn, order_id, final_id)
+            if problem:
+                session.close()
+                self.say(problem)
+                return
             erp_entry.save(conn, order_id, draft)
         except (ValueError, OSError) as exc:
             session.close()

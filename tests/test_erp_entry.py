@@ -100,6 +100,28 @@ def test_save_lists_and_replaces_one_entry_per_order():
         erp_entry.save(conn, None, draft)
 
 
+def test_only_a_final_contract_of_this_order_may_be_recorded():
+    """2026-11-20 用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」——判据只此一处（`final_problem`）。"""
+    from bll.widgets import erp_text
+    from tests.inbox_builders import add_file
+
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="甲", project_name="一号楼")
+    other, _ = order_ops.create_order(conn, customer="乙", project_name="二号楼")
+    assert erp_entry.final_problem(conn, None, 1) == "没有当前单，没有录进 ERP。"
+    assert erp_entry.final_problem(conn, oid, None) == erp_text.NO_FINAL
+    converted = add_file(conn, oid, "转出来的合同.xlsx", doc_kind="converted")
+    assert erp_entry.final_problem(conn, oid, converted) == erp_text.NO_FINAL, "转格式产物不算已制合同"
+    first = add_file(conn, oid, "第一版.xlsx", doc_kind="contract_final")
+    second = add_file(conn, oid, "改过的.xlsx", doc_kind="contract_final")
+    stranger = add_file(conn, other, "乙的合同.xlsx", doc_kind="contract_final")
+    assert erp_entry.final_contract_ids(conn, oid) == [second, first]
+    assert erp_entry.final_problem(conn, oid, first) == "" and erp_entry.final_problem(conn, oid, str(second)) == ""
+    for bad in (None, "", True, "x", converted, stranger):
+        assert erp_entry.final_problem(conn, oid, bad) == erp_text.NOT_FINAL, bad
+    conn.close()
+
+
 def test_plugin_side_reads_the_same_keys():
     """插件的 `lib/erp_entries.js` 与这里要逐字同一个 form_key（两边各写一份，钉死）。"""
     js = Path(r"D:\ERP拓展\erp-assistant-cloud-server\lib\erp_entries.js")

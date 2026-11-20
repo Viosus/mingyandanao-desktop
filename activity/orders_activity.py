@@ -1186,49 +1186,37 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return flow
 
     def erp_push_order(self, oid: int, file_id=None) -> str:
-        """明言AI「录进 ERP」（2026-11-18）：点名了一份文件就录它；没点名用这一单存着的待录入单；
-        都没有用它唯一的一份已制合同。读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。"""
+        """明言AI「录进 ERP」（2026-11-18）：只录这一单「已制合同」里的合同（2026-11-20）——点名了一份就录它（不是已制合同里的
+        不录），没点名用唯一的那一份，几份分不开、一份都没有照实说。读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。
+        返回一句回给模型的话。"""
+        from bll.widgets import erp_text
+
         if not self._erp_push_usable():
             return "没有录进 ERP：本厂资料里没有 ERP 地址，或这个岗位用不了录入 ERP"
+        finals = [r for r in self._final_files if _as_id(r.get("id")) is not None]
         if file_id not in (None, "") and not isinstance(file_id, bool):
             try:
                 fid = int(file_id)
             except (TypeError, ValueError):
                 return f"没有录进 ERP：文件编号「{file_id}」不是一个数"
-            row = next((r for r in list(self._final_files) + list(self._files) if _as_id(r.get("id")) == fid),
-                       {"id": fid, "file_name": f"#{fid}"})
+            row = next((r for r in finals if _as_id(r.get("id")) == fid), None)
+            if row is None:
+                return (erp_text.NOT_FINAL if finals else erp_text.NO_FINAL).rstrip("。")
             said = self._erp_push_final([row])
             return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录"
-        from bll import erp_entry
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            return f"没有录进 ERP：{errtext.said(exc)}"
-        try:
-            saved = erp_entry.load(conn, oid)
-        finally:
-            conn.close()
-        if saved and saved.get("status") == "done":
-            return f"这一单已经录进 ERP 了（{saved.get('order_no') or ''}），没有再录"
-        if saved and saved.get("items"):
-            self.erp_flow().start(oid, saved)
-            return "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是这一单存着的待录入单）"
-        finals = [r for r in self._final_files if _as_id(r.get("id")) is not None]
         if len(finals) == 1:
             said = self._erp_push_final(finals)
             return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是这一单的已制合同）"
         if finals:
             ids = "、".join(f"#{r.get('id')}" for r in finals)
             return f"没有录进 ERP：这一单有 {len(finals)} 份已制合同（{ids}），没点名录哪一份"
-        return "没有录进 ERP：这一单没有待录入单，也没有已制合同"
+        return erp_text.NO_FINAL.rstrip("。")
 
     def push_folder_to_erp(self) -> str:
-        """文件夹那一行的「录进 ERP」（2026-11-19）：这一单手上能录的有哪几份——已制合同（每一份）、存着的待录入单
-        （整理页转出来的那一份）、审单详情里转好的合同草稿（原件没变的）；只有一份就录它，几份就先问录哪一份。
-        这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）的不录，免得 ERP 里出两张。
-        读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。"""
+        """文件夹那一行的「录进 ERP」（2026-11-19）：只录这一单「已制合同」里的合同（2026-11-20 用户：「改成已制合同里面
+        放了最终合同以后才能录入erp就行了」；存着的待录入单、审单详情里的合同草稿不再算）——只有一份就录它，几份就先问
+        录哪一份，一份都没有说一句。这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）的不录，
+        免得 ERP 里出两张。读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。"""
         from bll.widgets import erp_text
 
         if not self._erp_push_usable():
@@ -1268,20 +1256,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = erp_text.FILES_NOT_READ
             self._hint.setText(said)
             return said
-        # 能录的几份：(键, 给人看的名字, 怎么录)
+        # 能录的几份：这一单「已制合同」里的每一份 (给人看的名字, 怎么录)
         sources: list = []
         for lib in self._library_rows(self._final_files):
             sources.append((erp_text.final_label(str(lib.get("name") or "")),
                             lambda r=lib: self._erp_push_final([r])))
-        if saved.get("items"):
-            sources.append((erp_text.saved_label(str(saved.get("source_file") or "")),
-                            lambda d=saved: self.erp_flow().start(oid, d)))
-        draft_path = self._ready_draft_path(oid)
-        if draft_path:
-            sources.append((erp_text.draft_label(Path(draft_path).name),
-                            lambda p=draft_path: self._push_draft_file(oid, p)))
         if not sources:
-            said = erp_text.NOTHING_TO_PUSH
+            said = erp_text.NO_FINAL
             self._hint.setText(said)
             return said
         if len(sources) == 1:
@@ -1294,30 +1275,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 return said
         said = sources[pick][1]()
         return said if isinstance(said, str) and said else self._hint.text()
-
-    def _ready_draft_path(self, oid: int) -> str:
-        """这一单在审单详情里转好的合同草稿（原件没变、文件还在）；没有回空串。岗位用不了审单详情时不算。"""
-        if self._feat.off("orders.inbox"):
-            return ""
-        st = self._draft_state(oid) or {}
-        if st.get("stale") or str(st.get("status") or "") != "ready":
-            return ""
-        for f in st.get("files") or ():
-            path = str((f or {}).get("path") or "")
-            if path and Path(path).is_file():
-                return path
-        return ""
-
-    def _push_draft_file(self, oid: int, path: str) -> str:
-        """合同草稿读成待录入单（同审单详情草稿那一行「录进 ERP」，`from_contract`），交给 `erp_flow()`。"""
-        from bll.erp_api.from_contract import draft_from_file
-
-        draft, why = draft_from_file(path, Path(path).name)
-        if draft is None:
-            self._hint.setText(why)
-            return why
-        self.erp_flow().start(oid, draft)
-        return self._hint.text()
 
     def _ask_erp_source(self, labels: list[str]) -> int | None:
         """几份都能录：问录哪一份。返回第几份；取消 / 离屏（`_exec_dialogs=False`）回 None。"""
@@ -1345,6 +1302,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText("没有当前单，没有录进 ERP。")
             return self._hint.text()
         name = str(lib[0].get("name") or "")
+        fid = lib[0]["id"]
 
         def prepare(path: str):
             from bll.erp_api.from_contract import draft_from_file
@@ -1355,7 +1313,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             draft, why = extra if isinstance(extra, tuple) else (None, "这份合同读不出来。")
             if draft is None:
                 return why
-            self.erp_flow().start(oid, draft)
+            self.erp_flow().start(oid, draft, final_id=fid)     # 不是这一单已制合同里的一份，那一串照实说、不录
             return ""
 
         return fetch_then(self, {"id": lib[0]["id"]}, ready, say=self._hint.setText, name=name, prepare=prepare)
@@ -1622,7 +1580,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.draft_open_requested.connect(self._draft_open)
         panel.draft_save_requested.connect(self._draft_save)
         panel.draft_redo_requested.connect(self._draft_redo)
-        panel.draft_erp_requested.connect(self._draft_erp)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.status_changed.connect(self._on_order_status_changed)
@@ -3891,7 +3848,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.auth import limits
 
         panel.set_rules_enabled(self._inbox_rules_on(), visible=limits.can_view_rules())
-        panel.set_erp_push(self._erp_push_usable())
         panel.show_draft(self._draft_state(oid))
 
     @staticmethod
@@ -4148,29 +4104,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _on_draft_changed(self, oid: int) -> None:
         if oid == self._current_inbox_oid():
-            self._inbox_panel.set_erp_push(self._erp_push_usable())
             self._inbox_panel.show_draft(self._draft_state(oid))
-
-    def _draft_erp(self, path: str) -> str:
-        """草稿那一行「录进 ERP」（2026-11-18）：那一份合同草稿读成待录入单（同「已制合同」那一条，`from_contract`），
-        交给 `erp_flow()`。原件变了的草稿不录（同「存进本单」）。"""
-        oid = self._current_inbox_oid()
-        if oid is None or not path or not Path(path).is_file():
-            said = "这份草稿已经不在了。"
-            self._hint.setText(said)
-            return said
-        if (self._draft_state(oid) or {}).get("stale"):
-            said = "这一单的原件变了，这份草稿没有录进 ERP。"
-            self._hint.setText(said)
-            return said
-        from bll.erp_api.from_contract import draft_from_file
-
-        draft, why = draft_from_file(path, Path(path).name)
-        if draft is None:
-            self._hint.setText(why)
-            return why
-        self.erp_flow().start(oid, draft)
-        return self._hint.text()
 
     def _draft_state(self, oid: int):
         """草稿那一行要摆的（`DraftBoard.state`），带上这一单文件夹里此刻的原件编号判「原件变了」。
@@ -4201,7 +4135,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             return ""
         self._drafts.redo(oid)
-        self._inbox_panel.set_erp_push(self._erp_push_usable())
         self._inbox_panel.show_draft(self._draft_state(oid))
         return ""
 

@@ -139,9 +139,10 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
         "queue_menu": [{"key": k, "label": label} for k, label in ft.QUEUE_MENU],
-        # 「录入 ERP」那一项：岗位用不了（`format.erp_entry`）就不摆
+        # 「录入 ERP」那一项：岗位用不了（`format.erp_entry`）、本厂资料有 ERP 地址（程序直连 ERP 录的厂，2026-11-20 起
+        # 只录这一单「已制合同」里的合同，在电脑版资源页录）就不摆
         "product_menu": [{"key": k, "label": label} for k, label in ft.PRODUCT_MENU
-                         if k != "erp" or fx.allowed("format.erp_entry", ident)],
+                         if k != "erp" or (fx.allowed("format.erp_entry", ident) and not _erp_direct())],
         "drawings_pdf_choices": [{"value": v, "label": label} for v, label in ft.DRAWINGS_PDF_CHOICES],
         "rules_window": {"columns": list(rules_window.SCOPE_COLUMNS),
                          "tabs": [{"key": k, "label": label} for k, label in rules_window.OWNER_TABS]},
@@ -1433,12 +1434,26 @@ class ErpBody(BaseModel):
     confirm: bool = False
 
 
+def _erp_direct() -> bool:
+    """本厂资料有 ERP 地址（程序直连 ERP 录的厂）：整理页不存待录入单（2026-11-20：只录「已制合同」里的合同）。"""
+    from bll.erp_web import configured_url
+
+    try:
+        return bool(configured_url())
+    except Exception:  # noqa: BLE001 - 本厂资料读不出：照老的「录入 ERP」
+        return False
+
+
 @router.post("/format/products/{pid}/erp", dependencies=[Depends(require_feature("format.erp_entry"))])
 def product_erp(pid: str, body: ErpBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「录入 ERP…」：先把那几格原值回显（铁律 2），点了「存为待录入单」才存（`bll/erp_entry`）。"""
+    """「录入 ERP…」：先把那几格原值回显（铁律 2），点了「存为待录入单」才存（`bll/erp_entry`）。
+    本厂资料有 ERP 地址的厂不存（只录「已制合同」里的合同，2026-11-20）。"""
     from bll import erp_entry, errtext
+    from bll.widgets import erp_text
     from bll.widgets import format_text as ft
 
+    if _erp_direct():
+        return {"said": erp_text.NOT_FINAL_ENTRY}
     sess = session_of(request.app.state.brain, user)
     prod = sess.product(pid)
     erp = (prod.erp if prod is not None else None) or {}

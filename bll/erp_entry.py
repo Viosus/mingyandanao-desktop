@@ -201,6 +201,36 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "") ->
     return did, said
 
 
+def final_contract_ids(conn: sqlite3.Connection, order_id) -> list[int]:
+    """这一单「已制合同」里放着的那几份的文件编号（新的在前；同 `customer_overview.final_contract_rows` 那条判据：
+    挂在这一单上、单据类型是已制合同）。"""
+    if order_id is None:
+        return []
+    from bll.store.customer_overview import FINAL_CONTRACT_KIND
+
+    rows = conn.execute("SELECT id FROM files WHERE order_id = ? AND doc_kind = ? ORDER BY id DESC",
+                        (int(order_id), FINAL_CONTRACT_KIND)).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def final_problem(conn: sqlite3.Connection, order_id, file_id) -> str:
+    """录进 ERP 只认这一单「已制合同」里放着的合同（2026-11-20 用户：「改成已制合同里面放了最终合同以后才能录入erp
+    就行了」）：要录的那一份（`file_id`）得是这一单已制合同里的一份。能录回空串，不能回一句（带句号）。
+    `activity/erp_push_flow.py` 读 ERP 之前、真录之前各问一次；资源页、明言AI 那几个入口也只交已制合同来。"""
+    from bll.widgets import erp_text
+
+    if order_id is None:
+        return "没有当前单，没有录进 ERP。"
+    ids = final_contract_ids(conn, order_id)
+    if not ids:
+        return erp_text.NO_FINAL
+    try:
+        fid = int(file_id) if file_id not in (None, "") and not isinstance(file_id, bool) else None
+    except (TypeError, ValueError):
+        fid = None
+    return "" if fid in ids else erp_text.NOT_FINAL
+
+
 def load(conn: sqlite3.Connection, order_id) -> dict:
     """这一单的待录入单（值）；没有回 {}。"""
     if order_id is None:

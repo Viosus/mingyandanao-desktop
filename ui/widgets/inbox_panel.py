@@ -450,7 +450,7 @@ class InboxPanel(QWidget):
     draft_open_requested = Signal(str)       # 那一份草稿的路径
     draft_save_requested = Signal(str)       # 存进本单：那一份草稿的路径
     draft_redo_requested = Signal()          # 重新转
-    draft_erp_requested = Signal(str)        # 录进 ERP（2026-11-18）：那一份草稿的路径
+    # 草稿那一行原先有「录进 ERP」（2026-11-18）；2026-11-20 起只录「已制合同」里的合同，那颗键拿掉了
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -554,8 +554,6 @@ class InboxPanel(QWidget):
         self._draft_rows.setSpacing(T.px(4))
         self._draft_box.hide()
         self._draft_shown = None
-        #: 草稿那一行摆不摆「录进 ERP」：页面说了算（本厂资料有 ERP 地址、岗位用得了，`set_erp_push`）
-        self._erp_push = False
         col.addWidget(self._draft_box)
 
         self._tree = QTreeWidget()
@@ -652,12 +650,6 @@ class InboxPanel(QWidget):
                 self._draft_rows.addWidget(self._draft_file_row(f, can_save=not state.get("stale")))
         self._draft_box.show()
 
-    def set_erp_push(self, on: bool) -> None:
-        """草稿那一行摆不摆「录进 ERP」（2026-11-18）。变了就让下一次 `show_draft` 重摆。"""
-        if bool(on) != self._erp_push:
-            self._erp_push = bool(on)
-            self._draft_shown = None
-
     def _draft_file_row(self, f: dict, *, can_save: bool = True) -> QWidget:
         row = QWidget()
         h = QHBoxLayout(row)
@@ -680,14 +672,6 @@ class InboxPanel(QWidget):
             set_btn_role(save, "primary")
             save.clicked.connect(lambda _=False, p=path: self.draft_save_requested.emit(p))
             h.addWidget(save)
-            if self._erp_push:
-                from bll.widgets import erp_text
-
-                push = QPushButton(erp_text.PUSH_OK)
-                push.setObjectName("inboxDraftErp")
-                set_btn_role(push, "outline")
-                push.clicked.connect(lambda _=False, p=path: self.draft_erp_requested.emit(p))
-                h.addWidget(push)
         return row
 
     # ------------------------------------------------------------ 一句话写规则（2026-10-18）

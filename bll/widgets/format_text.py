@@ -475,20 +475,16 @@ def box_folder_menu(*, can_new: bool) -> tuple[tuple[str, str], ...]:
     return tuple((k, label) for k, label in BOX_FOLDER_MENU if k != "new" or can_new)
 
 
-#: 「转出来的文件」下面那颗「录进 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在右键里）：
-#: 本厂资料有 ERP 地址时程序直连 ERP 录（`bll/erp_api`），没有时是老的「存为待录入单」交给 ERP 助手扩展
-ERP_PUSH_BUTTON = "录进 ERP"
+#: 「转出来的文件」下面那颗「录入 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在右键里）：
+#: 存为待录入单、交给 ERP 助手扩展。**本厂资料有 ERP 地址（程序直连 ERP 录）的厂不摆这颗键、右键也没有**：2026-11-20 起
+#: 只录这一单「已制合同」里的合同（用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」，资源页那边录），
+#: 整理页转出来的那一份不是定稿，不录
 ERP_ENTRY_BUTTON = "录入 ERP"
-#: 「转出来的文件」里一份能录进 ERP 的都没有（不是按合同 / 订单版式填出来的）
-ERP_NOTHING = "「转出来的文件」里没有按合同 / 订单版式填出来的文件，没有录进 ERP。"
-#: 几份都能录、一份都没选中时挑哪一份那一扇；那一扇取消了
-ERP_PICK_TITLE = "录哪一份"
-ERP_NOT_PICKED = "没有录进 ERP。"
-
-
-def erp_button(direct: bool) -> str:
-    """那颗键的名字：程序直连 ERP（本厂资料有 ERP 地址）是「录进 ERP」，否则是「录入 ERP」（存待录入单）。"""
-    return ERP_PUSH_BUTTON if direct else ERP_ENTRY_BUTTON
+#: 「转出来的文件」里一份能存的都没有（不是按合同 / 订单版式填出来的）
+ERP_NOTHING = "「转出来的文件」里没有按合同 / 订单版式填出来的文件，没有存待录入单。"
+#: 几份都能存、一份都没选中时挑哪一份那一扇；那一扇取消了
+ERP_PICK_TITLE = "存哪一份"
+ERP_NOT_PICKED = "没有存待录入单。"
 #: 首页会话框「收入文件夹」（2026-11-04 用户：「在首页上在ai对话框里面多加一个按键“收入文件夹”……点击后会有
 #: “追加进已有”和“新建文件夹”两个功能选项」）：键名与菜单第一项（第二项就是上面的 `TO_FOLDER_NEW`）；
 #: 判据同整理页这一套（`bll/formats/to_folder.put_into_folder`），附件放进去之后照留在框里

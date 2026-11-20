@@ -7,7 +7,8 @@
 第三颗键里。现在：
 - 合同预览那一行最右边一颗写着字的「收起预览 / 展开预览」（`doc_preview_view._fold_btn`）；
 - 资源页文件夹那一行一颗主色「录进 ERP」（`orders_activity.push_folder_to_erp`）、整理页「转出来的文件」下面一颗
-  （`format_activity.push_product_to_erp`）；
+  （`format_activity.push_product_to_erp`）；2026-11-20 起只录这一单「已制合同」里的合同：直连 ERP 的厂整理页那颗不摆，
+  资源页那颗只认已制合同；
 - 整理页「放进云文件夹」点了先弹三项：放进本单 / 放进已有文件夹 / 新建文件夹（`build_box_folder_menu`）。
 离屏、临时库、零联网（ERP 那几条只到「交给 erp_flow」为止，读 ERP 那一段在 test_erp_push_ui_offscreen 里）。
 """
@@ -131,8 +132,26 @@ def test_the_folder_button_says_why_when_nothing_can_be_pushed(orders_page, monk
     page = orders_page
     _erp_on(monkeypatch)
     _enter(page)
-    assert page.push_folder_to_erp() == erp_text.NOTHING_TO_PUSH
-    assert page._hint.text() == erp_text.NOTHING_TO_PUSH                     # noqa: SLF001
+    assert page.push_folder_to_erp() == erp_text.NO_FINAL
+    assert page._hint.text() == erp_text.NO_FINAL                            # noqa: SLF001
+
+
+def test_only_final_contracts_count_as_something_to_push(orders_page, monkeypatch) -> None:
+    """2026-11-20 用户：「改成已制合同里面放了最终合同以后才能录入erp就行了」——存着的待录入单、审单详情里转好的合同草稿
+    都不再算能录的；已制合同里没有就不录。"""
+    from bll import erp_entry
+
+    page = orders_page
+    _erp_on(monkeypatch)
+    conn = db.connect()
+    erp_entry.save(conn, page.oid, {"status": "pending", "layout": "contract", "source_file": "转出来的合同.xlsx",
+                                    "items": [{"glass_no": "A-1"}]})
+    conn.close()
+    _enter(page)
+    monkeypatch.setattr(page, "_draft_state", lambda oid: {"status": "ready", "files": [{"path": __file__}]})
+    monkeypatch.setattr(page.erp_flow(), "start", lambda *a, **k: pytest.fail("不是已制合同不录"))
+    monkeypatch.setattr(page, "_ask_erp_source", lambda labels: pytest.fail("没有能录的，不问"))
+    assert page.push_folder_to_erp() == erp_text.NO_FINAL
 
 
 def test_one_final_contract_is_pushed_straight_away(orders_page, monkeypatch) -> None:
@@ -149,38 +168,32 @@ def test_one_final_contract_is_pushed_straight_away(orders_page, monkeypatch) ->
     assert len(seen) == 1 and seen[0][0]["name"] == "员工合同.xlsx"
 
 
-def test_several_sources_ask_which_one(orders_page, monkeypatch) -> None:
-    from bll import erp_entry
-
+def test_several_final_contracts_ask_which_one(orders_page, monkeypatch) -> None:
     page = orders_page
     _erp_on(monkeypatch)
     conn = db.connect()
-    add_file(conn, page.oid, "员工合同.xlsx", doc_kind="contract_final")
-    erp_entry.save(conn, page.oid, {"status": "pending", "layout": "contract", "source_file": "转出来的合同.xlsx",
-                                    "items": [{"glass_no": "A-1"}]})
+    add_file(conn, page.oid, "第一版合同.xlsx", doc_kind="contract_final")
+    add_file(conn, page.oid, "改过的合同.xlsx", doc_kind="contract_final")
     conn.close()
     _enter(page)
     asked = []
-    started = []
+    pushed = []
     monkeypatch.setattr(page, "_ask_erp_source", lambda labels: asked.append(labels) or 1)
-    monkeypatch.setattr(page.erp_flow(), "start", lambda oid, draft: started.append((oid, draft)))
+    monkeypatch.setattr(page, "_erp_push_final", lambda rows: pushed.append(rows) or "取回来读")
     page.push_folder_to_erp()
-    assert asked == [[erp_text.final_label("员工合同.xlsx"), erp_text.saved_label("转出来的合同.xlsx")]]
-    assert started and started[0][0] == page.oid and started[0][1]["source_file"] == "转出来的合同.xlsx"
+    assert asked == [[erp_text.final_label("改过的合同.xlsx"), erp_text.final_label("第一版合同.xlsx")]]
+    assert pushed and pushed[0][0]["name"] == "第一版合同.xlsx"
 
 
 def test_cancelling_the_choice_records_nothing(orders_page, monkeypatch) -> None:
-    from bll import erp_entry
-
     page = orders_page
     _erp_on(monkeypatch)
     conn = db.connect()
-    add_file(conn, page.oid, "员工合同.xlsx", doc_kind="contract_final")
-    erp_entry.save(conn, page.oid, {"status": "pending", "layout": "contract", "source_file": "x.xlsx",
-                                    "items": [{"glass_no": "A-1"}]})
+    add_file(conn, page.oid, "第一版合同.xlsx", doc_kind="contract_final")
+    add_file(conn, page.oid, "改过的合同.xlsx", doc_kind="contract_final")
     conn.close()
     _enter(page)
-    monkeypatch.setattr(page.erp_flow(), "start", lambda *a: pytest.fail("取消了不录"))
+    monkeypatch.setattr(page.erp_flow(), "start", lambda *a, **k: pytest.fail("取消了不录"))
     monkeypatch.setattr(page, "_erp_push_final", lambda rows: pytest.fail("取消了不录"))
     assert page.push_folder_to_erp() == erp_text.NOT_PICKED                  # 离屏 `_ask_erp_source` 回 None = 取消
 
@@ -200,7 +213,7 @@ def test_an_order_already_in_erp_is_not_pushed_again(orders_page, monkeypatch) -
 
 
 def test_the_shared_flow_stops_before_reading_erp_for_an_order_with_a_number(monkeypatch, tmp_path) -> None:
-    """整理页右键、已制合同右键、明言AI 都走 `ErpPushFlow.start`：有订单号的单读 ERP 之前就停（不让人挑完一整窗才被拦）。"""
+    """已制合同右键、文件夹那一行的键、明言AI 都走 `ErpPushFlow.start`：有订单号的单读 ERP 之前就停（不让人挑完一整窗才被拦）。"""
     from activity.erp_push_flow import ErpPushFlow
     from bll.erp_api import account
     from bll.erp_api import session as erp_session
@@ -333,66 +346,67 @@ def _erp_row(name: str = "合同.xlsx") -> dict:
                                                  "values": {}}}
 
 
-def test_the_format_erp_button_is_there_and_named_by_the_factory_profile(format_page, monkeypatch) -> None:
+def test_the_format_erp_button_shows_only_for_factories_without_direct_erp(format_page, monkeypatch) -> None:
+    """2026-11-20：直连 ERP 的厂只录「已制合同」里的合同（在资源页录），整理页那颗键不摆；没配 ERP 地址的厂照旧
+    「录入 ERP」（存待录入单给 ERP 助手扩展）。"""
     page = format_page
     _erp_on(monkeypatch, True)
     page._sync_erp_btn()                                      # noqa: SLF001
-    assert not page._erp_btn.isHidden() and page._erp_btn.text() == ft.ERP_PUSH_BUTTON   # noqa: SLF001
-    assert page._erp_btn.isEnabled(), "主色键不灰（灰着看不出来），点了说一句"            # noqa: SLF001
+    assert page._erp_btn.isHidden()                           # noqa: SLF001
     _erp_on(monkeypatch, False)
     page._sync_erp_btn()                                      # noqa: SLF001
-    assert page._erp_btn.text() == ft.ERP_ENTRY_BUTTON        # noqa: SLF001
+    assert not page._erp_btn.isHidden() and page._erp_btn.text() == ft.ERP_ENTRY_BUTTON   # noqa: SLF001
+    assert page._erp_btn.isEnabled(), "主色键不灰（灰着看不出来），点了说一句"            # noqa: SLF001
 
 
 def test_the_format_erp_button_hides_for_a_role_without_erp(format_page, monkeypatch) -> None:
     from bll.auth import features
 
+    _erp_on(monkeypatch, False)
     real = features.allowed
     monkeypatch.setattr(features, "allowed", lambda key, *a, **k: False if key == "format.erp_entry" else real(key, *a, **k))
     format_page._sync_erp_btn()                               # noqa: SLF001
     assert format_page._erp_btn.isHidden()                    # noqa: SLF001
 
 
-def test_the_format_erp_button_with_nothing_to_push(format_page, monkeypatch) -> None:
-    _erp_on(monkeypatch)
+def test_the_format_erp_button_with_nothing_to_save(format_page, monkeypatch) -> None:
+    _erp_on(monkeypatch, False)
     assert format_page.push_product_to_erp() == ft.ERP_NOTHING
 
 
-def test_the_format_erp_button_pushes_the_only_contract(format_page, monkeypatch) -> None:
+def test_the_format_page_does_not_push_for_a_direct_erp_factory(format_page, monkeypatch) -> None:
     page = format_page
     _erp_on(monkeypatch)
-    page._product_rows.insert(0, {"src_path": r"D:\x\说明.txt"})         # noqa: SLF001 - 不是按版式填出来的
     page._product_rows.insert(0, _erp_row())                            # noqa: SLF001
-    pushed = []
-    monkeypatch.setattr(page, "_erp_push_for", lambda row: pushed.append(row))
-    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: pytest.fail("只有一份不问"))
-    page.push_product_to_erp()
-    assert len(pushed) == 1 and pushed[0]["src_path"].endswith("合同.xlsx")
+    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: pytest.fail("不录，不问"))
+    assert page.push_product_to_erp() == erp_text.NOT_FINAL_ENTRY
+    assert not hasattr(page, "_erp_push_for") and not hasattr(page, "erp_flow"), "整理页不再直连 ERP 录"
 
 
 def test_the_format_erp_button_without_an_erp_address_saves_a_pending_entry(format_page, monkeypatch) -> None:
     page = format_page
     _erp_on(monkeypatch, False)
+    page._product_rows.insert(0, {"src_path": r"D:\x\说明.txt"})         # noqa: SLF001 - 不是按版式填出来的
     page._product_rows.insert(0, _erp_row())                            # noqa: SLF001
     saved = []
     monkeypatch.setattr(page, "_erp_entry_for", lambda row: saved.append(row))
-    monkeypatch.setattr(page, "_erp_push_for", lambda row: pytest.fail("没有 ERP 地址不直连"))
+    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: pytest.fail("只有一份不问"))
     page.push_product_to_erp()
-    assert len(saved) == 1
+    assert len(saved) == 1 and saved[0]["src_path"].endswith("合同.xlsx")
 
 
-def test_the_format_erp_button_asks_when_several_can_be_pushed(format_page, monkeypatch) -> None:
+def test_the_format_erp_button_asks_when_several_can_be_saved(format_page, monkeypatch) -> None:
     page = format_page
-    _erp_on(monkeypatch)
+    _erp_on(monkeypatch, False)
     page._product_rows.insert(0, _erp_row("旧合同.xlsx"))               # noqa: SLF001
     page._product_rows.insert(0, _erp_row("新合同.xlsx"))               # noqa: SLF001
     asked = []
-    pushed = []
+    saved = []
     monkeypatch.setattr(page, "_ask_erp_row", lambda rows: asked.append(rows) or rows[1])
-    monkeypatch.setattr(page, "_erp_push_for", lambda row: pushed.append(row))
+    monkeypatch.setattr(page, "_erp_entry_for", lambda row: saved.append(row))
     page.push_product_to_erp()
     assert [Path(r["src_path"]).name for r in asked[0]] == ["新合同.xlsx", "旧合同.xlsx"]
-    assert pushed[0]["src_path"].endswith("旧合同.xlsx")
+    assert saved[0]["src_path"].endswith("旧合同.xlsx")
     monkeypatch.setattr(page, "_ask_erp_row", lambda rows: None)
     assert page.push_product_to_erp() == ft.ERP_NOT_PICKED
 
