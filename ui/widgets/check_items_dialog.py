@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from bll.check import focus as focus_mod
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.brain.choice_chips import FlowLayout
 from ui.widgets.tips import bare_placeholder, item_data_tip
 
@@ -126,9 +127,8 @@ class CheckItemsDialog(QDialog):
             self._all_off.clicked.connect(lambda: self.set_all(False))
             bar.addWidget(self._all_off)
             #: 勾了几行（数据）
-            self._count = QLabel("")
+            self._count = NoteLine("")
             self._count.setObjectName("checkItemsCount")
-            self._count.setProperty("class", "infoText")
             bar.addWidget(self._count)
             self._table.itemChanged.connect(lambda _i: self._sync_count())
         else:

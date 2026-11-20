@@ -64,6 +64,7 @@ from bll.auth import access_admin
 from bll.auth.access_admin import FOLDER_FILTERS, NOT_ADMIN, SEGMENTS  # noqa: F401 - 字与段名只在 bll 一份（网页版同用）
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.segmented_tabs import SegmentedTabs
@@ -271,9 +272,8 @@ class AccessActivity(PageActivity):
         self._role_outsourcer.setObjectName("accessRoleOutsourcer")
         self._role_outsourcer.toggled.connect(lambda _on: self._sync_buttons())
         editor.addWidget(self._role_outsourcer)
-        self._role_title = QLabel("")
+        self._role_title = NoteLine("")
         self._role_title.setObjectName("accessRoleFeaturesTitle")   # 「X」能用的功能：带着岗位名（数据）
-        self._role_title.setProperty("class", "infoText")
         editor.addWidget(self._role_title)
         self._role_tree = QTreeWidget()
         self._role_tree.setObjectName("accessRoleTree")

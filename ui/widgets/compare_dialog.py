@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.doc_viewer import DocViewer, size_to_screen
 
 from bll.formats import compare_view as _cv  # noqa: E402 - 读法与网页版同一份（2026-10-27）
@@ -127,15 +128,12 @@ class ComparePane(QWidget):
         self.picker.setVisible(len(choices) > 1)
         self.picker.currentIndexChanged.connect(self._on_pick)
         head.addWidget(self.picker)
-        self.name_label = QLabel("", self)
+        self.name_label = NoteLine("", self)
         self.name_label.setObjectName("compareFileName")
-        self.name_label.setProperty("class", "infoText")
         head.addWidget(self.name_label, 1)
         col.addLayout(head)
-        self.note = QLabel("", self)
+        self.note = NoteLine("", self)
         self.note.setObjectName("compareNote")
-        self.note.setProperty("class", "infoText")
-        self.note.setWordWrap(True)
         self.note.hide()
         col.addWidget(self.note)
         self.stack = QStackedWidget(self)

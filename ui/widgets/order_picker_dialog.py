@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.tips import bare_placeholder
 
 _ROLE_ORDER = Qt.ItemDataRole.UserRole + 1
@@ -61,9 +62,7 @@ class OrderPickerDialog(QDialog):
         self._list.itemDoubleClicked.connect(lambda _item: self._accept())
         self._list.currentRowChanged.connect(lambda _r: self._sync())
         v.addWidget(self._list, stretch=1)
-        self._empty = QLabel("")
-        self._empty.setProperty("class", "infoText")
-        self._empty.setWordWrap(True)
+        self._empty = NoteLine("")
         v.addWidget(self._empty)
 
         row = QHBoxLayout()

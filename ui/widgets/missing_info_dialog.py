@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.widgets.note_line import NoteLine
 from ui.widgets.date_field import DateField, looks_like_date, put_in_combo
 
 from bll.widgets import format_text as _ft  # noqa: E402 - 字与网页版同一份（2026-10-27）
@@ -144,10 +145,8 @@ class MissingInfoDialog(QDialog):
 
         if self._cut:
             # 事实：还有几格没列出来（不静默截断；问题那一句的格数里已经算上了它们）
-            more = QLabel(_ft.missing_more(self._cut))
+            more = NoteLine(_ft.missing_more(self._cut))
             more.setObjectName("missingInfoMore")
-            more.setWordWrap(True)
-            more.setProperty("class", "infoText")
             v.addWidget(more)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok

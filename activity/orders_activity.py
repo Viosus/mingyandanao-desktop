@@ -159,6 +159,7 @@ from activity.feature_gates import PageFeatures
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.arrow_marks import paint_chevron
 from ui.widgets.date_field import DateField
 from ui.widgets.busy_spinner import BusySpinner
@@ -557,12 +558,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         layout.addLayout(head)
 
         # 统计与「当前单是谁」独占一行（页眉上的订单号 / 客户名要能划选复制，2026-09-08 用户）
-        self._stats = QLabel("")
+        self._stats = NoteLine("")
         # 这一页写数据 / 结果的几行字都有 objectName（ordersStats、ordersHint、folderMeta……）：
         # 铁律 12 的护栏按名字认「这一行放的是数据或结果，不是说明」
         self._stats.setObjectName("ordersStats")
-        self._stats.setProperty("class", "infoText")
-        self._stats.setWordWrap(True)
         self._stats.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self._stats)
 
@@ -841,17 +840,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 筛过没有（2026-09-08：筛过的表和「订单丢了」长得一样，必须说）、选中的是哪一单
         notes = QHBoxLayout()
         notes.setSpacing(12)
-        self._orders_note = QLabel("")
+        self._orders_note = NoteLine("")
         self._orders_note.setObjectName("ordersFilterNote")
         self._orders_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._orders_note.setProperty("class", "infoText")
-        self._orders_note.setWordWrap(True)
         notes.addWidget(self._orders_note, stretch=1)
-        self._ledger_note = QLabel("")
+        self._ledger_note = NoteLine("")
         self._ledger_note.setObjectName("ordersSelectionNote")
         self._ledger_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._ledger_note.setProperty("class", "infoText")
-        self._ledger_note.setWordWrap(True)
         notes.addWidget(self._ledger_note, stretch=1)
         col.addLayout(notes)
 
@@ -901,10 +896,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col.setSpacing(8)
         row = QHBoxLayout()
         row.setSpacing(6)
-        self._folder_meta = QLabel("")
+        self._folder_meta = NoteLine("")
         self._folder_meta.setObjectName("folderMeta")
-        self._folder_meta.setProperty("class", "infoText")
-        self._folder_meta.setWordWrap(True)
         self._folder_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self._folder_meta, stretch=1)
         # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
@@ -1111,10 +1104,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         delete.clicked.connect(lambda: self._delete_files(self._selected_final_ids()))
         bar.addWidget(delete)
         bar.addStretch()
-        self._final_note = QLabel("")
+        self._final_note = NoteLine("")
         self._final_note.setObjectName("finalNote")
-        self._final_note.setProperty("class", "infoText")
-        self._final_note.setWordWrap(True)
         bar.addWidget(self._final_note, stretch=2)
         col.addLayout(bar)
         for b in (put, preview, unmark, delete):
@@ -1514,9 +1505,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
-        self._summary_title = QLabel("")
+        self._summary_title = NoteLine("")
         self._summary_title.setObjectName("summaryTitle")
-        self._summary_title.setProperty("class", "infoText")
         col.addWidget(self._summary_title)
         self._summary = QLabel("")
         self._summary.setObjectName("summaryText")
@@ -1584,9 +1574,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 8, 0, 0)
         col.setSpacing(8)
-        self._log_note = QLabel("")
+        self._log_note = NoteLine("")
         self._log_note.setObjectName("logNote")
-        self._log_note.setProperty("class", "infoText")
         col.addWidget(self._log_note)
         # 更改记录也照「详细信息」那一套摆（DetailsTable 自己 mark_table；没有关键列，各列封 320、最后一列拉伸）
         self._log_table = DetailsTable(0, len(_LOG_COLUMNS))
@@ -1678,10 +1667,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         delete.clicked.connect(self.delete_selected_files)
         bar.addWidget(delete)
         bar.addStretch()
-        self._files_note = QLabel("")
+        self._files_note = NoteLine("")
         self._files_note.setObjectName("filesNote")
-        self._files_note.setProperty("class", "infoText")
-        self._files_note.setWordWrap(True)
         bar.addWidget(self._files_note, stretch=2)
         col.addLayout(bar)
         for b in (preview, open_btn, bind, kind_btn, sync_btn, delete):

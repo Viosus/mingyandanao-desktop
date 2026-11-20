@@ -45,6 +45,7 @@ from bll.auth import caps, outsource_admin
 from bll.store import file_shares
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.details_table import DetailsTable
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import bare_placeholder
@@ -162,10 +163,8 @@ class OutsourceActivity(PageActivity):
             on_result=self._state.setText)
         self._folder_menu.ask_ai.connect(self.ask_ai)
         left.addWidget(self._folder_table, 1)
-        self._folders_note = QLabel("")
+        self._folders_note = NoteLine("")
         self._folders_note.setObjectName("outsourceFoldersNote")   # 几个文件夹、几个有发给外协的文件（数据）
-        self._folders_note.setProperty("class", "infoText")
-        self._folders_note.setWordWrap(True)
         left.addWidget(self._folders_note)
         body.addLayout(left, 2)
 
@@ -188,10 +187,8 @@ class OutsourceActivity(PageActivity):
             on_result=self._state.setText)
         self._file_menu.ask_ai.connect(self.ask_ai)
         right.addWidget(self._file_table, 1)
-        self._files_note = QLabel("")
+        self._files_note = NoteLine("")
         self._files_note.setObjectName("outsourceFilesNote")       # 这一单几份文件、几份发给了外协（数据）
-        self._files_note.setProperty("class", "infoText")
-        self._files_note.setWordWrap(True)
         right.addWidget(self._files_note)
         row = QHBoxLayout()
         row.addStretch(1)

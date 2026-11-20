@@ -51,6 +51,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from activity.dict_activity import DictActivity
+from ui.widgets.note_line import NoteLine
 from ui.styles.loader import set_btn_role
 
 
@@ -89,10 +90,8 @@ class FormatRulesWindow(QDialog):
             head.setWordWrap(True)
             v.addWidget(head)
             # 不带规则的那几条：一句事实（`format_activity` 里那几句）
-            self.none_label = QLabel(none_said)
+            self.none_label = NoteLine(none_said)
             self.none_label.setObjectName("formatRulesNone")
-            self.none_label.setProperty("class", "infoText")
-            self.none_label.setWordWrap(True)
             v.addWidget(self.none_label)
             v.addStretch()
             self.resize(440, 170)
@@ -109,9 +108,8 @@ class FormatRulesWindow(QDialog):
             self.panel = PagesPanel(self, rules=True, scope=scope)
             self.panel.refreshed.connect(self._sync_count)
             # 「下一次会带几条」（数据，`_sync_count`）：摆在面板最上面那一排的末尾（「公司共享 / 我自己」那一排），不另占一行
-            self.count = QLabel("")
+            self.count = NoteLine("")
             self.count.setObjectName("formatRulesCount")
-            self.count.setProperty("class", "infoText")
             self.panel.top_bar.addWidget(self.count)
             # 表格至少 6 行、正文至少 6 行由面板自己量（`_fit_scope_heights`）；窗按屏幕可用区取（1366×768 的机器也放得下）
             v.addWidget(self.panel, 1)

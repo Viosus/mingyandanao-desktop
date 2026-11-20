@@ -74,6 +74,7 @@ from bll import errtext
 from bll.widgets import viewer_text
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.tips import name_tip
 
@@ -902,9 +903,8 @@ class DocViewer(QWidget):
 
         bar = QHBoxLayout()
         bar.setSpacing(T.px(4))
-        self._page_label = QLabel("")
+        self._page_label = NoteLine("")
         self._page_label.setObjectName("docPageLabel")        # 「第 N / M 页」（数据）
-        self._page_label.setProperty("class", "infoText")
         bar.addWidget(self._page_label)
         self._hint = QLabel("")
         self._hint.setObjectName("docHint")                   # 上一个动作的结果（打开时空）

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from bll.inbox import doc_preview as dp
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
+from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.fold_bar import FoldBar
 from ui.widgets.line_icons import token_color
@@ -149,10 +150,8 @@ class DocPreviewView(QWidget):
         bar.addWidget(self._sheet_tabs)
         self._spinner = BusySpinner(self, size=T.icon_px(16))
         bar.addWidget(self._spinner, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._note = QLabel("")
+        self._note = NoteLine("")
         self._note.setObjectName("docPreviewNote")
-        self._note.setProperty("class", "infoText")
-        self._note.setWordWrap(True)
         bar.addWidget(self._note, stretch=1)
         self._save_btn = QPushButton(dp.SAVE_LABEL)
         self._save_btn.setObjectName("docPreviewSave")

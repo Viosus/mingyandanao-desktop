@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.line_icons import token_color
 
 # 窗题与那两句、认一条规则、打架的那一句在哪儿、那一栏能不能改与那一行数据 2026-10-27 挪进 `bll/knowledge/maintain.py`
@@ -72,10 +73,8 @@ class RulePane(QWidget):
         self.title.setObjectName("ruleConflictTitle")
         self.title.setAccessibleName("标题")
         col.addWidget(self.title)
-        self.meta = QLabel("")
+        self.meta = NoteLine("")
         self.meta.setObjectName("ruleConflictMeta")
-        self.meta.setProperty("class", "infoText")
-        self.meta.setWordWrap(True)
         self.meta.setTextFormat(Qt.TextFormat.PlainText)
         col.addWidget(self.meta)
         self.body = QPlainTextEdit()
@@ -157,10 +156,8 @@ class RuleConflictWindow(QDialog):
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(16), T.px(16), T.px(16), T.px(16))
         col.setSpacing(T.px(10))
-        self.why = QLabel("")
+        self.why = NoteLine("")
         self.why.setObjectName("ruleConflictWhy")
-        self.why.setProperty("class", "infoText")
-        self.why.setWordWrap(True)
         self.why.setTextFormat(Qt.TextFormat.PlainText)
         self.why.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         col.addWidget(self.why)

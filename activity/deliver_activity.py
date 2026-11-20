@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import item_data_tip
 
@@ -64,9 +65,8 @@ class DeliverActivity(PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        self._dir_label = QLabel("")
+        self._dir_label = NoteLine("")
         self._dir_label.setObjectName("deliverDir")          # 导出落点（数据）
-        self._dir_label.setProperty("class", "infoText")
         head.addWidget(self._dir_label)
         # 「打开导出目录」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：导出产物登记进
         # files 并上云，从下面的历史表双击就能打开，本机目录不再是入口。

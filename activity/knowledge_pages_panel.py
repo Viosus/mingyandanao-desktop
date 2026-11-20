@@ -172,6 +172,7 @@ from PySide6.QtWidgets import (
 from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role
+from ui.widgets.note_line import NoteLine
 from ui.widgets.line_icons import IconButton
 from ui.widgets.row_drag_table import RowDragTable
 from ui.widgets.table_menu import install_row_menu
@@ -588,10 +589,8 @@ class PagesPanel(QWidget):
             self.acts_box.setVisible(False)
 
         # 「AI 查冲突」那一行状态（查着 / 查出几处 / 没查成）；只有「AI 规矩」页签用得上
-        self.conflict_note = QLabel("")
+        self.conflict_note = NoteLine("")
         self.conflict_note.setObjectName("dictRuleConflictNote")
-        self.conflict_note.setProperty("class", "infoText")
-        self.conflict_note.setWordWrap(True)
         self.conflict_note.setVisible(False)
         # 归属筛子与「AI 查冲突」那一行摆一排：塞进上面两排任何一排，这一页最小宽度都会顶过工作区下限 600
         note_row = QHBoxLayout()
@@ -767,10 +766,8 @@ class PagesPanel(QWidget):
         save.clicked.connect(self.save)
         self.save_btn = save
         row4.addWidget(save)
-        self.editing = QLabel(self._new_label())
+        self.editing = NoteLine(self._new_label())
         self.editing.setObjectName("dictRuleEditing" if self.rules else "dictPageEditing")  # 编辑区现在是哪一条
-        self.editing.setProperty("class", "infoText")
-        self.editing.setWordWrap(True)
         # 这一行哪儿都不摆（格式页小窗 2026-10-12 用户「在保存这一条右边不需要出现正在改……这些文字全不要显示」；
         # 知识库编辑小窗 2026-11-19 用户「这些灰色提示文字其实可以完全不显示」）：窗题就是正在改的那一条，状态、提议人在列表那几列里。
         # 字照旧写着（`_show_editor` / `new_page`），用例按它认摆进来的是哪一条

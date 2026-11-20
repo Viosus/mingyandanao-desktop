@@ -167,6 +167,7 @@ from activity import format_queue as fq
 from activity._base import PageActivity
 from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
@@ -692,9 +693,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         head.addStretch()
         # 当前单常显（2026-09-08）：识别出的料单归哪一单、从哪个文件夹挑文件，都看它。
         # 这一行是**数据**（库里那一单的客户 / 项目 / 订单号），objectName 给提示护栏认
-        self._ctx_label = QLabel("")
+        self._ctx_label = NoteLine("")
         self._ctx_label.setObjectName("formatOrderContext")
-        self._ctx_label.setProperty("class", "infoText")
         self._ctx_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         head.addWidget(self._ctx_label)
         layout.addLayout(head)
@@ -1606,9 +1606,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 所以：原先那个写说明与理由的 `_fmt_why` 标签删了（2026-09-28 起说明一句不留，
         # 为什么转不了在放文件、换格式那一下写进页面底下那条提示条），
         # 这个框**没得选的时候连标题一起藏起来**，不是灰着摆在那儿。
-        self._option_label = QLabel("")
-        self._option_label.setProperty("class", "infoText")
-        self._option_label.setWordWrap(True)
+        self._option_label = NoteLine("")
         bv.addWidget(self._option_label)
         self._layout_combo = QComboBox()
         _shrinkable(self._layout_combo)
@@ -2243,10 +2241,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         size_to_screen(dlg)
         dv = QVBoxLayout(dlg)
         # 抬头与下面那行问题清单都是**数据**（文件名、读出几行、自检查出的问题），objectName 给提示护栏认
-        self._review_head = QLabel("")
+        self._review_head = NoteLine("")
         self._review_head.setObjectName("formatReviewHead")
-        self._review_head.setProperty("class", "infoText")
-        self._review_head.setWordWrap(True)
         dv.addWidget(self._review_head)
 
         inner = QSplitter(Qt.Orientation.Horizontal)
@@ -2273,10 +2269,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         g_menu.ask_ai.connect(self.ask_ai)
         rv.addWidget(self._grid, stretch=1)
 
-        self._issues = QLabel("")
+        self._issues = NoteLine("")
         self._issues.setObjectName("formatReviewIssues")
-        self._issues.setProperty("class", "infoText")
-        self._issues.setWordWrap(True)
         rv.addWidget(self._issues)
         inner.addWidget(right)
         inner.setStretchFactor(0, 2)

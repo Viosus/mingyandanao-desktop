@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from bll.widgets.theme import T
+from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import token_color
 from ui.widgets.tips import data_tip
@@ -90,9 +91,8 @@ class _Step(QWidget):
         row.addWidget(self.mark)
         self.spinner = BusySpinner(self, size=T.px(14))
         row.addWidget(self.spinner)
-        self.label = QLabel(name, self)
+        self.label = NoteLine(name, self)
         self.label.setObjectName("formatQueueStep")
-        self.label.setProperty("class", "infoText")
         row.addWidget(self.label)
         self.name = name
 
@@ -130,9 +130,8 @@ class _JobRow(QFrame):
         # 名字长了从中间省略（`_fit_name`），别把这一栏撑宽
         self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         top.addWidget(self.name_label, 1)
-        self.state_label = QLabel("", self)
+        self.state_label = NoteLine("", self)
         self.state_label.setObjectName("formatQueueState")
-        self.state_label.setProperty("class", "infoText")
         top.addWidget(self.state_label, 0)
         col.addLayout(top)
         self.steps_box = QWidget(self)

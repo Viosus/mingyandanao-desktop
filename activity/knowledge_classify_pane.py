@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
+from ui.widgets.note_line import NoteLine
 from ui.widgets.folder_tree import ALL, FolderTree, make_refs_mime
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import data_tip
@@ -278,9 +279,8 @@ class KnowledgeClassifyPane(QObject):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(QLabel("原件"))
-        self.original_label = QLabel("未提供")
+        self.original_label = NoteLine("未提供")
         self.original_label.setObjectName("dictPageOriginal")
-        self.original_label.setProperty("class", "infoText")
         self.original_label.setTextFormat(Qt.TextFormat.PlainText)
         self.original_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.original_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -563,7 +563,7 @@ class KnowledgeClassifyPane(QObject):
         orig = self.original_of(page)
         seen = orig is not None and orig.visible
         self.original_label.setText(originals.cell(orig))
-        data_tip(self.original_label, originals.cloud_text(orig))
+        self.original_label.set_tip(originals.cloud_text(orig))
         self.open_btn.setEnabled(seen)
         self.save_as_btn.setEnabled(seen)
         self.attach_btn.setText("换一份" if seen else "补上原件")

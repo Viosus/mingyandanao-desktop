@@ -117,6 +117,7 @@ from bll import errtext
 from bll.check import orchestrate
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
 from ui.widgets.coach_mark import mark_anchor
@@ -367,9 +368,8 @@ class CheckActivity(PageActivity):
         head.addWidget(self._boxes_fold)
         head.addStretch()
         #: 此刻按哪一级筛着（「只看错误」）——状态，不是说明；没筛时是空的
-        self._filter_hint = QLabel("")
+        self._filter_hint = NoteLine("")
         self._filter_hint.setObjectName("checkFilterState")
-        self._filter_hint.setProperty("class", "infoText")
         head.addWidget(self._filter_hint)
         self._clear_filter_btn = QPushButton("看全部")
         set_btn_role(self._clear_filter_btn, "ghost")
@@ -377,9 +377,8 @@ class CheckActivity(PageActivity):
         self._clear_filter_btn.hide()
         head.addWidget(self._clear_filter_btn)
         #: 这一次是谁跑的（「按框核对 · 2 个框」）——数据；悬停是这一次用的是哪几份（也是数据）
-        self._summary = QLabel("")
+        self._summary = NoteLine("")
         self._summary.setObjectName("checkSummary")
-        self._summary.setProperty("class", "infoText")
         head.addWidget(self._summary)
         # 右上角只剩两样（2026-09-27 用户：「右上角的按键可以砍到只有增加核对框」）：
         # 一枚「···」收着这一页不常点的三件事（导入文件到这一单 / 刷新库里的核对结果 /
@@ -967,7 +966,7 @@ class CheckActivity(PageActivity):
         self._clear_report_state()
         self._hint.setText("")
         self._summary.setText("")
-        data_tip(self._summary, "")
+        self._summary.set_tip("")
         self._table.setRowCount(0)
         self._rows = []
         self._severities = []
@@ -1056,7 +1055,7 @@ class CheckActivity(PageActivity):
         # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
         self._summary.setText(orchestrate.summary_line(boxes))
-        data_tip(self._summary, orchestrate.SCOPE_PREFIX + describe_boxes(boxes))
+        self._summary.set_tip(orchestrate.SCOPE_PREFIX + describe_boxes(boxes))
         # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先开头两句
         # 「这一次没用 AI（…），按模块核对。」「结果不写进数据库。」删了（后者是 09-28 留下的那个事实，
         # 这一轮按「提醒」一并删）。下面只说这一次读了哪几份（数据）与两个子步骤的结果：
@@ -1633,7 +1632,7 @@ class CheckActivity(PageActivity):
         self._report_heading = got.heading
         self._summary.setText(got.summary)
         # tooltip 两段：查了什么规则 + 拿什么单据跑的（输入清单）。两段都是数据（铁律 12 的数据一类）
-        data_tip(self._summary, got.tip)
+        self._summary.set_tip(got.tip)
         self._show_findings(got.rows)
         self._say_run_result(got.said)
 

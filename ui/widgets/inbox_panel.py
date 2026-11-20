@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QL
 
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
+from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.date_field import DateField, looks_like_date
 from ui.widgets.line_icons import IconButton
@@ -473,11 +474,9 @@ class InboxPanel(QWidget):
 
         top = QHBoxLayout()
         top.setSpacing(T.px(6))
-        self._summary = QLabel("")
+        self._summary = NoteLine("")
         self._summary.setObjectName("inboxSummary")
-        self._summary.setProperty("class", "infoText")
         self._summary.setTextFormat(Qt.TextFormat.PlainText)
-        self._summary.setWordWrap(True)
         self._summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top.addWidget(self._summary, stretch=1)
         self._spinner = BusySpinner(self)
@@ -585,7 +584,7 @@ class InboxPanel(QWidget):
         self._shown_sig = None
         self._tree.clear()
         self._summary.setText(text)
-        data_tip(self._summary, "")
+        self._summary.set_tip("")
         self._copy_btn.setEnabled(False)
         self._read_btn.setEnabled(bool(text))
         # 「重新核对」空着时也能点：第一轮就没核对成（连不上库）时，页签上得有办法再来一次
@@ -631,11 +630,9 @@ class InboxPanel(QWidget):
         font.setBold(True)
         title.setFont(font)
         h.addWidget(title)
-        said = QLabel(_draft_state_text(state))
+        said = NoteLine(_draft_state_text(state))
         said.setObjectName("inboxDraftState")
-        said.setProperty("class", "infoText")
         said.setTextFormat(Qt.TextFormat.PlainText)
-        said.setWordWrap(True)
         said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         h.addWidget(said, stretch=1)
         if status in ("queued", "running"):
@@ -776,7 +773,7 @@ class InboxPanel(QWidget):
         self._recheck_btn.setEnabled(True)
         # 顶上只说有问题的几样（2026-11-17 用户「字太多」，`InboxResult.headline`）；完整那一句在悬停里（数据）
         self._summary.setText(result.headline())
-        data_tip(self._summary, result.summary())
+        self._summary.set_tip(result.summary())
         # 摆的东西一个字没变就不重摆（补答一格会连发两三次 changed，每次都整棵重摆，滚动回顶、选中丢了）
         sig = _signature(result, ai_said)
         if sig == getattr(self, "_shown_sig", None):
