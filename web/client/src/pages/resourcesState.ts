@@ -19,16 +19,17 @@ export function emptyFilters(): FilterFields {
   return { customer: '', order_no: '', project_name: '', salesman: '', quality_grade: '', date_from: '', date_to: '' }
 }
 
-function restore(): { folderView: string; fileView: string; sort: string } {
+function restore(): { folderView: string; fileView: string; sort: string; previewFolded: boolean } {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '{}')
     return {
       folderView: raw.folderView === 'rows' ? 'rows' : 'cards',
       fileView: raw.fileView === 'rows' ? 'rows' : 'cards',
       sort: typeof raw.sort === 'string' ? raw.sort : '',
+      previewFolded: raw.previewFolded === true,
     }
   } catch {
-    return { folderView: 'cards', fileView: 'cards', sort: '' }
+    return { folderView: 'cards', fileView: 'cards', sort: '', previewFolded: false }
   }
 }
 
@@ -48,12 +49,15 @@ export const resourcesState = reactive({
   previewLayout: '',
   /** 「文件」页签里文件那一块占多高（像素；文件在上、预览在下，中间那条能拖；0 = 缺省那种分法） */
   filesHeight: 0,
+  /** 合同预览收着没有（2026-11-19，同电脑版 ui.yaml 的 `folds.orders.preview`）：收着只剩那一行，文件那一块拿到全部高度 */
+  previewFolded: saved.previewFolded,
 })
 
 export function rememberViews(): void {
   try {
     localStorage.setItem(KEY, JSON.stringify({
       folderView: resourcesState.folderView, fileView: resourcesState.fileView, sort: resourcesState.sort,
+      previewFolded: resourcesState.previewFolded,
     }))
   } catch {
     // 存不了就算了

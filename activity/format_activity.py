@@ -1647,10 +1647,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # `bll/formats/to_folder.py`（网页版同一份）。框空着、上一趟还在放时灰着（灰着不说为什么，铁律 12）。
         # 摆在中间这一栏不摆在框底下：框（`_src_box_w`）被眼睛小窗整个借走、按 `notes_room` 量高度，
         # 往框里塞一排键会把小窗里那张文件清单挤矮
+        # 2026-11-19 用户：「依然没有在整理界面里面新建云文件夹然后把所有文件放进去的功能」——新建原先藏在挑文件夹那一扇的第三颗键里，
+        # 点了先弹三项（放进本单 / 放进已有文件夹 / 新建文件夹，`show_box_folder_menu`；摆哪几项只在 `format_text.box_folder_menu`）。
+        # 手工 QMenu 不用 setMenu：Qt 会在按钮上画三角箭头（铁律 5，同右栏「存进云文件夹」）
         self._folder_btn = QPushButton(_ft.TO_FOLDER)
         self._folder_btn.setObjectName("formatToFolder")
         set_btn_role(self._folder_btn, "outline")
-        self._folder_btn.clicked.connect(self._on_to_folder)
+        self._folder_btn.clicked.connect(lambda _=False: self.show_box_folder_menu())
         self._folder_btn.setEnabled(False)
         bv.addWidget(self._folder_btn)
 
@@ -1712,6 +1715,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._fill_targets()
         self._save_allowed = features.allowed("format.save_material")   # 「存进云文件夹」点开时按它摆不摆「存进本单」
         self._sync_rule_entries()
+        self._sync_erp_btn()                     # 「录进 ERP」那颗键：岗位用不了不摆、名字跟着本厂资料（2026-11-19）
         if getattr(self, "_choices_ready", False) and (before != self._current_target() or not self._save_allowed):
             self._on_target_changed()
 
@@ -2524,8 +2528,100 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._save_folder_btn = QPushButton(_ft.PRODUCTS_TO_FOLDER)
         self._save_folder_btn.setObjectName("formatProductsToFolder")
         self._save_folder_btn.clicked.connect(lambda _=False: self.show_products_folder_menu())
-        bv.addWidget(self._save_folder_btn)
+        # 「录进 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在「转出来的文件」右键里）：
+        # 主色键，摆在「存进云文件夹」旁边。录哪一份：选中的那一份；没选中时只有一份能录就是它、几份就先问录哪一份
+        # （`push_product_to_erp`）。**不灰**：主色键灰着和亮着看不出差别（base.qss 没有 primary 的 :disabled），
+        # 点了没反应最糟——右栏里一份能录的都没有时点了说一句结果。岗位用不了「录入 ERP」不摆（`_apply_features`）。
+        # 名字跟着本厂资料有没有 ERP 地址变（`format_text.erp_button`）
+        self._erp_btn = QPushButton(_ft.ERP_PUSH_BUTTON)
+        self._erp_btn.setObjectName("formatErpBtn")
+        set_btn_role(self._erp_btn, "primary")
+        self._erp_btn.clicked.connect(lambda _=False: self.push_product_to_erp())
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(self._save_folder_btn, stretch=1)
+        row.addWidget(self._erp_btn, stretch=1)
+        bv.addLayout(row)
+        self._sync_erp_btn()
         return box
+
+    # ---- 「录进 ERP」那颗键（2026-11-19） ----
+
+    @staticmethod
+    def _erp_row_usable(row) -> bool:
+        """这一行是不是按合同 / 订单版式填出来的、能收成待录入单（同右键那一项亮不亮的判据）。"""
+        from bll import erp_entry
+
+        erp = row.get("erp") if isinstance(row, dict) else None
+        return bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))
+
+    def _sync_erp_btn(self) -> None:
+        """那颗键摆不摆、叫什么：岗位用得了「录入 ERP」才摆；名字照本厂资料有没有 ERP 地址。
+        建页、换账号、右栏多一份时各摆一次（上一趟转换之后本厂资料可能刷新过）。不灰（见建键那一段）。"""
+        btn = getattr(self, "_erp_btn", None)
+        if btn is None:
+            return
+        from bll.auth import features
+        from bll.erp_web import configured_url
+
+        try:
+            allowed = features.allowed("format.erp_entry")
+        except Exception:  # noqa: BLE001 - 判不出来就照旧摆着（真走到时那道闸再说一句）
+            allowed = True
+        try:
+            direct = bool(configured_url())
+        except Exception:  # noqa: BLE001 - 本厂资料读不出：照老的「录入 ERP」摆
+            direct = False
+        try:
+            btn.setText(_ft.erp_button(direct))
+            btn.setVisible(allowed)
+        except RuntimeError:
+            pass                                 # 页面已经没了（关主窗口时）
+
+    def push_product_to_erp(self) -> str:
+        """「录进 ERP」那颗键：选中的那一份（选了几份只认能录的那一份；能录的不止一份时先问录哪一份）；
+        一份都没选中时右栏里能录的只有一份就是它，几份就先问录哪一份。挑定了走右键那一项同一条路
+        （本厂资料有 ERP 地址：`_erp_push_for` 读 ERP → 挑选窗 → 点了才录；没有：`_erp_entry_for` 存待录入单）。
+        返回中文一句话（也写进提示条；读 ERP 那一下是后台的，结果之后由那一串写）。"""
+        from bll.auth import features
+
+        if not features.allowed("format.erp_entry"):
+            said = features.hidden_said("format.erp_entry") + "。"
+            self._hint.setText(said)
+            return said
+        rows = self._product_rows
+        picked_paths = {str(p) for p in self._products.selected_paths()}
+        picked = [r for r in rows if str(r.get("src_path")) in picked_paths and self._erp_row_usable(r)]
+        pool = picked or [r for r in rows if self._erp_row_usable(r)]
+        if not pool:
+            said = _ft.ERP_NOTHING
+            self._hint.setText(said)
+            return said
+        row = pool[0] if len(pool) == 1 else self._ask_erp_row(pool)
+        if row is None:
+            said = _ft.ERP_NOT_PICKED
+            self._hint.setText(said)
+            return said
+        from bll.erp_web import configured_url
+
+        if configured_url():
+            self._erp_push_for(row)
+        else:
+            self._erp_entry_for(row)
+        return self._hint.text()
+
+    def _ask_erp_row(self, rows: list):
+        """几份都能录：问录哪一份（文件名，最新的在上面）。取消 / 离屏用例回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.brain.choice_dialog import ChoiceDialog
+
+        options = [(i, Path(str(r.get("src_path") or "")).name) for i, r in enumerate(rows)]
+        got = ChoiceDialog.choose(self.dialog_parent(), _ft.ERP_PICK_TITLE, options)
+        if got is None or got is ChoiceDialog.CLEAR:
+            return None
+        return rows[int(got)]
 
     def build_products_folder_menu(self):
         """「存进云文件夹」那三项：存进本单（当前单；没有当前单时灰着，不说为什么——同「要转的文件」框那个菜单）/
@@ -2657,8 +2753,38 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return [BoxFile(path=str(p), name=self._src_box.display_name(p), file_id=self._file_id_of(p))
                 for p in self._src_box.paths()]
 
-    def _on_to_folder(self) -> str:
-        """「放进云文件夹」：「要转的文件」框里的全部文件放进挑的那一单（或新建一单）。返回中文一句话（也写进提示条）。"""
+    def build_box_folder_menu(self):
+        """「放进云文件夹」那三项（2026-11-19）：放进本单（当前单；没有当前单时灰着，不说为什么）/ 放进已有文件夹（挑一单）/
+        新建文件夹（填几格再放）。不能新建的人那一项不摆（`to_folder.can_new_folder`）。"""
+        from PySide6.QtWidgets import QMenu
+
+        from bll.formats.to_folder import can_new_folder
+
+        menu = QMenu(self.dialog_parent())
+        acts = {"order": self._box_to_order,
+                "existing": lambda: self._on_to_folder("existing"),
+                "new": lambda: self._on_to_folder("new")}
+        for key, label in _ft.box_folder_menu(can_new=can_new_folder()):
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _=False, k=key: acts[k]())
+            if key == "order":
+                act.setEnabled(self.order_context().get("order_id") is not None)
+        return menu
+
+    def show_box_folder_menu(self, pos=None):
+        """在 `pos`（全局坐标；不给就在那颗键左下角）弹「放进云文件夹」那三项。**进了 `main.py --selftest` 的菜单闸门**。
+        离屏用例只建不弹（建出来就算数）。"""
+        menu = self.build_box_folder_menu()
+        if self._exec_dialogs:
+            if pos is None:
+                btn = self._folder_btn
+                pos = btn.mapToGlobal(btn.rect().bottomLeft())
+            menu.exec(pos)
+            menu.deleteLater()
+        return menu
+
+    def _box_to_order(self) -> str:
+        """「放进本单」：框里的全部文件放进当前单（资源页开着的、或别处点名钉在这一页上的那一单）。"""
         if self._packing:
             said = _ft.TO_FOLDER_BUSY
             self._hint.setText(said)
@@ -2667,7 +2793,26 @@ class FormatActivity(PageDragFeedback, PageActivity):
             said = _ft.TO_FOLDER_NOTHING
             self._hint.setText(said)
             return said
-        return self._list_folders(self._pack_box)
+        oid = self.order_context().get("order_id")
+        if oid is None:
+            said = f"{_NO_CURRENT.rstrip('。')}，没有放进云文件夹。"
+            self._hint.setText(said)
+            return said
+        return self._pack_box(order_id=int(oid))
+
+    def _on_to_folder(self, how: str = "any") -> str:
+        """「放进云文件夹」：「要转的文件」框里的全部文件放进挑的那一单（或新建一单）。返回中文一句话（也写进提示条）。
+        `how`：`any` = 挑一单、那一扇第三颗键「新建文件夹」；`existing` = 只挑一单（菜单「放进已有文件夹」）；
+        `new` = 直接填新建那几格（菜单「新建文件夹」）。"""
+        if self._packing:
+            said = _ft.TO_FOLDER_BUSY
+            self._hint.setText(said)
+            return said
+        if not self._src_box.paths():
+            said = _ft.TO_FOLDER_NOTHING
+            self._hint.setText(said)
+            return said
+        return self._list_folders(self._pack_box, how=how)
 
     def _pack_box(self, *, order_id: int | None = None, new_order: dict | None = None) -> str:
         """挑定了：框里此刻的全部文件放进去（挑的这一会儿框被清空了就不放）。"""
@@ -3395,6 +3540,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._products.setItem(row, col, _Item(text))
         self._products.set_row_path(row, str(path))
         self._refresh_product_cells()
+        self._sync_erp_btn()                     # 「录进 ERP」那颗键的名字跟着本厂资料（转之前可能刷新过配置）
         self._products.scrollToTop()
         # 2026-09-25 起第一份转出来时在提示条后面接过一句「已列进那一栏，可以直接拖出去」；
         # 2026-09-28 铁律 12 删了（那是用法说明）。提示条上留的是调用方刚写的这一次转换的结果。

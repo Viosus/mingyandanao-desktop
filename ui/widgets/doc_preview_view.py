@@ -160,6 +160,16 @@ class DocPreviewView(QWidget):
         self._save_btn.setMinimumWidth(self._save_btn.sizeHint().width())
         self._save_btn.clicked.connect(self.save_requested)
         bar.addWidget(self._save_btn)
+        # 最右边那颗收 / 展键（2026-11-19 用户：「现在依然没法折叠资源界面的预览功能」——标题前那枚小箭头人看不出能点）：
+        # 写着字、收着时也在，点它等于点那一行标题（同一个 `fold_toggled`，页面记住、让分栏）
+        self._fold_btn = QPushButton(dp.FOLD_SHOW)
+        self._fold_btn.setObjectName("docPreviewFoldBtn")
+        set_btn_role(self._fold_btn, "outline")
+        widest = self._fold_btn.sizeHint().width()       # 两个名字一样长，换字时键不跳
+        self._fold_btn.setText(dp.FOLD_HIDE)
+        self._fold_btn.setMinimumWidth(max(widest, self._fold_btn.sizeHint().width()))
+        self._fold_btn.clicked.connect(lambda _=False: self._fold.click())
+        bar.addWidget(self._fold_btn)
         col.addLayout(bar)
 
         self._table = QTableWidget(0, 0)
@@ -197,6 +207,7 @@ class DocPreviewView(QWidget):
         self._sheet_tabs.setVisible(not on and self._sheet_tabs.count() > 1)
         self._table.setVisible(not on)
         self._save_btn.setVisible(self._save_wanted and not on)
+        self._fold_btn.setText(dp.FOLD_SHOW if on else dp.FOLD_HIDE)
         if on:
             m = self.layout().contentsMargins()
             self.setMaximumHeight(max(self._fold.sizeHint().height(), self._layout_box.sizeHint().height())

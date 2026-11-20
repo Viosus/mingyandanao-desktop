@@ -60,6 +60,8 @@ interface Meta {
   product_menu: { key: string; label: string }[]
   /** 「存进云文件夹」点了弹的那几项（存进本单 / 存进已有文件夹 / 新建文件夹，2026-11-17 两颗并成一颗；岗位不许的不摆） */
   products_folder_menu: { key: string; label: string }[]
+  /** 「放进云文件夹」点了弹的那几项（放进本单 / 放进已有文件夹 / 新建文件夹，2026-11-19；不能新建的不摆） */
+  box_folder_menu?: { key: string; label: string }[]
   drawings_pdf_choices: { value: string; label: string }[]
   rules_window: { columns: string[]; tabs: { key: string; label: string }[] }
   rotate: RotateWords
@@ -1214,15 +1216,58 @@ async function openCompare(q: { job?: number; product?: string }) {
 
 // ================================================================ 放进云文件夹（2026-11-02，同电脑版 format_activity._on_to_folder）
 
-function toFolder() {
+/** 「放进云文件夹」（2026-11-19 摊成三项，同电脑版 `show_box_folder_menu`）：在键下面弹 放进本单 / 放进已有文件夹 /
+ *  新建文件夹；没有当前单时「放进本单」灰着。老服务端没交这一份时照旧直接弹挑文件夹那一扇（第三颗键「新建文件夹」） */
+function toFolder(ev: MouseEvent) {
+  if (packing.value) return
+  if (!fs.sources.length) {
+    say(meta.value?.said.to_folder_nothing || '', true)
+    return
+  }
+  const entries = meta.value?.box_folder_menu
+  if (!entries || !entries.length) {
+    folderFor.value = 'box'
+    folderMode.value = 'pack'
+    folderPick.value = true
+    return
+  }
+  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  const items: MenuEntry[] = entries.map((m) => ({
+    key: m.key, label: m.label, disabled: m.key === 'order' && ctx.value.order_id == null }))
+  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onBoxMenu(k) }
+}
+
+async function onBoxMenu(key: string) {
   if (packing.value) return
   if (!fs.sources.length) {
     say(meta.value?.said.to_folder_nothing || '', true)
     return
   }
   folderFor.value = 'box'
-  folderMode.value = 'pack'
-  folderPick.value = true
+  if (key === 'order') {
+    if (ctx.value.order_id == null) return
+    await submitFolder({ order_id: ctx.value.order_id })
+    return
+  }
+  if (key === 'existing') {
+    folderMode.value = 'existing'
+    folderPick.value = true
+    return
+  }
+  if (key !== 'new') return
+  let data: FolderWords
+  try {
+    data = await api<FolderWords>('format/folders?mode=new')
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  if (data.why) {
+    say(data.why, true)
+    return
+  }
+  const values = await askNewFolder(data)
+  if (values) await submitFolder({ new_order: values })
 }
 
 /** 「存进云文件夹」（2026-11-17，同电脑版 `show_products_folder_menu`）：在键下面弹那三项；没有当前单时「存进本单」灰着 */

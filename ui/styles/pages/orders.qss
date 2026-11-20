@@ -47,8 +47,10 @@
 
 /* 文件夹那一行的「导出订单/合同」（2026-10-26 起；原先这身给的是「信息收集完全」，2026-10-24 用户要它「更醒目」）：
  * 比旁边的 ghost 键高一档、字大一号。颜色照 base.qss 的 primary 角色，这里只放大。
- * 「信息收集完全」改成两头半圆的描边键，是画出来的（`ui/widgets/pill_button.py`），不走这里 */
-#pageRoot[pageKey="orders"] QPushButton#orderExportBtn {
+ * 「信息收集完全」改成两头半圆的描边键，是画出来的（`ui/widgets/pill_button.py`），不走这里。
+ * 「录进 ERP」（2026-11-19 用户要一颗「显目的按钮」）同这一身，紧挨着它 */
+#pageRoot[pageKey="orders"] QPushButton#orderExportBtn,
+#pageRoot[pageKey="orders"] QPushButton#orderErpBtn {
     min-height: 36px;
     padding: 0px 22px;
     font-size: 15px;

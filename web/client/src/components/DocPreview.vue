@@ -1,7 +1,8 @@
 <!-- 资源页文件夹「文件」页签下面那张合同预览（2026-11-05 网页版，照电脑版 ui/widgets/doc_preview_view.py + orders_activity._preview_*）。
      拼法、标红、版式名字、「存进本单」那颗键的名字全是服务端照电脑版 bll/inbox/doc_preview 交的（web/server/routers/doc_preview.py）：
      - 上面一排：版式下拉（缺省加工承揽合同，另有不附明细的、订单、对账单两种）、表多于一张时的表名、转圈、一格数据（「空着 N 格」）、
-       「存进本单」（没有看价权限的人不摆）；
+       「存进本单」（没有看价权限的人不摆）、最右边「收起预览 / 展开预览」（2026-11-19，同电脑版：收着只剩这一行，
+       父页把文件那一块撑满、记在这台浏览器上）；
      - 下面一张表照模板的样子摆（合并格、列宽行高、粗体对齐字号同 Excel 页那一份读法）。空着、人能在这儿填的格子铺淡红底
        （state.errorSoft，画的是格子的底，不是字）；双击（或 F2 / 回车）就能填：编辑框里先放这一格现在的值，「加工要求」整栏是多行框
        （Ctrl+回车填好），提货方式是三选一；程序算的格子（面积、金额、合计）不能填；
@@ -63,11 +64,13 @@ interface PreviewPayload {
   result: string
 }
 
-const props = defineProps<{ orderId: number; stamp: string }>()
+const props = defineProps<{ orderId: number; stamp: string; folded?: boolean }>()
 const emit = defineEmits<{
   (e: 'said', text: string, bad: boolean): void
   /** 「存进本单」存成了：文件夹里多了一份文件 */
   (e: 'saved'): void
+  /** 人点了最右边那颗「收起预览 / 展开预览」（2026-11-19）：现在要收着没有；记不记住、怎么让高度由父页定 */
+  (e: 'fold', folded: boolean): void
 }>()
 
 const pv = ref<PreviewPayload | null>(null)
@@ -451,17 +454,20 @@ async function save() {
 <template>
   <section class="doc-preview">
     <div class="bar">
-      <a-select v-if="layoutOptions.length" :value="layoutPick || pv?.layout" class="layout" :options="layoutOptions"
-                :aria-label="zh.name.previewLayout" :disabled="busy" @change="onLayout" />
-      <div v-if="pv?.ok && pv.sheets.length > 1" class="sheets" role="tablist">
+      <a-select v-if="layoutOptions.length && !folded" :value="layoutPick || pv?.layout" class="layout"
+                :options="layoutOptions" :aria-label="zh.name.previewLayout" :disabled="busy" @change="onLayout" />
+      <div v-if="pv?.ok && pv.sheets.length > 1 && !folded" class="sheets" role="tablist">
         <button v-for="(s, i) in pv.sheets" :key="i" type="button" class="sheet-tab" :class="{ on: i === sheetIndex }"
                 role="tab" :aria-selected="i === sheetIndex" @click="pickSheet(i)">{{ s.title }}</button>
       </div>
       <a-spin v-if="busy" size="small" class="spin" />
       <span class="note" data-kind="data">{{ pv ? (pv.ok ? pv.note : pv.said) : '' }}</span>
-      <a-button v-if="pv?.ok && pv.priced" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
+      <a-button v-if="pv?.ok && pv.priced && !folded" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
+      <a-button class="fold-btn" @click="emit('fold', !folded)">
+        {{ folded ? zh.name.previewFoldShow : zh.name.previewFoldHide }}
+      </a-button>
     </div>
-    <div v-if="sheet" ref="wrap" class="grid-wrap" tabindex="0" @keydown="onGridKey">
+    <div v-if="sheet && !folded" ref="wrap" class="grid-wrap" tabindex="0" @keydown="onGridKey">
       <table class="grid" :class="{ all: allRows }">
         <tbody>
           <tr v-for="r in rowIndexes" :key="r" :style="rowStyle(r)">
@@ -510,6 +516,12 @@ async function save() {
 
 .layout {
   min-width: 200px;
+}
+
+/* 最右边的收 / 展键（2026-11-19）：描边主色，收着时也在 */
+.fold-btn {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 .sheets {

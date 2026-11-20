@@ -54,6 +54,19 @@ class ErpPushFlow:
         self.say("正在读 ERP 的产品、客户和销售合同")
 
         def job(conn, _report):
+            # 这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）：读 ERP 之前就停，
+            # 不让人挑完一整窗才在存待录入单那一步被拦下（2026-11-19；`erp_entry.save` 那道闸照旧在）
+            if conn is not None:
+                from bll import erp_entry
+                from bll.store.order_ops import order_no_of
+                from bll.widgets import erp_text
+
+                saved = erp_entry.load(conn, order_id) or {}
+                if saved.get("status") == "done":
+                    return None, erp_text.already_pushed(str(saved.get("order_no") or "")), False
+                has_no = order_no_of(conn, order_id)
+                if has_no:
+                    return None, erp_text.has_order_no(has_no), False
             try:
                 session = erp_session.open_session()
             except erp_session.ErpError as exc:

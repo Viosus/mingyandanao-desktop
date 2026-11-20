@@ -772,6 +772,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         feat.place(self._new_order_btn, "orders.new")
         feat.place(self._import_btn, "orders.import")
         feat.place(self._export_btn, "orders.export")
+        self._erp_btn.setVisible(self._erp_push_usable())     # 本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆（2026-11-19）
         feat.place(self._quote_btn, "pricing")
         for w in (self._complete_btn, self._customer_btn, self._rename_order_btn, self._bind_btn, self._kind_btn):
             feat.place(w, "orders.edit")
@@ -927,10 +928,19 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._export_btn.setObjectName("orderExportBtn")
         set_btn_role(self._export_btn, "primary")
         self._export_btn.clicked.connect(self.export_doc_via_format)
+        # 「录进 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在「已制合同」右键、
+        # 审单详情草稿那一行里）：同「导出订单/合同」那身主色大键，紧挨着它。录哪一份见 `push_folder_to_erp`；
+        # 本厂资料没有 ERP 地址、岗位用不了「录入 ERP」时不摆（`_apply_features`）
+        from bll.widgets import erp_text as _erp_text
+
+        self._erp_btn = QPushButton(_erp_text.PUSH_TITLE)
+        self._erp_btn.setObjectName("orderErpBtn")
+        set_btn_role(self._erp_btn, "primary")
+        self._erp_btn.clicked.connect(lambda _=False: self.push_folder_to_erp())
         self._quote_btn = QPushButton("报价")
         set_btn_role(self._quote_btn, "ghost")
         self._quote_btn.clicked.connect(self.quote_current_order)
-        for b in (self._export_btn, self._quote_btn):
+        for b in (self._export_btn, self._erp_btn, self._quote_btn):
             b.setMinimumWidth(b.sizeHint().width())
             row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         self._refresh_btn2 = IconButton("refresh", "刷新")
@@ -1222,6 +1232,113 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             ids = "、".join(f"#{r.get('id')}" for r in finals)
             return f"没有录进 ERP：这一单有 {len(finals)} 份已制合同（{ids}），没点名录哪一份"
         return "没有录进 ERP：这一单没有待录入单，也没有已制合同"
+
+    def push_folder_to_erp(self) -> str:
+        """文件夹那一行的「录进 ERP」（2026-11-19）：这一单手上能录的有哪几份——已制合同（每一份）、存着的待录入单
+        （整理页转出来的那一份）、审单详情里转好的合同草稿（原件没变的）；只有一份就录它，几份就先问录哪一份。
+        这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）的不录，免得 ERP 里出两张。
+        读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。"""
+        from bll.widgets import erp_text
+
+        if not self._erp_push_usable():
+            from bll.auth import features
+
+            said = (features.hidden_said("format.erp_entry") + "。" if not features.allowed("format.erp_entry")
+                    else erp_text.NO_ERP_URL)
+            self._hint.setText(said)
+            return said
+        oid = self._final_order_id()
+        if oid is None:
+            return self._no_current("没有录进 ERP")
+        from bll import erp_entry
+        from bll.store import db
+        from bll.store.order_ops import order_no_of
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"没有录进 ERP：{errtext.said(exc)}"
+            self._hint.setText(said)
+            return said
+        try:
+            saved = erp_entry.load(conn, oid) or {}
+            has_no = order_no_of(conn, oid)
+        finally:
+            conn.close()
+        if saved.get("status") == "done":
+            said = erp_text.already_pushed(str(saved.get("order_no") or ""))
+            self._hint.setText(said)
+            return said
+        if has_no:
+            said = erp_text.has_order_no(has_no)
+            self._hint.setText(said)
+            return said
+        if self._files_scope != oid or self._files_why:
+            said = erp_text.FILES_NOT_READ
+            self._hint.setText(said)
+            return said
+        # 能录的几份：(键, 给人看的名字, 怎么录)
+        sources: list = []
+        for lib in self._library_rows(self._final_files):
+            sources.append((erp_text.final_label(str(lib.get("name") or "")),
+                            lambda r=lib: self._erp_push_final([r])))
+        if saved.get("items"):
+            sources.append((erp_text.saved_label(str(saved.get("source_file") or "")),
+                            lambda d=saved: self.erp_flow().start(oid, d)))
+        draft_path = self._ready_draft_path(oid)
+        if draft_path:
+            sources.append((erp_text.draft_label(Path(draft_path).name),
+                            lambda p=draft_path: self._push_draft_file(oid, p)))
+        if not sources:
+            said = erp_text.NOTHING_TO_PUSH
+            self._hint.setText(said)
+            return said
+        if len(sources) == 1:
+            pick = 0
+        else:
+            pick = self._ask_erp_source([label for label, _act in sources])
+            if pick is None:
+                said = erp_text.NOT_PICKED
+                self._hint.setText(said)
+                return said
+        said = sources[pick][1]()
+        return said if isinstance(said, str) and said else self._hint.text()
+
+    def _ready_draft_path(self, oid: int) -> str:
+        """这一单在审单详情里转好的合同草稿（原件没变、文件还在）；没有回空串。岗位用不了审单详情时不算。"""
+        if self._feat.off("orders.inbox"):
+            return ""
+        st = self._draft_state(oid) or {}
+        if st.get("stale") or str(st.get("status") or "") != "ready":
+            return ""
+        for f in st.get("files") or ():
+            path = str((f or {}).get("path") or "")
+            if path and Path(path).is_file():
+                return path
+        return ""
+
+    def _push_draft_file(self, oid: int, path: str) -> str:
+        """合同草稿读成待录入单（同审单详情草稿那一行「录进 ERP」，`from_contract`），交给 `erp_flow()`。"""
+        from bll.erp_api.from_contract import draft_from_file
+
+        draft, why = draft_from_file(path, Path(path).name)
+        if draft is None:
+            self._hint.setText(why)
+            return why
+        self.erp_flow().start(oid, draft)
+        return self._hint.text()
+
+    def _ask_erp_source(self, labels: list[str]) -> int | None:
+        """几份都能录：问录哪一份。返回第几份；取消 / 离屏（`_exec_dialogs=False`）回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from bll.widgets import erp_text
+        from ui.widgets.brain.choice_dialog import ChoiceDialog
+
+        got = ChoiceDialog.choose(self, erp_text.PICK_TITLE, list(enumerate(labels)))
+        if got is None or got is ChoiceDialog.CLEAR:
+            return None
+        return int(got)
 
     def _erp_push_final(self, rows: list[dict]) -> str:
         """「已制合同」右键「录进 ERP…」：员工开好的那份合同取回本机、在后台读成待录入单（`bll/erp_api/from_contract`），

@@ -251,6 +251,9 @@ export const zh = {
     askAi: '问 AI',
     /** 资源页文件夹里那张合同预览的版式下拉（读屏名；2026-11-05） */
     previewLayout: '版式',
+    /** 合同预览那一行最右边的收 / 展键（2026-11-19，同电脑版 bll/inbox/doc_preview.FOLD_HIDE / FOLD_SHOW） */
+    previewFoldHide: '收起预览',
+    previewFoldShow: '展开预览',
     copyThisCell: '复制这一格',
     /** 资源页文件右键第一项（2026-11-05，同电脑版 table_menu 的 copy_mime 那一项） */
     copyFile: '复制文件',

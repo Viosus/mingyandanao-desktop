@@ -63,6 +63,36 @@ ACCOUNT_NONE = "这台电脑上没有存 ERP 账号。"
 ACCOUNT_ROW = "ERP 账号"
 
 
+#: 资源页文件夹那一行的「录进 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」）：
+#: 这一单能录的几份、几份时问录哪一份那一扇、录不了时那一句（只说原因，铁律 12）
+PICK_TITLE = "录哪一份"
+NOT_PICKED = "没有录进 ERP。"
+NO_ERP_URL = "本厂资料里没有 ERP 地址，没有录进 ERP。"
+FILES_NOT_READ = "这一单的文件还没读出来，没有录进 ERP。"
+NOTHING_TO_PUSH = "这一单没有已制合同、待录入单或合同草稿，没有录进 ERP。"
+
+
+def final_label(name: str) -> str:
+    return f"已制合同：{name or NOT_GIVEN}"
+
+
+def saved_label(source_file: str) -> str:
+    return f"待录入单：{source_file or NOT_GIVEN}"
+
+
+def draft_label(name: str) -> str:
+    return f"合同草稿：{name or NOT_GIVEN}"
+
+
+def already_pushed(order_no: str) -> str:
+    no = str(order_no or "").strip()
+    return f"这一单已经录进 ERP 了（{no}），没有再录。" if no else "这一单已经录进 ERP 了，没有再录。"
+
+
+def has_order_no(order_no: str) -> str:
+    return f"这一单已经有订单号 {order_no}，没有录进 ERP。"
+
+
 def num(value) -> str:
     """表里的数：给人看的写法，没有写「未提供」。"""
     return NOT_GIVEN if value in (None, "") else str(fmt_num(value))

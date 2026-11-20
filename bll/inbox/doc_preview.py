@@ -92,6 +92,10 @@ AUTO = True
 SAVE_LABEL = "存进本单"
 #: 那一块的名字（2026-11-17 起是一行能收起来的标题，`ui/widgets/fold_bar.FoldBar`）
 PREVIEW_NAME = "合同预览"
+#: 那一行最右边那颗收 / 展键（2026-11-19 用户：「现在依然没法折叠资源界面的预览功能」——只有标题前那枚小箭头，
+#: 人看不出能点；另摆一颗写着字的键，展开时叫「收起预览」、收着时叫「展开预览」）
+FOLD_HIDE = "收起预览"
+FOLD_SHOW = "展开预览"
 NOT_A_NUMBER = "「{text}」不是数，没有改。"
 SAVE_FAILED = "没存上：{why}"
 NOTHING_TO_SAVE = "眼前没有能存的预览。"

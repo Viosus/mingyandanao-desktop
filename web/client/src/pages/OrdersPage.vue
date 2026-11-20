@@ -964,7 +964,16 @@ const previewStamp = computed(() => {
   return `${files}|${card?.status ?? ''}|${card?.status_level ?? ''}`
 })
 const filesPane = ref<HTMLElement | null>(null)
-const filesPaneStyle = computed(() => (state.filesHeight > 0 ? { flex: `0 0 ${state.filesHeight}px` } : {}))
+const filesPaneStyle = computed(() => {
+  if (state.previewFolded) return { flex: '1 1 auto' }      // 预览收着：文件那一块拿到全部高度
+  return state.filesHeight > 0 ? { flex: `0 0 ${state.filesHeight}px` } : {}
+})
+
+/** 合同预览收 / 展（2026-11-19，同电脑版 `_on_preview_fold`）：记在这台浏览器上，下次进文件夹照上一次 */
+function onPreviewFold(folded: boolean) {
+  state.previewFolded = folded
+  rememberViews()
+}
 let splitDrag: { y: number; h: number; max: number } | null = null
 
 function onSplitDown(ev: PointerEvent) {
@@ -1158,11 +1167,11 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
               <div class="note" data-kind="data">{{ part.files.length ? part.files_note : '' }}</div>
             </div>
             <template v-if="showPreview && folderId !== null">
-              <div class="split-bar" role="separator" aria-orientation="horizontal" @pointerdown="onSplitDown"
-                   @pointermove="onSplitMove" @pointerup="onSplitUp" @pointercancel="onSplitUp" />
-              <div class="preview-pane">
-                <DocPreview :order-id="folderId" :stamp="previewStamp" @said="(t: string, b: boolean) => say(t, b)"
-                            @saved="onPreviewSaved" />
+              <div v-if="!state.previewFolded" class="split-bar" role="separator" aria-orientation="horizontal"
+                   @pointerdown="onSplitDown" @pointermove="onSplitMove" @pointerup="onSplitUp" @pointercancel="onSplitUp" />
+              <div class="preview-pane" :class="{ folded: state.previewFolded }">
+                <DocPreview :order-id="folderId" :stamp="previewStamp" :folded="state.previewFolded"
+                            @said="(t: string, b: boolean) => say(t, b)" @saved="onPreviewSaved" @fold="onPreviewFold" />
               </div>
             </template>
           </div>
@@ -1415,6 +1424,14 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
   min-height: 160px;
   display: flex;
   flex-direction: column;
+}
+
+/* 收着：只剩那一行（版式下拉、表、存进本单都藏了），文件那一块拿到全部高度 */
+.preview-pane.folded {
+  flex: 0 0 auto;
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
 }
 
 .folder-tabs :deep(.ant-tabs-nav) {

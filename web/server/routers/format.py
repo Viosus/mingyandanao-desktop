@@ -131,6 +131,10 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         # 存进已有文件夹 / 新建文件夹；岗位用不了「存进本单」、不能新建的人那一项不摆（`format_text.products_folder_menu`）
         "products_folder_menu": [{"key": k, "label": label} for k, label in ft.products_folder_menu(
             can_save=fx.allowed("format.save_material", ident), can_new=_can_new_folder(ident))],
+        # 「放进云文件夹」点了弹的那几项（2026-11-19 摊成三项，同电脑版 `build_box_folder_menu`）：放进本单 / 放进已有文件夹 /
+        # 新建文件夹；不能新建的人那一项不摆（`format_text.box_folder_menu`）
+        "box_folder_menu": [{"key": k, "label": label} for k, label in ft.box_folder_menu(
+            can_new=_can_new_folder(ident))],
         # 文件名下面那一格（勾哪几张工作表）：同核对页 `orchestrate.SHEETS_ALL / SHEETS_SOME`
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
