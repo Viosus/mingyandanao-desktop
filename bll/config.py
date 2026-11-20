@@ -104,7 +104,15 @@ def _forget_yaml(path: Path) -> None:
 
 
 def _data_root() -> Path:
-    """数据盘根目录。注意不能调 load_app_config 以免与本函数互相递归。"""
+    """数据盘根目录。注意不能调 load_app_config 以免与本函数互相递归。
+
+    **先看设置页「更换存储位置」记下的那一个**（2026-11-19，`bll/data_location`：`%ProgramData%` 下一份小文件，
+    一个进程只读一次），没选过才照旧看装机目录里那份 app.yaml 的 `data_root`。"""
+    from bll import data_location
+
+    chosen = data_location.chosen_root()
+    if chosen is not None:
+        return chosen
     for name in ("app.yaml", "app.example.yaml"):
         path = _CONFIG_DIR / name
         if path.is_file():

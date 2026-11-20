@@ -1141,8 +1141,15 @@ def connection_status(conn=None) -> dict:
     app_engine = section.get("engine") if isinstance(section, dict) else None
     whys = []
     if not out["data_root_exists"]:
-        whys.append(f"数据根目录 {root} 不存在——换机或换盘之后 config/app.yaml 的 "
-                    "data_root 多半没跟着改，连接配置和业务库都会找不到")
+        from bll import data_location
+
+        if data_location.chosen_root() is not None:
+            # 设置页「更换存储位置」记下的那一个（2026-11-19）：这时 app.yaml 那一行不起作用，别把人指过去
+            whys.append(f"数据根目录 {root} 不存在——它是设置页「更换存储位置」记下的位置，那块盘可能被拔掉了"
+                        "或换了盘符，连接配置和业务库都会找不到")
+        else:
+            whys.append(f"数据根目录 {root} 不存在——换机或换盘之后 config/app.yaml 的 "
+                        "data_root 多半没跟着改，连接配置和业务库都会找不到")
     if str(app_engine or "").strip().lower() == "sqlite":
         whys.append("config/app.yaml 里明确指定了 database.engine: sqlite（单机模式）")
     else:

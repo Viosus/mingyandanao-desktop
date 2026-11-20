@@ -50,6 +50,29 @@ BAT_TEXT = "\r\n".join((
 ))
 BAT_NAME = "erpf-update.cmd"
 LOG_NAME = "install.log"
+
+#: 只重开、不装（2026-11-19 设置页「更换存储位置」）：参数 PID、程序；等老进程退出 → 重开。
+#: 写进系统临时目录、不写数据盘：要换的正是数据盘，原来那个也可能根本不在（没有 D 盘的电脑）
+RESTART_BAT_TEXT = "\r\n".join((
+    "@echo off",
+    "setlocal",
+    'set "PID=%~1"',
+    'set "APP=%~2"',
+    'set "EXE=%~nx2"',
+    "set /a N=0",
+    ":wait",
+    '"%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq %PID%" /NH 2>nul | "%SystemRoot%\\System32\\find.exe" /I "%EXE%" >nul',
+    "if errorlevel 1 goto go",
+    "set /a N+=1",
+    "if %N% GEQ 90 goto go",
+    "ping -n 2 127.0.0.1 >nul",
+    "goto wait",
+    ":go",
+    'start "" "%APP%"',
+    "endlocal",
+    "",
+))
+RESTART_BAT_NAME = "erpf-restart.cmd"
 _STRIP_ENV_PREFIXES = ("_PYI_", "_MEI", "QT_")
 
 
@@ -90,6 +113,19 @@ def plan(setup_path: Path, dir_: Path | None = None) -> tuple:
     dir_ = Path(dir_) if dir_ is not None else updates_dir()
     bat = write_relauncher(dir_)
     cmd = build_command(bat, os.getpid(), Path(setup_path), app_exe(), dir_ / LOG_NAME)
+    return cmd, dir_
+
+
+def plan_restart(dir_: Path | None = None) -> tuple:
+    """准备好「关程序之后重新打开」那一下：(命令行, 工作目录)。不起任何进程。只在冻结包里用。"""
+    import tempfile
+
+    dir_ = Path(dir_) if dir_ is not None else Path(tempfile.gettempdir()) / "erpf-restart"
+    dir_.mkdir(parents=True, exist_ok=True)
+    bat = dir_ / RESTART_BAT_NAME
+    with open(str(bat), "w", encoding="ascii", newline="") as fh:
+        fh.write(RESTART_BAT_TEXT)
+    cmd = ["cmd.exe", "/d", "/c", str(bat), str(int(os.getpid())), str(app_exe())]
     return cmd, dir_
 
 

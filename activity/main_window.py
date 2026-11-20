@@ -753,7 +753,10 @@ class MainWindow(QMainWindow):
             settings.shell_hooks = {"refresh_theme": self.refresh_theme,
                                     "refresh_identity": self.refresh_identity,
                                     "refresh_footer_stats": self.refresh_footer_stats,
-                                    "restart_tour": self._tour_ctl.restart}
+                                    "restart_tour": self._tour_ctl.restart,
+                                    # 「更换存储位置」（2026-11-19）：先过退出那道闸门，拷完关程序重新打开
+                                    "ask_to_exit": self._ask_to_exit,
+                                    "close_for_relaunch": self.close_for_relaunch}
 
         self._load_eye_position()
         self._load_sidebar_timing()
@@ -2581,6 +2584,45 @@ class MainWindow(QMainWindow):
             self.close()
         finally:
             self._exit_confirmed = False
+
+    def say_storage_moved(self) -> str:
+        """换过存储位置之后第一次打开：底栏说一句换成了哪儿（`data_location.take_note`，只说一次）。
+
+        只由 `main.py` 在真正启动那条路上调（自检与截图不碰 ProgramData 那一份）。返回说了什么（没有就是空串）。"""
+        try:
+            from bll import data_location
+
+            note = data_location.take_note()
+        except Exception:  # noqa: BLE001 - 读不出来就不说
+            note = ""
+        if note:
+            self._footer.notice(note, ms=20000)
+        return note
+
+    def close_for_relaunch(self) -> bool:
+        """关掉程序、重新打开（2026-11-19 设置页「更换存储位置」：新位置要重新打开才用上）。
+
+        退出那道闸门由调用方先问过（`_ask_to_exit`，草稿、上传、后台任务那几句照问）；这里不再问第二遍。
+        装出来的程序把重开的命令留在 `_pending_update` 上，由 `main._run_event_loop` 在线程都等完之后起（同装新版本那一条）；
+        源码运行没有重开那一下（`launcher` 只在冻结包里用），只关掉。返回有没有排上重开。"""
+        relaunch = False
+        try:
+            from bll.update import launcher, variant
+
+            if variant.is_frozen():
+                cmd, cwd = launcher.plan_restart()
+                self._pending_update = (list(cmd), cwd)
+                relaunch = True
+        except Exception as exc:  # noqa: BLE001 - 排不上重开也照关：新位置已经记下了，下次打开就用它
+            import sys
+
+            print(f"[main] 准备重新打开出错：{exc!r}", file=sys.stderr, flush=True)
+        self._exit_confirmed = True
+        try:
+            self.close()
+        finally:
+            self._exit_confirmed = False
+        return relaunch
 
     def _unsaved_reasons(self) -> list:
         """各页攥着的没保存的改动（客户页的草稿），每条一句；没有就是空列表。"""

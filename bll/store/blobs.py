@@ -261,11 +261,22 @@ def _relocated(path: str) -> str:
 
     **只按 data_root 那一段之后的相对位置找，绝不满盘搜同名文件**——
     同名的不一定是同一份，猜错了传上去的就是另一份文件的内容（铁律 3）。
+
+    先认设置页「更换存储位置」记下的「从哪儿搬来的」那几个文件夹（2026-11-19，`data_location.previous_roots`）：
+    新位置的名字可以和原来那个不一样，光按名字认会认不出。
     """
     try:
+        from bll import data_location
         from bll.config import data_root
 
         root = data_root()
+        for old in data_location.previous_roots():
+            if data_location.inside(path, old) and not data_location.same_place(path, old):
+                tail = Path(os.path.relpath(os.path.abspath(path), os.path.abspath(str(old)))).parts
+                if tail and ".." not in tail:
+                    target = root.joinpath(*tail)
+                    if target.is_file():
+                        return str(target)
     except Exception:  # noqa: BLE001 - 配置读不到就当重定位不了
         return ""
     if not root.name:

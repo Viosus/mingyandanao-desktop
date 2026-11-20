@@ -640,12 +640,13 @@ class SettingsActivity(PageActivity):
         """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
         所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
         names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn"),
-                 "erp": ("_erp_save_btn", "_erp_forget_btn")}.get(key, ())
+                 "erp": ("_erp_save_btn", "_erp_forget_btn"),
+                 "storage": ("_storage_btn",)}.get(key, ())
         return [b for b in (getattr(self, n, None) for n in names) if b is not None]
 
     def _sync_job_buttons(self) -> None:
         """按「哪件活在跑」摆每颗键的灰亮。"""
-        for key in ("auth", "erp"):
+        for key in ("auth", "erp", "storage"):
             idle = key not in self._jobs
             for btn in self._job_buttons(key):
                 try:
@@ -653,7 +654,7 @@ class SettingsActivity(PageActivity):
                 except RuntimeError:
                     pass          # 已经被 Qt 释放了
 
-    def _run_job(self, key: str, job, *, label: str, writes: bool, on_done) -> bool:
+    def _run_job(self, key: str, job, *, label: str, writes: bool, on_done, on_progress=None) -> bool:
         """把要走网络 / 连库的那一段 `job()` 放到后台跑，跑完在界面线程上调 `on_done(结果, 出错了没有)`。
 
         2026-10-04 卡顿与瘦身 W12（F5-11）：登录（一次登录请求 + 四五份配置，每份 10 秒超时）、刷新配置、
@@ -666,6 +667,8 @@ class SettingsActivity(PageActivity):
           当场调 `on_done`——既有的同步用例（`page._do_login()` 之后立刻看结果）一字不改照样过。
         同一个 key 的活在跑时不再起第二件，返回 False。`job` 自己接住业务异常、返回人话；
         漏出来的异常（只进日志）按「出错了」交给 `on_done`。
+        给了 `on_progress`（更换存储位置那一趟，2026-11-19）：`job(say)` 拿到一个报进度的 `say(一句话)`，
+        那句话在界面线程上交给 `on_progress`（线程那条路走 BrainTask 的 progress 信号）。
         """
         if key in self._jobs:
             return False
@@ -687,7 +690,7 @@ class SettingsActivity(PageActivity):
 
         if upload_tasks.SYNC:
             try:
-                result, failed = job(), False
+                result, failed = (job(on_progress) if on_progress is not None else job()), False
             except Exception as exc:  # noqa: BLE001 - 堆栈只进日志，界面给人话
                 import sys
 
@@ -697,13 +700,16 @@ class SettingsActivity(PageActivity):
             return True
 
         task = brain_tasks.BrainTask(
-            lambda _client, _cancel, _progress: job(), client_factory=lambda: None,
+            (lambda _client, _cancel, progress: job(progress)) if on_progress is not None
+            else (lambda _client, _cancel, _progress: job()), client_factory=lambda: None,
             label=label, writes=writes, quit_note=_QUIT_SAID.format(label=label) if writes else "",
             # 登录 / 登出 / 刷新配置（四五份配置，每份各有超时）退出要等很久、人又看不见：
             # × 也先问一句，别让人以为关了马上重开、两份进程同时写配置（同 #124）
             asks_on_quit=key in _ASK_ON_QUIT_KEYS)
         # BrainTask 把漏出来的异常记日志后交一个 BrainError 回来（err 不为 None）：这里只当「出错了」
         task.done.connect(lambda result, err: finish(result, err is not None))
+        if on_progress is not None:
+            task.progress.connect(on_progress)
         self._jobs[key] = task
         task.start()
         return True
@@ -1569,7 +1575,90 @@ class SettingsActivity(PageActivity):
         # 一起删（用户「指向本地目录的配置全不留」）：导出固定落 <数据盘>/exports 并登记上云，
         # 交付页按 file_id 从云端取，目录指到哪儿已经不重要。数据盘根本身仍在 app.yaml 里。
         # 下面那段「数据盘位置在 config/app.yaml…」的说明 2026-09-28 铁律 12 删了——这一组只列目录。
+        # 「更换存储位置」（2026-11-19 用户：「设置里做一个改变存储路径的功能」）：挑文件夹 → 判做法（`bll/storage_move.plan`）
+        # → 过退出那道闸门 → 后台拷、记新位置 → 关程序重新打开。结果与进度写在本页底下那一行（`_hint`），这一行只摆键
+        grid.addWidget(_label("存储位置"), 90, 0)
+        self._storage_btn = QPushButton("更换存储位置…")
+        self._storage_btn.setObjectName("storageMoveBtn")
+        set_btn_role(self._storage_btn, "outline")
+        self._storage_btn.clicked.connect(self._pick_storage_dir)
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(self._storage_btn)
+        hl.addStretch()
+        grid.addWidget(holder, 90, 1)
         return page
+
+    def _pick_storage_dir(self) -> None:
+        from bll import data_location
+        from bll.config import data_root
+
+        start = data_location.pending_root() or data_root()
+        start = start if start.is_dir() else (start.parent if start.parent.is_dir() else Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "选择存储位置", str(start))
+        if chosen:
+            self._change_storage(chosen)
+
+    def _change_storage(self, chosen: str) -> str:
+        """人挑了 `chosen`：判做法 → 问（退出那道闸门，草稿、上传、后台任务那几句照问）→ 后台拷、记新位置 → 关程序重新打开。
+
+        返回此刻底下那一行的字（问过了、开始拷了、没拷成的原因）。"""
+        from bll import storage_move
+
+        if "storage" in self._jobs:
+            self._hint.setText("上一次还没做完。")
+            return self._hint.text()
+        the_plan = storage_move.plan(chosen)
+        if the_plan.problem:
+            self._hint.setText(the_plan.problem)
+            return the_plan.problem
+        ask = self._shell("ask_to_exit")
+        if callable(ask):
+            ok = ask(title="更换存储位置", question=the_plan.question, confirm_text=the_plan.confirm)
+        else:
+            from ui.widgets.confirm_dialog import ask as _ask
+
+            ok = _ask(self, "更换存储位置", the_plan.question, confirm_text=the_plan.confirm)
+        if not ok:
+            self._hint.setText("")
+            return ""
+        try:
+            from bll.store.changelog import actor_name
+
+            by = actor_name()
+        except Exception:  # noqa: BLE001 - 记不下是谁换的也照换
+            by = ""
+
+        def job(say):
+            last = [0.0]
+
+            def report(done: int, total: int, _name: str) -> None:
+                import time
+
+                now = time.monotonic()
+                if now - last[0] >= 0.25 or done >= total:
+                    last[0] = now
+                    say(storage_move.progress_text(done, total))
+
+            return storage_move.execute(the_plan, progress=report, by=by)
+
+        def done(outcome, failed: bool) -> None:
+            if failed or outcome is None:
+                self._hint.setText("更换存储位置时出错了。")
+                return
+            self._hint.setText(outcome.said)
+            self._refresh_advanced()
+            if outcome.ok:
+                relaunch = self._shell("close_for_relaunch")
+                if callable(relaunch):
+                    relaunch()
+
+        self._hint.setText(storage_move.progress_text(0, the_plan.total) if the_plan.mode == storage_move.COPY
+                           else "正在换存储位置。")
+        self._run_job("storage", job, label="更换存储位置", writes=True, on_done=done,
+                      on_progress=self._hint.setText)
+        return self._hint.text()
 
     def _refresh_advanced(self) -> None:
         from bll.config import data_root as _data_root, user_config_dir
@@ -1580,13 +1669,20 @@ class SettingsActivity(PageActivity):
         # `load_app_config()["data_root"]`，数据盘上放了一份 app.yaml 就会和程序实际开的库对不上
         data_root = _data_root()
         db_path = default_db_path()
-        _fill_grid(self._advanced_grid, [
+        rows = [
             ("数据根目录", f"{data_root}　（{'已就绪' if data_root.is_dir() else '尚未创建'}）"),
             ("数据库", f"{db_path}　（{'已建库' if db_path.is_file() else '尚未建库'}）"),
             ("云端文件缓存", str(data_root / "cache" / "blobs")),
             ("导出落点", str(export_root())),
             ("界面配置", str(user_config_dir() / "ui.yaml")),
-        ], skip_after=79)
+        ]
+        # 换过存储位置、程序还没重新打开（2026-11-19）：下次打开起用哪一个（数据）
+        from bll import data_location
+
+        pending = data_location.pending_root()
+        if pending is not None:
+            rows.insert(1, ("重新打开之后", str(pending)))
+        _fill_grid(self._advanced_grid, rows, skip_after=79)
 
     # ------------------------------------------------------------ 价目表（2026-10-22 从报价页搬来）
 

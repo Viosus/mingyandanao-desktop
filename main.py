@@ -465,6 +465,12 @@ def _isolate_db_for_selftest() -> str:
     # 断网与 mock 不是路径的事；`user_config_dir` 换成的 cfg_box 正是 `<沙箱>/config`，与这里一致。
     _cfg._data_root = lambda: sandbox
     _cfg.user_config_dir = lambda: cfg_box
+    # 设置页「更换存储位置」记新位置的那一份小文件（2026-11-19，`%ProgramData%\\明言大脑电脑版`）：整台电脑共用，
+    # 自检 / 截图里哪一下点到了也只写沙箱；读过的那一份忘掉（上面复制 ui.yaml 时照真的那一份读过一次）
+    from bll import data_location as _data_location
+
+    _data_location.DIR_OVERRIDE = sandbox / "programdata"
+    _data_location._FROZEN.clear()  # noqa: SLF001
     # 首页待办栏的手写待办文件（2026-09-27 S5）：绑上 feed 那一下会读一次 `<data_root>/todos.json`，
     # 自检 / 截图一律读写沙盒里那一份，生产数据盘上的一个字节不碰
     from bll.todos import local_store as _todos
@@ -679,6 +685,8 @@ def main() -> None:
         # 把同样三条 COUNT 再跑一遍——窗口一出来就僵 2.3 秒）
         # 不标首页文件夹为脏：它刚列过，库里没变（标了的话第一次回首页又在界面线程上重列一遍）
         window._request_stage_refresh(mark_dirty=False)  # noqa: SLF001
+        # 换过存储位置之后第一次打开（2026-11-19 设置页「更换存储位置」）：底栏说一句换成了哪儿，只说一次
+        window.say_storage_moved()
         # 第一次用的人：首页摆出来之后再认一圈门（2026-10-11 新手引导；看过的人这一句什么都不做）
         QTimer.singleShot(400, window._tour_ctl.start_if_first_run)  # noqa: SLF001
 

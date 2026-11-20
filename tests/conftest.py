@@ -115,6 +115,12 @@ def pytest_configure(config):
                      "default_db_path": db_mod.default_db_path})
     (sandbox / "data_root").mkdir()
     cfg_mod._data_root = lambda: sandbox / "data_root"
+    # 设置页「更换存储位置」记新位置的那一份（2026-11-19，`%ProgramData%\明言大脑电脑版\data_root.json`）：
+    # 测试全程读写沙箱里那一份——拿 `REAL_DATA_ROOT_FN` 验判据的用例才不会读到这台电脑上真的那一份
+    from bll import data_location
+
+    data_location.DIR_OVERRIDE = sandbox / "programdata"
+    data_location._FROZEN.clear()
     cfg_mod.user_config_dir = lambda: sandbox / "user_config"
     db_mod.default_db_path = lambda: sandbox / "erpf.db"
     db_mod.load_db_config = lambda: {"engine": "sqlite"}
