@@ -28,7 +28,9 @@ interface Other {
   quote_left: string; quote_right: string; guard: boolean
 }
 interface Pair {
-  text: string; keep_a: string; keep_b: string; can_keep: boolean; can_dismiss: boolean; can_merge: boolean
+  /** 冲突本身那一段（不摆，2026-11-19）；`draft_text` = 合并稿那一段（写了合并稿才有） */
+  text: string; draft_text?: string
+  keep_a: string; keep_b: string; can_keep: boolean; can_dismiss: boolean; can_merge: boolean
   can_use_merge: boolean; a: string; b: string; left_editable: boolean; left_meta: string; others: Other[]
   title: string; merge: { title: string; body: string } | null
 }
@@ -404,7 +406,8 @@ async function saveSide(left: boolean) {
 <template>
   <a-drawer :open="open" :title="title" :width="640" :mask="false" placement="right" @close="emit('close')">
     <div v-if="editor" class="form">
-      <div v-if="row?.editing" class="note" data-kind="data">{{ row.editing }}</div>
+      <!-- 「正在改：…」那一句、「改法对比」、冲突为什么打架那一段都不摆（2026-11-19，同电脑版：用户「这些灰色提示文字
+           其实可以完全不显示」）；抽屉标题就是那一条，状态、提议人、冲突和哪一条在列表里，为什么打架在「对照着改」里 -->
       <label class="field"><span>{{ zh.name.title }}</span>
         <a-input v-model:value="f.title" :disabled="!editable" :aria-label="zh.name.title" />
       </label>
@@ -470,10 +473,9 @@ async function saveSide(left: boolean) {
           {{ original ? zh.name.replaceOriginal : zh.name.attachOriginal }}
         </a-button>
       </div>
-      <pre v-if="editor.workbench" class="workbench" data-kind="data">{{ editor.workbench }}</pre>
-
       <section v-if="pair" class="pair">
-        <div class="pair-text" data-kind="data">{{ pair.text }}</div>
+        <!-- 合并稿没写成时那一句原因（写成了的在下面 pair.merge 那一块） -->
+        <div v-if="pair.draft_text && !pair.merge" class="pair-text" data-kind="data">{{ pair.draft_text }}</div>
         <div class="keys">
           <a-button v-if="pair.can_keep" :disabled="!editor.caps.review" @click="pairCall('resolve', true)">{{ pair.keep_a }}</a-button>
           <a-button v-if="pair.can_keep" :disabled="!editor.caps.review" @click="pairCall('resolve', false)">{{ pair.keep_b }}</a-button>
@@ -603,7 +605,6 @@ async function saveSide(left: boolean) {
   color: var(--text-secondary);
 }
 
-.workbench,
 .merge pre {
   margin: 0;
   white-space: pre-wrap;

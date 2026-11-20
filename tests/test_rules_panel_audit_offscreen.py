@@ -111,8 +111,12 @@ def test_the_rules_tab_shows_the_audit_and_picks_one(monkeypatch, ui_db, as_user
         assert panel.table.item(i, heads.index("冲突")).text().startswith(f"矛盾：「{shipped.title}」")
         assert panel.table.item(i, heads.index("提议人")).text() == "李群（czlq）"
         panel.table.selectRow(i)
-        assert not panel.conflict_box.isHidden() and "矛盾——" in panel.conflict_text.text()
-        assert "AI" not in panel.conflict_text.text() and "AI" not in panel.conflict_note.text()
+        # 2026-11-19 起框里为什么打架那一段不摆（用户「这些灰色提示文字其实可以完全不显示」），只剩二选一那几颗键
+        assert not panel.conflict_box.isHidden() and panel.conflict_text.text() == ""
+        from bll.knowledge.maintain import short_title
+
+        assert short_title(shipped) in panel.keep_b_btn.text()
+        assert "AI" not in panel.conflict_note.text()
         assert panel.keep_a_btn.isEnabled(), "有审核确认权限就能二选一"
         panel.keep_b_btn.click()                                              # 留已生效的那条
         assert "驳回" in panel.hint.text(), panel.hint.text()

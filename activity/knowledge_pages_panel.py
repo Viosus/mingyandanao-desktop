@@ -172,9 +172,6 @@ from PySide6.QtWidgets import (
 from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role
-from ui.widgets.fold_bar import FoldBar
-from ui.widgets.fold_bar import remember as _fold_remember
-from ui.widgets.fold_bar import remembered as _fold_remembered
 from ui.widgets.line_icons import IconButton
 from ui.widgets.row_drag_table import RowDragTable
 from ui.widgets.table_menu import install_row_menu
@@ -185,9 +182,8 @@ from ui.widgets.tips import bare_placeholder
 
 #: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
 _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
-#: 编辑小窗里「改法对比」那一块收没收，记在 ui.yaml `folds` 的这一格（2026-11-17）
-_BENCH_FOLD_KEY = "knowledge.bench"
-#: 改法对比、冲突那几句最高占多高（逻辑像素，随字号缩放；再长在自己那一块里滚）。手感参数
+#: 冲突框里那一段合并稿最高占多高（逻辑像素，随字号缩放；再长在自己那一块里滚）。手感参数。
+#: 2026-11-17 那一块「改法对比」（能收的标题 + 滚动区）2026-11-19 起整块不摆了
 _BENCH_MAX_PX = 180
 
 #: 交给写入口之前怎么拼那一页、写完那一句怎么说、冲突那一列与那个框的拼字 2026-10-27 挪进 `bll/knowledge/maintain.py`
@@ -775,11 +771,12 @@ class PagesPanel(QWidget):
         self.editing.setObjectName("dictRuleEditing" if self.rules else "dictPageEditing")  # 编辑区现在是哪一条
         self.editing.setProperty("class", "infoText")
         self.editing.setWordWrap(True)
-        # 小窗（2026-10-12 用户「在保存这一条右边不需要出现正在改……这些文字全不要显示」）：这一行不摆
-        self.editing.setVisible(self.scope is None)
-        row4.addWidget(self.editing, 1)
-        if self.scope is not None:
-            row4.addStretch()
+        # 这一行哪儿都不摆（格式页小窗 2026-10-12 用户「在保存这一条右边不需要出现正在改……这些文字全不要显示」；
+        # 知识库编辑小窗 2026-11-19 用户「这些灰色提示文字其实可以完全不显示」）：窗题就是正在改的那一条，状态、提议人在列表那几列里。
+        # 字照旧写着（`_show_editor` / `new_page`），用例按它认摆进来的是哪一条
+        self.editing.setVisible(False)
+        row4.addWidget(self.editing)
+        row4.addStretch()
         # 规则中心（2026-10-09）：这一条的每一版、回滚到生效过的那一版（要「审核确认」）
         self.history_btn = QPushButton("历史版本")
         set_btn_role(self.history_btn, "ghost")
@@ -787,37 +784,14 @@ class PagesPanel(QWidget):
         self.history_btn.setVisible(False)
         row4.addWidget(self.history_btn)
         e.addLayout(row4)
-        # 等审的改法：和生效那一版的逐行对比（数据，`_workbench_text`；原话 2026-10-26 起不摆）
-        self.workbench = QLabel("")
+        # 等审的改法和生效那一版的逐行对比（`_workbench_text`）：**不摆**（2026-11-19 用户：「点开一条ai规矩的时候会有大量
+        # 无效文字在“保存这一条”按键下面，挤掉了规则的文本框。这些灰色提示文字其实可以完全不显示」）。原先 11-17 套了一层
+        # 能收的标题与滚动区，照样占掉正文的高度；改法本身就摆在正文框里，生效那一版在列表里另一行、在「历史版本」里。
+        # 字照旧算好放在这个藏着的标签上（用例按它认算的是哪两版）
+        self.workbench = QLabel("", edit)
         self.workbench.setObjectName("dictRuleWorkbench")
-        self.workbench.setProperty("class", "infoText")
         self.workbench.setTextFormat(Qt.TextFormat.PlainText)
-        self.workbench.setWordWrap(True)
-        self.workbench.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.workbench.setVisible(False)
-        # 对比那一段能收起来、最高只占这么多（2026-11-17 用户：「知识库……很多列表被遮挡、只露出一两行」）：原先一长段
-        # 逐行对比直接摆在编辑区里，正文那一栏被它挤到一两行。现在套一层滚动区（最高 `_BENCH_MAX_PX`）、上面一行能收的标题，
-        # 收没收记在 ui.yaml（每个人自己的界面习惯）
-        self._bench_box = QWidget()
-        self._bench_box.setObjectName("dictRuleBenchBox")
-        bench_col = QVBoxLayout(self._bench_box)
-        bench_col.setContentsMargins(0, 0, 0, 0)
-        bench_col.setSpacing(T.px(2))
-        self._bench_fold = FoldBar("改法对比", folded=_fold_remembered(_BENCH_FOLD_KEY))
-        self._bench_fold.setObjectName("dictRuleBenchFold")
-        self._bench_fold.fold_toggled.connect(self._on_bench_fold)
-        bench_col.addWidget(self._bench_fold)
-        self._bench_scroll = QScrollArea()
-        self._bench_scroll.setObjectName("dictRuleBenchScroll")
-        self._bench_scroll.setWidgetResizable(True)
-        self._bench_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._bench_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._bench_scroll.setMaximumHeight(T.px(_BENCH_MAX_PX))
-        self._bench_scroll.setWidget(self.workbench)
-        self._bench_scroll.setVisible(not self._bench_fold.folded())
-        bench_col.addWidget(self._bench_scroll)
-        self._bench_box.setVisible(False)
-        e.addWidget(self._bench_box)
         if self.scope is not None:
             v.addWidget(edit, 1)
         # 知识库那两个页签：编辑区整块交给编辑小窗（下面 `editor_window`），列表下面只摆规则表与结果那一行
@@ -831,8 +805,10 @@ class PagesPanel(QWidget):
         self.conflict_text.setObjectName("dictRuleConflict")
         self.conflict_text.setProperty("class", "infoText")
         self.conflict_text.setWordWrap(True)
-        # 冲突那几句也套一层有上限的滚动区（2026-11-17，同上面的对比）：两条规则的原文都摆出来时不再把正文挤没
-        conflict_scroll = QScrollArea()
+        # 冲突那几句也套一层有上限的滚动区（2026-11-17）：两条规则的原文都摆出来时不再把正文挤没。
+        # 2026-11-19 起这一块只摆合并稿（`pair_view` 的 `draft_text`，点「用合并稿」之前要看过的内容），为什么打架不摆
+        # （用户「这些灰色提示文字其实可以完全不显示」）——列表「冲突」那一列写着和哪一条、「对照着改」窗里两条并排、打架那一句标亮
+        self._conflict_scroll = conflict_scroll = QScrollArea()
         conflict_scroll.setObjectName("dictRuleConflictScroll")
         conflict_scroll.setWidgetResizable(True)
         conflict_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1813,7 +1789,8 @@ class PagesPanel(QWidget):
         self._pair = (page, other, h)
         # 只摆冲突本身（2026-10-15：两种署名都摘了，铁律 12 延伸）；字与哪几颗键摆出来在 `maintain.pair_view`（网页版同一份）
         view = _maintain.pair_view(page, other, h, len(related), self._draft)
-        self.conflict_text.setText(view["text"])
+        self.conflict_text.setText(view["draft_text"])     # 只摆合并稿；为什么打架不摆（2026-11-19）
+        self._conflict_scroll.setVisible(bool(view["draft_text"]))
         self.keep_a_btn.setText(view["keep_a"])
         self.keep_b_btn.setText(view["keep_b"])
         # 与护栏相反的那一种不给二选一（护栏不归规则库管，只能改这一条或关掉它）
@@ -2182,15 +2159,8 @@ class PagesPanel(QWidget):
         self._customer_names.setStringList(names)
 
     def _show_bench(self, text: str) -> None:
-        """等审改法的逐行对比摆不摆（数据）：有字才摆那一块（标题 + 滚动区），收着时只剩标题。"""
-        text = str(text or "")
-        self.workbench.setText(text)
-        self.workbench.setVisible(bool(text))
-        self._bench_box.setVisible(bool(text))
-
-    def _on_bench_fold(self, folded: bool) -> None:
-        self._bench_scroll.setVisible(not folded)
-        _fold_remember(_BENCH_FOLD_KEY, folded)
+        """等审改法的逐行对比：算好记在藏着的标签上，**不摆**（2026-11-19，见建这个标签那一段）。"""
+        self.workbench.setText(str(text or ""))
 
     def _workbench_text(self, p) -> str:
         """选中一条等审的改法时摆的数据：它和生效那一版的逐行对比（`maintain.workbench_text`）。原话不摆（2026-10-26）。"""

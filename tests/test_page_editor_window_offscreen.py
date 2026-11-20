@@ -433,3 +433,54 @@ def test_a_file_dropped_on_the_tag_box_goes_to_import_not_into_the_text(page, mo
     for _ in range(3):
         _app.processEvents()
     assert [[Path(x) for x in c] for c in calls] == [[f]]
+
+
+def test_no_gray_text_squeezes_the_body_box(page) -> None:
+    """2026-11-19 用户：「点开一条ai规矩的时候会有大量无效文字在“保存这一条”按键下面，挤掉了规则的文本框。
+    这些灰色提示文字其实可以完全不显示。」——「正在改：…」、改法对比、冲突为什么打架那一段都不摆；冲突框只剩键，
+    写了合并稿才摆合并稿；正文框拿到那几块让出来的高度。"""
+    from types import SimpleNamespace
+
+    from bll.knowledge import maintain
+    from bll.knowledge.model import Page
+    from bll.rules import store
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        body = "\n".join(f"{i}、照原件写。" for i in range(1, 15))
+        _ok, _s, ref = store.propose(conn, Page(slug="order", title="加工要求顺序", body=body, kind="rule",
+                                                feature="format", layout="contract", owner=""), updated_by="测")
+        store.confirm_now(conn, ref, updated_by="测")
+        rid = int(store.find_slot(conn, "", "order").id)
+        store.propose(conn, Page(slug="order", title="加工要求顺序", body=body.replace("原件", "底单"), kind="rule",
+                                 feature="format", layout="contract", owner=""), base=f"rule:{rid}", updated_by="测")
+        _ok, _s, ref = store.propose(conn, Page(slug="hollow", title="中空写法", body="中空：照本厂写法。", kind="rule",
+                                                feature="format", layout="contract", owner=""), updated_by="测")
+        store.confirm_now(conn, ref, updated_by="测")
+        conn.commit()
+    finally:
+        conn.close()
+    page.apply_params({"focus": "skills"})
+    _app.processEvents()
+    panel = page._rules                             # noqa: SLF001
+    other = next(p for p in panel.rows if p.title == "中空写法")
+    hit = SimpleNamespace(by="ai", kind="矛盾", why="一条照原件、一条照本厂写法，说法不一样。" * 4, finding=object())
+    panel._related = lambda pid, _h=hit: [_h]       # noqa: SLF001
+    panel._other = lambda h, _o=other: _o           # noqa: SLF001
+    row = next(i for i, p in enumerate(panel.rows) if (p.extra or {}).get("entry") == "pending")
+    _click_row(panel, row)
+    assert panel.editor_window.isVisible()
+    assert panel.editing.isHidden() and "正在改" in panel.editing.text()       # 字照旧算着，不摆
+    assert panel.workbench.isHidden() and "和生效那一版比" in panel.workbench.text()
+    assert not hasattr(panel, "_bench_box"), "改法对比那一块（能收的标题 + 滚动区）删了"
+    assert panel.conflict_box.isVisible() and panel.keep_a_btn.isVisible()
+    assert panel.conflict_text.text() == "" and panel._conflict_scroll.isHidden()   # noqa: SLF001
+    tall = panel.body.height()
+    assert tall >= 250, tall                         # 原先等审改法 + 冲突一起摆时只剩 94 像素
+    # 写了合并稿：只摆合并稿本身（点「用合并稿」之前要看过）
+    merged = SimpleNamespace(ok=True, title="加工要求顺序", body="合并后的正文。", note="")
+    view = maintain.pair_view(panel.rows[row], other, SimpleNamespace(by="ai", kind="重复", why="一样。"), 1,
+                              (panel.rows[row], other, merged))
+    assert view["draft_text"] == "合并稿：【加工要求顺序】\n合并后的正文。"
+    assert "一样。" not in view["draft_text"]

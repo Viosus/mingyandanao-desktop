@@ -861,7 +861,9 @@ def test_inbox_rules_that_disagree_show_up_as_a_program_conflict(page, inbox_swi
     assert _cells(panel, new)["冲突"] == f"矛盾：「收件：封胶不算缺（加工是中空）」#{old}"
     assert panel.conflict_note.text() == "1 处收件规则重复或说法相反。"
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == new))
-    assert "程序查出" not in panel.conflict_text.text() and "收件：封胶" in panel.conflict_text.text()
+    # 2026-11-19 起为什么打架那一段不摆（用户「这些灰色提示文字其实可以完全不显示」）：框里只剩二选一那几颗键
+    assert panel.conflict_text.text() == "" and panel._conflict_scroll.isHidden()   # noqa: SLF001
+    assert "收件：封胶" in panel.keep_b_btn.text()
     assert panel.keep_a_btn.text().endswith(f"#{new}") and panel.keep_b_btn.text().endswith(f"#{old}")
     # 只选它一条点「确认选中」：store 那道闸拦下（同档说法相反的不确认）
     panel.confirm_selected()

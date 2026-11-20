@@ -861,12 +861,18 @@ def pair_view(page, other, hit, n_related: int, draft=None) -> dict:
         text += f"（这一条还和另外 {n_related - 1} 条有冲突）"
     if draft is not None and {draft[0].id, draft[1].id} != {page.id, other.id}:
         draft = None
+    draft_text = ""
     if draft is not None:
         merged = draft[2]
-        text += (f"\n合并稿：【{merged.title}】\n{merged.body}" if merged.ok else f"\n{merged.note}")
+        draft_text = f"合并稿：【{merged.title}】\n{merged.body}" if merged.ok else str(merged.note or "")
+        text += "\n" + draft_text
     guard = str(other.id).startswith("guard:")
     return {
         "text": text,
+        # 编辑小窗与网页版编辑抽屉只摆这一段（2026-11-19 用户：「点开一条ai规矩的时候会有大量无效文字在“保存这一条”
+        # 按键下面，挤掉了规则的文本框。这些灰色提示文字其实可以完全不显示」）：冲突为什么打架不摆（列表「冲突」那一列、
+        # 「对照着改」窗里有），合并稿是点「用合并稿」之前要看过的内容，写好了才摆
+        "draft_text": draft_text,
         # 带编号（2026-10-04）：两台电脑交上来的两个版本标题常常一字不差，光写标题两颗键分不清
         "keep_a": f"留「{short_title(page)}」{tag(page)}",
         "keep_b": f"留「{short_title(other)}」{tag(other)}",
