@@ -5,7 +5,7 @@
 - 加工要求同一样不写两遍、同一道工序并成一行（用户：「把程序的逻辑相关的部分写死，比如“不要在加工要求中重复某一要求”」）；
 - 几种玻璃要求不一样时写清是哪一种（叫法按产品名称数片、胶片、中空层，不问模型）、包装按每一种各写各的；
 - 附加计费按个收、没写几个的在缺漏确认窗里问（木箱 300 元/个），答了整个重算；
-- 需方写到「有限」就断了的补「公司」；
+- 需方读到「有限」就照「有限」写，不补「公司」（2026-11-21 用户「不要自己脑补公司名字」；原先会补）；
 - 产品名称里只写了「PVB」的那一层也补本厂的胶片颜色，「双超白」「全超白」写进每一片；
 - 每家厂都一样的那几条规则挪进随包（同 slug，公司库那一条在时照旧代替它）。
 全部零联网（模型打桩）。"""
@@ -147,7 +147,7 @@ def test_packaging_per_product_only_takes_words_the_source_says():
     assert same == "木箱包装，自提。"
 
 
-# ---------------------------------------------------------------- 填表那一份：同一样不写两遍、附加计费的数量、需方补「公司」
+# ---------------------------------------------------------------- 填表那一份：同一样不写两遍、附加计费的数量、需方照读到的写
 
 def _build(obj, layout="order"):
     from bll.formats.ai_form import FormResult, _build
@@ -175,14 +175,11 @@ def test_build_never_prints_a_requirement_twice():
     assert sum(1 for x in lines if x.startswith("夹层")) == 1
 
 
-def test_a_cut_off_company_name_gets_its_company():
-    from bll.formats.ai_form import complete_company_name
-
+def test_a_cut_off_company_name_stays_as_read():
+    """2026-11-21 用户「不要自己脑补公司名字」：需方读到「…有限」就照「…有限」写，不补「公司」
+    （原先 `complete_company_name` 会补，函数已删）。"""
     out = _build(_obj())
-    assert out.data["customer"] == "河北佰卓宏飞建筑材料有限公司"
-    assert complete_company_name("某某玻璃有限责任")[0] == "某某玻璃有限责任公司"
-    assert complete_company_name("河北佰卓宏飞建筑材料有限公司") == ("河北佰卓宏飞建筑材料有限公司", "")
-    assert complete_company_name("有限") == ("有限", "")
+    assert out.data["customer"] == "河北佰卓宏飞建筑材料有限"
 
 
 def test_a_per_piece_extra_without_a_count_is_asked_and_the_answer_rebuilds_the_money():
@@ -371,7 +368,8 @@ def test_default_document_names_are_date_customer_project_kind(tmp_path, monkeyp
     assert exports.doc_file_name("合同", "河北佰卓宏飞建筑材料有限公司", "锦州项目").name == \
         f"{day}河北佰卓宏飞建筑材料有限公司锦州项目合同_2.xlsx"                       # 不盖掉已经出过的那一份
     assert exports.doc_file_name("订单", "甲公司", "", suffix=".xlsx").name == f"{day}甲公司订单.xlsx"
-    assert exports.doc_file_name("订货明细", "", "", suffix=".pdf", fallback="料单").name == f"{day}料单订货明细.pdf"
+    # 客户、项目都没有：那两块空着（2026-11-21 用户「没有客户和项目就空着，不要自己脑补」）
+    assert exports.doc_file_name("订货明细", "", "", suffix=".pdf", fallback="料单").name == f"{day}订货明细.pdf"
     assert "/" not in exports.doc_file_name("合同", "甲/乙", "a:b").name
 
 

@@ -5,7 +5,8 @@
 - 没有起名规则的厂：合同、订单、订货明细照 2026-11-05 那一种（年月日 + 客户 + 项目 + 单据），一字不变；对账单照它原来的名字；
 - 有规则：照规则起；管哪几种单据看这一条的「版式」；「我自己」的那一条先、勾得少的先；
 - 锦绣前程那一条：〈两位年月日〉〈客户〉 → 261031某某玻璃有限公司.xlsx；同名的接「_2」；
-- 认不出的那一块不写、紧挨在它前面的字跟着不写；客户项目都认不出时客户那一块写来源文件名；
+- 认不出的那一块不写、紧挨在它前面的字跟着不写；客户项目都认不出时那两块空着
+  （2026-11-21 用户「没有客户和项目就空着，不要自己脑补」——来源文件名不再写进客户那一块）；
 - 参数校验：只认那几块、文件名里放不了的字符不收、至少要有客户 / 项目 / 订单号；
 - 规则中心：标题正文由参数写；「AI 规矩」页签「用在哪」写「文件起名」、单列一类（选别的功能不列它）；
   「转换规则」小窗里归「文件起名」那一组；起名的规则「用在哪」写成对话的钉回转格式。
@@ -57,9 +58,10 @@ def test_missing_piece_drops_the_text_right_before_it():
     assert naming.render("〈客户〉-〈项目〉", customer="", project="某工程", now=DAY) == "某工程"
 
 
-def test_no_customer_or_project_uses_the_source_name():
-    assert naming.render("〈两位年月日〉〈客户〉", fallback="料单", now=DAY) == "261031料单"
-    assert naming.render("〈年月日〉〈项目〉〈单据〉", fallback="料单", kind="订货明细", now=DAY) == "20261031料单订货明细"
+def test_no_customer_or_project_leaves_the_pieces_empty():
+    """2026-11-21 用户「没有客户和项目就空着，不要自己脑补」：来源文件名不再写进客户那一块。"""
+    assert naming.render("〈两位年月日〉〈客户〉", fallback="料单", now=DAY) == "261031"
+    assert naming.render("〈年月日〉〈项目〉〈单据〉", fallback="料单", kind="订货明细", now=DAY) == "20261031订货明细"
 
 
 def test_unsafe_characters_never_reach_the_file_name():

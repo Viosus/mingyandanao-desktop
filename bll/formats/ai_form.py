@@ -2789,9 +2789,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
                          "（可能它本来就不是一份带明细的单据）。")
 
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
-    customer, said = complete_company_name(_s(obj.get("customer")))
-    if said:
-        out.flags.append(said)
+    # 2026-11-21 用户「合同转出来如果没有客户和项目就空着就行了，不要自己脑补公司名字」：
+    # 需方照模型抄回来的原样写，读到「…有限」就照「…有限」写，不补「公司」（原先 `complete_company_name` 会补）
+    customer = _s(obj.get("customer"))
     data: dict = {
         "customer": customer,
         # 「合同号」那一格 = 这一单的订单号，程序填（2026-10-23 只用订单号）；模型交回的同名键不用
@@ -2972,18 +2972,6 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
 #: 公司名写到「有限」「有限责任」就断了的（2026-11-05 比对组组11：聊天里写「河北佰卓宏飞建筑材料有限 做个订单就行」，
 #: 员工合同写「河北佰卓宏飞建筑材料有限公司」）
-_CUT_COMPANY_RE = re.compile(r"(?:有限|有限责任)$")
-
-
-def complete_company_name(name: str) -> tuple[str, str]:
-    """需方写到「有限」「有限责任」就断了的补上「公司」（程序逻辑，写死：中国的公司名「有限」后面只能是「公司」）。
-    回 (名字, 说给人听的那句；没动是空串)。别的一个字不动。"""
-    name = str(name or "").strip()
-    if not name or not _CUT_COMPANY_RE.search(name) or len(name) < 6:
-        return name, ""
-    return f"{name}公司", f"需方「{name}」后面补了「公司」。"
-
-
 def _contract_min_area(layout_key: str) -> float:
     """加工承揽合同的最低计费面积（2026-10-23 用户拍板「写公式，照员工的不足 0.5 按 0.5」）：员工合同的面积公式是
     `=MAX(高*宽/1000000,0.5)*数量`，程序算的面积、金额、合计、定金跟它同一个口径（合同上写的就是这条公式，

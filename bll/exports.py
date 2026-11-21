@@ -61,8 +61,9 @@ def doc_file_name(kind: str, customer, project, suffix: str = ".xlsx", fallback:
 
     2026-11-14 起照「AI 规矩」里「文件起名」那一类的规则起（`bll/naming.py`，程序执行的规则 `file_name`；锦绣前程的合同是
     「两位年月日 + 需方全称」）；这一种单据没有那类规则时照缺省的样子 `<北京时间 yyyymmdd><客户><项目><合同 / 订单 / 订货明细>`
-    （2026-11-05 写死的那一种，行为一字不变）。客户、项目没有就不写那一截，两样都没有时客户那一块写 `fallback`（来源文件名）；
-    撞名接「_2」（`fresh_path`）。`layout` 不给就照 `kind` 的叫法认是哪一种单据（`naming.KIND_LAYOUT`）。"""
+    （2026-11-05 写死的那一种，行为一字不变）。客户、项目没有就不写那一截，两样都没有时那两块空着
+    （2026-11-21 用户「没有客户和项目就空着，不要自己脑补」）；撞名接「_2」（`fresh_path`）。`layout` 不给就照 `kind` 的叫法认是哪一种单据
+    （`naming.KIND_LAYOUT`）。"""
     from bll import naming
 
     stem = naming.doc_stem(kind, customer, project, fallback=fallback, layout=layout, order_no=order_no)
