@@ -45,6 +45,28 @@ _WRITABLE = {"ui", "dwg"}
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
 
+def _drive_usable(root: Path) -> bool:
+    """这个数据盘根的盘符在这台机器上存不存在（Windows 上「D:/…」指着不存在的 D 盘就算不可用；
+    非 Windows 没有盘符这回事，回 True）。2026-11-21 用户新电脑登录报「存不进 D:/明之言ERPF系统_data：
+    文件或文件夹不在了」——新机器没有 D 盘。"""
+    if os.name != "nt":
+        return True
+    drive = root.drive
+    if not drive:
+        return True
+    try:
+        return os.path.exists(drive + "\\")
+    except OSError:
+        return False
+
+
+def _local_default_root() -> Path:
+    """这台电脑自己的兜底数据盘根（装机没配过、又没有 D 盘时）：%LOCALAPPDATA% 下，普通账号就能写、
+    不用管理员。配置向导（first_run_setup）与设置页「更换存储位置」照旧可以再换。"""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
+    return Path(base) / "明言大脑电脑版_data"
+
+
 #: 按文件缓存的解析结果：{路径: (mtime_ns, 大小, inode, 解析出来的 dict)}（见文件头）。
 #: inode（Windows 上是文件索引）也进键：`_save_yaml` 是原子替换，换出来的是另一个文件，
 #: 就算大小相同、改动时间落在同一个时钟刻度里（Windows 文件时间常常只有十几毫秒的精度），
@@ -107,24 +129,39 @@ def _data_root() -> Path:
     """数据盘根目录。注意不能调 load_app_config 以免与本函数互相递归。
 
     **先看设置页「更换存储位置」记下的那一个**（2026-11-19，`bll/data_location`：`%ProgramData%` 下一份小文件，
-    一个进程只读一次），没选过才照旧看装机目录里那份 app.yaml 的 `data_root`。"""
+    一个进程只读一次），没选过才照旧看装机目录里那份 app.yaml 的 `data_root`。
+
+    装机配过的 app.yaml 写了什么就照用什么（不存在也照用、照实报，不静默换——2026-09-11 口径）。
+    一份都没配过（只有随包的模板 / 连模板都没有）：老缺省是 `D:/明之言ERPF系统_data`，**这台机器没有
+    D 盘就换本机缺省**（`_local_default_root`，2026-11-21 新电脑登录报错的修法）。"""
     from bll import data_location
 
     chosen = data_location.chosen_root()
     if chosen is not None:
         return chosen
-    for name in ("app.yaml", "app.example.yaml"):
-        path = _CONFIG_DIR / name
-        if path.is_file():
-            try:
-                data = _read_yaml_file(path)
-                root = str(data.get("data_root") or "").strip()
-                if root:
-                    return Path(root)
-            except (OSError, yaml.YAMLError, AttributeError):
-                # AttributeError：顶层不是字典（手改坏了）——与读坏一样按缺省走
-                break
-    return Path(_DEFAULT_DATA_ROOT)
+    app = _CONFIG_DIR / "app.yaml"
+    if app.is_file():
+        try:
+            data = _read_yaml_file(app)
+            root = str(data.get("data_root") or "").strip()
+            if root:
+                return Path(root)
+        except (OSError, yaml.YAMLError, AttributeError):
+            # AttributeError：顶层不是字典（手改坏了）——与读坏一样按缺省走
+            default = Path(_DEFAULT_DATA_ROOT)
+            return default if _drive_usable(default) else _local_default_root()
+    example = _CONFIG_DIR / "app.example.yaml"
+    if example.is_file():
+        try:
+            data = _read_yaml_file(example)
+            root = str(data.get("data_root") or "").strip()
+            if root:
+                got = Path(root)
+                return got if _drive_usable(got) else _local_default_root()
+        except (OSError, yaml.YAMLError, AttributeError):
+            pass
+    default = Path(_DEFAULT_DATA_ROOT)
+    return default if _drive_usable(default) else _local_default_root()
 
 
 def data_root() -> Path:
