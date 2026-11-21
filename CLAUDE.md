@@ -3607,8 +3607,9 @@
   `meeting_flow` 的四句）、`BrainClient.set_share`、网页版 `POST /meetings/{mid}/share` 都删了；`share_state` 是 shared 的照「已上传，只有你看得见」摆。
   **别把共享录音加回来**；纲要要分享走另一条路（还没做）。手机 App 上那颗「共享」键归手机端，还在（点了也只有本人看得见）。
   手机服务端那一半（app-75 写好、没提交在销售仓工作树里的 `archive.py` / `meeting_share.py` / `ops_web.py` / 两份 `shared*.html`：归档区与
-  `/ops/shared` 只回本人的、`shared_dir` 不再落盘）**还没上线**：线上两台那五份 = 销售仓 HEAD，HEAD + 这五份的销售仓全套 2582 过，
-  五份已传到服务器 `/tmp/sharefix-20261121-105243/`，换进两台、重启那一步被自动模式拦下，等用户放行（《发版与运维》1.19.0 那一条）。
+  `/ops/shared` 只回本人的、`shared_dir` 不再落盘）**北京 2026-11-21 15:44 两台都上线了**（用户放行；先换明之言、再换锦绣前程，
+  各自备份 `data/backup/sharefix-before-<时间>.tgz`、换完重启、健康检查与日志零 Traceback；HEAD + 这五份的销售仓全套 2582 过，
+  记录与回退在《发版与运维》1.19.0 那一条）。
   销售仓那几份改动照旧没提交，下次从那棵树发服务端照样带着。
   测试 `tests/test_meetings_page_offscreen.py::test_nobody_sees_other_peoples_recordings_on_this_page`、
   `tests/test_web_brain_pages.py::test_nobody_reads_other_peoples_recordings_not_even_an_admin`。
