@@ -7,6 +7,12 @@
 图片转 Excel / PDF / Word / 提取文字照旧走 qwen 整理那条路，转 DXF 的描图底 / 自动描线照旧。核对框里那条
 「抄出来的字像料单再按料单识别一遍」是核对自己的（`bll/check/from_files`），不在这一页，没动。
 
+**2026-11-21 用户「导入的扫描件要能读，识别后逐格核对再入库」**：识别**照旧不自动跑在这页**，换成导入时
+后台识别（资源页 / 新建文件夹 / 聊天放文件那条路，`bll/formats/scan_draft`）：登记档案之后把第 1 页识别成
+料单表存成草稿挂在文件编号下。这一页打开那份文件时（`_accept_source` → `_load_scan_draft`）把草稿摆进逐格
+核对表，原图与表格并排核对、勾选、点「存为本单料单」才入库——识别表 needs_review 恒 True、有问题的行勾不上、
+`_ensure_reviewed` 那道逐格核对窗的闸一道没松；核对完存好的草稿随之清掉（`_clear_scan_draft`）。
+
 第二个业务阶段（接单 → **格式** → 核对 → …）的承载页。**只有一页，没有子页签**
 （2026-09-28 用户「把读图纠错的整个功能删掉，现在完全不需要这个功能了」：原先的第二个
 子页签「读图纠错」——把 DXF 画出来、按图层点亮、人工给图层写含义进 read_hints 词典、
@@ -1076,6 +1082,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
         self._show_source(path)
+        if got.kind in ("pdf_scan", "pdf_scan_marked", "image") and self._load_scan_draft(path):
+            # 导入时识别过、存了草稿（2026-11-21）：逐格核对表直接摆出来，`_ensure_reviewed` 照旧弹核对窗
+            said = f"{shown}：{self._table_data.note}"
+            self._say_result(said)
+            return said
         from bll.formats.content import READABLE_KINDS
 
         if kind == "archive":
@@ -3005,6 +3016,53 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._hint.setText(started)
         return started
 
+    def _load_scan_draft(self, path: str) -> bool:
+        """这份文件导入时识别过、存了草稿（`bll/formats/scan_draft`，2026-11-21）：摆进逐格核对表。
+
+        没草稿回 False，照旧只收进「要转的文件」。原图也摆上（扫描件 PDF 渲第 1 页），核对窗里才有的对。
+        """
+        from bll.formats import scan_draft
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return False
+        try:
+            table = scan_draft.load_for(conn, path, file_id=self._source_file_id)
+        finally:
+            conn.close()
+        if table is None:
+            return False
+        if self._sniff.kind != "image":
+            from bll.formats.content import first_page_png
+
+            png, _why = first_page_png(path)
+            if png:
+                pix = QPixmap()
+                pix.loadFromData(png)
+                if not pix.isNull():
+                    self._photo.set_pixmap(pix)
+        self._table_data = table
+        self._sheet_table = None          # 不是 Excel 逐格读出来的：复检按视觉识别口径（`_table_verbatim`）
+        self._reviewed_for = ""           # 还没逐格核对过，点「存为本单料单」先弹核对窗
+        self._fill_grid()
+        return True
+
+    def _clear_scan_draft(self) -> None:
+        """核对完存成本单料单了：这份文件的识别草稿清掉（2026-11-21）。认不出编号就不动。"""
+        from bll.formats import scan_draft
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return
+        try:
+            scan_draft.delete_for(conn, self._source_path, file_id=self._source_file_id)
+        finally:
+            conn.close()
+
     def _read_sheet_path(self, path: str, shown: str = "") -> str:
         """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。
 
@@ -3624,6 +3682,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         self._add_product(path, "Excel（本单料单）")
         if path:
+            self._clear_scan_draft()     # 这份的识别草稿用完了（2026-11-21）
             self.notify_stage_changed()
         return said
 

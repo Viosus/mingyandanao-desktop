@@ -202,6 +202,60 @@ def test_scan_to_material_list_keeps_blanks_blank() -> None:
     assert line.glass_no == "BL-01" and line.seq == 1
 
 
+def test_opening_a_scan_with_a_draft_loads_the_review_table(monkeypatch, tmp_path) -> None:
+    """导入时识别过、存了草稿的扫描件：这一页打开它就把草稿摆进逐格核对表（2026-11-21 用户「识别后逐格核对再入库」）。"""
+    from PIL import Image
+
+    from bll.formats import scan_draft
+    from bll.store import db as db_mod
+
+    page, db_path = _page(monkeypatch, tmp_path)
+    table = _scan_table("D:/x/扫描料单.pdf")
+    table.note = "料单 2 行（第 1 页），其中 1 行自检有疑问"
+    conn = db_mod.connect(db_path)
+    try:
+        scan_draft.save(conn, 7, table)
+    finally:
+        conn.close()
+
+    pdf = tmp_path / "扫描料单.pdf"
+    Image.new("RGB", (1200, 1600), "white").save(pdf, "PDF")
+    said = page.open_path(str(pdf), "扫描料单.pdf", 7)
+    got = page._table_data                                     # noqa: SLF001
+    assert got is not None and len(got.detail_rows) == 2
+    assert got.rows[0].get("glass_no") == "BL-01" and got.rows[1].issues == ["宽没读出来"]
+    assert page._reviewed_for == ""                            # noqa: SLF001 - 还没核对过：存之前照旧弹核对窗
+    assert "料单 2 行" in said and "其中 1 行自检有疑问" in said
+
+
+def test_saving_the_reviewed_draft_clears_it(monkeypatch, tmp_path) -> None:
+    """核对完「存为本单料单」之后，那份识别草稿清掉（2026-11-21）。"""
+    from bll.formats import scan_draft
+    from bll.store import db as db_mod
+
+    page, db_path = _page(monkeypatch, tmp_path)
+    oid = _order(db_path)
+    conn = db_mod.connect(db_path)
+    try:
+        scan_draft.save(conn, 7, _scan_table("x.jpg"), order_id=oid)
+    finally:
+        conn.close()
+
+    page.context_provider = lambda: _ctx(oid)
+    page._table_data = _scan_table("x.jpg")                    # noqa: SLF001
+    page._source_path = "x.jpg"                                # noqa: SLF001
+    page._source_file_id = 7                                   # noqa: SLF001
+    page._reviewed_for = "x.jpg"                               # noqa: SLF001 - 替人记成核对过（离屏不 exec 核对窗）
+    said = page._save_to_order()                               # noqa: SLF001
+    assert "已存为订单号「JX-9」的料单" in said and "1 行" in said
+
+    conn = db_mod.connect(db_path)
+    try:
+        assert scan_draft.load(conn, 7) is None
+    finally:
+        conn.close()
+
+
 def test_save_to_order_refuses_without_current_order(monkeypatch, tmp_path) -> None:
     page, _db = _page(monkeypatch, tmp_path)
     page._table_data = _scan_table("x.jpg")  # noqa: SLF001

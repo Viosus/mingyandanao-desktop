@@ -449,6 +449,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/widgets/erp_text.py",
     # 2026-11-21 已制合同读成待录入单：读不出 / 扫描件没读出逐片明细那一句进资源页提示条
     "bll/erp_api/from_contract.py",
+    # 2026-11-21 导入扫描件识别的料单草稿：读出几行那一句进导入回执与整理页提示条
+    "bll/formats/scan_draft.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-20 图上数孔与门夹：「按轮廓数出 N 片…」那一句进整理页的提示条

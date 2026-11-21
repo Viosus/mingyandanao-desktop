@@ -15,6 +15,9 @@
 2. **扫描件与图片永远不自动解析入库**——2026-08-27 实测 qwen-vl 会把供需方认反、
    编造不存在的公司名，6 个字段最好只对 1 个（CLAUDE.md）。它们只能登记档案，
    识别结果另走「人工逐项核对」那条路。
+   2026-11-21 用户拍板「导入时能读，识别后逐格核对再入库」：照旧不入库，但登记档案之后
+   后台把第 1 页识别成料单表存成草稿（`bll/formats/scan_draft`），整理页打开这份文件时
+   摆进逐格核对表、勾选后才入库——「识别直接入库」的路径照样一条没有。
 3. **不再在本机留备份**（2026-09-15 用户「本机备份目录去掉」）：原先采纳入库的文件会复制
    一份到 `<data_root>/archive/<客户>/<项目>/<单号>/` 并回写 `archive_path`，现在只上云。
    `archive_path` 列留着不再写入；老机器上已有的 `archive/` 一份不删（老记录还指着它）。
@@ -304,8 +307,11 @@ def import_file(
     doc_kind = classify_doc_kind(src.name)
 
     if not parse or not can_auto_parse(fmt):
-        return _register_only(conn, src, fmt, doc_kind, order_id, source_id,
-                              asked_to_parse=parse, customer=customer, progress=progress)
+        res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
+                             asked_to_parse=parse, customer=customer, progress=progress)
+        if parse and fmt in _SCAN_FMTS and res.file_id is not None:
+            res = _with_scan_draft(conn, src, fmt, res)
+        return res
 
     try:
         if fmt == "xlsx":
@@ -479,6 +485,40 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
         except ValueError:
             continue        # 这个解析器不认，换下一个
     return "", None
+
+
+#: 导入时只登记档案、但后台识别成料单草稿的那几档（2026-11-21，见 `_with_scan_draft`）
+_SCAN_FMTS = ("pdf_scan", "pdf_scan_marked", "image")
+
+
+def _with_scan_draft(conn, src: Path, fmt: str, res: ImportResult) -> ImportResult:
+    """扫描件 / 图片照旧只登记档案，但后台把第 1 页识别成料单表存成草稿（`bll/formats/scan_draft`，
+    2026-11-21 用户拍板「导入时能读，识别后逐格核对再入库」）。识别不出、模型用不了：照原话，不改。"""
+    if conn is None:            # 草稿要写库，没有连接就当这条没开（老测试按 None 调 import_paths）
+        return res
+    try:
+        from bll.formats import scan_draft
+
+        table, _said = scan_draft.recognize(src, conn=conn, fmt=fmt)
+    except Exception as exc:  # noqa: BLE001 - 识别失败不拦登记；细节进日志
+        import sys
+
+        print(f"[import] {src.name} 识别扫描件失败: {exc!r}", file=sys.stderr, flush=True)
+        return res
+    if table is None or not table.detail_rows:
+        return res
+    try:
+        scan_draft.save(conn, res.file_id, table, order_id=res.order_id)
+    except Exception as exc:  # noqa: BLE001 - 草稿存不下照旧只登记
+        import sys
+
+        print(f"[import] {src.name} 存识别草稿失败: {exc!r}", file=sys.stderr, flush=True)
+        return res
+    n = len(table.detail_rows)
+    bad = len(table.problem_rows)
+    res.message = (f"{src.name}：已登记档案，读出 {n} 行料单存进草稿"
+                   + (f"，其中 {bad} 行自检有疑问" if bad else "") + "。")
+    return res
 
 
 # ---------------------------------------------------------------- 各类型
