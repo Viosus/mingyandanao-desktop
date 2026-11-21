@@ -45,24 +45,20 @@ _WRITABLE = {"ui", "dwg"}
 _DEFAULT_DATA_ROOT = "D:/明之言ERPF系统_data"
 
 
-def _drive_usable(root: Path) -> bool:
-    """这个数据盘根的盘符在这台机器上存不存在（Windows 上「D:/…」指着不存在的 D 盘就算不可用；
-    非 Windows 没有盘符这回事，回 True）。2026-11-21 用户新电脑登录报「存不进 D:/明之言ERPF系统_data：
-    文件或文件夹不在了」——新机器没有 D 盘。"""
-    if os.name != "nt":
-        return True
-    drive = root.drive
-    if not drive:
-        return True
+def _has_any_data(path: Path) -> bool:
+    """这个数据盘根里已经有东西了（老装机没跑配置向导、数据一直落在老缺省盘符里）。
+    2026-11-21 用户报新电脑登录「存不进 D:/明之言ERPF系统_data」**广泛存在、推测和电脑安全相关**：
+    新机器没有 D 盘、D 盘是只读介质（光驱 / 恢复分区）、杀毒软件挡着写盘符根，都会让这个老缺省写不进。
+    所以只在老盘符里**已经有数据**时才沿用，别的机器一律用本机缺省。"""
     try:
-        return os.path.exists(drive + "\\")
+        return path.is_dir() and any(path.iterdir())
     except OSError:
         return False
 
 
 def _local_default_root() -> Path:
-    """这台电脑自己的兜底数据盘根（装机没配过、又没有 D 盘时）：%LOCALAPPDATA% 下，普通账号就能写、
-    不用管理员。配置向导（first_run_setup）与设置页「更换存储位置」照旧可以再换。"""
+    """这台电脑自己的兜底数据盘根（装机没配过时）：%LOCALAPPDATA% 下，普通账号就能写、
+    不用管理员、安全软件不拦。配置向导（first_run_setup）与设置页「更换存储位置」照旧可以再换。"""
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or str(Path.home())
     return Path(base) / "明言大脑电脑版_data"
 
@@ -132,8 +128,9 @@ def _data_root() -> Path:
     一个进程只读一次），没选过才照旧看装机目录里那份 app.yaml 的 `data_root`。
 
     装机配过的 app.yaml 写了什么就照用什么（不存在也照用、照实报，不静默换——2026-09-11 口径）。
-    一份都没配过（只有随包的模板 / 连模板都没有）：老缺省是 `D:/明之言ERPF系统_data`，**这台机器没有
-    D 盘就换本机缺省**（`_local_default_root`，2026-11-21 新电脑登录报错的修法）。"""
+    一份都没配过（只有随包的模板 / 连模板都没有）：老缺省 `D:/明之言ERPF系统_data` **只在里面已经有
+    数据时沿用**（老装机没用向导），别的机器一律换本机缺省（`_local_default_root`）——不碰盘符根，
+    没有 D 盘 / 只读介质 / 杀毒软件挡着写都影响不到（2026-11-21 用户报新电脑登录错误「广泛存在」的修法）。"""
     from bll import data_location
 
     chosen = data_location.chosen_root()
@@ -149,7 +146,7 @@ def _data_root() -> Path:
         except (OSError, yaml.YAMLError, AttributeError):
             # AttributeError：顶层不是字典（手改坏了）——与读坏一样按缺省走
             default = Path(_DEFAULT_DATA_ROOT)
-            return default if _drive_usable(default) else _local_default_root()
+            return default if _has_any_data(default) else _local_default_root()
     example = _CONFIG_DIR / "app.example.yaml"
     if example.is_file():
         try:
@@ -157,11 +154,11 @@ def _data_root() -> Path:
             root = str(data.get("data_root") or "").strip()
             if root:
                 got = Path(root)
-                return got if _drive_usable(got) else _local_default_root()
+                return got if _has_any_data(got) else _local_default_root()
         except (OSError, yaml.YAMLError, AttributeError):
             pass
     default = Path(_DEFAULT_DATA_ROOT)
-    return default if _drive_usable(default) else _local_default_root()
+    return default if _has_any_data(default) else _local_default_root()
 
 
 def data_root() -> Path:

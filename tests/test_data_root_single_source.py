@@ -182,11 +182,11 @@ def test_patching_the_public_data_root_also_redirects_every_consumer(tmp_path, m
     assert all(Path(v) == box for v in got.values()), got
 
 
-# ---------------------------------------------------------------- 2.5 没配过的机器：没有 D 盘换本机缺省（2026-11-21）
+# ---------------------------------------------------------------- 2.5 没配过的机器：老盘符有数据才沿用（2026-11-21）
 
-def test_an_unconfigured_machine_without_d_drive_gets_a_local_default(tmp_path, monkeypatch) -> None:
-    """新机器没跑配置向导（没有 app.yaml）、又没有 D 盘：数据盘根换 %LOCALAPPDATA% 下的本机缺省，
-    不再指着 D:/明之言ERPF系统_data 报「文件或文件夹不在了」（2026-11-21 用户新电脑登录报的错）。"""
+def test_an_unconfigured_machine_gets_a_local_default(tmp_path, monkeypatch) -> None:
+    """新机器没跑配置向导（没有 app.yaml）、老缺省盘符里也没有数据：数据盘根换 %LOCALAPPDATA% 下的本机缺省，
+    不再指着 D:/明之言ERPF系统_data（2026-11-21 用户报新电脑登录「存不进数据目录」、广泛存在）。"""
     import bll.config as cfg_mod
 
     repo_cfg = tmp_path / "装机配置"
@@ -195,21 +195,22 @@ def test_an_unconfigured_machine_without_d_drive_gets_a_local_default(tmp_path, 
     local = tmp_path / "Local"
     local.mkdir()
     monkeypatch.setattr(cfg_mod, "_CONFIG_DIR", repo_cfg)
-    monkeypatch.setattr(cfg_mod, "_drive_usable", lambda root: False)
+    monkeypatch.setattr(cfg_mod, "_has_any_data", lambda path: False)
     monkeypatch.setattr(cfg_mod, "_local_default_root", lambda: local / "明言大脑电脑版_data")
     _real_resolvers(monkeypatch)
     assert cfg_mod.data_root() == local / "明言大脑电脑版_data"
 
 
-def test_the_historical_default_still_applies_when_the_drive_exists(tmp_path, monkeypatch) -> None:
-    """有 D 盘、又没配过：照旧用 D:/明之言ERPF系统_data（老装机行为一字不变）。"""
+def test_the_historical_default_keeps_machines_that_have_data_there(tmp_path, monkeypatch) -> None:
+    """老盘符 D:/明之言ERPF系统_data 里已经有数据（老装机没用向导、数据一直在那儿）：照旧用它，
+    不静默换成一份新库（2026-09-11 口径）。"""
     import bll.config as cfg_mod
 
     repo_cfg = tmp_path / "装机配置"
     repo_cfg.mkdir()
     (repo_cfg / "app.example.yaml").write_text('data_root: "D:/明之言ERPF系统_data"\n', encoding="utf-8")
     monkeypatch.setattr(cfg_mod, "_CONFIG_DIR", repo_cfg)
-    monkeypatch.setattr(cfg_mod, "_drive_usable", lambda root: True)
+    monkeypatch.setattr(cfg_mod, "_has_any_data", lambda path: True)
     monkeypatch.setattr(cfg_mod, "_local_default_root", lambda: tmp_path / "不该用")
     _real_resolvers(monkeypatch)
     assert cfg_mod.data_root() == Path("D:/明之言ERPF系统_data")
@@ -224,7 +225,7 @@ def test_a_configured_app_yaml_still_wins_even_if_the_drive_is_missing(tmp_path,
     (repo_cfg / "app.example.yaml").write_text('data_root: "D:/明之言ERPF系统_data"\n', encoding="utf-8")
     (repo_cfg / "app.yaml").write_text('data_root: "Z:/选过的数据盘"\n', encoding="utf-8")
     monkeypatch.setattr(cfg_mod, "_CONFIG_DIR", repo_cfg)
-    monkeypatch.setattr(cfg_mod, "_drive_usable", lambda root: False)
+    monkeypatch.setattr(cfg_mod, "_has_any_data", lambda path: False)
     monkeypatch.setattr(cfg_mod, "_local_default_root", lambda: tmp_path / "不该用")
     _real_resolvers(monkeypatch)
     assert cfg_mod.data_root() == Path("Z:/选过的数据盘")
