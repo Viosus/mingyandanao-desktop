@@ -2,12 +2,13 @@
 """「会话记录」页上的字与「能不能点」的判据（2026-10-26 网页版第 1 期从 `ui/widgets/brain/` 那几个控件挪出来）。
 
 电脑版的列表卡片（`visit_list.py`）、详情（`visit_detail.py`）、本场信息小窗（`visit_info_dialog.py`）、客户页的
-「上次这家」（`recap_view.py`）与历史记录（`customer_editor.HistoryView`）、挑客户的小窗（`customer_pick_dialog.py`）、
-团队共享（`archive_view.py`）上的字，与网页版会话记录页 / 客户页（`web/server/routers/brain_pages.py`）共用这一份：
+「上次这家」（`recap_view.py`）与历史记录（`customer_editor.HistoryView`）、挑客户的小窗（`customer_pick_dialog.py`）
+上的字，与网页版会话记录页 / 客户页（`web/server/routers/brain_pages.py`）共用这一份：
 **改一句两边一起变**；那几份控件里同名的常量与函数都从这里转引。口径（为什么这么判）照旧写在各控件的文件头，这里不抄第二份。
+（原先还有「团队共享」那一套：2026-11-20 每个人只看得到自己录的，整个拿掉了。）
 
 后半截是网页版用的「把一场摆成什么样」（`card` / `detail` / `transcript` / `attachment_row` / `history` / `recap` /
-`info_rows` / `archive_card` / `archive_detail`）：交给浏览器的是已经写好的字（全过 `present.plain`）与几样开关，
+`info_rows`）：交给浏览器的是已经写好的字（全过 `present.plain`）与几样开关，
 浏览器只摆不判。电脑版的控件照旧自己摆（Qt 那一套），用的是同一批常量与判据。
 
 纯 bll：零 Qt。
@@ -247,23 +248,14 @@ ACTION_CUSTOMER = "customer"
 ACTION_CONTACT = "contact"
 ACTION_PURPOSE = "purpose"
 ACTION_KIND = "kind"
-ACTION_SHARE = "share"
 ACTION_DELETE = "delete"
-ACTIONS = (ACTION_CUSTOMER, ACTION_CONTACT, ACTION_PURPOSE, ACTION_KIND, ACTION_SHARE, ACTION_DELETE)
-
-
-def share_block_reason(state: Any) -> str:
-    """共享键为什么点不了；点得了返回空串。只当结果的原因说，不接下一步（铁律 12）。"""
-    st = _s(state)
-    if st == "local":
-        return "这场录音只在录音的手机上，还没上传，共享不了"
-    if not present.share_action_label(st):
-        return "服务器没说这场存放在哪，改不了共享"
-    return ""
+ACTIONS = (ACTION_CUSTOMER, ACTION_CONTACT, ACTION_PURPOSE, ACTION_KIND, ACTION_DELETE)
+# 原先还有「存放」一行与它的「共享给运营 / 撤回共享」键（`ACTION_SHARE` / `share_block_reason`）：2026-11-21 用户
+# 「录音就不要共享了，录音处理后的纲要可以选择分享，不过是另一条路了」——电脑版、网页版都不再有共享录音的入口。
 
 
 def info_rows(m: Any) -> List[Tuple[str, str, str, str, bool]]:
-    """本场信息那几行：(动作, 名字, 现在的值, 键上的字, 灰不灰)。最后一行是「存放」（共享）。"""
+    """本场信息那几行：(动作, 名字, 现在的值, 键上的字, 灰不灰)。"""
     has_customer = isinstance(_get(m, "customer_id"), int)
     customer = present.plain(present.customer_name_for(m)) if has_customer else "未关联"
     contact_name = present.plain(_get(m, "contact_name"))
@@ -271,14 +263,11 @@ def info_rows(m: Any) -> List[Tuple[str, str, str, str, bool]]:
     contact = contact_name or (f"#{cid}" if isinstance(cid, int) else "未指定")
     purpose = present.plain(_get(m, "visit_purpose")) or "未标注"
     kind = present.kind_label(_get(m, "conversation_kind"))
-    share_state = _get(m, "share_state")
     return [
         (ACTION_CUSTOMER, "客户", customer, "更换" if has_customer else "关联", False),
         (ACTION_CONTACT, "联系人", contact, "指定" if contact == "未指定" else "更换", not has_customer),
         (ACTION_PURPOSE, "目的", purpose, "标注" if purpose == "未标注" else "修改", False),
         (ACTION_KIND, "对话性质", kind, "修改", False),
-        (ACTION_SHARE, "存放", present.share_state_label(share_state),
-         present.share_action_label(share_state) or "共享给运营", bool(share_block_reason(share_state))),
     ]
 
 
@@ -325,30 +314,6 @@ def pick_row_text(c: Any) -> str:
     name = present.plain(getattr(c, "name", None)) or "未命名客户"
     lines = present.customer_card_lines(c)
     return name + (f"　{'　'.join(lines)}" if lines else "")
-
-
-# ── 团队共享（archive_view.py） ────────────────────────────────────────────
-
-COPY_SUMMARY_LABEL = "复制总结"
-#: 服务器给的总结是空的：正文框里写这一句（数据）
-ARCHIVE_SUMMARY_EMPTY = "这场共享记录没有总结正文。"
-#: 卡片右下角那颗「看」的字
-OPEN_SUMMARY = "查看总结"
-
-
-def archive_mid(item: Any) -> Optional[int]:
-    """一场共享记录的编号：`meeting_id`（服务器的键），没有再看 `id`（别名）；布尔不算。"""
-    for key in ("meeting_id", "id"):
-        v = _get(item, key)
-        if isinstance(v, int) and not isinstance(v, bool):
-            return v
-    return None
-
-
-def archive_customer_line(item: Any) -> str:
-    """挂在哪家客户名下（已过 `plain()`）。标题已经是客户名（没主题）就不再重复。"""
-    customer = present.customer_name_for(item)
-    return "" if customer == present.archive_title(item) else customer
 
 
 # ══ 网页版：把一场 / 一家摆成什么样（字已写好，浏览器只摆） ═══════════════════
@@ -824,31 +789,3 @@ def recap(r: Any) -> Dict[str, Any]:
         out["sections"].append({"key": key, "title": present.RECAP_TITLES.get(key, key), "rows": rows,
                                 "empty": "" if rows else present.RECAP_EMPTY.get(key, "")})
     return out
-
-
-def archive_card(item: Any) -> Dict[str, Any]:
-    """团队共享的一张卡（只读：没有菜单、播放、删除；时长一律不摆，见 S7 规矩 ④）。"""
-    return {"id": archive_mid(item), "title": present.archive_title(item), "sub": present.archive_sub_line(item),
-            "topics": list(present.topic_tags(item)), "customer": archive_customer_line(item),
-            "when": f"{present.when_label(_get(item, 'started_at'))} 录音", "open": OPEN_SUMMARY,
-            "hay": " ".join([present.archive_title(item), present.archive_sub_line(item),
-                             archive_customer_line(item), *present.topic_tags(item)])}
-
-
-def archive_detail(d: Any) -> Dict[str, Any]:
-    """团队共享的一场：标题、淡字行、主题、总结正文（空的写那一句、复制键灰着）。"""
-    item = _get(d, "item")
-    mid = archive_mid(item)
-    sub = []
-    customer = archive_customer_line(item)
-    if customer:
-        sub.append(customer)
-    sub.append(present.archive_sub_line(item))
-    if mid is not None:
-        sub.append(f"记录 #{mid}")
-    started = present.minute_label(_get(item, "started_at"))
-    sub.append(f"录音 {started}" if started else f"录音时间{present.UNKNOWN}")
-    text = present.plain(_get(d, "summary_text"))
-    return {"id": mid, "title": present.archive_title(item), "sub": "　".join(sub),
-            "topics": list(present.topic_tags(item)), "summary": text or ARCHIVE_SUMMARY_EMPTY,
-            "can_copy": bool(text)}

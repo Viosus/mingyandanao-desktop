@@ -5,12 +5,13 @@
      - 详情：返回会话记录 · 抬头 · 状态说明条 · 动作行（播放录音、复制纪要、生成复盘、重新生成复盘、删除这场录音、本场信息）·
        页签（复盘 / 纲要与转写 / 补充资料；笔记是笔记 / 补充资料）；勾待办；本场信息里改客户 / 联系人 / 目的 / 性质 / 共享；
      - 上传录音：先在浏览器里拿大小与开头 16 字节问一次，再选「当面谈话 / 电话录音」，整份交给服务端往明言大脑传；传着的时候
-       状态条上「正在上传录音……」带「停止」，那一场卡片写「上传中」、几颗键灰着；
-     - 团队共享（只给运营管理账号）：只读，卡片点开看总结、复制总结。
+       状态条上「正在上传录音……」带「停止」，那一场卡片写「上传中」、几颗键灰着。
+     只有自己录的：原先管理员还有「团队共享」（看全公司共享出来的录音），2026-11-20 用户「每一个用户之间都是不应该能互相看」，
+     整个拿掉了（同电脑版），地址上带着老的 team=true 照常列自己的。
      几道闸（录音超时已停的场不放录音、哪些场能生成 / 重新生成复盘、重新生成说不准之后按住几分钟、上传的预检与收拾）全在服务端
      （bll/brain/meeting_flow / meeting_view，电脑版转引的同一份）。参数：{meeting_id, tab?, notice?}、{customer_id, customer_name?}、
-     {team: true}、{focus: 'upload'}（浏览器不许程序替人打开选文件的窗，停在「我的」列表上）。
-     详情、团队共享、团队共享的一场都是这一页里的一层，记在地址上（返回圆钮先回这一页的上一层，同电脑版 handle_back）。
+     {focus: 'upload'}（浏览器不许程序替人打开选文件的窗，停在列表上）。
+     详情是这一页里的一层，记在地址上（返回圆钮先回这一页的上一层，同电脑版 handle_back）。
      录音还在从浏览器交给网页版服务器的那一段，关标签页之前浏览器先问一句；交到之后服务器接着往明言大脑传，回到这一页接着跟。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -18,7 +19,7 @@ import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { audioProblem, downloadAttachment, downloadPpt, headOf, uploadRecording } from '../brainFiles'
 import type {
-  ArchiveCard, ArchiveDetail, ArchivePayload, AttachmentRow, InfoRow, JobResult, MeetingCard, MeetingDetail,
+  AttachmentRow, InfoRow, JobResult, MeetingCard, MeetingDetail,
   MeetingsMeta, MeetingsPayload, PickRow, TranscriptLine,
 } from '../brainTypes'
 import ChoiceModal from '../components/brain/ChoiceModal.vue'
@@ -56,10 +57,9 @@ function fill(tmpl: string, values: Record<string, string>): string {
   return Object.entries(values).reduce((s, [k, v]) => s.split(`{${k}}`).join(v), tmpl || '')
 }
 
-const scope = ref<'mine' | 'team'>('mine')
-const view = ref<'list' | 'detail' | 'team'>('list')
+const view = ref<'list' | 'detail'>('list')
 
-// ---- 「我的」列表
+// ---- 列表
 const payload = ref<MeetingsPayload | null>(null)
 const limit = ref(0)
 const search = ref('')
@@ -81,18 +81,6 @@ const attachments = ref<AttachmentRow[] | null>(null)
 const attachmentsState = ref<StateMsg>({ text: '', tone: 'info' })
 const audioSrc = ref('')
 let detailSeq = 0
-
-// ---- 团队共享
-const team = ref<ArchivePayload | null>(null)
-const teamLimit = ref(0)
-const teamState = ref<StateMsg>({ text: '', tone: 'info' })
-const teamLoading = ref(false)
-let teamSeq = 0
-const teamDetail = ref<ArchiveDetail | null>(null)
-const teamDetailState = ref<StateMsg>({ text: '', tone: 'info' })
-/** 团队共享那一场打开着（取回来之前也算：取的时候就摆在那一页上说「正在取」，同电脑版） */
-const teamDetailOpen = ref(false)
-let archiveSeq = 0
 
 // ---- 弹窗
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
@@ -270,8 +258,8 @@ function cardMenu(ev: MouseEvent, card: MeetingCard) {
 }
 
 // ================================================================ 地址
-// 一场的详情、团队共享、团队共享的一场都是这一页里的一层，记在地址上（返回圆钮先回这一页的上一层，同电脑版 handle_back）：
-// #/meetings[?customer_id&customer_name]、…&meeting_id=N[&tab][&notice]、?team=true、?team=true&archive_id=N。
+// 一场的详情是这一页里的一层，记在地址上（返回圆钮先回这一页的上一层，同电脑版 handle_back）：
+// #/meetings[?customer_id&customer_name]、…&meeting_id=N[&tab][&notice]。
 
 function listQuery(): Record<string, string> {
   const c = customer.value
@@ -279,11 +267,7 @@ function listQuery(): Record<string, string> {
 }
 
 function isMineListPath(path: string): boolean {
-  return /^\/meetings(\?|$)/.test(path) && !/[?&](meeting_id|team|archive_id)=/.test(path)
-}
-
-function isTeamListPath(path: string): boolean {
-  return /^\/meetings\?/.test(path) && /[?&]team=true(&|$)/.test(path) && !/[?&](meeting_id|archive_id)=/.test(path)
+  return /^\/meetings(\?|$)/.test(path) && !/[?&]meeting_id=/.test(path)
 }
 
 /** 卡片上那颗播放键：打开那一场之后接着放（放得了才放） */
@@ -297,21 +281,11 @@ function showMeeting(mid: number, wantTab = '', notice = '', thenPlay = false) {
   void router.push({ name: 'meetings', query })
 }
 
-/** 回「我的」列表：上一步就是那个列表就退回去（不在历史里多攒一条），否则开列表 */
+/** 回列表：上一步就是那个列表就退回去（不在历史里多攒一条），否则开列表 */
 function backToList() {
   const prev = trail.value[trail.value.length - 2] || ''
   if (isMineListPath(prev)) goBack()
   else void router.push({ name: 'meetings', query: listQuery() })
-}
-
-function showArchive(card: ArchiveCard) {
-  if (card.id !== null) void router.push({ name: 'meetings', query: { team: 'true', archive_id: String(card.id) } })
-}
-
-function backToTeam() {
-  const prev = trail.value[trail.value.length - 2] || ''
-  if (isTeamListPath(prev)) goBack()
-  else void router.push({ name: 'meetings', query: { team: 'true' } })
 }
 
 // ================================================================ 详情
@@ -334,7 +308,7 @@ async function openMeeting(mid: number, wantTab = '', notice = '') {
 
 /** 详情收起来（不碰地址）：在跑的读取作废、轮询停掉、正在放的录音停掉 */
 function stopDetail() {
-  if (view.value === 'detail') view.value = scope.value === 'team' ? 'team' : 'list'
+  if (view.value === 'detail') view.value = 'list'
   detail.value = null
   audioSrc.value = ''
   detailSeq++
@@ -646,17 +620,6 @@ async function runInfo(row: InfoRow) {
       clearText: d.kind_code ? names.value.kind_clear || '' : '',
       then: (v) => void patchInfo(mid, 'kind', v, null),
     }
-  } else if (row.action === 'share') {
-    const busy = d.share_state === 'shared' ? said.value.unsharing : said.value.sharing
-    detailState.value = { text: busy || '', tone: 'info', busy: true }
-    try {
-      const r = await api<{ text: string; tone: string; detail: MeetingDetail | null }>(`meetings/${mid}/share`,
-        { method: 'POST' })
-      if (r.detail) detail.value = { ...r.detail, tab: tab.value }
-      detailState.value = { text: r.text, tone: r.tone }
-    } catch (err) {
-      fail(err)
-    }
   }
 }
 
@@ -741,7 +704,7 @@ function followUpload(jobId: string) {
     uploadText.value = ''
     listState.value = { text: r?.text || fallback, tone: r?.tone || 'warn' }
     void load(true).then(() => {
-      if (r?.ok && r.mid && view.value === 'list' && scope.value === 'mine') showMeeting(r.mid, '', r.text)
+      if (r?.ok && r.mid && view.value === 'list') showMeeting(r.mid, '', r.text)
     })
   }
   uploadJob.value = followJob<JobResult>(jobId, {
@@ -781,127 +744,15 @@ function syncUpload(p: MeetingsPayload) {
   if (p.upload && p.upload.job_id && !uploadJob.value) followUpload(p.upload.job_id)
 }
 
-// ================================================================ 团队共享
-
-function setScope(s: 'mine' | 'team') {
-  void router.push({ name: 'meetings', query: s === 'team' ? { team: 'true' } : listQuery() })
-}
-
-async function loadTeam(more = false) {
-  if (!teamLimit.value || !more) teamLimit.value = teamLimit.value || meta.value?.page_size || 30
-  if (more) teamLimit.value += meta.value?.page_size || 30
-  const seq = ++teamSeq
-  teamLoading.value = true
-  teamState.value = { text: said.value.team_loading || '', tone: 'info', busy: true }
-  try {
-    const got = await api<ArchivePayload>(`archive?limit=${teamLimit.value}`)
-    if (seq !== teamSeq) return
-    team.value = got
-    teamState.value = { text: got.cards.length ? '' : got.empty, tone: 'info' }
-  } catch (err) {
-    if (seq !== teamSeq) return
-    teamState.value = { text: errorText(err), tone: 'error', action: zh.name.retry, fn: () => void loadTeam() }
-  } finally {
-    if (seq === teamSeq) teamLoading.value = false
-  }
-}
-
-const teamShown = computed<ArchiveCard[]>(() => {
-  const q = searchNow.value.trim()
-  return (team.value?.cards ?? []).filter((c) => !q || c.hay.includes(q))
-})
-
-async function openArchive(mid: number) {
-  const seq = ++archiveSeq
-  view.value = 'team'
-  teamDetail.value = null
-  teamDetailOpen.value = true
-  teamDetailState.value = { text: fill(said.value.team_detail_loading || '', { mid: String(mid) }), tone: 'info',
-    busy: true }
-  try {
-    const got = await api<ArchiveDetail>(`archive/${mid}`)
-    if (seq !== archiveSeq || !teamDetailOpen.value) return
-    teamDetail.value = got
-    teamDetailState.value = { text: '', tone: 'info' }
-  } catch (err) {
-    if (seq !== archiveSeq || !teamDetailOpen.value) return
-    teamDetailState.value = { text: errorText(err), tone: 'error', action: zh.name.retry, fn: () => void openArchive(mid) }
-  }
-}
-
-/** 「重新取这一场共享记录」（2026-11-05，同电脑版 `_on_team_detail_refresh`）：已经摆着的那一份留着（安静地重取），
- *  还没摆上的照进门那样转圈；没取回来照实说、给「重试」 */
-async function refreshArchive() {
-  const mid = Number(route.query.archive_id)
-  if (!Number.isInteger(mid) || mid <= 0) return
-  if (!teamDetail.value) {
-    void openArchive(mid)
-    return
-  }
-  const seq = ++archiveSeq
-  teamDetailState.value = { text: '', tone: 'info' }
-  try {
-    const got = await api<ArchiveDetail>(`archive/${mid}`)
-    if (seq !== archiveSeq || !teamDetailOpen.value) return
-    teamDetail.value = got
-  } catch (err) {
-    if (seq !== archiveSeq || !teamDetailOpen.value) return
-    teamDetailState.value = { text: errorText(err), tone: 'error', action: zh.name.retry, fn: () => void refreshArchive() }
-  }
-}
-
-function closeArchive() {
-  archiveSeq++
-  teamDetailOpen.value = false
-  teamDetail.value = null
-}
-
-async function copySummary() {
-  const d = teamDetail.value
-  if (!d) return
-  if (!d.can_copy) {
-    teamDetailState.value = { text: said.value.team_copy_empty || '', tone: 'warn' }
-    return
-  }
-  await copyText(d.summary, '')
-  teamDetailState.value = { text: said.value.team_copied || '', tone: 'info' }
-}
-
 // ================================================================ 进页
 
 async function applyRoute() {
   await loadMeta()
   const q = route.query
   const mid = Number(q.meeting_id)
-  const aid = Number(q.archive_id)
   const cid = Number(q.customer_id)
   const notice = typeof q.notice === 'string' ? q.notice : ''
   const wantTab = typeof q.tab === 'string' ? q.tab : ''
-  if (q.team === 'true' && q.meeting_id === undefined) {
-    stopDetail()
-    if (!meta.value?.admin) {
-      // 不是运营管理账号：一个请求都不发、照实说为什么，停在「我的」（同电脑版）
-      closeArchive()
-      scope.value = 'mine'
-      view.value = 'list'
-      listState.value = { text: said.value.team_not_admin || '', tone: 'warn' }
-      await load(!!payload.value)
-      return
-    }
-    scope.value = 'team'
-    view.value = 'team'
-    const fresh = !team.value
-    if (Number.isInteger(aid) && aid > 0) {
-      if (fresh) void loadTeam()
-      if (!(teamDetailOpen.value && teamDetail.value?.id === aid)) await openArchive(aid)
-      return
-    }
-    closeArchive()
-    if (fresh) await loadTeam()
-    return
-  }
-  closeArchive()
-  scope.value = 'mine'
   const want = Number.isInteger(cid) && cid > 0
     ? { id: cid, name: typeof q.customer_name === 'string' ? q.customer_name : '' } : null
   if ((want?.id ?? null) !== (customer.value?.id ?? null)) {
@@ -954,83 +805,34 @@ onBeforeUnmount(() => {
   <div class="meetings">
     <input ref="fileInput" type="file" class="hidden-file" accept="audio/*,.amr,.m4a,.wma" @change="onFile" />
 
-    <template v-if="view !== 'detail' && !(view === 'team' && teamDetailOpen)">
+    <template v-if="view !== 'detail'">
       <header class="head">
         <h1 class="title">{{ pageTitle }}</h1>
-        <span v-if="scope === 'mine' && count !== null" class="count" data-kind="data">{{ count }}</span>
-        <a-radio-group v-if="meta?.admin" :value="scope" size="small" @change="(e: any) => setScope(e.target.value)">
-          <a-radio-button value="mine">{{ names.scope_mine }}</a-radio-button>
-          <a-radio-button value="team">{{ names.scope_team }}</a-radio-button>
-        </a-radio-group>
+        <span v-if="count !== null" class="count" data-kind="data">{{ count }}</span>
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearch" @press-enter="searchNow = search" />
-        <IconButton icon="refresh" :name="zh.name.refresh" @click="scope === 'team' ? loadTeam() : load()" />
-        <IconButton v-if="scope === 'mine' && can('meetings.upload')" icon="upload" :name="names.upload || ''" data-tour="upload"
+        <IconButton icon="refresh" :name="zh.name.refresh" @click="load()" />
+        <IconButton v-if="can('meetings.upload')" icon="upload" :name="names.upload || ''" data-tour="upload"
                     @click="chooseFile" />
       </header>
-      <template v-if="scope === 'mine'">
-        <ChoiceChips v-model:value="status" :options="meta?.filters ?? []" :clearable="false" />
-        <div v-if="customer && payload?.filter_note" class="filter">
-          <span data-kind="data">{{ payload.filter_note }}</span>
-          <IconButton icon="close" :name="zh.name.filterClear" :size="14" @click="clearCustomer" />
+      <ChoiceChips v-model:value="status" :options="meta?.filters ?? []" :clearable="false" />
+      <div v-if="customer && payload?.filter_note" class="filter">
+        <span data-kind="data">{{ payload.filter_note }}</span>
+        <IconButton icon="close" :name="zh.name.filterClear" :size="14" @click="clearCustomer" />
+      </div>
+      <StateLine :text="listState.text || listEmpty" :tone="listState.text ? listState.tone : 'info'"
+                 :busy="listState.busy" :action="listState.action" @action="listState.fn?.()" />
+      <div class="body" data-tour="list">
+        <template v-for="(r, i) in rows" :key="i">
+          <div v-if="r.head" class="month" data-kind="data">{{ r.head }}</div>
+          <VisitCard v-else-if="r.card" :card="r.card" :depth="r.depth" :orphan="r.orphan" :names="names"
+                     @open="(t) => r.card && r.card.id !== null && showMeeting(r.card.id, t)"
+                     @menu="(ev) => r.card && cardMenu(ev, r.card)"
+                     @play="() => r.card && r.card.id !== null && showMeeting(r.card.id, '', '', true)" />
+        </template>
+        <div v-if="payload?.has_more" class="more">
+          <a-button :disabled="loading" @click="loadMore">{{ loading ? said.more_busy : payload.more_text }}</a-button>
         </div>
-        <StateLine :text="listState.text || listEmpty" :tone="listState.text ? listState.tone : 'info'"
-                   :busy="listState.busy" :action="listState.action" @action="listState.fn?.()" />
-        <div class="body" data-tour="list">
-          <template v-for="(r, i) in rows" :key="i">
-            <div v-if="r.head" class="month" data-kind="data">{{ r.head }}</div>
-            <VisitCard v-else-if="r.card" :card="r.card" :depth="r.depth" :orphan="r.orphan" :names="names"
-                       @open="(t) => r.card && r.card.id !== null && showMeeting(r.card.id, t)"
-                       @menu="(ev) => r.card && cardMenu(ev, r.card)"
-                       @play="() => r.card && r.card.id !== null && showMeeting(r.card.id, '', '', true)" />
-          </template>
-          <div v-if="payload?.has_more" class="more">
-            <a-button :disabled="loading" @click="loadMore">{{ loading ? said.more_busy : payload.more_text }}</a-button>
-          </div>
-        </div>
-      </template>
-      <template v-else>
-        <StateLine :text="teamState.text || (team && team.cards.length && !teamShown.length ? said.team_no_match || '' : '')"
-                   :tone="teamState.tone" :busy="teamState.busy" :action="teamState.action" @action="teamState.fn?.()" />
-        <div class="body">
-          <div v-for="c in teamShown" :key="String(c.id)" class="archive-card panel" tabindex="0"
-               @click="showArchive(c)" @keydown.enter="showArchive(c)">
-            <div class="a-title" data-kind="data">{{ c.title }}</div>
-            <div class="a-sub" data-kind="data">{{ c.sub }}</div>
-            <div v-if="c.topics.length" class="a-topics">
-              <span v-for="(t, i) in c.topics" :key="i" class="topic" data-kind="data">{{ t }}</span>
-            </div>
-            <div class="a-bottom">
-              <span v-if="c.customer" class="tag" data-kind="data">{{ c.customer }}</span>
-              <span class="gap" />
-              <span class="when" data-kind="data">{{ c.when }}</span>
-              <span class="open" data-kind="data">{{ c.open }}</span>
-            </div>
-          </div>
-          <div v-if="team?.has_more" class="more">
-            <a-button :disabled="teamLoading" @click="loadTeam(true)">
-              {{ teamLoading ? said.more_busy : team.more_text }}</a-button>
-          </div>
-        </div>
-      </template>
-    </template>
-
-    <template v-else-if="view === 'team' && teamDetailOpen">
-      <header class="head">
-        <a-button @click="backToTeam">{{ names.back_team }}</a-button>
-        <span class="gap" />
-        <IconButton icon="refresh" :name="zh.name.refetchTeamMeeting" @click="refreshArchive" />
-        <IconButton icon="copy" :name="names.copy_summary || ''" :disabled="!teamDetail?.can_copy" @click="copySummary" />
-      </header>
-      <StateLine :text="teamDetailState.text" :tone="teamDetailState.tone" :busy="teamDetailState.busy"
-                 :action="teamDetailState.action" @action="teamDetailState.fn?.()" />
-      <div v-if="teamDetail" class="body detail">
-        <h2 class="d-title" data-kind="data">{{ teamDetail.title }}</h2>
-        <div class="d-sub" data-kind="data">{{ teamDetail.sub }}</div>
-        <div v-if="teamDetail.topics.length" class="a-topics">
-          <span v-for="(t, i) in teamDetail.topics" :key="i" class="topic" data-kind="data">{{ t }}</span>
-        </div>
-        <pre class="summary panel" data-kind="data">{{ teamDetail.summary }}</pre>
       </div>
     </template>
 
@@ -1255,8 +1057,7 @@ onBeforeUnmount(() => {
 }
 
 .d-sub,
-.muted,
-.when {
+.muted {
   color: var(--text-hint);
   font-size: 0.875rem;
 }
@@ -1325,57 +1126,12 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.topic,
-.tag {
+.topic {
   font-size: 0.75rem;
   padding: 1px 8px;
   border-radius: var(--radius-chip);
-  background: var(--bg-chip);
-  color: var(--text-secondary);
-}
-
-.topic {
   background: var(--accent-soft);
   color: var(--accent-primary);
-}
-
-.archive-card {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  cursor: pointer;
-  border: 1px solid var(--border-card);
-}
-
-.archive-card:hover {
-  border-color: var(--accent-primary);
-}
-
-.a-title {
-  font-weight: 700;
-}
-
-.a-sub {
-  color: var(--text-hint);
-}
-
-.a-bottom {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.open {
-  color: var(--accent-primary);
-  font-size: 0.875rem;
-}
-
-.summary {
-  padding: 14px 16px;
-  white-space: pre-wrap;
-  font: inherit;
-  user-select: text;
 }
 
 .t-line {

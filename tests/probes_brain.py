@@ -18,11 +18,6 @@ from PySide6.QtWidgets import QLabel, QPushButton
 
 # ── 会话记录页（activity/meetings_activity.py 的 MeetingsActivity）──────────────────────
 
-def current_scope(page) -> str:
-    """摆的是「我的」还是「团队共享」那一块（`_scope`：mine / team）。"""
-    return page._scope
-
-
 def customer_filter(page) -> Optional[Tuple[int, str]]:
     """只看某一家客户时的 (客户 id, 名字)；没筛是 None。"""
     return page._customer_filter
@@ -34,7 +29,7 @@ def poll_active(page) -> bool:
 
 
 def list_widget(page):
-    """「我的」那一块的列表（`VisitList`）。"""
+    """会话记录的列表（`VisitList`）。"""
     return page._list
 
 
@@ -51,32 +46,6 @@ def status_chips(page):
 def upload_button(page):
     """「上传录音」那颗图标键。"""
     return page._upload_btn
-
-
-def view_tabs(page):
-    """「我的 / 团队共享」两个页签（`SegmentedTabs`）。"""
-    return page._view_tabs
-
-
-def team_list_widget(page):
-    """团队共享那一块的列表（`ArchiveList`）。"""
-    return page._team_list
-
-
-def team_state(page):
-    """团队共享列表上面那条状态（`StatePanel`）。"""
-    return page._team_state
-
-
-def team_detail_widget(page):
-    """团队共享开着一场时的只读详情（`ArchiveDetailView`）。"""
-    return page._team_detail
-
-
-def team_items(page) -> List[Any]:
-    """团队共享已取回的那几场（副本）。"""
-    return list(page._team_items)
-
 
 def uploading_ids(page) -> Set[int]:
     """正在传录音的那几场 id（副本）。"""
@@ -310,28 +279,26 @@ def current_view(page) -> str:
 
 
 def title_text(w) -> str:
-    """卡片 / 详情 / 联系人行 / 待办行的标题（ArchiveCard、VisitCard、待办栏那一行取全文，其余取标签上的字）。"""
-    if _is(w, "ArchiveDetailView", "ContactRow"):
+    """卡片 / 详情 / 联系人行 / 待办行的标题（VisitCard、待办栏那一行取全文，联系人行取标签上的字）。"""
+    if _is(w, "ContactRow"):
         return w._title.text()
     return w._title.full_text()
 
 
 def sub_text(w) -> str:
-    """卡片 / 团队共享详情第二行。"""
-    if _is(w, "ArchiveDetailView"):
-        return w._sub.text()
+    """卡片第二行。"""
     return w._sub.full_text()
 
 
 def tag_texts(w) -> List[str]:
-    """主题标签（已过 `plain()`）：会话卡片是 `_tags`，团队共享的卡片与详情是 `_topics`。"""
+    """主题标签（已过 `plain()`）：会话卡片是 `_tags`，别的（详情等）是 `_topics`。"""
     if _is(w, "VisitCard"):
         return w._tags.texts()
     return w._topics.texts()
 
 
 def card_for(lst, mid: int):
-    """列表（`VisitList` / `ArchiveList`）里这一场的那张卡片；没有是 None。"""
+    """列表（`VisitList`）里这一场的那张卡片；没有是 None。"""
     for c in lst._cards:
         if c.mid() == mid:
             return c
@@ -351,19 +318,10 @@ def more_button(w):
 
 
 def visible_texts(w) -> List[str]:
-    """详情现在摆着的全部文字（标签与按钮），按控件建的顺序；团队共享详情外加总结正文。"""
+    """详情现在摆着的全部文字（标签与按钮），按控件建的顺序。"""
     from PySide6.QtWidgets import QWidget
 
     out: List[str] = []
-    if _is(w, "ArchiveDetailView"):
-        for c in w.findChildren(QWidget):
-            if not c.isVisibleTo(w):
-                continue
-            if isinstance(c, (QLabel, QPushButton)) and c.text():
-                out.append(c.text())
-        if not w._summary.isHidden():
-            out.append(w.summary_text())
-        return out
     for c in w._body.findChildren(QWidget):
         if not c.isVisibleTo(w._body):
             continue

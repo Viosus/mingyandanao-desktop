@@ -250,15 +250,6 @@ def test_millisecond_values_stay_inside_a_qt_timer() -> None:
         assert _UPPER[("timeout", key)] * 1000 <= QT_MAX_MS
 
 
-def test_archive_limit_is_the_servers_200() -> None:
-    """团队共享列表的上限是服务器 `routers/archive.py::_LIMIT_MAX` = 200（不是会话记录的 500）：
-    唯一真值在 settings，client 那边是同一个对象的转手（2026-09-27 S7）。"""
-    from bll.brain import client, settings
-
-    assert settings.ARCHIVE_LIMIT_MAX == 200
-    assert client.ARCHIVE_LIMIT_MAX is settings.ARCHIVE_LIMIT_MAX
-
-
 def test_upload_limit_can_only_be_lowered() -> None:
     """`upload.max_bytes` 配大了服务器照样 400：上限就是缺省（十进制 200 000 000），往小配才收。"""
     from bll.brain.settings import _UPPER, defaults, settings_from

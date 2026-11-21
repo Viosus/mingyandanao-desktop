@@ -106,12 +106,6 @@ _DEFAULTS: dict = {
 #: 唯一真值在这里；`bll.brain.client.MEETINGS_LIMIT_MAX` 是同一个对象，页面从 client 那边取。
 MEETINGS_LIMIT_MAX = 500
 
-#: 团队共享（服务器叫 archive）列表一次最多给几条：`routers/archive.py::_LIMIT_MAX` 写死 200，
-#: 超了回 400「limit 须为 1 到 200 之间的整数」——与会话记录的 500 **不是一个数**，
-#: `meetings.page_size` 配到 500 时照搬过去每次都取不回来。同上是服务器的事实，不进 yaml；
-#: `bll.brain.client.ARCHIVE_LIMIT_MAX` 是同一个对象（2026-09-27 S7）。
-ARCHIVE_LIMIT_MAX = 200
-
 #: 数字项的上限（含）。服务器那边的：`routers/meetings.py` 列表 limit 1～500，
 #: `routers/customers.py` 的 `recap_meetings_max` 缺省 20（客户列表服务器没设顶，按会话记录的 500 收）；
 #: 其余是「再大就没意义、而且乘成毫秒会溢出」的合理上限。

@@ -303,7 +303,8 @@ class FakeBrain:
       `bank_info` 整格替换、改动时间往后走）、删、按电话查（`lookup`）；
     - 会话记录：列表（按 customer_id 筛、limit / offset、`total`）、一场全量、转写、纪要、改关联 / 目的 / 性质、共享、删、
       生成复盘、勾待办、建场 + 传录音（multipart，`upload_fail` = 回 500）、重新生成复盘（`rerun` = ok / failed / timeout /
-      connect）、录音下载（`audio`）、补充资料列表与下载（`attachments` / `files`）、团队共享（`archive`）。
+      connect）、录音下载（`audio`）、补充资料列表与下载（`attachments` / `files`）。
+      （团队共享 `archive` 2026-11-20 随电脑版、网页版那一边删了：每个人只看得到自己录的。）
     第 2 期双端同步：`GET /api/me`（`me`，空着 = 404，同老服务器）。
     2026-11-05 三端互通：`GET /api/todos`（`todos` 里记录上的 + `personal` 里个人的，每条带 `personal`）、
     `POST /api/todos`（加一条个人待办，`personal_api=False` = 老服务器回 405）、`PATCH …/cards/{cid}` 只改给了的那几格
@@ -322,7 +323,6 @@ class FakeBrain:
     ppt_plans: dict = field(default_factory=dict)          # {mid: plan}（手机 v0.30；POST /ppt 生成一份）
     attachments: dict = field(default_factory=dict)        # {mid: [{"id":7,"filename":"a.pdf","kind":"pdf"}]}
     files: dict = field(default_factory=dict)              # {aid: (bytes, content_type)}
-    archive: list = field(default_factory=list)            # [{"meeting_id":5,"title":"..."}]
     lookup: list = field(default_factory=list)            # [{"customer_id":2,"customer_name":"..","contact_name":".."}]
     audio: bytes = b"ID3" + b"\0" * 2000
     rerun: str = "ok"
@@ -381,15 +381,6 @@ class FakeBrain:
             return self._customers(request, method, parts[1:], body, q)
         if parts[:1] == ["meetings"]:
             return self._meetings(request, method, parts[1:], body, q)
-        if parts[:2] == ["archive", "meetings"]:
-            if len(parts) == 2:
-                return httpx.Response(200, json={"items": list(self.archive), "total": len(self.archive)})
-            mid = int(parts[2])
-            item = next((a for a in self.archive if a.get("meeting_id") == mid), None)
-            if item is None:
-                return httpx.Response(404, json={"detail": "记录不存在"})
-            return httpx.Response(200, json={"item": item, "summary_text": item.get("summary_text", ""),
-                                             "audio_url": ""})
         if parts[:1] == ["attachments"]:
             if len(parts) == 1:
                 mid = int(q.get("owner_id", 0))
@@ -586,9 +577,6 @@ class FakeBrain:
                 return httpx.Response(409, json={"detail": "还没生成 PPT，先点『生成』"})
             return httpx.Response(200, content=b"PK\x03\x04fake-pptx", headers={
                 "content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"})
-        if tail == ["share"]:
-            m["share_state"] = "shared" if body.get("shared") else "private"
-            return httpx.Response(200, json=m)
         if tail == ["finish"]:
             m["status"] = "transcribing"
             return httpx.Response(200, json={"status": "transcribing"})

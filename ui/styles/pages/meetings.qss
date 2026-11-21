@@ -310,43 +310,6 @@
     font-weight: 600;
 }
 
-/* ── 团队共享（只读，2026-09-27 第二轮 S7）：卡片同录音笔记卡三态；月份头、标签、时间沿用上面 visit* 那几条 ── */
-#pageRoot[pageKey="meetings"] QFrame#archiveCard {
-    background-color: @{bg.card};
-    border: 1px solid @{border.card};
-    border-radius: 8px;
-}
-
-#pageRoot[pageKey="meetings"] QFrame#archiveCard:hover {
-    border-color: @{border.ctrl};
-    background-color: @{bg.panel};
-}
-
-#pageRoot[pageKey="meetings"] QFrame#archiveCard:focus {
-    border-color: @{accent.primary};
-}
-
-#pageRoot[pageKey="meetings"] QLabel#archiveCardTitle {
-    color: @{text.primary};
-    font-size: 17px;
-    font-weight: 700;
-}
-
-#pageRoot[pageKey="meetings"] QLabel#archiveCardSub {
-    color: @{text.faint};
-    font-size: 14px;
-}
-
-/* 总结正文：只读的纯文字框 */
-#pageRoot[pageKey="meetings"] QPlainTextEdit#archiveSummary {
-    background-color: @{bg.card};
-    border: 1px solid @{border.ctrl};
-    border-radius: 8px;
-    color: @{text.primary};
-    padding: 8px;
-    font-size: 16px;
-}
-
 /* ── 「本场信息」小窗（顶层窗，不在 #pageRoot 里） ── */
 QDialog#brainVisitInfo {
     background-color: @{bg.panel};

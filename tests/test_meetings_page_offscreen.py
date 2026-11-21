@@ -9,7 +9,7 @@
   上传中的那一场动作一律拒、传成了不把人拽回来；
 - 重新生成复盘：闸在客户端（状态 / 存放 / 笔记）、确认框、失败场先看转写、200 + failed 是失败、
   超时说「不确定」并重读、409 原话；
-- 团队共享：只给管理员摆、非管理员零请求、分页、403 原话无重试、只读纯文字、跟着客户筛、换账号清空。
+- 团队共享那一组 2026-11-20 随功能一起删了（每个人只看得到自己录的），改钉「谁都看不到别人录的」。
 假 client 的上传能用 `upload_gate`（一个 Event）卡住：卡着时每 10 毫秒看一次 `cancel()`，造「正在传」。
 
 2026-09-27 S7 复核之后（文件末尾一段）：修过的每一条都先在修之前的代码上红过；只补用例的那几条
@@ -74,8 +74,6 @@ from bll.brain import upload as brain_upload  # noqa: E402
 from bll.brain.errors import CANCELLED_MSG, EXPIRED_MSG, TIMEOUT_MSG, BrainError  # noqa: E402
 from bll.brain import errors as brain_errors  # noqa: E402
 from bll.brain.models import (  # noqa: E402
-    ArchiveDetail,
-    ArchivePage,
     Attachment,
     Card,
     Customer,
@@ -91,7 +89,6 @@ from tests.probes_brain import (  # noqa: E402
     action_button,
     attachments_state,
     bar_text,
-    current_scope,
     customer_filter,
     detail_widget,
     head_link,
@@ -103,17 +100,12 @@ from tests.probes_brain import (  # noqa: E402
     scroll_value,
     set_scroll_value,
     status_chips,
-    team_detail_widget,
-    team_items,
-    team_list_widget,
-    team_state,
     todo_box,
     transcript_button,
     transcript_state,
     trigger_action,
     upload_button,
     uploading_ids,
-    view_tabs,
 )
 from tests import probes_shell as ps  # noqa: E402
 from tests import probes_brain as pb  # noqa: E402
@@ -236,7 +228,7 @@ class FakeClient:
         self.detail_error: Any = None
         #: 列表按 offset 额外慢多少秒（造「整页读取还在路上、加载更多那一页先回来」）
         self.slow_offsets: Dict[int, float] = {}
-        # ---- 2026-09-27 S7：上传录音 / 重新生成复盘 / 团队共享 ----
+        # ---- 2026-09-27 S7：上传录音 / 重新生成复盘 ----
         #: 取详情、删除时带的等待秒数（上传失败收拾空记录只等 10 秒）：(方法, 编号, timeout)
         self.timeouts: List[tuple] = []
         #: 新建出来的那一场的编号
@@ -256,11 +248,6 @@ class FakeClient:
         self.rerun_result: Any = None
         #: 各场的转写（没给的回 SEGMENTS）
         self.transcripts: Dict[int, list] = {}
-        self.archive_items: List[dict] = []
-        #: 团队共享的总数（None = 按条目数算）
-        self.archive_total: Any = None
-        self.archive_error: Any = None
-        self.archive_details: Dict[int, dict] = {}
 
     def close(self) -> None:
         pass
@@ -336,14 +323,6 @@ class FakeClient:
         self._hit("patch_meeting", max([self.patch_delay.get(k, 0.0) for k in kw] or [0.0]))
         return MeetingDetail.from_api(snap)
 
-    def set_share(self, mid, shared):
-        self.calls.append(("set_share", mid, shared))
-        d = dict(self.details.get(mid) or next(s for s in self.summaries if s["id"] == mid))
-        d["share_state"] = "shared" if shared else "private"
-        self.details[mid] = d
-        self._touch_summary(mid, d)
-        return MeetingDetail.from_api(d)
-
     def delete_meeting(self, mid, timeout=None):
         self.calls.append(("delete_meeting", mid))
         self.timeouts.append(("delete_meeting", mid, timeout))
@@ -414,32 +393,6 @@ class FakeClient:
         self.details[mid] = d
         self._touch_summary(mid, d)
         return MeetingDetail.from_api(dict(d))
-
-    # ---- 团队共享（archive）----
-
-    def list_archive(self, customer_id=None, date_from=None, date_to=None, limit=None, offset=0):
-        self.calls.append(("list_archive", {"customer_id": customer_id, "limit": limit,
-                                            "offset": offset}))
-        if self.archive_error is not None:
-            raise self.archive_error
-        # 跟真服务器一样校验（`routers/archive.py` 的 `_LIMIT_MAX`：一次最多 200 场，超了回 400）
-        if limit is not None and not 1 <= int(limit) <= 200:
-            raise BrainError("invalid", "limit 须为 1 到 200 之间的整数", status=400)
-        rows = [dict(x) for x in self.archive_items
-                if customer_id is None or x.get("customer_id") == customer_id]
-        page = rows[offset:offset + (limit or 50)]
-        total = len(rows) if self.archive_total is None else self.archive_total
-        self._hit("list_archive")
-        return ArchivePage.from_api({"items": page, "total": total})
-
-    def get_archive(self, mid):
-        self.calls.append(("get_archive", mid))
-        if self.archive_error is not None:
-            raise self.archive_error
-        d = self.archive_details.get(mid)
-        if d is None:
-            raise BrainError("not_found", "这场共享记录不存在", status=404)
-        return ArchiveDetail.from_api(dict(d))
 
     def set_card(self, mid, card_id, *, resolved=None, acknowledged=None):
         self.calls.append(("set_card", mid, card_id, resolved))
@@ -952,16 +905,15 @@ def test_finish_only_for_stopped_with_audio() -> None:
 # ── 本场信息 ──────────────────────────────────────────────────────────────
 
 def test_info_dialog_builds_offline_and_greys_out() -> None:
-    """「本场信息」不联网就建得出来；没挂客户时联系人那一行、只存手机时共享那一行灰着——
-    灰着不说为什么（2026-09-28 铁律 12，原先悬停写「先关联客户」「回手机上传」）。"""
+    """「本场信息」不联网就建得出来；没挂客户时联系人那一行灰着——灰着不说为什么
+    （2026-09-28 铁律 12，原先悬停写「先关联客户」）。原先的「存放 / 共享给运营」一行 2026-11-20 拿掉了。"""
     no_customer = _base(13, customer_id=None, customer_name=None, contact_id=None, contact_name=None,
                         share_state="local")
     dlg = VisitInfoDialog(None, no_customer)
     contact = dlg.button("contact")
     assert not contact.isEnabled() and contact.toolTip() == ""
     assert dlg._values.get("customer", "") == "未关联"                # noqa: SLF001
-    share = dlg.button("share")
-    assert not share.isEnabled() and share.toolTip() == ""
+    assert dlg.button("share") is None
     assert "删除这场录音" in [b.text() for b in dlg.findChildren(QPushButton)]
     assert not [w for w in dlg.findChildren(QLabel) if "真删" in w.text()]   # 删除键下那行说明删了
     dlg.pick("contact")                                 # 置灰的那一项不收
@@ -969,7 +921,9 @@ def test_info_dialog_builds_offline_and_greys_out() -> None:
     dlg.reject()
     ok = VisitInfoDialog(None, MeetingDetail.from_api(DETAIL_11))
     assert ok.button("contact").isEnabled() and ok._values.get("contact", "") == "王总"  # noqa: SLF001
-    assert ok.button("share").text() == "撤回共享"
+    assert ok.button("share") is None                                   # 2026-11-21「录音就不要共享了」
+    shown = [w.text() for w in ok.findChildren(QLabel)] + [w.text() for w in ok.findChildren(QPushButton)]
+    assert not [s for s in shown if "共享" in s or "存放" in s]
     assert ok._values.get("kind", "") == "生意洽谈"                  # noqa: SLF001 - 2026-10-15 不接「（AI 判定）」
     ok.pick("purpose")
     assert ok.chosen_action() == "purpose"
@@ -1050,13 +1004,17 @@ def test_contact_needs_a_customer_first() -> None:
     assert pb.detail_state(page).message() == "没有关联客户，指定不了联系人。"   # 结果 + 原因
 
 
-def test_share_toggle_writes_and_says_so() -> None:
+def test_recordings_cannot_be_shared_from_this_page() -> None:
+    """2026-11-21 用户「录音就不要共享了」：本场信息里没有「共享给运营」，硬点那个动作什么都不发。"""
     page, fake = _loaded()
     _open(page, 11)
+    calls = len(fake.calls)
     page.run_info_action("share")
     assert pb.wait_idle(page, 5000)
-    assert ("set_share", 11, False) in fake.calls
-    assert pb.detail_state(page).message() == present.UNSHARED_DONE
+    assert len(fake.calls) == calls
+    from bll.brain import meeting_view
+    assert "share" not in meeting_view.ACTIONS
+    assert not hasattr(meeting_view, "share_block_reason")
 
 
 def test_build_customer_entry_navigates_with_the_meeting_id() -> None:
@@ -1153,26 +1111,20 @@ def _dirty_labels(root) -> list:
 
 
 def test_whole_page_text_is_plain(monkeypatch) -> None:
-    """列表 + 详情（三个页签）+ 本场信息小窗 + 菜单，外加团队共享的列表与一场的总结
-    （2026-09-27 S7），全部过铁律 5 的扫描。
+    """列表 + 详情（三个页签）+ 本场信息小窗 + 菜单，全部过铁律 5 的扫描。
+    （原先还扫团队共享的列表与总结：2026-11-20 那一边删了。）
 
     主题与客户名喂的是脏数据（emoji、`**`、`<b>`）：界面上不许出现违规字符，
     显示服务器文字的标签一律按纯文字摆（`<b>` 不许被当成加粗渲染）。
-    团队共享的总结正文在 QPlainTextEdit 里，`_visible_texts` 不读它的正文，单独加一段扫。
     """
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
-    monkeypatch.setattr(MeetingsActivity, "_detect_admin", lambda self: True)
     fake = FakeClient()
     for s in fake.summaries:
         s["title"] = DIRTY
         if s.get("customer_name"):
             s["customer_name"] = DIRTY
     fake.details[11] = dict(DETAIL_11, title=DIRTY, customer_name=DIRTY, contact_name=DIRTY)
-    fake.archive_items = [_archive(7, title=DIRTY, customer_name=DIRTY, tags=[DIRTY, "交期"],
-                                   salesperson_username=DIRTY)]
-    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": DIRTY_SUMMARY,
-                               "audio_url": "/api/meetings/7/audio"}
     page, fake = _loaded(fake)
     page.apply_params({"customer_id": 1, "customer_name": DIRTY})
     assert pb.wait_idle(page, 5000)
@@ -1192,24 +1144,10 @@ def test_whole_page_text_is_plain(monkeypatch) -> None:
     dlg.reject()
     menu = page.show_card_menu(11)
     found += [("菜单", a.text()) for a in menu.actions()] + [("菜单", a.toolTip()) for a in menu.actions()]
-    # 团队共享：列表（客户筛选跟着过去）与一场的总结
-    page.show_list()
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    assert pb.card_for(team_list_widget(page), 7) is not None
-    found += _visible_texts(page)
-    shown += _dirty_labels(page)
-    page.open_archive(7)
-    assert pb.wait_idle(page, 5000)
-    view = team_detail_widget(page)
-    assert view.detail() is not None
-    found += _visible_texts(page) + [("总结", view.summary_text())]
-    shown += _dirty_labels(page)
     assert not _offenders(found), "\n".join(_offenders(found))
     assert any("<b>" in t for _w, t in found)           # 脏数据确实摆上去了（照原样当字显示）
     names = {name for name, _plain, _text in shown}
-    for name in ("visitCardTitle", "visitCardSub", "visitDetailTitle", "visitFilterNote",
-                 "visitInfoValue", "archiveCardTitle"):
+    for name in ("visitCardTitle", "visitCardSub", "visitDetailTitle", "visitFilterNote", "visitInfoValue"):
         assert name in names, name
     rich = [(name, text) for name, is_plain, text in shown if not is_plain]
     assert not rich, rich
@@ -2119,18 +2057,6 @@ from ui.widgets.brain.visit_detail import (  # noqa: E402
 )
 from ui.widgets.brain.visit_list import UPLOADING_LINE  # noqa: E402
 
-#: 团队共享总结的原文：服务器拼的 Markdown，再掺上 emoji 与 HTML（R3#5 / R3#6 那种脏数据）
-DIRTY_SUMMARY = "# 记录 #7\n> 免责：AI 整理，仅供参考\n## 纪要\n- [x] 回电 ✅\n- [ ] **发报价** <b>b</b>"
-
-
-def _archive(mid: int, **kw: Any) -> Dict[str, Any]:
-    """团队共享列表的一项（`meeting_share.archive_item` 的形状：键是 meeting_id，不是 id）。"""
-    d = {"meeting_id": mid, "started_at": "2026-09-20 10:00:00", "customer_id": 1,
-         "customer_name": "山东冠鲁", "salesperson_username": "sales02", "duration_text": "3 小时",
-         "has_audio": True, "summary_chars": 320, "order_ids": [],
-         "shared_at": "2026-09-21 09:30:00", "title": f"共享的第 {mid} 场", "tags": ["交期"]}
-    d.update(kw)
-    return d
 
 
 def _wav(tmp_path: Path, name: str = "录音.wav") -> str:
@@ -2150,13 +2076,6 @@ def _pick_kind(monkeypatch, kind: str = "phone") -> list:
 
     monkeypatch.setattr(ChoiceDialog, "choose", staticmethod(fake_choose))
     return seen
-
-
-def _admin(monkeypatch, value: bool = True) -> dict:
-    """是不是运营管理账号：`state["admin"]` 改了之后，下一次重判就按新的算。"""
-    state = {"admin": value}
-    monkeypatch.setattr(MeetingsActivity, "_detect_admin", lambda self: state["admin"])
-    return state
 
 
 def _upload_steps(fake: FakeClient) -> list:
@@ -2318,9 +2237,7 @@ def test_uploading_record_is_marked_and_refuses_actions(tmp_path, monkeypatch) -
     for act in (page.play, page.finish, page.rerun):
         act(90)
         assert UPLOADING_LINE in pb.list_state(page).message()
-    page.run_info_action("share", 90)
-    assert UPLOADING_LINE in pb.list_state(page).message()
-    for name in ("delete_meeting", "download_audio", "finish_meeting", "rerun_debrief", "set_share"):
+    for name in ("delete_meeting", "download_audio", "finish_meeting", "rerun_debrief"):
         assert name not in fake.names(), name
     # 点进去看：详情上也标「上传中」，生成 / 删除灰着（服务器上它这会儿确实还没录音）
     page.open_meeting(90)
@@ -2552,172 +2469,6 @@ def test_rerun_409_shows_the_server_detail() -> None:
     assert pb.wait_idle(page, 5000)
     assert pb.detail_state(page).message() == ma.RERUN_FAILED_PREFIX + "正在转写分析中，请稍候刷新"
     assert pb.detail_state(page).action_text() == ""
-
-
-# ---- 团队共享 ----
-
-def test_team_param_for_a_non_admin_is_honest_and_makes_no_request(monkeypatch) -> None:
-    _admin(monkeypatch, False)
-    page, fake = _page()
-    said = page.apply_params({"team": True})
-    assert said == ma.TEAM_NOT_ADMIN
-    assert pb.wait_idle(page, 3000)
-    assert fake.calls == []
-    assert current_scope(page) == "mine" and view_tabs(page).isHidden()
-
-
-def test_team_toggle_only_for_admin(monkeypatch) -> None:
-    _admin(monkeypatch, False)
-    page, fake = _loaded()
-    assert view_tabs(page).isHidden()
-    page.show_view("team")                              # 不是管理员：切不过去、不发请求
-    assert current_scope(page) == "mine" and "list_archive" not in fake.names()
-    _admin(monkeypatch, True)
-    fake2 = FakeClient()
-    fake2.archive_items = [_archive(7)]
-    page2, fake2 = _loaded(fake2)
-    tabs = view_tabs(page2)
-    assert not tabs.isHidden() and tabs.labels() == ["我的", "团队共享"] and tabs.current() == "mine"
-    tabs.buttons["team"].click()
-    assert pb.wait_idle(page2, 5000)
-    assert current_scope(page2) == "team" and tabs.current() == "team"
-    assert "list_archive" in fake2.names()
-    assert status_chips(page2).isHidden()              # 共享记录没有状态可筛
-    assert pb.search_box(page2).placeholderText() == ma.SEARCH_PLACEHOLDER == "搜索"
-    assert [c.mid() for c in team_list_widget(page2).cards()] == [7]
-    assert not poll_active(page2)
-    tabs.buttons["mine"].click()
-    assert pb.wait_idle(page2, 5000)
-    assert current_scope(page2) == "mine" and not status_chips(page2).isHidden()
-
-
-def test_team_view_lists_archive_cards_with_paging(monkeypatch) -> None:
-    _admin(monkeypatch)
-    _small_pages(monkeypatch, 3)
-    fake = FakeClient()
-    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{20 - i:02d} 10:00:00") for i in range(5)]
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    lst = team_list_widget(page)
-    assert [c.mid() for c in lst.cards()] == [70, 71, 72]
-    assert page.count_text() == "5"
-    more = pb.more_button(lst)
-    assert not more.isHidden() and more.text() == "加载更多（共 5 场）"
-    more.click()
-    assert pb.wait_idle(page, 5000)
-    arch = [c for c in fake.calls if c[0] == "list_archive"]
-    assert arch[-1] == ("list_archive", {"customer_id": None, "limit": 3, "offset": 3})
-    assert [c.mid() for c in lst.cards()] == [70, 71, 72, 73, 74]
-    assert more.isHidden()
-    card = pb.card_for(lst, 70)
-    assert pb.title_text(card) == "共享的第 70 场"            # 主题优先
-    assert "时长未提供" in pb.sub_text(card) and "3 小时" not in pb.sub_text(card)
-    # 搜索框在团队共享那一边按主题 / 客户 / 销售筛
-    pb.search_box(page).setText("第 73")
-    assert [c.mid() for c in lst.cards()] == [73]
-    pb.search_box(page).setText("")
-    # 点一张卡打开那一场；壳层的「返回」回团队共享
-    fake.archive_details[71] = {"item": fake.archive_items[1], "summary_text": "## 纪要\n- 交期 9 月底",
-                                "audio_url": None}
-    pb.card_for(lst, 71).open_requested.emit(71)
-    assert pb.wait_idle(page, 5000)
-    assert pb.current_view(page) == "team_detail" and page.can_handle_back()
-    assert team_detail_widget(page).detail() is not None
-    assert page.handle_back()
-    assert pb.current_view(page) == "list" and current_scope(page) == "team"
-    assert not page.can_handle_back()
-
-
-def test_team_403_is_verbatim_and_has_no_retry(monkeypatch) -> None:
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_error = BrainError("forbidden", "该功能仅运营管理账号可用", status=403)
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    st = team_state(page)
-    assert st.message() == ma.TEAM_FAILED + "该功能仅运营管理账号可用"
-    assert st.action_text() == ""                       # 重试也是 403
-    assert "还没有" not in st.message() and team_list_widget(page).cards() == []
-
-
-def test_team_detail_is_plain_and_read_only(monkeypatch) -> None:
-    from PySide6.QtWidgets import QMenu
-
-    from tests.test_plain_text_ui import _offenders, _visible_texts
-
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7, title=DIRTY)]
-    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": DIRTY_SUMMARY,
-                               "audio_url": "/api/meetings/7/audio"}
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    page.open_archive(7)
-    assert pb.wait_idle(page, 5000)
-    view = team_detail_widget(page)
-    found = _visible_texts(view) + [("总结", view.summary_text())]
-    assert not _offenders(found), "\n".join(_offenders(found))
-    summary = view.summary_text()
-    assert "（已完成）回电" in summary and "##" not in summary and "**" not in summary
-    assert "时长未提供" in pb.sub_text(view) and "3 小时" not in pb.sub_text(view)
-    assert not any("放不了" in t for t in pb.visible_texts(view))    # 那条说明删了（没有那颗键就是答案）
-    assert view.findChildren(QMenu) == [] and team_list_widget(page).findChildren(QMenu) == []
-    for b in view.findChildren(QPushButton):
-        for word in ("播放", "删除", "共享", "重新生成", "本场信息"):
-            assert word not in b.text() and word not in b.accessibleName(), (word, b.text())
-    view._btn_copy.click()                                       # noqa: SLF001
-    assert QGuiApplication.clipboard().text() == present.plain(DIRTY_SUMMARY) == summary
-    assert page._team_detail_state.message() == ma.TEAM_COPIED     # noqa: SLF001
-    assert "get_meeting" not in fake.names() and "download_audio" not in fake.names()
-
-
-def test_team_param_with_customer_filters_the_archive(monkeypatch) -> None:
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7), _archive(8, customer_id=2, customer_name="金昌达")]
-    page, fake = _page(fake)
-    said = page.on_enter({"team": True, "customer_id": 1, "customer_name": "山东冠鲁"})
-    assert pb.wait_idle(page, 5000)
-    assert "山东冠鲁" in said and "团队共享" in said
-    arch = [c for c in fake.calls if c[0] == "list_archive"]
-    assert arch and all(c[1]["customer_id"] == 1 for c in arch)
-    assert "list_meetings" not in fake.names()          # 只取眼前这一边
-    assert current_scope(page) == "team" and customer_filter(page) == (1, "山东冠鲁")
-    assert [c.mid() for c in team_list_widget(page).cards()] == [7]
-    page.clear_customer_filter()
-    assert pb.wait_idle(page, 5000)
-    assert fake.calls[-1] == ("list_archive", {"customer_id": None, "limit": 50, "offset": 0})
-    assert "list_meetings" not in fake.names()
-    page.show_view("mine")                              # 切回「我的」才取「我的」
-    assert pb.wait_idle(page, 5000)
-    assert ("list_meetings", None, 50, 0) in fake.calls
-
-
-def test_team_data_is_cleared_when_the_account_switches(session, monkeypatch) -> None:
-    state = _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7)]
-    fake.archive_details[7] = {"item": fake.archive_items[0], "summary_text": "## 纪要", "audio_url": None}
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    page.open_archive(7)
-    assert pb.wait_idle(page, 5000)
-    assert team_items(page) and pb.current_view(page) == "team_detail"
-    page.on_leave()
-    state["admin"] = False                              # 换成一个不是管理员的账号
-    session["v"] = ("tok-C", "sales02", "")
-    page.on_identity_changed()
-    assert team_items(page) == [] and current_scope(page) == "mine"
-    assert pb.current_view(page) == "list" and team_detail_widget(page).detail() is None
-    assert team_list_widget(page).cards() == [] and view_tabs(page).isHidden()
-    state["admin"] = True                               # 再换成另一个管理员：那一排摆回来，从「我的」起
-    session["v"] = ("tok-D", "ops01", "")
-    page.on_identity_changed()
-    assert not view_tabs(page).isHidden() and current_scope(page) == "mine"
 
 
 # ── S7 复核之后（2026-09-27）：每条都在旧代码上红过 ──────────────────────────────────
@@ -2957,28 +2708,6 @@ def test_account_switch_mid_rerun_reports_to_the_previous_account(session) -> No
     assert ("get_meeting", 11) not in fake_b.calls
 
 
-def test_opening_my_record_from_the_team_side_goes_back_to_mine(monkeypatch) -> None:
-    """复核 16：停在团队共享时从客户页历史记录跳过来打开自己的一场——先回「我的」：
-    转写中的那一场照样轮询，「返回」回「我的」列表。"""
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7)]
-    page, fake = _loaded(fake)
-    page.show()
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    page.on_leave()
-    page.on_enter({"meeting_id": 13})
-    assert pb.wait_idle(page, 5000)
-    assert pb.current_view(page) == "detail" and current_scope(page) == "mine"
-    assert detail_widget(page).status_text() == "转写中"
-    assert poll_active(page)
-    assert page.handle_back()
-    assert pb.current_view(page) == "list" and current_scope(page) == "mine"
-    assert view_tabs(page).current() == "mine" and pb.card_for(list_widget(page), 11) is not None
-    page.hide()
-
-
 def test_refresh_and_filter_changes_keep_the_upload_stop_key(tmp_path, monkeypatch) -> None:
     """复核 17(c) / 21：列表空着时刷新、换客户筛选、清掉筛选，「正在上传」连「停止」都得留着。"""
     _pick_kind(monkeypatch)
@@ -3006,36 +2735,42 @@ def test_refresh_and_filter_changes_keep_the_upload_stop_key(tmp_path, monkeypat
     assert st.message().startswith(ma.UPLOAD_STOPPED_PREFIX)
 
 
-def test_upload_param_does_not_switch_to_team_or_open_a_record_first(monkeypatch) -> None:
-    """复核 20：`focus: upload` 与 `meeting_id` / `team` 一起给：不先打开 / 不先切过去（上传马上又切回「我的」），
-    照实说没打开 / 没切；客户筛选照样落在「我的」上。"""
-    _admin(monkeypatch, False)
+def test_upload_param_does_not_open_a_record_first() -> None:
+    """复核 20：`focus: upload` 与 `meeting_id` 一起给：不先打开（上传马上又切回列表），照实说没打开；
+    客户筛选照样落在列表上。"""
     page, fake = _page()
     said = page.apply_params({"meeting_id": 11, "focus": "upload"})
     assert ma.UPLOAD_SKIPS_OPEN.format(mid=11) in said and "正在打开记录" not in said
     assert ma.UPLOAD_NO_FILE in said
     assert pb.wait_idle(page, 3000)
     assert ("get_meeting", 11) not in fake.calls and pb.current_view(page) == "list"
-    # 不是管理员、带着客户编号要看团队共享：照实说、不切，改列他自己录的这家的记录（文档写的就是这样）
-    page_a, fake_a = _page()
-    said = page_a.apply_params({"team": True, "customer_id": 3})
-    assert said.startswith(ma.TEAM_NOT_ADMIN) and "正在列「客户 #3」名下的记录" in said
-    assert pb.wait_idle(page_a, 3000)
-    assert "list_archive" not in fake_a.names() and ("list_meetings", 3, 50, 0) in fake_a.calls
-    _admin(monkeypatch, True)
-    page2, fake2 = _page()
-    said = page2.apply_params({"team": True, "focus": "upload"})
-    assert ma.UPLOAD_SKIPS_TEAM in said and "团队共享的记录" not in said
-    assert pb.wait_idle(page2, 3000)
-    assert "list_archive" not in fake2.names() and current_scope(page2) == "mine"
     page3, fake3 = _page()
-    said = page3.apply_params({"team": True, "customer_id": 3, "customer_name": "米兰之窗",
-                               "focus": "upload"})
-    assert ma.UPLOAD_SKIPS_TEAM in said and "团队共享记录" not in said
+    said = page3.apply_params({"customer_id": 3, "customer_name": "米兰之窗", "focus": "upload"})
     assert "正在列「米兰之窗」名下的记录" in said
     assert pb.wait_idle(page3, 3000)
-    assert "list_archive" not in fake3.names() and ("list_meetings", 3, 50, 0) in fake3.calls
-    assert current_scope(page3) == "mine" and customer_filter(page3) == (3, "米兰之窗")
+    assert ("list_meetings", 3, 50, 0) in fake3.calls and customer_filter(page3) == (3, "米兰之窗")
+
+
+def test_nobody_sees_other_peoples_recordings_on_this_page(monkeypatch) -> None:
+    """2026-11-20 用户：「锦绣前程的账号可以看到明之言员工的录音记录。其实不仅锦绣前程不能看到，每一个用户之间都是
+    不应该能互相看」。原先管理员有「我的 / 团队共享」，团队共享读服务器 `/api/archive/meetings`（全公司点过共享的录音、
+    不看是谁录的）。整个拿掉了：管理员身份也没有那一排；老入口带着 `team` 来照常只列自己的，一个 archive 请求都不发、
+    话里没有「团队共享」；client 上也没有读 archive 的方法了。"""
+    from bll.auth import service as auth_service
+    from bll.brain.client import BrainClient
+
+    admin = auth_service.Identity("boss", "admin", "cloud", "jxqc", caps=())
+    monkeypatch.setattr(auth_service, "current_identity", lambda *a, **k: admin)
+    page, fake = _page()
+    said = page.apply_params({"team": True, "customer_id": 3, "customer_name": "米兰之窗"})
+    assert pb.wait_idle(page, 3000)
+    assert "团队共享" not in said and "正在列「米兰之窗」名下的记录" in said
+    assert not any("archive" in n for n in fake.names())
+    assert ("list_meetings", 3, 50, 0) in fake.calls and customer_filter(page) == (3, "米兰之窗")
+    texts = [w.text() for w in page.findChildren(QLabel)] + [w.text() for w in page.findChildren(QPushButton)]
+    assert not any("团队共享" in t or "共享记录" in t for t in texts)
+    assert not hasattr(page, "show_view") and not hasattr(page, "open_archive")
+    assert not hasattr(BrainClient, "list_archive") and not hasattr(BrainClient, "get_archive")
 
 
 def test_changing_purpose_says_the_recap_was_not_redone_and_points_nowhere(monkeypatch) -> None:
@@ -3065,61 +2800,6 @@ def test_changing_purpose_says_the_recap_was_not_redone_and_points_nowhere(monke
     msg = pb.detail_state(page).message()
     assert msg.endswith("。") and "没有跟着" not in msg and "「重新生成复盘」" not in msg, msg
     assert "改了之后复盘不会自动重算" not in msg
-
-
-def test_team_filter_backfills_the_customer_name_from_the_archive(monkeypatch) -> None:
-    """复核 12 的会话记录这一侧：只带编号跳过来（别的入口），名字从共享记录里补上，不写「客户 #3」。"""
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7, customer_id=3, customer_name="米兰之窗")]
-    page, fake = _page(fake)
-    page.on_enter({"team": True, "customer_id": 3})
-    assert pb.wait_idle(page, 5000)
-    assert customer_filter(page) == (3, "米兰之窗")
-    note = page.findChild(QLabel, "visitFilterNote")
-    assert note.text() == "只看「米兰之窗」" and not note.isHidden()
-
-
-def test_team_resync_after_a_drift_keeps_more_than_200_records(monkeypatch) -> None:
-    """复核 13：团队共享已经加载到 250 场，翻页撞上有人刚共享——从头整段重取不许被服务器一次 200 场的上限
-    悄悄缩回 200 场；分段取，每一次都不超过 200。"""
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(1000 + i) for i in range(300)]
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    lst = team_list_widget(page)
-    for _ in range(4):
-        pb.more_button(lst).click()
-        assert pb.wait_idle(page, 5000)
-    assert len(team_items(page)) == 250
-    fake.archive_items.insert(0, _archive(2000))         # 有人刚共享了一场：下一页错了位
-    pb.more_button(lst).click()
-    assert pb.wait_idle(page, 8000)
-    ids = [it.meeting_id for it in team_items(page)]
-    assert len(ids) >= 250 and len(set(ids)) == len(ids) and ids[0] == 2000
-    arch = [c for c in fake.calls if c[0] == "list_archive"]
-    assert all(c[1]["limit"] <= 200 for c in arch)
-    assert team_state(page).message() == ""
-
-
-def test_upload_done_while_on_the_team_list_stays_there(tmp_path, monkeypatch) -> None:
-    """复核 35：管理员传着录音切到团队共享，传成了不把他拽进那一场。"""
-    _admin(monkeypatch)
-    _pick_kind(monkeypatch)
-    fake = FakeClient()
-    fake.upload_gate = threading.Event()
-    fake.archive_items = [_archive(7)]
-    page, fake = _loaded(fake)
-    page.start_upload(_wav(tmp_path))
-    assert _spin(lambda: 90 in uploading_ids(page))
-    page.show_view("team")
-    assert _spin(lambda: pb.card_for(team_list_widget(page), 7) is not None)
-    fake.upload_gate.set()
-    assert pb.wait_idle(page, 8000)
-    assert current_scope(page) == "team" and pb.current_view(page) == "list"
-    assert ("get_meeting", 90) not in fake.calls
 
 
 def test_upload_done_after_leaving_the_page_does_not_open_the_record(tmp_path, monkeypatch) -> None:
@@ -3202,40 +2882,6 @@ def test_rerun_refuses_a_record_that_is_only_on_the_phone() -> None:
     assert pb.list_state(page).message() == meeting_flow.RERUN_BLOCKED
     assert pb.wait_idle(page, 3000)
     assert "rerun_debrief" not in fake.names() and "get_transcript" not in fake.names()
-
-
-def test_team_403_on_load_more_and_on_a_record_has_no_retry(monkeypatch) -> None:
-    """复核 36(d) / (e)：「加载更多」与团队那一场遇到 403，原话照说、不给「重试」（重试也是 403）。"""
-    _admin(monkeypatch)
-    _small_pages(monkeypatch, 3)
-    fake = FakeClient()
-    fake.archive_items = [_archive(70 + i) for i in range(5)]
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    fake.archive_error = BrainError("forbidden", "该功能仅运营管理账号可用", status=403)
-    pb.more_button(team_list_widget(page)).click()
-    assert pb.wait_idle(page, 5000)
-    st = team_state(page)
-    assert st.message() == ma.TEAM_MORE_FAILED + "该功能仅运营管理账号可用" and st.action_text() == ""
-    page.open_archive(70)
-    assert pb.wait_idle(page, 5000)
-    dst = page._team_detail_state                                # noqa: SLF001
-    assert dst.message() == ma.TEAM_DETAIL_FAILED + "该功能仅运营管理账号可用"
-    assert dst.action_text() == ""
-
-
-def test_detect_admin_needs_a_cloud_admin_identity(monkeypatch) -> None:
-    """复核 36(f)：别的用例都替 `_detect_admin` 打了桩，判据本身在这里跑一遍。"""
-    import bll.auth.service as auth_service
-    from bll.auth.service import Identity
-
-    page, _fake = _page()
-    for via, membership, want in (("standalone", "admin", False), ("cloud", "basic", False),
-                                  ("cloud", "admin", True), ("cache", "admin", False)):
-        ident = Identity(username="ops01", membership=membership, via=via)
-        monkeypatch.setattr(auth_service, "current_identity", lambda *a, _i=ident, **k: _i)
-        assert page._detect_admin() is want, (via, membership)   # noqa: SLF001
 
 
 def test_changing_the_purpose_keeps_the_detail_scroll(monkeypatch) -> None:
@@ -3480,32 +3126,6 @@ def test_an_unsure_rerun_that_lands_under_another_account_still_holds_for_it(ses
     assert fake.names().count("rerun_debrief") == 1
 
 
-def test_admin_team_param_with_a_meeting_id_opens_mine_without_listing_the_team(monkeypatch) -> None:
-    """复核 #112：管理员带着 `{"team": True, "meeting_id": N}` 进页：打开的是「我的」那一场，不先切团队共享
-    （原先说「正在列团队共享的记录」、发一次共享列表，接着又被打开那一场切回「我的」）；带着客户编号、人本来就停在
-    团队共享上时，筛选落在「我的」上，同样不白取共享列表。"""
-    _admin(monkeypatch)
-    fake = FakeClient()
-    fake.archive_items = [_archive(7)]
-    page, fake = _page(fake)
-    said = page.on_enter({"team": True, "meeting_id": 11})
-    assert pb.wait_idle(page, 5000)
-    assert ma.TEAM_SKIPS_FOR_OPEN.format(mid=11) in said and "团队共享的记录……" not in said
-    assert "list_archive" not in fake.names()
-    assert current_scope(page) == "mine" and pb.current_view(page) == "detail"
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    n = fake.names().count("list_archive")
-    said = page.apply_params({"team": True, "customer_id": 1, "customer_name": "山东冠鲁",
-                              "meeting_id": 11})
-    assert pb.wait_idle(page, 5000)
-    assert ma.TEAM_SKIPS_FOR_OPEN.format(mid=11) in said and "团队共享记录" not in said
-    assert fake.names().count("list_archive") == n
-    assert ("list_meetings", 1, 50, 0) in fake.calls
-    assert current_scope(page) == "mine" and pb.current_view(page) == "detail"
-    assert customer_filter(page) == (1, "山东冠鲁")
-
-
 def test_a_failed_list_read_during_an_upload_is_said_next_to_the_stop_key(tmp_path, monkeypatch) -> None:
     """复核 #113：「正在上传」那一句护着不摘（「停止」只挂在它上面），这时换了筛选、列表没取回来：原因接在它后面说，
     不许整趟上传期间一个字都看不见（筛过的空列表像是「没有记录」）。"""
@@ -3637,32 +3257,6 @@ def test_finish_blocked_says_the_outcome_without_saying_broke_off() -> None:
     assert "中途断" not in msg
     assert pb.wait_idle(page, 3000)
     assert "finish_meeting" not in fake.names()
-
-
-def test_team_list_keeps_what_was_loaded_on_switch_refresh_and_reentry(monkeypatch) -> None:
-    """复核 #125：团队共享加载了三页，切到「我的」再切回来、点刷新、离开再回来，都按手上已有的条数重取，
-    不缩回第一页（同「我的」那边）。"""
-    _admin(monkeypatch)
-    _small_pages(monkeypatch, 3)
-    fake = FakeClient()
-    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{25 - i:02d} 10:00:00") for i in range(9)]
-    page, fake = _loaded(fake)
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    lst = team_list_widget(page)
-    for _ in range(2):
-        pb.more_button(lst).click()
-        assert pb.wait_idle(page, 5000)
-    assert len(team_items(page)) == 9
-    steps = (lambda: (page.show_view("mine"), pb.wait_idle(page, 5000), page.show_view("team")),
-             page.refresh,
-             lambda: (page.on_leave(), page.on_enter()))
-    for step in steps:
-        step()
-        assert pb.wait_idle(page, 5000)
-        assert len(team_items(page)) == 9 and len(lst.cards()) == 9
-        last = [c[1] for c in fake.calls if c[0] == "list_archive"][-1]
-        assert last["limit"] == 9 and last["offset"] == 0
 
 
 def test_logging_out_mid_upload_keeps_the_stop_key_reachable(session, tmp_path, monkeypatch) -> None:
@@ -3906,11 +3500,9 @@ def test_a_finished_rerun_does_not_blank_another_record_being_opened() -> None:
 
 def test_a_load_more_retry_that_works_drops_the_old_error(monkeypatch) -> None:
     """复核 #208：「加载更多」没取回来、点「重试」取成了，那句「更早的……没取回来」连「重试」要摘掉——原先一直挂着，
-    再点「重试」就是悄悄又取一页。「我的」与团队共享两边都是。"""
-    _admin(monkeypatch)
+    再点「重试」就是悄悄又取一页。"""
     _small_pages(monkeypatch)
     fake = _six_meetings()
-    fake.archive_items = [_archive(70 + i, started_at=f"2026-09-{25 - i:02d} 10:00:00") for i in range(6)]
     page, fake = _loaded(fake)
     st = pb.list_state(page)
     fake.list_error = BrainError("offline", "连不上明言大脑服务器。")
@@ -3922,18 +3514,6 @@ def test_a_load_more_retry_that_works_drops_the_old_error(monkeypatch) -> None:
     assert pb.wait_idle(page, 5000)
     assert _ids(page) == [6, 5, 4, 3, 2, 1]
     assert ma.MORE_FAILED not in st.message() and st.action_text() == ""
-    page.show_view("team")
-    assert pb.wait_idle(page, 5000)
-    ts = team_state(page)
-    fake.archive_error = BrainError("offline", "连不上明言大脑服务器。")
-    pb.more_button(team_list_widget(page)).click()
-    assert pb.wait_idle(page, 5000)
-    assert ts.message().startswith(ma.TEAM_MORE_FAILED) and ts.action_text() == "重试"
-    fake.archive_error = None
-    trigger_action(ts)
-    assert pb.wait_idle(page, 5000)
-    assert len(team_items(page)) == 6
-    assert ma.TEAM_MORE_FAILED not in ts.message() and ts.action_text() == ""
 
 
 def test_logging_out_then_in_as_someone_else_keeps_the_previous_accounts_result(
@@ -4104,13 +3684,11 @@ def test_upload_param_queues_the_file_picker_instead_of_opening_it_in_apply_para
 
 
 def test_upload_and_rerun_results_are_said_where_the_user_is_looking(tmp_path, monkeypatch) -> None:
-    """第一轮复核 #17 (a)/(b)：结果照旧记在「我的」列表上（回去就看得到），可人开着的正是上传的那一场、或者停在团队共享
-    时，原先只说在藏着的列表上，眼前一个字都没有。现在那一处也说一句：上传的结果、重新生成的结果都是。"""
-    _admin(monkeypatch)
+    """第一轮复核 #17 (a)：结果照旧记在列表上（回去就看得到），可人开着的正是上传的那一场时，原先只说在藏着的
+    列表上，眼前一个字都没有。现在详情上也说一句。（原先还有停在团队共享那一半：2026-11-20 那一边删了。）"""
     _pick_kind(monkeypatch)
     fake = FakeClient()
     fake.upload_gate = threading.Event()
-    fake.archive_items = [_archive(7)]
     page, fake = _loaded(fake)
     # (a) 开着正在上传的那一场
     page.start_upload(_wav(tmp_path))
@@ -4121,29 +3699,6 @@ def test_upload_and_rerun_results_are_said_where_the_user_is_looking(tmp_path, m
     assert pb.wait_idle(page, 8000)
     assert pb.current_view(page) == "detail" and pb.detail_state(page).message() == ma.UPLOAD_DONE
     assert page._list_note[1] == ma.UPLOAD_DONE          # noqa: SLF001 - 列表上也留着
-    # (b) 传着的时候切到团队共享
-    page.show_list()
-    fake.upload_gate = threading.Event()
-    page.start_upload(_wav(tmp_path, "b.wav"))
-    assert _spin(lambda: 91 in uploading_ids(page))
-    page.show_view("team")
-    assert _spin(lambda: pb.card_for(team_list_widget(page), 7) is not None)
-    fake.upload_gate.set()
-    assert pb.wait_idle(page, 8000)
-    assert current_scope(page) == "team" and team_state(page).message() == ma.UPLOAD_DONE
-    assert page._list_note[1] == ma.UPLOAD_DONE          # noqa: SLF001
-    # (b) 重新生成跑着的时候切到团队共享
-    page.show_view("mine")
-    assert pb.wait_idle(page, 5000)
-    fake.started["rerun_debrief"] = threading.Event()
-    fake.delay["rerun_debrief"] = 0.6
-    _open(page, 11)
-    page.rerun(11)
-    assert _spin(lambda: fake.started["rerun_debrief"].is_set())
-    page.show_view("team")
-    assert pb.wait_idle(page, 8000)
-    assert current_scope(page) == "team" and team_state(page).message() == ma.RERUN_DONE
-    assert page._list_note[1] == ma.RERUN_DONE           # noqa: SLF001
 
 
 # ── S7 四次复核之后（2026-09-27）：五条都先在修之前的页面代码上跑过、是红的 ──────────────────────────────────

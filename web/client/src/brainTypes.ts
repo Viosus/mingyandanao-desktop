@@ -213,7 +213,6 @@ export interface MeetingsMeta {
   poll: { interval_s: number; max_minutes: number }
   page_size: number
   upload_max_bytes: number
-  admin: boolean
   upload_kinds: { value: string; label: string }[]
   names: Record<string, string>
   confirms: Record<string, [string, string, string]>
@@ -309,35 +308,6 @@ export interface AttachmentRow {
   name: string
   meta: string
   note: string
-}
-
-export interface ArchiveCard {
-  id: number | null
-  title: string
-  sub: string
-  topics: string[]
-  customer: string
-  when: string
-  open: string
-  hay: string
-}
-
-export interface ArchivePayload {
-  cards: ArchiveCard[]
-  total: number | null
-  loaded: number
-  has_more: boolean
-  empty: string
-  more_text: string
-}
-
-export interface ArchiveDetail {
-  id: number | null
-  title: string
-  sub: string
-  topics: string[]
-  summary: string
-  can_copy: boolean
 }
 
 export interface JobResult {

@@ -6,7 +6,7 @@
   新建超时说「不确定存上没有」并能按名字认出刚才那一家、改已有的超时之后「重新读一遍」认出已经存上了、删除、电话查重；
 - 会话记录：卡片与详情的字、录音超时已停的场放不了录音（一放就弄丢尾巴）、已复盘的场能放且认 Range、补充资料只认白名单、
   重新生成复盘「不确定」之后按住（按住的那几分钟里再点只说一句、不发）、转写那一步就失败的场不发、上传录音的预检与收拾、
-  团队共享只给管理员（别人一个请求都不发）。
+  **谁都看不到别人录的**（2026-11-20：团队共享那两条接口删了，管理员也取不到，明言大脑服务器一个 archive 请求都收不到）。
 """
 
 from __future__ import annotations
@@ -252,9 +252,8 @@ def test_meetings_meta_hands_the_page_the_desktop_sentences():
         listed = client.get("/api/meetings", params={"limit": 1}).json()
     said = meta["said"]
     assert said["detail_loading"].format(mid=5) == "正在取记录 #5……"
-    assert said["team_detail_loading"].format(mid=7) == "正在取共享记录 #7……"
     assert said["more_busy"] == mf.MORE_BUSY == "正在加载……"
-    assert said["pick_loading"] == mv.PICK_LOADING and said["team_not_admin"] == mf.TEAM_NOT_ADMIN
+    assert said["pick_loading"] == mv.PICK_LOADING
     assert said["upload_kind_note"].format(name="a.m4a") == mf.upload_kind_note("C:/录音/a.m4a") == "文件：a.m4a"
     assert meta["patch_busy"] == {f: mf.patch_busy(f) for f in ("customer", "contact", "purpose", "kind")}
     assert meta["patch_busy"]["purpose"] == "正在保存目的……"
@@ -348,7 +347,7 @@ def test_finish_asks_for_stopped_and_not_for_imported():
     assert brain.meetings[6]["status"] == "transcribing"
 
 
-def test_info_share_minutes_todo_and_delete():
+def test_info_minutes_todo_and_delete():
     m = _meeting(5, cards=[{"id": 31, "kind": "todo", "title": "寄样品", "resolved": False}])
     brain = testing.FakeBrain(meetings={5: m}, minutes={5: "## 纪要\n- **报价** 已发"})
     app = _app(brain)
@@ -358,8 +357,9 @@ def test_info_share_minutes_todo_and_delete():
         assert got["text"] == "目的已改成「送样」。" and brain.meetings[5]["visit_purpose"] == "送样"
         cleared = client.post("/api/meetings/5/info", json={"field": "kind", "value": None}, headers=h).json()
         assert cleared["text"] == "对话性质已清除。"
-        shared = client.post("/api/meetings/5/share", headers=h).json()
-        assert shared["text"] == mf.SHARED_TEXT and brain.meetings[5]["share_state"] == "shared"
+        # 2026-11-21「录音就不要共享了」：网页版不再有共享录音的接口
+        assert client.post("/api/meetings/5/share", headers=h).status_code in (404, 405)
+        assert brain.meetings[5].get("share_state") != "shared"
         mins = client.get("/api/meetings/5/minutes").json()
         assert mins["ok"] is True and "**" not in mins["text"] and mins["said"] == mf.MINUTES_COPIED_TEXT
         tick = client.put("/api/meetings/5/cards/31", json={"resolved": True}, headers=h).json()
@@ -462,24 +462,24 @@ def test_only_one_upload_at_a_time_per_person():
                 brain_pages._UPLOADS.pop(OWNER, None)
 
 
-# ── 团队共享
+# ── 谁都看不到别人录的（2026-11-20：团队共享删了）
 
 
-def test_team_view_is_admin_only_and_others_send_nothing():
-    brain = testing.FakeBrain(archive=[{"meeting_id": 5, "title": "送样谈价", "customer_name": "山东冠鲁",
-                                        "salesperson_username": "czzs", "summary_text": "**要点**一"}])
-    app = _app(brain, users={"czzs": testing.FakeUser("pw"), "boss": testing.FakeUser("pw", membership="admin")})
-    client, _h = _logged_in(app)
-    with client:
-        denied = client.get("/api/archive")
-        assert denied.status_code == 403 and denied.json()["detail"] == mf.TEAM_NOT_ADMIN
-    assert not any("/archive/" in p for _m, p, _t in brain.calls)
+def test_nobody_reads_other_peoples_recordings_not_even_an_admin():
+    """原先 `/api/archive` 给管理员看全公司点过「共享」的录音（服务器那边不看是谁录的）——2026-11-20 用户：
+    「锦绣前程的账号可以看到明之言员工的录音记录……每一个用户之间都是不应该能互相看」。两条接口删了：
+    管理员也取不到，明言大脑服务器一个 archive 请求都收不到；页面的字里也没有「团队共享」。"""
+    brain = testing.FakeBrain(meetings={5: _meeting(5)})
+    app = _app(brain, users={"boss": testing.FakeUser("pw", membership="admin")})
     boss, _h = _logged_in(app, "boss")
     with boss:
-        got = boss.get("/api/archive").json()
-        assert [c["id"] for c in got["cards"]] == [5] and got["cards"][0]["open"] == mv.OPEN_SUMMARY
-        detail = boss.get("/api/archive/5").json()
-    assert detail["summary"] == "要点一" and detail["can_copy"] is True
+        for path in ("/api/archive", "/api/archive/5", "/api/archive/5/summary.md"):
+            assert boss.get(path).status_code == 404, path
+        meta = boss.get("/api/meetings/meta").json()
+    assert not any("archive" in p for _m, p, _t in brain.calls)
+    assert "admin" not in meta
+    assert not any(k.startswith(("team", "scope")) for k in (*meta["names"], *meta["said"]))
+    assert "团队共享" not in str(meta)
 
 
 def test_client_minutes_and_ppt_follow_the_phone_v030():

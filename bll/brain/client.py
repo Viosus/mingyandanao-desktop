@@ -17,8 +17,8 @@
 - 补充资料下下来要交给系统程序打开：**落盘后缀只认白名单**（`cache.attachment_ext`），回来一张网页
   一律拒收，缓存命中与下完都按服务器登记的大小 / sha256 核对（2026-09-25 复核 R1#4 / R3#1）。
 
-上传录音、重新生成复盘、团队共享（2026-09-27 第二轮 S7 / P8b）
---------------------------------------------------------------
+上传录音、重新生成复盘（2026-09-27 第二轮 S7 / P8b）
+----------------------------------------------------
 - `create_meeting` 的请求体**恒带 `mode`**：服务器缺 mode 时按 realtime（现场实时录音）建，
   而导入的录音要的是 `imported`；
 - `upload_audio` 发多部分表单：文件那一格叫 `file`、另一格 `chunk_seq`（导入件整份只发 seq 0，
@@ -36,8 +36,8 @@
 - 上传用 `timeout.upload_s`、重新生成用 `timeout.rerun_s`（各自按请求给，别的请求仍是 `read_s`）；
 - `rerun_debrief` 服务器在请求里同步跑模型，**失败也回 200**（带 status=failed 与原因）——这里不看
   status 原样交回去，由页面判；
-- 团队共享（archive）只有运营管理账号能读（别人 403），列表 limit 最多 200（`ARCHIVE_LIMIT_MAX`，
-  不是会话记录的 500）。
+- 原先还有团队共享（`/api/archive/meetings*`，管理员读全公司共享出来的录音）：2026-11-20 用户「每一个用户
+  之间都是不应该能互相看」，`list_archive` / `get_archive` 删了——**别再加任何读别人录音的接口**。
 
 断网开关
 --------
@@ -72,8 +72,6 @@ from bll.brain.errors import (
     NOT_CONFIGURED_MSG,
 )
 from bll.brain.models import (
-    ArchiveDetail,
-    ArchivePage,
     Attachment,
     Card,
     Customer,
@@ -85,11 +83,11 @@ from bll.brain.models import (
     Recap,
     Segment,
 )
-from bll.brain.settings import ARCHIVE_LIMIT_MAX, MEETINGS_LIMIT_MAX, BrainSettings, load_settings
+from bll.brain.settings import MEETINGS_LIMIT_MAX, BrainSettings, load_settings
 
 # MEETINGS_LIMIT_MAX（= 500）：服务器会话记录列表一次最多给几条（复核 C1/C20）。页面算 limit 时从这里取
 # （`from bll.brain.client import MEETINGS_LIMIT_MAX`）；唯一真值写在 settings.py（那边的上限表也用它），
-# 这里是同一个对象的转手，不另写一个 500。ARCHIVE_LIMIT_MAX（= 200，团队共享列表）同理。
+# 这里是同一个对象的转手，不另写一个 500。
 
 #: 本进程断网的原因；空串 = 没断
 _BLOCKED = ""
@@ -575,11 +573,6 @@ class BrainClient:
             raise BrainError("invalid", NOTHING_TO_SAVE)
         return MeetingDetail.from_api(self._json("PATCH", f"/api/meetings/{int(mid)}", body=body))
 
-    def set_share(self, mid: int, shared: bool) -> MeetingDetail:
-        """`POST /api/meetings/{mid}/share {shared}`：共享给运营 / 撤回共享。只存手机的场服务器 400。"""
-        return MeetingDetail.from_api(self._json("POST", f"/api/meetings/{int(mid)}/share",
-                                                 body={"shared": bool(shared)}))
-
     def delete_meeting(self, mid: int, *, timeout: Optional[float] = None) -> None:
         """`DELETE /api/meetings/{mid}`：录音原件真删，转写与复盘留着。已共享的服务器 409（原话照说）。
         `timeout` 给了就按它等读回话（上传失败 / 退出时清理那一场只等 10 秒；连接那一段仍按 `connect_s`）。
@@ -735,36 +728,6 @@ class BrainClient:
         return MeetingDetail.from_api(self._json(
             "POST", f"/api/meetings/{int(mid)}/debrief",
             body={"use_attachments": bool(use_attachments)}, timeout=self.settings.rerun_s))
-
-    # ------------------------------------------------------------------ 团队共享（archive，只有运营管理账号）
-
-    def list_archive(self, customer_id: Optional[int] = None, date_from: Optional[str] = None,
-                     date_to: Optional[str] = None, limit: Optional[int] = None,
-                     offset: int = 0) -> ArchivePage:
-        """`GET /api/archive/meetings?customer_id=&date_from=&date_to=&limit=&offset=`：销售共享出来的记录。
-
-        只有运营管理账号能读，别人服务器回 403「该功能仅运营管理账号可用」（原话透传）。
-        limit 缺省取会话记录那一页的条数、再夹到 [1, `ARCHIVE_LIMIT_MAX`]（服务器超了回 400）；
-        offset 不许为负。日期是 `YYYY-MM-DD`，空的不发。
-        """
-        want = int(limit or min(self.settings.meeting_page_size, ARCHIVE_LIMIT_MAX))
-        lim = max(1, min(ARCHIVE_LIMIT_MAX, want))
-        if lim != want:
-            _log(f"团队共享列表要 {want} 条，超出服务器的 1～{ARCHIVE_LIMIT_MAX}，按 {lim} 条取")
-        params: Dict[str, Any] = {
-            "limit": lim, "offset": max(0, int(offset or 0)),
-            "customer_id": int(customer_id) if customer_id is not None else None}
-        for key, val in (("date_from", date_from), ("date_to", date_to)):
-            text = str(val or "").strip()
-            if text:
-                params[key] = text
-        data = self._json("GET", "/api/archive/meetings", params=params)
-        self._need_list(data, "items", "团队共享列表")
-        return ArchivePage.from_api(data)
-
-    def get_archive(self, mid: int) -> ArchiveDetail:
-        """`GET /api/archive/meetings/{mid}` → `{item, summary_text, audio_url}`（没共享 / 已删一律 404）。"""
-        return ArchiveDetail.from_api(self._json("GET", f"/api/archive/meetings/{int(mid)}"))
 
     # ------------------------------------------------------------------ 补充资料
 

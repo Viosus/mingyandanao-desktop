@@ -6,11 +6,16 @@
 销售在手机上录的现场录音、导入的通话录音、记的笔记，连同服务器转写、整理出来的纪要与复盘，
 都在明言大脑手机版的服务器上（服务器路由叫 meeting）。电脑版**不另存一份**：每次进页现取，
 动作（关联客户、改目的、共享、删除、勾待办、生成复盘、重新生成复盘、上传录音）都直接写回服务器，
-手机上同一时刻看得到。服务器只给看**自己录的**（admin 也一样，契约 v0.10.5）；销售共享出来的
-记录另走「团队共享」（见下）。
+手机上同一时刻看得到。服务器只给看**自己录的**（admin 也一样，契约 v0.10.5）。
 
-上传录音、重新生成复盘、团队共享（2026-09-27 第二轮 S7 / P8b）
---------------------------------------------------------------
+**每个人只看得到自己录的，谁都看不到别人的（2026-11-20 用户：「锦绣前程的账号可以看到明之言员工的录音记录。
+其实不仅锦绣前程不能看到，每一个用户之间都是不应该能互相看」）**：原先管理员在标题行有「我的 / 团队共享」，
+团队共享读服务器 `/api/archive/meetings`（全公司点过「共享」的录音，不看是谁录的），连同跟它的那一场只读详情、
+「返回团队共享」「复制总结」整个拿掉了；`apply_params` 再收到 `team` 不理它、照常列自己的。服务器那一侧同日
+改成归档区也只回本人的（手机服务端仓）。别再加任何「看别人录音」的入口。
+
+上传录音、重新生成复盘（2026-09-27 第二轮 S7 / P8b）
+----------------------------------------------------
 - **上传录音**（标题行「上传录音」图标，或 `{"focus": "upload"}`：选文件窗排到事件循环里再弹）：选文件（过滤器第二项是
   「所有文件」，格式按文件头认、不看后缀）→ 本机预检，一次请求都不发（不在 / 0 字节 / 超过上限 /
   认不出格式，`bll/brain/upload.precheck_reason`）→ 选「当面谈话 / 电话录音」→ 后台
@@ -34,28 +39,20 @@
   这一场（nginx 切断之后服务器照样会提交），**绝不说失败、不给盲重试**；连都没连上的（请求根本没出去）
   与别的错一样是失败、照原话说；200 + status=failed 是失败（原因照服务器说）；其余是成了，同一场原地换上，
   页签与滚动不动。跑着的时候退出要问（任务举着 `asks_on_quit`，见「S7 二次复核之后」）。
-- **团队共享**（标题行「我的 / 团队共享」，只有运营管理账号摆出来：`via=="cloud" and can("admin")`，
-  与客户页同一句判据）：服务器 `/api/archive/meetings`，一次最多给 200 场（要的比这多就分段取）。**只读**：
-  卡片与总结，唯一的动作是「复制总结」；没有菜单、播放、编辑、删除、共享（那几个端点对别人录的场一律 404）。
-  403 的原话照说、不给重试；非管理员只收到 `{"team": True}` 时照实说、一个请求都不发（带着 customer_id 时
-  照实说一句、不切，改列他自己录的这家的记录）。客户筛选两边共用，换筛选只重取眼前这一边，另一边切过去时
-  再取。团队视图不轮询（共享出来的记录不会自己变）。
 
 页面结构
 --------
 页内一个 `QStackedWidget`：列表（`ui/widgets/brain/visit_list.VisitList`，得到那种录音笔记卡、
-按月份分组、电话子记录缩进；团队共享时换成 `ui/widgets/brain/archive_view.ArchiveList`）、
-详情（`ui/widgets/brain/visit_detail.VisitDetail`）与团队共享的一场（`archive_view.ArchiveDetailView`）。
-**状态文字只在一处说**：列表（我的 / 团队共享各一个）、详情、团队共享的一场各一个 `StatePanel`
-（正在取 / 没取回来 / 要先登录 / 空的 / 动作的结果），别处不另摆一句同样意思的话（上传 / 重新生成的结果记在「我的」
+按月份分组、电话子记录缩进）与详情（`ui/widgets/brain/visit_detail.VisitDetail`）。
+**状态文字只在一处说**：列表、详情各一个 `StatePanel`
+（正在取 / 没取回来 / 要先登录 / 空的 / 动作的结果），别处不另摆一句同样意思的话（上传 / 重新生成的结果记在
 列表上、人眼前那一处也说一句时，两处不会同时露着：列表那一块这时是藏着的）。「列不出」绝不说成
 「没有」——连不上、超时、401、本进程断网时说原因，不说「还没有记录」。
 
 后台任务（四条规矩见 `activity/brain_tasks.py` 文件头）
 ------------------------------------------------------
 - 每次访问服务器都是一个 `BrainTask`（线程里建 client），`client_factory` 可注入（测试给假的）；
-- **读取结果按代次丢弃**（列表、详情、转写、补充资料、挑联系人、团队共享列表与那一场各一个
-  `ReadGeneration`），**写入结果不丢**（改关联、共享、删除、勾待办、生成复盘、重新生成复盘、
+- **读取结果按代次丢弃**（列表、详情、转写、补充资料、挑联系人各一个 `ReadGeneration`），**写入结果不丢**（改关联、共享、删除、勾待办、生成复盘、重新生成复盘、
   上传录音：成没成都要告诉人）；
 - 收尾（放开「加载更多」、停转圈、放开「上传录音」）挂在 `finished` 上。
 
@@ -121,11 +118,8 @@ S7 复核之后补的几条（2026-09-27，别退回去）
   那一个账号的令牌。
 - **「正在上传」那一句刷新、换客户筛选、列表空着时刷新都不摘**（`_load_list` 里护着）——「停止」键只挂在
   它上面。摘它的是上传收尾、换账号，以及「要先登录」这类必须露出来的错（C21）。
-- **进页参数里同时带着 `focus: "upload"`**：上传的是自己的记录、结果说在「我的」列表上，所以不先切到
-  团队共享、不先打开那一场（切过去马上又被上传切回来，那一句「正在打开 / 正在列团队共享」就是假话），
-  照实说一句没切 / 没打开。
-- **从团队共享那边打开自己的一场**（带 `meeting_id` 跳过来）：先回「我的」——它是「我的」那一边的记录，
-  轮询只在「我的」跑，「返回会话记录」也该回「我的」列表。
+- **进页参数里同时带着 `focus: "upload"`**：上传的结果说在列表上，所以不先打开那一场（打开马上又被上传
+  切回来，那一句「正在打开」就是假话），照实说一句没打开。
 - 改了目的 / 性质之后那句「点「重新生成复盘」」只在那颗键摆出来、而且点得动时说（`can_rerun`）：笔记指去手机上，
   只存手机的场只说不会自动重算；那颗键按住着（上一次不确定成没成）时也不指向它，改说可能还在跑、过几分钟
   刷新看（`KIND_CHANGED_HELD`）；正在重新生成时同样不指向它，改说等它跑完再看（`KIND_CHANGED_RUNNING`，三次复核 #205）。
@@ -150,10 +144,6 @@ S7 二次复核之后补的几条（2026-09-27，别退回去）
   了：身份失效那一句连「去设置登录」留着，结果接在前面说，不重取、不打开那一场（读它也是「没登录」），也不说
   「本页会自动刷新」（轮询停着）；登录回来那半句划掉、结果留着。
 - **页面一直露着时换了账号**（单独窗口里），按新账号重取列表时不摘「上一个账号的录音还在上传」那一句（复核 #109）。
-- **管理员带着 `{"team": True, "meeting_id": N}` 进页**：打开的是「我的」那一场，不先切团队共享、不白取一次共享
-  列表，照实说一句没切（复核 #112）。
-- **团队共享安静重取不缩水**：切过去、刷新、回到本页时按手上已有的条数取（同「我的」那边），不把加载了三页的列表
-  缩回第一页（复核 #125）。
 - **正在上传时列表没取回来**：「正在上传」那一句护着不摘，没取回来的原因接在它后面说，不许整趟上传期间看不见
   （复核 #113）。
 - **按了「停止」之后**：退出确认那一句换成 `UPLOAD_STOPPING_QUIT_TEXT`（那颗键的悬停原先也跟着换，2026-09-28 起只剩名字）
@@ -164,15 +154,15 @@ S7 三次复核之后补的几条（2026-09-27，别退回去）
 - **按了「停止」，那一场的卡片与详情也当场换说法**（#210）：`_stopping_ids()` 交给 `VisitList.set_items(stopping=)` 与
   `VisitDetail.set_uploading(stopping=)`，那一行与拒动作那句都换成 `STOPPING_LINE`（「正在停止上传，这场会被删掉」），
   直到这一趟收尾；原先同一屏上状态条说「正在停止」、卡片还说「传完会自动提交生成复盘」。
-- **结果说在人眼前那一处**（#17 (a)/(b)）：上传与重新生成的结果照旧记在「我的」列表上（回去就看得到），人开着的正是
-  那一场的详情、开着一场共享记录、或者停在团队共享的列表上时，那一处也说一句（`_mirror_result`）；传成了自动打开
-  那一场时，打开之后在那一场上接着说。原先只说在藏着的列表上，人眼前一个字都没有。
+- **结果说在人眼前那一处**（#17 (a)/(b)）：上传与重新生成的结果照旧记在列表上（回去就看得到），人开着的正是
+  那一场的详情时，那里也说一句（`_mirror_result`）；传成了自动打开那一场时，打开之后在那一场上接着说。
+  原先只说在藏着的列表上，人眼前一个字都没有。
 - **上传 / 重新生成的结果带记号**（`_RESULT_TAG`）：同一个人登录回来、按他重取列表时只留这种（#204：原先见话就留，
   登录失效时点「上传录音」回的「上传不了：还没登录」登录回来也留着）；先登出、再换成别的账号时，登录失效期间回来的
   这种结果摘出来，记在「上一个账号（名字）的记录 #N」头上接着说（#209：原先 `_reset_data` 一并清掉、一个字不说）。
   留下的话也盖不住列表没取回来：原因连「重试」接在后面说（`_render_list_state`，#204）。
 - **重新生成成了只作废开着的那一场的详情读取**（#207）：原先一律作废，人开着的另一场读回来被当成过期丢掉、详情一片空白。
-- **「加载更多」再点一次就摘掉上一次没取回来那句**（「我的」与团队共享两边，#208）：原先取成了它也一直挂着。
+- **「加载更多」再点一次就摘掉上一次没取回来那句**（#208）：原先取成了它也一直挂着。
 - **筛着的时候开始上传先不筛**（#214）：新传的那一场没挂客户、还在录音中，只看某家、或者状态筛的是别的，「上传中」那张
   卡与传完之后的自动刷新都落空；先去掉并说一句（`UPLOAD_CLEARED_FILTER`），关键词不动。
 - **`focus: "upload"` 不在 `apply_params` 里当场弹窗**（#215）：选文件窗排到事件循环下一轮（同整理页 `pick_order_file`），
@@ -226,7 +216,7 @@ S7 五次复核之后补的一条（2026-09-27，别退回去）
   性质窗的清除键也只叫「清除」（`KIND_CLEAR_LABEL`；原先 `present.KIND_CLEAR_TEXT` 带着括号说明）。
   改完之后那一句只说改成了什么（2026-10-15 起「复盘没有跟着重算」那条尾巴也删了）。
 - 搜索框只写「搜索」；「只在已加载的 N 场里搜；更早的先点「加载更多」」那一行删掉（`_hint` 控件留着、一直藏着）。
-- AI 读的那些返回值（`apply_params` 的返回、`UPLOAD_PICKER_QUEUED`、`TEAM_NOT_ADMIN`……）不在射程里，照旧。
+- AI 读的那些返回值（`apply_params` 的返回、`UPLOAD_PICKER_QUEUED`……）不在射程里，照旧。
 
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——「AI 正在转写并整理」「对话性质已交回 AI 判定」
 换成不提 AI 的结果（「已提交生成复盘。」「对话性质已清除。」），确认框与退出确认的后果说明、改完目的 / 性质之后那条
@@ -263,7 +253,6 @@ from bll.brain.errors import BrainError
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import arrow_icon
-from ui.widgets.brain.archive_view import ArchiveDetailView, ArchiveList
 from ui.widgets.brain.choice_chips import ChoiceChips
 from ui.widgets.brain.choice_dialog import ChoiceDialog
 from ui.widgets.brain.customer_pick_dialog import CustomerPickDialog
@@ -279,9 +268,7 @@ from ui.widgets.brain.visit_info_dialog import (
     ACTION_DELETE,
     ACTION_KIND,
     ACTION_PURPOSE,
-    ACTION_SHARE,
     VisitInfoDialog,
-    share_block_reason,
 )
 from ui.widgets.brain.visit_list import (
     STOPPING_LINE,
@@ -291,7 +278,6 @@ from ui.widgets.brain.visit_list import (
 )
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton
-from ui.widgets.segmented_tabs import SegmentedTabs
 from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字 ────────────────────────────────────────────────────────────
@@ -302,7 +288,6 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     ATTACHMENT_BUSY,
     AUDIO_BUSY,
     BACK_TEXT,
-    BACK_TO_TEAM,
     CONTACTS_BUSY,
     CONTACT_PROMPT,
     DELETED_TEXT,
@@ -346,20 +331,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     RERUN_OTHER_UNSURE,
     RERUN_UNSURE,
     RERUN_WAIT_SAVE,
-    SCOPE_MINE,
-    SCOPE_TEAM,
-    SHARED_TEXT,
     STALE_FAILED,
-    TEAM_COPIED,
-    TEAM_COPY_EMPTY,
-    TEAM_DETAIL_FAILED,
-    TEAM_DETAIL_LOADING,
-    TEAM_EMPTY,
-    TEAM_FAILED,
-    TEAM_LOADING,
-    TEAM_MORE_FAILED,
-    TEAM_NOT_ADMIN,
-    TEAM_NO_MATCH,
     UPLOAD_BUSY,
     UPLOAD_CANT_PREFIX,
     UPLOAD_DONE,
@@ -395,7 +367,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     upload_kind_note as _upload_kind_note,
 )
 
-#: 搜索框的占位只写名字（「我的」「团队共享」两边同一个；原先列出搜哪几样，2026-09-28 铁律 12 删）
+#: 搜索框的占位只写名字（原先列出搜哪几样，2026-09-28 铁律 12 删）
 SEARCH_PLACEHOLDER = "搜索"
 #: 人在搜索框里连着敲字时，停这么久没再敲才重摆列表（毫秒；2026-10-04）。是手感上的节拍，不是业务限值
 SEARCH_PAUSE_MS = 250
@@ -422,17 +394,14 @@ UPLOAD_CLEARED_FILTER = "列表先不筛了（原来是{what}）"
 #: 传着的时候那颗键不灰：再点一下把那句「正在上传」（连「停止」键）挂回眼前——别的动作结果盖掉那一句之后，
 #: 这是找回「停止」的路。按了「停止」、那一趟还在收尾（删那场记录）时再点回这一句（复核 #129）
 UPLOAD_WAIT_STOPPING = "上一段录音正在停止上传。"
-#: 进页参数带着 `focus: "upload"`：上传的是自己的记录，不先切到团队共享 / 不先打开那一场（切过去马上又被切回来）
-UPLOAD_SKIPS_TEAM = "上传录音要回「我的」，没切到团队共享"
-UPLOAD_SKIPS_OPEN = "上传录音要回「我的」列表，没打开记录 #{mid}"
+#: 进页参数带着 `focus: "upload"`：上传的结果说在列表上，不先打开那一场（打开马上又被切回列表）
+UPLOAD_SKIPS_OPEN = "上传录音要回列表，没打开记录 #{mid}"
 #: 上传 / 重新生成跑到一半换了账号：结果照样说，但记在上一个账号头上（新账号读那一场是 404）
 OTHER_ACCOUNT_PREFIX = "上一个账号（{user}）"
 UPLOAD_OTHER_DONE = "的录音已上传并提交生成复盘。"
 UPLOAD_OTHER_STOPPED = "的录音已停止上传。"
 UPLOAD_OTHER_RUNNING = "的录音还在上传。"
 UPLOAD_OTHER_STILL = UPLOAD_OTHER_RUNNING
-#: 管理员带着 `{"team": True, "meeting_id": N}` 进页：那一场是「我的」那边的，不先切团队共享（复核 #112）
-TEAM_SKIPS_FOR_OPEN = "记录 #{mid} 在「我的」那边打开，没切到团队共享"
 
 # ── 重新生成复盘（2026-09-27 第二轮 S7）──
 
@@ -447,13 +416,6 @@ def _rerun_hold_s() -> float:
         return RERUN_HOLD_MIN_S
     return _flow_rerun_hold_s(settings)
 
-
-
-
-
-
-# ── 团队共享（2026-09-27 第二轮 S7；只有运营管理账号摆出来）──
-TEAM_STALE_FAILED = STALE_FAILED
 
 #: 这几类错重试也没用（要登录 / 没权限 / 没配地址 / 本进程断网 / 地址不在授权名单）：
 #: 轮询当场停下，写失败后也不再重取
@@ -593,17 +555,8 @@ def _limit_max() -> int:
     return max(1, int(MEETINGS_LIMIT_MAX))
 
 
-def _archive_limit_max() -> int:
-    """团队共享列表一次最多给几场（服务器 `routers/archive.py` 是 200，不是会话记录那边的 500）。
-    唯一真值在 `bll.brain.settings.ARCHIVE_LIMIT_MAX`（client 转手导出的是同一个对象）。"""
-    from bll.brain.settings import ARCHIVE_LIMIT_MAX
-
-    return max(1, int(ARCHIVE_LIMIT_MAX))
-
-
-#: 分段取的两个挪到 `bll/brain/meeting_flow.py`（2026-10-26：网页版加载更多也这么取），这里转引
+#: 分段取挪到 `bll/brain/meeting_flow.py`（2026-10-26：网页版加载更多也这么取），这里转引
 from bll.brain.meeting_view import CLIENT_MINUTES_COPIED_TEXT, PPT_BUSY  # noqa: E402
-from bll.brain.meeting_flow import archive_in_segments as _archive_in_segments  # noqa: E402,F401
 from bll.brain.meeting_flow import list_in_segments as _list_in_segments  # noqa: E402,F401
 
 
@@ -701,7 +654,7 @@ class MeetingsActivity(PageActivity):
     # ================================================================== 建
 
     def _build(self) -> None:
-        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：上传录音 / 重新生成复盘 / 团队共享 / 删除记录。
+        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：上传录音 / 重新生成复盘 / 删除记录。
         #: 建页算一次，换身份 `on_identity_changed` 再算；键、页签、详情上的那两颗照它摆 / 藏，硬调到只回那一句
         self._feat = PageFeatures("meetings.upload", "meetings.rerun", "meetings.delete")
         self._list_reads = ReadGeneration()
@@ -775,28 +728,6 @@ class MeetingsActivity(PageActivity):
         self._last_info = None
         self._last_menu = None
 
-        # ---- 团队共享（只有运营管理账号摆出来；数据与「我的」分开记）----
-        #: 列表那一层眼前是哪一边：mine（我的）/ team（团队共享）
-        self._scope = "mine"
-        self._admin = False
-        self._team_items: List[Any] = []
-        self._team_total: Optional[int] = None
-        #: 服务器没给总数时，上一页取满了就当后面可能还有
-        self._team_maybe_more = False
-        self._team_loaded_once = False
-        self._team_error: Any = None
-        #: 团队列表状态条上那一句（形状同 `_list_note`）
-        self._team_note: Any = None
-        self._team_inflight = 0
-        self._team_more_inflight = False
-        self._team_reads = ReadGeneration()
-        self._team_detail_reads = ReadGeneration()
-        #: 开着的那一场共享记录（团队共享的详情）
-        self._team_mid: Optional[int] = None
-        self._team_detail_error: Any = None
-        self._team_detail_note: Any = None
-        self._team_detail_inflight = 0
-
         # ---- 上传录音（同一时间一段）----
         self._upload_task: Optional[BrainTask] = None
         self._upload_tag: Any = None
@@ -852,7 +783,6 @@ class MeetingsActivity(PageActivity):
         col.addWidget(self._stack)
         self._stack.addWidget(self._build_list_view())
         self._stack.addWidget(self._build_detail_view())
-        self._stack.addWidget(self._build_team_detail_view())
         wire_button_cursors(self)
         self._render_list()
         self._apply_features()
@@ -881,13 +811,8 @@ class MeetingsActivity(PageActivity):
         mark_anchor(self._upload_btn, "upload")     # 新手引导的锚（config/prompt_tour.md `page:meetings`）
         self._upload_btn.clicked.connect(lambda _c=False: self.start_upload())
         head.addWidget(self._upload_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 「我的 / 团队共享」：只有运营管理账号摆出来（`_refresh_admin`）。沿用 base.qss 的 #segmentedTabs
-        # 样式（objectName 不改，改了那一段样式就套不上）
-        self._view_tabs = SegmentedTabs([("mine", SCOPE_MINE), ("team", SCOPE_TEAM)])
-        self._view_tabs.set_current("mine")
-        self._view_tabs.picked.connect(self.show_view)
-        self._view_tabs.hide()
-        head.addWidget(self._view_tabs, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 原先这里还有「我的 / 团队共享」那一排（管理员看得见全公司已共享的录音）——2026-11-20 用户：
+        # 「每一个用户之间都是不应该能互相看」，整个拿掉：会话记录页只有自己录的
         head.addStretch(1)
         self._search = QLineEdit()
         self._search.setObjectName("visitSearch")
@@ -932,8 +857,7 @@ class MeetingsActivity(PageActivity):
         self._hint.hide()
         v.addWidget(self._hint)
 
-        # 「我的」与「团队共享」各一块（状态条 + 列表），切换时整块换：StatePanel 自己管显隐（说话时 show、
-        # 没话时 hide），只藏它本身藏不住——它一说话又自己露出来了
+        # 状态条 + 列表（StatePanel 自己管显隐：说话时 show、没话时 hide）
         self._mine_box = QWidget()
         mine = QVBoxLayout(self._mine_box)
         mine.setContentsMargins(0, 0, 0, 0)
@@ -949,19 +873,6 @@ class MeetingsActivity(PageActivity):
         self._list.more_requested.connect(self._load_more)
         mine.addWidget(self._list, 1)
         v.addWidget(self._mine_box, 1)
-
-        self._team_box = QWidget()
-        team = QVBoxLayout(self._team_box)
-        team.setContentsMargins(0, 0, 0, 0)
-        team.setSpacing(T.px(10))
-        self._team_state = StatePanel()
-        team.addWidget(self._team_state)
-        self._team_list = ArchiveList()
-        self._team_list.open_requested.connect(self.open_archive)
-        self._team_list.more_requested.connect(self._load_team_more)
-        team.addWidget(self._team_list, 1)
-        self._team_box.hide()
-        v.addWidget(self._team_box, 1)
         return view
 
     def _build_detail_view(self) -> QWidget:
@@ -1008,36 +919,6 @@ class MeetingsActivity(PageActivity):
         v.addWidget(d, 1)
         return view
 
-    def _build_team_detail_view(self) -> QWidget:
-        """团队共享的一场（栈里第三页）：返回键、重新取、状态条、只读的总结。"""
-        view = QWidget()
-        v = QVBoxLayout(view)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(T.px(10))
-        row = QHBoxLayout()
-        row.setSpacing(T.px(6))
-        self._back_team_btn = QPushButton(BACK_TO_TEAM)
-        self._back_team_btn.setObjectName("visitBack")
-        # 同「返回会话记录」：返回键不出按下的波纹（ui/widgets/press_feedback.py 的例外）
-        self._back_team_btn.setProperty("pressFeedback", "off")
-        set_btn_role(self._back_team_btn, "muted")
-        self._back_team_btn.setIcon(arrow_icon("left", token="text.secondary"))
-        self._back_team_btn.clicked.connect(self.show_team_list)
-        row.addWidget(self._back_team_btn)
-        row.addStretch(1)
-        self._team_detail_refresh = IconButton("refresh", label="重新取这一场共享记录")
-        self._team_detail_refresh.clicked.connect(self._on_team_detail_refresh)
-        row.addWidget(self._team_detail_refresh)
-        v.addLayout(row)
-
-        self._team_detail_state = StatePanel()
-        v.addWidget(self._team_detail_state)
-
-        self._team_detail = ArchiveDetailView()
-        self._team_detail.copy_requested.connect(self.copy_summary)
-        v.addWidget(self._team_detail, 1)
-        return view
-
     # ================================================================== 生命周期
 
     def on_enter(self, params: Optional[dict] = None) -> str:
@@ -1047,14 +928,12 @@ class MeetingsActivity(PageActivity):
         self._check_identity()
         # 上一趟留下的动作结果（「已删除这场录音」之类）与跳过来时带的话不跟着人到下一趟；正在下载的那句留着。
         # 人不在的时候才回来的结果（C38：写完时页面已经离开 / 单独窗口已经关了）这一趟接着说，下一趟再摘
-        for attr in ("_list_note", "_team_note"):
-            note = getattr(self, attr)
-            if note is not None and note[0] == "message":
-                setattr(self, attr, note[:4] + (False,) if len(note) > 4 and note[4] else None)
-        for attr in ("_detail_note", "_team_detail_note"):
-            note = getattr(self, attr)
-            if note is not None and note[0] == "message" and len(note) > 4 and note[4]:
-                setattr(self, attr, note[:4] + (False,))
+        note = self._list_note
+        if note is not None and note[0] == "message":
+            self._list_note = note[:4] + (False,) if len(note) > 4 and note[4] else None
+        note = self._detail_note
+        if note is not None and note[0] == "message" and len(note) > 4 and note[4]:
+            self._detail_note = note[:4] + (False,)
         self._list_notice = ""
         self._detail_notice = None
         # 挂着的「正在……」已经没有任务在跑（收尾没送到）：摘掉，不让它一直转、压住后面的错（C21）
@@ -1067,23 +946,14 @@ class MeetingsActivity(PageActivity):
         self._drop_poll_note()
         list_gen = self._list_reads.value
         detail_gen = self._detail_reads.value
-        team_gen = self._team_reads.value
-        team_detail_gen = self._team_detail_reads.value
         said = self.apply_params(params) if params else ""
-        if self._scope == "team":
-            # 团队共享那一边：进页同样现取（眼前这一边；「我的」切过去时再取）
-            if self._team_reads.value == team_gen:
-                self._load_team(quiet=bool(self._team_items), keep_note=True)
-            if self._view == "team_detail" and self._team_detail_reads.value == team_detail_gen:
-                self._load_team_detail(quiet=self._team_detail.detail() is not None)
-        elif self._list_reads.value == list_gen:
+        if self._list_reads.value == list_gen:
             # 手上一场都没有时这次取数不安静（说「正在取」），但状态条上那句留着：上面已经把上一趟的旧话
             # 摘过了，剩下的是人不在的时候才回来的结果——删掉的正好是最后一场时，原先在这里被一并清掉
             self._load_list(quiet=bool(self._items), keep_note=True)
         if self._view == "detail" and self._detail_reads.value == detail_gen:
             self._load_detail(quiet=self._detail.meeting() is not None)
         self._sync_poll()
-        self._render_team()
         return said
 
     def on_leave(self) -> None:
@@ -1093,21 +963,11 @@ class MeetingsActivity(PageActivity):
         self._list_reads.bump()
         self._detail_reads.bump()
         self._pick_reads.bump()
-        self._team_reads.bump()
-        self._team_detail_reads.bump()
         self._stop_poll()
         self._render_more()
-        self._render_team_more()
 
     def refresh(self) -> None:
-        """重取眼前这一边：「我的」是列表 + 开着的那一场（人点了刷新，停下的轮询重新盯）；
-        团队共享是共享列表（从第一页取起）+ 开着的那一场共享记录。"""
-        if self._scope == "team":
-            # 「我的」那边的一场不会开在团队共享底下（`open_meeting` 先切回「我的」），这里只有共享那两样
-            self._load_team(quiet=bool(self._team_items))
-            if self._view == "team_detail" and self._team_mid is not None:
-                self._load_team_detail(quiet=self._team_detail.detail() is not None)
-            return
+        """重取列表 + 开着的那一场（人点了刷新，停下的轮询重新盯）。"""
         self._poll_expired = False
         self._drop_poll_note()
         self._load_list(quiet=bool(self._items))
@@ -1136,14 +996,9 @@ class MeetingsActivity(PageActivity):
         state = self._check_identity()
         if state not in ("switched", "back") or not self._entered:
             return
-        if self._scope == "team":
-            self._load_team(quiet=bool(self._team_items))
-            if self._view == "team_detail" and self._team_mid is not None:
-                self._load_team_detail(quiet=self._team_detail.detail() is not None)
-        else:
-            note = self._list_note
-            keep = note is not None and note[0] == "message" and (state == "switched" or _is_result(note))
-            self._load_list(quiet=bool(self._items), keep_note=keep)
+        note = self._list_note
+        keep = note is not None and note[0] == "message" and (state == "switched" or _is_result(note))
+        self._load_list(quiet=bool(self._items), keep_note=keep)
         if self._view == "detail" and self._detail_mid is not None:
             self._load_detail(quiet=self._detail.meeting() is not None)
         self._sync_poll()
@@ -1183,11 +1038,9 @@ class MeetingsActivity(PageActivity):
         fp, user, why = self._identity()
         if self._fp is None:
             self._fp, self._user, self._no_identity = fp, user, why
-            self._refresh_admin()
             return "first"
         if fp == self._fp:
             return "same"
-        # 是不是管理员只会随指纹一起变（换人、失效、重新登录），所以只在指纹变了的四路里重判
         old_user = self._user
         self._fp = fp
         if old_user and user and user != old_user:
@@ -1197,13 +1050,11 @@ class MeetingsActivity(PageActivity):
             self._reset_data()
             self._user, self._no_identity = user, why
             self._identity_lost = False
-            self._refresh_admin()
             self._show_rerun_state()
             self._upload_after_switch()
             if carried is not None:
                 self._say_carried(*carried)
             return "switched"
-        self._refresh_admin()
         if why:
             self._no_identity = why
             self._identity_lost = True
@@ -1217,17 +1068,8 @@ class MeetingsActivity(PageActivity):
             if self._view == "detail" and self._detail_mid is not None:
                 self._detail_note = self._logged_out_note(err, prefix, self._detail_note)
                 self._detail_notice = None
-            # 团队共享那一边同样说（人可能正看着它）；手上那份也留着
-            team_prefix = IDENTITY_LOST_PREFIX if self._team_items else IDENTITY_LOST_BARE
-            self._team_note = ("error", err, team_prefix, None)
-            if self._view == "team_detail" and self._team_mid is not None:
-                self._team_detail_note = ("error", err, IDENTITY_LOST_PREFIX
-                                          if self._team_detail.detail() is not None
-                                          else IDENTITY_LOST_BARE, None)
             self._render_list_state()
             self._render_detail_state()
-            self._render_team_state()
-            self._render_team_detail_state()
             return "lost"
         if user:
             self._user = user
@@ -1237,7 +1079,7 @@ class MeetingsActivity(PageActivity):
         note = self._list_note
         if note is not None and note[0] == "message" and len(note) > 3 and note[3] == _CANT_UPLOAD_TAG:
             self._list_note = None                  # 「上传不了：还没登录」这时已经是假话（四次复核 F3 / #204 (b)）
-        for attr in ("_list_note", "_detail_note", "_team_note", "_team_detail_note"):
+        for attr in ("_list_note", "_detail_note"):
             note = getattr(self, attr)
             if note is None or note[0] != "error":
                 continue
@@ -1255,21 +1097,12 @@ class MeetingsActivity(PageActivity):
             self._panel_busy(None, self._upload_line(), self._upload_tag, **self._upload_stop_action())
         self._render_list_state()
         self._render_detail_state()
-        self._render_team_state()
-        self._render_team_detail_state()
         return "back"
 
     def _reset_data(self) -> None:
         for gen in (self._list_reads, self._detail_reads, self._tr_reads, self._att_reads,
-                    self._pick_reads, self._team_reads, self._team_detail_reads):
+                    self._pick_reads):
             gen.bump()
-        self._clear_team_data()
-        self._team_mid = None
-        self._team_detail_error = None
-        self._team_detail_note = None
-        self._team_detail.clear()
-        # 换了人：回到「我的」（新账号是不是管理员，末尾 `_refresh_admin` 重判）
-        self._set_scope("mine")
         # 还在传的那一段照样传完、结果照样说（写不丢）；只是新账号的列表上不再标它（`_upload_after_switch`
         # 按新账号是不是开这一趟的那个人再定怎么说）
         self._uploading = set()
@@ -1308,18 +1141,6 @@ class MeetingsActivity(PageActivity):
         self._poll_expired = False
         self._render_list()
         self._render_detail_state()
-        self._render_team()
-        self._render_team_detail_state()
-        self._refresh_admin()
-
-    def _clear_team_data(self) -> None:
-        """团队共享列表那一份数据清空（换账号、换客户筛选时）。不动开着的那一场共享记录。"""
-        self._team_items = []
-        self._team_total = None
-        self._team_maybe_more = False
-        self._team_loaded_once = False
-        self._team_error = None
-        self._team_note = None
 
     def _results_to_carry(self, old_user: str) -> Optional[Tuple[str, str]]:
         """先登出、再换成别的账号（复核 #209）：登录失效期间回来的上传 / 重新生成结果，换成「上一个账号（名字）的
@@ -1379,75 +1200,24 @@ class MeetingsActivity(PageActivity):
         # 记成「人不在的时候说的」：换账号常常是进页那一下才发现的，别让紧接着的摘旧话当场摘掉（六次复核）
         self._list_say(text, tone, away=True)
 
-    # ================================================================== 团队共享：谁看得到、切哪一边
-
-    def _detect_admin(self) -> bool:
-        """这台机器上登录的是不是运营管理账号（以本机令牌为准）。与客户页 `_detect_admin` 同一句判据：
-        `via == "cloud" and can("admin")`——服务器的 archive 只给 admin 读，别人摆出来也是 403。"""
-        try:
-            from bll.auth.service import current_identity
-
-            ident = current_identity()
-            return getattr(ident, "via", "") == "cloud" and bool(ident.can("admin"))
-        except Exception as exc:  # noqa: BLE001 - 判不出来就当不是管理员（少摆一个入口，不多摆一个会 403 的）
-            _log(f"读本机身份出错：{type(exc).__name__}")
-            return False
+    # ================================================================== 岗位与回到列表
 
     def _apply_features(self) -> None:
         """按岗位把用不了的子功能从这一页上拿掉（根本不摆，不是灰着；判据只在 `bll/auth/features.py`，2026-11-02）：
-        「上传录音」在这里藏；「我的 / 团队共享」那一排跟着 `_refresh_admin`；详情上的「重新生成复盘」「删除」交给
-        `VisitDetail.set_feature_flags`；卡片「···」里的「删除这场录音」建菜单时问。"""
+        「上传录音」在这里藏；详情上的「重新生成复盘」「删除」交给 `VisitDetail.set_feature_flags`；
+        卡片「···」里的「删除这场录音」建菜单时问。"""
         self._feat.reload()
         self._feat.place(self._upload_btn, "meetings.upload")
         self._detail.set_feature_flags(rerun=self._feat.ok("meetings.rerun"), delete=self._feat.ok("meetings.delete"))
-        self._refresh_admin()
 
-    def _refresh_admin(self) -> None:
-        """重判是不是管理员：「我的 / 团队共享」那一排只给管理员摆；不是管理员了还停在团队共享，退回「我的」
-        （不顺手取数：下一次进页 / 刷新时再取）。"""
-        self._admin = bool(self._detect_admin())
-        self._view_tabs.setVisible(self._admin)
-        if not self._admin and self._scope == "team":
-            self.show_view("mine", load=False)
-
-    def _set_scope(self, key: str) -> None:
-        """只换界面：哪一块露着、页签亮哪一段、搜索框提示、状态筛选摆不摆。不取数、不离开详情。"""
-        team = key == "team"
-        self._scope = "team" if team else "mine"
-        self._view_tabs.set_current(self._scope)
-        self._mine_box.setVisible(not team)
-        self._team_box.setVisible(team)
-        self._chips.setVisible(not team)            # 共享记录没有状态可筛
-
-    def show_view(self, key: str, *, load: bool = True) -> None:
-        """切到「我的」（`mine`）或「团队共享」（`team`）。不是管理员一律是「我的」。开着详情时先回列表。
-
-        `load`：切过去那一边还没取过就取；取过了、而且是从另一边切过来的，安静地重取一遍（进页就是现取）。"""
-        want = "team" if key == "team" and self._admin else "mine"
-        changed = want != self._scope
-        self._back_to_lists()
-        self._set_scope(want)
-        if load:
-            if want == "team":
-                if not self._team_loaded_once and not self._team_inflight:
-                    self._load_team()
-                elif changed:
-                    self._load_team(quiet=True)
-            elif not self._loaded_once and not self._list_inflight:
-                self._load_list()
-            elif changed:
-                self._load_list(quiet=True)
+    def _to_list(self, *, load: bool = True) -> None:
+        """开着一场时回到列表那一层；`load` 且列表还没取过、也不在取，就取一次。"""
+        self.show_list()
+        if load and not self._loaded_once and not self._list_inflight:
+            self._load_list()
         self._render_list()
-        self._render_team()
         self._sync_poll()
         self.back_state_changed.emit()
-
-    def _back_to_lists(self) -> None:
-        """开着一场（我的 / 团队共享）时回到列表那一层。"""
-        if self._view == "detail":
-            self.show_list()
-        elif self._view == "team_detail":
-            self.show_team_list()
 
     # ================================================================== 动作契约
 
@@ -1459,17 +1229,14 @@ class MeetingsActivity(PageActivity):
         - `keyword` → 填进搜索框（只在已加载的里搜）；`status` → 状态筛选；
         - `notice` → 一句话（客户页建档并关联之后带过来的）：说在当前视图的状态条上、返回值里也带上；
           和 `meeting_id` 一起给时，打开那一场之后再说；
-        - `team: True`（+ 可选 `customer_id`）→ 切到「团队共享」（客户页「去团队共享看」带过来的）；
-          不是运营管理账号就照实说、不切：只给 `team` 时一个请求都不发，带着 `customer_id` 时改列他自己录的
-          这家的记录（那一句 `TEAM_NOT_ADMIN` 说的正是这个）；管理员同时给了 `meeting_id` 的，那一场是「我的」
-          那边的（`open_meeting` 会切回「我的」），不先切团队共享、不白取一次共享列表，照实说一句没切
-          （`TEAM_SKIPS_FOR_OPEN`，复核 #112；客户筛选落在「我的」上）；
+        - 原先还认 `team: True`（切到「团队共享」）——2026-11-20 那一边整个拿掉了（每个人只看得到自己录的），
+          老入口带着它来照常列他自己的记录，不另说一句；
         - `focus: "upload"` → 上传录音：不用弹窗就能判的（没登录、断网、已有一段在传）当场回实话；能往下走时
           选文件窗**排到事件循环下一轮再弹**（`QTimer.singleShot(0)`，同整理页 `pick_order_file`，复核 #215）——
           这里还在壳层切页那一串调用里，当场 exec 会把导航卡在半路、调用方拿不到返回值，所以当场回的是
           `UPLOAD_PICKER_QUEUED`，选没选、传没传由状态条说。眼下没有哪个入口会带这个参数进来（AI 的 `open_page`
-          只带页面名），留着是给以后的入口的。上传的是自己的记录、结果说在「我的」列表上：同时给了 `team` /
-          `meeting_id` 的，不先切到团队共享、不先打开那一场，照实说一句没切 / 没打开（客户筛选照样落在「我的」上）。
+          只带页面名），留着是给以后的入口的。上传的结果说在列表上：同时给了 `meeting_id` 的，不先打开那一场，
+          照实说一句没打开（客户筛选照样落在列表上）。
 
         编号认得整数与整数字符串（"12"）；认不出的说出来（「记录编号「abc」认不出」），不静默丢掉。
         """
@@ -1478,9 +1245,9 @@ class MeetingsActivity(PageActivity):
         said: List[str] = []
         why = self._offline_reason()
         upload = _s(params.get("focus")) == "upload"
-        if upload and (self._scope == "team" or self._view != "list"):
-            # 先回「我的」列表（不取数）：下面的 notice、客户筛选都落在上传结果要说的那一边
-            self.show_view("mine", load=False)
+        if upload and self._view != "list":
+            # 先回列表（不取数）：下面的 notice、客户筛选都落在上传结果要说的那一处
+            self._to_list(load=False)
         raw_notice = params.get("notice")
         notice = present.plain(raw_notice) if isinstance(raw_notice, str) else ""
         raw_mid = params.get("meeting_id")
@@ -1491,37 +1258,12 @@ class MeetingsActivity(PageActivity):
                 self._show_notice(notice)
         raw_cid = params.get("customer_id")
         cid = _int(raw_cid)
-        team = False
-        if params.get("team"):
-            self._refresh_admin()
-            if not self._admin:
-                said.append(TEAM_NOT_ADMIN)
-            elif upload:
-                said.append(UPLOAD_SKIPS_TEAM)
-            elif mid is not None:
-                # 要打开的那一场是「我的」那边的：切过去马上又被 `open_meeting` 切回来，「正在列团队共享」是假话
-                said.append(TEAM_SKIPS_FOR_OPEN.format(mid=mid))
-                if cid is not None and self._scope == "team":
-                    # 换客户筛选只重取眼前那一边：先回「我的」，筛选落在要打开的那一边，不白取一次共享列表
-                    self.show_view("mine", load=False)
-            else:
-                team = True
-                if cid is None:
-                    self.show_view("team")
-                    said.append(f"列不出团队共享的记录：{why}" if why else "正在列团队共享的记录……")
         if cid is not None:
             name = present.plain(_s(params.get("customer_name")) or _s(params.get("name")))
             label = name or f"客户 #{cid}"
-            if team:
-                # 先只换界面到团队共享、不取；筛选一换，就只取团队共享那一边（「我的」切过去时再取）
-                self.show_view("team", load=False)
-                self.set_customer_filter(cid, name)
-                said.append(f"列不出「{label}」名下的团队共享记录：{why}" if why
-                            else f"正在列「{label}」名下的团队共享记录……")
-            else:
-                self.set_customer_filter(cid, name)
-                said.append(f"列不出「{label}」名下的记录：{why}" if why
-                            else f"正在列「{label}」名下的记录……")
+            self.set_customer_filter(cid, name)
+            said.append(f"列不出「{label}」名下的记录：{why}" if why
+                        else f"正在列「{label}」名下的记录……")
         elif _given(raw_cid):
             shown = _echo(raw_cid)
             said.append((f"客户编号「{shown}」认不出" if shown else "客户编号认不出")
@@ -1529,9 +1271,8 @@ class MeetingsActivity(PageActivity):
         if isinstance(params.get("keyword"), str):
             kw = params["keyword"].strip()
             self._search.setText(kw)
-            in_team = self._scope == "team"
-            n = len(self._team_items) if in_team else len(self._items)
-            loaded = self._team_loaded_once if in_team else self._loaded_once
+            n = len(self._items)
+            loaded = self._loaded_once
             shown_kw = present.plain(kw)
             if not kw:
                 said.append("已清空会话记录的搜索框")
@@ -1862,22 +1603,18 @@ class MeetingsActivity(PageActivity):
         self._on_search_changed()
 
     def _on_search_changed(self) -> None:
-        """搜索框两边共用：两边都按新关键词重摆（没取过的那一边摆的是空的，不费事）。"""
+        """按新关键词重摆列表。"""
         self._search_timer.stop()
         self._render_list()
-        self._render_team()
 
     def _render_header(self) -> None:
-        """标题行的角标（悬停是数据）、「只看某家」那一行：跟着眼前这一边（我的 / 团队共享）。"""
-        team = self._scope == "team"
-        total = self._team_total if team else self._total
-        count = len(self._team_items) if team else len(self._items)
-        loaded = self._team_loaded_once if team else self._loaded_once
+        """标题行的角标（悬停是数据）、「只看某家」那一行。"""
+        total = self._total
+        count = len(self._items)
+        loaded = self._loaded_once
         if total is not None:
             self._count_badge.setText(str(total))
-            data_tip(self._count_badge,
-                     f"服务器上一共 {total} 场共享记录（已加载 {count} 场）" if team
-                     else f"服务器上一共 {total} 场（已加载 {count} 场）")
+            data_tip(self._count_badge, f"服务器上一共 {total} 场（已加载 {count} 场）")
             self._count_badge.show()
         elif loaded:
             self._count_badge.setText(str(count))
@@ -1986,29 +1723,21 @@ class MeetingsActivity(PageActivity):
         if self._view == "detail" and self._detail_mid is not None:
             self._detail_notice = (self._detail_mid, text)
             self._render_detail_state()
-        elif self._view == "team_detail":
-            self._team_detail_say(_sentence(text))
-        elif self._scope == "team":
-            self._team_say(_sentence(text))
         else:
             self._list_notice = text
             self._render_list_state()
 
     def _on_refresh_clicked(self) -> None:
-        if self._scope == "team":
-            self._team_note = None
-        else:
-            # 正在上传的那一句不摘：「停止」键只挂在它上面，摘了人就停不下来了
-            if not self._is_upload_note(self._list_note):
-                self._list_note = None
-            self._list_notice = ""
+        # 正在上传的那一句不摘：「停止」键只挂在它上面，摘了人就停不下来了
+        if not self._is_upload_note(self._list_note):
+            self._list_note = None
+        self._list_notice = ""
         self.refresh()
 
     # ---- 客户筛选 ----
 
     def set_customer_filter(self, customer_id: int, name: str = "") -> None:
-        """只列这家客户名下的记录（服务器端筛）。名字只拿来显示，先过 `plain()`。
-        「我的」与「团队共享」共用这一个筛选：只重取眼前这一边，另一边手上那份作废、切过去时再取。"""
+        """只列这家客户名下的记录（服务器端筛）。名字只拿来显示，先过 `plain()`。"""
         self._customer_filter = (int(customer_id), present.plain(_s(name)))
         self._refilter()
 
@@ -2019,316 +1748,16 @@ class MeetingsActivity(PageActivity):
         self._refilter()
 
     def _refilter(self) -> None:
-        """客户筛选换了：两边手上那份都作废（按旧筛选取的），只重取眼前这一边。"""
+        """客户筛选换了：手上那份作废（按旧筛选取的），开着一场先回列表，重取。"""
         self._more_queued = False
         self._items = []
         self._total = None
         self._server_total = None
         self._loaded_once = False
         self._maybe_more = False
-        self._clear_team_data()
-        self._back_to_lists()
-        if self._scope == "team":
-            self._list_reads.bump()                 # 「我的」那边按旧筛选发出去的读取作废
-            self._load_team()
-        else:
-            self._team_reads.bump()
-            self._load_list()
+        self.show_list()
+        self._load_list()
         self._render_list()
-        self._render_team()
-
-    # ================================================================== 团队共享（只读）
-
-    def _team_page_size(self) -> int:
-        return max(1, min(int(_settings().meeting_page_size), _archive_limit_max()))
-
-    def _load_team(self, *, quiet: bool = False, limit: Optional[int] = None,
-                   keep_note: bool = False) -> None:
-        """从第一页取团队共享的记录。`quiet`：手上有东西时不说「正在取」、不清掉状态条上那句；
-        `keep_note` 同「我的」那边（进页时用）。团队视图不轮询，也就没有「只重读头那一段」那一套——
-        取回来整个换掉。服务器一次最多给 `_archive_limit_max()`（200）场：要的比它多（加载更多撞上顺序变了、
-        手上已经超过 200 场）就分几段取完再拼（`_archive_in_segments`），不许把手上 250 场悄悄缩回 200 场。
-        安静重取（切过来、刷新、回到本页）没给 `limit` 时按手上已有的条数取，同「我的」那边——原先一律取一页，
-        加载了三页的列表一切换就缩回第一页、滚到的位置也没了，一句话都不说（复核 #125）。"""
-        cap = _archive_limit_max()
-        page = self._team_page_size()
-        if limit is None:
-            limit = max(page, len(self._team_items)) if quiet else page
-        want = max(1, int(limit))
-        cid = self._customer_filter[0] if self._customer_filter else None
-        gen = self._team_reads.next()
-        if not quiet:
-            self._team_error = None
-            if not keep_note:
-                self._team_note = None
-        self._team_inflight += 1
-        if want <= cap:
-            job = lambda c, _cancel, _progress: c.list_archive(  # noqa: E731
-                customer_id=cid, limit=want, offset=0)
-        else:
-            job = lambda c, _cancel, _progress: _archive_in_segments(c, cid, want, cap)  # noqa: E731
-        task = self._task(job, "取团队共享的记录")
-        task.done.connect(lambda r, e, g=gen, n=want: self._on_team_loaded(g, r, e, n))
-        task.finished.connect(self._on_team_finished)
-        self._start(task)
-        self._render_team()
-
-    def _on_team_loaded(self, gen: int, result: Any, err: Any, limit: int) -> None:
-        if not self._team_reads.is_current(gen):
-            return
-        if err is not None:
-            # 团队视图没有轮询，不用 `_halt_on_fatal`；403（不是管理员）的原话照说、不给重试
-            self._team_error = err
-            self._render_team()
-            return
-        self._team_error = None
-        raw = list(getattr(result, "items", None) or [])
-        self._team_items = raw
-        total = getattr(result, "total", None)
-        self._team_total = None if total is None else max(0, int(total))
-        self._team_maybe_more = total is None and len(raw) >= limit
-        self._team_loaded_once = True
-        if self._customer_filter and not self._customer_filter[1]:
-            # 只带了客户编号过来（没带名字）：从共享记录里补上名字，同「我的」那边（`_on_list_loaded`）
-            name = next((present.plain(_get(m, "customer_name")) for m in self._team_items
-                         if _get(m, "customer_id") == self._customer_filter[0]
-                         and present.plain(_get(m, "customer_name"))), "")
-            if name:
-                self._customer_filter = (self._customer_filter[0], name)
-        self._render_team()
-
-    def _on_team_finished(self) -> None:
-        self._team_inflight = max(0, self._team_inflight - 1)
-        self._render_team()
-
-    def _load_team_more(self) -> None:
-        """「加载更多」：按 offset 接着取。两次之间服务器上的总数变了（有人刚共享 / 撤回），
-        这一页就错了位——同「我的」那边的口径，接不上就从头整段重取一次（已有条数 + 一页，超过服务器一次
-        给的上限就分段取，见 `_load_team`）。"""
-        if self._team_more_inflight or self._team_inflight or not self._team_loaded_once:
-            return
-        # 上一次没取回来的那句（连「重试」）：这一次接着取了就摘掉，同「我的」那边（复核 #208）
-        note = self._team_note
-        if note is not None and note[0] == "error" and note[2] == TEAM_MORE_FAILED:
-            self._team_note = None
-            self._render_team_state()
-        limit = self._team_page_size()
-        offset = len(self._team_items)
-        cid = self._customer_filter[0] if self._customer_filter else None
-        gen = self._team_reads.value
-        self._team_more_inflight = True
-        self._render_team_more()
-        task = self._task(lambda c, _cancel, _progress: c.list_archive(customer_id=cid, limit=limit,
-                                                                        offset=offset),
-                          "取更早的团队共享记录")
-        task.done.connect(lambda r, e, g=gen, o=offset, n=limit: self._on_team_more(g, o, r, e, n))
-        task.finished.connect(self._on_team_more_finished)
-        self._start(task)
-
-    def _on_team_more(self, gen: int, offset: int, result: Any, err: Any, limit: int) -> None:
-        if not self._team_reads.is_current(gen):
-            return
-        if err is not None:
-            retry = None if getattr(err, "kind", "") == "forbidden" else self._load_team_more
-            self._team_note = ("error", err, TEAM_MORE_FAILED, retry)
-            self._render_team_state()
-            return
-        raw = list(getattr(result, "items", None) or [])
-        total = getattr(result, "total", None)
-        have = {_get(m, "meeting_id") for m in self._team_items}
-        fresh = [m for m in raw if _get(m, "meeting_id") not in have]
-        why = ""
-        if len(fresh) < len(raw):
-            why = f"这一页 {len(raw)} 场里有 {len(raw) - len(fresh)} 场与已有的重了"
-        elif total is not None and self._team_total is not None and int(total) != self._team_total:
-            why = f"服务器上的总数从 {self._team_total} 变成了 {total}"
-        elif total is not None and offset + len(raw) != min(int(total), offset + int(limit)):
-            why = f"已有 {offset} 场加这一页 {len(raw)} 场，和总数 {total} 对不上"
-        if why:
-            _log(f"团队共享加载更多：{why}，从头整段重取")
-            self._load_team(quiet=True, limit=len(self._team_items) + int(limit))
-            return
-        self._team_items.extend(fresh)
-        if total is not None:
-            self._team_total = max(0, int(total))
-        self._team_maybe_more = total is None and len(raw) >= limit
-        self._render_team()
-
-    def _on_team_more_finished(self) -> None:
-        self._team_more_inflight = False
-        self._render_team_more()
-
-    def _team_filtered(self) -> List[Any]:
-        q = self._search.text().strip()
-        return [i for i in self._team_items if present.archive_matches(i, q)]
-
-    def _team_has_more(self) -> bool:
-        if self._team_total is not None:
-            return self._team_total > len(self._team_items)
-        return self._team_maybe_more
-
-    def _render_team(self) -> None:
-        self._team_list.set_items(self._team_filtered())
-        if self._scope == "team":
-            self._render_header()
-        self._render_team_more()
-        self._render_team_state()
-
-    def _render_team_more(self) -> None:
-        if not self._team_loaded_once or not self._team_has_more():
-            self._team_list.set_more(visible=False)
-            return
-        if self._team_more_inflight or self._team_inflight:
-            self._team_list.set_more(MORE_BUSY, visible=True, enabled=False)
-            return
-        self._team_list.set_more(more_text(self._team_total), visible=True)
-
-    def _render_team_state(self) -> None:
-        """团队共享列表那一条状态。403（不是管理员）原话照说、不给「重试」——重试也是 403。"""
-        p = self._team_state
-        note = self._team_note
-        if note is not None:
-            if note[0] == "error":
-                p.show_error(note[1], prefix=note[2], retry=note[3] if len(note) > 3 else None)
-            elif note[0] == "loading":
-                _show_busy(p, note, note[1])
-            else:
-                p.show_message(note[1], tone=note[2])
-            return
-        err = self._team_error
-        if err is not None:
-            retry = None if getattr(err, "kind", "") == "forbidden" else self._on_refresh_clicked
-            p.show_error(err, prefix=TEAM_STALE_FAILED if self._team_items else TEAM_FAILED,
-                         retry=retry)
-            return
-        if self._team_inflight and not self._team_items:
-            p.show_loading(TEAM_LOADING)
-            return
-        if not self._team_loaded_once:
-            p.clear()                               # 没查过的事不下结论
-            return
-        if not self._team_items:
-            if self._customer_filter:
-                cid, name = self._customer_filter
-                p.show_message(f"「{name or f'客户 #{cid}'}」名下还没有销售共享出来的记录。")
-            else:
-                p.show_message(TEAM_EMPTY)
-            return
-        if not self._team_filtered():
-            p.show_message(TEAM_NO_MATCH)
-            return
-        p.clear()
-
-    def _team_say(self, text: str, tone: str = "info") -> None:
-        self._team_note = self._message(text, tone)
-        self._render_team_state()
-
-    # ---- 团队共享的一场 ----
-
-    def open_archive(self, mid: Any) -> None:
-        """打开一场共享记录（异步：先切过去说「正在取」，取回来再摆）。"""
-        mid = _int(mid)
-        if mid is None:
-            return
-        if self._view == "team_detail" and self._team_mid == mid \
-                and self._team_detail.detail() is not None:
-            return
-        self._team_mid = mid
-        self._team_detail_reads.bump()
-        self._team_detail_error = None
-        self._team_detail_note = None
-        self._team_detail.clear()
-        self._view = "team_detail"
-        self._stack.setCurrentIndex(2)
-        self.back_state_changed.emit()
-        self._load_team_detail()
-
-    def show_team_list(self) -> None:
-        """回到团队共享列表（「返回团队共享」）。开着的那一场共享记录的读取作废。"""
-        if self._view != "team_detail":
-            return
-        self._view = "list"
-        self._stack.setCurrentIndex(0)
-        self.back_state_changed.emit()
-        self._team_detail_reads.bump()
-        self._team_mid = None
-        self._team_detail_error = None
-        self._team_detail_note = None
-        self._team_detail.clear()
-        self._render_team_detail_state()
-
-    def _on_team_detail_refresh(self) -> None:
-        self._team_detail_note = None
-        self._load_team_detail(quiet=self._team_detail.detail() is not None)
-
-    def _load_team_detail(self, *, quiet: bool = False) -> None:
-        mid = self._team_mid
-        if mid is None:
-            return
-        gen = self._team_detail_reads.next()
-        if not quiet:
-            self._team_detail_error = None
-        self._team_detail_inflight += 1
-        task = self._task(lambda c, _cancel, _progress: c.get_archive(mid), "取共享记录")
-        task.done.connect(lambda r, e, g=gen, m=mid: self._on_team_detail(g, m, r, e))
-        task.finished.connect(self._on_team_detail_finished)
-        self._start(task)
-        self._render_team_detail_state()
-
-    def _on_team_detail(self, gen: int, mid: int, result: Any, err: Any) -> None:
-        if not self._team_detail_reads.is_current(gen) or mid != self._team_mid:
-            return
-        if err is not None:
-            self._team_detail_error = err
-            self._render_team_detail_state()
-            return
-        self._team_detail_error = None
-        self._team_detail.set_detail(result)
-        self._render_team_detail_state()
-
-    def _on_team_detail_finished(self) -> None:
-        self._team_detail_inflight = max(0, self._team_detail_inflight - 1)
-        self._render_team_detail_state()
-
-    def _render_team_detail_state(self) -> None:
-        p = self._team_detail_state
-        note = self._team_detail_note
-        if note is not None:
-            if note[0] == "error":
-                p.show_error(note[1], prefix=note[2], retry=note[3] if len(note) > 3 else None)
-            else:
-                p.show_message(note[1], tone=note[2])
-            return
-        mid = self._team_mid
-        if mid is None:
-            p.clear()
-            return
-        err = self._team_detail_error
-        if err is not None:
-            has = self._team_detail.detail() is not None
-            retry = None if getattr(err, "kind", "") == "forbidden" else self._on_team_detail_refresh
-            p.show_error(err, prefix=STALE_FAILED if has else TEAM_DETAIL_FAILED, retry=retry)
-            return
-        if self._team_detail_inflight and self._team_detail.detail() is None:
-            p.show_loading(TEAM_DETAIL_LOADING.format(mid=mid))
-            return
-        p.clear()
-
-    def _team_detail_say(self, text: str, tone: str = "info") -> None:
-        self._team_detail_note = self._message(text, tone)
-        self._render_team_detail_state()
-
-    def copy_summary(self) -> None:
-        """「复制总结」：把这场共享记录的总结过 `plain()` 变纯文字，放进剪贴板（与屏幕上摆的是同一份）。"""
-        detail = self._team_detail.detail()
-        if detail is None:
-            return
-        clean = present.plain(_get(detail, "summary_text"))
-        if not clean:
-            self._team_detail_say(TEAM_COPY_EMPTY, "warn")
-            return
-        QGuiApplication.clipboard().setText(clean)
-        self._team_detail_say(TEAM_COPIED)
 
     # ================================================================== 详情
 
@@ -2341,15 +1770,6 @@ class MeetingsActivity(PageActivity):
             if tab:
                 self._detail.set_tab(tab)
             return
-        if self._view == "team_detail":
-            self.show_team_list()                  # 开着的那一场共享记录收掉，别留一份过时的
-        if self._scope == "team":
-            # 这是「我的」那边的一场（团队共享的走 `open_archive`）：先回「我的」——轮询只在「我的」跑，
-            # 「返回会话记录」也该回「我的」列表（客户页历史记录那一行跳过来时人可能停在团队共享）
-            self._set_scope("mine")
-            if self._entered and not self._loaded_once and not self._list_inflight:
-                self._load_list()                  # 「我的」还没取过：回列表时有东西可看
-            self._render_list()
         self._detail_mid = mid
         self._wanted_tab = str(tab or "")
         for gen in (self._detail_reads, self._tr_reads, self._att_reads, self._pick_reads):
@@ -2367,27 +1787,18 @@ class MeetingsActivity(PageActivity):
 
     def handle_back(self) -> bool:
         """壳层的「返回」/ Alt+左（2026-09-25）：开着一场会话的详情时回会话列表（与「返回会话记录」
-        那颗键同一条路）；开着一场共享记录时回团队共享列表（「返回团队共享」）；列表层不接，
-        壳层照常回上一页。"""
+        那颗键同一条路）；列表层不接，壳层照常回上一页。"""
         if not self.can_handle_back():
             return False
-        if self._view == "team_detail":
-            self.show_team_list()
-        else:
-            self.show_list()
+        self.show_list()
         return True
 
     def can_handle_back(self) -> bool:
-        """详情（我的 / 团队共享）露着 = 有一层可回。变了在 `open_meeting` / `open_archive` /
-        `show_list` / `show_team_list` / `show_view` / `_reset_data` 里 emit。"""
-        return self._view in ("detail", "team_detail")
+        """详情露着 = 有一层可回。变了在 `open_meeting` / `show_list` / `_to_list` / `_reset_data` 里 emit。"""
+        return self._view == "detail"
 
     def show_list(self) -> None:
-        """回到列表（「返回会话记录」）。开着的那一场的读取作废。开着的是一场共享记录时走
-        `show_team_list`（同一件事，那一页的收尾不一样）。"""
-        if self._view == "team_detail":
-            self.show_team_list()
-            return
+        """回到列表（「返回会话记录」）。开着的那一场的读取作废。"""
         if self._view == "list":
             return
         self._view = "list"
@@ -2543,36 +1954,22 @@ class MeetingsActivity(PageActivity):
 
     def _mirror_result(self, mid: Optional[int], text: str, tone: str = "info", *,
                        err: Any = None, prefix: str = "") -> None:
-        """上传 / 重新生成的结果已经记在「我的」列表上（回去就看得到），人此刻看的是别处时那一处也说一句
-        （复核 #17 (a)/(b)：原先只说在藏着的列表上，人眼前一个字都没有）：开着的正是这一场的详情；开着一场共享记录；
-        停在团队共享的列表上。开着别的场不说（那是另一场的状态条）。`err` 给了就照错误摆（前缀 `prefix`，不给重试）；
-        说在详情上的同样认得出是结果（换账号时摘得出来，复核 #209）：成了的带 `_RESULT_TAG`，没成的记成
-        `_result_failure` 那种七格（五次复核）。"""
-        if self._view == "detail":
-            if mid is None or mid != self._detail_mid:
-                return
-            if err is not None:
-                self._detail_note = _result_failure(err, prefix, mid)
-                self._detail_notice = None
-                self._render_detail_state()
-            else:
-                self._detail_say(text, tone, (_RESULT_TAG, mid))
-        elif self._view == "team_detail":
-            if err is not None:
-                self._team_detail_note = ("error", err, prefix, None)
-                self._render_team_detail_state()
-            else:
-                self._team_detail_say(text, tone)
-        elif self._scope == "team":
-            if err is not None:
-                self._team_note = ("error", err, prefix, None)
-                self._render_team_state()
-            else:
-                self._team_say(text, tone)
+        """上传 / 重新生成的结果已经记在列表上（回去就看得到），人此刻开着的正是这一场的详情时那里也说一句
+        （复核 #17 (a)/(b)：原先只说在藏着的列表上，人眼前一个字都没有）。开着别的场不说（那是另一场的状态条）。
+        `err` 给了就照错误摆（前缀 `prefix`，不给重试）；说在详情上的同样认得出是结果（换账号时摘得出来，复核 #209）：
+        成了的带 `_RESULT_TAG`，没成的记成 `_result_failure` 那种七格（五次复核）。"""
+        if self._view != "detail" or mid is None or mid != self._detail_mid:
+            return
+        if err is not None:
+            self._detail_note = _result_failure(err, prefix, mid)
+            self._detail_notice = None
+            self._render_detail_state()
+        else:
+            self._detail_say(text, tone, (_RESULT_TAG, mid))
 
     def _result_say(self, mid: Optional[int], text: str, tone: str = "info") -> None:
-        """重新生成的结果：开着这一场就说在详情上，否则记在「我的」列表上，人停在团队共享时那边也说一句
-        （`_mirror_result`，复核 #17 (b)）。都带 `_RESULT_TAG`（复核 #204 / #209）。"""
+        """重新生成的结果：开着这一场就说在详情上，否则记在列表上（`_mirror_result`，复核 #17 (b)）。
+        都带 `_RESULT_TAG`（复核 #204 / #209）。"""
         if self._spot(mid) == "detail":
             self._detail_say(text, tone, (_RESULT_TAG, mid))
             return
@@ -2948,8 +2345,7 @@ class MeetingsActivity(PageActivity):
         要紧的那几句（为什么没开始、开始了、结果）同时说在状态条上——标题行那颗键不看返回值，
         `apply_params({"focus": "upload"})` 那条路把选文件窗排到事件循环里（复核 #215），也拿不到它。
 
-        `path` 给了就不弹选文件窗。结果说在「我的」列表的状态条上：人正开着一场、或者在团队共享，先回
-        「我的」列表（传上去的是自己的记录）。同一时间只传一段：还有一段在传时不再开，只把那句
+        `path` 给了就不弹选文件窗。结果说在列表的状态条上：人正开着一场，先回列表。同一时间只传一段：还有一段在传时不再开，只把那句
         「正在上传」连「停止」键挂回人眼前。列表筛着（只看某家客户、状态筛选）的时候先不筛了并照实说一句
         （复核 #214：新传的那一场没挂客户、还没整理，筛着就看不见「上传中」那张卡，传完的自动刷新也盯不到它）。
 
@@ -3016,10 +2412,10 @@ class MeetingsActivity(PageActivity):
         return _sentence(UPLOAD_STARTED) + cleared if cleared else UPLOAD_STARTED
 
     def _upload_refusal(self) -> str:
-        """上传前不用弹窗就能判的那几条（先回「我的」列表：传上去的是自己的记录）。拒了返回那句话（已经说在
+        """上传前不用弹窗就能判的那几条（先回列表：结果说在列表上）。拒了返回那句话（已经说在
         状态条上）；能往下走返回空串。先看是不是正在传、再看有没有登录（复核 #126）。"""
         why = self._offline_reason()
-        self.show_view("mine", load=self._entered and not why)
+        self._to_list(load=self._entered and not why)
         if self.upload_running():
             if self._is_other(self._upload_user):
                 # 换了账号之后上一个账号那一段还在传：不把「停止」交给新账号（停下它是删上一个账号的记录）
@@ -3146,7 +2542,7 @@ class MeetingsActivity(PageActivity):
         self._uploading.add(mid)
         self._sync_detail_uploading()
         self._render_list()
-        if self._entered and self._scope == "mine":
+        if self._entered:
             self._load_list(quiet=True)
 
     def _is_other(self, user: str) -> bool:
@@ -3184,7 +2580,7 @@ class MeetingsActivity(PageActivity):
         没成那句的开头按服务器上那场的下落挑（`_upload_failed_lead`）：录音其实在服务器上、或者到没到说不准的，
         不说「录音没传成」（四次复核 fresh-eyes：照它再传一遍就是两场同样的录音）。登录着的时候没成的那一句照错误摆、
         同时记成结果（`_result_failure`，五次复核）：随后登出、换账号都认得出，不被身份失效那句顶掉。
-        结果记在「我的」列表上（回去就看得到），人此刻开着的正是这一场、或者停在团队共享那一边时，那一处也说一句
+        结果记在列表上（回去就看得到），人此刻开着的正是这一场时，详情上也说一句
         （`_upload_say` / `_mirror_result`，复核 #17 (a)/(b)）；传成了自动打开那一场时，打开之后在那一场上也说。"""
         said, self._upload_said = self._upload_said, ""
         if self._is_other(self._upload_user):
@@ -3237,8 +2633,8 @@ class MeetingsActivity(PageActivity):
             self._load_list(quiet=True)
             self._reload_if_open(mid)
         self._sync_poll()
-        # 传成了，只在人还停在「我的」列表上时打开新的那一场；人走开了 / 开了别的场只说结果，不把人拽回来
-        if mid is not None and self._entered and self._view == "list" and self._scope == "mine":
+        # 传成了，只在人还停在列表上时打开新的那一场；人走开了 / 开了别的场只说结果，不把人拽回来
+        if mid is not None and self._entered and self._view == "list":
             self.open_meeting(mid)
             # 列表那一句这时藏在后面：打开之后在那一场上接着说（「打开之后才说」的那一格，同 `notice` 参数）
             self._detail_notice = (mid, text)
@@ -3265,8 +2661,6 @@ class MeetingsActivity(PageActivity):
             why = str(getattr(err, "message", "") or "").strip()
             text, tone = who + "的" + _upload_failed_lead(err) + why, "warn"
         self._list_say(text, tone)
-        # 新账号停在团队共享那一边时那边也说一句（复核 #17 (b)）；编号不给：新账号手上同号的那一场是他自己的
-        self._mirror_result(None, text, tone)
 
     def _say_while_logged_out(self, text: str, tone: str, mid: Optional[int] = None, *,
                               detail: bool = False) -> None:
@@ -3517,8 +2911,6 @@ class MeetingsActivity(PageActivity):
         else:
             text, tone = who + RERUN_DONE, "info"
         self._list_say(text, tone)
-        # 新账号停在团队共享那一边时那边也说一句（复核 #17 (b)）；编号不给：新账号手上同号的那一场是他自己的
-        self._mirror_result(None, text, tone)
 
     # ---- 「不确定成没成」之后按住那颗键（按账号记，复核 #123）----
 
@@ -3634,8 +3026,6 @@ class MeetingsActivity(PageActivity):
             self._pick_purpose(mid)
         elif action == ACTION_KIND:
             self._pick_kind(mid)
-        elif action == ACTION_SHARE:
-            self._toggle_share(mid)
         elif action == ACTION_DELETE:
             self.delete(mid)
 
@@ -3775,36 +3165,6 @@ class MeetingsActivity(PageActivity):
         if result is not None and latest:
             self._apply_meeting(result)
         self._panel_say(mid, done_text)
-        self._after_write(mid, None)
-
-    def _toggle_share(self, mid: Any) -> None:
-        mid = _int(mid)
-        if self._refuse_uploading(mid):
-            return
-        m = self._meeting_for(mid)
-        if m is None:
-            return
-        state = _get(m, "share_state")
-        why = share_block_reason(state)
-        if why:
-            self._panel_say(mid, why + "。", "warn")
-            return
-        want = _s(state) != "shared"
-        tag = object()
-        self._panel_busy(mid, "正在共享给运营……" if want else "正在撤回共享……", tag)
-        self._start_write(mid, lambda c, _cancel, _progress: c.set_share(mid, want), "正在改共享",
-                          lambda seq, r, e, m_=mid, w=want: self._on_shared(m_, seq, w, r, e),
-                          busy_tag=tag)
-
-    def _on_shared(self, mid: int, seq: int, want: bool, result: Any, err: Any) -> None:
-        latest = self._write_done(mid, seq)
-        if err is not None:
-            self._panel_fail(mid, err, "共享没改成：")
-            self._after_write(mid, err)
-            return
-        if result is not None and latest:
-            self._apply_meeting(result)
-        self._panel_say(mid, SHARED_TEXT if want else present.UNSHARED_DONE)
         self._after_write(mid, None)
 
     def _build_customer(self, name: str) -> None:
@@ -4055,10 +3415,8 @@ class MeetingsActivity(PageActivity):
             setattr(self, attr, None)
 
     def _sync_poll(self) -> None:
-        # 团队共享那一边不轮询（共享出来的记录不会自己变）；切回「我的」时再盯
         want = (self._entered and self.isVisible() and not self._poll_expired
-                and not self._poll_halted and self._scope == "mine"
-                and self._has_transcribing())
+                and not self._poll_halted and self._has_transcribing())
         if want and not self._poll_timer.isActive():
             s = _settings()
             self._poll_timer.start(max(1000, int(float(s.poll_interval_s) * 1000)))

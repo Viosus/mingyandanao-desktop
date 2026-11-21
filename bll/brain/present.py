@@ -994,26 +994,19 @@ def chapter_range(ch: Any) -> str:
     return clock(start) + (f"–{clock(end)}" if end is not None else "")
 
 
-# ── 存放与共享 ─────────────────────────────────────────────────────────────
+# ── 存放 ─────────────────────────────────────────────────────────────
 
 SHARE_STATE_LABELS = {
     # 手机端写「只在这台手机上」——电脑版不是那台手机，照抄就是假话
     "local": "只在录音的手机上，还没上传",
     "private": "已上传，只有你看得见",
-    "shared": "已共享给运营",
+    # 手机上点过「共享」的也一样只有录的人自己看得见（2026-11-21 起归档区只回本人的，电脑版、网页版不再有共享录音的入口）
+    "shared": "已上传，只有你看得见",
 }
-UNSHARED_DONE = "已撤回共享，这场又只有你看得见了"
 
 
 def share_state_label(state: Any) -> str:
     return SHARE_STATE_LABELS.get(_text(state), "未知")
-
-
-def share_action_label(state: Any) -> str:
-    """那一行的按钮字：private → 共享给运营，shared → 撤回共享；local 没得点（返回空串）。
-    键灰不灰、别的路上点到时说的原因由 `visit_info_dialog.share_block_reason` 判；灰着的键不挂悬停
-    说为什么（2026-09-28 铁律 12）。"""
-    return {"private": "共享给运营", "shared": "撤回共享"}.get(_text(state), "")
 
 
 # ── 补充资料 ───────────────────────────────────────────────────────────────
@@ -1131,46 +1124,3 @@ def upload_progress_text(done_bytes: int, total_bytes: Optional[int] = None) -> 
     if total_bytes and total_bytes > 0:
         return f"正在上传录音（{size_text(done)} / {size_text(total_bytes)}）"
     return f"正在上传录音（{size_text(done)}）"
-
-
-# ── 团队共享（服务器叫 archive；只有运营管理账号能看，2026-09-27 第二轮 S7） ──────────
-
-def archive_title(item: Any) -> str:
-    """团队共享卡片的大标题：本场主题优先（与会话记录卡片同一个口径），没有就用客户名，
-    再没有写「记录 #N」（N 是服务器给的编号，不编）。已过 `plain()`。"""
-    mid = _get(item, "meeting_id")
-    if not isinstance(mid, int) or isinstance(mid, bool):
-        mid = _get(item, "id")
-    title = _pt(_get(item, "title")) or _pt(_get(item, "customer_name"))
-    if title:
-        return title
-    if isinstance(mid, int) and not isinstance(mid, bool):
-        return f"记录 #{mid}"
-    return f"记录（编号{UNKNOWN}）"
-
-
-def archive_sub_line(item: Any) -> str:
-    """团队共享卡片 / 详情抬头的那行淡字：「销售 张三 · 时长未提供 · 共享于 2026-09-23 10:36」。
-
-    **时长恒写「未提供」，不读服务器给的 `duration_text`**（与 `recording_length_text` 同一条规矩）：
-    那是服务器拿起止时间一减算出来的，对导入的录音是上传花的时间、对超时被停的场是清扫程序跑到它的
-    时刻，而 archive 概要里没有 mode / status 可以分辨哪一场的数是真的——宁可说没有，也不摆一个
-    看着很像录音时长的假数（铁律 3）。
-    """
-    who = _pt(_get(item, "salesperson_username")) or UNKNOWN
-    when = minute_label(_get(item, "shared_at")) or UNKNOWN
-    return f"销售 {who} · 时长{UNKNOWN} · 共享于 {when}"
-
-
-def archive_matches(item: Any, query: str = "") -> bool:
-    """团队共享的客户端过滤：关键词在主题 / 标签 / 客户 / 销售 / 时间（录音与共享时刻）里包含。"""
-    q = _text(query)
-    if not q:
-        return True
-    hay = " ".join([
-        _text(_get(item, "title")), _pt(_get(item, "title")), *topic_tags(item),
-        _text(_get(item, "customer_name")), _pt(_get(item, "customer_name")),
-        _text(_get(item, "salesperson_username")),
-        _text(_get(item, "started_at")), _text(_get(item, "shared_at")),
-    ])
-    return q in hay

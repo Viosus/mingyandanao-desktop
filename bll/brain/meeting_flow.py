@@ -69,13 +69,10 @@ ATTACHMENT_BUSY = "正在下载资料……"
 ATTACHMENT_FAILED = "资料没下载下来："
 #: 「加载更多」没取回来那句的开头
 MORE_FAILED = "更早的记录没取回来："
-#: 「加载更多」正在取的时候那颗键上的字（「我的」与团队共享两边同一句）
+#: 「加载更多」正在取的时候那颗键上的字
 MORE_BUSY = "正在加载……"
-#: 共享成功 / 撤回那句（结果）
-SHARED_TEXT = "已共享给运营。"
-SHARING = "正在共享给运营……"
-UNSHARING = "正在撤回共享……"
-SHARE_FAILED = "共享没改成："
+# 原先这里有共享录音那几句（SHARED_TEXT / SHARING / UNSHARING / SHARE_FAILED）：2026-11-21 用户「录音就不要共享了」，
+# 电脑版、网页版的「共享给运营」整个拿掉了。
 #: 纪要：还没有 / 复制成了
 MINUTES_NOT_READY_TEXT = "复盘还没生成，没有纪要。"
 MINUTES_COPIED_TEXT = "纪要已复制。"
@@ -136,21 +133,8 @@ RERUN_CHECKING = "正在看这场有没有转写……"
 RERUN_WAIT_SAVE = "没有重新生成：这场有改动还在保存。"
 RERUN_CHECK_FAILED = "没法判断能不能重新生成："
 
-# ── 团队共享（2026-09-27 第二轮 S7；只有运营管理账号摆出来）──
-SCOPE_MINE = "我的"
-SCOPE_TEAM = "团队共享"
-TEAM_NOT_ADMIN = "团队共享只有运营管理账号能看；这个账号不是管理员，这里只列你自己录的记录。"
-TEAM_LOADING = "正在从明言大脑取团队共享的记录……"
-TEAM_FAILED = "团队共享没取回来："
-TEAM_EMPTY = "还没有销售共享出来的记录。"
-TEAM_NO_MATCH = "没有符合关键词的共享记录。"
-TEAM_MORE_FAILED = "更早的共享记录没取回来："
-TEAM_DETAIL_FAILED = "这场共享记录没取回来："
-#: 打开一场共享记录、还没取回来时那一句的样子（`{mid}` 是空位）
-TEAM_DETAIL_LOADING = "正在取共享记录 #{mid}……"
-TEAM_COPIED = "总结已复制。"
-TEAM_COPY_EMPTY = "服务器返回的总结是空的，没有可复制的。"
-BACK_TO_TEAM = "返回团队共享"
+# 原先这里还有「团队共享」那一套字（管理员看全公司共享出来的录音）——2026-11-20 用户「每一个用户之间都是
+# 不应该能互相看」，电脑版、网页版那一边整个拿掉了，字随之删
 
 #: 「···」菜单上的字
 MENU_VIEW = "查看"
@@ -212,7 +196,7 @@ UPLOAD_KIND_NOTE = "文件：{name}"
 
 
 def more_text(total: Optional[int]) -> str:
-    """「加载更多」那颗键上的字（知道一共几场就带上；「我的」与团队共享两边同一句）。"""
+    """「加载更多」那颗键上的字（知道一共几场就带上）。"""
     return f"加载更多（共 {total} 场）" if total is not None else "加载更多"
 
 
@@ -345,33 +329,6 @@ def list_in_segments(c: Any, cid: Optional[int], want: int, cap: int, first: Any
         if total is not None and offset >= int(total):
             break
     return MeetingPage(items=items, total=total)
-
-
-def archive_in_segments(c: Any, cid: Optional[int], want: int, cap: int) -> Any:
-    """团队共享要的比服务器一次给的多（200 一段）：同 `list_in_segments`，键是 `meeting_id`。"""
-    from bll.brain.models import ArchivePage
-
-    items: list = []
-    seen: set = set()
-    total: Optional[int] = None
-    offset = 0
-    while offset < want:
-        n = min(cap, want - offset)
-        page = c.list_archive(customer_id=cid, limit=n, offset=offset)
-        got = list(getattr(page, "items", None) or [])
-        total = getattr(page, "total", None)
-        for m in got:
-            key = _get(m, "meeting_id")
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(m)
-        if len(got) < n:
-            break
-        offset += n
-        if total is not None and offset >= int(total):
-            break
-    return ArchivePage(items=items, total=total)
 
 
 class RerunHolds:

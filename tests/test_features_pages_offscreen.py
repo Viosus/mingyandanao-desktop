@@ -424,7 +424,6 @@ def test_meetings_page_four_doors(as_user):
     as_user(_ident("meetings"))
     page = _meetings_page()
     assert page._upload_btn.isHidden()                                    # noqa: SLF001
-    assert page._view_tabs.isHidden()                                     # noqa: SLF001
     assert page.start_upload() == features.hidden_said("meetings.upload")
     assert pb.list_state(page).message() == features.hidden_said("meetings.upload")
     assert features.hidden_said("meetings.upload") in page.apply_params({"focus": "upload"})

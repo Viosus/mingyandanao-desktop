@@ -126,8 +126,6 @@ export const zh = {
     discard: '丢掉',
     retry: '重试',
     refetchMeeting: '重新取这一场',
-    /** 会话记录「团队共享」那一场的详情（2026-11-05，同电脑版 meetings_activity 那颗图标键的名字） */
-    refetchTeamMeeting: '重新取这一场共享记录',
     // 资源页写那一半（第 2 期，电脑版 orders_activity 那几颗键与右键菜单的名字；电脑版菜单项后面的「…」不带）
     ok: '确定',
     thinkAgain: '再想想',

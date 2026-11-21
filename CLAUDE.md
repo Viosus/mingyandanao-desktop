@@ -3538,6 +3538,7 @@
   **留作已知**：合成中途关掉（Win7 换主题）时遮罩要到下一次 `point_at` 才补；圆钮在进度 0 时就能点（无害、没锁）；
   离屏上的三条动画用例假定桌面合成开着（真 Win7 关 Aero 时那几条按设计就红）。**没在真显示器 / 真 Win7 上看过**。
 - **第二轮 S7 = P8b（2026-09-27）：会话记录页能从电脑上传录音、管理员能看「团队共享」、能「重新生成复盘」**。
+  （**团队共享 2026-11-20 整个删了**，见下面「谁都看不到别人录的」那一条；本条里讲团队视图的 ④ ⑩ 只剩历史。）
   服务器合同以 `D:\明之言明言大脑（销售用app）\server\`（v0.12.1，只读）为准，不以 contract.md 为准（detail 形状那条它写错了）。
   落在 `bll/brain/audio_sniff.py`（新）、`bll/brain/upload.py`（新）、`client.py` 的 `create_meeting / upload_audio / rerun_debrief /
   list_archive / get_archive`、`ui/widgets/brain/archive_view.py`（新）、`visit_detail / visit_list / state_panel`、`activity/meetings_activity.py`、
@@ -3585,6 +3586,31 @@
   上传中灰着的「关联客户 / 本场信息」要**看起来**也是灰的（`meetings.qss` 补 `:disabled`）；团队详情的标题与正文不弹英文右键菜单。
   **没验的**：全部在假服务器 / MockTransport 上；真服务器上的上传、团队共享、重新生成一次都没跑过（要用真账号时再跑，写服务器的动作
   只在用户在场并同意时演示）；Win7 真机照旧没有。
+
+- **谁都看不到别人录的：「团队共享」整个删了（2026-11-20 用户：「出了严重问题，锦绣前程的账号可以看到明之言员工的录音记录。
+  其实不仅锦绣前程不能看到，每一个用户之间都是不应该能互相看」）**。查实漏口：手机服务端 App 那几条接口（列表、详情、搜索、客户回看、
+  明言助手）本来就只给本人看；跨人看得到录音的只有归档区 `/api/archive/meetings*`（`require_admin` + 只按 `share_state='shared'` 筛、
+  **不看是谁录的**）与运营网页 `/ops/shared*`——电脑版、网页版会话记录页管理员那一排「团队共享」读的就是它。明之言的人录在锦绣前程那台上的
+  （李瀚文 `mzylhw` 的号归属 jxqc，jxqc 库里 25 条；11-19 王明省那两条搬走之前也在），点过「共享给运营」的，锦绣前程的管理员都看得见。
+  **2026-11-21 只读查过两台线上的库**（用户「你可以查数据库」）：从来没有一场被共享过（`share_state` 全是 private、`shared_at` 全空），
+  这条路上实际没漏出过东西，口子是开着的；锦绣前程那台上只剩张浩雨自己的 12 条与李瀚文（允许跨公司）的 25 条，王明省的 11-20 已搬回明之言。
+  用户看到的到底是哪一页没查实。
+  **这一侧删掉的**：`ui/widgets/brain/archive_view.py`、会话记录页「我的 / 团队共享」与团队那一场只读详情（`_detect_admin` / `show_view` /
+  `_team_*` / `open_archive` / `copy_summary`）、`BrainClient.list_archive / get_archive`、`models` 的 `Archive*` 三个类、`settings.ARCHIVE_LIMIT_MAX`、
+  `meeting_flow` 的团队那一套字与 `archive_in_segments`、`meeting_view` 的 `archive_*`、`present.archive_*`、网页版 `/api/archive*` 与页上那一边、
+  测试假服务器的 archive。`apply_params` / 网页地址再带 `team` 不理它、照常列自己的。**服务器那一半由手机服务端仓的会话改**（app-75：
+  归档区与 `/ops/shared` 只回本人的、`shared_dir` 不再落盘，两台一起发；已经装着的电脑版 ≤1.18.0、网页版、运营网页照旧会调那几条，
+  所以那边是「只回本人的」而不是 404）。**别退回去的**：① 别再加任何读别人录音（或纪要、转写、总结）的入口，管理员也不行；
+  ② 新加读明言大脑会话记录的接口一律只认本人。
+  **2026-11-21 又拿掉「共享给运营」**（用户：「录音就不要共享了，录音处理后的纲要可以选择分享，不过是另一条路了」）：本场信息里「存放」那一行与
+  「共享给运营 / 撤回共享」键（`meeting_view.ACTION_SHARE` / `share_block_reason`、`present.share_action_label` / `UNSHARED_DONE`、
+  `meeting_flow` 的四句）、`BrainClient.set_share`、网页版 `POST /meetings/{mid}/share` 都删了；`share_state` 是 shared 的照「已上传，只有你看得见」摆。
+  **别把共享录音加回来**；纲要要分享走另一条路（还没做）。手机 App 上那颗「共享」键归手机端，还在（点了也只有本人看得见）。
+  手机服务端那一半（app-75 写好、没提交在销售仓工作树里的 `archive.py` / `meeting_share.py` / `ops_web.py` / 两份 `shared*.html`：归档区与
+  `/ops/shared` 只回本人的、`shared_dir` 不再落盘）**11-21 由本仓的会话照线上那份（= 销售仓 HEAD）只换这五份热补上两台**（随 1.19.0，
+  记录在《发版与运维》1.19.0 那一条）；销售仓那几份改动照旧没提交，下次从那棵树发服务端照样带着。
+  测试 `tests/test_meetings_page_offscreen.py::test_nobody_sees_other_peoples_recordings_on_this_page`、
+  `tests/test_web_brain_pages.py::test_nobody_reads_other_peoples_recordings_not_even_an_admin`。
 
 - **发 0.9.0 前的放行审（2026-09-27，打好包之后六个维度实跑 + 每条一个默认它是假的复核者；修完再对修法跑一轮三镜头复核）：零 blocker**。
   版本链、打包清单（277 个模块逐个对进两份 PYZ、字节码与源码一致）、只在 exe / Win7 上才暴露的问题三维度**零发现**；

@@ -446,7 +446,7 @@ def test_preview_meeting_delete_lines(server) -> None:
     server.routes[("GET", "/api/meetings/30")] = (200, dict(MEETING_A, share_state="shared"))
     lines = bt.preview_brain_meeting_delete(None, {"meeting_id": 30})
     assert lines[0] == ("动的是：删除会话记录 记录 #30「报价跟进」"
-                        "（某某玻璃，2026-09-30 09:00，已复盘，已共享给运营）")
+                        "（某某玻璃，2026-09-30 09:00，已复盘）")
     assert len(lines) == 1 and all(ln.startswith(PREFIXES) for ln in lines)
     assert not hasattr(bt, "AFTER_MEETING_DELETE") and not hasattr(bt, "AFTER_CUSTOMER_DELETE")
     server.routes[("GET", "/api/meetings/30")] = (200, dict(MEETING_A, status="recording"))

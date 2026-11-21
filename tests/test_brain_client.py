@@ -204,11 +204,9 @@ def test_patch_meeting_sends_only_given_keys_and_keeps_null() -> None:
     assert len(rec.requests) == 2
 
 
-def test_share_delete_finish_set_card_minutes_transcript_attachments() -> None:
+def test_delete_finish_set_card_minutes_transcript_attachments() -> None:
     def respond(r: httpx.Request) -> httpx.Response:
         p = r.url.path
-        if p.endswith("/share"):
-            return httpx.Response(200, json={"id": 8, "share_state": "shared"})
         if p.endswith("/finish"):
             return httpx.Response(200, json={"id": 8, "status": "transcribing"})
         if "/cards/" in p:
@@ -227,8 +225,7 @@ def test_share_delete_finish_set_card_minutes_transcript_attachments() -> None:
 
     rec = _Recorder(respond)
     c = _client(rec)
-    assert c.set_share(8, True).share_state == "shared"
-    assert _body(rec.requests[-1]) == {"shared": True}
+    assert not hasattr(c, "set_share")          # 2026-11-21「录音就不要共享了」：电脑版不再发共享请求
     c.delete_meeting(8)
     assert rec.requests[-1].method == "DELETE" and rec.requests[-1].url.path == "/sales/api/meetings/8"
     assert c.finish_meeting(8) == "transcribing"
@@ -812,7 +809,7 @@ def test_server_detail_is_plained_before_it_reaches_the_screen() -> None:
     assert errors.chinese_detail("✅ **ok**") == ""                        # 剥完没有汉字：不透传
 
 
-# ── 2026-09-27 第二轮 S7（P8b）：上传录音、重新生成复盘、团队共享 ───────────────────
+# ── 2026-09-27 第二轮 S7（P8b）：上传录音、重新生成复盘 ───────────────────
 
 _WAV_HEAD = b"RIFF\x24\x08\x00\x00WAVEfmt "
 
@@ -1285,77 +1282,6 @@ def test_get_and_delete_meeting_take_a_timeout_for_the_cleanup() -> None:
     assert rec.requests[-1].extensions["timeout"]["read"] == 20.0     # 不给就照 read_s
 
 
-def _archive_server(r: httpx.Request) -> httpx.Response:
-    """照 `routers/archive.py::list_archive` 校验 limit / offset：超了回 400 原话。"""
-    lim, off = int(r.url.params.get("limit", "50")), int(r.url.params.get("offset", "0"))
-    if lim < 1 or lim > 200:
-        return httpx.Response(400, json={"detail": "limit 须为 1 到 200 之间的整数"})
-    if off < 0:
-        return httpx.Response(400, json={"detail": "offset 不能为负数"})
-    return httpx.Response(200, json={"items": [
-        {"meeting_id": 7, "started_at": "2026-09-23 10:36:00", "customer_id": 3,
-         "customer_name": "冠鲁", "salesperson_username": "李四", "duration_text": "3 小时 5 分",
-         "has_audio": True, "summary_chars": 812, "order_ids": [2, True, "3", 4],
-         "shared_at": "2026-09-23 18:00:00", "title": "报价跟进", "tags": ["报价", ""]}],
-        "total": 5})
-
-
-def test_list_archive_clamps_limit_to_200() -> None:
-    rec = _Recorder(_archive_server)
-    c = _client(rec)
-    page = c.list_archive(limit=500)
-    assert rec.requests[-1].url.path == "/sales/api/archive/meetings"
-    assert rec.requests[-1].url.params["limit"] == "200"
-    c.list_archive(offset=-1)
-    assert dict(rec.requests[-1].url.params) == {"limit": "50", "offset": "0"}
-    c.list_archive(customer_id=3, date_from=" 2026-09-01 ", date_to="", limit=-2)
-    assert dict(rec.requests[-1].url.params) == {"limit": "1", "offset": "0", "customer_id": "3",
-                                                 "date_from": "2026-09-01"}
-    big = _client(rec, meetings={"page_size": 500})
-    big.list_archive()
-    assert rec.requests[-1].url.params["limit"] == "200"      # 会话记录一页 500 也不照搬
-    assert page.total == 5
-    item = page.items[0]
-    assert item.meeting_id == 7 and item.id == 7               # 键是 meeting_id，id 只是别名
-    assert item.order_ids == [2, 4] and item.tags == ["报价"] and item.has_audio is True
-    assert item.duration_text == "3 小时 5 分"                  # 原样保住，界面不显示（见 present）
-    assert client_mod.ARCHIVE_LIMIT_MAX == 200
-
-
-def test_list_archive_rejects_a_wrong_shape() -> None:
-    with pytest.raises(BrainError) as ei:
-        _client(lambda r: httpx.Response(200, json={"meetings": []})).list_archive()
-    assert ei.value.kind == "bad_response"
-
-
-def test_archive_403_is_verbatim() -> None:
-    with pytest.raises(BrainError) as ei:
-        _client(lambda r: httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})).list_archive()
-    assert (ei.value.kind, ei.value.message) == ("forbidden", "该功能仅运营管理账号可用")
-    assert not ei.value.needs_login
-
-
-def test_get_archive_accepts_item_or_meeting() -> None:
-    """代码回 `{item, summary_text, audio_url}`，契约写的是 `meeting`：两种都读得出编号。"""
-    summary = "# 记录 #7\n> 本纪要由系统按录音自动整理\n## 纪要\n- [x] 回电"
-    shapes = [
-        {"item": {"meeting_id": 7, "title": "报价"}, "summary_text": summary,
-         "audio_url": "/api/meetings/7/audio"},
-        {"meeting": {"meeting_id": 7, "title": "报价"}, "summary_text": summary, "audio_url": None},
-    ]
-    for shape in shapes:
-        rec = _Recorder(lambda r, s=shape: httpx.Response(200, json=s))
-        d = _client(rec).get_archive(7)
-        assert rec.requests[0].url.path == "/sales/api/archive/meetings/7"
-        assert d.item.meeting_id == 7 and d.item.title == "报价"
-        assert d.summary_text == summary                       # Markdown 原样留着，上界面前页面过 plain
-    d = _client(lambda r: httpx.Response(200, json={"summary_text": 3})).get_archive(7)
-    assert d.item.meeting_id is None and d.summary_text == "" and d.audio_url is None
-    with pytest.raises(BrainError) as ei:
-        _client(lambda r: httpx.Response(404, json={"detail": "这场共享记录不存在"})).get_archive(7)
-    assert (ei.value.kind, ei.value.message) == ("not_found", "这场共享记录不存在")
-
-
 # ── 那几句字（present） ─────────────────────────────────────────────────────
 
 def test_upload_progress_text_examples() -> None:
@@ -1364,32 +1290,3 @@ def test_upload_progress_text_examples() -> None:
     assert upload_progress_text(3_200_000, 48_000_000) == "正在上传录音（3.2 MB / 48 MB）"
     assert upload_progress_text(512) == "正在上传录音（512 B）"
     assert upload_progress_text(0, 0) == "正在上传录音（0 B）"
-
-
-def test_archive_sub_line_never_shows_duration() -> None:
-    """archive 的 duration_text 是服务器起止相减（导入的录音那是上传花的时间）：一律「时长未提供」。"""
-    from bll.brain import present
-    from bll.brain.models import ArchiveItem
-
-    item = ArchiveItem.from_api({"meeting_id": 7, "salesperson_username": "李四 ✅",
-                                 "duration_text": "3 小时 5 分", "shared_at": "2026-09-23 18:00:00"})
-    line = present.archive_sub_line(item)
-    assert line == "销售 李四 · 时长未提供 · 共享于 2026-09-23 18:00"
-    assert "3 小时" not in line
-    assert present.archive_sub_line({}) == "销售 未提供 · 时长未提供 · 共享于 未提供"
-
-
-def test_archive_title_and_matches() -> None:
-    from bll.brain import present
-    from bll.brain.models import ArchiveItem
-
-    full = ArchiveItem.from_api({"meeting_id": 7, "title": "**报价** 跟进", "customer_name": "冠鲁",
-                                 "salesperson_username": "李四", "tags": ["幕墙"],
-                                 "started_at": "2026-09-23 10:36:00"})
-    assert present.archive_title(full) == "报价 跟进"          # 主题优先，已过 plain
-    assert present.archive_title(ArchiveItem.from_api({"meeting_id": 7, "customer_name": "冠鲁"})) == "冠鲁"
-    assert present.archive_title(ArchiveItem.from_api({"meeting_id": 7})) == "记录 #7"
-    assert present.archive_title({}) == "记录（编号未提供）"
-    for q in ("", "报价", "幕墙", "冠鲁", "李四", "2026-09-23"):
-        assert present.archive_matches(full, q), q
-    assert not present.archive_matches(full, "米兰")

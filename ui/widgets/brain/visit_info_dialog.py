@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
-"""「本场信息」小窗：客户、联系人、目的、对话性质、存放位置（共享 / 撤回）、删除这场录音（2026-09-25 P8a）。
+"""「本场信息」小窗：客户、联系人、目的、对话性质、删除这场录音（2026-09-25 P8a）。
 
 照手机端 `meeting_detail.dart` 的 `_MeetingInfoSheet`：四行当前值 + 各自的修改入口，
-一条分隔，存放一行、删除一行。**选一项就关窗、把那一项的动作串交回页面**
-（`"customer"` / `"contact"` / `"purpose"` / `"kind"` / `"share"` / `"delete"`；取消是空串），
+一条分隔、删除一行。**选一项就关窗、把那一项的动作串交回页面**
+（`"customer"` / `"contact"` / `"purpose"` / `"kind"` / `"delete"`；取消是空串），
 由页面接着开对应的挑选窗、在线程里发 PATCH——小窗套小窗容易把返回值弄丢（手机端同口径）。
 
 - **不联网就能建出来**：只看传进来的那一场（`MeetingSummary` / `MeetingDetail` / dict），
   Win7 模态排查那一关可以直接 `VisitInfoDialog(None, {...}).exec()`；
-- 联系人一行没挂客户时那颗键灰着；存放是「只在录音的手机上」、或服务器没说存在哪时共享键灰着。
-  **灰着不说为什么**（2026-09-28 铁律 12，取代原先「置灰的键都说为什么」）；删除键下面那行说明
-  与它的悬停一并删掉（确认框 2026-10-15 起只问「删掉这场录音？」）。
-  `share_block_reason` 仍是共享键灰不灰的判据，页面在走别的路（AI）点到时拿它当结果的原因说；
+- 联系人一行没挂客户时那颗键灰着。**灰着不说为什么**（2026-09-28 铁律 12，取代原先「置灰的键都说为什么」）；
+  删除键下面那行说明与它的悬停一并删掉（确认框 2026-10-15 起只问「删掉这场录音？」）。
+- 原先还有「存放」一行与「共享给运营 / 撤回共享」键：2026-11-21 用户「录音就不要共享了」，拿掉了；
 - 叫法照契约 v0.12.1：「目的」「记录」（不再叫「拜访目的」）；
 - QDialog 不是 QMessageBox（后者在 PySide2 离屏上必段错误）。
 """
@@ -42,12 +41,10 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     ACTION_DELETE,
     ACTION_KIND,
     ACTION_PURPOSE,
-    ACTION_SHARE,
     ACTIONS,
     INFO_DELETE_TEXT as DELETE_TEXT,
     INFO_TITLE as TITLE,
     info_rows,
-    share_block_reason,
 )
 
 
@@ -88,19 +85,16 @@ class VisitInfoDialog(QDialog):
         grid.setHorizontalSpacing(T.px(14))
         grid.setVerticalSpacing(T.px(10))
         # 每一行 (动作, 名字, 值, 键上的字, 灰不灰)：判据在 `meeting_view.info_rows`（灰着不说为什么，铁律 12）
-        *rows, share_row = info_rows(meeting)
         r = 0
-        for action, label, value, btn_text, blocked in rows:
+        for action, label, value, btn_text, blocked in info_rows(meeting):
             self._add_row(grid, r, action, label, value, btn_text, blocked)
             r += 1
-        # 分隔线与「存放」一行放在同一张格子里：标签列对齐，不然「存放」那一行的值会往左错开
+        v.addLayout(grid)
         line = QFrame()
         line.setObjectName("visitInfoRule")
         line.setFrameShape(QFrame.Shape.HLine)
         line.setFixedHeight(1)
-        grid.addWidget(line, r, 0, 1, 3)
-        self._add_row(grid, r + 1, *share_row)
-        v.addLayout(grid)
+        v.addWidget(line)
 
         del_row = QHBoxLayout()
         del_btn = QPushButton(DELETE_TEXT)

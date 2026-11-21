@@ -252,10 +252,9 @@ def test_share_state_wording_is_true_on_a_desktop() -> None:
     assert P.share_state_label("local") == "只在录音的手机上，还没上传"
     assert "这台手机" not in P.share_state_label("local")
     assert P.share_state_label("private") == "已上传，只有你看得见"
-    assert P.share_state_label("shared") == "已共享给运营"
-    assert P.share_action_label("private") == "共享给运营"
-    assert P.share_action_label("shared") == "撤回共享"
-    assert P.share_action_label("local") == ""
+    # 手机上点过「共享」的也只有录的人自己看得见（2026-11-20），不再说「已共享给运营」
+    assert P.share_state_label("shared") == "已上传，只有你看得见"
+    assert not hasattr(P, "share_action_label") and not hasattr(P, "UNSHARED_DONE")
 
 
 def test_attachment_and_card_helpers() -> None:

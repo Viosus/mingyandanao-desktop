@@ -19,7 +19,8 @@
 （Starlette 的 FileResponse 认 Range，`<audio>` 拖进度条照常）。补充资料只下载、绝不在浏览器里直接开：后缀白名单与校验照
 `download_attachment`，回的一律是附件。
 
-团队共享只给运营管理账号（`via == "cloud" and can("admin")`）；别人一个请求都不发、照实说为什么（同电脑版）。
+会话记录只有自己录的（服务器口径）。原先还有「团队共享」（`/archive`，管理员读全公司共享出来的录音）：
+2026-11-20 用户「每一个用户之间都是不应该能互相看」，那两条接口与页上那一边整个拿掉了（同电脑版）——别再加回来。
 
 营业执照与开票申请（契约 v0.31，同电脑版客户页）：传执照时浏览器把文件整份交上来（请求体就是文件，落
 `<data_root>/web/uploads/<人>/`，传完就删），读 / 删 / 下执照与开票申请预检都是转手；出开票申请时浏览器交的是
@@ -52,10 +53,10 @@ from web.server.features import require_feature
 
 def _page_gate(request: Request, user: WebUser = Depends(current_user)) -> None:
     """岗位用不了「客户」「会话记录」哪一页（2026-11-02，`bll/auth/features`）：那一页的接口一律 403、照实说一句。
-    按路径分：`/customers…` 归客户页（挑客户那两条两页都用得上，两页有一页能用就放行），`/meetings…` 与 `/archive…` 归会话记录。"""
+    按路径分：`/customers…` 归客户页（挑客户那两条两页都用得上，两页有一页能用就放行），`/meetings…` 归会话记录。"""
     path = request.url.path
     ident = user.ctx.identity
-    if "/meetings" in path or "/archive" in path:
+    if "/meetings" in path:
         fx.check("meetings", ident)
     elif path.endswith("/customers/pick") or path.endswith("/customers/lookup"):
         if not (fx.allowed("customers", ident) or fx.allowed("meetings", ident)):
@@ -671,11 +672,9 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
         "poll": {"interval_s": float(s.poll_interval_s), "max_minutes": float(s.poll_max_minutes)},
         "page_size": int(s.meeting_page_size),
         "upload_max_bytes": int(s.upload_max_bytes),
-        "admin": _admin(),
         "upload_kinds": [{"value": v, "label": lab} for v, lab in mf.UPLOAD_KIND_OPTIONS],
         "names": {
-            "scope_mine": mf.SCOPE_MINE, "scope_team": mf.SCOPE_TEAM, "back": mf.BACK_TEXT,
-            "back_team": mf.BACK_TO_TEAM, "upload": mf.UPLOAD_LABEL, "stop": mf.UPLOAD_STOP_ACTION,
+            "back": mf.BACK_TEXT, "upload": mf.UPLOAD_LABEL, "stop": mf.UPLOAD_STOP_ACTION,
             "upload_kind_title": mf.UPLOAD_KIND_TITLE, "upload_kind_prompt": mf.UPLOAD_KIND_PROMPT,
             "upload_pick": mf.UPLOAD_PICK_TITLE,
             "menu_view": mf.MENU_VIEW, "menu_link": mf.MENU_LINK, "menu_copy": mf.MENU_COPY,
@@ -685,7 +684,7 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "minutes_link": mv.MINUTES_LINK, "transcript_link": mv.TRANSCRIPT_LINK, "more": mv.MORE_LABEL,
             "link_customer": mv.LINK_CUSTOMER, "build_customer": mv.BUILD_CUSTOMER,
             "back_parent": mv.BACK_TO_PARENT, "child_call": mv.CHILD_CALL_LINK, "open_attachment": mv.OPEN_ATTACHMENT,
-            "info_title": mv.INFO_TITLE, "copy_summary": mv.COPY_SUMMARY_LABEL, "kind_clear": mf.KIND_CLEAR_LABEL,
+            "info_title": mv.INFO_TITLE, "kind_clear": mf.KIND_CLEAR_LABEL,
             "purpose_prompt": mf.PURPOSE_PROMPT, "kind_prompt": mf.KIND_PROMPT, "contact_prompt": mf.CONTACT_PROMPT,
             "purpose_title": mf.PATCH_WHAT["purpose"], "kind_title": mf.PATCH_WHAT["kind"],
             "contact_title": mf.PATCH_WHAT["contact"], "customer_title": mv.LINK_CUSTOMER,
@@ -698,21 +697,19 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "rerun": [mf.RERUN_CONFIRM_TITLE, mf.RERUN_CONFIRM_BODY, mf.RERUN_CONFIRM_OK],
         },
         "said": {
-            "list_loading": mf.LIST_LOADING, "team_loading": mf.TEAM_LOADING, "no_match": mf.NO_MATCH_TEXT,
-            "team_no_match": mf.TEAM_NO_MATCH, "upload_busy": mf.UPLOAD_BUSY, "upload_stopping": mf.UPLOAD_STOPPING,
+            "list_loading": mf.LIST_LOADING, "no_match": mf.NO_MATCH_TEXT,
+            "upload_busy": mf.UPLOAD_BUSY, "upload_stopping": mf.UPLOAD_STOPPING,
             "upload_receiving": mf.UPLOAD_RECEIVING, "upload_no_kind": mf.UPLOAD_NO_KIND,
             "upload_one": mf.UPLOAD_ONE_AT_A_TIME, "rerun_busy": mf.RERUN_BUSY, "finish_busy": mf.FINISH_BUSY,
             "audio_busy": mf.AUDIO_BUSY, "attachment_busy": mf.ATTACHMENT_BUSY, "minutes_busy": mf.MINUTES_BUSY,
             "client_minutes_busy": "正在取对客纪要……", "ppt_busy": mv.PPT_BUSY,
             "deleting": mf.DELETING, "transcript_loading": mv.TRANSCRIPT_LOADING,
             "attachments_loading": mv.ATTACHMENTS_LOADING, "attachments_empty": mv.ATTACHMENTS_EMPTY,
-            "team_copied": mf.TEAM_COPIED, "team_copy_empty": mf.TEAM_COPY_EMPTY,
             "contacts_busy": mf.CONTACTS_BUSY, "no_contacts": mf.NO_CONTACTS_TEXT,
             "no_customer_contact": mf.NO_CUSTOMER_FOR_CONTACT,
-            "more_busy": mf.MORE_BUSY, "pick_loading": mv.PICK_LOADING, "sharing": mf.SHARING,
-            "unsharing": mf.UNSHARING, "team_not_admin": mf.TEAM_NOT_ADMIN,
+            "more_busy": mf.MORE_BUSY, "pick_loading": mv.PICK_LOADING,
             # 样子：`{mid}` / `{name}` 是空位，浏览器填（电脑版走同一份常量 / meeting_flow 的函数）
-            "detail_loading": mf.DETAIL_LOADING, "team_detail_loading": mf.TEAM_DETAIL_LOADING,
+            "detail_loading": mf.DETAIL_LOADING,
             "upload_kind_note": mf.UPLOAD_KIND_NOTE,
         },
         # 本场信息里改一样、正在存的那一句（键 = 改的是哪一样，同 `meeting_flow.patch_busy`）
@@ -987,24 +984,7 @@ def meeting_contacts(mid: int, request: Request, user: WebUser = Depends(current
             "said": "" if options else mf.NO_CONTACTS_TEXT}
 
 
-@router.post("/meetings/{mid}/share")
-def toggle_share(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """共享给运营 / 撤回共享（只存手机的、服务器没说存放在哪的改不了）。"""
-    from bll.brain import meeting_flow as mf
-    from bll.brain import meeting_view as mv
-    from bll.brain.present import UNSHARED_DONE
-
-    _refuse_uploading(user, mid)
-    with _brain(request, mf.SHARE_FAILED) as c:
-        m = c.get_meeting(mid)
-        state = getattr(m, "share_state", None)
-        why = mv.share_block_reason(state)
-        if why:
-            return {"text": why + "。", "tone": "warn", "detail": None}
-        want = (state or "").strip() != "shared"
-        m = c.set_share(mid, want)
-    return {"text": mf.SHARED_TEXT if want else UNSHARED_DONE, "tone": "info",
-            "detail": mv.detail(m, rerun_state=_rerun_state(user, mid))}
+# 原先这里有 `POST /meetings/{mid}/share`（共享给运营 / 撤回共享）：2026-11-21 用户「录音就不要共享了」，删了。
 
 
 @router.post("/meetings/{mid}/delete", dependencies=[Depends(require_feature("meetings.delete"))])
@@ -1295,42 +1275,3 @@ def upload_stop(request: Request, user: WebUser = Depends(current_user)) -> dict
     slot.stopping = True
     request.app.state.brain.jobs.stop(slot.job_id, user.key)
     return {"text": mf.UPLOAD_STOPPING}
-
-
-# ── 团队共享（只有运营管理账号） ─────────────────────────────────────────────
-
-
-def _team_gate() -> None:
-    from bll.brain import meeting_flow as mf
-
-    if not _admin():
-        raise HTTPException(status_code=403, detail=mf.TEAM_NOT_ADMIN)
-
-
-@router.get("/archive")
-def list_archive(request: Request, limit: int = 0, user: WebUser = Depends(current_user)) -> dict:
-    from bll.brain import meeting_flow as mf
-    from bll.brain import meeting_view as mv
-    from bll.brain.settings import ARCHIVE_LIMIT_MAX
-
-    _team_gate()
-    s = _settings()
-    want = int(limit) if limit > 0 else min(int(s.meeting_page_size), int(ARCHIVE_LIMIT_MAX))
-    with _brain(request, mf.TEAM_FAILED) as c:
-        page = mf.archive_in_segments(c, None, want, max(1, int(ARCHIVE_LIMIT_MAX)))
-    items = list(page.items)
-    total = page.total if isinstance(page.total, int) and not isinstance(page.total, bool) else None
-    has_more = (total > len(items)) if total is not None else len(items) >= want
-    return {"cards": [mv.archive_card(x) for x in items], "total": total, "loaded": len(items),
-            "has_more": has_more, "empty": "" if items else mf.TEAM_EMPTY,
-            "more_text": mf.more_text(total) if has_more else ""}
-
-
-@router.get("/archive/{mid}")
-def get_archive(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from bll.brain import meeting_flow as mf
-    from bll.brain import meeting_view as mv
-
-    _team_gate()
-    with _brain(request, mf.TEAM_DETAIL_FAILED) as c:
-        return mv.archive_detail(c.get_archive(mid))

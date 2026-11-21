@@ -7,10 +7,10 @@ StatePanel 要登录时只说原因、两扇小窗的选择与真 exec（2026-09
 （只有图标的）或什么都没有；状态说明只说事实；按住 / 正在跑时那三处接一句进度。
 
 2026-09-27 第二轮 S7（P8b）补：状态条转圈时的「停止」、列表里「上传中」的卡、详情的「重新生成复盘」
-（哪几种场摆、跑着时灰着、指路的话只在有那颗键时说）、导入的场停在「录音中」时的说法与「生成复盘」、
-团队共享的只读列表与总结（按 meeting_id 打开、时长恒「未提供」、脏字纯文字、没有菜单与禁用的键）。
+（哪几种场摆、跑着时灰着、指路的话只在有那颗键时说）、导入的场停在「录音中」时的说法与「生成复盘」。
+（团队共享的只读列表与总结那几条 2026-11-20 随控件一起删了：每个人只看得到自己录的。）
 同日复核修复补：导入的场云端没录音时不替它认定「上传中途断了」（#8）、上传中抬头两颗链接灰着（#38）、
-同一场接连摆两次滚动位置放得回去（#39）、团队总结的标题 / 副行 / 说明右键不弹英文菜单（#37）。
+同一场接连摆两次滚动位置放得回去（#39）。
 第二轮修复补：灰着的抬头链接按本页样式表真画出来是灰的（#116 / #90）、「复盘内容缺失」那条只在
 「重新生成复盘」摆着能点时才说「可以重新生成一次」（#127）。"""
 
@@ -500,7 +500,7 @@ def test_a_huge_debounce_in_the_config_does_not_stop_the_widgets_from_building(m
     page.deleteLater()
 
 
-# ── 2026-09-27 第二轮 S7（P8b）：上传中的「停止」、上传中的卡、重新生成复盘、团队共享 ─────────
+# ── 2026-09-27 第二轮 S7（P8b）：上传中的「停止」、上传中的卡、重新生成复盘 ─────────
 
 def _meeting(mid: int, **kw):
     """契约形状的一场（同会话记录页用例里的 `_base`）。"""
@@ -1164,185 +1164,3 @@ def test_back_to_back_set_meeting_keeps_the_scroll(seq: str) -> None:
     _spin(lambda: False, 0.2)
     assert scroll_value(d) == 0
     d.hide()
-
-
-# ── 团队共享 ──────────────────────────────────────────────────────────────
-
-DIRTY_SUMMARY = "# 记录 #7\n> 免责\n## 纪要\n- [x] 回电"
-
-
-def _archive(mid: int = 7, **kw):
-    d = {"meeting_id": mid, "started_at": "2026-09-23 10:36:12", "customer_id": 1,
-         "customer_name": "山东冠鲁", "salesperson_username": "sales01", "duration_text": "3 小时 5 分",
-         "has_audio": True, "summary_chars": 40, "order_ids": [3], "shared_at": "2026-09-24 08:00:00",
-         "title": "幕墙玻璃报价", "tags": ["超白钢化"]}
-    d.update(kw)
-    return d
-
-
-def test_archive_list_groups_by_month_and_opens_by_meeting_id() -> None:
-    from datetime import datetime
-
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-
-    from bll.brain.models import ArchivePage
-    from ui.widgets.brain.archive_view import ArchiveList
-
-    page = ArchivePage.from_api({"items": [
-        _archive(7),
-        _archive(8, started_at="2026-09-02 09:00:00", title=None, tags=[]),
-        _archive(9, started_at="2026-08-30 14:00:00", title=None, customer_name=None, customer_id=None),
-    ], "total": 5})
-    lst = _keep(ArchiveList())
-    lst.set_items(page.items, today=datetime(2026, 9, 27))
-    assert pb.month_headers(lst) == ["9月", "8月"]
-    assert [c.mid() for c in lst.cards()] == [7, 8, 9] and lst._cards[0].item().meeting_id == 7  # noqa: SLF001
-    c7, c8, c9 = pb.card_for(lst, 7), pb.card_for(lst, 8), pb.card_for(lst, 9)
-    assert pb.title_text(c7) == "幕墙玻璃报价" and (c7._customer.texts() or [""])[0] == "山东冠鲁"  # noqa: SLF001
-    assert pb.tag_texts(c7) == ["超白钢化"] and c7.when_text() == "9月23日 10:36 录音"
-    assert pb.title_text(c8) == "山东冠鲁" and (c8._customer.texts() or [""])[0] == ""  # 标题已是客户名，不重复  # noqa: SLF001
-    assert pb.title_text(c9) == "记录 #9"
-    for c in (c7, c8, c9):                               # 时长恒「未提供」，服务器那个起止差不显示
-        assert "时长未提供" in pb.sub_text(c) and "3 小时" not in pb.sub_text(c)
-    assert pb.sub_text(c7) == "销售 sales01 · 时长未提供 · 共享于 2026-09-24 08:00"
-
-    opened = []
-    lst.open_requested.connect(opened.append)
-    c7.resize(300, 120)
-    QTest.mouseClick(c7, Qt.MouseButton.LeftButton)
-    QTest.keyClick(c8, Qt.Key.Key_Return)
-    assert opened == [7, 8]
-
-    more = []
-    lst.more_requested.connect(lambda: more.append(1))
-    assert pb.more_button(lst).isHidden()
-    lst.set_more("加载更多（共 5 场）", visible=True)
-    assert not pb.more_button(lst).isHidden() and pb.more_button(lst).text() == "加载更多（共 5 场）"
-    pb.more_button(lst).click()
-    assert more == [1]
-    lst.set_more("正在取……", visible=True, enabled=False)
-    assert not pb.more_button(lst).isEnabled() and pb.more_button(lst).toolTip() == ""   # 灰着不说为什么
-    lst.set_more(visible=False)
-    assert pb.more_button(lst).isHidden()
-
-    same = pb.card_for(lst, 7)
-    lst.set_items(page.items, today=datetime(2026, 9, 27))      # 一样的东西：不重建
-    assert pb.card_for(lst, 7) is same
-    lst.set_items(page.items[:1], today=datetime(2026, 9, 27))
-    assert [c.mid() for c in lst.cards()] == [7] and pb.month_headers(lst) == ["9月"]
-
-
-def test_archive_views_are_plain_read_only_and_have_no_forbidden_keys() -> None:
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QAbstractButton, QLabel, QMenu
-
-    from bll.brain.models import ArchiveDetail, ArchivePage
-    from tests.test_plain_text_ui import _offenders, _visible_texts
-    from ui.widgets.brain.archive_view import ArchiveDetailView, ArchiveList
-
-    dirty = _archive(7, title="✅ **重点** <b>b</b>", tags=[DIRTY, "**交期**"], customer_name=DIRTY,
-                     salesperson_username="**张三** ✅", has_audio=False)
-    lst = _keep(ArchiveList())
-    lst.set_items(ArchivePage.from_api({"items": [dirty], "total": 1}).items)
-    view = _keep(ArchiveDetailView())
-    view.set_detail(ArchiveDetail.from_api({"item": dirty, "summary_text": DIRTY_SUMMARY,
-                                            "audio_url": None}))
-    found = _visible_texts(lst) + _visible_texts(view) + [("总结", view.summary_text())]
-    assert not _offenders(found), "\n".join(_offenders(found))
-    assert "（已完成）" in view.summary_text() and "##" not in view.summary_text()
-    assert "回电" in view.summary_text() and "免责" in view.summary_text()
-    # 原先恒摆一条「别人共享的录音在电脑版放不了……」（说明，2026-09-28 铁律 12 删）：没有那颗键就是答案
-    assert not any("放不了" in t for t in pb.visible_texts(view))
-    assert view.summary_text() in pb.visible_texts(view)
-    for w in (lst, view):
-        assert w.findChildren(QMenu) == []
-        for b in w.findChildren(QAbstractButton):
-            said = b.text() + " " + b.accessibleName() + " " + b.toolTip()
-            for bad in ("播放", "删除", "共享", "重新生成", "本场信息"):
-                assert bad not in said, (bad, said)
-        for lab in w.findChildren(QLabel):
-            assert lab.textFormat() == Qt.TextFormat.PlainText, lab.objectName()
-    box = view._summary                                           # noqa: SLF001
-    assert box.isReadOnly() and box.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu
-    assert pb.sub_text(view).startswith("山东冠鲁 <b>重点</b>")       # 有主题：客户名挪到副行
-    assert "销售 张三 · 时长未提供" in pb.sub_text(view) and "记录 #7" in pb.sub_text(view)
-
-
-def test_archive_detail_copy_button_and_both_response_shapes() -> None:
-    from bll.brain.models import ArchiveDetail
-    from ui.widgets.brain.archive_view import (
-        ARCHIVE_SUMMARY_EMPTY,
-        COPY_SUMMARY_LABEL,
-        ArchiveDetailView,
-    )
-
-    view = _keep(ArchiveDetailView())
-    assert pb.visible_texts(view) == [] and view.detail() is None        # 还没摆：什么都不说
-    copied = []
-    view.copy_requested.connect(lambda: copied.append(1))
-    view.set_detail(ArchiveDetail.from_api({"meeting": _archive(7, title=None),   # 契约里写的那个名字
-                                            "summary_text": "纪要正文"}))
-    assert pb.title_text(view) == "山东冠鲁" and "记录 #7" in pb.sub_text(view)
-    assert "录音 2026-09-23 10:36" in pb.sub_text(view)
-    btn = view._btn_copy                                          # noqa: SLF001
-    # 只有图标：悬停与读屏名都是名字本身（铁律 12）
-    assert btn.accessibleName() == COPY_SUMMARY_LABEL and btn.toolTip() == COPY_SUMMARY_LABEL
-    assert btn.isEnabled()
-    btn.click()
-    assert copied == [1]
-    view.set_detail(ArchiveDetail.from_api({"item": _archive(8), "summary_text": ""}))
-    assert view.summary_text() == ARCHIVE_SUMMARY_EMPTY
-    assert not btn.isEnabled() and btn.toolTip() == COPY_SUMMARY_LABEL       # 灰着不说为什么，只剩名字
-    view.set_detail(None)
-    assert view.detail() is None and pb.visible_texts(view) == []
-
-
-def test_archive_detail_labels_pop_no_english_menu_but_still_copy() -> None:
-    """复核 #37：团队视图约定没有菜单，而能选中的标题、副行右键会弹 Qt 自带的英文
-    「Copy / Select All」（仓库里没装翻译）。真的点一下右键（走窗口，同人点的一样），一个弹出层都不许有；
-    选中复制照旧能用。（原先还有一条说明条，2026-09-28 铁律 12 删了。）"""
-    from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtGui import QGuiApplication
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel
-
-    from bll.brain.models import ArchiveDetail
-    from ui.widgets.brain.archive_view import ArchiveDetailView
-
-    view = _keep(ArchiveDetailView())
-    view.resize(700, 500)
-    view.set_detail(ArchiveDetail.from_api({"item": _archive(7), "summary_text": "纪要正文"}))
-    view.show()
-    _spin(lambda: view.windowHandle() is not None and view.windowHandle().isExposed(), 2.0)
-    _app.processEvents()
-    labels = [w for w in view.findChildren(QLabel)
-              if w.objectName() in ("visitDetailTitle", "visitDetailSub", "visitBarText")]
-    texts = [w.text() for w in labels]
-    assert "幕墙玻璃报价" in texts and len(labels) == 2
-    assert not any(w.objectName() == "visitBarText" for w in labels)
-    try:
-        for lab in labels:
-            assert lab.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu, lab.objectName()
-            lab.setSelection(0, 2)                       # 还能选（不可选的标签上 setSelection 不生效）
-            assert lab.hasSelectedText(), lab.objectName()
-            at = lab.mapTo(view, QPoint(min(lab.width() // 2, 20), lab.height() // 2))
-            QTest.mouseClick(view.windowHandle(), Qt.MouseButton.RightButton,
-                             Qt.KeyboardModifier.NoModifier, at)
-            _app.processEvents()
-            assert QApplication.activePopupWidget() is None, lab.objectName()
-    finally:
-        popup = QApplication.activePopupWidget()
-        if popup is not None:
-            popup.close()
-    title = labels[texts.index("幕墙玻璃报价")]
-    title.setSelection(0, len("幕墙玻璃报价"))
-    assert title.selectedText() == "幕墙玻璃报价"
-    QGuiApplication.clipboard().clear()
-    title.setFocus()
-    QTest.keyClick(title, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
-    # 离屏平台上带 Ctrl 的按键之后全局修饰键停在 Ctrl 上（CLAUDE.md），补一次不带修饰键的松开：
-    # 不补的话同一个 xdist 进程里后面的选行用例都成了「Ctrl+点」（2026-11-08 查出它让知识库那几份用例偶发红）
-    QTest.keyRelease(title, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
-    assert QGuiApplication.clipboard().text() == "幕墙玻璃报价"
-    view.hide()

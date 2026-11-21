@@ -66,7 +66,7 @@
 做不到 / 没做的
 --------------
 - 会话记录列表**一律只见自己录的**（服务器口径，管理员也一样），列表与客户详情里的「最近的记录」都照实写明；
-  团队共享（archive）没接。
+  团队共享（archive）不接、也别接（2026-11-20 用户：每一个用户之间都不应该能互相看到录音）。
 - 写操作做完之后客户页 / 会话记录页上手的列表是旧的，要等它们下次刷新（页面状态由界面层管，这里通知不到）。
 - `DEFAULT_LIMIT` / `MAX_CHARS` / `RECENT_MEETINGS` 写在本模块（同 `bll/ai/web_tools.MAX_CHARS` 的做法）；
   要进配置得加 `config/brain.example.yaml` 一段，本模块落地时只许动这一个文件。
@@ -1080,8 +1080,6 @@ def preview_brain_meeting_delete(conn: Any, args: dict) -> List[str]:  # noqa: A
             return []
         status = present.status_label(m.status, m.share_state, m.mode)
         facts = [_untag(present.customer_name_for(m)) or UNKNOWN, _when(m.started_at), status]
-        if m.share_state == "shared":
-            facts.append(present.share_state_label("shared"))
         return [f"动的是：删除会话记录 {_meeting_label(m, mid)}（{'，'.join(facts)}）"]
     except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
         _log(f"删记录预览出错：{type(exc).__name__}: {exc}")
