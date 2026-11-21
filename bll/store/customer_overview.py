@@ -20,6 +20,8 @@
     单号条件走五路并集（文件挂单号 / 它解析出的任务单、料单、合同挂单号），
     任务单号 / 项目 / 业务员 / 等级经 task_sheets 反查，**日期 = 文件登记时间**。
   **导出产物不算文件**（doc_kind 在 `_NOT_CUSTOMER_DOC_KINDS` 里的是交付页与台账的事）。
+  例外（2026-11-21 用户「存进云文件夹之后要在文件夹里看得到这份文件」）：资源页文件夹的「文件」页签
+  列本系统出的产物（`FOLDER_SKIP_KINDS` 只把已制合同留给专门那一页签），别处照旧不列。
   沟通记录那一段 2026-10-04 删了（第五波 B5）：资源页那张沟通记录表随 D2 删掉之后，`chat_part` 与
   `include_chat=True` 那条路只剩测试在用（AI 工具一处都不调），连同 `workbench.chat_limit` 一起删了。
   `include_chat` 形参 2026-10-05 也删了（第五波收尾：资源页那三处 `include_chat=False` 去掉之后再没人传它），
@@ -32,7 +34,8 @@
   files.order_id 是空的**（importer 那条），资源页文件夹里列着它，AI 却说「这一单名下没有登记任何文件」，
   两扇挑文件的窗也挑不到它。要连本系统出的产物一起看的传 `include_outputs=True`：AI 的 order_files /
   get_order、面板、整理页那扇挑文件的窗（整理页「存进本单（云文件夹）」存进来的转格式产物与图纸文字清单，
-  别的页面一处都列不出来，2026-10-04 复核）；核对页那扇与资源页文件夹不带。订单概况照同一份判据数三格：
+  别的页面一处都列不出来，2026-10-04 复核）；核对页那扇不带、资源页文件夹 2026-11-21 起带
+  （`FOLDER_SKIP_KINDS`：只把已制合同留给专门那一页签）。订单概况照同一份判据数三格：
   `files`（客户资料文件）、`exports`（只数导出文书 export，资源页概况那句「导出的订单文书」说的就是它）、
   `outputs`（四种产物都算）；`files + outputs` = AI 那份清单的份数。
 - **所属订单那一格按五路并集写**（2026-09-24 资源页）：文件自己没挂单号、只经它解析出来的
@@ -99,6 +102,10 @@ _NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted", "c
 #: 「完单」（`bll/inbox/service.LEVEL_DONE`）；每天后台拿它和按现有规则转出来的那一份逐格对照、总结规则
 #: （`bll/rules/contract_learn.py`）。判「这一单有没有已制合同」一律按这个码，不按文件名。
 FINAL_CONTRACT_KIND = "contract_final"
+
+#: 文件夹「文件」页签列什么（2026-11-21 用户：「存进云文件夹」之后要在文件夹里看得到这份文件）：本系统出的产物照列
+#: （整理页转出来的、台账、图纸文字清单），只把已制合同留给专门那一页签——它不进「文件」页签是 2026-10-19 的口径，没动。
+FOLDER_SKIP_KINDS = (FINAL_CONTRACT_KIND,)
 
 #: 核对页「从这一单的文件里选」那扇窗不列的：只有导出文书与台账（它 2026-09-11 立的口径「不含导出产物与台账」，
 #: f460897 的 SQL 也只排除这两样）。转格式产物与图纸文字清单照列——是人从客户单据转出来、存进本单的，
@@ -904,8 +911,9 @@ def order_file_rows(conn: sqlite3.Connection, order_id: int, *, include_outputs:
 
     - `include_outputs=True`：连本系统出的产物一起列。AI 的 order_files / get_order 有意要报导出文书，
       「从文件读出来的信息」面板有意把导出文书也列出来（`bll/readout.py`），整理页那扇挑文件的窗也带它
-      ——整理页「存进本单（云文件夹）」存进来的转格式产物与图纸文字清单，资源页文件夹、Ctrl+K、交付页
-      都不列，换一台机器只有那扇窗挑得回来（2026-10-04 复核）。
+      ——整理页「存进本单（云文件夹）」存进来的转格式产物与图纸文字清单，Ctrl+K、交付页都不列，
+      换一台机器只有那扇窗挑得回来（2026-10-04 复核）；**资源页文件夹 2026-11-21 起列**（用户「存进云文件夹
+      之后要在文件夹里看得到这份文件」，调用方传 `FOLDER_SKIP_KINDS`，只把已制合同留给专门那一页签）。
     - `skip_kinds`：明说排除哪几种。核对页那扇窗传 `CHECK_PICKER_SKIPS`——只不列导出文书与台账
       （它 2026-09-11 立的口径），转格式产物与图纸文字清单照列。
     - `columns`：要多取几列（面板要 parse_status / parsed_json）就自己给列名，判据不变。
@@ -919,8 +927,8 @@ def order_file_rows(conn: sqlite3.Connection, order_id: int, *, include_outputs:
 
 
 def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
-           limit: int) -> list[dict]:
-    conds, params = _files_where(f)
+           limit: int, *, skip_kinds: tuple[str, ...] | None = None) -> list[dict]:
+    conds, params = _files_where(f, skip_kinds=skip_kinds)
     sql = (f"SELECT {_FILE_COLS} FROM files WHERE {' AND '.join(conds)}"
            " ORDER BY id DESC LIMIT ?")
     params.append(max(1, int(limit)))
@@ -1039,7 +1047,8 @@ def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:
 
 def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
                    order_id: int | None = None, filters: LedgerFilter | None = None,
-                   orders: list[dict] | None = None) -> dict:
+                   orders: list[dict] | None = None,
+                   skip_kinds: tuple[str, ...] | None = None) -> dict:
     """按全局检索条件取总览。结构见文件头；所有缺值都是空串 / None，界面自己写「未提供」。
 
     兼容入口：不传 `filters` 时按 `customer_name`（精确名单）+ `order_id`（单号不属于该客户
@@ -1047,6 +1056,9 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
 
     - `orders`：调用方这一趟已经按**同一份条件**列过的订单行，给了就不再查一遍 orders 表
       （2026-10-04 卡顿与瘦身，缺省 = 老行为）。
+    - `skip_kinds`：文件列表明说排除哪几种单据类型（给了就只排除这几种，缺省的那套产物排除不再看）。
+      文件夹「文件」页签传 `FOLDER_SKIP_KINDS`——本系统出的产物照列、只把已制合同留给专门那一页签
+      （2026-11-21 用户「存进云文件夹之后要在文件夹里看得到这份文件」）。
 
     不取沟通记录：那一段 2026-10-04 删了（第五波 B5），返回里没有 `chat` 与 `stats.message_count`；
     原先留着的 `include_chat` 形参 2026-10-05 随资源页那三处 `include_chat=False` 一起删了，
@@ -1077,7 +1089,7 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
 
         wanted = normalize_order_no(f.order_no)
         order = next((o for o in orders if wanted and str(o.get("order_no") or "") == wanted), None)
-    files = _files(conn, f, orders, file_limit())
+    files = _files(conn, f, orders, file_limit(), skip_kinds=skip_kinds)
     sheet_count, last_order_date = _sheet_stats(conn, f)
 
     return {

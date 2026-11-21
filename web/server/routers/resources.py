@@ -293,7 +293,8 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         row = _visible_order(conn, oid)
         stats = stores.order_stats_text(conn)
         overview = customer_overview.build_overview(
-            conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")), orders=[row])
+            conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")), orders=[row],
+            skip_kinds=customer_overview.FOLDER_SKIP_KINDS)
         counts = customer_overview.order_summary(conn, int(oid))
         logs = changelog.list_changes(conn, order_id=int(oid))
         final = customer_overview.final_contract_rows(conn, int(oid))

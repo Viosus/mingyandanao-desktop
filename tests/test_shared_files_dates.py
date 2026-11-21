@@ -31,7 +31,8 @@ import pytest  # noqa: E402
 
 from bll.store import db  # noqa: E402
 
-#: 本系统出的四种产物：资源页、两扇挑文件的窗都不列，AI 与面板有意列
+#: 本系统出的四种产物：缺省（列表层、两扇挑文件的窗、AI）不列；资源页文件夹 2026-11-21 起列
+#: （`FOLDER_SKIP_KINDS` 只把已制合同留给专门那一页签），AI 与面板有意列
 _OUTPUT_KINDS = ("export", "converted", "ledger", "drawing_sheets")
 
 
@@ -105,6 +106,30 @@ def test_order_file_rows_is_the_five_way_union_minus_outputs(seeded) -> None:
         conn.close()
 
 
+def test_folder_view_lists_outputs_but_keeps_final_contracts_in_their_tab(seeded) -> None:
+    """文件夹「文件」页签 2026-11-21 起列本系统出的产物（用户：「存进云文件夹」之后要在文件夹里看得到这份文件），
+    已制合同照旧只在专门那一页签（2026-10-19 的口径没动）；不传 `FOLDER_SKIP_KINDS` 的老口径一行不变。"""
+    from bll.store import customer_overview as co
+    from bll.store.order_filter import LedgerFilter
+
+    conn = db.connect()
+    try:
+        final = int(conn.execute(
+            "INSERT INTO files(order_id, sha256, src_path, kind, doc_kind)"
+            " VALUES(?, 'x', 'D:/客户/已制.xlsx', 'x', 'contract_final')", (seeded["A"],)).lastrowid)
+        conn.commit()
+        folder = co.build_overview(conn, filters=LedgerFilter(order_ids=(seeded["A"],)),
+                                   orders=[{"id": seeded["A"]}], skip_kinds=co.FOLDER_SKIP_KINDS)["files"]
+        ids = _ids(folder)
+        assert _with_outputs(seeded) <= ids, "四种产物都在「文件」页签里"
+        assert final not in ids, "已制合同只进专门那一页签"
+        assert _mine(seeded) <= ids, "客户资料一份不少"
+        plain = co.build_overview(conn, filters=LedgerFilter(order_ids=(seeded["A"],)))["files"]
+        assert _ids(plain) == _mine(seeded), "列表层、两扇挑文件的窗照旧不含产物"
+    finally:
+        conn.close()
+
+
 def test_order_summary_exports_counts_only_export_documents(seeded) -> None:
     """资源页概况那一句写的是「导出的订单文书：N 份」——`exports` 只数导出文书（export）；四种产物
     合计另给 `outputs`（2026-10-04 复核：第一版把四种都算进 exports，转出来的 txt 与图纸文字清单被说成了
@@ -137,8 +162,9 @@ def test_files_where_never_hands_back_an_empty_where() -> None:
 
 
 def test_every_entry_point_answers_with_the_same_files(seeded) -> None:
-    """资源页文件夹、收件箱、核对页挑文件的窗：同一单问出来是同一份（不含产物）；整理页那扇是同一份
-    五路并集再加本系统出的产物（2026-10-04 复核：「存进本单」存进来的产物别的页面都列不出来）。"""
+    """收件箱、核对页挑文件的窗：同一单问出来是同一份（不含产物）；整理页那扇与资源页文件夹连产物一起列
+    （文件夹 2026-11-21 起：用户「存进云文件夹」之后要在文件夹里看得到这份文件，`FOLDER_SKIP_KINDS`
+    只把已制合同留给专门那一页签）。"""
     from activity.check_activity import CheckActivity
     from activity.format_activity import FormatActivity
     from bll.store import customer_overview as co
@@ -148,12 +174,13 @@ def test_every_entry_point_answers_with_the_same_files(seeded) -> None:
     want = _mine(seeded)
     conn = db.connect()
     try:
-        folder = co.build_overview(conn, filters=LedgerFilter(order_ids=(a,)))["files"]
+        folder = co.build_overview(conn, filters=LedgerFilter(order_ids=(a,)), orders=[{"id": a}],
+                                   skip_kinds=co.FOLDER_SKIP_KINDS)["files"]
         marks = co.order_file_marks(conn, [a])[a]
         summary = co.order_summary(conn, a)
     finally:
         conn.close()
-    assert _ids(folder) == want, "资源页这一单的文件夹"
+    assert _ids(folder) == _with_outputs(seeded), "资源页这一单的文件夹：连产物一起列"
     assert _ids(marks) == want, "收件箱"
     assert summary["files"] == len(want), "订单概况的「客户资料文件」"
     assert summary["exports"] == 1, "订单概况的「导出的订单文书」只数导出文书"

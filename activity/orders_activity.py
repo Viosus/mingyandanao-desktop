@@ -2121,7 +2121,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row = dict(rows[0])
             load.row = row
             load.overview = customer_overview.build_overview(
-                conn, filters=self._folder_files_filter(oid, row), orders=[row])
+                conn, filters=self._folder_files_filter(oid, row), orders=[row],
+                skip_kinds=customer_overview.FOLDER_SKIP_KINDS)
             load.synced = self._resync_files(conn, opened)
             load.counts, load.logs = self._order_panel_data(conn, oid)
             load.final = customer_overview.final_contract_rows(conn, oid)
