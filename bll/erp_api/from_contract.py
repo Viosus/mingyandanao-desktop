@@ -3,13 +3,24 @@
 读法借规则学习那一份（`bll/rules/contract_diff.read_contract`：加工承揽合同 .xls / .xlsx、厂里合同另存成的 PDF），
 这里只把它读出来的东西换成待录入单的形状（同 `bll/erp_entry.draft_from_form` 交出的那几个键）。一个数不编：
 读不出的格空着；没读出逐片明细就不录（ERP 订单的明细就是逐片）。编号那一格下面一行写着弯钢半径的只取第一行。
+
+扫描件（2026-11-20 用户报「导入 ERP 说这份 PDF 是扫描件、没有文字层，对照不了，希望现在能读」）：PDF 读不出字、
+或读不出逐片明细时，借「照原样排版」那条路（`bll/formats/pdf_excel`：扫描页视觉模型逐行认字、程序找线排成 Excel），
+把排出来的那份 Excel 再按同一份读法读一遍（`read_contract` 认「照原样排版」抄出来的表）。视觉模型没配、这一页
+没认成：照实说、不录（闸门同 `pdf_excel` 文件头那一条，一个字没松）。
 """
 
 from __future__ import annotations
 
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 from bll.numfmt import fmt_num
+
+#: 扫描件最多认几页（合同那一张 + 附着的明细，一般一页；超出这一份限度的页不认）
+_SCAN_PAGES = 20
 
 
 def _n(value) -> str:
@@ -20,16 +31,78 @@ def _s(value) -> str:
     return str(value).strip() if value is not None else ""
 
 
+def _is_pdf(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(5) == b"%PDF-"
+    except OSError:
+        return False
+
+
+def _scan_as_doc(path: str, shown: str):
+    """扫描件（PDF 没有文字层、或读不出逐片明细）：照原样排版那条路认字、排成一份临时 Excel，再按 Excel 读成合同。
+
+    回 (doc, 为什么没认成, 这份 PDF 是不是扫描件)。认成了话是空串；没认成 doc 是 None，话由调用方决定（没话 = 照原来那句说）。
+    异常不抛：细节进日志，没认成照原来说法（铁律 6）。"""
+    from bll.formats import pdf_excel
+    from bll.formats.pdf_excel_scan import vision_unready
+    from bll.rules.contract_diff import read_contract
+
+    why = vision_unready()
+    if why:
+        return None, why, False
+    try:
+        params = dict(pdf_excel.load_params())
+        try:
+            params["max_pages"] = min(int(params.get("max_pages") or 0) or _SCAN_PAGES, _SCAN_PAGES)
+        except (TypeError, ValueError):
+            params["max_pages"] = _SCAN_PAGES
+        pages, _total, fail, stopped = pdf_excel.read_pdf(path, params)
+        if stopped:
+            return None, "已停下，没有录进 ERP。", False
+        if fail:
+            return None, fail, False
+        if not pages:
+            return None, "这份 PDF 一页都没有。", False
+        # 认过的扫描页 `vision` 写着模型名，没认成的还整页贴图（`picture_why == "scan"`）——两样都没有 = 有文字层
+        is_scan = any(getattr(g, "vision", "") or (getattr(g, "picture", b"")
+                                                    and getattr(g, "picture_why", "") == "scan") for g in pages)
+        wb, _stats = pdf_excel.build_workbook(pages, params)
+        tmpdir = Path(tempfile.mkdtemp(prefix="erpf_scan_"))
+        try:
+            out = tmpdir / f"{Path(path).stem}_认字.xlsx"
+            wb.save(str(out))
+            doc = read_contract(str(out), shown)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    except Exception as exc:  # noqa: BLE001 - 认字这条路过不去：照原来那句说
+        print(f"[from_contract] 扫描件认字失败 {shown}: {exc!r}", file=sys.stderr, flush=True)
+        return None, "", False
+    return doc, "", is_scan
+
+
 def draft_from_file(path, name: str = "") -> tuple[dict | None, str]:
     """(待录入单, "") 或 (None, 一句为什么没读成)。永不抛。"""
     from bll.rules.contract_diff import read_contract
 
     shown = name or Path(str(path)).name
     doc = read_contract(path, shown)
-    if not doc.ok:
-        return None, "；".join(n.rstrip("。") for n in doc.notes) + "。" if doc.notes else f"「{shown}」读不出来。"
-    if not doc.pieces:
-        return None, f"「{shown}」里没读出逐片明细，没有录进 ERP。"
+    scanned = False
+    if not doc.ok or not doc.pieces:
+        if _is_pdf(str(path)):
+            got, said, is_scan = _scan_as_doc(str(path), shown)
+            if said:
+                return None, said
+            if got is not None:
+                doc, scanned = got, bool(is_scan)
+        if not doc.ok:
+            if scanned:
+                return None, f"「{shown}」是扫描件，没读出厂里那种加工承揽合同的字，没有录进 ERP。"
+            return None, "；".join(n.rstrip("。") for n in doc.notes) + "。" if doc.notes else f"「{shown}」读不出来。"
+        if not doc.pieces:
+            if scanned:
+                return None, f"「{shown}」是扫描件，没读出逐片明细，没有录进 ERP。"
+            return None, f"「{shown}」里没读出逐片明细，没有录进 ERP。"
     head = doc.head
     items = []
     for piece in doc.pieces:

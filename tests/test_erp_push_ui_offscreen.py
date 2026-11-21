@@ -329,6 +329,63 @@ def test_a_finished_contract_reads_into_a_draft(tmp_path):
     assert draft_from_file(empty)[0] is None
 
 
+def test_a_scanned_pdf_falls_back_to_layout_reading(tmp_path, monkeypatch):
+    """扫描件（没有文字层）：借「照原样排版」那条路排成 Excel、再按同一份读法读（2026-11-20 用户：导入 ERP 要能读扫描件合同）。"""
+    import openpyxl
+    from types import SimpleNamespace
+
+    from bll.formats import pdf_excel
+    from bll.formats import pdf_excel_scan as scan
+    from bll.erp_api.from_contract import draft_from_file
+
+    src = _final_contract(tmp_path)
+    page = SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="")
+    monkeypatch.setattr(scan, "vision_unready", lambda: "")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([page], 1, "", False))
+    monkeypatch.setattr(pdf_excel, "build_workbook",
+                        lambda pages, params: (openpyxl.load_workbook(src), {"vision_failed": []}))
+
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert why == "" and draft is not None and draft["customer"] == "嘉林建设集团有限公司"
+    assert draft["items"][0]["glass_no"] == "A-1" and draft["source_file"] == "扫描件.pdf"
+
+
+def test_a_scanned_pdf_says_why_when_vision_is_unready(tmp_path, monkeypatch):
+    from bll.formats import pdf_excel_scan as scan
+    from bll.erp_api.from_contract import draft_from_file
+
+    monkeypatch.setattr(scan, "vision_unready", lambda: "视觉模型没有配置。")
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert draft is None and why == "视觉模型没有配置。"
+
+
+def test_a_scanned_pdf_with_no_readable_pieces_still_says_no_pieces(tmp_path, monkeypatch):
+    """认出来的字里没有合同那种表：照旧不录、照实说没读出来（不编数）。"""
+    from types import SimpleNamespace
+
+    from openpyxl import Workbook
+
+    from bll.formats import pdf_excel
+    from bll.formats import pdf_excel_scan as scan
+    from bll.erp_api.from_contract import draft_from_file
+
+    page = SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="")
+    monkeypatch.setattr(scan, "vision_unready", lambda: "")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([page], 1, "", False))
+    monkeypatch.setattr(pdf_excel, "build_workbook", lambda pages, params: (Workbook(), {"vision_failed": []}))
+
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert draft is None and why == "「扫描件.pdf」是扫描件，没读出逐片明细，没有录进 ERP。"
+
+
 def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QMenu
 
