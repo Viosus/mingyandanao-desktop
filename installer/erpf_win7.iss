@@ -1,4 +1,4 @@
-﻿; ── Win7 版专用安装脚本（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）──
+; ── Win7 版专用安装脚本（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）──
 
 ;
 
@@ -70,7 +70,7 @@
 
 #define AppPublisher   "明之言"
 
-#define AppVersion     "1.19.0"
+#define AppVersion     "1.20.0"
 
 #define AppExe         "ERPF.exe"
 

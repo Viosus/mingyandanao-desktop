@@ -1,4 +1,4 @@
-﻿; 明言大脑电脑版（原 ERPF）—— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
+; 明言大脑电脑版（原 ERPF）—— Windows 安装包脚本（Inno Setup 6；本机用 6.7.3 编译验证通过）
 
 ;
 
@@ -38,7 +38,7 @@
 
 #define AppPublisher   "明之言"
 
-#define AppVersion     "1.19.0"
+#define AppVersion     "1.20.0"
 
 #define AppExe         "ERPF.exe"
 
