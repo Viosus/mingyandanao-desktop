@@ -141,15 +141,18 @@ def _replace(tmp: Path, target: Path) -> None:
 def _write_failed(what: str, exc: BaseException) -> str:
     """某一份配置存不进本机时说的那一句：哪一份、存在哪个文件夹、为什么（2026-11-17 用户：「不管怎么样都显示
     取配置时出错了」——原先这一句不说是哪一份、也不说原因，原因只在运行记录里）。"""
-    from bll.errtext import said
+    from bll.errtext import missing_drive, said
 
     try:
         from bll.config import user_config_dir
 
-        where = f"（{user_config_dir()}）"
+        folder = user_config_dir()
+        where = f"（{folder}）"
     except Exception:  # noqa: BLE001 - 说不出在哪就不说
-        where = ""
-    return f"{what}：存不进这台电脑的数据目录{where}：{said(exc)}。"
+        folder, where = None, ""
+    # 整个盘不在（没配过数据盘根的老版本在没有 D 盘的电脑上就是这样）：说没有那个盘，别说成「文件或文件夹不在了」
+    why = (missing_drive(folder) if folder is not None and isinstance(exc, FileNotFoundError) else "") or said(exc)
+    return f"{what}：存不进这台电脑的数据目录{where}：{why}。"
 
 
 # ---------------------------------------------------------------- 一次登录，几份配置一起取

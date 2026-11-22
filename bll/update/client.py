@@ -4,7 +4,7 @@
   同一台主机的 `/erpf/`（docs/发版与运维.md）。随包文本不许再写一遍地址（`tests/test_packaging.py`），所以这里只拼不写；
   主机不过 `auth_provision.base_url_allowed` 的白名单就不发请求——同登录口令只发给白名单主机那条口径。
 - **下载流式写 `.part`、边下边算 sha256**，大小与哈希都对才改名；不对就删掉、说出来（半截安装包比没有更糟）。
-  先看数据盘剩余空间（1.2 倍包大小）。`should_stop()` 为真就停、删半截。
+  先看放安装包那块盘的剩余空间（1.2 倍包大小）；数据盘根上放不下就放临时文件夹（`updates_dir`）。`should_stop()` 为真就停、删半截。
 - `httpx` 一律 `trust_env=False`、不跟跳转（与别处一致）；`transport=` 只给测试注 `httpx.MockTransport`。
 - **断网闸门**（同 `bll/brain/client.block_network`）：测试、自检、截图把它关上，没注 transport 的请求一律不发、说原因。
 - **带登录令牌**（2026-11-08 安全评估：下载页改成登录才能下，nginx 在 `/erpf/` 下的安装包前面问账号服务一句）：
@@ -38,7 +38,7 @@ SAID_NO_NET = "连不上下载服务器。"
 SAID_NO_MANIFEST = "下载服务器上还没有版本信息。"
 SAID_BAD_JSON = "版本信息读不出来（不是约定的格式）。"
 SAID_STOPPED = "已停下来了。"
-SAID_NO_SPACE = "数据盘剩余空间不够，没下载。"
+SAID_NO_SPACE = "放安装包的那块盘剩余空间不够，没下载。"
 SAID_NOT_LOGGED_IN = "没登录公司账号，下载不了新版本。"
 SAID_FORBIDDEN = "这个账号下载不了电脑版。"
 
@@ -59,11 +59,42 @@ def network_blocked() -> str:
     return _BLOCKED
 
 
+#: 数据盘上放不下安装包时退到系统临时文件夹下的这一个（`updates_dir`）
+FALLBACK_DIR_NAME = "erpf-updates"
+
+
+def _writable_dir(path: Path) -> bool:
+    """这个文件夹建得起来、也写得进一个文件（杀毒软件挡着、只读的盘，`mkdir` 照样不报错，写才报）。"""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".erpf-write-check"
+        with open(str(probe), "wb"):
+            pass
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def updates_dir() -> Path:
-    """下载下来的安装包放哪：`<data_root>/cache/updates/`（不建目录，要建由调用方建）。"""
+    """下载下来的安装包放哪：`<data_root>/cache/updates/`；**那里建不起来或写不进就退到系统临时文件夹下的
+    `erpf-updates`**（2026-11-22）。
+
+    由来：1.20.0 及以前，没配过数据盘根的新电脑照老缺省指着 `D:/明之言ERPF系统_data`，没有 D 盘的电脑登录时
+    「账号配置：存不进这台电脑的数据目录…」；自动更新又往同一个数据盘根里下安装包，于是修好它的 1.20.2 也下不下来，
+    每一台都得人去下载页重装（服务器日志实查：那几台一直停在 1.20.0、清单取到了、安装包一次都没下）。数据盘根该在哪
+    照旧由 `bll.config` 判、这里不改它，只让安装包有个地方落——下次数据盘根再出什么事，更新照样进得来。
+    会建目录；临时文件夹也建不起来就照样交它，由 `download` 说原因。"""
+    import tempfile
+
     from bll.config import data_path
 
-    return data_path("cache", "updates")
+    want = data_path("cache", "updates")
+    if _writable_dir(want):
+        return want
+    alt = Path(tempfile.gettempdir()) / FALLBACK_DIR_NAME
+    _writable_dir(alt)
+    return alt
 
 
 def manifest_name(variant: str) -> str:
@@ -182,7 +213,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         dest.parent.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(str(dest.parent)).free
     except OSError as exc:
-        return None, f"写不进数据盘：{errtext.said(exc)}"
+        return None, f"安装包存不下来（{dest.parent}）：{errtext.said(exc)}"
     if want and free < int(want * 1.2):
         return None, SAID_NO_SPACE
     hasher = hashlib.sha256()
@@ -211,7 +242,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         return None, "下载中断：" + SAID_NO_NET
     except OSError as exc:
         _drop(part)
-        return None, f"写不进数据盘：{errtext.said(exc)}"
+        return None, f"安装包存不下来（{dest.parent}）：{errtext.said(exc)}"
     if want and done != want:
         _drop(part)
         return None, f"下载下来的大小对不上（{done} / {want} 字节），没有用它。"
@@ -223,7 +254,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         part.replace(dest)
     except OSError as exc:
         _drop(part)
-        return None, f"写不进数据盘：{errtext.said(exc)}"
+        return None, f"安装包存不下来（{dest.parent}）：{errtext.said(exc)}"
     return dest, ""
 
 

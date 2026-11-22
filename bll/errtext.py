@@ -60,6 +60,28 @@ def cert_failed(exc: BaseException) -> bool:
     return False
 
 
+def missing_drive(path) -> str:
+    """`path` 所在的那个盘这台电脑上根本没有时说的那一句（「这台电脑上没有 D 盘」），有、或判不出就交空串。
+
+    2026-11-22：没配过数据盘根的老版本指着 `D:/…`，没有 D 盘的电脑上建文件夹报 FileNotFoundError，
+    `said` 照种类说成「文件或文件夹不在了」——人看了以为是哪份文件丢了，其实是整个盘不在。只认盘符（`X:`），
+    网络路径、相对路径一律不判。"""
+    import os
+    from pathlib import PureWindowsPath
+
+    try:
+        drive = PureWindowsPath(str(path)).drive
+    except Exception:  # noqa: BLE001 - 认不出就不说
+        return ""
+    if len(drive) != 2 or drive[1] != ":" or not drive[0].isalpha() or os.name != "nt":
+        return ""
+    try:
+        there = os.path.exists(drive + "\\")
+    except (OSError, ValueError):
+        return ""
+    return "" if there else f"这台电脑上没有 {drive[0].upper()} 盘"
+
+
 def said(exc: BaseException, fallback: str = FALLBACK) -> str:
     """给人看的那一句。已经是人话就原样交回；否则按种类说中文，原文进运行记录。"""
     text = str(exc or "").strip()
