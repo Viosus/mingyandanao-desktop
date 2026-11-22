@@ -3605,12 +3605,13 @@
   **2026-11-21 又拿掉「共享给运营」**（用户：「录音就不要共享了，录音处理后的纲要可以选择分享，不过是另一条路了」）：本场信息里「存放」那一行与
   「共享给运营 / 撤回共享」键（`meeting_view.ACTION_SHARE` / `share_block_reason`、`present.share_action_label` / `UNSHARED_DONE`、
   `meeting_flow` 的四句）、`BrainClient.set_share`、网页版 `POST /meetings/{mid}/share` 都删了；`share_state` 是 shared 的照「已上传，只有你看得见」摆。
-  **别把共享录音加回来**；纲要要分享走另一条路（还没做）。手机 App 上那颗「共享」键归手机端，还在（点了也只有本人看得见）。
+  **别把共享录音加回来**；纲要要分享走另一条路（还没做）。手机 App 上那颗「共享」键 2026-11-21 交给手机那边的会话拿掉（改完测完、等它那边的用户点头再发版；点了也只有本人看得见）。
   手机服务端那一半（app-75 写好、没提交在销售仓工作树里的 `archive.py` / `meeting_share.py` / `ops_web.py` / 两份 `shared*.html`：归档区与
   `/ops/shared` 只回本人的、`shared_dir` 不再落盘）**北京 2026-11-21 15:44 两台都上线了**（用户放行；先换明之言、再换锦绣前程，
   各自备份 `data/backup/sharefix-before-<时间>.tgz`、换完重启、健康检查与日志零 Traceback；HEAD + 这五份的销售仓全套 2582 过，
   记录与回退在《发版与运维》1.19.0 那一条）。
-  销售仓那几份改动照旧没提交，下次从那棵树发服务端照样带着。
+  销售仓那一笔 2026-11-21 提交了（`ba9151f`：那五份 + `base.html` + 两份测试 + 契约里那四段）；手机那边北京 11-22 10:57 照它正式发了 0.31.3、
+  12:29 又发了 0.31.4（两台 health 0.31.4，记录在销售仓 `server/deploy/DEPLOY.md`）。
   测试 `tests/test_meetings_page_offscreen.py::test_nobody_sees_other_peoples_recordings_on_this_page`、
   `tests/test_web_brain_pages.py::test_nobody_reads_other_peoples_recordings_not_even_an_admin`。
 
