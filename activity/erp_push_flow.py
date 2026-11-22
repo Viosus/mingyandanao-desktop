@@ -7,6 +7,8 @@
 整理页转出来的那一份、审单详情里的合同草稿、存着的待录入单都不再直接录。
 
 一步一步：
+0. 扫描件读出来的那一份（`draft["scanned"]`，2026-11-21）先弹「核对明细」（`ui/widgets/erp_scan_review_dialog`）：编号、尺寸、
+   数量、单价、附加计费、抬头能改，每一行勾「核对过」才往下走（用户拍板「窗里能改、逐行勾核对」）；
 1. `start(order_id, draft, final_id=)`：没有当前单、本厂资料没 ERP 地址、这台电脑没存 ERP 账号都不起，说原因；后台先核
    已制合同、这一单录过没有、有没有订单号，再开 ERP 会话、`order_push.make_plan`（读产品 / 客户 / 项目 / 销售合同、逐格对上）；
 2. `_open`：弹 `ui/widgets/erp_push_dialog.ErpPushDialog` 给人看、挑；取消 = 什么都不写；
@@ -31,29 +33,78 @@ class ErpPushFlow:
         self.say = say
         self.last_dialog = None
         self.last_approve = None
+        self.last_review = None
         self._pending = None
         self._approve_args = None
+        self._review_args = None
+
+    # ---- 0：扫描件先逐行核对（2026-11-21）----
+    def start(self, order_id, draft: dict, *, final_id=None) -> None:
+        """`final_id`：读出这份待录入单的那份已制合同的文件编号（不是这一单已制合同里的一份就不录）。
+
+        扫描件读出来的那一份（`draft["scanned"]`，`bll/erp_api/from_contract`）先弹「核对明细」：数是视觉模型认的，
+        人改、逐行勾「核对过」之后才读 ERP（用户拍板「窗里能改、逐行勾核对」，同 2026-08-27 那条）。取消 = 什么都不录。
+        离屏（`_exec_dialogs` 为 False）时窗建好留给用例（`last_review`），用例自己调 `review_go`。"""
+        from bll.erp_api import scan_review
+
+        if scan_review.needs_review(draft) and not draft.get("reviewed"):
+            why = self._precheck(order_id)
+            if why:
+                self.say(why)
+                return
+            from ui.widgets.erp_scan_review_dialog import ErpScanReviewDialog
+
+            dlg = ErpScanReviewDialog(draft, parent=self.page.dialog_parent())
+            self.last_review = dlg
+            self._review_args = (order_id, final_id)
+            if not getattr(self.page, "_exec_dialogs", True):
+                return
+            try:
+                if int(dlg.exec()) != 1 or dlg.result_draft() is None:
+                    self._review_args = None
+                    self.say(scan_review.CANCELLED)
+                    return
+                self.review_go(dlg.result_draft())
+            finally:
+                dlg.deleteLater()
+            return
+        self._read_erp(order_id, draft, final_id=final_id)
+
+    def review_go(self, draft: dict) -> None:
+        """「核对明细」点了「确定」：拿改好的那一份接着读 ERP。"""
+        args, self._review_args = self._review_args, None
+        if not args or not isinstance(draft, dict):
+            return
+        order_id, final_id = args
+        self._read_erp(order_id, draft, final_id=final_id)
 
     # ---- 1 ----
-    def start(self, order_id, draft: dict, *, final_id=None) -> None:
-        """`final_id`：读出这份待录入单的那份已制合同的文件编号（不是这一单已制合同里的一份就不录）。"""
+    def _precheck(self, order_id) -> str:
+        """读 ERP 之前就能判的那几样（不连网、不连库）：没有当前单、本厂资料没 ERP 地址、这台电脑没存 ERP 账号。能录回空串。
+        扫描件先过这一道再弹「核对明细」：不然人逐行核完了才听说这台电脑录不了。"""
         from urllib.parse import urlsplit
 
         from bll.erp_api import account as erp_account
-        from bll.erp_api import order_push
         from bll.erp_api import session as erp_session
         from bll.erp_web import configured_url
 
         if order_id is None:
-            self.say("没有当前单，没有录进 ERP。")
-            return
+            return "没有当前单，没有录进 ERP。"
         try:
             host = urlsplit(erp_session.origin_of(configured_url())).hostname or ""
         except erp_session.ErpError as exc:
-            self.say(exc.said)
-            return
+            return exc.said
         if not erp_account.saved(host):
-            self.say("这台电脑上还没有存 ERP 账号，没有录进 ERP。")
+            return "这台电脑上还没有存 ERP 账号，没有录进 ERP。"
+        return ""
+
+    def _read_erp(self, order_id, draft: dict, *, final_id=None) -> None:
+        from bll.erp_api import order_push
+        from bll.erp_api import session as erp_session
+
+        why = self._precheck(order_id)
+        if why:
+            self.say(why)
             return
         from activity import upload_tasks
 

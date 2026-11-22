@@ -1,16 +1,22 @@
-"""合同草稿接进资源页「AI收件箱」页签（离屏，2026-10-21，`activity/contract_drafts` + `InboxPanel.show_draft`）。
+"""合同预览直接用整理功能填（离屏，2026-11-21，`activity/contract_drafts` + `OrdersActivity._preview_*` + `contract_draft`）。
 
-锁的是意图：
-- 页签上那一行只在有草稿（或正在转、没转成）时露出来，字是数据与结果；
-- 收件箱判这一单齐了 → 排进去转；同一个状态只排一次；`AUTO` 关着时收件箱那条路不排、人点「重新转」照排；
-- 「存进本单」才登记进这一单（`converted`）、草稿随之拿掉；没点之前库里一行不多；
-- 关窗时调度停下、不再排。
+用户：「让 ai 审单的合同预览功能做到直接填写，也就是说直接调用整理功能自动出合同、订单等东西，默认只出合同，客户切换预览
+格式的时候就填订单」；拍板「打开文件夹就填，但是设置里面可以调，调成手动点一下才填」「往里面加新文件，就自动停止正在运行的
+填表进程，重新根据新文件开始」「（审单详情里的合同草稿那一行）并进预览、删掉那一行」。锁的是意图：
+- 审单详情页签上不再有合同草稿那一行；
+- 打开文件夹就让整理功能填合同（`plan_docs_with_layout`，同整理页那一条），预览摆的就是填出来的那一份；同一批原件不再填；
+- 换成订单才填订单；设置成手动时进门不填，点「填写」才填；
+- 填着的那一单加了新文件：停下在填的那一件，照新的原件重填，两条线程不重叠；
+- 「存进本单」登记成这一单的一份文件（`converted`），编号对照图一起带过去；
+- 收件箱那条后台路：`AUTO` 关着、设置成手动时都不排；关窗之后不再排。
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +25,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
 
 from activity import contract_drafts  # noqa: E402
 from bll.formats import contract_draft as cd  # noqa: E402
@@ -27,44 +33,20 @@ from tests.test_contract_draft import _order, _Plan  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-
-def _labels(panel, name: str) -> list:
-    return [w.text() for w in panel.findChildren(QLabel, name) if not w.isHidden()]
-
-
-def _buttons(panel, name: str) -> list:
-    return [w for w in panel.findChildren(QPushButton, name) if not w.isHidden()]
+DATA = {"customer": "填出来的需方", "project_name": "歇甲庄",
+        "items": [{"glass_no": "A-1", "product_config": "6mm白玻", "height_mm": 2000, "width_mm": 1000, "qty": 1,
+                   "area_m2": 2.0, "unit_price": 120, "amount": 240.0}],
+        "total_qty": 1, "total_area": 2.0, "total_amount": 240.0}
+VALUES = {"customer": "填出来的需方"}
 
 
-def test_the_panel_shows_the_draft_row_only_when_there_is_one() -> None:
+def test_the_inbox_panel_has_no_draft_row() -> None:
     from ui.widgets.inbox_panel import InboxPanel
 
     panel = InboxPanel()
     try:
-        panel.show_draft(None)
-        assert panel._draft_box.isHidden()                         # noqa: SLF001
-        panel.show_draft({"status": "running", "files": [], "why": "", "made_at": ""})
-        _app.processEvents()
-        assert not panel._draft_box.isHidden()                     # noqa: SLF001
-        assert _labels(panel, "inboxDraftState") == ["正在转"]
-        assert not _buttons(panel, "inboxDraftRedo")
-        panel.show_draft({"status": "ready", "made_at": "2026-10-21 14:30:05",
-                          "files": [{"name": "合同草稿_JX-A.xlsx", "path": "D:/x/合同草稿_JX-A.xlsx", "asks": []}]})
-        _app.processEvents()
-        assert _labels(panel, "inboxDraftState") == ["10-21 14:30 转好"]
-        assert _labels(panel, "inboxDraftName") == ["合同草稿_JX-A.xlsx"]
-        opened, saved, redo = [], [], []
-        panel.draft_open_requested.connect(opened.append)
-        panel.draft_save_requested.connect(saved.append)
-        panel.draft_redo_requested.connect(lambda: redo.append(1))
-        _buttons(panel, "inboxDraftOpen")[0].click()
-        _buttons(panel, "inboxDraftSave")[0].click()
-        _buttons(panel, "inboxDraftRedo")[0].click()
-        assert opened == saved == ["D:/x/合同草稿_JX-A.xlsx"] and redo == [1]
-        panel.show_draft({"status": "failed", "why": "取不回原件。", "files": [], "made_at": ""})
-        _app.processEvents()
-        assert _labels(panel, "inboxDraftState") == ["没转成：取不回原件。"]
-        assert not _buttons(panel, "inboxDraftSave")
+        assert not hasattr(panel, "show_draft")
+        assert panel.findChild(QWidget, "inboxDraftBox") is None
     finally:
         panel.deleteLater()
         _app.processEvents()
@@ -72,7 +54,7 @@ def test_the_panel_shows_the_draft_row_only_when_there_is_one() -> None:
 
 @pytest.fixture
 def page(monkeypatch, tmp_path):
-    """资源页 + 一单资料齐了的单（JX-A）；草稿那一路假模型、当场转完。"""
+    """资源页 + 一单（JX-A，文件夹里一份下单资料）；整理功能那一路假模型、当场填完。"""
     from activity import inbox_board
     from bll.ai import availability, file_tools
     from bll.formats import any_export
@@ -89,20 +71,27 @@ def page(monkeypatch, tmp_path):
     monkeypatch.setattr(inbox_board, "AUTO", False)
     monkeypatch.setattr(contract_drafts, "SYNC", True)
     monkeypatch.setattr(cd, "AUTO", True)
+    mode = {"auto": True}
+    monkeypatch.setattr(cd, "auto_fill", lambda: mode["auto"])
     src = tmp_path / "下单资料.xlsx"
     src.write_bytes(b"x")
-    calls = {"plan": 0}
+    calls = {"plan": 0, "layouts": [], "bubbles": False}
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(file_tools, "_fetch",
                         lambda c, ids, what="": (file_tools.Got([str(src)] * len(ids), ["资料"] * len(ids), []), ""))
 
     def plan(paths, *, layout_key, should_stop=None, **_k):
         calls["plan"] += 1
+        calls["layouts"].append(layout_key)
         return [_Plan(asks=[("customer_tel", "需方电话", "")])]
 
     def render(p, *, conn=None, out_path=None, filled=None):
-        calls["render"] = calls.get("render", 0) + 1
+        from bll.dwg.bubbles import companion_path
+
         Path(out_path).write_bytes(b"xlsx")
+        if calls["bubbles"]:
+            companion_path(out_path).write_bytes(b"%PDF-1.4")
+        p.final_data, p.final_values = dict(DATA), dict(VALUES)
         return str(out_path), "已出好"
 
     monkeypatch.setattr(any_export, "plan_docs_with_layout", plan)
@@ -112,15 +101,30 @@ def page(monkeypatch, tmp_path):
     p = OrdersActivity()
     p._exec_dialogs = False          # noqa: SLF001 - 离屏不 exec
     p._confirm_dialogs = False       # noqa: SLF001
-    p.oid, p.calls, p.db_path = oid, calls, db_path
-    level = {"value": "ok"}
-    monkeypatch.setattr(p._inbox, "chip", lambda o: ("齐了", level["value"], "") if int(o) == oid else ("", "", ""))  # noqa: SLF001
-    p.level = level
+    p.oid, p.calls, p.db_path, p.mode = oid, calls, db_path, mode
     yield p
     p.contract_drafts.shutdown()
     p.inbox_board.shutdown()
     p.deleteLater()
     _app.processEvents()
+
+
+def _open(page) -> None:
+    page.refresh()
+    page.enter_folder(page.oid)
+    _app.processEvents()
+    page._preview_build(force=True)        # noqa: SLF001 - conftest 关着 doc_preview.AUTO，这里点名拼一次
+    _app.processEvents()
+
+
+def _rows(page) -> list:
+    t = page._preview_view._table          # noqa: SLF001
+    return [" | ".join(t.item(r, c).text() if t.item(r, c) else "" for c in range(t.columnCount()))
+            for r in range(t.rowCount())]
+
+
+def _fill_button(page) -> QPushButton:
+    return page._preview_view.findChild(QPushButton, "docPreviewFill")   # noqa: SLF001
 
 
 def _file_rows(page) -> list:
@@ -133,101 +137,203 @@ def _file_rows(page) -> list:
         conn.close()
 
 
-def test_entering_a_ready_folder_drafts_it_once_and_shows_it(page) -> None:
-    page.refresh()
+def test_opening_a_folder_fills_the_contract_and_the_preview_shows_it(page) -> None:
+    _open(page)
+    assert page.calls["plan"] == 1 and page.calls["layouts"] == ["contract"]
+    pv = page._preview_view.preview()                                       # noqa: SLF001
+    assert pv is not None and pv.ok and pv.filled and pv.layout == "contract"
+    assert any("填出来的需方" in r for r in _rows(page)), _rows(page)
+    texts = [c.text for s in pv.sheets for c in s.cells.values()]
+    assert any("A-1" in t for t in texts)                                   # 逐片在「明细」那一张上
+    assert _fill_button(page).text() == "重新填写" and not _fill_button(page).isHidden()
+    assert [r["doc_kind"] for r in _file_rows(page)] == ["material_list"]   # 还没存：库里一行不多
+    # 同一批原件不再填：重进、重拼都不花第二次
+    page._preview_build(force=True)                                         # noqa: SLF001
     page.enter_folder(page.oid)
+    page._preview_build(force=True)                                         # noqa: SLF001
+    assert page.calls["plan"] == 1
+
+
+def test_switching_the_preview_to_an_order_fills_the_order(page) -> None:
+    _open(page)
+    page._on_preview_layout("order")                                        # noqa: SLF001
     _app.processEvents()
-    assert page.calls["plan"] == 1
-    assert _labels(page._inbox_panel, "inboxDraftName") == ["合同草稿_JX-A.xlsx"]   # noqa: SLF001
-    assert [r["doc_kind"] for r in _file_rows(page)] == ["material_list"]          # 还没存：库里一行不多
-    # 同一个状态只排一次：收件箱再说一遍这一单变了，不再转
-    page._on_inbox_changed(page.oid)                                               # noqa: SLF001
-    assert page.calls["plan"] == 1
+    assert page.calls["layouts"] == ["contract", "order"]
+    pv = page._preview_view.preview()                                       # noqa: SLF001
+    assert pv.layout == "order" and pv.filled
+    assert cd.read_meta(page.oid, "order")["files"][0]["name"].startswith("订单草稿_")
+    page._on_preview_layout("contract")                                     # noqa: SLF001 - 换回来：合同那一份还在，不再填
+    assert page.calls["plan"] == 2 and page._preview_view.preview().filled  # noqa: SLF001
 
 
-def test_save_into_the_order_registers_it_and_drops_the_draft(page, monkeypatch) -> None:
+def test_manual_mode_waits_for_the_fill_button(page) -> None:
+    page.mode["auto"] = False
+    _open(page)
+    assert page.calls["plan"] == 0
+    pv = page._preview_view.preview()                                       # noqa: SLF001
+    assert pv is not None and pv.ok and not pv.filled                      # 没填之前照库里的数拼
+    button = _fill_button(page)
+    assert button.text() == "填写" and not button.isHidden() and button.isEnabled()
+    button.click()
+    _app.processEvents()
+    assert page.calls["plan"] == 1 and page._preview_view.preview().filled  # noqa: SLF001
+    assert button.text() == "重新填写"
+    button.click()                                                          # 「重新填写」：不看指纹照填
+    _app.processEvents()
+    assert page.calls["plan"] == 2
+
+
+def test_a_failed_click_says_why_and_an_automatic_failure_does_not(page, monkeypatch) -> None:
+    from bll.ai import availability
+
+    monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (False, "连不上模型服务。"))
+    _open(page)
+    note = page._preview_view._note.text()                                  # noqa: SLF001
+    assert "连不上" not in note                                              # 自动那一路没成：不说（同 2026-10-15）
+    _fill_button(page).click()
+    _app.processEvents()
+    assert page._preview_view._note.text() == "没填出来：连不上模型服务。"   # noqa: SLF001
+
+
+def test_save_into_the_order_registers_the_filled_preview_and_its_bubbles(page, monkeypatch) -> None:
     from bll.store import blobs
 
     monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    path = page.contract_drafts.state(page.oid)["files"][0]["path"]
-    said = page._draft_save(path)                                                   # noqa: SLF001
-    rows = _file_rows(page)
-    saved = [r for r in rows if r["doc_kind"] == "converted"]
-    assert len(saved) == 1 and saved[0]["order_id"] == page.oid, (said, rows)
-    assert "加工承揽合同" in Path(saved[0]["src_path"]).name
-    assert "JX-A" in said and "名下" in said and "合同号" not in said, said
-    assert not Path(path).exists() and page.contract_drafts.state(page.oid) is None
-    assert page._inbox_panel._draft_box.isHidden()                                 # noqa: SLF001
-
-
-def test_save_carries_the_bubbles_pdf_along(page, monkeypatch) -> None:
-    """草稿旁边有编号对照图：存进本单时一起带过去、一起登记（converted），草稿那一份一起拿掉。"""
-    from bll.dwg.bubbles import companion_path
-    from bll.formats import any_export
-    from bll.store import blobs
-
-    def render(p, *, conn=None, out_path=None, filled=None):
-        Path(out_path).write_bytes(b"xlsx")
-        companion_path(out_path).write_bytes(b"%PDF-1.4")
-        return str(out_path), "已出好"
-
-    monkeypatch.setattr(any_export, "render_plan", render)
-    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    f = page.contract_drafts.state(page.oid)["files"][0]
-    said = page._draft_save(f["path"])                                              # noqa: SLF001
+    page.calls["bubbles"] = True
+    _open(page)
+    said = page._preview_save()                                             # noqa: SLF001
     saved = [r for r in _file_rows(page) if r["doc_kind"] == "converted"]
     names = sorted(Path(r["src_path"]).name for r in saved)
     assert len(saved) == 2 and any(n.endswith("_编号对照.pdf") for n in names), (said, names)
-    assert "编号对照图" in said
-    assert not Path(f["bubbles"]).exists()
+    assert all(r["order_id"] == page.oid for r in saved)
+    assert "编号对照图" in said and "还没上云" in said and "并上云" not in said, said
 
 
-def test_a_draft_edited_in_excel_is_saved_as_edited(page, monkeypatch) -> None:
-    """人在 Excel 页改过草稿再存进本单：照人改的那份原样存，不按模型那一份重新渲染（会盖掉人改的）。"""
-    import os
-    import time
-
-    from bll.store import blobs
-
-    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    path = page.contract_drafts.state(page.oid)["files"][0]["path"]
-    Path(path).write_bytes(b"edited by hand")
-    later = time.time() + 30
-    os.utime(path, (later, later))
-    renders = page.calls.get("render", 0)
-    page._draft_save(path)                                                         # noqa: SLF001
-    saved = [r for r in _file_rows(page) if r["doc_kind"] == "converted"]
-    assert len(saved) == 1 and Path(saved[0]["src_path"]).read_bytes() == b"edited by hand"
-    assert page.calls.get("render", 0) == renders
-
-
-def test_not_ready_orders_are_not_drafted_and_auto_off_skips_the_inbox_path(page, monkeypatch) -> None:
-    page.level["value"] = "alarm"
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    assert page.calls["plan"] == 0 and page.contract_drafts.state(page.oid) is None
-    page.level["value"] = "ok"
+def test_the_background_inbox_path_respects_auto_and_the_setting(page, monkeypatch) -> None:
+    board = page.contract_drafts
     monkeypatch.setattr(cd, "AUTO", False)
-    page._on_inbox_changed(page.oid)                                               # noqa: SLF001
-    assert page.calls["plan"] == 0
-    # 人点「重新转」照排
-    page._draft_redo()                                                             # noqa: SLF001
-    assert page.calls["plan"] == 1
-    assert _labels(page._inbox_panel, "inboxDraftName") == ["合同草稿_JX-A.xlsx"]   # noqa: SLF001
+    assert not board.consider(page.oid, "ok", tag=("a",))
+    monkeypatch.setattr(cd, "AUTO", True)
+    page.mode["auto"] = False
+    assert not board.consider(page.oid, "ok", tag=("b",))
+    page.mode["auto"] = True
+    assert not board.consider(page.oid, "alarm", tag=("c",))               # 没齐不排
+    assert board.consider(page.oid, "ok", tag=("d",)) and page.calls["layouts"] == ["contract"]
+    assert not board.consider(page.oid, "ok", tag=("d",))                  # 同一个状态只排一次
 
 
 def test_after_shutdown_nothing_more_is_queued(page) -> None:
     page.contract_drafts.shutdown()
-    page._on_inbox_changed(page.oid)                                               # noqa: SLF001
-    page.contract_drafts.redo(page.oid)
+    page._on_inbox_changed(page.oid)                                        # noqa: SLF001
+    assert not page.contract_drafts.want(page.oid, "contract", force=True)
     assert page.calls["plan"] == 0
+
+
+# ---------------------------------------------------------------- 加了新文件：停下来照新的重填（真线程）
+
+def _wait(pred, seconds: float = 10.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        _app.processEvents()
+        if pred():
+            return True
+        time.sleep(0.01)
+    return pred()
+
+
+def test_new_files_stop_the_running_fill_and_start_over(monkeypatch) -> None:
+    monkeypatch.setattr(contract_drafts, "SYNC", False)
+    monkeypatch.setattr(cd, "AUTO", True)
+    monkeypatch.setattr(cd, "auto_fill", lambda: True)
+    from bll.store import db as db_mod
+
+    class _Conn:
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(db_mod, "connect", lambda *a, **k: _Conn())
+    entered = threading.Event()
+    state = {"calls": 0, "live": 0, "most": 0, "stopped_first": False}
+    lock = threading.Lock()
+
+    def make(conn, oid, *, layout=None, should_stop=None, force=False, opened=False, **_k):
+        with lock:
+            state["calls"] += 1
+            state["live"] += 1
+            state["most"] = max(state["most"], state["live"])
+            n = state["calls"]
+        try:
+            if n == 1:
+                entered.set()
+                end = time.monotonic() + 10
+                while time.monotonic() < end and not should_stop():
+                    time.sleep(0.01)
+                state["stopped_first"] = bool(should_stop())
+                return cd.Made(order_id=int(oid))                         # 停下来了：这一件不算
+            return cd.Made(order_id=int(oid), status="ready", meta={"files": [], "made_at": "x"})
+        finally:
+            with lock:
+                state["live"] -= 1
+
+    monkeypatch.setattr(cd, "make", make)
+    board = contract_drafts.DraftBoard()
+    try:
+        assert board.want(7, "contract")
+        assert entered.wait(5)
+        assert board.state(7)["status"] == "running"
+        assert board.files_changed(7)
+        assert _wait(lambda: state["calls"] == 2 and board.state(7, layout="contract")["status"] == "ready")
+        assert state["stopped_first"] and state["most"] == 1                # 停透了才起第二条：不重叠
+        assert not board.files_changed(7)                                   # 没在填这一单：什么都不做
+    finally:
+        board.shutdown()
+        board.deleteLater()
+        _app.processEvents()
+
+
+def test_folders_left_before_their_turn_are_not_filled(monkeypatch) -> None:
+    """一路点过几个文件夹：还没轮到的那几件自动填扔掉，只留眼前这一件；人点过「填写」的照留。"""
+    monkeypatch.setattr(contract_drafts, "SYNC", False)
+    monkeypatch.setattr(cd, "AUTO", True)
+    monkeypatch.setattr(cd, "auto_fill", lambda: True)
+    from bll.store import db as db_mod
+
+    class _Conn:
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(db_mod, "connect", lambda *a, **k: _Conn())
+    entered = threading.Event()
+    done: list = []
+
+    def make(conn, oid, *, layout=None, should_stop=None, **_k):
+        if oid == 1 and not entered.is_set():
+            entered.set()
+            end = time.monotonic() + 10
+            while time.monotonic() < end and not should_stop():
+                time.sleep(0.01)
+        done.append((oid, layout))
+        return cd.Made(order_id=int(oid))
+
+    monkeypatch.setattr(cd, "make", make)
+    board = contract_drafts.DraftBoard()
+    try:
+        assert board.want(1, "contract") and entered.wait(5)
+        board.want(2, "contract")
+        board.want(3, "contract", force=True)                                # 人点过「填写」的
+        board.want(4, "contract")
+        board.want(4, "order")                                              # 同一单换了版式
+        assert [j.key for j in board._queue] == [(4, "order"), (3, "contract")]   # noqa: SLF001
+        board.files_changed(1)                                              # 让第一件停下，看后面怎么排
+        assert _wait(lambda: len(done) >= 4)
+        assert done == [(1, "contract"), (1, "contract"), (4, "order"), (3, "contract")], done
+    finally:
+        board.shutdown()
+        board.deleteLater()
+        _app.processEvents()

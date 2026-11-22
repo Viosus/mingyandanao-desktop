@@ -142,7 +142,8 @@ DATA_LABELS.update(_names(
     "ordersStats ordersHint ordersFilterNote ordersSelectionNote folderMeta summaryTitle summaryText "
     "logNote filesNote crumbTitle countBadge docPreviewNote",
     "资源页：统计、筛选条件、文件夹概况与记录（数据），ordersHint 是做完一下的结果；"
-    "docPreviewNote 是「文件」页签下面那张合同预览上「空着 N 格」或没拼成的原因（2026-11-04，数据与结果）"))
+    "docPreviewNote 是「文件」页签下面那张合同预览上「空着 N 格」或没拼成的原因（2026-11-04，数据与结果），"
+    "2026-11-21 起还有整理功能填着时「正在填写……」（中性进度）、人点了「填写」没填出来的原因（结果）"))
 DATA_LABELS.update(_names(
     "homeNote homeCurrentNote homeFilterNote homeCountBadge homeTodoTitle homeTodoDetail homeTodoMore "
     "homeTodoNote homeTodoEmpty",
@@ -266,8 +267,9 @@ DATA_LABELS.update(_names(
     "AI收件箱「检查项」窗（2026-10-14 收件检查项）：做完一下的结果（交成了 / 存不进去的原话，规则中心那一道说的）、"
     "编辑窗里存不进去的原因（同 store 写入口那一道）、手写进去的另几条条件（数据）"))
 DATA_LABELS.update(_names(
-    "inboxDraftState inboxDraftName",
-    "2026-10-21 收件齐了后台先转的合同草稿：几点转好的 / 正在转 / 没转成的原因（结果），草稿的文件名（数据）"))
+    "erpScanStatus fillModeHint",
+    "2026-11-21：扫描件录进 ERP 之前「核对明细」那一窗窗底下这一下的结果（还有几行没勾、哪一格不是数）；"
+    "设置页「合同预览」那一格存不下来的原因（结果）。审单详情里那一行合同草稿 2026-11-21 并进了合同预览"))
 DATA_LABELS["inboxSayReadout"] = (
     "AI收件箱页签「一句话写规则」那一行下面（2026-10-18）：程序从这一句里读到的那一句大白话、试跑结果、"
     "要问的话、存不进去的原因（数据与结果）；人点「存」才写库")

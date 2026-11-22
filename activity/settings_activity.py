@@ -1098,6 +1098,27 @@ class SettingsActivity(PageActivity):
         self._provision_hint.setWordWrap(True)
         grid.addWidget(self._provision_hint, 92, 0, 1, 2)
 
+        # 合同预览什么时候让整理功能填（2026-11-21 用户：「打开文件夹就填，但是设置里面可以调，调成手动点一下才填，
+        # 有些厂家对于成本控制有要求，有些没有」）：存 ui.yaml 的 `doc_preview.fill`（这台电脑），`contract_draft.fill_mode` 每次现读
+        from bll.formats.contract_draft import FILL_MODES
+
+        grid.addWidget(_label("合同预览"), 93, 0)
+        self._fill_box = QComboBox()
+        self._fill_box.setObjectName("settingsPreviewFill")
+        self._fill_box.setAccessibleName("合同预览")
+        for key, name in FILL_MODES:
+            self._fill_box.addItem(name, key)
+        self._fill_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._fill_box.installEventFilter(self._wheel_guard)
+        self._load_fill_mode()
+        self._fill_box.currentIndexChanged.connect(self._on_fill_mode)
+        grid.addWidget(self._fill_box, 93, 1)
+        self._fill_hint = QLabel("")
+        self._fill_hint.setObjectName("fillModeHint")
+        self._fill_hint.setProperty("class", "infoText")
+        self._fill_hint.setWordWrap(True)
+        grid.addWidget(self._fill_hint, 94, 0, 1, 2)
+
         # 本机缓存（2026-09-12「去本地化」）：云端是真值，本机这份只是取回来的副本，随时可清。
         # **只删 cache/blobs，绝不碰 archive/**——那是导入时留的本机备份，清掉就真没了。
         grid.addWidget(_label("本机缓存"), 95, 0)
@@ -1121,6 +1142,30 @@ class SettingsActivity(PageActivity):
         # 2026-10-14 用户「若依相关的都可以删了」（若依 2026-10-09 起弃用）：连同 `_do_sync_crm` 与
         # `bll/erp_link` 整个删了。库里已经镜像进来的客户、订单、跟进记录照常显示，一列都没动。
         return page
+
+    def _load_fill_mode(self) -> None:
+        """「合同预览」那一格照 ui.yaml 摆（摆的时候不存）。"""
+        from bll.formats.contract_draft import fill_mode
+
+        self._fill_box.blockSignals(True)
+        try:
+            _select_by_data(self._fill_box, fill_mode())
+        finally:
+            self._fill_box.blockSignals(False)
+
+    def _on_fill_mode(self) -> str:
+        """换了「合同预览」那一格：存进这台电脑的 ui.yaml，下一次进文件夹就照它（不用重启）。返回那一句结果。"""
+        from bll.config import update_ui_config
+
+        key = str(self._fill_box.currentData() or "")
+        try:
+            update_ui_config(doc_preview={"fill": key})
+        except OSError as exc:
+            said = f"合同预览的设置存不下来：{errtext.said(exc)}"
+        else:
+            said = ""
+        self._fill_hint.setText(said)
+        return said
 
     def _do_refresh_provision(self) -> str:
         """「刷新配置」：用凭证里留着的会话令牌重拉四份配置，**不再要账号密码**。
@@ -1261,6 +1306,7 @@ class SettingsActivity(PageActivity):
         # 「待上云」那半句与本机缓存那一行要连库、要翻目录：2026-10-04 起在后台数，回来再接上
         rows = llm_rows() + [("公司数据库", db_line()), ("云存储", oss_status)]
         values = _fill_grid(self._model_grid, rows, skip_after=89)
+        self._load_fill_mode()
         self._oss_status = oss_status
         self._oss_value = values[[k for k, _v in rows].index("云存储")]
         self._count_model_numbers()

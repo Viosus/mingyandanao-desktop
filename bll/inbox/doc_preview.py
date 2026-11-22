@@ -32,6 +32,19 @@
 - **没有看价权限的账号**：单价、金额、合计、定金全拿掉再渲染（`strip_prices`，看价闸门照旧守着带价文书，这一份里没有价钱），
   单价那一列不能填、不标红。
 
+2026-11-21 直接填（用户：「让 ai 审单的合同预览功能做到直接填写，也就是说直接调用整理功能自动出合同、订单等东西，默认只出
+合同，客户切换预览格式的时候就填订单。注意，此功能理想情况下是调用整理功能，共用 ai 规则，而非建立新功能」）
+--------------------------------------------------------------------------------------------------------
+- **底子换成整理功能填出来的那一份**：`build(..., filled=contract_draft.filled_base(单, 版式))`。那一份是
+  `bll/formats/contract_draft.make` 照整理页「转 Excel → 厂里的版式」那一条转出来、真印出去的数（规则、程序算价、写法整理、
+  落地前核对、跑两遍一样不少）；这里不另问模型、不另起一套。
+- 有底子时：库里的取数（料单逐片、合同价档）**不再拼进来**（两份数各说各的，同一格两个答案最糟）；表单预填、表单草稿只补
+  底子上空着的格（客户资料里的地址电话开户行这类原件上常没有）；收件箱有着落的项照旧只补空格；`_fill_derived` 不跑（整理功能
+  故意空着的金额——合同原件的钱加不平那种——不由预览补出来）。人填的字照旧压过一切，存在同一份 `form_drafts(doc-preview)`；
+  表体一行认谁按 `fill:<编号>#<第几个同编号>`（重填之后同一片还认得出来）。
+- 没有底子（还没填、设置成手动、模型用不上、没有看价权限）照原来零模型那一套拼。
+- 编号对照图（原文带图纸、程序数出了孔或门夹时那一份 PDF）跟着「存进本单」一起登记（`save_into_order(extra=)`）。
+
 纯 bll、零 Qt；连接由调用方开、调用方关。
 """
 
@@ -101,6 +114,17 @@ SAVE_FAILED = "没存上：{why}"
 NOTHING_TO_SAVE = "眼前没有能存的预览。"
 SAVE_STARTED = "已开始把这一份预览存进本单。"
 BLANKS_SHAPE = "空着 {n} 格"
+#: 让整理功能填这一种版式的那颗键（2026-11-21）：还没填过叫「填写」，填过了叫「重新填写」
+FILL_LABEL = "填写"
+REFILL_LABEL = "重新填写"
+FILLING_SHAPE = "正在填写{title}……"
+FILL_FAILED = "没填出来：{why}。"
+
+
+def filling_said(title: str = "") -> str:
+    """填着的时候那一格写什么（中性的进度，不说谁在干）。"""
+    title = str(title or "").strip()
+    return FILLING_SHAPE.format(title=f"「{title}」" if title else "")
 
 
 def blanks_said(n: int) -> str:
@@ -403,23 +427,66 @@ def strip_prices(data: dict, values: dict) -> None:
         values.pop(key, None)
 
 
-def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None = None,
-            priced: bool = True) -> tuple[dict, dict, dict]:
-    """拼好交给渲染器的 (取数结果, 表单值, 人填的模板键)。库里没有这一单抛 ValueError（中文）。"""
-    from bll.exports_order import collect_order_sheet
+def _filled_refs(items: list) -> None:
+    """整理功能填出来的表体：一行认谁按编号（同编号的按第几个），重填之后人填过的那一格还落在同一片上。"""
+    seen: dict = {}
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            continue
+        no = str(it.get("glass_no") or "").strip()
+        if not no:
+            it["_ref"] = f"fill:#{i}"
+            continue
+        n = seen.get(no, 0)
+        seen[no] = n + 1
+        it["_ref"] = f"fill:{no}#{n}"
 
-    data, _missing = collect_order_sheet(conn, int(order_id))
-    values = _form_values(conn, int(order_id), layout)
-    if not data.get("items") and not data.get("contract_items") and inbox is not None:
-        data["items"] = _inbox_items(inbox)
-        if data["items"]:
-            _retotal(data)
-    for i, it in enumerate(data.get("items") or []):
-        if not it.get("_ref"):
-            it["_ref"] = f"line:{it['line_id']}" if it.get("line_id") is not None else f"row:{i}"
+
+def _from_filled(conn, order_id: int, layout: str, filled: dict) -> tuple[dict, dict]:
+    """底子是整理功能填出来的那一份（`contract_draft.filled_base`）：拷一份，表单预填与草稿只补空着的格。
+    库里没有这一单抛 ValueError（同库里取数那一路的说法）。"""
+    import copy
+
+    row = conn.execute("SELECT id FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError("库里没有这一单。")
+    data = copy.deepcopy(dict(filled.get("data") or {}))
+    values = copy.deepcopy(dict(filled.get("values") or {}))
+    data["items"] = [dict(it) for it in data.get("items") or [] if isinstance(it, dict)]
+    _filled_refs(data["items"])
+    try:
+        library = _form_values(conn, int(order_id), layout)
+    except Exception as exc:  # noqa: BLE001 - 表单预填拼不出就只用底子
+        _log(f"表单预填拼不出 {order_id}: {exc!r}")
+        library = {}
+    for key, value in library.items():
+        if str(value or "").strip() and not str(values.get(key) or "").strip():
+            values[key] = value
+    return data, values
+
+
+def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None = None,
+            priced: bool = True, filled: dict | None = None) -> tuple[dict, dict, dict]:
+    """拼好交给渲染器的 (取数结果, 表单值, 人填的模板键)。库里没有这一单抛 ValueError（中文）。
+    `filled`：整理功能填出来的那一份（2026-11-21，见文件头「直接填」）；不给就照库里的数零模型拼。"""
+    if filled:
+        data, values = _from_filled(conn, int(order_id), layout, filled)
+    else:
+        from bll.exports_order import collect_order_sheet
+
+        data, _missing = collect_order_sheet(conn, int(order_id))
+        values = _form_values(conn, int(order_id), layout)
+        if not data.get("items") and not data.get("contract_items") and inbox is not None:
+            data["items"] = _inbox_items(inbox)
+            if data["items"]:
+                _retotal(data)
+        for i, it in enumerate(data.get("items") or []):
+            if not it.get("_ref"):
+                it["_ref"] = f"line:{it['line_id']}" if it.get("line_id") is not None else f"row:{i}"
     for i, it in enumerate(data.get("contract_items") or []):
         it["_ref"] = f"tier:{i}"
-    _fill_derived(data)
+    if not filled:
+        _fill_derived(data)
     _inbox_values(inbox, values, data, layout)
     edits = _norm_edits(edits) if edits is not None else _empty_edits()
     if not priced:
@@ -482,6 +549,10 @@ class Preview:
     sheets: list = field(default_factory=list)
     path: str = ""
     priced: bool = True
+    #: 底子是整理功能填出来的那一份（2026-11-21）：那一份草稿、旁边的编号对照图、几点填的
+    filled: bool = False
+    bubbles: str = ""
+    made_at: str = ""
 
     @property
     def blanks(self) -> int:
@@ -515,9 +586,10 @@ def _renderer(layout: str):
 
 
 def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, priced: bool | None = None,
-          edits: dict | None = None) -> Preview:
+          edits: dict | None = None, filled: dict | None = None) -> Preview:
     """拼一张预览。`inbox` = 这一单的收件结论（界面线程上算好交过来的那一份；没有就不补收件箱的项）；
-    `priced` 不给就照这个账号能不能看价；`edits` 不给就从库里读。读坏了 / 渲不出照实说原因，不抛。"""
+    `priced` 不给就照这个账号能不能看价；`edits` 不给就从库里读。读坏了 / 渲不出照实说原因，不抛。
+    `filled` = 整理功能填出来的那一份（`contract_draft.filled_base`，2026-11-21）；没有看价权限时不用它（那一份带着价钱）。"""
     from bll import errtext
     from bll.exports_contract import price_free
     from bll.exports_piece_sheet import preview_marks
@@ -534,7 +606,9 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
     try:
         if edits is None:
             edits = load_edits(conn, oid)
-        data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced)
+        if not priced:
+            filled = None
+        data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced, filled=filled)
     except ValueError as exc:
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
     out_dir = preview_dir(oid)
@@ -565,7 +639,9 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
     except Exception as exc:  # noqa: BLE001 - 读不回来照实说
         _log(f"读不回预览：{exc!r}")
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
-    return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced)
+    return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced,
+                   filled=bool(filled), bubbles=str((filled or {}).get("bubbles") or ""),
+                   made_at=str((filled or {}).get("made_at") or ""))
 
 
 def _marks_by_sheet(marks) -> dict:
@@ -860,10 +936,12 @@ def _eval_one(expr: str, value_of, depth: int):
 
 # ================================================================ 存进本单
 
-def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layout: str = "") -> tuple[bool, str]:
+def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layout: str = "",
+                    extra: str = "") -> tuple[bool, str]:
     """把现在这一份预览存成这一单的一份文件（落导出目录、登记 `converted`、上云；同收件箱合同草稿「存进本单」）。
     回 (成没成, 那一句结果)。`layout` 给了、「AI 规矩」里有管这一种单据的「文件起名」规则（2026-11-14，`bll/naming.py`）
-    就照它起名（客户、项目、订单号取这一单的）；没有照原来的名字（`name` + 时间）。"""
+    就照它起名（客户、项目、订单号取这一单的）；没有照原来的名字（`name` + 时间）。
+    `extra`：整理功能填的那一份旁边的编号对照图（2026-11-21），跟着拷过去、一起登记。"""
     import shutil
 
     from bll import clock, naming
@@ -893,7 +971,22 @@ def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layo
     if fid is None:
         return False, SAVE_FAILED.format(why="登记这份文件时出错了。")
     where = "并上云" if _in_cloud(conn, dest) else "（还没上云）"
-    return True, f"已存进本单{where}：{dest.name}。"
+    said = f"已存进本单{where}：{dest.name}。"
+    pic = Path(str(extra or ""))
+    if extra and pic.is_file():
+        try:
+            from bll.dwg.bubbles import companion_path
+
+            target = companion_path(dest)
+            shutil.copyfile(pic, target)
+            if stores.register_export(conn, target, order_id=int(order_id), doc_kind="converted") is None:
+                said += "编号对照图没存进去：登记时出错了。"
+            else:
+                said += f"编号对照图：{target.name}。"
+        except Exception as exc:  # noqa: BLE001 - 对照图没跟上不拖黄单据那一句
+            _log(f"编号对照图没跟着存 {pic}: {exc!r}")
+            said += "编号对照图没存进去。"
+    return True, said
 
 
 def _in_cloud(conn, path) -> bool:
@@ -927,4 +1020,5 @@ def drop_cache(order_id: int) -> None:
 
 __all__ = ["FORM_KEY", "LAYOUTS", "DEFAULT_LAYOUT", "DELIVERY_MODES", "Cell", "Sheet", "Preview", "layout_titles",
            "norm_layout", "load_edits", "save_edit", "collect", "build", "read_sheets", "eval_formulas",
-           "strip_prices", "save_into_order", "drop_cache", "preview_dir", "SAVE_LABEL", "blanks_said", "AUTO"]
+           "strip_prices", "save_into_order", "drop_cache", "preview_dir", "SAVE_LABEL", "blanks_said", "AUTO",
+           "FILL_LABEL", "REFILL_LABEL", "FILL_FAILED", "filling_said"]

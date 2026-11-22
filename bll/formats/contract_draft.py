@@ -24,6 +24,18 @@
   或已制合同）就不转；模型用不上就不转、不说话。参数在 `formats.yaml` 的 `contract_draft` 段，代码层 `DEFAULTS` 同值
   （升级机器读不到新增配置段那个坑）。**不放进 inbox.yaml**：那一份整份进收件箱指纹，加一段就让每台机器列着的单整批重算。
 - 草稿只在这台机器上（不进公司库）：两台机器都开着时同一单可能各转一次。
+
+2026-11-21 合同预览直接填（用户：「让 ai 审单的合同预览功能做到直接填写，也就是说直接调用整理功能自动出合同、订单等东西，
+默认只出合同，客户切换预览格式的时候就填订单。注意，此功能理想情况下是调用整理功能，共用 ai 规则，而非建立新功能」）
+--------------------------------------------------------------------------------------------------------
+- **同一个 `make`、同一条转法**，多了 `layout`（合同 / 不附明细的合同 / 订单 / 两种对账单，同预览那几种）与 `opened`
+  （人打开了这一单的文件夹、或在预览上点了「填写」：不看「最近几天」、不看「人在这些原件之后自己转过」——那两条是给后台
+  自己挑单子省钱用的，人打开的那一单就是要看）。合同那一种照旧落在原来那个目录（老草稿、网页版手机桥接认得），别的版式
+  落在它下面一层 `<版式>/`。
+- **真印出去的那一份数也存下来**（`<草稿>.filled.json`：`render_plan` 挂回 plan 的 `final_data` / `final_values`），
+  预览（`bll/inbox/doc_preview.build(filled=…)`）拿它当底子拼——空着的格子标红、人填的字压在上面，同一份规则与闸门出的数。
+- 什么时候填由设置定（`fill_mode`，ui.yaml 的 `doc_preview.fill`：auto = 打开文件夹就填、后台收件齐了也填；manual = 只在
+  人点「填写」时填）。2026-11-21 用户：「设置里面可以调，调成手动点一下才填，有些厂家对于成本控制有要求，有些没有」。
 """
 
 from __future__ import annotations
@@ -42,6 +54,18 @@ LOGIC_VERSION = 1
 
 #: 代码层缺省（formats.yaml 的 contract_draft 段读不到时照这份）
 DEFAULTS = {"enabled": True, "layout": "contract", "recent_days": 14, "retry_hours": 6}
+
+#: 预览能填的几种版式（= `bll/inbox/doc_preview.LAYOUTS`；用例钉着两份相等）
+FILL_LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
+#: 草稿文件名打头那几个字（照版式）
+_DRAFT_NAMES = {"contract": "合同草稿", "contract_flat": "合同草稿", "order": "订单草稿", "statement": "对账单草稿",
+                "statement_plain": "对账单草稿"}
+#: 什么时候填（ui.yaml 的 `doc_preview.fill`）：auto = 打开文件夹就填；manual = 点「填写」才填
+FILL_AUTO = "auto"
+FILL_MANUAL = "manual"
+FILL_DEFAULT = FILL_AUTO
+#: 设置页那一格的两项（名字；铁律 12 不带「点…」这种下一步）
+FILL_MODES = ((FILL_AUTO, "自动填写"), (FILL_MANUAL, "手动填写"))
 
 #: 测试与自检关掉（同 `activity/inbox_board.AUTO`）：关着时界面那一层不排、不起线程
 AUTO = True
@@ -91,19 +115,44 @@ def ready(level: str) -> bool:
     return str(level or "") in READY_LEVELS
 
 
+def fill_mode() -> str:
+    """合同预览什么时候填（每次现读 ui.yaml，铁律 4）：`FILL_AUTO` / `FILL_MANUAL`。认不出、读不出照缺省（打开文件夹就填）。"""
+    try:
+        from bll.config import load_ui_config
+
+        got = ((load_ui_config() or {}).get("doc_preview") or {}).get("fill")
+    except Exception:  # noqa: BLE001 - 读不出配置照缺省
+        got = None
+    got = str(got or "").strip().lower()
+    return got if got in (FILL_AUTO, FILL_MANUAL) else FILL_DEFAULT
+
+
+def auto_fill() -> bool:
+    """打开文件夹 / 收件齐了要不要自己填（设置里调成「点『填写』才填」的厂家不填）。"""
+    return fill_mode() == FILL_AUTO
+
+
+def norm_layout(layout) -> str:
+    key = str(layout or "").strip()
+    return key if key in FILL_LAYOUTS else "contract"
+
+
 # ---------------------------------------------------------------- 落在哪、说明
 
-def draft_dir(order_id: int) -> Path:
+def draft_dir(order_id: int, layout: str | None = None) -> Path:
+    """合同（缺省）落在原来那个目录；别的版式落在它下面一层 `<版式>/`（2026-11-21 预览直接填）。"""
     from bll.config import data_path
     from bll.store.db_identity import db_key
 
     key = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(db_key() or "local"))[:80] or "local"
-    return Path(data_path("cache", "contract_drafts", key, str(int(order_id))))
+    base = Path(data_path("cache", "contract_drafts", key, str(int(order_id))))
+    lay = norm_layout(layout) if layout else "contract"
+    return base if lay == "contract" else base / lay
 
 
-def read_meta(order_id: int) -> dict | None:
+def read_meta(order_id: int, layout: str | None = None) -> dict | None:
     """这一单现有草稿的说明（只读本机一个小文件）。没有、坏了、草稿文件已经不在了都回 None。"""
-    path = draft_dir(order_id) / _META
+    path = draft_dir(order_id, layout) / _META
     try:
         meta = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -117,19 +166,21 @@ def read_meta(order_id: int) -> dict | None:
     return meta
 
 
-def _write_meta(order_id: int, meta: dict) -> None:
-    d = draft_dir(order_id)
+def _write_meta(order_id: int, meta: dict, layout: str | None = None) -> None:
+    d = draft_dir(order_id, layout or meta.get("layout"))
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (_META + ".tmp")
     tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, d / _META)
 
 
-def forget(order_id: int) -> None:
-    """草稿存进本单之后（或人不要了）：草稿与说明一起删掉。删不掉只进日志。"""
-    d = draft_dir(order_id)
+def forget(order_id: int, layout: str | None = None) -> None:
+    """草稿存进本单之后（或人不要了）：草稿与说明一起删掉（别的版式那几层目录不动）。删不掉只进日志。"""
+    d = draft_dir(order_id, layout)
     try:
         for p in d.iterdir():
+            if p.is_dir():
+                continue
             try:
                 p.unlink()
             except OSError as exc:
@@ -217,10 +268,12 @@ def _file_tag(no: str) -> str:
 
 
 def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, force: bool = False,
-         now: datetime | None = None) -> Made:
+         now: datetime | None = None, layout: str | None = None, opened: bool = False) -> Made:
     """给这一单出（或认回）草稿。永不抛：出错一律 `failed` + 中文原因（细节进日志）。
 
-    `force=True`（人点「重新转」）：不看指纹、不看最近几天、不看人转过没有，照现在的原件重转。"""
+    `force=True`（人点「重新转」「重新填」）：不看指纹、不看最近几天、不看人转过没有，照现在的原件重转。
+    `layout`：出哪种版式（缺省照配置，合同）。`opened=True`（人打开了这一单的文件夹、或点了「填写」，2026-11-21）：
+    不看最近几天、不看人自己转过没有；指纹没变照旧不再花钱、没转成的冷却期照旧。"""
     out = Made(order_id=int(order_id))
     conf = settings(cfg)
     if not conf["enabled"] and not force:
@@ -233,9 +286,9 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         return out
     if not rows:
         return out
-    layout = conf["layout"]
+    layout = norm_layout(layout or conf["layout"])
     fp = fingerprint(rows, layout)
-    old = read_meta(order_id)
+    old = read_meta(order_id, layout)
     when = now or _now()
     if not force:
         if (old is not None and old.get("fp") == fp
@@ -248,10 +301,10 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
             # 人在 Excel 页改过这份草稿：后台不覆盖（复核实跑过：原先补一份原件就把人改的整份盖掉）。
             # 原件变了，界面上标「原件变了」（`is_stale`）；要按新原件再转由人点「重新转」
             return _reuse(out, old)
-        if not recent_enough(rows, conf["recent_days"], now):
+        if not opened and not recent_enough(rows, conf["recent_days"], now):
             return out
         try:
-            if made_by_hand_after(conn, order_id, rows):
+            if not opened and made_by_hand_after(conn, order_id, rows):
                 return out
         except Exception as exc:  # noqa: BLE001
             _log(f"查转格式产物出错 {order_id}: {exc!r}")
@@ -262,14 +315,14 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     try:
         require_price_permission()
     except PermissionError as exc:
-        if force:
+        if force or opened:
             out.status, out.why = "failed", str(exc)
         return out
     from bll.ai.availability import llm_available
 
     ok, why = llm_available()
     if not ok:
-        if force:
+        if force or opened:
             out.status, out.why = "failed", why
         return out
     if callable(should_stop) and should_stop():
@@ -292,14 +345,15 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         return _remember_failed(out, fp, layout, old, when, conf, transient=True)
     if callable(should_stop) and should_stop():
         return Made(order_id=int(order_id))
-    d = draft_dir(order_id)
+    d = draft_dir(order_id, layout)
     d.mkdir(parents=True, exist_ok=True)
     no = _file_tag(order_no)
     files, notes, landed = [], [], []
     good = [p for p in plans if getattr(p, "ok", False)]
+    head = _DRAFT_NAMES.get(layout, "合同草稿")
     for i, plan in enumerate(good, 1):
         tag = f"_{getattr(plan, 'outsource_no', '') or i}" if len(good) > 1 else ""
-        name = f"合同草稿_{no}{tag}.xlsx"
+        name = f"{head}_{no}{tag}.xlsx"
         filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
         tmp = d / (name + ".part.xlsx")
         try:
@@ -316,16 +370,19 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         bubbles = _move_companion(path, final)
         asks = [label for key, label, value in getattr(plan, "asks", [])
                 if not str(filled.get(key) or value or "").strip()]
+        # 真印出去的那一份数（`render_plan` 挂回 plan 的）：预览拿它当底子拼（2026-11-21）。写不下不拦草稿
+        kept = _write_filled(final, plan)
         files.append({"name": name, "path": str(final), "asks": asks, "mtime": _mtime(final),
-                      "bubbles": bubbles})
+                      "bubbles": bubbles, "filled": kept, "outsource_no": str(getattr(plan, "outsource_no", "") or "")})
         landed.append(plan)         # 与 files 一一对应（复核：原先交的是全部 ok 的 plan，有一份没落成就配错）
     if not files:
         reason = next((str(getattr(p, "note", "") or "") for p in plans if str(getattr(p, "note", "") or "")), "")
         out.status, out.why = "failed", reason or (notes[0] if notes else "没填出这份合同。")
         return _remember_failed(out, fp, layout, old, when, conf)
     # 旧草稿里这一轮没再出的那几份删掉（委外单少了一张之类）
-    keep = {f["name"] for f in files} | {Path(f["bubbles"]).name for f in files if f.get("bubbles")}
-    for p in list(d.glob("合同草稿_*.xlsx")) + list(d.glob("合同草稿_*.pdf")):
+    keep = ({f["name"] for f in files} | {Path(f["bubbles"]).name for f in files if f.get("bubbles")}
+            | {Path(f["filled"]).name for f in files if f.get("filled")})
+    for p in list(d.glob(f"{head}_*.xlsx")) + list(d.glob(f"{head}_*.pdf")) + list(d.glob(f"{head}_*.filled.json")):
         if p.name not in keep:
             try:
                 p.unlink()
@@ -334,11 +391,82 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     meta = {"fp": fp, "layout": layout, "status": "ready", "made_at": clock.now_str(), "files": files,
             "sources": [int(r["id"]) for r in rows]}
     try:
-        _write_meta(order_id, meta)
+        _write_meta(order_id, meta, layout)
     except OSError as exc:
         _log(f"写不下说明 {order_id}: {exc!r}")
     out.status, out.meta, out.plans = "ready", meta, landed
     return out
+
+
+# ---------------------------------------------------------------- 填出来的那一份数（给预览，2026-11-21）
+
+def _jsonable(value, depth: int = 0):
+    """`final_data` / `final_values` 里的东西换成 JSON 认得的（Decimal → 数、元组 / 集合 → 列表，别的认不出的换成字）。"""
+    from decimal import Decimal
+
+    if depth > 12:
+        return None
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
+    if isinstance(value, Decimal):
+        try:
+            return float(value)
+        except (ValueError, OverflowError):
+            return None
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, depth + 1) for v in value]
+    if isinstance(value, Path):
+        return str(value)
+    return str(value)
+
+
+def filled_path(draft_path) -> Path:
+    """一份草稿旁边那份「真印出去的数」的路径。"""
+    p = Path(str(draft_path))
+    return p.with_name(p.stem + ".filled.json")
+
+
+def _write_filled(final: Path, plan) -> str:
+    data = getattr(plan, "final_data", None)
+    values = getattr(plan, "final_values", None)
+    if not isinstance(data, dict) or not isinstance(values, dict):
+        return ""
+    target = filled_path(final)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({"data": _jsonable(data), "values": _jsonable(values)}, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, target)
+    except (OSError, TypeError, ValueError) as exc:
+        _log(f"写不下填出来的数 {final}: {exc!r}")
+        return ""
+    return str(target)
+
+
+def filled_base(order_id: int, layout: str | None = None) -> dict | None:
+    """预览要的底子：这一单这一种版式最近一次填出来的那一份数。没有回 None。
+    回 {"data", "values", "path"（那份草稿）, "bubbles", "sources", "made_at", "count"（几份委外单）}。只读本机文件，不连库。"""
+    meta = read_meta(order_id, layout)
+    if not meta:
+        return None
+    files = [f for f in meta.get("files") or [] if f.get("filled") and Path(str(f.get("filled"))).is_file()]
+    if not files:
+        return None
+    first = files[0]
+    try:
+        got = json.loads(Path(str(first["filled"])).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _log(f"读不出填出来的数 {first.get('filled')}: {exc!r}")
+        return None
+    if not isinstance(got, dict) or not isinstance(got.get("data"), dict) or not isinstance(got.get("values"), dict):
+        return None
+    return {"data": got["data"], "values": got["values"], "path": str(first.get("path") or ""),
+            "bubbles": str(first.get("bubbles") or ""), "sources": list(meta.get("sources") or []),
+            "made_at": str(meta.get("made_at") or ""), "count": len(files)}
 
 
 def _now() -> datetime:
@@ -451,7 +579,7 @@ def _remember_failed(out: Made, fp: str, layout: str, old: dict | None, now: dat
         meta = {"fp": fp, "layout": layout, "status": "failed", "why": out.why, "made_at": clock.now_str(),
                 "files": [], "retry_at": retry_at}
     try:
-        _write_meta(out.order_id, meta)
+        _write_meta(out.order_id, meta, layout)
     except OSError as exc:
         _log(f"写不下说明 {out.order_id}: {exc!r}")
     out.meta = meta

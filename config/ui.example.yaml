@@ -164,3 +164,9 @@ todos:
 # 键是那一块的名字（orders.preview 资源页「文件」页签下面的合同预览），值 true = 收着。没记过的照缺省（都是展开）。
 # knowledge.bench（知识库编辑小窗里的改法对比）2026-11-19 起那一块不摆了，老文件里留着这一格不碍事
 folds: {}
+
+# 合同预览什么时候让整理功能填（2026-11-21，bll/formats/contract_draft.py 的 fill_mode；设置页「模型」那一组「合同预览」那一格写这里）：
+# auto = 打开文件夹就填合同、换成订单才填订单、收件齐了后台也填；manual = 只在人点预览上的「填写」时填（在意成本的厂家选这个）。
+# **代码里有同一份缺省**（contract_draft.FILL_DEFAULT，测试拿两份比着钉住）：升级上来的机器那份 ui.yaml 读不到这一段，照代码缺省（auto）
+doc_preview:
+  fill: auto

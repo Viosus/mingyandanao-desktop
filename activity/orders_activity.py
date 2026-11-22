@@ -503,10 +503,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._inbox.set_enabled(self._feat.ok("orders.inbox"))      # 这个岗位用不了收件箱：不起线程、不摆状态片
         #: 刚在这一页导过资料的那几单（2026-11-08 agent 层）：收件箱对它们核出结论那一下拼提议，拼过就拿掉
         self._agent_watch: set[int] = set()
-        #: 合同草稿（2026-10-21，`activity/contract_drafts`）：收件齐了后台先转一份加工承揽合同，摆在「AI收件箱」页签上，
-        #: 人点「存进本单」才登记。建窗口时不跑、不碰库
+        #: 整理功能在后台填单据（2026-10-21 合同草稿；2026-11-21 起就是合同预览的底子，`activity/contract_drafts`）：
+        #: 打开文件夹 / 换预览版式 / 收件齐了 / 人点「填写」时排。建窗口时不跑、不碰库
         self._drafts = DraftBoard(self)
         self._drafts.changed.connect(self._on_draft_changed)
+        #: 订单 id → 上一次看到的这一单原件编号（变了 = 加了新文件 / 拿掉了一份：停下在填的那一件、照新的重填）
+        self._fill_seen: dict = {}
+        #: 已经替哪几件 (订单, 版式, 原件) 自动排过（没填成也不再自己排，免得一拼一排来回打转；人点「填写」不受限）
+        self._fill_tried: set = set()
+        #: 人点了「填写 / 重新填写」的那一件 (订单, 版式)：它没填成时预览上照实说原因（自动那一路没成不说，同 2026-10-15）
+        self._fill_asked = None
+        self._fill_checking = False           # 正在排那一件（`_fill_check`）：那一下来的 `changed` 不当场再拼
         #: 合同预览（2026-11-04，`bll/inbox/doc_preview` + `ui/widgets/doc_preview_view`）：「文件」页签文件下面那一张。
         #: 进文件夹、收件结论变了、换版式、人填了一格都在后台重拼（`_preview_build`）；建窗口时不拼、不碰库
         from bll.inbox import doc_preview as _dp
@@ -1576,10 +1583,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.say_confirmed.connect(self._inbox_say_commit)
         # 直接勾（2026-10-21）：「是」那扇小窗里填的几项一次记下
         panel.answers_requested.connect(self._inbox_fill_many)
-        # 合同草稿（2026-10-21）：打开 / 存进本单 / 重新转
-        panel.draft_open_requested.connect(self._draft_open)
-        panel.draft_save_requested.connect(self._draft_save)
-        panel.draft_redo_requested.connect(self._draft_redo)
+        # 合同草稿那一行 2026-11-21 并进了「文件」页签下面的合同预览（用户：「并进预览、删掉那一行」）
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.status_changed.connect(self._on_order_status_changed)
@@ -1688,6 +1692,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_view.layout_changed.connect(self._on_preview_layout)
         self._preview_view.edited.connect(self._on_preview_edited)
         self._preview_view.save_requested.connect(self._preview_save)
+        self._preview_view.fill_requested.connect(self._preview_fill)
         # 右键：复制这一格 / 整行、全选、问 AI（同全仓每一张表；预览上的格子不属于哪一份文件，没有「打开所属文件」）
         self._preview_menu = install_row_menu(
             self._preview_view.table(), kind="doc_preview", label="合同预览",
@@ -3849,7 +3854,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.auth import limits
 
         panel.set_rules_enabled(self._inbox_rules_on(), visible=limits.can_view_rules())
-        panel.show_draft(self._draft_state(oid))
 
     @staticmethod
     def _inbox_rules_on() -> bool:
@@ -3957,8 +3961,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     # ================================================================ 合同预览（2026-11-04）
     #
     # 「文件」页签文件下面那一张：照这一单已有的信息拼一张单据（缺省加工承揽合同），空着、人能填的格子标红，双击就能填。
-    # 拼与存都在后台（`bll/inbox/doc_preview`，零模型）：进文件夹、收件结论变了、换版式、人填了一格都重拼一次；
+    # 拼与存都在后台（`bll/inbox/doc_preview`）：进文件夹、收件结论变了、换版式、人填了一格都重拼一次；
     # 人填的字存公司库 `form_drafts(doc-preview)`，几种版式共用。
+    # 2026-11-21 直接填：底子是整理功能填出来的那一份（`contract_draft.filled_base`，同整理页那一条转法与 AI 规则）——
+    # 打开文件夹就填合同，换成订单（或对账单）才填那一种；设置成「点『填写』才填」时等人点。还没填出来照库里的数拼。
 
     def _preview_allowed(self) -> bool:
         return isinstance(self._folder_key, int) and self._feat.ok("orders.preview")
@@ -3983,7 +3989,61 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _preview_key(self, oid: int) -> tuple:
         res = self._inbox.result(oid) if self._inbox.enabled else None
         files = tuple(sorted(_as_id(f.get("id")) or 0 for f in self._files)) if self._files_scope == oid else ()
-        return (oid, self._preview_layout, str(getattr(res, "fingerprint", "") or ""), files)
+        st = self._drafts.state(oid, layout=self._preview_layout) or {}
+        fill = (str(st.get("status") or ""), str(st.get("made_at") or ""))
+        return (oid, self._preview_layout, str(getattr(res, "fingerprint", "") or ""), files, fill)
+
+    def _originals_of(self, oid: int):
+        """这一单文件夹里此刻的原件编号（整理功能拿去填的那几份：客户资料，不含本系统的产物、已制合同、客户资料表）。
+        页面手上那份文件列表不是这一单的（还没读回来 / 没读成）回 None。不连库。"""
+        if self._files_scope != oid or self._files_why:
+            return None
+        from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS  # noqa: PLC2701 - 判据只此一份
+
+        skip = set(_NOT_CUSTOMER_DOC_KINDS) | {"customer_list"}
+        ids = [_as_id(f.get("id")) for f in self._files if str(f.get("doc_kind") or "") not in skip]
+        return tuple(sorted(i for i in ids if i is not None))
+
+    def _fill_check(self, oid: int, layout: str, priced: bool) -> None:
+        """这一单这一种版式要不要让整理功能（再）填一份：原件变了先停下在填的那一件；还没填过、或填的时候的原件和现在不一样，
+        而且设置成「打开文件夹就填」，就排一件（同一批原件只自动排一次）。没有看价权限不填（填出来的单据带价钱）。"""
+        ids = self._originals_of(oid)
+        if ids is None:
+            return
+        before = self._fill_seen.get(oid)
+        self._fill_seen[oid] = ids
+        if before is not None and before != ids:
+            self._drafts.files_changed(oid)
+        if not priced or not ids or self._feat.off("orders.preview"):
+            return
+        st = self._drafts.state(oid, current_ids=list(ids), layout=layout) or {}
+        if st.get("status") in ("queued", "running"):
+            return
+        if st.get("status") == "ready" and not st.get("stale"):
+            return
+        mark = (oid, layout, ids)
+        if mark in self._fill_tried:
+            return
+        if self._drafts.want(oid, layout):
+            self._fill_tried.add(mark)
+
+    def _sync_fill_button(self, oid: int, layout: str, pv, priced: bool) -> None:
+        """预览上那颗「填写 / 重新填写」与转圈、那一格数据（填着时「正在填……」，人点了没填成时那一句原因）。"""
+        from bll.formats import contract_draft as cd
+        from bll.inbox import doc_preview
+
+        st = self._drafts.state(oid, layout=layout) or {}
+        status = str(st.get("status") or "")
+        filling = status in ("queued", "running")
+        has = bool(getattr(pv, "filled", False))
+        usable = bool(priced) and self._feat.ok("orders.preview")
+        self._preview_view.set_fill(doc_preview.REFILL_LABEL if has else doc_preview.FILL_LABEL,
+                                    visible=usable, enabled=not filling)
+        self._preview_view.set_filling(filling)
+        if filling:
+            self._preview_view.set_note(doc_preview.filling_said(dict(doc_preview.layout_titles()).get(layout, "")))
+        elif status == "failed" and self._fill_asked == (oid, cd.norm_layout(layout)):
+            self._preview_view.set_note(doc_preview.FILL_FAILED.format(why=str(st.get("why") or "").rstrip("。")))
 
     def _preview_build(self, force: bool = False) -> None:
         """在后台拼一份（先把人填了还没存的那几格存进库）。同一单同一种版式、收件结论与文件都没变、也没有要存的：不重拼。"""
@@ -4006,18 +4066,25 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_gen += 1
         gen = self._preview_gen
         layout = self._preview_layout
+        self._fill_checking = True
+        try:
+            self._fill_check(oid, layout, priced)
+        finally:
+            self._fill_checking = False
         res = self._inbox.result(oid) if self._inbox.enabled else None
         edits, self._preview_edits = self._preview_edits, []
         self._preview_running = True
         self._preview_view.set_busy(True)
 
         def job(conn, _report):
+            from bll.formats import contract_draft as cd
             from bll.inbox import doc_preview
 
             said = ""
             for target, text in edits:
                 said = doc_preview.save_edit(conn, oid, target, text) or said
-            pv = doc_preview.build(conn, oid, layout, inbox=res, priced=priced)
+            base = cd.filled_base(oid, layout) if priced else None
+            pv = doc_preview.build(conn, oid, layout, inbox=res, priced=priced, filled=base)
             return (pv, said), (said or pv.said), True
 
         def on_done(payload, said, _ok):
@@ -4031,6 +4098,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         pv, edit_said = payload
                         self._preview_view.show_preview(pv)
                         self._preview_view.set_save_visible(bool(priced))
+                        self._sync_fill_button(oid, layout, pv, priced)
                         if edit_said:
                             self._hint.setText(edit_said)
                     else:
@@ -4074,11 +4142,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         no = self._order_contract.get(oid, "") or f"单{oid}"
         name = f"{no}_{titles.get(pv.layout, pv.layout)}"
         path = str(pv.path)
+        bubbles = str(getattr(pv, "bubbles", "") or "")       # 整理功能填的那一份旁边的编号对照图（有就一起存）
 
         def job(conn, report):
             from bll.inbox import doc_preview as dp
 
-            ok, said = dp.save_into_order(conn, oid, path, name=name, layout=str(pv.layout or ""),
+            ok, said = dp.save_into_order(conn, oid, path, name=name, layout=str(pv.layout or ""), extra=bubbles,
                                           progress=lambda sent, total: report(sent, total, Path(path).name))
             return ok, said, ok
 
@@ -4101,190 +4170,35 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
-    # ================================================================ 合同草稿（2026-10-21）
+    # ================================================================ 整理功能填单据（2026-10-21 合同草稿，2026-11-21 并进预览）
 
     def _on_draft_changed(self, oid: int) -> None:
-        if oid == self._current_inbox_oid():
-            self._inbox_panel.show_draft(self._draft_state(oid))
+        """后台那一件排上 / 开始填 / 填好了 / 没填成：眼前开着的正是这一单，预览照新的那一份重拼（转圈与键跟着变）。
+        正在排这一件的那一下（`_fill_check` 里、或一趟拼还没回来）不当场再拼一遍：记下来，那一趟回来接着拼。"""
+        if not self._preview_allowed() or oid != self._folder_key:
+            return
+        if self._fill_checking or self._preview_running:
+            self._preview_again = True
+            return
+        self._preview_timer.stop()
+        self._preview_build(force=True)
 
-    def _draft_state(self, oid: int):
-        """草稿那一行要摆的（`DraftBoard.state`），带上这一单文件夹里此刻的原件编号判「原件变了」。
-        原件编号取页面手上那份文件列表（不连库）；那份不是这一单的（还没读回来 / 没读成）就不判。"""
-        ids = None
-        if self._files_scope == oid and not self._files_why:
-            ids = [_as_id(f.get("id")) for f in self._files if str(f.get("doc_kind") or "") != "customer_list"]
-            ids = [i for i in ids if i is not None]
-        return self._drafts.state(oid, current_ids=ids)
+    def _preview_fill(self) -> str:
+        """人点了预览上的「填写 / 重新填写」：照现在的原件让整理功能填这一种版式（不看指纹、不看设置是自动还是手动）。"""
+        from bll.inbox import doc_preview
 
-    def _draft_open(self, path: str) -> str:
-        """打开一份草稿：去 Excel 编辑页（没登记、没有 file_id——改了存在草稿那一份上，存进本单时带过去）。"""
-        if self._feat.off("orders.excel"):
-            said = self._feat.said("orders.excel")
-            self._hint.setText(said)
-            return said
-        if not path or not Path(path).is_file():
-            said = "这份草稿已经不在了。"
-            self._hint.setText(said)
-            return said
-        self.go("excel", {"path": path})
-        said = f"已在 Excel 编辑页打开 {Path(path).name}。"
-        self._hint.setText(said)
-        return said
-
-    def _draft_redo(self) -> str:
-        oid = self._current_inbox_oid()
-        if oid is None:
+        if not self._preview_allowed():
             return ""
-        self._drafts.redo(oid)
-        self._inbox_panel.show_draft(self._draft_state(oid))
-        return ""
+        oid = int(self._folder_key)
+        layout = self._preview_layout
+        from bll.formats import contract_draft as cd
 
-    def _draft_save(self, path: str) -> str:
-        """「存进本单」：缺的几格先问一次（这一进程里转的才问得了；人补的优先，铁律 2），落一份到导出目录，
-        再登记进这一单（`converted`，同整理页「存进本单」）、上云——登记与上云在后台线程上。返回中文结果。"""
-        import shutil
-
-        oid = self._current_inbox_oid()
-        if oid is None or not path or not Path(path).is_file():
-            said = "这份草稿已经不在了。"
-            self._hint.setText(said)
-            return said
-        from bll.formats.contract_draft import edited_since_made
-
-        plan = self._drafts.plan_for(oid, path)
-        dest = self._draft_dest(oid, plan)
-        st = self._draft_state(oid) or {}
-        if st.get("stale"):
-            said = "这一单的原件变了，这份草稿没存。"
-            self._hint.setText(said)
-            return said
-        info = next((f for f in st.get("files") or [] if str(f.get("path") or "") == str(path)), {})
-        if edited_since_made(info):
-            plan = None              # 人在 Excel 页改过：照人改的那份原样存，不按模型那一份重新渲染
-        asks = list(getattr(plan, "asks", []) or []) if plan is not None else []
-        if plan is not None and asks and self._confirm_missing_info():
-            from PySide6.QtWidgets import QDialog
-
-            from ui.widgets.missing_info_dialog import MissingInfoDialog
-
-            from bll.formats.any_export import render_plan
-
-            filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
-            dlg = MissingInfoDialog(getattr(plan, "title", "") or "加工承揽合同", asks, self.dialog_parent(),
-                                    remembered=getattr(plan, "remembered", {}) or {},
-                                    factory=getattr(plan, "factory", {}) or {},
-                                    choices=getattr(plan, "choices", {}) or {})
-            try:
-                if self._exec_dialogs:
-                    if dlg.exec() != QDialog.DialogCode.Accepted:
-                        # 「先不出」就真的不存（半份单据比没有单据糟），草稿留着
-                        said = "这一次没有存进本单。"
-                        self._hint.setText(said)
-                        return said
-                    filled.update(dlg.filled())
-            finally:
-                dlg.deleteLater()
-            got, said_render = render_plan(plan, conn=None, out_path=dest, filled=filled or None)
-            if not got:
-                self._hint.setText(said_render)
-                return said_render
-        else:
-            try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, dest)
-            except OSError as exc:
-                said = f"存不下这份草稿：{errtext.said(exc)}"
-                self._hint.setText(said)
-                return said
-        # 草稿旁边有编号对照图（原文带图纸、程序数出了孔或门夹，`bll/dwg/bubbles`）：一起带过去、一起登记
-        extra = ""
-        from bll.formats.contract_draft import companion_of
-
-        bubbles = companion_of(path)
-        if bubbles:
-            from bll.dwg.bubbles import companion_path
-
-            target = companion_path(dest)
-            try:
-                shutil.copyfile(bubbles, target)
-                extra = str(target)
-            except OSError as exc:
-                _log.warning("编号对照图没跟着带过去：%r", exc)
-        return self._register_draft(oid, str(dest), path, extra=extra)
-
-    def _draft_dest(self, oid: int, plan) -> Path:
-        """合同草稿存进本单落在哪儿：「AI 规矩」里有管合同的「文件起名」规则（2026-11-14，`bll/naming.py`）就照它起——
-        需方、项目先取草稿上认出的，空着的照列着的那一行补（界面线程上不查库）；没有那类规则照原来的名字。撞名接「_2」。"""
-        from bll import clock, naming
-        from bll.exports import export_root, fresh_path
-
-        form = getattr(plan, "form", None)
-        data = getattr(form, "data", None) if form is not None else None
-        data = data if isinstance(data, dict) else {}
-        row = dict(self._row_of(self._order_rows_all, oid) or self._row_of(self._order_rows, oid) or {})
-        values = {"customer": str(data.get("customer") or getattr(plan, "customer", "") or row.get("customer") or ""),
-                  "project": str(data.get("project_name") or row.get("project_name") or ""),
-                  "order_no": self._order_no_of(oid)}
-        stem = naming.saved_stem(str(getattr(plan, "layout_key", "") or "contract"), values=values)
-        if stem:
-            return fresh_path(Path(export_root()) / f"{stem}.xlsx")
-        no = self._order_contract.get(oid, "") or f"单{oid}"
-        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{oid}"
-        return Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
-
-    def _register_draft(self, oid: int, dest: str, draft_path: str, *, extra: str = "") -> str:
-        from activity import upload_tasks
-
-        who = self._order_said(oid)       # 结果那句话说到这一单的叫法（界面线程上取好，后台那一趟只拿字符串）
-
-        def job(conn, report):
-            from bll.store import stores
-
-            fn = stores.register_export
-            kwargs = {"order_id": int(oid), "doc_kind": "converted"}
-            kwargs.update(upload_tasks.progress_kwargs(fn, report, Path(dest).name))
-            fid = fn(conn, dest, **kwargs)
-            if fid is None:
-                return False, "没存进本单：登记这份合同时出错了。", False
-            from activity.file_fetch import export_in_cloud
-
-            # 上云失败 register_export 只进日志、不抛：照库里那一行有没有 oss_key 说（2026-10-21 复核：原先恒说「并上云」）
-            where = "并上云" if export_in_cloud(conn, dest) else "（还没上云）"
-            said = f"已存进{who}名下{where}：{Path(dest).name}。"
-            if extra:
-                if fn(conn, extra, order_id=int(oid), doc_kind="converted") is None:
-                    said += "编号对照图没存进去：登记时出错了。"
-                else:
-                    said += f"编号对照图：{Path(extra).name}。"
-            return True, said, True
-
-        outcome: list = []
-
-        def on_done(ok, said, _flag):
-            outcome.append(said)
-            self._hint.setText(said)
-            if ok is True:
-                self._drafts.drop_file(oid, draft_path)
-                self.notify_stage_changed()
-                self.refresh()
-
-        upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
-        if outcome:
-            return outcome[0]
-        said = f"已开始把 {Path(dest).name} 存进{who}名下。"
-        self._hint.setText(said)
+        self._fill_asked = (oid, cd.norm_layout(layout))
+        self._drafts.want(oid, layout, force=True)
+        said = doc_preview.filling_said(dict(doc_preview.layout_titles()).get(layout, ""))
+        self._preview_view.set_note(said)
+        self._preview_build(force=True)
         return said
-
-    @staticmethod
-    def _confirm_missing_info() -> bool:
-        """缺漏要不要问（同整理页 `_confirm_missing`：formats.yaml 的 confirm_missing，代码层缺省是问）。"""
-        try:
-            from bll.formats.content import load_formats_config
-
-            got = (load_formats_config() or {}).get("confirm_missing")
-        except Exception:  # noqa: BLE001
-            got = None
-        return True if got is None else bool(got)
 
     def _refill_for_inbox(self) -> None:
         if self._orders_listed and self._order_rows_all and self._folder_key is None:

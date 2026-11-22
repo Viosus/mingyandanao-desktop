@@ -233,3 +233,85 @@ def test_the_template_section_matches_the_code_defaults() -> None:
 
     data = yaml.safe_load((ROOT / "config" / "formats.example.yaml").read_text(encoding="utf-8"))
     assert data["contract_draft"] == cd.DEFAULTS
+
+
+# ---------------------------------------------------------------- 合同预览直接填（2026-11-21）
+
+def _with_final(model, data=None, values=None):
+    """假落文件那一步把「真印出去的那一份数」挂回 plan（同 `any_export.render_plan`）。"""
+    from bll.formats import any_export
+
+    base = any_export.render_plan
+
+    def render(p, *, conn=None, out_path=None, filled=None):
+        got = base(p, conn=conn, out_path=out_path, filled=filled)
+        p.final_data = dict(data or {"customer": "甲", "items": [{"glass_no": "A-1", "qty": 1}]})
+        p.final_values = dict(values or {"customer": "甲"})
+        return got
+
+    return render
+
+
+def test_the_fill_defaults_and_layouts_match_their_twins() -> None:
+    import yaml
+
+    from bll.inbox import doc_preview
+
+    ui = yaml.safe_load((ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8"))
+    assert ui["doc_preview"]["fill"] == cd.FILL_DEFAULT == cd.FILL_AUTO
+    assert cd.FILL_LAYOUTS == doc_preview.LAYOUTS
+    assert {k for k, _n in cd.FILL_MODES} == {cd.FILL_AUTO, cd.FILL_MANUAL}
+
+
+def test_fill_mode_reads_the_ui_setting(monkeypatch) -> None:
+    import bll.config as cfg
+
+    for raw, want in (({"doc_preview": {"fill": "manual"}}, cd.FILL_MANUAL), ({}, cd.FILL_AUTO),
+                      ({"doc_preview": {"fill": "乱写"}}, cd.FILL_AUTO), ({"doc_preview": "坏了"}, cd.FILL_AUTO)):
+        monkeypatch.setattr(cfg, "load_ui_config", lambda raw=raw: raw)
+        assert cd.fill_mode() == want, raw
+    monkeypatch.setattr(cfg, "load_ui_config", lambda: {"doc_preview": {"fill": "manual"}})
+    assert not cd.auto_fill()
+
+
+def test_an_order_fill_lands_beside_the_contract_and_keeps_what_was_printed(db, model, monkeypatch) -> None:
+    from bll.formats import any_export
+
+    monkeypatch.setattr(any_export, "render_plan", _with_final(model))
+    oid = _order(db, "JX-O")
+    add_file(db, oid, "下单资料.xlsx", created_at="2026-10-20 09:00:00")
+    made = cd.make(db, oid, now=_now(), layout="order", opened=True)
+    assert made.status == "ready" and model["layout"] == "order"
+    f = made.meta["files"][0]
+    assert f["name"] == "订单草稿_JX-O.xlsx" and Path(f["path"]).parent.name == "order"
+    assert cd.read_meta(oid) is None                                         # 合同那一份没碰
+    base = cd.filled_base(oid, "order")
+    assert base["values"] == {"customer": "甲"} and base["data"]["items"][0]["glass_no"] == "A-1"
+    assert base["path"] == f["path"] and base["count"] == 1
+    cd.forget(oid)                                                           # 合同那一层的 forget 不删别的版式
+    assert cd.filled_base(oid, "order") is not None
+
+
+def test_opened_ignores_the_recent_days_and_the_hand_made_check(db, model) -> None:
+    oid = _order(db, "JX-B")
+    add_file(db, oid, "老资料.xlsx", created_at="2026-01-01 09:00:00")
+    assert cd.make(db, oid, now=_now()).status == "skipped" and model["plan"] == 0   # 后台那一路：太老不转
+    assert cd.make(db, oid, now=_now(), opened=True).status == "ready"              # 人打开的那一单就是要看
+    assert model["plan"] == 1
+    assert cd.make(db, oid, now=_now(), opened=True).status == "ready" and model["plan"] == 1   # 指纹没变不再花钱
+
+
+def test_filled_data_survives_odd_values(tmp_path) -> None:
+    from decimal import Decimal
+
+    class _P:
+        final_data = {"items": [{"qty": Decimal("2"), "w": float("nan"), "tags": {"a"}}], "p": tmp_path}
+        final_values = {"k": (1, 2)}
+
+    out = tmp_path / "合同草稿_X.xlsx"
+    got = cd._write_filled(out, _P())                                        # noqa: SLF001
+    import json
+
+    back = json.loads(Path(got).read_text(encoding="utf-8"))
+    assert back["data"]["items"][0] == {"qty": 2.0, "w": None, "tags": ["a"]}
+    assert back["values"] == {"k": [1, 2]} and back["data"]["p"] == str(tmp_path)

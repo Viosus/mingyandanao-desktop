@@ -226,3 +226,58 @@ def test_rendering_outside_the_preview_records_nothing(conn, tmp_path) -> None:
     assert sheet._PREVIEW.get() is None       # noqa: SLF001
     out, _missing, _note = render_contract_flat_sheet(data, {}, out_path=tmp_path / "a.xlsx", allow_empty=True)
     assert Path(out).is_file() and sheet._PREVIEW.get() is None   # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 底子是整理功能填出来的那一份（2026-11-21）
+
+FILLED = {"data": {"customer": "整理功能填的需方",
+                   "items": [{"glass_no": "F-1", "product_config": "10mm超白钢化", "height_mm": 2000, "width_mm": 1000,
+                              "qty": 1, "area_m2": 2.0, "unit_price": 300, "amount": 600.0},
+                             {"glass_no": "F-1", "product_config": "10mm超白钢化", "height_mm": 1500, "width_mm": 1000,
+                              "qty": 2, "area_m2": 3.0, "unit_price": 300, "amount": None}],
+                   "total_qty": 3, "total_area": 5.0, "total_amount": None},
+          "values": {"customer": "整理功能填的需方"}, "bubbles": "", "made_at": "2026-11-21 10:00:00"}
+
+
+def test_a_filled_base_replaces_the_library_rows(conn) -> None:
+    oid = _order(conn)
+    pv = dp.build(conn, oid, "contract_flat", priced=True, edits={}, filled=FILLED)
+    assert pv.ok and pv.filled and pv.made_at == "2026-11-21 10:00:00"
+    text = _texts(pv.sheets[0])
+    assert "F-1" in text and "整理功能填的需方" in text
+    assert "BL-1" not in text                                               # 库里料单那几行不再拼进来
+    # 整理功能故意空着的金额不由预览补出来（`_fill_derived` 不跑）
+    cells = [c for c in pv.sheets[0].cells.values() if c.kind == "item" and c.ref == "fill:F-1#1"]
+    assert cells, "同编号的第二行按「第几个」认"
+
+
+def test_edits_land_on_the_filled_rows_and_blank_cells_take_the_library_values(conn, monkeypatch) -> None:
+    oid = _order(conn)
+    monkeypatch.setattr(dp, "_form_values", lambda *a, **k: {"customer": "库里的需方", "customer_tel": "0531-1"})
+    dp.save_edit(conn, oid, {"kind": "item", "ref": "fill:F-1#0", "role": "qty"}, "3")
+    pv = dp.build(conn, oid, "contract_flat", priced=True, filled=FILLED)
+    text = _texts(pv.sheets[0])
+    assert "整理功能填的需方" in text and "库里的需方" not in text           # 底子写了的不被库里的顶掉
+    assert "0531-1" in text                                                 # 底子空着的格子照库里的补
+    qty = [c for c in pv.sheets[0].cells.values() if c.ref == "fill:F-1#0" and c.role == "qty"]
+    assert qty and qty[0].text.strip().startswith("3")
+
+
+def test_no_price_account_never_uses_the_filled_base(conn) -> None:
+    oid = _order(conn)
+    pv = dp.build(conn, oid, "contract_flat", priced=False, edits={}, filled=FILLED)
+    assert pv.ok and not pv.filled and "F-1" not in _texts(pv.sheets[0])
+
+
+def test_saving_carries_the_bubbles_pdf(conn, tmp_path, monkeypatch) -> None:
+    from bll.store import blobs
+
+    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
+    oid = _order(conn)
+    pv = dp.build(conn, oid, "contract_flat", priced=True, edits={}, filled=FILLED)
+    pic = tmp_path / "图.pdf"
+    pic.write_bytes(b"%PDF-1.4")
+    ok, said = dp.save_into_order(conn, oid, pv.path, name="JX_合同", layout="contract_flat", extra=str(pic))
+    kinds = [r[0] for r in conn.execute("SELECT doc_kind FROM files WHERE order_id = ? AND doc_kind = 'converted'",
+                                        (oid,))]
+    assert ok and len(kinds) == 2 and "编号对照图" in said, said

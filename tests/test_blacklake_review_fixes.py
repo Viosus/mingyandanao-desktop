@@ -26,12 +26,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialog, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from bll.formats import contract_draft as cd  # noqa: E402
 from tests.inbox_builders import add_file  # noqa: E402
 from tests.test_contract_draft import _order  # noqa: E402 - 订单号写在 orders.order_no（2026-10-23）
-from tests.test_contract_draft_offscreen import page  # noqa: E402,F401 - 草稿那几条用资源页 + 一单齐了的单
 
 _app = QApplication.instance() or QApplication([])
 
@@ -146,8 +145,7 @@ def test_a_real_failure_cools_down_then_retries(db, model) -> None:
 
 
 def test_plans_line_up_with_the_drafts_that_landed(db, model) -> None:
-    from activity.contract_drafts import DraftBoard
-
+    """几份委外单有一份没落成：说明里列的那几份与真落成的那几份一一对得上（委外单号记在每一份上）。"""
     oid = _order(db, "JX-W")
     add_file(db, oid, "委外单.xlsx", created_at="2026-10-20 09:00:00")
     model["plans"] = [_Plan(tag="A", outsource_no="W1"), _Plan(tag="B", outsource_no="W2")]
@@ -155,12 +153,7 @@ def test_plans_line_up_with_the_drafts_that_landed(db, model) -> None:
     made = cd.make(db, oid, now=_now())
     files = made.meta["files"]
     assert [f["name"] for f in files] == ["合同草稿_JX-W_W2.xlsx"]
-    board = DraftBoard()
-    try:
-        board._on_one(oid, made)                                           # noqa: SLF001
-        assert board.plan_for(oid, files[0]["path"]).outsource_no == "W2"
-    finally:
-        board.deleteLater()
+    assert [f["outsource_no"] for f in files] == ["W2"] and [p.outsource_no for p in made.plans] == ["W2"]
 
 
 def test_is_stale_compares_the_originals() -> None:
@@ -170,36 +163,8 @@ def test_is_stale_compares_the_originals() -> None:
 
 
 # ---------------------------------------------------------------- 合同草稿（页面）
-
-def test_a_stale_draft_is_not_offered_for_saving(page) -> None:
-    from bll.store import db
-
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    conn = db.connect()
-    add_file(conn, page.oid, "改过的下单资料.xlsx", doc_kind="material_list")
-    conn.close()
-    page.refresh()
-    _app.processEvents()
-    st = page._draft_state(page.oid)                                        # noqa: SLF001
-    assert st["stale"], st
-    page._inbox_panel.show_draft(st)                                        # noqa: SLF001
-    _app.processEvents()
-    panel = page._inbox_panel                                               # noqa: SLF001
-    assert not [w for w in panel.findChildren(QPushButton, "inboxDraftSave") if not w.isHidden()]
-    assert "原件变了" in page._draft_save(st["files"][0]["path"])           # noqa: SLF001
-
-
-def test_saving_without_cloud_does_not_claim_it_went_up(page, monkeypatch) -> None:
-    from bll.store import blobs
-
-    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
-    page.refresh()
-    page.enter_folder(page.oid)
-    _app.processEvents()
-    said = page._draft_save(page.contract_drafts.state(page.oid)["files"][0]["path"])   # noqa: SLF001
-    assert "并上云" not in said and "还没上云" in said, said
+# 审单详情里那一行合同草稿 2026-11-21 并进了合同预览（「原件变了不给存」「没上云不说上了云」两条改由
+# tests/test_contract_draft_offscreen.py 在预览上锁：原件变了停下重填、存进本单照实说上没上云）
 
 
 # ---------------------------------------------------------------- 收件箱：同一份文件的两项

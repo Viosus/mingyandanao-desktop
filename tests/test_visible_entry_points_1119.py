@@ -148,7 +148,6 @@ def test_only_final_contracts_count_as_something_to_push(orders_page, monkeypatc
                                     "items": [{"glass_no": "A-1"}]})
     conn.close()
     _enter(page)
-    monkeypatch.setattr(page, "_draft_state", lambda oid: {"status": "ready", "files": [{"path": __file__}]})
     monkeypatch.setattr(page.erp_flow(), "start", lambda *a, **k: pytest.fail("不是已制合同不录"))
     monkeypatch.setattr(page, "_ask_erp_source", lambda labels: pytest.fail("没有能录的，不问"))
     assert page.push_folder_to_erp() == erp_text.NO_FINAL

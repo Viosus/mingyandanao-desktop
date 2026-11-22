@@ -8,6 +8,12 @@
 或读不出逐片明细时，借「照原样排版」那条路（`bll/formats/pdf_excel`：扫描页视觉模型逐行认字、程序找线排成 Excel），
 把排出来的那份 Excel 再按同一份读法读一遍（`read_contract` 认「照原样排版」抄出来的表）。视觉模型没配、这一页
 没认成：照实说、不录（闸门同 `pdf_excel` 文件头那一条，一个字没松）。
+
+2026-11-21 复核那一笔补的（别退回去）：① 认不全就整份不录——页数超过 `_SCAN_PAGES`、哪一页扫描件没认成字，别的页读出来的
+几片照录就是一张少了玻璃的订单；② 视觉模型能不能用交给 `pdf_excel` 自己判（只有扫描页才问），有文字层、只是格式认不出的 PDF
+不再被说成「视觉模型没有配置」；③ 扫描件读出来的待录入单带 `scanned: True`，`activity/erp_push_flow` 先弹「核对明细」那一窗
+（`bll/erp_api/scan_review` + `ui/widgets/erp_scan_review_dialog`）：编号、尺寸、数量、单价、附加计费、抬头几格都能改，
+每一行勾「核对过」才往下读 ERP（用户拍板「窗里能改、逐行勾核对」，同 2026-08-27「扫描件识别结果必须人工逐项核对」）。
 """
 
 from __future__ import annotations
@@ -39,25 +45,25 @@ def _is_pdf(path: str) -> bool:
         return False
 
 
-def _scan_as_doc(path: str, shown: str):
-    """扫描件（PDF 没有文字层、或读不出逐片明细）：照原样排版那条路认字、排成一份临时 Excel，再按 Excel 读成合同。
+def _scan_as_doc(path: str, shown: str, *, should_stop=None):
+    """PDF 读不出字、或读不出逐片明细：照原样排版那条路认字（扫描页交给视觉模型、有文字层的页零模型）、排成一份临时 Excel，
+    再按 Excel 读成合同。
 
     回 (doc, 为什么没认成, 这份 PDF 是不是扫描件)。认成了话是空串；没认成 doc 是 None，话由调用方决定（没话 = 照原来那句说）。
+    **认不全就不录**（2026-11-21 复核 deepseek 那一笔改的）：页数超过上限、哪一页扫描件没认成字，一律回原因——
+    别的页读出来的几片照录进 ERP，就是一张少了玻璃的订单，而且没有人知道。视觉模型能不能用不在开头判：有文字层的 PDF
+    （只是读法认不出格式）走这一条不调模型，原先在没配视觉模型的机器上把原因说成了「视觉模型没有配置」。
     异常不抛：细节进日志，没认成照原来说法（铁律 6）。"""
     from bll.formats import pdf_excel
-    from bll.formats.pdf_excel_scan import vision_unready
     from bll.rules.contract_diff import read_contract
 
-    why = vision_unready()
-    if why:
-        return None, why, False
     try:
         params = dict(pdf_excel.load_params())
         try:
             params["max_pages"] = min(int(params.get("max_pages") or 0) or _SCAN_PAGES, _SCAN_PAGES)
         except (TypeError, ValueError):
             params["max_pages"] = _SCAN_PAGES
-        pages, _total, fail, stopped = pdf_excel.read_pdf(path, params)
+        pages, total, fail, stopped = pdf_excel.read_pdf(path, params, should_stop=should_stop)
         if stopped:
             return None, "已停下，没有录进 ERP。", False
         if fail:
@@ -65,8 +71,21 @@ def _scan_as_doc(path: str, shown: str):
         if not pages:
             return None, "这份 PDF 一页都没有。", False
         # 认过的扫描页 `vision` 写着模型名，没认成的还整页贴图（`picture_why == "scan"`）——两样都没有 = 有文字层
-        is_scan = any(getattr(g, "vision", "") or (getattr(g, "picture", b"")
-                                                    and getattr(g, "picture_why", "") == "scan") for g in pages)
+        unread = [i for i, g in enumerate(pages, start=1)
+                  if getattr(g, "picture", b"") and getattr(g, "picture_why", "") == "scan"]
+        is_scan = bool(unread) or any(getattr(g, "vision", "") for g in pages)
+        try:
+            total = int(total or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total > len(pages):
+            return None, f"「{shown}」有 {total} 页，只读了前 {len(pages)} 页，没有录进 ERP。", is_scan
+        if unread:
+            why = next((str(getattr(pages[i - 1], "vision_note", "") or "") for i in unread
+                        if str(getattr(pages[i - 1], "vision_note", "") or "")), "")
+            nums = "、".join(str(i) for i in unread)
+            tail = f"：{why.rstrip('。')}" if why else ""
+            return None, f"「{shown}」第 {nums} 页是扫描件，没认出字{tail}，没有录进 ERP。", True
         wb, _stats = pdf_excel.build_workbook(pages, params)
         tmpdir = Path(tempfile.mkdtemp(prefix="erpf_scan_"))
         try:
@@ -74,6 +93,11 @@ def _scan_as_doc(path: str, shown: str):
             wb.save(str(out))
             doc = read_contract(str(out), shown)
         finally:
+            # 读法里那份 xlrd 工作簿攥着 zip 句柄（互相引用，等垃圾回收才关）：不先收掉，Windows 上那个临时目录删不掉、
+            # 每录一份扫描件就在临时目录里留一份（2026-11-21 跑用例时在仓库根上攒了一排 erpf_scan_*）
+            import gc
+
+            gc.collect()
             shutil.rmtree(tmpdir, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001 - 认字这条路过不去：照原来那句说
         print(f"[from_contract] 扫描件认字失败 {shown}: {exc!r}", file=sys.stderr, flush=True)
@@ -81,8 +105,11 @@ def _scan_as_doc(path: str, shown: str):
     return doc, "", is_scan
 
 
-def draft_from_file(path, name: str = "") -> tuple[dict | None, str]:
-    """(待录入单, "") 或 (None, 一句为什么没读成)。永不抛。"""
+def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | None, str]:
+    """(待录入单, "") 或 (None, 一句为什么没读成)。永不抛。
+
+    扫描件读出来的那一份带 `scanned: True`：数是视觉模型认的，录之前要人逐行核对（`activity/erp_push_flow` 先弹
+    「核对明细」那一窗，`bll/erp_api/scan_review`；2026-11-21 用户拍板「窗里能改、逐行勾核对」，同 2026-08-27 那条）。"""
     from bll.rules.contract_diff import read_contract
 
     shown = name or Path(str(path)).name
@@ -90,7 +117,7 @@ def draft_from_file(path, name: str = "") -> tuple[dict | None, str]:
     scanned = False
     if not doc.ok or not doc.pieces:
         if _is_pdf(str(path)):
-            got, said, is_scan = _scan_as_doc(str(path), shown)
+            got, said, is_scan = _scan_as_doc(str(path), shown, should_stop=should_stop)
             if said:
                 return None, said
             if got is not None:
@@ -123,4 +150,6 @@ def draft_from_file(path, name: str = "") -> tuple[dict | None, str]:
         "total_amount": _n(totals.get("合计金额")), "deposit": _n(totals.get("预付定金")),
         "balance": _n(totals.get("应结算货款")),
     }
+    if scanned:
+        draft["scanned"] = True
     return draft, ""

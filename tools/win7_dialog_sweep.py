@@ -650,6 +650,25 @@ def erp_push_new_customer_case(fmt):
     return label, run
 
 
+def erp_scan_review_case(fmt):
+    """扫描件录进 ERP 之前的「核对明细」（2026-11-21，`ui/widgets/erp_scan_review_dialog.py`，QDialog，真 exec 得到）。
+    喂一份静态的待录入单（两片、一行附加计费、有一格对不上），关掉按取消算。返回 (说明, 可调对象)。"""
+    label = "资源页 录进 ERP（核对扫描件明细）"
+
+    def run() -> None:
+        from ui.widgets.erp_scan_review_dialog import ErpScanReviewDialog
+
+        draft = {"scanned": True, "customer": "示例客户", "order_date": "2026-11-21",
+                 "items": [{"glass_no": "A-1", "product_config": "6mm白玻钢化", "width_mm": "1000", "height_mm": "2000",
+                            "qty": "1", "unit_price": "120", "area_m2": "2", "amount": "240"},
+                           {"glass_no": "A-2", "product_config": "6mm白玻钢化", "width_mm": "500", "height_mm": "600",
+                            "qty": "1", "unit_price": "120", "area_m2": "3", "amount": "360"}],
+                 "contract_extras": [{"name": "粘附框", "qty": "10", "unit": "米", "unit_price": "45", "amount": "450"}]}
+        ErpScanReviewDialog(draft, parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -1078,6 +1097,8 @@ def main() -> int:
         # 「录进 ERP…」那一窗（2026-11-18，ErpPushDialog）。见 `erp_push_case`
         cases.append(erp_push_case(fmt))
         cases.append(erp_push_new_customer_case(fmt))
+        # 扫描件录进 ERP 之前的「核对明细」（2026-11-21，QDialog）。见 `erp_scan_review_case`
+        cases.append(erp_scan_review_case(fmt))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

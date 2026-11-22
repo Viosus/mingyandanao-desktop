@@ -222,6 +222,63 @@ def test_push_shows_the_plan_lets_the_person_pick_and_then_enters_and_approves(f
     assert head["Placed"] == "2" and head["TransNo"] == "S2611010003" and head["BizOpName"] == "翟某"
 
 
+def test_a_scanned_contract_is_checked_row_by_row_before_erp_is_read(fake):
+    """扫描件读出来的那一份（`scanned`）先弹「核对明细」：能改、每一行勾「核对过」才读 ERP（2026-11-21 用户拍板）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QCheckBox, QTableWidget
+
+    QApplication.instance() or QApplication([])
+    flow, said = _flow()
+    oid = _order()
+    draft = dict(_draft(), scanned=True)
+    flow.start(oid, draft, final_id=_final(oid))
+    dlg = flow.last_review
+    assert dlg is not None and flow.last_dialog is None                       # ERP 还没读
+    table = dlg.findChild(QTableWidget, "erpScanItems")
+    assert table.rowCount() == 2 and table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+    assert not dlg.try_accept() and "抬头" in dlg.findChild(type(dlg._status), "erpScanStatus").text()
+    dlg.findChild(QCheckBox, "erpScanHeadCheck").setChecked(True)
+    assert not dlg.try_accept() and dlg._status.text() == "还有 2 行没勾核对过。"
+    table.item(0, 3).setText("1050")                                          # 人把宽改成 1050
+    table.item(1, 5).setText("一")                                            # 数量写成不是数
+    for r in range(table.rowCount()):
+        table.item(r, 0).setCheckState(Qt.CheckState.Checked)
+    assert not dlg.try_accept() and "不是数" in dlg._status.text()
+    table.item(1, 5).setText("1")
+    assert dlg.try_accept()
+    got = dlg.result_draft()
+    assert got["items"][0]["width_mm"] == "1050" and got["items"][0]["area_m2"] == "" and got["reviewed"] is True
+    assert got["items"][1]["area_m2"] == "0.3"                                # 没改的行照原样
+    flow.review_go(got)
+    plan = flow.last_dialog.plan()
+    assert plan.lines[0]["width"] == 1050
+
+
+def test_a_scanned_contract_is_not_reviewed_when_this_computer_cannot_push(fake, monkeypatch):
+    """录不了（这台电脑没存 ERP 账号）先说，不让人逐行核完了才听说。"""
+    from bll.erp_api import account
+
+    monkeypatch.setattr(account, "saved", lambda host, account=None: "")
+    flow, said = _flow()
+    oid = _order()
+    flow.start(oid, dict(_draft(), scanned=True), final_id=_final(oid))
+    assert flow.last_review is None and said[-1] == "这台电脑上还没有存 ERP 账号，没有录进 ERP。"
+
+
+def test_review_marks_numbers_that_do_not_add_up():
+    """面积对不上宽 × 高 × 数量、金额对不上面积 × 单价的那几格标出来（只标、不改）。"""
+    from bll.erp_api import scan_review as sr
+
+    good = {"width_mm": "1000", "height_mm": "2000", "qty": "1", "area_m2": "2", "unit_price": "120", "amount": "240"}
+    assert sr.item_flags(good, min_area=0) == set()
+    small = {"width_mm": "300", "height_mm": "400", "qty": "2", "area_m2": "1", "unit_price": "100", "amount": "100"}
+    assert sr.item_flags(small, min_area=0) == set()                         # 一片不足 0.5 ㎡ 按 0.5 计也认
+    bad = dict(good, area_m2="20", amount="2500")
+    assert sr.item_flags(bad, min_area=0) == {"area_m2", "amount"}
+    assert sr.item_flags({"width_mm": "1000"}, min_area=0) == set()          # 缺一样不比
+    assert sr.extra_flags({"qty": "10", "unit_price": "5", "amount": "51"}) == {"amount"}
+
+
 def test_approval_warnings_are_asked_before_approving_anyway(fake):
     fake.accounts_warning = "账款余额不足！</br>是否继续审核！"
     flow, said = _flow()
@@ -354,14 +411,83 @@ def test_a_scanned_pdf_falls_back_to_layout_reading(tmp_path, monkeypatch):
 
 
 def test_a_scanned_pdf_says_why_when_vision_is_unready(tmp_path, monkeypatch):
+    """扫描页没让模型认（没配视觉模型）：`pdf_excel` 把原因记在那一页上，照实说、不录。"""
+    from types import SimpleNamespace
+
+    from bll.formats import pdf_excel
+    from bll.erp_api.from_contract import draft_from_file
+
+    page = SimpleNamespace(vision="", picture=b"png", picture_why="scan", vision_note="视觉模型没有配置。")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([page], 1, "", False))
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert draft is None and why == "「扫描件.pdf」第 1 页是扫描件，没认出字：视觉模型没有配置，没有录进 ERP。"
+
+
+def test_a_scanned_pdf_with_one_page_unread_is_not_pushed_half(tmp_path, monkeypatch):
+    """几页里有一页扫描件没认成（模型超时、限流）：别的页读出来的几片照录，就是一张少了玻璃的订单——整份不录（2026-11-21 复核）。"""
+    import openpyxl
+    from types import SimpleNamespace
+
+    from bll.formats import pdf_excel
+    from bll.erp_api.from_contract import draft_from_file
+
+    src = _final_contract(tmp_path)
+    read = SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="", vision_note="")
+    unread = SimpleNamespace(vision="", picture=b"png", picture_why="scan", vision_note="模型这一次没回音。")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([read, unread], 2, "", False))
+    monkeypatch.setattr(pdf_excel, "build_workbook",
+                        lambda pages, params: (openpyxl.load_workbook(src), {"vision_failed": []}))
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert draft is None and why == "「扫描件.pdf」第 2 页是扫描件，没认出字：模型这一次没回音，没有录进 ERP。"
+
+
+def test_a_pdf_longer_than_the_page_cap_is_not_pushed_half(tmp_path, monkeypatch):
+    """超过上限的页没读：照录就丢了后面的玻璃——整份不录。"""
+    from types import SimpleNamespace
+
+    from bll.formats import pdf_excel
+    from bll.erp_api import from_contract
+
+    asked = {}
+
+    def read_pdf(path, params, **k):
+        asked["max_pages"] = params["max_pages"]
+        return [SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="")] * params["max_pages"], 31, "", False
+
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", read_pdf)
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan")
+    draft, why = from_contract.draft_from_file(scanned, "扫描件.pdf")
+    assert asked["max_pages"] == from_contract._SCAN_PAGES                    # noqa: SLF001
+    assert draft is None and why == f"「扫描件.pdf」有 31 页，只读了前 {from_contract._SCAN_PAGES} 页，没有录进 ERP。"  # noqa: SLF001
+
+
+def test_a_text_pdf_that_is_not_a_contract_keeps_its_own_reason_without_vision(tmp_path, monkeypatch):
+    """有文字层、只是格式认不出的 PDF：没配视觉模型也不该说成「视觉模型没有配置」（原先开头先判视觉模型）。"""
+    from types import SimpleNamespace
+
+    from openpyxl import Workbook
+
+    from bll.formats import pdf_excel
     from bll.formats import pdf_excel_scan as scan
     from bll.erp_api.from_contract import draft_from_file
 
     monkeypatch.setattr(scan, "vision_unready", lambda: "视觉模型没有配置。")
-    scanned = tmp_path / "扫描件.pdf"
-    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
-    draft, why = draft_from_file(scanned, "扫描件.pdf")
-    assert draft is None and why == "视觉模型没有配置。"
+    text_page = SimpleNamespace(vision="", picture=b"", picture_why="")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([text_page], 1, "", False))
+    monkeypatch.setattr(pdf_excel, "build_workbook", lambda pages, params: (Workbook(), {"vision_failed": []}))
+    pdf = tmp_path / "说明书.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n% text layer")
+    draft, why = draft_from_file(pdf, "说明书.pdf")
+    assert draft is None and "视觉模型" not in why and "扫描件" not in why
 
 
 def test_a_scanned_pdf_with_no_readable_pieces_still_says_no_pieces(tmp_path, monkeypatch):
@@ -417,21 +543,25 @@ def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path
 
 # ---------------------------------------------------------------- 审单详情「合同草稿」那一行
 
-def test_the_inbox_draft_row_has_no_erp_button():
-    """草稿是收件齐了程序先转的、没人核过：那一行只有「打开」「存进本单」，不录 ERP（2026-11-20）。"""
+def test_the_filled_preview_has_no_erp_button():
+    """程序先填的那一份没人核过、不录 ERP（2026-11-20）。2026-11-21 起它摆在合同预览上（审单详情那一行并进来了）：
+    预览上只有「填写 / 重新填写」「存进本单」与收展键，没有录 ERP 的键。"""
     from PySide6.QtWidgets import QApplication, QPushButton
 
     QApplication.instance() or QApplication([])
+    from ui.widgets.doc_preview_view import DocPreviewView
     from ui.widgets.inbox_panel import InboxPanel
 
     panel = InboxPanel()
+    view = DocPreviewView()
     try:
-        f = {"name": "合同草稿_JX.xlsx", "path": r"D:\x\合同草稿_JX.xlsx"}
-        row = panel._draft_file_row(f)                                                    # noqa: SLF001
-        assert [b.text() for b in row.findChildren(QPushButton)] == ["打开", "存进本单"]
-        assert not hasattr(panel, "draft_erp_requested") and not hasattr(panel, "set_erp_push")
+        assert not hasattr(panel, "show_draft") and not hasattr(panel, "draft_erp_requested")
+        names = {b.text() for b in view.findChildren(QPushButton)}
+        assert not any("ERP" in n for n in names), names
+        assert not hasattr(view, "erp_requested")
     finally:
         panel.deleteLater()
+        view.deleteLater()
 
 
 # ---------------------------------------------------------------- 明言AI「录进 ERP」

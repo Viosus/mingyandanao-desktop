@@ -12,6 +12,8 @@
   「加工要求」整栏是多行框，提货方式是三选一。程序算的格子（面积、金额、合计）不能填。
 - **这里一件业务都不做**：填完交 `edited(那一格认谁, 字)` 出去，存库、重拼由页面在后台办，拼回来再 `show_preview` 一次
   （滚动位置与当前格留着）。
+- 2026-11-21 起底子是整理功能填出来的那一份：那一排多一颗「填写」（填过了叫「重新填写」），点了交 `fill_requested` 出去；
+  填着的时候转圈、那一格数据写「正在填写……」（`set_filling` / `set_note`）。设置成手动时只有点它才填。
 
 铁律 12：界面上只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」那一格、没拼成的原因）。
 """
@@ -117,6 +119,8 @@ class DocPreviewView(QWidget):
     layout_changed = Signal(str)
     edited = Signal(dict, str)
     save_requested = Signal()
+    #: 人点了「填写 / 重新填写」（2026-11-21）：让整理功能照现在的原件填眼前这一种版式
+    fill_requested = Signal()
     #: 人点了「合同预览」那一行标题收 / 展（2026-11-17）：现在收着没有。记不记住、分栏怎么让由页面定
     fold_toggled = Signal(bool)
 
@@ -153,6 +157,16 @@ class DocPreviewView(QWidget):
         self._note = NoteLine("")
         self._note.setObjectName("docPreviewNote")
         bar.addWidget(self._note, stretch=1)
+        self._fill_btn = QPushButton(dp.FILL_LABEL)
+        self._fill_btn.setObjectName("docPreviewFill")
+        set_btn_role(self._fill_btn, "ghost")
+        widest = self._fill_btn.sizeHint().width()
+        self._fill_btn.setText(dp.REFILL_LABEL)
+        self._fill_btn.setMinimumWidth(max(widest, self._fill_btn.sizeHint().width()))   # 换名字时键不跳
+        self._fill_btn.setText(dp.FILL_LABEL)
+        self._fill_btn.clicked.connect(lambda _=False: self.fill_requested.emit())
+        self._fill_btn.hide()
+        bar.addWidget(self._fill_btn)
         self._save_btn = QPushButton(dp.SAVE_LABEL)
         self._save_btn.setObjectName("docPreviewSave")
         set_btn_role(self._save_btn, "ghost")
@@ -186,6 +200,11 @@ class DocPreviewView(QWidget):
         col.addWidget(self._table, stretch=1)
         #: 「存进本单」该不该摆（页面定的）：收着时藏起来，展开时照这个摆回去
         self._save_wanted = True
+        #: 「填写」该不该摆（页面定的，没有看价权限 / 岗位用不了不摆）
+        self._fill_wanted = False
+        #: 转圈的两样来由：在拼预览、整理功能在填
+        self._busy_build = False
+        self._busy_fill = False
 
     # ------------------------------------------------------------ 收 / 展（2026-11-17）
 
@@ -206,6 +225,7 @@ class DocPreviewView(QWidget):
         self._sheet_tabs.setVisible(not on and self._sheet_tabs.count() > 1)
         self._table.setVisible(not on)
         self._save_btn.setVisible(self._save_wanted and not on)
+        self._fill_btn.setVisible(self._fill_wanted and not on)
         self._fold_btn.setText(dp.FOLD_SHOW if on else dp.FOLD_HIDE)
         if on:
             m = self.layout().contentsMargins()
@@ -237,10 +257,30 @@ class DocPreviewView(QWidget):
     # ------------------------------------------------------------ 摆
 
     def set_busy(self, on: bool) -> None:
-        if on:
+        self._busy_build = bool(on)
+        self._sync_spinner()
+
+    def set_filling(self, on: bool) -> None:
+        """整理功能正在填眼前这一种版式（转圈；拼预览那一下停了也接着转）。"""
+        self._busy_fill = bool(on)
+        self._sync_spinner()
+
+    def _sync_spinner(self) -> None:
+        if self._busy_build or self._busy_fill:
             self._spinner.start()
         else:
             self._spinner.stop()
+
+    def set_fill(self, label: str, *, visible: bool, enabled: bool = True) -> None:
+        """「填写 / 重新填写」那颗键：叫什么、摆不摆、能不能点（填着的时候灰着）。"""
+        self._fill_wanted = bool(visible)
+        self._fill_btn.setText(str(label))
+        self._fill_btn.setEnabled(bool(enabled))
+        self._fill_btn.setVisible(self._fill_wanted and not self._fold.folded())
+
+    def set_note(self, text: str) -> None:
+        """那一格数据换一句（填着的时候「正在填写……」、人点了没填成时的原因）。"""
+        self._note.setText(str(text or ""))
 
     def set_save_visible(self, on: bool) -> None:
         self._save_wanted = bool(on)
