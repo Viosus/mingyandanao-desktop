@@ -96,6 +96,12 @@ def preview_marks(keys: dict | None = None):
         _PREVIEW.reset(token)
 
 
+def preview_now():
+    """这一趟渲染是不是预览那一趟：是就回那一份 `PreviewMarks`（往里记格子），不是回 None。
+    给不走 `render_sheet` 的渲染件用（`bll/exports_outsource_xls`：外协单的表体是它自己摆的）。"""
+    return _PREVIEW.get()
+
+
 def squash(text) -> str:
     return "".join(str(text or "").split())
 

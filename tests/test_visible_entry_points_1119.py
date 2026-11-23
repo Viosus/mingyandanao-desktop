@@ -9,7 +9,8 @@
 - 资源页文件夹那一行一颗主色「录进 ERP」（`orders_activity.push_folder_to_erp`）、整理页「转出来的文件」下面一颗
   （`format_activity.push_product_to_erp`）；2026-11-20 起只录这一单「已制合同」里的合同：直连 ERP 的厂整理页那颗不摆，
   资源页那颗只认已制合同；
-- 整理页「放进云文件夹」点了先弹三项：放进本单 / 放进已有文件夹 / 新建文件夹（`build_box_folder_menu`）。
+- 整理页放文件夹那颗键点了先弹三项：存进本单 / 存进已有文件夹 / 新建文件夹（2026-11-23 起是并成一颗的「存进文件夹」，
+  `build_folder_menu`；原先中间「放进云文件夹」叫 放进本单 / 放进已有文件夹 / 新建文件夹）。
 离屏、临时库、零联网（ERP 那几条只到「交给 erp_flow」为止，读 ERP 那一段在 test_erp_push_ui_offscreen 里）。
 """
 
@@ -264,21 +265,21 @@ def format_page(monkeypatch, tmp_path):
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_the_box_folder_menu_lists_three_ways(format_page, tmp_path) -> None:
+def test_the_folder_menu_lists_three_ways(format_page, tmp_path) -> None:
     page = format_page
     page.open_paths([str(_txt(tmp_path / "甲.txt"))])
-    acts = page.build_box_folder_menu().actions()
-    assert [a.text() for a in acts] == [ft.BOX_INTO_ORDER, ft.BOX_INTO_EXISTING, ft.TO_FOLDER_NEW]
-    assert not acts[0].isEnabled(), "没有当前单：「放进本单」灰着"
+    acts = page.build_folder_menu().actions()
+    assert [a.text() for a in acts] == [ft.PRODUCTS_INTO_ORDER, ft.PRODUCTS_INTO_EXISTING, ft.TO_FOLDER_NEW]
+    assert not acts[0].isEnabled(), "没有当前单：「存进本单」灰着"
     assert acts[1].isEnabled() and acts[2].isEnabled()
-    assert page.show_box_folder_menu() is not None, "离屏只建不弹"
+    assert page.show_folder_menu() is not None, "离屏只建不弹"
 
 
 def test_a_confirmed_only_account_has_no_new_folder_item(format_page, monkeypatch) -> None:
     from bll.auth import limits
 
     monkeypatch.setattr(limits, "confirmed_only", lambda *a, **k: True)
-    assert ft.TO_FOLDER_NEW not in [a.text() for a in format_page.build_box_folder_menu().actions()]
+    assert ft.TO_FOLDER_NEW not in [a.text() for a in format_page.build_folder_menu().actions()]
 
 
 def test_new_folder_from_the_menu_skips_the_picker(format_page, tmp_path, monkeypatch) -> None:
@@ -288,7 +289,7 @@ def test_new_folder_from_the_menu_skips_the_picker(format_page, tmp_path, monkey
     monkeypatch.setattr(page, "_ask_new_folder", lambda customers: {
         "customer": "菜单新建客户", "order_no": "", "project_name": "五号楼", "order_date": "2026-11-19",
         "delivery_date": ""})
-    said = page._on_to_folder("new")                          # noqa: SLF001
+    said = page._on_save_to_folder("new")                     # noqa: SLF001
     assert said.startswith("已新建一单（订单号未提供）。")
     conn = db.connect()
     try:
@@ -299,18 +300,13 @@ def test_new_folder_from_the_menu_skips_the_picker(format_page, tmp_path, monkey
     assert page.order_context()["order_id"] == oid
 
 
-def test_existing_from_the_menu_offers_no_new_button(format_page, tmp_path, monkeypatch) -> None:
+def test_existing_from_the_menu_only_picks_a_folder(format_page, tmp_path, monkeypatch) -> None:
+    """「存进已有文件夹」只挑一单：新建是菜单里另一项，那一扇不摆第三颗键、也不弹新建那几格。"""
     page = format_page
     page.open_paths([str(_txt(tmp_path / "甲.txt"))])
-    seen = {}
-
-    def ask(orders, current, can_new):
-        seen["can_new"] = can_new
-        return "cancel", None
-
-    monkeypatch.setattr(page, "_ask_folder", ask)
-    assert page._on_to_folder("existing") == ft.TO_FOLDER_CANCELLED   # noqa: SLF001
-    assert seen["can_new"] is False, "新建是菜单里另一项"
+    monkeypatch.setattr(page, "_ask_folder", lambda orders, current: ("cancel", None))
+    monkeypatch.setattr(page, "_ask_new_folder", lambda customers: pytest.fail("挑已有的不弹新建那一扇"))
+    assert page._on_save_to_folder("existing") == ft.SAVE_CANCELLED   # noqa: SLF001
 
 
 def test_into_this_order_puts_the_box_into_the_current_order(format_page, tmp_path) -> None:
@@ -322,9 +318,9 @@ def test_into_this_order_puts_the_box_into_the_current_order(format_page, tmp_pa
     conn.close()
     page.context_provider = lambda: {"order_id": oid}
     page.open_paths([str(_txt(tmp_path / "甲.txt")), str(_txt(tmp_path / "乙.txt", "乙"))])
-    acts = page.build_box_folder_menu().actions()
-    assert acts[0].isEnabled(), "有当前单：「放进本单」亮着"
-    said = page._box_to_order()                               # noqa: SLF001
+    acts = page.build_folder_menu().actions()
+    assert acts[0].isEnabled(), "有当前单：「存进本单」亮着"
+    said = page._save_to_current()                            # noqa: SLF001
     assert "已处理 2 份文件" in said
     conn = db.connect()
     try:
@@ -337,7 +333,7 @@ def test_into_this_order_without_one_says_so(format_page, tmp_path) -> None:
     page = format_page
     page.context_provider = lambda: {}
     page.open_paths([str(_txt(tmp_path / "甲.txt"))])
-    assert page._box_to_order() == "没有当前单，没有放进云文件夹。"   # noqa: SLF001
+    assert page._save_to_current() == "没有当前单，没有存进文件夹。"   # noqa: SLF001
 
 
 def _erp_row(name: str = "合同.xlsx") -> dict:
@@ -410,9 +406,9 @@ def test_the_format_erp_button_asks_when_several_can_be_saved(format_page, monke
     assert page.push_product_to_erp() == ft.ERP_NOT_PICKED
 
 
-def test_the_box_folder_menu_is_in_the_selftest_menu_gate() -> None:
+def test_the_folder_menu_is_in_the_selftest_menu_gate() -> None:
     import inspect
 
     import main
 
-    assert "show_box_folder_menu" in inspect.getsource(main.selftest_menu_targets)
+    assert '"show_folder_menu"' in inspect.getsource(main.selftest_menu_targets)

@@ -210,6 +210,11 @@ def pytest_configure(config):
     from bll import erp_web as _erp_web
 
     _erp_web.LAUNCH_ENABLED = False
+    # 设置页「在文件管理器中显示」（2026-11-23）：测试全程不起资源管理器（要看命令的用例自己打开 `REVEAL_ENABLED`
+    # 并换掉 `_spawn`）
+    from bll import storage_move as _storage_move
+
+    _storage_move.REVEAL_ENABLED = False
     # 小眼睛的眨眼循环（2026-11-02）：测试全程不自己排下一次眨眼——用例收尾时晚到的计时器不许再画一只
     # 已经在拆的眼睛；要看眨眼的用例直接调 `eye._blink_now()` 或自己把 `BLINK_AUTO` 打开
     from ui.widgets import eye_assistant as _eye_assistant

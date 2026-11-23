@@ -10,9 +10,16 @@
      - 右键一格：复制这一格、复制整行、全选、问 AI（同电脑版那张表的右键：install_row_menu(kind="doc_preview")）；全选（右键或
        Ctrl+A）之后「复制整行」「问 AI」讲全部的行，点一格就回到只讲那一行。
      进文件夹、换版式、文件或收件结论变了（父页交来的 `stamp` 变了）都重拼一次；攒 250 毫秒只拼一次（同电脑版 _preview_timer）。
+     外协单（2026-11-23，同电脑版）：人换到「外协单」而还没确认过、点「调整外协单」、点「存进本单」（服务端回 ask）时弹确认窗
+     （OutsourceConfirmDialog：勾哪几片外协、补外协厂家 / 工序 / 日期 / 备注 / 单价）；点了取消回到原来那一种（刚换过来时）；
+     后台重拼不弹，那一格数据里写着还没确认；换一单从缺省那一种看起。
+     已存的单据（2026-11-23，同电脑版）：版式下拉最前面是这一单存进来的 Excel 单据（「已存：文件名」，服务端交）。这一单里人还没
+     自己挑过版式时带 `auto` 去要，有已存的服务端就先摆最新那一份；摆的是存着的文件本身，只读、没有「存进本单」，
+     那颗键叫「修改」（名字服务端交），点了按编号进 Excel 编辑页；换一单重新算。
      这里一件业务都不做；字只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」、没拼成的原因）。 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, errorText } from '../api'
 import { askAi } from '../chat/chatState'
 import { copyText } from '../composables/copy'
@@ -24,6 +31,7 @@ import { can } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
 import ContextMenu from './ContextMenu.vue'
+import OutsourceConfirmDialog, { type OutsourceAnswer, type OutsourceChoice } from './OutsourceConfirmDialog.vue'
 
 interface PreviewCell {
   r: number
@@ -62,7 +70,20 @@ interface PreviewPayload {
   note: string
   sheets: PreviewSheet[]
   result: string
+  /** 外协单那一种才有：确认窗要摆的那一份、确认过没有、那颗能再打开确认窗的键的名字 */
+  outsource?: OutsourceChoice | null
+  unconfirmed?: boolean
+  adjust_label?: string
+  /** 已存的单据那一种才有：只读、库里的文件编号、那颗「修改」键的名字 */
+  stored?: boolean
+  file_id?: number
+  edit_label?: string
 }
+
+const OUTSOURCE = 'outsource'
+/** 版式下拉里「已存的单据」那几项的键前缀（服务端 `stored_docs.KEY_PREFIX`） */
+const STORED_PREFIX = 'file:'
+const router = useRouter()
 
 const props = defineProps<{ orderId: number; stamp: string; folded?: boolean }>()
 const emit = defineEmits<{
@@ -87,6 +108,13 @@ let gen = 0
 let job: JobHandle | null = null
 let timer: number | null = null
 let chain: Promise<void> = Promise.resolve()
+/** 外协单的确认窗（2026-11-23）：换到外协单之前是哪一种版式；这一张拼回来之后要不要弹（'' / 'switch' 人刚换到外协单） */
+let backLayout = ''
+let askOnBuilt = ''
+/** 这一单里人还没自己挑过版式（2026-11-23）：有已存的单据就先摆最新那一份；人挑了、存了就照人的 */
+let auto = true
+const confirmBox = ref<{ open: boolean; choice: OutsourceChoice | null; back: boolean; thenSave: boolean }>(
+  { open: false, choice: null, back: false, thenSave: false })
 
 // ================================================================ 版式（这一页记着，换一单还是这一种，同电脑版 _preview_layout）
 
@@ -97,7 +125,16 @@ const layoutPick = computed({
 const layoutOptions = computed(() => (pv.value?.layouts ?? []).map(([value, label]) => ({ value, label })))
 
 function onLayout(v: unknown) {
-  layoutPick.value = String(v || '')
+  const next = String(v || '')
+  if (next === OUTSOURCE && layoutPick.value !== OUTSOURCE) {
+    // 人换到外协单：这一张拼回来、还没确认过就弹确认窗（点了取消回到原来那一种）
+    backLayout = layoutPick.value
+    askOnBuilt = 'switch'
+  } else if (next !== OUTSOURCE) {
+    askOnBuilt = ''
+  }
+  auto = false
+  layoutPick.value = next
   sheetIndex.value = 0
   cur.value = { r: -1, c: -1 }
   allRows.value = false
@@ -121,6 +158,13 @@ watch(() => [props.orderId, props.stamp], ([id], old) => {
     sheetIndex.value = 0
     cur.value = { r: -1, c: -1 }
     allRows.value = false
+    // 外协单是那一单自己的事：换一单从缺省那一种看起；等着弹的确认窗作废
+    askOnBuilt = ''
+    confirmBox.value.open = false
+    if (layoutPick.value === OUTSOURCE) layoutPick.value = ''
+    // 已存的单据是那一单自己的文件：换一单重新算（有已存的先摆它、没有从缺省那一种看起）
+    if (layoutPick.value.startsWith(STORED_PREFIX)) layoutPick.value = ''
+    auto = true
   }
   schedule()
 }, { immediate: true })
@@ -176,7 +220,48 @@ function show(got: PreviewPayload) {
 }
 
 async function build() {
-  await run('preview', { layout: layoutPick.value })
+  const got = await run('preview', { layout: layoutPick.value, auto })
+  if (got) afterBuilt(got)
+}
+
+// ================================================================ 外协单的确认窗（2026-11-23）
+
+function afterBuilt(got: PreviewPayload) {
+  const ask = askOnBuilt
+  askOnBuilt = ''
+  if (!ask || got.layout !== OUTSOURCE || !got.outsource?.rows.length) return
+  if (ask === 'switch' && !got.unconfirmed) return
+  confirmBox.value = { open: true, choice: got.outsource, back: ask === 'switch', thenSave: false }
+}
+
+/** 已存的单据那颗「修改」：按库里的编号进 Excel 编辑页（保存就回传到那一行，回来预览跟着换） */
+function editStored() {
+  const fid = pv.value?.stored ? pv.value.file_id : 0
+  if (fid) void router.push({ name: 'excel', query: { file_id: String(fid) } })
+}
+
+function adjust() {
+  const choice = pv.value?.layout === OUTSOURCE ? pv.value.outsource : null
+  if (!choice?.rows.length) return
+  confirmBox.value = { open: true, choice, back: false, thenSave: false }
+}
+
+function onConfirmed(answer: OutsourceAnswer) {
+  const thenSave = confirmBox.value.thenSave
+  confirmBox.value = { open: false, choice: null, back: false, thenSave: false }
+  chain = chain.then(async () => {
+    const got = await run('preview/outsource', { ...answer })
+    if (thenSave && got?.ok && !got.unconfirmed) await save()
+  })
+}
+
+function onConfirmClosed() {
+  const back = confirmBox.value.back
+  confirmBox.value = { open: false, choice: null, back: false, thenSave: false }
+  if (back && layoutPick.value === OUTSOURCE) {
+    layoutPick.value = backLayout === OUTSOURCE ? '' : backLayout
+    void build()
+  }
 }
 
 // ================================================================ 摆
@@ -417,8 +502,15 @@ async function save() {
   saving.value = true
   let transfer = ''
   try {
-    const started = await api<{ said: string; ok?: boolean; job_id?: string }>(
+    const started = await api<{ said: string; ok?: boolean; job_id?: string; ask?: string }>(
       `resources/folder/${props.orderId}/preview/save`, { method: 'POST', body: { layout: layoutPick.value } })
+    if (started.ask === OUTSOURCE) {
+      // 外协单还没确认过：先弹确认窗，确认了接着存
+      saving.value = false
+      const choice = pv.value?.outsource
+      if (choice?.rows.length) confirmBox.value = { open: true, choice, back: false, thenSave: true }
+      return
+    }
     emit('said', started.said, started.ok === false)
     if (!started.job_id) {
       saving.value = false
@@ -435,7 +527,10 @@ async function save() {
         saving.value = false
         if (!r) return
         emit('said', r.said, !r.ok)
-        if (r.ok) emit('saved')
+        if (r.ok) {
+          auto = false          // 人刚存了眼前这一种：留在这一种上，不跳去刚存的那一份（下次进文件夹才先摆它）
+          emit('saved')
+        }
       },
       error: (message) => {
         if (transfer) endTransfer(transfer)
@@ -462,7 +557,11 @@ async function save() {
       </div>
       <a-spin v-if="busy" size="small" class="spin" />
       <span class="note" data-kind="data">{{ pv ? (pv.ok ? pv.note : pv.said) : '' }}</span>
-      <a-button v-if="pv?.ok && pv.priced && !folded" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
+      <a-button v-if="pv?.layout === 'outsource' && pv.outsource?.rows.length && !folded" :disabled="busy"
+                @click="adjust">{{ pv.adjust_label }}</a-button>
+      <a-button v-if="pv?.ok && pv.stored && pv.file_id && !folded && isBuilt('excel') && can('orders.excel')"
+                @click="editStored">{{ pv.edit_label }}</a-button>
+      <a-button v-if="pv?.ok && pv.priced && !pv.stored && !folded" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
       <a-button class="fold-btn" @click="emit('fold', !folded)">
         {{ folded ? zh.name.previewFoldShow : zh.name.previewFoldHide }}
       </a-button>
@@ -495,6 +594,8 @@ async function save() {
       </table>
     </div>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
+    <OutsourceConfirmDialog :open="confirmBox.open" :choice="confirmBox.choice" :cancel-label="zh.name.cancel"
+                            @done="onConfirmed" @close="onConfirmClosed" />
   </section>
 </template>
 

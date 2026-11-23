@@ -436,7 +436,7 @@ def test_the_menu_offers_show_main_window_and_is_plain_text(make_eye):
     menu = eye.show_menu()
     texts = [a.text() for a in menu.actions() if not a.isSeparator()]
     # 「重新显示各页引导」2026-09-25 随「眼睛不说话」删了
-    assert texts == ["显示主窗口", "打开小对话框", "回到左下角", "回到右下角", "不显示眼睛助手"]
+    assert texts == ["显示主窗口", "后台运行", "打开小对话框", "回到左下角", "回到右下角", "不显示眼睛助手", "退出"]
     for text in texts + [eye.toolTip()]:
         assert not _pictograph_in(text), text
         for marker in _MARKDOWN_MARKERS:

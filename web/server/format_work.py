@@ -26,8 +26,6 @@ _LOG = logging.getLogger(__name__)
 
 #: 取回库里的文件那一趟底栏上的动词
 FETCH_VERB = "正在取回文件"
-#: 存进本单那一趟
-SAVE_VERB = "正在存进本单"
 #: 一个框最多几份
 MAX_SOURCES = 60
 #: 「按图上的比例」回显之后多久之内点进来的不算确认（同电脑版「一个双击间隔」：网页上连点两下的第二下）
@@ -79,13 +77,26 @@ class Product:
     erp: dict | None = None
     #: 哪一批（2026-11-14）：同一条任务落出来的几份同一批（编号对照图跟着它那一份），排「转出来的文件」用
     batch: str = ""
+    #: 库里登记着它的那一行（2026-11-23：存进过文件夹、或点过「修改」）。有了它，预览 / 下载 / 拖走读库里那一份
+    #: ——人在 Excel 编辑页改的是库里那一行，服务器上 `path` 这一份还是转出来时的老内容
+    file_id: int | None = None
+    #: 存进了哪一单、存的时候叫什么路径（`{order_id, path}`）：早先存进别的文件夹、之后没改过名的，下一趟不带它
+    stored: dict | None = None
+    #: 改名之前叫过的路径（库里登记着的可能还是老路径，存的时候按它认回那一行）
+    was: list = field(default_factory=list)
+
+    def src(self) -> str:
+        """浏览器按哪个来源读它：登记进库了读库里那一份（人改过的也是它），没登记读暂存的那一份。"""
+        return f"lib-{int(self.file_id)}" if self.file_id else f"staged-{self.id}"
 
     def public(self) -> dict:
         from bll import erp_entry
 
         erp = self.erp or {}
-        return {"id": self.id, "src": f"staged-{self.id}", "name": self.name, "label": self.label,
+        return {"id": self.id, "src": self.src(), "name": self.name, "label": self.label,
                 "time": self.time, "job": self.job,
+                # 能不能在 Excel 编辑页改（同电脑版「修改」：只有 .xlsx 进应用里的 Excel 页）
+                "xlsx": self.name.lower().endswith(".xlsx"),
                 "erp": bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))}
 
 
@@ -397,6 +408,41 @@ class FormatSession:
     def product(self, pid: str) -> Product | None:
         with self.lock:
             return next((p for p in self.products if p.id == str(pid)), None)
+
+    def products_to_store(self, order_id) -> list[Product]:
+        """「存进文件夹」这一趟要存的转出来的文件：全部。只有早先存进了**别的**文件夹、之后没改过名的不带
+        （它已经在那边，库里一份只归一单；同电脑版 `format_activity._products_to_store`）。
+        `order_id` = 这一趟存进哪一单（新建一单时是 None）。"""
+        with self.lock:
+            out = []
+            for p in self.products:
+                st = p.stored
+                if isinstance(st, dict) and st.get("order_id") != order_id and st.get("path") == p.path:
+                    continue
+                out.append(p)
+            return out
+
+    def mark_stored(self, order_id, ids: dict) -> None:
+        """存完了：进了那一单的那几份各记一笔（库里的编号、哪一单、那一刻的路径）；改名之前叫过的路径用完了。"""
+        if order_id is None or not ids:
+            return
+        by = {str(Path(str(k))).lower(): int(v) for k, v in ids.items()}
+        with self.lock:
+            for p in self.products:
+                fid = by.get(str(Path(p.path)).lower())
+                if fid is None:
+                    continue
+                p.file_id = fid
+                p.stored = {"order_id": int(order_id), "path": p.path}
+                p.was = []
+
+    def drop_products(self, ids) -> list[Product]:
+        """从「转出来的文件」里拿掉这几份（只动这张表，文件与库里那一行都不动）。交回拿掉的那几份。"""
+        want = {str(i) for i in ids or ()}
+        with self.lock:
+            gone = [p for p in self.products if p.id in want]
+            self.products = [p for p in self.products if p.id not in want]
+        return gone
 
     def add_product(self, user, path: str, label: str, *, doc_kind: str, job=None, erp=None, _batch: str = "") -> None:
         """记一份转出来的文件（只记真转成了的）；编号对照图那一份跟着摆一行（同电脑版 `_add_product`）。

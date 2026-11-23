@@ -286,7 +286,7 @@ def test_drawing_sheets_two_drawings_make_one_list_with_library_names(tmp_path, 
     assert [(Path(r["src_path"]).name, r["doc_kind"]) for r in rows[1:]] == [(out.stem + "_编号对照.pdf", "converted")]
     wb = openpyxl.load_workbook(path)
     assert "图号对照" in wb.sheetnames
-    ws = wb["玻璃清单"]
+    ws = wb["玻璃其他信息"]
     head = [c.value for c in ws[1]]
     files = {r[head.index("来源文件")] for r in ws.iter_rows(min_row=2, values_only=True)}
     # 内容是 DXF：替身的后缀按内容给（库里写的 .dwg 会让 DXF 被当成 DWG 去转）

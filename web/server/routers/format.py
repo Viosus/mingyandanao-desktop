@@ -15,13 +15,15 @@
   按图上的比例那两步式）先交回问题，浏览器问完带着答案再交一次；定好了就排进这个人的队（一次转一条）；
 - `GET format/queue`：队与转出来的文件；`POST format/queue/{n}/stop|drop|answers`、`GET format/queue/{n}/asks`（待补 N 格那一扇）；
 - `GET format/table`、`POST format/table/cell|tick|reviewed`：逐格核对识别结果；`POST format/save_material`：存为本单料单；
-- `POST format/products/save`：存进本单（云文件夹，后台）；下载走 `preview/src/staged-<号>/content`（转出来的文件挂在暂存号上）；
+- 转出来的文件：预览 / 下载走 `preview/src/<来源>/content`（没登记进库的挂在暂存号上 `staged-<号>`，登记进库的读库里那一份
+  `lib-<编号>`）；`POST format/products/{id}/edit`（「修改」：交回库里的编号，浏览器进 Excel 编辑页）、
+  `POST format/products/{id}/rename`（「改名」）、`POST format/products/drop`（「从列表里拿掉」）——2026-11-23，同电脑版；
   `POST format/products/{id}/erp`：录入 ERP（先回显原值，点了才存）；`GET format/compare`、`GET format/compare/side`：对照；
 - `POST format/template`：「其他」那张空白表；`GET format/order_files`：从这一单的文件里选（含云端，产物也列）；
 - `POST format/rules`：「转换规则」小窗摆哪一类、列哪几条；
-- `GET format/folders?mode=pack` + `POST format/to_folder`：「放进云文件夹」（2026-11-02）——框里的全部文件放进挑的那一单，
-  或新建一单再放（后台；判据 `bll/formats/to_folder.py`，电脑版同一份）；`POST format/products/to_folder`：「转出来的文件」里选中的几份
-  存进挑的那一单 / 新建的一单（同一扇挑法，按各自的单据类型登记上云）。
+- `GET format/folders?mode=existing|new` + `POST format/save_all`：「存进文件夹」（2026-11-23 起整理页只有这一颗；原 11-02
+  中间「放进云文件夹」与 11-17 右栏「存进云文件夹」）——框里的全部文件加转出来的每一份，存进挑的那一单或新建的一单
+  （后台；判据 `bll/formats/to_folder.put_all_into_folder`，电脑版同一份）；`POST format/folder_prefill`：新建那一扇预填的客户与交期。
 
 **服务器上的路径不上屏**：交出去的话里的路径一律换成原名（同核对页 `_plain`）。
 """
@@ -35,8 +37,8 @@ from pydantic import BaseModel, Field
 
 from web.server import staging
 from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
-from web.server.format_work import ECHO_GUARD_S, FETCH_VERB, MAX_SOURCES, SAVE_VERB, Entry, now, session_of
+from web.server.deps import WRITABLE, WebUser, current_user
+from web.server.format_work import ECHO_GUARD_S, FETCH_VERB, MAX_SOURCES, Entry, now, session_of
 from web.server.routers.check import FolderBody, _named_link, _plain, _swaps
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _locked_order, _visible_order
@@ -120,21 +122,20 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
             "source": ft.SOURCE_BOX, "notes": NOTES_NAME, "template": ft.TEMPLATE_BOX, "caption": ft.FORMAT_CAPTION,
             "confirm": ft.CONFIRM, "stop": ft.STOP, "stopping": ft.STOPPING_BUTTON, "save_material": ft.SAVE_MATERIAL,
             "rules": ft.RULES, "products": ft.PRODUCTS, "cancel": ft.CANCEL,
-            "to_folder": ft.TO_FOLDER, "products_to_folder": ft.PRODUCTS_TO_FOLDER,
+            # 一颗「存进文件夹」（2026-11-23，同电脑版）与「转出来的文件」下面那两颗、右键那一项、改名那一扇的字
+            "save_to_folder": ft.SAVE_TO_FOLDER, "product_edit": ft.PRODUCT_EDIT,
+            "product_rename": ft.PRODUCT_RENAME, "product_drop": ft.PRODUCT_DROP,
+            "rename_title": ft.RENAME_TITLE, "rename_field": ft.RENAME_FIELD,
             "order_files_title": ft.ORDER_FILES_TITLE, "order_files_ok": ft.ORDER_FILES_OK,
             "review_title": ft.REVIEW_TITLE, "review_ok": ft.REVIEW_OK,
             "drawings_pdf_title": ft.DRAWINGS_PDF_TITLE, "erp_title": ft.ERP_TITLE, "erp_confirm": ft.ERP_CONFIRM,
             "compare_original": ft.COMPARE_ORIGINAL, "compare_product": ft.COMPARE_PRODUCT,
         },
         "product_columns": list(ft.PRODUCT_COLUMNS),
-        # 「存进云文件夹」点了弹的那几项（2026-11-17 两颗并成一颗，同电脑版 `build_products_folder_menu`）：存进本单 /
+        # 「存进文件夹」点了弹的那几项（2026-11-23 起整理页只有这一颗，同电脑版 `build_folder_menu`）：存进本单 /
         # 存进已有文件夹 / 新建文件夹；岗位用不了「存进本单」、不能新建的人那一项不摆（`format_text.products_folder_menu`）
         "products_folder_menu": [{"key": k, "label": label} for k, label in ft.products_folder_menu(
             can_save=fx.allowed("format.save_material", ident), can_new=_can_new_folder(ident))],
-        # 「放进云文件夹」点了弹的那几项（2026-11-19 摊成三项，同电脑版 `build_box_folder_menu`）：放进本单 / 放进已有文件夹 /
-        # 新建文件夹；不能新建的人那一项不摆（`format_text.box_folder_menu`）
-        "box_folder_menu": [{"key": k, "label": label} for k, label in ft.box_folder_menu(
-            can_new=_can_new_folder(ident))],
         # 文件名下面那一格（勾哪几张工作表）：同核对页 `orchestrate.SHEETS_ALL / SHEETS_SOME`
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
@@ -165,9 +166,10 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "said": {
             "no_current": ft.NO_CURRENT, "cancelled": ft.CANCELLED, "rotation_cancelled": ft.ROTATION_CANCELLED,
             "finding_scale": ft.FINDING_SCALE, "stopping": ft.STOPPING, "stopping_keep": ft.STOPPING_KEEP,
-            "no_product_picked": ft.NO_PRODUCT_PICKED, "template_gone": ft.TEMPLATE_GONE, "erp_skipped": ft.ERP_SKIPPED,
+            "template_gone": ft.TEMPLATE_GONE, "erp_skipped": ft.ERP_SKIPPED,
             "review_cancelled": ft.review_cancelled("转"), "review_cancelled_save": ft.review_cancelled("存"),
-            "to_folder_cancelled": ft.TO_FOLDER_CANCELLED, "to_folder_nothing": ft.TO_FOLDER_NOTHING,
+            "save_cancelled": ft.SAVE_CANCELLED, "save_nothing": ft.SAVE_NOTHING,
+            "pick_one_product": ft.PICK_ONE_PRODUCT,
             # 一份没传上去（同核对框那一句 `orchestrate.box_upload_failed`）与超过上传上限那一句（`staging.TOO_LARGE`）
             "upload_failed": orc.box_upload_failed("{name}", "{why}"),
             "too_large": staging.TOO_LARGE.format(mb=max_bytes // (1024 * 1024)),
@@ -959,9 +961,14 @@ def _run(state, user, sess, job, rjob) -> None:
         plans = plan if isinstance(plan, list) else [plan]
         asks = sum(len(getattr(x, "asks", None) or []) for x in plans if x is not None and getattr(x, "ok", False))
         job.got(any(x is not None and getattr(x, "ok", False) for x in plans))
-        if asks and _confirm_missing_on():
+        ask_missing = bool(asks) and _confirm_missing_on()
+        # 外协单（2026-11-23）：落文件之前恒要人在确认窗里定（勾哪几片外协、补外协厂家与单价），同电脑版
+        to_confirm = any(_is_outsource(x) for x in plans)
+        if ask_missing or to_confirm:
+            from bll.inbox.outsource_doc import WAITING_TEXT
+
             with sess.lock:
-                job.await_answers(asks)
+                job.await_answers(asks, "" if ask_missing else WAITING_TEXT)
             return
         _finish_plan(user, sess, job, None)
     else:
@@ -974,6 +981,20 @@ def _plans_of(job) -> list:
     return plan if isinstance(plan, list) else [plan]
 
 
+def _is_outsource(plan) -> bool:
+    """填好了的外协单那一条（`any_export.OUTSOURCE_LAYOUT`，2026-11-23）。"""
+    return plan is not None and bool(getattr(plan, "ok", False)) and getattr(plan, "kind", "") == "outsource"
+
+
+def _outsource_answer(raw) -> dict | None:
+    """浏览器交回来的外协单确认（`outsource_doc.apply_answer` 认的样子）：只收那四样、收成字。没交回 None（照工艺审核的缺省出）。"""
+    if not isinstance(raw, dict):
+        return None
+    return {"picked": [str(k) for k in raw.get("picked") or []], "defaults": [str(k) for k in raw.get("defaults") or []],
+            "head": {str(k): str(v) for k, v in (raw.get("head") or {}).items()},
+            "prices": {str(k): str(v) for k, v in (raw.get("prices") or {}).items()}}
+
+
 def _render_one(user, sess, job, plan, why: str, answer: dict | None) -> tuple:
     """一份填好的单据落文件：回 (路径, 那一句, 出没出成)。`answer` = 人在缺漏确认窗里答的（None = 没弹窗）。"""
     from bll.formats.any_export import discard_plan, render_plan
@@ -983,6 +1004,15 @@ def _render_one(user, sess, job, plan, why: str, answer: dict | None) -> tuple:
         return "", why or getattr(plan, "note", "") or "没填出这份单据。", False
     filled: dict = dict(getattr(plan, "remembered", {}) or {})
     remember: dict = {}
+    outsource = None
+    if _is_outsource(plan) and answer is not None:
+        if answer.get("cancel"):
+            # 外协单的确认窗点了取消：真的不出
+            from bll.inbox.outsource_doc import NOT_CONFIRMED_SAID
+
+            discard_plan(plan)
+            return "", NOT_CONFIRMED_SAID, False
+        outsource = _outsource_answer(answer.get("outsource"))
     if answer is not None and plan.asks:
         if answer.get("cancel"):
             discard_plan(plan)
@@ -997,7 +1027,9 @@ def _render_one(user, sess, job, plan, why: str, answer: dict | None) -> tuple:
     except OSError as exc:
         conn, no_db = None, errtext.said(exc)
     try:
-        path, said = render_plan(plan, conn=conn, filled=filled)
+        # `outsource` 只给外协单那一条传（别的版式的落文件不认这个参数的替身照旧能用）
+        extra = {"outsource": outsource} if _is_outsource(plan) else {}
+        path, said = render_plan(plan, conn=conn, filled=filled, **extra)
         if path and remember:
             said += "　" + _remember_answers(conn, plan, remember)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -1131,19 +1163,28 @@ def queue_asks(seq: int, request: Request, user: WebUser = Depends(current_user)
     out = []
     plans = _plans_of(job)
     for i, plan in enumerate(plans):
-        if plan is None or not getattr(plan, "ok", False) or not plan.asks:
+        outsource = _is_outsource(plan)
+        if plan is None or not getattr(plan, "ok", False) or not (plan.asks or outsource):
             continue
         no = str(getattr(plan, "outsource_no", "") or "")
         title = f"{plan.title}（委外单 {no}）" if no else plan.title
-        out.append({"index": i, **ft.missing_payload(
+        entry = {"index": i, **ft.missing_payload(
             title, plan.asks, remembered=getattr(plan, "remembered", {}) or {},
             rememberable=getattr(plan, "rememberable", []) or [], factory=getattr(plan, "factory", {}) or {},
-            choices=getattr(plan, "choices", {}) or {}, looks_like_date=looks_like_date)})
+            choices=getattr(plan, "choices", {}) or {}, looks_like_date=looks_like_date)}
+        if outsource:
+            # 外协单的确认窗要摆的那一份（能挑的行、工艺审核对每一行的结论、抬头那几格）；没有要补的格时 rows 是空的，
+            # 浏览器直接开确认窗
+            from bll.formats.any_export import outsource_choice
+            from bll.inbox.outsource_doc import choice_payload
+
+            entry["outsource"] = choice_payload(outsource_choice(plan))
+        out.append(entry)
     return {"seq": job.seq, "name": job.name, "plans": out}
 
 
 class AnswersBody(BaseModel):
-    #: {份的序号: {cancel, filled: {格: 值}, keep: {格: 勾没勾}}}
+    #: {份的序号: {cancel, filled: {格: 值}, keep: {格: 勾没勾}, outsource: {picked, defaults, head, prices}}}
     answers: dict[str, dict] = Field(default_factory=dict)
 
 
@@ -1245,71 +1286,11 @@ def save_material(body: SaveMaterialBody, request: Request, user: WebUser = Depe
 # ── 转出来的文件 ─────────────────────────────────────────────────────────
 
 
-class SaveProductsBody(BaseModel):
-    ids: list[str] = Field(default_factory=list)
-    order_id: int | None = None
-
-
-@router.post("/format/products/save", dependencies=[Depends(require_feature("format.save_material"))])
-def save_products(body: SaveProductsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「存进本单（云文件夹）」：每一份按它自己的单据类型登记进当前单并上云（后台，几份的字节进度合成一枚环）。"""
-    from bll.widgets import format_text as ft
-
-    state = request.app.state.brain
-    sess = session_of(state, user)
-    picked = [sess.product(i) for i in body.ids]
-    picked = [p for p in picked if p is not None]
-    if not picked:
-        return {"said": ft.NO_PRODUCT_PICKED}
-    if body.order_id is None:
-        return {"said": ft.no_order_saved()}
-    with open_conn() as conn:
-        where = _context_of(_visible_order(conn, int(body.order_id)))["who"]
-    order_id = int(body.order_id)
-    todo = [(p.path, p.doc_kind, p.name) for p in picked]
-
-    def work(job):
-        from bll.store import db, stores
-
-        sizes = []
-        for path, _k, _n in todo:
-            try:
-                sizes.append(int(Path(path).stat().st_size))
-            except OSError:
-                sizes.append(0)
-        total = sum(sizes)
-        done_before, ok, failed = 0, 0, []
-        conn = db.connect()
-        try:
-            for (path, kind, name), size in zip(todo, sizes):
-                def shifted(sent, _one_total=0, *_a, base=done_before, who=name):
-                    job.progress(done=min(total, base + max(0, int(sent))), total=total, label=who, verb=SAVE_VERB)
-
-                if stores.register_export(conn, path, order_id=order_id, doc_kind=kind, progress=shifted) is None:
-                    failed.append(name)
-                else:
-                    ok += 1
-                done_before += size
-        finally:
-            conn.close()
-        if ok:
-            from web.server.routers.badges import invalidate_stages
-
-            invalidate_stages()
-        return {"said": ft.saved_to_order(ok, where, failed), "ok": ok}
-
-    return {"job_id": state.jobs.submit(user.key, "format_save", work, heavy=True).id,
-            "said": ft.saving_started(len(todo), where)}
-
-
-# ── 「放进云文件夹」（2026-11-02） ─────────────────────────────────────
-
-
-class ToFolderBody(BaseModel):
+class SaveAllBody(BaseModel):
     sources: list[SourceIn] = Field(default_factory=list)
-    #: 放进已有的那一单
+    #: 存进已有的那一单（「存进本单」就是当前单）
     order_id: int | None = None
-    #: 新建一单再放（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
+    #: 新建一单再存（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
     new_order: dict[str, str] | None = None
 
 
@@ -1326,28 +1307,34 @@ def _keep_unsynced(conn, paths: list[str]) -> None:
             staging.mark_used(Path(path))
 
 
-@router.post("/format/to_folder")
-def to_folder(body: ToFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「放进云文件夹」：框里的全部文件（临时信息那段字不算）放进挑的那一单，或新建一单再放（后台，同电脑版
-    `format_activity._pack_into` → `bll/formats/to_folder.put_into_folder`）：本机交上来的走导入，库里的按编号看在哪儿
-    （散件归过来、在别的文件夹里的不挪）。交回 `{said, ok, order}`；放成了浏览器把那一单钉成这一页的当前单。"""
-    from bll.formats.to_folder import BoxFile
+@router.post("/format/save_all", dependencies=WRITABLE)
+def save_all(body: SaveAllBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「存进文件夹」（2026-11-23，整理页只有这一颗，同电脑版 `format_activity._store_all`）：页面上此刻的全部文件——
+    框里的（临时信息那段字不算）加「转出来的文件」里的每一份——存进挑的那一单，或新建一单再存（后台；判据
+    `bll/formats/to_folder.put_all_into_folder`，电脑版同一份）。框里本机交上来的走导入，库里的按编号看在哪儿
+    （散件归过来、在别的文件夹里的不挪）；转出来的按各自的单据类型登记上云，登记过的那一行就地挂单、换名字
+    （`keep_row`：内容以库里那一行为准——人在 Excel 编辑页改的是那一行，不拿服务器上转出来时的那一份去换）。
+    交回 `{said, ok, order, products}`；存成了浏览器把那一单钉成这一页的当前单。"""
+    from bll.formats.to_folder import BoxFile, Made
     from bll.widgets import format_text as ft
 
     state = request.app.state.brain
     sess = session_of(state, user)
     entries = sess.resolve([s.model_dump() for s in body.sources])
-    if not entries:
-        return {"said": ft.TO_FOLDER_NOTHING, "ok": False}
     if body.new_order is None and body.order_id is None:
         return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    order_id = None if body.new_order is not None else int(body.order_id)
+    prods = sess.products_to_store(order_id)
+    if not entries and not prods:
+        return {"said": ft.SAVE_NOTHING, "ok": False}
     if body.new_order is not None:
-        fx.check("orders.new", user.ctx.identity)      # 同「存进云文件夹」、首页「收入文件夹」
+        # 岗位用不了「新建订单」：403 照实说（同首页「收入文件夹」）；只看标过「信息收集完全」的账号由 `order_ops.create_order` 说原因
+        fx.check("orders.new", user.ctx.identity)
     sheets, _pages = _picks(entries, body)
     files = [BoxFile(path=e.path, name=e.name, file_id=e.fid) for e in entries]
+    made = [Made(path=p.path, doc_kind=p.doc_kind, name=p.name, was=list(p.was), keep_row=True) for p in prods]
     staged = [e.path for e in entries if e.fid is None]
-    swaps = _swaps({e.path: {"name": e.name} for e in entries})
-    order_id = body.order_id
+    swaps = _swaps({**{e.path: {"name": e.name} for e in entries}, **{p.path: {"name": p.name} for p in prods}})
     new_order = dict(body.new_order) if body.new_order is not None else None
 
     def work(job):
@@ -1355,78 +1342,129 @@ def to_folder(body: ToFolderBody, request: Request, user: WebUser = Depends(curr
         from bll.store import db
 
         def progress(done, total, name=""):
-            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""),
-                         verb=ft.TO_FOLDER_VERB)
+            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""), verb=ft.SAVE_VERB)
 
         conn = db.connect()
         try:
-            got = tf.put_into_folder(conn, files, order_id=order_id, new_order=new_order, sheets=sheets,
-                                     progress=progress)
+            got = tf.put_all_into_folder(conn, files, made, order_id=order_id, new_order=new_order, sheets=sheets,
+                                         progress=progress)
             if got.ok and staged:
                 _keep_unsynced(conn, staged)
         finally:
             conn.close()
         if got.ok:
+            sess.mark_stored((got.order or {}).get("order_id"), got.product_ids or {})
             from web.server.routers.badges import invalidate_stages
 
             invalidate_stages()
-        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order}, swaps)
+        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order,
+                       "products": sess.products_payload()}, swaps)
 
-    return {"job_id": state.jobs.submit(user.key, "format_to_folder", work, heavy=True).id,
-            "said": ft.to_folder_started(len(files))}
-
-
-class ProductsToFolderBody(BaseModel):
-    ids: list[str] = Field(default_factory=list)
-    order_id: int | None = None
-    new_order: dict[str, str] | None = None
+    return {"job_id": state.jobs.submit(user.key, "format_save_all", work, heavy=True).id,
+            "said": ft.save_started(len(files) + len(made))}
 
 
-@router.post("/format/products/to_folder")
-def products_to_folder(body: ProductsToFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「存进指定云文件夹」：选中的几份存进挑的那一单，或新建一单再存（后台，同电脑版 `format_activity._store_products`
-    → `bll/formats/to_folder.put_products_into_folder`）。每一份按它自己的单据类型登记上云；早先存进过别的单的点名「没有挪」。
-    交回 `{said, ok, order}`；存成了浏览器把那一单钉成这一页的当前单。"""
-    from bll.formats.to_folder import Made
+@router.post("/format/folder_prefill")
+def folder_prefill(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """新建文件夹那一扇预填的客户与交货日期（2026-11-23 用户：「在整理功能中，如果已经在转格式的时候填写过客户信息和交期，
+    就自动在此界面中新建文件夹的操作中填写」；同电脑版 `format_activity._prefill_for_page`，判据在
+    `bll/formats/to_folder.new_folder_prefill`）：这一趟要存的那几份转出来的单据真印出去的那两格，几份说法不一样的空着。
+    只读这个人眼前这一份记着的产物，不连库、不碰文件。交回 `{values: {customer, delivery_date}}`。"""
+    from bll.formats import to_folder as tf
+
+    sess = session_of(request.app.state.brain, user)
+    return {"values": tf.new_folder_prefill([p.erp for p in sess.products_to_store(None)])}
+
+
+# ── 「转出来的文件」：修改、改名、从列表里拿掉（2026-11-23，同电脑版） ─────────────
+
+
+@router.post("/format/products/{pid}/edit", dependencies=WRITABLE)
+def edit_product(pid: str, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「修改」：交回这一份在库里登记着的那一行的编号，浏览器按它进 Excel 编辑页（保存就回传到那一行）。
+    没登记过就按它的单据类型登记一行（不挂单；之后「存进文件夹」把这一行挂到那一单上，不另登记）。只认 .xlsx
+    （别的格式网页上改不了，浏览器不摆这一项）。"""
+    from bll.formats.to_folder import registered_rows
+    from bll.store import stores
     from bll.widgets import format_text as ft
 
-    state = request.app.state.brain
-    sess = session_of(state, user)
-    picked = [sess.product(i) for i in body.ids]
-    picked = [p for p in picked if p is not None]
-    if not picked:
-        return {"said": ft.NO_PRODUCT_PICKED, "ok": False}
-    if body.new_order is None and body.order_id is None:
-        return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
-    if body.new_order is not None:
-        # 岗位用不了「新建订单」：403 照实说（同首页「收入文件夹」）；只看标过「信息收集完全」的账号由 `order_ops.create_order` 说原因
-        fx.check("orders.new", user.ctx.identity)
-    made = [Made(path=p.path, doc_kind=p.doc_kind, name=p.name) for p in picked]
-    swaps = _swaps({p.path: {"name": p.name} for p in picked})
-    order_id = body.order_id
-    new_order = dict(body.new_order) if body.new_order is not None else None
+    sess = session_of(request.app.state.brain, user)
+    prod = sess.product(pid)
+    if prod is None:
+        return {"said": ft.PICK_ONE_PRODUCT}
+    if not Path(prod.path).is_file():
+        return {"said": ft.product_gone(prod.name)}
+    if not prod.name.lower().endswith(".xlsx"):
+        return {"said": ft.EDIT_NOT_EXCEL}
+    with open_conn() as conn:
+        rows = registered_rows(conn, prod.path, prod.was)
+        fid = int(rows[0]["id"]) if rows else stores.register_export(conn, prod.path,
+                                                                     doc_kind=str(prod.doc_kind or "export"))
+    if fid is None:
+        return {"said": ft.EDIT_NOT_REGISTERED}
+    with sess.lock:
+        prod.file_id = int(fid)
+    return {"file_id": int(fid), "products": sess.products_payload()}
 
-    def work(job):
-        from bll.formats import to_folder as tf
-        from bll.store import db
 
-        def progress(done, total, name=""):
-            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""),
-                         verb=ft.PRODUCTS_TO_FOLDER_VERB)
+class RenameBody(BaseModel):
+    name: str = ""
 
-        conn = db.connect()
-        try:
-            got = tf.put_products_into_folder(conn, made, order_id=order_id, new_order=new_order, progress=progress)
-        finally:
-            conn.close()
-        if got.ok:
-            from web.server.routers.badges import invalidate_stages
 
-            invalidate_stages()
-        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order}, swaps)
+@router.post("/format/products/{pid}/rename", dependencies=WRITABLE)
+def rename_product(pid: str, body: RenameBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「改名」：给一份转出来的文件换名字（后缀不动；判据 `bll/formats/product_files.rename`，电脑版同一份）。
+    库里已经登记着它的那一行名字当场跟着换（只换名字，内容以库里为准）。交回 `{said, ok, products}`。"""
+    from bll.formats import product_files
+    from bll.widgets import format_text as ft
 
-    return {"job_id": state.jobs.submit(user.key, "format_products_to_folder", work, heavy=True).id,
-            "said": ft.products_saving_started(len(made))}
+    sess = session_of(request.app.state.brain, user)
+    prod = sess.product(pid)
+    if prod is None:
+        return {"said": ft.PICK_ONE_PRODUCT, "ok": False}
+    old = prod.path
+    new_path, said = product_files.rename(old, body.name)
+    swaps = _swaps({old: {"name": Path(old).name}})
+    if not new_path:
+        return _plain({"said": said, "ok": False}, swaps)
+    with sess.lock:
+        prod.was = [*prod.was, old]
+        prod.path = str(new_path)
+        prod.name = Path(str(new_path)).name
+        for job in sess.jobs:
+            paths = getattr(job, "products", None)
+            if isinstance(paths, list):
+                job.products = [str(new_path) if str(x) == old else x for x in paths]
+    staging.rename(user, prod.id, prod.name)
+    if prod.file_id:
+        from bll.store import stores
+
+        with open_conn() as conn:
+            if stores.update_export(conn, int(prod.file_id), str(new_path), content=False):
+                with sess.lock:
+                    prod.was = []
+                    if isinstance(prod.stored, dict):
+                        prod.stored = {**prod.stored, "path": prod.path}
+    swaps = _swaps({old: {"name": Path(old).name}, str(new_path): {"name": prod.name}})
+    return _plain({"said": said, "ok": True, "products": sess.products_payload()}, swaps)
+
+
+class ProductIdsBody(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+@router.post("/format/products/drop")
+def drop_products(body: ProductIdsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「从列表里拿掉」：只是不在这张表里列了（服务器上那一份、已经存进文件夹的那一份都不动）。"""
+    from bll.widgets import format_text as ft
+
+    sess = session_of(request.app.state.brain, user)
+    gone = sess.drop_products(body.ids)
+    if not gone:
+        return {"said": ft.PICK_ONE_PRODUCT, "products": sess.products_payload()}
+    for prod in gone:
+        staging.drop(user, prod.id)
+    return {"said": ft.product_dropped([p.name for p in gone]), "products": sess.products_payload()}
 
 
 class ErpBody(BaseModel):
@@ -1486,13 +1524,13 @@ def compare(request: Request, job: int | None = Query(None), product: str = Quer
         if prod is None:
             raise not_found("这份文件已经不在了。")
         return {"title": prod.name, "originals": [{"src": s, "name": n} for s, n in prod.sources],
-                "products": [{"src": f"staged-{prod.id}", "name": prod.name}], "notes": prod.notes}
+                "products": [{"src": prod.src(), "name": prod.name}], "notes": prod.notes}
     got = sess.job_of(job) if job is not None else None
     if got is None:
         raise not_found("队里没有这一条。")
     prods = [p for p in sess.products if p.job == got.seq]
     return {"title": got.name, "originals": [{"src": s, "name": n} for s, n in got.sources],
-            "products": [{"src": f"staged-{p.id}", "name": p.name} for p in prods], "notes": got.notes}
+            "products": [{"src": p.src(), "name": p.name} for p in prods], "notes": got.notes}
 
 
 @router.get("/format/compare/side")
@@ -1741,10 +1779,9 @@ def folders(what: str = Query(""), current: int | None = Query(None), mode: str 
     """挑云文件夹（= 一单）那一扇要摆的：标题、三颗键、每一单一行（同电脑版 home_activity.pick_folder → OrderPickerDialog）。
     列不出来不等于没有单：说真原因。
 
-    `mode=pack`：整理页「放进云文件夹」（2026-11-02，同电脑版 `format_activity._ask_folder`）——第三颗键叫「新建文件夹」
-    （不能新建的账号那颗键不摆：`skip` 空着，`to_folder.can_new_folder`），另交回新建那一扇的几格、客户名册、今天。
-    `mode=existing` / `mode=new`：「存进云文件夹」菜单里的「存进已有文件夹」（只挑一单，不摆第三颗键）/「新建文件夹」
-    （只要新建那一扇的几格与客户名册，不列订单；不能新建时没有 `new`）——2026-11-17 两颗并成一颗。
+    `mode=existing` / `mode=new`：整理页「存进文件夹」菜单里的「存进已有文件夹」（只挑一单，不摆第三颗键）/「新建文件夹」
+    （只要新建那一扇的几格与客户名册，不列订单；不能新建时没有 `new`，`to_folder.can_new_folder`）。
+    不带 `mode`：首页「导出合同」「图纸信息提取」先挑云文件夹那一扇。
     拼法在 `web/server/folder_pick.py`（首页会话框「收入文件夹」同一份）。"""
     from web.server import folder_pick
 
@@ -1752,9 +1789,7 @@ def folders(what: str = Query(""), current: int | None = Query(None), mode: str 
         return folder_pick.payload(current=current, pack=True, can_new=False, new_form=False)
     if mode == "new":
         return folder_pick.payload(pack=True, can_new=_can_new_folder(user.ctx.identity), rows=False, new_form=True)
-    pack = mode == "pack"
-    can_new = _can_new_folder(user.ctx.identity) if pack else True
-    return folder_pick.payload(what=what, current=current, pack=pack, can_new=can_new)
+    return folder_pick.payload(what=what, current=current)
 
 
 def _can_new_folder(ident) -> bool:

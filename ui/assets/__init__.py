@@ -16,6 +16,11 @@ from pathlib import Path
 
 _ASSETS_DIR = Path(__file__).resolve().parent
 
+#: 应用图标（2026-11-23，`tools/make_app_icon.py` 照 logo 里那只眼睛画的，ICO 里 16～256 十档）：
+#: `main.py` 给 QApplication 设成窗口图标（主窗口、单独的页面窗、对话框、任务栏都取它），`ERPF.spec` 嵌进 exe，
+#: `installer/erpf.iss` 当安装包与「应用和功能」那一行的图标
+APP_ICON_PATH = _ASSETS_DIR / "app_icon.ico"
+
 LOGO_PATH = _ASSETS_DIR / "logo.png"
 LOGO_LIGHT_PATH = _ASSETS_DIR / "logo_light.png"
 LOGO_DARK_PATH = _ASSETS_DIR / "logo_dark.png"

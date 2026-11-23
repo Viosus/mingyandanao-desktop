@@ -56,7 +56,8 @@ x=29 滑到 101 再在动画到头那一刻跳回 26；字 `setText` / `setVisib
   （字藏起来了），展开时字就在键上、不另配悬停。
 - 右键导航项「在单独窗口打开」：双开窗口原先唯一的入口是阶段条「更多」菜单里那一条，
   阶段条退休后搬到这里。
-- 头像菜单：账号与权限 / 更换头像… / （换过才有）恢复默认头像 / 关于 / 检查更新 / 退出。「退出」在最后（原先「更多」菜单的口径）。
+- 头像菜单：账号与权限 / 更换头像… / （换过才有）恢复默认头像 / 关于 / 检查更新 / 后台运行 / 退出。「退出」在最后（原先「更多」菜单的口径）；
+  「后台运行」（2026-11-23）收起主窗口、只留眼睛在桌面上。
   头像块的名字是实际姓名、不是登录账号，头像能自己换（2026-10-21，见 `AccountButton` 与 `bll/avatar.py`）。
 - 所有图标 QPainter 画（铁律 5：文字里不许有图形字符）；文字纯中文。分组标题图标轨上那条短线、
   词标与标题的字都是画出来的界面元素，文案里一个图形字符都没有。
@@ -1211,6 +1212,12 @@ class Sidebar(QFrame):
         # 2026-10-11 自动更新：人自己查一次（结果写底栏）
         menu.addAction("检查更新", lambda: self.account_requested.emit("update"))
         menu.addSeparator()
+        # 后台运行（2026-11-23）：主窗口收起来、只留眼睛在桌面上。转不了（眼睛设成不显示）时灰着，不说为什么（铁律 12）；
+        # 判据在壳层（`MainWindow.background_unavailable`），经 `background_allowed` 注进来，没注就照常摆
+        act = menu.addAction("后台运行", lambda: self.account_requested.emit("background"))
+        allowed = getattr(self, "background_allowed", None)
+        if callable(allowed):
+            act.setEnabled(bool(allowed()))
         menu.addAction("退出", lambda: self.account_requested.emit("exit"))
         return menu
 

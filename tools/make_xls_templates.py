@@ -81,8 +81,12 @@ class Spec:
     """一份模板怎么做：原版在哪、输出到哪、哪几格换成占位符、哪几格清空。"""
 
     def __init__(self, name, sources, dst, substitutions, clear_cells,
-                 skip_merges=(), requirement_cell=None, optional_keys=(), sheet_index=0):
+                 skip_merges=(), requirement_cell=None, optional_keys=(), sheet_index=0,
+                 blank_requirement=False):
         self.name = name
+        #: 原版上「加工要求 / 备注」那一栏本来就是空的（外协单：空白表上那一格什么都没印）——
+        #: 空着不算认错了格，直接放 `{{requirements}}`
+        self.blank_requirement = bool(blank_requirement)
         #: 原版工作簿里的第几张表（`合同+明细.xls` 是两张：0 合同、1 明细）
         self.sheet_index = sheet_index
         #: 随原版年份有无的键：没放进去只是提一句，不算出错（比如老版落款才有的「税号」）
@@ -198,7 +202,31 @@ DETAIL = Spec(
     requirement_cell=(4, 8),
 )
 
-SPECS = (CONTRACT, ORDER, DETAIL)
+#: 《<厂名>外协加工单》（2026-11-22 用户：「现在有了外协单的格式」，空白原版 `docs/外协单.xls`）——本厂把自己做不了的
+#: 那几片委托给外协厂家的单子。与上面三种的差别：产品名称是**第一列**（同一种产品的几行并成一格），没有「产品名称：」
+#: 分组行；「合计」写在编号那一列；最右一栏叫「备注」、空白表上什么都没印；表尾是「委托单位 / 加工单位」与两个「确认：」。
+#: 表体怎么摆在 `bll/exports_outsource_xls.py`（按表头文字认列，不用 `exports_piece_sheet.locate`）。
+OUTSOURCE = Spec(
+    name="外协单",
+    sources=[ROOT / "docs" / "外协单.xls"],
+    dst=ROOT / "templates" / "外协单.xlsx",
+    substitutions=(
+        (0, 0, r"^", r"[^\n]+(?=\n)", "{{company_name}}"),        # 抬头「<厂名>\n外协加工单」
+        (2, 0, r"外协厂家：", r".*", "{{outsourcer}}"),
+        (2, 6, r"外协工序：", r".*", "{{outsource_process}}"),
+        (3, 0, r"委托日期：\s*", _DATE_BLANK, "{{order_date}}"),
+        (3, 6, r"交货日期：\s*", _DATE_BLANK, "{{delivery_date}}"),
+        # 表尾同一格里两样：委托单位是本厂、加工单位就是外协厂家（厂里填好的那十几份逐份如此）
+        (9, 0, r"委托单位：", r"\S+", "{{company_name}}"),
+        (9, 0, r"加工单位：", r".*", "{{outsourcer}}"),
+    ),
+    # 表体两行的总价与合计行的三个数：空白表上公式算出来的 0（留着就成了「这一单不要钱」，铁律 3）
+    clear_cells=((6, 7), (7, 7), (8, 4), (8, 5), (8, 7)),
+    requirement_cell=(6, 8),
+    blank_requirement=True,
+)
+
+SPECS = (CONTRACT, ORDER, DETAIL, OUTSOURCE)
 
 
 # ---------------------------------------------------------------- 搬运
@@ -408,7 +436,10 @@ def make_template(spec: Spec, src: Path | None = None, dst: Path | None = None) 
     req_cell = ws.cell(row=rr + 1, column=rc + 1)
     original_req = str(req_cell.value or "")
     missed: list[str] = []
-    if not original_req.strip():
+    if not original_req.strip() and spec.blank_requirement:
+        req_cell.value = "{{requirements}}"
+        placed["requirements"] = 1
+    elif not original_req.strip():
         missed.append(f"({rr},{rc}) 是空的，不像加工要求栏")
     else:
         # 合同那张有「加工要求：」抬头，明细那张没有（正文直接写在格子里）——

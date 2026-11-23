@@ -92,11 +92,12 @@ VersionInfoVersion={#AppVersion}
 
 ;
 
-; SetupIconFile：本项目暂时没有 .ico（ui\assets\ 里只有 PNG：logo / logo_light / logo_dark / down_arrow），先不设，用 Inno 默认图标。
+; 应用图标（2026-11-23）：tools\make_app_icon.py 照公司 logo 里那只眼睛画的。安装包自己的图标、「应用和功能」里那一行的图标
+; 都用它；exe 里也嵌着同一份（ERPF.spec 的 icon=），桌面与开始菜单的快捷方式取 exe 的图标。
 
-; 以后补了图标再放开下一行：
+SetupIconFile=..\ui\assets\app_icon.ico
 
-; SetupIconFile=..\ui\assets\brand\erpf.ico
+UninstallDisplayIcon={app}\{#AppExe}
 
 
 

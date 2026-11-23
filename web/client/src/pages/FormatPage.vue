@@ -3,11 +3,12 @@
        每一份一行：名字（悬停是判出来的档）、工作簿多于一张表时勾哪几张、PDF 多于一页时选哪几页（平铺窗）、悬停出来的叉；按住一行拖到
        上下两条「丢掉」带子上就拿掉。框底下「临时信息」小框（当一份来源，不存库、不上云；AI 收件箱读到的资料带进来的那一段人动过就不再碰）。
      - 中「确认转换」（按图上的比例回显过一次就写「按 1:5 转换」）、在转的那一条的「停止」、「转成什么格式」六选一、下面那个框（没得选就整个藏起来，
-       名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、「放进云文件夹」
-       （2026-11-02：框里的全部文件放进挑的那一单，或新建一单再放；放成了那一单钉成这一页的当前单）、常驻的「转换规则」。
+       名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、常驻的「转换规则」。
      - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
-       （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进云文件夹」（2026-11-17 原先「存进本单（云文件夹）」
-       「存进指定云文件夹」两颗并成一颗）：点了弹三项——存进本单（没有当前单灰着）/ 存进已有文件夹（挑一单）/ 新建文件夹（填几格）。
+       （时间 / 格式 / 文件名，双击：Excel 进 Excel 编辑页改、别的预览或下载；右键 下载 / 修改 / 改名 / 从列表里拿掉 / 对照 / 录入 ERP…）、
+       下面「修改」「改名」两颗（打在选中的那一份上，只有一份不用选）与一颗「存进文件夹」（2026-11-23，同电脑版：原先中间
+       「放进云文件夹」与这里的「存进云文件夹」并成这一颗）：存的是页面上此刻的全部——框里的文件加转出来的每一份，点了弹三项——
+       存进本单（没有当前单灰着）/ 存进已有文件夹（挑一单）/ 新建文件夹（填几格）；存成了那一单钉成这一页的当前单。
      - 底下一行：这一下的结果。
      2026-11-05 网页版对齐电脑版：拖到页面任何地方 = 放进「要转的文件」（文件夹摊平成里面的单据，`format/folder` 照电脑版那一套口径挑）；
      框里一行点一下 = 框的菜单、右键「下载」、按住拖到桌面 = 下载；「临时信息」里 Ctrl+V 文件也放进框；「当版式的空白表」能勾工作表、
@@ -17,7 +18,7 @@
      这里只摆、只把人点的交过去。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, errorText } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
@@ -28,12 +29,13 @@ import StateLine from '../components/StateLine.vue'
 import CompareDialog from '../components/format/CompareDialog.vue'
 import FolderPickerDialog, { type FolderWords } from '../components/format/FolderPickerDialog.vue'
 import MissingInfoDialog, { type MissingPage } from '../components/format/MissingInfoDialog.vue'
+import OutsourceConfirmDialog, { type OutsourceAnswer, type OutsourceChoice } from '../components/OutsourceConfirmDialog.vue'
 import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
 import ReviewDialog from '../components/format/ReviewDialog.vue'
 import RulesDialog, { type RulesPayload } from '../components/format/RulesDialog.vue'
 import { askAi } from '../chat/chatState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
-import { askChoice, askConfirm, askForm } from '../dialogs'
+import { askChoice, askConfirm, askForm, askText } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
 import { LIBRARY_MIME, libraryFilesIn } from '../libraryClipboard'
@@ -58,10 +60,8 @@ interface Meta {
   source_menu: { key: string; label: string }[]
   queue_menu: { key: string; label: string }[]
   product_menu: { key: string; label: string }[]
-  /** 「存进云文件夹」点了弹的那几项（存进本单 / 存进已有文件夹 / 新建文件夹，2026-11-17 两颗并成一颗；岗位不许的不摆） */
+  /** 「存进文件夹」点了弹的那几项（存进本单 / 存进已有文件夹 / 新建文件夹；2026-11-23 起整理页只有这一颗；岗位不许的不摆） */
   products_folder_menu: { key: string; label: string }[]
-  /** 「放进云文件夹」点了弹的那几项（放进本单 / 放进已有文件夹 / 新建文件夹，2026-11-19；不能新建的不摆） */
-  box_folder_menu?: { key: string; label: string }[]
   drawings_pdf_choices: { value: string; label: string }[]
   rules_window: { columns: string[]; tabs: { key: string; label: string }[] }
   rotate: RotateWords
@@ -106,6 +106,8 @@ interface QueueJob {
 
 interface Product {
   id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean
+  /** 是不是 .xlsx（能在 Excel 编辑页改，2026-11-23） */
+  xlsx?: boolean
   /** 2026-11-14：完整时间（悬停）、折掉几份共同开头的名字（那一格摆它）、是不是最新那一批（加粗）；`name` 照旧是真文件名 */
   when?: string; shown?: string; newest?: boolean
 }
@@ -115,6 +117,7 @@ interface Ctx { order_id: number | null; line: string; who: string; said?: strin
 interface Entry { src: string; name: string; kind: string; zh: string; pages: number; sheets: string[] }
 
 const route = useRoute()
+const router = useRouter()
 const meta = ref<Meta | null>(null)
 const ctx = ref<Ctx>({ order_id: null, line: '', who: '' })
 const st = ref<SyncState | null>(null)
@@ -139,20 +142,19 @@ const pagesFor = ref<FmtSource | null>(null)
 const rotate = ref<{ open: boolean; asks: RotateAsk[]; i: number; answers: Record<string, Record<string, number>> }>(
   { open: false, asks: [], i: 0, answers: {} })
 const reviewOpen = ref(false)
-const missing = ref<{ open: boolean; seq: number; pages: MissingPage[]; i: number; answers: Record<string, unknown> }>(
+/** 等人补的那一条里的一份：缺的格，外协单那一条另带确认窗要摆的那一份（2026-11-23） */
+type AskPage = MissingPage & { outsource?: OutsourceChoice | null }
+const missing = ref<{ open: boolean; seq: number; pages: AskPage[]; i: number; answers: Record<string, unknown> }>(
   { open: false, seq: 0, pages: [], i: 0, answers: {} })
+/** 外协单的确认窗（勾哪几片外协、补外协厂家与单价）：排在这一份的缺漏确认窗后面；没有要补的格就直接开它 */
+const outsourceBox = ref<{ open: boolean; choice: OutsourceChoice | null }>({ open: false, choice: null })
 const compare = ref<{ open: boolean; title: string; originals: { src: string; name: string }[]; products: { src: string; name: string }[]; notes: string }>(
   { open: false, title: '', originals: [], products: [], notes: '' })
 const rules = ref<{ open: boolean; payload: RulesPayload | null }>({ open: false, payload: null })
 const preview = ref<{ file: PreviewTarget; src: string } | null>(null)
 const scaleNote = ref('')
-/** 「放进云文件夹」/「存进云文件夹」：挑文件夹那一扇开着没有、为谁开的（框里的文件 / 选中的产物）、上一趟还在跑没有；
- *  `folderMode`：pack = 那一扇第三颗键「新建文件夹」（中间那颗）；existing = 只挑一单（「存进云文件夹」里的「存进已有文件夹」） */
+/** 「存进文件夹」（2026-11-23 起只有这一颗）：挑文件夹那一扇开着没有、上一趟还在跑没有 */
 const folderPick = ref(false)
-const folderFor = ref<'box' | 'products'>('box')
-const folderMode = ref<'pack' | 'existing'>('pack')
-/** 点「存进云文件夹」那一刻选中的几份（挑文件夹那一会儿人可能又点了别的行） */
-const folderProducts = ref<string[]>([])
 const packing = ref(false)
 
 let pollTimer = 0
@@ -1007,22 +1009,58 @@ async function dropJob(seq: number) {
 }
 
 async function openMissing(seq: number) {
-  if (missing.value.open) return
+  if (missing.value.open || outsourceBox.value.open) return
   try {
-    const got = await api<{ plans: MissingPage[] }>(`format/queue/${seq}/asks`)
+    const got = await api<{ plans: AskPage[] }>(`format/queue/${seq}/asks`)
     if (!got.plans.length) return
-    missing.value = { open: true, seq, pages: got.plans, i: 0, answers: {} }
+    missing.value = { open: false, seq, pages: got.plans, i: 0, answers: {} }
+    showAskPage()
   } catch (err) {
     say(errorText(err), true)
   }
+}
+
+/** 眼前这一份：有要补的格先开缺漏确认窗；没有、而它是外协单，直接开外协单的确认窗 */
+function showAskPage() {
+  const m = missing.value
+  const page = m.pages[m.i]
+  if (!page) return
+  if (page.rows.length) missing.value = { ...m, open: true }
+  else if (page.outsource) {
+    missing.value = { ...m, open: false }
+    outsourceBox.value = { open: true, choice: page.outsource }
+  } else void nextAskPage()
 }
 
 async function onMissing(answer: Record<string, unknown>) {
   const m = missing.value
   const page = m.pages[m.i]
   m.answers[String(page.index)] = answer
+  if (!answer.cancel && page.outsource) {
+    // 这一份是外协单：缺的格补完，接着在确认窗里定哪几片外协
+    missing.value = { ...m, open: false }
+    outsourceBox.value = { open: true, choice: page.outsource }
+    return
+  }
+  await nextAskPage()
+}
+
+/** 外协单的确认窗关了：`answer` 是人定的那一份；点了取消是 null（这一份不出） */
+async function onOutsource(answer: OutsourceAnswer | null) {
+  const m = missing.value
+  const page = m.pages[m.i]
+  outsourceBox.value = { open: false, choice: null }
+  if (!page) return
+  const filled = (m.answers[String(page.index)] as Record<string, unknown> | undefined) ?? {}
+  m.answers[String(page.index)] = answer ? { ...filled, outsource: answer } : { cancel: true }
+  await nextAskPage()
+}
+
+async function nextAskPage() {
+  const m = missing.value
   if (m.i + 1 < m.pages.length) {
-    missing.value = { ...m, i: m.i + 1 }
+    missing.value = { ...m, open: false, i: m.i + 1 }
+    showAskPage()
     return
   }
   missing.value = { open: false, seq: 0, pages: [], i: 0, answers: {} }
@@ -1057,6 +1095,13 @@ function pickProduct(id: string, ev: MouseEvent) {
     const b = ids.indexOf(id)
     picked.value = ids.slice(Math.min(a, b), Math.max(a, b) + 1)
   } else picked.value = [id]
+}
+
+/** 双击一行（同电脑版：双击 = 「修改」）：能改的进 Excel 编辑页，别的照旧预览 / 下载 */
+function openOrEditProduct(id: string) {
+  const p = products.value.find((x) => x.id === id)
+  if (p && canEditProduct(p)) void editProduct(p)
+  else openProduct(id)
 }
 
 function openProduct(id: string) {
@@ -1104,7 +1149,8 @@ function productRowsText(ids: string[]): string {
 }
 
 /** 「转出来的文件」右键，照电脑版 `install_row_menu(kind="file", label="转出来的文件")` 那一套：
- *  复制「X」/ 复制整行 · 预览 / 下载（电脑版是「打开所属文件 / 另存为…」）· 全选 · 问 AI · 对照 / 录入 ERP… */
+ *  复制「X」/ 复制整行 · 预览 / 下载（电脑版是「打开所属文件 / 另存为…」）· 全选 · 问 AI · 修改 / 改名 / 从列表里拿掉（2026-11-23）·
+ *  对照 / 录入 ERP… */
 function productMenu(ev: MouseEvent, id: string | null) {
   const p = id ? products.value.find((x) => x.id === id) || null : null
   if (p && !picked.value.includes(p.id)) picked.value = [p.id]
@@ -1122,6 +1168,9 @@ function productMenu(ev: MouseEvent, id: string | null) {
   ]
   if (askable()) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   items.push({ key: 'sep4', label: '', divider: true })
+  if (canEditProduct(p)) items.push({ key: 'edit', label: names.value.product_edit || '' })
+  items.push({ key: 'rename', label: names.value.product_rename || '', disabled: !p },
+    { key: 'drop', label: names.value.product_drop || '', disabled: !ids.length })
   for (const m of meta.value?.product_menu ?? []) {
     items.push({ key: m.key, label: m.label, disabled: !p || (m.key === 'erp' && !p.erp) })
   }
@@ -1143,38 +1192,82 @@ function productMenu(ev: MouseEvent, id: string | null) {
         rows: products.value.filter((x) => ids.includes(x.id)).map((x) => ({ name: x.name })) })
       return
     }
+    if (key === 'drop') {
+      void dropProducts(ids)
+      return
+    }
     if (!p) return
-    if (key === 'preview') openProduct(p.id)
+    if (key === 'edit') void editProduct(p)
+    else if (key === 'rename') void renameProduct(p)
+    else if (key === 'preview') openProduct(p.id)
     else if (key === 'download') void downloadProduct(p)
     else if (key === 'compare') void openCompare({ product: p.id })
     else if (key === 'erp') void erpEntry(p)
   })
 }
 
-async function saveToOrder() {
+// ---- 「修改」「改名」「从列表里拿掉」（2026-11-23，同电脑版 edit_product / rename_product / drop_products）：
+//      「修改」「改名」打在选中的那一份上，只有一份时不用选 ----
+
+function canEditProduct(p: Product | null | undefined): boolean {
+  return !!p && !!p.xlsx && isBuilt('excel') && can('orders.excel')
+}
+
+/** 两颗键打在哪一份上：选中的那一份；没选中而表里只有一份就是它；别的说一句 */
+function pickedProduct(): Product | null {
+  const ids = picked.value.filter((x) => products.value.some((q) => q.id === x))
+  if (ids.length === 1) return products.value.find((x) => x.id === ids[0]) || null
+  if (!ids.length && products.value.length === 1) return products.value[0]
+  say(meta.value?.said.pick_one_product || '', true)
+  return null
+}
+
+/** 「修改」：按库里的编号进 Excel 编辑页（没登记过的服务端先登记一行）；保存就回传到那一行 */
+async function editProduct(p: Product) {
   try {
-    const got = await api<{ said: string; job_id?: string }>('format/products/save',
-      { method: 'POST', body: { ids: picked.value, order_id: ctx.value.order_id } })
+    const got = await api<{ file_id?: number; said?: string; products?: Product[] }>(
+      `format/products/${p.id}/edit`, { method: 'POST', body: {} })
+    if (got.products) products.value = got.products
+    if (got.file_id) void router.push({ name: 'excel', query: { file_id: String(got.file_id) } })
+    else say(got.said || '', true)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function editPicked() {
+  const p = pickedProduct()
+  if (!p) return
+  if (canEditProduct(p)) void editProduct(p)
+  else openProduct(p.id)
+}
+
+/** 「改名」：一格「文件名」，先放着现在的名字；取消 = 什么都不做。后缀由服务端留着 */
+async function renameProduct(p: Product) {
+  const name = await askText({ title: names.value.rename_title || '', label: names.value.rename_field || '', value: p.name })
+  if (name === null) return
+  try {
+    const got = await api<{ said: string; ok?: boolean; products?: Product[] }>(
+      `format/products/${p.id}/rename`, { method: 'POST', body: { name } })
+    if (got.products) products.value = got.products
+    say(got.said, got.ok === false)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function renamePicked() {
+  const p = pickedProduct()
+  if (p) void renameProduct(p)
+}
+
+async function dropProducts(ids: string[]) {
+  if (!ids.length) return
+  try {
+    const got = await api<{ said: string; products?: Product[] }>('format/products/drop', { method: 'POST', body: { ids } })
+    if (got.products) products.value = got.products
+    picked.value = picked.value.filter((x) => products.value.some((q) => q.id === x))
     say(got.said)
-    if (got.job_id) {
-      followJob<{ said: string }>(got.job_id, {
-        progress: (d) => {
-          if (!d.verb) return
-          if (!transfer) transfer = startTransfer()
-          reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
-        },
-        done: (r) => {
-          if (transfer) endTransfer(transfer)
-          transfer = ''
-          if (r) say(r.said)
-        },
-        error: (message) => {
-          if (transfer) endTransfer(transfer)
-          transfer = ''
-          say(message, true)
-        },
-      })
-    }
   } catch (err) {
     say(errorText(err), true)
   }
@@ -1214,85 +1307,32 @@ async function openCompare(q: { job?: number; product?: string }) {
   }
 }
 
-// ================================================================ 放进云文件夹（2026-11-02，同电脑版 format_activity._on_to_folder）
+// ================================================================ 存进文件夹（2026-11-23，同电脑版 format_activity.show_folder_menu）
+//
+// 整理页存文件夹的键只有这一颗（原先中间「放进云文件夹」+ 右栏「存进云文件夹」）：存的是页面上此刻的全部——框里的文件
+// 加「转出来的文件」里的每一份，不用先选中；没转出东西就只存框里的。服务端 `POST format/save_all`。
 
-/** 「放进云文件夹」（2026-11-19 摊成三项，同电脑版 `show_box_folder_menu`）：在键下面弹 放进本单 / 放进已有文件夹 /
- *  新建文件夹；没有当前单时「放进本单」灰着。老服务端没交这一份时照旧直接弹挑文件夹那一扇（第三颗键「新建文件夹」） */
-function toFolder(ev: MouseEvent) {
+/** 在键下面弹 存进本单 / 存进已有文件夹 / 新建文件夹；没有当前单时「存进本单」灰着 */
+function openFolderMenu(ev: MouseEvent) {
   if (packing.value) return
-  if (!fs.sources.length) {
-    say(meta.value?.said.to_folder_nothing || '', true)
-    return
-  }
-  const entries = meta.value?.box_folder_menu
-  if (!entries || !entries.length) {
-    folderFor.value = 'box'
-    folderMode.value = 'pack'
-    folderPick.value = true
+  if (!fs.sources.length && !products.value.length) {
+    say(meta.value?.said.save_nothing || '', true)
     return
   }
   const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
-  const items: MenuEntry[] = entries.map((m) => ({
+  const items: MenuEntry[] = (meta.value?.products_folder_menu ?? []).map((m) => ({
     key: m.key, label: m.label, disabled: m.key === 'order' && ctx.value.order_id == null }))
-  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onBoxMenu(k) }
+  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onFolderMenu(k) }
 }
 
-async function onBoxMenu(key: string) {
+async function onFolderMenu(key: string) {
   if (packing.value) return
-  if (!fs.sources.length) {
-    say(meta.value?.said.to_folder_nothing || '', true)
-    return
-  }
-  folderFor.value = 'box'
   if (key === 'order') {
     if (ctx.value.order_id == null) return
     await submitFolder({ order_id: ctx.value.order_id })
     return
   }
   if (key === 'existing') {
-    folderMode.value = 'existing'
-    folderPick.value = true
-    return
-  }
-  if (key !== 'new') return
-  let data: FolderWords
-  try {
-    data = await api<FolderWords>('format/folders?mode=new')
-  } catch (err) {
-    say(errorText(err), true)
-    return
-  }
-  if (data.why) {
-    say(data.why, true)
-    return
-  }
-  const values = await askNewFolder(data)
-  if (values) await submitFolder({ new_order: values })
-}
-
-/** 「存进云文件夹」（2026-11-17，同电脑版 `show_products_folder_menu`）：在键下面弹那三项；没有当前单时「存进本单」灰着 */
-function openProductsMenu(ev: MouseEvent) {
-  if (packing.value) return
-  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
-  const items: MenuEntry[] = (meta.value?.products_folder_menu ?? []).map((m) => ({
-    key: m.key, label: m.label, disabled: m.key === 'order' && ctx.value.order_id == null }))
-  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onProductsMenu(k) }
-}
-
-async function onProductsMenu(key: string) {
-  if (key === 'order') {
-    void saveToOrder()
-    return
-  }
-  if (packing.value) return
-  if (!picked.value.length) {
-    say(meta.value?.said.no_product_picked || '', true)
-    return
-  }
-  folderProducts.value = picked.value.slice()
-  folderFor.value = 'products'
-  if (key === 'existing') {
-    folderMode.value = 'existing'
     folderPick.value = true
     return
   }
@@ -1313,19 +1353,31 @@ async function onProductsMenu(key: string) {
   if (values) await submitFolder({ new_order: values })
 }
 
-/** 新建那一扇（客户、订单号、项目、两个日期）；取消 / 不能新建都说「没有放进云文件夹。」交回 null */
+/** 新建那一扇预填的客户与交货日期（同电脑版 `_prefill_for_page`）：这一趟要存的那几份转出来的单据上填过的那两格
+ *  （几份说法不一样的空着）。取不到就空着——只是预填，不挡新建 */
+async function newFolderPrefill(): Promise<Record<string, string>> {
+  try {
+    const got = await api<{ values?: Record<string, string> }>('format/folder_prefill', { method: 'POST', body: {} })
+    return got.values || {}
+  } catch {
+    return {}
+  }
+}
+
+/** 新建那一扇（客户、订单号、项目、两个日期）；取消 / 不能新建都说「没有存进文件夹。」交回 null */
 async function askNewFolder(data?: FolderWords | null): Promise<Record<string, string> | null> {
-  const cancelled = meta.value?.said.to_folder_cancelled || ''
+  const cancelled = meta.value?.said.save_cancelled || ''
   const nf = data?.new
   if (!nf) {
     say(cancelled)
     return null
   }
+  const pre = await newFolderPrefill()
   const values = await askForm({
     title: nf.title, ok: nf.ok,
     fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
       options: f.key === 'customer' ? nf.customers : undefined })),
-    values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
+    values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : (pre[f.key] || '')])),
   })
   if (!values) {
     say(cancelled)
@@ -1337,7 +1389,7 @@ async function askNewFolder(data?: FolderWords | null): Promise<Record<string, s
 async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string,
   data?: FolderWords | null) {
   folderPick.value = false
-  const cancelled = meta.value?.said.to_folder_cancelled || ''
+  const cancelled = meta.value?.said.save_cancelled || ''
   if (!got) {
     say(said || cancelled)
     return
@@ -1350,21 +1402,18 @@ async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'ski
   if (values) await submitFolder({ new_order: values })
 }
 
-/** 挑定了那一单（或新建那几格）：框里的文件 / 选中的产物在后台放进去 */
+/** 挑定了那一单（或新建那几格）：页面上的全部文件在后台存进去 */
 async function submitFolder(target: Record<string, unknown>) {
   packing.value = true
   try {
-    const started = folderFor.value === 'products'
-      ? await api<{ said: string; ok?: boolean; job_id?: string }>('format/products/to_folder',
-        { method: 'POST', body: { ids: folderProducts.value, ...target } })
-      : await api<{ said: string; ok?: boolean; job_id?: string }>('format/to_folder',
-        { method: 'POST', body: { sources: body().sources, ...target } })
+    const started = await api<{ said: string; ok?: boolean; job_id?: string }>('format/save_all',
+      { method: 'POST', body: { sources: body().sources, ...target } })
     say(started.said, started.ok === false)
     if (!started.job_id) {
       packing.value = false
       return
     }
-    followJob<{ said: string; ok: boolean; order: { order_id: number } | null }>(started.job_id, {
+    followJob<{ said: string; ok: boolean; order: { order_id: number } | null; products?: Product[] }>(started.job_id, {
       progress: (d) => {
         if (!d.verb) return
         if (!transfer) transfer = startTransfer()
@@ -1375,9 +1424,10 @@ async function submitFolder(target: Record<string, unknown>) {
         transfer = ''
         packing.value = false
         if (!r) return
+        if (r.products) products.value = r.products
         say(r.said, !r.ok)
         if (r.ok && r.order) {
-          // 放进去的那一单钉成这一页的当前单（之后「存进本单」也存进它），资源页的当前单一变就作废（同电脑版 order_context）
+          // 存进去的那一单钉成这一页的当前单（之后「存进本单」也存进它），资源页的当前单一变就作废（同电脑版 order_context）
           fs.pinned = { orderId: r.order.order_id, base: resourcesState.openFolder ?? null }
           void loadContext()
         }
@@ -1558,7 +1608,6 @@ onBeforeUnmount(() => {
           <div v-else class="empty small" @click="pickTemplate" />
         </section>
         <a-button v-if="st?.save_material && can('format.save_material')" @click="saveMaterial">{{ names.save_material }}</a-button>
-        <a-button :disabled="!fs.sources.length || packing" @click="toFolder">{{ names.to_folder }}</a-button>
         <a-button v-if="can('format.rules')" @click="openRules">{{ names.rules }}</a-button>
       </section>
 
@@ -1581,10 +1630,14 @@ onBeforeUnmount(() => {
         <div class="products" data-tour="products">
           <DetailsTable :columns="meta?.product_columns ?? []" :rows="productRows" :selected="picked" drag-out
                         @dragout="(ev: DragEvent, id: string) => productDragOut(ev, id)"
-                        @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openProduct"
+                        @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openOrEditProduct"
                         @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
         </div>
-        <a-button :disabled="!picked.length || packing" @click="openProductsMenu">{{ names.products_to_folder }}</a-button>
+        <div class="product-keys">
+          <a-button @click="editPicked">{{ names.product_edit }}</a-button>
+          <a-button @click="renamePicked">{{ names.product_rename }}</a-button>
+        </div>
+        <a-button :disabled="packing" @click="openFolderMenu">{{ names.save_to_folder }}</a-button>
       </section>
     </div>
 
@@ -1613,6 +1666,8 @@ onBeforeUnmount(() => {
     <ReviewDialog :open="reviewOpen" :title="names.review_title || ''" :ok="names.review_ok || ''" :cancel="names.cancel || ''"
                   @done="onReviewed" @said="(t: string) => say(t)" />
     <MissingInfoDialog :open="missing.open" :page="missing.pages[missing.i] || null" @done="onMissing" />
+    <OutsourceConfirmDialog :open="outsourceBox.open" :choice="outsourceBox.choice" :cancel-label="names.cancel || ''"
+                            @done="(a: OutsourceAnswer) => onOutsource(a)" @close="onOutsource(null)" />
     <CompareDialog :open="compare.open" :title="compare.title" :originals="compare.originals" :products="compare.products"
                    :notes="compare.notes"
                    :names="{ original: names.compare_original || '', product: names.compare_product || '', notes: names.notes || '' }"
@@ -1620,7 +1675,7 @@ onBeforeUnmount(() => {
     <RulesDialog :open="rules.open" :payload="rules.payload" :columns="meta?.rules_window.columns ?? []"
                  :tabs="meta?.rules_window.tabs ?? []" :request="() => body()" @close="rules.open = false" />
     <FilePreview :file="preview?.file ?? null" :src="preview?.src" @close="preview = null" />
-    <FolderPickerDialog :open="folderPick" what="" :mode="folderMode" :current="ctx.order_id" @done="onFolderPicked" />
+    <FolderPickerDialog :open="folderPick" what="" mode="existing" :current="ctx.order_id" @done="onFolderPicked" />
   </div>
 </template>
 
@@ -1870,6 +1925,15 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-card);
   border-radius: var(--radius-panel);
   background: var(--bg-card);
+}
+
+.product-keys {
+  display: flex;
+  gap: 6px;
+}
+
+.product-keys > * {
+  flex: 1;
 }
 
 .discard {

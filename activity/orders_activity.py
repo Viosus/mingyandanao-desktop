@@ -524,6 +524,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_running = False
         self._preview_again = False
         self._preview_edits: list = []        # 人填了、还没存进库的那几格（一趟一趟按先后存，不让两趟并着写）
+        #: 外协单（2026-11-23，`bll/inbox/outsource_doc`）：人在确认窗里定了、还没存进库的那几份；最后拼回来的那一张
+        #: （没拼成的那一张视图不留，「调整外协单」要它带着的那份能挑的行）；拼的是哪一单（换了文件夹外协单退回合同）；
+        #: 换到外协单之前是哪一种版式（确认窗点了取消就回去）；这一张拼回来之后要不要弹确认窗、弹完要不要接着存
+        #: （"" / "switch" 人刚换到外协单 / "adjust" 人点了「调整外协单」 / "save" 人点了「存进本单」 / "save_now" 确认完接着存）
+        self._preview_answers: list = []
+        self._preview_last = None
+        self._preview_oid = None
+        self._preview_back = _dp.DEFAULT_LAYOUT
+        self._outsource_ask = ""
+        #: 人在这一单里还没自己挑过版式（2026-11-23，`_preview_settle_layout`）：文件夹里有已存的单据就先摆最新存的那一份；
+        #: 人挑过、或刚在预览上点过「存进本单」之后不再替他换。换了文件夹重新算
+        self._preview_auto = True
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(250)  # 进文件夹那一下文件与收件结论前后脚到：攒一下只拼一次
@@ -1688,11 +1700,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from ui.widgets.doc_preview_view import DocPreviewView
 
         self._preview_view = DocPreviewView()
-        self._preview_view.set_layouts(_dp.layout_titles(), self._preview_layout)
+        self._preview_view.set_layouts(_dp.order_layout_titles(), self._preview_layout)
         self._preview_view.layout_changed.connect(self._on_preview_layout)
         self._preview_view.edited.connect(self._on_preview_edited)
         self._preview_view.save_requested.connect(self._preview_save)
         self._preview_view.fill_requested.connect(self._preview_fill)
+        self._preview_view.adjust_requested.connect(self._preview_adjust)
         # 右键：复制这一格 / 整行、全选、问 AI（同全仓每一张表；预览上的格子不属于哪一份文件，没有「打开所属文件」）
         self._preview_menu = install_row_menu(
             self._preview_view.table(), kind="doc_preview", label="合同预览",
@@ -1952,8 +1965,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 列文件用的条件与列订单的是同一份（列表层、范围视图，单号框没精确锁定）：订单行直接交过去，
             # 不再按同一份条件把 orders 表查第二遍（2026-10-04 卡顿与瘦身）
             same_rows = file_filter is filters and self._list_filter(filters) is filters
+            # 开着某一单的文件夹：本系统出的产物照列（2026-11-23 用户：「转好的文件存进云文件夹之后只在预览能看到，
+            # 我需要能在文件界面也能看到」——11-21 只给进文件夹那一趟 `_load_folder` 传了 `FOLDER_SKIP_KINDS`，
+            # 整页刷新这一条没传：预览「存进本单」之后、从整理页回来之后都走这里，刚存的那一份就从列表里没了）
             overview = customer_overview.build_overview(
-                conn, filters=file_filter, orders=order_rows if same_rows else None)
+                conn, filters=file_filter, orders=order_rows if same_rows else None,
+                skip_kinds=self._folder_skip_kinds())
             # 台账那句「共 N 张任务单」的数（见文件头）。列文件的条件就是检索栏那一份时，
             # 总览里那个数就是按同一个 WHERE 数出来的，不再数第二遍
             if file_filter is filters:
@@ -2293,7 +2310,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         try:
             overview = customer_overview.build_overview(
-                conn, filters=self._file_filter(None, self._order_rows))
+                conn, filters=self._file_filter(None, self._order_rows),
+                skip_kinds=self._folder_skip_kinds())
             counts, logs = self._panel_data(conn, self._order_rows, None)
             final = customer_overview.final_contract_rows(conn, self._folder_key)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
@@ -2483,6 +2501,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return self._folder_files_filter(self._folder_key,
                                              self._row_of(order_rows, self._folder_key))
         return filters
+
+    def _folder_skip_kinds(self):
+        """列文件时明说不列哪几种单据类型：开着某一单的文件夹 = 只把已制合同留给专门那一页签
+        （`customer_overview.FOLDER_SKIP_KINDS`，本系统出的产物照列）；列表层与范围视图 = None（照老口径不列产物）。
+        **列这一单文件的每一条路都问它**（进文件夹、整页刷新、检索栏写错时单列）：漏一条，存进来的产物就时有时无。"""
+        if isinstance(self._folder_key, int):
+            from bll.store.customer_overview import FOLDER_SKIP_KINDS
+
+            return FOLDER_SKIP_KINDS
+        return None
 
     @staticmethod
     def _folder_files_filter(oid: int, row: dict | None):
@@ -3987,11 +4015,72 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._preview_timer.start()
 
     def _preview_key(self, oid: int) -> tuple:
+        from bll.inbox import stored_docs
+
         res = self._inbox.result(oid) if self._inbox.enabled else None
         files = tuple(sorted(_as_id(f.get("id")) or 0 for f in self._files)) if self._files_scope == oid else ()
-        st = self._drafts.state(oid, layout=self._preview_layout) or {}
-        fill = (str(st.get("status") or ""), str(st.get("made_at") or ""))
+        if stored_docs.is_stored(self._preview_layout):
+            # 眼前摆的是已存的那一份：它的内容换了（人改过再存，编号不变、指纹变）要重读；整理功能填没填与它无关
+            fill = stored_docs.stamp(self._files) if self._files_scope == oid else ()
+        else:
+            st = self._drafts.state(oid, layout=self._preview_layout) or {}
+            fill = (str(st.get("status") or ""), str(st.get("made_at") or ""))
         return (oid, self._preview_layout, str(getattr(res, "fingerprint", "") or ""), files, fill)
+
+    # ---- 已存进文件夹的单据也摆进预览（2026-11-23，`bll/inbox/stored_docs`） ----
+    #
+    # 用户：「在整理界面可以直接修改输出的文件……在保存的时候可以直接把修改好的文件存进云文件夹，并且在预览上也能看到」。
+    # 版式下拉里多出这一单已存的 Excel 单据（「已存：文件名」，新的在前）；文件夹里有、人又没在这一单里挑过版式时先摆最新
+    # 存的那一份（只读，照文件本身摆；不为它再让整理功能填一遍）。那颗「填写」键这时叫「修改」，接到应用里的 Excel 页。
+
+    def _stored_docs(self, oid) -> list:
+        """这一单文件夹里已存的 Excel 单据 `[(键, 名字)]`。页面手上那份文件列表不是这一单的、没有看价权限：空名单。不连库。"""
+        if not isinstance(oid, int) or self._files_scope != oid or self._files_why:
+            return []
+        from bll.auth.service import can_see_price
+        from bll.inbox import stored_docs
+
+        try:
+            priced = bool(can_see_price())
+        except Exception:  # noqa: BLE001 - 判不出看价权限按没有（同看价闸门）
+            priced = False
+        return stored_docs.choices(self._files, priced=priced)
+
+    def _preview_titles(self, res=None) -> list:
+        """版式下拉里摆哪几项：这一单已存的单据（新的在前）+ 那几种版式（外协单那一项带着片数）。"""
+        from bll.inbox import doc_preview as _dp
+
+        return [*self._stored_docs(self._folder_key), *_dp.order_layout_titles(res)]
+
+    def _preview_settle_layout(self, oid: int) -> None:
+        """眼前该摆哪一项：选着的那份已存的单据不在了（删了、移走了）→ 换一项；人没在这一单里挑过版式、文件夹里有已存的
+        单据 → 先摆最新存的那一份。这一单的文件还没列回来时不动。"""
+        if self._files_scope != oid or self._files_why:
+            return
+        from bll.inbox import doc_preview as _dp, stored_docs
+
+        stored = [k for k, _title in self._stored_docs(oid)]
+        cur = self._preview_layout
+        new = cur
+        if stored_docs.is_stored(cur):
+            if cur not in stored:
+                new = stored[0] if (self._preview_auto and stored) else _dp.DEFAULT_LAYOUT
+        elif self._preview_auto and stored and cur == _dp.DEFAULT_LAYOUT:
+            new = stored[0]
+        if new != cur:
+            self._preview_layout = new
+            self._preview_view.set_layouts(self._preview_titles(), new)
+
+    def _edit_stored_doc(self, key: str) -> str:
+        """预览上摆着已存的那一份时点「修改」：同在「文件」列表里打开它（Excel 进应用里的 Excel 页，保存时回传到库里那一行）。"""
+        from bll.inbox import stored_docs
+
+        fid = stored_docs.file_id_of(key)
+        row = next((f for f in self._files if _as_id(f.get("id")) == fid), None) if fid is not None else None
+        if row is None:
+            self._hint.setText(stored_docs.NOT_HERE)
+            return stored_docs.NOT_HERE
+        return self._preview_file(row)
 
     def _originals_of(self, oid: int):
         """这一单文件夹里此刻的原件编号（整理功能拿去填的那几份：客户资料，不含本系统的产物、已制合同、客户资料表）。
@@ -4041,7 +4130,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                     visible=usable, enabled=not filling)
         self._preview_view.set_filling(filling)
         if filling:
-            self._preview_view.set_note(doc_preview.filling_said(dict(doc_preview.layout_titles()).get(layout, "")))
+            self._preview_view.set_note(doc_preview.filling_said(dict(doc_preview.order_layout_titles()).get(layout, "")))
         elif status == "failed" and self._fill_asked == (oid, cd.norm_layout(layout)):
             self._preview_view.set_note(doc_preview.FILL_FAILED.format(why=str(st.get("why") or "").rstrip("。")))
 
@@ -4050,8 +4139,23 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if not self._preview_allowed():
             return
         oid = int(self._folder_key)
+        from bll.inbox import doc_preview as _dp
+
+        if self._preview_oid != oid:
+            # 换了一个文件夹：外协单是那一单自己的事（勾哪几片、哪家外协），新进的这一单从合同看起；等着弹的确认窗作废
+            self._outsource_ask = ""
+            self._preview_last = None
+            from bll.inbox import stored_docs as _sd
+
+            # 已存的单据也是那一单自己的（2026-11-23）：新进的这一单从头挑——有已存的先摆它，没有就是合同
+            self._preview_auto = True
+            if self._preview_layout == _dp.OUTSOURCE or _sd.is_stored(self._preview_layout):
+                self._preview_layout = _dp.DEFAULT_LAYOUT
+                self._preview_view.set_layouts(self._preview_titles(), self._preview_layout)
+            self._preview_oid = oid
+        self._preview_settle_layout(oid)
         key = self._preview_key(oid)
-        if not force and not self._preview_edits and key == self._preview_for:
+        if not force and not self._preview_edits and not self._preview_answers and key == self._preview_for:
             return
         if self._preview_running:
             self._preview_again = True
@@ -4066,13 +4170,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_gen += 1
         gen = self._preview_gen
         layout = self._preview_layout
-        self._fill_checking = True
-        try:
-            self._fill_check(oid, layout, priced)
-        finally:
-            self._fill_checking = False
+        from bll.inbox import stored_docs as _sd
+
+        stored_id = _sd.file_id_of(layout)           # 眼前摆的是已存的那一份：照文件本身读，不让整理功能填
+        if stored_id is None:
+            self._fill_checking = True
+            try:
+                self._fill_check(oid, layout, priced)
+            finally:
+                self._fill_checking = False
         res = self._inbox.result(oid) if self._inbox.enabled else None
         edits, self._preview_edits = self._preview_edits, []
+        answers, self._preview_answers = self._preview_answers, []
         self._preview_running = True
         self._preview_view.set_busy(True)
 
@@ -4081,8 +4190,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             from bll.inbox import doc_preview
 
             said = ""
-            for target, text in edits:
-                said = doc_preview.save_edit(conn, oid, target, text) or said
+            for answer in answers:
+                # 人在外协单确认窗里定的（勾的行、外协厂家、单价…）：先存，再拼
+                said = doc_preview.save_outsource_choice(conn, oid, answer, priced=priced) or said
+            for target, text, lay in edits:
+                said = doc_preview.save_edit(conn, oid, target, text, layout=lay) or said
+            if stored_id is not None:
+                from bll.inbox import stored_docs
+
+                pv = stored_docs.build(conn, oid, stored_id, priced=priced)
+                return (pv, said), (said or pv.said), True
             base = cd.filled_base(oid, layout) if priced else None
             pv = doc_preview.build(conn, oid, layout, inbox=res, priced=priced, filled=base)
             return (pv, said), (said or pv.said), True
@@ -4090,17 +4207,30 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         def on_done(payload, said, _ok):
             try:
                 self._preview_running = False
-                again = self._preview_again or bool(self._preview_edits)
+                again = self._preview_again or bool(self._preview_edits) or bool(self._preview_answers)
                 self._preview_again = False
                 if gen == self._preview_gen:
                     self._preview_view.set_busy(False)
                     if isinstance(payload, tuple) and len(payload) == 2:
                         pv, edit_said = payload
+                        # 版式下拉里「外协单」那一项带着工艺审核判外协的片数（数据），跟着这一单的结论换
+                        from bll.inbox import doc_preview as _dp
+
+                        self._preview_view.set_layouts(self._preview_titles(res), self._preview_layout)
                         self._preview_view.show_preview(pv)
-                        self._preview_view.set_save_visible(bool(priced))
-                        self._sync_fill_button(oid, layout, pv, priced)
+                        self._preview_last = pv
+                        if stored_id is not None:
+                            # 已存的那一份：它已经在文件夹里（没有「存进本单」），那颗键叫「修改」
+                            self._preview_view.set_save_visible(False)
+                            self._preview_view.set_filling(False)
+                            self._preview_view.set_fill(_sd.EDIT_LABEL, visible=bool(getattr(pv, "ok", False)))
+                        else:
+                            self._preview_view.set_save_visible(bool(priced))
+                            self._sync_fill_button(oid, layout, pv, priced)
                         if edit_said:
                             self._hint.setText(edit_said)
+                        if not again:
+                            self._after_outsource_built(oid, pv)
                     else:
                         self._preview_for = None
                         self._preview_view.show_said(self._task_failure(said, "拼合同预览"))
@@ -4112,17 +4242,120 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._run_page_task(job, label="正在拼合同预览", on_done=on_done)
 
     def _on_preview_layout(self, key: str) -> None:
-        from bll.inbox import doc_preview
+        from bll.inbox import doc_preview, stored_docs
 
-        self._preview_layout = doc_preview.norm_layout(key)
+        # 已存的单据那几项的键不是版式（2026-11-23）：原样留着，别被归一成缺省版式
+        new = str(key) if stored_docs.is_stored(key) else doc_preview.norm_order_layout(key)
+        self._preview_auto = False               # 人自己挑过了：之后不再替他换成「最新存的那一份」
+        if isinstance(self._folder_key, int):
+            self._preview_oid = int(self._folder_key)
+        if new == doc_preview.OUTSOURCE and self._preview_layout != doc_preview.OUTSOURCE:
+            # 人换到外协单：这一张拼回来、还没确认过就弹确认窗（点了取消回到原来那一种）
+            self._preview_back = self._preview_layout
+            self._outsource_ask = "switch"
+        elif new != doc_preview.OUTSOURCE:
+            self._outsource_ask = ""
+        self._preview_layout = new
         self._preview_timer.stop()
         self._preview_build(force=True)
+
+    # ---------------------------------------------------------------- 外协单的确认窗（2026-11-23）
+    #
+    # 用户：「需要能手工点外协的几张，起码要有调整的办法。外协单生成的时候要自动弹出让用户进行确认和内容补写，以防工艺审查
+    # 出问题。」弹窗只跟着人自己的那一下：换到「外协单」、点「调整外协单」、点「存进本单」（还没确认过时）。文件夹里来了新文件、
+    # 收件结论变了这种后台重拼不弹——那一张照缺省摆着，那一格数据里写「还没确认」，存之前照样拦。
+
+    def _after_outsource_built(self, oid: int, pv) -> None:
+        """一张预览拼回来、摆好了：人刚才那一下要弹确认窗的（或确认完要接着存的）在这里办。"""
+        from bll.inbox import doc_preview
+
+        ask, self._outsource_ask = self._outsource_ask, ""
+        if not ask or getattr(pv, "layout", "") != doc_preview.OUTSOURCE or oid != self._folder_key:
+            return
+        if ask == "save_now":
+            if getattr(pv, "ok", False) and not doc_preview.outsource_unconfirmed(pv):
+                self._preview_save()
+            return
+        choice = getattr(pv, "outsource", None)
+        if choice is None or not getattr(choice, "rows", None):
+            return                                   # 一行能挑的都没有：那一格已经照实说了
+        if ask == "switch" and not doc_preview.outsource_unconfirmed(pv):
+            return                                   # 确认过的直接摆着
+        self._outsource_confirm(oid, choice, back=(ask == "switch"), then_save=(ask == "save"))
+
+    def _ask_outsource(self, choice):
+        """弹确认窗。回人定的那一份（`outsource_doc.apply_answer` 认的样子）；点了取消回 None；
+        离屏（`_exec_dialogs=False`）不弹、回 False——那一张照工艺审核的缺省摆着。"""
+        if not self._exec_dialogs:
+            return False
+        from PySide6.QtWidgets import QDialog
+
+        from ui.widgets.outsource_confirm_dialog import OutsourceConfirmDialog
+
+        dlg = OutsourceConfirmDialog(choice, self.dialog_parent())
+        try:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            return dlg.answer()
+        finally:
+            dlg.deleteLater()
+
+    def _outsource_confirm(self, oid: int, choice, *, back: bool = False, then_save: bool = False) -> None:
+        """弹确认窗并照人定的办：确认了 = 存进外协单那一行、重拼（`then_save` 再接着存进本单）；
+        取消了 = 什么都不存，`back`（人刚从别的版式换过来）时回到原来那一种。"""
+        from bll.inbox import doc_preview
+
+        answer = self._ask_outsource(choice)
+        if answer is False or oid != self._folder_key:
+            return
+        if answer is None:
+            if back and self._preview_layout == doc_preview.OUTSOURCE:
+                from bll.inbox import stored_docs
+
+                # 换过来之前摆的是已存的那一份（2026-11-23）：照原样回到它，别被归一成缺省版式
+                came_from = self._preview_back
+                self._preview_layout = (str(came_from) if stored_docs.is_stored(came_from)
+                                        else doc_preview.norm_order_layout(came_from))
+                if self._preview_layout == doc_preview.OUTSOURCE:
+                    self._preview_layout = doc_preview.DEFAULT_LAYOUT
+                self._preview_view.set_layouts(self._preview_titles(), self._preview_layout)
+                self._preview_timer.stop()
+                self._preview_build(force=True)
+            return
+        self._preview_answers.append(dict(answer))
+        if then_save:
+            self._outsource_ask = "save_now"
+        self._preview_timer.stop()
+        self._preview_build(force=True)
+
+    def _preview_adjust(self) -> str:
+        """人点了「调整外协单」：照眼前那一张带着的那份能挑的行弹确认窗；手上没有（还在拼）就等这一张拼回来再弹。"""
+        from bll.inbox import doc_preview
+
+        if not self._preview_allowed() or self._preview_layout != doc_preview.OUTSOURCE:
+            return ""
+        oid = int(self._folder_key)
+        pv = self._preview_last
+        choice = getattr(pv, "outsource", None) if pv is not None else None
+        if (self._preview_running or choice is None or getattr(pv, "order_id", None) != oid
+                or getattr(pv, "layout", "") != doc_preview.OUTSOURCE):
+            self._outsource_ask = "adjust"
+            self._preview_timer.stop()
+            self._preview_build(force=True)
+            return ""
+        if not getattr(choice, "rows", None):
+            said = str(getattr(pv, "said", "") or "")
+            self._hint.setText(said)
+            return said
+        self._outsource_confirm(oid, choice)
+        return ""
 
     def _on_preview_edited(self, target: dict, text: str) -> None:
         """人在预览上填了一格：记下，后台存进库再重拼（正在拼时排在它后面）。"""
         if not self._preview_allowed():
             return
-        self._preview_edits.append((dict(target or {}), str(text if text is not None else "")))
+        # 连版式一起记：外协单上填的字存进它自己那一行（`doc_preview.form_key_for`），人填完马上换版式也不串
+        self._preview_edits.append((dict(target or {}), str(text if text is not None else ""), self._preview_layout))
         self._preview_timer.stop()
         self._preview_build(force=True)
 
@@ -4131,14 +4364,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from activity import upload_tasks
         from bll.inbox import doc_preview
 
+        from bll.inbox import stored_docs
+
         pv = self._preview_view.preview()
         oid = self._current_inbox_oid()
         if (oid is None or pv is None or not getattr(pv, "ok", False) or not getattr(pv, "priced", False)
-                or getattr(pv, "order_id", None) != oid):
+                or getattr(pv, "order_id", None) != oid
+                or stored_docs.is_stored(getattr(pv, "layout", ""))):     # 已存的那一份本来就在文件夹里（那颗键这时不摆）
             said = doc_preview.NOTHING_TO_SAVE
             self._hint.setText(said)
             return said
-        titles = dict(doc_preview.layout_titles())
+        if doc_preview.outsource_unconfirmed(pv) and self._exec_dialogs:
+            # 外协单还没确认过（或确认之后工艺审核判外协的那几片变了）：先弹确认窗，确认了接着存（2026-11-23）
+            self._outsource_confirm(int(oid), pv.outsource, then_save=True)
+            return ""
+        titles = dict(doc_preview.order_layout_titles())
         no = self._order_contract.get(oid, "") or f"单{oid}"
         name = f"{no}_{titles.get(pv.layout, pv.layout)}"
         path = str(pv.path)
@@ -4160,6 +4400,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             except RuntimeError:
                 return
             if ok is True:
+                # 刚存的那一份会出现在「文件」列表与版式下拉里（「已存：…」）；眼前这一张照留着，不替人换过去
+                self._preview_auto = False
                 self.notify_stage_changed()
                 self.refresh()
 
@@ -4191,11 +4433,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return ""
         oid = int(self._folder_key)
         layout = self._preview_layout
+        from bll.inbox import stored_docs
+
+        if stored_docs.is_stored(layout):
+            # 眼前摆的是已存的那一份（2026-11-23）：这颗键这时叫「修改」，打开那份文件去改
+            return self._edit_stored_doc(layout)
         from bll.formats import contract_draft as cd
 
         self._fill_asked = (oid, cd.norm_layout(layout))
         self._drafts.want(oid, layout, force=True)
-        said = doc_preview.filling_said(dict(doc_preview.layout_titles()).get(layout, ""))
+        said = doc_preview.filling_said(dict(doc_preview.order_layout_titles()).get(layout, ""))
         self._preview_view.set_note(said)
         self._preview_build(force=True)
         return said

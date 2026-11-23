@@ -275,6 +275,75 @@ def register_export(
         return None
 
 
+def update_export(conn: sqlite3.Connection, file_id: int, path: str | Path, *,
+                  order_id: int | None = None, progress=None, content: bool = True) -> str:
+    """一份**已经登记过**的导出产物，人在整理页改过名 / 改过内容之后再存：就地换成现在这一份，不另登记一行
+    （2026-11-23 用户：「在整理界面可以直接修改输出的文件，包括文件名，然后在保存的时候可以直接把修改好的文件存进云文件夹」）。
+
+    另登记一行的话（`register_file` 按 sha + 路径认，内容一变就是新的一行），文件夹里同一份合同就有两行、名字一样、
+    新旧各一份，人分不出哪一份是改过的。就地换：
+    - 路径变了（改过名）→ `src_path` 换成新的（资源页显示的名字就是它的最后一截）；
+    - `order_id` 给了、这一行还没挂单 → 挂上（已经挂着单的不动，同 `register_file`）；
+    - 内容变了 → `sha256 / mtime / size_bytes` 换成新的、`oss_key` 清掉重新上云（云上的老对象不动——内容寻址，
+      就是历史版本）；云存储没配好只是没上云（同 `register_export`：记账与上云都不拦存）。
+    返回这一下做了什么：`"same"`（一个字没变）/ `"renamed"` / `"changed"`（内容换了，可能也改了名）/ `""`（没做成：
+    库里没有这一行、读不了这份文件、它是知识库原件——原件只读）。改了就当场提交（同 `register_export`）。
+
+    `content=False`：**库里那一行的内容为准，不拿 `path` 这一份去比、去换**——只挂单、只换名字。网页版用它：
+    网页上「修改」是在 Excel 页的工作副本里改、存回库里那一行，服务器上 `path` 那一份还是转出来时的老内容，
+    照它比就会把人刚改好的内容换回老的。电脑版 Excel 页就地改 `path` 这一份，照旧 `content=True`。
+    """
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
+    try:
+        row = conn.execute("SELECT id, order_id, sha256, src_path, doc_kind FROM files WHERE id = ?",
+                           (int(file_id),)).fetchone()
+        if row is None or str(row["doc_kind"] or "") == KB_ORIGINAL_KIND:
+            return ""
+        sha = file_sha256(path) if content else ""
+        stat = Path(path).stat() if content else None
+        did = "same"
+        # 要改的几格攒成一句 UPDATE：中途出错不会留下「挂了单、名字没换」这种半截
+        sets: list[str] = []
+        params: list = []
+        if order_id is not None and row["order_id"] is None:
+            sets.append("order_id = ?")
+            params.append(int(order_id))
+        if str(row["src_path"] or "") != str(path):
+            sets.append("src_path = ?")
+            params.append(str(path))
+            did = "renamed"
+        changed = bool(content) and sha != str(row["sha256"] or "")
+        if changed:
+            sets += ["sha256 = ?", "mtime = ?", "size_bytes = ?", "oss_key = ''"]
+            params += [sha, stat.st_mtime, stat.st_size]
+            did = "changed"
+        if sets:
+            conn.execute(f"UPDATE files SET {', '.join(sets)} WHERE id = ?", (*params, int(file_id)))
+            conn.commit()
+        if changed:
+            try:
+                from bll.store import blobs
+
+                ok, said = (blobs.upload_file(conn, int(file_id)) if progress is None
+                            else blobs.upload_file(conn, int(file_id), progress=progress))
+                if not ok:
+                    import sys
+
+                    print(f"[export] 改过的导出文件 {file_id} 没上成云（已登记，可补传）：{said}",
+                          file=sys.stderr, flush=True)
+            except Exception as exc:  # noqa: BLE001 - 上云是旁路，任何异常都不该拦住存
+                import sys
+
+                print(f"[export] 上云失败 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return did
+    except (*dbapi.Error, OSError) as exc:
+        import sys
+
+        print(f"[export] 更新导出文件失败 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return ""
+
+
 # ---------------------------------------------------------------- 知识库原件（2026-11-08）
 
 #: 整份内容的 sha256（小写十六进制 64 位）

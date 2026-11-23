@@ -89,7 +89,9 @@ _SECTIONS = (
     ("account", "账号"),
     ("model", "模型"),
     ("cad", "CAD 通道"),
-    ("advanced", "高级"),
+    # 2026-11-23 改叫「存储位置」（原「高级」；key 不变——AI 的 `focus=advanced`、岗位的 `settings.advanced` 照旧认）：
+    # 这一组只管数据存在哪儿，用户两次说找不到「在设置里改数据库位置」的地方
+    ("advanced", "存储位置"),
 )
 
 #: 价目表与加价规则（2026-10-22 从报价页搬来，`activity/price_books_panel.py`）：能调，摆在五组后面、「关于」前面
@@ -459,16 +461,25 @@ class SettingsActivity(PageActivity):
         grid.addWidget(self._eye_corner_box, 4, 1)
         # 原先这里有一段说明（即时生效、配色、眼睛怎么拖）——2026-09-28 铁律 12 删了
 
+        # 关主窗口时退出还是后台运行（2026-11-23 用户：「加上后台运行选项，只让小眼睛在桌面上」）：选了后台运行，
+        # 标题栏 × / Alt+F4 把主窗口收起来、只留眼睛（`MainWindow._close_goes_background`）；眼睛设成不显示时照旧退出
+        self._close_box = QComboBox()
+        self._close_box.addItem("退出程序", False)
+        self._close_box.addItem("后台运行", True)
+        self._close_box.currentIndexChanged.connect(self._on_eye_changed)
+        grid.addWidget(_label("关闭主窗口时"), 5, 0)
+        grid.addWidget(self._close_box, 5, 1)
+
         # 新手引导（2026-10-11）：看过的人气泡不再冒，想再看从这里重来——清掉这个账号的看过记录、
         # 从认门那一圈起（壳层的 `restart_tour`；设置页单独建着、没注入时这颗键什么都不做）
         self._tour_btn = QPushButton("重新看一遍")
         self._tour_btn.clicked.connect(self._on_restart_tour)
-        grid.addWidget(_label("新手引导"), 5, 0)
-        grid.addWidget(self._tour_btn, 5, 1)
+        grid.addWidget(_label("新手引导"), 6, 0)
+        grid.addWidget(self._tour_btn, 6, 1)
 
         # 滚轮误改（W12）：滚轮不抢焦点，没点过的下拉滚轮滚过去也不换格（见 `_WheelOnlyWhenFocused`）
         for box in (self._theme_box, self._scale_box, self._font_box,
-                    self._eye_box, self._eye_corner_box):
+                    self._eye_box, self._eye_corner_box, self._close_box):
             box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             box.installEventFilter(self._wheel_guard)
 
@@ -498,6 +509,10 @@ class SettingsActivity(PageActivity):
             from ui.widgets.eye_assistant import EYE_DEFAULTS
 
             _select_by_data(self._eye_corner_box, str(eye.get("corner") or EYE_DEFAULTS["corner"]))
+            # 只认真假（同 `eye_setting` 的读法）：手改成别的照缺省「退出程序」
+            close_bg = eye.get("close_to_background", EYE_DEFAULTS["close_to_background"])
+            _select_by_data(self._close_box,
+                            bool(close_bg) if isinstance(close_bg, (bool, int)) else False)
         finally:
             self._loading_appearance = False
 
@@ -509,7 +524,8 @@ class SettingsActivity(PageActivity):
 
         try:
             update_ui_config(eye={"enabled": bool(self._eye_box.currentData()),
-                                  "corner": str(self._eye_corner_box.currentData())})
+                                  "corner": str(self._eye_corner_box.currentData()),
+                                  "close_to_background": bool(self._close_box.currentData())})
         except OSError as exc:
             self._hint.setText(f"眼睛助手的设置存不下来：{errtext.said(exc)}")
             return
@@ -1680,18 +1696,36 @@ class SettingsActivity(PageActivity):
         # 下面那段「数据盘位置在 config/app.yaml…」的说明 2026-09-28 铁律 12 删了——这一组只列目录。
         # 「更换存储位置」（2026-11-19 用户：「设置里做一个改变存储路径的功能」）：挑文件夹 → 判做法（`bll/storage_move.plan`）
         # → 过退出那道闸门 → 后台拷、记新位置 → 关程序重新打开。结果与进度写在本页底下那一行（`_hint`），这一行只摆键
-        grid.addWidget(_label("存储位置"), 90, 0)
+        # 2026-11-23 用户：「现在还是没法在设置里面改数据库的位置，并且能直接在文件管理器里reveal」——这一排原先摆在
+        # 那几行路径的最下面（第 90 行），左边那一项又叫「高级」，人找不到。挪到面板最上面（左边那一项同日改叫「存储位置」），
+        # 旁边一颗「在文件管理器中显示」（`storage_move.reveal`：打开数据存放的那个文件夹、选中库那一份）
         self._storage_btn = QPushButton("更换存储位置…")
         self._storage_btn.setObjectName("storageMoveBtn")
         set_btn_role(self._storage_btn, "outline")
         self._storage_btn.clicked.connect(self._pick_storage_dir)
+        self._reveal_btn = QPushButton("在文件管理器中显示")
+        self._reveal_btn.setObjectName("storageRevealBtn")
+        set_btn_role(self._reveal_btn, "outline")
+        self._reveal_btn.clicked.connect(lambda _=False: self.reveal_storage())
+        # 前面不摆「存储位置」那个标签（左边那一项、面板标题已经说了）：带着它这一排比「CAD 通道」那一组还宽，
+        # 会把整页的最小宽度顶过工作区下限（离屏量过：这一组 269 → 带标签 420 上下，不带 380 以内）
         holder = QWidget()
         hl = QHBoxLayout(holder)
         hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
         hl.addWidget(self._storage_btn)
+        hl.addWidget(self._reveal_btn)
         hl.addStretch()
-        grid.addWidget(holder, 90, 1)
+        page.layout().insertWidget(1, holder)       # 标题下面、那几行路径上面
         return page
+
+    def reveal_storage(self) -> str:
+        """「在文件管理器中显示」：打开数据存放的文件夹（库在里面就选中它）。返回底下那一行的字（结果 / 原因）。"""
+        from bll import storage_move
+
+        _ok, said = storage_move.reveal()
+        self._hint.setText(said)
+        return said
 
     def _pick_storage_dir(self) -> None:
         from bll import data_location

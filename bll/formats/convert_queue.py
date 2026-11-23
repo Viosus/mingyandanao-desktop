@@ -99,6 +99,8 @@ class ConvertJob:
     plan: object = None
     why: str = ""
     asks: int = 0
+    #: 等人的那一条状态那一格另写的字（空 = 「待补 N 格」）
+    wait_text: str = ""
     #: 跑这一条的那条线程（页面收尾时认「是不是它」；同步跑完的那几种是 None）
     worker: object = field(default=None, repr=False, compare=False)
 
@@ -110,7 +112,7 @@ class ConvertJob:
     def state_text(self) -> str:
         """状态那一格的字（名字 / 数据，不带说明）。"""
         if self.state == AWAITING:
-            return f"待补 {self.asks} 格"
+            return self.wait_text or f"待补 {self.asks} 格"
         return {QUEUED: "排队中", RUNNING: "在转", DONE: "转好了", FAILED: "没转成",
                 STOPPED: "停下了"}.get(self.state, "")
 
@@ -133,11 +135,13 @@ class ConvertJob:
         if ok:
             self.step = len(self.steps) - 1
 
-    def await_answers(self, asks: int) -> None:
-        """填好了、缺 `asks` 格：等人点这一条补。"""
+    def await_answers(self, asks: int, text: str = "") -> None:
+        """填好了、缺 `asks` 格：等人点这一条补。`text`：状态那一格另写的字（外协单等人确认时写「待确认」，
+        2026-11-23）；不给照「待补 N 格」。"""
         self.got(True)
         self.state = AWAITING
         self.asks = max(1, int(asks or 0))
+        self.wait_text = str(text or "")
 
     def finish(self, paths, said: str) -> None:
         """收尾：出了文件 = 转好了；没出、人按过停止 = 停下了；别的 = 没转成（`said` 是原因）。"""

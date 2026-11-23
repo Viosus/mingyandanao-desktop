@@ -699,42 +699,47 @@ def test_format_page_fetches_a_cloud_file_off_the_gui_thread_then_opens_it(
 
 def test_format_page_saves_products_into_the_order_off_the_gui_thread(
         app, monkeypatch, tmp_path, no_slot_errors):
-    """格式页「存进本单（云文件夹）」：登记 + 上云（`stores.register_export`）跑在线程上，
-    立刻回「已开始…」，跑完提示条写「N 份已存进订单号「…」名下并上云」。"""
+    """整理页「存进文件夹 → 存进本单」：登记 + 上云（`stores.register_export`）跑在线程上，
+    立刻回「正在把 N 份文件存进文件夹……」，跑完提示条写「转出来的 N 份已存进订单号「…」名下并上云」。"""
     import time
 
-    from bll.store import stores
+    from bll.store import order_ops, stores
 
     from activity import upload_tasks
     from activity.format_activity import FormatActivity
 
     monkeypatch.setattr(upload_tasks, "SYNC", False)
     _temp_db(monkeypatch, tmp_path, "save.db")
+    conn = db_mod.connect()
+    try:
+        oid, no = order_ops.create_order(conn, customer="甲", project_name="乙", order_no="JX260927001")
+    finally:
+        conn.close()
     out = tmp_path / "料单_260927.xlsx"
     out.write_bytes(b"x" * 100)
+    real_register = stores.register_export
 
-    def fake_register(conn, path, *, order_id=None, doc_kind="export", progress=None):
+    def slow_register(conn, path, *, order_id=None, doc_kind="export", progress=None):
         time.sleep(0.05)
         progress(50, 100)
         time.sleep(0.05)
         progress(100, 100)
-        return 12
+        return real_register(conn, path, order_id=order_id, doc_kind=doc_kind)
 
-    monkeypatch.setattr(stores, "register_export", fake_register)
+    monkeypatch.setattr(stores, "register_export", slow_register)
     page = FormatActivity()
     page._exec_dialogs = False                                   # noqa: SLF001
-    page.context_provider = lambda: {"order_id": 7, "order_no": "JX-7", "customer": "甲", "project": "乙"}
+    page.context_provider = lambda: {"order_id": oid, "order_no": no, "customer": "甲", "project": "乙"}
     footer, seen = _ring_on(page)
     page._add_product(str(out), "Excel")                         # noqa: SLF001
-    page._products.selectRow(0)                                  # noqa: SLF001
 
-    said = page._save_selected_to_order()                        # noqa: SLF001
+    said = page._save_to_current()                               # noqa: SLF001
 
-    assert said.startswith("已开始") and "JX-7" in said, said
+    assert said == "正在把 1 份文件存进文件夹……", said
     assert page._hint.text() == said                             # noqa: SLF001
     assert upload_tasks.live_tasks(), "任务没起来（还是在界面线程上同步跑的）"
     _pump_until_idle(app)
-    assert "1 份已存进订单号「JX-7」名下并上云" in page._hint.text()   # noqa: SLF001
+    assert "转出来的 1 份已存进订单号「JX260927001」名下并上云" in page._hint.text()   # noqa: SLF001
     assert seen and seen[-1][:3] == (100, 100, out.name) and all(on for *_x, on in seen), seen
     assert ps.progress_showing(footer) is False
 

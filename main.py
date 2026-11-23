@@ -247,12 +247,9 @@ def selftest_menu_targets(window) -> list:
          "_show_source_menu"),
         # 整理页转换队列一条的右键（2026-10-21）：对照 / 停止 / 拿掉；自检时队是空的，几项全灰也要真 exec 过
         ("整理页『队列右键』", getattr(window, "_pages", {}).get("format"), "show_queue_menu"),
-        # 整理页「转出来的文件」下面「存进云文件夹」（2026-11-17 两颗并成一颗）：存进本单 / 存进已有文件夹 / 新建文件夹；
-        # 自检时没有当前单、没选中文件，不点任何一项
-        ("整理页『存进云文件夹』", getattr(window, "_pages", {}).get("format"), "show_products_folder_menu"),
-        # 整理页中间那颗「放进云文件夹」（2026-11-19 摊成三项）：放进本单 / 放进已有文件夹 / 新建文件夹；
-        # 自检时框是空的、没有当前单，不点任何一项
-        ("整理页『放进云文件夹』", getattr(window, "_pages", {}).get("format"), "show_box_folder_menu"),
+        # 整理页「转出来的文件」下面「存进文件夹」（2026-11-23：中间「放进云文件夹」与右栏「存进云文件夹」并成这一颗，
+        # 框里的文件与转出来的文件一起存）：存进本单 / 存进已有文件夹 / 新建文件夹；自检时页面上没有文件、没有当前单，不点任何一项
+        ("整理页『存进文件夹』", getattr(window, "_pages", {}).get("format"), "show_folder_menu"),
         # 文件框里一份文件的右键「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）：整理 / 核对 /
         # 报价页的文件框、眼睛新建文件夹那个框、明言AI 的文件卡片与首页附件弹的都是 `activity/save_as.popup` 这一份；
         # 自检时框是空的，那一项灰着也要真 exec 过
@@ -541,6 +538,10 @@ def _isolate_db_for_selftest() -> str:
     from bll import erp_web as _erp_web
 
     _erp_web.LAUNCH_ENABLED = False
+    # 设置页「在文件管理器中显示」同理（2026-11-23）：自检、截图不往开发机桌面上弹资源管理器
+    from bll import storage_move as _storage_move
+
+    _storage_move.REVEAL_ENABLED = False
     # **模型也钉成 mock**（2026-10-12 发 0.17.0 前跑 Win7 弹窗关查出）：沙箱里没有 llm.yaml、退回仓库模板，模板里
     # mock 是关的——知识库「AI 规矩」页签一刷新就起规则体检线程，拿模板里的占位 key 真往模型服务发了一次请求
     # （窗口关得快，0.1 秒就断开）。同 conftest 会话级那一道：配置照读，只把 mock 旗钉上，`llm_client.chat` 见旗不打网。
@@ -583,6 +584,27 @@ def _tune_process() -> None:
         pass
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+
+def _set_app_icon(app) -> bool:
+    """应用图标（2026-11-23，`tools/make_app_icon.py`）：设在 QApplication 上，之后建的每一扇窗（主窗口、单独的页面窗、
+    对话框）与任务栏都取它。**必须在任何窗口显示之前设**（`window_chrome` 文件头：显示之后再设图标，没开合成时会把
+    经典标题栏重画一遍）。图标文件不在（源码树里被删了）就照旧用 Qt 缺省的、不拦启动。返回设上了没有。"""
+    try:
+        from PySide6.QtGui import QIcon
+
+        from ui.assets import APP_ICON_PATH
+
+        if not APP_ICON_PATH.is_file():
+            return False
+        icon = QIcon(str(APP_ICON_PATH))
+        if icon.isNull():
+            return False
+        app.setWindowIcon(icon)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 图标设不上不许让程序起不来
+        print(f"[main] 应用图标没设上：{exc!r}", file=sys.stderr, flush=True)
+        return False
 
 
 def main() -> None:
@@ -641,6 +663,7 @@ def main() -> None:
     # 给背景的控件会掉进系统浅色，白字画在白底上（详见 ui/styles/palette.py）
     app.setStyle("Fusion")
     apply_app_styles(app)
+    _set_app_icon(app)
     window = MainWindow()
 
     if shots:

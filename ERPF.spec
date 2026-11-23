@@ -309,6 +309,12 @@ print(f"[ERPF.spec] 说明文字：剥了 {_n_mod} 个模块与 main.py，共 {_
 
 pyz = PYZ(a.pure)
 
+# 应用图标（2026-11-23）：tools/make_app_icon.py 照公司 logo 里那只眼睛画的。原先 EXE 没写 icon=，exe、快捷方式、任务栏
+# 都是 PyInstaller 那条蛇。少了它不许打包（同 _MUST_KEEP 那一族：打出来照样能装能开，只是图标又变回去，没人会去查）
+_APP_ICON = _ROOT / "ui" / "assets" / "app_icon.ico"
+if not _APP_ICON.is_file():
+    raise SystemExit(f"[ERPF.spec] 找不到应用图标 {_APP_ICON}：先跑 tools/make_app_icon.py")
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -325,6 +331,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(_APP_ICON),
 )
 coll = COLLECT(
     exe,

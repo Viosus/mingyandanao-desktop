@@ -1320,15 +1320,15 @@ def main() -> int:
 
     cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
-    # 整理页「放进云文件夹」（2026-11-02）：先挑一单（第三颗键叫「新建文件夹」），点了那颗再填新建那几格。
-    # 新建那一扇与资源页「新建订单」是同一个类（`ui/widgets/new_order_dialog.py`）。关掉 = 什么都不放
+    # 整理页「存进文件夹」（2026-11-23 起一颗键、点了弹三项；原 11-02「放进云文件夹」）：「存进已有文件夹」挑一单，
+    # 「新建文件夹」直接填新建那几格。新建那一扇与资源页「新建订单」是同一个类（`ui/widgets/new_order_dialog.py`）。
+    # 关掉 = 什么都不存
     def _to_folder_picker():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
         dlg = OrderPickerDialog([{"id": 1, "order_no": "JX260920001",
                                   "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
-                                window, title="放进哪个云文件夹", confirm_text="放进这个文件夹",
-                                skip_text="新建文件夹", current_id=1)
+                                window, title="放进哪个云文件夹", confirm_text="放进这个文件夹", current_id=1)
         return dlg.exec()
 
     def _new_folder_dialog():
@@ -1337,8 +1337,8 @@ def main() -> int:
         return NewOrderDialog(window, title="新建订单文件夹", confirm_text="新建并放进去",
                               customers=["山东冠鲁", "示例幕墙工程有限公司"]).exec()
 
-    cases += [("整理页 放进云文件夹 · 挑一单", _to_folder_picker),
-              ("整理页 放进云文件夹 · 新建文件夹", _new_folder_dialog)]
+    cases += [("整理页 存进文件夹 · 挑一单", _to_folder_picker),
+              ("整理页 存进文件夹 · 新建文件夹", _new_folder_dialog)]
 
     def _quick_actions():
         # 首页「你还可以」的「管理」窗（2026-10-26，QDialog）：示例单子，关掉 = 什么都不改
@@ -1347,6 +1347,19 @@ def main() -> int:
         return QuickActionsDialog(demo_entries(), window).exec()
 
     cases.append(("首页 管理「你还可以」", _quick_actions))
+
+    def _outsource_confirm():
+        # 外协单的确认窗（2026-11-23，QDialog）：示例两种产品三片、一行都没有工艺审核的结论；关掉 = 什么都不存
+        from bll.inbox import outsource_doc
+        from ui.widgets.outsource_confirm_dialog import OutsourceConfirmDialog
+
+        items = [{"glass_no": "A-1", "product_config": "10mm超白钢化", "height_mm": 800, "width_mm": 1200, "qty": 2},
+                 {"glass_no": "B-1", "product_config": "8mm超白弯钢化", "height_mm": 3937, "width_mm": 1584, "qty": 1},
+                 {"glass_no": "B-2", "product_config": "8mm超白弯钢化", "height_mm": 4067, "width_mm": 1584, "qty": 1}]
+        choice = outsource_doc.collect({"items": items}, {}, review=None).choice
+        return OutsourceConfirmDialog(choice, window).exec()
+
+    cases.append(("资源页 确认外协单", _outsource_confirm))
 
     # 报价页的两扇小窗（QDialog）：加一项整单项（2026-10-21）、相关知识（2026-10-22，「粘贴规格」那扇随报价页收成两块删了）。
     # 关掉 = 什么都不改

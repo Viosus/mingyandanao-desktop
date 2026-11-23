@@ -463,6 +463,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/model_limits.py",
     # 2026-11-08 agent 层：程序拼的待办提议那一句进待办与底栏
     "bll/agent/proposals.py",
+    # 2026-11-22 外协单：没有逐片结论 / 没有判外协那一句、缺哪几格进合同预览那一格数据
+    "bll/inbox/outsource_doc.py", "bll/exports_outsource_xls.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条
     "bll/brain/sync_customers.py",
     # 2026-10-26 网页版第 1 期：客户页、会话记录页的结果句与控件上的字挪进 bll（电脑版与网页版共用）

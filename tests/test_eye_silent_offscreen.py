@@ -170,7 +170,7 @@ def test_the_menu_has_no_guide_entry(win):
         QTimer.singleShot(ms, close_popup)
     menu = win._eye.show_menu()                                        # noqa: SLF001
     texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-    assert texts == ["显示主窗口", "打开小对话框", "回到左下角", "回到右下角", "不显示眼睛助手"]
+    assert texts == ["显示主窗口", "后台运行", "打开小对话框", "回到左下角", "回到右下角", "不显示眼睛助手", "退出"]
     assert not any("引导" in t for t in texts)
 
 

@@ -123,8 +123,14 @@ def test_web_requests_get_the_web_words():
         assert ("整理", "提取文字") in paths and not manual.missing_on_web(("整理",))
         body = {s.path: s.body for s in secs}
         # 2026-11-01 转出来的文件拖得出去了：网页上拖到桌面 = 下载（不再说「拖不出去」）
-        produced = body[("整理", "「转出来的文件」：打开、拖走、存进本单")]
+        produced = body[("整理", "「转出来的文件」：打开、修改、改名、拖走")]
         assert "拖到桌面" in produced and "拖不出去" not in produced
+        # 2026-11-23 这张表多了「修改」「改名」、两颗存文件夹的键并成一颗「存进文件夹」，网页版同一天做了：
+        # 「转出来的文件」那一节照网页版那一份答（网页上只有 Excel 能改）；「存进文件夹」那一节两边一样，照电脑版答
+        assert "网页上只有 Excel（.xlsx）能改" in produced and "存进云文件夹" not in produced
+        assert not manual.missing_on_web(("整理", "存进文件夹：页面上的文件一起存进一单"))
+        packed = body[("整理", "存进文件夹：页面上的文件一起存进一单")]
+        assert "不用先选中哪一份" in packed and "网页版还是两颗键" not in packed
         # 2026-11-01：「转换规则」小窗能维护、首页「你还可以」能管理能滑了——网页版那一份里删掉这两节，网页上照电脑版答
         assert not manual.missing_on_web(("整理", "转换规则小窗"))
         assert not manual.missing_on_web(("首页", "「你还可以」那一排卡片"))

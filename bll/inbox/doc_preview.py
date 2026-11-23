@@ -45,6 +45,21 @@
 - 没有底子（还没填、设置成手动、模型用不上、没有看价权限）照原来零模型那一套拼。
 - 编号对照图（原文带图纸、程序数出了孔或门夹时那一份 PDF）跟着「存进本单」一起登记（`save_into_order(extra=)`）。
 
+2026-11-22 外协单（用户：「ai审单完成以后可以根据工艺审查的结果直接分合同和外协单各填一份」）
+----------------------------------------------------------------------------------------
+- 版式下拉多一项「外协单」（`OUTSOURCE`，只在挂着订单的这一份预览里有：`order_layout_titles` / `norm_order_layout`；
+  散件预览、整理功能能填的那几种 `LAYOUTS` 不变）。它**不另填一遍**：底子就是合同那一份（`collect(…, "contract", filled=…)`，
+  连人在合同预览上改过的字），照工艺审核判「外协」的那几片挑出来（`bll/inbox/outsource_doc.py`，零模型），
+  渲成《外协加工单》（`bll/exports_outsource_xls.py`）。合同照旧是整单。
+- 外协单上人填的字（外协厂家、工序、日期、单价、备注、附加计费）另存一行 `form_drafts(doc-preview-outsource)`：
+  外协单的单价是进价、合同上的是售价，不共用（`save_edit(layout=…)`）。合同上的价钱一格不带过来。
+- 「填写 / 重新填写」在外协单上填的是合同那一份底子（`contract_draft.norm_layout` 把它归到合同）。
+- 2026-11-23（用户：「需要能手工点外协的几张……外协单生成的时候要自动弹出让用户进行确认和内容补写，以防工艺审查出问题」）：
+  哪几片外协由人在确认窗里勾（工艺审核判外协的缺省勾着），外协厂家、工序、日期、备注、按产品的单价在同一扇窗里补。
+  `build` 拼外协单时把确认窗要摆的那一份挂在 `Preview.outsource`（`outsource_doc.Choice`，没拼成也挂：一行都没勾时人靠它去勾）；
+  人点了确认由 `save_outsource_choice` 存进外协单那一行（多出来的三格 `picks` / `prices` / `confirm`，`_norm_edits` 认它们）。
+  还没确认过的那一张照工艺审核的缺省摆着、那一格数据里多一截「还没确认」；弹不弹窗、存之前拦不拦是界面那一层的事。
+
 纯 bll、零 Qt；连接由调用方开、调用方关。
 """
 
@@ -63,6 +78,9 @@ FORM_KEY = "doc-preview"
 #: 预览能摆的几种版式，缺省第一种（用户：「默认的是用合同格式预览」）
 LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
 DEFAULT_LAYOUT = "contract"
+#: 外协单（2026-11-22）：不在 `LAYOUTS` 里——它不是整理功能能填的一种版式，是合同那一份照工艺审核派生出来的另一张，
+#: 只有挂着订单的预览才有（`order_layout_titles`）。键与名字只此一处（`bll/inbox/outsource_doc`）
+OUTSOURCE = "outsource"
 
 #: 渲染器的表单值取自哪一张表单（订单那一种问的是订单表单，别的都是合同表单）
 _FORM_OF = {"order": "order"}
@@ -76,6 +94,10 @@ DELIVERY_MODES = ("乙方送货", "甲方自提", "工厂装柜")
 _MULTILINE_KEYS = {"requirements"}
 #: 日期那几格空着时印的是「    年    月    日」（不是空串），照有没有值判空
 _DATE_KEYS = {"order_date", "delivery_date", "statement_date"}
+#: 模板键里要是数的那几格（外协单附加计费行的总价，`exports_outsource_xls.extra_key`）
+_NUMBER_KEY_RE = re.compile(r"^extra\d+_amount$")
+#: 模板键里带价钱的那几格（没有看价权限的账号不能填）
+_PRICE_KEY_RE = re.compile(r"^extra\d+_(?:price|amount)$")
 
 #: 表体能填的角色；数字那几样要是数
 _ITEM_ROLES = ("glass_no", "height", "width", "qty", "unit_price")
@@ -151,6 +173,31 @@ def norm_layout(key) -> str:
     return key if key in LAYOUTS else DEFAULT_LAYOUT
 
 
+def order_layout_titles(inbox=None) -> list[tuple[str, str]]:
+    """挂着订单的那一份预览能摆的版式：`layout_titles()` 那几种 + 外协单（排最后）。
+    `inbox` 给了这一单的收件结论、工艺审核又判了外协的：那一项写成「外协单（N 片）」（数据：一眼看得出这一单有没有要外协的，
+    片数同审单详情「工艺审核」那一组）；没给、没有判外协的只有名字。"""
+    from bll.inbox import outsource_doc
+
+    n = outsource_doc.outsourced_count(getattr(inbox, "review", None)) if inbox is not None else 0
+    title = outsource_doc.TITLE_COUNT_SHAPE.format(n=n) if n else outsource_doc.TITLE
+    return layout_titles() + [(OUTSOURCE, title)]
+
+
+def norm_order_layout(key) -> str:
+    """挂着订单的预览认的版式键（多认一个外协单）。"""
+    return OUTSOURCE if str(key or "").strip() == OUTSOURCE else norm_layout(key)
+
+
+def form_key_for(layout) -> str:
+    """这一种版式上人填的字存在哪一行：外协单自己一行，别的几种共用 `FORM_KEY`。"""
+    if str(layout or "").strip() == OUTSOURCE:
+        from bll.inbox import outsource_doc
+
+        return outsource_doc.FORM_KEY
+    return FORM_KEY
+
+
 # ================================================================ 人填的字
 
 def _empty_edits() -> dict:
@@ -161,7 +208,7 @@ def _norm_edits(raw) -> dict:
     out = _empty_edits()
     if not isinstance(raw, dict):
         return out
-    for part in out:
+    for part in list(out):
         got = raw.get(part)
         if isinstance(got, dict):
             if part == "items":
@@ -169,6 +216,15 @@ def _norm_edits(raw) -> dict:
                              for r, cells in got.items() if isinstance(cells, dict)}
             else:
                 out[part] = {str(k): str(v) for k, v in got.items()}
+    # 外协单那一行多出来的三格（2026-11-23，`outsource_doc`）：按产品定的单价、人相对工艺审核缺省勾上 / 去掉的行、确认过的记号。
+    # 只在存着的时候才带出来——合同那一份、散件那一份的形状一个键不多
+    for part in ("prices", "confirm"):
+        got = raw.get(part)
+        if isinstance(got, dict):
+            out[part] = {str(k): str(v) for k, v in got.items()}
+    got = raw.get("picks")
+    if isinstance(got, dict):
+        out["picks"] = {side: [str(k) for k in (got.get(side) or []) if str(k)] for side in ("on", "off")}
     return out
 
 
@@ -181,14 +237,20 @@ def load_edits(conn, order_id: int, *, form_key: str = FORM_KEY) -> dict:
     return _norm_edits(values)
 
 
-def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = FORM_KEY) -> str:
+def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = FORM_KEY, layout: str = "") -> str:
     """人在一格里填了字：先读、只合这一格、马上写（同 `inbox/answers`：两台机器各改一格互不冲掉）。
 
     `target` = 那一格的 `Cell.target()`（kind / key / ref / role）。回一句结果；改成了回空串。数字那几格要是数。
-    `form_key` 缺省是这一份（`doc-preview`）；散件审单（`loose_preview`）换 `doc-preview-loose:<审单键>`。"""
+    `form_key` 缺省是这一份（`doc-preview`）；散件审单（`loose_preview`）换 `doc-preview-loose:<审单键>`。
+    `layout` 给的是外协单时存进外协单自己那一行（`form_key_for`，2026-11-22）：那一张上的单价是进价，不和合同共用。"""
     from bll.forms import save_draft
     from bll.numfmt import parse_num
 
+    title = "合同预览"
+    if str(layout or "").strip() == OUTSOURCE:
+        from bll.inbox import outsource_doc
+
+        form_key, title = form_key_for(layout), outsource_doc.TITLE
     kind = str(target.get("kind") or "")
     text = str(text if text is not None else "")
     one_line = text.strip() if kind != "key" or target.get("key") not in _MULTILINE_KEYS else text.rstrip()
@@ -197,6 +259,8 @@ def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = F
         key = str(target.get("key") or "")
         if not key or key in _FIXED_KEYS:
             return ""
+        if _NUMBER_KEY_RE.match(key) and one_line and parse_num(one_line) is None:
+            return NOT_A_NUMBER.format(text=one_line)
         edits["keys"][key] = one_line
     elif kind == "field":
         key = str(target.get("key") or "")
@@ -220,8 +284,21 @@ def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = F
         edits["configs"][orig] = one_line
     else:
         return ""
-    save_draft(conn, form_key, edits, order_id=int(order_id), title="合同预览")
+    save_draft(conn, form_key, edits, order_id=int(order_id), title=title)
     return ""
+
+
+def save_outsource_choice(conn, order_id: int, answer: dict, *, priced: bool = True) -> str:
+    """人在外协单确认窗里点了确认：勾的行、补的那几格、按产品的单价存进外协单那一行（先读、只合这几样、马上写）。
+    `answer` 的样子见 `outsource_doc.apply_answer`。回一句结果（单价不是数的那一种没改）；都成了回空串。"""
+    from bll import clock
+    from bll.forms import save_draft
+    from bll.inbox import outsource_doc
+
+    edits = load_edits(conn, order_id, form_key=outsource_doc.FORM_KEY)
+    edits, said = outsource_doc.apply_answer(edits, answer, priced=priced, at=clock.now_str())
+    save_draft(conn, outsource_doc.FORM_KEY, edits, order_id=int(order_id), title=outsource_doc.TITLE)
+    return said
 
 
 # ================================================================ 拼数据
@@ -553,10 +630,35 @@ class Preview:
     filled: bool = False
     bubbles: str = ""
     made_at: str = ""
+    #: 摆出来之后那一格数据里要多说的一句事实（外协单：有几行在合同上没对上）
+    note: str = ""
+    #: 外协单确认窗要摆的那一份（`outsource_doc.Choice`，2026-11-23）：能挑的行、抬头那几格、按产品的单价、确认过没有。
+    #: 只有外协单那一种有；没拼成（一行都没勾）也带着
+    outsource: object = None
 
     @property
     def blanks(self) -> int:
         return sum(1 for s in self.sheets for c in s.cells.values() if c.blank)
+
+
+def note_of(preview) -> str:
+    """预览上那一格数据：还空着几格，加上这一张自己要说的那一句事实（没有就只有前一半）；外协单还没确认过再接一截。"""
+    if preview is None or not getattr(preview, "ok", False):
+        return ""
+    parts = [blanks_said(preview.blanks), str(getattr(preview, "note", "") or "")]
+    if outsource_unconfirmed(preview):
+        from bll.inbox import outsource_doc
+
+        parts.append(outsource_doc.UNCONFIRMED)
+    return "，".join(p for p in parts if p)
+
+
+def outsource_unconfirmed(preview) -> bool:
+    """眼前这一张是外协单、而且人还没确认过（或确认之后工艺审核判外协的那几片变了）。界面那一层照它弹确认窗、
+    「存进本单」之前拦一下（2026-11-23 用户：「外协单生成的时候要自动弹出让用户进行确认和内容补写，以防工艺审查出问题」）。"""
+    choice = getattr(preview, "outsource", None)
+    return (preview is not None and getattr(preview, "layout", "") == OUTSOURCE and choice is not None
+            and not getattr(choice, "confirmed", False))
 
 
 def preview_dir(order_id: int) -> Path:
@@ -579,22 +681,41 @@ def preview_dir(order_id: int) -> Path:
 def _renderer(layout: str):
     import importlib
 
+    if layout == OUTSOURCE:
+        from bll.exports_outsource_xls import render_outsource_sheet
+
+        return render_outsource_sheet
     from bll.formats.any_export import _SHEET_RENDERERS
 
     mod, name = _SHEET_RENDERERS[layout]
     return getattr(importlib.import_module(mod), name)
 
 
+def _collect_outsource(conn, oid: int, *, inbox, edits, priced: bool, filled):
+    """外协单的数：合同那一份（连人在合同预览上填的字）照工艺审核挑出外协的那几片（`outsource_doc.collect`，零模型）。
+    回 `outsource_doc.Made`；库里没有这一单抛 ValueError。`edits` = 外协单自己那一行上人填的字（不给就从库里读）。"""
+    from bll.inbox import outsource_doc
+
+    base, values, base_keys = collect(conn, oid, DEFAULT_LAYOUT, inbox=inbox, edits=load_edits(conn, oid),
+                                      priced=priced, filled=filled)
+    if edits is None:
+        edits = load_edits(conn, oid, form_key=outsource_doc.FORM_KEY)
+    return outsource_doc.collect(base, values, base_keys, review=getattr(inbox, "review", None),
+                                 edits=_norm_edits(edits), priced=priced)
+
+
 def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, priced: bool | None = None,
           edits: dict | None = None, filled: dict | None = None) -> Preview:
     """拼一张预览。`inbox` = 这一单的收件结论（界面线程上算好交过来的那一份；没有就不补收件箱的项）；
     `priced` 不给就照这个账号能不能看价；`edits` 不给就从库里读。读坏了 / 渲不出照实说原因，不抛。
-    `filled` = 整理功能填出来的那一份（`contract_draft.filled_base`，2026-11-21）；没有看价权限时不用它（那一份带着价钱）。"""
+    `filled` = 整理功能填出来的那一份（`contract_draft.filled_base`，2026-11-21）；没有看价权限时不用它（那一份带着价钱）。
+    `layout` 是外协单（`OUTSOURCE`，2026-11-22）时：底子照旧是合同那一份，挑出人勾的那几片（没勾过就是工艺审核判外协的，
+    `edits` 是外协单自己那一行）；一行能挑的都没有、一行都没勾照实说一句、不摆表。确认窗要摆的那一份挂在 `Preview.outsource`。"""
     from bll import errtext
     from bll.exports_contract import price_free
     from bll.exports_piece_sheet import preview_marks
 
-    layout = norm_layout(layout)
+    layout = norm_order_layout(layout)
     oid = int(order_id)
     if priced is None:
         try:
@@ -603,19 +724,28 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
             priced = bool(can_see_price())
         except Exception:  # noqa: BLE001 - 判不出看价权限按没有（同看价闸门）
             priced = False
+    note = ""
+    choice = None
     try:
-        if edits is None:
-            edits = load_edits(conn, oid)
         if not priced:
             filled = None
-        data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced, filled=filled)
+        if layout == OUTSOURCE:
+            made = _collect_outsource(conn, oid, inbox=inbox, edits=edits, priced=priced, filled=filled)
+            choice = made.choice
+            if not made.ok:
+                return Preview(False, made.said, order_id=oid, layout=layout, priced=priced, outsource=choice)
+            data, values, keys, note = made.data, made.values, {}, made.note
+        else:
+            if edits is None:
+                edits = load_edits(conn, oid)
+            data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced, filled=filled)
     except ValueError as exc:
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
     out_dir = preview_dir(oid)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced, outsource=choice)
     tmp = out_dir / f"{layout}.{os.getpid()}.{id(data)}.tmp.xlsx"
     final = out_dir / f"{layout}.xlsx"
     render = _renderer(layout)
@@ -633,15 +763,17 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
             tmp.unlink()
         except OSError:
             pass
-        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced, outsource=choice)
     try:
         sheets = read_sheets(final, notes, data=data, values=values, keys=keys, priced=priced)
     except Exception as exc:  # noqa: BLE001 - 读不回来照实说
         _log(f"读不回预览：{exc!r}")
-        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced, outsource=choice)
+    # 编号对照图是合同那一份的（整单每一片都画着）：外协单存进本单时不带它
+    bubbles = "" if layout == OUTSOURCE else str((filled or {}).get("bubbles") or "")
     return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced,
-                   filled=bool(filled), bubbles=str((filled or {}).get("bubbles") or ""),
-                   made_at=str((filled or {}).get("made_at") or ""))
+                   filled=bool(filled), bubbles=bubbles, made_at=str((filled or {}).get("made_at") or ""), note=note,
+                   outsource=choice)
 
 
 def _marks_by_sheet(marks) -> dict:
@@ -737,6 +869,9 @@ def _mark(sheet: Sheet, ws, note: dict, *, data: dict, values: dict, keys: dict,
             cell.blank = mode not in DELIVERY_MODES
             continue
         editable = [k for k in mine if k not in _FIXED_KEYS]
+        if not priced:
+            # 没有看价权限：外协单附加计费那一行的单价与总价两格不能填（同表体的单价那一列）
+            editable = [k for k in editable if not _PRICE_KEY_RE.match(k)]
         if not editable:
             continue
         key = next((k for k in editable if k in blank_keys), editable[0])
@@ -751,7 +886,8 @@ def _mark(sheet: Sheet, ws, note: dict, *, data: dict, values: dict, keys: dict,
         if kind == "group":
             if ref is None:
                 continue
-            cell = _cell(sheet, (r0, 0))
+            # 产品名称那一格在哪一列由渲染器记（合同 / 订单 / 明细是整行第一格；外协单是「产品名称」那一列）
+            cell = _cell(sheet, (r0, max(0, int(cols.get("config") or 1) - 1)))
             cell.kind, cell.key = "config", str(ref)
             cell.edit = text_of(vals.get("config"))
             cell.blank = not cell.edit
@@ -801,7 +937,11 @@ def _key_text(key: str, *, data: dict, values: dict, keys: dict) -> str:
 
 _REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)")
 _RANGE_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
-_FUNCS = {"IF", "SUM", "MAX", "MIN", "ROUND", "ABS"}
+#: COUNTBLANK 与空串（2026-11-22 外协单：`=IF(单价="","",面积*单价)`、`=IF(COUNTBLANK(单价…)>0,"",SUM(总价…))`——
+#: 单价空着时总价空着、不印 0）
+_FUNCS = {"IF", "SUM", "MAX", "MIN", "ROUND", "ABS", "COUNTBLANK"}
+#: 公式里的空串 `""`：算出来是它的那一格就是空的（交回 None）；拿它比的是「那一格空没空」
+_EMPTY = ""
 
 
 def _col_index(letters: str) -> int:
@@ -813,7 +953,7 @@ def _col_index(letters: str) -> int:
 
 def eval_formulas(raw: dict) -> dict:
     """{(行0, 列0): 值} 里的公式格 → 算好的值（算不出是 None）。只认模板里写的那几样（四则、比大小、IF / SUM / MAX / MIN /
-    ROUND / ABS、格子与区域引用）；认不出的公式一律 None——宁可空着，不拿猜的数顶（铁律 3）。"""
+    ROUND / ABS / COUNTBLANK、空串 `""`、格子与区域引用）；认不出的公式一律 None——宁可空着，不拿猜的数顶（铁律 3）。"""
     memo: dict = {}
 
     def value_of(pos, depth=0):
@@ -859,21 +999,26 @@ def _eval_one(expr: str, value_of, depth: int):
     except SyntaxError:
         return None
 
+    def blank(v) -> bool:
+        return v is None or (isinstance(v, str) and v == _EMPTY)
+
     def ev(node):
         if isinstance(node, ast.Expression):
             return ev(node.body)
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
             return float(node.value)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value == _EMPTY:
+            return _EMPTY
         if isinstance(node, ast.Name):
             if node.id in cells:
                 return value_of(cells[node.id], depth)
             raise ValueError(node.id)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             v = ev(node.operand)
-            return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+            return None if blank(v) else (-v if isinstance(node.op, ast.USub) else v)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
             a, b = ev(node.left), ev(node.right)
-            if a is None or b is None:
+            if blank(a) or blank(b):
                 return None
             if isinstance(node.op, ast.Add):
                 return a + b
@@ -884,9 +1029,13 @@ def _eval_one(expr: str, value_of, depth: int):
             return None if b == 0 else a / b
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             a, b = ev(node.left), ev(node.comparators[0])
-            if a is None or b is None:
-                return None
             op = node.ops[0]
+            if (isinstance(a, str) or isinstance(b, str)) and isinstance(op, (ast.Eq, ast.NotEq)):
+                # 跟空串比：问的是另一边那一格空没空（`G7=""`）
+                same = blank(a) and blank(b)
+                return 1.0 if same == isinstance(op, ast.Eq) else 0.0
+            if blank(a) or blank(b):
+                return None
             table = {ast.Lt: a < b, ast.Gt: a > b, ast.LtE: a <= b, ast.GtE: a >= b, ast.Eq: a == b, ast.NotEq: a != b}
             got = table.get(type(op))
             if got is None:
@@ -898,10 +1047,11 @@ def _eval_one(expr: str, value_of, depth: int):
                 if len(node.args) != 3:
                     raise ValueError("IF")
                 cond = ev(node.args[0])
-                if cond is None:
+                if blank(cond):
                     return None
                 return ev(node.args[1] if cond else node.args[2])
             vals: list = []
+            empties = 0
             for arg in node.args:
                 if isinstance(arg, ast.Name) and arg.id in ranges:
                     (r0, c0), (r1, c1) = ranges[arg.id]
@@ -910,11 +1060,17 @@ def _eval_one(expr: str, value_of, depth: int):
                             v = value_of((r, c), depth)
                             if v is not None:
                                 vals.append(v)
+                            else:
+                                empties += 1
+                elif fn == "COUNTBLANK":
+                    raise ValueError("COUNTBLANK")       # 只认区域
                 else:
                     v = ev(arg)
-                    if v is None:
+                    if blank(v):
                         return None
                     vals.append(v)
+            if fn == "COUNTBLANK":
+                return float(empties)
             if fn == "SUM":
                 return sum(vals)
             if fn == "ROUND":
@@ -929,9 +1085,10 @@ def _eval_one(expr: str, value_of, depth: int):
         raise ValueError(type(node).__name__)
 
     try:
-        return ev(tree)
+        got = ev(tree)
     except (ValueError, TypeError, ZeroDivisionError, RecursionError):
         return None
+    return None if blank(got) else got
 
 
 # ================================================================ 存进本单
@@ -951,7 +1108,13 @@ def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layo
     src = Path(str(path or ""))
     if not src.is_file():
         return False, SAVE_FAILED.format(why="这一份预览已经不在了。")
-    stem = naming.saved_stem(layout, conn=conn, order_id=order_id) if layout else None
+    if str(layout or "") == OUTSOURCE:
+        # 外协单照厂里那十几份的起法：两位年月日 + 外协厂家 + 外协单（外协厂家取人在这一张上填的）
+        from bll.inbox import outsource_doc
+
+        stem = outsource_doc.saved_stem(load_edits(conn, order_id, form_key=outsource_doc.FORM_KEY))
+    else:
+        stem = naming.saved_stem(layout, conn=conn, order_id=order_id) if layout else None
     if stem:
         dest = fresh_path(Path(export_root()) / f"{stem}.xlsx")
     else:
@@ -1018,7 +1181,8 @@ def drop_cache(order_id: int) -> None:
         return
 
 
-__all__ = ["FORM_KEY", "LAYOUTS", "DEFAULT_LAYOUT", "DELIVERY_MODES", "Cell", "Sheet", "Preview", "layout_titles",
-           "norm_layout", "load_edits", "save_edit", "collect", "build", "read_sheets", "eval_formulas",
+__all__ = ["FORM_KEY", "LAYOUTS", "DEFAULT_LAYOUT", "OUTSOURCE", "DELIVERY_MODES", "Cell", "Sheet", "Preview",
+           "layout_titles", "order_layout_titles", "norm_layout", "norm_order_layout", "form_key_for", "note_of",
+           "outsource_unconfirmed", "load_edits", "save_edit", "save_outsource_choice", "collect", "build", "read_sheets", "eval_formulas",
            "strip_prices", "save_into_order", "drop_cache", "preview_dir", "SAVE_LABEL", "blanks_said", "AUTO",
            "FILL_LABEL", "REFILL_LABEL", "FILL_FAILED", "filling_said"]

@@ -178,7 +178,7 @@ def test_unknown_group_lists_all_six() -> None:
     page = SettingsActivity()
     said = page.apply_params({"focus": "根本没有这组"})
     assert "没有" in said
-    for label in ("外观", "账号", "模型", "CAD 通道", "高级", "关于"):
+    for label in ("外观", "账号", "模型", "CAD 通道", "存储位置", "关于"):
         assert label in said, f"没列出「{label}」"
 
 

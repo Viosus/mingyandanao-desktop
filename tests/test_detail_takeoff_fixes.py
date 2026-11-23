@@ -593,7 +593,11 @@ def test_the_sheet_list_counts_detail_pieces_and_lists_them(tmp_path):
     assert {"立面玻璃1", "栏杆玻璃28", "栏杆玻璃11"} <= set(rows)
     r = rows["栏杆玻璃28"]
     assert r[head.index("玻璃配置")] == "8弯钢化+1.52Pvb+8弯钢化（夹层镀膜玻璃）", "配置照玻璃尺寸表那一份认法"
-    assert r[head.index("宽（mm）")] == 1878.4 and r[head.index("怎么读出来的")] == "加工详图（编号表 + 外框）"
+    assert r[head.index("宽（mm）")] == 1878.4
+    ws2 = wb["玻璃其他信息"]
+    head2 = [c.value for c in ws2[1]]
+    more = {x[head2.index("玻璃编号")]: x for x in ws2.iter_rows(min_row=2, values_only=True)}
+    assert more["栏杆玻璃28"][head2.index("怎么读出来的")] == "加工详图（编号表 + 外框）"
     about = {x[0]: x[1] for x in wb["这份清单读了什么"].iter_rows(min_row=2, values_only=True)}
     assert "按每一片外框里的编号表读出 3 片加工详图" in about["加工详图"]
     assert "本清单不从加工图上读尺寸" not in about["尺寸"]
@@ -793,8 +797,12 @@ def test_a_radius_measured_from_an_arc_dimension_writes_r_and_the_reason(tmp_pat
     assert "半径是按弧长标注的圆心量出来的，图上没印" in row[7]
     out2, said2 = export_sheet_index_xlsx(src, out_path=tmp_path / "s.xlsx")
     assert out2, said2
-    ws = openpyxl.load_workbook(out2)["玻璃清单"]
+    wb2 = openpyxl.load_workbook(out2)
+    ws = wb2["玻璃清单"]
     head = [c.value for c in ws[1]]
     rows = {r[head.index("玻璃编号")]: r for r in ws.iter_rows(min_row=2, values_only=True)}
     assert rows["AD-1"][head.index("图上的标注值")] == "R3750（按圆心量的）"
-    assert "图上没印" in rows["AD-1"][head.index("要注意的")]
+    ws2 = wb2["玻璃其他信息"]
+    head2 = [c.value for c in ws2[1]]
+    more = {r[head2.index("玻璃编号")]: r for r in ws2.iter_rows(min_row=2, values_only=True)}
+    assert "图上没印" in more["AD-1"][head2.index("要注意的")]

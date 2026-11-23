@@ -665,6 +665,10 @@ class RowReview:
     status: str = UNKNOWN
     reasons: list = field(default_factory=list)
     source: str = ""
+    #: 这一行原样的编号（没有就是空串，不是「第 N 行」）、宽、高（2026-11-22 外协单拿它们对合同上的行，`outsource_doc.match`）
+    glass_no: str = ""
+    width: str = ""
+    height: str = ""
 
     @property
     def status_zh(self) -> str:
@@ -888,10 +892,12 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
             reasons += [f"按产品判：{t}" for v, t in heavy if v == OUTSOURCE]
         counts[status] += 1
         size = f"{p.width} × {p.height}" if p.has_size else (p.text or "宽高未提供")
-        no = next((str(q.no) for q in group if str(q.no or "").strip()), "") or f"第 {i} 行"
+        glass_no = next((str(q.no) for q in group if str(q.no or "").strip()), "")
+        no = glass_no or f"第 {i} 行"
         qty = next((str(q.qty) for q in group if str(q.qty or "").strip()), "")
         source = "、".join(dict.fromkeys(q.source for q in group if q.source))
-        out.rows.append(RowReview(no=no, size=size, name=name, qty=qty, status=status, reasons=reasons, source=source))
+        out.rows.append(RowReview(no=no, size=size, name=name, qty=qty, status=status, reasons=reasons, source=source,
+                                  glass_no=glass_no, width=str(p.width or ""), height=str(p.height or "")))
     out.counts = counts
     out.missing = needs
     total = len(groups)

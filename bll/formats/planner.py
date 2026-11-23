@@ -83,6 +83,10 @@ ONLY_DRAWINGS_SAID = "这一条只读图纸，框里还放着别的文件。"
 NO_DRAWING_SAID = "框里还没有图纸。"
 #: PDF 转 Excel 的「照原样排版」
 PDF_SAME = "pdf_same"
+#: 「外协单」（2026-11-23 用户：「整理功能的转excel里面要加上外协单选项」）：照加工承揽合同那一条填一遍，落文件之前弹确认窗
+#: 让人勾哪几片外协、补外协厂家与单价，再派生成《外协加工单》（`any_export.OUTSOURCE_LAYOUT`，两处的键与名字用例钉着一样）
+OUTSOURCE = "outsource"
+OUTSOURCE_NAME = "外协单"
 
 #: 转 DXF 那几种做法（值, 名字）的先后照第二个框里摆的先后
 DXF_OPTIONS = ("numbering", "underlay", "sketch", "pdf_scaled", "pdf_raw")
@@ -267,6 +271,7 @@ def options_for(box: Box, target: str) -> list:
                 continue                                  # 整份文书只出得了模板那一种（合同订单对账单是 Excel、大合同是 Word）
             out.append((lay.key, lay.title, True))
         if target == "xlsx":
+            out.append((OUTSOURCE, OUTSOURCE_NAME, True))
             out.append((CUSTOM_LAYOUT, "其他", True))
         return out
     if target == "dxf":
@@ -415,6 +420,7 @@ class Route:
     - `sheet_index`：图纸清单（玻璃 / 小图 / 图号对照）；
     - `pdf_same`：PDF 照原样排版成 Excel；
     - `content`：交给模型整理 / 填厂里的版式（target, option）——合同 / 订单 / 对账单 / 「其他」走填表 → 问缺漏 → 落文件；
+      「外协单」照合同填、落文件之前另弹确认窗（勾哪几片外协、补外协厂家与单价）；
     - `table`：手上核对过的料单表摆表（target, option），先过逐格核对窗；
     - `say`：哪儿都不去，只说一句（`said`）。
     """
@@ -457,7 +463,7 @@ def route(box: Box, target: str, option: str) -> Route:
         return Route("sheet_index")
     if target == "xlsx" and option == PDF_SAME:
         return Route("pdf_same")
-    if option in DOC_LAYOUTS or option == CUSTOM_LAYOUT:
+    if option in DOC_LAYOUTS or option in (CUSTOM_LAYOUT, OUTSOURCE):
         return Route("content", (target, option))
     if target == "xlsx" and option == "detail" and one and box.is_final_sheet():
         return Route("content", (target, option))
@@ -468,12 +474,12 @@ def route(box: Box, target: str, option: str) -> Route:
 
 def is_doc_plan(target: str, option: str) -> bool:
     """`content` 那条里走「填 → 问缺漏 → 落文件」的那几种：厂里的整份文书（只出它模板那一种文件：合同订单对账单是 Excel、
-    大合同是 Word，`any_export.doc_format`）与「其他」（只出 Excel）。"""
+    大合同是 Word，`any_export.doc_format`）、「其他」与「外协单」（都只出 Excel）。"""
     from bll.formats.any_export import DOC_LAYOUTS, doc_format
 
     if not option:
         return False
-    if option == CUSTOM_LAYOUT:
+    if option in (CUSTOM_LAYOUT, OUTSOURCE):
         return target == "xlsx"
     return option in DOC_LAYOUTS and target == doc_format(option)
 
@@ -484,6 +490,8 @@ def doc_label(option: str) -> str:
 
     if option == CUSTOM_LAYOUT:
         return "Excel（其他（自己放的版式））"
+    if option == OUTSOURCE:
+        return f"Excel（{OUTSOURCE_NAME}）"
     what = "Word" if doc_format(option) == "docx" else "Excel"
     return f"{what}（{_LAYOUT_ZH.get(option, option)}）"
 
@@ -554,6 +562,9 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
         return none(PDF_SAME_SAID)
     if option in DOC_LAYOUTS:
         return uses(option)
+    if option == OUTSOURCE:
+        # 外协单照加工承揽合同那一条填（同一份规则），之后的挑片与派生不经过模型
+        return uses("contract")
     if option == CUSTOM_LAYOUT:
         # 「其他」那张空白表是什么单据由人放表后的小窗定（2026-11-13，`Box.custom_kind`）：
         # 定了就照那一种版式列规则（转换真带的那一份同 `custom_form.fill_blank_form`），没定只带「都适用」的

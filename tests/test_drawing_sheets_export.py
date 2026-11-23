@@ -69,18 +69,21 @@ def test_加工图与编号图一起出一份清单_玻璃小图对照都在(tmp
     path, said = export_sheet_index_xlsx([a, b], out_path=tmp_path / "清单.xlsx")
     assert path, said
     wb = openpyxl.load_workbook(path)
-    for name in ("玻璃清单", "每张小图", "图号对照", "没归到小图的文字", "这份清单读了什么"):
+    for name in ("玻璃清单", "玻璃其他信息", "每张小图", "图号对照", "没归到小图的文字", "这份清单读了什么"):
         assert name in wb.sheetnames, wb.sheetnames
+    assert wb.sheetnames[:2] == ["玻璃清单", "玻璃其他信息"]
 
     glass = {r["玻璃编号"]: r for r in _rows(wb["玻璃清单"])}
     assert set(glass) == {"BL-105", "BL-101", "BL-999"}
     assert glass["BL-105"]["数量（片）"] == 2
     assert glass["BL-105"]["宽（mm）"] == 1736 and glass["BL-105"]["高（mm）"] == 4653.8
     assert glass["BL-105"]["玻璃配置"] == CONFIG
-    assert glass["BL-105"]["加工图号"] == "BLJG-101"
-    assert glass["BL-105"]["尺寸怎么来的"] == "块内矩形"
-    assert glass["BL-105"]["来源文件"] == "02-编号图.dxf"
-    assert glass["BL-105"]["在哪几张小图上"]          # 归到了视口那张小图
+    more = {r["玻璃编号"]: r for r in _rows(wb["玻璃其他信息"])}
+    assert [r["玻璃编号"] for r in _rows(wb["玻璃其他信息"])] == [r["玻璃编号"] for r in _rows(wb["玻璃清单"])]
+    assert more["BL-105"]["加工图号"] == "BLJG-101"
+    assert more["BL-105"]["尺寸怎么来的"] == "块内矩形"
+    assert more["BL-105"]["来源文件"] == "02-编号图.dxf"
+    assert more["BL-105"]["在哪几张小图上"]          # 归到了视口那张小图
 
     sheets = _rows(wb["每张小图"])
     frames = [r for r in sheets if r["图号"] == "BLJG-101"]
@@ -132,6 +135,26 @@ def test_只有加工图没有编号图时不出图号对照并说明(tmp_path):
     assert "图号对照" not in wb.sheetnames
     assert "图号对照那张表没出" in said
     assert _rows(wb["玻璃清单"]) == []         # 加工图上没有玻璃编号，就是空，不编
+    assert "玻璃其他信息" not in wb.sheetnames   # 玻璃清单一行都没有，这一张不出
+
+
+def test_第一页只有那七列_其余挪到玻璃其他信息(tmp_path):
+    """2026-11-23 用户：「图纸清单里面的第一页上只需要玻璃编号、图上编号、宽、高、标注、数量、玻璃配置」。
+    原先第一页上的其余各列一格不丢，挪到第二张「玻璃其他信息」。"""
+    b = _numbering_drawing(tmp_path / "02-编号图.dxf")
+    path, said = export_sheet_index_xlsx(b, out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    first = wb.worksheets[0]
+    assert first.title == "玻璃清单"
+    head = [c.value for c in first[1]]
+    with_bubble = ["玻璃编号", "图上编号", "宽（mm）", "高（mm）", "图上的标注值", "数量（片）", "玻璃配置"]
+    assert head in (with_bubble, [h for h in with_bubble if h != "图上编号"]), head
+    more = [c.value for c in wb["玻璃其他信息"][1]]
+    for col in ("形状", "形状尺寸（图上量的）", "加工图号", "备注", "在哪几张小图上", "尺寸怎么来的",
+                "怎么读出来的", "来源文件", "要注意的"):
+        assert col in more and col not in head, col
+    assert more[0] == "玻璃编号" and (("图上编号" in head) == (more[1] == "图上编号"))
 
 
 def test_什么都没读出来才不出文件(tmp_path):

@@ -108,7 +108,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -528,6 +528,8 @@ class MainWindow(QMainWindow):
         self._sidebar.search_requested.connect(self.open_switcher)
         self._sidebar.link_requested.connect(self._on_link)
         self._sidebar.account_requested.connect(self._on_account_action)
+        # 头像菜单「后台运行」灰不灰（2026-11-23）：判据只在壳层这一份
+        self._sidebar.background_allowed = lambda: not self.background_unavailable()
         self._sidebar.width_changed.connect(self._place_sidebar)
         self._sync_links()
         self._sync_admin_items()
@@ -1298,8 +1300,10 @@ class MainWindow(QMainWindow):
         return bool(sched is not None and sched.start())
 
     def show_todos(self, select: str = "") -> str:
-        """提醒小窗「打开待办」：最小化着的主窗口拉回来，去待办页并选中那一条。"""
-        if not self.isHidden():
+        """提醒小窗「打开待办」：最小化着 / 在后台运行的主窗口拉回来，去待办页并选中那一条。"""
+        if self.in_background():
+            self.leave_background()
+        elif not self.isHidden():
             self._raise_window(self)
         said = self._go("todos")
         page = self._pages.get("todos")
@@ -1320,7 +1324,10 @@ class MainWindow(QMainWindow):
     def _bring_forward(self) -> None:
         """把主窗口拉到人眼前（复核 #20）：首页开在单独窗口里时，从那儿发出去 / 展开的话落在主窗口
         右边的明言AI 上——主窗口最小化着或压在后面，人就看着自己的话从框里消失、回答在看不见的地方
-        流。还没 show 过的主窗口（离屏自检、用例）不动它，别替谁把窗口弹出来。"""
+        流。还没 show 过的主窗口（离屏自检、用例）不动它，别替谁把窗口弹出来；在后台运行的（2026-11-23）拉回来。"""
+        if self.in_background():
+            self.leave_background()
+            return
         if self.isHidden():
             return
         self._raise_window(self)
@@ -1912,6 +1919,10 @@ class MainWindow(QMainWindow):
             self._change_avatar()
         elif action == "avatar_reset":
             self._reset_avatar()
+        elif action == "background":
+            said = self.go_background()
+            if said:
+                self.show_status(said)
         elif action == "exit":
             self._confirm_exit()
 
@@ -2224,6 +2235,9 @@ class MainWindow(QMainWindow):
         # 第一次露面 central 才有真正的高度，浮着的侧栏按它摆一次
         self._place_sidebar()
         self._place_back_fab()
+        # 从后台运行回来（2026-11-23）：哪条路把窗口显示出来都算，先清记号、把一起收起来的单独窗口摆回去
+        if self.in_background():
+            self._back_from_background()
         # 主窗口第一次露面，眼睛才出来；从最小化还原时半屏对话交还窗里（D6）
         ctl = getattr(self, "_eye_ctl", None)
         if ctl is not None:
@@ -2592,6 +2606,97 @@ class MainWindow(QMainWindow):
         """底栏那句「公司数据库未连接」被点了：直接去设置页「账号」那一组（动作留着，条上不写「点这里」）。"""
         self._go("settings", {"focus": "account"})
 
+    # ---------------------------------------------------------------- 后台运行（2026-11-23）
+
+    def in_background(self) -> bool:
+        """主窗口是不是转到了后台运行（收起来、任务栏上也没有，桌面上只留眼睛）。"""
+        return bool(getattr(self, "_in_background", False))
+
+    def background_unavailable(self) -> str:
+        """转不了后台的原因（一句结果，铁律 12）；转得了回空串。
+
+        眼睛设成了不显示（或者主窗口还没露过面、眼睛还没出来）时转过去，桌面上什么都不剩、任务栏上也没有它，
+        人找不回这个程序——所以这时不转。
+        """
+        ctl = getattr(self, "_eye_ctl", None)
+        if ctl is None or not ctl.eye_on_desktop():
+            return "眼睛助手设成了不显示，没有转到后台。"
+        return ""
+
+    def go_background(self) -> str:
+        """后台运行（2026-11-23 用户：「加上后台运行选项，只让小眼睛在桌面上」）：主窗口与开在单独窗口里的页面
+        一起收起来（`hide`，任务栏上也没有），眼睛照常浮在桌面上——它的四个泡、双击开半屏对话都走「主窗口不在桌面上」
+        那一套（`EyeController.main_window_is_up` 为假）。程序照常跑：后台的补传、收件箱核对、到点提醒都不停。
+
+        回来：眼睛右键「显示主窗口」、泡里的「工作台」、提醒小窗「打开待办」、AI 要开页面——都经
+        `leave_background`（或别处直接 `show()`，`showEvent` 里一样认得出来）。转不了回原因，转成了回空串。
+        """
+        why = self.background_unavailable()
+        if why:
+            return why
+        if self.in_background() or self.isHidden():
+            return ""              # 已经在后台；或者还没露过面（离屏自检、用例），别替谁把窗口藏了
+        self._in_background = True
+        # 开在单独窗口里的页面一起收（「只让小眼睛在桌面上」），记下是哪几扇、回来时照原样摆回去
+        self._bg_windows = [key for key, win in getattr(self, "_windows", {}).items()
+                            if not win.isHidden()]
+        for key in self._bg_windows:
+            try:
+                self._windows[key].hide()
+            except RuntimeError:
+                pass
+        self.hide()
+        ctl = getattr(self, "_eye_ctl", None)
+        if ctl is not None:
+            ctl.eye.set_background_mode(True)
+            ctl.on_main_window_state_changed()      # 泡收起来；之后的泡与双击照「主窗口不在」走
+        tour = getattr(self, "_tour_ctl", None)
+        if tour is not None:
+            tour.on_window_state_changed()
+        return ""
+
+    def leave_background(self) -> bool:
+        """从后台运行回来：主窗口照原样摆回桌面（原先最大化的还是最大化）、抬到眼前。返回回没回来。"""
+        if not self.in_background():
+            return False
+        self.show()                 # showEvent 里收尾（`_back_from_background`）
+        self._raise_window(self)
+        return True
+
+    def _back_from_background(self) -> None:
+        """主窗口又显示出来了（`showEvent` 里调）：清掉后台的记号、把一起收起来的单独窗口摆回去。
+
+        放在 showEvent 里而不只在 `leave_background` 里：眼睛右键「显示主窗口」原有的那条路是直接 `show()`，
+        哪条路把窗口显示出来都算回来了。
+        """
+        self._in_background = False
+        ctl = getattr(self, "_eye_ctl", None)
+        if ctl is not None:
+            try:
+                ctl.eye.set_background_mode(False)
+            except RuntimeError:
+                pass
+        keys, self._bg_windows = list(getattr(self, "_bg_windows", None) or []), []
+        for key in keys:
+            win = getattr(self, "_windows", {}).get(key)
+            if win is None:
+                continue
+            try:
+                win.show()
+            except RuntimeError:
+                pass
+
+    def _close_goes_background(self) -> bool:
+        """关主窗口（标题栏 ×、Alt+F4）时是转后台而不是退出（设置页「关闭主窗口时」，`eye.close_to_background`）。
+        眼睛设成不显示时照旧退出（转过去桌面上什么都不剩）。"""
+        try:
+            from ui.widgets.eye_assistant import eye_setting
+
+            wanted = bool(eye_setting("close_to_background"))
+        except Exception:  # noqa: BLE001 - 读不出来照缺省：退出
+            wanted = False
+        return wanted and not self.background_unavailable()
+
     def _confirm_exit(self) -> None:
         """侧栏与头像菜单的「退出」：问一句，确认了才关。
 
@@ -2781,6 +2886,17 @@ class MainWindow(QMainWindow):
         # 为真——两条都与 × / Alt+F4 同一道闸门，**只在不问就会出事时问**（不是菜单「退出」那种每次都问）
         chrome = getattr(self, "_chrome", None)
         from_caption = bool(chrome is not None and chrome.closing_from_titlebar())
+        # 后台运行（2026-11-23）：设置里选了「关闭主窗口时：后台运行」，× / Alt+F4 不退出、转到后台只留眼睛。
+        # 只认人关窗那几条路（× / Alt+F4 / 任务栏关闭）：菜单「退出」、注销关机时 Qt 挨个关窗（`close()`，不是
+        # spontaneous 的）、用例与会话收尾都照旧真关——注销时拦下关窗就是把整个注销挡住
+        if not getattr(self, "_exit_confirmed", False) and (
+                from_caption or self._closing_from_window_system(event)) and self._close_goes_background():
+            event.ignore()
+            self.go_background()
+            return
+        # 在后台运行时退出（眼睛右键「退出」）：主窗口这时是藏着的，Qt 关一扇藏着的窗不会触发「最后一扇窗关了就退出」
+        # （2026-11-23 离屏实测：进程留着、一扇窗都没有），下面收尾完要自己让事件循环停
+        was_background = self.in_background()
         if not getattr(self, "_exit_confirmed", False) and (
                 from_caption or self._closing_from_window_system(event)):
             unsaved = self._unsaved_reasons()
@@ -2951,3 +3067,6 @@ class MainWindow(QMainWindow):
         if ctl is not None:
             ctl.dispose()
         super().closeEvent(event)
+        # 后台运行时退出：自己让事件循环停（见上面 `was_background`）。只在循环转着时——用例里直接 close() 不在循环里
+        if was_background and event.isAccepted() and QThread.currentThread().loopLevel() > 0:
+            QTimer.singleShot(0, QCoreApplication.quit)

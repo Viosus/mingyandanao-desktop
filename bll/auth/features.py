@@ -131,7 +131,7 @@ PAGES: tuple[Page, ...] = (
     Page("settings", "设置", (
         ("settings.model", "模型"),
         ("settings.cad", "CAD 通道"),
-        ("settings.advanced", "高级"),
+        ("settings.advanced", "存储位置"),
         ("settings.prices", "价目表"),
     )),
     Page("erp", "ERP"),

@@ -14,6 +14,8 @@
   （滚动位置与当前格留着）。
 - 2026-11-21 起底子是整理功能填出来的那一份：那一排多一颗「填写」（填过了叫「重新填写」），点了交 `fill_requested` 出去；
   填着的时候转圈、那一格数据写「正在填写……」（`set_filling` / `set_note`）。设置成手动时只有点它才填。
+- 2026-11-23 版式选着「外协单」时那一排多一颗「调整外协单」，点了交 `adjust_requested` 出去（页面弹确认窗：勾哪几片外协、
+  补外协厂家与单价）；别的版式不摆。
 
 铁律 12：界面上只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」那一格、没拼成的原因）。
 """
@@ -123,6 +125,8 @@ class DocPreviewView(QWidget):
     fill_requested = Signal()
     #: 人点了「合同预览」那一行标题收 / 展（2026-11-17）：现在收着没有。记不记住、分栏怎么让由页面定
     fold_toggled = Signal(bool)
+    #: 人点了「调整外协单」（2026-11-23，只在版式选着外协单时摆）：页面弹确认窗
+    adjust_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -167,6 +171,15 @@ class DocPreviewView(QWidget):
         self._fill_btn.clicked.connect(lambda _=False: self.fill_requested.emit())
         self._fill_btn.hide()
         bar.addWidget(self._fill_btn)
+        from bll.inbox import outsource_doc as _od
+
+        self._adjust_btn = QPushButton(_od.ADJUST_LABEL)
+        self._adjust_btn.setObjectName("docPreviewAdjust")
+        set_btn_role(self._adjust_btn, "ghost")
+        self._adjust_btn.setMinimumWidth(self._adjust_btn.sizeHint().width())
+        self._adjust_btn.clicked.connect(lambda _=False: self.adjust_requested.emit())
+        self._adjust_btn.hide()
+        bar.addWidget(self._adjust_btn)
         self._save_btn = QPushButton(dp.SAVE_LABEL)
         self._save_btn.setObjectName("docPreviewSave")
         set_btn_role(self._save_btn, "ghost")
@@ -226,6 +239,7 @@ class DocPreviewView(QWidget):
         self._table.setVisible(not on)
         self._save_btn.setVisible(self._save_wanted and not on)
         self._fill_btn.setVisible(self._fill_wanted and not on)
+        self._sync_adjust()
         self._fold_btn.setText(dp.FOLD_SHOW if on else dp.FOLD_HIDE)
         if on:
             m = self.layout().contentsMargins()
@@ -237,7 +251,13 @@ class DocPreviewView(QWidget):
     # ------------------------------------------------------------ 版式
 
     def set_layouts(self, layouts, current: str) -> None:
-        """[(版式键, 名字)]，选中 `current`。不发 `layout_changed`。"""
+        """[(版式键, 名字)]，选中 `current`。不发 `layout_changed`。名单与选中的都没变就不动
+        （每拼一次都会来问一遍：外协单那一项带着片数；下拉正开着时重建一遍会把它收掉）。"""
+        layouts = [(str(k), str(t)) for k, t in layouts]
+        box = self._layout_box
+        if (layouts == [(str(box.itemData(i) or ""), box.itemText(i)) for i in range(box.count())]
+                and str(current) == self.current_layout()):
+            return
         self._layout_box.blockSignals(True)
         try:
             self._layout_box.clear()
@@ -247,12 +267,18 @@ class DocPreviewView(QWidget):
             self._layout_box.setCurrentIndex(i if i >= 0 else 0)
         finally:
             self._layout_box.blockSignals(False)
+        self._sync_adjust()
 
     def current_layout(self) -> str:
         return str(self._layout_box.currentData() or "")
 
     def _on_layout_activated(self, _i: int) -> None:
+        self._sync_adjust()
         self.layout_changed.emit(self.current_layout())
+
+    def _sync_adjust(self) -> None:
+        """「调整外协单」只在版式选着外协单、预览没收着时摆。"""
+        self._adjust_btn.setVisible(self.current_layout() == dp.OUTSOURCE and not self._fold.folded())
 
     # ------------------------------------------------------------ 摆
 
@@ -328,7 +354,7 @@ class DocPreviewView(QWidget):
         finally:
             self._sheet_tabs.blockSignals(False)
         self._sheet_tabs.setVisible(len(sheets) > 1 and not self._fold.folded())
-        self._note.setText(dp.blanks_said(preview.blanks))
+        self._note.setText(dp.note_of(preview))
         self._save_btn.setEnabled(True)
         self._fill(sheets[self._sheet_index] if sheets else None)
         if keep is not None:

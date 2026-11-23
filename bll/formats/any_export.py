@@ -203,6 +203,11 @@ DOC_LAYOUTS = frozenset(_SHEET_RENDERERS)
 #: ——它没有固定模板、也没有独立渲染器，走 `bll/formats/custom_form` 那条逐格填的路。
 CUSTOM_LAYOUT = "other"
 
+#: 外协单（2026-11-23 用户：「整理功能的转excel里面要加上外协单选项」）。不在 `DOC_LAYOUTS` 里——它不是另一种要模型填的
+#: 版式：先照加工承揽合同那一条填一遍（同一份规则、算价、写法整理、跑两遍），落文件时照人在确认窗里勾的那几片派生成
+#: 《外协加工单》（`bll/inbox/outsource_doc` + `bll/exports_outsource_xls`，零模型）。键同合同预览那一项（`doc_preview.OUTSOURCE`）。
+OUTSOURCE_LAYOUT = "outsource"
+
 
 @dataclass
 class DocPlan:
@@ -217,7 +222,8 @@ class DocPlan:
     判据是确定性的（扫模板的 `{{key}}`，减掉模块自己填的那几格），不是让模型自评缺不缺。
     """
 
-    kind: str = "layout"          # layout = 厂里那几种版式；custom = 人放进来的空白表；table = 订货明细（2026-11-13 跑两遍）
+    kind: str = "layout"          # layout = 厂里那几种版式；custom = 人放进来的空白表；table = 订货明细（2026-11-13 跑两遍）；
+    #                               outsource = 外协单（2026-11-23：`form` 是照合同填好的那一份，落文件时照人勾的派生）
     layout_key: str = ""
     title: str = ""
     form: object = None           # FormResult（layout）/ CustomFill（custom）
@@ -259,6 +265,9 @@ class DocPlan:
     #: 整理页右键「录入 ERP…」存待录入单要的是它，不是填表那一刻的 `form.data`（那时人还没在缺漏确认窗里补）。没落过是 None
     final_values: dict | None = None
     final_data: dict | None = None
+    #: 外协单那一条（2026-11-23）：存着的那份工艺参数表（`process_review.stored`，填表那条线程里读一次；没有是 None），
+    #: 落文件、摆确认窗时照它给合同那几行现判一遍工艺审核（零模型），判「外协」的缺省勾着
+    plant: object = None
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -323,6 +332,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if layout_key == CUSTOM_LAYOUT:
         return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
                             notes=notes, order_no=order_no, template_kind=template_kind)
+    if layout_key == OUTSOURCE_LAYOUT:
+        return _plan_outsource(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes,
+                               reviewed=reviewed, scope=scope)
     if layout_key == "detail":
         # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）：跑两遍 → 不一样的格子问人 → 落文件
         return _plan_table(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes)
@@ -368,6 +380,106 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
         _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)
     plan.ok = True
     return plan
+
+
+# ---------------------------------------------------------------- 外协单（2026-11-23）
+
+def _plan_outsource(src, **kwargs) -> DocPlan:
+    """外协单：先照加工承揽合同那一条填一遍，**不另起一套填法**（2026-11-21「调用整理功能、共用 AI 规则」）。
+
+    合同上才有的那几格（合同号、定金、提货方式、交货时间、单价…）外协单上没有，不问；逐片的那几格（两遍不一样的宽高数量编号、
+    产品名称里认不出的一层）照问——外协单的行就是从这几行里挑的。编号对照图是合同那一份的，这一条不画。
+    哪几片外协、外协厂家与单价这些由人在确认窗里定（`outsource_choice` 摆、`render_plan(outsource=)` 收）。"""
+    from bll.exports_outsource_xls import TITLE
+    from bll.formats.ai_form import CONFIG_ASK
+    from bll.formats.twice import TWICE_ASK
+
+    plan = plan_doc_with_layout(src, layout_key="contract", bubbles=False, **kwargs)
+    plan.kind, plan.layout_key, plan.title = "outsource", OUTSOURCE_LAYOUT, TITLE
+    if not plan.ok:
+        return plan
+
+    def about_rows(key: str) -> bool:
+        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK))
+
+    plan.asks = [a for a in plan.asks if about_rows(a[0])]
+    plan.choices = {k: v for k, v in plan.choices.items() if about_rows(k)}
+    plan.remembered, plan.rememberable, plan.factory, plan.defaults, plan.fixed = {}, [], {}, {}, {}
+    plan.plant = _plant_record()
+    return plan
+
+
+def _plant_record():
+    """存着的那份工艺参数表（工艺审核逐片判用的，`process_review.stored`）。工艺审核关着、连不上库、还没读出来过都回 None
+    ——那时每一行「判断不了」，确认窗里一行都不缺省勾，人自己勾。在填表那条线程里读（一条查询）。"""
+    try:
+        from bll.inbox import process_review
+        from bll.inbox.config import inbox_settings
+        from bll.store import db
+
+        if not process_review.enabled(inbox_settings()):
+            return None
+        conn = db.connect()
+    except Exception:  # noqa: BLE001 - 没有参数表不拦出单
+        return None
+    try:
+        return process_review.stored(conn)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        conn.close()
+
+
+def _outsource_base(plan: DocPlan, filled: dict | None) -> tuple[dict, dict]:
+    """外协单的底子：照合同填好的那一份；人在缺漏确认窗里补的逐片格子并进去、整个重算（同 `render_plan` 那一段）。"""
+    form = plan.form
+    values = dict(getattr(form, "values", {}) or {})
+    data = dict(getattr(form, "data", {}) or {})
+    got = {k: str(v).strip() for k, v in (filled or {}).items() if str(v or "").strip()}
+    if got:
+        from bll.formats.ai_form import rebuild
+
+        again = rebuild(form, got)
+        if again is not None:
+            values, data = dict(again[0]), dict(again[1])
+    return data, values
+
+
+def _outsource_made(plan: DocPlan, filled: dict | None, answer: dict | None):
+    """(`outsource_doc.Made`)：底子 + 照这几行现判的工艺审核 + 人在确认窗里定的（没给就是工艺审核的缺省）。"""
+    from bll.exports_piece_sheet import build_requirements
+    from bll.inbox import outsource_doc
+
+    data, values = _outsource_base(plan, filled)
+    items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+    review = (outsource_doc.review_for(items, said=[build_requirements(data, values)[0]], record=plan.plant)
+              if plan.plant is not None else None)
+    edits = outsource_doc.apply_answer({}, answer)[0] if answer else {}
+    return outsource_doc.collect(data, values, review=review, edits=edits, priced=True)
+
+
+def outsource_choice(plan: DocPlan, filled: dict | None = None):
+    """整理页外协单的确认窗要摆的那一份（`outsource_doc.Choice`）：合同那几行、工艺审核对每一行的结论（判外协的缺省勾着）、
+    抬头那几格。`filled` = 人刚在缺漏确认窗里补的逐片格子（没弹过是 None）。不是外协单那一条回 None。"""
+    if getattr(plan, "kind", "") != "outsource" or not getattr(plan, "ok", False):
+        return None
+    return _outsource_made(plan, filled, None).choice
+
+
+def _render_outsource(plan: DocPlan, *, conn, out_path, filled: dict | None, outsource: dict | None) -> tuple[str, str]:
+    """外协单落文件：`outsource` = 人在确认窗里定的（`outsource_doc.apply_answer` 认的那个样子）；None = 没弹窗的那条路
+    （用例、离屏），照工艺审核判外协的那几行出。一行都没勾不出文件、照实说。"""
+    from bll.exports_outsource_xls import render_outsource_sheet
+
+    made = _outsource_made(plan, filled, outsource)
+    if not made.ok:
+        return "", made.said
+    try:
+        out, _missing, note = render_outsource_sheet(made.data, made.values, out_path=out_path)
+    except (PermissionError, ValueError, OSError) as exc:
+        return "", errtext.said(exc)
+    _register(conn, out)
+    return str(out), f"已按《{plan.title}》的版式出好：{note}"
 
 
 def _plan_big_contract(plan: DocPlan, form, content) -> None:
@@ -652,8 +764,9 @@ def _plan_table(src, *, cfg: dict | None, progress, should_stop,
 
 def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
                 out_path: str | Path | None = None,
-                filled: dict | None = None) -> tuple[str, str]:
+                filled: dict | None = None, outsource: dict | None = None) -> tuple[str, str]:
     """把 `plan_doc_with_layout` 的结果落成文件。`filled` 是人在确认窗里补的那几格。
+    `outsource`：外协单那一条人在确认窗里定的（勾的行、外协厂家、单价…，2026-11-23）；别的版式不看它。
 
     **人补的值优先**（铁律 2：数字不由 LLM 静默落地——人明确写进去的那一份才作数）。
     回的那一句只说结果（2026-10-15）：flags、按了几条规则、哪几格是手填的都不拼上去。
@@ -664,6 +777,8 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         return _render_custom(plan, conn=conn, out_path=out_path, filled=filled)
     if plan.kind == "table":
         return _render_table(plan, conn=conn, out_path=out_path, filled=filled)
+    if plan.kind == "outsource":
+        return _render_outsource(plan, conn=conn, out_path=out_path, filled=filled, outsource=outsource)
 
     import importlib
 
@@ -845,7 +960,7 @@ _LAYOUT_ZH = {"contract": "加工承揽合同（附明细表）",
               "contract_flat": "加工承揽合同（不附明细）",
               "order": "订单", "detail": "订货明细",
               "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）",
-              "big_contract": "工程玻璃定作加工合同（大合同）"}
+              "big_contract": "工程玻璃定作加工合同（大合同）", OUTSOURCE_LAYOUT: "外协单"}
 
 
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",

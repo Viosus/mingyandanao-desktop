@@ -335,18 +335,18 @@ def test_save_to_order_without_a_locked_order_says_so(page, tmp_path) -> None:
     out.write_bytes(b"x")
     page._add_product(str(out), "Excel")                     # noqa: SLF001
     page._products.selectRow(0)                              # noqa: SLF001
-    said = page._save_selected_to_order()                    # noqa: SLF001
+    said = page._save_to_current()                    # noqa: SLF001
     # 没锁定就不存（文件不会替人归到一个编出来的单上），并如实说为什么没存
     assert "没有当前单" in said and "没有存" in said and "合同号" not in said, said
     assert page._hint.text() == said                         # noqa: SLF001
 
 
-def test_save_to_order_needs_a_selection(page) -> None:
-    """P9（2026-09-25）：叫那一栏的名字，不说「右边」——眼睛的小浮层把三个框竖着摆，
-    「转出来的文件」那一栏在最底下，说「右边」就是指了个不存在的地方（同 2026-09-23 那条口径）。
-    2026-09-28 铁律 12：只说结果（那一栏里没有选中的），不接「先在…里选中」的指路。"""
-    said = page._save_selected_to_order()                    # noqa: SLF001
-    assert "「转出来的文件」" in said and "没有选中" in said, said
+def test_save_to_order_with_nothing_on_the_page_says_so(page) -> None:
+    """2026-11-23 起「存进本单」存的是页面上的全部文件（不用先选中）：页面上一份都没有就只说这一句结果。
+    照旧不说「右边」（眼睛的小浮层把三个框竖着摆）、不接「先在…」的指路（2026-09-28 铁律 12）。"""
+    page.context_provider = lambda: {"order_id": 7}
+    said = page._save_to_current()                    # noqa: SLF001
+    assert said == "页面上没有文件，没有存进文件夹。" == page._hint.text(), said   # noqa: SLF001
     assert "右边" not in said and "先在" not in said, said
 
 
@@ -539,7 +539,7 @@ def test_products_column_has_no_note_anywhere(page, tmp_path) -> None:
     texts = [w.text() for w in page.findChildren(QLabel)]
     assert not any("还没有转过" in t or "这一栏列本次" in t for t in texts), texts
     assert page._products.toolTip() == ""                          # noqa: SLF001
-    assert page._save_folder_btn.toolTip() == ""                   # noqa: SLF001
+    assert page._folder_btn.toolTip() == ""                   # noqa: SLF001
 
     page._hint.setText("已转成一份合同，定金原件没写、空着。")       # noqa: SLF001
     page._add_product(str(tmp_path / "a.xlsx"), "Excel")           # noqa: SLF001

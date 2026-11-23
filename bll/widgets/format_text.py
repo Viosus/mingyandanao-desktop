@@ -250,7 +250,6 @@ FILL_FAILED = "填这份单据的时候出错了。"
 WRITE_FAILED = "写这份单据的时候出错了。"
 NO_TEMPLATE = "「当版式的空白表」里还没有表，没有转。"
 TEMPLATE_GONE = "空白表已从框里拿掉。"
-NO_PRODUCT_PICKED = "「转出来的文件」里没有选中的文件。"
 ERP_NOT_LAYOUT = "这一份不是按合同 / 订单版式填出来的，没有存待录入单。"
 ERP_NO_ORDER = "没有当前单，没有存待录入单。"
 ERP_SKIPPED = "没有存待录入单。"
@@ -306,17 +305,6 @@ def nothing_ticked(doing: str = "转") -> str:
 
 def review_cancelled(doing: str = "转") -> str:
     return f"取消了，没有{doing}。"
-
-
-def saved_to_order(ok: int, where: str, failed) -> str:
-    said = f"{int(ok)} 份已存进{where}名下并上云。"
-    if failed:
-        said += "没存进去的：" + "、".join(failed) + "。"
-    return said
-
-
-def saving_started(n: int, where: str) -> str:
-    return f"已开始把 {int(n)} 份文件存进{where}名下。"
 
 
 def template_read(nrows: int, ncols: int, printed: int, truncated: str = "") -> str:
@@ -428,7 +416,6 @@ def folder_label(order: dict) -> str:
 # 用户：「给整理功能增加一个功能：把所有放进文件框的文件都打包放进一个云文件夹或者创建一个新云文件夹再把东西放进去」。
 # 判据在 `bll/formats/to_folder.py`；这里只是名字与结果那几句（铁律 12：没有说明、不接下一步）。
 
-TO_FOLDER = "放进云文件夹"
 TO_FOLDER_TITLE = "放进哪个云文件夹"
 TO_FOLDER_CONFIRM = "放进这个文件夹"
 TO_FOLDER_NEW = "新建文件夹"
@@ -448,11 +435,9 @@ TO_FOLDER_BUSY = "上一趟还在放。"
 #: 2026-11-17 用户：「目前只能把文件放到已有文件夹里，且有两个键，需要把目前的两个放文件夹的键和创建文件夹的功能放进一个按键里面，
 #: 按了以后出现三个选项」——原先「存进本单（云文件夹）」「存进指定云文件夹」两颗（新建藏在挑文件夹那一扇的第三颗键里）
 #: 并成这一颗，点了弹 `PRODUCTS_FOLDER_MENU` 那三项（摆哪几项只在 `products_folder_menu`，电脑版、网页版同一份）
-PRODUCTS_TO_FOLDER = "存进云文件夹"
 PRODUCTS_INTO_ORDER = "存进本单"
 PRODUCTS_INTO_EXISTING = "存进已有文件夹"
 PRODUCTS_FOLDER_MENU = (("order", PRODUCTS_INTO_ORDER), ("existing", PRODUCTS_INTO_EXISTING), ("new", TO_FOLDER_NEW))
-PRODUCTS_TO_FOLDER_VERB = "正在存进云文件夹"
 
 
 def products_folder_menu(*, can_save: bool, can_new: bool) -> tuple[tuple[str, str], ...]:
@@ -460,19 +445,6 @@ def products_folder_menu(*, can_save: bool, can_new: bool) -> tuple[tuple[str, s
     不能新建文件夹的（`to_folder.can_new_folder`）没有「新建文件夹」；「存进已有文件夹」恒在。"""
     return tuple((k, label) for k, label in PRODUCTS_FOLDER_MENU
                  if (k != "order" or can_save) and (k != "new" or can_new))
-
-
-#: 「要转的文件」那一颗「放进云文件夹」点了弹的几项（2026-11-19 用户：「依然没有在整理界面里面新建云文件夹然后把所有文件放进去的功能」
-#: ——新建原先藏在挑文件夹那一扇的第三颗键里，人找不到；照右栏「存进云文件夹」那样摊成三项，电脑版、网页版同一份）
-BOX_INTO_ORDER = "放进本单"
-BOX_INTO_EXISTING = "放进已有文件夹"
-BOX_FOLDER_MENU = (("order", BOX_INTO_ORDER), ("existing", BOX_INTO_EXISTING), ("new", TO_FOLDER_NEW))
-
-
-def box_folder_menu(*, can_new: bool) -> tuple[tuple[str, str], ...]:
-    """「放进云文件夹」点了弹的几项（键, 名字）：不能新建文件夹的（`to_folder.can_new_folder`）没有「新建文件夹」；
-    「放进本单」没有当前单时由页面灰着（不说为什么），「放进已有文件夹」恒在。"""
-    return tuple((k, label) for k, label in BOX_FOLDER_MENU if k != "new" or can_new)
 
 
 #: 「转出来的文件」下面那颗「录入 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在右键里）：
@@ -523,22 +495,78 @@ def to_folder_missing(names) -> str:
     return f"{len(names)} 份库里已经没有了，没有放进去：{'、'.join(names)}。"
 
 
-def products_saved(ok: int, where: str, failed, elsewhere) -> str:
-    """「存进指定云文件夹」那一句：存进去几份、哪几份没存进去、哪几份早先存进了别的单（库里一份只归一单，没挪）。"""
+# ---------------------------------------------------------------- 一颗「存进文件夹」；「转出来的文件」能修改、改名（2026-11-23）
+#
+# 用户：「整理功能里面只显示一个“存进文件夹”按钮，默认存储所有页面上的文件（如果已经转出来了文件就一起存储，没转出来就只存储
+# 放进去的文件），现在是页面中间下方有一个，输出文件的框里面也有一个。」「在整理界面可以直接修改输出的文件，包括文件名，然后在保存的
+# 时候可以直接把修改好的文件存进云文件夹」。电脑版两颗并成这一颗（点了弹的三项就是上面 `products_folder_menu` 那一份），
+# 判据 `to_folder.put_all_into_folder`；网页版那两颗还没并（29 号文档账本）。名字与结果那几句都在这里（铁律 12）。
+
+SAVE_TO_FOLDER = "存进文件夹"
+SAVE_VERB = "正在存进文件夹"
+SAVE_NOTHING = "页面上没有文件，没有存进文件夹。"
+SAVE_BUSY = "上一趟还在存。"
+SAVE_CANCELLED = "没有存进文件夹。"
+#: 「转出来的文件」下面那两颗与右键那几项的名字
+PRODUCT_EDIT = "修改"
+PRODUCT_RENAME = "改名"
+PRODUCT_DROP = "从列表里拿掉"
+RENAME_TITLE = "改名"
+RENAME_FIELD = "文件名"
+#: 「修改」「改名」打在哪一份上：选中的那一份；一份都没选中、右栏里又不止一份
+PICK_ONE_PRODUCT = "「转出来的文件」里没有选中哪一份。"
+#: 网页版「修改」做不成的两句（电脑版别的格式交给电脑上的程序，没有这两句）
+EDIT_NOT_EXCEL = "这一份不是 Excel（.xlsx），网页上改不了。"
+EDIT_NOT_REGISTERED = "这一份没登记进库，没有打开。"
+RENAME_EMPTY = "名字是空的，没有改名。"
+RENAME_SAME = "名字没变。"
+RENAME_EXISTS = "已经有一份同名的文件，没有改名。"
+RENAME_TOO_LONG = "名字太长，没有改名。"
+#: Windows 文件名里不许有的字
+RENAME_BAD_CHARS = '\\/:*?"<>|'
+
+
+def save_started(count: int) -> str:
+    return f"正在把 {int(count)} 份文件存进文件夹……"
+
+
+def products_put(*, stored: int, updated: int, already: int, where: str, failed, elsewhere) -> str:
+    """「存进文件夹」里转出来的那一半：新存进去几份、改过的换成新的几份、本来就在的几份、没存进去的、早先存进了别的单的。"""
     parts = []
-    if ok:
-        parts.append(f"{int(ok)} 份已存进{where}名下并上云。")
+    if stored:
+        parts.append(f"转出来的 {int(stored)} 份已存进{where}名下并上云。")
+    if updated:
+        parts.append(f"{int(updated)} 份改过的已换成新的。")
+    if already:
+        parts.append(f"转出来的 {int(already)} 份本来就在这个文件夹里。")
     failed = [str(n) for n in failed or ()]
     if failed:
         parts.append("没存进去的：" + "、".join(failed) + "。")
     elsewhere = [str(n) for n in elsewhere or ()]
     if elsewhere:
         parts.append(to_folder_elsewhere(elsewhere))
-    return "".join(parts) or f"没有存进{where}。"
+    return "".join(parts)
 
 
-def products_saving_started(count: int) -> str:
-    return f"正在把 {int(count)} 份文件存进云文件夹……"
+def rename_bad_chars(found: str) -> str:
+    return f"名字里不能有 {found}，没有改名。"
+
+
+def renamed(name: str) -> str:
+    return f"已改名：{name}。"
+
+
+def rename_failed(why: str) -> str:
+    return f"没改成名：{why}"
+
+
+def product_gone(name: str) -> str:
+    return f"「{name}」已经不在了。"
+
+
+def product_dropped(names) -> str:
+    names = [str(n) for n in names]
+    return f"已从列表里拿掉：{'、'.join(names)}。"
 
 
 def to_folder_done(ctx: dict | None) -> str:

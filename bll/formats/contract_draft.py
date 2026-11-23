@@ -133,6 +133,8 @@ def auto_fill() -> bool:
 
 
 def norm_layout(layout) -> str:
+    """整理功能填哪一种版式。认不得的一律是合同——**合同预览里的「外协单」（`doc_preview.OUTSOURCE`，2026-11-22）也落在这儿**：
+    它没有自己的底子，是合同那一份照工艺审核派生出来的，在外协单上排的、点「填写」填的都是合同（用例钉着）。"""
     key = str(layout or "").strip()
     return key if key in FILL_LAYOUTS else "contract"
 

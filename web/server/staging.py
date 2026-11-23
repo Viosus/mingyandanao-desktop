@@ -172,6 +172,22 @@ def adopt(user, path: Path, name: str = "") -> str:
     return token
 
 
+def rename(user, token: str, name: str) -> None:
+    """挂在这个号上的那一份换个名字（整理页给转出来的文件改了名：下载、拖走时带的是新名字）。换不了就算了——
+    名字只管下载时叫什么，号与内容都不变。"""
+    folder = _token_dir(user, token)
+    files = [p for p in folder.iterdir() if p.is_file() and p.name != USED_MARK] if folder.is_dir() else []
+    if len(files) != 1:
+        return
+    target = folder / safe_name(name)
+    if target.name == files[0].name:
+        return
+    try:
+        files[0].rename(target)
+    except OSError:
+        pass
+
+
 def mark_used(path: Path) -> None:
     """这一份进了库：扫的时候别碰它（没上成云时它是唯一的那一份）。"""
     try:

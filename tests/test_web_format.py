@@ -130,8 +130,8 @@ def test_meta_is_the_planner_and_text_module(app):
     with client:
         got = client.get("/api/format/meta").json()
     assert [(t["value"], t["label"]) for t in got["targets"]] == list(planner.TARGETS)
-    assert got["names"]["confirm"] == ft.CONFIRM and got["names"]["products_to_folder"] == ft.PRODUCTS_TO_FOLDER
-    # 「存进云文件夹」那三项（2026-11-17 两颗并成一颗；同电脑版 `build_products_folder_menu`）
+    assert got["names"]["confirm"] == ft.CONFIRM and got["names"]["save_to_folder"] == ft.SAVE_TO_FOLDER
+    # 「存进文件夹」那三项（2026-11-23 起整理页只有这一颗；同电脑版 `build_folder_menu`）
     assert [m["label"] for m in got["products_folder_menu"]] == ["存进本单", "存进已有文件夹", "新建文件夹"]
     assert got["product_columns"] == list(ft.PRODUCT_COLUMNS)
 
@@ -379,14 +379,17 @@ def test_save_products_into_the_order_and_compare(app):
         out = client.post("/api/format/convert", json={"sources": [{"src": src}], "target": "text"}, headers=h).json()
         q, job = _wait_queue(client, out["queued"])
         pid = q["products"][0]["id"]
-        none = client.post("/api/format/products/save", json={"ids": [pid]}, headers=h).json()
-        assert none["said"] == "没有当前单，没有存。"
-        got = client.post("/api/format/products/save", json={"ids": [pid], "order_id": oid}, headers=h).json()
-        assert got["said"].startswith("已开始把 1 份文件存进")
-        done = _wait_job(app, got["job_id"])
-        assert done.state == "done" and done.result["ok"] == 1, done.result
         cmp = client.get("/api/format/compare", params={"job": job["seq"]}).json()
-        assert cmp["originals"] == [{"src": src, "name": "说明.txt"}] and cmp["products"][0]["src"].startswith("staged-")
+        assert cmp["originals"] == [{"src": src, "name": "说明.txt"}] and cmp["products"][0]["src"] == f"staged-{pid}"
+        # 「存进文件夹」（2026-11-23：整理页只有这一颗，存的是页面上的全部；这里框里不交文件，只存转出来的那一份）
+        none = client.post("/api/format/save_all", json={"sources": []}, headers=h).json()
+        assert none == {"said": "没有选文件夹，没有放进去。", "ok": False}
+        got = client.post("/api/format/save_all", json={"sources": [], "order_id": oid}, headers=h).json()
+        assert got["said"] == "正在把 1 份文件存进文件夹……"
+        done = _wait_job(app, got["job_id"])
+        assert done.state == "done" and done.result["ok"] is True, done.result
+        # 存进去之后对照读的是库里那一份
+        assert client.get("/api/format/compare", params={"job": job["seq"]}).json()["products"][0]["src"].startswith("lib-")
         side = client.get("/api/format/compare/side", params={"src": cmp["originals"][0]["src"]}).json()
         assert side["kind"] == "text" and "交期" in side["text"]
     from bll.store import db
@@ -418,3 +421,49 @@ def test_folders_for_the_home_cards_are_the_desktop_words(app):
         got = client.get("/api/format/folders", params={"what": "导出合同", "current": oid}).json()
     assert got["title"] == ft.folder_pick_title("导出合同") and got["skip"] == ft.FOLDER_SKIP
     assert [r["id"] for r in got["rows"]] == [oid] and "JX261027001" in got["rows"][0]["label"]
+
+
+def test_the_outsource_sheet_waits_for_the_confirmation_then_lands(app, monkeypatch):
+    """整理页「转 Excel → 外协单」（2026-11-23）：照合同填好之后恒要人在确认窗里定——队里那一条写「待确认」，
+    要补的那一扇带着能挑的行；交回人勾的才落文件，点了取消真的不出。"""
+    from types import SimpleNamespace
+
+    from bll.formats import convert_jobs
+    from bll.formats.any_export import DocPlan
+    from bll.inbox import outsource_doc as od
+
+    def plan():
+        form = SimpleNamespace(ok=True, flags=[], note="", values={}, data={
+            "items": [{"glass_no": "A-1", "product_config": "10mm超白钢化", "height_mm": 800, "width_mm": 1200,
+                       "qty": 2, "unit_price": 260},
+                      {"glass_no": "B-1", "product_config": "8mm超白弯钢化", "height_mm": 3937, "width_mm": 1584,
+                       "qty": 1, "unit_price": 900}],
+            "requirements": "磨边：精磨四边；"})
+        return DocPlan(kind="outsource", layout_key="outsource", title="外协单", form=form, ok=True)
+
+    monkeypatch.setattr(convert_jobs, "plan_docs", lambda *a, **k: (plan(), ""))
+    client, h = _logged_in(app)
+    with client:
+        src = f"staged-{_upload(client, h, '下单资料.txt', '需方 冠鲁'.encode('utf-8'))}"
+        _add(client, h, app, [src])
+        body = {"sources": [{"src": src}], "target": "xlsx", "option": "outsource"}
+        out = client.post("/api/format/convert", json=body, headers=h).json()
+        _q, job = _wait_queue(client, out["queued"])
+        assert job["state"] == "awaiting" and job["state_text"] == od.WAITING_TEXT
+        page = client.get(f"/api/format/queue/{job['seq']}/asks").json()["plans"][0]
+        assert page["rows"] == [] and page["outsource"]["title"] == od.CONFIRM_TITLE
+        assert [r["key"] for r in page["outsource"]["rows"]] == ["c:A-1#0", "c:B-1#0"]
+        assert "260" not in str(page["outsource"]) and "900" not in str(page["outsource"]), "卖给客户的价不交给确认窗"
+        done = client.post(f"/api/format/queue/{job['seq']}/answers", headers=h, json={"answers": {"0": {
+            "outsource": {"picked": ["c:B-1#0"], "defaults": [], "head": {"outsourcer": "某某玻璃科技有限公司"},
+                          "prices": {"8mm超白弯钢化": "689"}}}}}).json()
+        assert "外协单" in done["said"], done
+        product = next(p for p in done["products"] if "外协单" in p["name"])
+        assert product["name"].endswith("某某玻璃科技有限公司外协单.xlsx")
+        # 再来一条：点了取消，不出文件
+        out = client.post("/api/format/convert", json=body, headers=h).json()
+        _q, job = _wait_queue(client, out["queued"])
+        gone = client.post(f"/api/format/queue/{job['seq']}/answers", headers=h,
+                           json={"answers": {"0": {"cancel": True}}}).json()
+        assert gone["said"] == od.NOT_CONFIRMED_SAID
+        assert len([p for p in gone["products"] if "外协单" in p["name"]]) == 1

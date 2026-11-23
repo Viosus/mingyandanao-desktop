@@ -31,6 +31,10 @@
 - 眼睛**只在半屏对话开着时**让开（D7，它会压在对话上）；关了就回来。关掉的眼睛（设置里「不显示」）
   照旧关着。
 - 右键「打开小对话框」字面上就是小窗：不管主窗口在不在，都开眼睛头上那扇小对话窗。
+- **后台运行**（2026-11-23 用户：「加上后台运行选项，只让小眼睛在桌面上」）：主窗口 `hide()`、任务栏上也没有它
+  （`MainWindow.go_background`），这里一律当「主窗口不在桌面上」——同最小化那一套。拉回来的几条路
+  （`restore_main_window`、右键「显示主窗口」）都认得它；眼睛设成不显示时不转（`eye_on_desktop` 为假），
+  在后台时从右键关掉眼睛会先把主窗口拉回来——桌面上不许什么都不剩。右键「退出」在后台时是唯一的出口。
 
 **眼睛等主窗口第一次露面之后才出来**：建窗口（离屏自检、用例、Win7 排查）不许凭空弹出一只眼睛。
 
@@ -159,8 +163,15 @@ class EyeController(QObject):
 
     # ---------------------------------------------------------------- 主窗口的样子
 
+    def eye_on_desktop(self) -> bool:
+        """眼睛这会儿在桌面上当得了入口：设置里开着、主窗口露过面（眼睛已经出来了）、没收尾。
+
+        后台运行（2026-11-23）只在这时才转——转过去之后桌面上只剩它。半屏对话开着时眼睛让开了（`_parked`），
+        那时对话那扇窗就在桌面上，照样算。"""
+        return bool(not self._disposed and self._enabled and self._seen_up)
+
     def main_window_is_up(self) -> bool:
-        """主窗口摆在桌面上（显示着、没最小化）。"""
+        """主窗口摆在桌面上（显示着、没最小化）。后台运行时（`hide()` 了）为假，同最小化。"""
         win = self._win
         try:
             return bool(win.isVisible() and not win.isMinimized())
@@ -177,11 +188,16 @@ class EyeController(QObject):
         """
         win = self._win
         try:
-            if win.isHidden() or not win.isMinimized():
+            # 在后台运行（2026-11-23）：窗口是藏着的，不是「还没显示过」——拉回来
+            away = bool(getattr(win, "in_background", lambda: False)())
+            if not away and (win.isHidden() or not win.isMinimized()):
                 return False
             self._skip_page_handback = navigating
             try:
-                win._raise_window(win)      # noqa: SLF001 - 外壳那一份「抬到眼前」，判据只此一处
+                if away:
+                    win.leave_background()
+                else:
+                    win._raise_window(win)      # noqa: SLF001 - 外壳那一份「抬到眼前」，判据只此一处
             finally:
                 self._skip_page_handback = False
         except RuntimeError:
@@ -523,10 +539,24 @@ class EyeController(QObject):
                 self.bubbles.hide()
                 self._open_compact("chat")
                 return
+            if action == "background":
+                # 后台运行（2026-11-23）：主窗口收起来、只留眼睛。转不了（眼睛关着——这里点得到右键就不会）照实说
+                said = win.go_background()
+                if said:
+                    self._tell(said, problem=True)
+                return
+            if action == "quit":
+                # 退出（2026-11-23）：后台运行时主窗口藏着，眼睛是唯一的出口。与头像菜单「退出」同一道问法
+                self.bubbles.hide()
+                win._confirm_exit()                              # noqa: SLF001
+                return
             if action == "hide":
                 update_ui_config(eye={"enabled": False})
                 # **走 `load_position` 那一条**：它会连带把四个泡收掉、把小窗借走的控件还回去
                 self.load_position()
+                # 在后台运行时关掉眼睛：桌面上就什么都不剩了，先把主窗口拉回来（2026-11-23）
+                if getattr(win, "in_background", lambda: False)():
+                    win.leave_background()
         except OSError as exc:
             # 存不下就如实说，不假装改成功（铁律 3）。眼睛不说话，这句进主窗口的状态条；
             # 原因原文只进 stderr（铁律 6）

@@ -3,6 +3,8 @@
 几格就是 `bll/widgets/format_text.NEW_FOLDER_FIELDS`：客户（带补全）、订单号、项目、下单日期、交货日期——与资源页
 「新建订单」、眼睛「新建订单文件夹」小窗同一套。订单号可以空着（2026-10-23 只用订单号：ERP 里还没开单就没有 JX 号）；
 下单日期预填今天（北京时间）；两个日期点选（2026-10-12「日期都变成日历选择格式」）。
+调用方能预填客户与交货日期（`customer=` / `delivery_date=`，2026-11-23 起整理页把转格式时填过的那两格带过来，
+`bll/formats/to_folder.new_folder_prefill`）；交货日期只收 YYYY-MM-DD，别的写法当没给（那一格是只读点选的，写不进一句约定）。
 
 零业务逻辑：建单走调用方（`order_ops.create_order`，订单号的形态、查重、只看收集完全的账号不能建都在它里面），
 这里只让人填几格，`values()` 交回去。**客户空着时「新建」灰着**（灰着不说为什么，铁律 12）——一单要归到某个客户名下，
@@ -13,6 +15,8 @@
 """
 
 from __future__ import annotations
+
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -31,12 +35,15 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.date_field import DateField
 
+#: 预填的交货日期只收这一种写法（同 `order_ops` 校验的那个）
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 class NewOrderDialog(QDialog):
     """客户 / 订单号 / 项目 / 下单日期 / 交货日期 + 「取消」「新建」。`values()` 交回五格（键同 `create_order` 的形参）。"""
 
     def __init__(self, parent: QWidget | None = None, *, title: str = "新建订单", confirm_text: str = "新建",
-                 customers=None, customer: str = "") -> None:
+                 customers=None, customer: str = "", delivery_date: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("newOrderDialog")
         self.setWindowTitle(title)
@@ -54,7 +61,9 @@ class NewOrderDialog(QDialog):
         self._order_no = QLineEdit()
         self._project = QLineEdit()
         self._order_date = DateField(labels["order_date"], text=clock.today_str())
-        self._delivery = DateField(labels["delivery_date"])
+        delivery = str(delivery_date or "").strip()
+        self._delivery = DateField(labels["delivery_date"],
+                                   text=delivery if _ISO_DATE_RE.fullmatch(delivery) else "")
         self._edits = {"customer": self._customer, "order_no": self._order_no, "project_name": self._project,
                        "order_date": self._order_date, "delivery_date": self._delivery}
         for key, label in _ft.NEW_FOLDER_FIELDS:

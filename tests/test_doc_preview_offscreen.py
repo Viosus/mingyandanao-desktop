@@ -254,3 +254,41 @@ def test_the_inbox_tab_is_called_audit_details(page) -> None:
     page.enter_folder(page.oid)
     assert page.show_section("审单详情").startswith("已切到「审单详情」")
     assert page.show_section("AI收件箱").startswith("已切到「审单详情」"), "老叫法照认（AI 契约）"
+
+
+def test_the_outsource_sheet_is_one_more_layout_with_its_own_edits(page, monkeypatch) -> None:
+    """外协单（2026-11-22）：版式下拉多一项、带着工艺审核判外协的片数；它上面填的字存进它自己那一行，合同那一行不动。"""
+    from bll.inbox import outsource_doc as od
+    from bll.inbox.capability import OK, OUTSOURCE
+    from bll.inbox.process_review import Review, RowReview
+    from bll.store import db
+
+    rows = [RowReview(no="BL-1", size="", name="6钢+12A+6钢", qty="1", status=OUTSOURCE, glass_no="BL-1",
+                      width="1200", height="800"),
+            RowReview(no="BL-2", size="", name="8钢", qty="1", status=OK, glass_no="BL-2", width="500", height="400")]
+    _open(page)
+    res = page._inbox.result(page.oid)              # noqa: SLF001 - 进文件夹那一下零模型算出来的那一份结论
+    assert res is not None
+    res.review = Review(rows=rows)                  # 工艺审核的逐片结论（这里直接摆上：参数表要知识库，离屏没有）
+    view = _view(page)
+    box = view._layout_box                          # noqa: SLF001
+    i = box.findData("outsource")
+    assert i == box.count() - 1
+    box.setCurrentIndex(i)
+    box.activated.emit(i)
+    _app.processEvents()
+    assert box.itemText(box.findData("outsource")) == "外协单（1 片）"
+    assert view.current_layout() == "outsource" and view._sheet_tabs.isHidden()      # noqa: SLF001
+    text = chr(10).join(_rows(page))
+    assert "外协加工单" in text and "BL-1" in text and "BL-2" not in text
+    hit = _find(page, kind="key", key="outsourcer")
+    assert hit is not None and hit[3].blank
+    view.edited.emit(hit[3].target(), "某某玻璃科技有限公司")
+    _app.processEvents()
+    assert any("外协厂家：某某玻璃科技有限公司" in r for r in _rows(page))
+    conn = db.connect()
+    try:
+        assert dp.load_edits(conn, page.oid, form_key=od.FORM_KEY)["keys"]["outsourcer"] == "某某玻璃科技有限公司"
+        assert dp.load_edits(conn, page.oid) == dp._empty_edits()       # noqa: SLF001
+    finally:
+        conn.close()

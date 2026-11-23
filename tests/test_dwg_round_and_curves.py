@@ -559,7 +559,7 @@ def test_the_sheet_list_workbook_carries_shape_columns_and_lists_an_unnumbered_r
     path, said = drawing_sheets.export_sheet_index_xlsx(src, out_path=tmp_path / "清单.xlsx")
     assert path and "片轮廓读出了具体形状或半径、直径、弧长" in said
     wb = openpyxl.load_workbook(path)
-    ws = wb["玻璃清单"]
+    ws = wb["玻璃其他信息"]
     head = [c.value for c in ws[1]]
     rows = {r[head.index("玻璃编号")]: r for r in ws.iter_rows(min_row=2, values_only=True)}
     assert rows["BL-903"][head.index("形状")] == "圆形" and rows["BL-903"][head.index("形状尺寸（图上量的）")] == "直径 1600、半径 800"

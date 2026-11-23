@@ -106,6 +106,8 @@ EYE_DEFAULTS = {
     "blink_every_ms": [2500, 6000],
     "sleep_after_s": 180,
     "asleep_after_s": 600,
+    # 关主窗口（标题栏 ×、Alt+F4）时转到后台运行、只留眼睛在桌面上，不退出（2026-11-23）；缺省照旧退出
+    "close_to_background": False,
 }
 
 #: 数字那几格的上下限（写歪了夹进来，不让一个 0 或负数把泡变成一闪就没）
@@ -279,6 +281,8 @@ class EyeAssistant(QWidget):
         self.setAccessibleName(AI_NAME)
         self._note = ""
         self._sync_tooltip()
+        #: 主窗口转到了后台运行（2026-11-23，壳层 `set_background_mode` 告诉它）：右键「后台运行」那一项灰着
+        self._background = False
 
         self._screens_provider = screens_provider or geo.live_screens
         self._screen_name = ""
@@ -497,6 +501,10 @@ class EyeAssistant(QWidget):
 
     def note(self) -> str:
         return self._note
+
+    def set_background_mode(self, on: bool) -> None:
+        """主窗口是不是在后台运行（2026-11-23）。只管右键菜单那一项灰不灰，眼睛自己画什么不变。"""
+        self._background = bool(on)
 
     def _sync_tooltip(self) -> None:
         tip = self._base_tip if not self._note else f"{self._base_tip}\n{self._note}"
@@ -784,17 +792,25 @@ class EyeAssistant(QWidget):
         2026-09-25 第一条加「显示主窗口」：主窗口最小化之后，桌面上唯一还看得见的就是这只眼睛。
         「打开小对话框」是一条真的快捷方式（直接开那个小对话窗），与「冒四个泡」不是一回事。
         同日删掉「重新显示各页引导」：眼睛不再说话，没有引导可以重新显示。
+
+        2026-11-23 加「后台运行」与「退出」（用户：「加上后台运行选项，只让小眼睛在桌面上」）：主窗口收起来、
+        任务栏上也没有它，桌面上只剩这只眼睛——那时眼睛就是唯一的入口，得能从这儿把程序关掉。
+        已经在后台时「后台运行」灰着（铁律 12：不说为什么）。
         """
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
         menu.addAction("显示主窗口", lambda: self.menu_action.emit("show_main"))
+        act = menu.addAction("后台运行", lambda: self.menu_action.emit("background"))
+        act.setEnabled(not self._background)
         menu.addAction("打开小对话框", lambda: self.menu_action.emit("chat"))
         menu.addSeparator()
         menu.addAction("回到左下角", lambda: self._snap_to("bl"))
         menu.addAction("回到右下角", lambda: self._snap_to("br"))
         menu.addSeparator()
         menu.addAction("不显示眼睛助手", lambda: self.menu_action.emit("hide"))
+        menu.addSeparator()
+        menu.addAction("退出", lambda: self.menu_action.emit("quit"))
         try:
             menu.exec(at if at is not None else self.geometry().center())
         finally:

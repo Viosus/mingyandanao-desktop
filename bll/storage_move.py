@@ -134,6 +134,46 @@ def _program_dir() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+#: 「在文件管理器中显示」真起不起资源管理器（2026-11-23）。测试与自检不起外部程序：tests/conftest.py 会话级、
+#: `main._isolate_db_for_selftest` 都关；要看起的是哪条命令的用例自己打开、把 `_spawn` 换掉
+REVEAL_ENABLED = True
+
+
+def _spawn(argv: list) -> None:
+    """起一个不等它结束的外部程序（资源管理器）。单独一个函数：用例换掉它看命令。"""
+    import subprocess
+
+    subprocess.Popen(argv, close_fds=True)  # noqa: S603 - 参数是程序自己拼的固定程序 + 本机路径，不过 shell
+
+
+def reveal(root: Path | str | None = None) -> tuple[bool, str]:
+    """「在文件管理器中显示」（2026-11-23 用户：「现在还是没法在设置里面改数据库的位置，并且能直接在文件管理器里reveal」）：
+    打开数据存放的那个文件夹；库在里面就把它选中（一眼看得见数据库是哪一份）。返回 (起没起来, 一句结果 / 原因)。
+
+    只管数据盘根这一个文件夹（程序唯一一个指向本机目录的配置项）——2026-09-15「打开订单文件夹」那一族按库里记的
+    本机路径去翻目录的入口照旧没有（`tests/test_no_local_disk_interfaces.py`）。文件夹不在只说不在，**不替人建**
+    （2026-09-11：数据根目录写错时把它建出来，就是静默开一个空库）。"""
+    from bll import errtext
+    from bll.config import data_root
+
+    folder = Path(root) if root is not None else data_root()
+    if not folder.is_dir():
+        return False, f"「{folder}」不在这台电脑上。"
+    db = folder / _DB_NAME
+    if not REVEAL_ENABLED:
+        return True, f"已在文件管理器中显示「{folder}」。"
+    try:
+        if os.name == "nt":
+            explorer = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "explorer.exe"
+            # `/select,` 后面跟路径：打开那个文件夹并选中这一份；库还没建就只打开文件夹
+            _spawn([str(explorer), "/select,", str(db)] if db.is_file() else [str(explorer), str(folder)])
+        else:
+            _spawn(["xdg-open", str(folder)])
+    except OSError as exc:
+        return False, f"打不开文件管理器：{errtext.said(exc)}"
+    return True, f"已在文件管理器中显示「{folder}」。"
+
+
 def _relative(path: Path, root: Path) -> tuple:
     return tuple(part.casefold() for part in path.relative_to(root).parts)
 

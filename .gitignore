@@ -134,3 +134,7 @@ docs/明言决策V1.0用户手册.pdf
 # 不进 git；README 进 git
 packaging/7zip/*
 !packaging/7zip/README.txt
+
+# 2026-11-22：外协单的空白原版与厂里填好的十几份（外协厂家的名字、价格、对方的合同与收款户头）——模板化后的占位版在 templates/外协单.xlsx，那份进库
+docs/外协单.xls
+docs/外协单/
