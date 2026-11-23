@@ -6152,7 +6152,9 @@
   网页上只有 .xlsx 能「修改」。随之删掉：老的三条存文件夹接口、`folders?mode=pack`、bll 的 `put_products_into_folder` / `prefill_for_box`、
   `format_text.box_folder_menu` 那几句。
   只在离屏、临时库上验过，真显示器、真云存储没跑过。测试 `tests/test_format_to_folder.py`、`tests/test_stored_docs_preview.py`、
-  `tests/test_folder_products_and_storage_reveal.py`、`tests/test_visible_entry_points_1119.py`。
+  `tests/test_folder_products_and_storage_reveal.py`、`tests/test_visible_entry_points_1119.py`、`tests/test_web_format_to_folder.py`。
+  **随 1.21.0 发出**（北京 2026-11-23 22:06 下载页、22:08 网页版；同一版带出去的还有外协单、新建文件夹预填、后台运行与应用图标、
+  图纸清单第一页七列、录进 ERP 只录加工承揽合同、底栏不再一直标红、知识库引导，记录在《发版与运维》第三节）；官网手册那一半交给管官网的会话补。
 - **应用内自动更新（2026-10-11 用户「你再写一个自动更新的功能，让客户不要每次都重新下我们的最新应用」）**。代码地图
   `docs/claude/平台/27-自动更新.md`。**问过用户、按推荐定的五条**：必须验签；先问再下载；下完再问一次才装；Win7 也更新；
   启动后 30 秒查一次、之后每 24 小时一次，头像菜单「检查更新」随时手动。
