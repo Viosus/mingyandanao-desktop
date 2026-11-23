@@ -118,6 +118,8 @@ node_modules/
 /erpf_pytest_session_*/
 /tmp*/
 /pytest-of-*/
+# 同上：tempfile 退到当前目录时留下的空临时文件（tmp + 八位随机字）。不挡的话发版那道「树是干净的」闸门会被它绊住
+/tmp????????
 # 量法（tools/measure_doc_fill.py）的沙箱与现造文件的临时目录，同上
 /measure-doc-fill-*/
 /measure_doc_fill_*/
