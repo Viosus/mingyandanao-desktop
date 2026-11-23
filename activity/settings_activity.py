@@ -152,14 +152,31 @@ def _forget_db_failures() -> None:
 
 
 class _OdaFetch(QThread):
-    """后台从 ODA 官网下转换器安装包、核签名（`bll/dwg/oda_install`）。不碰任何控件，只发信号。"""
+    """后台从 ODA 官网下转换器安装包、核签名（`bll/dwg/oda_install`）。不碰任何控件，只发信号。
+
+    `local`（2026-11-23「从文件安装…」）：给了就不下载，只核人选的那一份（`oda_install.check_file`）；
+    核不过也**不删**——那是人自己的文件。"""
 
     progress = Signal(int, int)
     done = Signal(object, str)          # (安装包路径 | None, 没成时的原因)
 
+    def __init__(self, parent=None, local: str = "") -> None:
+        super().__init__(parent)
+        self.local = str(local or "")
+
     def run(self) -> None:  # noqa: D102
         from bll.dwg import oda_install
 
+        if self.local:
+            try:
+                ok, why = oda_install.check_file(self.local)
+            except Exception as exc:  # noqa: BLE001 - 线程里抛出去是静默的
+                import sys
+
+                print(f"[settings] 核对 ODA 安装包出错：{exc!r}", file=sys.stderr, flush=True)
+                ok, why = False, "核对安装包时出了意外错误。"
+            self.done.emit(Path(self.local) if ok else None, why)
+            return
         try:
             path, why = oda_install.download(oda_install.installers_dir(), report=self.progress.emit,
                                              should_stop=self.isInterruptionRequested)
@@ -1370,6 +1387,13 @@ class SettingsActivity(PageActivity):
 
         self._oda_install_btn.setVisible(supported()[0])
         kl.addWidget(self._oda_install_btn)
+        # 官网怎么都连不上的机器（2026-11-23）：人在别的电脑上下好 ODA 的安装包、拷过来选它，照样核签名再装
+        self._oda_file_btn = QPushButton("从文件安装…")
+        self._oda_file_btn.setObjectName("odaInstallFile")
+        set_btn_role(self._oda_file_btn, "ghost")
+        self._oda_file_btn.clicked.connect(self._pick_oda_installer)
+        self._oda_file_btn.setVisible(supported()[0])
+        kl.addWidget(self._oda_file_btn)
         kl.addStretch(1)
         grid.addWidget(keys, 2, 1)
         self._cad_worker = None
@@ -1492,17 +1516,44 @@ class SettingsActivity(PageActivity):
         if found:
             self._save_oda_path(found)
             return self._say_cad(f"本机已经装了 ODA 转换器：{found}。")
+        return self._start_oda_worker("", "正在从 ODA 官网下载转换器。")
+
+    def _pick_oda_installer(self) -> None:
+        """「从文件安装…」：挑一份 ODA 的 .msi 安装包（人在别的电脑上下好的）。"""
+        from PySide6.QtWidgets import QFileDialog
+
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "选择 ODA 转换器安装包", str(Path.home() / "Downloads"),
+            "Windows 安装包 (*.msi);;所有文件 (*)")
+        if chosen:
+            self.install_oda_from_file(chosen)
+
+    def install_oda_from_file(self, path: str) -> str:
+        """核人选的那份安装包（后缀、大小、MSI 魔数、ODA 的签名），过了就起 ODA 的安装程序；装完认上转换器。
+        人选的那份不删。返回这一下的那一句。"""
+        from bll.dwg import oda_install
+
+        ok, why = oda_install.supported()
+        if not ok:
+            return self._say_cad(why)
+        if self._oda_worker is not None or self._oda_proc is not None:
+            return self._say_cad("ODA 转换器正在下载或安装。")
+        return self._start_oda_worker(str(path), "正在核对安装包的签名。")
+
+    def _start_oda_worker(self, local: str, said: str) -> str:
         from activity import brain_tasks
 
         if brain_tasks.quitting():
             return ""
-        worker = _OdaFetch(self)
+        worker = _OdaFetch(self, local=local)
         worker.progress.connect(self._on_oda_progress)
         worker.done.connect(self._on_oda_fetched)
         worker.finished.connect(self._clear_oda_worker)
         self._oda_worker = worker
+        self._oda_keep_file = bool(local)          # 人选的那份装完不删
         self._oda_install_btn.setEnabled(False)
-        said = self._say_cad("正在从 ODA 官网下载转换器。")     # 先写：下载很快回来时别把结果盖掉
+        self._oda_file_btn.setEnabled(False)
+        said = self._say_cad(said)              # 先写：很快回来时别把结果盖掉
         worker.start()
         return said
 
@@ -1520,9 +1571,13 @@ class SettingsActivity(PageActivity):
     def _clear_oda_worker(self) -> None:
         self._oda_worker = None
 
+    def _oda_keys_enabled(self, on: bool) -> None:
+        self._oda_install_btn.setEnabled(on)
+        self._oda_file_btn.setEnabled(on)
+
     def _on_oda_fetched(self, path, why: str) -> None:
         if path is None:
-            self._oda_install_btn.setEnabled(True)
+            self._oda_keys_enabled(True)
             self._say_cad(f"ODA 转换器没装上：{why}")
             return
         from bll.dwg import oda_install
@@ -1534,7 +1589,7 @@ class SettingsActivity(PageActivity):
             import sys
 
             print(f"[settings] 起 ODA 安装程序失败：{exc!r}", file=sys.stderr, flush=True)
-            self._oda_install_btn.setEnabled(True)
+            self._oda_keys_enabled(True)
             self._say_cad("ODA 的安装程序没起来。")
             return
         self._say_cad("签名核对过了，ODA 的安装程序已经打开。")
@@ -1551,11 +1606,13 @@ class SettingsActivity(PageActivity):
             return
         self._oda_timer.stop()
         self._oda_proc = None
-        self._oda_install_btn.setEnabled(True)
-        try:
-            path.unlink()                                   # 33 MB 的安装包，装没装上都不留
-        except OSError:
-            pass
+        self._oda_keys_enabled(True)
+        if not getattr(self, "_oda_keep_file", False):
+            try:
+                path.unlink()                               # 下回来的 33 MB 安装包，装没装上都不留
+            except OSError:
+                pass
+        self._oda_keep_file = False                         # 人自己选的那份（「从文件安装…」）不删
         from bll.dwg import oda_install
         from bll.dwg.channels import find_oda_converter
 

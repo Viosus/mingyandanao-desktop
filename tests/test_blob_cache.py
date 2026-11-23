@@ -385,6 +385,51 @@ def test_pending_sweep_drains_from_the_oldest(tmp_path, monkeypatch):
     assert done == ids[:2], "补传没有从最老的那几份开始"
 
 
+def test_pending_limit_counts_only_what_this_machine_can_send(tmp_path, monkeypatch):
+    """`limit` 只数真去传的那几份（2026-11-23）：别的电脑登记的几行排在前面（id 小）时，
+    原先它们占满这一轮，这台电脑自己的那几份一份都轮不到。"""
+    conn = _db()
+    for i in range(3):
+        conn.execute("INSERT INTO files(sha256, src_path, archive_path, kind, oss_key)"
+                     " VALUES(?, ?, '', 'xls', '')", (f"{i:064x}", rf"Q:\别的电脑\{i}.xls"))
+    mine = []
+    for i in range(2):
+        f = tmp_path / f"mine{i}.xls"
+        f.write_bytes(f"mine-{i}".encode())
+        mine.append(_add_file(conn, f))
+    store: dict[str, bytes] = {}
+    monkeypatch.setattr(oss, "load_client", lambda *a, **k: _store_client(store))
+
+    ok, bad, said = blobs.upload_pending(conn, limit=2)
+    assert (ok, bad) == (2, 0)
+    done = [int(r["id"]) for r in conn.execute("SELECT id FROM files WHERE oss_key <> '' ORDER BY id")]
+    assert done == mine
+    assert "另有 3 份的本体不在这台电脑上" in said
+
+
+def test_sweep_does_not_send_a_same_named_file_with_other_content(tmp_path, monkeypatch):
+    """两台电脑都用缺省数据盘、同一天给同一家客户导出过合同：库里那一行记的是另一台电脑那份（另一份内容），
+    这台电脑的 exports 里正好有个同名文件。数据盘里本程序自己的地方，人点打开时不核内容（那是这台电脑自己的文件），
+    补传那一轮却是替别的电脑传——内容哈希对不上就不传、也不算这台的失败（2026-11-23）。"""
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)
+    (tmp_path / "exports").mkdir()
+    f = tmp_path / "exports" / "20261116江辰合同.xlsx"
+    f.write_bytes(b"this machine's own export")
+    conn = _db()
+    conn.execute("INSERT INTO files(sha256, src_path, archive_path, kind, doc_kind, oss_key)"
+                 " VALUES(?, ?, '', 'export', 'converted', '')", ("cd" * 32, str(f)))
+    store: dict[str, bytes] = {}
+    monkeypatch.setattr(oss, "load_client", lambda *a, **k: _store_client(store))
+
+    ok, bad, _said = blobs.upload_pending(conn)
+    assert (ok, bad) == (0, 0) and not store, "传上去的会是这台电脑那份，不是那一行登记的内容"
+
+    # 内容对得上（就是这台电脑自己导出的那一份）照常传
+    conn.execute("UPDATE files SET sha256 = ?", (blobs.content_sha256(f),))
+    ok, bad, _said = blobs.upload_pending(conn)
+    assert (ok, bad) == (1, 0) and store
+
+
 def test_pending_count_counts_what_is_not_in_the_cloud(tmp_path):
     conn = _db()
     f = tmp_path / "a.xls"

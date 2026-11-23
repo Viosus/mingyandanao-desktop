@@ -113,6 +113,80 @@ def test_stopping_leaves_no_half_file(tmp_path) -> None:
     assert path is None and why == oda_install.SAID_STOPPED and not list(tmp_path.iterdir())
 
 
+def test_system_proxy_is_read_and_tried_first(monkeypatch) -> None:
+    """2026-11-23 用户「ODA convertor 因为连不上官网所以下载不了」：这里原先一律直连（`trust_env=False`），
+    而能上 ODA 官网的电脑多半靠系统代理出去（Clash 这类开「系统代理」写进 Windows 设置的就是它）。
+    先走代理、连不上再直连；只认 http / https 代理。"""
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": "127.0.0.1:7897"})
+    assert oda_install.system_proxy() == "http://127.0.0.1:7897"
+    assert oda_install._client_options(None) == [{"proxy": "http://127.0.0.1:7897"}, {}]   # noqa: SLF001
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": "socks5://127.0.0.1:7891"})
+    assert oda_install.system_proxy() == ""
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    assert oda_install._client_options(None) == [{}]                                      # noqa: SLF001
+    t = httpx.MockTransport(lambda r: httpx.Response(200))
+    assert oda_install._client_options(t) == [{"transport": t}]                            # noqa: SLF001
+
+
+def _unreachable():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connect failed", request=request)
+
+    return httpx.MockTransport(handler)
+
+
+def test_when_one_way_cannot_connect_the_next_is_tried(tmp_path, monkeypatch) -> None:
+    tmp_path = tmp_path / "dl"
+    monkeypatch.setattr(oda_install, "_BLOCKED", "")
+    ok, seen = _transport(length=len(MSI))
+    monkeypatch.setattr(oda_install, "_client_options", lambda _t: [{"transport": _unreachable()},
+                                                                    {"transport": ok}])
+    path, why = oda_install.download(tmp_path, conf=_conf())
+    assert why == "" and path is not None and path.read_bytes() == MSI
+    assert seen[0] == START, "换一种连法要从官网那个地址重新起（S3 的签名链接 60 秒过期）"
+
+
+def test_all_ways_failing_says_no_net_and_leaves_no_half_file(tmp_path, monkeypatch) -> None:
+    tmp_path = tmp_path / "dl"
+    monkeypatch.setattr(oda_install, "_BLOCKED", "")
+
+    class _Broken(httpx.SyncByteStream):
+        def __iter__(self):
+            yield MSI[:16]
+            raise httpx.ReadError("connection reset")
+
+    def mid_way(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.opendesign.com":
+            return httpx.Response(301, headers={"location": S3})
+        return httpx.Response(200, stream=_Broken())
+
+    monkeypatch.setattr(oda_install, "_client_options",
+                        lambda _t: [{"transport": httpx.MockTransport(mid_way)}, {"transport": _unreachable()}])
+    path, why = oda_install.download(tmp_path, conf=_conf())
+    assert path is None and why == oda_install.SAID_NO_NET
+    assert not list(tmp_path.glob("*.part")), "下到一半断了不留半截"
+
+
+def test_a_picked_installer_is_checked_like_a_downloaded_one(tmp_path) -> None:
+    """「从文件安装…」（2026-11-23）：官网怎么都连不上的机器，人在别的电脑上下好拷过来——照样核后缀、大小、魔数、签名。"""
+    good = lambda _cmd: (0, "Valid\nCN=OPEN DESIGN ALLIANCE, O=OPEN DESIGN ALLIANCE, C=US\n")  # noqa: E731
+    other = lambda _cmd: (0, "Valid\nCN=SOMEONE ELSE\n")  # noqa: E731
+    msi = tmp_path / "ODAFileConverter_QT6_vc16_amd64dll_27.10.msi"
+    msi.write_bytes(MSI)
+    assert oda_install.check_file(msi, conf=_conf(), run=good) == (True, "")
+    assert oda_install.check_file(msi, conf=_conf(), run=other) == (False, oda_install.SAID_BAD_SIGNATURE)
+    exe = tmp_path / "setup.exe"
+    exe.write_bytes(MSI)
+    assert oda_install.check_file(exe, conf=_conf(), run=good) == (False, oda_install.SAID_NOT_MSI)
+    fake = tmp_path / "fake.msi"
+    fake.write_bytes(b"<html>" + b"\0" * 4096)
+    assert oda_install.check_file(fake, conf=_conf(), run=good) == (False, oda_install.SAID_PICKED_BAD)
+    assert oda_install.check_file(tmp_path / "gone.msi", conf=_conf(), run=good) == (False, oda_install.SAID_NO_FILE)
+    assert msi.exists() and fake.exists(), "人选的那份核不过也不删"
+
+
 def test_the_network_gate_is_shut_in_tests(tmp_path) -> None:
     assert oda_install.network_blocked()
     path, why = oda_install.download(tmp_path)
@@ -226,6 +300,38 @@ def test_a_bad_signature_never_launches_the_installer(settings_page, monkeypatch
     settings_page.install_oda()
     assert settings_page._hint.text() == f"ODA 转换器没装上：{oda_install.SAID_BAD_SIGNATURE}"  # noqa: SLF001
     assert not msi.exists()
+
+
+def test_installing_from_a_picked_file_keeps_that_file(settings_page, monkeypatch, tmp_path) -> None:
+    from bll.dwg import channels
+
+    msi = tmp_path / "我下好的.msi"
+    msi.write_bytes(MSI)
+    exe = tmp_path / "ODA" / "ODAFileConverter.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    found = {"path": ""}
+    monkeypatch.setattr(channels, "find_oda_converter", lambda *a, **k: found["path"])
+    monkeypatch.setattr(oda_install, "download", lambda *a, **k: pytest.fail("从文件装不下载"))
+    monkeypatch.setattr(oda_install, "settings", lambda: _conf())        # 测试里那份假安装包只有 4 KB
+    monkeypatch.setattr(oda_install, "verify_signature", lambda path, **kw: (True, ""))
+    launched = []
+    settings_page._oda_launcher = lambda path: launched.append(path) or _Proc([0])  # noqa: SLF001
+    assert settings_page.install_oda_from_file(str(msi)) == "正在核对安装包的签名。"
+    assert launched == [msi]
+    found["path"] = str(exe)
+    settings_page._poll_oda_installer()                                        # noqa: SLF001
+    assert settings_page._hint.text() == f"ODA 转换器装好了：{exe}。"           # noqa: SLF001
+    assert msi.exists(), "人自己选的那份安装包不删"
+    assert settings_page._oda_install_btn.isEnabled() and settings_page._oda_file_btn.isEnabled()  # noqa: SLF001
+
+    # 选错了文件：说原因、不起安装程序
+    bad = tmp_path / "别的.msi"
+    bad.write_bytes(b"not an msi" + b"\0" * 4096)
+    settings_page._oda_launcher = lambda path: pytest.fail("不是 ODA 的安装包不许起安装程序")  # noqa: SLF001
+    settings_page.install_oda_from_file(str(bad))
+    assert settings_page._hint.text() == f"ODA 转换器没装上：{oda_install.SAID_PICKED_BAD}"  # noqa: SLF001
+    assert bad.exists()
 
 
 def test_already_installed_means_no_download(settings_page, monkeypatch, tmp_path) -> None:

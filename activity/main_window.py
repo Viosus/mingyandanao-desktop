@@ -2489,11 +2489,14 @@ class MainWindow(QMainWindow):
 
     def _on_blob_sweep_done(self, ok: int, bad: int, said: str, failed: str = "") -> None:
         if bad:
-            # 传不上去要让人看见：AI 读不到文件的根因就在这儿
+            # 传不上去要让人看见：AI 读不到文件的根因就在这儿。`bad` 只数这台电脑本来能传、却没传成的
+            # （别的电脑登记、本体不在这台上的不算，`blobs.upload_pending`，2026-11-23）
             self._footer.set_alarm(True, said)
         elif failed:
-            # 这一轮没跑成（多半是没登录、连不上库）——同样要让人看见，别当「没有失败」清红
-            self._footer.set_alarm(True, failed)
+            # 这一轮没跑成（多半是没登录、连不上库）：**不清也不置**。别当「没有失败」把上一轮的红清掉
+            # （2026-09-15）；也不为它变红（2026-11-23 用户「客户端底部一直标红」）——连不上库这件事底栏右边
+            # 本来就写着「公司数据库未连接」、点了去设置页，再红一条是同一件事说两遍，而且登录之前一直红着
+            print(f"[main] {failed}", file=__import__("sys").stderr, flush=True)
         elif ok:
             # **传成了要把红清掉**：原先只置不清，一次失败底栏红到重启（2026-09-15）
             self._footer.set_alarm(False)

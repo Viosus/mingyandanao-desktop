@@ -68,6 +68,17 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 **真跑过的**：下载、跳转、签名在开发机上对官网跑过（ODAFileConverter_QT6_vc16_amd64dll_27.9.msi，33 MB，5.6 秒，签名 Valid）。**没验的**：真 msiexec 那一段。ODA 换了下载地址或主机，改 `dwg.yaml` 那一段即可，
 不用发版。测试 `tests/test_oda_install.py`。
 
+**连不上官网（2026-11-23 用户「ODA convertor 因为连不上官网所以下载不了」）**：原先 `trust_env=False` 一律直连，而能上 ODA 官网的电脑多半靠
+系统代理出去（开发机自己就设着 127.0.0.1:7897；同一天从公司那台国内服务器上量，官网 2.8 秒、S3 每秒 600KB，官网本身是通的）——浏览器开得了、
+程序说「连不上 ODA 官网」。现在：
+- `system_proxy()` 读 `urllib.request.getproxies()`（Windows 的代理设置与 `HTTPS_PROXY` 这类环境变量），只认 http / https；`_client_options` **先走代理、
+  连不上再直连**（代理软件关了、设置还留着的那种当场被拒，很快落到直连），每一种都从官网那个地址重新起（S3 的签名链接 60 秒过期），
+  下到一半断了 `.part` 删掉再换下一种。闸门一道没松：每一跳照样只认 https 与名单上的主机、TLS 照样验、下回来照样核大小魔数签名。
+  开发机走代理真跑过：18.9 秒收到第一块（27.10 版，33.6MB）。
+- 设置页「从文件安装…」（`install_oda_from_file`，同一个 `_OdaFetch`、带 `local`）：怎么都连不上官网的机器，人在别的电脑上用浏览器下好 ODA 的 .msi、拷过来选它，
+  `oda_install.check_file` 照样核后缀、大小、MSI 魔数、ODA 签名，过了起 ODA 的安装程序；**人选的那份核不过、装完都不删**（`_oda_keep_file`）。
+  不在自己服务器上放一份 ODA 的安装包（那就是分发，协议不许）。
+
 ### Win7 读图：随包带 LibreDWG 当只读通道（2026-10-22）
 
 用户：「win7 不能下 oda convertor 的问题有办法解决嘛？」「只要保证 win7 可以读 cad 就行了」。查实**给 Win7 换个 ODA 旧版这条路没了**：

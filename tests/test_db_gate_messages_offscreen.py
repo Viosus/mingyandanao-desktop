@@ -355,7 +355,10 @@ def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
 # ---------------------------------------------------------------- 主窗口：补传 worker 与阶段角标
 
 def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
-    """没登录时补传跑不起来，原先吞成 (0, 0, "")、底栏把红清掉——要说「没能补传上云：原因」。"""
+    """没登录时补传跑不起来，原先吞成 (0, 0, "")、底栏把红清掉——worker 要交回「没能补传上云：原因」。
+
+    2026-11-23 起底栏对这一种**不清也不置**（用户「客户端底部一直标红」）：连不上库底栏右边本来就写着
+    「公司数据库未连接」，再红一条是同一件事说两遍、登录之前一直红；上一轮真没传成的红也不许被它清掉。"""
     from types import SimpleNamespace
 
     from activity.main_window import MainWindow, _BlobSweepWorker
@@ -369,7 +372,7 @@ def test_blob_sweep_reports_that_it_could_not_run(gate) -> None:
     calls = []
     fake = SimpleNamespace(_footer=SimpleNamespace(set_alarm=lambda active, msg="": calls.append((active, msg))))
     MainWindow._on_blob_sweep_done(fake, *got[-1])                  # noqa: SLF001
-    assert calls == [(True, got[-1][3])]
+    assert calls == [], "这一轮没跑成：底栏不清也不置"
     # 没有待传的那种 (0, 0, 一句话, "") 仍然是「没有失败」，不许报警
     calls.clear()
     MainWindow._on_blob_sweep_done(fake, 0, 0, "没有待上传的文件，全都在云端了。", "")   # noqa: SLF001

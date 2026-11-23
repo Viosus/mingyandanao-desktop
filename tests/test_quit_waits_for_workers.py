@@ -105,6 +105,8 @@ def test_blob_sweep_stops_between_files(monkeypatch):
         return True, ""
 
     monkeypatch.setattr(blobs, "upload_file", fake_upload)
+    # 这四行都当成本体在这台电脑上（2026-11-23 起补传只传这台电脑拿得出内容的，见 blobs._here_to_send）
+    monkeypatch.setattr(blobs, "_here_to_send", lambda _row: True)
 
     class _Rows:
         def fetchall(self):

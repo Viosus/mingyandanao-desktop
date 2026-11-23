@@ -157,20 +157,55 @@ def test_nothing_to_upload_is_reported_honestly() -> None:
 # ---------------------------------------------------------------- 汇总话术
 
 def test_failures_explain_why_not_just_a_count(tmp_path, monkeypatch) -> None:
-    """「没传成 2 份」而不说为什么，等于让人去猜是网络、是名单还是文件没了。"""
+    """「没传成 2 份」而不说为什么，等于让人去猜是网络、是名单还是文件没了。
+
+    这两份的本体就在这台电脑上（内容对得上登记的），是这台电脑本来能传、传不上去的那一种——
+    本体不在这台电脑上的不算没传成，见下一条。"""
     from bll.store import db as db_mod
     from bll.store import oss
 
     conn = db_mod.connect(str(tmp_path / "b.db"))
     for i in range(2):
+        f = tmp_path / f"料单{i}.xls"
+        f.write_bytes(f"body-{i}".encode())
         conn.execute("INSERT INTO files(sha256, src_path, kind, oss_key)"
-                     " VALUES(?, '', 'pdf', '')", (f"sha{i}",))
+                     " VALUES(?, ?, 'xls', '')", (blobs.content_sha256(f), str(f)))
     conn.commit()
-    monkeypatch.setattr(oss, "load_client", lambda: object())
+
+    class _Down:
+        cfg = oss.OssConfig.from_dict({"key_prefix": "erpf/blobs/"})
+
+        def object_exists(self, _key):
+            raise oss.OssUnavailable("云存储那边没响应")
+
+    monkeypatch.setattr(oss, "load_client", lambda: _Down())
     ok, bad, said = blobs.upload_pending(conn)
     conn.close()
     assert (ok, bad) == (0, 2)
     assert "没传成的原因" in said and "2 份" in said
+
+
+def test_bodies_on_other_machines_are_not_this_machines_failure(tmp_path, monkeypatch) -> None:
+    """2026-11-23 用户「要解决客户端底部一直标红的问题」：补传那一轮每台电脑都跑、看的是整个公司库，
+    别的电脑登记、本体只在那台电脑上的那几份，这台电脑每一轮都撞「本机没有这份文件」——
+    原先全算成没传成，底栏红着清不掉。现在只数个数、不算没传成（`bad` 是 0，底栏就不红）。"""
+    from bll.store import db as db_mod
+    from bll.store import oss
+
+    conn = db_mod.connect(str(tmp_path / "e.db"))
+    for name in ("江辰合同.xlsx", "另一份.xlsx"):
+        conn.execute("INSERT INTO files(sha256, src_path, kind, doc_kind, oss_key)"
+                     " VALUES(?, ?, 'export', 'converted', '')",
+                     ("ab" * 32, rf"Q:\别的电脑的数据盘\exports\{name}"))
+    # 名单外主机的取件网址：每台电脑都一样取不了，也不算这台的失败
+    conn.execute("INSERT INTO files(sha256, src_path, kind, oss_key) VALUES('u1', ?, 'url', '')",
+                 ("https://not-allowed.example.com/a.pdf",))
+    conn.commit()
+    monkeypatch.setattr(oss, "load_client", lambda: object())
+    ok, bad, said = blobs.upload_pending(conn)
+    conn.close()
+    assert (ok, bad) == (0, 0), "本体不在这台电脑上的不该算成这台电脑没传成"
+    assert "3 份" in said and "不在这台电脑上" in said
 
 
 def test_nothing_pending_says_so(tmp_path, monkeypatch) -> None:

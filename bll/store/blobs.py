@@ -363,7 +363,11 @@ def content_for_upload(row: dict) -> tuple[bytes | None, str, str]:
         return data, unquote(Path(urlsplit(src).path).name), ""
     if _untrusted_local(row):
         return None, "", "本机那份文件跟登记时的内容对不上，没有可上传的内容。"
-    return None, "", "本机没有这份文件的实体，也没有可取件的网址，没有可上传的内容。"
+    return None, "", NOT_HERE_SAID
+
+
+#: 这一行的本体不在这台电脑上（别的电脑登记、还没传上去的那几份，或本体已经没了）
+NOT_HERE_SAID = "本机没有这份文件的实体，也没有可取件的网址，没有可上传的内容。"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -637,6 +641,14 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200,
 
     **知识库原件不在这里补传**（2026-11-08）：它的种子只在登记它的那台机器上，别的机器每一轮都来补传只会撞上
     「本机没有这份文件」、底栏每半小时红一次。kb 行由 `bll/knowledge/originals.upload_missing` 只挑种子在本机的传。
+
+    **业务文件同一条口径（2026-11-23 用户「要解决客户端底部一直标红的问题」）**：这一轮每台电脑每半小时都跑、
+    看的是整个公司库，而没上云的那几行多半是**别的电脑**登记、本体只在那台电脑上的（那天锦绣前程库里只剩一份：
+    11-16 另一台电脑导出的合同，其余每台电脑每一轮都撞「本机没有这份文件」，底栏红着清不掉、人在这台电脑上
+    也做不了任何事）。所以先挑这台电脑**拿得出内容**的行（`_here_to_send`）再传，拿不出的只数个数
+    （第四句话里说、不算没传成），**底栏只为这台电脑本来能传、却没传成的那几份变红**。
+    `limit` 也只数真去传的那几份——别的电脑的行排在前面时，原先会把这台电脑自己的几份挤出这一轮。
+    那几份照旧算在设置页「待上云」里（`pending_count`），没有藏起来。
     """
     from bll.store.customer_overview import KB_ORIGINAL_KIND
 
@@ -644,29 +656,72 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200,
     if cli is None:
         return 0, 0, oss.status_text()
     rows = conn.execute(
-        "SELECT id FROM files WHERE (oss_key IS NULL OR oss_key = '')"
+        "SELECT id, sha256, src_path, archive_path, oss_key, kind, doc_kind, order_id, customer"
+        " FROM files WHERE (oss_key IS NULL OR oss_key = '')"
         " AND (doc_kind IS NULL OR doc_kind <> ?)"
-        " ORDER BY id ASC LIMIT ?", (KB_ORIGINAL_KIND, int(limit))).fetchall()
+        " ORDER BY id ASC", (KB_ORIGINAL_KIND,)).fetchall()
     if not rows:
         return 0, 0, "没有待上传的文件，全都在云端了。"
-    ok_n = bad_n = 0
+    ok_n = bad_n = away = 0
     reasons: dict[str, int] = {}
     for r in rows:
         if should_stop is not None and should_stop():
             break
-        ok, said = upload_file(conn, int(r["id"]), client=cli)
+        row = dict(r)
+        if not _here_to_send(row):
+            away += 1
+            continue
+        if ok_n + bad_n >= int(limit):
+            break
+        ok, said = upload_file(conn, int(row["id"]), client=cli)
         if ok:
             ok_n += 1
         else:
             bad_n += 1
             reasons[said] = reasons.get(said, 0) + 1
+    away_said = f"另有 {away} 份的本体不在这台电脑上，这里传不了。" if away else ""
+    if not ok_n and not bad_n:
+        return 0, 0, away_said or "没有待上传的文件，全都在云端了。"
     said = f"补传完成：成功 {ok_n} 份，没传成 {bad_n} 份。"
     if reasons:
         # **没传成的要说清是为什么**，不然人只看到一个数字，不知道是网络、是名单、
         # 还是文件本体真的没了（铁律 3 / 6）。同一个原因合并计数。
         said += "　没传成的原因：" + "；".join(
             f"{why}（{n} 份）" for why, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    if away_said:
+        said += "　" + away_said
     return ok_n, bad_n, said
+
+
+def _here_to_send(row: dict) -> bool:
+    """补传那一轮里，这一行在**这台电脑上**拿不拿得出能传的内容（2026-11-23，见 `upload_pending`）。
+
+    - 取件网址：只有 https、主机在 `fetch_hosts` 名单里的才算（名单外的每台电脑都一样取不了，
+      算成这台的失败就是每台电脑一起红）；取的时候网断了照旧算没传成。
+    - 本机路径：要过 `_local_path_of(row, UPLOAD)`，**而且内容哈希要等于登记的那一份**。
+      数据盘里本程序自己放文件的几处（exports / cache / archive）`_trusted_local` 不核内容就认——
+      人一点打开时是对的（那是这台电脑自己的文件），可这一轮是每台电脑替别的电脑补传：
+      两台电脑都用缺省数据盘、同一天给同一家客户导出过合同，文件名一模一样，
+      这台就会把自己那份当成别人那一行的内容传上去（对象键按这一份的哈希起，`files.sha256` 却是那一份的，
+      之后谁取件都核不过）。登记时没记内容哈希的老行不核，照原来那样传。
+    - 读这份文件时出错（被占用、没权限）算拿得出：交给 `upload_file` 说原因——那是这台电脑上的事。
+    """
+    src = str(row.get("src_path") or "").strip()
+    if src.lower().startswith(("http://", "https://")):
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(src)
+        return parts.scheme.lower() == "https" and (parts.hostname or "").lower() in fetch_hosts()
+    local = _local_path_of(row, UPLOAD)
+    if not local:
+        return False
+    sha = str(row.get("sha256") or "").strip().lower()
+    if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        return True
+    try:
+        return content_sha256(local) == sha
+    except OSError:
+        return True
 
 
 def _put_cache(target: Path, data: bytes) -> bool:
