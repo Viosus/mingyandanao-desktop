@@ -20,6 +20,15 @@
 
 一张合同只建一张：`state`（调用方存进待录入单）里一记上 JX 号，后面再点就先看 ERP 里有没有这张单——有就接着录，
 没有（表头那一步没成）才另取号。已经审核过的单不动。
+
+加工要求能在窗里改（2026-11-23 用户：「一般来讲合同上的信息是不全的，所以很多营运人员会在erp的编辑加工要求界面补全信息。
+可以给营运人员在明言大脑上直接给出这个选项，填写完之后连着编辑的加工要求一起录入。」）
+-----------------------------------------------------------------------------------------
+ERP 的「编辑加工要求」就是表头 `QltyMem` 那一格的多行框（`&` 当换行）。窗里那个框改了就调 `set_requirements`：
+`plan.draft["requirements"]` 换成人改的那几行（合同上原来的那几行留在 `requirements_source`，「还原」与下次再开窗用），
+照新的几行重推包装方式 / 运输方式 / 送货地址、工序（彩釉、均质做在哪几片）、胶深（同名产品按胶深挑、照胶深拼的「新建」草稿）。
+录的时候 `header_payload` 交的就是改过的这几行。**接着录同一张时表头不重交**（改一张已有订单的表头没在真 ERP 上验过）：
+ERP 里那张的加工要求和这次要录的不一样，结果里照实说一句（`header_kept`），不悄悄当成录上了。
 """
 
 from __future__ import annotations
@@ -448,6 +457,78 @@ def refresh_contract(plan: Plan) -> None:
         plan.contract = same or sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines)
 
 
+# ---- 人在窗里改加工要求 ----
+def requirement_lines(value, join: str = "") -> list[str]:
+    """加工要求 → 一行一条（去掉空行与两头的空白）。`join`：ERP 那一格里当换行的字（`&`），写在一行里的照它拆开。"""
+    raw = value if isinstance(value, (list, tuple)) else str(value or "").replace("\r", "\n").split("\n")
+    out = []
+    for line in raw:
+        parts = str(line or "").split(join) if str(join or "").strip() else [line]
+        out.extend(_s(x) for x in parts if _s(x))
+    return out
+
+
+def requirements_source(plan: Plan) -> list[str]:
+    """合同上原来的那几行加工要求（人在窗里改过之后「还原」用）；没改过就是现在这几行。"""
+    source = plan.draft.get("requirements_source")
+    return requirement_lines(source if isinstance(source, list) else plan.draft.get("requirements"))
+
+
+def carry_requirements(draft: dict, saved: dict | None) -> dict:
+    """上一次在窗里改过的加工要求接着用：存着的那份待录入单（没录完）记着的「合同上原来那几行」正是这一次合同上读出来的
+    那几行，就带上上次改好的几行；合同换过、改过就不带。回一份新的，不改传进来的。"""
+    if not isinstance(draft, dict) or not isinstance(saved, dict) or not isinstance(saved.get("requirements_source"), list):
+        return draft
+    source = requirement_lines(saved["requirements_source"])
+    edited = requirement_lines(saved.get("requirements"))
+    if source != requirement_lines(draft.get("requirements")) or edited == source:
+        return draft
+    return {**draft, "requirements": edited, "requirements_source": source}
+
+
+def set_requirements(plan: Plan, lines, *, session=None) -> bool:
+    """人在窗里改了「加工要求」（营运在 ERP「编辑加工要求」里补的那些，直接在这儿补）。没变回 False。
+
+    跟着重推的：包装方式 / 运输方式 / 送货地址（`_derive`）、工序（哪一句没动、人挑过做在哪几片的照留）、带工序字样的
+    现成产品、销售合同那几行。胶深那个数换了：同名按胶深各建一个的产品重挑（人挑过的、记住的不动），照旧胶深拼的
+    「新建」草稿作废、有 `session` 就重拼（只读 ERP；读不成抛 ErpError，别的已经按新的几行改好了）。"""
+    new = requirement_lines(lines, str(plan.settings.get("requirements_join") or ""))
+    old = requirement_lines(plan.draft.get("requirements"))
+    if new == old:
+        return False
+    source = requirements_source(plan)
+    if new == source:
+        plan.draft.pop("requirements_source", None)
+    else:
+        plan.draft["requirements_source"] = source
+    plan.draft["requirements"] = new
+    _derive(plan)
+    glue = new_product.glue_depth(new)
+    redo_drafts = False
+    if glue != plan.glue:
+        plan.glue = glue
+        for line in plan.lines:
+            if line.get("how", "") in ("chosen", "remembered"):
+                continue
+            hit = match.match_product(line["product"], plan.catalog, glue_depth=glue)
+            line.update(item=hit["item"], candidates=hit["candidates"], how=hit["how"])
+            line.pop("plain", None)
+            line.pop("variant", None)
+        redo_drafts = bool(plan.product_drafts) or any(ln["item"] is None for ln in plan.lines)
+        plan.product_drafts = {}
+    kept = {(n.key, match.norm(n.product)): (n.quote, n.target) for n in plan.processes if n.target}
+    plan.processes = erp_processes.plan_needs(new, [ln["product"] for ln in plan.lines], plan.settings)
+    for need in plan.processes:
+        quote, target = kept.get((need.key, match.norm(need.product)), ("", ""))
+        if target and quote == need.quote and target in dict(need.options):
+            need.target = target
+    erp_processes.apply_variants(plan)
+    refresh_contract(plan)
+    if redo_drafts and session is not None:
+        _plan_new_products(session, plan, plan.catalog)
+    return True
+
+
 # ---- 表头 ----
 def model_fields(js: str) -> dict:
     """从 ERP 前端模型脚本读出 {字段: 缺省值}（calculate 字段不要）。读不出回 {}。
@@ -489,6 +570,11 @@ def _blank_like(value):
     return ""
 
 
+def qlty_mem(plan: Plan) -> str:
+    """ERP 表头「加工要求」那一格（`QltyMem`）：这一单的几行用本厂资料的 `requirements_join` 连起来。"""
+    return str(plan.settings.get("requirements_join", "&")).join(requirement_lines(plan.draft.get("requirements")))
+
+
 def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> dict:
     """新单表头整条记录（纯函数）：模型缺省 → 取号回来的 → 本厂缺省 → 这一单的值。"""
     rec = {k: _blank_like(v) for k, v in extra_keys.items() if k not in fields}
@@ -507,16 +593,13 @@ def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> 
     if category:                     # 统计分类随客户档案（真单 33 / 35 一样）；按分类改的那几格压过缺省
         rec["StatisticsType"] = category
         rec.update((plan.settings.get("by_category") or {}).get(category) or {})
-    draft = plan.draft
-    req = draft.get("requirements") or []
-    req = [_s(x) for x in (req if isinstance(req, list) else str(req).splitlines()) if _s(x)]
     rec.update({
         "CTNo": plan.customer["CTNo"], "CTName": plan.customer.get("CTName", ""),
         "ProjectCode": plan.project["ProjectCode"] if plan.project else "",
         "ProjectName": plan.project.get("ProjectName", "") if plan.project else "",
         "JHDate": plan.delivery_date,
         "BizOpName": plan.salesman,
-        "QltyMem": plan.settings.get("requirements_join", "&").join(req),
+        "QltyMem": qlty_mem(plan),
         # 运输方式认不出就空着（ERP 前端模型的缺省是「自提」，不让它替人选）
         "FHType": plan.fh_type or _s(defaults.get("FHType")),
     })
@@ -549,7 +632,8 @@ def _check_stop(should_stop) -> None:
 
 
 def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, progress=None, should_stop=None) -> dict:
-    """录进 ERP 并回读核对。返回 {"djno", "djid", "header", "lines"}；没成抛 ErpError。
+    """录进 ERP 并回读核对。返回 {"djno", "djid", "header", "lines", …}；没成抛 ErpError。
+    `header_kept`：接着录上一次那一张时，ERP 表头里没跟着这一次改的几样（现在只有「加工要求」）。
 
     `state`：上一次记下的 {"djno", "djid"}（接着录同一张）；`on_state(dict)`：每到一步把要记的交给调用方存；
     `progress(一句)`：给底栏；`should_stop()`：人按了停止。"""
@@ -584,6 +668,9 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
     _ensure_contract(session, plan, state, keep, say, should_stop)
     if head is not None and plan.contract is not None and _s(head.get("TransNo")) not in ("", plan.contract.djno):
         raise ErpError(f"ERP 里的 {state['djno']} 已经挂着销售合同 {head.get('TransNo')}，没有改挂。", code="refused")
+    # 接着录上一次那一张：表头不重交。那张的加工要求和这次要录的不一样（两次之间人在窗里改过）就记下来、结果里说
+    header_kept = ["加工要求"] if head is not None and "".join(_s(head.get("QltyMem")).split()) != "".join(
+        qlty_mem(plan).split()) else []
     if head is None:
         _check_stop(should_stop)
         say("正在取 ERP 新单号")
@@ -671,7 +758,8 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "project_new": _s(state.get("project_new")),
             "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
             "products_new": list(state.get("products_new") or []),
-            "routes": dict(state.get("routes") or {}), "reissued": _s(state.get("reissued"))}
+            "routes": dict(state.get("routes") or {}), "reissued": _s(state.get("reissued")),
+            "header_kept": header_kept}
 
 
 def _ours(head: dict, state: dict) -> bool:
@@ -842,6 +930,8 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     left = erp_processes.skipped(plan.processes)
     if left:
         said += f"工序没录进 ERP：{'、'.join(left)}。"
+    if result.get("header_kept"):
+        said += f"{result['djno']} 的表头是上一次建的，这次改的{'、'.join(result['header_kept'])}没有写进 ERP。"
     ours, theirs = _money(plan.draft.get("total_amount")), _money(head.get("ZTaxAmt"))
     if ours is not None and theirs is not None and abs(ours - theirs) > 0.005:
         said += f"ERP 算的金额 {fmt_num(theirs)} 元，合同上 {fmt_num(ours)} 元。"

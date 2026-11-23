@@ -274,3 +274,24 @@ def test_a_name_that_already_exists_in_erp_is_picked_not_created():
         assert order_push.can_create_product(plan, 0) is None
         glued = order_push.make_plan(s, dict(draft, requirements=["中空：胶深12mm；"]), prof=PROF)
     assert glued.lines[0]["item"]["ItemID"] == 3010
+
+
+def test_a_glue_depth_typed_into_the_requirements_repicks_products_and_rebuilds_new_product_drafts():
+    """人在窗里往加工要求里补了胶深（2026-11-23）：同名按胶深各建一个的产品重挑；照旧胶深拼的「新建」草稿作废、重拼。"""
+    from bll.erp_api import match
+
+    fake = FakeErp(composites=True)
+    fake.items.append(dict(fake.items[1], ItemID=3010, ItemNo="T12(SC)+12Ar(结)+T12(SC)-12"))   # 同名两个
+    same = "12mm超白钢化+12Ar(结)+12mm超白钢化"
+    draft = dict(DRAFT, items=[dict(DRAFT["items"][0], product_config=same), DRAFT["items"][0]])
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, draft, prof=PROF)
+        assert plan.lines[0]["item"] is None and order_push.choose_new_product(plan, 1)   # 第二行要新建（照胶深 10 拼的）
+        assert plan.product_drafts[match.norm(TARGET)].layers[1]["ItemHJPly"] == "10mm"
+        assert order_push.set_requirements(plan, ["磨边：精磨四边；", "中空：胶深12mm；"], session=s)
+        assert plan.glue == "12" and plan.lines[0]["item"]["ItemID"] == 3010 and plan.lines[0]["how"] == "glue"
+        assert plan.lines[1]["item"] is None                    # 照旧胶深拼的那一份作废：要人再点一次「新建」
+        fresh = order_push.can_create_product(plan, 1)
+        assert fresh is not None and fresh.layers[1]["ItemHJPly"] == "12mm"
+        order_push.set_requirements(plan, ["磨边：精磨四边；"], session=s)
+        assert plan.lines[0]["item"] is None and len(plan.lines[0]["candidates"]) == 2

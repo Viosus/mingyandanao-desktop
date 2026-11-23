@@ -313,3 +313,19 @@ def test_a_customer_whose_accounts_go_by_project_needs_a_project_before_entering
         assert not plan.problems()
         named = order_push.make_plan(s, dict(DRAFT, requirements=[]), prof=PROF)       # 合同上写了项目、对上了
         assert named.project["ProjectName"] == "尊御府" and not named.problems()
+
+
+def test_editing_the_requirements_replans_the_processes_and_keeps_a_pick_whose_sentence_did_not_change():
+    """人在窗里改了加工要求（2026-11-23）：工序照新的几行重认；哪一句没动、人挑过做在哪几片的照留。"""
+    draft = dict(DRAFT, requirements=["磨边：精磨四边；", "彩釉：新颜色+新图案"])
+    with _session(FakeErp()) as s:
+        plan = order_push.make_plan(s, draft, prof=PROF)
+        assert [n.target for n in plan.processes] == [""] and plan.problems()
+        order_push.choose_process(plan, 0, "1")
+        assert order_push.set_requirements(plan, ["磨边：精磨四边；", "彩釉：新颜色+新图案", "均质：全钢化做均质处理"])
+        got = {n.key: n.target for n in plan.processes}
+        assert got == {"彩釉": "1", "均质": processes.ALL}                 # 彩釉那一句没动：人挑的照留；多了均质
+        order_push.set_requirements(plan, ["磨边：精磨四边；", "彩釉：白色满版，彩釉面在室外看第二面；"])
+        assert [(n.key, n.target) for n in plan.processes] == [("彩釉", "0")]            # 那一句改了：照新的一句认
+        order_push.set_requirements(plan, ["磨边：精磨四边；"])
+        assert plan.processes == [] and plan.problems() == []

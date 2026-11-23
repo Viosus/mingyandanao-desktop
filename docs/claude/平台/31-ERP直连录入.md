@@ -96,7 +96,7 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 |---|---|
 | `session.py` | `ErpSession`：登录、cookie、过期重登一次、只认本厂资料那个 https 主机、`trust_env=False`、不跟跳转；`get_json` / `post_form` / `post_json` / `get_text`；ERP 说 `success:false` 照原话抛 `ErpError(code="refused")`；`open_session()` 按本厂地址 + 本机记着的账号开；`block_network`（conftest 会话级） |
 | `account.py` | DPAPI 存取员工自己的 ERP 账号：`<data_root>/erp_web/<我们的登录账号>/erp_account.dat`，记着 ERP 主机（换了主机不认） |
-| `settings.py` | `order_settings()`：`erp:` 段与代码缺省（menu_code 2502、order_prefix、requirements_join `&`、order_defaults、delivery_fh、catalog_hours） |
+| `settings.py` | `order_settings()`：`erp:` 段与代码缺省（menu_code 2502、order_prefix、requirements_join `&`、order_defaults、delivery_fh、catalog_hours、timeout_s 300——每一次请求等多少秒，见「五之二」②） |
 | `catalog.py` | 产品、客户整份缓存 `<data_root>/cache/erp/<主机>/`；`customer_by_no`；`projects` |
 | `match.py` | 名称归一（NFKC、大小写、去空白、L0W→low）后逐字相等、恰好一个才算对上；否则候选；人挑过的记 `form_drafts(form_key="erp-map:<种类>:<sha1 前 16>")` |
 | `order_push.py` | `make_plan`（逐格对上、挑销售合同、`problems()`）→ `choose_*` / `choose_contract` / `choose_contract_line` / `set_new_contract_line`（人挑）→ `execute`（要新建的合同先建好审好 → 取号、查重、表头、明细、逐格、挂合同、回读核对）→ `push_for_order`（接着上一次的号录、记账、写回 JX、审核）；`approve_only`（人点了「照样审核」） |
@@ -160,7 +160,47 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 - 网页版：服务端要按人存 ERP 口令，另拍板。
 - 登录页提醒「ERP 租的阿里云服务器服务费已逾期，超期 10 天回收」——2026-11-18 告诉了用户。
 
+## 五之二、2026-11-23：只录加工承揽合同、等 ERP 像它自己的网页那么久、加工要求在窗里补
+
+用户一次说的三条：「1. 录入的是加工承揽合同。 2. 现在录入的时候会出现“没有录进erp：erp没有回音（超时）”。 3. 一般来讲合同上的信息是不全的，
+所以很多营运人员会在erp的编辑加工要求界面补全信息。可以给营运人员在明言大脑上直接给出这个选项，填写完之后连着编辑的加工要求一起录入。」
+没有 ERP 账号在开发机上，三条都只在假 ERP 上验过；ERP 前端的事实是只读取它的静态脚本看来的（不登录）。
+
+**① 只录加工承揽合同**（`from_contract.looks_like_contract` / `not_contract_said`）。读法借的 `contract_diff.read_contract` 凡是带逐片表的 Excel
+都读得出，原先放进「已制合同」的订单、对账单、订货明细、外协单、客户料单都会被当成合同录——外协单录进去就是把外协厂家当客户、外协价当卖价。
+现在读出逐片之后认一眼抬头：哪一张工作表前 15 行写着「承揽合同」，或「供方」「需方」都在才算（只看单据自己的字、不看文件名，同
+`pdf_contract.is_contract_pdf`）；不是的回「「X」不是加工承揽合同，没有录进 ERP。」。PDF 自己的字过了 `is_contract_pdf` 的不认第二遍；
+扫描件、别的单据的 PDF 排成 Excel 之后认（「是扫描件，没认出加工承揽合同的抬头」）。格子读不出（判不了）不拦。手上读得出逐片的 16 份
+员工合同全认得出，订单版式（含比对组组11 那份叫「正确格式合同」的《订单》）、对账单、19 份外协单、委外单、料单一份都不认。
+**《订单》版式从此不录**——照用户那句话的字面；要放开只改 `looks_like_contract` 一处。
+
+**② 超时**（`session.py` 文件头「等多久」）。病根：我们每次请求只等 30 秒，ERP 自己的网页等 300 秒（它的 `/App/app.js` 把 `Ext.Ajax` 缺省超时
+改成 300000 毫秒，几样重活 30 分钟）——明细多的单子「快速录入」、重算整单、审核，ERP 算着就过了 30 秒。
+- 连上之后每一次读写等 `READ_TIMEOUT_S` 300 秒，本厂资料 `erp.timeout_s`（30～1800，出了范围用缺省；下发校验认这一格，老版本不认照收）；
+  连不上照旧 15 秒就说「连不上 ERP。」（`ConnectTimeout` 不再说成超时）。
+- 超时那一句说哪一步、等了多久：「录明细时 ERP 没有回音（等了 300 秒）。」（`STEPS` 按路径最长前缀认）；路径与用时记一行到 stderr
+  （装出来的程序进运行记录），超过 20 秒才回来的请求也记——**只记路径，不记参数**。
+- 窗里界面线程上等 ERP 的那几下（换客户、新建客户、胶深换了重拼新建产品）`with session.waiting(UI_WAIT_S)` 最多等 60 秒。
+- **写请求超时不重发**（ERP 那边可能还在做）；录到一半的号照旧记账、再录接着同一张。没录成那一句后面接事实「ERP 里的 JX… 没录完。」
+  （`erp_text.push_failed`，只在表头已经建好之后的几步才说；只取了号、表头建没建上说不准的不说）。
+
+**③ 加工要求在窗里补**。ERP 的「编辑加工要求」= 表头 `QltyMem` 那一格的多行框（`Framework.util.MoreText`：`&` 当换行，另有「取用模板」——
+1889 家客户里只有 2 家档案上有模板，没做）。
+- 窗右上「加工要求」多行框（一行一条；粘进来带 `&` 的一行照 `requirements_join` 拆开）+「还原」（回合同上那几行，一样时灰着）。
+  人停手 350 毫秒 → `order_push.set_requirements`；点「录进 ERP」/ 取 `plan()` 之前先把没交的那一下交掉；重摆别的格时**框里的字不动**。
+- `set_requirements`：`plan.draft["requirements"]` 换成人改的，合同上原来的几行留在 `requirements_source`；重推包装方式 / 运输方式 / 送货地址
+  （`_derive`——合同上没写包装那一行、人补一句「裸片，自提。」，那两格就认出来了）、工序（那一句没动、人挑过做在哪几片的照留）、
+  带工序字样的现成产品、销售合同那几行；胶深那个数换了：同名按胶深各建一个的产品重挑（人挑过的、记住的不动），照旧胶深拼的
+  「新建产品」草稿作废重拼（人点过「新建」的那几行回到没对上，要再点一次）。
+- 存的待录入单是窗里那一份（`go` 存 `plan.draft`）；没录完再开窗，合同上的几行还是那几行就带上上次改好的（`carry_requirements`），合同换过不带。
+- **接着录同一张时表头不重交**：改一张已有订单的表头（ERP 前端也是 `/SellOrder/Edit` 整条记录）没在真 ERP 上验过，不拿没验过的写法去改
+  人家已有的单。ERP 里那张的加工要求和这次要录的不一样时，结果里说「JX… 的表头是上一次建的，这次改的加工要求没有写进 ERP。」
+  （`execute` 的 `header_kept`）。要补上这一条得有员工在场用测试单验一次。
+- 合同上的固定话术（「成品质量符合国标。」「此单价含税…」「发货前付清余款」）照旧跟着进 ERP 加工要求——要不要缺省去掉等用户定。
+
+测试：`test_erp_api.py` 末两节、`test_erp_processes.py` / `test_erp_new_product.py` 末条、`test_erp_push_ui_offscreen.py` 末节。
+
 ## 六、测试
 
-`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py -q`；
+`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；
 弹窗关 `tools/win7_dialog_sweep.py`（「整理页 录进 ERP（挑选窗）」）；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。

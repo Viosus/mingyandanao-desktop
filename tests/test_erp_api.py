@@ -261,7 +261,7 @@ def test_resuming_reuses_the_same_order_and_redoes_its_lines():
             order_push.execute(s, plan, on_state=states.append)
         fake.wrong_length_on_line = None
         again = order_push.execute(s, plan, state=states[-1])
-    assert again["djno"] == states[-1]["djno"]
+    assert again["djno"] == states[-1]["djno"] and again["header_kept"] == []     # 加工要求没改过：表头没什么好说的
     assert fake.paths().count("/CodeFormat/MaxCode") == 1 and len(fake.headers_posted) == 1
     assert len(fake.lines[again["djno"]]) == 2                        # 旧明细删掉、整份重录，不叠成 4 行
 
@@ -363,3 +363,143 @@ def test_settings_fall_back_to_code_defaults_when_a_key_is_missing_or_wrong():
     got = order_settings({"erp": {"url": URL, "menu_code": True, "order_defaults": {"SoType": "002", "bad": [1]}}})
     assert got["menu_code"] == "2502" and got["order_defaults"] == {"SoType": "002"} and got["requirements_join"] == "&"
     assert order_settings({})["order_defaults"] == {}
+
+
+# ---------------------------------------------------------------- 等多久（2026-11-23 用户报「erp没有回音（超时）」）
+
+def _timing_out(fake: FakeErp, path: str, exc=None):
+    """到 `path` 那一步就超时的会话（别的照假 ERP 走）；回 (会话, 撞上几次的记录)。"""
+    import httpx
+
+    seen: list = []
+
+    def handler(request):
+        if request.url.path == path:
+            seen.append(path)
+            raise (exc or httpx.ReadTimeout)("slow", request=request)
+        return fake.handle(request)
+
+    return ErpSession(URL, "2026017", "pw", transport=httpx.MockTransport(handler)), seen
+
+
+def test_requests_wait_as_long_as_the_erp_page_and_the_company_profile_can_change_it(monkeypatch):
+    """原先每一次请求只等 30 秒；ERP 自己的网页等 300 秒（它的 app.js 改的 Ext.Ajax 缺省），明细多的单子录明细、审核
+    几十秒到几分钟——我们先放了手。现在照它等，本厂资料 `erp.timeout_s` 能改（30～1800，出了范围用缺省）。"""
+    from bll.auth.company_provision import validate_company_yaml
+    from bll.erp_api.settings import order_settings
+
+    fake = FakeErp()
+    with _session(fake) as s:
+        assert s.timeout_s == erp_session.READ_TIMEOUT_S == 300.0
+        wait = s._timeout()                                              # noqa: SLF001
+        assert wait.read == 300.0 and wait.connect == erp_session.CONNECT_TIMEOUT_S     # 连不上照旧十几秒就说
+    assert order_settings({"erp": {"url": URL}})["timeout_s"] == 300.0
+    assert order_settings({"erp": {"url": URL, "timeout_s": 600}})["timeout_s"] == 600.0
+    for bad in (5, 99999, "600", True, None):
+        assert order_settings({"erp": {"url": URL, "timeout_s": bad}})["timeout_s"] == 300.0, bad
+    monkeypatch.setattr(account, "credentials", lambda host, account=None: ("2026017", "pw"))
+    with erp_session.open_session(transport=fake.transport(), prof={"erp": {"url": URL, "timeout_s": 600}}) as s:
+        assert s.timeout_s == 600.0
+    ok, why = validate_company_yaml('name: "某厂"\nerp:\n  timeout_s: 600\n')
+    assert ok is not None and why == ""
+    bad, why = validate_company_yaml('name: "某厂"\nerp:\n  timeout_s: 5\n')
+    assert bad is None and "timeout_s" in why
+
+
+def test_a_timeout_names_the_step_keeps_the_number_and_is_not_sent_twice():
+    fake = FakeErp()
+    states: list = []
+    s, seen = _timing_out(fake, "/SellOrder/RapidInput")
+    with s, pytest.raises(ErpError) as err:
+        order_push.execute(s, order_push.make_plan(s, DRAFT, prof=PROF), on_state=states.append)
+    assert err.value.code == "timeout" and err.value.said == "录明细时 ERP 没有回音（等了 0 秒）。"
+    assert "pw" not in err.value.said
+    assert seen == ["/SellOrder/RapidInput"]                  # 写请求超时不重发：ERP 那边可能还在做
+    assert states[-1]["step"] == "lines" and states[-1]["djno"].startswith("JX")      # 单号记着，再录接着这一张
+    assert erp_session.step_of("/BillOperate/BillPass") == "审核" and erp_session.step_of("/Nowhere/X") == ""
+    assert erp_session.step_of("/SellOrder/SaleSoTurnAdd") == "挂销售合同"            # 认最长的那一截
+    assert erp_session.timeout_said("/Nowhere/X", 299.6) == "ERP 没有回音（等了 300 秒）。"
+
+
+def test_not_reaching_the_erp_is_said_as_unreachable_not_as_a_timeout():
+    import httpx
+
+    s, _seen = _timing_out(FakeErp(), "/", httpx.ConnectTimeout)
+    with s, pytest.raises(ErpError) as err:
+        s.login()
+    assert err.value.code == "network" and err.value.said == erp_session.UNREACHABLE
+
+
+def test_waiting_shortens_the_wait_only_inside_the_block():
+    """窗里人点了一下、界面线程上等着的那几次读少等一些；出了那一段照旧，比本来还久的不认。"""
+    fake = FakeErp()
+    with _session(fake) as s:
+        asked: list = []
+        real = s._client.request                                         # noqa: SLF001
+
+        def request(method, path, **kw):
+            asked.append(kw["timeout"].read)
+            return real(method, path, **kw)
+
+        s._client.request = request                                      # noqa: SLF001
+        with s.waiting(erp_session.UI_WAIT_S):
+            catalog.customers(s, refresh=True)
+        assert asked and set(asked) == {60.0}
+        asked.clear()
+        with s.waiting(900):
+            assert s.timeout_s == 300.0
+        catalog.customers(s, refresh=True)
+        assert asked and set(asked) == {300.0}
+
+
+# ---------------------------------------------------------------- 加工要求在窗里改（2026-11-23）
+
+def test_requirements_edited_in_the_window_go_into_the_erp_header_and_rederive_the_packing():
+    """营运在 ERP「编辑加工要求」里补的那些，直接在窗里补：一行一条（`&` 也当换行），连着订单一起录进表头那一格；
+    包装方式跟着改过的几行重推；「还原」回到合同上那几行。"""
+    fake = FakeErp()
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, DRAFT, prof=DERIVE_PROF)
+        assert plan.pack_text == "" and not order_push.set_requirements(plan, DRAFT["requirements"])     # 没变
+        typed = "切割：信义原片\n磨边：精磨四边；\n\n  中空：折弯铝条，黑色结构胶，充氩气；&标签：贴室内面 \r\n裸片，自提。"
+        assert order_push.set_requirements(plan, typed)
+        assert plan.draft["requirements"] == ["切割：信义原片", "磨边：精磨四边；", "中空：折弯铝条，黑色结构胶，充氩气；",
+                                              "标签：贴室内面", "裸片，自提。"]
+        assert plan.draft["requirements_source"] == DRAFT["requirements"] == order_push.requirements_source(plan)
+        assert (plan.pack_text, plan.pack_type) == ("裸片", "不需包装") and plan.problems() == []
+        order_push.execute(s, plan)
+        head = fake.headers_posted[0]
+        assert head["QltyMem"] == ("切割：信义原片&磨边：精磨四边；&中空：折弯铝条，黑色结构胶，充氩气；"
+                                   "&标签：贴室内面&裸片，自提。")
+        assert order_push.set_requirements(plan, DRAFT["requirements"])                                  # 还原
+        assert "requirements_source" not in plan.draft and plan.pack_text == ""
+
+
+def test_a_resumed_order_says_when_its_erp_header_keeps_the_earlier_requirements():
+    """接着录上一次那一张时表头不重交（改已有订单的表头没在真 ERP 上验过）：两次之间改过加工要求，结果里照实说。"""
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
+    erp_entry.save(conn, oid, erp_entry.draft_from_form(DRAFT, layout_key="contract"))
+    fake = FakeErp()
+    fake.wrong_length_on_line = 2
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, erp_entry.load(conn, oid), prof=PROF)
+        with pytest.raises(ErpError):
+            order_push.push_for_order(conn, oid, s, plan)
+        fake.wrong_length_on_line = None
+        order_push.set_requirements(plan, DRAFT["requirements"] + ["注意：轻拿轻放"])
+        result, said = order_push.push_for_order(conn, oid, s, plan)
+    assert len(fake.headers_posted) == 1 and "轻拿轻放" not in fake.orders[result["djno"]]["QltyMem"]
+    assert result["header_kept"] == ["加工要求"]
+    assert f"{result['djno']} 的表头是上一次建的，这次改的加工要求没有写进 ERP。" in said
+
+
+def test_requirements_edited_last_time_are_carried_only_while_the_contract_is_the_same():
+    saved = {"requirements": ["磨边：精磨四边；", "包装：铁架"], "requirements_source": ["磨边：精磨四边；"]}
+    draft = {"requirements": ["磨边：精磨四边；"], "customer": "某客户"}
+    got = order_push.carry_requirements(draft, saved)
+    assert got["requirements"] == ["磨边：精磨四边；", "包装：铁架"] and got["requirements_source"] == ["磨边：精磨四边；"]
+    assert draft == {"requirements": ["磨边：精磨四边；"], "customer": "某客户"}        # 传进来的不改
+    changed = {"requirements": ["磨边：粗磨；"]}                                       # 合同换过：不带
+    assert order_push.carry_requirements(changed, saved) is changed
+    assert order_push.carry_requirements(draft, {}) is draft and order_push.carry_requirements(draft, None) is draft

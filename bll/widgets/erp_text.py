@@ -28,6 +28,9 @@ FIELD_FEES = "附加计费"
 FEE_COLUMNS = ("名称", "数量", "单价", "金额", "录成")
 FIELD_PROCESSES = "工序"
 PROCESS_COLUMNS = ("工序", "产品", "加工要求", "做在哪几片")
+#: 窗里能改的那一格「加工要求」（2026-11-23：营运在 ERP「编辑加工要求」里补的，直接在这儿补，一行一条）与它旁边的键
+FIELD_REQUIREMENTS = "加工要求"
+REQ_RESET = "还原"
 
 NO_PROJECT = "不挂项目"
 #: 项目下拉里「新建」那一项的数据（`ui/widgets/erp_push_dialog.py` 认它）
@@ -112,6 +115,13 @@ def new_project(name: str) -> str:
 
 def not_pushed(problems: list[str]) -> str:
     return "没有录：" + "；".join(p.rstrip("。") for p in problems) + "。"
+
+
+def push_failed(why: str, djno: str = "") -> str:
+    """录到一半没成的那一句：原因，外加 ERP 里已经留着的那张没录完的单号（事实；再录是接着这一张录）。"""
+    said = f"没有录进 ERP：{str(why or '').strip()}"
+    no = str(djno or "").strip()
+    return f"{said}ERP 里的 {no} 没录完。" if no else said
 
 
 def approve_question(djno: str) -> str:

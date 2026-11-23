@@ -173,6 +173,9 @@ def _erp_problem(erp) -> str:
     hours = erp.get("catalog_hours")
     if hours is not None and (isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= 720):
         return "里的 catalog_hours 应当是大于 0、不超过 720 的数"
+    wait = erp.get("timeout_s")
+    if wait is not None and (isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 30 <= wait <= 1800):
+        return "里的 timeout_s 应当是 30 到 1800 之间的数（秒）"
     return ""
 
 

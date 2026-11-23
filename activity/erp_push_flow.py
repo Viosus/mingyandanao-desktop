@@ -132,7 +132,8 @@ class ErpPushFlow:
             except erp_session.ErpError as exc:
                 return None, f"没有录进 ERP：{exc.said}", False
             try:
-                plan = order_push.make_plan(session, draft, conn=conn)
+                # 上一次在窗里改过加工要求、没录完（存着的待录入单记着）：合同没换就接着用上次改好的那几行
+                plan = order_push.make_plan(session, order_push.carry_requirements(draft, saved), conn=conn)
             except erp_session.ErpError as exc:
                 session.close()
                 return None, f"没有录进 ERP：{exc.said}", False
@@ -172,10 +173,23 @@ class ErpPushFlow:
         self.go(dlg.plan())
 
     # ---- 3 ----
+    @staticmethod
+    def _half_entered(conn, order_id) -> str:
+        """没录成的那一下之后，ERP 里是不是已经留着一张没录完的单：是就回它的单号（表头建好之后的那几步才算；
+        只取了号、表头建没建上说不准的不算）。读不出回空串。"""
+        from bll import erp_entry
+
+        try:
+            state = (erp_entry.load(conn, order_id) or {}).get("erp_state") or {}
+        except Exception:  # noqa: BLE001 - 这一句只是多说一个事实，读不出就不说
+            return ""
+        return str(state.get("djno") or "") if state.get("step") in ("lines", "verified") else ""
+
     def go(self, plan) -> None:
         from bll import erp_entry
         from bll.erp_api import order_push
         from bll.erp_api.session import ErpError
+        from bll.widgets import erp_text
 
         pending, self._pending = self._pending, None
         if not pending:
@@ -193,7 +207,8 @@ class ErpPushFlow:
                 session.close()
                 self.say(problem)
                 return
-            erp_entry.save(conn, order_id, draft)
+            # 存的是窗里那一份（人改过的加工要求连同合同上原来那几行一起存：没录完再开窗接着用，2026-11-23）
+            erp_entry.save(conn, order_id, getattr(plan, "draft", None) or draft)
         except (ValueError, OSError) as exc:
             session.close()
             self.say(f"没有录进 ERP：{errtext.said(exc)}")
@@ -210,7 +225,7 @@ class ErpPushFlow:
                                                          progress=lambda text: report(0, -1, text))
                 return result, said, True
             except ErpError as exc:
-                return {}, f"没有录进 ERP：{exc.said}", False
+                return {}, erp_text.push_failed(exc.said, self._half_entered(conn, order_id)), False
             finally:
                 session.close()
 

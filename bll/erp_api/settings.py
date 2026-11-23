@@ -46,6 +46,7 @@
                                       #   这道工序怎么写、写在钢化前还是后（挑 ERP 现成的带这道工序的产品）；after（可不写）：排在哪道后面，
                                       #   不写按 ERP 工序字典的先后
       process_not_words: ["不", "无"] # 认工序时这几个字紧挨在前面的算「不做」（不写用代码缺省）
+      timeout_s: 300                  # 连上 ERP 之后每一次请求等多少秒（session.py；不写 = 300，同 ERP 自己的网页；30～1800）
 
 表头里几格不由配置给（2026-11-18 拿锦绣前程 35 张真单对过）：**统计分类**（StatisticsType）取 ERP 客户档案上的分类
 （33 / 35 一样）；**业务员**（BizOpName）先取单据上的「业务经理」，没写取 ERP 客户档案上记的业务员，都没有就不录——
@@ -84,6 +85,8 @@ DEFAULTS: dict = {
     # 工艺流程（2026-11-18，processes.py）
     "processes": {},
     "process_not_words": ["不做", "不要", "不需", "无需", "不用", "免", "不", "无", "未", "没有"],
+    # 每一次请求等多少秒（2026-11-23，session.py「等多久」）
+    "timeout_s": 300.0,
 }
 
 #: 「做在哪几片」认得的写法（processes.py）
@@ -148,6 +151,9 @@ def order_settings(prof: dict | None = None) -> dict:
         value = section.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= top:
             out[key] = value
+    from bll.erp_api.session import read_timeout
+
+    out["timeout_s"] = read_timeout(section.get("timeout_s"))
     hours = section.get("catalog_hours")
     if isinstance(hours, (int, float)) and not isinstance(hours, bool) and 0 < hours <= 24 * 30:
         out["catalog_hours"] = float(hours)

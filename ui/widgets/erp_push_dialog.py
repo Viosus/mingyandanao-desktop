@@ -8,11 +8,20 @@
 铁律 12：窗上只有名字、数据（ERP 那边的东西、合同上的值、「未对上」这种状态）与点完之后的一句结果
 （`erpPushStatus`，没录成的原因）；不写怎么用、不在灰着的东西旁边说为什么。字在 `bll/widgets/erp_text.py`。
 `QDialog` 不是 `QMessageBox`（后者在 PySide2 + offscreen 上必段错误，这扇窗要进 Win7 弹窗关）。
+
+「加工要求」那一格能改（2026-11-23 用户：营运平时在 ERP 的「编辑加工要求」里把合同上没写全的补上，
+「可以给营运人员在明言大脑上直接给出这个选项，填写完之后连着编辑的加工要求一起录入」）：窗右上一个多行框，一行一条
+（就是 ERP 那一格里 `&` 隔开的一条），开窗时摆合同上读出来的那几行。人停手 `_REQ_DEBOUNCE_MS` 之后交给
+`order_push.set_requirements`（包装方式、运输方式、工序、胶深对的产品跟着重推），再重摆别的格——**框里的字不重摆**
+（重摆就把光标甩回开头）。点「录进 ERP」与取 `plan()` 之前先把还没交的那一下交掉。「还原」放回合同上原来那几行，
+和原来一样时灰着。界面线程上等 ERP 的那几下（换客户、新建客户、胶深换了重拼新建产品）最多等 `UI_WAIT_S` 秒。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from contextlib import contextmanager
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,16 +30,23 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 
 from bll.widgets import erp_text as _et
+from ui.styles.loader import set_btn_role
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
 from ui.widgets.tips import item_data_tip
+
+#: 人在「加工要求」框里停手多久才照新的几行重推（毫秒）
+_REQ_DEBOUNCE_MS = 350
 
 
 def _item(text: str, *, editable: bool = False) -> QTableWidgetItem:
@@ -50,13 +66,18 @@ class ErpPushDialog(QDialog):
         self.setObjectName("erpPushDialog")
         self.setWindowTitle(_et.PUSH_TITLE)
         self.setModal(True)
-        self.resize(900, 640)
+        self.resize(1000, 660)
         self._plan = plan
         self._session = session
         self._conn_factory = conn_factory
         self._filling = False
         self._options: dict | None = None        # 新建客户那几格能挑的（第一次点「新建客户」时从 ERP 取）
+        self._req_timer = QTimer(self)
+        self._req_timer.setSingleShot(True)
+        self._req_timer.setInterval(_REQ_DEBOUNCE_MS)
+        self._req_timer.timeout.connect(self._apply_requirements)
         self._build()
+        self._put_requirements(plan.draft.get("requirements"))
         self._fill()
 
     # ---- 摆 ----
@@ -103,7 +124,11 @@ class ErpPushDialog(QDialog):
             self._approve.addItem(name, value)
         self._approve.activated.connect(self._on_approve)
         form.addRow(_et.FIELD_APPROVE, self._approve)
-        v.addLayout(form)
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        top.addLayout(form, 3)
+        top.addLayout(self._build_requirements(), 2)
+        v.addLayout(top)
 
         self._new_title = QLabel(_et.FIELD_NEW_CONTRACT)
         self._new_title.setObjectName("erpPushNewTitle")
@@ -156,6 +181,31 @@ class ErpPushDialog(QDialog):
         buttons.accepted.connect(self.try_accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
+
+    def _build_requirements(self) -> QVBoxLayout:
+        """右上那一块：「加工要求」名字 + 「还原」+ 多行框（一行一条；没有占位字，铁律 12）。"""
+        box = QVBoxLayout()
+        box.setSpacing(6)
+        head = QHBoxLayout()
+        title = QLabel(_et.FIELD_REQUIREMENTS)
+        title.setObjectName("erpPushRequirementsTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        self._req_reset = QPushButton(_et.REQ_RESET)
+        self._req_reset.setObjectName("erpPushRequirementsReset")
+        self._req_reset.setAutoDefault(False)          # 不然在别的格里按回车就按下了它
+        set_btn_role(self._req_reset, "ghost")
+        self._req_reset.clicked.connect(self._reset_requirements)
+        head.addWidget(self._req_reset)
+        box.addLayout(head)
+        self._req = QPlainTextEdit()
+        self._req.setObjectName("erpPushRequirements")
+        self._req.setAccessibleName(_et.FIELD_REQUIREMENTS)
+        self._req.setTabChangesFocus(True)
+        self._req.setMinimumHeight(120)
+        self._req.textChanged.connect(self._on_requirements_text)
+        box.addWidget(self._req, 1)
+        return box
 
     def _build_new_customer(self) -> None:
         """新建客户那一块：人点了客户下拉里的「新建客户」才露出来；几格的值改了就交回 `order_push.choose_new_customer`。"""
@@ -369,11 +419,70 @@ class ErpPushDialog(QDialog):
         self._lines.resizeColumnsToContents()
         fit_rows(self._lines)
 
+    # ---- 加工要求 ----
+    def _put_requirements(self, lines) -> None:
+        """把几行摆进框里（不算人改的：不起计时、不重推）。"""
+        from bll.erp_api import order_push
+
+        self._req.blockSignals(True)
+        try:
+            self._req.setPlainText("\n".join(order_push.requirement_lines(lines)))
+        finally:
+            self._req.blockSignals(False)
+        self._sync_requirements_reset()
+
+    def _sync_requirements_reset(self) -> None:
+        from bll.erp_api import order_push
+
+        now = order_push.requirement_lines(self._req.toPlainText(),
+                                           str(self._plan.settings.get("requirements_join") or ""))
+        self._req_reset.setEnabled(now != order_push.requirements_source(self._plan))
+
+    def _on_requirements_text(self) -> None:
+        self._req_timer.start()
+        self._sync_requirements_reset()
+
+    def _apply_requirements(self) -> None:
+        """框里现在的几行交给 `order_push.set_requirements`；变了就重摆别的格（框里的字不动）。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+
+        self._req_timer.stop()
+        try:
+            with self._waiting():
+                changed = order_push.set_requirements(self._plan, self._req.toPlainText(), session=self._session)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            changed = True
+        if changed:
+            self._fill()
+        self._sync_requirements_reset()
+
+    def _reset_requirements(self) -> None:
+        """「还原」：放回合同上原来那几行。"""
+        from bll.erp_api import order_push
+
+        self._put_requirements(order_push.requirements_source(self._plan))
+        self._apply_requirements()
+
     # ---- 人挑 ----
+    @contextmanager
+    def _waiting(self):
+        """界面线程上等 ERP 的那几下少等一些（`ErpSession.waiting`；没有会话、假会话照常走）。"""
+        from bll.erp_api.session import UI_WAIT_S
+
+        waiting = getattr(self._session, "waiting", None)
+        if callable(waiting):
+            with waiting(UI_WAIT_S):
+                yield
+        else:
+            yield
+
     def _with_conn(self, fn) -> None:
         conn = self._conn_factory() if self._conn_factory is not None else None
         try:
-            fn(conn)
+            with self._waiting():
+                fn(conn)
         finally:
             if conn is not None:
                 conn.close()
@@ -403,9 +512,10 @@ class ErpPushDialog(QDialog):
         plan = self._plan
         if plan.new_customer is None or plan.customer is not None:
             try:
-                if self._options is None:
-                    self._options = masterdata.customer_options(self._session)
-                known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
+                with self._waiting():
+                    if self._options is None:
+                        self._options = masterdata.customer_options(self._session)
+                    known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
             except ErpError as exc:
                 self._status.setText(exc.said)
                 return
@@ -459,7 +569,8 @@ class ErpPushDialog(QDialog):
             tel=self._nc["tel"].text().strip(), project=old.project)
         if new.province != old.province and new.region == old.region:
             try:
-                known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
+                with self._waiting():
+                    known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
             except Exception:                                      # noqa: BLE001 - 取不到就不替人改地区
                 known = []
             new.region = masterdata.region_of(new.province, known) or new.region
@@ -527,6 +638,7 @@ class ErpPushDialog(QDialog):
     # ---- 点 ----
     def try_accept(self) -> bool:
         """点「录进 ERP」：还有不录的理由就把它说在窗底下（这一下的结果），不关窗。"""
+        self._flush_requirements()
         problems = self._plan.problems()
         if problems:
             self._status.setText(_et.not_pushed(problems))
@@ -534,5 +646,11 @@ class ErpPushDialog(QDialog):
         self.accept()
         return True
 
+    def _flush_requirements(self) -> None:
+        """人刚改完加工要求、还没到停手那一下就点了键：先把这一下交掉（不然录进去的是改之前的）。"""
+        if self._req_timer.isActive():
+            self._apply_requirements()
+
     def plan(self):
+        self._flush_requirements()
         return self._plan

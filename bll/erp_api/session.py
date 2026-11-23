@@ -14,6 +14,20 @@ GET 首页取 `login2krnd` → POST `/Index/doLogin` {LoginName, PassWord, iscli
 - ERP 回 `{"success": false, "error": "…"}` 的，原因照它说的中文交出去（铁律 6）；回来的不是 JSON 也说人话。
 - 口令只在这个对象里，**不写进任何日志、异常、结果**。
 
+等多久（2026-11-23 用户报「录入的时候会出现『没有录进erp：erp没有回音（超时）』」）
+----------------------------------------------------------------------------
+原先每一次请求只等 30 秒。ERP 自己的网页每次请求等 **300 秒**（它的 `/App/app.js` 把 `Ext.Ajax` 的缺省超时改成了
+300000 毫秒，几样重活写的是 30 分钟）——明细多的单子「快速录入」、重算整单、审核那几步，ERP 算着算着就过了 30 秒，
+我们先放了手、说「没有回音」，而 ERP 那边多半还在做。现在照它自己的网页等：连上之后每一次读写等 `READ_TIMEOUT_S`
+（本厂资料 `erp.timeout_s` 能改，`settings.order_settings`），连不上照旧十几秒就说（`CONNECT_TIMEOUT_S`）。
+- 超时那一句说出卡在哪一步、等了多久（`STEPS` 按请求的路径认：「录明细时 ERP 没有回音（等了 300 秒）。」），
+  路径与用时另记一行到 stderr（装出来的程序进 `<data_root>/logs/运行记录.log`）；**只记路径，不记参数**（登录那一步的参数里有口令）。
+- 超过 `SLOW_LOG_S` 才回来的请求也记一行（下次再有人报慢，看运行记录就知道是哪一步）。
+- 窗里人点了一下、界面线程上等着的那几次读（换客户、点「新建客户」）用 `with session.waiting(秒)` 少等一些——
+  界面不该为 ERP 卡几分钟。
+- **写请求超时不等于没写上**：ERP 可能还在做。录单那一串每一步都记账（`order_push.execute` 的 `on_state`），
+  再录是接着同一张录、先清掉已有的明细再整份重录，所以不在这一层重发。
+
 测试与自检零联网：`block_network(原因)` 之后，没注 transport 的会话一律不建（同 `bll/brain/client`）。
 """
 
@@ -21,6 +35,9 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import time
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import httpx
@@ -32,11 +49,95 @@ _MSG_RE = re.compile(r"""id=['"]l-l-msg['"][^>]*>([^<]*)<""")
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
 NOT_HTTPS = "本厂资料里的 ERP 地址不是 https，不在网上明文交口令。"
-TIMEOUT = "ERP 没有回音（超时）。"
 UNREACHABLE = "连不上 ERP。"
 NOT_DATA = "ERP 回来的不是数据。"
 
+#: 连上之后每一次读写等多久（秒）：同 ERP 自己的网页（`/App/app.js` 里 `Ext.Ajax` 的缺省 300000 毫秒）
+READ_TIMEOUT_S = 300.0
+#: 连不上多久就说（秒）
+CONNECT_TIMEOUT_S = 15.0
+#: `erp.timeout_s` 许填的范围（秒）；出了范围用 `READ_TIMEOUT_S`
+TIMEOUT_RANGE_S = (30.0, 1800.0)
+#: 用了这么久才回来的请求记一行到运行记录（秒）
+SLOW_LOG_S = 20.0
+#: 窗里人点了一下、界面线程上等着的那几次读最多等多久（秒，`ErpSession.waiting`）
+UI_WAIT_S = 60.0
+
+#: 请求的路径 → 这一步叫什么（超时那一句用；按最长的前缀认，认不出不说是哪一步）
+STEPS = (
+    ("/Index/doLogin", "登录"),
+    ("/app/model/", "读 ERP 的字段表"),
+    ("/BaseItemKind/", "读产品清单"),
+    ("/BaseItem/List", "读产品清单"),
+    ("/BaseItem/Line", "读产品的层"),
+    ("/BaseItem/ProDict", "读工序字典"),
+    ("/BaseItem/VerifyWipSort", "核工序先后"),
+    ("/BaseItem/Add", "新建产品"),
+    ("/BaseItem/", "读写产品"),
+    ("/Customer/List", "读客户清单"),
+    ("/Customer/", "新建客户"),
+    ("/Project/List", "读项目"),
+    ("/Project/", "新建项目"),
+    ("/DataDict/", "读数据字典"),
+    ("/CodeFormat/", "取新单号"),
+    ("/SellOrder/SaleSoTurnAdd", "挂销售合同"),
+    ("/SellOrder/SaleSoTurn", "读销售合同"),
+    ("/SaleSoCtrl/", "建销售合同"),
+    ("/SellOrder/Edit", "建订单的表头"),
+    ("/SellOrder/RapidInput", "录明细"),
+    ("/SellOrder/QuickEditLine", "填编号与单价"),
+    ("/SellOrder/DelLine", "删明细"),
+    ("/SellOrder/List", "读订单"),
+    ("/SellOrder/Line", "读明细"),
+    ("/SellOrder/DtlFee", "录明细加工费"),
+    ("/SellOrder/AddFJFee", "录附加费"),
+    ("/SellOrder/EditFJFee", "录附加费"),
+    ("/SellOrder/DelFJFee", "删附加费"),
+    ("/SellOrder/FJFee", "读附加费"),
+    ("/SellOrder/SizeQR", "尺寸确认"),
+    ("/SellOrder/SOWip", "读工艺流程"),
+    ("/SellOrder/SopWipsEdit", "改工艺流程"),
+    ("/SellOrder/SopWipPass", "工艺确认"),
+    ("/SellOrder/JudgeSoRepeat", "审核前检查"),
+    ("/SellOrder/AccountsCheck", "审核前检查"),
+    ("/BillOperate/", "审核"),
+    ("/ProduceTask/", "读生产任务单"),
+)
+
 _BLOCKED = ""
+
+
+def step_of(path: str) -> str:
+    """这一次请求是在做哪一步（给人看的几个字）；认不出回空串。"""
+    path = str(path or "")
+    best, name = "", ""
+    for prefix, title in STEPS:
+        if path.startswith(prefix) and len(prefix) > len(best):
+            best, name = prefix, title
+    return name
+
+
+def timeout_said(path: str, seconds: float) -> str:
+    """超时那一句：卡在哪一步、等了多久（只说原因，铁律 12）。"""
+    step = step_of(path)
+    waited = f"（等了 {int(round(seconds))} 秒）"
+    return f"{step}时 ERP 没有回音{waited}。" if step else f"ERP 没有回音{waited}。"
+
+
+def read_timeout(value) -> float:
+    """`erp.timeout_s` 写的数 → 真用的秒数（不是数、出了 `TIMEOUT_RANGE_S` 用缺省）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return READ_TIMEOUT_S
+    low, high = TIMEOUT_RANGE_S
+    return float(value) if low <= float(value) <= high else READ_TIMEOUT_S
+
+
+def _log(text: str) -> None:
+    """记一行到 stderr（装出来的程序进运行记录）。只许是路径与用时，绝不带参数（口令在登录那一步的参数里）。"""
+    try:
+        print(f"[erp] {text}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - 记不下来不碍事
+        pass
 
 
 class ErpError(Exception):
@@ -83,7 +184,7 @@ class ErpSession:
     """一个员工在 ERP 上的一次会话。用完 `close()`（或 with）。"""
 
     def __init__(self, url: str, username: str, password: str, *, transport: httpx.BaseTransport | None = None,
-                 timeout: float = 30.0):
+                 timeout: float = READ_TIMEOUT_S):
         if _BLOCKED and transport is None:
             raise ErpError(_BLOCKED, code="blocked")
         if not str(username or "").strip() or not password:
@@ -92,9 +193,29 @@ class ErpSession:
         self.host = urlsplit(self.origin).hostname or ""
         self.username = str(username).strip()
         self._password = str(password)
-        self._client = httpx.Client(base_url=self.origin, transport=transport, timeout=timeout, trust_env=False,
+        #: 连上之后每一次读写等多久（秒）；`waiting()` 里临时换短
+        self.timeout_s = float(timeout)
+        self._client = httpx.Client(base_url=self.origin, transport=transport, timeout=self._timeout(), trust_env=False,
                                     follow_redirects=False, headers={"User-Agent": _UA})
         self._logged_in = False
+
+    def _timeout(self) -> httpx.Timeout:
+        connect = min(CONNECT_TIMEOUT_S, self.timeout_s)
+        return httpx.Timeout(self.timeout_s, connect=connect, pool=connect)
+
+    @contextmanager
+    def waiting(self, seconds: float):
+        """这一段里每一次请求最多等 `seconds` 秒（界面线程上等着的那几次读用：不让窗为 ERP 卡几分钟）。
+        只许换短，比会话本来等得久的不认。"""
+        before = self.timeout_s
+        try:
+            self.timeout_s = min(before, max(1.0, float(seconds)))
+        except (TypeError, ValueError):
+            self.timeout_s = before
+        try:
+            yield self
+        finally:
+            self.timeout_s = before
 
     def close(self) -> None:
         self._client.close()
@@ -107,12 +228,21 @@ class ErpSession:
 
     # ---- 登录 ----
     def _send(self, method: str, path: str, **kw) -> httpx.Response:
+        began = time.monotonic()
         try:
-            return self._client.request(method, path, **kw)
+            resp = self._client.request(method, path, timeout=self._timeout(), **kw)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise ErpError(UNREACHABLE, code="network") from exc
         except httpx.TimeoutException as exc:
-            raise ErpError(TIMEOUT, code="timeout") from exc
+            took = time.monotonic() - began
+            _log(f"{method} {path} 没有回音，等了 {took:.0f} 秒")
+            raise ErpError(timeout_said(path, took), code="timeout") from exc
         except httpx.HTTPError as exc:
             raise ErpError(UNREACHABLE, code="network") from exc
+        took = time.monotonic() - began
+        if took >= SLOW_LOG_S:
+            _log(f"{method} {path} 用了 {took:.0f} 秒")
+        return resp
 
     def login(self) -> None:
         """登录（照浏览器那套表单）。没登上抛 ErpError(code=login)，原因用 ERP 自己写的那句。"""
@@ -189,8 +319,10 @@ class ErpSession:
 
 def open_session(*, account: str | None = None, transport: httpx.BaseTransport | None = None,
                  prof: dict | None = None) -> ErpSession:
-    """按本厂资料里的 ERP 地址、这台电脑上记着的这个人的 ERP 账号开一次会话（还没登录，第一次请求时登）。"""
+    """按本厂资料里的 ERP 地址、这台电脑上记着的这个人的 ERP 账号开一次会话（还没登录，第一次请求时登）。
+    每一次请求等多久照本厂资料 `erp.timeout_s`（没写 = `READ_TIMEOUT_S`）。"""
     from bll.erp_api import account as erp_account
+    from bll.erp_api.settings import order_settings
     from bll.erp_web import configured_url
     from bll.errtext import said
 
@@ -204,4 +336,4 @@ def open_session(*, account: str | None = None, transport: httpx.BaseTransport |
         raise ErpError(said(exc), code="config") from exc
     if not user:
         raise ErpError("这台电脑上还没有填 ERP 账号。", code="config")
-    return ErpSession(url, user, password, transport=transport)
+    return ErpSession(url, user, password, transport=transport, timeout=order_settings(prof)["timeout_s"])

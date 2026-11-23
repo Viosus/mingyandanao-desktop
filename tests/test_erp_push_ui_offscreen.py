@@ -614,3 +614,146 @@ def test_the_web_chat_says_it_cannot_push_to_erp():
     holder.nav_result = ""
     Relay._navigate(holder, {"action": "erp_push", "arguments": {"order_id": 1}})
     assert holder.nav_result == "网页版还没有「录进 ERP」，要在电脑版上录"
+
+
+# ---------------------------------------------------------------- 2026-11-23：只录加工承揽合同；加工要求在窗里补
+
+def test_only_a_processing_contract_is_read_for_erp(tmp_path):
+    """用户：「录入的是加工承揽合同。」订单、对账单、外协单同样是带逐片表的 Excel，放进已制合同也不录——
+    外协单录进去就是把外协厂家当客户、外协价当卖价开了一张销售订单。认的是单据自己的抬头，不看文件名。"""
+    from bll.erp_api.from_contract import draft_from_file, looks_like_contract
+    from bll.exports_order_xls import render_order_sheet
+    from bll.exports_outsource_xls import render_outsource_sheet
+    from bll.exports_statement_xls import render_statement_sheet
+
+    data = {"customer": "嘉林建设集团有限公司", "project_name": "尊御府", "order_date": "2026 年 11月 18日",
+            "delivery_date": "2026 年 11月 25日", "requirements": "精磨四边。",
+            "items": [{"product_config": "6mm白玻", "glass_no": "A-1", "height_mm": 2000, "width_mm": 1000,
+                       "qty": 1, "area_m2": 2, "unit_price": 120, "amount": 240}],
+            "total_qty": 1, "total_area": 2, "total_amount": 240}
+    contract = _final_contract(tmp_path)
+    assert looks_like_contract(str(contract))
+    for render, name in ((render_order_sheet, "加工承揽合同（其实是订单）.xlsx"),
+                         (render_statement_sheet, "加工承揽合同（其实是对账单）.xlsx"),
+                         (render_outsource_sheet, "加工承揽合同（其实是外协单）.xlsx")):
+        out, _missing, _note = render(data, {"customer": data["customer"]}, out_path=tmp_path / name)
+        assert not looks_like_contract(str(out)), name
+        draft, why = draft_from_file(out, name)
+        assert draft is None and why == f"「{name}」不是加工承揽合同，没有录进 ERP。", why
+
+
+def test_a_scan_that_reads_as_another_document_is_not_taken_for_a_contract(tmp_path, monkeypatch):
+    """扫描件 / 别的单据的 PDF 排成 Excel 之后读出了逐片、抬头却不是加工承揽合同：不录、说没认出抬头。"""
+    import openpyxl
+    from types import SimpleNamespace
+
+    from bll.erp_api.from_contract import draft_from_file
+    from bll.exports_order_xls import render_order_sheet
+    from bll.formats import pdf_excel
+
+    data = {"customer": "嘉林建设集团有限公司", "requirements": "精磨四边。",
+            "items": [{"product_config": "6mm白玻", "glass_no": "A-1", "height_mm": 2000, "width_mm": 1000,
+                       "qty": 1, "area_m2": 2, "unit_price": 120, "amount": 240}],
+            "total_qty": 1, "total_area": 2, "total_amount": 240}
+    src, _missing, _note = render_order_sheet(data, {"customer": data["customer"]}, out_path=tmp_path / "订单.xlsx")
+    page = SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="")
+    monkeypatch.setattr(pdf_excel, "load_params", lambda: {"max_pages": 200})
+    monkeypatch.setattr(pdf_excel, "read_pdf", lambda path, params, **k: ([page], 1, "", False))
+    monkeypatch.setattr(pdf_excel, "build_workbook",
+                        lambda pages, params: (openpyxl.load_workbook(src), {"vision_failed": []}))
+    scanned = tmp_path / "扫描件.pdf"
+    scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
+    draft, why = draft_from_file(scanned, "扫描件.pdf")
+    assert draft is None and why == "「扫描件.pdf」是扫描件，没认出加工承揽合同的抬头，没有录进 ERP。"
+
+
+def test_the_requirements_can_be_completed_in_the_window_and_go_into_erp_with_the_order(fake):
+    """用户：营运平时在 ERP 的「编辑加工要求」里把合同上没写全的补上——「可以给营运人员在明言大脑上直接给出这个选项，
+    填写完之后连着编辑的加工要求一起录入」。窗里那个框一行一条，改了连着订单一起进 ERP 表头那一格。"""
+    from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+
+    flow, said = _flow()
+    oid = _order()
+    flow.start(oid, _draft(dict(DATA, items=[DATA["items"][0]])), final_id=_final(oid))
+    dlg = flow.last_dialog
+    box = dlg.findChild(QPlainTextEdit, "erpPushRequirements")
+    reset = dlg.findChild(QPushButton, "erpPushRequirementsReset")
+    assert box.toPlainText() == "磨边：精磨四边；" and not reset.isEnabled()
+    assert box.placeholderText() == ""                                        # 铁律 12：不写怎么填
+
+    typed = "切割：信义原片\n磨边：精磨四边；\n标签：贴室内面&注意：轻拿轻放"
+    box.setPlainText(typed)
+    assert reset.isEnabled() and dlg._req_timer.isActive()                    # noqa: SLF001 - 人还没停手
+    plan = dlg.plan()                                                         # 这时候就点键：先把这一下交掉
+    want = ["切割：信义原片", "磨边：精磨四边；", "标签：贴室内面", "注意：轻拿轻放"]
+    assert plan.draft["requirements"] == want and plan.draft["requirements_source"] == ["磨边：精磨四边；"]
+    assert box.toPlainText() == typed                                         # 框里的字不重摆（光标不甩回开头）
+
+    reset.click()                                                             # 还原：回到合同上那一行
+    assert box.toPlainText() == "磨边：精磨四边；" and not reset.isEnabled()
+    assert "requirements_source" not in dlg.plan().draft
+
+    box.setPlainText(typed)
+    assert dlg.try_accept()                                                   # 没等停手就点「录进 ERP」：录的是改过的
+    flow.go(dlg.plan())
+    assert said[-1].startswith("已录进 ERP：JX")
+    conn = db.connect()
+    try:
+        entry = erp_entry.load(conn, oid)
+    finally:
+        conn.close()
+    assert fake.orders[entry["order_no"]]["QltyMem"] == "切割：信义原片&磨边：精磨四边；&标签：贴室内面&注意：轻拿轻放"
+    assert entry["requirements"] == want and entry["requirements_source"] == ["磨边：精磨四边；"]
+
+
+def test_packing_and_delivery_follow_the_requirements_typed_in_the_window(fake, monkeypatch):
+    """合同上没写包装那一行，人在窗里补上：包装方式、运输方式跟着认出来（原先这两格只能是「未提供」）。"""
+    import bll.company
+
+    prof = {**PROF, "erp": {**PROF["erp"], "pack_types": {"裸片": "不需包装"}, "delivery_fh": {"自提": "自提"}}}
+    monkeypatch.setattr(bll.company, "profile", lambda *a, **k: prof)
+    flow, _said = _flow()
+    oid = _order()
+    flow.start(oid, _draft(dict(DATA, items=[DATA["items"][0]])), final_id=_final(oid))
+    dlg = flow.last_dialog
+    assert dlg._pack.text() == "未提供" and dlg._fh.text() == "未提供"          # noqa: SLF001
+    dlg._req.setPlainText("磨边：精磨四边；\n裸片，自提。")                    # noqa: SLF001
+    dlg._apply_requirements()                                                 # noqa: SLF001 - 停手那一下
+    assert dlg._pack.text() == "不需包装" and dlg._fh.text() == "自提"         # noqa: SLF001
+    assert not dlg._req_timer.isActive()                                      # noqa: SLF001
+
+
+def test_requirements_typed_before_a_failed_push_come_back_when_the_window_is_opened_again(fake):
+    """没录成（ERP 那一步没对上 / 超时）：窗里补过的加工要求存在待录入单里，合同没换、再开窗接着用；
+    ERP 里留着的那张没录完的单号说出来（再录是接着这一张）。"""
+    flow, said = _flow()
+    oid = _order()
+    fid = _final(oid)
+    draft = _draft(dict(DATA, items=[DATA["items"][0]]))
+    flow.start(oid, draft, final_id=fid)
+    dlg = flow.last_dialog
+    dlg._req.setPlainText("磨边：精磨四边；\n注意：轻拿轻放")                  # noqa: SLF001
+    fake.wrong_length_on_line = 1
+    flow.go(dlg.plan())
+    assert said[-1].startswith("没有录进 ERP：ERP 里的 JX") and "对不上" in said[-1]
+    djno = next(iter(fake.orders))
+    assert said[-1].endswith(f"ERP 里的 {djno} 没录完。")
+
+    fake.wrong_length_on_line = None
+    flow.start(oid, draft, final_id=fid)                                      # 合同还是那一份：再开窗
+    again = flow.last_dialog
+    assert again is not dlg and again._req.toPlainText() == "磨边：精磨四边；\n注意：轻拿轻放"      # noqa: SLF001
+    assert again._req_reset.isEnabled()                                       # noqa: SLF001 - 还原得回合同上那一行
+    flow.go(again.plan())
+    assert said[-1].startswith(f"已录进 ERP：{djno}") and "表头是上一次建的" not in said[-1]
+    assert fake.orders[djno]["QltyMem"] == "磨边：精磨四边；&注意：轻拿轻放" and len(fake.headers_posted) == 1
+
+    other = _order()                                                          # 换了一份合同（加工要求不一样）：不带上次改的
+    conn = db.connect()
+    try:
+        erp_entry.save(conn, other, {**draft, "requirements": ["磨边：精磨四边；", "包装：铁架"],
+                                     "requirements_source": ["磨边：粗磨；"]})
+    finally:
+        conn.close()
+    flow.start(other, draft, final_id=_final(other))
+    assert flow.last_dialog._req.toPlainText() == "磨边：精磨四边；"            # noqa: SLF001
