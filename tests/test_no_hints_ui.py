@@ -541,6 +541,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/knowledge/classify.py", "bll/knowledge/originals.py", "bll/knowledge/sorting.py",
     # 2026-11-15 填设备参数：记下回答那一句印在确认卡与工具条上
     "bll/inbox/plant_answers.py",
+    # 2026-11-22 知识库引导：放没放成、记没记下那几句印在对话的工具条上（`kb_guide_put` / `kb_guide_mark` 的结果）
+    "bll/knowledge/guide.py",
 )
 
 

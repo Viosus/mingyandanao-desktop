@@ -3,6 +3,7 @@
 
 - `GET  /api/chat/meta`：问候、示例问题、先摆几条记录、工作模式与「创建工作模式」那扇窗要的几样；
 - `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（网页上建的那些，`bll/ai/chat_owner`）、开新对话；
+- `POST /api/chat/kb-guide`：开一个「知识库引导」对话、交回替人发的头一句（2026-11-22）；
 - `GET / PATCH / DELETE /api/chat/sessions/{sid}`：记录 + 模式 + 等确认的卡 + 在跑的任务 + 放进来的文件；改名；删；
 - `PUT  /api/chat/sessions/{sid}/mode`：模式切换（维护模式验口令，口令只在这一次请求里走一遭）；
 - `POST /api/chat/sessions/{sid}/turns`：发一句（后台任务，事件 `chat`）；`POST …/confirm`：确认卡点了；
@@ -217,6 +218,27 @@ def new_session(body: NewSessionBody, request: Request, user: WebUser = Depends(
 
         raise bad_request(f"打不开数据库，开不了新对话：{said(exc)}") from exc
     return {"id": sid, "mode": mode}
+
+
+@router.post("/chat/kb-guide")
+def kb_guide(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「知识库引导」（2026-11-22；知识库页的「引导录入」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_guide`）：
+    开一个「知识库引导」模式的新对话，交回替人发的头一句（浏览器打开这个对话、照常发出去）。
+    用不了的人（看不到公司知识库、岗位用不了知识库）403、照实说一句。"""
+    from bll.ai import work_modes
+    from bll.errtext import said
+
+    why = work_modes.kb_guide_refusal()
+    if why:
+        raise forbidden(why)
+    uc = _uc(request, user)
+    title = work_modes.kb_guide_session_title()
+    try:
+        sid = uc.service.create_session(mode=work_modes.KB_GUIDE)
+        uc.service.rename_session(sid, title)
+    except OSError as exc:
+        raise bad_request(f"打不开数据库，没开始引导：{said(exc)}") from exc
+    return {"id": sid, "mode": work_modes.KB_GUIDE, "title": title, "text": work_modes.KB_GUIDE_OPENING}
 
 
 @router.get("/chat/sessions/{sid}")

@@ -640,6 +640,9 @@ class MainWindow(QMainWindow):
             page.progress_done = self._clear_progress_if_idle
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
+            # 壳层 → 知识库页：「引导录入」在明言AI 里开一个「知识库引导」对话（2026-11-22）
+            if hasattr(page, "guide_starter"):
+                page.guide_starter = self.start_kb_guide
             # 页面里面那一层变了（进文件夹 / 开编辑区 / 回列表）：「返回」键亮不亮跟着重算（2026-09-25）
             page.back_state_changed.connect(self._sync_chrome_state)
 
@@ -1753,6 +1756,20 @@ class MainWindow(QMainWindow):
         prefill = getattr(self._chat, "prefill_input", None)
         if callable(prefill):
             prefill(question)
+
+    def start_kb_guide(self) -> str:
+        """知识库页点了「引导录入」（2026-11-22）：右边打开明言AI，开一个「知识库引导」对话、替人发出头一句
+        （`ChatActivity.start_kb_guide`）。返回空串 = 开始了；否则是为什么没开始（同时写在底栏上）。"""
+        why = _chat_hidden_said()
+        if why:                                  # 岗位用不了明言AI：只说一句
+            self._footer.notice(why)
+            return why + "。"
+        self._bring_forward()
+        self.open_ai_panel(focus=False)
+        said = self._chat.start_kb_guide()
+        if said:
+            self._footer.notice(said)
+        return said
 
     def submit_to_ai(self, text: str, paths=()) -> str:
         """首页会话框按了发送。返回空串 = 交出去了（框可以清空）；否则是为什么没发。

@@ -93,6 +93,8 @@ TOOL_NAME_ZH = {
     "rule_sample_list": "查看规则样本", "rule_sample_add": "存一份规则样本", "rule_sample_delete": "删除规则样本",
     # 2026-11-15：填设备参数（`bll/ai/plant_tools.py`）
     "plant_params": "查设备参数", "plant_answer": "记设备参数", "plant_backtest": "拿完单回测设备参数",
+    # 2026-11-22：知识库引导（`bll/ai/kb_guide_tools.py`）
+    "kb_guide_status": "看知识库还缺什么", "kb_guide_put": "放进知识库", "kb_guide_mark": "记知识库引导的进度",
 }
 
 

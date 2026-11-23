@@ -690,6 +690,27 @@ export async function startRuleOptimize(v: { human: OptimizeEntry[]; inputs: Opt
   return send(got.text)
 }
 
+// ---------------------------------------------------------------- 知识库引导（2026-11-22）
+
+/** 「知识库引导」（知识库页的「引导录入」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_guide`）：服务端开一个
+ *  「知识库引导」模式的新对话、交回替人发的头一句，这里打开那个对话、发出那一句。回空串 = 发出去了，否则是为什么没开始。 */
+export async function startKbGuide(): Promise<string> {
+  chat.panelOpen = true
+  if (chat.busy) return refuse(zh.result.busyNotSent)
+  if (chat.items.some((i) => i.kind === 'card' && i.state === 'waiting')) return refuse(zh.result.waitingNotSent)
+  if (chat.input.trim()) return refuse(zh.result.halfTyped)
+  let got: { id: number; text: string }
+  try {
+    got = await api('chat/kb-guide', { method: 'POST' })
+  } catch (err) {
+    return refuse(errorText(err))
+  }
+  await loadSessions()
+  await openSession(got.id, { force: true })
+  if (chat.current !== got.id) return chat.hint
+  return send(got.text)
+}
+
 /** PDF 选页改了：还没「让 AI 读」的只记在卡片上；读过的那一份名单里跟着改，下一句起照新选的读 */
 export async function setDropPages(drop: DropFile, pages: number[]): Promise<void> {
   drop.pages = pages

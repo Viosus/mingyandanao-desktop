@@ -48,6 +48,8 @@ export interface Shell {
   folded: Record<string, string>
   quick_actions: { key: string; title: string; icon: string; page: string }[]
   knowledge_segments: { key: string; label: string }[]
+  /** 知识库页头「引导录入」那颗键的名字（2026-11-22）；这个人用不了知识库引导时是空串、不摆 */
+  kb_guide?: string
   progress: ProgressTemplates
   /** 首页会话框「收入文件夹」（2026-11-05）：键名与菜单那两项；这个账号不能新建时 `new` 空着、不摆 */
   into_folder?: { name: string; existing: string; new: string; nothing: string }

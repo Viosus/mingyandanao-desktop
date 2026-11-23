@@ -27,7 +27,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
-import { askAi } from '../chat/chatState'
+import { askAi, startKbGuide } from '../chat/chatState'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import FilePreview from '../components/FilePreview.vue'
@@ -59,6 +59,9 @@ type PagesMenuNames = { back_to_shipped: string; hide_with_shipped: string; sect
 
 const route = useRoute()
 const segments = computed(() => session.shell?.knowledge_segments ?? [])
+// 页头最右边「引导录入」（2026-11-22，同电脑版 knowledge_header）：在明言AI 里开一个「知识库引导」对话，一类一类问该放什么；
+// 名字由服务端给，用不了的人是空串、不摆
+const guideName = computed(() => session.shell?.kb_guide ?? '')
 const current = ref('normalize')
 const result = ref('')
 const bad = ref(false)
@@ -968,6 +971,7 @@ onBeforeUnmount(() => tidyJob?.close())
         <button v-for="s in segments" :key="s.key" type="button" role="tab" class="segment"
                 :class="{ on: s.key === current }" :aria-selected="s.key === current" @click="pick(s.key)">{{ s.label }}</button>
       </div>
+      <a-button v-if="guideName" class="guide" data-tour="guide" @click="startKbGuide()">{{ guideName }}</a-button>
     </header>
 
     <template v-if="current === 'normalize'">
@@ -1101,6 +1105,10 @@ onBeforeUnmount(() => tidyJob?.close())
   margin: 0;
   font-size: 1.375rem;
   font-weight: 600;
+}
+
+.guide {
+  margin-left: auto;
 }
 
 .segments {

@@ -35,18 +35,26 @@ EXAMPLE_QUESTIONS = (
 
 #: 明言AI 的常用工具栏（2026-11-01，用户「平常收起为一个图标，点击可以展开」）：(键, 名字, 图标)。
 #: 电脑版 `ui/widgets/chat_tools_bar` 与网页版 `/api/chat/meta` 同一份；以后新工具往这里加
-CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"),)
+#: 2026-11-22 加「知识库引导」：开一个「知识库引导」模式的新对话，明言AI 一类一类问该放什么（`bll/ai/work_modes.KB_GUIDE`）
+CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"), ("kb_guide", "知识库引导", "book"))
 
 
 def chat_tools() -> list[tuple[str, str, str]]:
-    """这个人此刻能用的那几样：看不到 AI 规则的人（2026-11-01 权限管理）「优化转换规则」不摆。判不出来照旧摆着。"""
+    """这个人此刻能用的那几样：看不到 AI 规则的人（2026-11-01 权限管理）「优化转换规则」不摆；看不到公司知识库、
+    岗位用不了知识库的人「知识库引导」不摆（`work_modes.kb_guide_allowed`）。判不出来照旧摆着。"""
     try:
         from bll.auth import limits
 
         rules_ok = limits.can_view_rules()
     except Exception:  # noqa: BLE001 - 判不出来就照旧摆
         rules_ok = True
-    return [t for t in CHAT_TOOLS if t[0] != "rule_optimize" or rules_ok]
+    try:
+        from bll.ai import work_modes
+
+        guide_ok = work_modes.kb_guide_allowed()
+    except Exception:  # noqa: BLE001
+        guide_ok = True
+    return [t for t in CHAT_TOOLS if (t[0] != "rule_optimize" or rules_ok) and (t[0] != "kb_guide" or guide_ok)]
 
 
 def session_label(title: str, mode: str, names: dict | None = None) -> str:

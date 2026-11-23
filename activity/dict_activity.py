@@ -106,6 +106,10 @@ class DictActivity(PageDragFeedback, PageActivity):
     #: 测试时置 False：确认框只建不 exec、按「取消」算——离屏跑模态会卡住，而没人点确认就不该删
     _exec_dialogs = True
 
+    #: 壳层 → 页面（2026-11-22「引导录入」）：在明言AI 里开一个「知识库引导」对话，返回空串 = 开始了，否则是为什么没开始。
+    #: 单独建这一页的用例里没有壳层，是 None——那时退回把头一句填进对话框（不替人发）
+    guide_starter = None
+
     def _build(self) -> None:
         #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
         self._db_why = ""
@@ -116,7 +120,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         # 超过工作区下限 600——AI 栏五五分一开，这一页就把对话栏往右挤（2026-09-24 P5 量出来的）
         layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
-        self._header = KnowledgeHeader("normalize", self._on_pick_segment)
+        self._header = KnowledgeHeader("normalize", self._on_pick_segment, on_guide=self.start_guide)
         layout.addWidget(self._header)
 
         self._tabs = QTabWidget()
@@ -215,6 +219,7 @@ class DictActivity(PageDragFeedback, PageActivity):
 
         hidden = self._hidden_segments()
         self._header.set_hidden(hidden)
+        self._header.set_guide_shown(self._guide_allowed())
         shown = self._tab_key(self._tabs.currentIndex())
         if shown in hidden:
             first = next((k for k, _zh in KNOWLEDGE_SEGMENTS if k not in hidden), "memory")
@@ -230,6 +235,33 @@ class DictActivity(PageDragFeedback, PageActivity):
     def on_identity_changed(self) -> None:
         """换了账号 / 刷了令牌：看得见哪几段可能变了（只摆，不读库——下次进门再读）。"""
         self._sync_views()
+
+    # ---- 「引导录入」（2026-11-22）：明言AI 一类一类问该往知识库里放什么 ----
+
+    @staticmethod
+    def _guide_allowed() -> bool:
+        """「引导录入」摆不摆：用得了知识库引导（`work_modes.kb_guide_allowed`），岗位也用得了明言AI。判不出来照旧摆着。"""
+        try:
+            from bll.ai import work_modes
+            from bll.auth import features
+
+            return work_modes.kb_guide_allowed() and features.allowed("chat")
+        except Exception:  # noqa: BLE001
+            return True
+
+    def start_guide(self) -> str:
+        """点了「引导录入」：请壳层在明言AI 里开一个「知识库引导」对话。返回空串 = 开始了；否则是为什么没开始
+        （壳层同时写在底栏上）。没有壳层时把头一句填进对话框、不替人发。"""
+        from bll.ai import work_modes
+
+        why = work_modes.kb_guide_refusal()
+        if why:
+            return why
+        starter = self.guide_starter
+        if callable(starter):
+            return str(starter() or "")
+        self.ask_ai.emit(work_modes.KB_GUIDE_OPENING)
+        return ""
 
     def _refresh_tab(self, key: str) -> None:
         """读一个页签的数据。进门、切页签、`apply_params` 都走这里，一次进门只读一遍。看不见的那一段不读。"""

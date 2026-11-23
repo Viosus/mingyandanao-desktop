@@ -3,8 +3,9 @@
 
 一个工作模式 = 一个对话怎么干活：叫什么、给模型的几句指令、一开始就开着哪几组工具、要不要全程用强模型。
 
-- **随程序发的四个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
-  维护模式（maintenance，要维护口令）。填设备参数的指令写在「## 工作模式：plant」那一节（读不到用 `PLANT_FALLBACK`）。
+- **随程序发的五个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
+  知识库引导（kb_guide，2026-11-22）、维护模式（maintenance，要维护口令）。填设备参数的指令写在「## 工作模式：plant」
+  那一节（读不到用 `PLANT_FALLBACK`），知识库引导的写在「## 工作模式：kb_guide」（读不到用 `KB_GUIDE_FALLBACK`）。
   总结规则的指令写在 `config/prompt_chat.md` 的「## 工作模式：rule_learn」那一节（`chat_service.split_prompt` 把它
   拆出来，只在这个模式下发给模型）；那一节读不到（数据盘上的覆盖文件是老的）时用 `RULE_LEARN_FALLBACK`。
   维护模式那一句照旧在 `chat_service.build_system_prompt_ex` 里（口令、按全册挑规则那两件也照旧）。
@@ -43,6 +44,8 @@ NORMAL = "normal"
 RULE_LEARN = "rule_learn"
 #: 2026-11-15「填设备参数」：明言AI 照设备参数表一项一项问，答案记进公司知识（`bll/ai/plant_tools.py`）
 PLANT = "plant"
+#: 2026-11-22「知识库引导」：明言AI 照资料类目清单一类一类问厂里有没有、把文件放进对的地方（`bll/ai/kb_guide_tools.py`）
+KB_GUIDE = "kb_guide"
 MAINTENANCE = "maintenance"
 #: 人建的模式在 chat_sessions.mode 里的写法：custom:<form_drafts 的编号>
 CUSTOM_PREFIX = "custom:"
@@ -69,6 +72,16 @@ PLANT_FALLBACK = ("本对话是「填设备参数」：照设备参数表（plan
 #: 「填设备参数」一开始就开着的组
 PLANT_GROUPS = ("plant",)
 
+#: 「知识库引导」的指令，提示词文件里「## 工作模式：kb_guide」那一节读不到时用
+KB_GUIDE_FALLBACK = ("本对话是「知识库引导」：照资料类目清单（kb_guide_status）一类一类问厂里有没有这类资料，"
+                     "有文件的请他拖进对话、用 kb_guide_put 放进那一类，没有成文的问几句、整理成一页记下，"
+                     "厂里没有或以后再说的用 kb_guide_mark 记。先问第一批，一次只问一两类；不放知识库的东西照清单说该放哪儿。")
+#: 「知识库引导」一开始就开着的组
+KB_GUIDE_GROUPS = ("kb_guide",)
+#: 「知识库引导」新开的对话叫什么、替人发的头一句（知识库页「引导录入」、常用工具栏「知识库引导」用；电脑版与网页版同一份）
+KB_GUIDE_TITLE = "知识库引导"
+KB_GUIDE_OPENING = "带我把知识库建起来：先看看现在有了什么、还缺什么，再一类一类问我。"
+
 
 @dataclass(frozen=True)
 class WorkMode:
@@ -89,12 +102,13 @@ class WorkMode:
 
 
 def builtins() -> list[WorkMode]:
-    """随程序发的三个，按菜单里的先后。"""
+    """随程序发的五个，按菜单里的先后。"""
     from bll.ai.tools import MAINTENANCE_GROUPS
 
     return [WorkMode(NORMAL, "普通对话"),
             WorkMode(RULE_LEARN, "总结规则", groups=RULE_LEARN_GROUPS, strong=True),
             WorkMode(PLANT, "填设备参数", groups=PLANT_GROUPS, strong=True),
+            WorkMode(KB_GUIDE, KB_GUIDE_TITLE, groups=KB_GUIDE_GROUPS, strong=True),
             WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
 
 
@@ -157,7 +171,7 @@ def can_change(mode: WorkMode, me: str | None = None) -> bool:
 def normalize_key(key) -> str:
     """认得的模式写法原样回去，认不得的一律当普通对话。"""
     text = str(key or "").strip()
-    if text in (NORMAL, RULE_LEARN, PLANT, MAINTENANCE):
+    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, MAINTENANCE):
         return text
     if re.fullmatch(r"custom:\d+", text):
         return text
@@ -247,11 +261,38 @@ def _shown_builtins() -> list[WorkMode]:
     except Exception:  # noqa: BLE001 - 判不出来就当看得见
         rules_ok = True
     try:
-        # 「填设备参数」的答案记进公司知识：看不到公司知识库、岗位用不了知识库的人不摆（2026-11-15）
+        # 「填设备参数」的答案记进公司知识、「知识库引导」往知识库里放资料：看不到公司知识库、岗位用不了知识库的人
+        # 不摆（2026-11-15、2026-11-22；判据同 `kb_guide_allowed`）
         kb_ok = not limits.has("kb.hidden") and features.allowed("kb")
     except Exception:  # noqa: BLE001
         kb_ok = True
-    return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key != PLANT)]
+    return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key not in (PLANT, KB_GUIDE))]
+
+
+def kb_guide_allowed() -> bool:
+    """这个人能不能用「知识库引导」（知识库页的「引导录入」、常用工具栏那一样、模式切换里那一项同一个判据）：
+    看得到公司知识库、岗位用得了知识库那一页。判不出来照旧摆着。"""
+    return any(m.key == KB_GUIDE for m in _shown_builtins())
+
+
+def kb_guide_refusal() -> str:
+    """用不了「知识库引导」时那一句（结果，不指路）；能用回空串。"""
+    if kb_guide_allowed():
+        return ""
+    from bll.auth import features, limits
+
+    try:
+        if limits.has("kb.hidden"):
+            return limits.VIEW_HIDDEN_SAID[limits.KB_HIDDEN] + "。"
+    except Exception:  # noqa: BLE001
+        pass
+    return features.hidden_said("kb") + "。"
+
+
+def kb_guide_session_title() -> str:
+    """「知识库引导」新开的那个对话叫什么：当天的日期（列表里前面本来就摆着模式的名字，「知识库引导 · 11月22日」）。"""
+    now = clock.now()
+    return f"{now.month}月{now.day}日"
 
 
 def available(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
@@ -292,6 +333,8 @@ def prompt_block(mode: WorkMode, guides: dict | None = None) -> str:
         text = str((guides or {}).get(RULE_LEARN) or "").strip() or RULE_LEARN_FALLBACK
     elif mode.key == PLANT:
         text = str((guides or {}).get(PLANT) or "").strip() or PLANT_FALLBACK
+    elif mode.key == KB_GUIDE:
+        text = str((guides or {}).get(KB_GUIDE) or "").strip() or KB_GUIDE_FALLBACK
     head = f"【本对话的工作模式：{mode.name}】"
     return f"{head}\n{text}" if text else head
 

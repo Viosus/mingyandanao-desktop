@@ -498,8 +498,10 @@ def _known(conn, owner: str, sha: str, name: str):
 
 
 def _same_text(conn, out: Outcome, match, path: str, *, sha: str, ref: str, full: "Full", owner: str,
-               updated_by: str, conf: dict, llm_cfg, chat_fn, stop, folder_id) -> Outcome:
-    """认法 ④（同 slug 的参考资料页、没原件、全文逐字相同）：补上原件；它还没有要点的照补一页要点。"""
+               updated_by: str, conf: dict, llm_cfg, chat_fn, stop, folder_id, digest: bool = True,
+               customer: str = "") -> Outcome:
+    """认法 ④（同 slug 的参考资料页、没原件、全文逐字相同）：补上原件；它还没有要点的照补一页要点
+    （`digest=False`——知识库引导里「只存全文」的那几类——不补）。"""
     from bll.knowledge import classify, originals
 
     page = match.page
@@ -508,7 +510,7 @@ def _same_text(conn, out: Outcome, match, path: str, *, sha: str, ref: str, full
     if healed:
         parts.append("补上了原件")
     summary = None
-    if not (is_industry(page) or is_internal_standard(page)):
+    if digest and not (is_industry(page) or is_internal_standard(page)):
         have, why = store.find_by_slug(conn, owner, slugify(f"{page.title}-要点"))
         _settle(conn)
         if not why and have is None and not stop():
@@ -520,7 +522,8 @@ def _same_text(conn, out: Outcome, match, path: str, *, sha: str, ref: str, full
                 status = "pending" if full.by_model else "confirmed"
                 summary = Page(slug=slugify(f"{page.title}-要点"), title=f"{page.title}（要点）", body=got.body,
                                kind=SUMMARY_KIND, feature="any", layout="any", stage="global", priority=2,
-                               owner=owner, status=status, source_ref=ref, file_id=fid)
+                               owner=owner, status=status, source_ref=ref, file_id=fid,
+                               customer=str(customer or "").strip())
                 ok, _said = store.add_page(conn, summary, updated_by=updated_by)
                 if not ok:
                     summary = None
@@ -578,12 +581,17 @@ def _import_archive(conn, path: str, name: str, **kw) -> Outcome:
 
 def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf: dict | None = None,
                 llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None,
-                industry: bool | None = None, folder_id: int | None = None, heal: bool = True) -> Outcome:
+                industry: bool | None = None, folder_id: int | None = None, heal: bool = True,
+                internal: bool | None = None, digest: bool = True, customer: str = "") -> Outcome:
     """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页 → 登记原件、放进文件夹（文件头口径 ①～⑥）。永不抛。
     `industry`：True = 拖进「行业通识」页签的，一律存成行业通识、不写要点；None = 认出是标准的才算（见文件头）。
     `folder_id`（2026-11-08）：新存的页放进这个文件夹（树上选中的那一格；不给 = 未分类；和页不在一棵树上的也是未分类）。
     `heal`（2026-11-08）：认上了已有的页（`originals.match_existing` 那四条）就补上它缺的原件 / 要点；AI 那条路传 False——
-    认上了只报「已有「T」（编号 N）」、一个字不写（补原件、补要点是改已有的，留给人再拖一次或在编辑小窗里补）。"""
+    认上了只报「已有「T」（编号 N）」、一个字不写（补原件、补要点是改已有的，留给人再拖一次或在编辑小窗里补）。
+    下面三格是知识库引导（2026-11-22，`bll/knowledge/guide.py`）按资料的类目给的，不给 = 原来的行为：
+    `internal`：True = 这一类就是厂里的内控标准，不看标题一律存成内控标准（不写要点）；None = 标题像才算。
+    `digest`：False = 只存全文那一页、不写要点（作业指导书、检测报告这类问到才查的——要点按「应带」整页带进每一次提示词，
+    一次只带约 3000 字，放多了互相挤）。`customer`：这一份是某一家客户的，两页都记上这家——要点只在提到这家时才带。"""
     from bll.knowledge import classify, originals
 
     name = item.name or Path(item.path).name or "文件"
@@ -605,7 +613,8 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         # 压缩包（2026-11-18）：拆开，里面每一份各导一份，结果并成这一条（取件只取这一次）
         return _import_archive(conn, path, name, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
                                chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry, folder_id=folder_id,
-                               heal=heal)
+                               heal=heal, internal=internal, digest=digest, customer=customer)
+    customer = str(customer or "").strip()
     try:
         sha = originals.content_sha(path)          # 整份内容只算一遍：指纹是它的前 12 位
     except OSError as exc:
@@ -664,7 +673,8 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
             if not heal:
                 return _known_said(out, same, heal=False)
             return _same_text(conn, out, same, path, sha=sha, ref=ref, full=full, owner=owner, updated_by=updated_by,
-                              conf=conf, llm_cfg=llm_cfg, chat_fn=chat_fn, stop=stop, folder_id=folder_id)
+                              conf=conf, llm_cfg=llm_cfg, chat_fn=chat_fn, stop=stop, folder_id=folder_id,
+                              digest=digest, customer=customer)
     # 全文那一页早就在、存的是公司知识：这一回不另存一份行业通识（要放过去，在列表上右键挪）
     as_industry = have_full is None and (bool(industry) or (industry is None and full.industry))
     if as_industry:
@@ -676,9 +686,10 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
             return out
     # 标题像厂里的内控标准（2026-11-08，`model.looks_like_internal`）：存成内控标准、公司共享、**不写要点**——它只给收件箱
     # 比客户加工要求、给对话按问题检索；写一页「应带」的要点会把检验指标整页带进每一次转合同的提示词
-    as_internal = (have_full is None and not as_industry and not industry and looks_like_internal(full.title))
+    as_internal = (have_full is None and not as_industry and not industry
+                   and (bool(internal) or (internal is None and looks_like_internal(full.title))))
     digest_got = None
-    if have_summary is None and not as_industry and not as_internal:
+    if digest and have_summary is None and not as_industry and not as_internal:
         digest_got = summarize(full.body, title=full.title, name=name, conf=conf, llm_cfg=llm_cfg,
                                chat_fn=chat_fn, should_stop=stop)
         if digest_got.stopped or stop():
@@ -689,7 +700,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     if have_full is None:
         page = Page(slug=slugify(full.title), title=full.title, body=full.body, kind=REFERENCE_KIND,
                     feature="any", layout="any", stage="global", doc_kind=REFERENCE_DOC_KIND, priority=2,
-                    owner=owner, status=status, source_ref=ref, file_id=item.file_id)
+                    owner=owner, status=status, source_ref=ref, file_id=item.file_id, customer=customer)
         if as_industry:
             tag_industry(page)
         elif as_internal:
@@ -703,7 +714,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     if digest_got is not None and digest_got.ok:
         page = Page(slug=slugify(f"{full.title}-要点"), title=f"{full.title}（要点）", body=digest_got.body,
                     kind=SUMMARY_KIND, feature="any", layout="any", stage="global", priority=2,
-                    owner=owner, status=status, source_ref=ref, file_id=item.file_id)
+                    owner=owner, status=status, source_ref=ref, file_id=item.file_id, customer=customer)
         ok, said = store.add_page(conn, page, updated_by=updated_by)
         if ok:
             saved.insert(0, ("要点", page))
@@ -755,7 +766,8 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
 def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = "", viewer: str | None = None,
                progress=None, should_stop=None, llm_cfg: dict | None = None, chat_fn=None,
                cfg: dict | None = None, industry: bool | None = None, folder_id: int | None = None,
-               heal: bool = True) -> list[Outcome]:
+               heal: bool = True, internal: bool | None = None, digest: bool = True,
+               customer: str = "") -> list[Outcome]:
     """一批文件挨个导。`progress(第几份, 共几份, 文件名)` 在开始导每一份之前调。停下来（口径 ④）或库那边出错
     （口径 ⑥）就不再往后，剩下几份说一句。存进了页就把本机快照刷成库里现在的样子（转格式与核对只读快照）；
     `viewer` 是快照按谁取（他自己的个人页也在快照里），不给 = 现在登录的人。`folder_id` / `heal` 原样交给每一份
@@ -770,7 +782,7 @@ def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = ""
             progress(i, len(items), item.name)
         got = import_item(conn, item, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
                           chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry, folder_id=folder_id,
-                          heal=heal)
+                          heal=heal, internal=internal, digest=digest, customer=customer)
         outs.append(got)
         if got.stopped or got.db_failed:
             break

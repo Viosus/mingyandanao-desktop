@@ -1996,6 +1996,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 btn.setVisible(limits.can_view_rules())
             except Exception:  # noqa: BLE001 - 判不出来就照旧摆着
                 btn.setVisible(True)
+        # 「知识库引导」（2026-11-22）：看不到公司知识库、岗位用不了知识库的人不摆（`work_modes.kb_guide_allowed`）
+        guide = self._tools_bar.button("kb_guide") if getattr(self, "_tools_bar", None) is not None else None
+        if guide is not None:
+            try:
+                from bll.ai import work_modes
+
+                guide.setVisible(work_modes.kb_guide_allowed())
+            except Exception:  # noqa: BLE001
+                guide.setVisible(True)
 
     def use_tool(self, key: str) -> str:
         """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
@@ -2003,6 +2012,40 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._tools_btn.setChecked(False)
         if key == "rule_optimize":
             return self._open_rule_optimize()
+        if key == "kb_guide":
+            return self.start_kb_guide()
+        return ""
+
+    def start_kb_guide(self) -> str:
+        """「知识库引导」（2026-11-22；常用工具栏那一样、知识库页的「引导录入」）：开一个「知识库引导」模式的新对话，
+        替人发出头一句（`work_modes.KB_GUIDE_OPENING`）——明言AI 先看知识库现在有什么、还缺什么，再一类一类问。
+        返回空串 = 发出去了，否则是为什么没开始（同时写在底下那行提示里）。"""
+        from bll.ai import work_modes
+
+        why = work_modes.kb_guide_refusal()
+        if why:
+            return self._refuse(why)
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没开始引导。")
+        why = self._busy_refusal("没开始引导")
+        if why:
+            return why
+        if self._input.toPlainText().strip():
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，没开始引导。")
+        try:
+            sid = self._service.create_session(mode=work_modes.KB_GUIDE)
+            self._service.rename_session(sid, work_modes.kb_guide_session_title())
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，没开始引导：{errtext.said(exc)}")
+        self._session_titled = True
+        self._reload_sessions(select_id=sid)
+        if self._session_id != sid:
+            return self._refuse("新对话没打开，没开始引导。")
+        self._input.setPlainText(work_modes.KB_GUIDE_OPENING)
+        self._send()
         return ""
 
     def _rule_optimize_dialog(self):

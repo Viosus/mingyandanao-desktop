@@ -122,10 +122,10 @@ def test_the_menu_lists_the_modes_with_the_current_one_checked(page, monkeypatch
     monkeypatch.setattr(db, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
     items = _shown(page)
     assert calls == [], "弹「模式切换」之前不许连库"
-    assert items[:4] == [("普通对话", True, True), ("总结规则", False, True), ("填设备参数", False, True),
-                         ("维护模式", False, True)]
-    assert items[4] == "—" and items[5] == ("创建工作模式…", False, True)
-    assert len(items) == 6, "没有人建的模式时没有改 / 删那两个子菜单"
+    assert items[:5] == [("普通对话", True, True), ("总结规则", False, True), ("填设备参数", False, True),
+                         ("知识库引导", False, True), ("维护模式", False, True)]
+    assert items[5] == "—" and items[6] == ("创建工作模式…", False, True)
+    assert len(items) == 7, "没有人建的模式时没有改 / 删那两个子菜单"
 
 
 def test_switching_records_the_mode_and_shows_it(page) -> None:

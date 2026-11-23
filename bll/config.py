@@ -372,6 +372,12 @@ def load_knowledge_config() -> dict:
     return _load_yaml("knowledge")
 
 
+def load_knowledge_guide_config() -> dict:
+    """知识库引导的资料类目清单（knowledge_guide.yaml，2026-11-22）。只读；数据盘上没有这一份时读到的就是随程序发的模板。
+    「模板垫底、数据盘那一份按 key 盖上去」的读法在 `bll/knowledge/guide.catalog`。"""
+    return _load_yaml("knowledge_guide")
+
+
 def update_dwg_config(**patch) -> dict:
     """读—改—写 dwg.yaml（落 `<data_root>/config/dwg.yaml`）。浅合并，同 update_ui_config 的顶层键。
 

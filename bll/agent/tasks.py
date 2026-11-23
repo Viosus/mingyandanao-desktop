@@ -50,7 +50,7 @@ SAID_MAX = 160
 GOAL_MAX = 400
 
 #: 哪几种工作模式要记任务（`bll/ai/work_modes` 的 key）
-TASKED_MODES = ("rule_learn", "plant")
+TASKED_MODES = ("rule_learn", "plant", "kb_guide")
 
 #: 预设的步骤：工作模式 → ((键, 名字, 调了哪几个工具算做了), …)。tools 空 = 模型自己动脑子那一步（起草），
 #: 后面有一步做了它就算做了（起草完才试得了转）
@@ -73,6 +73,16 @@ PLANS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
          ("plant_answer",)),
         ("confirm", "把记下的数念一遍请用户确认（plant_params only_missing=false；只念一遍，他说对就接着回测）", ()),
         ("backtest", "plant_backtest 拿做完的单子回测，判成外协、要确认的逐条问是填错了还是本来就外协", ("plant_backtest",)),
+    ),
+    # 2026-11-22「知识库引导」：哪一类有了、哪一类厂里说没有，记在知识库与引导自己那一行里（公司共享），
+    # 任务只记这个对话走到了哪一步（今天放几类、明天接着放）
+    "kb_guide": (
+        ("status", "kb_guide_status 看哪几类已经有了、哪几类还没有", ("kb_guide_status",)),
+        ("first", "先问第一批：一次问一两类，有文件的请他拖进对话、kb_guide_put 放进那一类；没有成文的问几句记成一页；"
+                  "厂里没有或以后再说的 kb_guide_mark 记",
+         ("kb_guide_put", "kb_guide_mark")),
+        ("second", "第一批问完再问第二批（他说先到这儿就停）", ()),
+        ("wrap", "kb_guide_status 再看一遍，把这次放了什么、还缺什么念给他", ()),
     ),
 }
 

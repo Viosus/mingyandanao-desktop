@@ -39,6 +39,7 @@ from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
 from bll.ai import file_tools as _file_tools
 from bll.ai import inbox_tools as _inbox_tools
+from bll.ai import kb_guide_tools as _kb_guide_tools
 from bll.ai import kb_tools as _kb_tools
 from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
@@ -2273,6 +2274,51 @@ for _spec in (
     TOOLS[_spec.name] = _spec
 
 
+# ---------------------------------------------------------------- 知识库引导（2026-11-22，`bll/ai/kb_guide_tools.py`）
+# 用户「很多用户根本不知道要放什么文件和内容进什么库。需要有一个让明言助手对他们进行输入引导的流程」→ 联网调研
+# （`docs/知识库引导调研/`）→ 资料类目清单在 `config/knowledge_guide.example.yaml`，「现在有了哪几类」由程序认（铁律 1）
+
+for _spec in (
+    ToolSpec("kb_guide_status",
+             "看知识库引导的资料类目清单（只读）：一家厂该往知识库里放哪几类资料，每一类现在有没有（已有哪几份 / 还没有 / "
+             "厂里说没有 / 以后再说）、是什么、厂里通常叫它什么、放哪儿、放进去有什么用、怎么问、没有成文的怎么办；"
+             "外加哪几样东西不放知识库、该放哪儿。用户问知识库该放什么、某份文件该放哪儿、知识库还缺什么时先调它，别凭记忆编类目",
+             _p({"batch": {"type": "string", "description": "1 = 第一批（多数单子都用得上的）/ 2 = 第二批 / 不填 = 全部"},
+                 "only_missing": {"type": "boolean", "description": "缺省 true：细列接下来该问的几类、后面还没有的只列名字；false = 每一类都列出来（只列名字与现在的样子）"},
+                 "category": {"type": "string", "description": "只细看一类（key 或名字）：是什么、有什么用、怎么问，连它已有的那几份一起列出来"}}),
+             _kb_guide_tools.kb_guide_status, True),
+    ToolSpec("kb_guide_put",
+             "把资料放进知识库引导的一类（category 照 kb_guide_status 交回的 key 抄）。两种用法："
+             "① 放文件：file_ids 不传 = 用户最近放进对话的那几份；程序照这一类定存成公司知识 / 行业通识 / 内控标准、"
+             "写不写要点、放进哪个文件夹，已经导过的同一份只报「已有」。② 记口述的：用户说、你整理成 title + body"
+             "（只写他说过的，数照他的原话），记成这一类的一页待确认的知识（待确认的页确认之前不会被带上）；"
+             "他有「审核确认」权限的带 confirm_now=true（弹确认卡，卡上摆着标题与正文，点了当场生效）。这份资料是某一家客户的（技术协议、验收标准、固定要求）就填 customer。"
+             "这一类不存知识库时（AI 规矩、归一词典、设备参数、价目表、订单文件夹……）它只回该放哪儿、什么都不写",
+             _p({"category": {"type": "string", "description": "哪一类（kb_guide_status 交回的 key）"},
+                 "file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "库里的文件编号；不传 = 用户最近放进对话的那几份"},
+                 "customer": {"type": "string", "description": "这份资料是哪家客户的（客户名）；不是某一家的不填"},
+                 "title": {"type": "string", "description": "口述的内容记成一页时的标题"},
+                 "body": {"type": "string", "description": "口述的内容整理成的正文（只写用户说过的）"},
+                 "terms": {"type": "array", "items": {"type": "string"},
+                           "description": "命中词：填了，这一页只在对话或单据里出现这些词时才带上（不填 = 照这一类的缺省）"},
+                 "confirm_now": {"type": "boolean",
+                                 "description": "口述的那一页当场生效（要「审核确认」权限，会弹确认卡）；缺省 false = 待确认"}},
+                ["category"]),
+             _kb_guide_tools.kb_guide_put, False, needs_ctx=True,
+             preview=_kb_guide_tools.preview_kb_guide_put, asks=_kb_guide_tools.kb_guide_put_asks),
+    ToolSpec("kb_guide_mark",
+             "记厂里对知识库引导里一类资料的回答：none = 厂里没有这类资料 / later = 以后再说 / clear = 清掉记号。"
+             "记了之后 kb_guide_status 不再把它算成「还没有」，下次也不再问。只记引导的进度，直接执行，不弹确认卡",
+             _p({"category": {"type": "string", "description": "哪一类（kb_guide_status 交回的 key）"},
+                 "status": {"type": "string", "description": "none 厂里没有这类资料 / later 以后再说 / clear 清掉记号"},
+                 "note": {"type": "string", "description": "用户补的一句（比如「在老厂长电脑里，下周拿」），可空"}},
+                ["category", "status"]),
+             _kb_guide_tools.kb_guide_mark, False, asks=False),
+):
+    TOOLS[_spec.name] = _spec
+
+
 # ---------------------------------------------------------------- 工具按需分组（2026-10-06）
 #
 # 由来：用户「对话工具按需分组是要做的」「现在比较重要的是做一个固定开销的瘦身」，并拍板
@@ -2359,6 +2405,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
               "看设备参数表哪几格还没填、把厂里的回答记进公司知识（AI收件箱工艺审核按它判能不能做、要不要外协）、"
               "拿做完的单子回测参数填得对不对",
               ("plant_params", "plant_answer", "plant_backtest")),
+    # 2026-11-22：明言AI 引导往知识库里放资料（`bll/ai/kb_guide_tools.py`；「知识库引导」工作模式一开始就开着这一组）
+    "kb_guide": ("知识库引导",
+                 "看一家厂该往知识库里放哪几类资料、每一类现在有没有、放哪儿、有什么用，把文件或口述的内容放进对应的那一类、"
+                 "记下厂里没有哪一类；用户问知识库该放什么、这份文件该放哪儿、知识库还缺什么时打开",
+                 ("kb_guide_status", "kb_guide_put", "kb_guide_mark")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）
@@ -2458,7 +2509,9 @@ TOOL_VIEW: dict[str, str] = {
                                 "kb_folder_list", "kb_folder_create", "kb_folder_edit", "kb_page_classify",
                                 "kb_file_import",
                                 # 2026-11-15 填设备参数：读知识库里写的设备参数、往公司知识那一页里记回答
-                                "plant_params", "plant_answer")},
+                                "plant_params", "plant_answer",
+                                # 2026-11-22 知识库引导：列知识库里已有哪几类资料、往里放文件与口述的内容
+                                "kb_guide_status", "kb_guide_put", "kb_guide_mark")},
     **{n: "rules.hidden" for n in ("skill_propose", "skill_check", "skill_list", "skill_get", "skill_confirm",
                                    "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
                                    "inbox_rule_draft", "inbox_rule_save", "normalize_list", "normalize_add",

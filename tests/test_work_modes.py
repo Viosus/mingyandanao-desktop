@@ -58,16 +58,18 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
     from bll.ai.tools import MAINTENANCE_GROUPS, TOOL_GROUPS
 
     keys = [m.key for m in work_modes.builtins()]
-    # 2026-11-15 多一个「填设备参数」，排在维护模式前面
-    assert keys == ["normal", "rule_learn", "plant", "maintenance"]
+    # 2026-11-15 多一个「填设备参数」、2026-11-22 多一个「知识库引导」，都排在维护模式前面
+    assert keys == ["normal", "rule_learn", "plant", "kb_guide", "maintenance"]
     names = [m.name for m in work_modes.builtins()]
-    assert names == ["普通对话", "总结规则", "填设备参数", "维护模式"]
+    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "维护模式"]
+    guide = work_modes.builtins()[3]
+    assert guide.groups == ("kb_guide",) and guide.strong and "kb_guide" in TOOL_GROUPS
     plant = work_modes.builtins()[2]
     assert plant.groups == ("plant",) and plant.strong and "plant" in TOOL_GROUPS
     rule = work_modes.builtins()[1]
     assert rule.groups == ("rule_learn", "knowledge", "files") and rule.strong
     assert set(rule.groups) <= set(TOOL_GROUPS)
-    assert work_modes.builtins()[3].groups == tuple(MAINTENANCE_GROUPS)
+    assert work_modes.builtins()[4].groups == tuple(MAINTENANCE_GROUPS)
     assert all(m.builtin for m in work_modes.builtins())
 
 
@@ -93,7 +95,7 @@ def test_rule_learn_instructions_come_from_their_own_prompt_section() -> None:
     # 数据盘上老的覆盖文件没有那一节：退回代码里那一句
     assert work_modes.RULE_LEARN_FALLBACK in work_modes.prompt_block(work_modes.builtins()[1], {})
     assert work_modes.prompt_block(work_modes.builtins()[0], modes) == ""
-    assert work_modes.prompt_block(work_modes.builtins()[3], modes) == ""
+    assert work_modes.prompt_block(work_modes.builtins()[4], modes) == ""
     # 「填设备参数」的指令来自它自己那一节，读不到退回代码里那一句
     assert "plant" in modes and "plant_answer" in modes["plant"] and "plant_backtest" in guides["plant"]
     plant_block = work_modes.prompt_block(work_modes.builtins()[2], modes)
@@ -238,7 +240,7 @@ def test_the_session_list_read_carries_the_modes_in_the_same_connection(tmp_path
     monkeypatch.setattr(db_mod, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
     entry = svc.sessions_with_history()
     assert len(calls) == 1
-    assert [m.key for m in entry["modes"]][:4] == ["normal", "rule_learn", "plant", "maintenance"]
+    assert [m.key for m in entry["modes"]][:5] == ["normal", "rule_learn", "plant", "kb_guide", "maintenance"]
     assert entry["modes_why"] == ""
 
 
@@ -328,5 +330,5 @@ def test_the_router_takes_the_strong_reason() -> None:
     assert pick_route("你好", rounds=1, cfg=cfg).profile == FAST
     route = pick_route("你好", rounds=1, cfg=cfg, strong="「出报价」模式")
     assert route.profile == HEAVY and route.why == "「出报价」模式"
-    assert work_modes.strong_reason(work_modes.builtins()[3]) == "", "维护模式照 heavy_in_maintenance 走"
+    assert work_modes.strong_reason(work_modes.builtins()[4]) == "", "维护模式照 heavy_in_maintenance 走"
     assert work_modes.strong_reason(work_modes.builtins()[2]) == "「填设备参数」模式"
