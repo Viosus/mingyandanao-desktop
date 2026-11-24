@@ -153,7 +153,7 @@ _NOUN = {
     "config-flow-consistency": "配置与工序", "packaging-consistency": "包装", "incoming-material": "来料",
     "drawing-ref": "图号引用", "drawing-crossref": "图纸图号", "qty-reconcile": "片数",
     "box-piece-diff": "逐片尺寸数量", "box-config-diff": "配置", "box-total-diff": "合计",
-    "box-drawing-diff": "图号", "box-head-diff": "抬头", "box-text-diff": "文字",
+    "box-drawing-diff": "图号", "box-head-diff": "抬头", "box-text-diff": "文字", "box-money-diff": "金额",
     "table-row-missing": "表格逐行", "table-value-diff": "表格逐格", "table-column-diff": "表格的列",
     "table-key-dup": "对齐的那一列", "ai-semantic": "文字的意思",
 }
@@ -209,6 +209,12 @@ _CANNOT_PHRASES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), s) f
     (r"^没有图纸参与", "没有图纸"),
     (r"规则参数「", "有规则缺参数没跑"),
     (r"附加计费行核不了", "附加计费行没核数量"),
+    # 2026-11-24 金额：看不到价的人、附加计费没写金额、一框几份带金额的单据、两边没有都写着的金额
+    (r"^看不到单价与金额", "看不到价，金额没核"),
+    (r"^附加计费「[^」]*」没写金额", "附加计费没写金额，合计没核"),
+    (r"^合同里没读出价档", "合同里没读出价档，合计没核"),
+    (r"份带金额的单据", "一个框里几份带金额的单据，金额没核"),
+    (r"两边没有都写着的金额", "两边没有都写着的金额"),
     (r"没有带玻璃编号的明细", "有一边没有逐片明细"),
     (r"还没有规则在核对这些文字", "加工要求、备注这些文字没有逐条比"),
     (r"一个图号都没有", "有一边没有图号"),

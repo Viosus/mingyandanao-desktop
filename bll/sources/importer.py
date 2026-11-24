@@ -321,7 +321,7 @@ def import_file(
             if sniff_customer_workbook(src):
                 return _import_customers(conn, src, fmt, source_id, progress=progress)
         if fmt in ("xls", "xlsx"):
-            sniffed, parsed = _sniff_xls(src, doc_kind)
+            sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True)
             if sniffed == "contract":
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
                                         order_id=order_id, progress=progress)
@@ -348,7 +348,7 @@ def import_file(
 
             if fmt == "pdf_text" and is_contract_pdf(src):
                 return _import_contract(conn, src, fmt, source_id,
-                                        contract=parse_contract_pdf(src),
+                                        contract=parse_contract_pdf(src, all_fees=True),
                                         order_id=order_id, progress=progress)
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer, progress=progress)
@@ -453,7 +453,7 @@ def _import_archive(conn, src: Path, *, order_id, customer: str, progress=None) 
 
 # ---------------------------------------------------------------- 判这是什么单据
 
-def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
+def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False) -> tuple[str, object]:
     """看**内容**判一份 xls 是合同还是料单。返回 (类型, 已解析对象)。
 
     为什么不能只看文件名（2026-08-28 踩过）：真实样例里那份加工承揽合同叫
@@ -463,6 +463,9 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
 
     现在的口径：文件名只决定**先试哪个解析器**（省一次解析），**结论一律由内容定**。
     两个都读不出实质内容就返回 ("", None)，由调用方如实说读不出，绝不硬塞。
+
+    `all_fees`（2026-11-24）：附加计费照新认法读（`bll/parsers/extra_rows`：不带「共计」的整笔运费、木箱…），
+    导入、重解析与核对框读文件这么传；判合同还是料单看的价档、供方、逐片行两种读法一样。
     """
     from bll.parsers.xls_contract import parse_contract
     from bll.parsers.xls_material import parse_material_list
@@ -474,12 +477,12 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
     for kind in order:
         try:
             if kind == "contract":
-                c = parse_contract(src)
+                c = parse_contract(src, all_fees=all_fees)
                 # 合同号 2026-10-23 起不读：认合同靠价档或「供方」那一格
                 if c.price_rows or (c.supplier or "").strip():
                     return "contract", c
             else:
-                ml = parse_material_list(src)
+                ml = parse_material_list(src, all_fees=all_fees)
                 if any(s.lines for s in ml.sheets):
                     return "material_list", ml
         except ValueError:

@@ -32,6 +32,14 @@
 
 坑：同一行的词 top 值会差几个点（「合 计」在 380、它的数字在 384），按 top 聚行必须留
 容差（这里 6 点）；四舍五入到固定格会把它们切成两行。
+
+附加计费行（2026-11-24 用户「核对功能……只算了玻璃本身的价格，没有把包装、运输、额外加工费算进去」）：
+表体里「木箱 900.00」「运费 1000.00」这种行原先一行都不读（只收末尾六个数的行），合同合计里明明含着它们，
+核对就报一条假的「合同金额不自洽」，差的正好是这几行（比对组组2 两份新华强合同实测）。现在 `all_fees=True`
+（只有导入、重解析与核对框读文件这么传）时，表头与合计之间、不是六个数的行按表头「数量 / 面积 / 单价 / 金额」
+那几列的横坐标分数（`_money_columns`，续页沿用第 1 页的），名目照 `bll/parsers/extra_rows.read_fee_row` 认：
+写着金额的进 `extra_rows`、没写金额的进 `unpriced_extras`（不落库）。右栏的加工要求不进（「如需代办运输运费另计」
+说的是钱在合计外头）。缺省读法一行不多——规则学习的逐格对照（`contract_diff`）读到的与原先一样。
 """
 
 from __future__ import annotations
@@ -43,9 +51,11 @@ from pathlib import Path
 import pdfplumber
 
 from bll import dates
+from bll.parsers.extra_rows import read_fee_row
 from bll.parsers.piece_table import PieceRow, merge_piece_rows
 from schemas.order import (
     Contract,
+    ContractExtraRow,
     ContractPriceRow,
     MaterialLine,
     MaterialList,
@@ -56,6 +66,11 @@ _PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
 _NUM_RE = re.compile(r"^-?[\d,]+(?:\.\d+)?$")
 _LINE_TOL = 6.0          # 同一行的词 top 容差（点）
 _RIGHT_FALLBACK = 0.65   # 找不到栏标时按页宽比例切栏
+#: 表头里认哪几列（附加计费行按横坐标分数用）：高度、宽度两列认出来只为了让落在它们下面的数不被算进数量
+_HEAD_COLS = (("height", "高度"), ("width", "宽度"), ("qty", "数量"), ("area", "面积"),
+              ("unit_price", "单价"), ("amount", "金额"))
+#: 一个数离最近那一列的中心超过这么多点就不算那一列的（附加计费行）
+_COL_TOL = 40.0
 
 
 def _iso_date(text: str) -> str:
@@ -122,7 +137,7 @@ def is_contract_pdf(path: str | Path) -> bool:
     return "合同号" in text and "供方" in text and "需方" in text
 
 
-def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
+def _parse_page(path: str | Path, *, all_fees: bool = False) -> tuple[Contract, list[PieceRow]]:
     """读一份合同 PDF，返回 (表头与合计已填好的 Contract, 逐片明细)。
 
     2026-09-14 改成**读完所有页**。在此之前这里写死 `pdf.pages[0]`，多页合同
@@ -135,6 +150,8 @@ def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
       会把整页明细静默跳过。
     - `config`：「产品名称：…」的分组能跨页延续，续页的行属于上一页那个配置。
     - `table_done`：「合计」一出现表体就结束了，后面几页不再当明细读。
+
+    `all_fees`：表体里的附加计费行也读（见文件头「附加计费行」），缺省不读。
     """
     contract = Contract(source_file=str(path))
     rows: list[PieceRow] = []
@@ -156,7 +173,7 @@ def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
             _read_header_fields(_group_lines(words), contract, fill_only=page_no > 1)
             page_rows, notes_top = _read_body(
                 [w for w in words if float(w["x0"]) < right_x], contract,
-                state=state, page_no=page_no)
+                state=state, page_no=page_no, all_fees=all_fees)
             rows.extend(page_rows)
             _read_requirements(
                 [w for w in words if float(w["x0"]) >= right_x], notes_top, contract)
@@ -168,9 +185,10 @@ def contract_and_rows(path: str | Path) -> tuple[Contract, list[PieceRow]]:
     return _parse_page(path)
 
 
-def parse_contract_pdf(path: str | Path) -> Contract:
-    """解析加工承揽合同 PDF 为 Contract。读不出的字段留空，绝不编数。"""
-    contract, rows = _parse_page(path)
+def parse_contract_pdf(path: str | Path, *, all_fees: bool = False) -> Contract:
+    """解析加工承揽合同 PDF 为 Contract。读不出的字段留空，绝不编数。
+    `all_fees`：表体里的附加计费行也读（文件头「附加计费行」；只有导入、重解析与核对框读文件这么传）。"""
+    contract, rows = _parse_page(path, all_fees=all_fees)
     for merged in merge_piece_rows(rows):
         contract.price_rows.append(ContractPriceRow(
             product_config=merged.product_config, size_tier="",
@@ -259,14 +277,65 @@ class _BodyState:
     config: str = ""            # 当前「产品名称：…」分组
     table_done: bool = False    # 「合计」出现过没有
     right_x: float | None = None  # 左右分栏位置（第 1 页按词定出来的，续页沿用）
+    #: 表头里那几列的横坐标中心（`_money_columns`）：附加计费行按它分数，续页沿用第 1 页的
+    money_x: dict | None = None
+
+
+def _money_columns(line: list[dict]) -> dict:
+    """表头一行里 高度 / 宽度 / 数量 / 面积 / 单价 / 金额 各列的横坐标中心。表头常印成几个词（「数」「量/片」、
+    「金」「额/元」），拿去掉空白的整行字认，认到的那几个字落在哪几个词上，这一列就是那几个词合起来的宽度。"""
+    chars: list[tuple[str, int]] = []
+    for i, w in enumerate(line):
+        chars.extend((ch, i) for ch in re.sub(r"\s+", "", str(w["text"])))
+    text = "".join(c for c, _i in chars)
+    out: dict = {}
+    for key, label in _HEAD_COLS:
+        k = text.find(label)
+        if k < 0:
+            continue
+        idx = {chars[j][1] for j in range(k, k + len(label))}
+        out[key] = (min(float(line[i]["x0"]) for i in idx)
+                    + max(float(line[i].get("x1", line[i]["x0"])) for i in idx)) / 2
+    return out
+
+
+def _fee_line(line: list[dict], cols: dict):
+    """表体里一行不是六个数的：是不是附加计费（「木箱 900.00」「运费 1000.00」「调弧共计4个 300元/个 1200.00」）。
+    数按离得最近的那一列分（离得太远、落在高度宽度下面的不算）；单价那一列下面写成字的（「300元/个」）当单价的字；
+    其余的字连起来是名目。回 `read_fee_row` 的 (档, ExtraRow) 或 None。"""
+    if not cols or not any(k in cols for k in ("amount", "unit_price")):
+        return None
+    names: list[str] = []
+    price_text = ""
+    nums: dict = {}
+    for w in line:
+        t = str(w["text"])
+        cx = (float(w["x0"]) + float(w.get("x1", w["x0"]))) / 2
+        key = min(cols, key=lambda k: abs(cols[k] - cx))
+        near = abs(cols[key] - cx) <= _COL_TOL
+        value = _to_num(t)
+        if value is not None:
+            if near and key in ("qty", "area", "unit_price", "amount") and key not in nums:
+                nums[key] = value
+            continue
+        if near and key == "unit_price" and ("元" in t or "/" in t):
+            price_text += t
+        else:
+            names.append(t)
+    name = "".join(names).strip()
+    if not name:
+        return None
+    return read_fee_row(name, price_text=price_text, amount=nums.get("amount"), qty=nums.get("qty"),
+                        area=nums.get("area"), unit_price=nums.get("unit_price"), strict=False)
 
 
 def _read_body(words: list[dict], contract: Contract, *,
                state: "_BodyState | None" = None,
-               page_no: int = 1) -> tuple[list[PieceRow], float]:
+               page_no: int = 1, all_fees: bool = False) -> tuple[list[PieceRow], float]:
     """读左栏表体。返回 (逐片明细, 表体起始 top)——右栏注释按这个 top 起收。
 
     `state` 让分组与「表体开始了没有」跨页延续；不传就是单页老行为。
+    `all_fees`：不是六个数的行再看是不是附加计费（`_fee_line`），是就记进合同的 `extra_rows` / `unpriced_extras`。
     """
     state = state or _BodyState()
     rows: list[PieceRow] = []
@@ -279,6 +348,10 @@ def _read_body(words: list[dict], contract: Contract, *,
         if compact.startswith("编号") and "高度" in compact:
             body_top = float(line[0]["top"])
             state.in_body = True
+            if all_fees:
+                cols = _money_columns(line)
+                if cols:
+                    state.money_x = cols
             continue
         if compact.startswith("产品名称"):
             state.config = _after_colon(compact)
@@ -309,6 +382,14 @@ def _read_body(words: list[dict], contract: Contract, *,
                 product_config=state.config, glass_no=glass_no, height_mm=height, width_mm=width,
                 qty=int(qty), total_area_m2=area, unit_price=price, amount=amount,
                 page_no=page_no))
+            continue
+        if all_fees:
+            fee = _fee_line(line, state.money_x or {})
+            if fee is not None:
+                bucket, e = fee
+                extra = ContractExtraRow(name=e.name, qty=e.qty, unit=e.unit, unit_price=e.unit_price,
+                                         amount=e.amount)
+                (contract.unpriced_extras if bucket == "unpriced" else contract.extra_rows).append(extra)
     return rows, body_top
 
 

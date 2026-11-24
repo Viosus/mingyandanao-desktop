@@ -236,7 +236,7 @@ def test_empty_xls_is_not_forced_into_a_parser(conn, tmp_path, monkeypatch):
 
     blank = tmp_path / "空表.xls"
     blank.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 512)
-    monkeypatch.setattr(importer, "_sniff_xls", lambda src, hint: ("", None))
+    monkeypatch.setattr(importer, "_sniff_xls", lambda src, hint, **_kw: ("", None))
 
     res = import_file(conn, blank, parse=True)
     assert res.parsed is False

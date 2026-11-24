@@ -756,7 +756,8 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
     """xls / xlsx：合同还是料单**看内容判**，与导入链路同一个判据。"""
     from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同仓，共用同一套判据
 
-    kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
+    # 附加计费照新认法读（2026-11-24，`bll/parsers/extra_rows`）：合同合计、两框金额对账要把运费、木箱算进去
+    kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
     if kind == "material_list":
         # 核对框里的料单连「宽高空着、写了编号和数量」的行一起收（2026-11-09 复核约定 A / sheets-1）：员工尺寸表把 S 弧排在
         # 「合计」下面、宽高空着，不收的话图纸上那几片在报告里就成了「料单里没有」；员工漏填一片的宽高也要报得出来。
@@ -797,7 +798,7 @@ def _material_with_unsized(path: Path, parsed):
     try:
         from bll.parsers.xls_material import parse_material_list
 
-        again = parse_material_list(str(path), with_unsized=True)
+        again = parse_material_list(str(path), with_unsized=True, all_fees=True)
     except Exception as exc:  # noqa: BLE001 - 判档那一次已经读到了，这一次读不出照用那一份
         print(f"[check.box] 按收宽高空着的行再读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
         return parsed
@@ -856,7 +857,7 @@ def _read_pdf_text(box: Box, path: Path, fmt: str, got=None) -> None:
 
     src = _upright_text_pdf(path)
     if is_contract_pdf(src):
-        contract = parse_contract_pdf(src)
+        contract = parse_contract_pdf(src, all_fees=True)
         contract.source_file = str(path)
         box.contracts.append(contract)
         note = f"合同，客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
@@ -1245,7 +1246,7 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path |
             from bll.parsers.xls_material import parse_material_list
 
             # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）
-            ml = parse_material_list(path, with_unsized=True)
+            ml = parse_material_list(path, with_unsized=True, all_fees=True)
     except Exception:  # noqa: BLE001 - 合同本身已经读到了，明细读不出不该整份作废
         return 0
     ml.source_file = str(path)
@@ -1258,7 +1259,7 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path |
 # ---------------------------------------------------------------- 跑一次按框核对
 
 def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
-                  vocab=None, key_column: str = ""):
+                  vocab=None, key_column: str = "", money_ok: bool | None = None):
     """所有框一起跑一次核对。返回 `schemas.order.CheckReport`。
 
     三段并起来（**都不落库**）：
@@ -1271,6 +1272,9 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     （有源码扫描测试锁着），所以词表由调用方装好传进来；不传就退回纯字面比对。
 
     `key_column` 是界面上那个「按哪一列对」选的列名；留空 = 自动猜。
+
+    `money_ok`（2026-11-24）：看报告的人看不看得到单价与金额。不给就问账号（`_money_allowed`，判不出按看不到）：
+    看不到的人合同与料单对账那一条的价档、金额不核，两框金额对账（`box_money`）不跑、不算跑过。
     """
     from bll.check.cross_box import compare_boxes
     from bll.check.engine import (CheckContext, collect_tallies, run_checks,
@@ -1287,11 +1291,13 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     # 跨框比对那一半**照样拿两份原件比**——那正是用户要的「框 1 对框 2」。
     merged, _dropped = dedupe_material_views(
         [ml for b in boxes for ml in b.material_lists])
+    money = _money_allowed() if money_ok is None else bool(money_ok)
     ctx = CheckContext(
         contract=contracts[0] if contracts else None,
         material_lists=merged,
         task_sheets=[ts for b in boxes for ts in b.task_sheets],
-        drawings=[d for b in boxes for d in b.drawings_as_read()])
+        drawings=[d for b in boxes for d in b.drawings_as_read()],
+        money_ok=money)
 
     # 2026-09-14：**认业务那 11 条规则只在真有业务单据时才跑。**
     # 在此之前无条件跑，于是拿两份跟玻璃毫无关系的表来对（用户要的「任意两份文件」），
@@ -1334,6 +1340,12 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
         cross_findings, cross_checked = compare_boxes(boxes, cfg, tally=ctx.tally)
         findings.extend(cross_findings)
         checked.extend(cross_checked)
+        # 两框金额对账（2026-11-24）：合同、订单、对账单上的钱连附加计费一起比；看不到价的人不跑
+        from bll.check.box_money import compare_money
+
+        money_findings, money_checked = compare_money(boxes, cfg, tally=ctx.tally, money_ok=money)
+        findings.extend(money_findings)
+        checked.extend(money_checked)
 
     gen_findings, gen_checked = _compare_generic_tables(boxes, cfg, vocab, key_column)
     findings.extend(gen_findings)
@@ -1371,6 +1383,18 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
                                       note=str(got.get("note") or "")))
     return CheckReport(findings=findings, checked_rules=checked,
                        passed=passed, summary=summary, tallies=tallies)
+
+
+def _money_allowed() -> bool:
+    """看这份报告的人看不看得到单价与金额（账号那一维，`bll.auth.service.can_see_price`；单机模式恒为真）。
+    判不出（账号模块读不出）按看不到——同 `bll.pricing.books.can_see_price` 的 fail closed。"""
+    try:
+        from bll.auth.service import can_see_price
+
+        return bool(can_see_price())
+    except Exception as exc:  # noqa: BLE001 - 判不出就按看不到
+        print(f"[check.box] 判看价权限出错，按看不到处理: {exc!r}", file=sys.stderr, flush=True)
+        return False
 
 
 def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str = ""):

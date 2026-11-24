@@ -26,7 +26,7 @@ from pathlib import Path
 import xlrd
 
 from bll.numfmt import cell_text, fmt_num
-from schemas.order import MaterialLine, MaterialList, MaterialSheet
+from schemas.order import ContractExtraRow, MaterialLine, MaterialList, MaterialSheet
 
 # 表头关键词 -> 逻辑列名（按「包含」匹配，表头文字含换行，先去空白再比对）
 _HEADER_KEYS = [
@@ -168,7 +168,7 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
     return ms, "unit_price" in cols
 
 
-def parse_material_list(path: str, *, with_unsized: bool = False) -> MaterialList:
+def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool = False) -> MaterialList:
     """解析一份料单文件（可能多表）为 MaterialList。
 
     has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
@@ -181,6 +181,11 @@ def parse_material_list(path: str, *, with_unsized: bool = False) -> MaterialLis
     （2026-11-09 第二轮）。排在「合计」「总计」下面、宽高写全了的行也收（宽高照留，不拿去跟合计对账），宽高写成
     「约1200」「1200mm」的那一格认出数来（2026-11-09 第三轮，`piece_table._size_text`）。缺省 False 与改动之前逐字一样：
     导入、整理页转合同 / 订单 / 对账单、报价、收件箱读的料单不多出这几种行，合计面积、件数、收件箱缺项照旧。
+
+    `all_fees`（2026-11-24，只有核对框读文件这么传，`bll/check/from_files`）：厂里开的订单 / 对账单那种逐片表体上、
+    今天那一条认不出的附加计费（「运费 | | 7500」「木箱 | 300元/个 | 600」，`bll/parsers/extra_rows`）也收进
+    `MaterialSheet.extras`；表尾的合计金额、预付订金、应付余额缺省读法本来就读，照旧进 `MaterialSheet` 那几格。
+    `lines`、表尾备注（含「附加计费：…」那几句）两种读法逐字一样。
     """
     # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
     # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
@@ -197,7 +202,8 @@ def parse_material_list(path: str, *, with_unsized: bool = False) -> MaterialLis
             continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
         parsed = _parse_sheet(sheet)
         if parsed is None:
-            parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None)   # 厂里自己开的订单版式，见下
+            parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None,   # 厂里自己开的订单版式，见下
+                                        all_fees=all_fees)
         if parsed is None:
             continue
         ms, sheet_has_price = parsed
@@ -215,7 +221,8 @@ def parse_material_list(path: str, *, with_unsized: bool = False) -> MaterialLis
 
 
 def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
-                       unsized: dict[int, bool] | None = None) -> tuple[MaterialSheet, bool] | None:
+                       unsized: dict[int, bool] | None = None,
+                       all_fees: bool = False) -> tuple[MaterialSheet, bool] | None:
     """兜底：按「逐片明细表体」读一张表（厂里自己开的订单 / 加工承揽合同版式）。
 
     2026-09-07 补：`_find_header` 认的是**客户料单**版式（表头必须有「玻璃编号」）。
@@ -234,7 +241,7 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
     """
     from bll.parsers.piece_table import PieceRow, find_piece_table
 
-    table = find_piece_table(sheet)
+    table = find_piece_table(sheet, all_fees=all_fees)
     if table is None or not table.rows:
         return None
 
@@ -283,6 +290,11 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
         qty = "未提供" if extra.qty is None else f"{fmt_num(extra.qty)}{extra.unit}"
         price = "未提供" if extra.unit_price is None else f"{fmt_num(extra.unit_price)}元/{extra.unit or '单位未提供'}"
         ms.notes.append(f"附加计费：{extra.name}（{qty}，{price}）")
+    # 这张表上的钱（2026-11-24 核对两框金额对账）：只在内存里，`save_material_list` 照旧只写固定那几列。
+    # 新认的那两档只在 `all_fees=True` 时才有（`find_piece_table` 缺省不收）
+    ms.extras = [ContractExtraRow(name=e.name, qty=e.qty, unit=e.unit, unit_price=e.unit_price, amount=e.amount)
+                 for e in table.extras + table.more_extras + table.unpriced_extras]
+    ms.total_amount, ms.deposit, ms.balance_due = table.total_amount, table.deposit, table.balance_due
     return ms, table.has_price
 
 

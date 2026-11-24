@@ -43,6 +43,9 @@ class CheckContext:
     #: 都按 `fn(ctx, params) -> list[CheckFinding]` 写着，改签名的代价远大于这件事本身。
     #: 规则不报就没有这一条，报告那边照旧说「跑完没报问题」，不反推（铁律 3）。
     tally: dict = field(default_factory=dict)
+    #: 看这份报告的人看不看得到单价与金额（2026-11-24）：False 时合同与料单对账那一条的价档、金额不核、不写一个数
+    #: （铁律：低权限账号不显示单价与金额）。缺省 True：按库里那一单核对、老用例行为不变；按框核对由 `run_box_check` 设
+    money_ok: bool = True
 
 
 def run_checks(ctx: CheckContext, rules_cfg: dict | None = None) -> CheckReport:

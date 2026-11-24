@@ -66,10 +66,8 @@ import xlrd
 
 from bll.numfmt import cell_text, parse_num
 
-#: 附加计费行：「调弧共计3个」「粘附框共计156.55米」→ 数量与单位
-EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
-#: 附加计费行的单价文本：「300元/个」「15元/米」
-EXTRA_PRICE_RE = re.compile(r"([\d.]+)\s*元\s*/\s*([一-龥]+)")
+# 附加计费行的认法（数量、单价那两条正则与 `ExtraRow`）2026-11-24 起只在 `bll/parsers/extra_rows.py` 一份
+from bll.parsers.extra_rows import ExtraRow, read_fee_row  # noqa: E402,F401 - 原处再导出（老调用方按 piece_table.ExtraRow 取）
 
 _SCAN_ROWS = 12          # 表头只可能在开头这些行里
 _DEPOSIT_WORDS = ("定金", "订金")
@@ -106,17 +104,6 @@ class PieceRow:
 
 
 @dataclass
-class ExtraRow:
-    """附加计费行（调弧/成品孔/成品夹/粘附框/切边…）：按个或按米，不按平方。"""
-
-    name: str = ""
-    qty: float | None = None
-    unit: str = ""
-    unit_price: float | None = None
-    amount: float | None = None
-
-
-@dataclass
 class PieceTable:
     """一张逐片明细表体的读取结果。`rows` 为空即「这张表不是逐片明细」。"""
 
@@ -124,6 +111,10 @@ class PieceTable:
     cols: dict[str, int] = field(default_factory=dict)
     rows: list[PieceRow] = field(default_factory=list)
     extras: list[ExtraRow] = field(default_factory=list)
+    #: 新认的附加计费（2026-11-24，`extra_rows` 文件头）：写着金额的 / 没写金额的。只在 `find_piece_table(all_fees=True)` 时收，
+    #: 缺省读法这两格恒空——ERP 直连录入、整理页取合同的钱读到的 `extras` 一行不多
+    more_extras: list[ExtraRow] = field(default_factory=list)
+    unpriced_extras: list[ExtraRow] = field(default_factory=list)
     total_qty: int | None = None
     total_area_m2: float | None = None
     total_amount: float | None = None
@@ -613,27 +604,43 @@ def _read_payment_row(sheet: xlrd.sheet.Sheet, r: int, table: PieceTable) -> Non
 
 def _read_extra_row(sheet: xlrd.sheet.Sheet, r: int, text: str,
                     price_c: int, amount_c: int) -> ExtraRow | None:
-    """附加计费行：单价列是「300元/个」这类文本才算，否则不是。"""
+    """附加计费行（今天那一条）：单价列是「300元/个」这类文本才算，否则不是。认法在 `extra_rows.read_fee_row(strict=True)`。"""
     if price_c < 0:
         return None
     price_cell = sheet.cell(r, price_c) if price_c < sheet.ncols else None
     if price_cell is None or price_cell.ctype != xlrd.XL_CELL_TEXT:
         return None
-    price_text = str(price_cell.value)
-    if "元" not in price_text or "/" not in _compact(price_text):
-        return None
-    extra = ExtraRow(name=text)
-    m = EXTRA_QTY_RE.search(_compact(text))
-    if m:
-        extra.qty = float(m.group(1))
-        extra.unit = m.group(2)
-    m = EXTRA_PRICE_RE.search(price_text)
-    if m:
-        extra.unit_price = float(m.group(1))
-        if not extra.unit:
-            extra.unit = m.group(2)
-    extra.amount = _num(sheet, r, amount_c)
-    return extra
+    got = read_fee_row(text, price_text=str(price_cell.value), amount=_num(sheet, r, amount_c), strict=True)
+    return got[1] if got is not None else None
+
+
+def _read_fee_candidate(sheet: xlrd.sheet.Sheet, r: int, cols: dict, first_text: str,
+                        price_c: int, amount_c: int):
+    """新认法（`all_fees=True`）：这一行的名目可能在第一列、编号列或配置列（对账单「3 | 运费 | … | 60000」名目在编号那一列），
+    纯数字的格子（序号）不当名目。回 (档, ExtraRow) 或 None；今天那一条认出来的也算新认的（它不在第一列，原来那条没认到）。"""
+    names = [first_text]
+    for key in ("glass_no", "config"):
+        if key in cols:
+            names.append(_text(sheet, r, cols[key]))
+    price_text, unit_price = "", None
+    if 0 <= price_c < sheet.ncols:
+        cell = sheet.cell(r, price_c)
+        if cell.ctype == xlrd.XL_CELL_TEXT:
+            price_text = str(cell.value)
+        else:
+            unit_price = _num(sheet, r, price_c)
+    amount = _num(sheet, r, amount_c)
+    qty = _num(sheet, r, _col(cols, "qty"))
+    area = _num(sheet, r, _col(cols, "total_area_m2"))
+    for name in names:
+        if not name or parse_num(name) is not None:
+            continue
+        got = read_fee_row(name, price_text=price_text, amount=amount, qty=qty, area=area, unit_price=unit_price,
+                           strict=False)
+        if got is not None:
+            bucket, row = got
+            return ("more" if bucket == "strict" else bucket), row
+    return None
 
 
 def _read_subtotal_row(sheet: xlrd.sheet.Sheet, r: int, group: list) -> None:
@@ -661,8 +668,28 @@ def _read_subtotal_row(sheet: xlrd.sheet.Sheet, r: int, group: list) -> None:
             group[0].amount = float(cell.value)
 
 
-def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
-    """读一张工作表的逐片明细表体；不是这种版式返回 None（`rows` 可能为空）。"""
+def _read_grand_total_row(sheet: xlrd.sheet.Sheet, r: int, table: PieceTable) -> None:
+    """「总计」行里**显示格式写着名字**的钱（2026-11-24 比对组组2 委外单：`金额: 18492.07 | 附费: 900 | 总额: 19392.07`）：
+    「总额」「合计」当这张表的合计金额，「附费」「附加费」记一行附加计费（名目就叫它，表上没写是什么费）。
+    只在 `all_fees=True` 时读（核对框、导入），格子不跟表头对齐，同 `_read_subtotal_row` 只认名字写在格式里的那几格。"""
+    from bll.check.table_read import xls_format_label
+
+    book = getattr(sheet, "book", None)
+    for c in range(sheet.ncols):
+        cell = sheet.cell(r, c)
+        if cell.ctype != xlrd.XL_CELL_NUMBER:
+            continue
+        label = _compact(xls_format_label(book, cell)).rstrip("：:")
+        if label.startswith(("总额", "合计", "总金额")) and table.total_amount is None:
+            table.total_amount = float(cell.value)
+        elif label.startswith(("附费", "附加费")):
+            table.more_extras.append(ExtraRow(name=label, amount=float(cell.value)))
+
+
+def find_piece_table(sheet: xlrd.sheet.Sheet, *, all_fees: bool = False) -> PieceTable | None:
+    """读一张工作表的逐片明细表体；不是这种版式返回 None（`rows` 可能为空）。
+    `all_fees`（2026-11-24，只有导入、重解析与核对框读文件这么传）：今天那一条认不出的附加计费（不带「共计」的整笔运费、木箱…）
+    也收进 `more_extras` / `unpriced_extras`；缺省 False 与改动之前逐字一样。"""
     found = _locate_header(sheet)
     if found is None:
         return None
@@ -707,6 +734,8 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
             group_start = len(table.rows)
             if first == "总计":
                 table_done = True
+                if all_fees:
+                    _read_grand_total_row(sheet, r, table)
             continue
 
         if first == "合计":                       # 「合    计」去空白后
@@ -753,6 +782,13 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
             extra = _read_extra_row(sheet, r, first_text, price_c, amount_c)
             if extra is not None:
                 table.extras.append(extra)
+                continue
+
+        if all_fees and not table_done:
+            fee = _read_fee_candidate(sheet, r, cols, first_text, price_c, amount_c)
+            if fee is not None:
+                bucket, extra = fee
+                (table.more_extras if bucket == "more" else table.unpriced_extras).append(extra)
                 continue
 
         if first.startswith("注") or first.startswith("备注"):

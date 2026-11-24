@@ -53,13 +53,13 @@ def classify(path: Path) -> tuple[str, object, str]:
     if not can_auto_parse(fmt):
         return "", None, fmt
     if fmt in ("xls", "xlsx"):
-        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
+        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
         return kind, parsed, fmt
     if fmt == "pdf_text":
         from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
 
         if is_contract_pdf(path):
-            return "contract", parse_contract_pdf(path), fmt
+            return "contract", parse_contract_pdf(path, all_fees=True), fmt
         return "task_sheet", None, fmt
     return "", None, fmt
 

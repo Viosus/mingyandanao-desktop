@@ -489,6 +489,9 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
     findings: list[CheckFinding] = []
     # 2026-10-23：纸面合同号不再读（Contract 没有这一格了），合同按文件认
     where_c = f"合同 {c.source_file}" if c.source_file else "合同"
+    if not getattr(ctx, "money_ok", True):
+        # 看不到单价与金额的人（2026-11-24）：价档是按单价归的组、合计自洽与定金余款句句是钱，整条只说一句没核
+        return [_info(rule_id, "看不到单价与金额，合同的价档、金额这次没核", where=where_c, src=c)]
 
     # 一、价档面积 vs 带价料单按单价分组
     priced = [ml for ml in ctx.material_lists if ml.has_price]
@@ -543,32 +546,53 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
     # 对不对——156.55 米粘附框、4 个切边到底是不是这一单该有的——从来没人问过。
     # 料单是按片记的，压根没有「米」和「个」这两种量，**核不了就说核不了**（铁律 3）。
     # 用户手写的那份核对范本第（三）节列的正是这两行。收成一条，不按行刷屏。
-    if c.extra_rows:
-        names = "、".join(r.name or "（没写名目）" for r in c.extra_rows)
+    # 2026-11-24 起附加计费认全了（木箱、运费、按个按米的，`bll/parsers/extra_rows`）：没写金额的那几行（`unpriced_extras`）也点名
+    unpriced = list(getattr(c, "unpriced_extras", []) or [])
+    extras_all = list(c.extra_rows) + unpriced
+    if extras_all:
+        names = "、".join(r.name or "（没写名目）" for r in extras_all)
         findings.append(_info(
             rule_id,
-            f"附加计费行核不了：合同上有 {len(c.extra_rows)} 行按米/按个计费的"
-            f"（{names}），料单是按片记的、没有「米」「个」这两种量。"
+            f"附加计费行核不了：合同上有 {len(extras_all)} 行附加计费"
+            f"（{names}），料单是按片记的，这几行的数量没有核。"
             # 2026-09-28 铁律 12：只说数量没核这件事；「要人工确认」是下一步，删
-            "金额已经算进合计自洽那一步，但数量本身没有核。",
+            "写着金额的已经算进合计自洽那一步。",
             where=where_c, src=c))
 
     # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
-    row_amounts = [r.amount for r in c.price_rows] + [r.amount for r in c.extra_rows]
+    tier_amounts = [r.amount for r in c.price_rows]
+    fee_amounts = [r.amount for r in c.extra_rows]
     if c.total_amount is None:
         findings.append(_info(rule_id, "合同合计金额未提供，无法核对金额自洽", where=where_c, src=c))
-    elif any(a is None for a in row_amounts):
+    elif not c.price_rows:
+        # 一个价档都没读出来时不报「应为 0 元」（2026-11-24）：那是没读出来，不是合同加不平
+        findings.append(_info(rule_id, "合同里没读出价档，无法核对合计金额自洽", where=where_c, src=c))
+    elif any(a is None for a in tier_amounts + fee_amounts):
         findings.append(_info(rule_id, "合同价档/附加行有金额未提供，无法核对合计金额自洽", where=where_c, src=c))
     else:
-        total_calc = sum(row_amounts)
+        tiers_sum, fees_sum = sum(tier_amounts), sum(fee_amounts)
+        total_calc = tiers_sum + fees_sum
         _tally(ctx, rule_id, compared=0, unit="个价档",
                note=f"合计金额 {_fmt(c.total_amount)} 元与各行相加核过")
-        if abs(total_calc - c.total_amount) > amount_tol + _EPS:
-            findings.append(_finding(
-                rule_id, params,
-                f"合同金额不自洽：各价档与附加计费相加应为 {_fmt(total_calc)} 元，"
-                f"合同合计写的是 {_fmt(c.total_amount)} 元",
-                expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c, src=c))
+        gap = c.total_amount - total_calc
+        if abs(gap) > amount_tol + _EPS:
+            if unpriced:
+                # 有附加计费没写金额：差额多半就是它们，核不了，不报「不自洽」（2026-11-24）
+                findings.append(_info(
+                    rule_id,
+                    f"附加计费「{'、'.join(r.name or '（没写名目）' for r in unpriced)}」没写金额，合计金额自洽核不了"
+                    f"（合同合计比各价档与附加计费相加{'多' if gap > 0 else '少'} {_fmt(abs(gap))} 元）",
+                    where=where_c, src=c))
+            else:
+                parts = f"各价档相加 {_fmt(tiers_sum)} 元"
+                if c.extra_rows:
+                    names = "、".join(r.name or "（没写名目）" for r in c.extra_rows)
+                    parts += f"，附加计费 {len(c.extra_rows)} 行（{names}）{_fmt(fees_sum)} 元"
+                findings.append(_finding(
+                    rule_id, params,
+                    f"合同金额不自洽：{parts}，合计应为 {_fmt(total_calc)} 元，"
+                    f"合同合计写的是 {_fmt(c.total_amount)} 元",
+                    expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c, src=c))
 
     # 三、定金 + 余款 == 合计
     if c.deposit is None and c.balance_due is None:
@@ -992,6 +1016,8 @@ RULE_TITLES: dict[str, str] = {
     "box-head-diff": "两框抬头对不对得上",
     # 2026-09-23：整份就是文字的文件（txt / 聊天记录 / md / 日志…）逐行对账
     "box-text-diff": "两框文本逐行对账",
+    # 2026-11-24：两个框各自那一份带钱的单据（合同、订单、对账单）金额对不对得上（`bll/check/box_money.py`）
+    "box-money-diff": "两框金额对账",
     # 2026-09-14：「这一项根本没得比」单独一个名字。在此之前这类说明挂的是
     # box-piece-diff，于是「两框逐片对不上」这个名字顶在一条写着「…没得比」的
     # 说明上——规则名替结论说了话，而且说反了。定义见 cross_box.NOCOMPARE_ID。

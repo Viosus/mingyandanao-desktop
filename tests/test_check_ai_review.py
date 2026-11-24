@@ -334,7 +334,9 @@ def test_the_automatic_box_check_stays_free_of_ai() -> None:
     import re
 
     # `box_content.py`（2026-11-04，借整理页读法的那一层）同样零模型：抄字、问方向、认图上的尺寸都在 from_files 的函数体里
-    for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py", "box_content.py"):
+    # `box_money.py`（2026-11-24 两框金额对账）同样零模型
+    for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py", "box_content.py",
+                 "box_money.py"):
         src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(from|import)\s+.*ai_review", src, re.M), name
         assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M), name

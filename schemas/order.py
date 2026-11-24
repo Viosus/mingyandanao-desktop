@@ -44,6 +44,12 @@ class MaterialSheet(BaseModel):
     total_qty: int | None = None          # 表内"总计"行数量
     total_area_m2: float | None = None    # 表内"总计"行面积
     notes: list[str] = Field(default_factory=list)   # 表尾备注（如"待现场复尺、尺寸无误后方可下单!"）
+    #: 厂里开的订单 / 对账单那种逐片表体上的钱（2026-11-24 核对两框金额对账，`bll/check/box_money`）：附加计费逐项、
+    #: 表尾的合计金额、预付订金、应付余额。**只在内存里**（`save_material_list` 照旧写固定那几列），客户料单那一种恒空
+    extras: list["ContractExtraRow"] = Field(default_factory=list)
+    total_amount: float | None = None
+    deposit: float | None = None
+    balance_due: float | None = None
 
 
 class MaterialList(BaseModel):
@@ -69,7 +75,7 @@ class ContractPriceRow(BaseModel):
 
 
 class ContractExtraRow(BaseModel):
-    """合同附加计费行（粘附框按米、切边按个等）。"""
+    """附加计费行（粘附框按米、切边按个、木箱、运费整笔等）。合同与厂里开的订单 / 对账单（`MaterialSheet.extras`）共用。"""
 
     name: str = ""                        # 如"粘附框共计 156.55 米"
     qty: float | None = None
@@ -91,6 +97,9 @@ class Contract(BaseModel):
     pickup_method: str = ""               # 自提/代办运输
     price_rows: list[ContractPriceRow] = Field(default_factory=list)
     extra_rows: list[ContractExtraRow] = Field(default_factory=list)
+    #: 认出是附加计费、却没写金额的那几行（2026-11-24，`bll/parsers/extra_rows` 文件头）：**不落库**（`save_contract` 只写
+    #: `extra_rows_json`），合计自洽那一步拿它说「核不了」而不是报「金额不自洽」
+    unpriced_extras: list[ContractExtraRow] = Field(default_factory=list)
     total_area_m2: float | None = None
     total_amount: float | None = None
     deposit: float | None = None          # 定金

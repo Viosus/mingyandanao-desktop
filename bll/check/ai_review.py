@@ -58,6 +58,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.parsers.extra_rows import fee_like
 from schemas.order import (
     CheckFinding,
     CheckReport,
@@ -752,6 +753,8 @@ def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = ""
         h = _num(_cell(row, col_at.get("height_mm")))
         if not glass_no and w is None and h is None:
             continue
+        if w is None and h is None and fee_like(glass_no):
+            continue            # 「木箱2个」「运费」是附加计费，不是一片玻璃（2026-11-24，`extra_rows.fee_like`）
         qty_f = _num(_cell(row, col_at.get("qty")))
         qty = int(qty_f) if qty_f is not None and float(qty_f).is_integer() else None
         lines.append(MaterialLine(

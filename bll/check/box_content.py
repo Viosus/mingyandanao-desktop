@@ -171,6 +171,7 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
     `head` 给了就照它读（同一张表的下一页：自己没有表头，接着用上一页的表头，见 `split_grids`），这时表从第 0 行起；
     `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""
     from bll.formats.row_guard import DELETE_MARK_RE, _TOTAL_RE, _first_num  # noqa: PLC2701
+    from bll.parsers.extra_rows import fee_like
     from schemas.order import MaterialLine, MaterialSheet
 
     if head is None:
@@ -202,6 +203,8 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
             _PAIR_IN_CELL_RE.search(cell(row, k)) for k in ("height_mm", "width_mm"))
         w = _first_num(cell(row, "width_mm")) if aligned else None
         h = _first_num(cell(row, "height_mm")) if aligned else None
+        if w is None and h is None and fee_like(raw_no):
+            continue            # 「木箱2个」「成品打孔共计36个」是附加计费，不是一片玻璃（2026-11-24，`extra_rows.fee_like`）
         q = _first_num(cell(row, "qty")) if aligned else None
         price = _first_num(cell(row, "unit_price")) if aligned and "unit_price" in cols else None
         if w is None or h is None or q is None:

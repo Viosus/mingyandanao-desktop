@@ -31,11 +31,10 @@ import re
 import xlrd
 
 from bll import dates
+from bll.parsers.extra_rows import read_fee_row
 from schemas.order import Contract, ContractExtraRow, ContractPriceRow
 
 _PICKUP_RE = re.compile(r"([一-龥]+)\s*[（(]\s*√\s*[)）]")
-_EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
-_EXTRA_PRICE_RE = re.compile(r"([\d.]+)\s*元\s*/\s*([一-龥]+)")
 
 
 def _iso_date(text: str) -> str:
@@ -49,7 +48,7 @@ def _after_colon(text: str) -> str:
     return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
 
 
-def parse_contract(path: str) -> Contract:
+def parse_contract(path: str, *, all_fees: bool = False) -> Contract:
     """解析加工承揽合同 XLS 为 Contract。行号浮动，全部按内容判别。"""
     from bll.formats.sheet_pick import first_kept
 
@@ -124,20 +123,22 @@ def parse_contract(path: str) -> Contract:
                             amount=float(amount_cell.value)
                             if amount_cell.ctype == xlrd.XL_CELL_NUMBER else None,
                         ))
-                    elif "元/" in re.sub(r"\s+", "", str(price_cell.value)) and "共计" in compact:
-                        extra = ContractExtraRow(name=text)
-                        m = _EXTRA_QTY_RE.search(compact)
-                        if m:
-                            extra.qty = float(m.group(1))
-                            extra.unit = m.group(2)
-                        m = _EXTRA_PRICE_RE.search(str(price_cell.value))
-                        if m:
-                            extra.unit_price = float(m.group(1))
-                            if not extra.unit:
-                                extra.unit = m.group(2)
-                        if amount_cell.ctype == xlrd.XL_CELL_NUMBER:
-                            extra.amount = float(amount_cell.value)
-                        contract.extra_rows.append(extra)
+                    else:
+                        # 附加计费行：认法只在 `extra_rows.read_fee_row` 一份。今天那一条（名目带「共计」、单价写「元/」）缺省就认；
+                        # 不带「共计」的整笔运费、木箱这些只在 `all_fees=True`（导入、重解析、核对框）时认，没写金额的另放（不落库）
+                        price_text = str(price_cell.value)
+                        amount = float(amount_cell.value) if amount_cell.ctype == xlrd.XL_CELL_NUMBER else None
+                        # 原来这一处认「元/」要连着写（与 `piece_table` 那一处的口径差一点，各自照旧）
+                        got = (read_fee_row(text, price_text=price_text, amount=amount, strict=True)
+                               if "元/" in re.sub(r"\s+", "", price_text) else None)
+                        if got is None and all_fees:
+                            got = read_fee_row(text, price_text=price_text if price_cell.ctype == xlrd.XL_CELL_TEXT else "",
+                                               amount=amount, strict=False)
+                        if got is not None:
+                            bucket, fee = got
+                            extra = ContractExtraRow(name=fee.name, qty=fee.qty, unit=fee.unit,
+                                                     unit_price=fee.unit_price, amount=fee.amount)
+                            (contract.unpriced_extras if bucket == "unpriced" else contract.extra_rows).append(extra)
                 continue
 
             # 非首列的标签单元格
@@ -172,11 +173,11 @@ def parse_contract(path: str) -> Contract:
                             contract.balance_due = float(cell2.value)
 
     if not contract.price_rows and contract.supplier:
-        _fill_price_rows_from_pieces(sheet, contract)
+        _fill_price_rows_from_pieces(sheet, contract, all_fees=all_fees)
     return contract
 
 
-def _fill_price_rows_from_pieces(sheet: xlrd.sheet.Sheet, contract: Contract) -> None:
+def _fill_price_rows_from_pieces(sheet: xlrd.sheet.Sheet, contract: Contract, *, all_fees: bool = False) -> None:
     """表体是**逐片明细**的合同：把明细并成配置行，补进 price_rows。
 
     2026-09-07 补（用户报「合同和料单的功能没有正常的运作」）：真实签回的合同有两种表体——
@@ -194,7 +195,7 @@ def _fill_price_rows_from_pieces(sheet: xlrd.sheet.Sheet, contract: Contract) ->
     """
     from bll.parsers.piece_table import find_piece_table, merge_piece_rows
 
-    table = find_piece_table(sheet)
+    table = find_piece_table(sheet, all_fees=all_fees)
     if table is None or not table.rows:
         return
 
@@ -204,10 +205,13 @@ def _fill_price_rows_from_pieces(sheet: xlrd.sheet.Sheet, contract: Contract) ->
             area_m2=merged.area_m2, unit_price=merged.unit_price, amount=merged.amount))
 
     if not contract.extra_rows:
-        for extra in table.extras:
+        for extra in table.extras + (table.more_extras if all_fees else []):
             contract.extra_rows.append(ContractExtraRow(
                 name=extra.name, qty=extra.qty, unit=extra.unit,
                 unit_price=extra.unit_price, amount=extra.amount))
+    if all_fees and not contract.unpriced_extras:
+        contract.unpriced_extras = [ContractExtraRow(name=e.name, qty=e.qty, unit=e.unit, unit_price=e.unit_price,
+                                                     amount=e.amount) for e in table.unpriced_extras]
     if contract.total_area_m2 is None:
         contract.total_area_m2 = table.total_area_m2
     if contract.total_amount is None:

@@ -65,7 +65,7 @@ from schemas.order import CheckFinding
 #: 声明检查、`from_files` 收 tally。**不是「compare_boxes 这一趟跑了哪几条」**——
 #: 那是下面那一份。
 RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
-            "box-drawing-diff", "box-head-diff", "box-text-diff")
+            "box-drawing-diff", "box-head-diff", "box-text-diff", "box-money-diff")
 
 #: `compare_boxes` **自己**跑的那几条（两两比逐片 / 配置 / 合计 / 图号 / 抬头）。
 #:
@@ -83,6 +83,7 @@ RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
 #: `.get("enabled", True)` 照样判成开着。
 #:
 #: 往本模块加规则时想清楚它归哪一边：`compare_boxes` 跑的才进这一份。
+#: `box-money-diff`（2026-11-24，两框金额对账）同 `box-text-diff`：在 `bll/check/box_money.compare_money` 里跑，不进这一份。
 _PAIR_RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
                   "box-drawing-diff", "box-head-diff")
 
