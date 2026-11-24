@@ -721,6 +721,27 @@ ODA 与 LibreDWG 转的逐片 0 处不同；42 份非插件真图纸 note / dige
 测试 `tests/test_dwg_shapes.py`（纯几何，含 `fit_arc` / `rounded`）、`tests/test_dwg_round_and_curves.py`（合成图；ezdxf 自己画的标注不写组码 42、缺省 dimlfac 是 100，帮手里手写 42 并 `override={"dimlfac": 1.0}`）、
 `tests/test_pdf_figure_shapes.py`（reportlab 现画的 PDF）、`tests/test_inbox_drawing_lists.py` 末三条。
 
+## 三之十一、异形玻璃的宽高分几列：宽1、宽2…、高1、高2…（2026-11-24）
+
+用户：「异形玻璃的宽高不能只显示一个，而是宽1宽2...高1高2...这样分好几列」。拍板：摆在**图纸清单、玻璃尺寸表（加工图）、审单详情的尺寸**
+（合同 / 订单 / 订货明细照旧最大宽 × 最大高），宽高按**贴外框的边**分。
+- 几何一处算（`bll/dwg/shapes.py`）：`box_sides(edges, tol)` 回贴外接框上沿 / 下沿的横边与左沿 / 右沿的竖边（先上后下、同一沿从左到右；
+  先左后右、同一沿从上到下），圆角把直边伸到两条直线的交点再量，缺口、切角、斜边、弧边不算；`side_values(lengths, whole, extent, marks)`：
+  贴满整条沿的那一条取这一片现在的宽 / 高，别的边用长度对得上的标注（差不过 `mark_tol` 或万分之五——放宽到千分之二，3327 会被并进 3332），
+  没有用量的；一样长的并成一个；全都比外接框短时把外接框接在最后（拱形 1500 / 1700）。**最大的那个恒等于原先那一个宽高**，面积、合同、报价一个数不变；
+  只有一个值的不分。
+- 四条读图的路各记 `box_widths` / `box_heights`（取值一律 `features.side_lists(x)`，没算过就 `[宽]` / `[高]`）：`features`（横平竖直的 L 形、
+  开缺口那种 `_component_shape` 判成矩形的也分；带门夹弧的、弯玻璃平面不分）、`pdf_figures`（`_settle_sides` 按比例量、取整到毫米：组3 FX-40 926×3332
+  读出宽 926 / 811、高 3332 / 3327）、`pieces`（同一编号几处画得不一样按第一处、说一句）、`detail_frames`（几条整高竖边从左到右；`heights` 照旧从大到小
+  给核对 `alt_sizes` 用，别复用它）。
+- 产物：图纸清单「玻璃清单」「孔与门夹」与玻璃尺寸表，**这一份里有一片要两个宽才分列**（「宽1（mm）」「宽2（mm）」…），矩形只填第一格；
+  尺寸表面积公式取 `MAX(高1:高N)`；**全是矩形的产物表头、公式逐字照旧**；说明页多一行说宽1、高1 怎么来的。
+  审单读图纸时 `features.listing_sides()`（ContextVar）开着，程序整理的清单多「各边宽 | 各边高」两列——**转合同、提取文字、核对交给模型的清单逐字照旧**
+  （只有收件箱 `ai_read` 那一次读打开它，24 号文档末节）。
+- 读回来：`piece_table` 认「宽1 / 高2…」编号表头、取几格里最大的（`side_cols`），我们自己出的两份表再放进核对框读得回来。
+- 测试 `tests/test_dwg_shapes.py`、`test_dwg_features.py`、`test_dwg_pieces.py`、`test_pdf_title_specs.py`、`test_detail_frames.py`、
+  `test_drawing_sheets_export.py`、`test_detail_check_and_takeoff.py`、`test_piece_table.py` 末几条。
+
 ## 四、矢量 PDF → CAD（2026-09-14 拍板）
 
 **这是这条链上唯一不用猜的一段**——矢量 PDF 里存的就是精确坐标，抽出来写进 DXF 是等价变换，
