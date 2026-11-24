@@ -28,7 +28,7 @@ import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
   addLibraryFiles, cardMany, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
   newSession, offerFiles, offerProducts, openSession, renameSession, send, setDropCheck, setDropPages, showEarlier,
-  startKbGuide, startRuleOptimize, stop, switchMode,
+  startKbGuide, startKbMaintain, startRuleOptimize, stop, switchMode,
 } from './chatState'
 import CheckItemsDialog from './CheckItemsDialog.vue'
 import ParseTargetDialog from './ParseTargetDialog.vue'
@@ -270,6 +270,9 @@ function useTool(key: string) {
   } else if (key === 'kb_guide') {
     // 知识库引导（2026-11-22）：开一个「知识库引导」对话、替人发出头一句
     void startKbGuide()
+  } else if (key === 'kb_maintain') {
+    // 知识库维护（2026-11-24）：开一个「知识库维护」对话，不替人发话
+    void startKbMaintain()
   }
 }
 

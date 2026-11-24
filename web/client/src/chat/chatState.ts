@@ -711,6 +711,26 @@ export async function startKbGuide(): Promise<string> {
   return send(got.text)
 }
 
+/** 「知识库维护」（2026-11-24；知识库页的「AI 维护」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_maintain`）：
+ *  服务端开一个「知识库维护」模式的新对话，这里打开它、光标放进对话框，**不替人发话**。回空串 = 开好了，否则是为什么没开始。 */
+export async function startKbMaintain(): Promise<string> {
+  chat.panelOpen = true
+  if (chat.busy) return refuse(zh.result.busyNotSent)
+  if (chat.items.some((i) => i.kind === 'card' && i.state === 'waiting')) return refuse(zh.result.waitingNotSent)
+  if (chat.input.trim()) return refuse(zh.result.halfTyped)
+  let got: { id: number }
+  try {
+    got = await api('chat/kb-maintain', { method: 'POST' })
+  } catch (err) {
+    return refuse(errorText(err))
+  }
+  await loadSessions()
+  await openSession(got.id, { force: true })
+  if (chat.current !== got.id) return chat.hint
+  focusTick.value += 1
+  return ''
+}
+
 /** PDF 选页改了：还没「让 AI 读」的只记在卡片上；读过的那一份名单里跟着改，下一句起照新选的读 */
 export async function setDropPages(drop: DropFile, pages: number[]): Promise<void> {
   drop.pages = pages

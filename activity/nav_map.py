@@ -150,3 +150,5 @@ KNOWLEDGE_SEGMENTS = (
 #: 对他们进行输入引导的流程」）：点了在明言AI 里开一个「知识库引导」对话，一类一类问。键上只有名字（铁律 12）；
 #: 电脑版 `activity/knowledge_header.py` 与网页版 `/api/shell` 同一份
 KNOWLEDGE_GUIDE_NAME = "引导录入"
+#: 知识库页头「引导录入」左边那颗键（2026-11-24）：点了在右半边明言AI 里开一个「知识库维护」对话（`work_modes.KB_MAINTAIN`）
+KNOWLEDGE_MAINTAIN_NAME = "AI 维护"

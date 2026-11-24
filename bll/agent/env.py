@@ -33,6 +33,9 @@ class Snapshot:
     inbox: str = ""             # 这一单审单详情那一句（数据）
     format_files: list = field(default_factory=list)   # 整理页框里的文件名
     format_notes: bool = False  # 整理页「临时信息」框里写了字没有
+    #: 知识库页此刻在哪个页签、那个页签里选中的是哪一条（2026-11-24「知识库维护」：他说「这一条」时指的是它）
+    knowledge_tab: str = ""
+    knowledge_item: str = ""
 
     @classmethod
     def from_dict(cls, raw) -> "Snapshot":
@@ -41,10 +44,12 @@ class Snapshot:
         files = [str(x) for x in (raw.get("format_files") or []) if str(x or "").strip()]
         return cls(page=str(raw.get("page") or ""), page_title=str(raw.get("page_title") or ""),
                    order=dict(order), inbox=str(raw.get("inbox") or ""), format_files=files,
-                   format_notes=bool(raw.get("format_notes")))
+                   format_notes=bool(raw.get("format_notes")),
+                   knowledge_tab=str(raw.get("knowledge_tab") or ""), knowledge_item=str(raw.get("knowledge_item") or ""))
 
     def empty(self) -> bool:
-        return not (self.page_title or self.order.get("order_id") is not None or self.format_files)
+        return not (self.page_title or self.order.get("order_id") is not None or self.format_files
+                    or self.knowledge_tab)
 
 
 def enabled() -> bool:
@@ -88,10 +93,13 @@ def note(snap) -> str:
             lines.append("这一单的审单详情：" + " ".join(s.inbox.split())[:400] + "。")
     elif s.page:
         lines.append("资源页没有打开哪一单的文件夹，眼下没有当前单。")
+    if s.knowledge_tab:
+        lines.append(f"知识库页此刻在「{s.knowledge_tab}」页签" + (f"，选中的是{s.knowledge_item}" if s.knowledge_item else "")
+                     + "。")
     if s.format_files:
         shown = "、".join(s.format_files[:FILES_MAX])
         more = f" 等 {len(s.format_files)} 份" if len(s.format_files) > FILES_MAX else ""
         lines.append(f"整理页「要转的文件」框里放着：{shown}{more}" + ("；「临时信息」框里写了字" if s.format_notes else "") + "。")
-    lines.append("用户说「这一单」「这个文件夹」「当前单」「框里的文件」指的就是上面这些；工具要 order_id / order_no 而他没说时，"
-                 "用当前单的；别的页上的东西他没提就别碰。")
+    lines.append("用户说「这一单」「这个文件夹」「当前单」「框里的文件」" + ("「这一条」" if s.knowledge_item else "")
+                 + "指的就是上面这些；工具要 order_id / order_no 而他没说时，用当前单的；别的页上的东西他没提就别碰。")
     return "\n".join(lines)

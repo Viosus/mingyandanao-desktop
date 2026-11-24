@@ -36,7 +36,9 @@ EXAMPLE_QUESTIONS = (
 #: 明言AI 的常用工具栏（2026-11-01，用户「平常收起为一个图标，点击可以展开」）：(键, 名字, 图标)。
 #: 电脑版 `ui/widgets/chat_tools_bar` 与网页版 `/api/chat/meta` 同一份；以后新工具往这里加
 #: 2026-11-22 加「知识库引导」：开一个「知识库引导」模式的新对话，明言AI 一类一类问该放什么（`bll/ai/work_modes.KB_GUIDE`）
-CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"), ("kb_guide", "知识库引导", "book"))
+#: 2026-11-24 加「知识库维护」：开一个「知识库维护」模式的新对话、不替人发话（`bll/ai/work_modes.KB_MAINTAIN`）
+CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"), ("kb_guide", "知识库引导", "book"),
+              ("kb_maintain", "知识库维护", "edit"))
 
 
 def chat_tools() -> list[tuple[str, str, str]]:
@@ -52,9 +54,11 @@ def chat_tools() -> list[tuple[str, str, str]]:
         from bll.ai import work_modes
 
         guide_ok = work_modes.kb_guide_allowed()
+        maintain_ok = work_modes.kb_maintain_allowed()
     except Exception:  # noqa: BLE001
-        guide_ok = True
-    return [t for t in CHAT_TOOLS if (t[0] != "rule_optimize" or rules_ok) and (t[0] != "kb_guide" or guide_ok)]
+        guide_ok = maintain_ok = True
+    return [t for t in CHAT_TOOLS if (t[0] != "rule_optimize" or rules_ok) and (t[0] != "kb_guide" or guide_ok)
+            and (t[0] != "kb_maintain" or maintain_ok)]
 
 
 def session_label(title: str, mode: str, names: dict | None = None) -> str:

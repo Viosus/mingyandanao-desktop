@@ -2005,6 +2005,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 guide.setVisible(work_modes.kb_guide_allowed())
             except Exception:  # noqa: BLE001
                 guide.setVisible(True)
+        # 「知识库维护」（2026-11-24）：判据 `work_modes.kb_maintain_allowed`
+        maintain = self._tools_bar.button("kb_maintain") if getattr(self, "_tools_bar", None) is not None else None
+        if maintain is not None:
+            try:
+                from bll.ai import work_modes
+
+                maintain.setVisible(work_modes.kb_maintain_allowed())
+            except Exception:  # noqa: BLE001
+                maintain.setVisible(True)
 
     def use_tool(self, key: str) -> str:
         """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
@@ -2014,6 +2023,39 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return self._open_rule_optimize()
         if key == "kb_guide":
             return self.start_kb_guide()
+        if key == "kb_maintain":
+            return self.start_kb_maintain()
+        return ""
+
+    def start_kb_maintain(self) -> str:
+        """「知识库维护」（2026-11-24；知识库页的「AI 维护」、常用工具栏那一样）：开一个「知识库维护」模式的新对话，
+        **不替人发话**、光标放进对话框——他是来改东西的，先听他说要干什么。同一个对话历史、同一份模型路由。
+        返回空串 = 开好了，否则是为什么没开始（同时写在底下那行提示里）。"""
+        from bll.ai import work_modes
+
+        why = work_modes.kb_maintain_refusal()
+        if why:
+            return self._refuse(why)
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没开始知识库维护。")
+        why = self._busy_refusal("没开始知识库维护")
+        if why:
+            return why
+        if self._input.toPlainText().strip():
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，没开始知识库维护。")
+        try:
+            sid = self._service.create_session(mode=work_modes.KB_MAINTAIN)
+            self._service.rename_session(sid, work_modes.kb_guide_session_title())
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，没开始知识库维护：{errtext.said(exc)}")
+        self._session_titled = True
+        self._reload_sessions(select_id=sid)
+        if self._session_id != sid:
+            return self._refuse("新对话没打开，没开始知识库维护。")
+        self._input.setFocus()
         return ""
 
     def start_kb_guide(self) -> str:

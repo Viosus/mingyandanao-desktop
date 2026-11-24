@@ -64,10 +64,20 @@ def _kb_guide_ok(ident) -> bool:
         return True
 
 
+def _kb_maintain_ok(ident) -> bool:
+    """「AI 维护」摆不摆（同电脑版 `DictActivity._maintain_allowed`）。判不出来照旧摆着。"""
+    try:
+        from bll.ai import work_modes
+
+        return work_modes.kb_maintain_allowed() and fx.allowed("chat", ident)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from activity.nav_map import (FOLDED_OWNER, KNOWLEDGE_GUIDE_NAME, KNOWLEDGE_SEGMENTS, NAV_ADMIN, NAV_BOTTOM,
-                                  NAV_CAPPED, NAV_LINKS, NAV_SECTIONS)
+    from activity.nav_map import (FOLDED_OWNER, KNOWLEDGE_GUIDE_NAME, KNOWLEDGE_MAINTAIN_NAME, KNOWLEDGE_SEGMENTS,
+                                  NAV_ADMIN, NAV_BOTTOM, NAV_CAPPED, NAV_LINKS, NAV_SECTIONS)
     from bll.auth.access_admin import is_admin
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from bll import company
@@ -110,6 +120,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         # 知识库页头「引导录入」那颗键的名字（2026-11-22，电脑版 `knowledge_header.GUIDE_NAME` 同一份）：这个人用不了
         # 知识库引导（看不到公司知识库、岗位用不了知识库或明言AI）时是空串、不摆
         "kb_guide": KNOWLEDGE_GUIDE_NAME if _kb_guide_ok(ident) else "",
+        # 它左边那颗「AI 维护」（2026-11-24，电脑版 `knowledge_header.MAINTAIN_NAME` 同一份）：用不了知识库维护时空串、不摆
+        "kb_maintain": KNOWLEDGE_MAINTAIN_NAME if _kb_maintain_ok(ident) else "",
         # 首页「你还可以」那几张卡（电脑版 activity/home_actions.registry）：照这个人存下的两张单子排（2026-11-01，
         # `routers/home.py`），没存过照本厂 ui.yaml；网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）；
         # 岗位用不了那一页 / 那一件事的卡不摆

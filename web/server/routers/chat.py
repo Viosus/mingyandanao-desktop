@@ -4,6 +4,7 @@
 - `GET  /api/chat/meta`：问候、示例问题、先摆几条记录、工作模式与「创建工作模式」那扇窗要的几样；
 - `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（网页上建的那些，`bll/ai/chat_owner`）、开新对话；
 - `POST /api/chat/kb-guide`：开一个「知识库引导」对话、交回替人发的头一句（2026-11-22）；
+- `POST /api/chat/kb-maintain`：开一个「知识库维护」对话，不替人发话（2026-11-24）；
 - `GET / PATCH / DELETE /api/chat/sessions/{sid}`：记录 + 模式 + 等确认的卡 + 在跑的任务 + 放进来的文件；改名；删；
 - `PUT  /api/chat/sessions/{sid}/mode`：模式切换（维护模式验口令，口令只在这一次请求里走一遭）；
 - `POST /api/chat/sessions/{sid}/turns`：发一句（后台任务，事件 `chat`）；`POST …/confirm`：确认卡点了；
@@ -239,6 +240,27 @@ def kb_guide(request: Request, user: WebUser = Depends(current_user)) -> dict:
     except OSError as exc:
         raise bad_request(f"打不开数据库，没开始引导：{said(exc)}") from exc
     return {"id": sid, "mode": work_modes.KB_GUIDE, "title": title, "text": work_modes.KB_GUIDE_OPENING}
+
+
+@router.post("/chat/kb-maintain")
+def kb_maintain(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「知识库维护」（2026-11-24；知识库页的「AI 维护」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_maintain`）：
+    开一个「知识库维护」模式的新对话，**不替人发话**（浏览器打开这个对话、光标放进对话框）。同一个对话历史、同一份模型路由。
+    用不了的人（看不到公司知识库也看不到 AI 规则、岗位用不了知识库）403、照实说一句。"""
+    from bll.ai import work_modes
+    from bll.errtext import said
+
+    why = work_modes.kb_maintain_refusal()
+    if why:
+        raise forbidden(why)
+    uc = _uc(request, user)
+    title = work_modes.kb_guide_session_title()
+    try:
+        sid = uc.service.create_session(mode=work_modes.KB_MAINTAIN)
+        uc.service.rename_session(sid, title)
+    except OSError as exc:
+        raise bad_request(f"打不开数据库，没开始知识库维护：{said(exc)}") from exc
+    return {"id": sid, "mode": work_modes.KB_MAINTAIN, "title": title}
 
 
 @router.get("/chat/sessions/{sid}")

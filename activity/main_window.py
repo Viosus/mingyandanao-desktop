@@ -645,6 +645,9 @@ class MainWindow(QMainWindow):
             # 壳层 → 知识库页：「引导录入」在明言AI 里开一个「知识库引导」对话（2026-11-22）
             if hasattr(page, "guide_starter"):
                 page.guide_starter = self.start_kb_guide
+            # 壳层 → 知识库页：「AI 维护」在右半边明言AI 里开一个「知识库维护」对话（2026-11-24）
+            if hasattr(page, "maintain_starter"):
+                page.maintain_starter = self.start_kb_maintain
             # 页面里面那一层变了（进文件夹 / 开编辑区 / 回列表）：「返回」键亮不亮跟着重算（2026-09-25）
             page.back_state_changed.connect(self._sync_chrome_state)
 
@@ -1379,6 +1382,14 @@ class MainWindow(QMainWindow):
                 out["inbox"] = str(orders.inbox_text(order["order_id"]) or "")
             except Exception:  # noqa: BLE001
                 out["inbox"] = ""
+        if key in ("dict", "kb"):
+            # 知识库页（2026-11-24「知识库维护」）：看着哪个页签、选中的是哪一条
+            kb = self._pages.get("dict")
+            if hasattr(kb, "env_focus"):
+                try:
+                    out.update(kb.env_focus())
+                except Exception:  # noqa: BLE001
+                    pass
         fmt = self._pages.get("format")
         if hasattr(fmt, "box_file_names"):
             try:
@@ -1774,6 +1785,21 @@ class MainWindow(QMainWindow):
         self._bring_forward()
         self.open_ai_panel(focus=False)
         said = self._chat.start_kb_guide()
+        if said:
+            self._footer.notice(said)
+        return said
+
+    def start_kb_maintain(self) -> str:
+        """知识库页点了「AI 维护」（2026-11-24 用户：「公司知识库需要有一个独立的ai对话窗口做维护，可以直接从知识库进入，
+        和明言助手共享历史和模型」；拍板「右半边、另加新模式」）：右边打开明言AI（五五分），开一个「知识库维护」对话、
+        不替人发话、光标放进对话框（`ChatActivity.start_kb_maintain`）。返回空串 = 开始了；否则是为什么没开始（同时写在底栏上）。"""
+        why = _chat_hidden_said()
+        if why:
+            self._footer.notice(why)
+            return why + "。"
+        self._bring_forward()
+        self.open_ai_panel(focus=False)
+        said = self._chat.start_kb_maintain()
         if said:
             self._footer.notice(said)
         return said

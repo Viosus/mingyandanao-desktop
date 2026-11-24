@@ -109,6 +109,8 @@ class DictActivity(PageDragFeedback, PageActivity):
     #: 壳层 → 页面（2026-11-22「引导录入」）：在明言AI 里开一个「知识库引导」对话，返回空串 = 开始了，否则是为什么没开始。
     #: 单独建这一页的用例里没有壳层，是 None——那时退回把头一句填进对话框（不替人发）
     guide_starter = None
+    #: 壳层 → 页面（2026-11-24「AI 维护」）：在右半边明言AI 里开一个「知识库维护」对话；返回同上。没有壳层时什么都不开、照实说
+    maintain_starter = None
 
     def _build(self) -> None:
         #: 最近一次开库失败的原因（空串 = 上次开成了）。apply_params 回给 AI 的那句话据此说实话
@@ -120,7 +122,8 @@ class DictActivity(PageDragFeedback, PageActivity):
         # 超过工作区下限 600——AI 栏五五分一开，这一页就把对话栏往右挤（2026-09-24 P5 量出来的）
         layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
-        self._header = KnowledgeHeader("normalize", self._on_pick_segment, on_guide=self.start_guide)
+        self._header = KnowledgeHeader("normalize", self._on_pick_segment, on_guide=self.start_guide,
+                                       on_maintain=self.start_maintain)
         layout.addWidget(self._header)
 
         self._tabs = QTabWidget()
@@ -220,6 +223,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         hidden = self._hidden_segments()
         self._header.set_hidden(hidden)
         self._header.set_guide_shown(self._guide_allowed())
+        self._header.set_maintain_shown(self._maintain_allowed())
         shown = self._tab_key(self._tabs.currentIndex())
         if shown in hidden:
             first = next((k for k, _zh in KNOWLEDGE_SEGMENTS if k not in hidden), "memory")
@@ -262,6 +266,45 @@ class DictActivity(PageDragFeedback, PageActivity):
             return str(starter() or "")
         self.ask_ai.emit(work_modes.KB_GUIDE_OPENING)
         return ""
+
+    # ---- 「AI 维护」（2026-11-24）：右半边明言AI 的知识库维护模式 ----
+
+    @staticmethod
+    def _maintain_allowed() -> bool:
+        """「AI 维护」摆不摆：用得了知识库维护（`work_modes.kb_maintain_allowed`），岗位也用得了明言AI。判不出来照旧摆着。"""
+        try:
+            from bll.ai import work_modes
+            from bll.auth import features
+
+            return work_modes.kb_maintain_allowed() and features.allowed("chat")
+        except Exception:  # noqa: BLE001
+            return True
+
+    def start_maintain(self) -> str:
+        """点了「AI 维护」：请壳层在右半边明言AI 里开一个「知识库维护」对话（不替人发话，光标放进对话框）。
+        返回空串 = 开始了；否则是为什么没开始（壳层同时写在底栏上）。"""
+        from bll.ai import work_modes
+
+        why = work_modes.kb_maintain_refusal()
+        if why:
+            return why
+        starter = self.maintain_starter
+        if callable(starter):
+            return str(starter() or "")
+        return "这里打不开明言AI，没开始知识库维护。"
+
+    def env_focus(self) -> dict:
+        """环境快照要的（2026-11-24，`bll/agent/env.Snapshot`）：人正看着知识库的哪个页签、那个页签里选中的是哪一条。
+        只读界面上已经有的，不连库。"""
+        key = self._tab_key(self._tabs.currentIndex())
+        out = {"knowledge_tab": self._TAB_ZH.get(key, "")}
+        panel = {"skills": self._rules, "pages": self._pages, "industry": self._industry}.get(key)
+        picked = panel.selected() if panel is not None else []
+        if picked:
+            first = picked[0]
+            label = f"「{str(getattr(first, 'title', '') or '').strip() or '未提供'}」（编号 {getattr(first, 'id', '')}）"
+            out["knowledge_item"] = label + (f" 等 {len(picked)} 条" if len(picked) > 1 else "")
+        return out
 
     def _refresh_tab(self, key: str) -> None:
         """读一个页签的数据。进门、切页签、`apply_params` 都走这里，一次进门只读一遍。看不见的那一段不读。"""

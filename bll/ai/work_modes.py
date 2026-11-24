@@ -3,9 +3,14 @@
 
 一个工作模式 = 一个对话怎么干活：叫什么、给模型的几句指令、一开始就开着哪几组工具、要不要全程用强模型。
 
-- **随程序发的五个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
-  知识库引导（kb_guide，2026-11-22）、维护模式（maintenance，要维护口令）。填设备参数的指令写在「## 工作模式：plant」
-  那一节（读不到用 `PLANT_FALLBACK`），知识库引导的写在「## 工作模式：kb_guide」（读不到用 `KB_GUIDE_FALLBACK`）。
+- **随程序发的六个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
+  知识库引导（kb_guide，2026-11-22）、知识库维护（kb_maintain，2026-11-24）、维护模式（maintenance，要维护口令）。
+  填设备参数的指令写在「## 工作模式：plant」那一节（读不到用 `PLANT_FALLBACK`），知识库引导的写在「## 工作模式：kb_guide」
+  （读不到用 `KB_GUIDE_FALLBACK`），知识库维护的写在「## 工作模式：kb_maintain」（读不到用 `KB_MAINTAIN_FALLBACK`）。
+  **知识库维护**（2026-11-24 用户：「公司知识库需要有一个独立的ai对话窗口做维护，可以直接从知识库进入，和明言助手共享历史和
+  模型，其实就是明言助手的知识库维护模式，纯粹为了方便用户使用」；拍板「右半边、另加新模式」）：同一个对话历史、同一份模型路由，
+  一开始就开着知识库与规则、知识库引导、用户记忆三组；**不替人发话**（他是来改东西的，先听他说要干什么），改已有的、删除、
+  让规则生效照旧过确认卡与权限。老的「维护模式」（要口令）照旧留着。
   总结规则的指令写在 `config/prompt_chat.md` 的「## 工作模式：rule_learn」那一节（`chat_service.split_prompt` 把它
   拆出来，只在这个模式下发给模型）；那一节读不到（数据盘上的覆盖文件是老的）时用 `RULE_LEARN_FALLBACK`。
   维护模式那一句照旧在 `chat_service.build_system_prompt_ex` 里（口令、按全册挑规则那两件也照旧）。
@@ -46,6 +51,8 @@ RULE_LEARN = "rule_learn"
 PLANT = "plant"
 #: 2026-11-22「知识库引导」：明言AI 照资料类目清单一类一类问厂里有没有、把文件放进对的地方（`bll/ai/kb_guide_tools.py`）
 KB_GUIDE = "kb_guide"
+#: 2026-11-24「知识库维护」：从知识库页进来，在右半边明言AI 里整理、改好知识库里已有的东西（见文件头）
+KB_MAINTAIN = "kb_maintain"
 MAINTENANCE = "maintenance"
 #: 人建的模式在 chat_sessions.mode 里的写法：custom:<form_drafts 的编号>
 CUSTOM_PREFIX = "custom:"
@@ -82,6 +89,15 @@ KB_GUIDE_GROUPS = ("kb_guide",)
 KB_GUIDE_TITLE = "知识库引导"
 KB_GUIDE_OPENING = "带我把知识库建起来：先看看现在有了什么、还缺什么，再一类一类问我。"
 
+#: 「知识库维护」的指令，提示词文件里「## 工作模式：kb_maintain」那一节读不到时用
+KB_MAINTAIN_FALLBACK = ("本对话是「知识库维护」：帮他整理、改好知识库里已有的东西（公司知识、行业通识、AI 规矩、归一词典、用户记忆）。"
+                        "「知识库与规则」「知识库引导」「用户记忆」三组一开始就开着。他没说要干什么时先看一眼待确认的、没放进文件夹的，"
+                        "用两三句话说有哪几样要处理、问先弄哪一样；照他说的改，改已有的、删除、让规则生效照旧弹确认卡，没有权限的只能交成提议。")
+#: 「知识库维护」一开始就开着的组
+KB_MAINTAIN_GROUPS = ("knowledge", "kb_guide", "memory")
+#: 「知识库维护」的名字（模式切换、常用工具栏、新开的对话；电脑版与网页版同一份）
+KB_MAINTAIN_TITLE = "知识库维护"
+
 
 @dataclass(frozen=True)
 class WorkMode:
@@ -102,13 +118,14 @@ class WorkMode:
 
 
 def builtins() -> list[WorkMode]:
-    """随程序发的五个，按菜单里的先后。"""
+    """随程序发的六个，按菜单里的先后。"""
     from bll.ai.tools import MAINTENANCE_GROUPS
 
     return [WorkMode(NORMAL, "普通对话"),
             WorkMode(RULE_LEARN, "总结规则", groups=RULE_LEARN_GROUPS, strong=True),
             WorkMode(PLANT, "填设备参数", groups=PLANT_GROUPS, strong=True),
             WorkMode(KB_GUIDE, KB_GUIDE_TITLE, groups=KB_GUIDE_GROUPS, strong=True),
+            WorkMode(KB_MAINTAIN, KB_MAINTAIN_TITLE, groups=KB_MAINTAIN_GROUPS, strong=True),
             WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
 
 
@@ -171,7 +188,7 @@ def can_change(mode: WorkMode, me: str | None = None) -> bool:
 def normalize_key(key) -> str:
     """认得的模式写法原样回去，认不得的一律当普通对话。"""
     text = str(key or "").strip()
-    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, MAINTENANCE):
+    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, KB_MAINTAIN, MAINTENANCE):
         return text
     if re.fullmatch(r"custom:\d+", text):
         return text
@@ -263,10 +280,14 @@ def _shown_builtins() -> list[WorkMode]:
     try:
         # 「填设备参数」的答案记进公司知识、「知识库引导」往知识库里放资料：看不到公司知识库、岗位用不了知识库的人
         # 不摆（2026-11-15、2026-11-22；判据同 `kb_guide_allowed`）
-        kb_ok = not limits.has("kb.hidden") and features.allowed("kb")
+        page_ok = features.allowed("kb")
+        kb_ok = not limits.has("kb.hidden") and page_ok
     except Exception:  # noqa: BLE001
-        kb_ok = True
-    return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key not in (PLANT, KB_GUIDE))]
+        page_ok = kb_ok = True
+    # 「知识库维护」（2026-11-24）管的是公司知识与 AI 规则两样：岗位用得了知识库那一页、两样里看得到一样就摆
+    maintain_ok = page_ok and (kb_ok or rules_ok)
+    return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key not in (PLANT, KB_GUIDE))
+            and (maintain_ok or m.key != KB_MAINTAIN)]
 
 
 def kb_guide_allowed() -> bool:
@@ -289,8 +310,27 @@ def kb_guide_refusal() -> str:
     return features.hidden_said("kb") + "。"
 
 
+def kb_maintain_allowed() -> bool:
+    """这个人能不能用「知识库维护」（知识库页的「AI 维护」、常用工具栏那一样、模式切换里那一项同一个判据）。"""
+    return any(m.key == KB_MAINTAIN for m in _shown_builtins())
+
+
+def kb_maintain_refusal() -> str:
+    """用不了「知识库维护」时那一句（结果，不指路）；能用回空串。"""
+    if kb_maintain_allowed():
+        return ""
+    from bll.auth import features, limits
+
+    try:
+        if features.allowed("kb") and limits.has("kb.hidden"):
+            return limits.VIEW_HIDDEN_SAID[limits.KB_HIDDEN] + "。"
+    except Exception:  # noqa: BLE001
+        pass
+    return features.hidden_said("kb") + "。"
+
+
 def kb_guide_session_title() -> str:
-    """「知识库引导」新开的那个对话叫什么：当天的日期（列表里前面本来就摆着模式的名字，「知识库引导 · 11月22日」）。"""
+    """「知识库引导」「知识库维护」新开的那个对话叫什么：当天的日期（列表里前面本来就摆着模式的名字，「知识库引导 · 11月22日」）。"""
     now = clock.now()
     return f"{now.month}月{now.day}日"
 
@@ -335,6 +375,8 @@ def prompt_block(mode: WorkMode, guides: dict | None = None) -> str:
         text = str((guides or {}).get(PLANT) or "").strip() or PLANT_FALLBACK
     elif mode.key == KB_GUIDE:
         text = str((guides or {}).get(KB_GUIDE) or "").strip() or KB_GUIDE_FALLBACK
+    elif mode.key == KB_MAINTAIN:
+        text = str((guides or {}).get(KB_MAINTAIN) or "").strip() or KB_MAINTAIN_FALLBACK
     head = f"【本对话的工作模式：{mode.name}】"
     return f"{head}\n{text}" if text else head
 

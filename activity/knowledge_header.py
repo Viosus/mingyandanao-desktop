@@ -33,12 +33,14 @@ KNOWLEDGE_TITLE = "知识库"
 #: 页头最右边那颗键「引导录入」（2026-11-22）：点了在明言AI 里开一个「知识库引导」对话，一类一类问该放什么。
 #: 名字在 `activity/nav_map.py`（网页版同一份）
 from activity.nav_map import KNOWLEDGE_GUIDE_NAME as GUIDE_NAME  # noqa: E402
+#: 它左边那颗「AI 维护」（2026-11-24）：点了在右半边明言AI 里开一个「知识库维护」对话（不替人发话）
+from activity.nav_map import KNOWLEDGE_MAINTAIN_NAME as MAINTAIN_NAME  # noqa: E402
 
 
 class _TrailingRow(QLayout):
-    """两样东西的一排：前面那一样（标题 + 页签）靠左，后面那一样（「引导录入」）靠右、竖着居中；这一排放不下两样时
-    后面那一样折到下一行。最小宽度只算宽的那一样——标题 + 五段页签已经接近工作区下限 600（右半边开着明言AI 时就是这么宽），
-    再并排摆一颗键，这一页会把对话栏往右挤。后面那一样藏着时当它不在。"""
+    """一排：第一样（标题 + 页签）靠左，后面几样（「AI 维护」「引导录入」，2026-11-24 起两颗）连成一组靠右、竖着居中；
+    这一排放不下时后面那一组折到下一行（组里照旧并排）。最小宽度只算宽的那一样——标题 + 五段页签已经接近工作区下限 600
+    （右半边开着明言AI 时就是这么宽），再并排摆键，这一页会把对话栏往右挤。藏着的当它不在。"""
 
     def __init__(self, parent: QWidget, *, spacing: int) -> None:
         super().__init__(parent)
@@ -61,6 +63,9 @@ class _TrailingRow(QLayout):
     def _shown(self) -> list:
         return [i for i in self._items if not i.isEmpty()]
 
+    def _trail_width(self, trail: list) -> int:
+        return sum(i.sizeHint().width() for i in trail) + self._gap * max(0, len(trail) - 1)
+
     def _wraps(self, width: int) -> bool:
         shown = self._shown()
         return len(shown) > 1 and width < sum(i.sizeHint().width() for i in shown) + self._gap * (len(shown) - 1)
@@ -69,10 +74,12 @@ class _TrailingRow(QLayout):
         return True
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802
-        heights = [i.sizeHint().height() for i in self._shown()]
-        if not heights:
+        shown = self._shown()
+        if not shown:
             return 0
-        return sum(heights) + self._gap * (len(heights) - 1) if self._wraps(width) else max(heights)
+        if self._wraps(width):
+            return shown[0].sizeHint().height() + self._gap + max(i.sizeHint().height() for i in shown[1:])
+        return max(i.sizeHint().height() for i in shown)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         shown = self._shown()
@@ -92,29 +99,37 @@ class _TrailingRow(QLayout):
         shown = self._shown()
         if not shown:
             return
+        first, trail = shown[0], shown[1:]
         if self._wraps(rect.width()):
-            y = rect.y()
-            for item in shown:
+            hint = first.sizeHint()
+            first.setGeometry(QRect(rect.x(), rect.y(), min(hint.width(), rect.width()), hint.height()))
+            y = rect.y() + hint.height() + self._gap
+            row_h = max(i.sizeHint().height() for i in trail)
+            x = rect.x()
+            for item in trail:
                 hint = item.sizeHint()
-                item.setGeometry(QRect(rect.x(), y, min(hint.width(), rect.width()), hint.height()))
-                y += hint.height() + self._gap
+                w = min(hint.width(), max(0, rect.x() + rect.width() - x))
+                item.setGeometry(QRect(x, y + (row_h - hint.height()) // 2, w, hint.height()))
+                x += hint.width() + self._gap
             return
         row_h = max(i.sizeHint().height() for i in shown)
-        first, last = shown[0], shown[-1]
-        last_w = last.sizeHint().width() if len(shown) > 1 else 0
-        first_w = rect.width() - (last_w + self._gap if len(shown) > 1 else 0)
+        trail_w = self._trail_width(trail) if trail else 0
+        first_w = rect.width() - (trail_w + self._gap if trail else 0)
         h = first.sizeHint().height()
         first.setGeometry(QRect(rect.x(), rect.y() + (row_h - h) // 2, max(0, first_w), h))
-        if len(shown) > 1:
-            h = last.sizeHint().height()
-            last.setGeometry(QRect(rect.x() + rect.width() - last_w, rect.y() + (row_h - h) // 2, last_w, h))
+        x = rect.x() + rect.width() - trail_w
+        for item in trail:
+            hint = item.sizeHint()
+            item.setGeometry(QRect(x, rect.y() + (row_h - hint.height()) // 2, hint.width(), hint.height()))
+            x += hint.width() + self._gap
 
 
 class KnowledgeHeader(QWidget):
     """`KnowledgeHeader("normalize", on_pick)`：亮着 `current` 那一段；人点了哪段就调 `on_pick(key)`。"""
 
     def __init__(self, current: str, on_pick: Callable[[str], None],
-                 parent: QWidget | None = None, *, on_guide: Callable[[], None] | None = None) -> None:
+                 parent: QWidget | None = None, *, on_guide: Callable[[], None] | None = None,
+                 on_maintain: Callable[[], None] | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("knowledgeHeader")
         outer = _TrailingRow(self, spacing=T.px(10))
@@ -134,6 +149,17 @@ class KnowledgeHeader(QWidget):
         self.tabs.picked.connect(on_pick)
         row.addWidget(self.tabs)
         row.addStretch()
+        # 「AI 维护」（见 `MAINTAIN_NAME`，2026-11-24）：页面不给 `on_maintain` 就不摆；摆在「引导录入」左边、和它一起折行
+        self.maintain_btn = QPushButton(MAINTAIN_NAME)
+        self.maintain_btn.setObjectName("knowledgeMaintain")
+        self.maintain_btn.setAccessibleName(MAINTAIN_NAME)
+        set_btn_role(self.maintain_btn, "outline")
+        mark_anchor(self.maintain_btn, "maintain")
+        if on_maintain is not None:
+            self.maintain_btn.clicked.connect(lambda _=False: on_maintain())
+        self.maintain_btn.setVisible(on_maintain is not None)
+        self._maintain_wired = on_maintain is not None
+        outer.addWidget(self.maintain_btn)
         # 「引导录入」（见 `GUIDE_NAME`）：页面不给 `on_guide` 就不摆；这一排放不下时折到下一行（`_TrailingRow`）
         self.guide_btn = QPushButton(GUIDE_NAME)
         self.guide_btn.setObjectName("knowledgeGuide")
@@ -156,6 +182,10 @@ class KnowledgeHeader(QWidget):
     def set_guide_shown(self, shown: bool) -> None:
         """「引导录入」摆不摆（看不到公司知识库、岗位用不了知识库或明言AI 的人不摆；页面没接它时恒不摆）。"""
         self.guide_btn.setVisible(bool(shown) and self._guide_wired)
+
+    def set_maintain_shown(self, shown: bool) -> None:
+        """「AI 维护」摆不摆（`work_modes.kb_maintain_allowed` 且岗位用得了明言AI；页面没接它时恒不摆）。"""
+        self.maintain_btn.setVisible(bool(shown) and self._maintain_wired)
 
     def set_hidden(self, keys) -> None:
         """这几段不摆（看不到公司知识库 / AI 规则的人，`bll/auth/limits.hidden_tabs`）。"""
