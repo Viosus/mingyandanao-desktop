@@ -1479,10 +1479,11 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats import size_orient
 
     oriented: set[int] = set()
-    if isinstance(obj, dict) and not facts.has_rows and content.grids:
-        oriented = size_orient.orient(obj, content.grids, cfg)
+    if isinstance(obj, dict) and not facts.has_rows and (content.grids or "|" in str(content.text or "")):
+        oriented = size_orient.orient(obj, content.grids, cfg, text=str(content.text or ""))
         if second is not None and isinstance(second[0], dict):
-            size_orient.orient(second[0], content.grids, cfg)
+            size_orient.orient(second[0], content.grids, cfg,
+                               text=str(getattr(content_b if content_b is not None else content, "text", "") or ""))
     # **加工图上认出了配置的那几片，产品名称照图上那一套写**（2026-11-14 武清合同，`_drawing_configs`）：两遍各自改，
     # 配错了的不再算「两遍不一样」；排在写法整理之前，图上那一套的写法照样由它与配置名那道闸写成全称
     drawing_fixed: list[str] = []
@@ -2437,7 +2438,7 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
     quoted = {t[2] for t in tiers}              # 原文报的每一档的价：填成其中别的一档（含别种玻璃的）算落错档
     table_quoted = {t[2] for t in table}
     starts = {lo for lo, _hi, _p, _s, _c in tiers if lo > 0}
-    filled, fixed, cleared = 0, 0, 0
+    filled, fixed, cleared, overlong = 0, 0, 0, 0
     for it in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
         cfg = _s(it.get("product_config"))
         sig = _config_sig(cfg)
@@ -2454,7 +2455,13 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
         longest = longest_edge(it)
         top = max(hi for _lo, hi, _p in mine)
         if longest is not None and longest > top + 1.0 and any(abs(top - s) <= 1.0 for s in starts):
-            continue                    # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）
+            # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）
+            if have is not None and any(abs(have - p) < 1e-6 for _lo, _hi, p in mine):
+                # 填的却正是这种玻璃自己那几档里的价：那个价管不到这么长的片，清掉、确认窗里问（2026-11-24 翻存档：
+                # 组9 的 B-1、B-11 长 6890，16 遍里 1 遍模型填成「5米内」的 570，照旧印了出来；员工那份是 770）
+                it["unit_price"], it["amount"] = None, None
+                overlong += 1
+            continue
         want = price_for(mine, longest)
         if want is None:
             if have is not None and have in table_quoted:
@@ -2478,12 +2485,13 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
         if fixed:
             bits.append(f"改了 {fixed} 行")
         out.flags.append("单价按原文报的尺寸分档、每一行的最长边落档：" + "、".join(bits))
-    if table:
-        _price_asks(out, obj, cleared)
+    if table or overlong:
+        _price_asks(out, obj, cleared + overlong, where="价目表上的" if table else "原文报的")
 
 
-def _price_asks(out: FormResult, obj: dict, cleared: int) -> None:
-    """原文有一张价目表、逐片里还有单价空着的行（落不进任何一档、表上没有这种玻璃）：每一种玻璃在确认窗里问一句「单价（产品名称）」，
+def _price_asks(out: FormResult, obj: dict, cleared: int, where: str = "价目表上的") -> None:
+    """原文有一张价目表（或者话里报的档有一行落错了、清掉了）、逐片里还有单价空着的行（落不进任何一档、表上没有这种玻璃）：
+    每一种玻璃在确认窗里问一句「单价（产品名称）」，
     空着开（铁律 3，不拿相近的档顶上），人答了由 `rebuild` 写进这一种单价空着的每一行、整个 `_build` 重算（2026-11-14 武清，用户拍板
     「落进哪档填哪档，落不进的空着问人」）。键是 `PRICE_ASK` + 序号，`_build` 之后并进 `extra_asks`。"""
     out.price_asks, out.price_ask_sources = [], {}
@@ -2500,7 +2508,7 @@ def _price_asks(out: FormResult, obj: dict, cleared: int) -> None:
         key = f"{PRICE_ASK}{n}"
         out.price_asks.append((key, f"单价（{cfg.replace(CURVED_MARK, '')}）", []))
         out.price_ask_sources[key] = [cfg]
-    said = f"{sum(groups.values())} 行落不进价目表上的任何一档，单价空着"
+    said = f"{sum(groups.values())} 行落不进{where}任何一档，单价空着"
     if cleared:
         said += f"（其中 {cleared} 行填的是别的档或别种玻璃的价，清掉了）"
     out.flags.append(said)
@@ -2680,6 +2688,58 @@ def _ensure_box_extras(out: FormResult, extras: list[dict], text: str) -> None:
     name, price, unit = found[0]
     extras.append({"name": name, "qty": None, "unit": unit, "unit_price": price, "amount": None})
     out.flags.append(f"原件写着{name}按{unit}收、每{unit} {_fmt(price)} 元，附加计费补了一行「{name}」。")
+
+
+def _count_said(name: str, qty, text: str) -> bool:
+    """原文里写没写这一样东西有几个（「木箱2个」「2个木箱」「木箱共计2个」「木箱×2」）。「木箱900元/个」是价、不是个数。"""
+    core = re.split(r"共计?", str(name or "").strip(), maxsplit=1)[0].strip()
+    n = _num(qty)
+    if not core or n is None:
+        return False
+    num = re.escape(_fmt(n))
+    units = "|".join(_COUNT_UNITS)
+    src = str(text or "")
+    core = re.escape(core)
+    return bool(re.search(rf"{core}[^\d\n]{{0,8}}(?<![\d.]){num}\s*(?:{units})(?!\s*/)", src)
+                or re.search(rf"{core}\s*[×xX*]\s*{num}(?![\d.])", src)
+                or re.search(rf"(?<![\d./]){num}\s*(?:{units})[^\d\n]{{0,3}}{core}", src))
+
+
+def _vet_count_extras(obj: dict, extras: list[dict], text: str) -> None:
+    """按个收的附加计费（木箱 900 元/个），个数只认原文写着的（就地改 `extras`，跑在 `_extra_qty_asks` 之前）。
+
+    2026-11-24 翻 11 月以来的存档：比对组组2 两份委外单都只写「附加费：木箱900元/个」，20 份产物里 16 份模型替人填了——
+    13 份数量空着、金额直接写 900，3 份写成「木箱共计1个」——合计、定金跟着印了出来；只有 1 份照 2026-11-05 的拍板空着问人。
+    同一份原件，问不问人全看模型那一遍怎么答。现在由程序定：
+    - 数量原文里没写（`_count_said`）：数量清掉；
+    - 数量空着而金额填了：那是模型按 1 个算的，金额清掉；
+    - 单价空着、金额正好是原文「N 元/个」那个价：那是单价，挪过去。
+    之后 `_extra_qty_asks` 在确认窗里问个数，人答了由程序乘。图上数出来的孔与门夹（`_ensure_feature_extras`）、
+    副框那几行（有自己的算法）、整笔收的（运费 1000）不动。"""
+    counted = bool(obj.get(_DRAWING_COUNTS))
+    units = "|".join(_COUNT_UNITS)
+    for ex in extras:
+        if not isinstance(ex, dict):
+            continue
+        name = str(ex.get("name") or "").strip()
+        unit = str(ex.get("unit") or "").strip()
+        if not name or _FRAME_WORD_RE.search(name) or (counted and re.search(r"孔|夹", name)):
+            continue
+        core = re.escape(re.split(r"共计?", name, maxsplit=1)[0].strip() or name)
+        price, amount = _num(ex.get("unit_price")), _num(ex.get("amount"))
+        if price is None and amount is not None and unit in _COUNT_UNITS + ("",):
+            m = re.search(rf"{core}[^\d\n]{{0,6}}(?<![\d.]){re.escape(_fmt(amount))}\s*元?\s*/\s*({units})", str(text or ""))
+            if m:                                     # 「木箱900元/个」被交成了金额 900：那是单价
+                ex["unit_price"], ex["unit"], ex["amount"] = _fmt(amount), m.group(1), None
+                price, amount, unit = amount, None, m.group(1)
+        if price is None or unit not in _COUNT_UNITS:
+            continue
+        if ex.get("qty") is not None and not _count_said(name, ex.get("qty"), text):
+            ex["qty"] = None
+            ex["amount"] = None
+            ex["name"] = re.split(r"共计?\s*\d", name, maxsplit=1)[0].strip() or name     # 「木箱共计1个」写回「木箱」
+        elif ex.get("qty") is None and ex.get("amount") is not None:
+            ex["amount"] = None
 
 
 def _extra_qty_asks(out: FormResult, extras: list[dict], rows: dict | None = None, answered=None) -> None:
@@ -2937,6 +2997,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if not (facts is not None and getattr(facts, "money", None)):
         # 原件写着「木箱包装300元/个」、模型没交那一行（2026-11-05 比对组组11 真跑三遍里一遍）：照原件补一行，个数留给下面问
         _ensure_box_extras(out, extras, source_text)
+        # 个数只认原文写着的：模型替人填的「1 个」、按 1 个算出来的金额清掉，交给下面问（2026-11-24，`_vet_count_extras`）
+        _vet_count_extras(obj, extras, source_text)
     # 按个收、没写几个的附加计费（木箱 300 元/个）：名字写成「木箱」，数量在缺漏确认窗里问（2026-11-05 比对组组11）
     _extra_qty_asks(out, extras, extra_rows, answered=obj.get(_EXTRA_ANSWERS))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
@@ -3072,7 +3134,10 @@ def _mark_rows_from_grids(obj, content) -> None:
     """逐片行（模型交回的）对着原件里的表格认（就地改 `obj`）：同一行里有一格正是这一片的编号、另一格写着副框粘接的，
     这一片记成带副框（`_frame`，编号接「；粘附框」、算副框米数用）；写着飞边的，编号接「；飞边」（规则 26）。
     2026-10-27 比对组组8：料单「加工图」那一列每一片都写「副框粘接加工图三 / 七」、三片备注「玻璃带飞边」，模型接上了飞边、
-    没接粘附框。表格里一格一格是原件原样，不靠模型抄；编号对不上的行不管。"""
+    没接粘附框。表格里一格一格是原件原样，不靠模型抄；编号对不上的行不管。
+    **截图里的表也认飞边**（2026-11-24 翻存档）：比对组组7 的下料单是截图，抄成字之后是一行行「DBL-03|9262|3230|1|29.92|右侧竖向
+    单边飞边加涂黑（精磨边）|…」——不在 `content.grids` 里，原先只能靠模型接「；飞边」，12 遍里 2 遍没接。抄出来的「|」行同样拆成格子认；
+    只认飞边（副框那一样不从抄出来的字里认：图纸清单的图名也常带「副框」两个字）。"""
     if not isinstance(obj, dict):
         return
     items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
@@ -3100,6 +3165,18 @@ def _mark_rows_from_grids(obj, content) -> None:
                 if fly and "飞边" not in no:
                     first, nl, tail = no.partition("\n")
                     it["glass_no"] = f"{first}；飞边{nl}{tail}"
+    for line in str(getattr(content, "text", "") or "").splitlines():
+        if line.count("|") < 2 or "飞边" not in line:
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
+        if not hit or not any(_ROW_FLY_RE.search(c) for c in cells):
+            continue
+        for it in hit:
+            no = str(it.get("glass_no") or "")
+            if "飞边" not in no:
+                first, nl, tail = no.partition("\n")
+                it["glass_no"] = f"{first}；飞边{nl}{tail}"
 
 
 def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:

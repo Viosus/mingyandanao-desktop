@@ -502,6 +502,82 @@ def sandbox_snapshot_path() -> Path:
     return p
 
 
+#: 这一轮沙箱的几个开关（`_sandbox` 记下；比对组录回放时写进那一盘，回放照着再搭一遍）
+SWITCHES: dict = {}
+#: 沙箱里一律关掉的几样后台（合同草稿、新手引导、本厂资料取回、画像、向量补算）
+_QUIET = (("bll.formats.contract_draft", "AUTO", False), ("bll.onboarding.seen", "AUTO", False),
+          ("bll.company", "FETCH_ENABLED", False),
+          ("bll.knowledge.profile", "AUTO", False), ("bll.knowledge.vectors", "AUTO_FILL", False),
+          ("bll.knowledge.vectors", "BACKGROUND", False))
+
+
+def formats_for(*, source_first: bool = False, form_model: str = "", second_model: str | None = None,
+                twice_on: bool = True, direct_pdf: bool = True, text_model: str | None = None) -> dict:
+    """沙箱里那份 formats.yaml：随包模板加这一轮的几个开关（`_sandbox` 的同名参数）。"""
+    import io
+
+    import yaml
+
+    tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
+    tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
+    if form_model:
+        tpl.setdefault("model", {})["form"] = form_model           # 填表第一遍换哪个模型（对比 kimi / qwen 用）
+    if text_model is not None:
+        tpl.setdefault("model", {})["text"] = text_model           # 整理成文 / 订货明细 / 图纸第一层那一档换哪个模型
+    if second_model is not None:
+        tpl.setdefault("twice", {})["second_model"] = second_model
+        tpl["twice"]["second_model_fallback"] = ""
+    if not twice_on:
+        tpl.setdefault("twice", {})["enabled"] = False
+    if not direct_pdf:
+        tpl.setdefault("pdf", {})["direct"] = False       # 整份扫描 PDF 不直发（kimi 不收 file 段，比的时候给它渲成图那条路）
+    return tpl
+
+
+def set_up_sandbox(sandbox: Path, *, company: Path | None, snapshot: Path | None, llm: dict, formats: dict,
+                   patch=setattr) -> None:
+    """把一个空目录摆成沙箱的数据盘根：本厂资料与规则快照复制进去、formats.yaml 写进去，数据盘根 / 库 / 模型配置全指到它，
+    后台那几样关掉。`_sandbox`（真跑）与比对组的回放（`tools/compare_replay.py`）共用这一份。
+
+    `patch(对象, 名字, 值)`：真跑交 `setattr`（一个进程只搭一个沙箱，不用放回）；测试里的回放交 `monkeypatch.setattr`，
+    用例收尾原样放回。"""
+    import io
+    import shutil
+
+    import yaml
+
+    import bll.ai.llm_client as client
+    import bll.config as cfg_mod
+    from bll.store import db
+
+    cfg_box = sandbox / "config"
+    cfg_box.mkdir(parents=True, exist_ok=True)
+    (sandbox / "knowledge").mkdir(exist_ok=True)
+    if company is not None:
+        shutil.copy2(company, cfg_box / "company.yaml")
+    with io.open(cfg_box / "formats.yaml", "w", encoding="utf-8") as f:
+        yaml.safe_dump(formats, f, allow_unicode=True, sort_keys=False)
+
+    patch(cfg_mod, "_data_root", lambda: sandbox)          # 同 main._isolate_db_for_selftest
+    patch(cfg_mod, "user_config_dir", lambda: cfg_box)
+    patch(db, "default_db_path", lambda: sandbox / "erpf.db")
+    patch(db, "load_db_config", lambda: {"engine": "sqlite"})
+    # 快照放到沙箱里真正读的那一处（2026-11-15 起按库分开：`knowledge/by_db/<库的短名>/pages.json`）。
+    # 放错地方不报错，只是一条公司规则都带不上——11-15 之后头一回真跑时查出来的（2026-11-16）
+    if snapshot is not None:
+        dst = sandbox_snapshot_path()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snapshot, dst)
+    patch(client, "load_llm_config", lambda: llm)
+    for mod, attr, value in _QUIET:
+        try:
+            m = __import__(mod, fromlist=["x"])
+            if hasattr(m, attr):
+                patch(m, attr, value)
+        except Exception as exc:  # noqa: BLE001 - 关不上就说一声，别让量法起不来
+            print(f"{mod}.{attr} 没关上：{exc!r}", file=sys.stderr, flush=True)
+
+
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
              text_model: str | None = None, vision_model: str = "", any_company: bool = False,
@@ -517,12 +593,10 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     模型配置读 `<data_root>/config/llm.test.yaml`（测试那把 key，`TEST_LLM_NAME`）；没有这份就停下说清，
     `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。"""
     import io
-    import shutil
 
     import yaml
 
     import bll.config as cfg_mod
-    from bll.store import db
 
     real_root = cfg_mod.data_root()
     test_llm = real_root / "config" / TEST_LLM_NAME
@@ -543,56 +617,19 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     global MATERIALS
     company_src, real_snap, MATERIALS = _test_materials(real_root, any_company=any_company)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
-    cfg_box = sandbox / "config"
-    cfg_box.mkdir(parents=True)
-    (sandbox / "knowledge").mkdir()
-    if company_src is not None:
-        shutil.copy2(company_src, cfg_box / "company.yaml")
-    tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
-    tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
-    if form_model:
-        tpl.setdefault("model", {})["form"] = form_model           # 填表第一遍换哪个模型（对比 kimi / qwen 用）
-    if text_model is not None:
-        tpl.setdefault("model", {})["text"] = text_model           # 整理成文 / 订货明细 / 图纸第一层那一档换哪个模型
-    if second_model is not None:
-        tpl.setdefault("twice", {})["second_model"] = second_model
-        tpl["twice"]["second_model_fallback"] = ""
-    if not twice_on:
-        tpl.setdefault("twice", {})["enabled"] = False
-    if not direct_pdf:
-        tpl.setdefault("pdf", {})["direct"] = False       # 整份扫描 PDF 不直发（kimi 不收 file 段，比的时候给它渲成图那条路）
-    with io.open(cfg_box / "formats.yaml", "w", encoding="utf-8") as f:
-        yaml.safe_dump(tpl, f, allow_unicode=True, sort_keys=False)
-
-    cfg_mod._data_root = lambda: sandbox          # noqa: SLF001 - 同 main._isolate_db_for_selftest
-    cfg_mod.user_config_dir = lambda: cfg_box
-    db.default_db_path = lambda: sandbox / "erpf.db"
-    db.load_db_config = lambda: {"engine": "sqlite"}
-    # 快照放到沙箱里真正读的那一处（2026-11-15 起按库分开：`knowledge/by_db/<库的短名>/pages.json`）。
-    # 放错地方不报错，只是一条公司规则都带不上——11-15 之后头一回真跑时查出来的（2026-11-16）
-    if real_snap is not None:
-        dst = sandbox_snapshot_path()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(real_snap, dst)
+    #: 这一轮沙箱的几个开关（回放时照着再搭一遍，`tools/compare_replay.py`）
+    global SWITCHES
+    SWITCHES = {"source_first": bool(source_first), "form_model": form_model, "second_model": second_model,
+                "twice_on": bool(twice_on), "direct_pdf": bool(direct_pdf), "text_model": text_model}
+    set_up_sandbox(sandbox, company=company_src, snapshot=real_snap, llm=real_llm, formats=formats_for(**SWITCHES))
     import bll.ai.llm_client as client
 
-    client.load_llm_config = lambda: real_llm
     # 每真发一次请求记一行进沙箱里的回执（2026-11-15，`UsageTape`）
     global TAPE
     if TAPE is not None:
         client.remove_usage_listener(TAPE)
     TAPE = UsageTape(sandbox / CALL_LOG_NAME)
     client.add_usage_listener(TAPE)
-    for mod, attr, value in (("bll.formats.contract_draft", "AUTO", False), ("bll.onboarding.seen", "AUTO", False),
-                             ("bll.company", "FETCH_ENABLED", False),
-                             ("bll.knowledge.profile", "AUTO", False), ("bll.knowledge.vectors", "AUTO_FILL", False),
-                             ("bll.knowledge.vectors", "BACKGROUND", False)):
-        try:
-            m = __import__(mod, fromlist=["x"])
-            if hasattr(m, attr):
-                setattr(m, attr, value)
-        except Exception as exc:  # noqa: BLE001 - 关不上就说一声，别让量法起不来
-            print(f"{mod}.{attr} 没关上：{exc!r}", file=sys.stderr, flush=True)
     return sandbox
 
 

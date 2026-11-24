@@ -69,6 +69,14 @@ DEFAULTS = {
     #: 项目名称以这几个字结尾的不是项目名（2026-10-23 比对组组1：手写单上「天津工地」，模型填成了项目名称，员工空着；
     #: 用户拍板「程序拦两样写错的」）。说的是送到哪个工地，不是工程叫什么
     "not_project_suffixes": ["工地"],
+    #: 项目名称照文件名抄来时带着的尾巴：后面的日期（「_20260919」）与这几个说「这是份什么文件」的字去掉
+    #: （2026-11-24 翻存档：比对组组3 的文件叫「西安miumiu客供玻璃尺寸_20260919.pdf」，26 遍里项目名称出过
+    #: 「西安miumiu」「西安miumiu客供玻璃」「…客供玻璃尺寸」「…客供玻璃尺寸_20260919」四种，员工写「西安miumiu」；
+    #: 组10 员工把「…西玻璃下单汇总」写成「…西玻璃」）。规则 34 本来就写着「去掉下单汇总、料单这类字」，模型照不照做看运气
+    "project_tail_words": ["下单汇总", "下单表", "下单", "料单", "订单", "清单", "明细", "汇总", "尺寸", "加工图", "图纸"],
+    #: 整个项目名称就是这几个词之一的不是项目名（2026-11-24：组4 有一份文件叫「玻璃幕墙.xlsx」，15 遍里 1 遍被填成了
+    #: 项目名称，员工那份没有项目名称）。说的是这是哪一类东西，不是工程叫什么
+    "not_project_names": ["玻璃幕墙", "幕墙玻璃", "玻璃", "幕墙", "门窗", "玻璃门窗", "玻璃尺寸", "玻璃清单"],
     #: 聊天记录里的发言人不是需方（2026-10-24 比对组组3：微信聊天截图抄成字之后，两遍模型都把发言人「肖文」填成需方，
     #: 员工那份需方空着；公司库规则 34 写了「发言人不是需方」，10-23 收紧过一次照样填）。判据：需方那几个字在原文里
     #: **只**在发言人的位置出现过——一行的开头、后面紧跟时间或冒号、或整行就是这个名字、或前面带「@」——别处一次都没有。
@@ -136,6 +144,10 @@ def load_params(cfg: dict | None = None) -> dict:
     raw = out["not_project_suffixes"]
     out["not_project_suffixes"] = ([str(x).strip() for x in raw if str(x).strip()]
                                    if isinstance(raw, (list, tuple)) else list(DEFAULTS["not_project_suffixes"]))
+    for key in ("project_tail_words", "not_project_names"):
+        raw = out[key]
+        out[key] = ([str(x).strip() for x in raw if str(x).strip()]
+                    if isinstance(raw, (list, tuple)) else list(DEFAULTS[key]))
     out["speaker_not_customer"] = bool(out["speaker_not_customer"])
     out["walkin_customer_ask"] = bool(out["walkin_customer_ask"])
     raw = out["company_words"]
@@ -376,16 +388,50 @@ def _check_not_self(obj: dict, rep: VerifyReport) -> None:
         rep.flags.append(f"需方地址「{addr}」是本厂的地址，这一格空着了")
 
 
-def _check_project(obj: dict, suffixes: list[str], rep: VerifyReport) -> None:
-    """项目名称以「工地」这类字结尾的不是项目名（`not_project_suffixes`）：清掉。不用原文，整份扫描件直发时也查。"""
+#: 文件名后面的日期：「_20260919」「-260919」「 2026.09.19」
+_PROJECT_DATE_TAIL_RE = re.compile(r"[\s_\-－—–·.]*(?:(?:20)?\d{6}|20\d{2}[.\-/]\d{1,2}[.\-/]\d{1,2})$")
+_PROJECT_TRIM = " \t_-－—–·."
+
+
+def trim_project_name(text: str, tails: list[str]) -> str:
+    """项目名称去掉照文件名抄来的尾巴（日期、`project_tail_words`）；整个名字就是一个尾巴词的不动。"""
+    out = str(text or "").strip()
+    prev = None
+    while out and out != prev:
+        prev = out
+        cut = _PROJECT_DATE_TAIL_RE.sub("", out).rstrip(_PROJECT_TRIM)
+        if cut:
+            out = cut
+        for word in tails:
+            if word and out.endswith(word) and len(out) > len(word):
+                out = out[:-len(word)].rstrip(_PROJECT_TRIM)
+                break
+    return out
+
+
+def _check_project(obj: dict, suffixes: list[str], rep: VerifyReport, *, tails: list[str] | None = None,
+                   generic: list[str] | None = None) -> None:
+    """项目名称：以「工地」这类字结尾的不是项目名（`not_project_suffixes`），清掉；照文件名抄来的尾巴去掉
+    （`project_tail_words`）；整个名字只是一个类别词的（`not_project_names`）清掉。不用原文，整份扫描件直发时也查。"""
     text = str(obj.get("project_name") or "").strip()
-    if not text or is_placeholder(text) or not suffixes:
+    if not text or is_placeholder(text):
         return
     rep.compared += 1
-    if any(text.endswith(word) for word in suffixes):
+    if suffixes and any(text.endswith(word) for word in suffixes):
         obj["project_name"] = None
         rep.cleared += 1
         rep.flags.append(f"项目名称「{text}」说的是送到哪儿，不是项目名，这一格空着了")
+        return
+    trimmed = trim_project_name(text, tails or [])
+    fold = lambda s: re.sub(r"\s+", "", str(s or ""))  # noqa: E731
+    if generic and fold(trimmed) in {fold(g) for g in generic}:
+        obj["project_name"] = None
+        rep.cleared += 1
+        rep.flags.append(f"项目名称「{text}」说的是哪一类东西，不是项目名，这一格空着了")
+        return
+    if trimmed and trimmed != text:
+        obj["project_name"] = trimmed
+        rep.flags.append(f"项目名称「{text}」后面那一截是文件名带的，写成「{trimmed}」")
 
 
 #: 抄出来的聊天记录里，发言人那一行名字**后面**长什么样：紧跟时间（「2026年10月12日 04:30」「23:25」「昨天」）、
@@ -592,7 +638,8 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
     source = str(source_text or "")
     has_source = bool(source.strip())
     _check_not_self(obj, rep)
-    _check_project(obj, params["not_project_suffixes"], rep)
+    _check_project(obj, params["not_project_suffixes"], rep, tails=params["project_tail_words"],
+                   generic=params["not_project_names"])
     if not has_source:
         # **整份扫描 PDF 直发：没有可回查的原文，但算术那两条照跑**（2026-09-23 复核抓出来的）。
         # 原先这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路

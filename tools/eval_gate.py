@@ -18,6 +18,18 @@
 
 只改界面、不碰 `WATCHED` 的发版，拿上一次的基准照样过——这道闸只在转格式那一层动过之后要人重跑一遍。
 跑法：`.venv\\Scripts\\python.exe tools\\measure_doc_fill.py --sandbox`（测试那把 key，几份单据各一遍，几分钟）。
+
+比对组那一半（2026-11-24，`group_problems`）
+------------------------------------------
+用户：「整理功能里面有很多当下改了的错误，当下没出错，过一阵子又出错……能否系统性排除问题。」那三份真值样本只管得住三种单据；
+十几组比对组以前每修一组只重跑那一组、看「差异 N 条」，别的组变没变没人知道。现在每一组有认定过的硬数据标准
+（`docs/比对组/标准/<组>.json`，`tools/compare_facts.py`），`tools/run_compare_groups.py` 每一遍每一组往
+`dist_installer/比对组基准.jsonl` 追加一行判法。这一半要：认定过标准的**每一组**，它最近那一轮真跑
+5. 有记录、不超过 `MAX_AGE_DAYS` 天、至少连跑 `MIN_REPEAT` 遍（一遍对了不算稳）；
+6. 每一遍的硬数据都没有「错」、没有没跑成的（「问人」——该有数的格子空着等人填——放行，只在打出来的话里数一句）；
+7. 是照测试那一家的本厂资料与规则跑的，没改过规则快照、没换过模型（`另说` 为空）；
+8. 那一轮记着的提交之后 `WATCHED` 一处没改过。
+这台电脑上没有比对组（`docs/比对组/` 不进 git）时这一半不查、说一句。跑法：`HOW_TO_RUN_GROUPS`。
 """
 
 from __future__ import annotations
@@ -44,6 +56,11 @@ MAX_AGE_DAYS = 30
 #: 最后一行往前这么多秒内的几行算同一轮
 RUN_WINDOW_S = 600
 HOW_TO_RUN = ".venv\\Scripts\\python.exe tools\\measure_doc_fill.py --sandbox"
+#: 比对组那一份账（`tools/run_compare_groups.py` 每一遍每一组追加一行；`run_compare_groups.BASELINE` 同一处，用例钉着）
+GROUP_BASELINE = ROOT / "dist_installer" / "比对组基准.jsonl"
+#: 每一组最近那一轮至少连跑几遍
+MIN_REPEAT = 2
+HOW_TO_RUN_GROUPS = ".venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --once --repeat 2"
 
 
 def read_rows(path: Path | None = None) -> list[dict]:
@@ -139,12 +156,88 @@ def problems(rows: list[dict], *, now: datetime, changed=changed_since) -> list[
     return reasons
 
 
-def check(now: datetime | None = None, path: Path | None = None) -> tuple[bool, list[str]]:
-    """(放行, 理由)。给 `publish_release` 用；理由是给人看的中文。"""
+def group_problems(rows: list[dict], wanted: dict[str, str], *, now: datetime, changed=changed_since) -> list[str]:
+    """比对组那一半不能放行的理由（空 = 放行）。`wanted`：认定过标准的那几组 {键: 名字}；`rows`：`GROUP_BASELINE` 的行。"""
+    reasons: list[str] = []
+    stale: dict[str, list[str]] = {}
+    asking = known = 0
+    for key, name in wanted.items():
+        mine = [(w, r) for r in rows if r.get("组") == key and (w := _when(r)) is not None]
+        if not mine:
+            reasons.append(f"比对组「{name}」没有真跑记录：跑一遍 {HOW_TO_RUN_GROUPS}")
+            continue
+        last = max(w for w, _r in mine)
+        run = [r for w, r in mine if w == last]
+        if str(run[0].get("另说") or "").strip():
+            reasons.append(f"比对组「{name}」最近那一轮不是照平常的样子跑的（{run[0]['另说']}）：重跑一遍 {HOW_TO_RUN_GROUPS}")
+            continue
+        if now - last > timedelta(days=MAX_AGE_DAYS):
+            reasons.append(f"比对组「{name}」最近一轮是 {last:%Y-%m-%d} 跑的，超过 {MAX_AGE_DAYS} 天了：重跑一遍 {HOW_TO_RUN_GROUPS}")
+            continue
+        whose = {str(r.get("本厂资料") or "").strip() for r in run} - {"", TEST_COMPANY}
+        if whose:
+            reasons.append(f"比对组「{name}」最近那一轮是照「{'、'.join(sorted(whose))}」的本厂资料与规则跑的，"
+                           f"一律以 {TEST_COMPANY} 的为准：重跑一遍 {HOW_TO_RUN_GROUPS}")
+            continue
+        if len(run) < MIN_REPEAT:
+            reasons.append(f"比对组「{name}」最近那一轮只跑了 {len(run)} 遍，至少连跑 {MIN_REPEAT} 遍（一遍对了不算稳）："
+                           f"{HOW_TO_RUN_GROUPS}")
+        for r in sorted(run, key=lambda x: int(x.get("遍") or 0)):
+            verdicts = [str(v) for v in (r.get("判") or [])]
+            if "没跑成" in verdicts or not verdicts:
+                reasons.append(f"比对组「{name}」第 {r.get('遍')} 遍没跑成")
+            elif "错" in verdicts:
+                shown = "；".join(str(x) for x in (r.get("不对的") or [])[:3])
+                reasons.append(f"比对组「{name}」第 {r.get('遍')} 遍转出来的硬数据有错：{shown}")
+            asking += verdicts.count("问人")
+            known += verdicts.count("已知")
+        head = str(run[0].get("git_head") or "").strip()
+        if head:
+            stale.setdefault(head, []).append(name)
+    for head, names in stale.items():
+        files = changed(head)
+        who = "、".join(names[:6]) + (f" 等 {len(names)} 组" if len(names) > 6 else "")
+        if files is None:
+            reasons.append(f"比对组（{who}）那一轮记的提交 {head} 现在查不到：重跑一遍 {HOW_TO_RUN_GROUPS}")
+        elif files:
+            shown = "、".join(files[:8]) + (f" 等 {len(files)} 处" if len(files) > 8 else "")
+            reasons.append(f"比对组（{who}）那一轮（提交 {head}）之后转格式那一层改过：{shown}。改完要重跑一遍 {HOW_TO_RUN_GROUPS}")
+    if asking and not reasons:
+        print(f"[评测闸门] 比对组里有 {asking} 份产物是「问人」（该有数的格子空着、等人在确认窗里填），放行。")
+    if known and not reasons:
+        print(f"[评测闸门] 比对组里有 {known} 份产物不对的只是记在案的不稳（标准里写着「已知不稳」的那几样），放行；"
+              "哪几样看那一组的标准与真跑的稳定性表。")
+    return reasons
+
+
+def wanted_groups() -> dict[str, str] | None:
+    """认定过硬数据标准的那几组 {键: 名字}；这台电脑上没有比对组（那个文件夹不进 git）回 None。"""
+    tools = str(ROOT / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import run_compare_groups as rcg
+
+        if not rcg.GROUP_FILE.is_file():
+            return None
+        return {k: str(g.get("name") or k) for k, g in rcg.load_groups().items() if g.get("expect")}
+    except (SystemExit, OSError, ValueError):
+        return None
+
+
+def check(now: datetime | None = None, path: Path | None = None, group_path: Path | None = None,
+          wanted: dict[str, str] | None = None) -> tuple[bool, list[str]]:
+    """(放行, 理由)。给 `publish_release` 用；理由是给人看的中文。两半都查：三份真值样本、比对组的硬数据。"""
     from bll import clock
 
-    rows = read_rows(path)
-    reasons = problems(rows, now=now or clock.now())
+    when = now or clock.now()
+    reasons = problems(read_rows(path), now=when)
+    wanted = wanted if wanted is not None else wanted_groups()
+    if wanted is None:
+        print("[评测闸门] 这台电脑上没有比对组（docs/比对组），硬数据那一半没查。")
+    else:
+        reasons += group_problems(read_rows(group_path or GROUP_BASELINE), wanted, now=when,
+                                  changed=lambda head: changed_since(head))
     return (not reasons), reasons
 
 
@@ -161,7 +254,7 @@ def git_head(cwd: Path | None = None) -> str:
 def main() -> int:
     ok, reasons = check()
     if ok:
-        print("[评测闸门] 通过：最近一轮评测三份真值都对、之后转格式那一层没改过。")
+        print("[评测闸门] 通过：最近一轮评测三份真值都对、比对组的硬数据都没有错，之后转格式那一层没改过。")
         return 0
     print("[评测闸门] 不通过：")
     for line in reasons:

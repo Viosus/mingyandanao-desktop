@@ -13,6 +13,12 @@
 - 两个数：高那一列里有这一片的高、宽那一列里有这一片的宽就是对的；正好反过来就对调；两样都说得通（高宽一样）、
   两样都说不通（尺寸照图纸改过、表上没有）都不动。几张表说法不一致也不动。
 
+**一格表头里高宽都写着、中间隔着乘号的也认**（2026-11-24，`_combo` / `orient_by_combo`）：订单组1 的下单表是截图，抄出来是
+「序号 | 楼层编号 | 宽(弧长)*高 | 数量 | …」「1 | 一层客厅南 | 2957*2655 | 1 | …」——表头明说了先宽后高，10 遍里仍有 1 遍模型填反。
+这种表头说的是那一格里两个数的先后：按编号找到那一行、那一格的头两个数照表头的先后认，写反了对调。截图抄出来的「|」表
+（不在 `content.grids` 里）只认这一种表头——分两列写高、宽的抄出来的表不认（组4 那份改之前的订货明细扫描件就是那样，
+和客户表头说的相反，认了反倒把摆正的四片矩形搅成「几张表说法不一致」）；程序读出来的表已经认准的那几行不再动。
+
 「长」算高：玻璃的表上「长」总是和「宽」配着写，宽是横的那一边，长就是另一边。
 对调不动面积和金额（宽乘高不变）。认准了的那几行（对调的与本来就对的）交回去，复查那一步改不回它们的高宽。
 参数在 `formats.yaml` 的 `size_orient` 段，代码层同缺省（升级机器读不到新增段那个坑）。
@@ -75,6 +81,125 @@ def _label(cell, conf: dict) -> str:
     if high == wide:
         return ""
     return "h" if high else "w"
+
+
+_COMBO_SEP = re.compile(r"[*×xX]")
+
+
+def _combo(cell, conf: dict) -> str:
+    """一格表头里高、宽都写着、中间隔着乘号（「宽(弧长)*高」「规格（W×H）」「高*宽」）：回 "hw"（先高后宽）/ "wh"；不是回空。
+    先看括号外面的字（「宽(弧长)*高」里的「长」是说明，不是高），括号外面认不出再看括号里的（「规格（W×H）」）。"""
+    whole = _text(cell)
+    if not whole or len(whole) > 16 or re.search(r"\d", whole):
+        return ""
+    for text in [re.sub(r"\([^()]*\)", "", whole)] + re.findall(r"\(([^()]*)\)", whole):
+        got = _combo_of(text, conf)
+        if got:
+            return got
+    return ""
+
+
+def _combo_of(text: str, conf: dict) -> str:
+    if not text or not _COMBO_SEP.search(text):
+        return ""
+
+    def first(words, marks) -> int:
+        spots = [text.find(str(w)) for w in words or () if str(w) and str(w) in text]
+        spots += [m.start(1) for m in _LETTER.finditer(text)
+                  if m.group(1).upper() in {str(x).upper() for x in marks or ()}]
+        return min(spots) if spots else -1
+
+    h = first(conf.get("height_words"), conf.get("height_letters"))
+    w = first(conf.get("width_words"), conf.get("width_letters"))
+    if h < 0 or w < 0 or h == w:
+        return ""
+    lo, hi = min(h, w), max(h, w)
+    if not _COMBO_SEP.search(text[lo:hi + 1]):
+        return ""                                   # 乘号不在两个词中间（「高宽(mm)」不算）
+    return "hw" if h < w else "wh"
+
+
+def _combo_header(grid, conf: dict):
+    """回 (表头那一行, 那一格在第几列, "hw" / "wh")；整张表恰好一格这样的表头才认。"""
+    try:
+        limit = max(1, int(conf.get("header_rows") or 8))
+    except (TypeError, ValueError):
+        limit = 8
+    for r, row in enumerate(list(grid or [])[:limit]):
+        if not isinstance(row, (list, tuple)):
+            continue
+        hits = [(c, _combo(v, conf)) for c, v in enumerate(row)]
+        hits = [(c, o) for c, o in hits if o]
+        if len(hits) == 1:
+            return r, hits[0][0], hits[0][1]
+    return None
+
+
+def _combo_verdicts(items: list, grid, conf: dict) -> dict:
+    """一格里写两个数的表（`_combo_header`）对每一片怎么说：{第几片: "keep" / "flip"}，说不准的不写。"""
+    head = _combo_header(grid, conf)
+    if head is None:
+        return {}
+    r0, col, order = head
+    rows: dict[str, list] = {}
+    for row in list(grid)[r0 + 1:]:
+        if not isinstance(row, (list, tuple)) or col >= len(row):
+            continue
+        seen_here = set()
+        for c, cell in enumerate(row):
+            if c == col:
+                continue
+            key = _norm_no(cell)
+            if key and key not in seen_here:
+                seen_here.add(key)
+                rows.setdefault(key, []).append(row)
+    out: dict[int, str] = {}
+    taken: dict[str, int] = {}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        no = _norm_no(item.get("glass_no"))
+        if not no or no.replace(".", "").isdigit():
+            continue
+        k = taken.get(no, 0)
+        taken[no] = k + 1
+        got = rows.get(no) or []
+        if k >= len(got):
+            continue
+        pair = _nums(got[k][col])[:2]
+        h, w = _number(item.get("height_mm")), _number(item.get("width_mm"))
+        if len(pair) != 2 or h is None or w is None:
+            continue
+        said_h, said_w = (pair[0], pair[1]) if order == "hw" else (pair[1], pair[0])
+        straight = _near(float(h), [said_h]) and _near(float(w), [said_w])
+        flipped = _near(float(h), [said_w]) and _near(float(w), [said_h])
+        if straight != flipped:
+            out[idx] = "keep" if straight else "flip"
+    return out
+
+
+#: 抄出来的表中间夹着几行不带竖线的字（「产品名称：…」「送货地址：」这种分组行）还算同一张表；隔得更远、或者换了一份文件 / 一页就另算
+_TEXT_GRID_GAP = 3
+_TEXT_PART_RE = re.compile(r"^\s*【第\s*\d+\s*[份页]")
+
+
+def text_grids(text: str) -> list[list[list[str]]]:
+    """抄出来的字里一行行「a | b | c」拼成的表（中间夹着 `_TEXT_GRID_GAP` 行以内别的字的算同一张）。"""
+    grids: list[list[list[str]]] = []
+    cur: list[list[str]] = []
+    gap = 0
+    for line in str(text or "").splitlines():
+        if line.count("|") >= 2:
+            cur.append([c.strip() for c in line.split("|")])
+            gap = 0
+            continue
+        gap += 1
+        if cur and (gap > _TEXT_GRID_GAP or _TEXT_PART_RE.match(line)):
+            grids.append(cur)
+            cur = []
+    if cur:
+        grids.append(cur)
+    return grids
 
 
 def _header(grid, conf: dict):
@@ -159,17 +284,26 @@ def _verdicts(items: list, grid, conf: dict) -> dict:
     return out
 
 
-def orient(obj: dict, grids, cfg: dict | None = None) -> set[int]:
-    """照原件表头摆正 `obj["items"]` 里的高宽（就地改）。回认准了的那几行的行号（对调的与本来就对的）。"""
+def orient(obj: dict, grids, cfg: dict | None = None, *, text: str = "") -> set[int]:
+    """照原件表头摆正 `obj["items"]` 里的高宽（就地改）。回认准了的那几行的行号（对调的与本来就对的）。
+    `text`：交给模型的那份原文——里面抄出来的「|」表只认「一格里高宽都写着」那种表头，而且只管程序读出来的表没认准的行。"""
     conf = settings(cfg)
     items = obj.get("items") if isinstance(obj, dict) else None
-    if conf.get("enabled") is False or not isinstance(items, list) or not grids:
+    if conf.get("enabled") is False or not isinstance(items, list) or not (grids or text):
         return set()
     said: dict[int, set] = {}
     for entry in grids or ():
         grid = entry[1] if isinstance(entry, (list, tuple)) and len(entry) >= 2 else entry
         for idx, verdict in _verdicts(items, grid, conf).items():
             said.setdefault(idx, set()).add(verdict)
+        for idx, verdict in _combo_verdicts(items, grid, conf).items():
+            said.setdefault(idx, set()).add(verdict)
+    from_text: dict[int, set] = {}
+    for grid in text_grids(text):
+        for idx, verdict in _combo_verdicts(items, grid, conf).items():
+            if idx not in said:
+                from_text.setdefault(idx, set()).add(verdict)
+    said.update(from_text)
     sure: set[int] = set()
     for idx, verdicts in said.items():
         if len(verdicts) != 1:

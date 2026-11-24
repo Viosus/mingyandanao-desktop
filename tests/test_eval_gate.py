@@ -150,3 +150,95 @@ def test_dry_run_reports_the_eval_gate_without_blocking(monkeypatch, tmp_path, c
     assert pr.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "评测闸门：不通过" in out and "评测太旧" in out
+
+
+# ---------------------------------------------------------------- 比对组那一半（2026-11-24）
+
+WANTED = {"g3": "组3", "g9": "组9"}
+
+
+def _group_rows(key="g3", *, when="2026-11-08 10:00:00", verdicts=(("对",), ("对",)), head="abc1234", **extra):
+    return [{"时间": when, "git_head": head, "组": key, "遍": i, "共几遍": len(verdicts), "判": list(v), "不对的": [],
+             "本厂资料": eval_gate.TEST_COMPANY, "另说": "", **extra} for i, v in enumerate(verdicts, 1)]
+
+
+def _all_good():
+    return _group_rows("g3") + _group_rows("g9")
+
+
+def test_every_blessed_group_run_twice_and_right_passes():
+    assert eval_gate.group_problems(_all_good(), WANTED, now=NOW, changed=lambda head: []) == []
+
+
+def test_a_group_without_a_run_or_run_only_once_is_a_reason():
+    reasons = eval_gate.group_problems(_group_rows("g3"), WANTED, now=NOW, changed=lambda head: [])
+    assert len(reasons) == 1 and "「组9」没有真跑记录" in reasons[0] and "run_compare_groups" in reasons[0]
+    rows = _group_rows("g3") + _group_rows("g9", verdicts=(("对",),))
+    reasons = eval_gate.group_problems(rows, WANTED, now=NOW, changed=lambda head: [])
+    assert len(reasons) == 1 and "只跑了 1 遍" in reasons[0]
+
+
+def test_a_wrong_document_in_any_round_is_a_reason_but_asking_is_let_through(capsys):
+    rows = _group_rows("g3", verdicts=(("对",), ("错",))) + _group_rows("g9", verdicts=(("问人",), ("对",)))
+    rows[1]["不对的"] = ["逐片「A-1」的单价不对：应为 370，转出来是 570"]
+    reasons = eval_gate.group_problems(rows, WANTED, now=NOW, changed=lambda head: [])
+    assert len(reasons) == 1 and "「组3」第 2 遍" in reasons[0] and "单价不对" in reasons[0]
+    assert eval_gate.group_problems(_group_rows("g3") + _group_rows("g9", verdicts=(("问人",), ("对",))), WANTED,
+                                    now=NOW, changed=lambda head: []) == []
+    assert "1 份产物是「问人」" in capsys.readouterr().out
+    crashed = _group_rows("g3") + _group_rows("g9", verdicts=(("没跑成",), ("对",)))
+    assert any("「组9」第 1 遍没跑成" in r for r in eval_gate.group_problems(crashed, WANTED, now=NOW,
+                                                                        changed=lambda head: []))
+
+
+def test_only_each_groups_latest_run_counts_and_special_runs_do_not():
+    old_bad = _group_rows("g3", when="2026-11-01 09:00:00", verdicts=(("错",), ("错",)))
+    assert eval_gate.group_problems(old_bad + _all_good(), WANTED, now=NOW, changed=lambda head: []) == []
+    patched = _group_rows("g9", when="2026-11-08 11:00:00", 另说="规则快照照 rules_x 改过")
+    reasons = eval_gate.group_problems(_all_good() + patched, WANTED, now=NOW, changed=lambda head: [])
+    assert len(reasons) == 1 and "不是照平常的样子跑的" in reasons[0]
+    other = _group_rows("g9", when="2026-11-08 11:00:00", 本厂资料="other")
+    assert any("「other」" in r for r in eval_gate.group_problems(_all_good() + other, WANTED, now=NOW,
+                                                              changed=lambda head: []))
+    stale = _group_rows("g9", when="2026-09-01 11:00:00")
+    assert any("超过 30 天" in r for r in eval_gate.group_problems(_group_rows("g3") + stale, WANTED, now=NOW,
+                                                                changed=lambda head: []))
+
+
+def test_changes_after_the_group_runs_are_one_reason_naming_the_groups():
+    reasons = eval_gate.group_problems(_all_good(), WANTED, now=NOW, changed=lambda head: ["bll/formats/ai_form.py"])
+    assert len(reasons) == 1 and "组3、组9" in reasons[0] and "bll/formats/ai_form.py" in reasons[0]
+    assert any("查不到" in r for r in eval_gate.group_problems(_all_good(), WANTED, now=NOW, changed=lambda head: None))
+
+
+def test_check_reads_both_halves_and_skips_the_groups_where_there_are_none(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "基准.jsonl"
+    base.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in _good_run()), encoding="utf-8")
+    groups = tmp_path / "比对组基准.jsonl"
+    groups.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in _group_rows("g3", verdicts=(("错",), ("对",)))),
+                      encoding="utf-8")
+    monkeypatch.setattr(eval_gate, "changed_since", lambda head, *a, **k: [])
+    monkeypatch.setattr(eval_gate, "problems", lambda rows, now, changed=None: [])
+    ok, reasons = eval_gate.check(now=NOW, path=base, group_path=groups, wanted={"g3": "组3"})
+    assert not ok and len(reasons) == 1 and "「组3」第 1 遍" in reasons[0]
+    monkeypatch.setattr(eval_gate, "wanted_groups", lambda: None)
+    ok, reasons = eval_gate.check(now=NOW, path=base, group_path=groups)
+    assert ok and reasons == []
+    assert "没有比对组" in capsys.readouterr().out
+
+
+def test_the_group_baseline_is_the_file_the_runner_appends_to():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import run_compare_groups as rcg
+
+    assert rcg.BASELINE == eval_gate.GROUP_BASELINE
+    assert "run_compare_groups" in eval_gate.HOW_TO_RUN_GROUPS and f"--repeat {eval_gate.MIN_REPEAT}" in eval_gate.HOW_TO_RUN_GROUPS
+
+
+def test_a_document_wrong_only_in_known_unstable_cells_is_let_through_and_said(capsys):
+    """2026-11-24：标准里写明「已知不稳」的那几样（量过、记在案、还没由程序兜住）不拦发版，放行时说一句有几份。"""
+    rows = _group_rows("g3", verdicts=(("已知",), ("对",))) + _group_rows("g9")
+    assert eval_gate.group_problems(rows, WANTED, now=NOW, changed=lambda head: []) == []
+    assert "记在案的不稳" in capsys.readouterr().out
+    rows = _group_rows("g3", verdicts=(("已知", "错"), ("对", "对"))) + _group_rows("g9")
+    assert any("硬数据有错" in r for r in eval_gate.group_problems(rows, WANTED, now=NOW, changed=lambda head: []))

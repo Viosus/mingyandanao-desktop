@@ -207,9 +207,16 @@ def test_the_extra_count_ask_reaches_the_missing_info_window():
 
 
 def test_frame_and_lump_extras_are_not_asked_here():
-    out = _build(_obj(extras=[{"name": "运费", "unit": "项", "unit_price": "500"},
-                              {"name": "木箱", "unit": "个", "qty": "2", "unit_price": "300"}]))
-    assert out.extra_asks == []
+    from bll.formats.ai_form import FormResult, _build as build
+
+    extras = [{"name": "运费", "unit": "项", "unit_price": "500"},
+              {"name": "木箱", "unit": "个", "qty": "2", "unit_price": "300"}]
+    out = FormResult()
+    build(out, _obj(extras=[dict(e) for e in extras]), "order", source_text=SOURCE + "\n木箱2个")
+    assert out.extra_asks == [], "原文写了几个箱子：不问"
+    # 2026-11-24：模型交了个数、原文却没写几个（这份原件只有「木箱包装300元/个」）——那是模型替人定的，清掉、照旧问
+    out = _build(_obj(extras=[dict(e) for e in extras]))
+    assert [label for _k, label, _c in out.extra_asks] == ["木箱数量（个）"]
 
 
 # ---------------------------------------------------------------- 产品名称：程序写得准的那几样

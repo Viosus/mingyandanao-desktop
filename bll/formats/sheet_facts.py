@@ -1453,6 +1453,26 @@ def _drop_unsupported_colors(dst: str, src: str) -> tuple[str, list[str]]:
     return out, dropped
 
 
+#: 镀膜是几银：只认原配置那一串自己写着的（下面 `_drop_unsaid_silver`）。「无银」不在里面——「超级节能膜」照拍板写成「无银Low-e」
+_SILVER_WORDS = ("单银", "双银", "三银")
+
+
+def _drop_unsaid_silver(dst: str, src: str) -> tuple[str, list[str]]:
+    """去掉改写里原配置那一串没写过的「单银 / 双银 / 三银」。回 (去掉之后的写法, 去掉了哪几个)。
+
+    2026-11-24 翻存档：订单组1 原件的配置是「8low*e+8夹胶-12Ar-12钢化夹胶中空」，另一句聊天说「用信义单银80」（那是膜系，
+    写在加工要求里）。10 遍里 2 遍模型把「单银」带进了产品名称（「8mm超白单银Low-E钢化…」），员工那份是「Low-e」；
+    组9 的配置那一串自己写着「8双银高透」，员工也写「双银Low-E」——几银进不进产品名称，看的是配置那一串自己写没写。
+    模型带不带看运气，所以由程序定：配置里没写的去掉（随包规则「只给了膜系号、没说几银的，只写 Low-E」同一个意思）。"""
+    dropped: list[str] = []
+    out = str(dst or "")
+    for word in _SILVER_WORDS:
+        if word in out and word not in str(src or ""):
+            out = out.replace(word, "")
+            dropped.append(word)
+    return out, dropped
+
+
 def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
                        context: str = "", defaults: dict | None = None) -> tuple[int, list[str]]:
     """把模型交回的「原文 → 写成」用到逐片行上（**就地改** `rows`）。返回 (改了几种写法, 要说给人听的那几句)。
@@ -1502,6 +1522,10 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
         curved = src.endswith(CURVED_MARK)
         src = src[:-len(CURVED_MARK)].strip() if curved else src
         dst = dst.replace(CURVED_MARK, "").strip()
+        # 几银只认原配置那一串自己写着的：另一句膜系里的「单银」模型带进来的去掉（2026-11-24，`_drop_unsaid_silver`）
+        dst, unsaid = _drop_unsaid_silver(dst, src)
+        if unsaid:
+            rejected.append(f"玻璃配置「{dst}」：原配置里没写的「{'、'.join(unsaid)}」去掉了")
         if not src or not dst or src == dst:
             continue
         # 原件末尾「钢化夹胶中空」这种品种字样的钢化程度说的是每一片：模型的改写里没写的那几片由程序补上再比
