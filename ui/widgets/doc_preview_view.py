@@ -16,6 +16,8 @@
   填着的时候转圈、那一格数据写「正在填写……」（`set_filling` / `set_note`）。设置成手动时只有点它才填。
 - 2026-11-23 版式选着「外协单」时那一排多一颗「调整外协单」，点了交 `adjust_requested` 出去（页面弹确认窗：勾哪几片外协、
   补外协厂家与单价）；别的版式不摆。
+- 2026-11-24 版式下拉后面一格「自动报价」（勾了，没写单价的行照价目表补，`doc_preview._auto_quote`）：人点了交
+  `auto_quote_toggled` 出去，勾不勾由页面存、重拼回来照 `Preview.auto_quote` 摆；看不到价、岗位用不了报价、外协单与已存的单据不摆。
 
 铁律 12：界面上只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」那一格、没拼成的原因）。
 """
@@ -25,6 +27,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -127,6 +130,8 @@ class DocPreviewView(QWidget):
     fold_toggled = Signal(bool)
     #: 人点了「调整外协单」（2026-11-23，只在版式选着外协单时摆）：页面弹确认窗
     adjust_requested = Signal()
+    #: 人点了「自动报价」那一格（2026-11-24）：现在勾着没有。存、重拼由页面办
+    auto_quote_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -149,6 +154,12 @@ class DocPreviewView(QWidget):
         self._layout_box.setObjectName("docPreviewLayout")
         self._layout_box.activated.connect(self._on_layout_activated)
         bar.addWidget(self._layout_box)
+        # 「自动报价」（2026-11-24）：只接人点的那一下（`clicked`），程序摆勾（`set_auto_quote`）不往外报
+        self._auto_quote = QCheckBox(dp.AUTO_QUOTE_LABEL)
+        self._auto_quote.setObjectName("docPreviewAutoQuote")
+        self._auto_quote.clicked.connect(lambda on=False: self.auto_quote_toggled.emit(bool(on)))
+        self._auto_quote.hide()
+        bar.addWidget(self._auto_quote)
         self._sheet_tabs = QTabBar()
         self._sheet_tabs.setObjectName("docPreviewSheets")
         self._sheet_tabs.setDrawBase(False)
@@ -215,6 +226,8 @@ class DocPreviewView(QWidget):
         self._save_wanted = True
         #: 「填写」该不该摆（页面定的，没有看价权限 / 岗位用不了不摆）
         self._fill_wanted = False
+        #: 「自动报价」该不该摆（页面定的，`doc_preview.auto_quote_usable`）
+        self._auto_quote_wanted = False
         #: 转圈的两样来由：在拼预览、整理功能在填
         self._busy_build = False
         self._busy_fill = False
@@ -235,6 +248,7 @@ class DocPreviewView(QWidget):
     def _apply_fold(self) -> None:
         on = self._fold.folded()
         self._layout_box.setVisible(not on)
+        self._auto_quote.setVisible(self._auto_quote_wanted and not on)
         self._sheet_tabs.setVisible(not on and self._sheet_tabs.count() > 1)
         self._table.setVisible(not on)
         self._save_btn.setVisible(self._save_wanted and not on)
@@ -303,6 +317,12 @@ class DocPreviewView(QWidget):
         self._fill_btn.setText(str(label))
         self._fill_btn.setEnabled(bool(enabled))
         self._fill_btn.setVisible(self._fill_wanted and not self._fold.folded())
+
+    def set_auto_quote(self, checked: bool, *, visible: bool) -> None:
+        """「自动报价」那一格：勾没勾、摆不摆（不发 `auto_quote_toggled`）。"""
+        self._auto_quote_wanted = bool(visible)
+        self._auto_quote.setChecked(bool(checked))
+        self._auto_quote.setVisible(self._auto_quote_wanted and not self._fold.folded())
 
     def set_note(self, text: str) -> None:
         """那一格数据换一句（填着的时候「正在填写……」、人点了没填成时的原因）。"""

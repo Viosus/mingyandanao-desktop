@@ -78,6 +78,10 @@ interface PreviewPayload {
   stored?: boolean
   file_id?: number
   edit_label?: string
+  /** 「自动报价」那一格（2026-11-24，同电脑版）：摆不摆、勾没勾、名字 */
+  auto_quote_usable?: boolean
+  auto_quote?: boolean
+  auto_quote_label?: string
 }
 
 const OUTSOURCE = 'outsource'
@@ -397,6 +401,14 @@ function commitEdit() {
   })
 }
 
+/** 人勾 / 不勾「自动报价」：同填一格那样交给服务端存进这一单那一行、再拼一张（不重跑整理功能、不花模型的钱） */
+function onAutoQuote(on: boolean) {
+  const text = on ? '1' : ''
+  chain = chain.then(async () => {
+    await run('preview/edit', { layout: layoutPick.value, target: { kind: 'option', key: 'auto_quote', ref: '', role: '' }, text })
+  })
+}
+
 function onEditKey(ev: KeyboardEvent) {
   const multi = !!editing.value?.cell.multiline
   if (ev.key === 'Escape') {
@@ -551,6 +563,8 @@ async function save() {
     <div class="bar">
       <a-select v-if="layoutOptions.length && !folded" :value="layoutPick || pv?.layout" class="layout"
                 :options="layoutOptions" :aria-label="zh.name.previewLayout" :disabled="busy" @change="onLayout" />
+      <a-checkbox v-if="pv?.ok && pv.auto_quote_usable && !folded" :checked="!!pv.auto_quote" :disabled="busy"
+                  class="auto-quote" @change="(e: any) => onAutoQuote(!!e.target.checked)">{{ pv.auto_quote_label }}</a-checkbox>
       <div v-if="pv?.ok && pv.sheets.length > 1 && !folded" class="sheets" role="tablist">
         <button v-for="(s, i) in pv.sheets" :key="i" type="button" class="sheet-tab" :class="{ on: i === sheetIndex }"
                 role="tab" :aria-selected="i === sheetIndex" @click="pickSheet(i)">{{ s.title }}</button>

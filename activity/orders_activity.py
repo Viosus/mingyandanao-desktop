@@ -1706,6 +1706,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_view.save_requested.connect(self._preview_save)
         self._preview_view.fill_requested.connect(self._preview_fill)
         self._preview_view.adjust_requested.connect(self._preview_adjust)
+        self._preview_view.auto_quote_toggled.connect(self._on_preview_auto_quote)
         # 右键：复制这一格 / 整行、全选、问 AI（同全仓每一张表；预览上的格子不属于哪一份文件，没有「打开所属文件」）
         self._preview_menu = install_row_menu(
             self._preview_view.table(), kind="doc_preview", label="合同预览",
@@ -4219,6 +4220,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         self._preview_view.set_layouts(self._preview_titles(res), self._preview_layout)
                         self._preview_view.show_preview(pv)
                         self._preview_last = pv
+                        # 「自动报价」那一格（2026-11-24）：看得到价、岗位用得了报价、合同 / 订单 / 对账单才摆
+                        self._preview_view.set_auto_quote(
+                            bool(getattr(pv, "auto_quote", False)),
+                            visible=stored_id is None and _dp.auto_quote_usable(priced=priced, layout=layout))
                         if stored_id is not None:
                             # 已存的那一份：它已经在文件夹里（没有「存进本单」），那颗键叫「修改」
                             self._preview_view.set_save_visible(False)
@@ -4349,6 +4354,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return said
         self._outsource_confirm(oid, choice)
         return ""
+
+    def _on_preview_auto_quote(self, on: bool) -> None:
+        """人勾 / 不勾「自动报价」（2026-11-24）：同填一格那样记下、后台存进这一单的那一行再重拼（不重跑整理功能、不花模型的钱）。"""
+        from bll.inbox import doc_preview
+
+        self._on_preview_edited({"kind": "option", "key": doc_preview.AUTO_QUOTE_KEY}, "1" if on else "")
 
     def _on_preview_edited(self, target: dict, text: str) -> None:
         """人在预览上填了一格：记下，后台存进库再重拼（正在拼时排在它后面）。"""

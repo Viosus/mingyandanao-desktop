@@ -292,3 +292,42 @@ def test_the_outsource_sheet_is_one_more_layout_with_its_own_edits(page, monkeyp
         assert dp.load_edits(conn, page.oid) == dp._empty_edits()       # noqa: SLF001
     finally:
         conn.close()
+
+
+def test_the_auto_quote_box_fills_the_missing_prices(page) -> None:
+    """「自动报价」（2026-11-24 用户：「把ai报价功能做成一个ai审单的可勾选项…价格已经确定的时候不勾」）：缺省不勾；
+    人勾上，那一单那一行记下、重拼一张，没写单价的行照价目表补上；外协单那一种不摆这一格。"""
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO price_books(name, enabled) VALUES('标准价目表', 1)")
+        conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(1, '8钢', 150)")
+        conn.commit()
+    finally:
+        conn.close()
+    _open(page)
+    view = _view(page)
+    box = view._auto_quote                          # noqa: SLF001
+    assert not box.isHidden() and not box.isChecked()
+    assert box.text() == dp.AUTO_QUOTE_LABEL
+    box.click()
+    _app.processEvents()
+    assert box.isChecked() and view.preview().auto_quote
+    conn = db.connect()
+    try:
+        assert dp.auto_quote_on(dp.load_edits(conn, page.oid))
+    finally:
+        conn.close()
+    assert "自动报价补了 1 行单价" in view._note.text()   # noqa: SLF001
+    layouts = view._layout_box                      # noqa: SLF001
+    layouts.setCurrentIndex(layouts.findData(dp.OUTSOURCE))
+    layouts.activated.emit(layouts.currentIndex())
+    _app.processEvents()
+    assert box.isHidden()
+
+
+def test_no_price_account_has_no_auto_quote_box(page, monkeypatch) -> None:
+    monkeypatch.setattr("bll.auth.service.can_see_price", lambda *a, **k: False)
+    _open(page)
+    assert _view(page)._auto_quote.isHidden()      # noqa: SLF001

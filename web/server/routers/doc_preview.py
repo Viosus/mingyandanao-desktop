@@ -166,6 +166,10 @@ def payload(pv, result: str = "", inbox=None, stored=()) -> dict:
     if fid is not None:
         # 已存的单据：只读、没有「存进本单」；那颗键叫「修改」（浏览器按编号进 Excel 编辑页）
         out.update({"stored": True, "file_id": int(fid), "edit_label": sd.EDIT_LABEL})
+    elif pv.ok and dp.auto_quote_usable(priced=bool(pv.priced), layout=pv.layout):
+        # 「自动报价」那一格（2026-11-24，同电脑版）：勾没勾、名字；看不到价、岗位用不了报价、外协单不摆
+        out.update({"auto_quote_usable": True, "auto_quote": bool(getattr(pv, "auto_quote", False)),
+                    "auto_quote_label": dp.AUTO_QUOTE_LABEL})
     if pv.layout == dp.OUTSOURCE:
         # 外协单（2026-11-23）：确认窗要摆的那一份、确认过没有、那颗能再打开确认窗的键的名字
         from bll.inbox import outsource_doc
@@ -279,8 +283,11 @@ def edit_preview(oid: int, body: EditBody, request: Request, user: WebUser = Dep
     _check_order(oid)
     layout = _layout_key(body.layout)
     edit = None
-    # 已存的单据只读（要改进 Excel 编辑页）：那一种版式的键在 `_LAST` 里本来就没有格子，这里再挡一道
-    if not layout.startswith("file:") and _editable(user.key, int(oid), layout, body.target):
+    # 已存的单据只读（要改进 Excel 编辑页）：那一种版式的键在 `_LAST` 里本来就没有格子，这里再挡一道。
+    # 「自动报价」那一格不是表上的格子（2026-11-24）：合同 / 订单 / 对账单那几种版式上认它这一个键
+    option = (str(body.target.get("kind") or "") == "option" and str(body.target.get("key") or "") == dp.AUTO_QUOTE_KEY
+              and layout in dp.LAYOUTS)
+    if not layout.startswith("file:") and (option or _editable(user.key, int(oid), layout, body.target)):
         edit = {"target": {k: str(body.target.get(k) or "") for k in ("kind", "key", "ref", "role")},
                 "text": str(body.text if body.text is not None else "")}
     return _build_job(request, user, int(oid), layout, edit)

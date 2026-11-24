@@ -383,3 +383,34 @@ def test_a_stored_document_that_is_gone_falls_back_and_basic_accounts_do_not_see
     assert hidden["layout"] == dp.DEFAULT_LAYOUT and not any(str(k).startswith("file:") for k, _t in hidden["layouts"])
     # 那一份不在了：退回缺省那一种
     assert gone["layout"] == dp.DEFAULT_LAYOUT and not any(str(k).startswith("file:") for k, _t in gone["layouts"])
+
+
+def test_the_auto_quote_option_round_trips_like_on_the_desktop(app):
+    """「自动报价」（2026-11-24，同电脑版）：拼出来的那一份带着摆不摆、勾没勾、名字；勾上交 `preview/edit`（那一格不是表上的
+    格子、照样认），存进这一单那一行，下一张就勾着。基础账号看不到价：不摆。"""
+    from bll.inbox import doc_preview as dp
+    from bll.store import db
+
+    oid = _seed_order()
+    client, h = _logged_in(app)
+    with client:
+        pv = _build(app, client, h, oid)
+        assert pv["auto_quote_usable"] and not pv["auto_quote"] and pv["auto_quote_label"] == dp.AUTO_QUOTE_LABEL
+        again = _build(app, client, h, oid, path="preview/edit",
+                       target={"kind": "option", "key": dp.AUTO_QUOTE_KEY, "ref": "", "role": ""}, text="1")
+        assert again["auto_quote"] is True
+        out = _build(app, client, h, oid, layout=dp.OUTSOURCE)
+        assert not out.get("auto_quote_usable"), "外协单那一张是进价，不摆"
+    conn = db.connect()
+    try:
+        assert dp.auto_quote_on(dp.load_edits(conn, oid))
+    finally:
+        conn.close()
+
+
+def test_a_basic_account_sees_no_auto_quote_box(app):
+    oid = _seed_order()
+    client, h = _logged_in(app, username="czjc")
+    with client:
+        seen = _build(app, client, h, oid, owner="jxqc|czjc")
+    assert seen["ok"] and not seen.get("auto_quote_usable")

@@ -139,6 +139,14 @@ BLANKS_SHAPE = "空着 {n} 格"
 #: 让整理功能填这一种版式的那颗键（2026-11-21）：还没填过叫「填写」，填过了叫「重新填写」
 FILL_LABEL = "填写"
 REFILL_LABEL = "重新填写"
+#: 「自动报价」那一格（2026-11-24 用户：「把ai报价功能做成一个ai审单的可勾选项，这样可以自动出价，也可以在价格已经确定的时候
+#: 不勾」；拍板「只补没价的行、缺省不勾」）：勾了，预览上没写单价的那几行照价目表补（对不上的成本模型兜底），零模型
+AUTO_QUOTE_LABEL = "自动报价"
+#: 勾不勾存在人填的那一份里（`options` 那一格），一单一份；预览那一格认它
+AUTO_QUOTE_KEY = "auto_quote"
+AUTO_QUOTE_FILLED = "自动报价补了 {n} 行单价"
+AUTO_QUOTE_MISSED = "{n} 行价目表与成本模型都算不出"
+AUTO_QUOTE_EXTRAS = "加价规则另有 {amount} 元没算进单价"
 FILLING_SHAPE = "正在填写{title}……"
 FILL_FAILED = "没填出来：{why}。"
 
@@ -225,7 +233,29 @@ def _norm_edits(raw) -> dict:
     got = raw.get("picks")
     if isinstance(got, dict):
         out["picks"] = {side: [str(k) for k in (got.get(side) or []) if str(k)] for side in ("on", "off")}
+    # 「自动报价」勾没勾（2026-11-24）：只在存着的时候才带出来
+    got = raw.get("options")
+    if isinstance(got, dict):
+        out["options"] = {str(k): str(v) for k, v in got.items()}
     return out
+
+
+def auto_quote_on(edits) -> bool:
+    """这一单在预览上勾着「自动报价」没有（缺省不勾）。"""
+    opts = (edits or {}).get("options") if isinstance(edits, dict) else None
+    return isinstance(opts, dict) and str(opts.get(AUTO_QUOTE_KEY) or "").strip() not in ("", "0", "false", "否")
+
+
+def auto_quote_usable(*, priced: bool, layout: str = DEFAULT_LAYOUT) -> bool:
+    """摆不摆「自动报价」那一格：看得到价、岗位用得了报价、版式是合同 / 订单 / 对账单（外协单那是进价，已存的单据照文件摆）。"""
+    if not priced or str(layout or "") not in LAYOUTS:
+        return False
+    try:
+        from bll.auth import features
+
+        return bool(features.allowed("pricing"))
+    except Exception:  # noqa: BLE001 - 判不出岗位按用不了
+        return False
 
 
 def load_edits(conn, order_id: int, *, form_key: str = FORM_KEY) -> dict:
@@ -282,6 +312,11 @@ def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = F
     elif kind == "config":
         orig = str(target.get("key") or "")
         edits["configs"][orig] = one_line
+    elif kind == "option":
+        # 「自动报价」勾 / 不勾（2026-11-24）：只认这一个键，写「1」或空
+        if str(target.get("key") or "") != AUTO_QUOTE_KEY or form_key != FORM_KEY:
+            return ""
+        edits.setdefault("options", {})[AUTO_QUOTE_KEY] = "1" if one_line not in ("", "0", "false") else ""
     else:
         return ""
     save_draft(conn, form_key, edits, order_id=int(order_id), title=title)
@@ -491,6 +526,61 @@ def _retotal(data: dict) -> None:
     data["balance"] = round(float(total) - float(deposit), 2) if total is not None and deposit is not None else None
 
 
+def _auto_quote(conn, order_id: int, data: dict, edits: dict) -> str:
+    """勾了「自动报价」（2026-11-24）：表体里**没有单价**的那几行照价目表补基础单价（元/㎡，对不上的成本模型兜底，
+    `quote_core.build_ledger`——报价页同一份算法），金额按这一行的面积乘、合计跟着重算。零模型。
+    原件、聊天里写了价的行一个不动；人在预览上动过单价那一格的行不动（清空了也算动过）；签过字的合同价档在场时不跑
+    （逐片金额是故意空着的，同 `_fill_derived`）。孔、门夹、副框这类附加计费照旧是原件那一套，不由这里补；
+    价目表上的加价规则（按片、按孔这类）不写进单价，有的话那一句里说出多少钱。回那一格要说的一句；一行都没补空串。"""
+    if data.get("contract_items"):
+        return ""
+    touched = {ref for ref, cells in ((edits or {}).get("items") or {}).items() if "unit_price" in (cells or {})}
+    rows = [it for it in data.get("items") or []
+            if it.get("unit_price") is None and str(it.get("_ref") or "") not in touched]
+    if not rows:
+        return ""
+    from bll.pricing import engine
+    from bll.quote_core.build import build_ledger
+    from bll.quote_core.model import QuoteItem
+    from bll.quote_core.num import D
+
+    items: list = []
+    for i, it in enumerate(rows):
+        qty = _num(it.get("qty"))
+        items.append(QuoteItem(key=f"P{i}", glass_no=str(it.get("glass_no") or ""),
+                               config=str(it.get("product_config") or ""),
+                               width_mm=D(it.get("width_mm")), height_mm=D(it.get("height_mm")),
+                               qty=int(qty) if isinstance(qty, (int, float)) and qty > 0 else None))
+    try:
+        tables = engine.load_tables(conn, order_id=int(order_id))
+        ledger, _steps = build_ledger(items, tables, engine.load_quote_params(), today=engine._today())  # noqa: SLF001
+    except Exception as exc:  # noqa: BLE001 - 价目表读不出：一行都不补，原因进日志（预览照常摆）
+        _log(f"自动报价没算成 {order_id}: {exc!r}")
+        return AUTO_QUOTE_MISSED.format(n=len(rows))
+    filled = missed = 0
+    extras = 0.0
+    for i, it in enumerate(rows):
+        unit = ledger.nodes.get(f"item:P{i}:unit_price")
+        price = None if unit is None or unit.value is None else round(float(unit.value), 2)
+        if price is None:
+            missed += 1
+            continue
+        it["unit_price"] = _num(price)
+        it["amount"] = _money(it.get("area_m2"), price)
+        filled += 1
+        extra = ledger.nodes.get(f"item:P{i}:extras")
+        if extra is not None and extra.value is not None:
+            extras += float(extra.value)
+    if filled:
+        _retotal(data)
+    from bll.numfmt import fmt_num
+
+    bits = ([AUTO_QUOTE_FILLED.format(n=filled)] if filled else []) + (
+        [AUTO_QUOTE_MISSED.format(n=missed)] if missed else []) + (
+        [AUTO_QUOTE_EXTRAS.format(amount=fmt_num(round(extras, 2)))] if extras > 0.005 else [])
+    return "，".join(bits)
+
+
 def strip_prices(data: dict, values: dict) -> None:
     """没有看价权限：单价、金额、合计、定金一样都不留（预览里没有一个价钱，看价闸门照旧守着带价文书）。"""
     for bucket in ("items", "contract_items", "contract_extras"):
@@ -543,9 +633,11 @@ def _from_filled(conn, order_id: int, layout: str, filled: dict) -> tuple[dict, 
 
 
 def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None = None,
-            priced: bool = True, filled: dict | None = None) -> tuple[dict, dict, dict]:
+            priced: bool = True, filled: dict | None = None, auto_quote: bool = True) -> tuple[dict, dict, dict]:
     """拼好交给渲染器的 (取数结果, 表单值, 人填的模板键)。库里没有这一单抛 ValueError（中文）。
-    `filled`：整理功能填出来的那一份（2026-11-21，见文件头「直接填」）；不给就照库里的数零模型拼。"""
+    `filled`：整理功能填出来的那一份（2026-11-21，见文件头「直接填」）；不给就照库里的数零模型拼。
+    `auto_quote`：这一单勾着「自动报价」时补没写单价的行（2026-11-24，`_auto_quote`）；外协单的底子不补（那一张是进价）。
+    补了几行那一句放在取数结果的 `_auto_quote_said` 里（`build` 拿去摆在那一格数据里）。"""
     if filled:
         data, values = _from_filled(conn, int(order_id), layout, filled)
     else:
@@ -569,6 +661,11 @@ def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None 
     if not priced:
         strip_prices(data, values)
     _apply_edits(data, values, edits, priced=priced)
+    # 自动报价排在人填的字之后（2026-11-24）：人改过的产品名称照改过的去对价目表，人动过单价的那一格不补
+    if auto_quote and auto_quote_on(edits) and auto_quote_usable(priced=priced, layout=layout):
+        said = _auto_quote(conn, int(order_id), data, edits)
+        if said:
+            data["_auto_quote_said"] = said
     keys = {k: v for k, v in (edits.get("keys") or {}).items() if k not in _FIXED_KEYS}
     # 日期那几格人填的字交给表单值（渲染器照「2026 年 12 月 01 日」那样印，填的是约定就原样印），不原样贴进格子
     date_field = {"order_date": "order_date" if layout == "order" else "sign_date",
@@ -635,6 +732,8 @@ class Preview:
     #: 外协单确认窗要摆的那一份（`outsource_doc.Choice`，2026-11-23）：能挑的行、抬头那几格、按产品的单价、确认过没有。
     #: 只有外协单那一种有；没拼成（一行都没勾）也带着
     outsource: object = None
+    #: 这一单勾着「自动报价」没有（2026-11-24，`auto_quote_on`）；界面那一格照它摆勾
+    auto_quote: bool = False
 
     @property
     def blanks(self) -> int:
@@ -697,7 +796,7 @@ def _collect_outsource(conn, oid: int, *, inbox, edits, priced: bool, filled):
     from bll.inbox import outsource_doc
 
     base, values, base_keys = collect(conn, oid, DEFAULT_LAYOUT, inbox=inbox, edits=load_edits(conn, oid),
-                                      priced=priced, filled=filled)
+                                      priced=priced, filled=filled, auto_quote=False)
     if edits is None:
         edits = load_edits(conn, oid, form_key=outsource_doc.FORM_KEY)
     return outsource_doc.collect(base, values, base_keys, review=getattr(inbox, "review", None),
@@ -726,6 +825,7 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
             priced = False
     note = ""
     choice = None
+    auto_on = False
     try:
         if not priced:
             filled = None
@@ -739,6 +839,8 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
             if edits is None:
                 edits = load_edits(conn, oid)
             data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced, filled=filled)
+            note = str(data.pop("_auto_quote_said", "") or "")
+            auto_on = auto_quote_on(edits)
     except ValueError as exc:
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
     out_dir = preview_dir(oid)
@@ -773,7 +875,7 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
     bubbles = "" if layout == OUTSOURCE else str((filled or {}).get("bubbles") or "")
     return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced,
                    filled=bool(filled), bubbles=bubbles, made_at=str((filled or {}).get("made_at") or ""), note=note,
-                   outsource=choice)
+                   outsource=choice, auto_quote=auto_on)
 
 
 def _marks_by_sheet(marks) -> dict:
