@@ -221,6 +221,48 @@ def drop_if_on_cloud(conn, path: Path, file_id) -> bool:
     return True
 
 
+def expand_members(user, path: Path, name: str = "") -> tuple[list[tuple[str, Path, str]], str, bool]:
+    """一份交上来的文件是压缩包时换成里面的一份份（2026-11-18 整理页那一份挪过来，2026-11-24 核对页也用，同电脑版
+    `from_files.expand_paths`）：每一份挂一个暂存号（`adopt`）。回 ([(号, 服务器上的路径, 名字)…], 那一句, 解没解开)。
+    不是压缩包、解不开的回 ([], 原因那一句, False)，调用方照原样留着它；包里套得比 `max_depth` 还深的那几个不挂（那一句里说了）。"""
+    from bll import archive
+
+    if not archive.kind_of(path):
+        return [], "", False
+    exp = archive.expand_paths([str(path)], names={str(path): name or Path(path).name})
+    if not exp.unpacked:
+        return [], exp.said, False
+    out: list[tuple[str, Path, str]] = []
+    for f in exp.files:
+        if f in exp.failed or archive.kind_of(f):
+            continue
+        member = Path(f).name
+        token = adopt(user, Path(f), member)
+        out.append((token, take(user, [token])[0], member))
+    return out, exp.said, True
+
+
+def expand_archives(user, entries) -> dict:
+    """核对页放进框的几份（已经交进暂存，`entries` 是有 `token` / `name` 两格的对象）：压缩包换成里面的一份份、各挂一个号，
+    原来那个号删掉；不是压缩包、解不开的照原样留着。回 {"keep": [{token, name}…], "note": 那一句}。
+    框里摆的就是这一份份——每一份有自己的号，跑核对时它们的路径都在名单里，报告里换得回原名（服务器上的缓存目录不上屏）。"""
+    keep: list[dict] = []
+    saids: list[str] = []
+    for e in list(entries or []):
+        token = str(getattr(e, "token", "") or (e.get("token") if isinstance(e, dict) else "") or "")
+        shown = str(getattr(e, "name", "") or (e.get("name") if isinstance(e, dict) else "") or "")
+        path = take(user, [token])[0]
+        members, said, opened = expand_members(user, path, shown or path.name)
+        if said:
+            saids.append(said)
+        if not opened:
+            keep.append({"token": token, "name": shown or path.name})
+            continue
+        keep.extend({"token": t, "name": n} for t, _p, n in members)
+        drop(user, token)
+    return {"keep": keep, "note": "　".join(saids)}
+
+
 def keep_folder(user, folder: str, entries) -> dict:
     """浏览器交上来的一个文件夹（每一份已经交进暂存、带着它在文件夹里的相对路径 `rel`）：哪几份算单据照电脑版拖文件夹进框
     那一套口径挑（`check_drop_box.add_paths` → `from_files.expand_paths` 的网页版 `scanner.scan_uploaded`：跳过临时文件与认不出格式的、

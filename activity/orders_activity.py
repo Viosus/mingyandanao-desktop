@@ -198,8 +198,8 @@ _SOURCE_ZH = card_text.SOURCE_ZH
 #: 文件表的列：改版加了最后一列「最后修改」（文件卡片页脚写的就是它）
 _FILE_COLUMNS = folder_text.FILE_COLUMNS
 
-_IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
-                  ";;所有文件 (*.*)")
+#: 选文件窗的过滤只此一份（`folder_text.IMPORT_FILTER`，压缩包也列着，2026-11-24）
+_IMPORT_FILTER = folder_text.IMPORT_FILTER
 
 #: 「当前范围的全部文件、概况与更改记录」那个视图的 `_folder_key`（不属于哪一单）
 _SCOPE = "scope"

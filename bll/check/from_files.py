@@ -400,7 +400,8 @@ def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = 
     # 是库里的文件、在这里拆；解不开的那一个照样列在框里，原因就是那一句
     from bll import archive
 
-    exp = archive.expand_paths(list(paths or []))
+    # 框里放进来时套得太深、没再解的那一个（它本身就在压缩包缓存里）照原样读成一行「没再解」（2026-11-24）
+    exp = archive.expand_paths(list(paths or []), keep_members=True)
     if exp.any_archive:
         paths = exp.files
     seen: set[str] = set()

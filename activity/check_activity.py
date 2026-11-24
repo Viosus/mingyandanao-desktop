@@ -115,6 +115,7 @@ from activity._base import PageActivity
 from activity.feature_gates import PageFeatures
 from bll import errtext
 from bll.check import orchestrate
+from bll.widgets import folder_text
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.note_line import NoteLine
@@ -150,9 +151,8 @@ _COLUMNS = (orchestrate.REPORT_COLUMN,)
 #: info 改叫「没核成」——它表示这一项**根本没查**（缺任务单、缺图纸、没得比），
 #: 原先叫「说明」，和真问题摆在同一张表里，运营分不出哪些是结论、哪些是没查成。
 _SEVERITY_ZH = orchestrate.SEVERITY_ZH
-#: 与接单页「导入资料」同一份（`activity/orders_activity._IMPORT_FILTER`）
-_IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
-                  ";;所有文件 (*.*)")
+#: 与资源页「导入资料」同一份（`bll/widgets/folder_text.IMPORT_FILTER`，压缩包也列着，2026-11-24）
+_IMPORT_FILTER = folder_text.IMPORT_FILTER
 #: 开页时摆几个框，也是最少留几个（用户说的「核对框1、核对框2」；
 #: 少于两个就没有「框对框」这回事了）
 _MIN_BOXES = orchestrate.MIN_BOXES

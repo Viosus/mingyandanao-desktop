@@ -53,6 +53,21 @@ MORE_MENU = (
 #: 「导入资料」的两条来路（键, 名字）
 IMPORT_MENU = (("disk", "从电脑上选文件"), ("customer_list", "导入客户资料表"))
 
+#: 资源页「导入资料」与核对页「从电脑上选」那两扇选文件窗的过滤（2026-11-24：原先两处各抄一份、不列压缩包，
+#: 压缩包要切到「所有文件」才看得见——明明 1.17.0 起拖进来、放文件夹都会解开）
+IMPORT_SUFFIXES = ("xls", "xlsx", "pdf", "doc", "docx", "wps", "csv", "txt", "dwg", "dxf", "png", "jpg", "jpeg", "bmp")
+
+
+def pick_filter(name: str, suffixes) -> str:
+    """选文件窗的过滤：「名字 (*.a *.b …)」，后面接压缩包几种与「所有文件」。"""
+    from bll import archive
+
+    shown = list(dict.fromkeys([*suffixes, *archive.SUFFIXES]))
+    return f"{name} (" + " ".join(f"*.{s}" for s in shown) + ");;所有文件 (*.*)"
+
+
+IMPORT_FILTER = pick_filter("单据与图纸", IMPORT_SUFFIXES)
+
 
 def where_text(*, order_no: str = "", in_folder: bool = False, customer: str = "", describe: str = "") -> str:
     """**列出来的这些东西**是谁名下的：锁着的那一单有订单号就点名、在文件夹里没号写「这一单名下」，

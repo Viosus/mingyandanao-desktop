@@ -287,26 +287,20 @@ def _describe(path: Path, got) -> tuple[int, list]:
 def _without_archives(user, entries: list) -> tuple[list, str]:
     """压缩包换成里面的一份份（2026-11-18，同电脑版 `check_drop_box.add_paths` → `from_files.expand_paths`）：每一份挂一个暂存号
     （`staging.adopt`），浏览器的框里摆的就是它们（`take` 按服务器交回的条目摆）。解不开的照原样留着，那一句说原因。"""
-    from bll import archive
-
     out: list = []
     saids: list[str] = []
     for e in entries:
         if getattr(e.sniff, "kind", "") != "archive":
             out.append(e)
             continue
-        exp = archive.expand_paths([e.path], names={e.path: e.name})
-        if exp.said:
-            saids.append(exp.said)
-        if not exp.unpacked:
+        # 解与挂号只此一份（`staging.expand_members`，核对页同用，2026-11-24）
+        members, said, opened = staging.expand_members(user, Path(e.path), e.name)
+        if said:
+            saids.append(said)
+        if not opened:
             out.append(e)
             continue
-        for f in exp.files:
-            if f in exp.failed or archive.kind_of(f):
-                continue
-            name = Path(f).name
-            token = staging.adopt(user, Path(f), name)
-            staged = staging.take(user, [token])[0]
+        for token, staged, name in members:
             got = _sniff(staged)
             pages, sheets = _describe(staged, got)
             out.append(Entry(src=f"staged-{token}", name=name, path=str(staged), fid=None, sniff=got,

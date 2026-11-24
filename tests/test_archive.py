@@ -644,3 +644,45 @@ def test_web_format_box_gets_the_members_of_an_uploaded_archive(tmp_path):
     assert all(e["src"].startswith("staged-") and e["kind"] == "text" for e in entries)
     assert "压缩包「客户资料.zip」解开了 2 份" in got["said"]
     assert "cache" not in str(got) and str(tmp_path) not in str(got)
+
+
+# ---------------------------------------------------------------- 核对框（2026-11-24 用户：「核对功能里目前不知是否可以放进压缩文件进行读取」）
+
+def _nested(tmp_path, depth: int) -> Path:
+    """一层套一层的压缩包，最里面是一份 txt；`depth` = 一共几层压缩包。"""
+    data = b"x"
+    for i in range(depth):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(f"层{i}.zip" if i else "底.txt", data)
+        data = buf.getvalue()
+    top = tmp_path / "套娃.zip"
+    top.write_bytes(data)
+    return top
+
+
+def test_a_too_deep_member_stays_a_row_after_the_check(tmp_path):
+    """框里放进来时套得比 max_depth 还深、没再解的那一个：跑核对时不在 `read_box` 里再解一层（再解的话读的是它里面的文件，
+    框里那一行对不上任何一份、跑完就从框里消失了），照原样读成一行、说没再解。"""
+    from bll.check.from_files import expand_paths, read_box
+
+    files, note = expand_paths([_nested(tmp_path, archive.DEFAULTS["max_depth"] + 1)])
+    assert len(files) == 1 and archive.kind_of(files[0]) and archive.is_member(files[0])
+    assert "没再解" in note
+    box = read_box(files, label="核对框 1")
+    assert [f.path for f in box.files] == files
+    assert "没再解" in box.files[0].note
+
+
+def test_the_file_pickers_list_archives():
+    from bll.widgets import folder_text
+
+    for suffix in archive.SUFFIXES:
+        assert f"*.{suffix}" in folder_text.IMPORT_FILTER
+    for suffix in ("doc", "wps", "csv", "txt"):
+        assert f"*.{suffix}" in folder_text.IMPORT_FILTER
+    assert folder_text.IMPORT_FILTER.endswith(";;所有文件 (*.*)")
+    import activity.check_activity as ca
+    import activity.orders_activity as oa
+
+    assert ca._IMPORT_FILTER == oa._IMPORT_FILTER == folder_text.IMPORT_FILTER

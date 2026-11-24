@@ -297,7 +297,18 @@ async function uploadInto(i: number, files: File[], pasted = false) {
   // 一份一份传（2026-11-09）：原先几份一起交，有一份传不上（文件夹里那两份 309 MB 的 .3dm 超过上传上限）整批都不进框，
   // 看着就是「框里放不进几份」。传成的照放进框，传不上的那几份点名说原因（超过上限的先不传）
   const { staged, failed } = await uploadEach(fresh, { pasted, ...uploadLimit() })
-  const text = staged.length ? addSources(i, staged.map(({ staged: s }) => ({ src: `staged-${s.token}`, name: s.name }))) : ''
+  let text = ''
+  if (staged.length) {
+    // 压缩包交给服务端拆成里面的一份份、各挂一个号（2026-11-24 check/take，同电脑版框里 from_files.expand_paths）：
+    // 框里摆的就是它们，报告里每一份都换得回原名。拆不成就照传上去的那几份摆
+    try {
+      const got = await api<{ keep: { token: string; name: string }[]; note: string }>('check/take',
+        { method: 'POST', body: { entries: staged.map(({ staged: s }) => ({ token: s.token, name: s.name })) } })
+      text = addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
+    } catch {
+      text = addSources(i, staged.map(({ staged: s }) => ({ src: `staged-${s.token}`, name: s.name })))
+    }
+  }
   if (failed.length) say([text, ...failed.map((x) => uploadFailed(x.file.name, x.why))].filter(Boolean).join(' '), true)
 }
 

@@ -373,6 +373,14 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
                             focus_text=focus_text, picks=picks)
         if job.should_stop():
             return {"stopped": True}
+        # 库里放进来的是压缩包时，跑核对那一下才解开（`read_box`）：里面那几份落在服务器的压缩包缓存里，
+        # 也按文件名换掉，服务器上的目录不上屏（2026-11-24）
+        from bll import archive
+
+        for box in got.boxes:
+            for f in box.files:
+                if archive.is_member(f.path) and not any(_same(p, f.path) for p in path_map):
+                    path_map[str(f.path)] = {"src": "", "name": Path(f.path).name, "fid": None}
         swaps = _swaps(path_map)
         fails_said = ("　另有 {} 份没取回来：".format(len(failed)) + "；".join(failed)) if failed else ""
         if got.report is None:
@@ -399,6 +407,8 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
         # 每份文件读出来的、可以挑的东西（「核对项」那一扇），按来源交
         catalogs: dict = {}
         for path, info in path_map.items():
+            if not info.get("src"):
+                continue            # 库里那个压缩包里解出来的几份：没有自己的来源号，不摆「核对项」那一格
             fc = got.catalog.file(path) if got.catalog is not None else None
             if fc is not None and (fc.rows or len(fc.aspects) > 1 or fc.columns):
                 catalogs[info["src"]] = _catalog_json(fc, swaps)
@@ -430,10 +440,32 @@ class FolderBody(BaseModel):
 @router.post("/check/folder")
 def folder(body: FolderBody, user: WebUser = Depends(current_user)) -> dict:
     """浏览器交上来的一个文件夹里，哪几份算单据（`scanner.scan_uploaded`，同电脑版拖文件夹进框那套口径）；
-    不收的那几份当场从暂存里删掉。回收下的那几个号与那一句（`from_files.folder_note`）。"""
+    不收的那几份当场从暂存里删掉。收下的里面有压缩包的换成里面的一份份（`staging.expand_archives`，同电脑版
+    `from_files.expand_paths` 扫完文件夹再拆）。回收下的那几个号与那一句（`from_files.folder_note`）。"""
     if len(body.entries) > MAX_SOURCES * 5:
         raise bad_request("一次交上来的文件太多了，没有核对。")
-    return staging.keep_folder(user, body.folder, body.entries)
+    got = staging.keep_folder(user, body.folder, body.entries)
+    opened = staging.expand_archives(user, got.get("keep") or [])
+    note = "　".join(x for x in (got.get("note") or "", opened["note"]) if x)
+    return {"keep": opened["keep"], "note": note}
+
+
+class TakeEntry(BaseModel):
+    token: str
+    name: str = ""
+
+
+class TakeBody(BaseModel):
+    entries: list[TakeEntry] = Field(default_factory=list)
+
+
+@router.post("/check/take")
+def take_files(body: TakeBody, user: WebUser = Depends(current_user)) -> dict:
+    """浏览器把几份文件放进核对框（已经交进暂存）：压缩包换成里面的一份份、各挂一个号（2026-11-24，同电脑版框里
+    `from_files.expand_paths`），框里摆的就是服务器交回的这几个号。不是压缩包的原样交回。"""
+    if len(body.entries) > MAX_SOURCES * 5:
+        raise bad_request("一次交上来的文件太多了，没有核对。")
+    return staging.expand_archives(user, body.entries)
 
 
 # ── 文件名下面那一格：勾哪几张工作表 ──────────────────────────────────

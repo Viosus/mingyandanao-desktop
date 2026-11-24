@@ -55,6 +55,10 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+#: 「从电脑上选」那几扇窗的过滤里摆哪几种压缩包后缀（2026-11-24）。**只管选文件窗里看不看得见**：
+#: 认不认是压缩包照旧只看内容（`kind_of`），改了名的、没后缀的照样解
+SUFFIXES = ("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz")
+
 #: 代码层缺省（`config/sources.yaml` 的 `archive` 段读不到时用；用例钉着与模板逐项相等）
 DEFAULTS = {
     "max_files": 500,         # 一个压缩包里最多解几份文件
@@ -160,6 +164,16 @@ def cache_root() -> Path:
     return data_path("cache", "archives")
 
 
+def is_member(path: str | Path) -> bool:
+    """这份文件是不是从某个压缩包里解出来的（落在 `cache_root()` 下面）。"""
+    try:
+        root = os.path.normcase(os.path.abspath(str(cache_root())))
+        here = os.path.normcase(os.path.abspath(str(path)))
+        return os.path.commonpath([root, here]) == root and here != root
+    except (OSError, ValueError):
+        return False
+
+
 # ---------------------------------------------------------------- 认
 
 def kind_of_head(head: bytes) -> str:
@@ -221,11 +235,15 @@ def kind_of(path: str | Path) -> str:
 
 # ---------------------------------------------------------------- 解（对外）
 
-def expand_paths(paths, *, names: dict | None = None, cfg: dict | None = None) -> Expansion:
+def expand_paths(paths, *, names: dict | None = None, cfg: dict | None = None,
+                 keep_members: bool = False) -> Expansion:
     """一串路径里的压缩包换成里面的文件，别的照原样（先后不变）。永不抛。
 
     `names`：路径 → 给人看的名字（云端取回的文件本机叫哈希名，调用方把库里的原名带过来）。
     解不开的压缩包**照原样留在清单里**：下游照旧看得见它（框里摆着、导入时只登记），原因在 `said`。
+    `keep_members`（2026-11-24，核对框读文件时传）：本身就是从某个压缩包里解出来的压缩包（框里放进来时套得比
+    `max_depth` 还深、没再解的那一个）不在这里再解一层——再解的话读出来的是它里面的文件，框里摆着的那一行对不上任何一份，
+    跑完核对那一行就从框里消失了；照原样留着、原因记进 `failed`。
     """
     cfg = cfg or settings()
     out = Expansion()
@@ -236,6 +254,12 @@ def expand_paths(paths, *, names: dict | None = None, cfg: dict | None = None) -
             out.files.append(str(raw))
             continue
         label = _label(p, names)
+        if keep_members and is_member(p):
+            out.files.append(str(raw))
+            line = f"里面套的压缩包「{label}」超过 {cfg['max_depth']} 层，没再解"
+            out.failed[str(raw)] = line + "。"
+            lines.append(line)
+            continue
         _expand_one(p, label, 1, cfg, out, lines)
     out.said = "；".join(lines) + ("。" if lines else "")
     return out

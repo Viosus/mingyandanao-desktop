@@ -438,8 +438,11 @@ class QuoteWorkbench(QFrame):
     def _pick_files(self) -> None:
         if not getattr(self._host, "_exec_dialogs", True):
             return
+        from bll.widgets.folder_text import pick_filter
+
+        # 压缩包也列着（2026-11-24，后缀名单只在 `bll/archive.SUFFIXES`）
         paths, _ = QFileDialog.getOpenFileNames(self._host.dialog_parent(), "从电脑上选", "",
-                                                "图纸与料单 (*.dwg *.dxf *.xls *.xlsx *.txt);;所有文件 (*)")
+                                                pick_filter("图纸与料单", ("dwg", "dxf", "xls", "xlsx", "txt")))
         if paths:
             self.said.emit(self.new_from_paths(paths))
 
