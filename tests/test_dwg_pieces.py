@@ -362,3 +362,19 @@ def test_参数缺省与模板一致():
             assert float(got) == value, key
         else:
             assert got == value, key
+
+
+def test_异形轮廓分出几个宽几个高_矩形不分():
+    """2026-11-24 用户：「异形玻璃的宽高不能只显示一个」。贴外接框的边各算一个：五边形左右两条竖边 2000、顶上尖到 2500，
+    高写 [2000, 2500]（最大的那个就是原先那一个高）；底边整条，宽不分。正放的矩形照旧一个宽一个高。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (3000, 0), (3000, 2000), (1500, 2500), (0, 2000)], close=True)
+    msp.add_text("B-XY-01", dxfattribs={"height": 100}).set_placement((1500, 1000))
+    msp.add_lwpolyline([(5000, 0), (6500, 0), (6500, 2000), (5000, 2000)], close=True)
+    msp.add_text("B-XY-02", dxfattribs={"height": 100}).set_placement((5700, 1000))
+    px = pieces.read_pieces(doc)
+    got = {p.glass_no: p for p in px.pieces}
+    assert (got["B-XY-01"].width, got["B-XY-01"].height) == (3000.0, 2500.0)
+    assert (got["B-XY-01"].box_widths, got["B-XY-01"].box_heights) == ([], [2000.0, 2500.0])
+    assert (got["B-XY-02"].box_widths, got["B-XY-02"].box_heights) == ([], [])

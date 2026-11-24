@@ -211,6 +211,16 @@ class Row:
     s_arc: bool = False
     #: 读图那一层的那一片（`detail_frames.DetailPiece`；图纸清单拿它对编号对照图上的圈）
     piece: object = None
+    #: 异形片几条贴外框的边不一样长时的宽1、宽2…、高1、高2…（2026-11-24，`DetailPiece.box_widths / box_heights`）；
+    #: 只有一个值的空着。最大的那个恒等于 `width` / `height`（面积照旧按它算）
+    widths: list = field(default_factory=list)
+    heights: list = field(default_factory=list)
+
+    def width_cells(self) -> list:
+        return list(self.widths) or ([self.width] if self.width is not None else [])
+
+    def height_cells(self) -> list:
+        return list(self.heights) or ([self.height] if self.height is not None else [])
 
     @property
     def radius_cell(self) -> str | None:
@@ -365,13 +375,15 @@ def plan_sheet(path: Path, read, name: str = "", params: dict | None = None) -> 
             # 宽、高、半径是图上印出来的那个数（`detail_frames` 已经按每条标注自己的精度读好），原样写，不再取一位小数
             width, height, radius = d.width, d.height, d.radius
             radius_text = str(getattr(d, "radius_text", "") or "") if radius else ""
+        sides = ([], []) if s_arc else (list(getattr(d, "box_widths", None) or []),
+                                        list(getattr(d, "box_heights", None) or []))
         if d.remark:
             notes.insert(0, d.remark)
         key_cfg = shown_cfg or NO_CONFIG
         order = (2 if s_arc else (1 if not cfg else 0), -thick.get(cfg, 0.0), 1 if d.curved else 0, key_cfg)
         rows.append((order, Row(config=key_cfg, no=no, radius=radius, width=width, height=height, qty=d.qty,
                                 note="；".join(dict.fromkeys(n for n in notes if n)), sort=_natural(d.glass_no),
-                                radius_text=radius_text, s_arc=s_arc, piece=d)))
+                                radius_text=radius_text, s_arc=s_arc, piece=d, widths=sides[0], heights=sides[1])))
     rows.sort(key=lambda kr: (kr[0], kr[1].sort))
     for _order, row in rows:
         plan.groups.setdefault(row.config, []).append(row)
@@ -440,24 +452,34 @@ def write_xlsx(plans: list[SheetPlan], out: Path, *, min_area: float, files: lis
     left = Alignment(horizontal="left", vertical="center", wrap_text=True)
     used: set = {INFO_SHEET.casefold()}
     cached: dict[str, dict[str, float]] = {}
+    any_sided = False
 
-    def put_rows(ws, cfg: str, rows: list[Row], r: int, values: dict) -> int:
+    def put_rows(ws, cfg: str, rows: list[Row], r: int, values: dict, cols: "_Cols") -> int:
         first = r
+        L = get_column_letter
         for row in rows:
             ws.cell(row=r, column=1, value=cfg if r == first else None)
             ws.cell(row=r, column=2, value=row.no)
             ws.cell(row=r, column=3, value=row.radius_cell)
-            ws.cell(row=r, column=4, value=row.width)
-            ws.cell(row=r, column=5, value=row.height)
-            ws.cell(row=r, column=6, value=row.qty)
+            for k, v in enumerate(row.width_cells()[:cols.nw]):
+                ws.cell(row=r, column=cols.w0 + k, value=v)
+            for k, v in enumerate(row.height_cells()[:cols.nh]):
+                ws.cell(row=r, column=cols.h0 + k, value=v)
+            ws.cell(row=r, column=cols.qty, value=row.qty)
             area = None if row.s_arc else _row_area(row, min_area)
             if area is not None:
+                # 分了列时宽、高取那几格里最大的（= 这一片的宽高，面积一个数不变，2026-11-24）
+                w = (f"{L(cols.w0)}{r}" if cols.nw == 1
+                     else f"MAX({L(cols.w0)}{r}:{L(cols.w0 + cols.nw - 1)}{r})")
+                h = (f"{L(cols.h0)}{r}" if cols.nh == 1
+                     else f"MAX({L(cols.h0)}{r}:{L(cols.h0 + cols.nh - 1)}{r})")
+                q = f"{L(cols.qty)}{r}"
                 if min_area > 0:
-                    ws.cell(row=r, column=7, value=f"=MAX(D{r}*E{r}/1000000,{fmt_num(min_area)})*F{r}")
+                    ws.cell(row=r, column=cols.area, value=f"=MAX({w}*{h}/1000000,{fmt_num(min_area)})*{q}")
                 else:
-                    ws.cell(row=r, column=7, value=f"=D{r}*E{r}/1000000*F{r}")
-                values[f"G{r}"] = float(area)
-            ws.cell(row=r, column=8, value=row.note or None)
+                    ws.cell(row=r, column=cols.area, value=f"={w}*{h}/1000000*{q}")
+                values[f"{L(cols.area)}{r}"] = float(area)
+            ws.cell(row=r, column=cols.note, value=row.note or None)
             r += 1
         if r - first > 1:
             ws.merge_cells(start_row=first, start_column=1, end_row=r - 1, end_column=1)
@@ -468,39 +490,42 @@ def write_xlsx(plans: list[SheetPlan], out: Path, *, min_area: float, files: lis
         ws = wb.create_sheet(title)
         values: dict[str, float] = {}
         cached[ws.title] = values
-        for c, (head, width) in enumerate(zip(HEADERS, WIDTHS), start=1):
+        cols = _Cols.of(plan.rows)
+        any_sided = any_sided or cols.sided
+        for c, (head, width) in enumerate(cols.headers(), start=1):
             ws.cell(row=1, column=c, value=head)
             ws.column_dimensions[get_column_letter(c)].width = width
         body = [(cfg, rows) for cfg, rows in plan.groups.items() if rows and not rows[0].s_arc]
         tail = [(cfg, rows) for cfg, rows in plan.groups.items() if rows and rows[0].s_arc]
         r = 2
         for cfg, rows in body:
-            r = put_rows(ws, cfg, rows, r, values)
+            r = put_rows(ws, cfg, rows, r, values, cols)
         last = r - 1
         body_rows = [row for _cfg, rows in body for row in rows]
         areas = [_row_area(row, min_area) for row in body_rows]
         qty_ok = bool(body_rows) and all(row.qty is not None for row in body_rows)
         area_ok = bool(body_rows) and all(a is not None for a in areas)
+        ql, al = get_column_letter(cols.qty), get_column_letter(cols.area)
         ws.cell(row=r, column=1, value="合计")
-        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=5)
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=cols.qty - 1)
         if qty_ok:
-            ws.cell(row=r, column=6, value=f"=SUM(F2:F{last})")
-            values[f"F{r}"] = float(sum(row.qty for row in body_rows))
+            ws.cell(row=r, column=cols.qty, value=f"=SUM({ql}2:{ql}{last})")
+            values[f"{ql}{r}"] = float(sum(row.qty for row in body_rows))
         if area_ok:
-            ws.cell(row=r, column=7, value=f"=SUM(G2:G{last})")
-            values[f"G{r}"] = float(sum(areas, Decimal(0)))
+            ws.cell(row=r, column=cols.area, value=f"=SUM({al}2:{al}{last})")
+            values[f"{al}{r}"] = float(sum(areas, Decimal(0)))
         note = total_note(body_rows, areas, sum(len(rows) for _cfg, rows in tail), qty_ok=qty_ok, area_ok=area_ok)
-        ws.cell(row=r, column=8, value=note or None)
+        ws.cell(row=r, column=cols.note, value=note or None)
         total_row = r
         r += 1
         # S 弧那几片照员工的样子排在合计下面（2026-11-09 复核 takeoff-4），不进合计
         for cfg, rows in tail:
-            r = put_rows(ws, cfg, rows, r, values)
-        for row_cells in ws.iter_rows(min_row=1, max_row=max(total_row, r - 1), max_col=len(HEADERS)):
+            r = put_rows(ws, cfg, rows, r, values, cols)
+        for row_cells in ws.iter_rows(min_row=1, max_row=max(total_row, r - 1), max_col=cols.note):
             for cell in row_cells:
                 cell.font = font
                 cell.border = border
-                cell.alignment = left if cell.column in (1, 8) and cell.row > 1 else center
+                cell.alignment = left if cell.column in (1, cols.note) and cell.row > 1 else center
     info = wb.create_sheet(INFO_SHEET)
     lines = [("读了哪几份图纸", "、".join(files))]
     for plan in plans:
@@ -519,6 +544,8 @@ def write_xlsx(plans: list[SheetPlan], out: Path, *, min_area: float, files: lis
         lines.append((name, f"没读成：{why}"))
     lines.extend(("", n) for n in notes)
     lines.append(("面积", f"按最低计费面积 {fmt_num(min_area)} ㎡ 算（本厂资料）" if min_area > 0 else "按实际面积算"))
+    if any_sided:
+        lines.append(("宽1、宽2…、高1、高2…", SIDES_NOTE))
     for i, (a, b) in enumerate(lines, start=1):
         info.cell(row=i, column=1, value=a)
         info.cell(row=i, column=2, value=b)
@@ -531,6 +558,58 @@ def write_xlsx(plans: list[SheetPlan], out: Path, *, min_area: float, files: lis
     except Exception:  # noqa: BLE001 - 补不上值不影响公式本身（Excel / WPS 打开时自己算）
         log.exception("玻璃尺寸表：补公式的值失败 %s", out)
     return out
+
+
+#: 分了列时说明页那一句（2026-11-24）：加工详图的高1、高2… 是正面那几条整高竖边的标注，从左到右
+SIDES_NOTE = ("异形玻璃几条贴着外框的边不一样长时各写一列（宽1、宽2…，高1、高2…，高从左到右），照图上的尺寸标注；"
+              "最大的那个就是宽、高，面积按它算。矩形只填宽1、高1。")
+
+
+@dataclass
+class _Cols:
+    """一张表的列位：这一张里有一片要几个宽 / 几个高就排几列（2026-11-24）；一片都不分的表与原先逐字一样。"""
+
+    nw: int = 1
+    nh: int = 1
+
+    @classmethod
+    def of(cls, rows: list[Row]) -> "_Cols":
+        return cls(nw=max([1] + [len(r.widths) for r in rows]), nh=max([1] + [len(r.heights) for r in rows]))
+
+    @property
+    def sided(self) -> bool:
+        return self.nw > 1 or self.nh > 1
+
+    @property
+    def w0(self) -> int:
+        return 4
+
+    @property
+    def h0(self) -> int:
+        return 4 + self.nw
+
+    @property
+    def qty(self) -> int:
+        return 4 + self.nw + self.nh
+
+    @property
+    def area(self) -> int:
+        return self.qty + 1
+
+    @property
+    def note(self) -> int:
+        return self.qty + 2
+
+    def headers(self) -> list[tuple[str, float]]:
+        if not self.sided:
+            return list(zip(HEADERS, WIDTHS))
+        out = list(zip(HEADERS[:3], WIDTHS[:3]))
+        out += ([(HEADERS[3], WIDTHS[3])] if self.nw == 1
+                else [(f"宽{i}（弧长）" if i == 1 else f"宽{i}", WIDTHS[3]) for i in range(1, self.nw + 1)])
+        out += ([(HEADERS[4], WIDTHS[4])] if self.nh == 1
+                else [(f"高{i}", WIDTHS[4]) for i in range(1, self.nh + 1)])
+        out += list(zip(HEADERS[5:], WIDTHS[5:]))
+        return out
 
 
 def _file_stem(name: str) -> str:

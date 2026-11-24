@@ -244,3 +244,69 @@ def test_four_fitted_quarters_make_a_circle_and_rounding_drops_the_false_decimal
                            arc_from_bulge((1200.4, 1500.2), (0, 1500.2), 0.3), line((0, 1500.2), (0, 0))]))
     text = shapes.rounded(arch).text
     assert text.startswith("宽 1200、直边高 1500、") and "." not in text
+
+
+# ---------------------------------------------------------------- 宽1 宽2… 高1 高2…（2026-11-24）
+
+@pytest.mark.parametrize("pts, widths, heights", [
+    # 矩形：上下两条一样长、左右两条一样长——照旧一个宽一个高
+    ([(0, 0), (1200, 0), (1200, 2000), (0, 2000)], [], []),
+    # 比对组3 FX-40：右下角 115×5 的缺口（上沿整条 926、下沿 811；左边整条 3332、右边 3327）
+    ([(0, 0), (811, 0), (811, 5), (926, 5), (926, 3332), (0, 3332)], [926.0, 811.0], [3332.0, 3327.0]),
+    # 切角矩形：右上角切掉 300×300
+    ([(0, 0), (1000, 0), (1000, 1700), (700, 2000), (0, 2000)], [700.0, 1000.0], [2000.0, 1700.0]),
+    # 直角梯形：上底 800、下底 1200；竖边只有左边一条
+    ([(0, 0), (1200, 0), (800, 1500), (0, 1500)], [800.0, 1200.0], []),
+    # 等腰梯形：两条腰是斜的，不算高
+    ([(0, 0), (1200, 0), (1000, 1500), (200, 1500)], [800.0, 1200.0], []),
+    # 直角三角形：只有一条底、一条竖边
+    ([(0, 0), (1000, 0), (0, 1500)], [], []),
+    # 平行四边形：上下两条 1200 一样长，外接框 1500 宽接在后面（最大的那个恒是外接框）
+    ([(0, 0), (1200, 0), (1500, 900), (300, 900)], [1200.0, 1500.0], []),
+])
+def test_sides_touching_the_box_become_widths_and_heights(pts, widths, heights):
+    es = _poly(*pts)
+    ws, hs = shapes.box_sides(es, 0.5)
+    x0, y0, x1, y1 = shapes.bbox(shapes.normalize(es, 0.5))
+    assert shapes.side_values(ws, x1 - x0, x1 - x0) == widths
+    assert shapes.side_values(hs, y1 - y0, y1 - y0) == heights
+
+
+def test_arches_round_corners_inner_fillets_and_circles():
+    # 拱形：两条直边 1500、总高 1700——高1 1500、高2 1700（最大的那个就是原先那一个高）
+    rise, half = 200.0, 500.0
+    r = (half ** 2 + rise ** 2) / (2 * rise)
+    bulge = math.tan(2 * math.asin(half / r) / 4)
+    arch = chain([line((0, 0), (1000, 0)), line((1000, 0), (1000, 1500)),
+                  arc_from_bulge((1000, 1500), (0, 1500), bulge), line((0, 1500), (0, 0))])
+    ws, hs = shapes.box_sides(arch, 0.5)
+    assert shapes.side_values(ws, 1000, 1000) == [] and shapes.side_values(hs, 1700, 1700) == [1500.0, 1700.0]
+    # 圆角矩形：上沿那一截伸到两条直线的交点，是整个宽——不分
+    rr = 50.0
+    rounded = chain([line((rr, 0), (1000 - rr, 0)), arc_from_angles((1000 - rr, rr), rr, 270, 360),
+                     line((1000, rr), (1000, 2000 - rr)), arc_from_angles((1000 - rr, 2000 - rr), rr, 0, 90),
+                     line((1000 - rr, 2000), (rr, 2000)), arc_from_angles((rr, 2000 - rr), rr, 90, 180),
+                     line((0, 2000 - rr), (0, rr)), arc_from_angles((rr, rr), rr, 180, 270)])
+    ws, hs = shapes.box_sides(rounded, 0.5)
+    assert shapes.side_values(ws, 1000, 1000) == [] and shapes.side_values(hs, 2000, 2000) == []
+    # 缺口的里角带一个凹进去的圆角：不贴外框，不算
+    inner = chain([line((0, 0), (800, 0)), line((800, 0), (800, 250)),
+                   shapes.arc((850, 250), 50, (800, 250), (850, 300), False, math.pi / 2),
+                   line((850, 300), (1000, 300)), line((1000, 300), (1000, 2000)), line((1000, 2000), (0, 2000)),
+                   line((0, 2000), (0, 0))])
+    ws, hs = shapes.box_sides(inner, 0.5)
+    assert shapes.side_values(ws, 1000, 1000) == [1000.0, 800.0]
+    assert shapes.side_values(hs, 2000, 2000) == [2000.0, 1700.0]
+    # 圆：一条贴外框的直边都没有
+    assert shapes.box_sides(shapes.circle_edges((5, 5), 1625), 0.5) == ([], [])
+
+
+def test_side_values_take_the_printed_mark_and_never_exceed_the_box():
+    # 量出来 810.6、图上标注印 811：用标注；整条沿的那一条取这一片现在的宽（本来就照标注认的那个数）
+    assert shapes.side_values([925.7, 810.6], 926, 925.7, marks=[926, 811]) == [926.0, 811.0]
+    # 对不上标注的照量的、留两位
+    assert shapes.side_values([925.7, 700.123], 926, 925.7, marks=[926]) == [926.0, 700.12]
+    # 一样长的并成一个，只剩一个就不分
+    assert shapes.side_values([926.0, 925.8], 926, 926.0) == []
+    # 宽还没定（没读出来）不分
+    assert shapes.side_values([926.0, 811.0], None, 926.0) == []

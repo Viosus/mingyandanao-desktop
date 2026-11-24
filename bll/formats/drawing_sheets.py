@@ -108,6 +108,37 @@ def _with_bubble(columns: tuple, marks) -> tuple:
     """「图上编号」接在玻璃编号后面（编号对照图没画成就不摆这一列）。"""
     return (columns[:1] + (_BUBBLE_COLUMN,) + columns[1:]) if marks else columns
 
+
+def _sided(columns: tuple, rows: list[dict]) -> tuple:
+    """异形玻璃宽1、宽2…、高1、高2…分列（2026-11-24 用户：「异形玻璃的宽高不能只显示一个，而是宽1宽2...高1高2...这样分好几列」）：
+    这一张表里**有一片要两个宽**，「宽（mm）」才换成「宽1（mm）」「宽2（mm）」…，高同理；矩形只填第一格。
+    每一行的 `_sides` 是 `features.side_lists` 给的 (宽们, 高们)。一片都不用分的表，列与行逐字不变。"""
+    nw = max((len((r.get("_sides") or ([], []))[0]) for r in rows), default=0)
+    nh = max((len((r.get("_sides") or ([], []))[1]) for r in rows), default=0)
+    if nw <= 1 and nh <= 1:
+        return columns
+    out: list[tuple[str, str]] = []
+    for key, zh in columns:
+        if key == "width" and nw > 1:
+            out.extend((f"width{i}", f"宽{i}（mm）") for i in range(1, nw + 1))
+        elif key == "height" and nh > 1:
+            out.extend((f"height{i}", f"高{i}（mm）") for i in range(1, nh + 1))
+        else:
+            out.append((key, zh))
+    for r in rows:
+        widths, heights = r.get("_sides") or ([], [])
+        if nw > 1:
+            for i in range(nw):
+                r[f"width{i + 1}"] = _fmt_num(widths[i]) if i < len(widths) else None
+        if nh > 1:
+            for i in range(nh):
+                r[f"height{i + 1}"] = _fmt_num(heights[i]) if i < len(heights) else None
+    return tuple(out)
+
+
+def _any_sided(rows: list[dict]) -> bool:
+    return any(len(side) > 1 for r in rows for side in (r.get("_sides") or ([], [])))
+
 _FEATURE_COLUMNS = (
     ("glass_no", "玻璃编号"),
     ("drawing_no", "图号"),
@@ -129,6 +160,11 @@ _FEATURE_COLUMNS = (
 )
 #: 编号对照图没出时孔与门夹那张表不摆的两列
 _FEATURE_MARK_KEYS = ("hole_marks", "clamp_marks")
+
+#: 分了列（`_sided`）时「这份清单读了什么」那一行；玻璃尺寸表（加工图）的说明页同一句（`detail_takeoff`）
+SIDES_NOTE = ("异形玻璃贴着外接框的边各写一列：宽1、宽2…是上边、下边（从左到右），高1、高2…是左边、右边（从上到下），"
+              "一样长的并成一个；缺口、切角、斜边、弧边不算，在形状尺寸里。最大的宽、最大的高就是外接框的宽高（面积按它算）。"
+              "数取图上的标注，没标注的是图上量的；矩形只填宽1、高1。")
 
 _OTHER_COLUMNS = (
     ("glass_no", "编号"),
@@ -283,7 +319,7 @@ def export_sheet_index_xlsx(drawing_path, *,
     marks = plan if tmp else None
 
     glass = _glass_rows(readable, marks)
-    tables: list[tuple[str, tuple, list[dict]]] = [("玻璃清单", _with_bubble(_GLASS_COLUMNS, marks), glass)]
+    tables: list[tuple[str, tuple, list[dict]]] = [("玻璃清单", _sided(_with_bubble(_GLASS_COLUMNS, marks), glass), glass)]
     if glass:
         tables.append((GLASS_MORE_SHEET, _with_bubble(_GLASS_MORE_COLUMNS, marks), glass))
     tables.append(("每张小图", _SHEET_COLUMNS, _sheet_rows(readable)))
@@ -294,13 +330,14 @@ def export_sheet_index_xlsx(drawing_path, *,
     if figures:
         cols = ((_BUBBLE_COLUMN,) + _FEATURE_COLUMNS if marks
                 else tuple(c for c in _FEATURE_COLUMNS if c[0] not in _FEATURE_MARK_KEYS))
-        tables.append(("孔与门夹", cols, figures))
+        tables.append(("孔与门夹", _sided(cols, figures), figures))
     others = _other_rows(readable)
     if others:
         tables.append(("其他构件", _OTHER_COLUMNS, others))
     tables.append(("没归到小图的文字", _LOOSE_COLUMNS, _loose_rows(readable)))
     tables.append(("这份清单读了什么", _ABOUT_COLUMNS,
-                   _about_rows(ones, bubbles.companion_path(out).name if marks else "")))
+                   _about_rows(ones, bubbles.companion_path(out).name if marks else "",
+                               sided=_any_sided(glass) or _any_sided(figures))))
 
     try:
         written = _write_tables(tables, out)
@@ -410,12 +447,15 @@ def _detail_qty(ones: list[_One]) -> tuple[int, int | None]:
 
 def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
     """`marks` 是画成了的编号对照图那份 `bubbles.Plan`（没画成是 None，「图上编号」那一列不写）。"""
+    from bll.dwg.features import side_lists
+
     rows: list[dict] = []
     for o in ones:
         px = o.read.pieces
         if px is not None:
             for p in list(px.pieces) + list(px.labels_only):
                 rows.append({
+                    "_sides": side_lists(p),
                     "bubble": marks.label_of(p) if marks is not None else "",
                     "glass_no": p.glass_no,
                     "qty": p.qty,
@@ -445,6 +485,7 @@ def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
             if len(d.heights) > 1:
                 dims.append("竖边 " + " / ".join(f"{_fmt_num(h)}" for h in d.heights))
             rows.append({
+                "_sides": side_lists(d),
                 # 圈画在并进 features 的那个 Figure 上（`bubbles.for_sheet_list`），这一行跟它同一个号
                 "bubble": marks.label_of(x.figure) if (marks is not None and x.figure is not None) else "",
                 "glass_no": d.glass_no,
@@ -471,6 +512,7 @@ def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
     """孔与门夹（`bll/dwg/features.py` 按轮廓数的）：一片轮廓一行；孔、门夹的图上编号在编号对照图画成了才写。
     没编号也没孔没夹的轮廓不列（多半是画出来的图框，`bubbles.worth_marking`）。"""
     from bll.dwg.bubbles import worth_marking
+    from bll.dwg.features import side_lists
 
     rows: list[dict] = []
     for o in ones:
@@ -478,6 +520,7 @@ def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
         for f in [f for f in (getattr(fx, "figures", None) or []) if worth_marking(f)]:
             counted = getattr(f, "counted", True)
             rows.append({
+                "_sides": side_lists(f),
                 "bubble": marks.label_of(f) if marks is not None else "",
                 "glass_no": f.glass_no,
                 "drawing_no": f"图{f.drawing_no}" if f.drawing_no else "",
@@ -664,7 +707,7 @@ def _loose_rows(ones: list[_One]) -> list[dict]:
     return rows
 
 
-def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
+def _about_rows(ones: list[_One], bubbles_name: str = "", *, sided: bool = False) -> list[dict]:
     rows: list[dict] = [{"item": "图纸份数", "value": f"{len(ones)} 份"}]
     if bubbles_name:
         rows.append({"item": "图上编号", "value": f"对应《{bubbles_name}》上的编号圈"})
@@ -718,6 +761,8 @@ def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
                      "宽高只在图上有块内矩形或闭合轮廓时才给，「玻璃其他信息」那张表的「尺寸怎么来的」写着它是怎么来的；"
                      "加工图上的玻璃轮廓多半是参数化占位图形（标注写的是字面 W / H），本清单不从加工图上读尺寸，"
                      "尺寸以料单为准。"})
+    if sided:
+        rows.append({"item": "宽1、宽2…、高1、高2…", "value": SIDES_NOTE})
     rows.append({"item": "可信度", "value":
                  "图签字段、玻璃编号与配置都是照图原样抄的，未经核对、不入库、不进报价；"
                  "版式样本只有几家绘图室，换一家可能认不出图框或块属性——请人工过一遍再用。"})
@@ -822,21 +867,28 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
     if px is not None and (px.pieces or px.labels_only):
         # 有一片认出了具体形状（圆形 / 梯形 / 平行四边形…）才多一列（2026-11-16）；没有的图逐字照旧
         shaped = any(getattr(p, "shape", "") for p in px.pieces)
+        # 审单读图纸时异形片多两列「各边宽 | 各边高」（2026-11-24，`features.listing_sides`）；转合同、提取文字逐字照旧
+        from bll.dwg.features import SIDES_COLUMNS, has_sides, sides_on, sides_text
+
+        sided = sides_on() and has_sides(px.pieces)
         lines.append(LIST_TITLE + "（未经核对，宽高只在图上有块内矩形或闭合轮廓时才有"
                      + ("；具体形状与尺寸是程序按轮廓量的，宽高是外接矩形" if shaped else "") + "）】")
         lines.append(px.note)
         lines.append("玻璃编号 | 数量 | 宽 | 高 | " + (f"{_SHAPE_COLUMN} | " if shaped else "")
-                     + "玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的")
+                     + "玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | "
+                     + (" | ".join(SIDES_COLUMNS) + " | " if sided else "") + "要注意的")
         for p in list(px.pieces)[:max_pieces]:
             cell = ((p.shape + ("：" + p.shape_dims if p.shape_dims else "")) if getattr(p, "shape", "") else "")
             lines.append(" | ".join(str(v) if v not in (None, "") else "-" for v in (
                 (p.glass_no, p.qty, _fmt_num(p.width), _fmt_num(p.height)) + ((cell,) if shaped else ())
-                + (p.config, p.drawing_no, p.note, "、".join(p.sheets), "；".join(p.flags)))))
+                + (p.config, p.drawing_no, p.note, "、".join(p.sheets))
+                + (sides_text(p) if sided else ()) + ("；".join(p.flags),))))
         if len(px.pieces) > max_pieces:
             lines.append(f"（还有 {len(px.pieces) - max_pieces} 种没列）")
         for p in px.labels_only[:60]:
             lines.append(f"{p.glass_no} | {p.qty} | - | - | " + ("- | " if shaped else "")
-                         + f"- | - | - | {'、'.join(p.sheets)} | 只有编号文字，没找到轮廓")
+                         + f"- | - | - | {'、'.join(p.sheets)} | " + ("- | - | " if sided else "")
+                         + "只有编号文字，没找到轮廓")
         if px.drawing_refs:
             lines.append("【加工图号 → 玻璃编号】")
             for dn, nos in list(px.drawing_refs.items())[:120]:

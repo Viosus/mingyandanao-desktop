@@ -639,7 +639,10 @@ def _apply_shape(f: Figure, face: _Face, scale: float | None, snap: float) -> li
     k = scale or 1.0
     tol = max(snap * k, 1.0) if scale else snap
     fit = max(0.1 * k, 0.5) if scale else 0.1
-    sh = shapes.describe(_face_edges(face, k, fit), tol)
+    edges = _face_edges(face, k, fit)
+    sh = shapes.describe(edges, tol)
+    # 贴外接框的横边、竖边（宽1、宽2…，2026-11-24）：定了比例才量（毫米），宽高定了之后在 `_settle_sides` 里算成那两格
+    f.side_runs = shapes.box_sides(edges, tol) if scale else None
     if sh.kind.startswith("异形（带曲线边"):
         sh = _ellipse_of(face, k, fit) or sh
     arcs = [a.length for a in sh.arcs] if scale else []
@@ -654,6 +657,20 @@ def _apply_shape(f: Figure, face: _Face, scale: float | None, snap: float) -> li
     if scale:
         f.shape_text = shapes.rounded(sh).text
     return arcs
+
+
+def _settle_sides(f: Figure, box: tuple, scale: float, h_marks=(), v_marks=()) -> None:
+    """宽1、宽2…、高1、高2…（2026-11-24，同 `features.settle_sides`）：贴外框的边按比例量（取整到毫米），能对上这一片横向 / 竖向
+    标注的用标注印的数；最大的那个恒等于这一片定下来的宽 / 高（标题式编号那几片是标题上写的）。没定比例、弯玻璃的平面不分。"""
+    if not f.side_runs or f.ring is not None:
+        return
+    widths, heights = f.side_runs
+    bw, bh = (box[2] - box[0]) * scale, (box[3] - box[1]) * scale
+    # 并「一样长」只容 2 毫米：组3 那块右下角缺口高 5 毫米，左右两条竖边 3332 / 3327 要分得开（按比例量的同一条边差不到 1 毫米）；
+    # 对标注容 3 毫米（同定了比例之后每条标注与量的差，`_agrees` 的 `dim_tol_mm`）
+    tol = 2.0
+    f.box_widths = shapes.side_values([float(round(v)) for v in widths], f.width, bw, h_marks, tol=tol, mark_tol=3.0)
+    f.box_heights = shapes.side_values([float(round(v)) for v in heights], f.height, bh, v_marks, tol=tol, mark_tol=3.0)
 
 
 def _straight_extent(face: _Face, vertical: bool) -> float:
@@ -1156,6 +1173,7 @@ def _spec_figures(page: _Page, specs: list, faces: list, params: dict, flags: li
         f.shape = _shape(face, float(params["small_curve_frac"]))
         f.bbox = face.box
         _apply_shape(f, face, s, float(params["snap_pt"]))
+        _settle_sides(f, face.box, s)
         f.flags.append("尺寸按标题上写的，横竖照图上的轮廓")
         out.append(f)
     if odd:
@@ -1448,6 +1466,8 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
                     f.width = value
         elif p.face is None:
             f.flags.append("图上只有编号，没找到围着它的轮廓")
+        if scale is not None and p.face is not None:
+            _settle_sides(f, p.face.box, scale, [n.value for n in p.hs if n.value], [n.value for n in p.vs if n.value])
         figures.append(f)
     _attach_curve_marks(page, pieces, figures, nums, arc_lens, scale, gh, params, notes, used_text, loose)
     return figures

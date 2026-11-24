@@ -247,3 +247,45 @@ def test_数孔数夹那一步读坏了编号表的原因照样进摘要():
     # 读出了详图那几片时这一支不摆（那几片由 `features` 那一段摆，这里不重复）
     read = SimpleNamespace(pieces=None, features=None, details=SimpleNamespace(pieces=[object()], notes=det.notes), sheets=None)
     assert digest_lines(read) == []
+
+
+def _odd_drawing(path: Path, *, odd: bool = True) -> Path:
+    """两片玻璃（轮廓 + 编号）：FX-40 右下角开了个 115×5 的缺口（`odd=False` 时画成正放的矩形），FX-41 是矩形。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    pts = ([(0, 0), (811, 0), (811, 5), (926, 5), (926, 3332), (0, 3332)] if odd
+           else [(0, 0), (926, 0), (926, 3332), (0, 3332)])
+    msp.add_lwpolyline(pts, close=True)
+    msp.add_text("FX-40", dxfattribs={"height": 100}).set_placement((400, 1600))
+    msp.add_lwpolyline([(2000, 0), (3200, 0), (3200, 2000), (2000, 2000)], close=True)
+    msp.add_text("FX-41", dxfattribs={"height": 100}).set_placement((2500, 1000))
+    doc.saveas(path)
+    return path
+
+
+def test_异形玻璃的宽高分成宽1宽2_高1高2几列_矩形只填第一格(tmp_path):
+    """2026-11-24 用户：「异形玻璃的宽高不能只显示一个，而是宽1宽2...高1高2...这样分好几列」（拍板摆在图纸清单、
+    玻璃尺寸表、审单详情；贴外框的边）。这一份里有一片要两个宽才分列；说明页多一行说宽1、高1 怎么来的。"""
+    path, said = export_sheet_index_xlsx(_odd_drawing(tmp_path / "图.dxf"), out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    head = [c.value for c in wb["玻璃清单"][1]]
+    assert [h for h in head if h.startswith(("宽", "高"))] == ["宽1（mm）", "宽2（mm）", "高1（mm）", "高2（mm）"]
+    glass = {r["玻璃编号"]: r for r in _rows(wb["玻璃清单"])}
+    assert [glass["FX-40"][k] for k in ("宽1（mm）", "宽2（mm）", "高1（mm）", "高2（mm）")] == [926, 811, 3332, 3327]
+    assert [glass["FX-41"][k] for k in ("宽1（mm）", "宽2（mm）", "高1（mm）", "高2（mm）")] == [1200, None, 2000, None]
+    about = {r["项目"] if "项目" in r else list(r.values())[0] for r in _rows(wb["这份清单读了什么"])}
+    assert "宽1、宽2…、高1、高2…" in about
+    if "孔与门夹" in wb.sheetnames:
+        fhead = [c.value for c in wb["孔与门夹"][1]]
+        assert "宽1（mm）" in fhead and "宽（mm）" not in fhead
+
+
+def test_全是矩形的清单还是一个宽一个高(tmp_path):
+    path, said = export_sheet_index_xlsx(_odd_drawing(tmp_path / "图.dxf", odd=False), out_path=tmp_path / "清单.xlsx")
+    assert path, said
+    wb = openpyxl.load_workbook(path)
+    head = [c.value for c in wb["玻璃清单"][1]]
+    assert "宽（mm）" in head and "高（mm）" in head and not any(h.startswith(("宽1", "高1")) for h in head)
+    about = {list(r.values())[0] for r in _rows(wb["这份清单读了什么"])}
+    assert "宽1、宽2…、高1、高2…" not in about

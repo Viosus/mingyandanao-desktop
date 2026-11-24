@@ -66,6 +66,9 @@ class Piece:
     review: bool = False      # 模型抄录、图纸上读出：要人对着原件核
     row: bool = False         # 逐片的一行（料单 / 任务单的一行、「尺寸」那一条）；假 = 价档或只有产品名
     text: str = ""            # 「尺寸」那一条里认不出宽 × 高的原样写法（「宽1200 高800」），照原样摆
+    #: 异形片几条贴外框的边（「宽 926 / 811 × 高 3332 / 3327」，图纸上程序读的，2026-11-24 用户：「异形玻璃的宽高不能只显示一个」）；
+    #: 宽高两格照旧是外接框那一对（最大的那个）
+    sides: str = ""
 
     @property
     def has_size(self) -> bool:
@@ -244,8 +247,9 @@ def from_items(items, *, source: str, file_id=None, review: bool = False, file_n
             no = str(it.get("no") or "").strip()
             name = name_without_size(str(it.get("name") or "").strip(), no)
             text = "" if (w and h) else value       # 认不出宽 × 高的一条：原样摆着，不丢，也不当成产品名
+            sides = str(it.get("sides") or "").strip() if (w and h) else ""
             out.append(Piece(name=name, no=no, width=w, height=h, qty=qty, source=source, file_id=file_id,
-                             quote=quote, review=review, row=True, text=text))
+                             quote=quote, review=review, row=True, text=text, sides=sides))
     return out
 
 
@@ -330,8 +334,8 @@ def product_cells(prod: Product) -> tuple[str, str, str]:
 
 
 def size_cells(i: int, p: Piece) -> tuple[str, str, str]:
-    """尺寸展开的一行：(编号 / 第几行, 宽 × 高 · 数量 · 产品, 从哪来)。"""
-    size = f"{p.width} × {p.height}" if p.has_size else (p.text or "宽高未提供")
+    """尺寸展开的一行：(编号 / 第几行, 宽 × 高 · 数量 · 产品, 从哪来)。异形片有几条贴外框的边时摆「宽 926 / 811 × 高 3332 / 3327」。"""
+    size = (p.sides or f"{p.width} × {p.height}") if p.has_size else (p.text or "宽高未提供")
     bits = [size]
     if p.qty:
         bits.append(f"{p.qty} 片")

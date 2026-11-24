@@ -181,8 +181,9 @@ def test_detail_takeoff_writes_the_employee_table(tmp_path, monkeypatch):
     info = {wb["说明"].cell(r, 1).value: wb["说明"].cell(r, 2).value for r in range(1, wb["说明"].max_row + 1)}
     assert "1 片 S弧" in info["加工图.dxf"]
     ws = wb.worksheets[0]
-    assert [c.value for c in ws[1]] == ["配置", "编号", "弯钢半径", "宽（弧长）", "高", "数量", "面积", "备注"]
-    rows = {ws.cell(r, 2).value: [ws.cell(r, c).value for c in range(1, 9)] for r in range(2, ws.max_row + 1)
+    # 栏杆玻璃11 是异形、左右两条竖边不一样长：这一张表的高分成高1、高2 两列（2026-11-24 用户：「异形玻璃的宽高不能只显示一个」）
+    assert [c.value for c in ws[1]] == ["配置", "编号", "弯钢半径", "宽（弧长）", "高1", "高2", "数量", "面积", "备注"]
+    rows = {ws.cell(r, 2).value: [ws.cell(r, c).value for c in range(1, 10)] for r in range(2, ws.max_row + 1)
             if ws.cell(r, 2).value}
     merged_cfg = {}
     for rng in ws.merged_cells.ranges:
@@ -195,26 +196,55 @@ def test_detail_takeoff_writes_the_employee_table(tmp_path, monkeypatch):
 
     assert cfg("立面玻璃1") == INS                                 # 剖面厚度 60 = 12+12+12+12+12
     assert cfg("栏杆玻璃28") == "8弯钢化+1.52Pvb+8弯钢化（夹层镀膜玻璃）"     # 18 ≈ 17.52，弯的写「弯钢化」
-    assert rows["栏杆玻璃28"][2:5] == ["R1400", 1878.4, 1000]
+    assert rows["栏杆玻璃28"][2:6] == ["R1400", 1878.4, 1000, None]       # 矩形只填高1
     assert cfg("栏杆玻璃11；异形") == LAM
-    # 高照图上印的数（2026-11-09 复核 takeoff-1）：这份合成图的标注样式是缺省的那一种，印「1142.91」，不再取一位小数
-    assert rows["栏杆玻璃11；异形"][4] == 1142.91
-    assert "1141.2" in (rows["栏杆玻璃11；异形"][7] or "")
+    # 高照图上印的数（2026-11-09 复核 takeoff-1）：这份合成图的标注样式是缺省的那一种，印「1142.91」，不再取一位小数；
+    # 两条竖边从左到右各一格，最大的那个就是原先那一个高
+    assert rows["栏杆玻璃11；异形"][4:6] == [1141.19, 1142.91]
+    assert "1141.2" in (rows["栏杆玻璃11；异形"][8] or "")
     assert cfg("栏杆-05").endswith("S弧")
-    assert rows["栏杆-05"][2:5] == [None, None, None]
-    assert "弧长728" in rows["栏杆-05"][7] and "高 1315" in rows["栏杆-05"][7]
-    assert rows["立面玻璃1"][6].startswith("=MAX(D") and ",0.5)*F" in rows["立面玻璃1"][6]
+    assert rows["栏杆-05"][2:6] == [None, None, None, None]
+    assert "弧长728" in rows["栏杆-05"][8] and "高 1315" in rows["栏杆-05"][8]
+    # 面积取高1、高2 里大的那个（面积一个数不变）
+    assert rows["立面玻璃1"][7] == f"=MAX(D{_row_of(ws, '立面玻璃1')}*MAX(E{_row_of(ws, '立面玻璃1')}:F{_row_of(ws, '立面玻璃1')})/1000000,0.5)*G{_row_of(ws, '立面玻璃1')}"
     cached = openpyxl.load_workbook(out, data_only=True).worksheets[0]
-    vals = {cached.cell(r, 2).value: cached.cell(r, 7).value for r in range(2, cached.max_row + 1)}
+    vals = {cached.cell(r, 2).value: cached.cell(r, 8).value for r in range(2, cached.max_row + 1)}
     assert vals["立面玻璃1"] == pytest.approx(3031 * 3592 / 1e6)
+    odd = rows["栏杆玻璃11；异形"]
+    assert vals["栏杆玻璃11；异形"] == pytest.approx(max(odd[3] * max(odd[4:6]) / 1e6, 0.5) * odd[6])
     total_row = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value == "合计")
-    assert ws.cell(total_row, 6).value.startswith("=SUM(F2:")
+    assert ws.cell(total_row, 7).value.startswith("=SUM(G2:")
     # S 弧照员工的样子排在合计下面、不算在合计里（2026-11-09 复核 takeoff-4）
-    assert cached.cell(total_row, 6).value == 3
+    assert cached.cell(total_row, 7).value == 3
     s_row = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 2).value == "栏杆-05")
     assert s_row > total_row
-    assert "S弧" in (ws.cell(total_row, 8).value or "")
+    assert "S弧" in (ws.cell(total_row, 9).value or "")
     assert "说明" in wb.sheetnames
+    assert "宽1、宽2…、高1、高2…" in info
+
+
+def _row_of(ws, no: str) -> int:
+    return next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 2).value == no)
+
+
+def test_a_table_with_only_rectangles_keeps_one_width_and_one_height(tmp_path, monkeypatch):
+    """一片都不用分的表：表头、公式与原先逐字一样（2026-11-24）。"""
+    import bll.company as company
+    from bll.formats.detail_takeoff import export_detail_takeoff_xlsx
+
+    monkeypatch.setattr(company, "statement_min_area", lambda prof=None: 0.5)
+    doc, msp = dd.new_doc()
+    dd.detail(msp, 0, 0, "立面玻璃1", 3031, 3592, thick=60.0)
+    msp.add_text(INS, dxfattribs={"height": 400}).set_placement((-8000, 3000))
+    out, said = export_detail_takeoff_xlsx(dd.save(doc, tmp_path / "矩形.dxf"), out_path=tmp_path / "t.xlsx")
+    assert out, said
+    wb = openpyxl.load_workbook(out)
+    ws = wb.worksheets[0]
+    assert [c.value for c in ws[1]] == ["配置", "编号", "弯钢半径", "宽（弧长）", "高", "数量", "面积", "备注"]
+    r = _row_of(ws, "立面玻璃1")
+    assert ws.cell(r, 7).value == f"=MAX(D{r}*E{r}/1000000,0.5)*F{r}"
+    info = {wb["说明"].cell(i, 1).value for i in range(1, wb["说明"].max_row + 1)}
+    assert "宽1、宽2…、高1、高2…" not in info
 
 
 def test_configs_follow_the_row_when_sections_carry_no_thickness(tmp_path):
@@ -240,7 +270,8 @@ def test_no_config_on_the_drawing_says_not_provided(tmp_path):
     wb = openpyxl.load_workbook(out)
     ws = wb.worksheets[0]
     assert ws.cell(2, 1).value == NO_CONFIG
-    assert "配置没认上" in (ws.cell(2, 8).value or "")
+    note_col = [c.value for c in ws[1]].index("备注") + 1       # 这张表有一片异形分了高1、高2，备注不在第 8 列
+    assert "配置没认上" in (ws.cell(2, note_col).value or "")
     # 几片配置没认上只写进说明页（2026-11-09 复核 takeoff-5），界面上那一句不挂
     assert "配置没认上" not in said
     info = {wb["说明"].cell(r, 1).value: wb["说明"].cell(r, 2).value for r in range(1, wb["说明"].max_row + 1)}

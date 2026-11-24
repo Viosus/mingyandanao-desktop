@@ -196,3 +196,33 @@ def test_switch_off_restores_the_old_behaviour(tmp_path):
     assert [t["id"] for t in todo] == [f["id"]]
     # 2026-10-15：「这一单有 N 份文件没读到内容」那一行连同数它的 `unread` / `unread_said` 删了
     assert not hasattr(ai_read, "unread") and not hasattr(ai_read, "unread_said")
+
+
+def _odd_dxf(path: Path) -> Path:
+    """一片右下角开了 115×5 缺口的玻璃（FX-40，比对组3 那块的样子）+ 一片矩形（FX-41），轮廓 + 编号。"""
+    import ezdxf
+
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (811, 0), (811, 5), (926, 5), (926, 3332), (0, 3332)], close=True)
+    msp.add_text("FX-40", dxfattribs={"height": 100}).set_placement((400, 1600))
+    msp.add_lwpolyline([(2000, 0), (3200, 0), (3200, 2000), (2000, 2000)], close=True)
+    msp.add_text("FX-41", dxfattribs={"height": 100}).set_placement((2500, 1000))
+    msp.add_text("业务员：张三").set_placement((10, -300))
+    doc.saveas(str(path))
+    return path
+
+
+def test_the_inbox_reads_drawings_with_the_side_columns_and_the_format_page_does_not(tmp_path, model):
+    """2026-11-24：审单读图纸那一下套着 `features.listing_sides()`，程序整理的清单多「各边宽 | 各边高」两列，
+    尺寸那一条记下 `sides`；整理页、核对、转合同读同一份图纸，清单逐字照旧（交给模型的提示词不变）。"""
+    from bll.formats import content
+
+    conn, oid, data, f = _order_with(tmp_path, "异形.dxf", kind="dxf", doc_kind="drawing", body=_odd_dxf)
+    text, _t, why, _transient, origin = ai_read._source(conn, data, f, settings=inbox_settings())  # noqa: SLF001
+    assert origin == ai_read.ORIGIN_DRAWING and why == "", why
+    assert "各边宽 | 各边高" in text and "926 / 811" in text and "3332 / 3327" in text, text
+    odd = [g for g in ai_read.drawing_items(text) if g.get("no") == "FX-40"]
+    assert odd and odd[0]["sides"] == "宽 926 / 811 × 高 3332 / 3327"
+    plain = content.read_content(tmp_path / "异形.dxf", automatic=True)
+    assert "各边宽" not in plain.text and "FX-40" in plain.text

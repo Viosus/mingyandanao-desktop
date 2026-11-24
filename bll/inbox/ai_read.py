@@ -106,10 +106,12 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 程序整理的那几张清单变了，近几天读过的图纸再读一遍
 #: 9 = 2026-11-18 压缩包读得了（`bll/archive.py`：拆开读里面那几份）：原先记成「这是一个压缩包，不是单独的文件」的
 #: 那几份读失败的记录再读一遍；别的记录不动
-READER_REV = 9
+#: 10 = 2026-11-24 异形玻璃的宽1、宽2…、高1、高2…（`features.listing_sides`：图纸上程序整理的清单多「各边宽 | 各边高」两列，
+#: 尺寸那一条另记 `sides`）——近几天读过的图纸再读一遍
+READER_REV = 10
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
 #: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸；
-#: 9 那一版只涉及读失败过的压缩包
+#: 9 那一版只涉及读失败过的压缩包；10 那一版只涉及图纸
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
@@ -118,6 +120,7 @@ _REV_READ_GAPS = 6
 _REV_QUALITY = 7
 _REV_SHAPES = 8
 _REV_ARCHIVES = 9
+_REV_SIDES = 10
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -583,6 +586,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-11-08 质量、检验、包装要求原句（`quality`）原先没抄，比内控标准要它
         if rev < _REV_SHAPES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
             return STALE_REV                # 2026-11-16 图纸上的圆形 / 不写编号的片、弯玻璃的宽、假编号「R1143」读法改了
+        if rev < _REV_SIDES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
+            return STALE_REV                # 2026-11-24 异形片的宽1、宽2…、高1、高2…原先没有
         return ""
     if rev < _REV_ARCHIVES and "压缩包" in str(got.get("note") or ""):
         return STALE_REV                    # 2026-11-18 压缩包原先读不了（「这是一个压缩包，不是单独的文件」），现在拆开读
@@ -816,7 +821,11 @@ def _source_full(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
     # 图纸走自动那条路的上限（`check_rules.yaml` 的 `auto_read.max_dxf_mb`）；别的文件 `automatic` 不起作用。
     # 矢量图纸 PDF 上线条描出来的尺寸数字也认（`drawing_dims`，2026-10-28：同整理页，视觉模型只认数、程序按尺寸线长度核；
     # 原先收件箱只拿到编号与形状，高宽一格都没有）。认过的按文件内容存在本机，同一份不再问
-    got = content.read_content(path, known=known, automatic=True, drawing_dims=vector_pdf, should_stop=should_stop)
+    # 审单读图纸时程序整理的清单多「各边宽 | 各边高」两列（异形片的宽1、宽2…，2026-11-24）；整理页、核对、转合同读的照旧没有
+    from bll.dwg.features import listing_sides
+
+    with listing_sides():
+        got = content.read_content(path, known=known, automatic=True, drawing_dims=vector_pdf, should_stop=should_stop)
     if got.fmt == "image" and got.images and vision:
         turned, note, stopped = auto_orient.upright_image(got.images[0], should_stop=should_stop)
         if stopped:
@@ -884,7 +893,9 @@ def _drawing_source(got, kind, vector_pdf: bool, *, should_stop=None) -> tuple[s
 #: `tests/test_inbox_levels_products.py` 拿三种 `digest_lines` 真写一遍再读回来，两边对不上当场红
 _DIGEST_FIRST = "玻璃编号"
 _DIGEST_COLS = {"qty": "数量", "w": "宽", "h": "高", "cfg": "玻璃配置", "shape": "形状",
-                "holes": "孔（个/片）", "clamps": "门夹（个/片）", "flags": "要注意的"}
+                "holes": "孔（个/片）", "clamps": "门夹（个/片）", "flags": "要注意的",
+                # 异形片的宽1、宽2…、高1、高2…（2026-11-24，`features.SIDES_COLUMNS`，只在审单读图纸时有）
+                "sw": "各边宽", "sh": "各边高"}
 #: 清单那一段到哪儿为止：空行、下一段标题、「（还有 N 片没列）」、合计、要注意
 _DIGEST_END = ("【", "（还有", "合计：", "要注意：")
 #: 块属性 / 多段线那条读出的异形写在「要注意的」里（`pieces`：「轮廓不是正放的矩形（异形），给的是外接矩形的宽高」）
@@ -979,6 +990,10 @@ def drawing_items(text: str) -> list[dict]:
             owner[key] = t
             item = {"key": "sizes", "value": f"{w}×{h}" if w and h else "", "quote": line.strip()[:120],
                     "no": no, "program": True}
+            sw, sh = cell("sw"), cell("sh")
+            if w and h and (sw or sh):
+                # 异形片几条贴外框的边（2026-11-24）：值照旧是外接框那一对（片数、面积、工艺审核照它），另记一份摆给人看
+                item["sides"] = f"宽 {sw or w} × 高 {sh or h}"
             if qty:
                 item["qty"] = qty
             if cfg:

@@ -119,6 +119,8 @@ def test_unequal_vertical_edges_without_a_found_outline_mean_shaped():
     assert p.shape == "异形"
     assert p.height == pytest.approx(1142.91)
     assert sorted(round(v, 2) for v in p.heights) == [1141.19, 1142.91]
+    # 宽1、宽2…、高1、高2…（2026-11-24）：几条整高竖边从左到右；`heights` 从大到小给核对用，两样各管各的
+    assert [round(v, 2) for v in p.box_heights] == [1141.19, 1142.91] and p.box_widths == []
 
 
 def test_text_override_that_is_not_a_number_is_not_a_size():

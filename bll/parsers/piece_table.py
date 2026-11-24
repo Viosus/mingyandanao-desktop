@@ -464,6 +464,23 @@ POSITION_HEADERS = ("位置", "使用部位", "安装部位", "使用位置", "�
 #: 「高度」「宽度」开头的照旧另认。「宽边」「高差」这类不算
 _HEIGHT_RE = re.compile(r"^高(?:[（(]|[Hh](?![A-Za-z])|$)")
 _WIDTH_RE = re.compile(r"^宽(?:[（(]|[Ww](?![A-Za-z])|$)")
+#: 我们自己出的图纸清单 / 玻璃尺寸表里异形片分了列（「宽1（mm）」「宽2」「高1」…，2026-11-24）：第一个当宽 / 高那一列，
+#: 后面几个记成 `width_mm+<列号>` / `height_mm+<列号>`，读的时候取几格里最大的那一个（= 外接框的宽 / 高，同出表那一边
+#: `features.side_lists`）。不认的话那两份产物再放进核对框、整理框，一片都读不回来
+_NUMBERED_SIDE_RE = re.compile(r"^(宽|高)([1-9]\d?)(?:[（(].*)?$")
+
+
+def side_cols(cols: dict, base: str) -> list[int]:
+    """宽（`width_mm`）或高（`height_mm`）那几列：表头写着「宽1、宽2…」时是几列（从左到右），别的就是那一列；没有回空列表。"""
+    out = [cols[base]] if base in cols else []
+    out += [c for k, c in sorted(cols.items(), key=lambda kv: kv[1]) if k.startswith(base + "+")]
+    return out
+
+
+def _side_num(sheet: xlrd.sheet.Sheet, r: int, cols: dict, base: str) -> float | None:
+    """这一行的宽 / 高：几列里写着数的取最大那一个（只有一列时就是 `_num` 那一格）。"""
+    vals = [v for c in side_cols(cols, base) if (v := _num(sheet, r, c)) is not None]
+    return max(vals) if vals else None
 #: 弯钢半径那一列认这几种表头——括号里的单位、结尾的「mm」「R」去掉之后整格等于其中一个（2026-11-09 复核 sheets-10 / checkui-8）。
 #: 原先「以『半径』开头或结尾」都算，「圆角半径」「倒角半径」「孔半径」「R角半径」被读成弯钢半径，平的淋浴房玻璃转合同时
 #: 编号下写「R50」、配置许写「弯」；表头带单位的「弯钢半径(mm)」又整列不认。
@@ -514,6 +531,12 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("config")
     elif _is_radius_header(compact):        # 「半径」「弯钢半径」（2026-11-09 武清员工尺寸表）「弯钢半径(mm)」；圆角半径不算
         put("radius")
+    elif (m := _NUMBERED_SIDE_RE.match(compact)):   # 「宽1（mm）」「高2」：见 `_NUMBERED_SIDE_RE`
+        base = "height_mm" if m.group(1) == "高" else "width_mm"
+        if base in cols:
+            cols.setdefault(f"{base}+{c}", c)
+        else:
+            put(base)
     elif compact.startswith("高度") or _HEIGHT_RE.match(compact):
         put("height_mm")
     elif compact.startswith("宽度") or _WIDTH_RE.match(compact):
@@ -751,7 +774,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet, *, all_fees: bool = False) -> Piec
             _read_payment_row(sheet, r, table)
             continue
 
-        height, width = _num(sheet, r, h_c), _num(sheet, r, w_c)
+        height, width = _side_num(sheet, r, cols, "height_mm"), _side_num(sheet, r, cols, "width_mm")
         if height is not None and width is not None and not table_done:
             qty = _num(sheet, r, _col(cols, "qty"))
             seq = _num(sheet, r, _col(cols, "seq"))

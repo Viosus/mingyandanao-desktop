@@ -165,6 +165,10 @@ class Piece:
     shape: str = ""
     #: 这种形状的关键尺寸，图上量的（「直径 1200、半径 600」「上底 800、下底 1200、高 1500…」）
     shape_dims: str = ""
+    #: 异形轮廓贴着外接框的几条边：宽1、宽2…、高1、高2…（2026-11-24，`shapes.side_values`，读法同 `features.settle_sides`）。
+    #: 只有一个值的空着；最大的那个恒等于 `width` / `height`。同一个编号几处画得不一样按第一处、说一句
+    box_widths: list[float] = field(default_factory=list)
+    box_heights: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -192,6 +196,15 @@ class PieceIndex:
 
 # ── 几何 ──────────────────────────────────────────────────────────────────
 # 坐标 / 多边形 / 矩形那几把小工具在 `bll/dwg/geom.py`，与 `sheets.py` 共用一份判据。
+
+
+def _sides_of(ring, pts, bb, size, marks) -> tuple[list, list]:
+    """一处异形轮廓的宽1、宽2…、高1、高2…（`shapes.box_sides` → `side_values`）：带弧的多段线用拼好的那一圈，别的按顶点连成一圈；
+    `size` 是这一处定下来的 (宽, 高)，`marks` 是量这一圈的标注值。只有一个值的回空列表。"""
+    edges = ring or [shapes.line(pts[k], pts[(k + 1) % len(pts)]) for k in range(len(pts))]
+    widths, heights = shapes.box_sides(edges, 0.5)
+    return (shapes.side_values(widths, size[0], bb[2] - bb[0], marks),
+            shapes.side_values(heights, size[1], bb[3] - bb[1], marks))
 
 
 def _line_loops(lines, limit: int) -> tuple[list[list[tuple[float, float]]], str]:
@@ -527,6 +540,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         # 带弧的多段线、圆、椭圆（2026-11-16）：这一圈是什么形（按顶点表那个 list 对象认）；圆与椭圆另记短边，挡索引圈用
         shape_of: dict[int, object] = {}
         round_short: dict[int, float] = {}
+        ring_of: dict[int, list] = {}          # 带弧的多段线拼好的那一圈（分宽1、宽2…要它，2026-11-24）
         lo, hi = float(cfg["min_outline"]), float(cfg["max_outline"])
         for e in space:
             t = e.dxftype()
@@ -536,6 +550,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                     pts = shapes.polygon(ring)
                     outlines.append((pts, shapes.bbox(ring)))
                     shape_of[id(pts)] = shapes.describe(ring)
+                    ring_of[id(pts)] = ring
                     continue
                 pts = _poly_points(e)
                 if pts:
@@ -710,6 +725,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             sizes: list[tuple[float, float]] = []
             froms: set[str] = set()
             kinds: list[tuple[str, str]] = []          # 每一处轮廓是什么形、关键尺寸（正放的矩形不记）
+            side_sets: list[tuple[list, list]] = []    # 每一处异形轮廓的宽1、宽2…、高1、高2…（2026-11-24）
             tol = float(cfg["size_tol"])
             for i, info, x, y in hits:
                 pts, bb = outlines[i]
@@ -726,6 +742,9 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                     sh = shape_of.get(id(pts)) or _poly_shape(pts)
                     if sh.kind and sh.kind != "矩形":
                         kinds.append((sh.kind, sh.text))
+                    if id(pts) not in round_short:
+                        side_sets.append(_sides_of(ring_of.get(id(pts)), pts, bb, info["size"] or rect_size,
+                                                   dims_of.get(i, [])))
                 if info["size"]:
                     sizes.append(info["size"])
                     froms.add("轮廓下方的文字" if info["below"] else "轮廓里的文字")
@@ -764,6 +783,10 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 out.conflicts.append(f"{no}：图上有 {len(uniq)} 种尺寸")
             if "轮廓外接矩形（异形）" in froms:
                 piece.flags.append("轮廓不是正放的矩形（异形），给的是外接矩形的宽高")
+            if side_sets and len(uniq) == 1:
+                piece.box_widths, piece.box_heights = side_sets[0]
+                if any(s != side_sets[0] for s in side_sets[1:]):
+                    piece.flags.append("这个编号几处画得不一样，宽1、宽2…、高1、高2… 按第一处")
             uniq_kinds = list(dict.fromkeys(kinds))
             if uniq_kinds:
                 piece.shape = " / ".join(dict.fromkeys(k for k, _t in uniq_kinds))

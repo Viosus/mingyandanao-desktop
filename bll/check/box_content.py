@@ -172,6 +172,7 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
     `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""
     from bll.formats.row_guard import DELETE_MARK_RE, _TOTAL_RE, _first_num  # noqa: PLC2701
     from bll.parsers.extra_rows import fee_like
+    from bll.parsers.piece_table import side_cols
     from schemas.order import MaterialLine, MaterialSheet
 
     if head is None:
@@ -190,6 +191,11 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
         col = cols.get(key)
         return str(row[col]).strip() if col is not None and col < len(row) else ""
 
+    def side(row, key):
+        """宽 / 高：表头写着「宽1、宽2…」时取几格里最大的（`piece_table.side_cols`，2026-11-24），别的就是那一格。"""
+        nums = [v for c in side_cols(cols, key) if c < len(row) and (v := _first_num(str(row[c]).strip())) is not None]
+        return max(nums) if nums else None
+
     for row in grid[start:]:
         if len(row) == 1 and _GROUP_LINE_RE.match(str(row[0])):
             group = re.split(r"[：:]", str(row[0]), maxsplit=1)[-1].strip()
@@ -201,8 +207,8 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
             continue
         aligned = max(need) < len(row) and not any(
             _PAIR_IN_CELL_RE.search(cell(row, k)) for k in ("height_mm", "width_mm"))
-        w = _first_num(cell(row, "width_mm")) if aligned else None
-        h = _first_num(cell(row, "height_mm")) if aligned else None
+        w = side(row, "width_mm") if aligned else None
+        h = side(row, "height_mm") if aligned else None
         if w is None and h is None and fee_like(raw_no):
             continue            # 「木箱2个」「成品打孔共计36个」是附加计费，不是一片玻璃（2026-11-24，`extra_rows.fee_like`）
         q = _first_num(cell(row, "qty")) if aligned else None

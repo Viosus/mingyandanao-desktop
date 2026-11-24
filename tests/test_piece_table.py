@@ -734,3 +734,22 @@ def test_size_cells_written_with_words_are_read_for_the_check(tmp_path):
     plain = parse_material_list(str(path))
     assert _nos(plain) == ["BL-1"]
     assert plain.warnings == ["「Sheet」逐行面积合计 2.0000 ㎡，与表内「合计」4.8800 ㎡ 对不上。"]
+
+
+def test_numbered_width_and_height_headers_take_the_biggest(tmp_path):
+    """我们自己出的图纸清单 / 玻璃尺寸表里异形片分了列（「宽1（mm）」「宽2（mm）」「高1」「高2」，2026-11-24）：
+    宽、高取几格里最大的那一个（= 外接框，同出表那一边）；矩形只填了第一格的照读。不认的话再放进核对框一片都读不回来。"""
+    import openpyxl
+
+    from bll.parsers.xls_material import parse_material_list
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["玻璃编号", "宽1（mm）", "宽2（mm）", "高1（mm）", "高2（mm）", "数量（片）", "玻璃配置"])
+    ws.append(["FX-40", 926, 811, 3332, 3327, 2, "15mm超白钢化"])
+    ws.append(["FX-41", 1200, None, 2000, None, 1, "15mm超白钢化"])
+    path = tmp_path / "清单.xlsx"
+    wb.save(path)
+    ms = parse_material_list(path)
+    got = {ln.glass_no: (ln.width_mm, ln.height_mm, ln.qty) for sh in ms.sheets for ln in sh.lines}
+    assert got == {"FX-40": (926.0, 3332.0, 2), "FX-41": (1200.0, 2000.0, 1)}

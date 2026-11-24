@@ -54,10 +54,12 @@
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import math
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from bll.dwg import shapes
@@ -203,6 +205,12 @@ class Figure:
     side_lens: list = field(default_factory=list, repr=False)
     #: 这一圈是扇环形时的 (外半径, 内外半径差, 外面那一面的弧长)：`settle_bent_plan` 按它判是不是弯玻璃的平面
     ring: tuple | None = field(default=None, repr=False)
+    #: 异形片贴着外接框的几条边：宽1、宽2…、高1、高2…（2026-11-24 用户：「异形玻璃的宽高不能只显示一个」，`shapes.side_values`）。
+    #: 只有一个值的（矩形、梯形的高）空着——照旧一个宽一个高；最大的那个恒等于 `width` / `height`。取值走 `side_lists`
+    box_widths: list = field(default_factory=list)
+    box_heights: list = field(default_factory=list)
+    #: 量出来的贴外框的横边、竖边（`shapes.box_sides`），定了宽高之后才算成上面两格
+    side_runs: tuple | None = field(default=None, repr=False)
 
     def edge_radii(self) -> list[float]:
         """这一圈轮廓上各条弧边的半径（圆形玻璃是它自己的半径）。转合同时用：编号下面写的「R3340」正是其中一条的，
@@ -275,13 +283,15 @@ class FeatureIndex:
             return self._detail_lines(max_figures) + ["要注意：" + s for s in self.flags] + self._loose_lines()
         # 有一片认出了具体的形状、或图上给它标了半径 / 直径 / 弧长，才多两列（2026-11-16）；全是矩形又没这类标注的图逐字照旧
         rich = any(f.shape_cell or f.curve_dims for f in plain)
+        sided = sides_on() and has_sides(plain)
         lines = [FEATURES_TITLE + "（程序按轮廓里的圆与角上的缺口数的，未经核对；孔径按圆的直径"
                  + ("；具体形状与尺寸是程序按轮廓量的，半径直径弧长是图上标注印的字与图上写的字——"
                     "和这一片轮廓的弧边对得上的半径说的是平板玻璃的外形，不是弯钢半径，弯玻璃在「要注意的」里写着" if rich else "")
                  + "）】",
                  "玻璃编号 | 图号 | 数量 | 宽 | 高 | 形状 | "
                  + (f"{SHAPE_COLUMN} | {CURVE_COLUMN} | " if rich else "")
-                 + "孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | 要注意的"]
+                 + "孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | "
+                 + (" | ".join(SIDES_COLUMNS) + " | " if sided else "") + "要注意的"]
         for f in plain[:max_figures]:
             lines.append(" | ".join([
                 f.glass_no or "-", f"图{f.drawing_no}" if f.drawing_no else "-",
@@ -291,7 +301,9 @@ class FeatureIndex:
                 + ([f.shape_cell or "-", "、".join(f.curve_dims) or "-"] if rich else [])
                 + [str(f.holes) if f.counted else "-", "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-",
                 str(f.clamps) if f.counted else "-",
-                "；".join(f.texts) or "-", "；".join(f.flags) or "-"]))
+                "；".join(f.texts) or "-"]
+                + ([x or "-" for x in sides_text(f)] if sided else [])
+                + ["；".join(f.flags) or "-"]))
         if len(plain) > max_figures:
             lines.append(f"（还有 {len(plain) - max_figures} 片没列）")
         # 合计只算这一段的（详图那几片的孔与门夹在详图那一段自己合计，2026-11-09 复核 reader-3；没有详图时就是全部）
@@ -326,8 +338,9 @@ class FeatureIndex:
         if not figs:
             return notes
         with_cfg = any(f.config for f in figs)
+        sided = sides_on() and has_sides(f.detail for f in figs)
         head = ["玻璃编号", "数量", "宽", "高", "弯钢半径"] + (["玻璃配置"] if with_cfg else []) + \
-            ["形状", "孔（个/片）", "门夹（个/片）", "玻璃厚", "要注意的"]
+            ["形状", "孔（个/片）", "门夹（个/片）", "玻璃厚"] + (list(SIDES_COLUMNS) if sided else []) + ["要注意的"]
         lines = [DETAIL_TITLE + "（程序按每一片外框里的编号表与尺寸标注读的，未经核对；宽、高、弯钢半径照图上印的数，"
                  "弯玻璃的宽是外面那一面的弧长；S 弧（几段半径不同的弧，或弧没标全）没有一个弯钢半径、宽空着、高照写；"
                  "孔与门夹按正面那一圈数，没数过的写「-」"
@@ -341,8 +354,9 @@ class FeatureIndex:
                 f.glass_no or "-", str(f.qty) if f.qty is not None else "-",
                 fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
                 radius or "-"] + ([f.config or "-"] if with_cfg else []) + [f.shape or "-",
-                str(f.holes) if f.counted else "-", str(f.clamps) if f.counted else "-", thick or "-",
-                "；".join(f.flags) or "-"]))
+                str(f.holes) if f.counted else "-", str(f.clamps) if f.counted else "-", thick or "-"]
+                + ([x or "-" for x in sides_text(d)] if sided else [])
+                + ["；".join(f.flags) or "-"]))
         if len(figs) > max_figures:
             lines.append(f"（还有 {len(figs) - max_figures} 片没列）")
         if any(f.counted for f in figs):
@@ -360,19 +374,22 @@ class FeatureIndex:
         有一片认出了具体的形状、或图上给它标了半径 / 直径 / 弧长，才多两列（2026-11-16，同 DWG 那一张）；没有的图逐字照旧。
         PDF 上「具体形状与尺寸」是**按图上的比例量的、取整到毫米**（弧越平，半径越是约数），标题里说明。"""
         rich = any(f.shape_cell or f.curve_dims for f in self.figures)
+        sided = sides_on() and has_sides(self.figures)
         lines = [OUTLINE_TITLE + "（程序按轮廓与尺寸标注读的，未经核对；高、宽取挂在这一片上的竖向、横向标注里最大的那个，"
                  "弧长标注不算"
                  + ("；具体形状与尺寸是程序按图上的比例量的约数（取整到毫米），半径直径弧长是图上标的字与核得上的弧长标注——"
                     "和这一片轮廓的弧边对得上的半径说的是平板玻璃的外形，不是弯钢半径"
                     if rich else "") + "）】",
                  "玻璃编号 | 数量 | 高 | 宽 | 形状 | "
-                 + (f"{SHAPE_COLUMN} | {CURVE_COLUMN} | " if rich else "") + "要注意的"]
+                 + (f"{SHAPE_COLUMN} | {CURVE_COLUMN} | " if rich else "")
+                 + (" | ".join(SIDES_COLUMNS) + " | " if sided else "") + "要注意的"]
         for f in self.figures[:max_figures]:
             lines.append(" | ".join([
                 f.glass_no or "-", str(f.qty) if f.qty is not None else "-",
                 fmt_num(f.height) if f.height is not None else "-", fmt_num(f.width) if f.width is not None else "-",
                 f.shape or "-"]
                 + ([f.shape_cell or "-", "、".join(f.curve_dims) or "-"] if rich else [])
+                + ([x or "-" for x in sides_text(f)] if sided else [])
                 + ["；".join(f.flags) or "-"]))
         if len(self.figures) > max_figures:
             lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
@@ -949,11 +966,73 @@ def _apply_shape(f: Figure, edges: list | None, tol: float) -> None:
             f.kind, f.shape_text = sh.kind, sh.text
         else:
             f.kind = "矩形"
+        if all(e.kind == "line" for e in edges):
+            # 横平竖直的 L 形、开缺口的（照旧算矩形）也分宽1、宽2…（2026-11-24）；带圆弧的（门夹缺口）不分
+            f.side_runs = shapes.box_sides(edges, tol)
         return
     if sh.kind and sh.kind != "矩形":
         f.kind, f.shape_text = sh.kind, sh.text
         f.side_lens = list(sh.sides)
         f.ring = ring_of(sh)
+    # 异形片贴着外接框的几条边（宽1、宽2…，2026-11-24）：宽高定了之后在 `_finish_layout` 里算成 `box_widths` / `box_heights`
+    f.side_runs = shapes.box_sides(edges, tol)
+
+
+def settle_sides(f: Figure, h_marks=(), v_marks=(), *, tol: float = 0.5) -> None:
+    """异形片的宽1、宽2…、高1、高2…（2026-11-24）：贴外框的边（`side_runs`）按这一片定下来的宽高与挂在它上面的标注算成
+    `box_widths` / `box_heights`（`shapes.side_values`）。弯玻璃的平面、详图那几片（宽是弧长）不分；正放的矩形算出来只有一个值、
+    本来就不分；横平竖直的 L 形、开缺口的照旧判成矩形，也分（`_apply_shape` 只给它们算了 `side_runs`）。"""
+    if not f.side_runs or f.curved or f.detail is not None or f.ring is not None:
+        return
+    widths, heights = f.side_runs
+    bw, bh = f.bbox[2] - f.bbox[0], f.bbox[3] - f.bbox[1]
+    f.box_widths = shapes.side_values(widths, f.width, bw, h_marks, tol=tol)
+    f.box_heights = shapes.side_values(heights, f.height, bh, v_marks, tol=tol)
+
+
+def side_lists(x) -> tuple[list, list]:
+    """一片玻璃（`Figure`、`pieces.Piece`、`detail_frames.DetailPiece`）的宽1、宽2… 与高1、高2…；没分过的就是 [宽] / [高]
+    （宽高没读出来是空列表）。图纸清单、玻璃尺寸表、审单详情都按它摆，判据只此一份。"""
+    w = list(getattr(x, "box_widths", None) or [])
+    h = list(getattr(x, "box_heights", None) or [])
+    if not w and getattr(x, "width", None) is not None:
+        w = [x.width]
+    if not h and getattr(x, "height", None) is not None:
+        h = [x.height]
+    return w, h
+
+
+def has_sides(items) -> bool:
+    """这几片里有没有一片要分几列（宽或高不止一个值）。"""
+    return any(len(getattr(x, "box_widths", None) or []) > 1 or len(getattr(x, "box_heights", None) or []) > 1
+               for x in items or [])
+
+
+def sides_text(x) -> tuple[str, str]:
+    """(各边宽, 各边高) 写成字：「926 / 811」；只有一个值的回空串。审单读图纸时那两列（`listing_sides`）。"""
+    w = list(getattr(x, "box_widths", None) or [])
+    h = list(getattr(x, "box_heights", None) or [])
+    return (" / ".join(fmt_num(v) for v in w) if len(w) > 1 else "",
+            " / ".join(fmt_num(v) for v in h) if len(h) > 1 else "")
+
+
+#: 审单（收件箱）读图纸时，程序整理的清单多两列「各边宽 | 各边高」（2026-11-24）。转合同、提取文字交给模型的清单逐字节不变，
+#: 所以只在 `with listing_sides():` 里摆（`bll/inbox/ai_read` 读图纸那一下套着）
+_SIDES = contextvars.ContextVar("erpf_drawing_sides", default=False)
+SIDES_COLUMNS = ("各边宽", "各边高")
+
+
+@contextmanager
+def listing_sides():
+    token = _SIDES.set(True)
+    try:
+        yield
+    finally:
+        _SIDES.reset(token)
+
+
+def sides_on() -> bool:
+    return bool(_SIDES.get())
 
 
 def ring_of(sh) -> tuple | None:
@@ -1429,7 +1508,9 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
         parts = [segs[k] for k in ks]
         f.shape = _component_shape(parts, clamp_r)
         # 全是直线的正放矩形不用再认形状（绝大多数轮廓是它）；带弧的、异形的走一圈、交给 `shapes`
-        edges = _loop_edges(ks, ends, segs, nodes) if (f.shape == "异形" or any(curved[k] for k in ks)) else None
+        # 判成矩形、却不止四条线的（横平竖直的 L 形、开缺口的）也走一圈：分宽1、宽2…要它（2026-11-24，`settle_sides`）
+        edges = (_loop_edges(ks, ends, segs, nodes)
+                 if (f.shape == "异形" or any(curved[k] for k in ks) or len(ks) > 4) else None)
         # 往外凸、和两条边相切的 90° 小圆弧是圆角，不是门夹（2026-11-16：圆角矩形原先数成 4 个门夹）
         fillets = {e.tag for e in (edges or [])
                    if e.kind == "arc" and e.radius <= clamp_r and shapes.is_fillet(edges, e, tol)}
@@ -1581,6 +1662,8 @@ def _finish_layout(space: str, figures: list, texts: list, notes: dict, used_tex
     _attach_curves(space, figures, cdims, dim_words, notes, texts, used_text, p, out)
     for f in figures:
         settle_bent_plan(f, p)
+    for i, f in enumerate(figures):
+        settle_sides(f, hs.get(i, []), vs.get(i, []))
     if weak:
         figures = [f for f in figures if id(f) not in weak or f.shape != "矩形" or f.glass_no or f.holes or f.clamps
                    or f.texts or f.curve_dims]

@@ -815,7 +815,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: ——同样的资料卡片可能从「缺 N 项」变成「不存在的玻璃 N 种」，升级那天列着的单零模型重算一遍
 #: 18 = 2026-11-18 压缩包能读了（`bll/archive.py`、`ai_read.READER_REV` 9：原先记成「这是一个压缩包」的读失败记录重读一次）
 #: ——同 13，加一让列着的单升级那天整批重算一遍，资料没变的单也轮得到把里面的文件读出来。
-LOGIC_VERSION = 18
+#: 19 = 2026-11-24 图纸再读一遍（`ai_read.READER_REV` 10：异形片的宽1、宽2…、高1、高2…）——同 13，加一让列着的单升级那天
+#: 整批重算一遍（近几天的图纸跟着再读）。
+LOGIC_VERSION = 19
 
 
 def knowledge_version(pages) -> str:

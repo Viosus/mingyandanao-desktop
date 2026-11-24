@@ -116,3 +116,22 @@ def test_shape_marks_only_count_the_pieces_of_this_order():
     obj = {"items": [{"glass_no": "T-BL-13", "qty": 2, "height_mm": 5719, "width_mm": 1663}]}
     _apply_drawing_features(FormResult(), obj, _content(figs))
     assert obj["items"][0]["glass_no"] == "T-BL-13"
+
+
+def test_the_notched_piece_lists_its_widths_and_heights_and_the_rectangles_do_not(tmp_path):
+    """宽1、宽2…、高1、高2…（2026-11-24）：开缺口的那块（926×3332，这份合成图的缺口是宽的四分之一见方）上沿整条 926、
+    下沿短一截，左边整条 3332、右边短一截；按比例量、取整到毫米。矩形那几片不分。"""
+    import pytest
+
+    path = tmp_path / "图纸.pdf"
+    _drawing(path)
+    fx = pf.read_pdf_figures(path)
+    odd = [f for f in fx.figures if f.shape == "异形"]
+    assert len(odd) == 1
+    w, h = features.side_lists(odd[0])
+    assert w[0] == 926 and w[1] == pytest.approx(926 * 0.75, abs=1.0)
+    assert h[0] == 3332 and h[1] == pytest.approx(3332 - 926 * 0.25, abs=1.0)
+    assert all(f.box_widths == [] and f.box_heights == [] for f in fx.figures if f.shape == "矩形")
+    with features.listing_sides():
+        lines = fx.digest_lines()
+    assert any(line.startswith("FX-40 |") and "926 / " in line for line in lines)

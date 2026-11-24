@@ -289,3 +289,35 @@ def test_the_single_quoted_price_fills_every_row_only_when_the_model_filled_none
         before = [dict(it) for it in obj2["items"]]
         ai_form._fill_flat_unit_price(out2, obj2, c2, facts=facts)                   # noqa: SLF001
         assert obj2["items"] == before and not out2.flags
+
+
+def test_an_l_shaped_piece_lists_every_side_touching_its_box_and_a_rectangle_does_not():
+    """异形玻璃的宽1、宽2…、高1、高2…（2026-11-24 用户：「异形玻璃的宽高不能只显示一个」，拍板「贴外框的边」）：
+    上沿先、下沿后，左沿先、右沿后；比对组3 FX-40 那块右下角开了个 115×5 的缺口。矩形照旧一个宽一个高。
+    给模型看的清单只在审单读图纸时（`listing_sides`）多两列，转合同、提取文字逐字照旧。"""
+    doc = ezdxf.new(setup=True)
+    msp = doc.modelspace()
+    pts = [(0, 0), (811, 0), (811, 5), (926, 5), (926, 3332), (0, 3332)]
+    for k in range(len(pts)):
+        msp.add_line(pts[k], pts[(k + 1) % len(pts)])
+    msp.add_mtext("FX-40").set_location((463, 1666))
+    msp.add_text("2块", dxfattribs={"height": 60}).set_placement((463, 1500))
+    _dim(msp, (0, 3632), (0, 3332), (926, 3332))
+    _dim(msp, (-300, 0), (0, 0), (0, 3332), angle=90)
+    _piece(msp, 1500, 0, 1200, 2000, label="FX-41", qty="1块", extra_text="")
+    fx = features.read_features(doc)
+    a = {f.glass_no: f for f in fx.figures}
+    odd, rect = a["FX-40"], a["FX-41"]
+    # 横平竖直的 L 形照旧判成矩形（`_component_shape`，2026-10-28 组9 的口径），宽高照样分几列
+    assert (odd.width, odd.height) == (926, 3332)
+    assert (odd.box_widths, odd.box_heights) == ([926, 811], [3332, 3327])
+    assert features.side_lists(odd) == ([926, 811], [3332, 3327])
+    assert (rect.box_widths, rect.box_heights) == ([], []) and features.side_lists(rect) == ([1200], [2000])
+    assert features.has_sides([odd]) and not features.has_sides([rect])
+    plain = fx.digest_lines()
+    assert not any("各边宽" in line for line in plain), "转合同、提取文字交给模型的清单逐字照旧"
+    with features.listing_sides():
+        sided = fx.digest_lines()
+    assert not features.sides_on()
+    assert any("| 各边宽 | 各边高 | 要注意的" in line for line in sided)
+    assert any(line.startswith("FX-40 |") and "| 926 / 811 | 3332 / 3327 |" in line for line in sided)

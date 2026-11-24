@@ -165,3 +165,32 @@ def test_drawings_read_with_the_old_reader_are_read_again():
     # 解析器已经结构化过的那一份（交给模型的是库里的正文）不为图纸再读
     assert ai_read.stale({"ok": True, "rev": before_shapes, "origin": ai_read.ORIGIN_DRAWING, "items": []},
                          {"id": 1}, settings, parsed=True) == ""
+    # 2026-11-24（`_REV_SIDES`）：异形片的宽1、宽2…、高1、高2…——也只有图纸再读
+    before_sides = ai_read._REV_SIDES - 1  # noqa: SLF001
+    assert ai_read.stale({"ok": True, "rev": before_sides, "origin": ai_read.ORIGIN_DRAWING, "items": []},
+                         {"id": 1}, settings) == ai_read.STALE_REV
+    assert ai_read.stale({"ok": True, "rev": before_sides, "origin": "", "items": []}, {"id": 1}, settings) == ""
+
+
+def test_odd_pieces_carry_their_widths_and_heights_into_the_size_rows():
+    """异形玻璃的宽1、宽2…、高1、高2…（2026-11-24 用户：「异形玻璃的宽高不能只显示一个」，拍板摆进审单详情的尺寸）：
+    审单读图纸时（`features.listing_sides`）清单多「各边宽 | 各边高」两列；尺寸那一条的值照旧是外接框那一对
+    （片数、面积、工艺审核照它），另记 `sides`，页签上那一行摆「宽 926 / 811 × 高 3332 / 3327」。矩形不记。"""
+    from bll.dwg import features
+    from bll.inbox import products
+
+    figs = _pdf_outline()
+    figs.figures.append(Figure(glass_no="FX-40", qty=2, width=926.0, height=3332.0, shape="异形",
+                               box_widths=[926.0, 811.0], box_heights=[3332.0, 3327.0]))
+    plain = ai_read.drawing_items("\n".join(figs.digest_lines()))
+    assert not any("sides" in g for g in plain), "转合同、提取文字那条路的清单没有这两列"
+    with features.listing_sides():
+        text = "\n".join(figs.digest_lines())
+    got = ai_read.drawing_items(text)
+    odd = [g for g in got if g.get("no") == "FX-40"][0]
+    assert odd["value"] == "926×3332" and odd["sides"] == "宽 926 / 811 × 高 3332 / 3327"
+    assert all("sides" not in g for g in got if g.get("no") not in ("FX-40", None))
+    rows = products.from_items(got, source="《图.pdf》")
+    cells = [products.size_cells(i, p) for i, p in enumerate(rows, 1) if p.row]
+    assert ("FX-40", "宽 926 / 811 × 高 3332 / 3327 · 2 片", "《图.pdf》") in cells
+    assert ("N-1", "1430 × 5070 · 4 片", "《图.pdf》") in cells

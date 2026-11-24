@@ -679,3 +679,87 @@ def is_fillet(edges: list[Edge], a: Edge, tol: float = 0.5) -> bool:
         return a.ccw == loop_ccw and _fillet(edges, a, tol)
     except Exception:  # noqa: BLE001
         return False
+
+
+# ---------------------------------------------------------------- 宽1 宽2… 高1 高2…（2026-11-24）
+
+def box_sides(edges: list[Edge], tol: float = 0.5) -> tuple[list[float], list[float]]:
+    """一圈轮廓上**贴着外接框**的横边、竖边各多长（2026-11-24 用户：「异形玻璃的宽高不能只显示一个，而是宽1宽2...高1高2...
+    这样分好几列」，拍板「贴外框的边」）。回 (横边的长, 竖边的长)：
+
+    - 横边：贴着外接框上沿、下沿的直边，先上沿、后下沿，同一条沿上从左到右；竖边：贴着左沿、右沿的，先左后右、从上到下；
+    - 圆角（和两边相切的小圆弧，`is_fillet`）把直边伸到两条直线的交点再量——圆角矩形的上沿是整个宽，不是减掉两个圆角的那一截；
+    - 缺口、切角、斜边、弧边都不贴外框，不算；短过外接框那一向 1% 的不算（线头、倒角）；
+    - 一样长的不在这里并（`side_values` 并），先后照上面那个顺序。
+    圆、椭圆、斜着放的矩形一条贴外框的直边都没有，回两个空列表（照旧一个宽一个高）。不抛。"""
+    try:
+        es = normalize(list(edges or []), tol)
+        if len(es) < 3:
+            return [], []
+        x0, y0, x1, y1 = bbox(es)
+        w, h = x1 - x0, y1 - y0
+        if w <= tol or h <= tol:
+            return [], []
+        top: list[tuple[float, float]] = []
+        bottom: list[tuple[float, float]] = []
+        left: list[tuple[float, float]] = []
+        right: list[tuple[float, float]] = []
+        n = len(es)
+        for k, e in enumerate(es):
+            if e.kind != "line":
+                continue
+            u = _vec(e)
+            length = e.length
+            for nb in (es[k - 1], es[(k + 1) % n]):
+                if nb.kind == "arc" and is_fillet(es, nb, tol):
+                    length += nb.radius * math.tan(min(nb.sweep, math.pi - 1e-6) / 2.0)
+            if _horizontal(u):
+                if length < 0.01 * w:
+                    continue
+                y = (e.a[1] + e.b[1]) / 2.0
+                start = min(e.a[0], e.b[0])
+                if abs(y - y1) <= tol:
+                    top.append((start, length))
+                elif abs(y - y0) <= tol:
+                    bottom.append((start, length))
+            elif _vertical(u):
+                if length < 0.01 * h:
+                    continue
+                x = (e.a[0] + e.b[0]) / 2.0
+                start = -max(e.a[1], e.b[1])              # 从上往下
+                if abs(x - x0) <= tol:
+                    left.append((start, length))
+                elif abs(x - x1) <= tol:
+                    right.append((start, length))
+        widths = [v for _s, v in sorted(top)] + [v for _s, v in sorted(bottom)]
+        heights = [v for _s, v in sorted(left)] + [v for _s, v in sorted(right)]
+        return widths, heights
+    except Exception:  # noqa: BLE001 - 分列是附加的一步，畸形轮廓照旧一个宽一个高
+        return [], []
+
+
+def side_values(lengths: list[float], whole: float | None, extent: float, marks=(), *,
+                tol: float = 0.5, mark_tol: float = 2.0) -> list[float]:
+    """一向的几条贴外框的边（`box_sides`）→ 宽1、宽2…（或高1、高2…）。只有一个值（矩形、梯形的高）回空列表——照旧一列。
+
+    - 贴满整条沿的那一条（长与外接框那一向 `extent` 差不过 `tol`）取 `whole`：这一片现在的宽 / 高，本来就照标注认的那个数；
+    - 别的边找长度对得上的标注（`marks`，差不超过 `mark_tol` 与万分之五里大的那个，取最近的一个），用标注印的数，没有就用量的。
+      容差收得紧：组3 那块右边比整高短 5 毫米，放到千分之二（3327 那条 6.7 毫米）就被整高那条标注吞掉、分不出来；
+    - 一样长的（差不超过 `tol`）并成一个，照先后；
+    - **最后**：一个都不比 `whole` 小时不用改；全都比它小（拱形的两条直边 1500，总高 1700），把 `whole` 接在最后——
+      每一片最大的那个宽、最大的那个高恒等于今天那一个宽、一个高（面积、合同、报价一个数不变）。"""
+    if whole is None:
+        return []
+    out: list[float] = []
+    for L in lengths or []:
+        if abs(L - extent) <= tol:
+            v = float(whole)
+        else:
+            near = [m for m in (marks or []) if m and abs(float(m) - L) <= max(mark_tol, 5e-4 * L)]
+            v = float(min(near, key=lambda m: abs(float(m) - L))) if near else round(float(L), 2)
+        v = min(v, float(whole))
+        if not any(abs(v - u) <= tol for u in out):
+            out.append(v)
+    if out and max(out) < float(whole) - tol:
+        out.append(float(whole))
+    return out if len(out) > 1 else []

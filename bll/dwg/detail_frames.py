@@ -178,6 +178,10 @@ class DetailPiece:
     arc_incomplete: bool = False
     shape: str = ""                    # 矩形 / 异形 / 判不出是空串
     heights: list[float] = field(default_factory=list)   # 几条整高竖边各多长（异形时可能不一样）
+    #: 宽1、宽2…、高1、高2…（2026-11-24，图纸清单与玻璃尺寸表分列用，`features.side_lists`）：平玻璃的异形片几条整高竖边
+    #: 长短不一时，**从左到右**照竖向整高标注印的数（`heights` 是从大到小、给核对用的，别拿它的先后）。只有一个值的空着
+    box_widths: list[float] = field(default_factory=list)
+    box_heights: list[float] = field(default_factory=list)
     #: 剖面上标的厚度与内外两面的半径差（给出表那边按厚度认配置）
     thickness: list[float] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)       # 要注意的（人话，进清单与备注）
@@ -1133,6 +1137,15 @@ def _on_comp(pt, comp: _Comp, tol: float) -> bool:
 
 # ---------------------------------------------------------------- 一个框 → 一片
 
+def _left_to_right(dims: list, tol: float) -> list[float]:
+    """几条竖向整高标注从左到右（按量的那条边的横坐标）的数，差不到 tol 的算一个；只有一个值回空列表。"""
+    out: list[float] = []
+    for d in sorted(dims, key=lambda d: min(d.a[0], d.b[0])):
+        if not any(abs(d.value - u) <= tol for u in out):
+            out.append(float(d.value))
+    return out if len(out) > 1 else []
+
+
 def _same(values: list[float], tol: float) -> list[float]:
     """去重（差不到 tol 的算一个），从大到小。"""
     out: list[float] = []
@@ -1379,6 +1392,8 @@ def _piece(table: _Table, frame, dims: _Dims, segs: list, p: dict, space: str, c
         piece.shape = "异形"
     if piece.shape == "异形" and len(piece.heights) > 1:
         piece.flags.append("几条竖边不一样长：" + " / ".join(_fmt(v) for v in piece.heights) + "（高取最长的）")
+        if not piece.curved and not piece.s_arc and overall_v:
+            piece.box_heights = _left_to_right(overall_v, tol)
     # 玻璃总厚：两个定义点都落在剖面那个细长的轮廓上的小标注（2026-11-09 复核 reader-8 / reader-9）。
     # 窄条（`_strip_front` 认出的正面）的横截剖面长边就是窄条那一窄边（2000×80 的横条，剖面 18×80），也算剖面
     narrow = [c for c in comps if c is not front and min(c.w, c.h) <= tmax
