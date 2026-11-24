@@ -138,6 +138,9 @@ EXTRA_ASK = "extra:"
 PRICE_ASK = EXTRA_ASK + "price:"
 #: 人在确认窗里答的附加计费数量，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 数量}（模型交回的 JSON 里不会有下划线打头的键）
 _EXTRA_ANSWERS = "_extra_qty"
+#: 人在确认窗里写 / 挑的产品名称，`rebuild` 记进填表那一份 JSON 的这个键：[名称…]。人定过的那几行，程序不再照图纸换钢化程度
+#: （`_temper_conflicts`，2026-11-24）
+_CONFIG_ANSWERED = "_config_answered"
 
 
 def _cfg() -> dict:
@@ -537,6 +540,9 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
                     if isinstance(row, dict) and _s(row.get("product_config")) in srcs:
                         row["product_config"] = text
                         changed = True
+                answered = obj.setdefault(_CONFIG_ANSWERED, [])
+                if text not in answered:
+                    answered.append(text)
             continue
         path = str(key)[len(twice.TWICE_ASK):] if str(key).startswith(twice.TWICE_ASK) else ""
         if not path or not text:
@@ -1479,11 +1485,24 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats import size_orient
 
     oriented: set[int] = set()
+    oriented_b: set[int] = set()
+    text_b = str(getattr(content_b if content_b is not None else content, "text", "") or "")
     if isinstance(obj, dict) and not facts.has_rows and (content.grids or "|" in str(content.text or "")):
         oriented = size_orient.orient(obj, content.grids, cfg, text=str(content.text or ""))
         if second is not None and isinstance(second[0], dict):
-            size_orient.orient(second[0], content.grids, cfg,
-                               text=str(getattr(content_b if content_b is not None else content, "text", "") or ""))
+            oriented_b = size_orient.orient(second[0], content.grids, cfg, text=text_b)
+    # **没标宽高、只写了两个数的尺寸照书写先后摆**（2026-11-24 用户拍板，本厂「AI 规矩」里「没标宽高的尺寸照书写先后」那一条程序规则；
+    # 没有这一条照旧由模型填）：手写清单「1620×6810=7块」这类，两遍各自摆；表头认准了的那几行不再动
+    from bll.rules import program_more
+
+    writing_first = program_more.size_order(knowledge.program_rules)
+    writing_flipped = 0
+    if writing_first and isinstance(obj, dict) and not facts.has_rows and str(content.text or "").strip():
+        by_writing, writing_flipped = size_orient.orient_by_writing(obj, str(content.text or ""), first=writing_first,
+                                                                    skip=oriented, cfg=cfg)
+        oriented = oriented | by_writing
+        if second is not None and isinstance(second[0], dict):
+            size_orient.orient_by_writing(second[0], text_b, first=writing_first, skip=oriented_b, cfg=cfg)
     # **加工图上认出了配置的那几片，产品名称照图上那一套写**（2026-11-14 武清合同，`_drawing_configs`）：两遍各自改，
     # 配错了的不再算「两遍不一样」；排在写法整理之前，图上那一套的写法照样由它与配置名那道闸写成全称
     drawing_fixed: list[str] = []
@@ -1538,6 +1557,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.flags.extend(f for f in said_mixed if f not in out.flags)
     out.flags.extend(f for f in cancels.said() if f not in out.flags)
     out.flags.extend(f for f in restored_said if f not in out.flags)
+    if writing_flipped:
+        side = "高" if writing_first == "height" else "宽"
+        out.flags.append(f"{writing_flipped} 行的高和宽照书写先后对调了（本厂规则：没标宽高的两个数，前一个是{side}）")
     if drawing_fixed:
         out.flags.append(f"{len(drawing_fixed)} 片的产品名称照加工图上认出的配置写：" + "、".join(drawing_fixed[:6])
                          + ("等" if len(drawing_fixed) > 6 else ""))
@@ -1675,7 +1697,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
                         program_rules=knowledge.program_rules, source_text=content.text,
                         extra_asks=wording.asks if wording is not None else (), order_no=order_no,
-                        frame_edges=frame_hints.edges, frame_hints=frame_hints)
+                        frame_edges=frame_hints.edges, frame_hints=frame_hints, scoped=bool(scope))
     if isinstance(obj, dict):
         # 人在确认窗里答了两遍不一样的格、或副框米数（2026-10-27）之后整个 `_build` 重跑要用的那一份
         import copy
@@ -2423,7 +2445,8 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
     是 15 厘的报价，10 厘那几行不许拿它落档（第一版拿了，员工那几行是 80）。
     2026-10-28 比对组组9：聊天「8+1.9pvb+8…5米内570元一平方出厂 10+1.9pvb+10…5-7米770元一平方」，跑两遍时两边在 B-4（2771）上
     一边 570 一边 770，原先交给确认窗问；8 厘这一单 5 米以内的落 570。5～7 米那一档写的是 10 厘，程序不拿它给 8 厘的落档（员工照 770 写了，
-    那是开单的人定的，照模型填的）。落档是比大小，不交给模型（铁律 1）。合同原件的钱加得平那条路（`facts.money`）不动。"""
+    那是开单的人定的）：**这几行单价空着、确认窗里问**（2026-11-24 用户拍板，原先照模型填的）。落档是比大小，不交给模型（铁律 1）。
+    合同原件的钱加得平那条路（`facts.money`）不动。"""
     if not isinstance(obj, dict) or getattr(facts, "money", None):
         return
     text = str(getattr(content, "text", "") or "")
@@ -2455,10 +2478,12 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
         longest = longest_edge(it)
         top = max(hi for _lo, hi, _p in mine)
         if longest is not None and longest > top + 1.0 and any(abs(top - s) <= 1.0 for s in starts):
-            # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）
-            if have is not None and any(abs(have - p) < 1e-6 for _lo, _hi, p in mine):
-                # 填的却正是这种玻璃自己那几档里的价：那个价管不到这么长的片，清掉、确认窗里问（2026-11-24 翻存档：
-                # 组9 的 B-1、B-11 长 6890，16 遍里 1 遍模型填成「5米内」的 570，照旧印了出来；员工那份是 770）
+            # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）。
+            # **报价里没有「这种玻璃、这么长」这一档：单价空着、确认窗里问，模型填的哪一档的价都不采用**（2026-11-24 用户拍板
+            # 「空着问人」）。组9：聊天「8 厘 5 米内 570；10 厘 5-7 米 770」，这一单全是 8 厘，超过 5 米的片员工照 770 写了——
+            # 那是开单的人定的；交给模型时 16 遍里 1 遍填成「5 米内」的 570、照旧印了出来。填的不是哪一档的价（原文别处
+            # 逐行写着的价）照旧不动
+            if have is None or have in quoted:
                 it["unit_price"], it["amount"] = None, None
                 overlong += 1
             continue
@@ -2822,12 +2847,14 @@ def _vet_frame_extras(out: FormResult, extras: list[dict], text: str, hints=None
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
-           order_no: str = "", frame_edges: str = "", frame_hints=None) -> None:
+           order_no: str = "", frame_edges: str = "", frame_hints=None, scoped: bool = False) -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
     `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
     `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_text.hints_of` 的 `edges`），见 `_ensure_frame_extras`。
-    `frame_hints`（2026-11-03）：`frame_text.hints_of` 那一份（原文里副框的价、图纸上画的粘法），见 `_ensure_frame_extras`。"""
+    `frame_hints`（2026-11-03）：`frame_text.hints_of` 那一份（原文里副框的价、图纸上画的粘法），见 `_ensure_frame_extras`。
+    `scoped`（2026-11-24）：这一份是几份委外单分开出的其中一份（`fill_doc_form(scope=)`）——原文里还有别的委外单的玻璃，
+    「同一种玻璃两处说法不一样」那一问不问（`_temper_conflicts`）。"""
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -2924,6 +2951,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
         # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
         _canonical_items(out, items, source_text, program_rules)
+        # 同一种玻璃，原文两处对钢化程度的说法不一样（图纸写 HS 半钢化、聊天写钢化）：先照图纸印、确认窗里问一句
+        # （2026-11-24 用户拍板「不一样就问」，比对组组9；`temper_said`）。排在按膜面倒之前——比的是原件写的先后
+        # 几份委外单分开出时不看：原文里另一处写的多半是另一份委外单的玻璃（比对组组2：一份平钢、一份半钢，同一串数）
+        temper_conflicts = ([] if scoped else
+                            _temper_conflicts(out, items, raw_configs, source_text, obj.get(_CONFIG_ANSWERED)))
         # 产品名称从室外往室内写：膜面写明了从室外数第几面、原件把镀膜片排反了的整串倒过来（2026-10-27 比对组组8，
         # 用户拍板「程序按膜面倒」，`sheet_facts.orient_by_faces`）
         _orient_items(out, items, data["requirements"])
@@ -2933,6 +2965,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
         # 产品名称里有一层程序认不出的（「125R」）：缺漏确认窗里问一句（2026-11-01 比对组组10）
         out.config_asks, out.config_ask_sources = _config_asks(items, raw_configs)
+        _temper_asks(out, temper_conflicts, items, raw_configs, data["requirements"])
     if _has_requirements_block(layout_key):
         # 中空那一行里的中空层宽度拿掉（「15Ar铝条」→「铝条」，2026-11-02），跑在程序规则之前：剩下的「铝条」由本厂写法补
         data["requirements"] = _strip_gap_widths(data["requirements"])
@@ -3595,6 +3628,70 @@ def _config_asks(items: list[dict], raw_configs: list[str]) -> tuple[list, dict]
         asks.append((key, label, [printed]))
         sources[key] = sorted({_s(raw_configs[i]) for i in rows if i < len(raw_configs) and _s(raw_configs[i])})
     return asks, sources
+
+
+def _temper_conflicts(out: FormResult, items: list[dict], raw_configs: list[str], source_text: str,
+                      answered=None) -> list:
+    """同一种玻璃，原文里两处对钢化程度的说法不一样（`temper_said.conflict_of`；2026-11-24 用户拍板「不一样就问」）：
+    **先照图纸印**——印出来的不是照图纸的、而图纸说了另一种，这几行换成图纸那一种（只换「钢化 / 半钢化」几个字）；
+    两处都不是图纸的照已经印的。回 [(行号…, 几种写法)] 交给 `_temper_asks` 在确认窗里问。
+    人在确认窗里定过的那几行（`_CONFIG_ANSWERED`）不再看：照图纸换回去就把人的答案冲掉了。原文是空的（整份 PDF 直发）不看。"""
+    if not str(source_text or "").strip():
+        return []
+    from bll.formats.temper_said import conflict_of
+
+    settled = {str(x).strip() for x in (answered or []) if str(x).strip()}
+    names = list(dict.fromkeys(str(it.get("product_config") or "").strip() for it in items))
+    found = []
+    for printed in names:
+        if not printed:
+            continue
+        rows = [i for i, it in enumerate(items) if str(it.get("product_config") or "").strip() == printed]
+        if any(i < len(raw_configs) and _s(raw_configs[i]) in settled for i in rows):
+            continue
+        hit = conflict_of(printed, source_text, siblings=[n for n in names if n != printed])
+        if hit is None:
+            continue
+        if hit.default != printed:
+            for i in rows:
+                items[i]["product_config"] = hit.default
+        other = "、".join(dict.fromkeys(f"「{s.text}」" for s in hit.said))
+        how = "先照图纸印的" if hit.by_drawing else "印的是"
+        out.flags.append(f"钢化程度原文里两处说法不一样（另一处写的是{other}），产品名称{how}「{hit.default}」")
+        found.append((rows, list(hit.choices)))
+    return found
+
+
+def _temper_asks(out: FormResult, conflicts: list, items: list[dict], raw_configs: list[str],
+                 requirements: str) -> None:
+    """`_temper_conflicts` 找出来的那几种：缺漏确认窗里各问一句「产品名称（编号）」，下拉里摆几种写法、第一种是印出来的那一份
+    （同「有一层认不出」那一问一条路：人挑了哪一种，这一种的每一行都换成它，`rebuild`）。几种写法照膜面倒过的那一份摆
+    （`_orient_items` 在它之后跑过）。这一种已经因为有一层认不出问过的不再问。"""
+    if not conflicts:
+        return
+    from bll.formats.sheet_facts import faces_from_outside, orient_by_faces
+
+    faces = faces_from_outside(requirements)
+
+    def turned(text: str) -> str:
+        if not faces:
+            return text
+        got, flipped = orient_by_faces(text, faces)
+        return got if flipped else text
+
+    asks = list(out.config_asks or [])
+    sources = dict(out.config_ask_sources or {})
+    asked = {src for group in sources.values() for src in group}
+    for rows, choices in conflicts:
+        srcs = sorted({_s(raw_configs[i]) for i in rows if i < len(raw_configs) and _s(raw_configs[i])})
+        if not srcs or any(s in asked for s in srcs):
+            continue
+        key = f"{CONFIG_ASK}{len(asks)}"
+        first = re.split(r"[；;\n]", str(items[rows[0]].get("glass_no") or ""))[0].strip()
+        label = f"产品名称（{first}）" if first else f"产品名称（第 {rows[0] + 1} 行）"
+        asks.append((key, label, list(dict.fromkeys(turned(c) for c in choices))))
+        sources[key] = srcs
+    out.config_asks, out.config_ask_sources = asks, sources
 
 
 _HEAT_SOAK_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?均质\s*[:：]?")

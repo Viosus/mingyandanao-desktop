@@ -14,16 +14,27 @@
   `contract_wording.order_numbered` 那一处（出表那一步编，2026-10-20）；两处都开着时编号只编一次（已经编着号的不再编）。
 
 1.14.0 及以前的程序不认这两种：「AI 规矩」页签上写「认不出这一种程序规则」，`apply` 照旧跳过，转出来照老样子（模型照规则写）。
+
+2026-11-24 加的第三种（用户拍板「程序规则：前高后宽」——比对组组1 手写清单「1620×6810=7块」没标哪个是高，
+「按书写先后前高后宽」原先是发给模型的一条规则，11 遍里 2 遍模型写反）：
+
+- `size_order`「没标宽高的尺寸照书写先后」：参数 `first`（`height` 前一个数是高、后一个是宽 / `width` 前宽后高）。
+  原件里只写了两个数、旁边没标宽高的尺寸（手写清单、聊天记录、临时信息里的「〈A〉×〈B〉=〈N〉块」），程序照书写先后摆高宽，
+  这一格不再看模型；每家厂自己定先后，关掉这一条就照旧由模型填。表头标明了宽高的（`size_orient.orient`）、
+  带着第三个数（厚度）的、图纸上程序读出来的不归它。执行在 `size_orient.orient_by_writing`（`ai_form.fill_doc_form` 里，
+  两遍各自摆）。1.21.0 及以前的程序不认这一种，照旧由模型填。
 """
 
 from __future__ import annotations
 
 import re
 
-TYPES = {"config_word": "产品名称的本厂写法", "req_numbering": "加工要求编不编号"}
+TYPES = {"config_word": "产品名称的本厂写法", "req_numbering": "加工要求编不编号",
+         "size_order": "没标宽高的尺寸照书写先后"}
 
 WHERES = {"after_thickness": "厚度后面", "anywhere": "哪里都算"}
 NUMBERINGS = {"none": "不编号", "number": "按「1、2、3」编号"}
+SIZE_ORDERS = {"height": "前一个数是高，后一个是宽", "width": "前一个数是宽，后一个是高"}
 
 _DIGIT_RE = re.compile(r"\d")
 _BAD_CHARS = set("+＋/／()（）\n")
@@ -52,6 +63,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         if str(p.get("how") or "") not in NUMBERINGS:
             return ["只能是：" + "、".join(NUMBERINGS.values())]
         return []
+    if type_code == "size_order":
+        if str(p.get("first") or "") not in SIZE_ORDERS:
+            return ["只能是：" + "；".join(SIZE_ORDERS.values())]
+        return []
     return [f"认不出这一种程序规则（{type_code}）"]
 
 
@@ -70,6 +85,12 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
             return ("加工要求按「1、2、3」编号",
                     "加工要求一样一行，程序按「1、2、3」编号；开头的项目名称、膜系、膜面几行不编。管哪几种单据看这一条的「版式」。")
         return ("加工要求不编号", "加工要求一样一行，不编号；模型编了号的，程序把号去掉。管哪几种单据看这一条的「版式」。")
+    if type_code == "size_order":
+        a, b = ("高度", "宽度") if str(p.get("first") or "") == "height" else ("宽度", "高度")
+        return (f"没标宽高的尺寸：前一个数是{a[0]}，后一个是{b[0]}",
+                "原件里一个尺寸只写了两个数、旁边没标哪个是宽哪个是高的（手写清单、聊天记录、临时信息里的"
+                f"「〈A〉×〈B〉=〈N〉块」这类），程序照书写的先后填：前一个数填{a}，后一个填{b}。"
+                "表头或旁边的字标明了宽高的、带着第三个数（厚度）的、图纸上程序读出来的不归这一条。")
     return ("", "")
 
 
@@ -80,6 +101,8 @@ def summary(type_code: str, params: dict) -> str:
         return f"产品名称 {where}「{str(p.get('find') or '').strip()}」写「{str(p.get('replace') or '').strip()}」"
     if type_code == "req_numbering":
         return "加工要求 " + NUMBERINGS.get(str(p.get("how") or ""), str(p.get("how") or ""))
+    if type_code == "size_order":
+        return "没标宽高的尺寸 " + SIZE_ORDERS.get(str(p.get("first") or ""), str(p.get("first") or ""))
     return ""
 
 
@@ -105,6 +128,14 @@ def numbering(rules) -> str:
     if "none" in hows:
         return "none"
     return "number" if "number" in hows else ""
+
+
+def size_order(rules) -> str:
+    """这一次挑上的「没标宽高的尺寸照书写先后」：`height`（前高后宽）/ `width`（前宽后高），没有就是空串（照模型填的）。
+    几条说法相反时回空串——程序不在两条规则里替人挑一条。"""
+    firsts = {str((params or {}).get("first") or "") for _ref, type_code, params in rules or []
+              if type_code == "size_order" and isinstance(params, dict) and not validate(type_code, params)}
+    return next(iter(firsts)) if len(firsts) == 1 else ""
 
 
 #: 加工要求一行开头的编号（「1、」「1.」「（1）」「1)」）；「1.52PVB…」这种小数不是编号

@@ -126,10 +126,12 @@ def test_each_row_takes_the_tier_of_its_longest_edge_for_its_own_glass() -> None
     obj = _rows(SRC)
     out = FormResult()
     ai_form._fill_tier_prices(out, obj, Content(text=CHAT))
-    # 空着的填上、落错档的改过来、不是这一种玻璃哪一档的价不动；5～7 米那一档写的是 10 厘，8 厘的 B-1 照模型填的；
-    # N-1（5070）比「5米内」长一点，可 5 米正是另一档的起点——不给「长出 5% 以内」的宽限
-    assert [it["unit_price"] for it in obj["items"]] == [770, 770, 570.0, 570.0, 888]
+    # 空着的填上、落错档的改过来、不是这一种玻璃哪一档的价不动；5～7 米那一档写的是 10 厘，8 厘超过 5 米的 B-1、N-1（5070 比
+    # 「5米内」长一点，可 5 米正是另一档的起点——不给「长出 5% 以内」的宽限）报价里没有它们这一档：2026-11-24 用户拍板
+    # 「空着问人」，模型填的 770 不采用（原先照模型填的），确认窗里问一句
+    assert [it["unit_price"] for it in obj["items"]] == [None, None, 570.0, 570.0, 888]
     assert any("落档" in f for f in out.flags)
+    assert len(out.price_asks) == 1 and out.price_asks[0][1].startswith("单价（")
 
 
 def test_a_tier_quoted_for_another_thickness_is_not_used() -> None:

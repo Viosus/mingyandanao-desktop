@@ -60,10 +60,28 @@ def test_a_name_that_also_appears_as_content_is_kept() -> None:
     assert obj["customer"] == "肖文" and rep.cleared == 0
 
 
-def test_a_speaker_label_that_looks_like_a_company_is_left_for_people() -> None:
+def test_a_nickname_is_cleared_even_when_it_carries_a_trade_word() -> None:
+    """2026-11-24 用户拍板「都清掉，确认窗里问」：微信昵称「邱爽~超大超厚板玻璃」带着「玻璃」两个字，原先照「带厂名的昵称
+    留给人看」印进过合同的需方（24 遍里 2 遍）。行业字不再算单位名；带「~」这类昵称符号的更不算。"""
     obj = {"customer": "邱爽~超大超厚板玻璃"}
-    form_check.verify(obj, _CHAT, layout_key="contract")
-    assert obj["customer"] == "邱爽~超大超厚板玻璃"
+    rep = form_check.verify(obj, _CHAT, layout_key="contract")
+    assert obj["customer"] is None and any("发言人" in f for f in rep.flags)
+    chat = "某某门窗 2026年10月13日 23:25\n15超白钢化\n"
+    obj = {"customer": "某某门窗"}
+    form_check.verify(obj, chat, layout_key="contract")
+    assert obj["customer"] is None, "只带行业字的显示名也清掉"
+
+
+def test_a_display_name_that_is_a_company_name_is_left_alone() -> None:
+    """企业微信的显示名可能就是公司全称：带「公司」「厂」「店」这类字、又不带昵称符号的不清。"""
+    chat = "昆山越翔玻璃有限公司 2026年10月13日 23:25\n15超白钢化\n"
+    obj = {"customer": "昆山越翔玻璃有限公司"}
+    form_check.verify(obj, chat, layout_key="contract")
+    assert obj["customer"] == "昆山越翔玻璃有限公司"
+    chat = "老王~玻璃店 23:25\n15超白钢化\n"
+    obj = {"customer": "老王~玻璃店"}
+    form_check.verify(obj, chat, layout_key="contract")
+    assert obj["customer"] is None, "带昵称符号的，哪怕有「店」字也不算单位名"
 
 
 def test_a_customer_not_in_the_source_is_not_this_gates_business() -> None:
@@ -84,11 +102,14 @@ def test_the_speaker_gate_has_a_switch_and_a_word_list() -> None:
     obj = {"customer": "肖文"}
     form_check.verify(obj, _CHAT, layout_key="contract", cfg={"verify": {"speaker_not_customer": False}})
     assert obj["customer"] == "肖文"
-    params = form_check.load_params({"verify": {"company_words": ["文"]}})
-    assert not form_check.speaker_only("肖文", _CHAT, params["company_words"])
+    params = form_check.load_params({"verify": {"entity_words": ["文"]}})
+    assert not form_check.speaker_only("肖文", _CHAT, params["entity_words"])
     # 配置写坏了退回缺省词表
-    params = form_check.load_params({"verify": {"company_words": "公司"}})
-    assert params["company_words"] == form_check.DEFAULTS["company_words"]
+    params = form_check.load_params({"verify": {"entity_words": "公司"}})
+    assert params["entity_words"] == form_check.DEFAULTS["entity_words"]
+    # 老的那一格（装机那天抄出去的长词表里有「玻璃」「门窗」）不再读
+    params = form_check.load_params({"verify": {"company_words": ["玻璃"]}})
+    assert "company_words" not in params and "玻璃" not in params["entity_words"]
 
 
 # ---------------------------------------------------------------- ② 原文在前

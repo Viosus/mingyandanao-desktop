@@ -9,7 +9,7 @@
 1. 按个收的附加计费，个数只认原文写着的（`ai_form._vet_count_extras`）；
 2. 镀膜是几银，只认原配置那一串自己写着的（`sheet_facts._drop_unsaid_silver`）；
 3. 项目名称照文件名抄来的尾巴去掉、整个只是一个类别词的清掉（`form_check._check_project`）；
-4. 一行比这种玻璃最高一档还长、填的却是那几档里的价：清掉问人（`ai_form._fill_tier_prices`）；
+4. 一行比这种玻璃最高一档还长（报价里没有它这一档）：单价空着问人，模型填的哪一档都不采用（`ai_form._fill_tier_prices`）；
 5. 截图抄出来的表同一行写着飞边的，编号接「；飞边」（`ai_form._mark_rows_from_grids`）。
 （表头一格里写着「宽*高」的由程序摆正那一样在 `tests/test_size_orient.py`。）
 """
@@ -98,14 +98,15 @@ def test_a_project_name_copied_from_a_file_name_loses_its_tail() -> None:
     """比对组组3 的文件叫「西安miumiu客供玻璃尺寸_20260919.pdf」，26 遍里项目名称出过四种写法。"""
     tails = form_check.DEFAULTS["project_tail_words"]
     trim = lambda s: form_check.trim_project_name(s, tails)  # noqa: E731
-    assert trim("西安miumiu客供玻璃尺寸_20260919") == trim("西安miumiu客供玻璃尺寸") == "西安miumiu客供玻璃"
+    assert trim("西安miumiu客供玻璃尺寸_20260919") == trim("西安miumiu客供玻璃尺寸") == trim("西安miumiu客供玻璃") == "西安miumiu"
+    assert trim("某某项目客供") == "某某项目", "「客供」「客供玻璃」说的是玻璃由客户提供，不是工程名（同日拍板，照员工那份）"
     assert trim("丰台一区一层及汉威大厦二层西玻璃下单汇总") == "丰台一区一层及汉威大厦二层西玻璃"
     assert trim("大辛山水 2026.10.27") == "大辛山水"
     for kept in ("梅花酒店首层大玻璃", "武清区示范区", "哈弗旧忠路4S店", "世博园2026", "订单", "锦州项目"):
         assert trim(kept) == kept
     obj = {"project_name": "西安miumiu客供玻璃尺寸_20260919"}
     rep = form_check.verify(obj, "聊天：做个合同", cfg={})
-    assert obj["project_name"] == "西安miumiu客供玻璃" and any("文件名带的" in f for f in rep.flags)
+    assert obj["project_name"] == "西安miumiu" and any("文件名带的" in f for f in rep.flags)
 
 
 def test_a_project_name_that_is_only_a_category_word_is_cleared() -> None:
@@ -133,25 +134,28 @@ def _g9(no, long_edge, price) -> dict:
             "unit_price": price, "amount": "1"}
 
 
-def test_a_price_from_a_tier_the_piece_is_too_long_for_is_cleared_and_asked() -> None:
-    """比对组组9：聊天「8+…5米内570 … 10+…5-7米770」。8 厘的片超过 5 米的（B-1 长 6890）该是多少是开单的人定的（员工写 770），
-    程序不替人挑；可 16 遍里 1 遍模型填成「5 米内」的 570、照旧印了出来——这个价肯定不是它的。"""
-    obj = {"items": [_g9("B-1", 6890, "570"), _g9("B-2", 6803, "770"), _g9("B-4", 2771, "570"), _g9("B-5", 3438, None)]}
+def test_a_piece_longer_than_every_tier_of_its_glass_is_asked_whatever_the_model_filled() -> None:
+    """比对组组9：聊天「8+…5米内570 … 10+…5-7米770」，这一单全是 8 厘。报价里没有「8 厘、超过 5 米」这一档：
+    2026-11-24 用户拍板「空着问人」——模型填 570（落错档，16 遍里出过 1 遍）、填 770（别种玻璃那一档，员工就是这么定的）都不采用，
+    单价空着、确认窗里问一句。5 米以内的照旧由程序落 570。"""
+    obj = {"items": [_g9("B-1", 6890, "570"), _g9("B-2", 6803, "770"), _g9("B-3", 6129, None), _g9("B-4", 2771, "570"),
+                     _g9("B-5", 3438, None)]}
     out = ai_form.FormResult()
     ai_form._fill_tier_prices(out, obj, types.SimpleNamespace(text=G9_QUOTE))  # noqa: SLF001
     prices = {r["glass_no"]: r["unit_price"] for r in obj["items"]}
-    assert prices["B-1"] is None and obj["items"][0]["amount"] is None, "落错档的清掉"
-    assert prices["B-2"] == "770", "模型填的别种玻璃那一档的价照旧不动（那是开单的人定的）"
+    assert prices["B-1"] is None and prices["B-2"] is None and prices["B-3"] is None
+    assert obj["items"][0]["amount"] is None and obj["items"][1]["amount"] is None
     assert prices["B-4"] == "570" and float(prices["B-5"]) == 570.0
     assert [label for _k, label, _c in out.price_asks] == [f"单价（{G9_CONFIG}）"]
     assert any("单价空着" in f for f in out.flags)
 
 
-def test_nothing_is_asked_when_every_long_piece_carries_another_price() -> None:
-    obj = {"items": [_g9("B-1", 6890, "770"), _g9("B-4", 2771, "570")]}
+def test_a_price_written_row_by_row_elsewhere_is_not_touched() -> None:
+    """填的不是报价里哪一档的价（原文别处逐行写着的）照旧不动——那不是落档的事。"""
+    obj = {"items": [_g9("B-1", 6890, "812"), _g9("B-4", 2771, "570")]}
     out = ai_form.FormResult()
     ai_form._fill_tier_prices(out, obj, types.SimpleNamespace(text=G9_QUOTE))  # noqa: SLF001
-    assert [r["unit_price"] for r in obj["items"]] == ["770", "570"] and not out.price_asks
+    assert [r["unit_price"] for r in obj["items"]] == ["812", "570"] and not out.price_asks
 
 
 # ---------------------------------------------------------------- 5. 截图里的表认飞边
@@ -174,3 +178,40 @@ def test_the_frame_mark_is_not_taken_from_transcribed_text() -> None:
     assert obj["items"] == [{"glass_no": "T-BL-01"}]
     ai_form._mark_rows_from_grids(obj, types.SimpleNamespace(text="", grids=[("料单", [["T-BL-01", "副框粘接加工图三"]])]))  # noqa: SLF001
     assert obj["items"][0].get("_frame") is True
+
+
+# ---------------------------------------------------------------- 6. 需方只是个简称，原文里从没单独当过一方的名字
+
+G8_SOURCE = ("【第 1 份 / 共 6 份：1026友玻.xlsx】\n材料编号|规格型号\nN-BL-06|12+12Ar+12\n"
+             "【以下是图片 / 扫描页上的字】\n锦绣前程某某\n对，超白片是室内片\n友玻的同事，你给也对一下图纸，看看\n"
+             "【图纸信息（图纸已先按图纸规矩单独整理，来自 1 份图纸：261027友玻-大辛山水-玻璃及副框粘接加工图1.dwg）】\n"
+             "- 未见图签内容：文件名中的「友玻」「大辛山水」不作为图签依据。\n【图纸信息到此为止】\n"
+             "【第 6 份 / 共 6 份：临时信息】\n单价490元/平方米，含税含运费送济南")
+
+
+def test_a_short_customer_that_never_stands_alone_in_the_source_is_cleared() -> None:
+    """比对组组8：文件叫「1026友玻.xlsx」，聊天里还有一句「友玻的同事，你给也对一下图纸」，14 遍里 1 遍模型把「友玻」填成了需方
+    （员工写的全称原件里没有）。2026-11-24 用户拍板：清掉，确认窗里问。"""
+    obj = {"customer": "友玻", "project_name": "大辛山水"}
+    rep = form_check.verify(obj, G8_SOURCE, cfg={})
+    assert obj["customer"] is None and any("只是个简称" in f for f in rep.flags)
+    assert obj["project_name"] == "大辛山水", "项目名称不归这一条"
+
+
+def test_a_short_name_written_on_its_own_is_kept() -> None:
+    """单独写着的不归这一条：聊天里报价后面跟着的人名就是需方（订单组1「…530不含税 不含运费。胡荣广」）。"""
+    chat = "【第 1 份 / 共 2 份：底单1.png】\n用信义单银80，530不含税\n不含运费。胡荣广\n【第 2 份 / 共 2 份：胡荣广下单.png】\n一层客厅南"
+    obj = {"customer": "胡荣广"}
+    form_check.verify(obj, chat, cfg={})
+    assert obj["customer"] == "胡荣广"
+    said = form_check.named_only_in_passing
+    words = form_check.DEFAULTS["entity_words"]
+    assert not said("友玻", "需方：友玻\n1026友玻.xlsx", words), "标着需方写的那一处是单独写着的"
+    assert not said("保定代丽", "350元一平方出厂。保定代丽 13800000000,7天。", words, 6)
+    assert said("友玻", "给友玻做的那批\n1026友玻.xlsx", words)
+    assert not said("友玻", "开票资料 名称：山东友玻节能玻璃有限公司\n1026友玻.xlsx", words), "原件里有带单位字样的全称：不是只有个简称"
+    assert not said("友玻", "一个字都没提", words), "原文里没出现过的不归这一条"
+    assert not said("山东友玻节能玻璃有限公司", "【第 1 份 / 共 1 份：山东友玻节能玻璃有限公司下单.xlsx】\n", words), "带着单位字样的全称不是简称"
+    obj = {"customer": "友玻"}
+    form_check.verify(obj, G8_SOURCE, cfg={"verify": {"short_customer_max_chars": 0}})
+    assert obj["customer"] == "友玻", "0 = 不查"

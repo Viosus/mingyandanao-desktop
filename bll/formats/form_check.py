@@ -73,7 +73,10 @@ DEFAULTS = {
     #: （2026-11-24 翻存档：比对组组3 的文件叫「西安miumiu客供玻璃尺寸_20260919.pdf」，26 遍里项目名称出过
     #: 「西安miumiu」「西安miumiu客供玻璃」「…客供玻璃尺寸」「…客供玻璃尺寸_20260919」四种，员工写「西安miumiu」；
     #: 组10 员工把「…西玻璃下单汇总」写成「…西玻璃」）。规则 34 本来就写着「去掉下单汇总、料单这类字」，模型照不照做看运气
-    "project_tail_words": ["下单汇总", "下单表", "下单", "料单", "订单", "清单", "明细", "汇总", "尺寸", "加工图", "图纸"],
+    #: 「客供玻璃」「客供」说的是这批玻璃由客户提供，不是工程名（同日用户拍板：组3 写「西安miumiu」，和员工那份一致）。
+    #: 光秃秃的「玻璃」不在里面——组10 员工写「…二层西玻璃」，那两个字留着
+    "project_tail_words": ["客供玻璃", "客供", "下单汇总", "下单表", "下单", "料单", "订单", "清单", "明细", "汇总", "尺寸",
+                           "加工图", "图纸"],
     #: 整个项目名称就是这几个词之一的不是项目名（2026-11-24：组4 有一份文件叫「玻璃幕墙.xlsx」，15 遍里 1 遍被填成了
     #: 项目名称，员工那份没有项目名称）。说的是这是哪一类东西，不是工程叫什么
     "not_project_names": ["玻璃幕墙", "幕墙玻璃", "玻璃", "幕墙", "门窗", "玻璃门窗", "玻璃尺寸", "玻璃清单"],
@@ -82,10 +85,16 @@ DEFAULTS = {
     #: **只**在发言人的位置出现过——一行的开头、后面紧跟时间或冒号、或整行就是这个名字、或前面带「@」——别处一次都没有。
     #: 清掉之后那一格由缺漏确认窗问人（铁律 3：空着比印错好）
     "speaker_not_customer": True,
-    #: 名字里带这几个字样的像厂名、店名，就算只在发言人位置出现也不清（「邱爽~超大超厚板玻璃」这种带厂名的昵称说不准
-    #: 是不是需方，留给人看）
-    "company_words": ["公司", "有限", "集团", "厂", "玻璃", "门窗", "幕墙", "建材", "装饰", "装修", "工程",
-                      "科技", "商行", "商贸", "贸易", "实业", "制品", "店", "中心", "合作社"],
+    #: 名字里带这几个字样的像一家单位的名字，就算只在发言人位置出现也不清（企业微信的显示名可能就是公司全称）。
+    #: **2026-11-24 用户拍板收紧**（「都清掉，确认窗里问」）：原先的词表里还有「玻璃」「门窗」「幕墙」这类行业字，
+    #: 微信昵称「邱爽~超大超厚板玻璃」因此被当成可能的需方留着，24 遍里 2 遍印进了合同的需方；现在只认说得出是一家单位的那几个字，
+    #: 而且带「~」「@」「_」这类昵称符号的一律不算单位名。原来那一格 `company_words` 不再读（已装机器的 formats.yaml 里
+    #: 抄着老的长词表，沿用它这次收紧就白做了）
+    "entity_words": ["公司", "有限", "集团", "厂", "店", "中心", "合作社", "商行"],
+    #: 需方只是几个字的简称、原文里从没单独当过一方的名字——只在文件名上、或者「友玻的同事…」这种话里出现过（比对组组8：
+    #: 「1026友玻.xlsx」「261027友玻-大辛山水-….dwg」，14 遍里 1 遍把「友玻」填成了需方，员工写的全称原件里没有）：
+    #: 清掉、确认窗里问。多长以内才算简称（0 = 不查）
+    "short_customer_max_chars": 6,
     #: 需方像「地区 + 姓名」的散户写法（2026-10-25 用户「遇到这个格式的输入时自动问用户这是不是客户名称」）：值照旧，
     #: 缺漏确认窗里多问一格（`VerifyReport.asks`，名字摆在下拉里）。判据 `bll/store/customer_match.walkin_pattern`
     "walkin_customer_ask": True,
@@ -150,9 +159,13 @@ def load_params(cfg: dict | None = None) -> dict:
                     if isinstance(raw, (list, tuple)) else list(DEFAULTS[key]))
     out["speaker_not_customer"] = bool(out["speaker_not_customer"])
     out["walkin_customer_ask"] = bool(out["walkin_customer_ask"])
-    raw = out["company_words"]
-    out["company_words"] = ([str(x).strip() for x in raw if str(x).strip()]
-                            if isinstance(raw, (list, tuple)) else list(DEFAULTS["company_words"]))
+    raw = out["entity_words"]
+    out["entity_words"] = ([str(x).strip() for x in raw if str(x).strip()]
+                           if isinstance(raw, (list, tuple)) else list(DEFAULTS["entity_words"]))
+    try:
+        out["short_customer_max_chars"] = max(0, int(out["short_customer_max_chars"]))
+    except (TypeError, ValueError):
+        out["short_customer_max_chars"] = DEFAULTS["short_customer_max_chars"]
     try:
         out["tol"] = max(0.0, float(out["tol"]))
     except (TypeError, ValueError):
@@ -443,12 +456,16 @@ _SPEAKER_AFTER_RE = re.compile(
 _SPEAKER_BEFORE_RE = re.compile(r"^[ \t　]*(?:\d{1,2}[:：]\d{2}[ \t　]*)?$")
 
 
-def speaker_only(name: str, source: str, company_words=()) -> bool:
+#: 昵称里才有的符号（「邱爽~超大超厚板玻璃」「A_老王玻璃店」）：带着它的不是一家单位的名字
+_NICK_RE = re.compile(r"[~～@#_|｜]")
+
+
+def speaker_only(name: str, source: str, entity_words=()) -> bool:
     """`name` 在原文里**只**在发言人的位置出现过（至少出现一次）：一行的开头、后面紧跟时间或冒号或就到行尾，
     或者前面带「@」（在叫谁）。别处出现过一次就不算——那是这一单的内容，不是谁在说话。
-    名字里带厂名、店名字样（`company_words`）的一律不算：带厂名的昵称说不准是不是需方，留给人看。"""
+    名字像一家单位（带 `entity_words` 里的字、又不带昵称符号）的不算：企业微信的显示名可能就是公司全称。"""
     name = str(name or "").strip()
-    if not name or any(w and w in name for w in company_words):
+    if not name or (not _NICK_RE.search(name) and any(w and w in name for w in entity_words)):
         return False
     text = str(source or "")
     found = False
@@ -478,10 +495,66 @@ def _check_speaker(obj: dict, source: str, params: dict, rep: VerifyReport) -> N
     if not text or is_placeholder(text):
         return
     rep.compared += 1
-    if speaker_only(text, source, params.get("company_words") or ()):
+    if speaker_only(text, source, params.get("entity_words") or ()):
         obj["customer"] = None
         rep.cleared += 1
         rep.flags.append(f"需方「{text}」在原文里只是聊天的发言人，这一格空着了")
+        return
+    if named_only_in_passing(text, source, params.get("entity_words") or (), params.get("short_customer_max_chars") or 0):
+        obj["customer"] = None
+        rep.cleared += 1
+        rep.flags.append(f"需方「{text}」只是个简称（原文里只在文件名上、或别的话里带到过），不是单位的全称，这一格空着了")
+
+
+#: 几份文件并起来时每一份前面那一行（`content.read_contents` 写的）：【第 N 份 / 共 M 份：文件名】
+_PART_NAME_RE = re.compile(r"【第\s*\d+\s*份\s*/\s*共\s*\d+\s*份：([^】\n]+)】")
+
+
+#: 原文里提到的文件名（「261027友玻-大辛山水-加工图1.dwg」）：不算在说这一方的名字
+_FILE_MENTION_RE = re.compile(
+    r"[^\s【】（）()：:、，,；;]+\.(?:xlsx?|dwg|dxf|pdf|png|jpe?g|bmp|docx?|wps|txt|csv|zip|rar|7z)(?![A-Za-z0-9])", re.I)
+#: 一个名字两边是这些（或者是行首行尾、数字）才算单独写着：「不含运费。胡荣广」「保定代丽 138…」「需方：友玻」
+_NAME_EDGES = frozenset(" \t\u3000，,。.；;：:、!！?？()（）【】[]「」『』\"'“”‘’|/\\-—~·*")
+
+
+def named_only_in_passing(name: str, source: str, entity_words=(), max_chars: int = 6) -> bool:
+    """`name` 是几个字的简称（不带 `entity_words`、不超过 `max_chars` 个字），原文里出现过、却**从没单独当过一方的名字**：
+    只在文件名上（每一份的抬头、话里提到的「….dwg」）、说到「文件名」的那几行、或者夹在一句话当中（「友玻的同事，你给也对一下图纸」）。
+    单独写着的——两边是标点、空白、行首行尾或数字（「不含运费。胡荣广」「保定代丽 138…」「需方：友玻」）——不归这一条：
+    聊天里报价后面跟着的人名就是需方。夹在一个带单位字样的全称里的（「山东友玻节能玻璃有限公司」）也不归这一条——原件里有全称，
+    不是「只有个简称」。原文里一次都没出现过的同样不归这一条（章上的字、别处来的说不准）。"""
+    name = str(name or "").strip()
+    text = str(source or "")
+    if not name or not max_chars or len(name) > max_chars or any(w and w in name for w in entity_words):
+        return False
+    if name not in text:
+        return False
+    files = [m.group(1).strip() for m in _PART_NAME_RE.finditer(text)]
+    cuts = sorted({c for f in files for c in (f, f.rsplit(".", 1)[0]) if c}, key=len, reverse=True)
+    for line in text.splitlines():
+        if "文件名" in line:
+            continue
+        line = _FILE_MENTION_RE.sub(" ", line)
+        for cut in cuts:
+            line = line.replace(cut, " ")
+        start = 0
+        while True:
+            k = line.find(name, start)
+            if k < 0:
+                break
+            before = line[k - 1] if k else " "
+            after = line[k + len(name)] if k + len(name) < len(line) else " "
+            if (before in _NAME_EDGES or before.isdigit()) and (after in _NAME_EDGES or after.isdigit()):
+                return False
+            a, b = k, k + len(name)
+            while a > 0 and line[a - 1] not in _NAME_EDGES:
+                a -= 1
+            while b < len(line) and line[b] not in _NAME_EDGES:
+                b += 1
+            if any(w and w in line[a:b] for w in entity_words):
+                return False
+            start = k + 1
+    return True
 
 
 #: 临时信息那一份在原文里的标题（`content.read_contents` 并进来时写的「【第 N 份 / 共 M 份：临时信息】」）
