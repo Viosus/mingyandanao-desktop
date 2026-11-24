@@ -1460,13 +1460,20 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # **原件表上有、交回的逐片里一行都没有的编号，照原件补回**（2026-11-03，`row_guard` 文件头）：井字峪S8 那一单 B02 是红字、
     # 抄字抄成了「划掉」，两个模型三次都把它整行丢了。两遍各自补（另一遍对着它自己抄的字），排在摆正宽高与比两遍之前，行号对得上。
     # 几份委外单分开出单据（`scope`）时不补：共用的截图里有别的委外单的行
-    from bll.formats import row_guard
+    # **客户说不做的那几块，程序认出是哪几块、两遍都拿掉，补行时也不补回**（2026-11-24 比对组3，`cancelled_pieces` 文件头）：
+    # 原先只靠模型照规则去删，模型把 FX-40 两种尺寸一起丢了、补行又只按编号补，客户说不做的 926×3332 ×2 跟着补了回来（7 片）
+    from bll.formats import cancelled_pieces, row_guard
 
     restored_said: list[str] = []
+    cancels = cancelled_pieces.Found()
     if isinstance(obj, dict) and not facts.has_rows and content.text.strip() and not scope:
-        restored_said = row_guard.restore_rows(obj, content)
+        cancels = _find_cancels(content, content_b, obj)
+        cancelled_pieces.drop(obj, cancels.cancels)
         if second is not None and isinstance(second[0], dict):
-            row_guard.restore_rows(second[0], content_b if content_b is not None else content)
+            cancelled_pieces.drop(second[0], cancels.cancels)
+        restored_said = row_guard.restore_rows(obj, content, skip=cancels.cancels)
+        if second is not None and isinstance(second[0], dict):
+            row_guard.restore_rows(second[0], content_b if content_b is not None else content, skip=cancels.cancels)
     # **原件表头写明了哪一列是高、哪一列是宽，宽高就照表头摆**（2026-10-24，`size_orient` 文件头）：两遍各自摆正，
     # 写反了的不再算「两遍不一样」；认准了的那几行复查改不回
     from bll.formats import size_orient
@@ -1528,6 +1535,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # 把前面已经 append 的几句静默吞掉
     out.flags.extend(f for f in content.flags if f not in out.flags)
     out.flags.extend(f for f in said_mixed if f not in out.flags)
+    out.flags.extend(f for f in cancels.said() if f not in out.flags)
     out.flags.extend(f for f in restored_said if f not in out.flags)
     if drawing_fixed:
         out.flags.append(f"{len(drawing_fixed)} 片的产品名称照加工图上认出的配置写：" + "、".join(drawing_fixed[:6])
@@ -1642,6 +1650,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
         _use_program_rows(out, obj, facts, context=content.text, program_rules=knowledge.program_rules)
+        if content.text.strip() and not scope and not facts.money:
+            # 程序从 Excel 读的逐片也照客户说的拿掉（客户说不做的，哪种原件读出来的都不印）；合同原件的钱加得平那条路不动——
+            # 那一份的合计、价档取原件，拿掉几片就和原件对不上了
+            program_cancels = _find_cancels(content, content_b, obj)
+            if cancelled_pieces.drop(obj, program_cancels.cancels) or program_cancels.unresolved:
+                out.flags.extend(f for f in program_cancels.said() if f not in out.flags)
     # 原文只报了一个价而模型一行都没填：程序填（2026-10-20 电动门第二次真跑）；跑在程序读的行换进来之后
     _fill_flat_unit_price(out, obj, content, facts=facts)
     # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
@@ -1844,6 +1858,18 @@ _CLAMP_PRICE_RE = re.compile(r"(?:门)?夹[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\
 _FRAME_WORD_RE = re.compile(r"粘附框|附框|副框|付框")
 #: 按米收的单位写法（模型交回的 `unit`）；空着也算——「副框 45元/米」交回来常常只有单价
 _METER_UNITS = {"", "米", "延米", "m", "M", "延长米"}
+
+
+def _find_cancels(content, content_b, obj):
+    """客户说不做的那几块（`cancelled_pieces`）：图上读出了每一片就拿图上的当候选，没有就拿交回的逐片；
+    两遍抄出来的字各认一回、并起来（两遍都按同一份拿掉，比两遍时不多出不一样的行）。"""
+    from bll.formats import cancelled_pieces
+
+    figs = _figures_of(content)
+    items = None if figs else (obj.get("items") if isinstance(obj, dict) else None)
+    found = cancelled_pieces.find(content, figs, items)
+    other = cancelled_pieces.find(content_b, figs, items) if content_b is not None else None
+    return cancelled_pieces.merge(found, other)
 
 
 def _figures_of(content) -> list:

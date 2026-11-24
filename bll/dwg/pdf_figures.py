@@ -1634,7 +1634,11 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
     if out.figures:
         odd = sum(1 for f in out.figures if f.shape == "异形")
         sized = sum(1 for f in out.figures if f.width and f.height)
-        bits = [f"图上读出 {len(out.figures)} 片玻璃"]
+        # 种数与片数分开说（2026-11-24 比对组3：5 种、标题上写着一共 7 件，原先说成「图上读出 5 片玻璃」）
+        qtys = [f.qty for f in out.figures]
+        total = sum(qtys) if all(q is not None for q in qtys) else None
+        bits = [f"图上读出 {len(out.figures)} 种玻璃、共 {total} 片" if total is not None and total != len(out.figures)
+                else f"图上读出 {len(out.figures)} 片玻璃"]
         if odd:
             kinds: dict = {}
             for f in out.figures:

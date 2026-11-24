@@ -15,7 +15,10 @@
 3. **填完对着原件的表补行**（`restore_rows`）：原件里抄成「|」隔开的表、程序读出来的表（Excel、文字版 PDF），表头认得出编号、高、宽、
    数量（`piece_table._map_header_cell` 同一份认法）的，**编号在交回的逐片里一行都没有**的那几行照原件补回——编号、高、宽、数量，
    配置与单价（表里有那一列才取，没有就照表里紧挨着它、已经填进来的那一行），面积金额留给程序算。
-   **不补的，说一句**：原件这一行抄着划掉（两遍都这么抄，或者只抄了一遍）；原文别处（聊天、临时信息）说这个编号不做了 / 取消了。
+   **不补的，说一句**：原件这一行抄着划掉（两遍都这么抄，或者只抄了一遍）；原文别处（聊天、临时信息）说这个编号不做了 / 取消了
+   （「不做了」的说法与 `cancelled_pieces.cancel_said` 同一份：「不做均质」那种说的是工序，不算）。
+   **客户说不做的那几块**（2026-11-24 比对组3，`cancelled_pieces`）：调用方先认出是哪几块（`skip`），同编号下这几种尺寸不补，
+   别的尺寸照补——原先只按编号补，模型把 FX-40 两种尺寸一起丢了，客户说不做的 926×3332 ×2 跟着 439 那两块一起补了回来。
    **整个不查的**：交回的编号与表上的编号对上不到一半（模型取的是另一列编号，比不出哪几行缺）；几份委外单分开出单据（`scope`，
    共用的截图里有别的委外单的行）；整份扫描 PDF 直发（没有原文）。交回的逐片里有这个编号的不动（尺寸、数量改过的是照聊天改的）。
 """
@@ -27,8 +30,6 @@ import unicodedata
 
 #: 抄字时写的「划掉」那一类记号（「1727（划掉）」「（这一行被划掉）」「（已删）」）
 DELETE_MARK_RE = re.compile(r"[（(][^（）()]{0,12}(?:划掉|划去|划线|删掉|删除|已删|涂掉|作废)[^（）()]{0,12}[)）]")
-#: 原文别处说这一片不要了（同一行里得有这个编号）
-_CANCEL_RE = re.compile(r"不做|取消|不要了|删掉|去掉|作废|撤掉|不用做|划掉|不加工")
 #: 表格里的合计 / 小计行
 _TOTAL_RE = re.compile(r"合计|小计|总计|共计")
 _PIPE_RE = re.compile(r"[|｜]")
@@ -184,9 +185,11 @@ def _num_or_none(value):
     return parse_num(value)
 
 
-def restore_rows(obj: dict, content) -> list[str]:
-    """填表交回的 `obj["items"]` 里缺的原件逐片行照原件补回（就地改，文件头第 3 道）。回要说的那几句。"""
+def restore_rows(obj: dict, content, skip=None) -> list[str]:
+    """填表交回的 `obj["items"]` 里缺的原件逐片行照原件补回（就地改，文件头第 3 道）。回要说的那几句。
+    `skip`：客户说不做的那几块（`cancelled_pieces.Cancel`），对得上的不补、也不另说（认出来的那一步已经说过）。"""
     from bll.formats.ai_form import _ROW_FLY_RE, _ROW_FRAME_RE, tidy_glass_no
+    from bll.formats.cancelled_pieces import cancel_said, matches
     from bll.formats.frame_text import plain_grids, plain_text_lines
 
     items = obj.get("items") if isinstance(obj, dict) else None
@@ -207,7 +210,7 @@ def restore_rows(obj: dict, content) -> list[str]:
     if best is None or best[0] < _MIN_OVERLAP:
         return []
     src = best[1]
-    missing = [r for r in src if r["no"] not in have_set]
+    missing = [r for r in src if r["no"] not in have_set and not matches(skip, r["raw_no"], r["h"], r["w"])]
     if not missing:
         return []
     prose = [_compact(ln) for ln in text_lines if len(_PIPE_RE.findall(ln)) < 2]
@@ -216,7 +219,7 @@ def restore_rows(obj: dict, content) -> list[str]:
         if any(DELETE_MARK_RE.search(c) for c in row["cells"]):
             crossed.append(row)
             continue
-        if any(row["no"] in ln.upper() and _CANCEL_RE.search(ln) for ln in prose):
+        if any(row["no"] in ln.upper() and cancel_said(ln) for ln in prose):
             cancelled.append(row)
             continue
         restored.append(row)
