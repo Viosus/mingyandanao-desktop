@@ -100,6 +100,10 @@ class Contract(BaseModel):
     #: 认出是附加计费、却没写金额的那几行（2026-11-24，`bll/parsers/extra_rows` 文件头）：**不落库**（`save_contract` 只写
     #: `extra_rows_json`），合计自洽那一步拿它说「核不了」而不是报「金额不自洽」
     unpriced_extras: list[ContractExtraRow] = Field(default_factory=list)
+    #: 附加计费读全了没有（2026-11-24）：True = 解析器照新认法读的（`all_fees=True`，导入、重解析、核对框读文件）；
+    #: False = 从库里读回、导进来时还是老认法（`files.parsed_json` 快照里没有 `fees` 那一段：木箱、运费这类可能没读出来）；
+    #: None = 没说（代码里直接造的合同），照「读全了」算。**不落库**，只给合计自洽那一步用
+    fees_complete: bool | None = None
     total_area_m2: float | None = None
     total_amount: float | None = None
     deposit: float | None = None          # 定金

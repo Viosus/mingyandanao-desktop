@@ -189,6 +189,8 @@ def parse_contract_pdf(path: str | Path, *, all_fees: bool = False) -> Contract:
     """解析加工承揽合同 PDF 为 Contract。读不出的字段留空，绝不编数。
     `all_fees`：表体里的附加计费行也读（文件头「附加计费行」；只有导入、重解析与核对框读文件这么传）。"""
     contract, rows = _parse_page(path, all_fees=all_fees)
+    if all_fees:
+        contract.fees_complete = True          # 照新认法读的（`Contract.fees_complete`，记进读数快照）
     for merged in merge_piece_rows(rows):
         contract.price_rows.append(ContractPriceRow(
             product_config=merged.product_config, size_tier="",

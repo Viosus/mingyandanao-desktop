@@ -58,6 +58,10 @@ _LABELS: dict[str, str] = {
 #: 2026-10-23 起不再摆的老快照字段：合同上的合同号（用户「只用订单号」，合同号彻底不读）
 _RETIRED_KEYS = frozenset({"contract_no"})
 
+#: 合同快照里「附加计费读全了」那一段的键与版本（2026-11-24；`contract_snapshot` 写、`stores.load_contract` 读）
+FEES_KEY = "fees"
+FEES_REV = 1
+
 #: 合同快照里要留的字段（顺序即面板上的顺序）
 _CONTRACT_KEYS = ("supplier", "customer", "project_name",
                   "order_date", "delivery_date", "pickup_method",
@@ -75,7 +79,15 @@ def contract_snapshot(contract, *, piece_lines: int = 0) -> dict:
     fields["extra_row_count"] = len(getattr(contract, "extra_rows", []) or [])
     if piece_lines:
         fields["line_count"] = piece_lines
-    return {"kind": "contract", "fields": _clean(fields)}
+    out = {"kind": "contract", "fields": _clean(fields)}
+    if getattr(contract, "fees_complete", None):
+        # 附加计费照新认法读过（2026-11-24，`Contract.fees_complete`）：记一笔，没写金额的那几行也留在这儿——
+        # `contracts` 表里只有写着金额的（`extra_rows_json`），按库里那一单核对时合计自洽要靠这一段分清
+        # 「差的是没写金额的附加计费」和「导进来时还读不出附加计费」（`stores.load_contract(with_fees=True)`）。
+        # 放在 `fields` 外面：面板、收件箱只读 `fields`，老版本照样只看到原来那几格
+        out[FEES_KEY] = {"rev": FEES_REV,
+                         "unpriced": [r.model_dump() for r in (getattr(contract, "unpriced_extras", None) or [])]}
+    return out
 
 
 def material_snapshot(ml) -> dict:

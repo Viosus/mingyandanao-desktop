@@ -6172,6 +6172,10 @@
   ③ **附加计费认法只在 `bll/parsers/extra_rows.py`，缺省读法一行不多**（03 末节、15 号三）：ERP 直连录入（`contract_diff.read_contract`）、
   整理页取合同原件的钱、规则学习照旧只认原来那一种，只有导入、重解析、核对框读文件传 `all_fees=True`；没写金额的进 `Contract.unpriced_extras`
   （不落库）；新规则 `box-money-diff` 合计说了算、只给看得到价的人跑（`run_box_check(money_ok=)`，判不出按看不到）。
+  **先导进来的合同不重解析**（同日用户：「先导进来的合同不用再解析一遍了，保证后续的核对功能运作正常就行了」）：按库里那一单核对
+  （`from_db`）靠读数快照分新老——新导入的快照里有 `fees` 那一段（没写金额的几行也在，`stores.load_contract(with_fees=True)` 放回来），
+  老导入没有（`Contract.fees_complete=False`）、合计多出来的那一截说核不了、少了照旧报错。别改成在核对时重新读文件、也别往 `extra_rows_json`
+  里放没写金额的行（老版本与 `signed_contract_total` 见到空金额就整个放弃）。
   ④ 压缩包后缀只在 `bll/archive.SUFFIXES`（只管选文件窗看不看得见，认不认照旧看内容），三扇选文件窗共用 `folder_text.pick_filter`；
   核对框读文件 `expand_paths(keep_members=True)`；网页版放进框就 `POST /api/check/take` 拆成一份份。
   ⑤ 自动报价零模型、只在 `doc_preview._auto_quote`（24 号末节）：原件 / 聊天写了价的、人动过单价那一格的不动，签过字的合同价档在场不跑，

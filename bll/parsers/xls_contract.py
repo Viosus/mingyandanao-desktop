@@ -56,7 +56,7 @@ def parse_contract(path: str, *, all_fees: bool = False) -> Contract:
     # 文件框里只勾了几张表时（2026-10-21，`bll/formats/sheet_pick`）看勾的里面排最前的那一张，不然照旧看第一张
     picked = first_kept(path, book.sheet_names())
     sheet = book.sheet_by_name(picked) if picked else book.sheet_by_index(0)
-    contract = Contract(source_file=str(path))
+    contract = Contract(source_file=str(path), fees_complete=True if all_fees else None)
 
     # 价表表头行与列位（编号/面积/单价/金额），按文字定位
     header_row = -1

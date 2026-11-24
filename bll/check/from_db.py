@@ -48,7 +48,9 @@ def _load_documents(conn: sqlite3.Connection, order_id: int | None) -> tuple:
     （20MB 的编号图 27 秒、+1GB），而一单名下一份单据都没有时核对根本跑不起来——
     `run_check_from_db` 先看这三样，空的就直接说，不去碰图纸。
     """
-    contract = stores.load_contract(conn, order_id=order_id) if order_id else None
+    # 附加计费读全了没有、没写金额的那几行一并读回（2026-11-24，`stores.load_contract(with_fees=True)`）：
+    # 老导入的合同（木箱、运费那时读不出来）合计自洽说核不了，不报假的「金额不自洽」
+    contract = stores.load_contract(conn, order_id=order_id, with_fees=True) if order_id else None
     material_lists, dropped = dedupe_material_views(
         stores.load_material_lists(conn, order_id=order_id))
     task_sheets = stores.load_task_sheets(conn, order_id=order_id, limit=100000)

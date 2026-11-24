@@ -694,8 +694,14 @@ def load_contract(
     conn: sqlite3.Connection,
     *,
     order_id: int | None = None,
+    with_fees: bool = False,
 ) -> Contract | None:
-    """读回一份合同为契约对象（价档/附加行从 JSON 还原）。"""
+    """读回一份合同为契约对象（价档/附加行从 JSON 还原）。
+
+    `with_fees`（2026-11-24，按库里那一单核对 `check/from_db` 这么传）：再看这份合同那份文件的读数快照
+    （`files.parsed_json` 的 `fees` 那一段，`bll/readout.contract_snapshot` 写的）——有就是照新认法读过附加计费的，
+    没写金额的那几行（`unpriced_extras`，`contracts` 表里没有）从那儿放回来、`fees_complete=True`；没有就是
+    2026-11-24 之前导进来的（木箱、运费这类可能没读出来），`fees_complete=False`。不给照旧（别处读合同的行为一个字不变）。"""
     if order_id is not None:
         row = conn.execute(
             "SELECT * FROM contracts WHERE order_id = ? ORDER BY id DESC LIMIT 1",
@@ -705,7 +711,7 @@ def load_contract(
         row = conn.execute("SELECT * FROM contracts ORDER BY id DESC LIMIT 1").fetchone()
     if row is None:
         return None
-    return Contract(
+    contract = Contract(
         source_file=_src_path_of(conn, row["file_id"]),
         supplier=row["supplier"],
         customer=row["customer"],
@@ -719,6 +725,37 @@ def load_contract(
         balance_due=row["balance_due"],
         requirements_text=row["requirements_text"],
     )
+    if with_fees:
+        fees = _contract_fees(conn, row["file_id"])
+        contract.fees_complete = fees is not None
+        if fees is not None:
+            contract.unpriced_extras = fees
+    return contract
+
+
+def _contract_fees(conn: sqlite3.Connection, file_id) -> list[ContractExtraRow] | None:
+    """这份合同那份文件的读数快照里「附加计费读全了」那一段（`bll/readout.FEES_KEY`）：有就回没写金额的那几行
+    （可能是空的），没有（老导入、没有快照、快照坏了）回 None。"""
+    from bll.readout import FEES_KEY
+
+    if not file_id:
+        return None
+    got = conn.execute("SELECT parsed_json FROM files WHERE id = ?", (int(file_id),)).fetchone()
+    try:
+        snap = json.loads(str(got["parsed_json"] or "") or "{}") if got is not None else {}
+    except (TypeError, ValueError):
+        return None
+    fees = snap.get(FEES_KEY) if isinstance(snap, dict) else None
+    if not isinstance(fees, dict):
+        return None
+    out: list[ContractExtraRow] = []
+    for d in fees.get("unpriced") or []:
+        if isinstance(d, dict):
+            try:
+                out.append(ContractExtraRow(**d))
+            except (TypeError, ValueError):
+                continue
+    return out
 
 
 def load_material_lists(

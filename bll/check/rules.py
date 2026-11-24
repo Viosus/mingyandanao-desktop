@@ -575,8 +575,18 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         _tally(ctx, rule_id, compared=0, unit="个价档",
                note=f"合计金额 {_fmt(c.total_amount)} 元与各行相加核过")
         gap = c.total_amount - total_calc
+        old_import = getattr(c, "fees_complete", None) is False and gap > 0
         if abs(gap) > amount_tol + _EPS:
-            if unpriced:
+            if old_import and not unpriced:
+                # 按库里那一单核对、合同是 2026-11-24 之前导进来的（`Contract.fees_complete is False`）：那时木箱、运费这类
+                # 附加计费读不出来，合计比各行相加**多**出来的那一截多半就是它们——核不了，不报假的「金额不自洽」。
+                # 合计比各行相加**少**照旧报（读漏的附加计费只会让合计更大）。先导进来的不重解析（2026-11-24 用户拍板）
+                findings.append(_info(
+                    rule_id,
+                    f"这份合同导进来时还读不出木箱、运费这类附加计费，合计金额自洽核不了"
+                    f"（合同合计比各价档与附加计费相加多 {_fmt(gap)} 元）",
+                    where=where_c, src=c))
+            elif unpriced:
                 # 有附加计费没写金额：差额多半就是它们，核不了，不报「不自洽」（2026-11-24）
                 findings.append(_info(
                     rule_id,
