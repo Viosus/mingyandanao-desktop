@@ -82,8 +82,9 @@ def test_meta_has_the_tools_and_the_layout_row():
         assert [(t["key"], t["label"], t["icon"]) for t in meta["tools"]] == list(chat_text.CHAT_TOOLS)
         assert [x["key"] for x in meta["layouts"]] == ["any", *PICK_LAYOUTS]
         assert meta["layouts"][0]["label"] == LAYOUT_ZH["any"]
-        # 看不到 AI 规则的人没有「优化转换规则」；「知识库引导」（2026-11-22）照旧在——那一样看的是公司知识库
-        assert [t["key"] for t in hidden.get("/api/chat/meta").json()["tools"]] == ["kb_guide"]
+        # 看不到 AI 规则的人没有「优化转换规则」；「知识库引导」（2026-11-22）照旧在——那一样看的是公司知识库；
+        # 「知识库维护」（2026-11-24）也在：公司知识与 AI 规则里看得到一样就能维护那一样
+        assert [t["key"] for t in hidden.get("/api/chat/meta").json()["tools"]] == ["kb_guide", "kb_maintain"]
         r = hidden.post("/api/chat/rule-optimize", json={"human": [{"file_id": 1}], "notes": "x"}, headers=_h2)
         assert r.status_code == 403 and r.json()["detail"] == "这个账号看不到 AI 规则。"
 
