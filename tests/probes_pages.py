@@ -181,3 +181,13 @@ def busy_keys() -> frozenset:
     from activity import file_fetch
 
     return frozenset(file_fetch._IN_FLIGHT)
+
+
+def audit_current_step(page) -> str:
+    """AI审单「审几个文件」那一排眼下选着哪一步。"""
+    return page._steps.current()                                    # noqa: SLF001
+
+
+def audit_step_state(page, key: str) -> tuple[str, str]:
+    """AI审单那一步的 (状态, 那一句)。"""
+    return page._steps.state(key), page._steps.said(key)            # noqa: SLF001

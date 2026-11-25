@@ -19,6 +19,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from activity.audit_activity import AuditActivity  # noqa: E402
+from tests.probes_pages import audit_current_step, audit_step_state  # noqa: E402
 from bll.ai import availability, llm_client  # noqa: E402
 from bll.ai.llm_client import ChatResult  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
@@ -104,6 +105,10 @@ def test_dropped_files_are_audited_without_creating_an_order_and_the_panel_is_re
     assert res is not None and res.loose and len(model) == 1
     assert page._panel.read_only() and not pi.rules_enabled(page._panel)   # noqa: SLF001
     assert page._panel._say.isHidden() and page._panel._items_btn.isHidden()   # noqa: SLF001
+    # 三步工作流程（2026-11-24）：跑完停在最后那一步「工艺审核」；清单那几组在第 2 步「找缺项」
+    assert audit_current_step(page) == "review" and page._panel.sections() == "review"   # noqa: SLF001
+    assert page._panel.row_for("salesman") is None              # noqa: SLF001
+    page._on_step_picked("items")                                # noqa: SLF001
     row = page._panel.row_for("salesman")                        # noqa: SLF001
     assert row is not None
 

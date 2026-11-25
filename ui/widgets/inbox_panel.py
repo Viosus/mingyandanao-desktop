@@ -652,6 +652,24 @@ class InboxPanel(QWidget):
     def read_only(self) -> bool:
         return self._read_only
 
+    #: 摆哪几组（2026-11-24「AI审单」三步工作流程，`bll/inbox/audit_flow.py`）：all = 全摆（缺省，资源页「审单详情」只用它）；
+    #: items = 清单那几组与「说明」（第 2 步「找缺项」）；review = 不存在的玻璃、工艺审核、工厂能不能做、与内控标准 / 国标不同（第 3 步）
+    _sections = "all"
+    SECTIONS = ("all", "items", "review")
+
+    def set_sections(self, which: str) -> None:
+        """只摆哪几组（见 `_sections`）；顶上那一句跟着换成这几组的那一句。"""
+        which = which if which in self.SECTIONS else "all"
+        if which == self._sections:
+            return
+        self._sections = which
+        self._shown_sig = None
+        if self._result is not None:
+            self.show_result(self._result)
+
+    def sections(self) -> str:
+        return self._sections
+
     def show_result(self, result, *, ai_said: str = "") -> None:
         """2026-10-15 起顶上那一句不再接「AI 正在读这一单的文件；」（用户：界面上不说 AI 怎么干的活，铁律 12 延伸）
         ——在读时转圈与「停止」照旧露着（`set_busy`）。"""
@@ -659,11 +677,18 @@ class InboxPanel(QWidget):
         self._copy_btn.setEnabled(True)
         self._read_btn.setEnabled(True)
         self._recheck_btn.setEnabled(True)
-        # 顶上只说有问题的几样（2026-11-17 用户「字太多」，`InboxResult.headline`）；完整那一句在悬停里（数据）
-        self._summary.setText(result.headline())
+        # 顶上只说有问题的几样（2026-11-17 用户「字太多」，`InboxResult.headline`）；完整那一句在悬停里（数据）。
+        # 只摆几组时（AI审单的第 2、3 步）说这几组的那一句（`bll/inbox/audit_flow`，与步骤卡片上那一句是同一句）
+        if self._sections == "all":
+            self._summary.setText(result.headline())
+        else:
+            from bll.inbox import audit_flow
+
+            pick = audit_flow.items_result if self._sections == "items" else audit_flow.review_result
+            self._summary.setText(pick(result)[1])
         self._summary.set_tip(result.summary())
         # 摆的东西一个字没变就不重摆（补答一格会连发两三次 changed，每次都整棵重摆，滚动回顶、选中丢了）
-        sig = _signature(result, ai_said)
+        sig = (_signature(result, ai_said), self._sections)
         if sig == getattr(self, "_shown_sig", None):
             return
         self._shown_sig = sig
@@ -684,18 +709,21 @@ class InboxPanel(QWidget):
         # 工艺审核与工厂能不能做摆在最上面（2026-10-20 用户：「工艺审查的结果并没有显示」——原先排在几组清单之后，
         # 三四十行以下，页签露出来的那一截里根本看不到）
         # 世上没有的玻璃（2026-11-17）排在最最上面：规格对不上，下面几组判的都可能跟着变
-        self._nonexistent(result, expanded)
-        self._review(result, expanded)
-        self._capability(result, expanded)
-        self._internal(result, expanded)
-        self._standards(result, expanded)
-        for name, rows in result.groups():
+        review = self._sections in ("all", "review")
+        items = self._sections in ("all", "items")
+        if review:
+            self._nonexistent(result, expanded)
+            self._review(result, expanded)
+            self._capability(result, expanded)
+            self._internal(result, expanded)
+            self._standards(result, expanded)
+        for name, rows in (result.groups() if items else ()):
             group = self._group(f"{name}（{len(rows)}）", problem=_view.group_problem(name))
             for r in rows:
                 self._row(group, r, pieces, expanded)
             # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
             group.setExpanded(expanded.get(name, not result.folded(name)))
-        notes = list(result.notes) + ([ai_said] if ai_said else [])
+        notes = (list(result.notes) + ([ai_said] if ai_said else [])) if items else []
         if notes:
             group = self._group("说明")
             for text in notes:

@@ -5,9 +5,14 @@
 - **云文件夹**：订单文件夹按收件状态「谁来补」分好的几组（`card_text.INBOX_GROUPS`）各几单，点一组 = 去资源页、检索栏「收件状态」
   选好那一组（同一张网格、同一个判据，不另列一份）；下面是资源页那一份订单文件夹（同一个模型，卡片右上角挂着角标），双击进那一单的
   「审单详情」。状态是资源页的 AI 收件箱后台一单一单算的（`activity/inbox_board`），这里只数、不算。
-- **审几个文件**：几份文件拖进「要审的文件」→ 登记成不属于任何一单的散件（`loose.register_paths`，后台、带上传进度）→ 后台读一轮
-  （`activity/audit_board.LooseBoard`）→ 下面的审单详情（只读：只许打开出处文件）；看着没问题点「放进云文件夹」，追加进已有或新建一单
-  （`loose.put_into_folder`，不建空壳单），放完那一单照常核对、读过的不再读。
+- **审几个文件**：几份文件拖进「要审的文件」→ 登记成不属于任何一单的散件（`loose.register_paths`，后台、带上传进度）→ 下面一排
+  **三步工作流程**（2026-11-24 用户：「把ai审单界面做成用户可以看到过程的工作流程，先用核对功能确认文件之间信息对称，然后提取信息
+  找出缺少的项，最后工艺审核」；判据在 `bll/inbox/audit_flow.py`，那一排是 `ui/widgets/step_row.WorkflowSteps`）：
+  1. 核对文件：`activity/audit_check.CheckStepWorker`（按框核对，一份文件一个框，只读）；对不上就**停在这一步**（拍板），人点「接着审」才往下；
+  2. 找缺项 / 3. 工艺审核：后台读一轮（`activity/audit_board.LooseBoard`，`phase_changed` 告诉这里走到哪一截），
+     下面那个审单详情（只读：只许打开出处文件）分两段摆（`InboxPanel.set_sections`）。
+  点哪一步看哪一步；人没点过时跟着正在做 / 刚做完的那一步走。框里的文件一变、点「从头再审」，从第 1 步重来。
+  看着没问题点「放进云文件夹」，追加进已有或新建一单（`loose.put_into_folder`，不建空壳单），放完那一单照常核对、读过的不再读。
 
 用不了的不摆（岗位 `bll/auth/features`，同各页 `_apply_features`）：云文件夹要「审单详情」（`orders.inbox`）；审几个文件要 `audit.files`
 且不是只读账号；放进云文件夹要「导入资料」（`orders.import`）；新建要「新建订单」（`orders.new`）且不是只看收集完全的账号。
@@ -18,19 +23,24 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QFont
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from activity._base import PageActivity
 from bll.widgets import audit_text as at
 from bll.widgets import card_text as ct
 from bll.widgets import format_text as ft
 from bll.widgets.theme import T
-from ui.styles.loader import wire_button_cursors
+from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.card_grid import CardGridView
 from ui.widgets.check_drop_box import CheckDropBox
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.segmented_tabs import SegmentedTabs
+from ui.widgets.step_row import NOW, PROBLEM, TODO, WorkflowSteps
+from ui.widgets.tips import item_data_tip
 
 
 def _username() -> str:
@@ -67,6 +77,15 @@ class AuditActivity(PageActivity):
         self._board.busy_changed.connect(self._on_busy)
         self._board.failed.connect(self._say)
         self._board.said.connect(self._say)
+        self._board.phase_changed.connect(self._on_phase)
+        # 三步工作流程（2026-11-24，见文件头）：这一组文件是第几趟、第 1 步那一趟与结果、过没过第 1 步、读那一轮起没起
+        self._flow_gen = 0
+        self._check_worker = None
+        self._check_run = None
+        self._check_rows: list = []
+        self._check_passed = False
+        self._board_gen = -1
+        self._user_picked = False           # 这一趟人点过哪一步：点过就不跟着跑
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.px(24), T.px(20), T.px(24), T.px(20))
@@ -228,7 +247,17 @@ class AuditActivity(PageActivity):
         self._clear_btn.clicked.connect(self.clear_files)
         row.addWidget(self._clear_btn)
         row.addStretch(1)
+        self._restart_btn = QPushButton(at.RESTART)
+        self._restart_btn.setObjectName("auditRestart")
+        self._restart_btn.clicked.connect(self.restart_flow)
+        row.addWidget(self._restart_btn)
         col.addLayout(row)
+        # 三步工作流程（见文件头）：一排三张卡片，下面摆点中的那一步
+        self._steps = WorkflowSteps(at.STEPS)
+        self._steps.picked.connect(self._on_step_picked)
+        col.addWidget(self._steps)
+        self._step_stack = QStackedWidget()
+        self._step_stack.addWidget(self._build_check_view())
         self._panel = InboxPanel()
         self._panel.setObjectName("auditInboxPanel")
         self._panel.set_read_only(True)
@@ -238,8 +267,33 @@ class AuditActivity(PageActivity):
         self._panel.said.connect(self._say)
         self._panel.open_file_requested.connect(self._open_file)
         self._panel.show_empty("")
-        col.addWidget(self._panel, 1)
+        self._step_stack.addWidget(self._panel)
+        col.addWidget(self._step_stack, 1)
+        self._show_step(at.STEP_CHECK)
         self._sync_buttons()
+        return w
+
+    def _build_check_view(self) -> QWidget:
+        """第 1 步那一页：核对报告（一行一条，对不上的那几条标红）+ 停下来时那一颗「接着审」。"""
+        w = QWidget()
+        col = QVBoxLayout(w)
+        col.setContentsMargins(0, T.px(8), 0, 0)
+        col.setSpacing(T.px(6))
+        self._check_list = QListWidget()
+        self._check_list.setObjectName("auditCheckReport")
+        self._check_list.setWordWrap(True)
+        self._check_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._check_list.itemDoubleClicked.connect(self._open_check_line)
+        col.addWidget(self._check_list, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self._continue_btn = QPushButton(at.CONTINUE)
+        self._continue_btn.setObjectName("auditContinue")
+        set_btn_role(self._continue_btn, "primary")
+        self._continue_btn.clicked.connect(self.continue_audit)
+        self._continue_btn.hide()
+        row.addWidget(self._continue_btn)
+        col.addLayout(row)
         return w
 
     def pick_files(self) -> None:
@@ -365,8 +419,7 @@ class AuditActivity(PageActivity):
         self._open_btn.hide()
         if todo:
             self._register(todo)
-        else:
-            self._restart()
+        self._start_flow()
         self._sync_buttons()
 
     def _register(self, paths: list[str]) -> None:
@@ -394,7 +447,7 @@ class AuditActivity(PageActivity):
                 self._say(str(said))
             elif payload:
                 self._say(at.registered(len(payload.get("ids") or ())))
-            self._restart()
+            self._maybe_start_board()           # 第 1 步过了、都登记好了才往下（`_maybe_start_board`）
             self._sync_buttons()
 
         self._registering += 1
@@ -405,12 +458,203 @@ class AuditActivity(PageActivity):
         """框里这几份登记好的散件编号（照框里的先后）。"""
         return [self._paths[p] for p in self._box.paths() if p in self._paths]
 
-    def _restart(self) -> None:
+    # ------------------------------------------------------------ 三步工作流程（2026-11-24，见文件头）
+
+    def restart_flow(self) -> None:
+        """「从头再审」：从第 1 步重来（读过的文件不再读，同「重新核对」）。"""
+        self._start_flow()
+
+    def _start_flow(self) -> None:
+        """框里的文件变了 / 从头再审：作废上一趟，第 1 步按框里此刻这几份开核对。"""
+        from activity.audit_check import CheckStepWorker, jobs_for, use_ai
+
+        self._flow_gen += 1
+        gen = self._flow_gen
+        self._stop_check()
+        self._board.clear()
+        self._check_run, self._check_rows = None, []
+        self._check_passed = False
+        self._board_gen = -1
+        self._user_picked = False
+        self._check_list.clear()
+        self._continue_btn.hide()
+        for key, _name in at.STEPS:
+            self._steps.set_state(key, TODO, "")
+        paths = list(self._box.paths())
+        self._show_step(at.STEP_CHECK, auto=True)
+        if not paths:
+            self._sync_buttons()
+            return
+        self._steps.set_state(at.STEP_CHECK, NOW, at.CHECK_CHECKING)
+        jobs = jobs_for(paths, {p: self._box.display_name(p) for p in paths})
+        worker = CheckStepWorker(jobs, ai=use_ai(), parent=self)
+        worker.done.connect(lambda run, g=gen, n=len(jobs): self._on_check_done(g, run, n))
+        worker.finished.connect(lambda w=worker: self._on_check_finished(w))
+        self._check_worker = worker
+        self._sync_buttons()
+        worker.start()
+
+    def _stop_check(self) -> None:
+        worker = self._check_worker
+        if worker is not None:
+            try:
+                worker.requestInterruption()
+            except RuntimeError:
+                pass
+
+    def _on_check_finished(self, worker) -> None:
+        if worker is self._check_worker:
+            self._check_worker = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _on_check_done(self, gen: int, run, n_files: int) -> None:
+        """第 1 步跑完：摆报告、标这一步；对不上就停下等人（「接着审」），不然往下（都登记好了就起读那一轮）。"""
+        if gen != self._flow_gen:
+            return                              # 框里的文件早换了：这一趟作废
+        from bll.inbox import audit_flow
+
+        self._check_run = run
+        self._render_check(run)
+        self._settle_box(run)
+        status, said = audit_flow.check_result(run, n_files)
+        self._steps.set_state(at.STEP_CHECK, status, said)
+        if audit_flow.blocks(status):
+            self._continue_btn.show()
+            self._show_step(at.STEP_CHECK, auto=True)
+            self._sync_buttons()
+            return
+        self._check_passed = True
+        self._maybe_start_board()
+        self._sync_buttons()
+
+    def _settle_box(self, run) -> None:
+        """框里那句「N 份文件，正在读…」换成读完的样子：每一份读出了什么 / 为什么没读（第 1 步按框读的那一份，
+        `BoxFile.note`）。不收的话那句一直挂着（CLAUDE.md 2026-09-16「屏幕上的『正在读…』必须有人收」）。"""
+        import os
+
+        def key(path) -> str:
+            return os.path.normcase(os.path.abspath(str(path)))
+
+        notes = {}
+        for box in getattr(run, "boxes", None) or ():
+            for f in getattr(box, "files", None) or ():
+                notes[key(getattr(f, "path", ""))] = str(getattr(f, "note", "") or "")
+        now = list(self._box.paths())
+        self._box.set_result(f"{len(now)} 份文件", [(p, notes.get(key(p), "")) for p in now])
+
+    def continue_audit(self) -> str:
+        """「接着审」：第 1 步对不上、人看过了，往下做第 2、3 步。返回中文一句话（空 = 不用接着）。"""
+        if self._check_passed or self._steps.state(at.STEP_CHECK) != PROBLEM:
+            return ""
+        self._check_passed = True
+        self._continue_btn.hide()
+        self._maybe_start_board()
+        self._sync_buttons()
+        return ""
+
+    def _maybe_start_board(self) -> None:
+        """第 1 步过了、框里那几份都登记好了，才起读那一轮（这一趟只起一次）。"""
+        if not self._check_passed or self._registering or self._inflight or self._board_gen == self._flow_gen:
+            return
         ids = self.file_ids()
-        if ids:
-            self._board.start(ids, username=_username())
+        if not ids:
+            return                              # 一份都没登记上（原因已经说了）：第 2、3 步留在待做
+        self._board_gen = self._flow_gen
+        self._board.start(ids, username=_username())
+
+    def _on_phase(self, phase: str) -> None:
+        """读那一轮走到哪一截：items（读文件、套清单）→ review（工艺那一截）→ done。"""
+        from bll.inbox import audit_flow
+
+        res = self._board.result()
+        if phase == "items":
+            self._steps.set_state(at.STEP_ITEMS, NOW, at.ITEMS_READING)
+            self._steps.set_state(at.STEP_REVIEW, TODO, "")
+            self._show_step(at.STEP_ITEMS, auto=True)
+        elif phase == "review":
+            self._steps.set_state(at.STEP_ITEMS, *audit_flow.items_result(res))
+            self._steps.set_state(at.STEP_REVIEW, NOW, at.REVIEW_JUDGING)
+            self._show_step(at.STEP_REVIEW, auto=True)
+        elif phase == "done":
+            self._sync_result_steps(res)
+            self._show_step(at.STEP_REVIEW, auto=True)
+
+    def _sync_result_steps(self, res) -> None:
+        from bll.inbox import audit_flow
+
+        if res is None:
+            return
+        self._steps.set_state(at.STEP_ITEMS, *audit_flow.items_result(res))
+        self._steps.set_state(at.STEP_REVIEW, *audit_flow.review_result(res))
+
+    def _on_step_picked(self, key: str) -> None:
+        self._user_picked = True
+        self._show_step(key)
+
+    def _show_step(self, key: str, *, auto: bool = False) -> None:
+        """摆那一步的内容：第 1 步是核对报告，第 2、3 步是同一个审单详情只摆那几组。`auto` = 跟着跑的（人点过就不动）。"""
+        if auto and self._user_picked:
+            return
+        self._steps.set_current(key)
+        if key == at.STEP_CHECK:
+            self._step_stack.setCurrentIndex(0)
         else:
-            self._board.clear()
+            self._panel.set_sections(key)
+            self._step_stack.setCurrentIndex(1)
+
+    def _render_check(self, run) -> None:
+        """第 1 步的报告（`orchestrate.report_lines`，同核对页那一份）。对不上的那几条标红；每一条的全文在悬停里（数据）。"""
+        from bll.check import orchestrate
+        from bll.check.from_files import describe_boxes
+        from bll.inbox import audit_flow
+        from ui.widgets.line_icons import token_color
+
+        self._check_list.clear()
+        report = getattr(run, "report", None)
+        if report is None:
+            self._check_list.addItem(at.check_failed(getattr(run, "error", "") or ""))
+            return
+        rows = [f.model_dump() for f in report.findings]
+        self._check_rows = rows
+        bad = {id(f) for f in audit_flow.problem_findings(report)}
+        bad_at = {i for i, f in enumerate(report.findings) if id(f) in bad}
+        lines = orchestrate.report_lines(rows, rules=report.checked_rules, tallies=getattr(report, "tallies", []) or [],
+                                         scope=describe_boxes(run.boxes), heading=orchestrate.BOX_HEADING,
+                                         focus_lines=getattr(run, "focus_lines", []) or [])
+        for ln in lines:
+            item = QListWidgetItem(str(ln.text))
+            idx = int(getattr(ln, "finding", -1))
+            if getattr(ln, "kind", "") in ("title", "head"):
+                font = QFont(item.font())
+                font.setBold(True)
+                item.setFont(font)
+            if 0 <= idx < len(rows):
+                item.setData(Qt.ItemDataRole.UserRole, idx)
+                item_data_tip(item, orchestrate.finding_tip(rows[idx]))
+                if idx in bad_at:
+                    item.setForeground(QBrush(token_color("state.error")))
+            elif getattr(ln, "tip", ""):
+                item_data_tip(item, ln.tip)
+            self._check_list.addItem(item)
+
+    def _open_check_line(self, item) -> None:
+        """双击报告里的一条：交给系统程序打开那一条说的那份文件（`locate.plan_for`，同核对页；框里的文件都在本机）。"""
+        idx = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(idx, int) or not 0 <= idx < len(self._check_rows):
+            return
+        from bll.check import orchestrate
+        from bll.check.locate import plan_for
+        from bll.files_open import open_file
+
+        plan = plan_for(self._check_rows[idx], None, cfg=orchestrate.report_cfg())
+        if not getattr(plan, "ok", False) or not getattr(plan, "path", ""):
+            self._say(str(getattr(plan, "said", "") or ""))
+            return
+        _ok, said = open_file(plan.path)
+        self._say(str(said or getattr(plan, "said", "") or ""))
 
     def clear_files(self) -> None:
         self._board.clear()
@@ -426,6 +670,8 @@ class AuditActivity(PageActivity):
             self._panel.show_empty("")
         else:
             self._panel.show_result(res)
+            if self._board.phase() == "done":
+                self._sync_result_steps(res)    # 跑完之后又交来一份（人点了「重新核对」那一类）：两步那一句跟着换
             said = at.not_taken(self._board.dropped())
             if said:
                 self._say(said)               # 超了一次能审的份数、不是客户资料、看不见的：照实说，不悄悄少审
@@ -599,6 +845,9 @@ class AuditActivity(PageActivity):
         busy = bool(self._registering) or self._packing
         self._into_btn.setEnabled(has and not busy)
         self._clear_btn.setEnabled(bool(self._box.paths()) and not busy)
+        restart = getattr(self, "_restart_btn", None)
+        if restart is not None:
+            restart.setEnabled(bool(self._box.paths()) and not self._packing)
 
     def _apply_features(self) -> None:
         """用不了的不摆（见文件头）。"""
@@ -665,9 +914,19 @@ class AuditActivity(PageActivity):
         return at.opened(counts, sum(n for *_x, n in counts))
 
     def is_busy(self) -> bool:
-        return self._board.is_busy() or bool(self._registering) or self._packing
+        return (self._board.is_busy() or bool(self._registering) or self._packing
+                or self._check_worker is not None)
 
     def shutdown(self) -> None:
+        worker = self._check_worker
+        self._flow_gen += 1                     # 还在路上的第 1 步结果一律不收
+        self._stop_check()
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(3000)
+            except RuntimeError:
+                pass
         self._board.shutdown()
 
 

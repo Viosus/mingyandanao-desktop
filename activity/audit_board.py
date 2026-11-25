@@ -5,6 +5,11 @@
 在不在读」，换了一组文件就停掉上一轮。
 
 两个测试缝（同 `inbox_board`）：`SYNC = True` 时 `start` 当场在调用线程上跑完；conftest 缺省打开。
+
+**走到哪一步**（2026-11-24「AI审单」三步工作流程，`bll/inbox/audit_flow.py`）：`LooseBoard.phase_changed` 发
+"items"（一开始：读文件、套清单）→ "review"（读完了：比客户标准与内控标准、判工厂能不能做）→ "done"（这一轮跑完）。
+"review" 由 `LooseWorker` 覆盖的三个钩子（`_standards` / `_standards_scan` / `_capability`）进门先发——**只是电脑版这个子类**，
+共享的 `bll/inbox/board.py`、`loose.py` 一个字没动（网页版、手机照用）。模型用不上时那一轮一个钩子都不走，从 items 直接到 done。
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ class LooseWorker(QThread, _Pass):
     failed = Signal(str)
     #: 这一轮的一句结果（空 = 没事）
     said = Signal(str)
+    #: 走到工艺那一截了（"review"，见文件头）
+    phase = Signal(str)
 
     def __init__(self, file_ids=(), *, username: str = "", reread: bool = False, parent=None) -> None:
         QThread.__init__(self, parent)
@@ -58,6 +65,19 @@ class LooseWorker(QThread, _Pass):
     def emit_failed(self, text: str) -> None:  # noqa: D102
         self.failed.emit(str(text or ""))
 
+    # ---- 走到工艺那一截（见文件头）：进门先报一声，再照原样跑
+    def _standards(self, *args, **kwargs):  # noqa: D102
+        self.phase.emit("review")
+        return super()._standards(*args, **kwargs)
+
+    def _standards_scan(self, *args, **kwargs):  # noqa: D102
+        self.phase.emit("review")
+        return super()._standards_scan(*args, **kwargs)
+
+    def _capability(self, *args, **kwargs):  # noqa: D102
+        self.phase.emit("review")
+        return super()._capability(*args, **kwargs)
+
 
 class LooseBoard(QObject):
     """一页一份：审的是哪几份、最后那一份结论、在不在读。"""
@@ -70,6 +90,8 @@ class LooseBoard(QObject):
     failed = Signal(str)
     #: 后台那一轮的一句结果
     said = Signal(str)
+    #: 走到哪一步了："items" / "review" / "done"（见文件头）
+    phase_changed = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -79,6 +101,7 @@ class LooseBoard(QObject):
         self._worker: LooseWorker | None = None
         self._busy = False
         self._dropped: dict = {}
+        self._phase = ""
 
     def ids(self) -> list[int]:
         return list(self._ids)
@@ -88,6 +111,9 @@ class LooseBoard(QObject):
 
     def is_busy(self) -> bool:
         return self._busy
+
+    def phase(self) -> str:
+        return self._phase
 
     def start(self, file_ids, *, username: str = "", reread: bool = False) -> None:
         """审这几份（换了一组就停掉上一轮）。`reread` = 人点了「让 AI 读一遍」。"""
@@ -104,9 +130,11 @@ class LooseBoard(QObject):
         worker.reading.connect(lambda n, w=worker: w is self._worker and self._set_busy(n > 0))
         worker.failed.connect(lambda text, w=worker: w is self._worker and self.failed.emit(text))
         worker.said.connect(lambda text, w=worker: w is self._worker and self._on_said(text))
+        worker.phase.connect(lambda p, w=worker: w is self._worker and self._set_phase(p))
         worker.finished.connect(lambda w=worker: self._on_finished(w))
         self._worker = worker
         self._set_busy(True)
+        self._set_phase("items")
         worker.start()
 
     def recheck(self) -> None:
@@ -134,6 +162,7 @@ class LooseBoard(QObject):
         self._ids = []
         self._result = None
         self._dropped = {}
+        self._phase = ""
         self.changed.emit(None)
 
     def shutdown(self, wait_ms: int = 3000) -> None:
@@ -166,10 +195,16 @@ class LooseBoard(QObject):
         if worker is self._worker:
             self._worker = None
             self._set_busy(False)
+            self._set_phase("done")
         try:
             worker.deleteLater()
         except RuntimeError:
             pass
+
+    def _set_phase(self, phase: str) -> None:
+        if phase != self._phase:
+            self._phase = phase
+            self.phase_changed.emit(phase)
 
     def _set_busy(self, busy: bool) -> None:
         busy = bool(busy)

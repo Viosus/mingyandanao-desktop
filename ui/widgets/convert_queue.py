@@ -17,8 +17,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -33,78 +33,11 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.widgets.note_line import NoteLine
-from ui.widgets.busy_spinner import BusySpinner
-from ui.widgets.line_icons import token_color
+from ui.widgets.step_row import Step as _Step
 from ui.widgets.tips import data_tip
 
 #: 框里最多摆几行高，再多就在框里滚
 VISIBLE_ROWS = 4
-
-
-class _StepMark(QWidget):
-    """一步前面那一枚：走过了画一个勾，没到画一枚空圈（QPainter，颜色现取，换主题不用通知）。"""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        side = T.px(14)
-        self.setFixedSize(side, side)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.done = False
-
-    def set_done(self, done: bool) -> None:
-        if bool(done) != self.done:
-            self.done = bool(done)
-            self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = float(self.width()), float(self.height())
-        if self.done:
-            pen = QPen(token_color("accent.primary"))
-            pen.setWidthF(max(1.6, w * 0.14))
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            path = QPainterPath(QPointF(w * 0.18, h * 0.52))
-            path.lineTo(QPointF(w * 0.42, h * 0.76))
-            path.lineTo(QPointF(w * 0.84, h * 0.26))
-            p.drawPath(path)
-        else:
-            pen = QPen(token_color("text.faint"))
-            pen.setWidthF(1.2)
-            p.setPen(pen)
-            r = min(w, h) * 0.28
-            p.drawEllipse(QPointF(w / 2, h / 2), r, r)
-        p.end()
-
-
-class _Step(QWidget):
-    """一步：勾 / 圈 / 转圈三选一 + 步骤名。"""
-
-    def __init__(self, name: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(T.px(3))
-        self.mark = _StepMark(self)
-        row.addWidget(self.mark)
-        self.spinner = BusySpinner(self, size=T.px(14))
-        row.addWidget(self.spinner)
-        self.label = NoteLine(name, self)
-        self.label.setObjectName("formatQueueStep")
-        row.addWidget(self.label)
-        self.name = name
-
-    def show_as(self, how: str) -> None:
-        """"done" / "now" / "todo"。"""
-        if how == "now":
-            self.mark.hide()
-            self.spinner.start()
-        else:
-            self.spinner.stop()
-            self.mark.set_done(how == "done")
-            self.mark.show()
 
 
 class _JobRow(QFrame):

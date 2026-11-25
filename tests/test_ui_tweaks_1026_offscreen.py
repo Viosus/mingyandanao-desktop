@@ -317,7 +317,7 @@ def test_a_row_in_a_file_box_offers_save_as_and_a_right_click_is_not_a_click_on_
     from ui.widgets.check_drop_box import CheckDropBox
 
     seen: list = []
-    monkeypatch.setattr(save_as, "popup", lambda w, pos, items, say=None: seen.append((items, say)))
+    monkeypatch.setattr(save_as, "popup", lambda w, pos, items, say=None, **_kw: seen.append((items, say)))
     f = tmp_path / ("cd" * 32 + ".pdf")
     f.write_bytes(b"%PDF-1.4")
     box = CheckDropBox("要转的文件")
@@ -359,7 +359,7 @@ def test_the_two_chat_file_cards_and_a_home_attachment_offer_save_as(tmp_path, m
     from ui.widgets.prompt_box import AttachmentChip
 
     seen: list = []
-    monkeypatch.setattr(save_as, "popup", lambda w, pos, items, say=None: seen.append((w, items, say)))
+    monkeypatch.setattr(save_as, "popup", lambda w, pos, items, say=None, **_kw: seen.append((w, items, say)))
     f = tmp_path / "下单资料.pdf"
     f.write_bytes(b"%PDF-1.4")
 
