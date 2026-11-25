@@ -93,9 +93,9 @@ def test_what_cannot_be_built_from_existing_layers_is_said_not_guessed():
     nested = _plan(fake, "6mm超白钢化+1.52PVB(透明)+6mm超白钢化+12Ar(结)+8mm超白钢化")
     no_peer = _plan(fake, "8mm白玻+1.52PVB(透明)+8mm白玻")
     no_layer = _plan(fake, "15mm超白钢化+12A(结)+8mm超白钢化")
-    assert nested.problems[0] == "第 1 层「6mm超白钢化」ERP 里没有现成的同名层（结构一样的产品里都没有）"
+    assert nested.problems[0] == "第 1 层「6mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"
     assert "没有结构是「玻璃+夹层+玻璃」" in no_peer.problems[0]
-    assert no_layer.problems == ["第 1 层「15mm超白钢化」ERP 里没有现成的同名层（结构一样的产品里都没有）"]
+    assert no_layer.problems == ["第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"]
     assert not (nested.layers or no_peer.layers or no_layer.layers)
 
 
@@ -203,15 +203,119 @@ def test_the_window_offers_a_new_product_and_shows_what_will_be_built():
         plan = order_push.make_plan(s, DRAFT, prof=PROF)
         dlg = ErpPushDialog(plan, session=s, conn_factory=None)
         try:
-            holder = dlg._lines.cellWidget(0, 2)
-            box = holder if isinstance(holder, QComboBox) else holder.findChild(QComboBox)
+            box = _product_box(dlg, 0)
             texts = [box.itemText(i) for i in range(box.count())]
             assert erp_text.new_product(TARGET) in texts
-            dlg._on_product(0, box.itemData(texts.index(erp_text.new_product(TARGET))))
-            cell = dlg._lines.item(0, 2)
-            assert cell.text() == erp_text.new_product(TARGET)
-            assert "编号「T12(SC)+12A(结)+T8(SC)-10」" in cell.toolTip()
+            dlg._on_product(0, box.itemData(texts.index(erp_text.new_product(TARGET))), box)
+            box = _product_box(dlg, 0)
+            assert box.currentText() == erp_text.new_product(TARGET)
+            assert "编号「T12(SC)+12A(结)+T8(SC)-10」" in box.toolTip()
             assert order_push.is_new_item(plan.lines[0]["item"]) and plan.problems() == []
+        finally:
+            dlg.deleteLater()
+
+
+def _product_box(dlg, row: int):
+    from PySide6.QtWidgets import QComboBox
+
+    holder = dlg._lines.cellWidget(row, 2)
+    return holder if isinstance(holder, QComboBox) else holder.findChild(QComboBox)
+
+
+# ---------------------------------------------------------------- 2026-11-24：产品也要能新建（找层放宽到同一种位置、对上了的行也能换）
+
+WIDE = "8mm超白钢化+12A(结)+10mm超白钢化"
+
+
+def test_a_layer_is_taken_from_any_product_where_it_sits_in_the_same_kind_of_place():
+    """用户 2026-11-24：「产品也要能新建」。「10mm超白钢化」只在一个夹层中空产品里有（最后那一片、不挨着胶片、产品里有中空），
+    结构不一样也拿得到、工序带「中空」；「8mm超白钢化」从样板自己的另一片拿（原先只认结构一模一样、同一位置的，两层都拿不到）。"""
+    draft = _plan(FakeErp(composites=True), WIDE)
+    assert draft.problems == [], draft.problems
+    assert [r["CItemName"] for r in draft.layers] == ["8mm超白钢化", "12A(结)", "10mm超白钢化"]
+    assert draft.layers[0]["CItemNo"] == "T8(SC)" and draft.layers[2]["CItemNo"] == "T10(SC)"
+    assert draft.layers[2]["Wip"] == "切割,磨边,钢化,中空,包装"
+
+
+def test_the_place_of_a_layer_decides_whether_it_can_be_borrowed():
+    """位置 = (种类, 产品里有没有中空, 这片玻璃是不是挨着胶片)：ERP 那一层的工序跟着它走。"""
+    pos = new_product.layer_position
+    hollow = ("玻璃", "中空", "玻璃")
+    laminated_hollow = ("玻璃", "夹层", "玻璃", "中空", "玻璃")
+    assert pos(hollow, 0) == pos(laminated_hollow, 4) == ("玻璃", True, False)
+    assert pos(laminated_hollow, 0) == ("玻璃", True, True) != pos(hollow, 0)
+    assert pos(("玻璃",), 0) == ("玻璃", False, False) != pos(hollow, 2)          # 单片的那一层不拿去做中空
+    assert pos(("玻璃", "夹层", "玻璃"), 2) == ("玻璃", False, True) != pos(laminated_hollow, 2)
+    assert pos(hollow, 1) == ("中空", True, False)
+
+
+def test_a_matched_row_can_still_be_switched_and_its_draft_is_planned_only_when_picked():
+    """对上了的那一行也是下拉（原先是死字、换不了）；ERP 里没有同名产品时有「新建产品」，开窗时不算草稿、点了才算。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from bll.erp_api import match
+    from bll.widgets import erp_text
+    from ui.widgets.erp_push_dialog import ErpPushDialog
+
+    fake = FakeErp(composites=True)
+    with _session(fake) as s:
+        products = catalog.products(s, refresh=True)
+        near = next(p for p in products if p["ItemName"] == "12mm超白钢化+12Ar(结)+12mm超白钢化")
+        draft = dict(DRAFT, items=[dict(DRAFT["items"][0], product_config=WIDE)])
+        plan = order_push.make_plan(s, draft, prof=PROF)
+        order_push.choose_product(plan, 0, near)                      # 当它是对上了的（记住的那一种）
+        plan.product_drafts.clear()
+        dlg = ErpPushDialog(plan, session=s, conn_factory=None)
+        try:
+            box = _product_box(dlg, 0)
+            texts = [box.itemText(i) for i in range(box.count())]
+            assert box.currentText() == near["ItemName"]
+            assert texts[-1] == erp_text.new_product(WIDE)
+            assert match.norm(WIDE) not in plan.product_drafts          # 开窗时没算
+            dlg._on_product(0, box.itemData(len(texts) - 1), box)
+            assert order_push.is_new_item(plan.lines[0]["item"]) and match.norm(WIDE) in plan.product_drafts
+            assert _product_box(dlg, 0).currentText() == erp_text.new_product(WIDE)
+        finally:
+            dlg.deleteLater()
+
+
+def test_a_new_product_that_cannot_be_built_says_which_layer_and_reverts():
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.erp_push_dialog import ErpPushDialog
+
+    name = "15mm超白钢化+12A(结)+8mm超白钢化"
+    fake = FakeErp(composites=True)
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, dict(DRAFT, items=[dict(DRAFT["items"][0], product_config=name)]), prof=PROF)
+        dlg = ErpPushDialog(plan, session=s, conn_factory=None)
+        try:
+            box = _product_box(dlg, 0)
+            dlg._on_product(0, box.itemData(box.count() - 1), box)
+            assert plan.lines[0]["item"] is None and box.currentIndex() == -1
+            assert dlg._status.text() == f"「{name}」没法新建：第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）。"
+        finally:
+            dlg.deleteLater()
+
+
+def test_products_can_be_searched_across_all_of_erp():
+    """「ERP 产品」那一格能打字搜 ERP 全部产品（不止候选那几条），选中一个同在下拉里挑。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.erp_push_dialog import ErpPushDialog
+
+    fake = FakeErp(composites=True)
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, DRAFT, prof=PROF)
+        dlg = ErpPushDialog(plan, session=s, conn_factory=None)
+        try:
+            box = _product_box(dlg, 1)
+            assert box.isEditable() and box.completer() is not None
+            box.completer().activated[str].emit("8mm超白钢化")
+            assert plan.lines[1]["item"]["ItemName"] == "8mm超白钢化"
         finally:
             dlg.deleteLater()
 

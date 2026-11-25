@@ -108,6 +108,8 @@ class Plan:
     #: ERP 产品清单（`processes.apply_variants` 按工序重挑产品时用；不摆、不存）与合同上写的胶深
     catalog: list = field(default_factory=list, repr=False)
     glue: str = ""
+    #: ERP 客户清单（2026-11-24 用户拍板「能搜全部客户」：窗里客户那一格能打字搜，候选不止相近的那几家；不摆、不存）
+    all_customers: list = field(default_factory=list, repr=False)
 
     def problems(self) -> list[str]:
         """不录的理由（一条一句，不带句号）；空 = 能录。"""
@@ -186,6 +188,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
         customers = [*customers, fresh] if fresh else customers
     got = match.match_customer(draft.get("customer"), number, customers, conn=conn)
     plan.customer, plan.customer_candidates = got["item"], got["candidates"]
+    plan.all_customers = list(customers)
     if plan.customer is not None:
         _fill_projects(session, plan, conn)
     _derive(plan)
@@ -227,15 +230,43 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
     hj = new_product.hj_options(session)
     for key in names[:MAX_NEW_PRODUCTS]:
         name = next(ln["product"] for ln in plan.lines if match.norm(ln["product"]) == key)
-        try:
-            plan.product_drafts[key] = new_product.plan_product(
-                session, name, products, requirements=plan.draft.get("requirements"), hj_values=hj)
-        except ErpError as exc:
-            if exc.code == "stopped":
-                raise
-            failed = new_product.ProductDraft(name=name)
-            failed.problems.append(f"读 ERP 现成产品的层时没成（{exc.said.rstrip('。')}）")
-            plan.product_drafts[key] = failed
+        plan.product_drafts[key] = _draft_for(session, plan, name, products, hj)
+
+
+def _draft_for(session, plan: Plan, name: str, products: list[dict], hj) -> "new_product.ProductDraft":
+    """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。"""
+    try:
+        return new_product.plan_product(session, name, products, requirements=plan.draft.get("requirements"),
+                                        hj_values=hj)
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        failed = new_product.ProductDraft(name=name)
+        failed.problems.append(f"读 ERP 现成产品的层时没成（{exc.said.rstrip('。')}）")
+        return failed
+
+
+def may_create_product(plan: Plan, index: int) -> bool:
+    """第 index 行（从 0 数）的下拉里摆不摆「新建产品」（2026-11-24 用户「产品也要能新建」）：合同上写了产品名、
+    ERP 里没有启用着的同名产品（同名的在下拉里挑，不另建）、这一行还没选新建。草稿算不算得成，点了才知道（`plan_new_product`）。"""
+    line = plan.lines[index]
+    want = match.product_key(line["product"])
+    if not want or is_new_item(line["item"]):
+        return False
+    return not any(match.product_key(p.get("ItemName")) == want and _s(p.get("Placed") or "T") != "F"
+                   for p in plan.catalog)
+
+
+def plan_new_product(session, plan: Plan, index: int) -> "new_product.ProductDraft":
+    """第 index 行要「新建产品」：草稿开窗时算过就用它，没算过（这一行原先对上了 / 超过开窗时算的份数）就现在照 ERP 现成的产品拼。
+    只读 ERP；读不成的理由在草稿的 `problems` 里。"""
+    name = plan.lines[index]["product"]
+    key = match.norm(name)
+    draft = plan.product_drafts.get(key)
+    if draft is None and session is not None:
+        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session))
+        plan.product_drafts[key] = draft
+    return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
 
 
 def new_product_item(draft: "new_product.ProductDraft") -> dict:
@@ -254,9 +285,12 @@ def can_create_product(plan: Plan, index: int) -> "new_product.ProductDraft | No
     return draft if draft is not None and not draft.problems and draft.layers else None
 
 
-def choose_new_product(plan: Plan, index: int) -> bool:
+def choose_new_product(plan: Plan, index: int, *, session=None) -> bool:
     """人给第 index 行（从 0 数）点了「新建产品」：同名的几行一起先用占位，录的时候在 ERP 里照草稿建好再换上。
+    草稿还没算过、给了 `session` 就现在算（`plan_new_product`）；算不成回 False（理由在 `plan.product_drafts` 那一份里）。
     要挂合同、还没定挂哪一张、明细都有产品和单价了：新建一张（新产品不在任何一张现成合同里）。"""
+    if session is not None:
+        plan_new_product(session, plan, index)
     draft = can_create_product(plan, index)
     if draft is None:
         return False

@@ -98,9 +98,17 @@ def num(value) -> str:
     return NOT_GIVEN if value in (None, "") else str(fmt_num(value))
 
 
-def new_customer(name: str) -> str:
-    """客户下拉里「在 ERP 里新建这个客户」那一项。"""
-    return f"新建客户「{name}」"
+def new_customer(name: str = "") -> str:
+    """客户下拉里「在 ERP 里新建这个客户」那一项（永远是最后一项，2026-11-24）。没给名字（需方空着、或 ERP 里已有同名的）
+    写「新建客户」，名称在新建客户那一块里填。"""
+    name = str(name or "").strip()
+    return f"新建客户「{name}」" if name else FIELD_NEW_CUSTOMER
+
+
+def product_not_made(product: str, why: str = "") -> str:
+    """点了「新建产品」却拼不成（只说结果与原因，2026-11-24）。"""
+    tail = f"：{str(why).rstrip('。')}" if why else ""
+    return f"「{product or NOT_GIVEN}」没法新建{tail}。"
 
 
 def new_product(name: str) -> str:

@@ -209,3 +209,62 @@ def test_the_window_offers_a_new_customer_and_fills_its_fields_from_erp_records(
             assert dlg._customer.currentText() == erp_text.new_customer("沧州李某")
         finally:
             dlg.deleteLater()
+
+
+# ---------------------------------------------------------------- 2026-11-24：新建客户永远在、能搜 ERP 全部客户
+
+def _customer_names(dlg) -> list[str]:
+    return [dlg._customer.itemText(i) for i in range(dlg._customer.count())]
+
+
+def test_new_customer_is_always_the_last_choice_even_without_a_name():
+    """用户 2026-11-24：「需要能在erp里新建客户而不是只能对应已有客户」。需方空着、或 ERP 里已有同名的，下拉最后照样有「新建客户」，
+    名称在那一块里填；没对上时那一格空着（占位「搜索」）。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from bll.widgets import erp_text
+    from ui.widgets.erp_push_dialog import ErpPushDialog
+
+    fake = FakeErp()
+    with _session(fake) as s:
+        blank = order_push.make_plan(s, dict(DRAFT, customer=""), prof=PROF)
+        same = order_push.make_plan(s, dict(DRAFT, customer="沧州耀达玻璃制品有限公司"), prof=PROF)
+        for plan in (blank, same):
+            dlg = ErpPushDialog(plan, session=s, conn_factory=None)
+            try:
+                names = _customer_names(dlg)
+                assert names[-1] == erp_text.FIELD_NEW_CUSTOMER
+                if plan is blank:
+                    assert dlg._customer.currentIndex() == -1 and dlg._customer.lineEdit().placeholderText() == "搜索"
+                    dlg._on_customer(len(names) - 1)
+                    assert plan.new_customer is not None and plan.new_customer.name == ""
+                    assert "新建客户没填名称" in "；".join(plan.problems())
+                else:
+                    assert dlg._customer.currentText() == "沧州耀达玻璃制品有限公司"
+            finally:
+                dlg.deleteLater()
+
+
+def test_any_erp_customer_can_be_searched_and_picked():
+    """客户那一格能打字搜 ERP 全部客户（不止相近的那几家），选中一家同在下拉里挑；打了几个字没挑就走开，摆回原来那一项。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.widgets.erp_push_dialog import ErpPushDialog
+
+    fake = FakeErp()
+    with _session(fake) as s:
+        plan = order_push.make_plan(s, DRAFT, prof=PROF)
+        dlg = ErpPushDialog(plan, session=s, conn_factory=None)
+        try:
+            assert plan.customer is None and "天津盛某建筑工程有限公司" not in _customer_names(dlg)
+            assert dlg._customer.isEditable() and dlg._customer.completer() is not None
+            dlg._customer.completer().activated[str].emit("天津盛某建筑工程有限公司")
+            assert plan.customer["CTNo"] == "01909"
+            assert dlg._customer.currentText() == "天津盛某建筑工程有限公司"
+            dlg._customer.lineEdit().setText("天津")
+            dlg._sync_customer_text()
+            assert dlg._customer.lineEdit().text() == "天津盛某建筑工程有限公司"
+        finally:
+            dlg.deleteLater()

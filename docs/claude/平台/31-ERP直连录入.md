@@ -215,6 +215,26 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 - 外协单写的是「外协厂家」，读不出需方，照内容这一条拦下——是内容不全，不是格式。
 - 扫描件「认不全就不录」（页数超过 20、哪一页没认成字）与录之前逐行勾核对那一窗照旧。
 - 测试 `tests/test_erp_push_ui_offscreen.py`「2026-11-24」那一节。
+
+## 五之四、2026-11-24：新建客户、新建产品随时能挑；客户与产品都能搜
+
+用户：「需要能在erp里新建客户而不是只能对应已有客户，产品也要能新建。」拍板：能搜 ERP 全部客户；ERP 里哪个产品都没有的那一层拦下、
+说清是哪一层（不替 ERP 建半成品）。查下来的病根：「新建客户」只在需方不空、候选里没有同名时才摆，没对上时下拉是空白的，候选最多 8 家；
+对上了的产品那一格是死字、换不了；新建产品只从结构一模一样的现成产品里拿同名层，换个厚度、换个膜就建不出来。
+
+- **客户**（`ui/widgets/erp_push_dialog.py`）：那一格能打字搜（`_searchable`：`QCompleter` 按包含、不分大小写，`plan.all_customers` =
+  `make_plan` 取回的整份客户清单，停用的不摆）；「新建客户」**永远是最后一项**（`erp_text.new_customer("")` = 「新建客户」：需方空着、
+  或 ERP 里已有同名的，名称在那一块里填；同名的建的时候照旧由 `masterdata` 认出来用那一家）。没对上时那一格空着、占位「搜索」；
+  打了几个字没挑就走开，摆回挑着的那一项（`_sync_customer_text`）。
+- **产品**：每一行都是下拉（`_product_box`）：对上的那一个、候选、「新建产品」（`order_push.may_create_product`：合同上写了产品名、ERP 里没有
+  启用着的同名产品），也能打字搜 ERP 全部产品（几行共用一份补全字）。草稿点了才算（`order_push.plan_new_product`；开窗时照旧只给没对上的行算、
+  上限 `MAX_NEW_PRODUCTS`），算不成在窗底下说「「X」没法新建：第 N 层…」（`erp_text.product_not_made`）、下拉退回原来那一个。
+- **找层放宽到同一种位置**（`new_product.layer_position` / `_wide_donor`）：位置 = (种类, 产品里有没有中空, 这片玻璃是不是挨着胶片)；
+  结构一样的产品里找不到这一层，就到任何含这一层、同一种位置上的现成产品里找（最近建的先看，最多读 `DONORS_WIDE` 8 个；样板自己别的位置上
+  有也算，它的层不再读一遍）。ERP 的工序跟着位置走，所以拿来的那一层工序是对的；单片、只夹胶的产品里的那一层不拿去做中空。
+  样板照旧要结构一模一样；`VerifyWipSort` 与建完回读核对一道不少。哪儿都没有：「第 N 层「…」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）」。
+- **没在真 ERP 上验过**（开发机没有 ERP 账号）：放宽找层那一段、搜客户 / 产品只在假 ERP 上跑过，第一次真录要员工在场。
+- 测试 `tests/test_erp_new_product.py`「2026-11-24」那一节、`tests/test_erp_new_customer.py` 末两条。
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；

@@ -15,17 +15,25 @@
 `order_push.set_requirements`（包装方式、运输方式、工序、胶深对的产品跟着重推），再重摆别的格——**框里的字不重摆**
 （重摆就把光标甩回开头）。点「录进 ERP」与取 `plan()` 之前先把还没交的那一下交掉。「还原」放回合同上原来那几行，
 和原来一样时灰着。界面线程上等 ERP 的那几下（换客户、新建客户、胶深换了重拼新建产品）最多等 `UI_WAIT_S` 秒。
+
+能新建、能搜（2026-11-24 用户：「需要能在erp里新建客户而不是只能对应已有客户，产品也要能新建」；拍板「能搜全部客户」）：
+- 客户那一格能打字搜 ERP 全部客户（`plan.all_customers`，按包含、不分大小写），选中一家同下拉里挑；「新建客户」**永远是最后一项**
+  （需方空着、或 ERP 里已有同名的写「新建客户」，名称在那一块里填）。没对上时那一格空着、占位「搜索」。
+- 明细每一行的「ERP 产品」都是下拉（原先对上了的是死字、换不了）：对上的那一个、候选、「新建产品」（ERP 里没有启用着的同名产品才有，
+  `order_push.may_create_product`），也能打字搜 ERP 全部产品。点「新建产品」那一刻才拼草稿（`order_push.plan_new_product`，对上了的行
+  开窗时不算）；拼不成在窗底下说是哪一层、下拉退回原来那一个。
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -43,10 +51,54 @@ from PySide6.QtWidgets import (
 from bll.widgets import erp_text as _et
 from ui.styles.loader import set_btn_role
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
-from ui.widgets.tips import item_data_tip
+from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 #: 人在「加工要求」框里停手多久才照新的几行重推（毫秒）
 _REQ_DEBOUNCE_MS = 350
+
+
+def _entries(rows, label) -> dict[str, dict]:
+    """能搜的那几样：{摆在搜索里的字: 那一条}。同名的几条接上编号分开（铁律 3：不替人挑同名里的哪一家）。"""
+    out: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for row in rows or ():
+        if not isinstance(row, dict) or str(row.get("Placed") or "T") == "F":
+            continue
+        text = label(row)
+        if text:
+            counts[text] = counts.get(text, 0) + 1
+    for row in rows or ():
+        if not isinstance(row, dict) or str(row.get("Placed") or "T") == "F":
+            continue
+        text = label(row)
+        if not text:
+            continue
+        if counts.get(text, 0) > 1:
+            text = f"{text}（{row.get('CTNo') or row.get('ItemNo') or row.get('ItemID') or ''}）"
+        out.setdefault(text, row)
+    return out
+
+
+def _customer_label(c: dict) -> str:
+    name = str(c.get("CTName") or "").strip()
+    short = str(c.get("CTFName") or "").strip()
+    return f"{name}（{short}）" if short and short != name else name
+
+
+def _product_label(p: dict) -> str:
+    return str(p.get("ItemName") or "").strip()
+
+
+def _searchable(box: QComboBox, model: QStringListModel, on_pick) -> None:
+    """下拉能打字搜：补全按包含、不分大小写，选中一条交给 `on_pick(字)`；打的字对不上就当没挑（不往下拉里加）。"""
+    box.setEditable(True)
+    box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+    completer = QCompleter(model, box)
+    completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    completer.setFilterMode(Qt.MatchFlag.MatchContains)
+    completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+    completer.activated[str].connect(on_pick)
+    box.setCompleter(completer)
 
 
 def _item(text: str, *, editable: bool = False) -> QTableWidgetItem:
@@ -72,6 +124,10 @@ class ErpPushDialog(QDialog):
         self._conn_factory = conn_factory
         self._filling = False
         self._options: dict | None = None        # 新建客户那几格能挑的（第一次点「新建客户」时从 ERP 取）
+        #: 能搜的 ERP 客户 / 产品（`_entries`）与补全用的字（几行产品下拉共用一份）
+        self._customer_index = _entries(plan.all_customers, _customer_label)
+        self._product_index = _entries(plan.catalog, _product_label)
+        self._product_words = QStringListModel(list(self._product_index), self)
         self._req_timer = QTimer(self)
         self._req_timer.setSingleShot(True)
         self._req_timer.setInterval(_REQ_DEBOUNCE_MS)
@@ -91,6 +147,9 @@ class ErpPushDialog(QDialog):
         self._customer.setObjectName("erpPushCustomer")
         self._customer.setAccessibleName(_et.FIELD_CUSTOMER)
         self._customer.activated.connect(self._on_customer)
+        _searchable(self._customer, QStringListModel(list(self._customer_index), self), self._on_customer_search)
+        bare_placeholder(self._customer.lineEdit(), "搜索")
+        self._customer.lineEdit().editingFinished.connect(self._sync_customer_text)
         form.addRow(_et.FIELD_CUSTOMER, self._customer)
         self._build_new_customer()
         form.addRow(self._new_cust)
@@ -243,15 +302,23 @@ class ErpPushDialog(QDialog):
                 c for c in plan.customer_candidates if plan.customer is None or c.get("CTNo") != plan.customer.get("CTNo")]
             for c in options:
                 self._customer.addItem(str(c.get("CTName") or c.get("CTNo")), c)
-            self._customer.setCurrentIndex(0 if plan.customer is not None else -1)
             wanted = str(plan.draft.get("customer") or "").strip()
             from bll.erp_api import match
 
-            if wanted and not any(match.norm(c.get("CTName")) == match.norm(wanted)
-                                  or match.norm(c.get("CTFName")) == match.norm(wanted) for c in options):
-                self._customer.addItem(_et.new_customer(wanted), {_et.NEW_CUSTOMER_KEY: wanted})
-                if plan.customer is None and plan.new_customer is not None:
-                    self._customer.setCurrentIndex(self._customer.count() - 1)
+            same = bool(wanted) and any(match.norm(c.get("CTName")) == match.norm(wanted)
+                                        or match.norm(c.get("CTFName")) == match.norm(wanted)
+                                        for c in [*options, *plan.all_customers])
+            name = "" if same else wanted
+            if plan.customer is None and plan.new_customer is not None:
+                name = str(plan.new_customer.name or "").strip()
+            # 「新建客户」永远是最后一项（2026-11-24）：需方空着、ERP 里已有同名的也有，名称在那一块里填
+            self._customer.addItem(_et.new_customer(name), {_et.NEW_CUSTOMER_KEY: "" if same else wanted})
+            if plan.customer is not None:
+                self._customer.setCurrentIndex(0)
+            elif plan.new_customer is not None:
+                self._customer.setCurrentIndex(self._customer.count() - 1)
+            else:
+                self._customer.setCurrentIndex(-1)
             self._new_cust.setVisible(plan.customer is None and plan.new_customer is not None)
             self._project.clear()
             projects = ([plan.project] if plan.project else []) + [
@@ -371,7 +438,7 @@ class ErpPushDialog(QDialog):
         self._new.resizeColumnsToContents()
 
     def _fill_lines(self) -> None:
-        from bll.erp_api import match, order_push, sales_contract
+        from bll.erp_api import sales_contract
 
         plan = self._plan
         self._lines.setRowCount(len(plan.lines))
@@ -381,27 +448,7 @@ class ErpPushDialog(QDialog):
                      _et.num(line["qty"]), _et.num(line["price"]), "")
             for c, text in enumerate(cells):
                 self._lines.setItem(r, c, _item(text))
-            fresh = order_push.can_create_product(plan, r) if line["item"] is None else None
-            if order_push.is_new_item(line["item"]):
-                cell = _item(_et.new_product(line["item"].get("ItemName", "")))
-                draft = plan.product_drafts.get(match.norm(line["product"]))
-                item_data_tip(cell, draft.summary() if draft is not None else "")
-                self._lines.setItem(r, 2, cell)
-            elif line["item"] is not None:
-                self._lines.setItem(r, 2, _item(line["item"].get("ItemName", "")))
-            elif line["candidates"] or fresh is not None:
-                box = QComboBox()
-                box.setObjectName("erpPushProductPick")
-                box.setAccessibleName(_et.LINE_COLUMNS[2])
-                for cand in line["candidates"]:
-                    box.addItem(str(cand.get("ItemName")), cand)
-                if fresh is not None:
-                    box.addItem(_et.new_product(fresh.form.get("itemname") or line["product"]), {_et.NEW_PRODUCT_KEY: r})
-                box.setCurrentIndex(-1)
-                box.activated.connect(lambda i, row=r, b=box: self._on_product(row, b.itemData(i)))
-                put_cell_widget(self._lines, r, 2, box)
-            else:
-                self._lines.setItem(r, 2, _item(_et.UNMATCHED))
+            put_cell_widget(self._lines, r, 2, self._product_box(r, line))
             if plan.contract_mode == "existing" and plan.contract is not None:
                 if r in plan.contract.links and plan.contract.links[r] in by_lid:
                     self._lines.setItem(r, 7, _item(sales_contract.line_text(by_lid[plan.contract.links[r]])))
@@ -418,6 +465,36 @@ class ErpPushDialog(QDialog):
                     self._lines.setItem(r, 7, _item(_et.UNMATCHED))
         self._lines.resizeColumnsToContents()
         fit_rows(self._lines)
+
+    def _product_box(self, row: int, line: dict) -> QComboBox:
+        """第 row 行的「ERP 产品」下拉（2026-11-24 每一行都是下拉）：对上的那一个、候选、「新建产品」；能打字搜 ERP 全部产品。"""
+        from bll.erp_api import match, order_push
+
+        plan = self._plan
+        box = QComboBox()
+        box.setObjectName("erpPushProductPick")
+        box.setAccessibleName(_et.LINE_COLUMNS[2])
+        current = line["item"]
+        if order_push.is_new_item(current):
+            box.addItem(_et.new_product(current.get("ItemName", "")), current)
+            draft = plan.product_drafts.get(match.norm(line["product"]))
+            data_tip(box, draft.summary() if draft is not None else "")
+        elif current is not None:
+            box.addItem(str(current.get("ItemName") or ""), current)
+        for cand in line["candidates"]:
+            if current is not None and cand.get("ItemID") == current.get("ItemID"):
+                continue
+            box.addItem(str(cand.get("ItemName")), cand)
+        if order_push.may_create_product(plan, row):
+            draft = plan.product_drafts.get(match.norm(line["product"]))
+            label = (draft.form.get("itemname") if draft is not None and draft.form else "") or line["product"]
+            box.addItem(_et.new_product(label), {_et.NEW_PRODUCT_KEY: row})
+        box.setCurrentIndex(0 if current is not None else -1)
+        box.activated.connect(lambda i, r=row, b=box: self._on_product(r, b.itemData(i), b))
+        _searchable(box, self._product_words, lambda text, r=row, b=box: self._on_product_search(r, text, b))
+        if current is None:
+            bare_placeholder(box.lineEdit(), "搜索")
+        return box
 
     # ---- 加工要求 ----
     def _put_requirements(self, lines) -> None:
@@ -503,6 +580,30 @@ class ErpPushDialog(QDialog):
             self._status.setText(exc.said)
             return
         self._fill()
+
+    def _on_customer_search(self, text: str) -> None:
+        """在客户那一格打字搜到一家、选中了：同在下拉里挑（`choose_customer`）。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+
+        customer = self._customer_index.get(str(text or ""))
+        if not customer:
+            return
+        if not (self._plan.customer and customer.get("CTNo") == self._plan.customer.get("CTNo")):
+            try:
+                self._with_conn(lambda conn: order_push.choose_customer(self._session, self._plan, customer, conn=conn))
+            except ErpError as exc:
+                self._status.setText(exc.said)
+        self._fill()
+
+    def _sync_customer_text(self) -> None:
+        """打了几个字没挑就走开：那一格摆回现在挑着的那一项（没挑着就空着）。"""
+        if self._filling:
+            return
+        box = self._customer
+        shown = box.itemText(box.currentIndex()) if box.currentIndex() >= 0 else ""
+        if box.lineEdit().text() != shown:
+            box.lineEdit().setText(shown)
 
     def _start_new_customer(self, name: str) -> None:
         """点了「新建客户」：取 ERP 里能挑的那几样（第一次）、照 ERP 已有客户档案预填省市与地区，摆出那一块。"""
@@ -596,16 +697,40 @@ class ErpPushDialog(QDialog):
     def _on_approve(self, index: int) -> None:
         self._plan.approve_until = str(self._approve.itemData(index) or "T")
 
-    def _on_product(self, row: int, item) -> None:
-        from bll.erp_api import order_push
+    def _on_product(self, row: int, item, box: QComboBox | None = None) -> None:
+        from bll.erp_api import match, order_push
+        from bll.erp_api.session import ErpError
 
         if not item:
             return
+        line = self._plan.lines[row]
         if isinstance(item, dict) and _et.NEW_PRODUCT_KEY in item:
-            order_push.choose_new_product(self._plan, row)
+            try:
+                with self._waiting():
+                    made = order_push.choose_new_product(self._plan, row, session=self._session)
+            except ErpError as exc:
+                self._status.setText(exc.said)
+                made = False
+            else:
+                if not made:
+                    draft = self._plan.product_drafts.get(match.norm(line["product"]))
+                    why = draft.problems[0] if draft is not None and draft.problems else ""
+                    self._status.setText(_et.product_not_made(line["product"], why))
+            if not made:
+                if box is not None:                     # 下拉退回原来那一个
+                    box.setCurrentIndex(0 if line["item"] is not None else -1)
+                return
         else:
+            if line["item"] is not None and item.get("ItemID") == line["item"].get("ItemID"):
+                return
             self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
         self._fill()
+
+    def _on_product_search(self, row: int, text: str, box: QComboBox) -> None:
+        """在产品那一格打字搜到一个、选中了：同在下拉里挑。"""
+        item = self._product_index.get(str(text or ""))
+        if item:
+            self._on_product(row, item, box)
 
     def _on_process(self, row: int, target) -> None:
         if self._filling or target is None:

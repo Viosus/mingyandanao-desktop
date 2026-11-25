@@ -286,7 +286,9 @@ def test_the_window_lists_the_processes_and_a_pick_swaps_the_product():
             assert box.currentIndex() == -1 and not dlg.try_accept()
             dlg._on_process(0, "1")
             assert plan.processes[0].target == "1"
-            assert dlg._lines.item(0, 2).text() == GLAZED_PRODUCT["ItemName"]
+            pick = dlg._lines.cellWidget(0, 2)
+            pick = pick if isinstance(pick, QComboBox) else pick.findChild(QComboBox)
+            assert pick.currentText() == GLAZED_PRODUCT["ItemName"]
         finally:
             dlg.deleteLater()
         none = order_push.make_plan(s, dict(DRAFT, requirements=[]), prof=PROF)

@@ -12,7 +12,11 @@
 2. 样板 = ERP 里各层种类、先后都一样、同名层最多、层的分组与编号是按 ERP 规矩拼出来的那个现成产品（同样多取最近建的）；
    产品类别（FKind）、计价面积系数、加工天数、中空类型跟它；
 3. 每一层：与样板那一层同名就用样板的；不同名就到「各层种类一样、同一位置是这一层」的现成产品里找（最多看 `DONORS` 个），拿那一层；
-   哪一层哪儿都找不到 → 不建、说清是哪一层。中空层的胶深跟样板（胶深是产品的事，不跟着捐层的那个产品走）；
+   还找不到，再到**任何**含这一层、而且这一层在**同一种位置**上的现成产品里找（最多读 `DONORS_WIDE` 个，2026-11-24 用户：「产品也要能
+   新建」——原先只认结构一模一样的，换个厚度、换个膜就建不出来）。位置 = (这一层的种类, 产品里有没有中空, 这片玻璃是不是挨着胶片)，
+   `layer_position`：ERP 的工序跟着位置走（中空里多「中空」、夹胶里多「夹层合片,夹层下架」，11-18 读真库核过），同一种位置上拿来的
+   那一层工序就是对的；单片产品、只夹胶的产品里的那一层不拿去做中空（位置不同）。
+   哪一层哪儿都找不到 → 不建、说清是哪一层（2026-11-24 拍板：不替 ERP 建半成品）。中空层的胶深跟样板（胶深是产品的事，不跟着捐层的那个产品走）；
 4. 名字、编号照 ERP 产品定义窗的拼法（`app/controller/BaseItems.js` 保存那一段，照真库最近建的产品核过）：
    编号 = 各层半成品编号「+」接（一组外面套括号）、去掉 mm、有中空接「-胶深」；CompileItemName = 同样拼法的名字去掉 mm、接「-胶深」；
    快速查询 = 各片玻璃厚度「+」接；名字 = 各层半成品名「+」接、**不套括号**（真库里夹层中空的名字套括号的写法不一，平着写最好对得上合同）；
@@ -32,6 +36,8 @@ from bll.erp_api import catalog
 from bll.erp_api.session import ErpError
 
 DONORS = 4
+#: 结构不一样、同一种位置上有这一层的现成产品最多读几个（每个一次 `/BaseItem/Line`）
+DONORS_WIDE = 8
 TEMPLATE_TRIES = 5
 LAYER_MODEL_PATH = "/app/model/BaseItemDtl.js"
 ZK_TYPES = ("单腔", "双腔", "三腔")
@@ -76,6 +82,15 @@ def kind_of(part: str) -> str:
 
 def structure(parts: list[str]) -> tuple:
     return tuple(kind_of(p) for p in parts)
+
+
+def layer_position(kinds, index: int) -> tuple:
+    """第 index 层（从 0 数）在产品里的位置：(种类, 产品里有没有中空, 这片玻璃是不是挨着胶片)。
+    ERP 那一层的工序跟着它走（见文件头第 3 条），所以只拿同一种位置上的层。"""
+    kinds = list(kinds)
+    kind = kinds[index]
+    laminated = kind == "玻璃" and any(0 <= j < len(kinds) and kinds[j] == "夹层" for j in (index - 1, index + 1))
+    return kind, "中空" in kinds, laminated
 
 
 def units(kinds) -> list[list[int]] | None:
@@ -250,6 +265,37 @@ def _tag_rows(layers: list[dict], groups: list, virtuals: list[dict]) -> list[di
     return out
 
 
+def _wide_donor(session, products: list[dict], shape: tuple, index: int, want: str, lay_type: str,
+                *, known: dict) -> dict | None:
+    """同一种位置上有这一层的现成产品里拿那一层（`layer_position`；最近建的先看，最多读 `DONORS_WIDE` 个）。样板自己别的位置上
+    有这一层也算（它的层已经读过，在 `known` 里：{ItemID: 层}，不再读一遍）。"""
+    where = layer_position(shape, index)
+    seen = 0
+    for item in sorted(products, key=lambda it: -int(it.get("ItemID") or 0)):
+        if _s(item.get("Placed") or "T") == "F":
+            continue
+        their = split_layers(item.get("ItemName"))
+        if their is None:
+            continue
+        kinds = structure(their)
+        spots = [j for j, part in enumerate(their) if _key(part) == want and layer_position(kinds, j) == where]
+        if not spots:
+            continue
+        rows = known.get(item.get("ItemID"))
+        if rows is None:
+            if seen >= DONORS_WIDE:
+                break
+            seen += 1
+            rows = known[item.get("ItemID")] = _lines_of(session, item.get("ItemID"))
+        got = leaf_rows(rows)
+        if len(got) != len(their):
+            continue
+        for j in spots:
+            if _key(got[j].get("CItemName")) == want and _s(got[j].get("LayType")) == lay_type:
+                return dict(got[j])
+    return None
+
+
 def plan_product(session, name: str, products: list[dict], *, requirements=None,
                  hj_values: list | None = None) -> ProductDraft:
     """照 ERP 现成的产品拼出要建的那个产品（只读 ERP，不写）。拼不成的理由在 `problems` 里（一条一句、不带句号）。
@@ -287,6 +333,7 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
         return draft
     t_item, t_rows = template
     t_leaves = leaf_rows(t_rows)
+    known = {t_item.get("ItemID"): t_rows}         # 读过的产品的层（同一种位置上找层时不再读一遍）
     virtuals = [r for r in _ordered(t_rows) if _s(r.get("LayType")) == VIRTUAL]
     draft.template, draft.kind = _s(t_item.get("ItemName")), _s(t_item.get("KindName"))
     layers = []
@@ -303,7 +350,9 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
                 found = dict(got[i])
                 break
         if found is None:
-            draft.problems.append(f"第 {i + 1} 层「{part}」ERP 里没有现成的同名层（结构一样的产品里都没有）")
+            found = _wide_donor(session, products, shape, i, want[i], _s(t_leaves[i].get("LayType")), known=known)
+        if found is None:
+            draft.problems.append(f"第 {i + 1} 层「{part}」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）")
         else:
             if _s(found.get("LayType")) == "中空" and _s(t_leaves[i].get("ItemHJPly")):
                 found["ItemHJPly"] = _s(t_leaves[i].get("ItemHJPly"))     # 胶深是产品的事，不跟着捐层的那个产品走
