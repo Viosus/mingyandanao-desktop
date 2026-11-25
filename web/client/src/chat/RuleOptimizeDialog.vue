@@ -5,7 +5,7 @@
      （灰着不说为什么，铁律 12）。点框从电脑上选；拖文件进框；资源页拖来的库里的文件记编号（服务端直接记，不再登记一遍）。
      纯界面：点「开始优化」只是把这几样交出去（窗关上），开新对话、登记文件、发那句话是 chatState.startRuleOptimize 的事。 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import IconButton from '../components/IconButton.vue'
 import { zh } from '../locale/zh-CN'
 import { filesIn, pickFiles } from '../uploads'
@@ -25,6 +25,8 @@ const notes = ref('')
 const anyOn = ref(false)
 const chosen = ref<string[]>([])
 const over = ref('')
+/** 指针停在哪个框上（Ctrl+V 进那个框；不在框上进「输入的文件」） */
+const hover = ref<'' | 'human' | 'inputs'>('')
 
 const kinds = computed(() => props.layouts.filter((l) => l.key !== 'any'))
 const anyLabel = computed(() => props.layouts.find((l) => l.key === 'any')?.label ?? '')
@@ -82,6 +84,27 @@ function onDrop(box: 'human' | 'inputs', ev: DragEvent) {
   put(box, lib.length ? lib : filesIn(ev.dataTransfer).files.map((f) => ({ name: f.name, file: f })))
 }
 
+/** Ctrl+V（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」，同电脑版 RuleOptimizeDialog.paste_files）：
+ *  资源页复制的库里的文件记编号，从资源管理器复制的文件与截图照拖进来那样放；在「临时信息」里打字时不抢。 */
+function onPaste(ev: ClipboardEvent) {
+  if (!props.open) return
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const box = hover.value || 'inputs'
+  const lib = libraryRows(ev.clipboardData)
+  const entries = lib.length ? lib : filesIn(ev.clipboardData, { paste: true }).files.map((f) => ({ name: f.name, file: f }))
+  if (!entries.length) return
+  ev.preventDefault()
+  put(box, entries)
+}
+
+watch(() => props.open, (open) => {
+  if (open) window.addEventListener('paste', onPaste)
+  else window.removeEventListener('paste', onPaste)
+}, { immediate: true })
+
+onBeforeUnmount(() => window.removeEventListener('paste', onPaste))
+
 function remove(box: 'human' | 'inputs', i: number) {
   if (box === 'human') human.value = []
   else inputs.value = inputs.value.filter((_e, j) => j !== i)
@@ -98,7 +121,8 @@ function start() {
            @cancel="emit('close')">
     <div class="boxes">
       <section v-for="box in (['human', 'inputs'] as const)" :key="box" class="box" :class="{ over: over === box }"
-               @dragover.prevent="over = box" @dragleave="over = ''" @drop.prevent="onDrop(box, $event)">
+               @dragover.prevent="over = box" @dragleave="over = ''" @drop.prevent="onDrop(box, $event)"
+               @mouseenter="hover = box" @mouseleave="hover = ''">
         <button type="button" class="box-title" @click="pick(box)">
           {{ box === 'human' ? zh.name.humanFile : zh.name.inputFiles }}
         </button>

@@ -102,6 +102,7 @@ class QuoteWorkbench(QFrame):
         self._box.changed.connect(lambda: self._schedule_read(0))
         self._box.notes_changed.connect(lambda: self._schedule_read(NOTES_DEBOUNCE_MS))
         self._box.library_handler = self.take_library_files
+        self._box.paste_handler = self.paste_into_box     # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）
         self._box.clicked.connect(self._show_box_menu)
         self._box.paste_failed.connect(self.said.emit)
         self._box.notice.connect(self.said.emit)    # 右键一份文件「另存为…」的结果（2026-10-26）
@@ -427,9 +428,26 @@ class QuoteWorkbench(QFrame):
         self._render()
         self.said.emit(qt.read_said(len(items), problems))
 
+    def paste_into_box(self, rows: list[dict], paths: list[str], image=None) -> str:
+        """剪贴板上的东西放进「要报价的文件」（Ctrl+V 与框菜单里的「粘贴」同一条，2026-11-24）：库里的文件按编号取回，
+        本机文件直接放，只有一张截图时存成一份 PNG 再放（口径在 `ui/widgets/paste_files`）。返回中文一句话。"""
+        if rows:
+            return self.take_library_files(rows)
+        if not paths and image is not None:
+            from ui.widgets.paste_files import save_image
+
+            path, why = save_image(image)
+            if not path:
+                self.said.emit(why)
+                return why
+            paths = [path]
+        return self.new_from_paths(paths) if paths else ""
+
     def _show_box_menu(self) -> None:
         menu = QMenu(self)
         menu.addAction("从电脑上选…", self._pick_files)
+        paste = menu.addAction("粘贴", self._box.paste_clipboard)
+        paste.setEnabled(self._box.can_paste())
         act = menu.addAction("清空", self._clear_box)
         act.setEnabled(bool(self._box.paths() or self._box.notes_text().strip()))
         if getattr(self._host, "_exec_dialogs", True):

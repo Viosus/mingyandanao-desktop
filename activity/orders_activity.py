@@ -1095,6 +1095,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
         self.import_paths(paths)
 
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」，口径在 `ui/widgets/paste_files`）：
+        从资源管理器复制的本机文件同拖放（`on_files_dropped`：导进当前文件夹，停在「已制合同」页签上就放进已制合同）。
+        资源页复制的库里的文件不收（这一页就是它们的来处），截图不收（同网页版 `OrdersPage.vue onPaste`）。返回中文一句话。"""
+        del rows
+        if not paths:
+            return ""
+        self._set_drop_target(None)
+        self.on_files_dropped(list(paths))
+        return self._hint.text()
+
     # ================================================================ 已制合同（2026-10-19）
     #
     # 用户：「专门设计一个放已经制好的合同的地方……当制好的合同放进去以后，ai收件箱的提示自动显示完单（蓝字）」。

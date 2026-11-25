@@ -11,6 +11,10 @@
 资源页拖来的「库里的文件」（{id, name}）框自己不取件：交给调用方给的 `fetch_library(行, 取回来之后)`，
 取回本机之后照常放进框里，并记住它在库里的编号——开始优化时这几份不再登记一遍（同对话页收库里的文件）。
 
+粘贴（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」）：这扇窗是模态的，主窗口那一份 Ctrl+V 进不来，所以窗上
+自己装一份 `PasteFiles`，交给窗自己的 `paste_files` / `paste_image`：指针停在哪个框上就进哪个框，否则进「输入的文件」；
+两个框右键都有「粘贴」。截图存成一份 PNG 再放（`paste_files.save_image`）；临时信息框存图没成那一句写在窗底下。
+
 纯界面：点「开始优化」只是把 `values()` 交出去（窗关上），开新对话、登记文件、发那句话是对话页的事。
 QDialog 不是 QMessageBox（PySide2 + offscreen 上 QMessageBox.exec 必段错误），并进 `tools/win7_dialog_sweep.py`。
 """
@@ -47,6 +51,10 @@ class RuleOptimizeDialog(QDialog):
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(14))
         col.setSpacing(T.px(10))
+        #: 结果那一句（取不回库里的文件、存不下截图这类），平时空着；摆在「改哪几类规则」下面（框接它的信号，先建）
+        self._said = QLabel("")
+        self._said.setObjectName("ruleOptimizeSaid")
+        self._said.setWordWrap(True)
 
         boxes = QHBoxLayout()
         boxes.setSpacing(T.px(10))
@@ -60,20 +68,19 @@ class RuleOptimizeDialog(QDialog):
             box.clicked.connect(lambda b=box: self._pick(b))
             if callable(fetch_library):
                 box.library_handler = lambda rows, b=box: self._take_library(b, rows)
+            box.paste_handler = lambda rows, paths, image, b=box: self._paste_into(b, rows, paths, image)
+            box.notice.connect(self._said.setText)
             boxes.addWidget(box, stretch=1)
         self._inputs.notes_changed.connect(self._sync)
+        self._inputs.paste_failed.connect(self._said.setText)
         col.addLayout(boxes, stretch=1)
 
         col.addWidget(QLabel("改哪几类规则"))
         self._layouts = LayoutChecks(self)
         self._layouts.set_value(layouts or "contract")
         col.addWidget(self._layouts)
-
-        #: 结果那一句（取不回库里的文件这类），平时空着
-        self._said = QLabel("")
-        self._said.setObjectName("ruleOptimizeSaid")
-        self._said.setWordWrap(True)
         col.addWidget(self._said)
+
 
         row = QHBoxLayout()
         row.addStretch(1)
@@ -89,6 +96,10 @@ class RuleOptimizeDialog(QDialog):
         col.addLayout(row)
         wire_button_cursors(self)
         self._sync()
+        from ui.widgets.paste_files import PasteFiles
+
+        #: 这扇窗自己的 Ctrl+V（模态窗里主窗口那一份进不来）
+        self._paste = PasteFiles(self, lambda: self)
 
     # ---------------------------------------------------------------- 放文件
 
@@ -129,6 +140,40 @@ class RuleOptimizeDialog(QDialog):
         said = self._fetch_library(rows, done)
         if said:
             self._said.setText(str(said))
+
+    # ---------------------------------------------------------------- 粘贴（2026-11-24）
+
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件：指针停在哪个框上就进哪个框，否则进「输入的文件」。"""
+        return self._paste_into(self._paste_target(), rows, paths)
+
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张截图：存成一份 PNG，进哪个框同 `paste_files`。"""
+        return self._paste_into(self._paste_target(), [], [], image)
+
+    def _paste_target(self) -> CheckDropBox:
+        return self._human if (self._human.isVisible() and self._human.underMouse()) else self._inputs
+
+    def _paste_into(self, box: CheckDropBox, rows, paths, image=None) -> str:
+        if rows:
+            if box.library_handler is None:
+                return ""
+            self._take_library(box, rows)
+            return ""
+        if not paths and image is not None:
+            from ui.widgets.paste_files import save_image
+
+            path, why = save_image(image)
+            if not path:
+                self._said.setText(why)
+                return why
+            paths = [path]
+        if not paths:
+            return ""
+        if box is self._human:
+            paths = list(paths)[-1:]            # 人工那份只装一份
+        _n, said = box.add_paths(list(paths))
+        return said
 
     # ---------------------------------------------------------------- 取值
 

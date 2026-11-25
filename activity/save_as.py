@@ -315,8 +315,9 @@ def save_as(parent, items, *, say: Optional[Callable[[str], Any]] = None) -> str
     return said
 
 
-def popup(widget, global_pos, items, *, say: Optional[Callable[[str], Any]] = None) -> None:
-    """只有「另存为…」这一项的右键菜单（文件框里的一行、对话里的文件卡片、附件）。没有可存的就灰着。"""
+def popup(widget, global_pos, items, *, say: Optional[Callable[[str], Any]] = None, extra=()) -> None:
+    """「另存为…」的右键菜单（文件框里的一行、对话里的文件卡片、附件）。没有可存的就灰着。
+    `extra`：接在后面的几项 [(名字, 点不点得动, 点了做什么)]（文件框的「粘贴」，2026-11-24）。"""
     from PySide6.QtWidgets import QMenu
 
     items = [it for it in (items or []) if isinstance(it, SaveItem)]
@@ -325,6 +326,13 @@ def popup(widget, global_pos, items, *, say: Optional[Callable[[str], Any]] = No
     act = menu.addAction(ACTION if len(items) <= 1 else f"{ACTION}（{len(items)} 份）")
     act.setEnabled(any(it.usable() for it in items))
     act.triggered.connect(lambda _c=False: save_as(widget, items, say=say))
+    for name, enabled, run in extra or ():
+        more = menu.addAction(str(name))
+        more.setEnabled(bool(enabled))
+        more.triggered.connect(lambda _c=False, fn=run: fn())
+    if not getattr(widget, "exec_menus", True):      # 离屏用例：建出来不 exec，记下给用例看
+        widget.last_menu = menu
+        return
     try:
         menu.exec(global_pos)
     finally:

@@ -86,6 +86,9 @@ class NewFolderPanel(QWidget):
         self._box.changed.connect(self._on_box_changed)
         self._box.clicked.connect(self._choose_files)
         self._box.notice.connect(self._say)          # 右键一份文件「另存为…」的结果（2026-10-26）
+        # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）：同 Ctrl+V，库里的文件不收（`library_handler` 没设）
+        self._box.paste_handler = lambda rows, paths, image: (
+            self.paste_image(image) if image is not None else self.paste_files(rows, paths))
         col.addWidget(self._box, 1)
 
         form = QFormLayout()

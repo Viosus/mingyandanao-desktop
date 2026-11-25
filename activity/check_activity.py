@@ -606,6 +606,9 @@ class CheckActivity(PageActivity):
         box.notice.connect(lambda said: self._hint.setText(said))
         # 资源页文件列表拖来的库里的文件（2026-10-07）：按编号取回再放进这个框，同「从这一单的文件里选」
         box.library_handler = lambda rows, b=box: self.take_library_files(b, rows)
+        # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）：右键哪个框就粘进哪个框
+        box.paste_handler = lambda rows, paths, image, b=box: (
+            self._paste_image_into(b, image) if image is not None else self._paste_into(b, rows, paths))
         self._boxes.append(box)
         # 插在末尾那根 stretch 之前——直接 addWidget 会排到 stretch 后面，看着像没加上
         self._box_row.insertWidget(self._box_row.count() - 1, box)

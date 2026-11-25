@@ -15,6 +15,7 @@ import { zh } from '../locale/zh-CN'
 import { go } from '../router'
 import { can, session } from '../session'
 import type { CardJson } from '../types'
+import { libraryFilesIn } from '../libraryClipboard'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
 import CardGrid from '../components/CardGrid.vue'
 import FolderPickerDialog, { type FolderWords } from '../components/format/FolderPickerDialog.vue'
@@ -121,13 +122,14 @@ async function loadLoose() {
   }
 }
 
-async function addFiles(files: File[]) {
-  if (!files.length || busy.value) return
+async function addFiles(files: File[], library: number[] = []) {
+  if ((!files.length && !library.length) || busy.value) return
   busy.value = true
   try {
-    const staged = await uploadFiles(files)
+    const staged = files.length ? await uploadFiles(files) : []
+    const more = library.filter((i) => !ids.value.includes(i))
     const started = await api<{ job_id: string }>('audit/loose', {
-      method: 'POST', body: { tokens: staged.map((s) => s.token), library: ids.value },
+      method: 'POST', body: { tokens: staged.map((s) => s.token), library: [...ids.value, ...more] },
     })
     const got = await waitJob<{ file_ids: number[]; said: string }>(started.job_id)
     ids.value = got.file_ids
@@ -147,6 +149,24 @@ async function onPick() {
 function onDrop(ev: DragEvent) {
   dragging.value = false
   void addFiles(filesIn(ev.dataTransfer).files)
+}
+
+/** Ctrl+V（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」，同电脑版 AuditActivity.paste_files）：资源页复制的库里的文件
+ *  按编号放进来（不再上传一遍），从资源管理器复制的文件与截图照拖进来那样传。焦点在输入框里不抢。 */
+function onPaste(ev: ClipboardEvent) {
+  if (tab.value !== 'files' || !can('audit.files')) return
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const lib = libraryFilesIn(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    void addFiles([], lib.map((r) => r.id))
+    return
+  }
+  const { files } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length) return
+  ev.preventDefault()
+  void addFiles(files)
 }
 
 async function readAgain(includeOld: boolean) {
@@ -272,10 +292,12 @@ onMounted(() => {
   if (can('orders.inbox')) void loadFolders()
   if (ids.value.length) void loadLoose()
   timer = window.setInterval(() => { void tick() }, 3000)
+  window.addEventListener('paste', onPaste)
 })
 
 onBeforeUnmount(() => {
   if (timer !== undefined) window.clearInterval(timer)
+  window.removeEventListener('paste', onPaste)
 })
 </script>
 

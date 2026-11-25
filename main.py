@@ -255,6 +255,11 @@ def selftest_menu_targets(window) -> list:
         # 自检时框是空的，那一项灰着也要真 exec 过
         ("整理页『文件框里一份文件的右键』",
          getattr(getattr(window, "_pages", {}).get("format"), "_src_box", None), "show_file_menu"),
+        # 文件框空白处的右键「粘贴」（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」，`CheckDropBox.show_box_menu`）：
+        # 设了 `paste_handler` 的框都是这一份；自检时剪贴板上没有文件，那一项灰着也要真 exec 过。AI审单那个框原先点一下直接开选文件窗、
+        # 一个菜单都没有，所以拿它
+        ("AI审单『文件框右键』",
+         getattr(getattr(window, "_pages", {}).get("audit"), "_box", None), "show_box_menu"),
         # 眼睛的右键菜单（2026-09-23 补进闸门）：它从 2026-08-28 建起来那天起就没被
         # 任何一关真正 exec 过——`contextMenuEvent` 要一个事件对象，喂不进这份名单，
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。

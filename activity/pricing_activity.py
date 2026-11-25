@@ -312,9 +312,12 @@ class PricingActivity(PageActivity):
     def paste_files(self, rows: list[dict], paths: list[str]) -> str:
         """Ctrl+V 收文件（口径在 `ui/widgets/paste_files`）：同放进「要报价的文件」框。返回中文一句话。"""
         self.show_section("quote")
-        if rows:
-            return self._workbench.take_library_files(rows)
-        return self._workbench.new_from_paths(paths) if paths else ""
+        return self._workbench.paste_into_box(rows, paths)
+
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张截图（2026-11-24 所有文件框都能粘贴）：存成一份 PNG 放进「要报价的文件」框。"""
+        self.show_section("quote")
+        return self._workbench.paste_into_box([], [], image)
 
     def stop_workers(self) -> None:
         """关窗前把读文件那一趟作废（壳层在退出时调）。"""

@@ -23,6 +23,16 @@ INTO_FOLDER = "放进云文件夹"
 OPEN_FOLDER = "打开文件夹"
 
 
+#: 库里的文件放进「要审的文件」（资源页复制 / 拖来的，2026-11-24）：没带编号、一份都没取回来（结果）
+NO_LIBRARY_ID = "交过来的文件没有库里的编号，没有放进要审的文件。"
+NOT_FETCHED = "选中的文件一份都没取回来。"
+
+
+def not_fetched(failed) -> str:
+    """有几份没取回来：点名（结果）。"""
+    return "没取回来：" + "；".join(str(x) for x in failed or ())
+
+
 def group_label(name: str, count: int) -> str:
     """组那一颗键上的字：「要向客户要的（3）」。"""
     return f"{name}（{int(count)}）"
@@ -51,4 +61,5 @@ def not_taken(reasons: dict, names: dict | None = None) -> str:
 
 
 __all__ = ["PAGE_TITLE", "SEG_FOLDERS", "SEG_FILES", "SEGMENTS", "ALL", "FILES_BOX", "PICK_FILES", "CLEAR",
-           "INTO_FOLDER", "OPEN_FOLDER", "group_label", "opened", "registered", "not_taken"]
+           "INTO_FOLDER", "OPEN_FOLDER", "NO_LIBRARY_ID", "NOT_FETCHED", "group_label", "opened", "registered",
+           "not_fetched", "not_taken"]

@@ -957,6 +957,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return self.take_library_files(rows)
         return self.open_paths(paths) if paths else ""
 
+    def _paste_into_source(self, rows: list[dict], paths: list[str], image=None) -> str:
+        """「要转的文件」框右键「粘贴」：库里的文件按编号取回，本机文件直接放，只有一张截图时存成 PNG 再放。"""
+        if rows:
+            return self.take_library_files(rows)
+        if paths:
+            return self.open_paths(paths)
+        return self.paste_image(image) if image is not None else ""
+
     def paste_image(self, image) -> str:
         """Ctrl+V 时剪贴板上只有一张图（截图，2026-10-21，口径在 `ui/widgets/paste_files`）：存成一份 PNG，
         同粘贴一份本机图片文件放进「要转的文件」框。「当版式的空白表」那个框只收 xlsx，图片不放进那里。"""
@@ -1342,6 +1350,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 资源页文件列表拖来的库里的文件：按编号取回再放进来（2026-10-07）
         self._src_box.library_handler = self.take_library_files
         self._src_box.clicked.connect(self._show_source_menu)
+        # 右键「粘贴」（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」）：同左键菜单里那一项、同 Ctrl+V
+        self._src_box.paste_handler = self._paste_into_source
         self._src_box.notes_changed.connect(self._on_notes_changed)
         self._src_box.picks_changed.connect(self._on_source_picks_changed)
         # 粘到小框上的图片没存下来（2026-10-21）：原因写上提示条
@@ -1646,6 +1656,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._tpl_box = CheckDropBox("当版式的空白表", single=True)
         self._tpl_box.setMinimumHeight(88)
         self._tpl_box.clicked.connect(self._pick_custom_template)
+        # 右键「粘贴」（2026-11-24）：只收本机文件（只当版式用一张 xlsx），库里的文件与截图不收
+        self._tpl_box.takes_images = False
+        self._tpl_box.paste_handler = lambda _rows, paths, _image: self._tpl_box.add_paths(paths)[1] if paths else ""
         self._tpl_box.changed.connect(self._on_custom_template_changed)
         self._tpl_box.notice.connect(lambda said: self._hint.setText(said))
         self._tpl_box.hide()

@@ -4552,6 +4552,12 @@
   没存成的原因写在那一页的提示条上（小框那一路经 `ChatInput.paste_failed` → `CheckDropBox.paste_failed`）。
   `cache/pasted/` 不自动清（设置页「清缓存」只清 `cache/blobs`）：单机没配云存储时，导入的那份截图在库里只剩这一份本机文件。
   测试 `tests/test_paste_images_offscreen.py`。**没在真桌面上用真截图工具试过**（离屏用 `QClipboard.setImage` 合成）。
+- **所有放文件的框都能粘贴：框右键「粘贴」、AI审单 / 资源页 / 报价 / 优化转换规则窗收 Ctrl+V（2026-11-24 用户：「在所有可以放文件的框里加上黏贴功能」）**。
+  代码地图 `docs/claude/平台/17-界面与视觉.md` 末节。别退回去的：① 粘贴放进框本身（`CheckDropBox.paste_handler` + `show_box_menu`，
+  框里一份文件的「另存为…」下面也接一项「粘贴」，`activity.save_as.popup(extra=)`），各页只管放进哪儿；**新加一个文件框，同一笔设
+  `paste_handler`**；读剪贴板只走 `ui/widgets/paste_files`；② 模态窗（「优化转换规则」）主窗口那一份 Ctrl+V 进不来，窗上自己装一份
+  `PasteFiles`；③ AI审单收库里的文件时取回本机、编号直接当散件编号用、不再登记一份；④ 资源页 Ctrl+V 同拖放、不收它自己复制的库里文件与截图；
+  ⑤ 「当版式的空白表」不收截图。网页版 AuditPage / RuleOptimizeDialog 补了 Ctrl+V。测试 `tests/test_paste_every_box_offscreen.py`。
 
 - **规则不让人填阶段 / 级别 / 客户 / 命中词；「我自己」的规则不用审核；首页第四张卡换成「新建订单文件夹」（2026-10-08）**。
   用户：「“你还可以”板块里面，把添加知识库的快捷功能变成“新建订单文件夹”功能。转换规则里不要让用户自己填写阶段和级别，

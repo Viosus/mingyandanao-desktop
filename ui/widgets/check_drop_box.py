@@ -287,8 +287,16 @@ class _FileRow(QFrame):
         super().mouseReleaseEvent(event)
 
 
+#: 右键菜单里那一项的名字（2026-11-24）
+PASTE = "粘贴"
+
+
 class CheckDropBox(QFrame):
     """一个核对框。"""
+
+    #: 测试缝：False = 右键菜单建出来不 exec，记在 `last_menu` 上（离屏用例看它有哪几项）
+    exec_menus = True
+    last_menu = None
 
     #: 框里的文件变了（拖进来、选进来、拿掉一份、清空）——页面收到就重跑核对
     changed = Signal()
@@ -356,6 +364,12 @@ class CheckDropBox(QFrame):
         #: 资源页文件列表拖来的「库里的文件」（`library_mime`，2026-10-07）交给谁：`handler(行列表)`，
         #: 行是 {id, name}。框自己不取件（取件是页面的事，云端为真那一条），没人接就不收这种拖放
         self.library_handler = None
+        #: 右键菜单里的「粘贴」交给谁（2026-11-24 用户：「在所有可以放文件的框里加上黏贴功能」）：
+        #: `handler(行列表, 本机路径, 图片或 None) -> 一句结果`。框只读剪贴板（判法在 `ui/widgets/paste_files`），
+        #: 放进哪儿、库里的文件怎么取回是页面的事；没设就没有「粘贴」（右键照旧）
+        self.paste_handler = None
+        #: 这个框收不收截图（「当版式的空白表」只收 xlsx，不收）
+        self.takes_images = True
         #: 「临时信息」那个小文本框与它的名字（没开就是 None，见 `_build_notes`）。
         #: 放在装事件过滤器之前：过滤器一装上就可能来事件，那时这两格得已经在
         self._notes_name: QLabel | None = None
@@ -958,7 +972,71 @@ class CheckDropBox(QFrame):
         items = [SaveItem(name=self.display_name(path), path=path)] if path else []
         if pos is None:
             pos = self.mapToGlobal(self.rect().center())
-        popup(self, pos, items, say=self.notice.emit)
+        popup(self, pos, items, say=self.notice.emit, extra=self._paste_actions())
+
+    # ------------------------------------------------------------ 粘贴（2026-11-24）
+
+    def can_paste(self) -> bool:
+        """剪贴板上有这个框收得下的东西：本机文件；库里的文件（框收库里的文件时）；只有一张截图（框收截图时）。"""
+        from ui.widgets.paste_files import clipboard_files, has_clipboard_image
+
+        rows, paths = clipboard_files()
+        if paths or (rows and callable(self.library_handler)):
+            return True
+        return bool(self.takes_images and not rows and has_clipboard_image())
+
+    def paste_clipboard(self) -> str:
+        """右键「粘贴」：剪贴板上的文件（或只有一张截图时那张图）交给 `paste_handler`。那一句结果也发 `notice`。"""
+        from ui.widgets.paste_files import clipboard_files, clipboard_image
+
+        if not callable(self.paste_handler):
+            return ""
+        rows, paths = clipboard_files()
+        if rows and not callable(self.library_handler):
+            rows = []
+        image = clipboard_image() if (self.takes_images and not rows and not paths) else None
+        if not rows and not paths and image is None:
+            return ""
+        said = str(self.paste_handler(rows, paths, image) or "")
+        if said:
+            self.notice.emit(said)
+        return said
+
+    def _paste_actions(self) -> list:
+        """右键菜单里接在后面的那几项（`activity.save_as.popup` 的 `extra`）：设了 `paste_handler` 才有「粘贴」。"""
+        if not callable(self.paste_handler):
+            return []
+        return [(PASTE, self.can_paste(), self.paste_clipboard)]
+
+    def show_box_menu(self, pos: QPoint | None = None) -> None:
+        """右键框的空白处：「粘贴」（剪贴板上没有收得下的东西时灰着）。没设 `paste_handler` 不弹。
+        **这个菜单进了 `main.py --selftest` 的菜单闸门**。"""
+        if not callable(self.paste_handler):
+            return
+        menu = QMenu(self)
+        menu.setObjectName("dropBoxMenu")
+        act = menu.addAction(PASTE)
+        act.setEnabled(self.can_paste())
+        act.triggered.connect(lambda _c=False: self.paste_clipboard())
+        if pos is None:
+            pos = self.mapToGlobal(self.rect().center())
+        if not self.exec_menus:
+            self.last_menu = menu
+            return
+        try:
+            menu.exec(pos)
+        finally:
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if callable(self.paste_handler):
+            self.show_box_menu(event.globalPos())
+            event.accept()
+            return
+        super().contextMenuEvent(event)
 
     # ------------------------------------------------------------ 拖出去
 
@@ -1042,7 +1120,12 @@ class CheckDropBox(QFrame):
         if obj is self._list.viewport():
             et = event.type()
             if et == QEvent.Type.MouseButtonRelease:
+                if event.button() == Qt.MouseButton.RightButton and callable(self.paste_handler):
+                    return True             # 右键是框的菜单（ContextMenu 那一下弹），不当成「点了这个框」
                 self.clicked.emit()
+                return True
+            if et == QEvent.Type.ContextMenu and callable(self.paste_handler):
+                self.show_box_menu(event.globalPos())
                 return True
             if et == QEvent.Type.Resize:
                 self._relayout_rows()

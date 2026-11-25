@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from activity._base import PageActivity
@@ -199,6 +201,10 @@ class AuditActivity(PageActivity):
         self._box.setObjectName("auditFilesBox")
         self._box.changed.connect(self._on_box_changed)
         self._box.clicked.connect(self.pick_files)
+        # 资源页复制 / 拖来的库里的文件、右键「粘贴」（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」）
+        self._box.library_handler = self.take_library_files
+        self._box.paste_handler = self._paste_into_box
+        self._box.notice.connect(self._say)
         col.addWidget(self._box)
         row = QHBoxLayout()
         row.setSpacing(T.px(6))
@@ -253,9 +259,100 @@ class AuditActivity(PageActivity):
 
     def on_files_dropped(self, paths) -> str:
         """壳层把拖到这一页上的文件交过来：切到「审几个文件」放进框里。"""
+        self._show_files_tab()
+        return self.add_paths(paths)
+
+    def on_library_files_dropped(self, rows) -> str:
+        """资源页的文件拖到这一页上（没落在框上）：同落在框上。"""
+        self._show_files_tab()
+        return self.take_library_files(rows)
+
+    def _show_files_tab(self) -> None:
         self._tabs.set_current("files")
         self._stack.setCurrentIndex(1)
-        return self.add_paths(paths)
+
+    # ---- 粘贴（2026-11-24，口径在 `ui/widgets/paste_files`）
+
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件：切到「审几个文件」，库里的文件按编号取回、本机文件直接放进「要审的文件」。返回中文一句话。"""
+        self._show_files_tab()
+        return self._paste_into_box(rows, paths)
+
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张截图：存成一份 PNG 放进「要审的文件」。"""
+        self._show_files_tab()
+        return self._paste_into_box([], [], image)
+
+    def _paste_into_box(self, rows: list[dict], paths: list[str], image=None) -> str:
+        if rows:
+            return self.take_library_files(rows)
+        if not paths and image is not None:
+            from ui.widgets.paste_files import save_image
+
+            path, why = save_image(image)
+            if not path:
+                self._say(why)
+                return why
+            paths = [path]
+        said = self.add_paths(paths) if paths else ""
+        if said:
+            self._say(said)
+        return said
+
+    def take_library_files(self, rows) -> str:
+        """库里的这几份文件（资源页复制 / 拖来的，{id, name}）放进框：后台取回本机（核对文件那一步读本机那份），
+        它们本来就在库里、不再登记一份（编号直接当散件编号用）。没带编号的不收；取不回来的点名。返回中文一句话。"""
+        from activity import upload_tasks
+
+        picked = []
+        for r in rows or ():
+            try:
+                picked.append({"id": int(r["id"]), "name": str(r.get("name") or "")})
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not picked:
+            said = at.NO_LIBRARY_ID
+            self._say(said)
+            return said
+
+        def job(conn, _report):
+            from bll.store import blobs
+
+            got, names, failed = [], {}, []
+            for r in picked:
+                try:
+                    local, why = blobs.ensure_local(conn, r)
+                except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+                    print(f"[audit] 取文件失败 {r['id']}: {exc!r}", file=sys.stderr, flush=True)
+                    local, why = "", "取这份文件时出错了"
+                if local:
+                    got.append((str(local), r["id"]))
+                    if r["name"]:
+                        names[str(local)] = r["name"]
+                else:
+                    failed.append(f"{r['name'] or r['id']}（{why or '找不到实体'}）")
+            return {"got": got, "names": names, "failed": failed}, "", True
+
+        outcome: list = []
+
+        def on_done(payload, said, ok):
+            if not ok or not isinstance(payload, dict):
+                text = str(said or "") or at.NOT_FETCHED
+                self._say(text)
+                outcome.append(text)
+                return
+            for local, fid in payload["got"]:
+                self._paths[local] = int(fid)       # 已经在库里：不再登记（`_on_box_changed` 看它在不在这里）
+            text = ""
+            if payload["got"]:
+                _n, text = self._box.add_paths([p for p, _fid in payload["got"]], names=payload["names"])
+            if payload["failed"]:
+                text = "；".join(x for x in (text, at.not_fetched(payload["failed"])) if x)
+            self._say(text)
+            outcome.append(text)
+
+        upload_tasks.run_task(self, job, label="正在取回", on_done=on_done, transfer=True, ask_on_quit=False)
+        return outcome[0] if outcome else ""
 
     def _on_box_changed(self) -> None:
         paths = list(self._box.paths())
