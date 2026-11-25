@@ -166,7 +166,7 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 所以很多营运人员会在erp的编辑加工要求界面补全信息。可以给营运人员在明言大脑上直接给出这个选项，填写完之后连着编辑的加工要求一起录入。」
 没有 ERP 账号在开发机上，三条都只在假 ERP 上验过；ERP 前端的事实是只读取它的静态脚本看来的（不登录）。
 
-**① 只录加工承揽合同**（`from_contract.looks_like_contract` / `not_contract_said`）。读法借的 `contract_diff.read_contract` 凡是带逐片表的 Excel
+**① 只录加工承揽合同**——**2026-11-24 已取代**，见下面「五之三」：格式不判了，只看内容全不全。以下是 11-23 的原话，留作来历。（`from_contract.looks_like_contract` / `not_contract_said`，两个都删了）。读法借的 `contract_diff.read_contract` 凡是带逐片表的 Excel
 都读得出，原先放进「已制合同」的订单、对账单、订货明细、外协单、客户料单都会被当成合同录——外协单录进去就是把外协厂家当客户、外协价当卖价。
 现在读出逐片之后认一眼抬头：哪一张工作表前 15 行写着「承揽合同」，或「供方」「需方」都在才算（只看单据自己的字、不看文件名，同
 `pdf_contract.is_contract_pdf`）；不是的回「「X」不是加工承揽合同，没有录进 ERP。」。PDF 自己的字过了 `is_contract_pdf` 的不认第二遍；
@@ -200,6 +200,21 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 
 测试：`test_erp_api.py` 末两节、`test_erp_processes.py` / `test_erp_new_product.py` 末条、`test_erp_push_ui_offscreen.py` 末节。
 
+
+## 五之三、2026-11-24：已制合同只看内容全不全
+
+用户：「已制合同里总是会出现判定放入的文件不算加工承揽合同的情况，其实根本不需要判定文件的格式，内容全就行了。」拍板：
+「内容全」= 需方 + 逐片明细 + 每一行都有产品名称、宽、高、数量、单价；外协单照录（放进去就是要录）。
+
+- `from_contract.looks_like_contract` / `not_contract_said` 与 `_scan_as_doc(judge=)` 删了。借来的读法
+  （`contract_diff.read_contract`）读得出的哪一种单据都照读：加工承揽合同、《订单》、对账单、外协单、料单；
+  文字版 PDF 没过 `is_contract_pdf` 的照旧排成 Excel 再读，读出来不再认抬头。
+- 录不录只看 `from_contract.content_problems(doc)`（一条一句、不带句号）：没读出需方 / 没读出逐片明细 /
+  「第 3、5 行没写单价」（行号从 1 数，超过 10 行写「等 N 行」；产品名称、宽、高、数量、单价逐列查）。
+  有一条就不录，那一句是 `content_said`：「「X」缺：没读出需方；第 3 行没写单价，没有录进 ERP。」编号空着不算缺。
+- 外协单写的是「外协厂家」，读不出需方，照内容这一条拦下——是内容不全，不是格式。
+- 扫描件「认不全就不录」（页数超过 20、哪一页没认成字）与录之前逐行勾核对那一窗照旧。
+- 测试 `tests/test_erp_push_ui_offscreen.py`「2026-11-24」那一节。
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；

@@ -15,11 +15,13 @@
 （`bll/erp_api/scan_review` + `ui/widgets/erp_scan_review_dialog`）：编号、尺寸、数量、单价、附加计费、抬头几格都能改，
 每一行勾「核对过」才往下读 ERP（用户拍板「窗里能改、逐行勾核对」，同 2026-08-27「扫描件识别结果必须人工逐项核对」）。
 
-**只录加工承揽合同**（2026-11-23 用户：「录入的是加工承揽合同」）：借来的那份读法凡是有逐片表的 Excel 都读得出
-（订单、对账单、订货明细、外协单、客户的料单），原先放进「已制合同」的哪一种都会被当成合同录进 ERP——外协单录进去就是
-把外协厂家当客户、把外协价当卖价开了一张销售订单。现在读出逐片之后再认一眼抬头（`looks_like_contract`：只看单据自己
-写的字、不看文件名，同 `pdf_contract.is_contract_pdf`），不是加工承揽合同的照实说、不录。PDF 自己的字过了
-`is_contract_pdf` 的不再认第二遍；没过的（扫描件、别的单据的 PDF）排成 Excel 之后认。
+**不判格式，只看内容全不全**（2026-11-24 用户：「已制合同里总是会出现判定放入的文件不算加工承揽合同的情况，其实根本
+不需要判定文件的格式，内容全就行了」；拍板「需方 + 逐片 + 单价」「外协单照录，放进去就是要录」）。取代 2026-11-23 那一道
+「只录加工承揽合同」（`looks_like_contract` 只认前 15 行里的「承揽合同」或「供方」「需方」：标题是图片 / 页眉、写的是甲方乙方、
+扫描认错一个字都被拦下）。现在借来的那份读法读得出的哪一种单据都照读（订单、对账单、外协单、料单），录不录只看
+`content_problems`：读出了需方，读出了逐片明细，每一行都有产品名称、宽、高、数量、单价；缺哪一样就说缺哪一样、不录。
+编号空着不算缺（ERP 楼层编号可空）。外协单写的是「外协厂家」不是需方，会被「没读出需方」拦下——那是内容不全，不是格式。
+扫描件「认不全就不录」（页数超限、哪一页没认成字）照旧：那是读没读全，不是判格式。
 """
 
 from __future__ import annotations
@@ -33,8 +35,8 @@ from bll.numfmt import fmt_num
 
 #: 扫描件最多认几页（合同那一张 + 附着的明细，一般一页；超出这一份限度的页不认）
 _SCAN_PAGES = 20
-#: 认抬头时每张工作表看前几行（加工承揽合同的标题在第 2 行、供方需方在第 3～4 行）
-_HEAD_ROWS = 15
+#: 「第 N 行没写…」那一句最多点几行的名（多的写「等 M 行」）
+_ROWS_NAMED = 10
 
 
 def _n(value) -> str:
@@ -53,43 +55,11 @@ def _is_pdf(path: str) -> bool:
         return False
 
 
-def looks_like_contract(path: str) -> bool:
-    """这份 Excel 是不是加工承揽合同：哪一张工作表的前 `_HEAD_ROWS` 行里写着「承揽合同」，或者「供方」「需方」都在
-    （订单、对账单、订货明细写的是「客户名称」，外协单写的是「外协厂家」）。只认单据自己的抬头，不看文件名。
-
-    格子读不出来（判不了）回 True：这道闸挡的是别的单据，读不出不是证据——能不能录由前面读没读出逐片说了算。
-    手上读得出逐片的 16 份加工承揽合同（samples、docs 与比对组）都认得出；订单、对账单、外协单、料单、委外单一份都不认。"""
-    import re
-
-    try:
-        from bll.check.table_read import read_grids
-        from bll.formats.sniff import sheet_format
-
-        grids = read_grids(path, fmt=sheet_format(path))
-    except Exception:  # noqa: BLE001 - 读不出就当判不了
-        return True
-    if not grids:
-        return True
-    for _name, grid, *_rest in grids:
-        head = re.sub(r"\s+", "", "".join(str(c or "") for row in grid[:_HEAD_ROWS] for c in row))
-        if "承揽合同" in head or ("供方" in head and "需方" in head):
-            return True
-    return False
-
-
-def not_contract_said(shown: str, *, scanned: bool = False) -> str:
-    """不是加工承揽合同的那一句（只说结果与原因）。"""
-    if scanned:
-        return f"「{shown}」是扫描件，没认出加工承揽合同的抬头，没有录进 ERP。"
-    return f"「{shown}」不是加工承揽合同，没有录进 ERP。"
-
-
-def _scan_as_doc(path: str, shown: str, *, should_stop=None, judge: bool = True):
+def _scan_as_doc(path: str, shown: str, *, should_stop=None):
     """PDF 读不出字、或读不出逐片明细：照原样排版那条路认字（扫描页交给视觉模型、有文字层的页零模型）、排成一份临时 Excel，
     再按 Excel 读成合同。
 
     回 (doc, 为什么没认成, 这份 PDF 是不是扫描件)。认成了话是空串；没认成 doc 是 None，话由调用方决定（没话 = 照原来那句说）。
-    `judge`：排出来的那份 Excel 读出了逐片、抬头却不是加工承揽合同的不录（PDF 自己的字已经过了 `is_contract_pdf` 时不用再认）。
     **认不全就不录**（2026-11-21 复核 deepseek 那一笔改的）：页数超过上限、哪一页扫描件没认成字，一律回原因——
     别的页读出来的几片照录进 ERP，就是一张少了玻璃的订单，而且没有人知道。视觉模型能不能用不在开头判：有文字层的 PDF
     （只是读法认不出格式）走这一条不调模型，原先在没配视觉模型的机器上把原因说成了「视觉模型没有配置」。
@@ -132,7 +102,6 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None, judge: bool = True)
             out = tmpdir / f"{Path(path).stem}_认字.xlsx"
             wb.save(str(out))
             doc = read_contract(str(out), shown)
-            other = bool(judge and doc.ok and doc.pieces and not looks_like_contract(str(out)))
         finally:
             # 读法里那份 xlrd 工作簿攥着 zip 句柄（互相引用，等垃圾回收才关）：不先收掉，Windows 上那个临时目录删不掉、
             # 每录一份扫描件就在临时目录里留一份（2026-11-21 跑用例时在仓库根上攒了一排 erpf_scan_*）
@@ -143,9 +112,37 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None, judge: bool = True)
     except Exception as exc:  # noqa: BLE001 - 认字这条路过不去：照原来那句说
         print(f"[from_contract] 扫描件认字失败 {shown}: {exc!r}", file=sys.stderr, flush=True)
         return None, "", False
-    if other:
-        return None, not_contract_said(shown, scanned=is_scan), is_scan
     return doc, "", is_scan
+
+
+def _rows_text(rows: list[int]) -> str:
+    named = "、".join(str(i) for i in rows[:_ROWS_NAMED])
+    more = f"等 {len(rows)} 行" if len(rows) > _ROWS_NAMED else "行"
+    return f"第 {named} {more}"
+
+
+def content_problems(doc) -> list[str]:
+    """内容全不全（2026-11-24 用户拍板「需方 + 逐片 + 单价」）：缺的一条一句（不带句号）；空 = 能录。
+    行号从 1 数（同 `order_push.Plan.problems` 的说法）；编号空着不算缺。"""
+    out: list[str] = []
+    if not _s((getattr(doc, "head", None) or {}).get("customer")):
+        out.append("没读出需方")
+    pieces = list(getattr(doc, "pieces", None) or ())
+    if not pieces:
+        out.append("没读出逐片明细")
+        return out
+    for label, attr in (("产品名称", "product"), ("宽", "width"), ("高", "height"), ("数量", "qty"),
+                        ("单价", "unit_price")):
+        rows = [i for i, p in enumerate(pieces, start=1) if getattr(p, attr, None) in (None, "")
+                or (attr == "product" and not _s(getattr(p, attr, None)))]
+        if rows:
+            out.append(f"{_rows_text(rows)}没写{label}")
+    return out
+
+
+def content_said(shown: str, missing: list[str]) -> str:
+    """内容不全的那一句（只说结果与原因）。"""
+    return f"「{shown}」缺：{'；'.join(missing)}，没有录进 ERP。"
 
 
 def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | None, str]:
@@ -159,24 +156,25 @@ def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | N
     doc = read_contract(path, shown)
     scanned = False
     is_pdf = _is_pdf(str(path))
-    if not is_pdf and doc.ok and doc.pieces and not looks_like_contract(str(path)):
-        return None, not_contract_said(shown)
     if not doc.ok or not doc.pieces:
         if is_pdf:
-            # PDF 自己的字过了 `is_contract_pdf`（doc.ok）就是加工承揽合同；没过的排成 Excel 之后再认抬头
-            got, said, is_scan = _scan_as_doc(str(path), shown, should_stop=should_stop, judge=not doc.ok)
+            # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）
+            got, said, is_scan = _scan_as_doc(str(path), shown, should_stop=should_stop)
             if said:
                 return None, said
             if got is not None:
                 doc, scanned = got, bool(is_scan)
         if not doc.ok:
             if scanned:
-                return None, f"「{shown}」是扫描件，没读出厂里那种加工承揽合同的字，没有录进 ERP。"
+                return None, f"「{shown}」是扫描件，没读出字，没有录进 ERP。"
             return None, "；".join(n.rstrip("。") for n in doc.notes) + "。" if doc.notes else f"「{shown}」读不出来。"
         if not doc.pieces:
             if scanned:
                 return None, f"「{shown}」是扫描件，没读出逐片明细，没有录进 ERP。"
             return None, f"「{shown}」里没读出逐片明细，没有录进 ERP。"
+    missing = content_problems(doc)
+    if missing:
+        return None, content_said(shown, missing)
     head = doc.head
     items = []
     for piece in doc.pieces:

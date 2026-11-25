@@ -616,34 +616,78 @@ def test_the_web_chat_says_it_cannot_push_to_erp():
     assert holder.nav_result == "网页版还没有「录进 ERP」，要在电脑版上录"
 
 
-# ---------------------------------------------------------------- 2026-11-23：只录加工承揽合同；加工要求在窗里补
+# ---------------------------------------------------------------- 2026-11-24：不判格式、只看内容全不全；加工要求在窗里补
 
-def test_only_a_processing_contract_is_read_for_erp(tmp_path):
-    """用户：「录入的是加工承揽合同。」订单、对账单、外协单同样是带逐片表的 Excel，放进已制合同也不录——
-    外协单录进去就是把外协厂家当客户、外协价当卖价开了一张销售订单。认的是单据自己的抬头，不看文件名。"""
-    from bll.erp_api.from_contract import draft_from_file, looks_like_contract
+_ROW = {"product_config": "6mm白玻", "glass_no": "A-1", "height_mm": 2000, "width_mm": 1000,
+        "qty": 1, "area_m2": 2, "unit_price": 120, "amount": 240}
+
+
+def test_any_document_with_full_content_is_read_for_erp(tmp_path):
+    """用户 2026-11-24：「根本不需要判定文件的格式，内容全就行了」。订单这种不是加工承揽合同的单据，需方、逐片、单价都读得出
+    就照录（取代 2026-11-23「只录加工承揽合同」）；文件名里写的什么不看。"""
+    from bll.erp_api.from_contract import draft_from_file
     from bll.exports_order_xls import render_order_sheet
-    from bll.exports_outsource_xls import render_outsource_sheet
-    from bll.exports_statement_xls import render_statement_sheet
 
     data = {"customer": "嘉林建设集团有限公司", "project_name": "尊御府", "order_date": "2026 年 11月 18日",
-            "delivery_date": "2026 年 11月 25日", "requirements": "精磨四边。",
-            "items": [{"product_config": "6mm白玻", "glass_no": "A-1", "height_mm": 2000, "width_mm": 1000,
-                       "qty": 1, "area_m2": 2, "unit_price": 120, "amount": 240}],
+            "delivery_date": "2026 年 11月 25日", "requirements": "精磨四边。", "items": [dict(_ROW)],
             "total_qty": 1, "total_area": 2, "total_amount": 240}
-    contract = _final_contract(tmp_path)
-    assert looks_like_contract(str(contract))
-    for render, name in ((render_order_sheet, "加工承揽合同（其实是订单）.xlsx"),
-                         (render_statement_sheet, "加工承揽合同（其实是对账单）.xlsx"),
-                         (render_outsource_sheet, "加工承揽合同（其实是外协单）.xlsx")):
-        out, _missing, _note = render(data, {"customer": data["customer"]}, out_path=tmp_path / name)
-        assert not looks_like_contract(str(out)), name
-        draft, why = draft_from_file(out, name)
-        assert draft is None and why == f"「{name}」不是加工承揽合同，没有录进 ERP。", why
+    out, _missing, _note = render_order_sheet(data, {"customer": data["customer"]}, out_path=tmp_path / "订单.xlsx")
+    draft, why = draft_from_file(out, "订单.xlsx")
+    assert why == "" and draft is not None, why
+    assert draft["customer"] == "嘉林建设集团有限公司"
+    assert [it["unit_price"] for it in draft["items"]] == ["120"]
 
 
-def test_a_scan_that_reads_as_another_document_is_not_taken_for_a_contract(tmp_path, monkeypatch):
-    """扫描件 / 别的单据的 PDF 排成 Excel 之后读出了逐片、抬头却不是加工承揽合同：不录、说没认出抬头。"""
+def test_missing_content_is_named_and_nothing_is_recorded(tmp_path):
+    """内容不全（没需方、哪几行没单价）：说缺什么、不录。外协单写的是外协厂家、单价空着，照这一条拦下（不是因为格式）。"""
+    from bll.erp_api.from_contract import draft_from_file
+    from bll.exports_outsource_xls import render_outsource_sheet
+
+    data = {"customer": "嘉林建设集团有限公司", "requirements": "精磨四边。",
+            "items": [dict(_ROW), dict(_ROW, glass_no="A-2")], "total_qty": 2, "total_area": 4, "total_amount": 480}
+    out, _missing, _note = render_outsource_sheet(data, {}, out_path=tmp_path / "外协单.xlsx")
+    draft, why = draft_from_file(out, "外协单.xlsx")
+    assert draft is None
+    assert why.startswith("「外协单.xlsx」") and why.endswith("没有录进 ERP。"), why
+
+
+def test_content_problems_name_each_missing_column():
+    from types import SimpleNamespace
+
+    from bll.erp_api.from_contract import content_problems
+
+    def piece(**kw):
+        base = {"product": "6mm白玻", "width": 1000.0, "height": 2000.0, "qty": 1.0, "unit_price": 120.0}
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    doc = SimpleNamespace(head={"customer": "嘉林"}, pieces=[piece(), piece(unit_price=None), piece(product=" ", qty=None)])
+    assert content_problems(doc) == ["第 3 行没写产品名称", "第 3 行没写数量", "第 2 行没写单价"]
+    assert content_problems(SimpleNamespace(head={}, pieces=[piece()])) == ["没读出需方"]
+    many = SimpleNamespace(head={"customer": "嘉林"}, pieces=[piece(unit_price=None) for _ in range(12)])
+    assert content_problems(many) == ["第 1、2、3、4、5、6、7、8、9、10 等 12 行没写单价"]
+
+
+def test_a_document_without_a_customer_or_price_says_what_is_missing(tmp_path, monkeypatch):
+    """读得出逐片、却没读出需方 / 单价：说缺什么、不录（2026-11-24「需方 + 逐片 + 单价」）。"""
+    from types import SimpleNamespace
+
+    from bll.erp_api import from_contract
+    from bll.rules import contract_diff
+
+    pieces = [SimpleNamespace(product="6mm白玻", glass_no="A-1", width=1000.0, height=2000.0, qty=1.0, area=2.0,
+                              unit_price=None, amount=None)]
+    doc = SimpleNamespace(ok=True, pieces=pieces, head={}, notes=[], extras=[], totals={}, requirements=[])
+    monkeypatch.setattr(contract_diff, "read_contract", lambda path, shown: doc)
+    src = tmp_path / "甲方乙方合同.xlsx"
+    src.write_bytes(b"PK")
+    draft, why = from_contract.draft_from_file(src, "甲方乙方合同.xlsx")
+    assert draft is None
+    assert why == "「甲方乙方合同.xlsx」缺：没读出需方；第 1 行没写单价，没有录进 ERP。"
+
+
+def test_a_scan_that_reads_as_another_document_is_still_recorded(tmp_path, monkeypatch):
+    """扫描件 / 别的单据的 PDF 排成 Excel 之后读出了需方、逐片、单价：照录（不认抬头），带 `scanned`（录之前逐行核对）。"""
     import openpyxl
     from types import SimpleNamespace
 
@@ -651,9 +695,7 @@ def test_a_scan_that_reads_as_another_document_is_not_taken_for_a_contract(tmp_p
     from bll.exports_order_xls import render_order_sheet
     from bll.formats import pdf_excel
 
-    data = {"customer": "嘉林建设集团有限公司", "requirements": "精磨四边。",
-            "items": [{"product_config": "6mm白玻", "glass_no": "A-1", "height_mm": 2000, "width_mm": 1000,
-                       "qty": 1, "area_m2": 2, "unit_price": 120, "amount": 240}],
+    data = {"customer": "嘉林建设集团有限公司", "requirements": "精磨四边。", "items": [dict(_ROW)],
             "total_qty": 1, "total_area": 2, "total_amount": 240}
     src, _missing, _note = render_order_sheet(data, {"customer": data["customer"]}, out_path=tmp_path / "订单.xlsx")
     page = SimpleNamespace(vision="qwen-vl", picture=b"", picture_why="")
@@ -664,7 +706,7 @@ def test_a_scan_that_reads_as_another_document_is_not_taken_for_a_contract(tmp_p
     scanned = tmp_path / "扫描件.pdf"
     scanned.write_bytes(b"%PDF-1.4\n% scan, no text layer")
     draft, why = draft_from_file(scanned, "扫描件.pdf")
-    assert draft is None and why == "「扫描件.pdf」是扫描件，没认出加工承揽合同的抬头，没有录进 ERP。"
+    assert why == "" and draft is not None and draft.get("scanned") is True, why
 
 
 def test_the_requirements_can_be_completed_in_the_window_and_go_into_erp_with_the_order(fake):
