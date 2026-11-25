@@ -1499,10 +1499,11 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     writing_flipped = 0
     if writing_first and isinstance(obj, dict) and not facts.has_rows and str(content.text or "").strip():
         by_writing, writing_flipped = size_orient.orient_by_writing(obj, str(content.text or ""), first=writing_first,
-                                                                    skip=oriented, cfg=cfg)
+                                                                    skip=oriented, grids=content.grids, cfg=cfg)
         oriented = oriented | by_writing
         if second is not None and isinstance(second[0], dict):
-            size_orient.orient_by_writing(second[0], text_b, first=writing_first, skip=oriented_b, cfg=cfg)
+            size_orient.orient_by_writing(second[0], text_b, first=writing_first, skip=oriented_b,
+                                          grids=content.grids, cfg=cfg)
     # **加工图上认出了配置的那几片，产品名称照图上那一套写**（2026-11-14 武清合同，`_drawing_configs`）：两遍各自改，
     # 配错了的不再算「两遍不一样」；排在写法整理之前，图上那一套的写法照样由它与配置名那道闸写成全称
     drawing_fixed: list[str] = []

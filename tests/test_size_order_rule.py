@@ -98,6 +98,56 @@ def test_nothing_moves_when_the_writing_cannot_tell() -> None:
     assert size_orient.orient_by_writing(obj, HAND, first="height", cfg={"size_orient": {"enabled": False}}) == (set(), 0)
 
 
+# ---------------------------------------------------------------- 回放照出来的两种不归它的情形（2026-11-24）
+
+# 组7：同一批玻璃手写单写「宽×高」、下料单的表上标着宽高，表中间还隔着几行图上的数（DBL-04 那一行没有自己的表头）
+G7 = ("【第 3 页】\nNO. Date： /\n10402×3230=1 1450元/m²\n7984×3230=1 1300元/m²\n4050×3230=1 1300元/m²\n含税含运费\n"
+      "【第 4 页】\n梅花酒店首层大玻璃下料单\n玻璃编号|玻璃宽|玻璃高|数量|面积|备注\nDBL-01|10402|3230|1|33.60|\n"
+      "DBL-02|7984|3230|1|25.79|右侧竖向单边飞边加涂黑（精磨边）|80.56\n15\n15\n16\n15\n15\n15\n涂黑\n52|30\n"
+      "DBL-04|4050|3230|1|13.08|左侧竖向单边飞边加涂黑（精磨边）|15\n15\n16\n合计||||102.38|\n")
+
+
+def test_numbers_the_source_labels_elsewhere_are_not_touched() -> None:
+    assert size_orient.labelled_pairs(G7) == [(3230.0, 10402.0), (3230.0, 7984.0), (3230.0, 4050.0)], \
+        "隔了几行又接着写的那一行（DBL-04）照上一张表的表头认"
+    obj = _rows((3230, 10402), (3230, 7984), (3230, 4050))
+    sure, flipped = size_orient.orient_by_writing(obj, G7, first="height")
+    assert _sizes(obj) == [(3230, 10402), (3230, 7984), (3230, 4050)] and not sure and not flipped, \
+        "下料单的表上标着宽 10402 高 3230：标了的照标的，书写先后只管哪儿都没标的"
+    # 表上没有的那一片照旧照书写先后
+    extra = G7 + "【第 5 页】\n1620×6810=7块\n"
+    obj = _rows((3230, 10402), (6810, 1620))
+    sure, flipped = size_orient.orient_by_writing(obj, extra, first="height")
+    assert _sizes(obj) == [(3230, 10402), (1620, 6810)] and sure == {1} and flipped == 1
+    # 换了一页就不沿用上一张的表头
+    other_page = "编号|宽|高|数量\nA|1000|2000|1\n【第 2 页】\n别的话\nB|3000|4000|1|x\n"
+    assert size_orient.labelled_pairs(other_page) == [(2000.0, 1000.0)]
+
+
+def test_labelled_pairs_also_reads_program_grids_and_one_cell_headers() -> None:
+    grid = [["编号", "成品宽度(mm)", "成品高度(mm)"], ["A-1", "1200", "2400"]]
+    assert size_orient.labelled_pairs("", [("表1", grid)]) == [(2400.0, 1200.0)]
+    combo = "序号 | 楼层编号 | 宽(弧长)*高 | 数量\n1 | 一层客厅南 | 2957*2655 | 1\n"
+    assert size_orient.labelled_pairs(combo) == [(2655.0, 2957.0)]
+    obj = _rows((2400, 1200))
+    assert size_orient.orient_by_writing(obj, "1200×2400=1块\n", first="height", grids=[("表1", grid)]) == (set(), 0)
+    assert _sizes(obj) == [(2400, 1200)]
+
+
+def test_pairs_inside_the_drawing_parts_are_not_handwriting() -> None:
+    # 组4：图纸那一层整理出来的「图纸信息」里写着「3183.42×2489.02」（宽×高，程序量的），不是谁手写的清单
+    brief = ("【第 1 份 / 共 2 份：订货明细.pdf】\n2000×900=2块\n"
+             "【图纸信息（图纸已先按图纸规矩单独整理，以下是整理结果）】\n要注意的：\n"
+             "- JG-BL-001 与 B-XY-01 的宽高完全相同（3183.42×2489.02，平行四边形）\n【图纸信息到此为止】\n"
+             "【第 2 份 / 共 2 份：临时信息】\n700×1500=1块\n")
+    assert size_orient.writing_pairs(brief) == [(2000.0, 900.0), (700.0, 1500.0)]
+    dwg = "【第 1 份 / 共 2 份：北立面.dwg】\nB-1 3183×2489\n【第 2 份 / 共 2 份：聊天.png】\n1620×6810=7块\n"
+    assert size_orient.writing_pairs(dwg) == [(1620.0, 6810.0)]
+    obj = _rows((2489, 3183), (6810, 1620))
+    sure, flipped = size_orient.orient_by_writing(obj, dwg, first="height")
+    assert _sizes(obj) == [(2489, 3183), (1620, 6810)] and sure == {1} and flipped == 1
+
+
 # ---------------------------------------------------------------- 接进转格式
 
 @pytest.fixture

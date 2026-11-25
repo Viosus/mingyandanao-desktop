@@ -69,7 +69,7 @@ def sig_of(text: str) -> tuple:
     return tuple(float(x) for x in _NUM_RE.findall(str(text or "")))
 
 
-def _drawing_ranges(source: str) -> list[tuple[int, int]]:
+def drawing_ranges(source: str) -> list[tuple[int, int]]:
     """原文里哪几段是图纸那几份（起止下标）。"""
     from bll.dwg.features import FEATURES_TITLE, OUTLINE_TITLE
     from bll.formats.drawing_sheets import LIST_TITLE
@@ -102,7 +102,7 @@ def statements(source: str, sig: tuple) -> list[Said]:
     source = str(source or "")
     if not sig or not source.strip():
         return []
-    ranges = _drawing_ranges(source)
+    ranges = drawing_ranges(source)
     out: list[Said] = []
     for run in _RUN_RE.finditer(source):
         text = run.group(0)

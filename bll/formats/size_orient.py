@@ -341,13 +341,31 @@ def _says_side(text: str, conf: dict) -> bool:
     return any(str(w) and str(w) in text for w in words) or bool(letters & marks)
 
 
+def _drawn_lines(text: str) -> set[int]:
+    """原文里图纸那几份占的行（图纸文件自己的字、程序从图上整理的清单、图纸那一层整理出来的「图纸信息」）。"""
+    from bll.formats.temper_said import drawing_ranges
+
+    ranges = drawing_ranges(text)
+    if not ranges:
+        return set()
+    out: set[int] = set()
+    pos = 0
+    for i, raw in enumerate(text.splitlines(keepends=True)):
+        if any(a <= pos < b for a, b in ranges):
+            out.add(i)
+        pos += len(raw)
+    return out
+
+
 def writing_pairs(text: str, cfg: dict | None = None) -> list[tuple[float, float]]:
     """原文里没标宽高、只写了两个数的尺寸，照书写先后 [(前一个数, 后一个数)]。
     不算的：前后还乘着别的数的（「926*3332*15mm」带厚度）、旁边（前 8 个字、后 6 个字）写着高 / 宽的、
-    表头标明了宽高的那张表里的（那是 `orient` 的事）。"""
+    表头标明了宽高的那张表里的（那是 `orient` 的事）、图纸那几份里的（图上的两个数是程序量的或绘图的人写的「宽×高」，
+    不是谁手写的清单——组4 图纸信息里的「3183.42×2489.02」）。"""
     conf = settings(cfg)
-    lines = str(text or "").splitlines()
-    labelled: set[int] = set()
+    text = str(text or "")
+    lines = text.splitlines()
+    labelled: set[int] = _drawn_lines(text)
     for span in _text_grid_spans(lines):
         grid = [[c.strip() for c in lines[i].split("|")] for i in span]
         if _header(grid, conf) is not None or _combo_header(grid, conf) is not None:
@@ -366,16 +384,73 @@ def writing_pairs(text: str, cfg: dict | None = None) -> list[tuple[float, float
     return out
 
 
-def orient_by_writing(obj: dict, text: str, *, first: str, skip=(), cfg: dict | None = None) -> tuple[set[int], int]:
+def labelled_pairs(text: str, grids=(), cfg: dict | None = None) -> list[tuple[float, float]]:
+    """原件上标明了高宽的那几对数 [(高, 宽)]：表头认得出高、宽（分两列写，或一格里写着「宽*高」）的表的每一行——
+    程序读出来的表（`grids`）与抄出来的「|」表都算。抄出来的表中间隔了几行别的字又接着写的那几行（一格里的图折出来的
+    几行数：组7 下料单的 DBL-04）没有自己的表头，还在同一页里就照上一张的表头认。
+    只拿来认「这一对数原件上标过宽高」（`orient_by_writing` 不碰它们），**不拿它对调**：抄出来的表会抄错列，
+    摆正仍只认 `orient` 那几种。"""
+    conf = settings(cfg)
+    out: list[tuple[float, float]] = []
+
+    def kind_of(grid):
+        head = _header(grid, conf)
+        if head is not None:
+            return ("cols", head[1], head[2]), head[0] + 1
+        combo = _combo_header(grid, conf)
+        if combo is not None:
+            return ("combo", combo[1], combo[2]), combo[0] + 1
+        return None, 0
+
+    def take(rows, kind) -> None:
+        for row in rows:
+            if not isinstance(row, (list, tuple)):
+                continue
+            if kind[0] == "cols":
+                highs = _nums(row[kind[1]]) if kind[1] < len(row) else []
+                wides = _nums(row[kind[2]]) if kind[2] < len(row) else []
+                out.extend((h, w) for h in highs for w in wides)
+                continue
+            pair = _nums(row[kind[1]])[:2] if kind[1] < len(row) else []
+            if len(pair) == 2:
+                out.append((pair[0], pair[1]) if kind[2] == "hw" else (pair[1], pair[0]))
+
+    for entry in grids or ():
+        grid = entry[1] if isinstance(entry, (list, tuple)) and len(entry) >= 2 else entry
+        kind, start = kind_of(grid)
+        if kind is not None:
+            take(list(grid)[start:], kind)
+    lines = str(text or "").splitlines()
+    last = None                                  # 上一张认得出表头的「|」表：(怎么认, 它最后一行的行号)
+    for span in _text_grid_spans(lines):
+        grid = [[c.strip() for c in lines[i].split("|")] for i in span]
+        kind, start = kind_of(grid)
+        if kind is None and last is not None and not any(_TEXT_PART_RE.match(lines[i])
+                                                         for i in range(last[1] + 1, span[0])):
+            kind, start = last[0], 0
+        if kind is None:
+            last = None
+            continue
+        take(grid[start:], kind)
+        last = (kind, span[-1])
+    return out
+
+
+def orient_by_writing(obj: dict, text: str, *, first: str, skip=(), grids=(),
+                      cfg: dict | None = None) -> tuple[set[int], int]:
     """没标宽高、只写了两个数的尺寸照书写先后摆 `obj["items"]` 的高宽（就地改）。`first`：`height` 前一个数是高 /
     `width` 前一个数是宽（本厂「AI 规矩」里那一条程序规则，`program_more.size_order`）。`skip`：表头已经认准了的那几行。
-    回 (认准了的行号, 对调了几行)。这一片的两个数原文里没这样写过、两种先后都写过、高宽一样的不动。"""
+    `grids`：程序读出来的表（`content.grids`）。回 (认准了的行号, 对调了几行)。
+    不动的：这一片的两个数原文里没这样写过、两种先后都写过、高宽一样的；**原件别处标明了这两个数哪个是高哪个是宽的**
+    （`labelled_pairs`：同一批玻璃手写单写「10402×3230=1」、下料单的表上标着宽 10402 高 3230——组7；标了的照标的，
+    模型就是照那张表填的，书写先后只管原件上哪儿都没标的）。"""
     items = obj.get("items") if isinstance(obj, dict) else None
     if first not in ("height", "width") or not isinstance(items, list) or settings(cfg).get("enabled") is False:
         return set(), 0
     pairs = writing_pairs(text, cfg)
     if not pairs:
         return set(), 0
+    labelled = labelled_pairs(text, grids, cfg)
     sure: set[int] = set()
     flipped = 0
     for idx, row in enumerate(items):
@@ -383,6 +458,9 @@ def orient_by_writing(obj: dict, text: str, *, first: str, skip=(), cfg: dict | 
             continue
         h, w = _number(row.get("height_mm")), _number(row.get("width_mm"))
         if h is None or w is None or abs(float(h) - float(w)) < 0.5:
+            continue
+        if any((_near(float(h), [a]) and _near(float(w), [b])) or (_near(float(h), [b]) and _near(float(w), [a]))
+               for a, b in labelled):
             continue
         as_written = any(_near(float(h), [a]) and _near(float(w), [b]) for a, b in pairs)      # 高是前一个数
         reversed_ = any(_near(float(h), [b]) and _near(float(w), [a]) for a, b in pairs)       # 高是后一个数
