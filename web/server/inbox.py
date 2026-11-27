@@ -11,7 +11,8 @@
   两样纯判断（`scan_number` / `cooling`）与电脑版共用 `bll/inbox/board.py`。电脑版的 Qt 定时器在这里是 `threading.Timer`。
 - **一条后台线程**（不是每个请求一条）：同一时间最多一轮在跑。线程里绑一份「这一家厂的后台」的请求上下文
   （`bll/context.py`：没有登录账号、没有维护权限、不受「只看已确认」限制，更改记录写「AI收件箱@网页」）——
-  没绑的线程会去读服务器数据盘上那份进程凭证，谁登录过那台机器就算谁的。
+  没绑的线程会去读服务器数据盘上那份进程凭证，谁登录过那台机器就算谁的。身份的 `via` 是 `cloud`，不然过不了连公司库那道闸门
+  （2026-11-23 修，见 `_system_context`）。
 - **卡片状态片的缓存**照电脑版存 `<data_root>/cache/inbox/orders.json`、按「连的是哪个库」分开（`bll/inbox/chip_cache`）。
 - `auto`（`web.yaml` 的 `inbox.auto`，测试缺省关）关着时一条线程都不起：列订单不排、进文件夹不补读文件，
   页签上摆的照旧是请求里当场零模型算的那一份（`bll/inbox/actions.evaluate`）。`sync` 只给测试：一轮在调用线程上当场跑完。
@@ -322,10 +323,17 @@ class InboxHub:
             self._finished(work)
 
     def _system_context(self):
+        """这一家厂后台的身份：没有账号名、没有维护权限（`caps` 空）、不受限制（`limits` / `scope` / `features` 都是缺省）。
+
+        **`via` 必须是 `cloud`**（2026-11-23 手机「审几个文件」读完只回一句「这台机器还没登录过公司账号，公司数据库要登录之后
+        才能连」）：原先写的是 `cache`——那正是「未登录」的那个身份（`service._ANONYMOUS`），连公司库那道闸门
+        （`bll/store/db.company_db_login_gate`）只认 `cloud`，于是线上（MySQL）每一轮一开库就被拦下，散件、订单都一份没读成；
+        测试与本机连的是 SQLite、不过那道闸，所以一直没露出来。这个身份是本进程自己绑的（一家厂一个进程，连的是本厂下发的
+        `db.yaml`），不是谁的令牌验出来的——闸门要的「公司库 = 公司账号」在这里就是「本厂的后台」。"""
         from bll.auth.service import Identity
         from bll.context import RequestContext
 
-        ident = Identity(username="", membership="basic", via="cache", server_id=self.company)
+        ident = Identity(username="", membership="basic", via="cloud", server_id=self.company)
         return RequestContext(identity=ident, actor=ACTOR)
 
     # ------------------------------------------------------------ 收

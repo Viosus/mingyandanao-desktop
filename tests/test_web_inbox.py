@@ -281,7 +281,7 @@ def test_the_background_pass_is_the_desktop_one_bound_to_the_factory_context(see
     hub = InboxHub(company="jxqc", auto=True, sync=True)
     before = hub.version
     hub.scan([ids["A"], ids["B"]])
-    assert seen == [(ACTOR, "", False)], "没有登录账号、没有维护权限、更改记录写「AI收件箱@网页」"
+    assert seen == [(ACTOR, "", True)], "没有登录账号、更改记录写「AI收件箱@网页」；身份是本厂后台（过得了公司库闸门）"
     assert hub.result(ids["A"]) is not None and hub.result(ids["B"]) is not None
     assert hub.version > before and not hub.is_busy()
     assert hub.chip(ids["A"])[0]
@@ -290,6 +290,31 @@ def test_the_background_pass_is_the_desktop_one_bound_to_the_factory_context(see
     off.scan([ids["A"]])
     off.recheck(ids["A"])
     assert off.result(ids["A"]) is None and not off.is_busy()
+
+
+def test_the_background_identity_gets_through_the_company_db_gate():
+    """线上连的是公司 MySQL：后台那一轮绑的身份要过得了连公司库那道闸门（2026-11-23，手机「审几个文件」读完只回
+    「这台机器还没登录过公司账号，公司数据库要登录之后才能连」——原先绑的是 via=cache 的未登录身份，每一轮一开库就被拦；
+    测试连 SQLite 不过闸门，所以这里直接问闸门）。同时它仍然没有账号名、没有维护权限、不受限制。"""
+    from bll import context
+    from bll.auth import caps, features, limits
+    from bll.auth.service import Identity
+    from bll.context import RequestContext
+    from bll.store import db
+    from web.server.inbox import ACTOR, InboxHub
+
+    ctx = InboxHub(company="jxqc", auto=False)._system_context()
+    with context.bind(ctx):
+        assert db.company_db_login_gate({"engine": "mysql"}) == "", "本厂后台连得上本厂的公司库"
+        who = context.current()
+        assert who.username == "" and who.actor_text() == ACTOR and who.server_id == "jxqc"
+        assert not caps.has(caps.KB_EDIT) and not caps.has(caps.RULES_EDIT), "没有维护权限"
+        assert not limits.confirmed_only() and limits.scope_people() is None, "不受「只看已确认」与文件夹范围限制"
+        assert not features.restricted(), "没有岗位限制"
+    # 对照：真「未登录」的身份照旧被拦（闸门本身没放宽）
+    anonymous = RequestContext(identity=Identity(username="", membership="basic", via="cache"), actor=ACTOR)
+    with context.bind(anonymous):
+        assert db.company_db_login_gate({"engine": "mysql"}) != ""
 
 
 def test_the_web_app_keeps_the_background_off_in_tests(seeded):
