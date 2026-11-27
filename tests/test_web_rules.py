@@ -140,6 +140,9 @@ def test_reject_and_delete_ask_first_then_do_it(app_users):
         assert ask["ask"] == "删除选中的 1 页公司知识？"
         rev.post("/api/knowledge/delete", json={"tab": "pages", "ids": [page["id"]], "confirm": True}, headers=h)
         assert _row(rev, "pages", "要删的一页") is None
+        # 一条都对不上（列表刷新过、交来的编号已经不在）：说一句，同确认 / 驳回 / 关掉（2026-11-26，原先回空串）
+        gone = rev.post("/api/knowledge/delete", json={"tab": "pages", "ids": [page["id"]]}, headers=h).json()
+        assert gone == {"result": "没有选中页。", "ok": False}
 
 
 def test_hiding_and_moving_a_reference_page_into_industry(app_users):

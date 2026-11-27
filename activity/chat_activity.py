@@ -245,6 +245,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._imports_in_flight: dict = {}
         #: 等文件放好再发的那句话 {session_id: 文字}（发的时候还有文件在传，2026-10-14）
         self._held_send: dict = {}
+        #: 上一次替人填进输入框的那一句（`prefill_input`）：框里还是它、人一个字没改时，再「问 AI」就换成新的那一句
+        self._prefilled = ""
         #: 「优化转换规则」里本机文件的角色 {(会话, 路径): human / input}（2026-11-01）：登记成了记进文件名单那一行
         self._file_roles: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
@@ -745,7 +747,26 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._service = ChatService(tool_names=ToolStrip._NAME_ZH)   # noqa: SLF001
             self._reload_sessions()
         except OSError as exc:
+            # 读对话列表那一下连不上库：服务也不留（2026-11-26 查「点了没反应」的键）——原先服务留着、一个对话都没开，
+            # 之后进门、交话都只看「服务在不在」，再也不重试，库恢复了「发送」照样一声不吭
+            self._service = None
             self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
+
+    def _ensure_session(self) -> str:
+        """交一句话之前：有可用的对话回空串；没有就再连一次库、再开一次（第一次进门时库连不上过），还不行回原因
+        （同时写在底下那行提示里）。"""
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没发出去。")
+        if self._session_id is None and self._worker is None:
+            try:
+                self._reload_sessions()
+            except OSError as exc:
+                return self._refuse(f"打不开数据库，没发出去：{errtext.said(exc)}")
+        if self._session_id is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没发出去。")
+        return ""
 
     def _reload_sessions(self, select_id: int | None = None) -> None:
         assert self._service is not None
@@ -1352,22 +1373,32 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._input.setFocus()
         return self._input.hasFocus()
 
-    def prefill_input(self, text: str) -> None:
-        """把一句话填进输入框并聚焦，**不自动发送**。
+    def prefill_input(self, text: str) -> str:
+        """把一句话填进输入框并聚焦，**不自动发送**。返回空串 = 填上了；否则是为什么没填（同时写在底下那行提示里）。
 
-        阶段底栏的「问 AI」和眼睛助手都走这里。故意不替用户按发送——问题是替他
+        表格右键的「问 AI」和眼睛助手都走这里。故意不替用户按发送——问题是替他
         起的头，发不发、改不改由他决定（人在环）。正在生成时不打断，也不覆盖用户
         自己已经打了一半的字。
+
+        2026-11-26（查「点了没反应」的键）：原先这两种情形只把光标挪过去、一个字不说，于是第一次「问 AI」之后
+        再右键别的行「问 AI」毫无反应。现在框里正是上一次替人填的那一句、人一个字没改时换成这一句；
+        人自己写过的照旧不动、正在回答照旧不打断，都说一句为什么没填。
         """
-        if self._worker is not None or self._input.toPlainText().strip():
+        if self._worker is not None:
             self._input.setFocus()
-            return
+            return self._busy_refusal("这一句没填进去")
+        now = self._input.toPlainText()
+        if now.strip() and now != self._prefilled:
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，这一句没填进去。")
         self._input.setPlainText(text)
+        self._prefilled = text
         self._autosize_input()
         cursor = self._input.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         self._input.setTextCursor(cursor)
         self._input.setFocus()
+        return ""
 
     # ---------------- 2026-09-24 改版：面板头与首页会话框用的几个口 ----------------
 
@@ -1431,11 +1462,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         「输入框里已经有半句」时只把光标放进去就返回——话一个字没填，壳层照样回「交出去了」，
         首页把框清空，话就这么没了，一句都没说。三条路说同一句话，判据只此一处。
         """
-        if self._service is None:
-            self._init_service()
-        if self._service is None:
-            return self._refuse(self._hint.text() or "打不开数据库，发不出去。")
-        why = self._busy_refusal("没发出去")
+        why = self._busy_refusal("没发出去") or self._ensure_session()
         if why:
             return why
         if self._input.toPlainText().strip():
@@ -1448,10 +1475,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return why
 
     def _send(self) -> None:
-        if self._service is None or self._session_id is None or self._worker is not None:
+        if self._worker is not None:
             return
         text = self._input.toPlainText().strip()
         if not text:
+            return
+        if self._ensure_session():          # 连不上库开不了对话：原因写在提示条上、字留在框里（原先一声不吭）
             return
         self._input.clear()
         self._autosize_input()

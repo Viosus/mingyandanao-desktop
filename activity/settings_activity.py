@@ -846,7 +846,11 @@ class SettingsActivity(PageActivity):
         from bll.erp_api import account as erp_account
         from bll.widgets import erp_text
 
-        gone = erp_account.forget()
+        try:
+            gone = erp_account.forget()
+        except OSError as exc:              # 文件被占着 / 没权限：原先在槽里抛掉，点了没反应
+            self._erp_hint.setText(f"没删掉：{errtext.said(exc)}")
+            return self._erp_hint.text()
         self._erp_user.clear()
         self._erp_pass.clear()
         self._erp_hint.setText(erp_text.ACCOUNT_FORGOTTEN if gone else erp_text.ACCOUNT_NONE)

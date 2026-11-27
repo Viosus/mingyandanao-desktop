@@ -80,6 +80,9 @@ class Plan:
     new_customer: "masterdata.NewCustomer | None" = None
     project: dict | None = None
     project_candidates: list = field(default_factory=list)
+    #: 这个客户名下全部启用着的项目（2026-11-26：对上了一个、或记住过一个时 `project_candidates` 是空的，窗里原先就只摆
+    #: 那一个加「不挂项目」——对错了换不了；窗里把这几个都摆上。不摆进 `problems`、不存）
+    all_projects: list = field(default_factory=list, repr=False)
     #: 人点了「新建项目」：录的时候先在 ERP 里建这个名字的项目（`masterdata.create_project`）；"" = 不新建
     new_project: str = ""
     lines: list = field(default_factory=list)       # [{glass_no, product, item, candidates, width, height, qty, price}]
@@ -409,8 +412,10 @@ def _derive(plan: Plan) -> None:
 def _fill_projects(session, plan: Plan, conn) -> None:
     ct_no = plan.customer["CTNo"]
     plan.new_project = ""
-    found = match.match_project(plan.draft.get("project_name"), ct_no, catalog.projects(session, ct_no), conn=conn)
+    projects = catalog.projects(session, ct_no)
+    found = match.match_project(plan.draft.get("project_name"), ct_no, projects, conn=conn)
     plan.project, plan.project_candidates = found["item"], found["candidates"]
+    plan.all_projects = list(projects)
 
 
 def choose_customer(session, plan: Plan, customer: dict, *, conn=None) -> None:
@@ -438,6 +443,7 @@ def choose_new_customer(plan: Plan, new: "masterdata.NewCustomer") -> None:
     was = plan.customer is None and plan.new_customer is not None
     plan.customer, plan.new_customer = None, new
     plan.project, plan.project_candidates, plan.new_project = None, [], ""
+    plan.all_projects = []
     if not _s(new.project):
         new.project = _s(plan.draft.get("project_name"))
     _derive(plan)

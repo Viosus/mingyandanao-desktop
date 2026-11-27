@@ -208,6 +208,10 @@ def labels(body: LabelsBody, user: WebUser = Depends(current_user)) -> dict:
     pages = _picked(body.tab, body.ids)
     if not pages:
         return {"result": classify.NOTHING_SAID, "ok": False}
+    if (body.add and not any(str(t).strip() for t in body.add) and not body.remove and body.replace is None
+            and body.folder_id is None):
+        # 「加标签…」什么都没写就点了确定（同电脑版，2026-11-26）
+        return {"result": classify.EMPTY_TAG_SAID, "ok": False}
     said: list = []
     ok = True
     who = _who()

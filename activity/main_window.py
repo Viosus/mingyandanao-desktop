@@ -1773,7 +1773,9 @@ class MainWindow(QMainWindow):
             self.open_ai_panel(focus=True)
         prefill = getattr(self._chat, "prefill_input", None)
         if callable(prefill):
-            prefill(question)
+            why = prefill(question)
+            if why:                              # 正在回答 / 框里有人写的半句：说一句（原先点了毫无反应）
+                self._footer.notice(why)
 
     def start_kb_guide(self) -> str:
         """知识库页点了「引导录入」（2026-11-22）：右边打开明言AI，开一个「知识库引导」对话、替人发出头一句

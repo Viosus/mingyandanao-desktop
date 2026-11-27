@@ -607,6 +607,8 @@ class QuoteWorkbench(QFrame):
 
     def _confirm_all(self) -> None:
         if self.doc is None:
+            # 同一排的「存成报价文件」说「还没有报价。」（2026-11-26 查「点了没反应」的键：这三颗原先一个字都不说）
+            self.said.emit(qt.NO_QUOTE)
             return
         self._s.confirm_all()
         self._fill_items()
@@ -646,7 +648,10 @@ class QuoteWorkbench(QFrame):
         QuoteKnowledgeDialog(self._knowledge_rows(), self._kb_why, self._host.dialog_parent()).exec()
 
     def _add_whole_item(self) -> None:
-        if self.doc is None or not getattr(self._host, "_exec_dialogs", True):
+        if self.doc is None:
+            self.said.emit(qt.NO_QUOTE)
+            return
+        if not getattr(self._host, "_exec_dialogs", True):
             return
         from ui.widgets.quote_dialogs import WholeItemDialog
 
@@ -669,6 +674,7 @@ class QuoteWorkbench(QFrame):
     def _set_discount(self) -> None:
         """「让价」：还没有这一格就加一格 0，然后在计算明细里直接打开它来改。"""
         if self.doc is None:
+            self.said.emit(qt.NO_QUOTE)
             return
         why = self._with_conn(self._s.ensure_discount)
         if why is None:

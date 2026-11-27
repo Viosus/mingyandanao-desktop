@@ -538,7 +538,7 @@ async function newFolder(parentId: number) {
   if (sayMissing()) return
   const name = await askText({ title: parentId ? cmenu.value.new_sub : cmenu.value.new_folder, label: zh.name.folderName,
     ok: zh.name.ok })
-  if (name === null || !name.trim()) return
+  if (name === null) return               // 点了取消；空着照样交，服务端说「文件夹名是空的。」（2026-11-26，同电脑版）
   await classifyCall('folders', { name, parent_id: parentId })
 }
 
@@ -548,7 +548,7 @@ async function renameFolder(key: string) {
   const id = nodeFolder(key)
   if (!n || id === null) return
   const name = await askText({ title: cmenu.value.rename, label: zh.name.folderName, value: n.name, ok: zh.name.ok })
-  if (name === null || !name.trim() || name.trim() === n.name) return
+  if (name === null) return               // 空着、没改照样交：服务端说「文件夹名是空的。」「名字没有变。」
   await classifyCall('folders/rename', { id, name })
 }
 
@@ -571,15 +571,15 @@ async function addTag(ids: string[]) {
   const title = cmenu.value.add_tag.replace(/[….]+$/u, '')
   const got = await askForm({ title, fields: [{ key: 'tag', label: zh.name.tags, options: vocabulary.value, required: true }],
     values: { tag: '' }, ok: zh.name.ok })
-  if (!got || !String(got.tag || '').trim()) return
-  await labelsCall(ids, { add: [got.tag] })
+  if (!got) return                         // 点了取消；什么都没写照样交，服务端说「标签名是空的。」
+  await labelsCall(ids, { add: [String(got.tag || '')] })
 }
 
 /** 标签下拉右键「改名」：这一页签里他看得见、改得动的页上的这个标签都改；下拉正筛着它就接着筛改过名的那一个 */
 async function renameTag(tag: string) {
   if (sayMissing() || !tag) return
   const name = await askText({ title: cmenu.value.rename, label: zh.name.tagName, value: tag, ok: zh.name.ok })
-  if (name === null || !name.trim() || name.trim() === tag) return
+  if (name === null) return               // 空着照样交：服务端说「新的标签名是空的。」
   const filtering = fold(tagSel.value) === fold(tag)
   const ok = await classifyCall('tags/rename', { tag, new: name })
   if (ok && filtering) tagSel.value = name.trim().replace(/^[#＃]+/u, '').trim()

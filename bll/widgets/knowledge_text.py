@@ -29,6 +29,10 @@ def normalize_note(n: int) -> str:
     return f"共 {n} 条映射。"
 
 
+#: 归一词典「确认选中」「删除选中」一行没选时那一句（结果，2026-11-26：原先点了一个字都不写）
+NORMALIZE_NOTHING_PICKED = "没有选中映射。"
+
+
 def memory_values(page) -> tuple:
     """用户记忆一行的五格：编号、用在（对话 / 整理 / 都用）、单据、客户、内容（常用值那种摆「某一格：值」）。"""
     from bll.knowledge import memory

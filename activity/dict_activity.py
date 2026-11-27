@@ -64,6 +64,7 @@ from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from activity.knowledge_pages_panel import PagesPanel
 from bll import errtext
+from bll.widgets.knowledge_text import NORMALIZE_NOTHING_PICKED as NOTHING_PICKED_SAID
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
@@ -260,6 +261,9 @@ class DictActivity(PageDragFeedback, PageActivity):
 
         why = work_modes.kb_guide_refusal()
         if why:
+            # 页头那颗键丢掉返回值（`knowledge_header`）：这一页自己拒的，写在眼前这一段的结果那一行，
+            # 不然点了一个字都没有（2026-11-26）。壳层拒的它自己写在底栏上，这里不再写一遍
+            self._say_here(why)
             return why
         starter = self.guide_starter
         if callable(starter):
@@ -286,12 +290,20 @@ class DictActivity(PageDragFeedback, PageActivity):
         from bll.ai import work_modes
 
         why = work_modes.kb_maintain_refusal()
-        if why:
-            return why
-        starter = self.maintain_starter
-        if callable(starter):
-            return str(starter() or "")
-        return "这里打不开明言AI，没开始知识库维护。"
+        if not why:
+            starter = self.maintain_starter
+            if callable(starter):
+                return str(starter() or "")
+            why = "这里打不开明言AI，没开始知识库维护。"
+        self._say_here(why)                       # 同 `start_guide`：这一页自己拒的写在眼前这一段的结果那一行
+        return why
+
+    def _say_here(self, text: str) -> None:
+        """把一句结果写在眼前这一段的结果那一行（归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆各有一行）。"""
+        key = self._tab_key(self._tabs.currentIndex())
+        label = {"skills": self._rules.hint, "pages": self._pages.hint, "industry": self._industry.hint,
+                 "memory": self._memory.hint}.get(key, self._d_hint)
+        label.setText(str(text or ""))
 
     def env_focus(self) -> dict:
         """环境快照要的（2026-11-24，`bll/agent/env.Snapshot`）：人正看着知识库的哪个页签、那个页签里选中的是哪一条。
@@ -731,11 +743,19 @@ class DictActivity(PageDragFeedback, PageActivity):
         self._d_hint.setText(said)
         return said
 
+    def _picked_dict_ids(self) -> list:
+        """归一词典表上选中的那几条的编号（行号对不上行缓存的不算）。"""
+        model = self._d_table.selectionModel()
+        rows = model.selectedRows() if model is not None else []
+        d_rows = getattr(self, "_d_rows", [])
+        return [d_rows[ix.row()]["id"] for ix in rows if 0 <= ix.row() < len(d_rows)]
+
     def _confirm_dict_selected(self) -> None:
         """待确认的映射 → 生效（2026-09-29）。要「审核确认」，闸门在 bll/store/normalize_dict。"""
-        rows = self._d_table.selectionModel().selectedRows() if self._d_table.selectionModel() else []
-        ids = [self._d_rows[ix.row()]["id"] for ix in rows if 0 <= ix.row() < len(self._d_rows)]
+        ids = self._picked_dict_ids()
         if not ids:
+            # 一行没选也说一句结果（2026-11-26 用户报「删除选中」这类键点了没有任何反应），同 AI 规矩那几颗
+            self._d_hint.setText(NOTHING_PICKED_SAID)
             return
         conn = self._open_db(self._d_hint)
         if conn is None:
@@ -789,9 +809,9 @@ class DictActivity(PageDragFeedback, PageActivity):
         self._d_hint.setText(said)
 
     def _delete_dict_selected(self) -> None:
-        rows = self._d_table.selectionModel().selectedRows() if self._d_table.selectionModel() else []
-        ids = [self._d_rows[ix.row()]["id"] for ix in rows] if hasattr(self, "_d_rows") else []
+        ids = self._picked_dict_ids()
         if not ids:
+            self._d_hint.setText(NOTHING_PICKED_SAID)
             return
         conn = self._open_db(self._d_hint)
         if conn is None:

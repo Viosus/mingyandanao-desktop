@@ -997,8 +997,12 @@ class KnowledgeClassifyPane(QObject):
             return classify.NOTHING_SAID
         title = maintain.MENU_ADD_TAG.rstrip("…").rstrip(".")
         text = _ask_item(self._dialog_parent(), title, "标签", self._vocabulary.stringList())
-        if text is None or not text.strip():
-            return ""
+        if text is None:
+            return ""                               # 点了取消
+        if not text.strip():
+            # 什么都没写就点了确定：说一句（原先一个字都不说，同「新建文件夹」那一扇的「文件夹名是空的。」）
+            self.panel.hint.setText(classify.EMPTY_TAG_SAID)
+            return classify.EMPTY_TAG_SAID
         return self._change_tags(pages, add=[text])
 
     def _change_tags(self, pages, *, add=(), remove=()) -> str:
@@ -1019,8 +1023,11 @@ class KnowledgeClassifyPane(QObject):
         if not tag:
             return ""
         new = _ask_text(self._dialog_parent(), maintain.MENU_RENAME, "标签名", text=tag)
-        if new is None or not new.strip():
-            return ""
+        if new is None:
+            return ""                               # 点了取消
+        if not new.strip():
+            self.panel.hint.setText(classify.EMPTY_NEW_TAG_SAID)
+            return classify.EMPTY_NEW_TAG_SAID
         who = maintain.who_label()
         if classify.fold(self.tag) == classify.fold(tag):
             self.tag = classify.norm_tag(new)       # 下拉正筛着这个标签：改完接着筛改过名的那一个

@@ -71,6 +71,9 @@ DENIED_SAID = ("应用账号没有公司库里存知识库文件夹与标签的�
                "可能是表还没建，也可能是建了没授权。")
 GONE_SAID = "这个文件夹已经不在了。"
 NOTHING_SAID = "没有选中任何页。"
+#: 「加标签…」「改名」那一扇里什么都没写就点了确定（2026-11-26：原先一个字都不说，同「文件夹名是空的。」）
+EMPTY_TAG_SAID = "标签名是空的。"
+EMPTY_NEW_TAG_SAID = "新的标签名是空的。"
 
 #: 代码层缺省（升级上来的机器上 knowledge.yaml 没有 `classify` 这一段；覆盖安装不合并配置）。模板那一段与它逐项相等
 DEFAULTS: dict = {
@@ -1242,7 +1245,7 @@ def rename_tag(conn, pages, old, new, *, updated_by: str = "") -> tuple[bool, st
     if not old_t:
         return False, "没有选中标签。"
     if not new_list:
-        return False, "新的标签名是空的。"
+        return False, EMPTY_NEW_TAG_SAID
     problem = tag_problem(new_list[:1], conf)
     if problem:
         return False, problem.rstrip("。") + "，没有改。"

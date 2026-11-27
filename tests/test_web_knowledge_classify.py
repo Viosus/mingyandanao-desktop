@@ -274,6 +274,13 @@ def test_folders_are_made_renamed_and_deleted_with_the_question_first(app_users)
         _post(client, h, "/api/knowledge/labels", {"tab": "pages", "ids": [f"db:{page.db_id}"], "folder_id": temper})
         renamed = _post(client, h, "/api/knowledge/folders/rename", {"tab": "pages", "id": craft, "name": "加工"})
         assert renamed == {"result": "已把文件夹「工艺」改名为「加工」。", "ok": True}
+        # 浏览器那头空着 / 没改也照样交过来（2026-11-26，原先页上一个字不说）：说一句
+        assert _post(client, h, "/api/knowledge/folders", {"tab": "pages", "name": "  "})["result"] == "文件夹名是空的。"
+        assert _post(client, h, "/api/knowledge/folders/rename", {"tab": "pages", "id": craft,
+                                                                  "name": "加工"})["result"] == "名字没有变。"
+        empty_tag = _post(client, h, "/api/knowledge/labels", {"tab": "pages", "ids": [f"db:{page.db_id}"],
+                                                               "add": [" "]})
+        assert empty_tag == {"result": classify.EMPTY_TAG_SAID, "ok": False}
         ask = _post(client, h, "/api/knowledge/folders/delete", {"tab": "pages", "id": craft})
         # 窗题是动作的名字（同电脑版 `knowledge_classify_pane.delete_folder`：两边同一份名字）
         assert ask == {"ask": maintain.folder_delete_question("加工"), "title": maintain.MENU_DEL_FOLDER, "ok_text": "删除"}

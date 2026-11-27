@@ -165,12 +165,16 @@ class ErpPushFlow:
         self._pending = (order_id, draft, session, final_id)
         if not getattr(self.page, "_exec_dialogs", True):     # 离屏：窗建好留给用例，用例自己调 `go`
             return
-        if int(dlg.exec()) != 1:
-            self._pending = None
-            session.close()
-            self.say("没有录进 ERP。")
-            return
-        self.go(dlg.plan())
+        try:
+            if int(dlg.exec()) != 1:
+                self._pending = None
+                session.close()
+                self.say("没有录进 ERP。")
+                return
+            self.go(dlg.plan())
+        finally:
+            # 窗挂在页面底下：不删的话每录一次就多一扇藏着的窗（连同 ERP 客户、产品两份补全清单）留到程序退出
+            dlg.deleteLater()
 
     # ---- 3 ----
     @staticmethod

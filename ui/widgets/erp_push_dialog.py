@@ -37,15 +37,18 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from bll.widgets import erp_text as _et
@@ -138,9 +141,23 @@ class ErpPushDialog(QDialog):
 
     # ---- 摆 ----
     def _build(self) -> None:
-        v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(10)
+        # 上面那几块放进一个能滚的区里，窗底下那一句结果与「录进 ERP」「取消」钉在外面（2026-11-26：新建客户那一块、
+        # 新建销售合同、附加计费、工序几张表一起露出来时窗的最小高度到 950 像素上下，1366×768 的屏幕上那一句与两颗键
+        # 落在屏幕外面——点了「录进 ERP」不录的原因写在看不见的地方，就是「点了没反应」）
+        self._body = QWidget()
+        self._body.setObjectName("erpPushBody")
+        v = QVBoxLayout(self._body)
+        v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
+        scroll = QScrollArea()
+        scroll.setObjectName("erpPushScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self._body)
+        outer.addWidget(scroll, 1)
         form = QFormLayout()
         form.setSpacing(6)
         self._customer = QComboBox()
@@ -231,7 +248,7 @@ class ErpPushDialog(QDialog):
         self._status = QLabel("")
         self._status.setObjectName("erpPushStatus")
         self._status.setWordWrap(True)
-        v.addWidget(self._status)
+        outer.addWidget(self._status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self._ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok.setText(_et.PUSH_OK)
@@ -239,7 +256,7 @@ class ErpPushDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(_et.PUSH_CANCEL)
         buttons.accepted.connect(self.try_accept)
         buttons.rejected.connect(self.reject)
-        v.addWidget(buttons)
+        outer.addWidget(buttons)
 
     def _build_requirements(self) -> QVBoxLayout:
         """右上那一块：「加工要求」名字 + 「还原」+ 多行框（一行一条；没有占位字，铁律 12）。"""
@@ -321,8 +338,16 @@ class ErpPushDialog(QDialog):
                 self._customer.setCurrentIndex(-1)
             self._new_cust.setVisible(plan.customer is None and plan.new_customer is not None)
             self._project.clear()
-            projects = ([plan.project] if plan.project else []) + [
-                p for p in plan.project_candidates if not plan.project or p.get("ProjectCode") != plan.project.get("ProjectCode")]
+            # 对上的那一个、候选，再接这个客户名下别的项目（2026-11-26：对上了 / 记住过一个时候选是空的，原先下拉里只有它和
+            # 「不挂项目」——对错了换不了）；按项目编号去重
+            projects: list = []
+            seen: set = set()
+            for p in ([plan.project] if plan.project else []) + list(plan.project_candidates) + list(plan.all_projects):
+                code = str((p or {}).get("ProjectCode") or "")
+                if not p or code in seen:
+                    continue
+                seen.add(code)
+                projects.append(p)
             for p in projects:
                 self._project.addItem(str(p.get("ProjectName") or p.get("ProjectCode")), p)
             wanted = str(plan.draft.get("project_name") or "").strip()

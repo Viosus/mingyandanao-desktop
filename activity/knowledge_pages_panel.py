@@ -2489,6 +2489,8 @@ class PagesPanel(QWidget):
     def delete_selected(self) -> None:
         pages = self.selected()
         if not pages:
+            # 同确认 / 驳回 / 关掉那三颗（2026-11-26 用户报「删除选中」这类键点了没有任何反应）：一行没选也说一句结果
+            self.hint.setText(f"没有选中{self._unit_word()}。")
             return
         ids = [self._key(p) for p in pages if p.db_id is not None]
         in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件：删不了，只能关掉

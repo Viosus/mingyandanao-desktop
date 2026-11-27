@@ -76,11 +76,14 @@ class FormFlowMixin:
         # 回调里带上**这一张**卡：同一种表单可以为不同的单各开一张（2026-09-24 P5，交付页
         # 「生成合同文书」按当前单开），按表单名去 `_form_cards` 里找只找得到最后开的那张，
         # 结果与草稿提示就会写到别的单的卡上
-        card.saved.connect(lambda v, k=form_key, o=order_id, c=card:
-                           self._save_form_draft(k, o, v, card=c))
+        # 「载入上次」载入的是**最近存下的那一份**（2026-11-26 查「点了没反应」的键：原先捏着开卡那一刻读到的草稿，
+        # 存过一次再点它，载回来的是开卡时那份——没有就什么都不变）。存成了 `_save_form_draft` 换掉这里那一份
+        latest = {"values": draft}
+        card.saved.connect(lambda v, k=form_key, o=order_id, c=card, m=latest:
+                           self._save_form_draft(k, o, v, card=c, latest=m))
         card.submitted.connect(lambda v, s=spec, c=card: self._confirm_form(s, v, card=c))
         card.cancelled.connect(lambda c=card: c.set_result(CANCELLED_SAID))
-        card.load_draft_requested.connect(lambda c=card, d=draft: c.set_values(d))
+        card.load_draft_requested.connect(lambda c=card, m=latest: c.set_values(m["values"]))
         self._add(card)
         self._form_cards[form_key] = card
         self._scroll_to_bottom()
@@ -90,22 +93,25 @@ class FormFlowMixin:
 
         return open_said(spec, where=self._FORM_WHERE, picked_newest=picked_newest)
 
-    def _save_form_draft(self, form_key: str, order_id, values: dict, *, card=None) -> None:
+    def _save_form_draft(self, form_key: str, order_id, values: dict, *, card=None, latest=None) -> None:
         from bll.forms import DRAFT_JUST_NOW, draft_failed, save_draft
         from bll.store import db
 
         card = card if card is not None else self._form_cards.get(form_key)
         try:
             conn = db.connect()
+            try:
+                save_draft(conn, form_key, values, order_id=order_id)
+            finally:
+                conn.close()
         except OSError as exc:
+            # 连不上库、写的那一下断了（DbUnavailable 是 OSError 子类）：原先写库那一下抛在槽里，点了一个字都没有
             if card is not None:
                 card._problem.setText(draft_failed(errtext.said(exc)))   # noqa: SLF001
                 card._problem.show()                            # noqa: SLF001
             return
-        try:
-            save_draft(conn, form_key, values, order_id=order_id)
-        finally:
-            conn.close()
+        if latest is not None:
+            latest["values"] = dict(values)
         if card is not None:
             card.offer_draft(DRAFT_JUST_NOW)
 

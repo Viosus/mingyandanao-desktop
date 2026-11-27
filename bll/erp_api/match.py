@@ -85,13 +85,25 @@ def remembered(conn, kind: str, name: str, scope: str = "") -> dict:
 
 
 def remember(conn, kind: str, name: str, chosen_id, chosen_name: str, scope: str = "") -> None:
-    """记下人挑的那一条（同一个名字再挑一次就换掉）。"""
+    """记下人挑的那一条（同一个名字再挑一次就换掉）。
+
+    记不下来（库这一下连不上、写不进）不拦：记住只是下次少挑一下，人这一下挑的照样生效。原先这里一抛，「录进 ERP」窗里
+    挑客户 / 项目 / 产品的那一下就在 Qt 的槽里断掉——下拉看着换了，同名的几行没跟着换、销售合同没重挑（2026-11-26 查无反应的键）。"""
     from bll.forms import save_draft
     from bll.store.changelog import actor_name
 
-    save_draft(conn, map_key(kind, name, scope),
-               {"name": str(name or ""), "id": chosen_id, "chosen": str(chosen_name or ""), "by": actor_name()},
-               title=f"ERP 对应：{name}")
+    try:
+        save_draft(conn, map_key(kind, name, scope),
+                   {"name": str(name or ""), "id": chosen_id, "chosen": str(chosen_name or ""), "by": actor_name()},
+                   title=f"ERP 对应：{name}")
+    except Exception:  # noqa: BLE001 - 记不下来不拦这一下的挑选，原因进运行记录
+        import logging
+
+        logging.getLogger(__name__).warning("ERP 对应没记下：%s", name, exc_info=True)
+        try:
+            conn.rollback()                 # 写到一半断掉的那一句别留在事务里（之前的都已提交）
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def match_product(name: str, catalog: list[dict], *, conn=None, limit: int = 8, glue_depth: str = "") -> dict:

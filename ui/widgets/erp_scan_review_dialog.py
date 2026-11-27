@@ -4,7 +4,8 @@
 - 上面「抬头」几格（需方、项目名称、订货 / 交货日期）能改，一格「抬头核对过」；
 - 「逐片明细」一行一片：第一列「核对过」（缺省不勾），编号、产品名称、宽、高、数量、单价能改；面积、金额两列只摆
   （合同上写的数；ERP 照尺寸单价自己算），对不上宽 × 高 × 数量、面积 × 单价的那一格铺淡红底（只标、不拦）；
-  「加一行」「删掉选中的行」（扫描件漏认、多认一行时用）；
+  「加一行」「删掉选中的行」（扫描件漏认、多认一行时用；打在最后选过的那张表上，逐片明细或附加计费，
+  一行都没选中说「没有选中行。」——2026-11-26 查无反应的键）；
 - 有附加计费时下面一张同样的表。
 - 「确定」：抬头勾了、每一行都勾了、写的数认得出才关窗，不然那一句写在窗底下（这一下的结果）。
 
@@ -104,10 +105,15 @@ class _RowsTable(QTableWidget):
             self.setItem(r, c, _text_item(row.get(key, ""), editable=False))
         self._paint(r)
 
-    def drop_selected(self) -> None:
-        rows = sorted({i.row() for i in self.selectedIndexes()}, reverse=True)
-        for r in rows:
+    def selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self.selectedIndexes()})
+
+    def drop_selected(self) -> int:
+        """删掉选中的那几行；回删了几行（0 = 没有选中）。"""
+        rows = self.selected_rows()
+        for r in reversed(rows):
             self.removeRow(r)
+        return len(rows)
 
     def row_values(self, r: int) -> dict:
         out: dict = {}
@@ -186,12 +192,12 @@ class ErpScanReviewDialog(QDialog):
         add = QPushButton(sr.ADD_ROW)
         add.setObjectName("erpScanAddRow")
         set_btn_role(add, "ghost")
-        add.clicked.connect(lambda _=False: self._items.add_blank())
+        add.clicked.connect(lambda _=False: self.add_row())
         h.addWidget(add)
         drop = QPushButton(sr.DROP_ROWS)
         drop.setObjectName("erpScanDropRows")
         set_btn_role(drop, "ghost")
-        drop.clicked.connect(lambda _=False: self._items.drop_selected())
+        drop.clicked.connect(lambda _=False: self.drop_rows())
         h.addWidget(drop)
         h.addStretch(1)
         v.addWidget(row)
@@ -205,6 +211,11 @@ class ErpScanReviewDialog(QDialog):
         v.addWidget(self._extras, 1)
         self._extras_title.setVisible(bool(extras))
         self._extras.setVisible(bool(extras))
+        # 「加一行」「删掉选中的行」打在人最后在哪张表上选的那一张（2026-11-26：原先只认逐片那张，在附加计费那张表上
+        # 选了一行点「删掉选中的行」什么都不发生）；在一张表上选中时另一张的选中清掉，免得一下删了两张表上的行
+        self._active = self._items
+        self._items.itemSelectionChanged.connect(lambda: self._on_selected(self._items))
+        self._extras.itemSelectionChanged.connect(lambda: self._on_selected(self._extras))
 
         self._status = QLabel("")
         self._status.setObjectName("erpScanStatus")
@@ -218,6 +229,36 @@ class ErpScanReviewDialog(QDialog):
         buttons.accepted.connect(self.try_accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
+
+    # ---- 加行 / 删行 ----
+    def _on_selected(self, table: _RowsTable) -> None:
+        if not table.selectedIndexes():
+            return
+        self._active = table
+        other = self._extras if table is self._items else self._items
+        if other.selectedIndexes():
+            other.blockSignals(True)
+            try:
+                other.clearSelection()
+            finally:
+                other.blockSignals(False)
+            other.viewport().update()
+
+    def add_row(self) -> None:
+        """「加一行」：加在人最后选过的那张表上（缺省逐片明细）。"""
+        table = self._active if not self._active.isHidden() else self._items
+        table.add_blank()
+        self._status.setText("")
+
+    def drop_rows(self) -> int:
+        """「删掉选中的行」：删人选中的那几行（逐片明细或附加计费）；一行都没选中说一句。回删了几行。"""
+        for table in (self._active, self._items, self._extras):
+            if table.selected_rows():
+                n = table.drop_selected()
+                self._status.setText("")
+                return n
+        self._status.setText(sr.NO_ROW_SELECTED)
+        return 0
 
     # ---- 点 ----
     def try_accept(self) -> bool:

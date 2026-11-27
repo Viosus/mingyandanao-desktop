@@ -430,7 +430,8 @@ def delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     rules = _rules(body.tab)
     pages = _picked(body.tab, body.ids)
     if not pages:
-        return {"result": "", "ok": False}
+        # 同确认 / 驳回 / 关掉那三条（2026-11-26 查点了没反应的键：原先回空串，页上一个字都没有）
+        return {"result": f"没有选中{maintain.unit_word(rules)}。", "ok": False}
     ids = [maintain.key_of(p, rules) for p in pages if p.db_id is not None]
     in_files = [p for p in pages if p.db_id is None]
     if body.menu:
