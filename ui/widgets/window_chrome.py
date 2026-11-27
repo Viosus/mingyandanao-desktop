@@ -618,6 +618,13 @@ class TitleBar(QFrame):
             self._row.setStretch(0, 1)
             self._row.setStretch(1, 0)
 
+    def add_right(self, widget: QWidget, gap: int = 8) -> None:
+        """往三颗窗口键左边放一件（2026-11-26 那颗「更新到 X」）：竖着居中，离窗口键留 `gap` 像素。
+        放的必须是按钮（标题栏把按钮当客户区，见 `hit_code`）。"""
+        at = self._row.indexOf(self.caption)
+        self._row.insertWidget(at, widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._row.insertSpacing(at + 1, int(T.px(gap)))
+
 
 # ═════════════════════════════════════════════════════════════════ Win32 胶水
 

@@ -186,11 +186,26 @@ def test_state_round_trip_due_and_snooze():
     assert got["last_check"] == "2026-10-12 09:00:00" and got["latest_seen"] == "9.9.9"
     assert not state.due(_dt.datetime(2026, 10, 12, 20, 0), 24)
     assert state.due(_dt.datetime(2026, 10, 13, 9, 0), 24)
-    assert state.snooze("9.9.9") and state.is_snoozed("9.9.9") and not state.is_snoozed("9.9.10")
+    assert state.snooze("9.9.9", "2026-10-13 08:00:00")
+    at = _dt.datetime(2026, 10, 13, 9, 0)
+    assert state.is_snoozed("9.9.9", now=at) and not state.is_snoozed("9.9.10", now=at)
     assert state.mark_checked("2026-10-13 09:00:00") and state.read()["latest_seen"] == "9.9.9"
     assert state.read({"update": {"last_check": ["bad"], "snoozed_version": 3}}) == {
-        "last_check": "", "snoozed_version": "3", "latest_seen": ""}
+        "last_check": "", "snoozed_version": "3", "snoozed_at": "", "latest_seen": ""}
     assert state.due(_dt.datetime(2026, 1, 1), 24, cfg={"update": {"last_check": "garbage"}})
+
+
+def test_later_only_lasts_snooze_hours_and_old_records_do_not_count():
+    """2026-11-26：「稍后」不再是永远跳过这一版——过了 `snooze_hours` 照问；只记了版本号、没记时间的老记录
+    （11-26 之前点的「稍后」）不算数，那几台下一次启动照问。"""
+    rec = {"update": {"snoozed_version": "1.22.0", "snoozed_at": "2026-11-26 09:00:00"}}
+    assert state.is_snoozed("1.22.0", rec, now=_dt.datetime(2026, 11, 26, 20, 59), hours=12)
+    assert not state.is_snoozed("1.22.0", rec, now=_dt.datetime(2026, 11, 26, 21, 0), hours=12)
+    assert not state.is_snoozed("1.23.0", rec, now=_dt.datetime(2026, 11, 26, 10, 0), hours=12)
+    assert not state.is_snoozed("1.22.0", {"update": {"snoozed_version": "1.22.0"}},
+                                now=_dt.datetime(2026, 11, 26, 10, 0)), "没记时间的老「稍后」不算"
+    assert not state.is_snoozed("1.22.0", rec, now=_dt.datetime(2026, 11, 25, 10, 0)), "时钟往回拨了也不算"
+    assert state.SNOOZE_HOURS == upd_config.UPDATE_DEFAULTS["snooze_hours"]
 
 
 def test_settings_merge_template_under_the_installed_copy_and_clamp():
@@ -199,8 +214,18 @@ def test_settings_merge_template_under_the_installed_copy_and_clamp():
     assert load_template_yaml("app").get("update") == upd_config.UPDATE_DEFAULTS
     assert upd_config.settings({}) == upd_config.UPDATE_DEFAULTS           # 装机那份没有这一段：照模板 / 缺省
     got = upd_config.settings({"update": {"enabled": "false", "check_hours": 0, "timeout_s": "abc"}})
-    assert got == {"enabled": False, "check_hours": 1, "timeout_s": 20}
+    assert got == {"enabled": False, "check_hours": 1, "snooze_hours": 12, "timeout_s": 20}
     assert upd_config.settings({"update": {"check_hours": 10000}})["check_hours"] == 720
+    assert upd_config.settings({"update": {"snooze_hours": -3}})["snooze_hours"] == 1
+
+
+def test_installed_copy_of_the_old_default_check_hours_does_not_count():
+    """2026-11-26：缺省 24 → 6。10-11 之后装的机器那份 app.yaml 是整份抄的模板，24 是抄下来的老缺省——
+    不认它，模板那个 6 在那些机器上才生效；人写的别的数照认。"""
+    assert upd_config.UPDATE_DEFAULTS["check_hours"] == 6
+    assert upd_config.settings({"update": {"check_hours": 24}})["check_hours"] == 6
+    assert upd_config.settings({"update": {"check_hours": "24"}})["check_hours"] == 6
+    assert upd_config.settings({"update": {"check_hours": 12}})["check_hours"] == 12
 
 
 # ---------------------------------------------------------------- 变体与重开脚本

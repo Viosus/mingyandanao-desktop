@@ -6,7 +6,11 @@
 - 后台查到更新的版本 → 问「有新版本 X，现在更新？」（「更新」/「稍后」）；「更新」→ 后台线程下载、底栏进度环写
   「下载新版本」→ 下载好了再问「安装新版本」→ 「安装」→ `_pending_update = (命令, 目录)`、窗口关掉；
   `take_pending_update` 取一次就清；
-- 「稍后」→ `state.snooze(X)`，再自动查到同一版不再问；
+- 「稍后」→ `state.snooze(X)`，再自动查到同一版不再问（`snooze_hours` 之内；时间到了照问，见 test_update_core）；
+- 2026-11-26（用户：「很多用户反映自动更新的提示不明显，或者根本就没有自动更新」）：启动后那一次不看到没到点、一律查；
+  查到新版本标题栏右边一直摆着「更新到 X」（点了「稍后」也摆着），点它直接下载、不再问一遍；下载时写「正在下载 N%」；
+  下好了没装写「安装 X」，点它再问；服务器说已是最新就收起来；该弹窗时主窗口最小化着就先不弹、窗口回来再弹；
+  后台没查成写进运行记录；
 - 头像菜单「检查更新」不看到没到点、不看「稍后」，结果（service 那句话）写底栏；记上一次查的时间与看到的版本；
 - 源码运行（`can_install` 为假）从不提议安装，底栏只说一句；
 - 没下载成底栏说「新版本没下载成：原因」，窗口不关、什么都不留；
@@ -96,8 +100,8 @@ def fake_state(monkeypatch):
     rec = {"checked": [], "snoozed": set(), "due": True}
     monkeypatch.setattr(state, "mark_checked",
                         lambda now_str, latest_seen=None: rec["checked"].append((now_str, latest_seen)) or True)
-    monkeypatch.setattr(state, "snooze", lambda v: rec["snoozed"].add(v) or True)
-    monkeypatch.setattr(state, "is_snoozed", lambda v, cfg=None: v in rec["snoozed"])
+    monkeypatch.setattr(state, "snooze", lambda v, now_str=None: rec["snoozed"].add(v) or True)
+    monkeypatch.setattr(state, "is_snoozed", lambda v, cfg=None, **kw: v in rec["snoozed"])
     monkeypatch.setattr(state, "due", lambda now, hours, cfg=None: rec["due"])
     return rec
 
@@ -166,15 +170,7 @@ def test_start_arms_nothing_while_auto_is_off(win, monkeypatch) -> None:
     assert not ps.update_state(win)["timer_armed"]
 
 
-def test_auto_check_is_skipped_when_not_due(win, monkeypatch, fake_state) -> None:
-    monkeypatch.setattr(service, "AUTO", True)
-    fake_state["due"] = False
-    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
-    ctl = _ctl(win, {"有新版本": True})
-    ctl._auto_check()                                          # noqa: SLF001
-    assert not _until(lambda: ps.update_state(win)["checking"], ms=300)
-    assert ctl.asked == [] and fake_state["checked"] == []
-    assert ps.update_state(win)["timer_armed"], "没到点也排下一次看一眼"
+
 
 
 # ---------------------------------------------------------------- 查 → 更新 → 装
@@ -240,6 +236,154 @@ def test_later_snoozes_that_version_and_it_is_not_asked_again(win, monkeypatch, 
     ctl._auto_check()                                          # noqa: SLF001
     assert _until(lambda: len(ctl.asked) == 2)
     assert ctl.asked[-1][0] == "有新版本" and "0.17.0" in ctl.asked[-1][1]
+
+
+# ---------------------------------------------------------------- 2026-11-26：启动必查、标题栏那颗键、最小化时先不弹
+
+def _button(win):
+    return win._update_ctl.button                              # noqa: SLF001
+
+
+def test_the_first_auto_check_after_start_ignores_due(win, monkeypatch, fake_state) -> None:
+    """原先查过一次 24 小时内重启也不再查（晚上发的版本，白天开着程序的人第二天傍晚才看得到）。"""
+    monkeypatch.setattr(service, "AUTO", True)
+    fake_state["due"] = False
+    monkeypatch.setattr(service, "check", lambda **kw: (None, service.said_latest()))
+    ctl = _ctl(win)
+    ctl._auto_check()                                          # noqa: SLF001 - 启动后那一次
+    assert _until(lambda: len(fake_state["checked"]) == 1), "启动后那一次不看到没到点"
+    ctl._auto_check()                                          # noqa: SLF001 - 之后每小时那一眼
+    assert not _until(lambda: ps.update_state(win)["checking"], ms=300)
+    assert len(fake_state["checked"]) == 1, "之后照 check_hours 判到没到点"
+    assert ps.update_state(win)["timer_armed"], "没到点也排下一次看一眼"
+
+
+def test_the_button_sits_in_the_title_bar_left_of_the_caption_buttons(win) -> None:
+    bar = win.title_bar()
+    btn = _button(win)
+    assert btn.parent() is bar and btn.isHidden(), "没有新版本就藏着"
+    row = bar.layout()
+    assert row.indexOf(btn) < row.indexOf(bar.caption)
+
+
+def test_later_keeps_the_title_bar_button_and_clicking_it_downloads_without_asking_again(
+        win, monkeypatch, fake_state, tmp_path) -> None:
+    monkeypatch.setattr(service, "AUTO", True)
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    monkeypatch.setattr(service, "can_install", lambda: (True, ""))
+    calls: list = []
+    monkeypatch.setattr(service, "download_update", _instant_download(tmp_path, calls))
+    monkeypatch.setattr(service, "plan_install", lambda p: (["cmd"], tmp_path))
+    ctl = _ctl(win, {"有新版本": False, "安装新版本": False})
+    ctl._auto_check()                                          # noqa: SLF001
+    assert _until(lambda: len(ctl.asked) == 1)
+    btn = _button(win)
+    assert not btn.isHidden() and btn.text() == f"更新到 {NEW}", "点了「稍后」也一直摆着"
+    ctl._auto_check()                                          # noqa: SLF001 - 又查到同一版：不弹，键照摆
+    assert _until(lambda: len(fake_state["checked"]) == 2)
+    _settle()
+    assert len(ctl.asked) == 1 and btn.text() == f"更新到 {NEW}"
+    btn.click()                                                # 点这一下就是人同意：不再问「现在更新？」
+    assert _until(lambda: len(ctl.asked) == 2)
+    assert calls == [NEW] and ctl.asked[-1][0] == "安装新版本"
+    assert _until(lambda: btn.text() == f"安装 {NEW}"), "下好了没装：键写「安装 X」"
+    ctl._dialog_hook = lambda title, body, confirm: ctl.asked.append((title, body, confirm)) or True
+    btn.click()                                                # 再点：只问装不装，不再下载
+    assert _until(lambda: win.isHidden())
+    assert calls == [NEW] and ctl.asked[-1][0] == "安装新版本"
+    assert win.take_pending_update() == (["cmd"], tmp_path)
+
+
+def test_the_button_shows_download_progress(win, monkeypatch, fake_state) -> None:
+    monkeypatch.setattr(service, "can_install", lambda: (True, ""))
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    flags: dict = {}
+
+    def slow(info, *, report=None, should_stop=None, transport=None, dir_=None):
+        report(30, 100, info.file)
+        flags["started"] = True
+        while not should_stop():
+            time.sleep(0.01)
+        return None, "已停下来了。"
+
+    monkeypatch.setattr(service, "download_update", slow)
+    ctl = _ctl(win, {"有新版本": True})
+    ctl.check_now()
+    btn = _button(win)
+    assert _until(lambda: btn.text() == "正在下载 30%")
+    assert abs((btn.fraction() or 0) - 0.3) < 1e-6
+    ctl.stop()
+
+
+def test_a_failed_download_puts_the_button_back(win, monkeypatch, fake_state) -> None:
+    monkeypatch.setattr(service, "can_install", lambda: (True, ""))
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    monkeypatch.setattr(service, "download_update", lambda *a, **k: (None, "校验没过"))
+    ctl = _ctl(win, {"有新版本": True})
+    ctl.check_now()
+    assert _until(lambda: ps.footer_text(win._footer) == "新版本没下载成：校验没过")   # noqa: SLF001
+    assert _until(lambda: _button(win).text() == f"更新到 {NEW}" and _button(win).fraction() is None)
+
+
+def test_server_saying_latest_hides_the_button(win, monkeypatch, fake_state) -> None:
+    monkeypatch.setattr(service, "can_install", lambda: (True, ""))
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    ctl = _ctl(win, {"有新版本": False})
+    ctl.check_now()
+    assert _until(lambda: not _button(win).isHidden())
+    monkeypatch.setattr(service, "check", lambda **kw: (None, "连不上下载服务器。"))
+    ctl.check_now()
+    assert _until(lambda: ps.footer_text(win._footer) == "连不上下载服务器。")   # noqa: SLF001
+    assert not _button(win).isHidden(), "连不上不等于没有新版本：键照摆"
+    monkeypatch.setattr(service, "check", lambda **kw: (None, service.said_latest()))
+    ctl.check_now()
+    assert _until(lambda: _button(win).isHidden()), "服务器说已是最新：收起来"
+
+
+def test_source_run_shows_no_button(win, monkeypatch, fake_state) -> None:
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    monkeypatch.setattr(service, "can_install", lambda: (False, service.SAID_SOURCE_RUN))
+    ctl = _ctl(win)
+    ctl.check_now()
+    assert _until(lambda: ps.footer_text(win._footer) == f"有新版本 {NEW}。")   # noqa: SLF001
+    assert _button(win).isHidden(), "装不了就不摆（点了也装不了）"
+
+
+def test_the_prompt_waits_while_the_window_is_minimized(win, monkeypatch, fake_state) -> None:
+    """弹窗在 Windows 上随最小化的主窗口一起看不见：先不弹，窗口回来再弹（真走 ask 那条路）。"""
+    from ui.widgets import confirm_dialog
+
+    monkeypatch.setattr(service, "AUTO", True)
+    monkeypatch.setattr(service, "check", lambda **kw: (_info(), f"有新版本 {NEW}。"))
+    monkeypatch.setattr(service, "can_install", lambda: (True, ""))
+    seen: list = []
+    monkeypatch.setattr(confirm_dialog, "ask", lambda parent, title, body, **kw: seen.append(title) or False)
+    ctl = win._update_ctl                                      # noqa: SLF001
+    assert ctl._exec_dialogs is True                           # noqa: SLF001
+    win.showMinimized()
+    _settle()
+    if not win.isMinimized():
+        pytest.skip("这个平台插件不认最小化")
+    ctl._auto_check()                                          # noqa: SLF001
+    assert _until(lambda: len(fake_state["checked"]) == 1)
+    _settle()
+    QTest.qWait(500)
+    assert seen == [], "最小化着不弹"
+    assert not _button(win).isHidden()
+    win.showNormal()
+    assert _until(lambda: seen == ["有新版本"], ms=3000), "窗口回来再弹"
+    assert fake_state["snoozed"] == {NEW}
+
+
+def test_a_background_check_that_fails_goes_to_the_run_log(win, monkeypatch, fake_state, capsys) -> None:
+    monkeypatch.setattr(service, "AUTO", True)
+    monkeypatch.setattr(service, "check", lambda **kw: (None, "连不上下载服务器。"))
+    ctl = _ctl(win)
+    ctl._auto_check()                                          # noqa: SLF001
+    assert _until(lambda: len(fake_state["checked"]) == 1)
+    _settle()
+    assert "[update] 自动检查更新：连不上下载服务器。" in capsys.readouterr().err
+    assert ps.footer_text(win._footer) == "", "后台的不上屏"     # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 头像菜单「检查更新」

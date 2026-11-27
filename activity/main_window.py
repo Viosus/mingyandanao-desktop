@@ -31,7 +31,8 @@
 缩放边、系统菜单、贴靠、最小化动画全留着），这里只做四件事——
 - `__init__` 一开头装 `FramelessChrome`，内容列第一行是 `TitleBar`：左边是 `ContentHeader`
   （返回 / 页签 / 开窗 / 明言AI，原先在工作区卡片顶上那一行），后面至少 `_TITLE_DRAG_MIN` 宽一段拖窗的空白，
-  最右三颗自绘的窗口键；卡片里那一行没了。**标题栏不横跨侧栏**：侧栏照旧从窗口顶上盖到底（它的布局
+  最右三颗自绘的窗口键（2026-11-26 起它们左边多一颗有新版本才露出来的「更新到 X」，归 `UpdateController`）；
+  卡片里那一行没了。**标题栏不横跨侧栏**：侧栏照旧从窗口顶上盖到底（它的布局
   用例全靠这个），展开时盖住标题栏左边一截——同它盖住内容列左边一截是同一件事（已知取舍①）；
 - `nativeEvent` 交给窗框（`getattr` 先问一句：建窗过程中就有消息进来）；
 - 关闭键 = ×：真 Windows 上发 `SC_CLOSE`（与 Alt+F4 同一条路），离屏退回 `close()` 时
@@ -749,6 +750,8 @@ class MainWindow(QMainWindow):
 
         self._update_ctl = UpdateController(self)
         self._pending_update = None
+        # 标题栏右边、三颗窗口键左边那颗「更新到 X」（2026-11-26）：有新版本就一直摆着，没有就藏着
+        self._title_bar.add_right(self._update_ctl.button)
         # 必须在眼睛建好之后挂（见上面对话页那一段）
         self._chat.navigate_handler = self._eye_ctl.navigate_for_ai
         # 对话页的忙闲告诉眼睛：注入，不让对话页 `self.window()` 去找——它被小窗借走时 window() 是小窗
