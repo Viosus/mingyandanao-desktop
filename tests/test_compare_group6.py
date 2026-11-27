@@ -9,7 +9,7 @@
   现在摘句与逐句核都按**第一遍抄回的内容**（加工要求原句、说明段、附加计费、配置、抬头）——同抄图那条路的口径。
 - 包装与提货那一行模型三遍写了三个样（「木箱，直发。」「珍珠棉+木箱，送货。」「珍珠棉全密封箱，我司验货合格后装箱。」）：
   由程序定型——包装只认原件提到的那几样、提货只认核得上的几种说法；模型漏了这一行就按原件补。
-- 聊天里的地址行（「山东省烟台市福山区长江路244号」）一个关键词都没有、原先没摘给模型：像地址、像送货说法的行也摘。
+- 聊天里的地址行（「山东省烟台市某区某某路8号」）一个关键词都没有、原先没摘给模型：像地址、像送货说法的行也摘。
 - 委外单号被填进了合同号（扫描件没有原文，原先那道「原文里『委外单号』后面写的」够不着）：当时问模型一格「客户自己的单号」，
   合同号等于它就清掉。2026-10-23 起合同号整个不问模型（那一格程序填订单号），那一格与 `_drop_outsourcing_no` 一起删了。
 - 规则 8 里「原件写了结构胶就加 (结)」「说明写了透明 PVB 就加 (透明)」两条模型常漏，改由程序按原件补。
@@ -103,7 +103,7 @@ def test_packaging_only_names_what_the_original_mentions(source, want) -> None:
     ("珍珠棉+木箱，送至杭州。", "珍珠棉 木箱 送货新华强工厂", "珍珠棉+木箱包装。"),
     ("裸片，自提。", "出厂价，裸片自提。", "裸片，自提。"),
     ("铁架+裸片，自提。", "铁架、裸片 含税含运费", "铁架+裸片。"),
-    ("裸片，送至山东省烟台市福山区长江路244号。", "聊天：山东省烟台市福山区长江路244号 Location", "裸片，送至山东省烟台市福山区长江路244号。"),
+    ("裸片，送至山东省烟台市某区某某路8号。", "聊天：山东省烟台市某区某某路8号 Location", "裸片，送至山东省烟台市某区某某路8号。"),
     ("木箱包装，工厂装柜。", "木箱 工厂装柜", "木箱包装，工厂装柜。"),
     ("裸片，送货。", "送货上门", "裸片，送货。"),
 ])
@@ -125,11 +125,11 @@ def test_vet_lines_shapes_the_packaging_line_and_adds_it_when_missing() -> None:
 
 
 def test_the_excerpt_also_takes_address_lines() -> None:
-    source = "特玻 苏晓\n4万定金 打款发货\n山东省烟台市福山区长江路244号\nLocation\n收货人电话 姜13465229808\n随便一行"
+    source = "特玻 王五\n4万定金 打款发货\n山东省烟台市某区某某路8号\nLocation\n收货人电话 姜13400001234\n随便一行"
     got = wording_pass._excerpt(source, wording_pass._REQ_WORDS, wording_pass.DEFAULTS, wording_pass._ADDRESS_RE)
-    assert "山东省烟台市福山区长江路244号" in got and "收货人电话" in got and "随便一行" not in got
+    assert "山东省烟台市某区某某路8号" in got and "收货人电话" in got and "随便一行" not in got
     plain = wording_pass._excerpt(source, wording_pass._REQ_WORDS, wording_pass.DEFAULTS)
-    assert "山东省烟台市福山区长江路244号" not in plain, "不带地址那一道时照旧只按关键词"
+    assert "山东省烟台市某区某某路8号" not in plain, "不带地址那一道时照旧只按关键词"
 
 
 # ---------------------------------------------------------------- 扫描件：按第一遍抄回的核
@@ -294,9 +294,9 @@ def test_the_delivery_place_the_first_pass_copied_fills_the_line_when_the_model_
     assert new == "珍珠棉+木箱包装，送至三水。", "送到哪儿以第一遍交回的为准（它看的是整份原件、按「聊天里最后说的为准」挑的）"
     new, _ = wording_pass.pack_line(["珍珠棉+木箱，与前面订单一起送至新华强工厂。"], src, place="送三水")
     assert new == "珍珠棉+木箱包装，与前面订单一起送至三水。", "「与前面订单一起」留着、地点换成第一遍交回的"
-    chat = "开票信息 烟台国晶玻璃有限公司 山东省烟台市福山区杏园路2号 聊天：山东省烟台市福山区长江路244号 含税含运费"
-    new, _ = wording_pass.pack_line(["裸片，送至山东省烟台市福山区杏园路2号。"], chat, place="山东省烟台市福山区长江路244号")
-    assert new == "裸片，送至山东省烟台市福山区长江路244号。", "组5 第三次真跑：开票资料上的注册地址不是送货地点"
+    chat = "开票信息 烟台国晶玻璃有限公司 山东省烟台市某区某园路2号 聊天：山东省烟台市某区某某路8号 含税含运费"
+    new, _ = wording_pass.pack_line(["裸片，送至山东省烟台市某区某园路2号。"], chat, place="山东省烟台市某区某某路8号")
+    assert new == "裸片，送至山东省烟台市某区某某路8号。", "组5 第三次真跑：开票资料上的注册地址不是送货地点"
     new, _ = wording_pass.pack_line(["裸片，自提。"], "出厂价，裸片自提。送三水", place="送三水")
     assert new == "裸片，自提。", "模型写的自提核得上就照旧"
     new, _ = wording_pass.pack_line(["木箱。"], src, place="河北省沧州市青县开发区")
@@ -316,11 +316,11 @@ def test_numbers_inside_a_decimal_are_not_counted_as_missing() -> None:
 
 def test_address_lines_are_excerpted_before_the_cap_is_hit() -> None:
     noisy = "\n".join(f"MQ4-{i:02d} 1.396 1.66 1 黑色铝条 2.317 钢化" for i in range(80))
-    source = noisy + "\n4万定金\n山东省烟台市福山区长江路244号\nLocation"
+    source = noisy + "\n4万定金\n山东省烟台市某区某某路8号\nLocation"
     got = wording_pass._excerpt(source, wording_pass._REQ_WORDS, {"source_lines": 60, "source_chars": 4000},
                                 wording_pass._ADDRESS_RE)
-    assert "山东省烟台市福山区长江路244号" in got
-    assert got.splitlines()[0] == "山东省烟台市福山区长江路244号", "地址那几行排在前面"
+    assert "山东省烟台市某区某某路8号" in got
+    assert got.splitlines()[0] == "山东省烟台市某区某某路8号", "地址那几行排在前面"
     assert len(got.splitlines()) <= 60
 
 

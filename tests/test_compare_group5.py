@@ -457,15 +457,15 @@ def test_pickup_words_the_original_never_said_are_dropped(monkeypatch) -> None:
     """底单写「含运费到货价格」，模型写成「裸片，自提。」——「自提」原件里没有依据，那一截拿掉；送至的地点也要在原件里。"""
     from bll.formats import ai_form, wording_pass
 
-    asks = _Asks({"requirements": ["裸片，自提。", "珍珠棉+木箱，送至杭州。", "铁架，送至烟台市福山区长江路244号。"]})
+    asks = _Asks({"requirements": ["裸片，自提。", "珍珠棉+木箱，送至杭州。", "铁架，送至烟台市某区某某路8号。"]})
     monkeypatch.setattr(ai_form, "_ask", asks)
-    obj = {"items": [], "requirements": "含税含运费到货价格\n送至烟台市福山区长江路244号"}
-    res = wording_pass.run(obj, source_text="以上报价为含税含运费到货价格。送至烟台市福山区长江路244号。",
+    obj = {"items": [], "requirements": "含税含运费到货价格\n送至烟台市某区某某路8号"}
+    res = wording_pass.run(obj, source_text="以上报价为含税含运费到货价格。送至烟台市某区某某路8号。",
                            rule_pages=[_page("c", "加工要求规则按此顺序")], facts=None, program_rules=[],
                            layout_key="contract", cfg={})
     # 2026-10-19 晚（组6）起包装那几行由程序合成一行：包装只认原件提到的（这里一样没提 → 裸片），
     # 提货取第一条核得上的说法（「自提」「送至杭州」原件里都没有，烟台那个地址有）
-    assert obj["requirements"].splitlines() == ["裸片，送至烟台市福山区长江路244号。"]
+    assert obj["requirements"].splitlines() == ["裸片，送至烟台市某区某某路8号。"]
     assert any("合成" in d and "自提" in d and "杭州" in d for d in res.dropped)
     kept = _Asks({"requirements": ["裸片，自提。"]})
     monkeypatch.setattr(ai_form, "_ask", kept)

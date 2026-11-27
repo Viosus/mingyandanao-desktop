@@ -2224,7 +2224,7 @@ for _spec in (
                  "human_file_id": {"type": "integer", "description": "员工开的那份"},
                  "layout": {"type": "string", "description": "员工那份是哪种单据：contract / contract_flat / order / "
                                                              "statement / statement_plain / detail，缺省 contract"},
-                 "title": {"type": "string", "description": "叫什么（客户 + 项目，例如「沐鑫 9.16」）"},
+                 "title": {"type": "string", "description": "叫什么（客户 + 项目，例如「某某 9.16」）"},
                  "note": {"type": "string", "description": "这一单有什么特别的（可空）"},
                  "notes": {"type": "string", "description": "转这一单时要和原件一起交进去的临时信息"
                                                             "（员工开单时手边那几句人写的话；回归时照它转，可空）"}},

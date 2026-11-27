@@ -74,8 +74,8 @@ TOKEN = "a" * 48
 
 GUANLU = {
     "id": 1, "name": " 山东冠鲁 ", "short_name": "冠鲁", "company_type": "门窗厂",
-    "tax_no": "91370104MAC3HJKW5N",
-    "bank_info": {"bank": "潍坊农商银行", "account": "2390030334205000024051"},
+    "tax_no": "91370104MA0000000N",
+    "bank_info": {"bank": "潍坊农商银行", "account": "2390030000000000000001"},
     "address": "山东省潍坊市", "credit_note": "ERP编号 01862，月结 30 天",
     "owner_username": "sales01", "updated_at": "2026-09-23 10:40:00",
     "contacts": [{"id": 11, "name": "王总", "role": "总经理", "is_primary": True, "phone": "13800138000"},
@@ -245,8 +245,8 @@ def test_map_fields_maps_only_columns_the_local_table_has(conn) -> None:
     have = {r["name"] for r in conn.execute("PRAGMA table_info(customers)")}
     assert set(fields) <= have
     assert fields["name"] == "山东冠鲁"
-    assert fields["short_name"] == "冠鲁" and fields["tax_no"] == "91370104MAC3HJKW5N"
-    assert fields["bank"] == "潍坊农商银行" and fields["bank_account"] == "2390030334205000024051"
+    assert fields["short_name"] == "冠鲁" and fields["tax_no"] == "91370104MA0000000N"
+    assert fields["bank"] == "潍坊农商银行" and fields["bank_account"] == "2390030000000000000001"
     assert fields["address"] == "山东省潍坊市"
     assert fields["contact"] == "王总" and fields["mobile"] == "13800138000"   # 主联系人
     assert fields["customer_no"] == "01862" and fields["salesman"] == "sales01"
@@ -352,7 +352,7 @@ def test_server_only_customers_are_created_locally_with_provenance(conn) -> None
     assert row["source"] == SOURCE and row["contact"] == "王总" and row["customer_no"] == "01862"
     prof = _profile(row)
     assert prof["brain_id"] == 1 and prof["brain_updated_at"] == "2026-09-23 10:40:00"
-    assert prof["sync_origin"] == "brain" and prof["sync_base"]["tax_no"] == "91370104MAC3HJKW5N"
+    assert prof["sync_origin"] == "brain" and prof["sync_base"]["tax_no"] == "91370104MA0000000N"
     assert prof["brain_synced_at"] and row["updated_at"] == prof["brain_synced_at"]
     assert store.SOURCE_ZH[SOURCE] == "明言大脑"
     assert r.message.startswith("电脑端新建 2 家")
@@ -528,7 +528,7 @@ def test_picking_the_computers_contact_adds_a_person_instead_of_renaming_one(con
 
 
 def test_phones_and_tax_numbers_compare_by_meaning(conn) -> None:
-    _raw_row(conn, "山东冠鲁", contact="王总", mobile="138 0013 8000", tax_no="91370104mac3hjkw5n")
+    _raw_row(conn, "山东冠鲁", contact="王总", mobile="138 0013 8000", tax_no="91370104ma0000000n")
     plan = build_plan(read_snapshot(conn, _client(FakeBrain([GUANLU]))))
     assert plan.conflicts() == []
     assert not [c for c in plan.changes() if c.col in ("mobile", "tax_no")]
@@ -599,7 +599,7 @@ def test_a_stored_name_with_odd_spacing_is_matched_not_duplicated(conn) -> None:
     _plan, r = _sync(conn, _client(FakeBrain([dict(GUANLU, name="山东　冠鲁")])))
     assert _count(conn) == 1 and r.local_created == 0
     row = dict(conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone())
-    assert row["tax_no"] == "91370104MAC3HJKW5N"
+    assert row["tax_no"] == "91370104MA0000000N"
 
 
 def test_case_only_differences_do_not_make_a_second_row(conn) -> None:
@@ -686,7 +686,7 @@ def test_a_locally_edited_brain_row_stops_following_and_lists_the_clash(conn, mo
     assert set(cf) == {"address", "tax_no"}
     assert _changed_side(cf["address"]) == "local" and _changed_side(cf["tax_no"]) == "server"
     row = _row(conn, "山东冠鲁")
-    assert row["address"] == "山东省潍坊市高新区" and row["tax_no"] == "91370104MAC3HJKW5N"
+    assert row["address"] == "山东省潍坊市高新区" and row["tax_no"] == "91370104MA0000000N"
     assert row["updated_at"] == edited["updated_at"]               # 人改的时刻不被同步刷掉
     assert fake.rows[1]["address"] == "山东省潍坊市"                 # 也没推到手机端
 
@@ -749,7 +749,7 @@ def test_near_duplicate_names_are_asked_not_merged_and_held_back(conn) -> None:
 @pytest.mark.parametrize(("local", "server", "why"), [
     (dict(name="潍坊市冠鲁门窗"), dict(name="冠鲁门窗有限公司"), "去掉地名和公司字样后同名"),
     (dict(name="潍坊冠鲁门窗"), dict(name="冠鲁门窗有限公司"), "一个名字包含另一个"),
-    (dict(name="甲玻璃", tax_no="91370104MAC3HJKW5N"), dict(name="乙门窗", tax_no="91370104MAC3HJKW5N"), "税号相同"),
+    (dict(name="甲玻璃", tax_no="91370104MA0000000N"), dict(name="乙门窗", tax_no="91370104MA0000000N"), "税号相同"),
     (dict(name="甲玻璃", mobile="13800138000"),
      dict(name="乙门窗", contacts=[{"id": 5, "name": "王总", "phone": "+86 138-0013-8000"}]), "电话相同"),
     (dict(name="天津南玻节能玻璃科技"), dict(name="天津南玻节能坡璃科技"), "名字很像"),
@@ -825,7 +825,7 @@ def test_an_unticked_fill_is_not_written(conn) -> None:
     bank = next(c for c in plan.changes() if c.col == "bank")
     apply_plan(conn, _client(fake), plan, Choices(ticks={bank.key: False}))
     row = _row(conn, "山东冠鲁")
-    assert row["bank"] == "" and row["tax_no"] == "91370104MAC3HJKW5N"
+    assert row["bank"] == "" and row["tax_no"] == "91370104MA0000000N"
 
 
 def test_a_server_outage_stops_the_phone_side_but_the_computer_side_goes_on(conn) -> None:
@@ -1264,7 +1264,7 @@ def test_review2_same_decisions_resolve_in_the_order_they_were_made(conn) -> Non
     """第二轮 N6：两行都认了是手机端同一家：先认的那一行对上，后认的那一行是重复的一份（与清单上那一格写的
     「已对上……」一致）；原先按编号排，结果反了。"""
     l1 = _raw_row(conn, "山东冠鲁百川幕墙有限公司")
-    l2 = _raw_row(conn, "冠鲁百川幕墙", tax_no="91370104MAC3HJKW5N")
+    l2 = _raw_row(conn, "冠鲁百川幕墙", tax_no="91370104MA0000000N")
     snap = read_snapshot(conn, _client(FakeBrain([dict(GUANLU, name="冠鲁百川")])))
     plan = build_plan(snap, same=[(l2, 1), (l1, 1)])
     assert [(p.lid, p.sid) for p in plan.pairs] == [(l2, 1)] and plan.new_same_as == {l1: 1}
@@ -1312,8 +1312,8 @@ def test_review2_never_says_both_sides_match_while_something_was_left(conn) -> N
 def test_bookkeeping_only_rows_fall_back_to_a_fresh_read_when_the_row_changed(conn) -> None:
     """只补记来历的那几行按读清单时那一份「有条件地改」（一次往返）；这期间有人动过这一行（比如再导了一次
     ERP 客户资料表），改不到就重读再写，人家写进去的东西一个不丢。"""
-    lid = _raw_row(conn, "山东冠鲁", contact="王总", mobile="13800138000", tax_no="91370104MAC3HJKW5N",
-                   short_name="冠鲁", bank="潍坊农商银行", bank_account="2390030334205000024051",
+    lid = _raw_row(conn, "山东冠鲁", contact="王总", mobile="13800138000", tax_no="91370104MA0000000N",
+                   short_name="冠鲁", bank="潍坊农商银行", bank_account="2390030000000000000001",
                    address="山东省潍坊市", customer_no="01862", salesman="sales01")
     fake = FakeBrain([GUANLU])
     plan = build_plan(read_snapshot(conn, _client(fake)))

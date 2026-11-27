@@ -357,7 +357,9 @@ def test_the_shipped_file_list_is_not_silently_short() -> None:
 #: 内容的边界，不能影响到别的公司使用」）。**这只是回归护栏**：名单只收查到过的名字，拦的是它们
 #: 再被写回随包文件；名单外的新客户它拦不住，往随包文件里加字时仍要问一句「这是不是只对一家厂成立」。
 _ONE_FACTORY_WORDS = ("锦绣", "jxqc", "冠鲁", "金昌达", "沐鑫", "格拉斯", "米兰之窗", "保建", "海兴",
-                      "江河", "沧州", "青县", "武清")
+                      "江河", "沧州", "青县", "武清",
+                      # 2026-11-27 正式版清查：formats.example.yaml 的注释里查到的（比对组的客户、聊天发言人）
+                      "miumiu", "代丽", "肖文", "新华强")
 #: 手机号，与「四位一组」写法的银行账号
 _PRIVATE_NUMBER_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)|\d{4} \d{4} \d{4}")
 
@@ -415,6 +417,38 @@ def test_shipped_text_and_code_strings_name_no_staff_or_accounts() -> None:
                     offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {hit}")
     assert not offenders, "这些随包的文本 / 编译进包的字符串里写着员工姓名或登录账号：" + chr(10) + "  " + (
         chr(10) + "  ").join(offenders)
+
+
+def test_compiled_strings_name_no_particular_customer() -> None:
+    """编译进程序的字符串常量（**不算文档串**：打包时 `tools/strip_docstrings.py` 剥掉了；注释从不编译）不写某一家客户的名字。
+
+    2026-11-27 正式版清查查到两处：明言AI 一个工具的说明里拿「沐鑫 9.16」举例、填表提示词里拿「送货新华强工厂」举例
+    ——这两句发给模型，也原样编进下载页上谁都下得到的安装包。例子一律写「某某」。
+    """
+    import ast
+
+    offenders = []
+    sources = [ROOT / "main.py"] + [p for base in ("bll", "activity", "ui", "schemas")
+                                    for p in sorted((ROOT / base).rglob("*.py"))]
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body \
+                    and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                docs.add(id(body[0].value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+                hit = next((w for w in _CUSTOMER_WORDS if w in node.value), "")
+                if hit:
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {hit}")
+    assert not offenders, "这些编译进包的字符串里写着某一家客户的名字：" + chr(10) + "  " + (
+        chr(10) + "  ").join(offenders)
+
+
+#: 上面那条用例查的：只收客户的名字（本厂的厂名、地名另有用处——本厂资料、地名表）
+_CUSTOMER_WORDS = ("冠鲁", "金昌达", "沐鑫", "格拉斯", "米兰之窗", "保建", "海兴", "武清", "miumiu", "代丽", "肖文", "新华强")
 
 
 #: 单据模板上一串十位以上的数字，只可能是某一家的账号、行号、电话——模板里一个都不该有

@@ -31,8 +31,8 @@ def _row(no, name, **kw):
     base = {h: None for h in HEADERS}
     base.update({"状态": "已复核", "客户编号": no, "客户名称": name, "客户简称": kw.pop("简称", name),
                  "客户分类": "幕墙公司", "省": "山东省", "市": "烟台市", "联系人": "赵", "联系电话": "1",
-                 "手机": "13011251534", "税号": "91370104MAC3HJKW5N", "开户行": "潍坊农商银行",
-                 "银行账号": "2390030334205000024051", "销售员": "苏晓"})
+                 "手机": "13000001234", "税号": "91370104MA0000000N", "开户行": "潍坊农商银行",
+                 "银行账号": "2390030000000000000001", "销售员": "王五"})
     base.update(kw)
     return [base[h] for h in HEADERS]
 
@@ -71,12 +71,12 @@ def test_import_workbook_upserts_and_keeps_local_edits(tmp_path):
     rows = {r["name"]: dict(r) for r in conn.execute("SELECT * FROM customers")}
     new = rows["山东依旺建筑工程有限公司"]
     assert new["customer_no"] == "01862" and new["short_name"] == "依旺" and new["aliases_json"] == '["依旺"]'
-    assert new["category"] == "幕墙公司" and new["mobile"] == "13011251534" and new["phone"] == ""  # 「1」是占位
+    assert new["category"] == "幕墙公司" and new["mobile"] == "13000001234" and new["phone"] == ""  # 「1」是占位
     assert new["bank"] == "潍坊农商银行" and new["source"] == "lkd_xlsx"
     assert json.loads(new["profile_json"])["客户名称"] == "山东依旺建筑工程有限公司"
     old = rows["北京马利君"]
     assert old["customer_no"] == "01861" and old["note"] == "老客户"       # 人改过的不覆盖
-    assert old["phone"] == "010-88888888" and old["mobile"] == "13011251534"  # 空的才补
+    assert old["phone"] == "010-88888888" and old["mobile"] == "13000001234"  # 空的才补
 
     again = customers_xlsx.import_customer_workbook(conn, path)
     assert again["created"] == 0 and again["linked"] == 0

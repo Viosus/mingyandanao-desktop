@@ -55,8 +55,8 @@ def _data_values(**over):
     values = {"customer": "鹏升建设集团有限公司", "site_address": "北京市大兴区旧宫地区旧忠路15号",
               "project_name": "哈弗旧忠路4S店", "delivery_mode": "乙方送货",
               "delivery_address": "北京环达汽车装配有限公司北京市大兴区旧宫地区旧忠路15号",
-              "receiver": "李总 13910301219", "lead_days": "15天", "deposit_days": "3", "payment_terms": "发货前付清全款",
-              "acceptor": "李总：13910301219", "customer_address": "北京市丰台区西四环南路46号",
+              "receiver": "李总 13900001234", "lead_days": "15天", "deposit_days": "3", "payment_terms": "发货前付清全款",
+              "acceptor": "李总：13900001234", "customer_address": "北京市某区某某路1号",
               "requirements": req, "price_terms": "一口价"}
     values.update(over)
     return data, values
@@ -225,16 +225,16 @@ def test_render_matches_the_employee_contract(tmp_path, jx_big) -> None:
     assert "1、本合同产品单价为含税含运费一口价。" in text
     assert "(选择以下其中一种" not in text and "甲方自提，乙方负责装货" not in text
     assert ("√方式2乙方负责送货至甲方指定北京环达汽车装配有限公司北京市大兴区旧宫地区旧忠路15号工地，"
-            "接货人/联系电话：李总 13910301219。运输费用及破损乙方承担") in text
+            "接货人/联系电话：李总 13900001234。运输费用及破损乙方承担") in text
     assert "生产工期约为  15 天" in text
     assert "签定后  3 天内支付 9万元作为定金" in text
     assert "付款方式：  发货前付清全款   ，" in text
     assert "提出签字的书面订单" in text, "订单签字人没写：「由（ ）或（ ）」那半句删掉（员工那份就是这样）"
-    assert "由甲方指定人员李总：13910301219在产品被运到" in text
+    assert "由甲方指定人员李总：13900001234在产品被运到" in text
     assert "可以向沧州市青县人民法院提起诉讼" in text
     assert "合同编号：JX261030001" in text
     assert "20 26年10月30日".replace(" ", "") in text.replace(" ", "")
-    assert "日期：2026年10月30日" in text and "地址：北京市丰台区西四环南路46号" in text
+    assert "日期：2026年10月30日" in text and "地址：北京市某区某某路1号" in text
     assert "开户银行：中国银行青县支行" in text and "100640161460" in text
     assert "定作方：鹏升建设集团有限公司" in text and "位于[北京市大兴区旧宫地区旧忠路15号]的哈弗旧忠路4S店项目" in text
     assert "提货方式" not in "".join(missing) and "单价说明" not in "".join(missing)
