@@ -25,6 +25,15 @@
 - 请求：`GET /api/auth/access/roles`、`POST /api/auth/access/roles`、`PUT /api/auth/access/roles/{id}`、
   `DELETE /api/auth/access/roles/{id}`；给人改岗位走 `POST /api/auth/access` 的 `role`（岗位 id，null = 没岗位）。
   改了岗位的功能，岗位上的每个人下次换令牌才生效（同能力 / 限制）。
+
+等级、重置密码（2026-11-26，用户：「每个公司的管理员可以用权限分发新账号，并且重置密码为一个固定格式。但是注意，
+管理员没法分发管理员账号，管理员没法观测到用户自己改的密码」；拍板统一 123456、等级能在普通 / 高级之间改）
+---------------------------------------------------------------------------------------------------------
+- 人员那一段「等级」那一格是下拉（普通 / 高级，`MEMBERSHIP_CHOICES`，同新建账号那两档）；改等级同改别的格——「保存」只发改过的
+  （`POST /api/auth/access` 的 `membership`）。管理员那几行照旧只摆名字、不给改；账号服务那一侧也拒「改成管理员」。
+- 「重置密码…」：把选中那个人的密码重置成统一的初始密码（`POST /api/auth/access/reset-password`，账号服务
+  `server/passwords.py`）；他所有会话下线。管理员那几行（含自己）不给重置（自己的密码在设置页改，`bll/auth/password.py`）。
+  结果那一句写着初始密码（数据：大家都知道的那一个）；本人改过的密码哪一处都看不到。
 """
 
 from __future__ import annotations
@@ -42,6 +51,7 @@ from bll.store import folder_people
 _MEMBERS_PATH = "/api/auth/access/members"
 _ASSIGN_PATH = "/api/auth/access"
 _ROLES_PATH = "/api/auth/access/roles"
+_RESET_PATH = "/api/auth/access/reset-password"
 #: 「这一格没给」——发请求时不带这一格（服务器原样不动），区别于给 None（范围 = 全部）
 UNCHANGED = object()
 
@@ -86,6 +96,16 @@ SCOPE_TITLE = "{name}能看到的文件夹"
 ASSIGN_TITLE = "相关的人"
 NOT_ADMIN = "这个账号不是本厂管理员。"
 ADMIN_ALL_SCOPE = "管理员恒看全部文件夹。"
+#: 「等级」那一格能改成的两档（管理员账号由明之言发，2026-11-26；同新建账号那两档）
+MEMBERSHIP_CHOICES = (("basic", "普通"), ("pro", "高级"))
+#: 「重置密码」（2026-11-26）：键名、问的那一句（问题 + 对象名，铁律 12）、结果、管理员那几行、老账号服务
+RESET_BTN = "重置密码"
+RESET_ASK = "把{name}的密码重置成初始密码？"
+RESETTING = "正在重置密码…"
+RESET_SAID = "已把{name}的密码重置成 {password}。"
+RESET_ADMIN = "管理员的密码不能在这里重置。"
+RESET_NOT_SUPPORTED = "账号服务还没有重置密码这一项。"
+NO_PERSON_SELECTED = "没有选中人。"
 
 
 def is_admin() -> bool:
@@ -119,6 +139,7 @@ class Member:
     scope: tuple | None               # None = 全部；否则存着的那几个人（不含自己）
     role: tuple | None = None         # (岗位 id, 岗位名)；None = 没岗位（不限）
     features: tuple | None = None     # 这个岗位能用的功能键（账号服务交回的，只做显示）；None = 不限
+    membership: str = ""              # 等级的码（basic / pro / admin，2026-11-26 起能在 basic / pro 之间改）
 
     @property
     def key(self) -> str:
@@ -132,7 +153,12 @@ class Member:
         """整份发出去的样子（比对改没改用）。"""
         return {"caps": sorted(self.caps), "limits": sorted(self.limits),
                 "scope": None if self.scope is None else list(self.scope),
-                "role": self.role_id}
+                "role": self.role_id, "membership": self.membership}
+
+    @property
+    def display(self) -> str:
+        """摆出来的名字：姓名（账号），没有姓名摆账号。"""
+        return f"{self.name}（{self.username}）" if self.name else self.username
 
 
 @dataclass
@@ -184,6 +210,7 @@ def _member_of(m: dict) -> Member:
         scope=None if m.get("scope") is None else tuple(folder_people.clean_keys(m.get("scope") or [])),
         role=_member_role(m.get("role")),
         features=None if m.get("features") is None else tuple(str(x) for x in (m.get("features") or [])),
+        membership=str(m.get("membership") or ""),
     )
 
 
@@ -320,10 +347,10 @@ def _clean_features(features) -> list[str]:
 
 
 def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED, role=UNCHANGED,
-           transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+           membership=UNCHANGED, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
            base_url: str | None = None) -> tuple[bool, str]:
     """给一个人改其中几格（没给的那一格服务器原样不动）。返回 (成了没有, 没成时那一句)。
-    `role` = 岗位 id，None = 没岗位。"""
+    `role` = 岗位 id，None = 没岗位；`membership` = basic / pro（别的值不发，账号服务也拒）。"""
     body: dict = {"username": username}
     if caps is not UNCHANGED:
         body["caps"] = [c for c in CAPS if c in set(caps or ())]
@@ -333,6 +360,10 @@ def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED, 
         body["scope"] = None if scope is None else folder_people.clean_keys(scope)
     if role is not UNCHANGED:
         body["role"] = None if role is None else int(role)
+    if membership is not UNCHANGED:
+        if membership not in dict(MEMBERSHIP_CHOICES):
+            return False, f"{username}：等级只能是普通或高级。"
+        body["membership"] = str(membership)
     if len(body) == 1:
         return True, ""
     base, session, why = caps_admin._session(base_url)
@@ -360,6 +391,43 @@ def changes(before: list[Member], after: list[Member]) -> list[tuple[str, dict]]
         if diff:
             out.append((m.username, diff))
     return out
+
+
+def reset_password(m: Member, *, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+                   base_url: str | None = None) -> tuple[bool, str]:
+    """把这个人的密码重置成统一的初始密码。返回 (成了没有, 那一句)。管理员那几行不发请求。"""
+    if m.fixed:
+        return False, RESET_ADMIN
+    base, session, why = caps_admin._session(base_url)
+    if why:
+        return False, why
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout_s, transport=transport) as client:
+            resp = client.post(base + _RESET_PATH, headers={"X-Token": session}, json={"username": m.username})
+    except httpx.HTTPError:
+        return False, "连不上账号服务。"
+    if resp.status_code in (404, 405) and caps_admin._detail(resp) in ("", "Not Found", "Method Not Allowed"):
+        return False, RESET_NOT_SUPPORTED          # 还没升级的账号服务：FastAPI 自己的 404 / 405
+    if resp.status_code != 200:
+        return False, f"{m.display}：{caps_admin._failed(resp)}"
+    try:
+        pw = str((resp.json() or {}).get("password") or "")
+    except (ValueError, AttributeError):
+        pw = ""
+    return True, RESET_SAID.format(name=m.display, password=pw or "未提供")
+
+
+def membership_text(m: Member) -> str:
+    """「等级」那一格的字：码对得上就照两档的名字写，不然照账号服务给的叫法。"""
+    return dict(MEMBERSHIP_CHOICES).get(m.membership, m.membership_label)
+
+
+def set_membership(m: Member, code: str) -> None:
+    """改一个人的等级（只改手上这一份，存的时候再发）。管理员那几行、认不得的码不改。"""
+    if m.fixed or code not in dict(MEMBERSHIP_CHOICES):
+        return
+    m.membership = code
+    m.membership_label = dict(MEMBERSHIP_CHOICES)[code]
 
 
 def save_many(changed, **kw) -> str:

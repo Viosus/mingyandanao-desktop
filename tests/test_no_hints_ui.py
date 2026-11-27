@@ -467,6 +467,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/model_limits.py",
     # 2026-11-08 agent 层：程序拼的待办提议那一句进待办与底栏
     "bll/agent/proposals.py",
+    # 2026-11-26 改密码、重置密码、改等级：设置页「修改密码」那一扇与权限管理页人员那一段的结果句
+    "bll/auth/password.py", "bll/auth/access_admin.py",
     # 2026-11-22 外协单：没有逐片结论 / 没有判外协那一句、缺哪几格进合同预览那一格数据
     "bll/inbox/outsource_doc.py", "bll/exports_outsource_xls.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条

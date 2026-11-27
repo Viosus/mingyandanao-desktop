@@ -1221,6 +1221,17 @@ def main() -> int:
         # 「人员」那一段「新建账号…」那一扇（2026-11-02，QDialog：账号 / 姓名 / 等级 / 岗位 / 密码）：页面上真弹的就是它建的
         # 那一扇。只 exec 不点「建账号」——关掉 = 一次请求都不发
         cases.append(("权限管理 新建账号", lambda: access._register_dialog().exec()))      # noqa: SLF001
+    if access is not None and hasattr(access, "_reset_confirm"):
+        # 「人员」那一段「重置密码…」之前那一问（2026-11-26，ConfirmDialog）：拿一个假的人建那一扇，关掉 = 一次请求都不发
+        from bll.auth.access_admin import Member as _Member
+
+        cases.append(("权限管理 重置密码（确认框）",
+                      lambda: access._reset_confirm(_Member(username="demo", name="示例", membership_label="普通",
+                                                            fixed=False, caps=(), limits=(), scope=None)).exec()))  # noqa: SLF001
+    settings = pages.get("settings")
+    if settings is not None and hasattr(settings, "_password_dialog"):
+        # 设置页「修改密码…」那一扇（2026-11-26，QDialog：原密码 / 新密码 / 再输一次）。只 exec 不点「改密码」——关掉 = 一次请求都不发
+        cases.append(("设置页 修改密码", lambda: settings._password_dialog().exec()))      # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

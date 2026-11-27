@@ -7,11 +7,16 @@
   是另一家就把账号服务的会话令牌交给那一家的进程（`/api/internal/adopt`，只认本机直连）、由它验签建会话；
   能进几家网页版的号先交回 `choose` 让人挑一家；之后的请求 nginx 按 cookie `brain_company` 送到那一家；
 - 外观偏好按人存（`<data_root>/web/users/<人>/prefs.json`），主题两种、字号四档、字体（2026-11-05）同电脑版设置页。
+- 改密码与初始密码（2026-11-26，`bll/auth/password.py`，电脑版设置页同一份字）：账号服务登录 / profile 响应顶层
+  `password_initial: true`（只在是的时候才有）记在会话行上；「账号与权限」那几行多一行「密码」，`/api/me` 交
+  `password_initial` 与那一句（浏览器登录那一下在底栏说一次）；`POST /api/account/password` 改自己的密码，
+  改成了清掉会话行上那一位（`bll` 里那一句清凭证对网页版是空操作）。
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
@@ -19,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from bll import context
 from web.server import glassauth, peers
+from web.server.db import bad_request
 from web.server import prefs as prefs_file
 from web.server.deps import WebUser, current_user, no_user
 from web.server.ratelimit import TOO_MANY
@@ -44,6 +50,12 @@ class LoginBody(BaseModel):
 
 class AdoptBody(BaseModel):
     session_token: str = ""
+
+
+class PasswordBody(BaseModel):
+    old_password: str = ""
+    new_password: str = ""
+    again: str = ""
 
 
 #: 只有一个网址之后（2026-11-08）登录那一下的几种没成
@@ -77,11 +89,24 @@ def account_rows(ident) -> list[list[str]]:
         rows.append(["登录账号", ident.username])
     rows.append(["单价与金额", "可查看" if service.can_see_price() else "不可查看（需专业及以上权限）"])
     rows.append(["维护权限", "、".join(caps.CAP_LABELS[c] for c in caps.granted(ident)) or "只能提议"])
+    # 现在的密码是统一的初始密码（2026-11-26，同电脑版 `_account_rows`）：只在是的时候摆
+    from bll.auth import password
+
+    if service.password_initial():
+        rows.append([password.INITIAL_ROW, password.INITIAL_SAID])
     held = limits.held(ident)
     if held:
         rows.append(["限制", "、".join(limits.LIMIT_LABELS.get(k, k) for k in held)])
     rows.append(["所属公司", ident.server_id])
     return rows
+
+
+def password_texts() -> dict:
+    """「修改密码」那一扇上的字与那一句（2026-11-26，电脑版 ui/widgets/change_password_dialog.py 同一份 `bll/auth/password` 常量）。"""
+    from bll.auth import password
+
+    return {"title": password.TITLE, "submit": password.SUBMIT, "busy": password.CHANGING,
+            "fields": [{"key": k, "label": zh} for k, zh in password.FIELDS], "initial_said": password.INITIAL_SAID}
 
 
 def me_payload(user: WebUser) -> dict:
@@ -92,6 +117,9 @@ def me_payload(user: WebUser) -> dict:
     ident = user.ctx.identity
     return {
         "rows": account_rows(ident),
+        # 现在的密码是统一的初始密码（2026-11-26）：浏览器登录那一下照它在底栏说一次；「修改密码」那一扇的字
+        "password_initial": service.password_initial(),
+        "password": password_texts(),
         "username": ident.username,
         "name": service.shown_name(ident) or ident.username,
         "membership": ident.membership,
@@ -138,9 +166,10 @@ def _open_session(state, grant) -> tuple[str, WebUser]:
     """在本家建会话（同步，在线程池里跑），交回 (浏览器拿的随机串, 这个人)。"""
     sid, row = state.sessions.create(username=grant.identity.username, server_id=state.company,
                                      gls1=grant.gls1, session_token=grant.session_token,
-                                     display_name=grant.display_name)
+                                     display_name=grant.display_name, password_initial=grant.password_initial)
     ctx = context.RequestContext(identity=grant.identity, session_token=grant.session_token, gls1=grant.gls1,
-                                 display_name=grant.display_name, actor=f"{grant.identity.username}@网页")
+                                 display_name=grant.display_name, actor=f"{grant.identity.username}@网页",
+                                 password_initial=grant.password_initial)
     return sid, WebUser(ctx=ctx, csrf=row.csrf, sid_hash=row.sid_hash)
 
 
@@ -285,13 +314,35 @@ def refresh(request: Request, user: WebUser = Depends(current_user)) -> dict:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     state.sessions.update_token(user.sid_hash, gls1=grant.gls1,
-                                display_name=grant.display_name or user.ctx.display_name)
+                                display_name=grant.display_name or user.ctx.display_name,
+                                password_initial=grant.password_initial)
     ctx = context.RequestContext(identity=grant.identity, session_token=user.ctx.session_token, gls1=grant.gls1,
                                  display_name=grant.display_name or user.ctx.display_name,
-                                 actor=user.ctx.actor)
+                                 actor=user.ctx.actor, password_initial=grant.password_initial)
     fresh = WebUser(ctx=ctx, csrf=user.csrf, sid_hash=user.sid_hash)
     with context.bind(ctx):
         return me_payload(fresh)
+
+
+@router.post("/account/password")
+def change_password(body: PasswordBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「修改密码」（2026-11-26）：改自己的公司账号密码（`bll/auth/password.change_password`，判据在账号服务）。
+    成了：清掉会话行上「现在是初始密码」那一位、交回那一句与新的「我是谁」（「密码」那一行跟着没了）；
+    没成 400 照那一句说（原密码不对、两次不一样、新密码不合要求、锁着……）。新密码一个字都不回、不记。"""
+    from bll.auth import password
+
+    state = request.app.state.brain
+    glass = state.glass
+    ok, said = password.change_password(body.old_password, body.new_password, body.again,
+                                        transport=getattr(glass, "_transport", None), base_url=glass.base_url,
+                                        timeout_s=glass.timeout_s)
+    if not ok:
+        raise bad_request(said)
+    state.sessions.set_password_initial(user.sid_hash, False)
+    ctx = replace(user.ctx, password_initial=False)
+    fresh = WebUser(ctx=ctx, csrf=user.csrf, sid_hash=user.sid_hash)
+    with context.bind(ctx):
+        return {"said": said, "me": me_payload(fresh)}
 
 
 # ---------------------------------------------------------------- 外观偏好

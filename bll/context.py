@@ -52,6 +52,8 @@ class RequestContext:
     actor: str = ""
     #: 给模型调用换配置留的口（第 0 期不接；None = 照 llm.yaml）
     llm_cfg: Optional[dict] = field(default=None, compare=False)
+    #: 现在的密码是不是统一的初始密码（2026-11-26，账号服务登录 / profile 响应顶层那一格；`bll/auth/password.py`）
+    password_initial: bool = False
 
     @property
     def username(self) -> str:
@@ -75,6 +77,7 @@ class RequestContext:
             "membership": str(getattr(ident, "membership", "") or ""),
             "server_id": self.server_id,
             "name": self.display_name,
+            "password_initial": bool(self.password_initial),
         }
 
 

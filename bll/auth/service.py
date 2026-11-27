@@ -380,6 +380,37 @@ def shown_name(who: Identity | None = None, cfg: dict | None = None) -> str:
     return who.username
 
 
+def password_initial(cfg: dict | None = None) -> bool:
+    """现在登录的这个人的密码是不是统一的初始密码（2026-11-26 用户：「告诉用户现在的密码是所有账号初始时一致的」）。
+
+    登录 / 换令牌时账号服务回的那一格记进凭证（`save_session` / `refresh_token`）；网页版绑了上下文时是这个人那一份。
+    凭证不是现在这个人的、没登录、单机模式一律 False。**只给显示用**，不参与任何判权。"""
+    try:
+        who = current_identity(cfg)
+        if who.via != "cloud":
+            return False
+        cred = read_credential(cfg)
+        return str(cred.get("username") or "") == who.username and bool(cred.get("password_initial"))
+    except Exception:  # noqa: BLE001 - 显示用的东西取不到就不显示
+        return False
+
+
+def clear_password_initial(cfg: dict | None = None) -> None:
+    """本人改好密码之后把凭证里那一位清掉（网页版那一份在会话行上，由网页服务端清）。写不了只记日志。"""
+    if _request_context() is not None:
+        return
+    conf = _cfg(cfg)
+    path = credential_path(conf)
+    cred = _read_credential(path)
+    if not cred.get("password_initial"):
+        return
+    cred["password_initial"] = False
+    try:
+        _write_credential(path, cred)
+    except OSError as exc:
+        _LOG.warning("凭证里的初始密码那一位清不掉：%s（%s）", path, exc)
+
+
 def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> bool:
     """离线沿用闸：凭证存盘超过 cache_ttl_s 就不再认，即使令牌本身还没过期。
 
@@ -556,7 +587,8 @@ def logout(cfg: dict | None = None) -> None:
 
 
 def save_session(*, username: str, token: str, session_token: str = "",
-                 server_id: str = "", display_name: str = "", cfg: dict | None = None) -> Identity:
+                 server_id: str = "", display_name: str = "", password_initial: bool = False,
+                 cfg: dict | None = None) -> Identity:
     """把一次登录的结果存成本地凭证并返回身份。验签不过 / 公司对不上抛 AuthError。
 
     给 `provision.login_and_provision` 用：那条路自己发登录请求（因为要用同一个会话接着取
@@ -588,6 +620,8 @@ def save_session(*, username: str, token: str, session_token: str = "",
             "saved_at": datetime.now().isoformat(timespec="seconds"),
             # 账号服务 profile 里的中文姓名（2026-09-30）：只用来**显示**谁交的规则提议，不参与任何判权
             "name": str(display_name or ""),
+            # 现在的密码是不是统一的初始密码（2026-11-26，`bll/auth/password.py`）：只用来告诉人，不参与判权
+            "password_initial": bool(password_initial),
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
@@ -707,6 +741,7 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
             "server_id": got_sid,
             "expires_at": peek_gls1_expires(gls1),
             "saved_at": datetime.now().isoformat(timespec="seconds"),
+            "password_initial": data.get("password_initial") is True,
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
@@ -768,8 +803,9 @@ def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | N
     if resp.status_code != 200:
         return False, f"换令牌失败（账号服务返回 {resp.status_code}）。"
     try:
-        profile = resp.json().get("profile") or {}
-    except ValueError:
+        body = resp.json()
+        profile = body.get("profile") or {}
+    except (ValueError, AttributeError):
         return False, "账号服务回的不是能读的内容。"
     gls1 = str(profile.get("server_token") or "")
     claims = verify_gls1(str(conf.get("cloud_secret") or ""), gls1) if gls1 else None
@@ -787,6 +823,8 @@ def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | N
         "expires_at": peek_gls1_expires(gls1),
         "saved_at": datetime.now().isoformat(timespec="seconds"),
         "name": str(profile.get("name") or cred.get("name") or ""),
+        # 2026-11-26：管理员重置过、或本人在别处改了，换令牌时跟着换（账号服务只在是的时候才写这一格，没有 = 不是）
+        "password_initial": body.get("password_initial") is True,
     })
     try:
         _write_credential(path, cred)

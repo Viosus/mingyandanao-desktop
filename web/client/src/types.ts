@@ -15,6 +15,18 @@ export interface Me {
   can_admin: boolean
   avatar: boolean
   csrf: string
+  /** 现在的密码是统一的初始密码（2026-11-26，账号服务交的；登录那一下在底栏说一次 `password.initial_said`） */
+  password_initial?: boolean
+  /** 「修改密码」那一扇的字（bll/auth/password，电脑版设置页同一份） */
+  password?: PasswordTexts
+}
+
+export interface PasswordTexts {
+  title: string
+  submit: string
+  busy: string
+  fields: { key: string; label: string }[]
+  initial_said: string
 }
 
 export interface NavItem {
@@ -451,6 +463,9 @@ export interface AccessMember {
   /** 岗位（2026-11-02）：id（null = 没岗位）与那一格的字（管理员写「全部」） */
   role: number | null
   role_text: string
+  /** 等级的码（2026-11-26）：basic / pro / admin；`editable_membership` = 页上是下拉（不是管理员、码是普通 / 高级） */
+  membership?: string
+  editable_membership?: boolean
 }
 
 /** 岗位表的一行（access_admin.Role）：存着的那一串、展开的具体键、那一格的字、上面的人 */
@@ -503,4 +518,6 @@ export interface AccessState {
   catalog: FeaturePage[]
   always: string[]
   role_note: string
+  /** 人员那一段「等级」下拉的两个选项（2026-11-26，access_admin.MEMBERSHIP_CHOICES） */
+  memberships?: { key: string; label: string }[]
 }

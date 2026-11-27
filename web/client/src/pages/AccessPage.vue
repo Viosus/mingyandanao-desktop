@@ -13,6 +13,9 @@
        多选几个点「指定相关的人」或双击，整份换掉「指定的人」（一个都不勾 = 清掉）。
      - 右键（三张表一样，同电脑版 install_row_menu）：复制「X」、复制整行、全选、问 AI（只填进明言AI 的输入框）。
      - 岗位编辑区岗位名下面一格「外协人员」（2026-11-05，同电脑版 `_role_outsourcer`），新建 / 保存时一起发。
+     - 等级与重置密码（2026-11-26，同电脑版）：「等级」那一格对不是管理员的人是下拉（普通 / 高级，服务端交 memberships），改了同别的格
+       「保存」才发；「重置密码」照选中的那一个人，先问服务端交的那一句（问题 + 对象名）、点了才把他的密码重置成统一的初始密码，
+       结果行写那一句。管理员那几行灰着。
      表头、段名、筛子、挑人小窗的两个选项与标题、岗位那一段的字、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -33,8 +36,8 @@ import { can, session } from '../session'
 import type { AccessMember, AccessRole, AccessState, MenuEntry } from '../types'
 import { isBuilt } from './registry'
 
-/** 一个人在页上的样子：那六格、「能看到的文件夹」与岗位（null = 没岗位） */
-interface Edit { switches: Record<string, boolean>; scope: string[] | null; role: number | null }
+/** 一个人在页上的样子：那六格、「能看到的文件夹」、岗位（null = 没岗位）与等级的码（2026-11-26） */
+interface Edit { switches: Record<string, boolean>; scope: string[] | null; role: number | null; membership: string }
 /** 岗位表的一行多交一格：这个岗位是不是外协人员（2026-11-05，同电脑版编辑区那一格） */
 type Role = AccessRole & { outsourcer?: boolean }
 
@@ -62,8 +65,12 @@ const NO_ROLE = ''
 const roleOptions = computed(() => (state.value?.role_choices ?? []).map((c) => ({ value: c.id === null ? NO_ROLE : String(c.id), label: c.label })))
 
 function copyEdit(m: AccessMember): Edit {
-  return { switches: { ...m.switches }, scope: m.scope === null ? null : [...m.scope], role: m.role }
+  return { switches: { ...m.switches }, scope: m.scope === null ? null : [...m.scope], role: m.role,
+    membership: m.membership ?? '' }
 }
+
+/** 「等级」下拉的两个选项（服务端照 access_admin.MEMBERSHIP_CHOICES 交） */
+const membershipOptions = computed(() => (state.value?.memberships ?? []).map((o) => ({ value: o.key, label: o.label })))
 
 function apply(s: AccessState) {
   state.value = s
@@ -105,6 +112,7 @@ function sameEdit(a: Edit | undefined, b: Edit | undefined): boolean {
   if (Object.keys(a.switches).some((k) => !!a.switches[k] !== !!b.switches[k])) return false
   if ((a.scope === null) !== (b.scope === null)) return false
   if (a.role !== b.role) return false
+  if (a.membership !== b.membership) return false
   return JSON.stringify(a.scope ?? []) === JSON.stringify(b.scope ?? [])
 }
 
@@ -122,6 +130,19 @@ function setRole(m: AccessMember, value: string) {
   const e = edits.value[m.username]
   if (!e) return
   edits.value = { ...edits.value, [m.username]: { ...e, role: value === NO_ROLE ? null : Number(value) } }
+}
+
+function setMembership(m: AccessMember, value: string) {
+  if (m.fixed || !m.editable_membership) return
+  const e = edits.value[m.username]
+  if (!e) return
+  edits.value = { ...edits.value, [m.username]: { ...e, membership: value } }
+}
+
+/** 「等级」那一格此刻的字：改过了照下拉那一项的名字，没改照服务端那一格 */
+function membershipText(m: AccessMember): string {
+  const code = edits.value[m.username]?.membership ?? m.membership ?? ''
+  return membershipOptions.value.find((o) => o.value === code)?.label ?? m.membership_label
 }
 
 function roleValue(m: AccessMember): string {
@@ -232,8 +253,37 @@ async function save() {
   }
   const pack = (src: Record<string, Edit>) => members.value.filter((m) => !m.fixed).map((m) => ({
     username: m.username, switches: src[m.username]?.switches ?? {}, scope: src[m.username]?.scope ?? null,
-    role: src[m.username]?.role ?? null }))
+    role: src[m.username]?.role ?? null, membership: src[m.username]?.membership ?? '' }))
   await call('access/save', { before: pack(loaded.value), after: pack(edits.value) })
+}
+
+// ---------------------------------------------------------------- 重置密码（2026-11-26，电脑版 access_activity.reset_password）
+
+/** 不带 confirm 交回那一问；带了交回结果那一句 */
+interface ResetReply { ask?: string; confirm?: string; ok?: boolean; said?: string }
+
+async function resetPassword(m: AccessMember | null = selectedMember.value) {
+  if (!m) {
+    peopleSaid.value = texts.value.no_person ?? ''
+    return
+  }
+  busy.value = true
+  try {
+    const first = await api<ResetReply>('access/reset-password', { method: 'POST', body: { username: m.username } })
+    if (!first.ask) return
+    busy.value = false
+    const yes = await askConfirm({ title: texts.value.reset ?? '', body: first.ask, ok: first.confirm ?? texts.value.reset ?? '',
+      danger: true })
+    if (!yes) return
+    busy.value = true
+    peopleSaid.value = texts.value.resetting ?? ''
+    const got = await api<ResetReply>('access/reset-password', { method: 'POST', body: { username: m.username, confirm: true } })
+    peopleSaid.value = got.said ?? ''
+  } catch (err) {
+    peopleSaid.value = errorText(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 // ---------------------------------------------------------------- 岗位（2026-11-02）
@@ -432,7 +482,7 @@ function showMenu(ev: MouseEvent, o: { picked: number; total: number; rowsText: 
 
 /** 人员那一行「复制整行」复制什么：同电脑版那张表的每一格（账号、姓名、等级、岗位、能看到的文件夹；那六格是勾选框，空着） */
 function memberRowText(m: AccessMember): string {
-  return [m.username, m.name, m.membership_label, m.role_text, scopeText(m), ...switchKeys.value.map(() => '')].join('\t')
+  return [m.username, m.name, membershipText(m), m.role_text, scopeText(m), ...switchKeys.value.map(() => '')].join('\t')
 }
 
 function memberMenu(ev: MouseEvent, m: AccessMember) {
@@ -513,6 +563,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <div class="keys">
         <a-button :disabled="!selectedMember || selectedMember.fixed" @click="editScope()">{{ zh.name.changeScope }}</a-button>
         <a-button :disabled="busy || reg.busy || state.members === null || !registerTexts" @click="openRegister">{{ zh.name.newAccount }}</a-button>
+        <a-button v-if="texts.reset" :disabled="busy || !selectedMember || selectedMember.fixed" @click="resetPassword()">{{ texts.reset }}</a-button>
         <span class="gap" />
         <a-button type="primary" :disabled="busy || !members.length" @click="save">{{ zh.name.save }}</a-button>
       </div>
@@ -526,7 +577,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
                 @click="pickMember(m, $event)" @contextmenu.prevent="memberMenu($event, m)">
               <td data-kind="data">{{ m.username }}</td>
               <td data-kind="data">{{ m.name }}</td>
-              <td data-kind="data">{{ m.membership_label }}</td>
+              <td class="role-cell">
+                <a-select v-if="m.editable_membership && membershipOptions.length" class="role-select" size="small"
+                          :value="edits[m.username]?.membership ?? m.membership" :options="membershipOptions"
+                          :aria-label="state.member_columns[2]" @change="(v: string) => setMembership(m, String(v ?? ''))" />
+                <span v-else data-kind="data">{{ membershipText(m) }}</span>
+              </td>
               <td class="role-cell">
                 <span v-if="m.fixed" data-kind="data">{{ m.role_text }}</span>
                 <a-select v-else class="role-select" size="small" :value="roleValue(m)" :options="roleOptions"

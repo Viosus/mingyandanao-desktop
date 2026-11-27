@@ -8,6 +8,7 @@
 //   「跟随系统」（空串）= 原来那一串。
 import { reactive } from 'vue'
 import { api, setCsrf, setUnauthorizedHandler } from './api'
+import { notice } from './shell/notice'
 import { FONT_FAMILY } from './theme/antTheme'
 import { DEFAULT_MODE } from './theme/tokens'
 import type { Choice, Me, Prefs, Shell } from './types'
@@ -114,7 +115,11 @@ export async function login(username: string, password: string, company = ''): P
   const body = company ? { username, password, company } : { username, password }
   const got = await api<Me | { choose: CompanyChoice[] }>('login', { method: 'POST', body, quiet401: true })
   if ('choose' in got && Array.isArray(got.choose)) return got.choose
-  await afterLogin(got as Me)
+  const me = got as Me
+  await afterLogin(me)
+  // 现在的密码是统一的初始密码（2026-11-26 用户：「告诉用户现在的密码是所有账号初始时一致的」）：登录那一下在底栏说一次，
+  // 设置「账号与权限」里另有一行「密码」一直摆着，改了才没
+  if (me.password_initial && me.password?.initial_said) notice(me.password.initial_said)
   return null
 }
 
@@ -126,6 +131,15 @@ export async function logout(): Promise<void> {
     // 下一个登录的可能是另一家的人：整页刷新，页面里缓存着的上一家的东西一样都不留
     window.location.reload()
   }
+}
+
+/** 改自己的密码（2026-11-26）：成了换上服务端交回的「我是谁」（「密码」那一行跟着没了）、回那一句；没成抛（400 带原因） */
+export async function changePassword(oldPassword: string, newPassword: string, again: string): Promise<string> {
+  const got = await api<{ said: string; me: Me }>('account/password', {
+    method: 'POST', body: { old_password: oldPassword, new_password: newPassword, again } })
+  session.me = got.me
+  setCsrf(got.me.csrf)
+  return got.said
 }
 
 export async function refreshAccount(): Promise<void> {

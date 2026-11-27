@@ -19,6 +19,11 @@
   「新建账号…」（2026-11-02，用户「管理员也有权限可以帮新员工注册账号」）：小窗 `ui/widgets/register_account_dialog.py`
   填账号、姓名、等级、岗位、密码，后台 `bll/auth/outsource_admin.register_account`；建成了结果行写账号与初始密码（只这一次）、
   重读名单（手上改了还没存的照留），没建成窗不关、原因写在窗底。
+  「等级」那一格（2026-11-26）：不是管理员的那几行是下拉（普通 / 高级，`access_admin.MEMBERSHIP_CHOICES`），同岗位那一格——
+  改了只记在手上、「保存」才发；管理员账号由明之言发，这里改不出管理员。
+  「重置密码…」（2026-11-26，用户「重置密码为一个固定格式」，拍板统一 123456）：选中一个不是管理员的人，先问一句
+  （`ConfirmDialog`，问题 + 对象名），再在后台把他的密码重置成初始密码（`access_admin.reset_password`），结果行写初始密码；
+  本人改过的密码哪儿都看不到（账号服务只存哈希）。
   数据在明之言的账号服务里（`D:\\GlassApp\\server\\access.py`），随登录令牌下发——**被改的人重启程序或点「刷新配置」才生效**，
   电脑版、网页版、手机版同一份。
 - **岗位**：左边一张表（岗位 / 能用的功能 / 人数），右边编辑区——岗位名 +「外协人员」勾选框（`Role.outsourcer`）+ 功能树
@@ -71,6 +76,7 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 
 _log = logging.getLogger(__name__)
 
+MEMBERSHIP_COL = 2            # 「等级」那一列（下拉，2026-11-26）
 ROLE_COL = 3                  # 「岗位」那一列（下拉）
 SCOPE_COL = 4                 # 「能看到的文件夹」那一列
 TOGGLE_COL0 = 5               # 三个「看 / 只看」开关从这一列起，后面接三项维护权限
@@ -86,7 +92,7 @@ def is_admin() -> bool:
 
 
 class _RoleCombo(QComboBox):
-    """人员表「岗位」那一格的下拉：滚轮一律不收（同收件箱页签那一格）。
+    """人员表「岗位」「等级」那两格的下拉：滚轮一律不收（同收件箱页签那一格）。
     QComboBox 自己的 wheelEvent 不看焦点就换格，人滚动这张表时指针扫过下拉，就等于替他改了岗位。"""
 
     def wheelEvent(self, event) -> None:  # noqa: N802
@@ -193,8 +199,12 @@ class AccessActivity(PageActivity):
         self._save_btn = QPushButton("保存")
         set_btn_role(self._save_btn, "primary")
         self._save_btn.clicked.connect(self.save_people)
+        self._reset_btn = QPushButton(f"{access_admin.RESET_BTN}…")   # 重置成统一的初始密码（2026-11-26）
+        set_btn_role(self._reset_btn, "ghost")
+        self._reset_btn.clicked.connect(self.reset_password)
         row.addWidget(self._scope_btn)
         row.addWidget(self._register_btn)
+        row.addWidget(self._reset_btn)
         row.addStretch(1)
         row.addWidget(self._save_btn)
         col.addLayout(row)
@@ -533,9 +543,14 @@ class AccessActivity(PageActivity):
         try:
             t.setRowCount(len(self._members))
             for i, m in enumerate(self._members):
-                for c, value in enumerate((m.username, m.name, m.membership_label, access_admin.role_text(m),
+                for c, value in enumerate((m.username, m.name, access_admin.membership_text(m),
+                                           access_admin.role_text(m),
                                            access_admin.scope_text(m, self._people, self._members))):
                     t.setItem(i, c, QTableWidgetItem(value))
+                # 「等级」那一格（2026-11-26）：不是管理员、等级是普通 / 高级的那几行才摆下拉；不然只摆名字、改不了
+                t.removeCellWidget(i, MEMBERSHIP_COL)
+                if not m.fixed and m.membership in dict(access_admin.MEMBERSHIP_CHOICES):
+                    put_cell_widget(t, i, MEMBERSHIP_COL, self._membership_combo(i, m))
                 # 「岗位」那一格：岗位名单在手上、不是管理员那几行才摆下拉；不然只摆名字、改不了
                 t.removeCellWidget(i, ROLE_COL)
                 if self._roles_ok and not m.fixed:
@@ -572,6 +587,20 @@ class AccessActivity(PageActivity):
         box.currentIndexChanged.connect(lambda idx, row=i, b=box: self._on_role_pick(row, b, idx))
         return box
 
+    def _membership_combo(self, i: int, m) -> QComboBox:
+        """第 i 行「等级」那一格的下拉：普通 / 高级，停在这个人现在的等级上（2026-11-26）。"""
+        from bll.auth import access_admin
+
+        box = _RoleCombo()
+        box.setObjectName("accessMembershipCombo")
+        box.setAccessibleName(access_admin.member_columns()[MEMBERSHIP_COL])
+        for code, label in access_admin.MEMBERSHIP_CHOICES:
+            box.addItem(label, code)
+        idx = box.findData(m.membership)
+        box.setCurrentIndex(idx if idx >= 0 else 0)
+        box.currentIndexChanged.connect(lambda idx, row=i, b=box: self._on_membership_pick(row, b, idx))
+        return box
+
     # ---------------------------------------------------------------- 人员：改
 
     def _on_people_item(self, item: QTableWidgetItem) -> None:
@@ -602,6 +631,57 @@ class AccessActivity(PageActivity):
         if item is not None:
             item.setText(access_admin.role_text(self._members[i]))
         self._sync_buttons()
+
+    def _on_membership_pick(self, i: int, box: QComboBox, idx: int) -> None:
+        """「等级」下拉换了一条：只改手上那一份（存的时候再发）。"""
+        if self._filling or not (0 <= i < len(self._members)) or self._members[i].fixed:
+            return
+        from bll.auth import access_admin
+
+        access_admin.set_membership(self._members[i], str(box.itemData(idx) or ""))
+        item = self._people_table.item(i, MEMBERSHIP_COL)
+        if item is not None:
+            item.setText(access_admin.membership_text(self._members[i]))
+        self._sync_buttons()
+
+    def _reset_confirm(self, m):
+        """重置密码之前那一问（Win7 弹窗关也调它）：问题 + 对象名（铁律 12）。"""
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(self.dialog_parent(), access_admin.RESET_BTN, access_admin.RESET_ASK.format(name=m.display),
+                             confirm_text=access_admin.RESET_BTN, danger=True)
+
+    def reset_password(self) -> str:
+        """「重置密码…」：选中的那个人（不是管理员），先问一句，再在后台把他的密码重置成统一的初始密码。
+        返回此刻人员那一段那一行字（测试里当场跑完时就是结果）。"""
+        from bll.auth import access_admin
+
+        i = self._people_table.currentRow()
+        if not (0 <= i < len(self._members)):
+            self._people_hint.setText(access_admin.NO_PERSON_SELECTED)
+            return access_admin.NO_PERSON_SELECTED
+        m = self._members[i]
+        if m.fixed:
+            self._people_hint.setText(access_admin.RESET_ADMIN)
+            return access_admin.RESET_ADMIN
+        if not is_admin():
+            self._people_hint.setText(NOT_ADMIN)
+            return NOT_ADMIN
+        dlg = self._reset_confirm(m)
+        self._last_dialog = dlg
+        if self._exec_dialogs and int(dlg.exec()) != 1:
+            return ""
+        self._people_hint.setText(access_admin.RESETTING)
+        who = _copy(m)
+
+        def done(result, failed: bool) -> None:
+            _ok, said = result if (not failed and isinstance(result, tuple)) else (False, "")
+            self._people_hint.setText(said or "重置密码时出了内部错误。")
+
+        if not self._run_net("reset", lambda: access_admin.reset_password(who), label="正在重置密码",
+                             writes=True, on_done=done):
+            self._people_hint.setText("上一次还没做完。")
+        return self._people_hint.text()
 
     def _on_people_double(self, row: int, column: int) -> None:
         if column == SCOPE_COL:
@@ -1174,6 +1254,7 @@ class AccessActivity(PageActivity):
         role_picked = 0 <= ri < len(self._roles) and not self._role_new
         editing = self._role_new or self._role_editing is not None
         for btn, on in ((getattr(self, "_scope_btn", None), admin and selected),
+                        (getattr(self, "_reset_btn", None), admin and selected and "reset" not in self._jobs),
                         (getattr(self, "_register_btn", None),
                          admin and getattr(self, "_members_ok", False) and "register" not in self._jobs),
                         (getattr(self, "_save_btn", None), admin and not busy and bool(self._members)),

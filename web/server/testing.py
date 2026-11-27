@@ -2,7 +2,8 @@
 
 - 前提是 pytest 的 conftest 已经把数据盘根、库、模型配置都换成了沙箱（会话级 + 每个用例一层）；这里只往沙箱的
   `config/` 写一份启用账号的 `auth.yaml`，再建应用。
-- 账号服务用 `FakeGlassAuth`（`httpx.MockTransport`）：照真账号服务的三个接口回话，令牌用 `bll/auth/tokens.sign_gls1`
+- 账号服务用 `FakeGlassAuth`（`httpx.MockTransport`）：照真账号服务的几个接口回话（2026-11-26 起多改密码、重置密码、改等级，
+  登录 / profile 顶层的 `password_initial`），令牌用 `bll/auth/tokens.sign_gls1`
   按同一把密钥签——服务端验签那一步走的是真代码。记下每一次登录请求体，测试拿来核对 `client` / `client_version`。
 """
 
@@ -19,6 +20,8 @@ import httpx
 SECRET = "web-test-secret"
 COMPANY = "jxqc"
 BASE_URL = "http://127.0.0.1:8630"
+#: 统一的初始密码（照账号服务 `server/passwords.INITIAL_PASSWORD`，2026-11-26）
+INITIAL_PASSWORD = "123456"
 
 
 @dataclass
@@ -64,6 +67,8 @@ class FakeGlassAuth:
     role_calls: list = field(default_factory=list)
     #: 新建账号（2026-11-02）：`POST /api/auth/access/register` 的每一次请求体
     registers: list = field(default_factory=list)
+    #: 改密码 / 重置密码（2026-11-26）：`POST /api/auth/password`、`/api/auth/access/reset-password` 的每一次（账号、动作）
+    password_calls: list = field(default_factory=list)
     #: 名册里几家公司的名字（`GET /api/auth/companies` 交的 name，2026-11-08 只有一个网址）
     company_names: dict = field(default_factory=lambda: {"jxqc": "锦绣前程", "mzy": "明之言测试版"})
     #: 老账号服务没有 `/api/auth/companies`（回 404）
@@ -168,13 +173,60 @@ class FakeGlassAuth:
             return httpx.Response(400, json={"detail": "这家公司里没有这个岗位"})
         if username in self.users:
             return httpx.Response(400, json={"detail": f"账号 {username} 已经有人用了"})
-        password = str(body.get("password") or "") or f"gen{secrets.token_hex(4)}"
+        password = str(body.get("password") or "") or INITIAL_PASSWORD   # 2026-11-26 起没填 = 统一的初始密码
         company = self.session_company.get(tok) or self.users[name].company
         self.users[username] = FakeUser(password, membership=membership, caps=(), name=real, company=company,
                                         role=None if role_id is None else int(role_id))
         member = {"username": username, "name": real, "membership": membership,
                   "role": self._member_role(self.users[username])}
         return httpx.Response(200, json={"server_id": company, "member": member, "password": password})
+
+    def _change_password(self, request: httpx.Request) -> httpx.Response:
+        """照账号服务 `server/passwords.change_own`（2026-11-26）：原密码不对 400；新密码至少 6 位、不能和原来一样、不能是初始密码；
+        改成了这个账号别处的会话全部下线（这一个留着）。"""
+        tok = request.headers.get("x-token") or ""
+        name = self.sessions.get(tok)
+        if name is None:
+            return httpx.Response(401, json={"detail": "登录已过期，请重新登录"})
+        body = json.loads(request.content or b"{}")
+        old, new = str(body.get("old_password") or ""), str(body.get("new_password") or "")
+        self.password_calls.append((name, "change"))
+        u = self.users[name]
+        if not old or not new:
+            return httpx.Response(400, json={"detail": "原密码和新密码都要填。"})
+        if old != u.password:
+            return httpx.Response(400, json={"detail": "原密码不对。"})
+        if len(new) < 6:
+            return httpx.Response(400, json={"detail": "新密码至少 6 位。"})
+        if new == old:
+            return httpx.Response(400, json={"detail": "新密码和原密码一样。"})
+        if new == INITIAL_PASSWORD:
+            return httpx.Response(400, json={"detail": "新密码不能是初始密码。"})
+        u.password = new
+        for other in [t for t, n in self.sessions.items() if n == name and t != tok]:
+            self.sessions.pop(other, None)
+        return httpx.Response(200, json={"ok": True})
+
+    def _reset_password(self, request: httpx.Request) -> httpx.Response:
+        """照账号服务 `server/access.reset_password`（2026-11-26）：只认 admin；只管本公司；管理员账号不给重置；
+        重置成初始密码、那个人所有会话下线。"""
+        name = self.sessions.get(request.headers.get("x-token") or "")
+        if name is None:
+            return httpx.Response(401, json={"detail": "登录已失效"})
+        if self.users[name].membership != "admin":
+            return httpx.Response(403, json={"detail": "只有管理员能分配权限"})
+        body = json.loads(request.content or b"{}")
+        who = str(body.get("username") or "")
+        target = self.users.get(who)
+        if target is None or target.company != COMPANY:
+            return httpx.Response(404, json={"detail": "这家公司里没有这个账号"})
+        if target.membership == "admin":
+            return httpx.Response(400, json={"detail": "管理员的密码不能在这里重置。"})
+        self.password_calls.append((who, "reset"))
+        target.password = INITIAL_PASSWORD
+        for t in [t for t, n in self.sessions.items() if n == who]:
+            self.sessions.pop(t, None)
+        return httpx.Response(200, json={"server_id": COMPANY, "username": who, "password": INITIAL_PASSWORD})
 
     def _profile(self, username: str, company: str = "") -> dict:
         u = self.users[username]
@@ -201,14 +253,24 @@ class FakeGlassAuth:
             token = secrets.token_urlsafe(16)
             self.sessions[token] = body["username"]
             self.session_company[token] = want or u.company
-            return httpx.Response(200, json={"token": token, "profile": self._profile(body["username"], want)})
+            out = {"token": token, "profile": self._profile(body["username"], want)}
+            if u.password == INITIAL_PASSWORD:
+                out["password_initial"] = True        # 照账号服务：只在是的时候才写
+            return httpx.Response(200, json=out)
         if path == "/api/auth/profile":
             self.profile_calls += 1
             tok = request.headers.get("x-token") or ""
             name = self.sessions.get(tok)
             if name is None or self.users[name].disabled:
                 return httpx.Response(401, json={"detail": "登录已失效"})
-            return httpx.Response(200, json={"profile": self._profile(name, self.session_company.get(tok, ""))})
+            out = {"profile": self._profile(name, self.session_company.get(tok, ""))}
+            if self.users[name].password == INITIAL_PASSWORD:
+                out["password_initial"] = True
+            return httpx.Response(200, json=out)
+        if path == "/api/auth/password":
+            return self._change_password(request)
+        if path == "/api/auth/access/reset-password":
+            return self._reset_password(request)
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
@@ -250,8 +312,10 @@ class FakeGlassAuth:
                 return httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})
             if path.endswith("/members"):
                 # 岗位（2026-11-02）：每个人多 `role`（{id, name} | null）与 `features`（岗位那一串；没岗位 null），顶层多 `roles`
+                labels = {"basic": "普通", "pro": "高级", "admin": "管理"}
                 return httpx.Response(200, json={"members": [
-                    {"username": u, "name": v.name, "membership_label": v.membership, "caps": list(v.caps or ()),
+                    {"username": u, "name": v.name, "membership": v.membership,
+                     "membership_label": labels.get(v.membership, v.membership), "caps": list(v.caps or ()),
                      "limits": list(v.limits), "scope": self.scope_of(u), "fixed": v.membership == "admin",
                      "role": self._member_role(v),
                      "features": list(self.roles[v.role]["features"]) if self._member_role(v) else None}
@@ -268,6 +332,10 @@ class FakeGlassAuth:
                 return httpx.Response(400, json={"detail": "不认得的人：n:谁"})
             if "role" in body and body.get("role") is not None and int(body["role"]) not in self.roles:
                 return httpx.Response(400, json={"detail": "这家公司里没有这个岗位"})
+            if "membership" in body and body.get("membership") not in ("basic", "pro"):
+                return httpx.Response(400, json={"detail": "管理员账号由明之言发，这里只能在普通、高级之间改。"})
+            if "membership" in body:
+                target.membership = str(body["membership"])
             if "caps" in body:
                 target.caps = tuple(body.get("caps") or ())
             if "limits" in body:

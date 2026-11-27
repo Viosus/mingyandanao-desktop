@@ -343,8 +343,9 @@ def login_and_provision(username: str, password: str, *,
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
             r = client.post(base + _LOGIN_PATH, json=service.login_payload(username, password))
-            if r.status_code in (400, 401, 403):
-                # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错）
+            if r.status_code in (400, 401, 403, 429):
+                # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错；
+                # 429 是失败次数太多、账号锁着——原先这里漏了它，说成了「登录失败（服务器返回 429）」）
                 return False, [service._rejection_detail(r) or "账号或密码不对。"], ""
             if r.status_code != 200:
                 return False, [f"登录失败（服务器返回 {r.status_code}）。"], ""
@@ -358,6 +359,8 @@ def login_and_provision(username: str, password: str, *,
             gls1 = str(profile.get("server_token") or "")
             if not gls1 and session.startswith("gls1."):
                 gls1 = session
+            # 现在的密码是不是统一的初始密码（2026-11-26，`bll/auth/password.py`）：账号服务只在是的时候才写这一格
+            initial = data.get("password_initial") is True
 
             for what, remote, target in _BUNDLE:
                 fr = client.get(base + remote, headers={"X-Token": session})
@@ -412,8 +415,13 @@ def login_and_provision(username: str, password: str, *,
     try:
         who = service.save_session(username=username, token=gls1, session_token=session,
                                    server_id=server_id,
-                                   display_name=str((profile or {}).get("name") or ""))
+                                   display_name=str((profile or {}).get("name") or ""),
+                                   password_initial=initial)
         lines.insert(0, f"账号：{who.label}" + (f" · 公司 {server_id}" if server_id else ""))
+        if initial:
+            from bll.auth.password import INITIAL_SAID
+
+            lines.insert(1, INITIAL_SAID)     # 用户 2026-11-26：「告诉用户现在的密码是所有账号初始时一致的」
     except service.AuthError as exc:
         lines.insert(0, f"账号：{exc}")
         return False, lines, server_id

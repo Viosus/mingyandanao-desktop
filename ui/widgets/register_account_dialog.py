@@ -3,7 +3,8 @@
 用户原话：「管理员能看到的人员名单也是分公司隔离的，管理员也有权限可以帮新员工注册账号。」请求在
 `bll/auth/outsource_admin.register_account`（`POST /api/auth/access/register`，只认 admin、建进这次登录连着的那家）。
 
-- 几格：账号、姓名、等级（普通 / 高级）、岗位（第一条「没有岗位」+ 页上已读回的岗位名单）、密码（空着 = 账号服务生成）。
+- 几格：账号、姓名、等级（普通 / 高级）、岗位（第一条「没有岗位」+ 页上已读回的岗位名单）、密码（空着 = 统一的初始密码
+  123456，2026-11-26 起；原先是账号服务生成的随机密码）。
   字段名、等级的两个选项、窗题、那颗键的名字都取自 `outsource_admin`（网页版同一份），这里只摆。
 - 纯界面：点「建账号」交给调用方的 `on_submit(这扇窗)`（页面在后台发请求）；成了由页面关窗，没成那一句写在窗底
   （`registerAccountSaid`，是结果），窗不关、填了的一个字不丢。能不能建、哪一格不对由账号服务说了算，这里不另判。
@@ -103,7 +104,7 @@ class RegisterAccountDialog(QDialog):
     # ---------------------------------------------------------------- 取值 / 页面回话
 
     def values(self) -> dict:
-        """窗里现在填的样子（交给 `register_account` 的那几格）；岗位 None = 没有岗位，密码空 = 账号服务生成。"""
+        """窗里现在填的样子（交给 `register_account` 的那几格）；岗位 None = 没有岗位，密码空 = 统一的初始密码。"""
         return {"username": self._username.text().strip(), "name": self._name.text().strip(),
                 "membership": str(self._membership.currentData() or "basic"),
                 "role_id": self._role.currentData(), "password": self._password.text()}

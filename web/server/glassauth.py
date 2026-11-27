@@ -59,6 +59,8 @@ class Grant:
     gls1: str
     session_token: str
     display_name: str
+    #: 现在的密码是不是统一的初始密码（2026-11-26，账号服务登录 / profile 响应顶层那一格，只在是的时候才有）
+    password_initial: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,8 @@ class RawLogin:
     display_name: str
     #: 令牌里自述的公司（`s`）；没有令牌（账号没开通本系统）是空串
     company: str
+    #: 现在的密码是不是统一的初始密码（2026-11-26，同 `Grant.password_initial`）
+    password_initial: bool = False
 
 
 def peek_company(gls1: str) -> str:
@@ -135,7 +139,7 @@ class GlassAuth:
         return httpx.Client(trust_env=False, follow_redirects=False, timeout=self._timeout,
                             transport=self._transport)
 
-    def _grant(self, profile: dict, session_token: str, top_token: str = "") -> Grant:
+    def _grant(self, profile: dict, session_token: str, top_token: str = "", password_initial: bool = False) -> Grant:
         gls1 = str(profile.get("server_token") or "")
         if not gls1 and top_token.startswith("gls1."):
             gls1 = top_token
@@ -150,10 +154,12 @@ class GlassAuth:
         ident = identity_from(gls1, self._cfg, self.company)
         assert ident is not None
         return Grant(identity=ident, gls1=gls1, session_token=session_token,
-                     display_name=str(profile.get("name") or "").strip())
+                     display_name=str(profile.get("name") or "").strip(), password_initial=bool(password_initial))
 
-    def _post_login(self, username: str, password: str, client_ip: str, server_id: str | None) -> tuple[dict, str]:
-        """向账号服务登录一次，交回 (profile, 顶层 token)。`server_id` 为 None 就不点名（账号的「默认那家」）。"""
+    def _post_login(self, username: str, password: str, client_ip: str,
+                    server_id: str | None) -> tuple[dict, str, bool]:
+        """向账号服务登录一次，交回 (profile, 顶层 token, 现在的密码是不是初始密码)。`server_id` 为 None 就不点名（账号的「默认那家」）。
+        第三格（2026-11-26）：账号服务只在是的时候才在顶层写 `password_initial: true`，没有 = 不是。"""
         username = str(username or "").strip()
         if not username or not password:
             raise AuthFailed("账号和密码没填全。")
@@ -179,28 +185,29 @@ class GlassAuth:
         if not isinstance(data, dict):
             raise AuthFailed("账号服务返回异常。")
         profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
-        return profile, str(data.get("token") or "")
+        return profile, str(data.get("token") or ""), data.get("password_initial") is True
 
     def login(self, username: str, password: str, client_ip: str = "") -> Grant:
         """点名这一家登录并验签（只进本家）。`client_ip`：浏览器的地址（2026-11-04 安全评估）。账号服务按来源地址锁登录，
         而这个服务是从本机调它的——不转交的话，所有人的登录都算在 127.0.0.1 一个计数里。"""
-        profile, top = self._post_login(username, password, client_ip, self.company)
-        return self._grant(profile, session_token=top, top_token=top)
+        profile, top, initial = self._post_login(username, password, client_ip, self.company)
+        return self._grant(profile, session_token=top, top_token=top, password_initial=initial)
 
     def login_raw(self, username: str, password: str, client_ip: str = "",
                   server_id: str | None = None) -> RawLogin:
         """登录、**不验签**：交回令牌、会话令牌、姓名与令牌里自述的公司（2026-11-08 只有一个网址之后，挑进程用）。
         `server_id` 给了就点名那一家（人挑过了），不给是账号的「默认那家」。"""
-        profile, top = self._post_login(username, password, client_ip, server_id)
+        profile, top, initial = self._post_login(username, password, client_ip, server_id)
         gls1 = str(profile.get("server_token") or "")
         if not gls1 and top.startswith("gls1."):
             gls1 = top
         return RawLogin(gls1=gls1, session_token=top, display_name=str(profile.get("name") or "").strip(),
-                        company=peek_company(gls1))
+                        company=peek_company(gls1), password_initial=initial)
 
     def grant_from(self, raw: RawLogin) -> Grant:
         """`login_raw` 交回的那一份要在本家建会话：用本家密钥验签、公司对得上（同 `login`）。"""
-        return self._grant({"server_token": raw.gls1, "name": raw.display_name}, session_token=raw.session_token)
+        return self._grant({"server_token": raw.gls1, "name": raw.display_name}, session_token=raw.session_token,
+                           password_initial=raw.password_initial)
 
     def companies(self, session_token: str) -> list[tuple[str, str]] | None:
         """这个号能进哪几家：[(公司, 名字)]，按账号服务给的先后。没问成（老账号服务、连不上）回 None。"""
@@ -245,7 +252,8 @@ class GlassAuth:
         except ValueError as exc:
             raise AuthFailed("账号服务返回异常。") from exc
         profile = data.get("profile") if isinstance(data, dict) and isinstance(data.get("profile"), dict) else {}
-        return self._grant(profile, session_token=session_token)
+        initial = isinstance(data, dict) and data.get("password_initial") is True
+        return self._grant(profile, session_token=session_token, password_initial=initial)
 
     def logout(self, session_token: str) -> None:
         """尽力通知账号服务登出；没成只记日志（本地会话删掉才是登出这件事的本体）。"""

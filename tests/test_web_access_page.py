@@ -348,7 +348,7 @@ def test_register_creates_the_account_and_returns_the_fresh_state():
         state = made["state"]
         assert state["people_note"] == made["said"], "人员那一段的结果行就是那一句"
         new = _member(state, "czxm")
-        assert new["name"] == "小明" and new["membership_label"] == "pro" and new["role_text"] == "外协人员"
+        assert new["name"] == "小明" and new["membership_label"] == "高级" and new["role_text"] == "外协人员"
         assert next(r for r in state["roles"] if r["id"] == outsourcer["id"])["count"] == 1
         # 自己给的密码照用；不分岗位的不带 role_id
         again = admin.post("/api/access/register", json={"username": "czxh", "name": "小红", "password": "abcdef1"},

@@ -75,12 +75,15 @@ def resolve(state, sid: str) -> WebUser:
                 store.delete(row.sid_hash)
                 raise _unauthorized()
             store.update_token(row.sid_hash, gls1=grant.gls1,
-                               display_name=grant.display_name or row.display_name)
+                               display_name=grant.display_name or row.display_name,
+                               password_initial=grant.password_initial)
             ident = grant.identity
             row.gls1 = grant.gls1
             row.display_name = grant.display_name or row.display_name
+            row.password_initial = grant.password_initial
     ctx = context.RequestContext(identity=ident, session_token=row.session_token, gls1=row.gls1,
-                                 display_name=row.display_name, actor=f"{ident.username}@网页")
+                                 display_name=row.display_name, actor=f"{ident.username}@网页",
+                                 password_initial=bool(row.password_initial))
     try:
         context.make_user_dir(ctx)
     except OSError:

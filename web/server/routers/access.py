@@ -20,6 +20,13 @@
 
 新建账号（2026-11-02，人员那一段「新建账号」）：`POST /api/access/register` 转给账号服务（`bll/auth/outsource_admin.register_account`），
 小窗上的字在 `GET /api/access` 的 `register` 里（同电脑版那一扇的 `outsource_admin.REGISTER_*`）。
+
+等级与重置密码（2026-11-26，电脑版 activity/access_activity 同一份 `access_admin`）：
+- 「等级」那一格：不是管理员、等级是普通 / 高级的人是下拉（`access_admin.MEMBERSHIP_CHOICES`），改了同别的格走 `POST /api/access/save`
+  的 `membership`（`changes` 会比它；管理员账号由明之言发，账号服务也拒「改成管理员」）；
+- 「重置密码」：`POST /api/access/reset-password` `{username, confirm}`——不带 `confirm` 先交回那一问（`access_admin.RESET_ASK`，
+  问题 + 对象名），带了才转给账号服务（`access_admin.reset_password`：重置成统一的初始密码、那个人所有会话下线）；
+  管理员那几行不发请求、照 `RESET_ADMIN` 说。
 """
 
 from __future__ import annotations
@@ -65,6 +72,9 @@ def _texts() -> dict:
         "role_features_title": access_admin.ROLE_FEATURES_TITLE, "role_all": access_admin.ROLE_ALL,
         "role_none_selected": access_admin.ROLE_NONE_SELECTED, "role_name_max": access_admin.ROLE_NAME_MAX,
         "role_outsourcer": access_admin.ROLE_OUTSOURCER,
+        # 等级下拉与重置密码（2026-11-26）
+        "reset": access_admin.RESET_BTN, "resetting": access_admin.RESETTING,
+        "no_person": access_admin.NO_PERSON_SELECTED,
     }
 
 
@@ -81,7 +91,10 @@ def _register_texts() -> dict:
 def _member_view(m, people, members) -> dict:
     from bll.auth import access_admin
 
-    return {"username": m.username, "name": m.name, "membership_label": m.membership_label, "fixed": m.fixed,
+    return {"username": m.username, "name": m.name, "membership_label": access_admin.membership_text(m), "fixed": m.fixed,
+            # 等级的码（2026-11-26）：普通 / 高级的人在页上是下拉（`editable_membership`），管理员与认不得的码只摆名字
+            "membership": m.membership,
+            "editable_membership": (not m.fixed) and m.membership in dict(access_admin.MEMBERSHIP_CHOICES),
             "key": m.key, "scope": None if m.scope is None else list(m.scope),
             "scope_text": access_admin.scope_text(m, people, members),
             "switches": access_admin.switches_of(m),
@@ -184,6 +197,8 @@ def _state(request: Request, *, people_said: str = "", folders_said: str = "", r
         "role_note": role_note,
         # 「新建账号」小窗（2026-11-02）：窗题、那颗键、几格的名字、等级的两个选项（岗位下拉用上面的 role_choices）
         "register": _register_texts(),
+        # 人员那一段「等级」下拉的两个选项（2026-11-26，`access_admin.MEMBERSHIP_CHOICES`）
+        "memberships": [{"key": k, "label": zh} for k, zh in access_admin.MEMBERSHIP_CHOICES],
     }
 
 
@@ -200,6 +215,8 @@ class MemberEdit(BaseModel):
     scope: list[str] | None = None
     #: 岗位 id（2026-11-02）；null = 没岗位
     role: int | None = None
+    #: 等级的码（2026-11-26）：basic / pro；空 = 老页面没发这一格（不动）
+    membership: str = ""
 
 
 class SaveBody(BaseModel):
@@ -235,6 +252,8 @@ def access_save(body: SaveBody, request: Request, user: WebUser = Depends(curren
             m.scope = None if edit.scope is None else tuple(edit.scope)
         if was.role != edit.role and (edit.role is None or edit.role in by_role):
             access_admin.set_role(m, None if edit.role is None else by_role[edit.role])
+        if edit.membership and was.membership != edit.membership:
+            access_admin.set_membership(m, edit.membership)       # 只在普通 / 高级之间改，别的码不动
         after.append(m)
     said = access_admin.save_many(access_admin.changes(fresh, after), **args)
     return _state(request, people_said=said)
@@ -265,6 +284,36 @@ def access_register(body: RegisterBody, request: Request, user: WebUser = Depend
                                                           body.password, **_glass_args(request))
     return {"ok": ok, "said": said, "password": password,
             "state": _state(request, people_said=said) if ok else None}
+
+
+# ---------------------------------------------------------------- 重置密码（2026-11-26）
+
+class ResetBody(BaseModel):
+    username: str = ""
+    #: 浏览器问过那一句了没有；没问过先交回那一问
+    confirm: bool = False
+
+
+@router.post("/access/reset-password")
+def access_reset_password(body: ResetBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「重置密码」：把本公司一个人的密码重置成统一的初始密码（`access_admin.reset_password`）。
+    不带 `confirm` → `{"ask": 那一问}`；带了 → `{"ok", "said"}`（结果行就是那一句）。管理员那几行、名单上没有的人不发请求。"""
+    from bll.auth import access_admin
+
+    _require_admin()
+    args = _glass_args(request)
+    members, why = access_admin.list_members(**args)
+    if members is None:
+        raise bad_request(why)
+    m = next((x for x in members if x.username == str(body.username or "").strip()), None)
+    if m is None:
+        raise bad_request(access_admin.NO_PERSON_SELECTED)
+    if m.fixed:
+        raise bad_request(access_admin.RESET_ADMIN)
+    if not body.confirm:
+        return {"ask": access_admin.RESET_ASK.format(name=m.display), "confirm": access_admin.RESET_BTN}
+    ok, said = access_admin.reset_password(m, **args)
+    return {"ok": ok, "said": said}
 
 
 # ---------------------------------------------------------------- 岗位（2026-11-02）

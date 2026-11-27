@@ -202,6 +202,10 @@ class SettingsActivity(PageActivity):
     page_key = "settings"
     page_title = "设置"
 
+    #: 测试里置 False：「修改密码」那一扇只建不 exec（`_last_dialog` 留着给用例填）
+    _exec_dialogs = True
+    _last_dialog = None
+
     def _build(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -626,7 +630,14 @@ class SettingsActivity(PageActivity):
         self._logout_btn = QPushButton("登出")
         set_btn_role(self._logout_btn, "ghost")
         self._logout_btn.clicked.connect(self._do_logout)
-        for w in (self._login_user, self._login_pass, self._login_btn, self._logout_btn):
+        # 改自己的密码（2026-11-26，用户「用户也需要有办法改写密码」）：登录了公司账号才摆（`_refresh_account`）
+        from bll.auth import password as _pw
+
+        self._passwd_btn = QPushButton(f"{_pw.TITLE}…")
+        set_btn_role(self._passwd_btn, "ghost")
+        self._passwd_btn.clicked.connect(self.change_password)
+        self._passwd_btn.hide()
+        for w in (self._login_user, self._login_pass, self._login_btn, self._logout_btn, self._passwd_btn):
             row.addWidget(w)
         row.addStretch()
         grid.addLayout(row, 90, 0, 1, 2)
@@ -672,7 +683,7 @@ class SettingsActivity(PageActivity):
     def _job_buttons(self, key: str) -> list:
         """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
         所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
-        names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn"),
+        names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn", "_passwd_btn"),
                  "erp": ("_erp_save_btn", "_erp_forget_btn"),
                  "storage": ("_storage_btn",)}.get(key, ())
         return [b for b in (getattr(self, n, None) for n in names) if b is not None]
@@ -750,6 +761,7 @@ class SettingsActivity(PageActivity):
     def _refresh_account(self) -> None:
         _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
         self._refresh_erp_account()
+        self._sync_passwd_btn()
         # 侧栏的身份也一起刷：登录/登出之后不该要人重启才看得到（走 `_shell`：设置页可能开在单独窗口里）
         refresh = self._shell("refresh_identity")
         if refresh is not None:
@@ -905,6 +917,15 @@ class SettingsActivity(PageActivity):
             # 知识库与 AI 规则的维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）
             ("维护权限", mine),
         ]
+        try:
+            # 现在的密码是统一的初始密码（2026-11-26，用户「告诉用户现在的密码是所有账号初始时一致的」）：只在是的时候摆
+            from bll.auth import password as _pw
+            from bll.auth.service import password_initial
+
+            if password_initial(cfg):
+                rows.append((_pw.INITIAL_ROW, _pw.INITIAL_SAID))
+        except Exception:  # noqa: BLE001 - 判不出来就不摆这一行
+            pass
         try:
             # 限制（2026-10-20，少给的，随令牌下发，判据在 bll/auth/limits.py）：只在有的时候摆这一行
             from bll.auth.limits import LIMIT_LABELS, held
@@ -1064,6 +1085,68 @@ class SettingsActivity(PageActivity):
         thread.start()
         self._warm_thread = thread
         return thread
+
+    # ------------------------------------------------------------ 改密码（2026-11-26）
+
+    def _sync_passwd_btn(self) -> None:
+        """「修改密码…」只在登录了公司账号时摆（单机、没登录没有密码可改）。"""
+        try:
+            from bll.auth.service import current_identity
+
+            on = current_identity().via == "cloud"
+        except Exception:  # noqa: BLE001 - 判不出来就不摆
+            on = False
+        self._passwd_btn.setVisible(on)
+
+    def _password_dialog(self):
+        """「修改密码」那一扇（Win7 弹窗关也调它）。"""
+        from ui.widgets.change_password_dialog import ChangePasswordDialog
+
+        return ChangePasswordDialog(on_submit=self.apply_password_dialog, parent=self.dialog_parent())
+
+    def change_password(self) -> str:
+        """「修改密码…」：开小窗填原密码、新密码两遍，点「改密码」在后台改。返回此刻 `_account_hint` 那一行。"""
+        dlg = self._password_dialog()
+        self._last_dialog = dlg
+        if self._exec_dialogs:
+            dlg.exec()
+        return self._account_hint.text()
+
+    def apply_password_dialog(self, dlg) -> str:
+        """把小窗里填的交给账号服务（后台，`bll/auth/password.change_password`）。成了：关窗、账号那一行写结果、
+        重摆账号那几行（「密码」那一行跟着没了）；没成：窗不关、窗底写原因。用例填完小窗直接调它。返回此刻那一句。"""
+        from bll.auth import password as _pw
+
+        values = dlg.values()
+        why = _pw.check(values.get("old"), values.get("new"), values.get("again"))
+        if why:
+            dlg.set_busy(False, why)
+            return why
+        out = [_pw.CHANGING]
+
+        def job():
+            return _pw.change_password(values["old"], values["new"], values["again"])
+
+        def done(result, failed: bool) -> None:
+            ok, said = result if (not failed and isinstance(result, tuple)) else (False, "")
+            said = said or "改密码时出了内部错误。"
+            out[0] = said
+            if not ok:
+                if dlg.is_closed():
+                    self._account_hint.setText(said)
+                else:
+                    dlg.set_busy(False, said)
+                return
+            if not dlg.is_closed():
+                dlg.accept()
+            self._account_hint.setText(said)
+            self._refresh_account()
+
+        dlg.set_busy(True, _pw.CHANGING)
+        if not self._run_job("auth", job, label=_pw.CHANGING.rstrip("…"), writes=True, on_done=done):
+            out[0] = "上一次还没做完。"
+            dlg.set_busy(False, out[0])
+        return out[0]
 
     def _do_logout(self) -> str:
         """登出：删本机凭证、尽力通知服务器（那一下最多等 5 秒，W12 起在后台跑）。"""

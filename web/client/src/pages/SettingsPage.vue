@@ -7,16 +7,20 @@
      第 8 期：「模型」那一组（运行模式、两段模型、key 配没配、公司数据库、云存储与待上云、文件缓存；字由服务端照
      bll/widgets/model_text 给，网页上不摆主机、库名、桶名与 key 的字）；「清理缓存」只给管理员（服务器上一家公司共用那一份）；
      外观里「新手引导：重新看一遍」（同电脑版）。左边那条二级导航是新手引导「nav」那两步的锚。
-     第 6 期：「价目表」那一组（components/PriceBooksSection.vue，同电脑版 price_books_panel）；?focus=prices&tab=items|rules 落到那一段。 -->
+     第 6 期：「价目表」那一组（components/PriceBooksSection.vue，同电脑版 price_books_panel）；?focus=prices&tab=items|rules 落到那一段。
+     2026-11-26：账号那一组多「修改密码」（components/ChangePasswordDialog.vue，同电脑版设置页那一扇）；现在的密码是统一的初始密码时
+     那几行里多一行「密码」（服务端 account_rows 拼），改好了跟着没。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { zh } from '../locale/zh-CN'
-import { can, logout, refreshAccount, savePrefs, session } from '../session'
+import { can, changePassword, logout, refreshAccount, savePrefs, session } from '../session'
 import { restartTour } from '../shell/tour'
 import type { AboutSection } from '../types'
 import PriceBooksSection from '../components/PriceBooksSection.vue'
+import ChangePasswordDialog from '../components/ChangePasswordDialog.vue'
+import type { PasswordBody } from '../components/ChangePasswordDialog.vue'
 
 const route = useRoute()
 // 「模型」「价目表」两组按岗位摆（2026-11-02，settings.model / settings.prices，session.can）；账号、外观、关于谁都收不走
@@ -110,6 +114,26 @@ async function onRefresh() {
   }
 }
 
+// ---- 修改密码（2026-11-26，同电脑版设置页「修改密码…」） ----
+
+const pw = ref({ open: false, busy: false, said: '' })
+const pwTexts = computed(() => session.me?.password ?? null)
+
+function openPassword() {
+  pw.value = { open: true, busy: false, said: '' }
+}
+
+async function submitPassword(body: PasswordBody) {
+  pw.value = { ...pw.value, busy: true, said: pwTexts.value?.busy ?? '' }
+  try {
+    const said = await changePassword(body.old, body.new, body.again)
+    pw.value = { open: false, busy: false, said: '' }
+    say(said)
+  } catch (err) {
+    pw.value = { ...pw.value, busy: false, said: errorText(err) }
+  }
+}
+
 async function onTheme(value: string) {
   try {
     await savePrefs({ theme: value === 'dark' ? 'dark' : 'light' })
@@ -169,7 +193,10 @@ watch(current, () => { cacheSaid.value = '' })
         <div class="actions">
           <a-button :loading="busy" @click="onRefresh">{{ zh.name.refreshAccount }}</a-button>
           <a-button @click="logout">{{ zh.name.signOut }}</a-button>
+          <a-button v-if="pwTexts" @click="openPassword">{{ pwTexts.title }}</a-button>
         </div>
+        <ChangePasswordDialog :open="pw.open" :texts="pwTexts" :busy="pw.busy" :said="pw.said"
+                              @submit="submitPassword" @close="pw.open = false" />
       </template>
 
       <template v-else-if="current === 'model'">
