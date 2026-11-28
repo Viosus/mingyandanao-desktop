@@ -13,7 +13,7 @@
 2. **轮廓**：所有线段与曲线按端点相接连成图，去掉挂在外面的枝，按平面图的面找出围着编号文字的最小那一圈
    （同一片的直边与圆弧常是好几个对象，靠端点相接才拼得起来）；
 3. **异形**：轮廓上有不算小的曲线、或者不是四条直边四个直角，就是异形（小圆角、小缺口不算）；
-4. **编号与块数**：文字层里像玻璃编号的、「1」「块」挨着的（`features` 段的 `label_pattern` / `qty_pattern`）；
+4. **编号与块数**：文字层里像玻璃编号的（`glass_no.Rules.in_outline`，判据只此一份）、「1」「块」挨着的（`features` 段的 `qty_pattern`）；
 5. **尺寸标注**：线条描出来的字按大小与远近聚成一块块（一块是一个数），每块找它贴着的那条尺寸线
    （平行、离得近）——尺寸线是曲线的是弧长标注，不当高宽；按「字在尺寸线的哪一边」把那一块转正，
    裁下来放大（一个字 `glyph_px` 像素高，第 1 页 4 pt 的字也看得清）交给视觉模型**只认数字**；
@@ -1607,8 +1607,8 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
     # 写成字的半径 / 直径（「R1143」）长得像编号：不当编号、读成那一片的半径（同 DWG 那条路，2026-11-16）
     from bll.dwg.features import label_matcher, note_patterns
 
-    label_re = label_matcher(str(fp["label_pattern"]), fp)
     note_pats = note_patterns(fp)
+    label_re = label_matcher(note_pats)
     qty_re = re.compile(str(fp["qty_pattern"]))
     pages, total, why = _read_pages(p, int(prm["max_pages"]), int(prm["max_objects"]))
     if why:

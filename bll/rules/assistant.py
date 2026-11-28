@@ -164,7 +164,8 @@ def catalog() -> dict:
     """程序执行的规则能做哪几种、参数怎么填（交给模型的，不上屏）。只此一份：类型与词表取自 `program`。"""
     return {
         "enforce": "program",
-        "type": {code: zh for code, zh in program.TYPES.items()},
+        # 「图纸的读法」（drawing_convention）由读图那一路交（`bll/dwg/convention_learn`），对话里不交，不摆
+        "type": {code: zh for code, zh in program.TYPES.items() if code != "drawing_convention"},
         "params（when_missing）": {
             "name": "这一项工序叫什么，最多 12 个字（如 磨边、钢化标、中空、结构胶）",
             "detect": "认这一项写没写的几个字，列表，每个最多 10 个字（如 [\"磨\"]、[\"CCC\", \"3C\", \"自带标\"]）",

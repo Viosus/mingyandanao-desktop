@@ -56,9 +56,13 @@ BL-105 1971×4653.8×8、BL-217 ×11、BL-408 ×10，图上读出来的与料单
   （里面写的是「玻璃标签」「外视面」），天然不会被认成玻璃。
 - **天正 / 代理实体读不出**（真实编号图 199 个 `TCH_*` / `ACAD_PROXY_ENTITY`，
   北立面那份 220 个 `PUB_DIM`），它们里面的文字与尺寸不在清单里——要报数。
-- **编号像不像玻璃编号是按正则判的**（`label_pattern`，铁律 4）：`BL-101` / `B-XY-01` /
-  `YPBL-001` / `C001` 这些真实写法都认；`A3`、`22.090`、`Low-E` 不认。判错的两种后果都
-  看得见：漏的落在 `sheets.py` 的文字清单里，多认的会带着「只有编号」的说明。
+- **编号像不像玻璃编号**只此一份判据：`bll/dwg/glass_no.py`（2026-11-28，读图回归网第二步），按上下文分档——
+  一条字光秃秃写在图上只认严格那一档（`BL-101` / `B-XY-01` / `YPBL-001` / `C001`）；落在轮廓里、写在「编号」块属性里
+  再认带短横的（`py-1` / `G8-01` / `GL01b-02-13`）；表格那一格再认短代号（`C1`）；加工图号（`JG-BL-001`）、规范号哪儿都不认。
+  `A3`、`22.090`、`Low-E` 不认。判错的两种后果都看得见：漏的落在 `sheets.py` 的文字清单里，多认的会带着「只有编号」的说明。
+- **「宽x高(编号)」写在一条字里**（天津百泰那份：`8404x1134.09(NL-16)`）：一条字就是一片，宽高照写的先后。
+- **孔与门夹那一路认出、这边没认出的编号并进来**（`merge_features`，2026-11-28）：同一份图纸两张清单原先各认各的
+  （电动门 py-1…py-8B 在「孔与门夹」里有、玻璃清单里一片没有；PRADA 的「A1号=1件」同样）。
 
 说给人听的尺寸、标注与旋转角一律 `numfmt.fmt_num(x, 3)`（2026-10-04 卡顿与瘦身第五波 W21）：原先是
 `%g`，只留 6 位有效数字——12345.67 与 12345.68 两种尺寸在「画成了 2 种尺寸」那句里都印成 12345.7，
@@ -95,12 +99,7 @@ _DEFAULTS: dict = {
     "drawing_no_tags": ["JGTH", "加工图号", "图号", "TH", "DWG_NO"],
     "note_tags": ["BZ2", "备注", "BZ1", "REMARK"],
     "qty_tags": ["SL", "数量", "QTY"],
-    # 「像一个编号」：字母开头；带短横分段时末尾 2~4 位数字，不带短横时末尾 3~4 位数字；
-    # 可带一个字母后缀。真实写法 BL-101 / BL-103J / B-XY-01 / D-XY-01 / YPBL-001 / C001 /
-    # JG-BL-001 都认；A3 / A4（纸幅）、22.090（标高）、Low-E、XC23-上下 不认。
-    # **不带短横的要 3 位数字起**：真实加工图上 `JT02`（节点）、`XC23` / `XC83`（型材代号）
-    # 都是「两个字母 + 两位数」，2026-09-21 实跑时它们被当成了玻璃编号。
-    "label_pattern": r"^[A-Za-z]{1,6}(?:(?:-[A-Za-z0-9]{1,6}){0,3}-\d{2,4}|\d{3,4})[A-Za-z]?$",
+    # 「像一个编号」那几格（label_pattern 等）在 `bll/dwg/glass_no.DEFAULTS`，同在 dwg.yaml 的 pieces 段（2026-11-28）
     # 轮廓里写着的尺寸 / 数量文字（本仓 numbering_plan 出的图就是这两种写法）
     "size_text_pattern": r"^(\d+(?:\.\d+)?)\s*[×xX*]\s*(\d+(?:\.\d+)?)$",
     "qty_text_pattern": r"^数量\s*(\d+)\s*片?$",
@@ -169,6 +168,8 @@ class Piece:
     #: 只有一个值的空着；最大的那个恒等于 `width` / `height`。同一个编号几处画得不一样按第一处、说一句
     box_widths: list[float] = field(default_factory=list)
     box_heights: list[float] = field(default_factory=list)
+    #: 同一个编号几处画出了几种尺寸时那几种（宽高留空）：`merge_features` 拿孔与门夹那一路的认法对一下（2026-11-28）
+    size_options: list[tuple[float, float]] = field(default_factory=list, repr=False)
 
 
 @dataclass
@@ -333,22 +334,27 @@ def _map_tags(raw: dict[str, str], params: dict) -> dict[str, str]:
     return out
 
 
-def _block_rects_and_dims(doc, insert) -> tuple[list[tuple[float, float]], list[float]]:
-    """块定义里的闭合矩形（× 缩放）与 DIMENSION 测量值（× 缩放）。"""
+def _block_shapes(doc, insert) -> tuple[list[tuple[float, float]], list[float], list]:
+    """块定义里的闭合矩形（× 缩放）、DIMENSION 测量值（× 缩放）、别的闭合轮廓 [(宽, 高, 顶点表)]（× 缩放）。"""
     block = doc.blocks.get(str(insert.dxf.name or ""))
     if block is None:
-        return [], []
+        return [], [], []
     sx = abs(float(insert.dxf.xscale or 1.0))
     sy = abs(float(insert.dxf.yscale or 1.0))
     rects: list[tuple[float, float]] = []
     dims: list[float] = []
+    others: list = []
     for e in block:
         t = e.dxftype()
         if t in ("LWPOLYLINE", "POLYLINE"):
             pts = _poly_points(e)
-            if pts and _is_axis_rect(pts):
-                x0, y0, x1, y1 = _bbox(pts)
+            if not pts:
+                continue
+            x0, y0, x1, y1 = _bbox(pts)
+            if _is_axis_rect(pts):
                 rects.append(((x1 - x0) * sx, (y1 - y0) * sy))
+            else:
+                others.append(((x1 - x0) * sx, (y1 - y0) * sy, pts))
         elif t == "DIMENSION":
             try:
                 v = float(e.dxf.actual_measurement)
@@ -356,25 +362,37 @@ def _block_rects_and_dims(doc, insert) -> tuple[list[tuple[float, float]], list[
                 continue
             if v > 0:
                 dims.append(v * sx)          # 块内一般等比缩放，取 x 向
-    return rects, dims
+    return rects, dims, others
 
 
 def _size_of_block(doc, insert, params: dict
-                   ) -> tuple[tuple[float, float] | None, list[float], str]:
-    """一个块引用 → (宽, 高) / 块内标注 / 说明。宽高取**最大**的闭合矩形；转了 90 度就换边。"""
-    rects, dims = _block_rects_and_dims(doc, insert)
-    if not rects:
-        return None, dims, "块里没有闭合矩形，尺寸读不出"
-    w, h = max(rects, key=lambda r: r[0] * r[1])
+                   ) -> tuple[tuple[float, float] | None, list[float], str, str]:
+    """一个块引用 → (宽, 高) / 块内标注 / 说明 / 异形时是什么形。宽高取**最大**的闭合矩形；转了 90 度就换边。
+
+    块里一个正放的矩形都没有、只画着别的闭合轮廓（卢旺达那两份：动态块画的是直角梯形，2026-11-28）：照轮廓那一路的口径
+    给最大那一圈的外接矩形、标明异形（客户表上的宽正是梯形的底边 L2 = 外接框的横向）。"""
+    rects, dims, others = _block_shapes(doc, insert)
+    kind = ""
+    why = ""
+    if rects:
+        w, h = max(rects, key=lambda r: r[0] * r[1])
+        what = "块内矩形"
+    elif others:
+        w, h, pts = max(others, key=lambda r: r[0] * r[1])
+        sh = _poly_shape(pts)
+        kind = sh.kind if sh.kind and sh.kind != "矩形" else "异形"
+        why = "块里的轮廓不是正放的矩形（异形），给的是外接矩形的宽高"
+        what = "块内轮廓的外接矩形"
+    else:
+        return None, dims, "块里没有闭合矩形，尺寸读不出", ""
     try:
         rot = float(insert.dxf.rotation or 0.0) % 360.0
     except Exception:                        # noqa: BLE001
         rot = 0.0
-    why = ""
     if abs(rot - 90.0) < 1e-6 or abs(rot - 270.0) < 1e-6:
         w, h = h, w
     elif rot > 1e-6:
-        why = f"块转了 {fmt_num(rot, 3)} 度，宽高按块内矩形原样给"
+        why = (why + "；" if why else "") + f"块转了 {fmt_num(rot, 3)} 度，宽高按{what}原样给"
     tol = float(params["size_tol"])
     if dims:
         hit_w = any(abs(d - w) <= tol for d in dims)
@@ -383,7 +401,7 @@ def _size_of_block(doc, insert, params: dict
             why = (why + "；" if why else "") + (
                 "块内标注与块内矩形对不上（标注 " + "、".join(fmt_num(d, 3) for d in dims[:4])
                 + f"，矩形 {fmt_num(w, 3)}×{fmt_num(h, 3)}）")
-    return (round(w, 2), round(h, 2)), [round(d, 2) for d in dims], why
+    return (round(w, 2), round(h, 2)), [round(d, 2) for d in dims], why, kind
 
 
 def _block_center(doc, insert, cache: dict) -> tuple[float, float] | None:
@@ -455,8 +473,11 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
 
     fcfg = _features.load_params()
     try:
-        # 「R800」「Ø1200」这种写成字的半径 / 直径不当编号（2026-11-16；判据同 features 那一份）
-        label_re = _features.label_matcher(cfg["label_pattern"], fcfg)
+        # 像不像玻璃编号：`glass_no` 那一份，按上下文分档（2026-11-28）；「R800」「Ø1200」这种写成字的半径 / 直径不当编号
+        # （2026-11-16；判据同 features 那一份）
+        from bll.dwg import glass_no
+
+        rules = glass_no.Rules(note_pats=_features.note_patterns(fcfg))
         size_re = re.compile(cfg["size_text_pattern"])
         qty_re = re.compile(cfg["qty_text_pattern"])
         # 轮廓里写的「2块」「3片」（`features` 段的 `qty_pattern`，孔与门夹那张清单认的就是它，2026-11-16）：原先这边只认本仓
@@ -493,17 +514,18 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             no = fields.get("glass_no", "")
             if not no:
                 continue
-            size, dims, why = _size_of_block(doc, e, cfg)
+            size, dims, why, kind = _size_of_block(doc, e, cfg)
             x, y = _xy(e, e.dxf.insert)
             mid = _block_center(doc, e, centers) or (x, y)
             occurrences[no].append({
-                "space": space_name, "x": x, "y": y, "mid": mid, "size": size, "dims": dims, "why": why,
+                "space": space_name, "x": x, "y": y, "mid": mid, "size": size, "dims": dims, "why": why, "kind": kind,
                 "fields": fields, "raw": raw, "sheets": _sheets_of(index, space_name, x, y),
             })
 
     for no, occ in occurrences.items():
         piece = Piece(glass_no=no, qty=len(occ), method="block", space=occ[0]["space"])
-        piece.is_glass = bool(label_re.match(no))
+        # 写在「编号」类属性里就是上下文：带短横的（GL01b-02-13，卢旺达那两份）也认
+        piece.is_glass = rules.in_outline(no)
         piece.raw_tags = dict(occ[0]["raw"])
         for key in ("config", "drawing_no", "note"):
             vals = list(dict.fromkeys(o["fields"].get(key, "") for o in occ if o["fields"].get(key)))
@@ -517,7 +539,10 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         sizes = list(dict.fromkeys(o["size"] for o in occ if o["size"]))
         if len(sizes) == 1:
             piece.width, piece.height = sizes[0]
-            piece.size_from = "块内矩形"
+            kinds = list(dict.fromkeys(o["kind"] for o in occ if o["kind"]))
+            piece.size_from = "块内轮廓的外接矩形（异形）" if kinds else "块内矩形"
+            if kinds:
+                piece.shape = " / ".join(kinds)
         elif len(sizes) > 1:
             piece.flags.append(
                 f"图上把这个编号画成了 {len(sizes)} 种尺寸："
@@ -641,12 +666,28 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             return best
 
         by_outline: dict[int, dict] = defaultdict(
-            lambda: {"labels": [], "size": None, "qty": None, "below": False})
+            lambda: {"labels": [], "size": None, "qty": None, "below": False, "drawing_nos": []})
         bare: list[tuple[str, float, float]] = []
+        sized: dict[str, list[tuple[float, float, float, float]]] = defaultdict(list)  # 「宽x高(编号)」不在轮廓里的
         stray: list[tuple[str, float, float]] = []      # 尺寸 / 数量文字，却不在任何轮廓里
         for text, x, y, _h in texts:
             i = innermost(x, y, _h)
-            if label_re.match(text):
+            sl = rules.size_label(text)
+            if sl is not None:
+                # 「8404x1134.09(NL-16)」：编号与宽高写在一条字里（2026-11-28 天津百泰）
+                if i is None:
+                    sized[sl.no].append((sl.width, sl.height, x, y))
+                else:
+                    by_outline[i]["labels"].append((sl.no, x, y))
+                    if by_outline[i]["size"] is None:
+                        by_outline[i]["size"] = (sl.width, sl.height)
+                continue
+            if rules.drawing_no(text):
+                # 加工图号（JG-BL-001）不是玻璃编号；落在一片玻璃的轮廓里就是这一片的加工图号（2026-11-28 组4 北立面）
+                if i is not None:
+                    by_outline[i]["drawing_nos"].append(text)
+                continue
+            if rules.strong(text) if i is None else rules.in_outline(text):
                 if i is None:
                     bare.append((text, x, y))
                 else:
@@ -726,9 +767,11 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             froms: set[str] = set()
             kinds: list[tuple[str, str]] = []          # 每一处轮廓是什么形、关键尺寸（正放的矩形不记）
             side_sets: list[tuple[list, list]] = []    # 每一处异形轮廓的宽1、宽2…、高1、高2…（2026-11-24）
+            dns: list[str] = []                        # 轮廓里另写着的加工图号（2026-11-28）
             tol = float(cfg["size_tol"])
             for i, info, x, y in hits:
                 pts, bb = outlines[i]
+                dns.extend(info.get("drawing_nos", []))
                 if len(info["labels"]) > 1:
                     piece.flags.append("一个轮廓里落着 " + "、".join(t for t, _x, _y in info["labels"])
                                        + f" 共 {len(info['labels'])} 个编号，分不清哪个是它的")
@@ -781,6 +824,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                     f"图上把这个编号画成了 {len(uniq)} 种尺寸："
                     + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in uniq) + "，宽高列留空")
                 out.conflicts.append(f"{no}：图上有 {len(uniq)} 种尺寸")
+                piece.size_options = list(uniq)
             if "轮廓外接矩形（异形）" in froms:
                 piece.flags.append("轮廓不是正放的矩形（异形），给的是外接矩形的宽高")
             if side_sets and len(uniq) == 1:
@@ -793,6 +837,29 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 piece.shape_dims = " / ".join(t for _k, t in uniq_kinds if t)
             piece.dims = sorted(set(piece.dims))
             piece.sheets = list(dict.fromkeys(piece.sheets))
+            if dns and not piece.drawing_no:
+                piece.drawing_no = " / ".join(dict.fromkeys(dns))
+            out.pieces.append(piece)
+            known.add(no)
+
+        # 「宽x高(编号)」写在一条字里、不在任何轮廓里：一条字就是一片（2026-11-28 天津百泰）
+        for no, hits in sized.items():
+            if no in known:
+                continue
+            piece = Piece(glass_no=no, qty=len(hits), method="sized", space=space_name)
+            uniq = list(dict.fromkeys((w, h) for w, h, _x, _y in hits))
+            if len(uniq) == 1:
+                piece.width, piece.height = uniq[0]
+                piece.size_from = "图上写的「宽x高(编号)」"
+            else:
+                piece.flags.append(
+                    f"图上把这个编号写成了 {len(uniq)} 种尺寸："
+                    + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in uniq) + "，宽高列留空")
+                out.conflicts.append(f"{no}：图上有 {len(uniq)} 种尺寸")
+            if len(hits) > 1:
+                piece.flags.append(f"这个编号在图上写了 {len(hits)} 处，按 {len(hits)} 片算")
+            piece.marks = [(space_name, x, y) for _w, _h, x, y in hits]
+            piece.sheets = list(dict.fromkeys(t for _w, _h, x, y in hits for t in _sheets_of(index, space_name, x, y)))
             out.pieces.append(piece)
             known.add(no)
 
@@ -809,20 +876,18 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             known.add(no)
 
         # —— 第四路：窗型图那种表格（标签格 + 右边同一行的值格）——
-        for piece in _form_pieces(space_name, texts, index, cfg, known):
+        for piece in _form_pieces(space_name, texts, index, cfg, known, rules):
             out.pieces.append(piece)
             known.add(piece.glass_no)
+
+    # —— 第五路：图上画的横排表格（一行表头 + 数据行，含 ACAD_TABLE，2026-11-28 外协海智和那份）——
+    _table_pieces(doc, out, index, known, rules)
 
     out.pieces.sort(key=lambda p: _natural(p.glass_no))
     out.labels_only.sort(key=lambda p: _natural(p.glass_no))
     out.others.sort(key=lambda p: p.glass_no)
     out.config_texts = list(dict.fromkeys(out.config_texts))
-
-    refs: dict[str, set[str]] = defaultdict(set)
-    for p in out.pieces:
-        for dn in (d.strip() for d in p.drawing_no.split("/") if d.strip()):
-            refs[dn].add(p.glass_no)
-    out.drawing_refs = {k: sorted(v, key=_natural) for k, v in sorted(refs.items())}
+    out.drawing_refs = _drawing_refs(out.pieces)
 
     proxy += dropped_tch(doc)                   # LibreDWG 转的图里天正实体不输出，数在类表上（2026-10-22）
     if proxy:
@@ -836,12 +901,202 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
 _ZH = {"config": "配置", "drawing_no": "加工图号", "note": "备注"}
 
 
+def _table_pieces(doc, out: PieceIndex, index, known: set[str], rules) -> None:
+    """图上画的横排表格（`drawing_tables`）读出的每一行：别的路没读到的编号进玻璃清单（`method="table"`）；
+    只读到编号文字、没尺寸的（labels_only）换成表格这一行。同一个编号表里写了几行的按第一行、说一句。"""
+    from bll.dwg import drawing_tables
+    from bll.dwg.features import norm_no
+
+    try:
+        rows = drawing_tables.read_tables(doc, rules)
+    except Exception:                        # noqa: BLE001 - 附加的一路，读坏了别拖累整张图
+        log.exception("pieces：读图上的表格失败")
+        return
+    seen: dict[str, Piece] = {}
+    labels = {norm_no(p.glass_no): p for p in out.labels_only}
+    for r in rows:
+        key = norm_no(r.glass_no)
+        if key in seen:
+            seen[key].flags.append(f"图上的表格里这个编号另有一行（{r.glass_no}），按第一行算")
+            continue
+        if r.glass_no in known and key not in labels:
+            continue
+        old = labels.pop(key, None)
+        if old is not None:
+            out.labels_only.remove(old)
+        piece = Piece(glass_no=r.glass_no, qty=r.qty if r.qty is not None else (old.qty if old else None),
+                      width=r.width, height=r.height, config=r.config, note=r.note, method="table", space=r.space)
+        piece.size_from = "图上的表格" + ("（表头写的单位是米，换成了毫米）" if r.meters else "")
+        piece.flags.append("从图上的表格读出（表头：" + " / ".join(r.header) + "）")
+        if r.qty is None:
+            piece.flags.append("表格里没有写数量（或写的不是整数），数量留空")
+        piece.marks = [(r.space, r.x, r.y)]
+        piece.sheets = _sheets_of(index, r.space, r.x, r.y)
+        out.pieces.append(piece)
+        known.add(r.glass_no)
+        seen[key] = piece
+
+
+def _drawing_refs(pieces: list[Piece]) -> dict[str, list[str]]:
+    """加工图号 → 写着它的那几个玻璃编号。"""
+    refs: dict[str, set[str]] = defaultdict(set)
+    for p in pieces:
+        for dn in (d.strip() for d in p.drawing_no.split("/") if d.strip()):
+            refs[dn].add(p.glass_no)
+    return {k: sorted(v, key=_natural) for k, v in sorted(refs.items())}
+
+
+def merge_features(px: PieceIndex | None, fx, index=None) -> PieceIndex | None:
+    """孔与门夹那一路（`features`）认出、这边没认出的编号并进玻璃清单（2026-11-28 读图回归网第二步）。
+
+    同一份图纸原先两张清单各认各的：电动门 py-1…py-8B 画在 LINE 与门夹圆弧拼成的矩形里，这边拼不成闭合环、
+    只剩光秃秃的编号文字，那一路沿着线拼得出来；PRADA 那份「A1号=1件」只有那一路认。
+    - 这边一个都没有的编号：并进来（`method="feature"`），宽高照那几处轮廓（几处不一样留空、说一句）；块数照图上写的
+      「N块」「名字=N件」（写的是这个编号一共几片，几处写的不一样取大的、说一句），都没写按画了几处数；
+    - 这边只有编号文字、没找到轮廓的（`labels_only`）：那一路找着了、宽高只有一种，挪进玻璃那一栏、补上宽高；
+      块数照图上写的，没写照这边数的；
+    - 写成「名字=N件」、哪一片都没挂上的（`FeatureIndex.loose_titles`）：只有名字与块数，进「只有编号」那一栏；
+    - 加工详图那几片（`Figure.detail`）不并（`drawing_sheets._details` 另摆一行、带着配置与半径）；反过来，这边按文字认出的
+      编号正是某一片详图的（详图框角小表里写的那个，落在外框线里被当成了轮廓里的编号），让给详图：从这边拿掉。不拿掉的话
+      详图那一行（按框里的标注量的宽高、弯钢半径）被挤掉，核对那边还会因为「图号与玻璃编号混着」把框外几片当图号剔了；
+      块属性、轮廓两路已经读到的别的编号、「其他构件」里的一个都不动。
+    不抛：读不了就原样返回。"""
+    if px is None or fx is None:
+        return px
+    from bll.dwg.features import norm_no
+
+    every = list(getattr(fx, "figures", None) or [])
+    owned = {norm_no(f.glass_no) for f in every
+             if getattr(f, "detail", None) is not None and str(getattr(f, "glass_no", "") or "").strip()}
+    changed = False
+    if owned:
+        def yields(p: Piece) -> bool:
+            return p.method != "block" and norm_no(p.glass_no) in owned
+
+        if any(yields(p) for p in list(px.pieces) + list(px.labels_only)):
+            px.pieces = [p for p in px.pieces if not yields(p)]
+            px.labels_only = [p for p in px.labels_only if not yields(p)]
+            changed = True
+    figs = [f for f in every
+            if str(getattr(f, "glass_no", "") or "").strip() and getattr(f, "detail", None) is None]
+    groups: dict[str, list] = defaultdict(list)
+    for f in figs:
+        groups[norm_no(f.glass_no)].append(f)
+    # 这边几处画出了几种尺寸（宽高留空）、那一路几处都只拼出其中一种（哈尔滨附框图 BL-01：一处只读到四边各缩 27 的里线，
+    # 那一路两处都拼出外圈）：按那一种，说清另一种是什么（2026-11-28）
+    for piece in px.pieces:
+        if piece.width is not None or not piece.size_options:
+            continue
+        sizes = {(round(f.width, 2), round(f.height, 2)) for f in groups.get(norm_no(piece.glass_no), [])
+                 if f.width and f.height}
+        if len(sizes) != 1:
+            continue
+        w, h = sizes.pop()
+        hit = [o for o in piece.size_options if abs(o[0] - w) <= 1.0 and abs(o[1] - h) <= 1.0]
+        if not hit:
+            continue
+        rest = [o for o in piece.size_options if o not in hit]
+        piece.width, piece.height = w, h
+        piece.size_from = (piece.size_from + "；" if piece.size_from else "") + "几种尺寸里沿线拼出的那一种"
+        piece.flags = [x for x in piece.flags if "宽高列留空" not in x]
+        piece.flags.append(f"图上这个编号几处画出了 {len(piece.size_options)} 种尺寸，沿线拼出的轮廓只有 {fmt_num(w, 3)}×{fmt_num(h, 3)}"
+                           " 一种，按它算；另" + "、".join(f"{fmt_num(a, 3)}×{fmt_num(b, 3)}" for a, b in rest)
+                           + " 多半是里面那一圈线")
+        px.conflicts = [c for c in px.conflicts if not c.startswith(f"{piece.glass_no}：")]
+        changed = True
+    # 弯玻璃的立面配上了它的平面（`features.pair_bent_plans`，哈尔滨两张）：这边按立面量出来的宽是弦长，换成外弧长
+    for piece in px.pieces:
+        if piece.method == "block":
+            continue
+        widths = {round(f.width, 2) for f in groups.get(norm_no(piece.glass_no), [])
+                  if getattr(f, "unrolled", None) and f.width}
+        if len(widths) != 1:
+            continue
+        w = widths.pop()
+        if piece.width is not None and abs(piece.width - w) <= 1.0:
+            continue
+        if piece.width is not None:
+            piece.flags.append(f"弯玻璃：宽照平面图上外面那一面的弧长 {fmt_num(w, 2)}（立面量的 {fmt_num(piece.width, 2)} 是弦长）")
+        piece.width = w
+        piece.size_from = (piece.size_from + "；" if piece.size_from else "") + "宽是平面图上外面那一面的弧长（弯玻璃）"
+        changed = True
+    have = {norm_no(p.glass_no) for p in list(px.pieces) + list(px.others)}
+    labels = {norm_no(p.glass_no): p for p in px.labels_only}
+    for key, fs in groups.items():
+        if key in have:
+            continue
+        sizes = list(dict.fromkeys((f.width, f.height) for f in fs if f.width and f.height))
+        declared = [int(f.qty) for f in fs if f.qty]
+        old = labels.get(key)
+        if old is not None:
+            if len(sizes) != 1:
+                continue                     # 那一路也没量出一种尺寸：照旧只有编号
+            piece, qty = old, (max(declared) if declared else old.qty)
+            px.labels_only.remove(old)
+            piece.flags = [x for x in piece.flags if "没找到围着它的闭合轮廓" not in x]
+        else:
+            piece = Piece(glass_no=str(fs[0].glass_no).strip(), space=fs[0].space)
+            qty = max(declared) if declared else len(fs)
+            piece.marks = [(f.space, *f.center) for f in fs]
+            piece.sheets = list(dict.fromkeys(t for f in fs for t in _sheets_of(index, f.space, *f.center)))
+        piece.method = "feature"
+        piece.qty = qty
+        if declared and len(set(declared)) > 1:
+            piece.flags.append("图上这个编号几处写的块数不一样：" + " / ".join(str(n) for n in dict.fromkeys(declared))
+                               + f"，按 {max(declared)} 算")
+        if len(sizes) == 1:
+            piece.width, piece.height = sizes[0]
+            piece.size_from = "轮廓（沿着图上的线拼出来的）"
+            f0 = next(f for f in fs if (f.width, f.height) == sizes[0])
+            kind = str(getattr(f0, "kind", "") or "")
+            if kind and kind != "矩形":
+                piece.shape, piece.shape_dims = kind, str(getattr(f0, "shape_text", "") or "")
+            elif getattr(f0, "shape", "") == "异形":
+                piece.shape = "异形"
+                piece.flags.append("轮廓不是正放的矩形（异形），给的是外接矩形的宽高")
+            piece.box_widths = list(getattr(f0, "box_widths", None) or [])
+            piece.box_heights = list(getattr(f0, "box_heights", None) or [])
+            piece.flags.extend(x for x in getattr(f0, "flags", None) or [] if x not in piece.flags)
+        elif len(sizes) > 1:
+            piece.flags.append(f"图上把这个编号画成了 {len(sizes)} 种尺寸："
+                               + " / ".join(f"{fmt_num(w, 3)}×{fmt_num(h, 3)}" for w, h in sizes) + "，宽高列留空")
+            px.conflicts.append(f"{piece.glass_no}：图上有 {len(sizes)} 种尺寸")
+        dns = list(dict.fromkeys(f"图{f.drawing_no}" for f in fs if getattr(f, "drawing_no", "")))
+        if dns and not piece.drawing_no:
+            piece.drawing_no = " / ".join(dns)
+        px.pieces.append(piece)
+        have.add(key)
+        changed = True
+    # 写成「名字=N件」、哪一片都没挂上的（PRADA 那份：大门左侧玻 / 大门右侧玻只写了名字、图上没认出轮廓）：只有名字与块数，单列
+    known = have | {norm_no(p.glass_no) for p in px.labels_only}
+    titles: dict[str, list] = defaultdict(list)
+    for space, a, name, qty in getattr(fx, "loose_titles", None) or []:
+        titles[norm_no(name)].append((space, a, name, qty))
+    for key, hits in titles.items():
+        if key in known:
+            continue
+        piece = Piece(glass_no=str(hits[0][2]).strip(), qty=max(int(q) for *_r, q in hits), method="label",
+                      space=hits[0][0])
+        piece.marks = [(sp, a[0], a[1]) for sp, a, _n, _q in hits]
+        piece.sheets = list(dict.fromkeys(t for sp, a, _n, _q in hits for t in _sheets_of(index, sp, a[0], a[1])))
+        piece.flags.append("图上只写了「名字=N件」，没找到它是哪一片，尺寸读不出")
+        px.labels_only.append(piece)
+        known.add(key)
+        changed = True
+    if changed:
+        px.labels_only.sort(key=lambda p: _natural(p.glass_no))
+        px.pieces.sort(key=lambda p: _natural(p.glass_no))
+        px.drawing_refs = _drawing_refs(px.pieces)
+        px.note = _summary(px)
+    return px
+
+
 def _norm_label(text: str) -> str:
     return re.sub(r"[\s:：]+", "", str(text or ""))
 
 
 def _form_pieces(space_name: str, texts: list[tuple[str, float, float, float]], index,
-                 cfg: dict, known: set[str]) -> list[Piece]:
+                 cfg: dict, known: set[str], rules) -> list[Piece]:
     """窗型图上的表格：「门窗编号 | C1 / 门窗数量 | 1樘 / 玻璃规格 | 5G+24A+6G…」（2026-09-22）。
 
     标签格**整格就是**词表里的词（可带冒号），值 = 同一行（|dy| 不超过 0.8 个字高）右边最近的
@@ -886,6 +1141,9 @@ def _form_pieces(space_name: str, texts: list[tuple[str, float, float, float]], 
     out: list[Piece] = []
     for kind, value, x, y in pairs:
         if kind != "no" or value in known or any(p.glass_no == value for p in out):
+            continue
+        if not rules.in_form(value):
+            # 「编号」右边那一格写的是一句话（济钢那 43 张图签旁边的「3、长、宽方向加工误差…」）：不是编号（2026-11-28）
             continue
         here = _sheets_of(index, space_name, x, y)
 
@@ -939,4 +1197,5 @@ def _summary(out: PieceIndex) -> str:
 
 
 _METHOD_ZH = {"block": "按块属性读", "outline": "按轮廓加编号文字读", "label": "只有编号文字",
-              "form": "按图上的表格读"}
+              "form": "按图上的表格读", "sized": "按图上写的「宽x高(编号)」读", "feature": "按沿线拼出的轮廓读",
+              "table": "按图上画的横排表格读", "convention": "按这家图纸的读法读"}

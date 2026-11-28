@@ -30,7 +30,8 @@ _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
 _FALSE_WORDS = frozenset({"false", "0", "no", "off"})
 
 
-def dwg_params(section: str, defaults: dict, overrides: dict | None = None) -> dict:
+def dwg_params(section: str, defaults: dict, overrides: dict | None = None, *,
+               legacy: dict | None = None) -> dict:
     """缺省 ← `config/dwg.yaml` 的 `section` 段 ← 调用方 overrides（铁律 4：现读现用）。
 
     - 只认缺省里有的键（多写的键不理）；**代码层缺省就是兜底**——装过老版本的机器上 dwg.yaml
@@ -38,6 +39,9 @@ def dwg_params(section: str, defaults: dict, overrides: dict | None = None) -> d
     - 列表：给的是列表才换，逐项转成字符串；字符串：`str(值)`；布尔：严格认（见文件头）；
       数：`type(缺省)(值)`，转不了跳过；
     - 配置读不了（文件坏了）一律照缺省，不让一格配置拖垮功能。
+    - `legacy` = {键: [以前随包发过的那几个值]}：dwg.yaml 里那一格**正好等于**以前的缺省，当没写过、照现在的缺省
+      （2026-11-28：装机那天由模板铺出来的 dwg.yaml 之后原样保留，改了缺省值的那几格在升级上来的机器上一直是老值；
+      同 `bll.config.is_legacy_eye_offset` 那种口径）。人改过的值照用。只管 dwg.yaml 那一层，调用方 overrides 照用。
     """
     params = {k: (list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
     try:
@@ -46,13 +50,17 @@ def dwg_params(section: str, defaults: dict, overrides: dict | None = None) -> d
         cfg = (load_dwg_config() or {}).get(section)
     except Exception:                        # noqa: BLE001 - 配置读不了就用缺省
         cfg = None
-    for src in ((cfg if isinstance(cfg, dict) else {}), (overrides or {})):
+    old = legacy or {}
+    for layer, src in enumerate(((cfg if isinstance(cfg, dict) else {}), (overrides or {}))):
         for key, value in (src or {}).items():
             if key not in defaults:
                 continue
             got = _coerce(value, defaults[key])
-            if got is not _BAD:
-                params[key] = got
+            if got is _BAD:
+                continue
+            if layer == 0 and key in old and any(got == _coerce(v, defaults[key]) for v in old[key]):
+                continue
+            params[key] = got
     return params
 
 
@@ -87,6 +95,26 @@ def tags_of(insert) -> dict[str, str]:
         if tag:
             out[tag] = strip_text_codes(str(a.dxf.text or "")).strip()
     return out
+
+
+def tag_key(tag) -> str:
+    """属性 tag 拿来**比**的样子：去掉所有空白、全角冒号当半角、去掉末尾的冒号（2026-11-28）。
+
+    图签块的 tag 有的绘图室写成「图号:」「图 名」——比的时候按「图号」「图名」认；
+    界面上照旧摆 tag 原文（`tags_of` 一个字不改）。2026-11-28 那份「高铁沿线地块折线玻璃加工图」
+    10 张图框的 tag 全写着「图号:」，原先逐字比，一张都没认成图框、图纸清单是空的。
+    """
+    s = "".join(str(tag or "").split()).replace("：", ":")
+    return s.rstrip(":")
+
+
+def tag_core(tag) -> str:
+    """tag 去掉前缀之后的那一截：「ZN图框-图号」→「图号」（2026-11-28 外协奥特那份：ZNA2 图框块的 tag 全带「ZN图框-」）。
+    先过 `tag_key`，再取最后一个分隔符（- _ . | /）后面那一截；没有分隔符就是 `tag_key` 本身。只拿来**比**。"""
+    k = tag_key(tag)
+    for sep in "-_.|/":
+        k = k.rsplit(sep, 1)[-1] if sep in k and k.rsplit(sep, 1)[-1] else k
+    return k
 
 
 def dropped_tch(doc) -> int:

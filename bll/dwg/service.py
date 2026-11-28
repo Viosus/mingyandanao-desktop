@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -298,6 +299,8 @@ class DrawingRead:
     #: 解析好的 ezdxf 文档：只在 `open_drawing_full(keep_doc=True)` 时留着（图纸清单要接着画编号对照图，
     #: 省一次解析，2026-10-21）。别的调用方不留——一份 20MB 的图纸解析出来占几百 MB
     ezdoc: object | None = None
+    #: 照哪几条「这家图纸的读法」读的（`bll/dwg/conventions`，2026-11-28 第四步）：标题，程序自己认得的图是空的
+    conventions: list[str] = field(default_factory=list)
 
 
 def resolve_dxf_path(path: str | Path, *, fmt: str = "",
@@ -378,32 +381,101 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
 
     out.sheets = read_sheet_index(dxf, doc=ezdoc)
     if with_pieces:
-        from bll.dwg.pieces import read_pieces
-
-        out.pieces = read_pieces(ezdoc, out.sheets, path=str(src))
+        _read_glass(out, ezdoc, src)
         try:
-            from bll.dwg.features import read_features
+            # 程序什么都没读出来的图：先照「AI 规矩」里记下的这家图纸的读法读一遍（零模型，2026-11-28 第四步）
+            from bll.dwg import conventions
 
-            out.features = read_features(ezdoc)
-        except Exception:  # noqa: BLE001 - 数孔数夹是附加的一步，读坏了别拖累整张图
-            log.exception("features：读 %s 失败", src)
-        try:
-            # 加工图插件那种「一片一张详图」（2026-11-09 武清）：编号在每片外框角上的小表里、不在轮廓里，
-            # 按小表认出编号、按框收这一片的标注，并进 features（框里那几圈没编号的轮廓换成带编号的这一片）
-            from bll.dwg.detail_frames import read_details
-            from bll.dwg.features import merge_details
-
-            out.details = read_details(ezdoc)
-            out.features = merge_details(out.features, out.details)
+            if conventions.load_params().get("enabled", True) and conventions.blank(out):
+                parts = conventions.remembered()
+                if parts:
+                    apply_conventions(out, ezdoc, str(src), parts)
         except Exception:  # noqa: BLE001 - 附加的一步，读坏了别拖累整张图
-            log.exception("detail_frames：读 %s 失败", src)
-        try:
-            from bll.dwg.frame_strips import read_frame_strips
-
-            out.frames = read_frame_strips(ezdoc, out.sheets)
-        except Exception:  # noqa: BLE001 - 认粘框的边是附加的一步，读坏了别拖累整张图
-            log.exception("frame_strips：读 %s 失败", src)
+            log.exception("conventions：照记下的读法读 %s 失败", src)
     return out
+
+
+def _read_glass(out: DrawingRead, ezdoc, src) -> None:
+    """玻璃那几路：玻璃清单、孔与门夹、加工详图、两张清单并一份、粘框的边。照「这家图纸的读法」重读时再走一遍
+    （`apply_conventions` 在 `glass_no.extra_numbers` 里调）。"""
+    from bll.dwg.pieces import read_pieces
+
+    out.pieces = read_pieces(ezdoc, out.sheets, path=str(src))
+    try:
+        from bll.dwg.features import read_features
+
+        out.features = read_features(ezdoc)
+    except Exception:  # noqa: BLE001 - 数孔数夹是附加的一步，读坏了别拖累整张图
+        log.exception("features：读 %s 失败", src)
+    try:
+        # 加工图插件那种「一片一张详图」（2026-11-09 武清）：编号在每片外框角上的小表里、不在轮廓里，
+        # 按小表认出编号、按框收这一片的标注，并进 features（框里那几圈没编号的轮廓换成带编号的这一片）
+        from bll.dwg.detail_frames import read_details
+        from bll.dwg.features import merge_details
+
+        out.details = read_details(ezdoc)
+        out.features = merge_details(out.features, out.details)
+    except Exception:  # noqa: BLE001 - 附加的一步，读坏了别拖累整张图
+        log.exception("detail_frames：读 %s 失败", src)
+    try:
+        # 孔与门夹那一路认出、玻璃清单那一路没认出的编号并进玻璃清单（2026-11-28：两张清单原先各认各的）
+        from bll.dwg.pieces import merge_features
+
+        out.pieces = merge_features(out.pieces, out.features, out.sheets)
+    except Exception:  # noqa: BLE001 - 附加的一步，读坏了别拖累整张图
+        log.exception("pieces.merge_features：并 %s 失败", src)
+    try:
+        from bll.dwg.frame_strips import read_frame_strips
+
+        out.frames = read_frame_strips(ezdoc, out.sheets)
+    except Exception:  # noqa: BLE001 - 认粘框的边是附加的一步，读坏了别拖累整张图
+        log.exception("frame_strips：读 %s 失败", src)
+
+
+def apply_conventions(out: DrawingRead, ezdoc, src, parts, *, params: dict | None = None) -> list[str]:
+    """照「这家图纸的读法」读一张程序认不出的图（`bll/dwg/conventions`）：编号的样子 → 在 `glass_no.extra_numbers` 里
+    把玻璃那几路重读一遍；块属性、一条字 → 读成玻璃加进清单。读出了玻璃就改在 `out` 上，回用上的那几条的标题；
+    什么都没读出来 `out` 一个字不动、回空表。"""
+    from bll.dwg import conventions, glass_no
+    from bll.dwg.pieces import PieceIndex, _drawing_refs, _natural, _summary
+
+    from bll.dwg.census import norm, sheet_names
+
+    got = conventions.read_parts(ezdoc, out.doc, parts, index=out.sheets, params=params)
+    used: list[str] = []
+    names = sheet_names(out)
+    if got.numbers:
+        trial = DrawingRead(doc=out.doc, sheets=out.sheets)
+        with glass_no.extra_numbers(got.numbers):
+            _read_glass(trial, ezdoc, src)
+        if trial.pieces is not None and names:
+            # 小图自己的图号 / 图名哪儿都不当玻璃编号（记下的样子用在别家的图上时，图框里的图号可能正好长这样）
+            trial.pieces.pieces = [p for p in trial.pieces.pieces if norm(p.glass_no) not in names]
+            trial.pieces.labels_only = [p for p in trial.pieces.labels_only if norm(p.glass_no) not in names]
+        if trial.pieces is not None and trial.pieces.ok:
+            out.pieces, out.features, out.details, out.frames = trial.pieces, trial.features, trial.details, trial.frames
+            nos = [p.glass_no for p in trial.pieces.pieces + trial.pieces.labels_only]
+            for title, pats in got.number_parts:
+                rxs = [re.compile(x) for x in pats]
+                if any(rx.fullmatch(str(no).strip()) for rx in rxs for no in nos):
+                    used.append(title)
+    if got.pieces:
+        px = out.pieces if out.pieces is not None else PieceIndex(path=str(src))
+        known = {p.glass_no for p in px.pieces} | {p.glass_no for p in px.labels_only}
+        fresh = [p for p in got.pieces if p.glass_no not in known and norm(p.glass_no) not in names]
+        if fresh:
+            px.pieces.extend(fresh)
+            px.pieces.sort(key=lambda p: _natural(p.glass_no))
+            px.drawing_refs = _drawing_refs(px.pieces)
+            for f in got.flags:
+                if f not in px.unreadable:
+                    px.unreadable.append(f)
+            px.note = _summary(px)
+            out.pieces = px
+            used.extend(t for t in got.used if t not in used)
+    if used:
+        out.conventions = list(dict.fromkeys(list(out.conventions) + used))
+    return used
 
 
 def dxf_complete(path: str | Path) -> bool:

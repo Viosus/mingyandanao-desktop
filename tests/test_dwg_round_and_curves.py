@@ -402,7 +402,7 @@ def test_curve_notes_only_take_whole_texts_that_are_dimensions():
     assert features.curve_notes("弦长 1414.2", pats) == ["弦长 1414.2"] and features.curve_notes("拱高300", pats) == ["拱高300"]
     for no in ("BL-101", "C001", "R", "RB-01", "R800A", "弧形玻璃", "R3340 做法见详图"):
         assert features.curve_notes(no, pats) == [], no
-    m = features.label_matcher(features.load_params()["label_pattern"])
+    m = features.label_matcher()
     assert m.match("C001") and m.match("BL-101") and not m.match("R800") and not m.match("SR1500")
 
 

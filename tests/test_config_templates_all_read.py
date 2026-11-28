@@ -84,6 +84,8 @@ GONE = (
     ("app", "order_no", "seq_digits"),
     ("app", "order_no", "separator"),
     ("app", "order_no", "lock_timeout_s"),
+    # 2026-11-28 像不像玻璃编号收成一份（bll/dwg/glass_no.py，读 pieces 段那几格）：features 段自己那一条没人读了
+    ("dwg", "features", "label_pattern"),
 )
 
 

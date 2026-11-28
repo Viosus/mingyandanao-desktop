@@ -59,6 +59,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -222,13 +223,16 @@ _ABOUT_COLUMNS = (
     ("value", "说明"),
 )
 
-#: 图签属性里已经单独成列的那几个 tag，不再重复挤进「图上其它文字」
+#: 图签属性里已经单独成列的那几个 tag，不再重复挤进「图上其它文字」。按 `geom.tag_key` 比
+#: （「图号:」= 图号；「工程名」2026-11-28 补，同 `sheets._FIELD_SYNONYMS`）
 _FIELD_TAGS = frozenset({"图号", "图纸编号", "图别", "图名", "图纸名称", "名称",
-                         "比例", "比 例", "日期", "制图日期", "原材料", "材料",
-                         "项目名称", "工程名称", "工程编号", "项目", "数量", "SL", "版本号", "版本"})
+                         "比例", "日期", "制图日期", "原材料", "材料",
+                         "项目名称", "工程名称", "工程编号", "项目", "工程名", "数量", "SL", "版本号", "版本"})
 
 _METHOD_ZH = {"block": "块属性", "outline": "轮廓 + 编号文字", "label": "只有编号文字",
-              "form": "图上的表格", "detail": "加工详图（编号表 + 外框）"}
+              "form": "图上的表格", "detail": "加工详图（编号表 + 外框）",
+              "sized": "图上写的「宽x高(编号)」", "feature": "沿线拼出的轮廓 + 编号文字",
+              "table": "图上画的横排表格（表头 + 数据行）", "convention": "这家图纸的读法（「AI 规矩」里「读图纸」那一类）"}
 _CONFIG_STOPS = "；;。\n"
 #: 孔与门夹那张表里程序没数过的那一格：`Figure.counted` 为假的（加工详图没对上正面那一圈、沿线走出来的那几片——`dwg_faces`
 #: 分格画的，2026-10-28），2026-11-09 复核 critic-5 / 第二轮复核：写「-」，不写空——空着读着像「数过了、没有孔」
@@ -270,7 +274,8 @@ def export_sheet_index_xlsx(drawing_path, *,
                             conn: sqlite3.Connection | None = None,
                             out_path: str | Path | None = None,
                             order_id: int | None = None,
-                            doc=None, should_stop=None, progress=None) -> tuple[str, str]:
+                            doc=None, should_stop=None, progress=None,
+                            learn: bool = False) -> tuple[str, str]:
     """一份或几份 DWG/DXF → 一份「玻璃清单 + 每张小图 + 图号对照」的 xlsx（+ 旁边一份编号对照图 PDF）。
 
     `drawing_path` 传一条路径或一串路径（加工图 + 编号图一起放，图号对照才对得上）。
@@ -278,6 +283,8 @@ def export_sheet_index_xlsx(drawing_path, *,
     **只有什么都没读出来才返回空路径 + 说清为什么**（铁律 6）；读出一半也出，说明页写清。
     返回的路径恒是清单那份 xlsx；编号对照图在它旁边（`bubbles.companion_path`），名字写在结果句里。
     `should_stop` / `progress` 只管画编号对照图那一段（停了照出清单、不出那份图）。
+    `learn=True`（人自己点的：整理页「图纸清单」、明言AI 转图纸清单）：程序什么都没读出来的那几份，让模型读这张图的约定、
+    程序核过照着读，读出了玻璃的那几条交进「AI 规矩」（`bll/dwg/convention_learn`，2026-11-28 第四步）。
     """
     from bll.exports import _write_tables, export_root
 
@@ -297,6 +304,7 @@ def export_sheet_index_xlsx(drawing_path, *,
     if not readable:
         whys = "；".join(f"{o.name}：{o.read.why}" for o in ones if o.read.why)
         return "", whys or "这几份图纸一份都读不了。"
+    saved = _learn(readable, conn=conn, should_stop=should_stop) if learn else []
     if not any(_has_anything(o) for o in readable):
         return "", ("这几份图纸里一条文字、一张小图、一片玻璃都没读出来（可能是纯线条图，"
                     "或者文字全在天正代理实体里）。" + _unreadable_line(readable))
@@ -322,7 +330,13 @@ def export_sheet_index_xlsx(drawing_path, *,
     tables: list[tuple[str, tuple, list[dict]]] = [("玻璃清单", _sided(_with_bubble(_GLASS_COLUMNS, marks), glass), glass)]
     if glass:
         tables.append((GLASS_MORE_SHEET, _with_bubble(_GLASS_MORE_COLUMNS, marks), glass))
-    tables.append(("每张小图", _SHEET_COLUMNS, _sheet_rows(readable)))
+    sheet_rows = _sheet_rows(readable)
+    if not glass and sheet_rows:
+        # 只有加工图、一片玻璃编号都没有（2026-11-28 高铁沿线那份）：「每张小图」排第一张，
+        # 别让人一打开就看见一张只有表头的玻璃清单、以为什么都没读出来
+        tables.insert(0, ("每张小图", _SHEET_COLUMNS, sheet_rows))
+    else:
+        tables.append(("每张小图", _SHEET_COLUMNS, sheet_rows))
     xref = _xref_rows(readable)
     if xref:
         tables.append(("图号对照", _XREF_COLUMNS, xref))
@@ -357,8 +371,31 @@ def export_sheet_index_xlsx(drawing_path, *,
         except Exception:                    # noqa: BLE001 - 登记失败不动摇导出本身
             pass
 
-    said = _said(written, ones, readable, xref)
+    said = _said(written, ones, readable, xref) + "".join(saved)
     return str(written), said + bubbles.attach(tmp, why_not, written, conn=conn, order_id=order_id)
+
+
+def _learn(readable: list[_One], *, conn=None, should_stop=None) -> list[str]:
+    """程序什么都没读出来的那几份：读这张图的约定（`convention_learn.learn`）。回交进「AI 规矩」的那几句结果。"""
+    from bll.dwg import conventions
+
+    out: list[str] = []
+    for o in readable:
+        if should_stop is not None and should_stop():
+            break
+        if not conventions.blank(o.read):
+            continue
+        try:
+            from bll.dwg import convention_learn
+
+            got = convention_learn.learn(o.read, getattr(o.read, "ezdoc", None), name=o.name, src=str(o.path),
+                                         conn=conn, should_stop=should_stop)
+            out.extend(got.saved)
+        except Exception:  # noqa: BLE001 - 学不成：这一份照旧
+            import logging
+
+            logging.getLogger(__name__).exception("读 %s 的约定出错", o.name)
+    return out
 
 
 # ---------------------------------------------------------------- 排表
@@ -578,7 +615,49 @@ def _config_lines(sheet, prefixes: list[str]) -> list[str]:
                     cut = j
             got.append(seg[:cut].strip())
             break
-    return list(dict.fromkeys(g for g in got if g))
+    got = list(dict.fromkeys(g for g in got if g))
+    if not got:
+        # 没有「玻璃配置为…」那一句时，看剖面上一层一层的引出标注（2026-11-28 高铁沿线那份：G8 与 G9 两组
+        # 只在剖面标注上不一样——1.52SGP + 16mm 空气层对 1.52PVB + 12mm 空气层）
+        layers = _section_layers(sheet)
+        if layers:
+            got = [layers]
+    return got
+
+
+#: 剖面上一层的引出标注：数字（厚度）开头、紧跟着是玻璃 / 中空层 / 胶片（「10mm厚超白钢化玻璃(外片）」
+#: 「16mm空气层」「1.52SGP透明胶片」）。整条要短，只认 TEXT / MTEXT（标注值、图签属性不算）
+_LAYER_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:mm|MM|毫米|厘)?\s*厚?[^\d+＋]{0,14}?"
+                       r"(玻璃|空气层|氩气层|中空层|空气|氩气|胶片|SGP|PVB|EVA)")
+_LAYER_MAX_CHARS = 40
+
+
+def _section_layers(sheet) -> str:
+    """剖面标注照图上的先后接成一串（照原文，层与层之间用「 + 」接）；认不全就给空。
+
+    只在**一摞**标注上认：几条层标注要么竖着排（按从上到下）、要么横着排（按从左到右）；
+    玻璃层少于 2 条不认（单独一条「10mm钢化玻璃」可能只是说明，不是一套配置）。
+    这一串是图上原文的先后，没核对过（同这一列别的内容，恒要人核）。
+    """
+    hits: list[tuple[float, float, str, bool]] = []
+    for t in sheet.texts:
+        if t.kind not in ("TEXT", "MTEXT") or t.x is None or t.y is None:
+            continue
+        s = " ".join(str(t.text or "").split())
+        if not s or len(s) > _LAYER_MAX_CHARS:
+            continue
+        m = _LAYER_RE.match(s)
+        if m:
+            hits.append((float(t.x), float(t.y), s, m.group(1) == "玻璃"))
+    if sum(1 for h in hits if h[3]) < 2:
+        return ""
+    xs = [h[0] for h in hits]
+    ys = [h[1] for h in hits]
+    if max(ys) - min(ys) >= max(xs) - min(xs):
+        hits.sort(key=lambda h: (-h[1], h[0]))      # 竖着一摞：从上到下
+    else:
+        hits.sort(key=lambda h: (h[0], -h[1]))      # 横着一排：从左到右
+    return " + ".join(h[2] for h in hits)
 
 
 def _form_configs(o: _One, title: str) -> list[str]:
@@ -601,6 +680,7 @@ def _glass_on_sheet(o: _One, title: str) -> list[str]:
 
 
 def _sheet_rows(ones: list[_One]) -> list[dict]:
+    from bll.dwg.geom import tag_key
     from bll.dwg.pieces import load_params
 
     prefixes = list(load_params()["config_hint_prefixes"])
@@ -610,7 +690,7 @@ def _sheet_rows(ones: list[_One]) -> list[dict]:
         if idx is None:
             continue
         for s in idx.sheets:
-            others = [t.text for t in s.texts if not (t.tier == "own" and t.tag in _FIELD_TAGS)]
+            others = [t.text for t in s.texts if not (t.tier == "own" and tag_key(t.tag) in _FIELD_TAGS)]
             rows.append({
                 "idx": s.idx,
                 "file": o.name,
@@ -743,6 +823,8 @@ def _about_rows(ones: list[_One], bubbles_name: str = "", *, sided: bool = False
         rows += [{"item": "加工详图 · 要注意的", "value": n} for n in (getattr(det, "notes", None) or [])]
         if r.pieces is not None:
             rows.append({"item": "玻璃", "value": r.pieces.note})
+            if getattr(r, "conventions", None):
+                rows.append({"item": "玻璃 · 这家图纸的读法", "value": "；".join(r.conventions)})
             rows += [{"item": "玻璃 · 读不出来的", "value": u} for u in r.pieces.unreadable
                      if u not in (r.sheets.unreadable if r.sheets is not None else [])]
             rows += [{"item": "玻璃 · 图上说不清的", "value": c} for c in r.pieces.conflicts]

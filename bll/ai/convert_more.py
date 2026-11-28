@@ -381,7 +381,7 @@ def drawing_sheets(conn: sqlite3.Connection | None, paths: list[str], names: lis
 
         with _named_copies(paths, names) as alias:
             made, said = export_sheet_index_xlsx(alias if len(alias) > 1 else alias[0],
-                                                 conn=conn, out_path=dest)
+                                                 conn=conn, out_path=dest, learn=True)
     except Exception as exc:  # noqa: BLE001 - 细节进 stderr，交回人话（铁律 6）
         print(f"[convert_more] 图纸清单出错: {exc!r}", file=sys.stderr, flush=True)
         return "", "这份图纸没整理出清单。", None

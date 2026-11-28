@@ -82,9 +82,6 @@ _DEFAULTS: dict = {
     "clamp_group_gap": 200.0,
     # 门夹要落在角上：离包围盒某个角不超过短边的这个比例
     "corner_frac": 0.3,
-    # 「像一个编号」：字母开头、带短横的末尾 1～4 位数字（py-1 / py-7A / BL-101），不带短横的要 3 位数字起（C001；
-    # JT02 / XC23 这种节点代号不认，同 pieces.label_pattern 的理由）
-    "label_pattern": r"^[A-Za-z]{1,6}(?:(?:-[A-Za-z0-9]{1,6}){0,3}-\d{1,4}|\d{3,4})[A-Za-z]?$",
     "qty_pattern": r"^(\d+)\s*[块片樘]$",
     "figure_pattern": r"^图\s*-?\s*(\d+)$",
     # 轮廓里没有编号时，到轮廓外多远去找一条编号文字（短边的比例）
@@ -97,6 +94,11 @@ _DEFAULTS: dict = {
     # 标注的两个定义点离轮廓包围盒多远以内算这一片的（mm）；不小于那条边这个比例的才是外形标注
     "dim_reach": 500.0,
     "dim_overall_frac": 0.8,
+    # 外形标注两头要落在这一片相对的两条边上：每一头离边不超过 dim_edge_tol_mm 毫米或那条边的 dim_edge_tol_ratio（取大的）。
+    # 2026-11-28 北创鱼缸那份：孔位的连续标注从底边量到最上面那个孔（1231，边长 1316 的九成多），原先被当成了外形高；
+    # 电动门 py-8A 那条外形标注一头在底边上方 37，照样算
+    "dim_edge_tol_mm": 50.0,
+    "dim_edge_tol_ratio": 0.03,
     # 图上量出来的外形与料单写的对不上时，差得少才照图纸（2026-10-23 用户拍板「差得少才照图纸」）：
     # 长边、短边各自差在 size_tolerance_mm 或那条边的 size_tolerance_ratio 以内（取大的）。差得多多半是认错了轮廓
     # （比对组组4 星创：编号文字落在整面幕墙的框里，B-XY-01 量成 9372×12620，合计凭空多出一万多），照料单、只说一句
@@ -132,9 +134,29 @@ _DEFAULTS: dict = {
     # 弯钢半径取外面那一面、宽取外面那一面的弧长、高在这一圈上看不出（同加工图详图那一层的口径）；
     # 差得更多的是一片扇环形的平板玻璃，照外接框写宽高
     "bent_plan_thick_mm": [3.0, 120.0],
-    # 写在一片里的「名字=数量」（「M3弧型=1件」）：这一片没有编号时，名字当它的编号、数量照它。名字是下面那几个词的不算
-    "title_pattern": r"^(?P<no>[^=＝:：|]{1,16}?)\s*[=＝]\s*(?P<qty>\d+)\s*[件块片樘]$",
-    "title_stop_words": ["数量", "合计", "共计", "总计", "小计", "共", "总数"],
+    # 弯玻璃的立面（画的是弦长）配它的平面：立面的宽与平面外面那一面的弦长差在这个比例以内（也不超过 bent_pair_mm 毫米取大的），
+    # 离得不超过两者里最大那条边的 bent_pair_reach 倍，算同一片（2026-11-28 哈尔滨两张：立面 1125.27、平面外弦 1124.85）
+    "bent_pair_ratio": 0.005,
+    "bent_pair_mm": 1.0,
+    "bent_pair_reach": 2.0,
+    # 写在一片里的「名字=数量」「名字：数量」（「M3弧型=1件」「感应门固定玻璃：4块」）：这一片没有编号时，名字当它的编号、
+    # 数量照它。名字是下面那几个词、或以两个字以上的那几个词结尾（「门窗数量：1樘」）的不算
+    "title_pattern": r"^(?P<no>[^=＝:：|]{1,16}?)\s*[=＝:：]\s*(?P<qty>\d+)\s*[件块片樘]$",
+    "title_stop_words": ["数量", "合计", "共计", "总计", "小计", "共", "总数", "规格", "编号", "备注", "名称", "品名"],
+    # 「名字=N件」写在一片的正下方或正上方、离得比 dim_reach 远时（PRADA 那份：字高 150、离片的底边约 700）：字的横向中点落在
+    # 这一片的横向范围里、上下离它不超过这么多个字高，算这一片的（2026-11-28）
+    "title_reach_h": 8.0,
+    # 没写编号、也没标外形尺寸的闭合多段线：里面**同时**有一句像玻璃配置的字（这一条正则，search）和至少两个孔，也算一片
+    # （2026-11-28 北创鱼缸那份：两块板各写「19mm白玻」「15+瓷白+15双超白夹胶」、各一排孔，没编号也没外形标注）。
+    # 光有配置那句不算：画出来的图框里也写着「玻璃配置为…」
+    "config_text_pattern": r"\d+(?:\.\d+)?\s*(?:mm|MM|毫米|厘|[Cc])?.{0,12}?(?:玻|钢化|夹胶|夹层|中空|超白|Low-?[Ee]|PVB|SGP)",
+    "config_text_max_chars": 40,
+}
+
+#: 以前随包发过、现在改了缺省的那几格（`geom.dwg_params` 的 legacy）：装机那天铺出来的 dwg.yaml 里还是老值，当没写过
+_LEGACY: dict = {
+    "title_pattern": [r"^(?P<no>[^=＝:：|]{1,16}?)\s*[=＝]\s*(?P<qty>\d+)\s*[件块片樘]$"],
+    "title_stop_words": [["数量", "合计", "共计", "总计", "小计", "共", "总数"]],
 }
 
 #: 图上数出来的清单那一段的标题（第二层转换的骨架按它认；`drawing_brief._skeleton_of` 截的是散文字标题之前的一切）
@@ -151,7 +173,7 @@ CURVE_COLUMN = "半径直径弧长（图上标的）"
 
 
 def load_params(overrides: dict | None = None) -> dict:
-    return dwg_params("features", _DEFAULTS, overrides)
+    return dwg_params("features", _DEFAULTS, overrides, legacy=_LEGACY)
 
 
 @dataclass
@@ -211,6 +233,11 @@ class Figure:
     box_heights: list = field(default_factory=list)
     #: 量出来的贴外框的横边、竖边（`shapes.box_sides`），定了宽高之后才算成上面两格
     side_runs: tuple | None = field(default=None, repr=False)
+    #: 立面配上了它的弯玻璃平面（`pair_bent_plans`，2026-11-28 哈尔滨两张）：(立面量的宽 = 弦长, 平面的外弧长)。
+    #: 这时 `width` 已经换成外弧长、`radius` 是外面那一面的半径
+    unrolled: tuple | None = field(default=None, repr=False)
+    #: 这一圈上每条圆弧 (半径, 弧长)（`_apply_shape` 记的）：平面画成带弧边的异形、立面已经画成展开宽时，按弧长配立面
+    arc_lens: list = field(default_factory=list, repr=False)
 
     def edge_radii(self) -> list[float]:
         """这一圈轮廓上各条弧边的半径（圆形玻璃是它自己的半径）。转合同时用：编号下面写的「R3340」正是其中一条的，
@@ -262,6 +289,9 @@ class FeatureIndex:
     #: 图上标的半径 / 直径 / 弧长 / 角度里**没挂到哪一片上**的那几条：(布局名, (x, y), 字)。清单里单列一段，
     #: 一片玻璃都没认出来的图也照摆（2026-11-16：标注上的「R3340」原先哪儿都读不到）
     loose_dims: list = field(default_factory=list)
+    #: 写成「名字=N件」、哪一片都没挂上的那几条：(布局名, (x, y), 名字, 块数)。玻璃清单照它单列（只有名字与块数，
+    #: `pieces.merge_features`，2026-11-28 PRADA 那份：大门左侧玻 / 大门右侧玻只写了名字、图上没认出轮廓）
+    loose_titles: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -825,6 +855,32 @@ def _figures_from_faces(layout, texts: list, used_text: set, p: dict, label_re, 
     return out
 
 
+def _text_spans(layout) -> dict:
+    """{(锚点, 字): (横向中点, 字高)}：只收横着写的字（转了角度的不收）。宽按一个汉字一个字高、别的字 0.6 个字高估；
+    对齐方式（左 / 中 / 右）照 MTEXT 的 attachment_point、TEXT 的 halign 换成中点（2026-11-28）。"""
+    out: dict = {}
+    for e in layout:
+        t = e.dxftype()
+        if t not in ("TEXT", "MTEXT"):
+            continue
+        try:
+            a = _anchor(e)
+            s = _text_of(e)
+            h = float(e.dxf.height if t == "TEXT" else e.dxf.char_height)
+            rot = float(e.dxf.get("rotation", 0.0) or 0.0) % 180.0
+            if t == "TEXT":
+                col = {0: 0, 1: 1, 2: 2, 4: 1}.get(int(e.dxf.get("halign", 0) or 0), 0)
+            else:
+                col = (int(e.dxf.get("attachment_point", 1) or 1) - 1) % 3
+        except Exception:  # noqa: BLE001
+            continue
+        if a is None or not s or h <= 0 or min(rot, 180.0 - rot) > 1.0:
+            continue
+        w = sum(1.0 if ord(c) > 0x2E7F else 0.6 for c in s) * h
+        out[(a, s)] = (a[0] + w / 2.0 - col * w / 2.0, h)
+    return out
+
+
 def _text_heights(layout) -> dict:
     """{(锚点, 字): 字高}：拼面那一步拿它挡画在格子里的料单表。"""
     out: dict = {}
@@ -877,22 +933,13 @@ def curve_notes(text: str, pats: list) -> list[str]:
     return parts
 
 
-class _Labels:
-    """「像不像一个玻璃编号」：照 `label_pattern`，但写成字的半径 / 直径（「R800」）不算——它正好长得像编号
-    （2026-11-16：真图上一条「R1143」原先被认成一片只有编号的玻璃）。用法同编好的正则（`.match`）。"""
+def label_matcher(pats: list | None = None):
+    """这一路认玻璃编号的那个匹配器：落在轮廓里的那一档（`glass_no.Rules.in_outline`，判据只此一份，2026-11-28）。
+    写成字的半径 / 直径（「R800」）不算——它正好长得像编号（2026-11-16：真图上一条「R1143」原先被认成一片只有编号的玻璃）。
+    用法同编好的正则（`.match` 回真假）。`pats` 是 `note_patterns` 那一份，不传就现读。"""
+    from bll.dwg import glass_no
 
-    def __init__(self, rx, pats: list):
-        self._rx, self._pats = rx, pats
-
-    def match(self, s: str):
-        if self._pats and curve_notes(s, self._pats):
-            return None
-        return self._rx.match(s)
-
-
-def label_matcher(pattern: str, p: dict | None = None) -> _Labels:
-    """按 `pattern` 认玻璃编号、但把写成字的半径 / 直径（「R800」）排除在外的那个匹配器（`pieces` 同用这一份）。"""
-    return _Labels(re.compile(str(pattern)), note_patterns(p if p is not None else load_params()))
+    return glass_no.Matcher(glass_no.Rules(note_pats=pats if pats is not None else note_patterns(load_params())).in_outline)
 
 
 def _seg_edge(seg) -> shapes.Edge:
@@ -959,6 +1006,8 @@ def _apply_shape(f: Figure, edges: list | None, tol: float) -> None:
             mark = (e.center[0], e.center[1], e.radius)
             if not any(_dist(m, mark) <= 1e-6 and abs(m[2] - mark[2]) <= 1e-6 for m in f.arc_marks):
                 f.arc_marks.append(mark)
+            if not e.full:
+                f.arc_lens.append((float(e.radius), float(e.length)))
     sh = shapes.describe(edges, tol)
     if f.shape == "矩形":
         # 照旧的判法是矩形（带门夹缺口的也算）：只有认出是圆角矩形才另说
@@ -1072,6 +1121,76 @@ def settle_bent_plan(f: Figure, p: dict | None = None, digits: int = 2) -> bool:
     f.flags.append(f"弯玻璃的平面（厚 {fmt_num(thick, digits)}）：弯钢半径取外面那一面 R{fmt_num(outer, digits)}，"
                    "宽是外面那一面的弧长，高在这一圈上看不出")
     return True
+
+
+def _box_gap(a: tuple, b: tuple) -> float:
+    dx = max(b[0] - a[2], 0.0, a[0] - b[2])
+    dy = max(b[1] - a[3], 0.0, a[1] - b[3])
+    return math.hypot(dx, dy)
+
+
+def pair_bent_plans(figures: list, p: dict) -> list:
+    """弯玻璃的立面配它的平面（2026-11-28 哈尔滨两张、外协奥特 15 超白弯）：立面画的是正放的矩形，宽是**弦长**
+    （BL-07 量出来 1125.27），平面那一圈（`settle_bent_plan` 认出的扇环形）给的是外面那一面的弧长 1247.44——员工合同写的是弧长。
+    立面的宽对得上平面外面那一面的弦长（`bent_pair_ratio` / `bent_pair_mm`）、离得不远（`bent_pair_reach`）就是同一片：
+    立面的宽换成外弧长、带上弯钢半径与平面上标的半径弧长，平面那一圈并进立面、不再单算一片（一片算两次就是两片）。
+    几片立面对得上同一个弦长（哈尔滨 BL-07 / BL-08 一样弯）时按离得近的先配。两边各有名字、名字又不一样的不配。
+    回配掉的那几个平面（调用方从清单里拿掉）。"""
+    ratio, floor, reach_k = float(p["bent_pair_ratio"]), float(p["bent_pair_mm"]), float(p["bent_pair_reach"])
+    pairs = []
+    for pl in figures:
+        if pl.detail is not None:
+            continue
+        if pl.curved and pl.ring is not None:
+            outer, _thick, arc = pl.ring
+            if outer <= 0 or arc <= 0:
+                continue
+            # 立面画的是弦长（哈尔滨），或者已经画成了展开宽（弧长）——两种都认
+            targets = [(2.0 * outer * math.sin(arc / outer / 2.0), outer, arc), (arc, outer, arc)]
+        elif pl.shape == "异形" and pl.arc_lens and not pl.unrolled:
+            # 平面画成带弧边的异形（PRADA「弧型玻璃」那一圈：四分之一圆、不是干净的扇环）：只认立面已经画成展开宽的
+            r, arc = max(pl.arc_lens, key=lambda t: t[1])
+            targets = [(arc, r, arc)]
+        else:
+            continue
+        for want, radius, arc in targets:
+            tol = max(floor, ratio * want)
+            for el in figures:
+                if el is pl or el.curved or el.detail is not None or el.shape != "矩形" or not el.width or not el.height:
+                    continue
+                if abs(el.width - want) > tol:
+                    continue
+                if pl.glass_no and el.glass_no and norm_no(pl.glass_no) != norm_no(el.glass_no):
+                    continue
+                gap = _box_gap(el.bbox, pl.bbox)
+                if gap > reach_k * max(el.width, el.height, want):
+                    continue
+                pairs.append((gap, id(el), id(pl), el, pl, radius, arc))
+    if not pairs:
+        return []
+    used: set = set()
+    gone: list = []
+    for _gap, ie, ip, el, pl, radius, arc in sorted(pairs, key=lambda t: t[0]):
+        if ie in used or ip in used:
+            continue
+        used.update((ie, ip))
+        drawn = el.width
+        el.unrolled = (drawn, round(arc, 2))
+        el.radius, el.curved = round(radius, 2), True
+        el.glass_no = el.glass_no or pl.glass_no
+        if el.qty is None:
+            el.qty = pl.qty
+        el.curve_dims = list(dict.fromkeys(list(el.curve_dims) + list(pl.curve_dims)))
+        el.arc_marks = list(el.arc_marks) + list(pl.arc_marks)
+        if abs(drawn - arc) <= max(floor, ratio * arc):
+            el.flags.append(f"弯玻璃：立面画的就是展开宽 {fmt_num(drawn, 2)}（平面图上那条弧长 {fmt_num(arc, 2)}），"
+                            f"弯钢半径 R{fmt_num(radius, 2)}")
+        else:
+            el.width = round(arc, 2)
+            el.flags.append(f"弯玻璃：宽照平面图上外面那一面的弧长 {fmt_num(arc, 2)}（立面量的 {fmt_num(drawn, 2)} 是弦长），"
+                            f"弯钢半径 R{fmt_num(radius, 2)}")
+        gone.append(pl)
+    return gone
 
 
 def _count_clamps(f: Figure, centers: list, box: tuple, gap: float, corner_frac: float) -> list:
@@ -1358,7 +1477,7 @@ def _title_of(text: str, title_re, stops: set):
     if not m:
         return None
     name = (m.group("no") or "").strip()
-    if not name or name in stops or name.isdigit():
+    if not name or name.isdigit() or name in stops or any(len(w) >= 2 and name.endswith(w) for w in stops):
         return None
     try:
         return name, int(m.group("qty"))
@@ -1388,7 +1507,7 @@ def read_features(doc, *, params: dict | None = None) -> FeatureIndex:
     """一份 ezdxf Drawing → 每片玻璃的孔、门夹、外形。**不抛**：读不了的布局跳过。"""
     p = load_params(params)
     pats = note_patterns(p)
-    label_re = _Labels(re.compile(str(p["label_pattern"])), pats)
+    label_re = label_matcher(pats)
     qty_re = re.compile(str(p["qty_pattern"]))
     fig_re = re.compile(str(p["figure_pattern"]))
     lo, hi = float(p["min_outline"]), float(p["max_outline"])
@@ -1462,7 +1581,7 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
         figures = _polyline_figures(layout, [], circles, texts, notes, set(), cdims, dims, p,
                                     label_re, qty_re, fig_re, lo, hi) if has_poly else []
         _finish_layout(space, figures, texts, notes, set(), cdims, dims, dim_words, p, label_re, out,
-                       {id(f) for f in figures})
+                       {id(f) for f in figures}, layout=layout)
         return
     curves = _curve_segments(layout) if has_curve else []
     nodes, ends, by_node, comps, segs = _components(segs, float(p["snap"]), curves)
@@ -1585,11 +1704,11 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
                                  label_re, qty_re, fig_re, lo, hi)
         weak = {id(f) for f in more}
         figures.extend(more)
-    _finish_layout(space, figures, texts, notes, used_text, cdims, dims, dim_words, p, label_re, out, weak)
+    _finish_layout(space, figures, texts, notes, used_text, cdims, dims, dim_words, p, label_re, out, weak, layout=layout)
 
 
 def _finish_layout(space: str, figures: list, texts: list, notes: dict, used_text: set, cdims: list, dims: list,
-                   dim_words: list, p: dict, label_re, out: FeatureIndex, weak: set | None = None) -> None:
+                   dim_words: list, p: dict, label_re, out: FeatureIndex, weak: set | None = None, layout=None) -> None:
     """这一页的轮廓都认完之后：外形标注、写在片里的「名字=N件」、外面最近的编号、半径直径弧长，最后交出去。
 
     `weak` 是「标了尺寸的闭合多段线」那一步认出来的那几片（`id`）：到最后还是没编号、没孔没夹、里面没字、也没挂上半径直径弧长的
@@ -1599,6 +1718,7 @@ def _finish_layout(space: str, figures: list, texts: list, notes: dict, used_tex
     frac = float(p["dim_overall_frac"])
     hs: dict[int, list[float]] = defaultdict(list)
     vs: dict[int, list[float]] = defaultdict(list)
+    ends: dict[tuple[int, str, float], list[tuple[float, float]]] = defaultdict(list)   # 每条标注两头落在哪
     for a, b, m, _meas, _literal, axis in dims:
         if not axis:
             continue                        # 沿着斜边量的：是那条斜边的长，不是这一片的宽或高
@@ -1610,12 +1730,22 @@ def _finish_layout(space: str, figures: list, texts: list, notes: dict, used_tex
         if best is None:
             continue
         (hs if axis == "h" else vs)[best[1]].append(m)
+        k = 0 if axis == "h" else 1
+        ends[(best[1], axis, m)].append((min(a[k], b[k]), max(a[k], b[k])))
+    edge_mm, edge_ratio = float(p["dim_edge_tol_mm"]), float(p["dim_edge_tol_ratio"])
+
+    def spans(i: int, axis: str, m: float, side: float) -> bool:
+        """这条标注两头落在这一片相对的两条边上（差不超过边长的 dim_edge_tol_ratio 或 dim_edge_tol_mm）。"""
+        box = figures[i].bbox
+        lo, hi = (box[0], box[2]) if axis == "h" else (box[1], box[3])
+        tol = max(edge_mm, edge_ratio * side)
+        return any(abs(u - lo) <= tol and abs(v - hi) <= tol for u, v in ends.get((i, axis, m), []))
     for i, f in enumerate(figures):
         if is_bent_plan(f, p):
             continue                        # 弯玻璃的平面：宽是外面那一面的弧长（`settle_bent_plan`），不照外接框上的标注
-        for name, got, side in (("宽", hs.get(i, []), f.width), ("高", vs.get(i, []), f.height)):
+        for name, axis, got, side in (("宽", "h", hs.get(i, []), f.width), ("高", "v", vs.get(i, []), f.height)):
             # 异形片上量的正是它某一条边的那条标注（平行四边形的底边 1200，外接框宽 1500）是那条边的长，不是总宽 / 总高
-            cands = [m for m in got if side and m >= frac * side
+            cands = [m for m in got if side and m >= frac * side and spans(i, axis, m, side)
                      and not any(abs(m - s) <= 1.0 for s in f.side_lens if abs(s - side) > 1.0)]
             if not cands:
                 continue
@@ -1659,15 +1789,59 @@ def _finish_layout(space: str, figures: list, texts: list, notes: dict, used_tex
                 if owner.qty is None:
                     owner.qty = got[1]
                 used_text.add(i)
+        _take_titles_below(figures, texts, used_text, title_re, stops, float(p["title_reach_h"]), layout)
+        for i, (a, s) in enumerate(texts):
+            if i in used_text or not ("=" in s or "＝" in s):
+                continue                    # 「名字：N块」这种写法也常是说明里的一句（「6mm钢化玻璃：20块」），不单列
+            got = _title_of(s, title_re, stops)
+            if got is not None:
+                out.loose_titles.append((space, a, got[0], got[1]))
     _attach_curves(space, figures, cdims, dim_words, notes, texts, used_text, p, out)
     for f in figures:
         settle_bent_plan(f, p)
     for i, f in enumerate(figures):
         settle_sides(f, hs.get(i, []), vs.get(i, []))
+    gone = {id(f) for f in pair_bent_plans(figures, p)}
+    if gone:
+        figures = [f for f in figures if id(f) not in gone]
     if weak:
         figures = [f for f in figures if id(f) not in weak or f.shape != "矩形" or f.glass_no or f.holes or f.clamps
-                   or f.texts or f.curve_dims]
+                   or f.texts or f.curve_dims or f.unrolled]
     out.figures.extend(figures)
+
+
+def _take_titles_below(figures: list, texts: list, used_text: set, title_re, stops: set, reach_h: float, layout) -> None:
+    """还没挂上的「名字=N件」写在一片的正下方或正上方（PRADA 那份：字高 150、离片的底边约 700，`dim_reach` 500 够不着）：
+    字的横向中点落在这一片的横向范围里、上下离它不超过 `reach_h` 个字高，挂到离得最近的那片没名字的上（2026-11-28）。"""
+    if layout is None or reach_h <= 0:
+        return
+    cands = [(i, a, s, got) for i, (a, s) in enumerate(texts) if i not in used_text
+             for got in [_title_of(s, title_re, stops)] if got is not None]
+    if not cands:
+        return
+    spans = _text_spans(layout)
+    for i, a, s, got in cands:
+        span = spans.get((a, s))
+        if span is None:
+            continue
+        cx, h = span
+        best = None
+        for f in figures:
+            if f.glass_no:
+                continue
+            x0, y0, x1, y1 = f.bbox
+            if not (x0 <= cx <= x1):
+                continue
+            gap = (y0 - a[1]) if a[1] < y0 else (a[1] - y1) if a[1] > y1 else None
+            if gap is None or gap > reach_h * h:
+                continue
+            if best is None or gap < best[0]:
+                best = (gap, f)
+        if best is not None:
+            best[1].glass_no = got[0]
+            if best[1].qty is None:
+                best[1].qty = got[1]
+            used_text.add(i)
 
 
 def _title_re(p: dict):
@@ -1831,6 +2005,11 @@ def _polyline_figures(layout, figures: list, circles: list, texts: list, notes: 
             by_meas[int(round(meas))].append((a, b, meas))
     title_re, stops = _title_re(p)
     polys = [shapes.polygon(ring) for ring, _box in cands]
+    try:
+        cfg_re = re.compile(str(p.get("config_text_pattern") or "")) if str(p.get("config_text_pattern") or "").strip() else None
+    except re.error:
+        cfg_re = None
+    cfg_max = int(p.get("config_text_max_chars") or 0)
 
     def holds(k: int, q) -> bool:
         return _inside(q, cands[k][1]) and point_in_polygon(q[0], q[1], polys[k])
@@ -1867,9 +2046,17 @@ def _polyline_figures(layout, figures: list, circles: list, texts: list, notes: 
             continue
         proof = bool(titles[k]) or sized(box) or any(
             d.kind != "angle" and _marks_hit(marks, d.center, d.radius, tol_mm, tol_ratio) for d in cdims)
+        w, h = box[2] - box[0], box[3] - box[1]
+        if not proof and cfg_re is not None:
+            frac = float(p["hole_max_frac"]) * min(w, h)
+            holes_in = sum(1 for c, r in circles if 2 * r <= frac and holds(k, c))
+            # 那句字要落在最里面这一圈（`cands` 从大到小排，后面更小的一圈也围着它就不算这一圈的）
+            said = any(len(s) <= cfg_max and cfg_re.search(s) and holds(k, a)
+                       and not any(holds(j, a) for j in range(k + 1, len(cands)))
+                       for i, (a, s) in enumerate(texts) if i not in used_text)
+            proof = holes_in >= 2 and said
         if not proof:
             continue
-        w, h = box[2] - box[0], box[3] - box[1]
         small = [e for e in ring if e.kind == "arc" and e.radius <= clamp_r]
         fillets = {id(e) for e in small if shapes.is_fillet(ring, e, tol)}
         f = Figure(width=round(w, 2), height=round(h, 2), space=space, bbox=box, shape=_edges_shape(ring, clamp_r))

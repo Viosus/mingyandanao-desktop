@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -19,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bll.dwg import pieces, sheets  # noqa: E402
+from bll.dwg import glass_no, pieces, sheets  # noqa: E402
 
 CONFIG = "8超白+1.9PVB+8超白（双银Low-E）+18Ar+12超白（单银Low-E）+18Ar+12钢化夹层双中空玻璃"
 
@@ -302,15 +301,43 @@ def test_表格标签不是整格时不认(tmp_path):
 
 # ---------------------------------------------------------------- 判据与诚实
 
-@pytest.mark.parametrize("text", ["BL-101", "BL-103J", "B-XY-01", "D-XY-12", "YPBL-001", "C001", "JG-BL-001"])
+@pytest.mark.parametrize("text", ["BL-101", "BL-103J", "B-XY-01", "D-XY-12", "YPBL-001", "C001"])
 def test_真实写法的编号都认(text):
-    assert re.match(pieces.load_params()["label_pattern"], text), text
+    assert glass_no.Rules().strong(text), text
+
+
+@pytest.mark.parametrize("text", ["py-1", "py-7A", "G8-01", "GL01b-02-13", "MQ3-02"])
+def test_带短横的编号要有上下文才认(text):
+    """2026-11-28：落在轮廓里、写在「编号」块属性里才认；光秃秃一条字不认（节点、型材代号多半就长这样）。"""
+    r = glass_no.Rules()
+    assert r.in_outline(text) and not r.strong(text), text
 
 
 @pytest.mark.parametrize("text", ["A3", "A4", "22.090", "Low-E", "XC23-上下", "JT02", "XC23", "XC83",
-                                  "120X60X4方钢", "W", "H", "1736×4653.8", "玻璃标签"])
+                                  "120X60X4方钢", "W", "H", "1736×4653.8", "玻璃标签",
+                                  "CC-J01", "LT010-J01", "BL-Z101", "R800"])
 def test_不是编号的不认(text):
-    assert not re.match(pieces.load_params()["label_pattern"], text), text
+    r = glass_no.Rules()
+    assert not r.strong(text) and not r.in_outline(text), text
+
+
+@pytest.mark.parametrize("text", ["JG-BL-001", "BLJG-101", "FKJG-101", "JGJ113-2015", "GB11614"])
+def test_加工图号与规范号哪儿都不当玻璃编号(text):
+    """组4 北立面原先把写在图形下面的 25 个 JG-BL-xxx 当成了玻璃（2026-11-28）。"""
+    r = glass_no.Rules()
+    assert not (r.strong(text) or r.in_outline(text) or r.in_form(text)), text
+
+
+def test_表格那一格再认短代号但不认一句话():
+    r = glass_no.Rules()
+    assert r.in_form("C1") and r.in_form("TC1215") and not r.in_outline("C1")
+    assert not r.in_form("3、长、宽方向加工误差为±1mm")
+
+
+def test_宽x高编号写在一条字里():
+    sl = glass_no.Rules().size_label("8404x1134.09(NL-16)")
+    assert (sl.no, sl.width, sl.height) == ("NL-16", 8404.0, 1134.09)
+    assert glass_no.Rules().size_label("8404x1134(合计)") is None
 
 
 def test_什么都没读出来时说人话而不是交一张空表():

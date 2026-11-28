@@ -264,7 +264,9 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
         elif got.kind == "image":
             _read_image(p, out, cfg)
         elif got.kind == "drawing":
-            _read_drawing(p, out, cfg, automatic=automatic)
+            # drawing_dims 那一路（整理页转换、明言AI 读文件）认不出的 DWG 也让模型读这张图的约定（2026-11-28 第四步）
+            _read_drawing(p, out, cfg, automatic=automatic, learn=drawing_dims and not automatic,
+                          should_stop=should_stop)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[content] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
         out.ok = False
@@ -1825,7 +1827,8 @@ def _read_image(p: Path, out: Content, cfg: dict) -> None:
     out.note = "一张图片"
 
 
-def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) -> None:
+def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False, learn: bool = False,
+                  should_stop=None) -> None:
     """图纸：图上文字 + 模块整理的玻璃清单与每张小图（2026-09-21）。
 
     此前只给图上散着的文字。真实编号图的 194 片玻璃全在图纸空间布局里、一条都没读到；
@@ -1841,7 +1844,17 @@ def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) 
         from bll.drawings import auto_read_limits
 
         max_mb = float(auto_read_limits().get("max_dxf_mb") or 0)
-    read = open_drawing_full(p, max_dxf_mb=max_mb)
+    read = open_drawing_full(p, max_dxf_mb=max_mb, keep_doc=learn)
+    if learn and read.doc is not None:
+        # 程序什么都没读出来的图：让模型读这张图的约定、程序核过照着读（`bll/dwg/convention_learn`，2026-11-28）
+        try:
+            from bll.dwg import convention_learn, conventions
+
+            if conventions.blank(read):
+                convention_learn.learn(read, read.ezdoc, name=p.name, src=str(p), should_stop=should_stop)
+        except Exception as exc:  # noqa: BLE001 - 学不成：这一份照旧
+            print(f"[content] 读 {p.name} 的约定出错：{exc!r}", file=sys.stderr, flush=True)
+        read.ezdoc = None               # 文档用完就放（一份大图纸解析出来几百 MB）
     if read.doc is None:
         # **转换刚失败过就别再转一遍**（2026-10-04 卡顿排查）：原先这里退回 `open_any_drawing(p)`，
         # 对 DWG 它会再叫一次转换器（一次最长 180 秒，还可能再按审核修复补一枪），换来的是同一句失败。

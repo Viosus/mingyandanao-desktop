@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
-from bll.dwg.geom import anchor, dropped_tch, dwg_params, flip, tags_of, xy
+from bll.dwg.geom import anchor, dropped_tch, dwg_params, flip, tag_core, tag_key, tags_of, xy
 from bll.dwg.pdf_scale import is_scale_pair
 
 log = logging.getLogger(__name__)
@@ -100,6 +100,10 @@ _DEFAULTS: dict = {
     "max_frames": 500,
     # 视口面积占整张纸这么大就当成「伪视口」（那是图纸本身那个窗口，不是一张小图）
     "pseudo_viewport_cover": 0.9,
+    # 画出来的图框里，图签上这几个字是别的格子的名字，不是「图号」右边那一格的值（2026-11-28 外协奥特那份：
+    # 图号那一格空着，右边最近的是「设 计」，原先被当成了图号）
+    "title_block_captions": ["设计", "制图", "绘图", "校对", "审核", "审定", "批准", "专业", "负责人", "项目负责人",
+                             "签名", "签字", "会签", "制表", "版次"],
 }
 
 #: tag 原文 → 我们的字段名。翻不出的原样留在 raw_attribs，**不瞎配**。
@@ -109,14 +113,15 @@ _FIELD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "比例": ("比例", "比 例"),
     "日期": ("日期", "制图日期"),
     "原材料": ("原材料", "材料"),
-    "项目": ("项目名称", "工程名称", "工程编号", "项目"),
+    # 「工程名」2026-11-28 补：高铁沿线那份图框的图签就叫这个
+    "项目": ("项目名称", "工程名称", "工程编号", "项目", "工程名"),
     # 2026-09-21 补：济钢那份的图框块（`82A4图框`）图签里有「数量」「版本号」两格
     "数量": ("数量", "SL"),
     "版本": ("版本号", "版本"),
 }
 
 #: 全部已知的 tag 名，`_semantic_fields` 的「图名兜底」用来排除已经认得的那些
-_KNOWN_TAGS = frozenset(t for names in _FIELD_SYNONYMS.values() for t in names)
+_KNOWN_TAGS = frozenset(tag_key(t) for names in _FIELD_SYNONYMS.values() for t in names)
 
 #: 比例写法。全角冒号真实存在（另一家绘图室 43/43 写的是「1：2」），先归一再解析。
 _SCALE_RE = re.compile(r"^\s*(\d{1,4})\s*[:：/]\s*(\d{1,5})\s*$")
@@ -236,15 +241,23 @@ def is_frame(insert, params: dict) -> bool:
     前者漏「tag 名被写成了样例值」的，后者漏「块名是匿名 `A$C...`」的。
     两条失效模式互相独立，并联起来在 110 个真实图框上 110/110。
     """
-    tags = {t.strip() for t in _tags_of(insert)}
+    return frame_tags(list(_tags_of(insert)), str(insert.dxf.name or ""), params)
+
+
+def frame_tags(raw_tags, block_name: str, params: dict) -> bool:
+    """`is_frame` 的判据本身：只看属性名与块名（普查那一路手上只有这两样，`bll/dwg/census`，2026-11-28）。"""
+    # tag 按 `tag_key` 比（去空白、去末尾冒号）：「图号:」也是图号类（2026-11-28 高铁沿线那份 10 张图框）；
+    # 带前缀的（「ZN图框-图号」，外协奥特那份）去掉前缀也比一次（`tag_core`）
+    raw_tags = list(raw_tags or [])
+    tags = ({tag_key(t) for t in raw_tags} | {tag_core(t) for t in raw_tags}) - {""}
     if not tags:
         return False
-    has_no = any(t in tags for t in params["frame_number_tags"])
-    has_scale = any(t in tags for t in params["frame_scale_tags"]) or any(
+    has_no = any(tag_key(t) in tags for t in params["frame_number_tags"])
+    has_scale = any(tag_key(t) in tags for t in params["frame_scale_tags"]) or any(
         _parse_scale(t) for t in tags)
     if has_no and has_scale:
         return True
-    name = str(insert.dxf.name or "").upper()
+    name = str(block_name or "").upper()
     return has_no and any(h.upper() in name for h in params["frame_block_hints"])
 
 
@@ -311,11 +324,22 @@ def _frame_rect(doc, insert) -> tuple[float, float, float, float] | None:
 def _semantic_fields(raw: dict[str, str]) -> dict[str, str]:
     """tag 原文 → 字段。**翻不出的不写这一格**（原样留在 raw_attribs 里给人看）。"""
     out: dict[str, str] = {}
+    # 按 `tag_key` 认 tag（「图号:」= 图号，2026-11-28）；同一个 key 有几条时取第一条有值的
+    keyed: dict[str, str] = {}
+    for tag, value in raw.items():
+        k = tag_key(tag)
+        if k and not keyed.get(k):
+            keyed[k] = str(value or "")
+    # 带前缀的 tag（「ZN图框-图号」）去掉前缀再认一次，原样认得上的优先（2026-11-28 外协奥特那份）
+    for tag, value in raw.items():
+        k = tag_core(tag)
+        if k and not keyed.get(k):
+            keyed[k] = str(value or "")
     for field_name, names in _FIELD_SYNONYMS.items():
         for tag in names:
-            value = str(raw.get(tag, "")).strip()
+            value = keyed.get(tag_key(tag), "").strip()
             # 未填的模板格里，值字面就等于 tag（实测另一家的「日期」值就是「日期」）
-            if value and value != tag:
+            if value and tag_key(value) != tag_key(tag):
                 out[field_name] = value
                 break
     scale = out.get("比例", "")
@@ -328,7 +352,7 @@ def _semantic_fields(raw: dict[str, str]) -> dict[str, str]:
         # 又不是我们认得的任何一个字段名，那它就是图名。只认这一种形状，别放宽。
         for tag, value in raw.items():
             t = str(tag).strip()
-            if t and str(value).strip() == t and t.endswith("图") and t not in _KNOWN_TAGS:
+            if t and str(value).strip() == t and t.endswith("图") and tag_key(t) not in _KNOWN_TAGS:
                 out["图名"] = t
                 break
     return {k: v for k, v in out.items() if v}
@@ -650,24 +674,26 @@ def _geometric_frames(space, cfg: dict
         if not nested:
             keep.append((r, inside))
     keep.sort(key=lambda k: (-round(k[0][3], 3), k[0][0]))      # 从上往下、从左往右
-    return [(r, _fields_from_texts(inside)) for r, inside in keep]
+    return [(r, _fields_from_texts(inside, cfg["title_block_captions"])) for r, inside in keep]
 
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", "", str(text or "").replace("：", ":"))
 
 
-def _fields_from_texts(inside: list[tuple[str, float, float, float]]) -> dict[str, str]:
+def _fields_from_texts(inside: list[tuple[str, float, float, float]], captions=()) -> dict[str, str]:
     """框内文字 → 图签 tag 原文表（喂 `_semantic_fields`）。
 
-    「图号:BLJG-01」整条带值的直接取值；「图号」单独一条的，取同一行右边最近的一条
-    **不是标签**的文字当值。取不到就不写这一格（铁律 3）。
+    「图号:BLJG-01」整条带值的直接取值；「图号」「图 号：」单独一条的（2026-11-28 井字峪那份：冒号后面没值、值在右边一格），
+    取同一行右边最近的一条**不是标签**的文字当值；图签上别的格子的名字（`captions`：设计、校对…）也不是值。
+    取不到就不写这一格（铁律 3）。
     """
     label_norms = {_norm(t) for names in _FIELD_SYNONYMS.values() for t in names}
+    caps = {_norm(c).rstrip(":") for c in captions if _norm(c)}
 
     def is_any_label(text: str) -> bool:
         n = _norm(text)
-        return n in label_norms or any(n.startswith(a + ":") for a in label_norms)
+        return n in label_norms or any(n.startswith(a + ":") for a in label_norms) or n.rstrip(":") in caps
 
     raw: dict[str, str] = {}
     for text, x, y, h in inside:
@@ -677,7 +703,7 @@ def _fields_from_texts(inside: list[tuple[str, float, float, float]]) -> dict[st
                 wn = _norm(w)
                 if n.startswith(wn + ":") and len(n) > len(wn) + 1:
                     raw.setdefault(w, text.replace("：", ":").split(":", 1)[1].strip())
-                elif n == wn:
+                elif n in (wn, wn + ":"):
                     right = [(tx - x, tt) for tt, tx, ty, th in inside
                              if tx > x and abs(ty - y) <= max(h, th, 1e-9) * 0.8
                              and not is_any_label(tt)]

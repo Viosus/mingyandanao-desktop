@@ -24,6 +24,13 @@
   带着第三个数（厚度）的、图纸那几份里的（图纸文件自己的字、程序从图上整理的清单、「图纸信息」）、
   同一对数原件别处的表上标明了宽高的（`size_orient.labelled_pairs`）不归它。执行在 `size_orient.orient_by_writing`
   （`ai_form.fill_doc_form` 里，两遍各自摆）。1.21.0 及以前的程序不认这一种，照旧由模型填。
+
+2026-11-28 加的第四种（读图回归网第四步「认不出时让模型读这张图的约定、程序照约定读并按公司记住」）：
+
+- `drawing_convention`「图纸的读法」：程序什么都没读出来的图纸，照这家绘图室的写法读（块属性哪个是编号宽高、编号长什么样、
+  一条字怎么写着一片）。参数、校验、正文、执行都在 `bll/dwg/conventions.py`，这里只转过去；交规则的是读图那一路
+  （`bll/dwg/convention_learn`），不在对话的规则助手的类型目录里（`assistant.catalog` 不摆它）。「AI 规矩」页签里单列一类「读图纸」。
+  1.22.0 及以前的程序不认这一种：页签上写「认不出这一种程序规则」，读图照旧。
 """
 
 from __future__ import annotations
@@ -31,7 +38,7 @@ from __future__ import annotations
 import re
 
 TYPES = {"config_word": "产品名称的本厂写法", "req_numbering": "加工要求编不编号",
-         "size_order": "没标宽高的尺寸照书写先后"}
+         "size_order": "没标宽高的尺寸照书写先后", "drawing_convention": "图纸的读法"}
 
 WHERES = {"after_thickness": "厚度后面", "anywhere": "哪里都算"}
 NUMBERINGS = {"none": "不编号", "number": "按「1、2、3」编号"}
@@ -68,6 +75,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         if str(p.get("first") or "") not in SIZE_ORDERS:
             return ["只能是：" + "；".join(SIZE_ORDERS.values())]
         return []
+    if type_code == "drawing_convention":
+        from bll.dwg import conventions
+
+        return conventions.validate_params(p)
     return [f"认不出这一种程序规则（{type_code}）"]
 
 
@@ -93,6 +104,10 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
                 f"「〈A〉×〈B〉=〈N〉块」这类），程序照书写的先后填：前一个数填{a}，后一个填{b}。"
                 "表头或旁边的字标明了宽高的、同一对数原件别处的表上标明了宽高的、带着第三个数（厚度）的、"
                 "图纸上的不归这一条。")
+    if type_code == "drawing_convention":
+        from bll.dwg import conventions
+
+        return conventions.render(p)
     return ("", "")
 
 
@@ -105,6 +120,10 @@ def summary(type_code: str, params: dict) -> str:
         return "加工要求 " + NUMBERINGS.get(str(p.get("how") or ""), str(p.get("how") or ""))
     if type_code == "size_order":
         return "没标宽高的尺寸 " + SIZE_ORDERS.get(str(p.get("first") or ""), str(p.get("first") or ""))
+    if type_code == "drawing_convention":
+        from bll.dwg import conventions
+
+        return conventions.summary(p)
     return ""
 
 

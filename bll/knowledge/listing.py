@@ -42,6 +42,10 @@ def feature_choices(rules: bool) -> list[tuple[str, str]]:
     if rules:
         # 「文件起名」（2026-11-14 用户「关于各种文件起名的规则可以单开一类」）：只在「AI 规矩」页签，选它只列起名的规则
         out.append((naming.FILTER_KEY, naming.CATEGORY_ZH))
+        # 「读图纸」（2026-11-28，`bll/dwg/conventions`）：这家图纸的读法，同起名那一类单列
+        from bll.dwg import conventions
+
+        out.append((conventions.FILTER_KEY, conventions.CATEGORY_ZH))
     return out
 
 
@@ -83,7 +87,13 @@ def feature_hit(page, feature: str) -> bool:
     if feature == naming.FILTER_KEY:
         # 「文件起名」（2026-11-14）：只列起名的规则；选别的功能时不列它们（同收件规则，单开一类）
         return naming.is_naming_rule(page)
-    return not is_inbox_page(page) and not naming.is_naming_rule(page) and page.feature in (feature, "any")
+    from bll.dwg import conventions
+
+    if feature == conventions.FILTER_KEY:
+        # 「读图纸」（2026-11-28）：只列这家图纸的读法；选别的功能时不列它们
+        return conventions.is_convention_rule(page)
+    return (not is_inbox_page(page) and not naming.is_naming_rule(page) and not conventions.is_convention_rule(page)
+            and page.feature in (feature, "any"))
 
 
 def keyword_hit(page, keyword: str, tags=()) -> bool:
@@ -151,8 +161,12 @@ def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = 
     from bll import naming
 
     inbox = is_inbox_rule(page)
-    # 起名的规则「适用」那一格写「文件起名」（2026-11-14，单开一类；存的是转格式）
-    feature_zh = naming.CATEGORY_ZH if naming.is_naming_rule(page) else FEATURE_ZH.get(page.feature, page.feature)
+    # 起名的规则「适用」那一格写「文件起名」（2026-11-14，单开一类；存的是转格式）；图纸的读法写「读图纸」（2026-11-28）
+    from bll.dwg import conventions
+
+    feature_zh = (naming.CATEGORY_ZH if naming.is_naming_rule(page)
+                  else conventions.CATEGORY_ZH if conventions.is_convention_rule(page)
+                  else FEATURE_ZH.get(page.feature, page.feature))
     values = [page.db_id if page.db_id is not None else "",
               feature_zh, layout_zh(page.layout),
               STAGE_ZH.get(page.stage, page.stage)]

@@ -164,7 +164,8 @@ def sheet_index(path, *, progress, should_stop) -> tuple:
         except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
             conn = None
             no_db = errtext.said(exc)
-        out, said = export_sheet_index_xlsx(path, conn=conn, progress=progress, should_stop=should_stop)
+        # learn：人自己点的，程序什么都没读出来的图让模型读这张图的约定（2026-11-28，`bll/dwg/convention_learn`）
+        out, said = export_sheet_index_xlsx(path, conn=conn, progress=progress, should_stop=should_stop, learn=True)
         if out and no_db:
             # 导是导出来了，但没登记进档案——不说的话人以为它已经在这一单名下了（2026-09-15）
             said += f"　没登记进档案（打不开数据库：{no_db}）。"

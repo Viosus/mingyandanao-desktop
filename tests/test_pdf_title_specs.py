@@ -86,9 +86,7 @@ def test_text_fragments_on_one_line_are_joined_left_to_right(tmp_path):
 
 
 def test_a_spec_line_without_a_number_needs_a_numbered_title_right_above():
-    import re
-
-    label_re = re.compile(str(features.load_params()["label_pattern"]))
+    label_re = features.label_matcher()
     t = pf._Text  # noqa: SLF001
     alone = [t("926*3332*15mm=2件", (117.0, 717.0, 260.0, 731.0), 0.0)]
     assert pf._specs(alone, label_re) == []  # noqa: SLF001

@@ -559,7 +559,7 @@ def test_dwg_params_read_switches_strictly(monkeypatch) -> None:
     """pdf_classify / pdf_scale / pdf_vector / pieces / sheets 的读法收成 `geom.dwg_params` 一份。
     布尔严格认：YAML 里写成带引号的 "false" 原先读成 True（`bool("false")`），关不掉图上文字。"""
     from bll import config as cfg_mod
-    from bll.dwg import pdf_classify, pdf_scale, pdf_vector, pieces, sheets
+    from bll.dwg import glass_no, pdf_classify, pdf_scale, pdf_vector, pieces, sheets
 
     conf = {
         "pdf_vector": {"with_text": "false", "text_layer_by_angle": "yes", "max_points": "1000"},
@@ -576,7 +576,8 @@ def test_dwg_params_read_switches_strictly(monkeypatch) -> None:
     assert c["vector_seg_floor"] == 500 and c["scan_cover_floor"] == 0.9   # 坏值跳过、照缺省
     assert pdf_scale.load_params()["max_denominator"] == 200
     p = pieces.load_params()
-    assert p["glass_no_tags"] == ["BH", "7"] and p["size_tol"] == 2.0 and p["label_pattern"] == "12"
+    assert p["glass_no_tags"] == ["BH", "7"] and p["size_tol"] == 2.0
+    assert glass_no.load_params()["label_pattern"] == "12", "编号判据同在 pieces 段（2026-11-28 收进 glass_no）"
     assert sheets.load_params()["frame_scale_tags"] == ["比例", "比 例"], "给的不是列表就照缺省"
 
 
