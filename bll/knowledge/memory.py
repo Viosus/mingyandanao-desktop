@@ -35,7 +35,7 @@ DEFAULTS: dict = {
     "format_chars": 800,     # 整理时一次最多带多少字的偏好
     "max_items": 30,
     #: 能记成「常用值」的格：跟着人走的
-    "personal_keys": ["salesman", "preparer"],
+    "personal_keys": ["salesman", "preparer", "salesman_tel"],
     #: 能记成「常用值」的格：跟着客户走的（只在这一单认出了需方时才给记）
     "customer_keys": ["customer_address", "customer_rep", "customer_bank",
                       "customer_bank_account", "customer_tel"],
@@ -51,7 +51,7 @@ FEATURES = ("chat", "format", "any")
 #: 常用值那几格在界面上叫什么（2026-10-07 发 0.14.0 前的放行审：「记忆」页签把 `salesman` 这种模板键原样摆给人看，
 #: 铁律 6）。叫法照合同 / 订单表上那一格的标签；存的格式（正文 `格：salesman`）不动，只翻显示。
 KEY_ZH = {
-    "salesman": "业务经理", "preparer": "制单人",
+    "salesman": "业务经理", "preparer": "制单人", "salesman_tel": "业务经理电话",
     "customer_address": "需方地址", "customer_rep": "需方代表人", "customer_bank": "需方开户行",
     "customer_bank_account": "需方账号", "customer_tel": "需方电话",
     "customer": "需方", "contract_no": "订单号", "order_date": "订货时间", "delivery_date": "交货时间",

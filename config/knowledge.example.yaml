@@ -169,7 +169,7 @@ memory:
   format_chars: 800       # 整理时一次最多带多少字的写法意见
   max_items: 30
   # 缺漏确认窗里能勾「以后都这样」的格：跟着人走的
-  personal_keys: [salesman, preparer]
+  personal_keys: [salesman, preparer, salesman_tel]   # salesman_tel：报价单上的联系电话（2026-11-28）
   # 跟着客户走的（只在这一单认出了需方时才给记，记在那家客户名下）。
   # 需方、订单号、日期、加工要求、钱这些每一单自己的事，写进来也不收
   customer_keys: [customer_address, customer_rep, customer_bank, customer_bank_account, customer_tel]

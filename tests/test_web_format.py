@@ -467,3 +467,46 @@ def test_the_outsource_sheet_waits_for_the_confirmation_then_lands(app, monkeypa
                            json={"answers": {"0": {"cancel": True}}}).json()
         assert gone["said"] == od.NOT_CONFIRMED_SAID
         assert len([p for p in gone["products"] if "外协单" in p["name"]]) == 1
+
+
+@pytest.mark.parametrize("target,key,suffix", [("xlsx", "quote", ".xlsx"), ("docx", "quote_word", ".docx")])
+def test_the_quote_sheet_asks_then_lands_in_both_formats(app, monkeypatch, target, key, suffix):
+    """整理页「报价单」（2026-11-28 用户：「需要保证双端都能做」）：「转 Excel」「转 Word」下面都摆着；照合同填好之后
+    缺漏确认窗问单价、联系人这些，交回答的才落成那一种文件，名字是「年月日 + 客户 + 报价单」。"""
+    from bll import company
+    from bll.formats import convert_jobs, planner
+    from bll.formats.any_export import DocPlan
+    from bll.formats.ai_form import FormResult
+
+    monkeypatch.setattr(company, "load_company_config", lambda: {"name": "某某玻璃有限公司"})
+
+    def plan(*_a, **kw):
+        assert kw.get("layout_key") == key
+        form = FormResult(ok=True, values={"customer": "甲玻璃科技有限公司"}, data={
+            "items": [{"glass_no": "C-1", "product_config": "6mm超白钢化+12A+6mm超白钢化", "height_mm": 1500,
+                       "width_mm": 1200, "qty": 4, "area_m2": 7.2, "unit_price": None}]})
+        got = DocPlan(kind="quote", layout_key=key, title="报价单", form=form, ok=True)
+        got.asks = [("quote_price:0", "单价（6mm超白钢化+12A+6mm超白钢化）", ""), ("salesman", "联系人", "")]
+        got.quote_sources = {"quote_price:0": "6mm超白钢化+12A+6mm超白钢化"}
+        return got, ""
+
+    monkeypatch.setattr(convert_jobs, "plan_docs", plan)
+    client, h = _logged_in(app)
+    with client:
+        src = f"staged-{_upload(client, h, '下单资料.txt', '需方 甲玻璃科技有限公司'.encode('utf-8'))}"
+        _add(client, h, app, [src])
+        st = client.post("/api/format/sync", json={"sources": [{"src": src}], "target": target, "option": key},
+                         headers=h).json()
+        assert {"value": key, "label": planner.QUOTE_NAME, "ok": True} in st["options"]
+        assert st["blocked"] == ""
+        body = {"sources": [{"src": src}], "target": target, "option": key}
+        out = client.post("/api/format/convert", json=body, headers=h).json()
+        _q, job = _wait_queue(client, out["queued"])
+        assert job["state"] == "awaiting", job
+        page = client.get(f"/api/format/queue/{job['seq']}/asks").json()["plans"][0]
+        assert [r["key"] for r in page["rows"]] == ["quote_price:0", "salesman"]
+        done = client.post(f"/api/format/queue/{job['seq']}/answers", headers=h, json={"answers": {"0": {
+            "filled": {"quote_price:0": "260", "salesman": "张三"}}}}).json()
+        assert "报价单" in done["said"], done
+        product = next(p for p in done["products"] if "报价单" in p["name"])
+        assert product["name"].endswith("甲玻璃科技有限公司报价单" + suffix)

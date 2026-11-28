@@ -539,38 +539,26 @@ def _auto_quote(conn, order_id: int, data: dict, edits: dict) -> str:
             if it.get("unit_price") is None and str(it.get("_ref") or "") not in touched]
     if not rows:
         return ""
+    from bll.formats.quote_sheet import price_rows
     from bll.pricing import engine
-    from bll.quote_core.build import build_ledger
-    from bll.quote_core.model import QuoteItem
-    from bll.quote_core.num import D
 
-    items: list = []
-    for i, it in enumerate(rows):
-        qty = _num(it.get("qty"))
-        items.append(QuoteItem(key=f"P{i}", glass_no=str(it.get("glass_no") or ""),
-                               config=str(it.get("product_config") or ""),
-                               width_mm=D(it.get("width_mm")), height_mm=D(it.get("height_mm")),
-                               qty=int(qty) if isinstance(qty, (int, float)) and qty > 0 else None))
     try:
-        tables = engine.load_tables(conn, order_id=int(order_id))
-        ledger, _steps = build_ledger(items, tables, engine.load_quote_params(), today=engine._today())  # noqa: SLF001
+        # 照价目表算单价那一段与整理页「报价单」共用一份（`quote_sheet.price_rows`，2026-11-28）
+        prices, extra_of = price_rows(rows, engine.load_tables(conn, order_id=int(order_id)))
     except Exception as exc:  # noqa: BLE001 - 价目表读不出：一行都不补，原因进日志（预览照常摆）
         _log(f"自动报价没算成 {order_id}: {exc!r}")
         return AUTO_QUOTE_MISSED.format(n=len(rows))
     filled = missed = 0
     extras = 0.0
-    for i, it in enumerate(rows):
-        unit = ledger.nodes.get(f"item:P{i}:unit_price")
-        price = None if unit is None or unit.value is None else round(float(unit.value), 2)
+    for it, price, extra in zip(rows, prices, extra_of):
         if price is None:
             missed += 1
             continue
         it["unit_price"] = _num(price)
         it["amount"] = _money(it.get("area_m2"), price)
         filled += 1
-        extra = ledger.nodes.get(f"item:P{i}:extras")
-        if extra is not None and extra.value is not None:
-            extras += float(extra.value)
+        if extra is not None:
+            extras += float(extra)
     if filled:
         _retotal(data)
     from bll.numfmt import fmt_num

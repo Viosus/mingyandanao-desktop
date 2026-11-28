@@ -102,17 +102,41 @@ def _marked_drawings(root) -> list:
     return out
 
 
-def _swap_image(doc, drawing, data: bytes) -> None:
-    """把这张图换成 `data`（新加一个图片部件，旧的那个没人引用了就丢掉）。"""
+def _stories(doc) -> list:
+    """正文与每一节的页眉页脚：[(那一段的根元素, 它的部件)]（2026-11-28 报价单：原版的 logo 在页眉里）。
+    同一个页眉页脚部件只算一次（几节共用一个时不重复换）；正文排第一，两份合同模板的行为一字不变。"""
+    out = [(doc.element, doc.part)]
+    seen = {id(doc.part)}
+    for section in getattr(doc, "sections", []) or []:
+        for name in ("header", "first_page_header", "even_page_header",
+                     "footer", "first_page_footer", "even_page_footer"):
+            try:
+                story = getattr(section, name)
+                if story.is_linked_to_previous:
+                    continue
+                part = story.part
+            except Exception:  # noqa: BLE001 - 这一节没有这一种页眉页脚
+                continue
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            out.append((part.element, part))
+    return out
+
+
+def _swap_image(part, drawing, data: bytes) -> None:
+    """把这张图换成 `data`（在这张图所在的部件里新加一个图片部件，旧的那个没人引用了就丢掉）。
+    `part` 给的是 `Document` 也认（老调用：正文那一个部件）。"""
+    part = getattr(part, "part", part)
     blip = next(drawing.iter(_qn("a:blip")), None)
     if blip is None:
         return
     old = blip.get(_qn("r:embed"))
-    rid, _image = doc.part.get_or_add_image(io.BytesIO(data))
+    rid, _image = part.get_or_add_image(io.BytesIO(data))
     blip.set(_qn("r:embed"), rid)
     if old and old != rid:
         try:
-            doc.part.drop_rel(old)
+            part.drop_rel(old)
         except Exception:  # noqa: BLE001 - 丢不掉只是多留一个没人引用的部件
             pass
 
@@ -143,29 +167,30 @@ def _fit_extent(drawing, data: bytes) -> None:
 
 
 def apply(doc, prof: dict | None = None) -> bool:
-    """出 Word 合同时调：模板里打了记号的那张占位图，配了 logo 就换成这家公司的，没配就整个拿掉。
+    """出 Word 合同时调：模板里打了记号的那张占位图（正文、页眉页脚里都认），配了 logo 就换成这家公司的，没配就整个拿掉。
     返回印没印上 logo。永不抛（logo 出了岔子绝不能让一份合同出不来）。"""
     try:
-        marked = _marked_drawings(doc.element)
+        marked = [(drawing, part) for root, part in _stories(doc) for drawing in _marked_drawings(root)]
         if not marked:
             return False
         data = logo_bytes(prof)
-        for drawing in marked:
+        for drawing, part in marked:
             if data is None:
                 parent = drawing.getparent()
                 if parent is not None:
                     parent.remove(drawing)
                 continue
-            _swap_image(doc, drawing, data)
+            _swap_image(part, drawing, data)
             _fit_extent(drawing, data)
         return data is not None
     except Exception as exc:  # noqa: BLE001
         print(f"[company_logo] logo 没摆成（合同照出）：{exc!r}", file=sys.stderr, flush=True)
         try:
-            for drawing in _marked_drawings(doc.element):
-                parent = drawing.getparent()
-                if parent is not None:
-                    parent.remove(drawing)
+            for root, _part in _stories(doc):
+                for drawing in _marked_drawings(root):
+                    parent = drawing.getparent()
+                    if parent is not None:
+                        parent.remove(drawing)
         except Exception:  # noqa: BLE001
             pass
         return False
@@ -174,8 +199,8 @@ def apply(doc, prof: dict | None = None) -> bool:
 def neutralize_template(doc) -> int:
     """生成模板时调：模板里每一张图片都换成打着记号的空白占位图（位置、框的大小不动）。返回换了几张。"""
     n = 0
-    for drawing in _picture_drawings(doc.element):
-        _swap_image(doc, drawing, PLACEHOLDER_PNG)
+    for drawing, part in [(d, part) for root, part in _stories(doc) for d in _picture_drawings(root)]:
+        _swap_image(part, drawing, PLACEHOLDER_PNG)
         pr = next(drawing.iter(_qn("wp:docPr")), None)
         if pr is not None:
             pr.set("descr", LOGO_MARK)

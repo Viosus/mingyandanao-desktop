@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -208,6 +209,14 @@ CUSTOM_LAYOUT = "other"
 #: 《外协加工单》（`bll/inbox/outsource_doc` + `bll/exports_outsource_xls`，零模型）。键同合同预览那一项（`doc_preview.OUTSOURCE`）。
 OUTSOURCE_LAYOUT = "outsource"
 
+#: 报价单（2026-11-28 用户：「现在整理功能需要保证两个格式能转：一个是外协单，一个是报价单。需要保证双端都能做。」）。
+#: 同外协单不在 `DOC_LAYOUTS` 里：先照加工承揽合同那一条填一遍（同一份规则、算价、写法整理、跑两遍），落文件时由程序并成
+#: 一种产品一行、没写价的照价目表补（`bll/formats/quote_sheet` + `bll/exports_quote_sheet`，零模型）。Word 与 Excel 两种
+#: （用户拍板「都出」），键各一个——转换那一条只交版式键、不交目标，出什么文件由键定（同大合同只出 Word 那条口径）。
+QUOTE_LAYOUT = "quote"
+QUOTE_WORD_LAYOUT = "quote_word"
+QUOTE_FORMATS = {QUOTE_LAYOUT: "xlsx", QUOTE_WORD_LAYOUT: "docx"}
+
 
 @dataclass
 class DocPlan:
@@ -268,6 +277,11 @@ class DocPlan:
     #: 外协单那一条（2026-11-23）：存着的那份工艺参数表（`process_review.stored`，填表那条线程里读一次；没有是 None），
     #: 落文件、摆确认窗时照它给合同那几行现判一遍工艺审核（零模型），判「外协」的缺省勾着
     plant: object = None
+    #: 报价单那一条（2026-11-28）：填表那条线程里读好的价目表那一份（`quote_sheet.load_tables`；读不出 / 没有是 None——
+    #: 那时没写价的那几种一律问人），落文件时照它给单价还空着的那几片补价（零模型）；`quote_sources` = 确认窗里单价那几问
+    #: 的键 → 产品名称
+    quote_tables: object = None
+    quote_sources: dict = field(default_factory=dict)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -335,6 +349,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if layout_key == OUTSOURCE_LAYOUT:
         return _plan_outsource(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes,
                                reviewed=reviewed, scope=scope)
+    if layout_key in QUOTE_FORMATS:
+        return _plan_quote(src, layout_key=layout_key, cfg=cfg, progress=progress, should_stop=should_stop,
+                           notes=notes, reviewed=reviewed, scope=scope, order_no=order_no)
     if layout_key == "detail":
         # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）：跑两遍 → 不一样的格子问人 → 落文件
         return _plan_table(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes)
@@ -480,6 +497,95 @@ def _render_outsource(plan: DocPlan, *, conn, out_path, filled: dict | None, out
         return "", errtext.said(exc)
     _register(conn, out)
     return str(out), f"已按《{plan.title}》的版式出好：{note}"
+
+
+# ---------------------------------------------------------------- 报价单（2026-11-28）
+
+def _quote_tables(customer: str):
+    """报价单要的价目表那一份（`quote_sheet.load_tables`，这一单的需方认得出就挑那一家的价目表）。在填表那条线程里读；
+    读不出（库连不上、表不在）回 None——没写价的那几种就一律问人，不拦出单。"""
+    try:
+        from bll.formats import quote_sheet
+        from bll.store import db
+
+        conn = db.connect()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[quote] 价目表没读成（库没连上）：{exc!r}", file=sys.stderr, flush=True)
+        return None
+    try:
+        return quote_sheet.load_tables(conn, customer=customer)
+    except Exception as exc:  # noqa: BLE001 - 价目表读不出：没写价的那几种问人
+        print(f"[quote] 价目表没读成：{exc!r}", file=sys.stderr, flush=True)
+        return None
+    finally:
+        conn.close()
+
+
+def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
+    """报价单：先照加工承揽合同那一条填一遍，**不另起一套填法**（同外协单）。
+
+    确认窗里只问报价单上用得着的：逐片那几格（两遍不一样的宽高数量编号、产品名称里认不出的一层——报价单的行就是从这几行并的）、
+    单价（原件没写、价目表也算不出的那几种，一种一问）、客户（TO）、联系人与联系电话、有效期（程序规则「合同上的格子没写时」
+    预填了就标「本厂缺省」）。合同上才有的那几格（合同号、交期、定金、提货方式、加工要求里的工序…）不问。
+    没有看价权限在这一步就停下（报价单整张都是价，读价目表之前先判）。"""
+    from bll.exports_contract import require_price_permission
+    from bll.formats import quote_sheet
+    from bll.formats.ai_form import CONFIG_ASK
+    from bll.formats.twice import TWICE_ASK
+
+    plan = plan_doc_with_layout(src, layout_key="contract", bubbles=False, **kwargs)
+    plan.kind, plan.layout_key, plan.title = "quote", layout_key, quote_sheet.TITLE
+    if not plan.ok:
+        return plan
+    try:
+        require_price_permission()
+    except PermissionError as exc:
+        plan.ok, plan.note = False, str(exc)
+        return plan
+
+    def about_rows(key: str) -> bool:
+        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK))
+
+    form = plan.form
+    values = dict(getattr(form, "values", {}) or {})
+    data = dict(getattr(form, "data", {}) or {})
+    plan.quote_tables = _quote_tables(str(values.get("customer") or "").strip())
+    rows = [a for a in plan.asks if about_rows(a[0])]
+    items = quote_sheet.priced_items(data, plan.quote_tables)
+    prices, plan.quote_sources = quote_sheet.price_asks(items)
+    defaults = {k: str(v) for k, v in (getattr(form, "field_defaults", None) or {}).items()
+                if k == "valid_days" and str(v or "").strip()}
+    head = [(key, label, defaults.get(key, "")) for key, label in quote_sheet.ASK_LABELS.items()
+            if not str(values.get(key) or "").strip()]
+    plan.asks = rows + prices + head
+    plan.choices = {k: v for k, v in plan.choices.items() if about_rows(k) or k == "customer"}
+    plan.remembered, plan.rememberable, plan.fixed = {}, [], {}
+    plan.defaults = dict(defaults)
+    plan.factory = dict(defaults)
+    _apply_memory(plan, form, layout_key)
+    return plan
+
+
+def _render_quote(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:
+    """报价单落文件：人在缺漏确认窗里补的逐片格子并进去、整个重算（同外协单），单价那几问填进那几种产品，还空着的照价目表补，
+    再并成一种产品一行，按键出 Word 或 Excel。"""
+    from bll.exports_quote_sheet import render_quote
+    from bll.formats import quote_sheet
+
+    data, values = _outsource_base(plan, filled)
+    got = {k: str(v).strip() for k, v in (filled or {}).items() if str(v or "").strip()}
+    defaults = dict(getattr(plan, "defaults", {}) or {})
+    made = quote_sheet.collect(data, values, tables=plan.quote_tables, answers=got, sources=plan.quote_sources,
+                               defaults=defaults)
+    plan.final_values, plan.final_data = dict(made.values), {"rows": [vars(r) for r in made.rows]}
+    try:
+        out, _missing, note = render_quote(made, fmt=QUOTE_FORMATS.get(plan.layout_key, "xlsx"), out_path=out_path,
+                                           project=str(values.get("project_name") or ""))
+    except (PermissionError, ValueError, OSError) as exc:
+        return "", errtext.said(exc)
+    _register(conn, out)
+    said = f"已按《{plan.title}》的版式出好：{len(made.rows)} 种产品"
+    return str(out), said + (f"，{note}" if note else "") + "。"
 
 
 def _plan_big_contract(plan: DocPlan, form, content) -> None:
@@ -779,6 +885,8 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         return _render_table(plan, conn=conn, out_path=out_path, filled=filled)
     if plan.kind == "outsource":
         return _render_outsource(plan, conn=conn, out_path=out_path, filled=filled, outsource=outsource)
+    if plan.kind == "quote":
+        return _render_quote(plan, conn=conn, out_path=out_path, filled=filled)
 
     import importlib
 
@@ -960,7 +1068,8 @@ _LAYOUT_ZH = {"contract": "加工承揽合同（附明细表）",
               "contract_flat": "加工承揽合同（不附明细）",
               "order": "订单", "detail": "订货明细",
               "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）",
-              "big_contract": "工程玻璃定作加工合同（大合同）", OUTSOURCE_LAYOUT: "外协单"}
+              "big_contract": "工程玻璃定作加工合同（大合同）", OUTSOURCE_LAYOUT: "外协单",
+              QUOTE_LAYOUT: "报价单", QUOTE_WORD_LAYOUT: "报价单"}
 
 
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",

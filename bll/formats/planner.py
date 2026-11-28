@@ -87,6 +87,15 @@ PDF_SAME = "pdf_same"
 #: 让人勾哪几片外协、补外协厂家与单价，再派生成《外协加工单》（`any_export.OUTSOURCE_LAYOUT`，两处的键与名字用例钉着一样）
 OUTSOURCE = "outsource"
 OUTSOURCE_NAME = "外协单"
+#: 「报价单」（2026-11-28 用户：「现在整理功能需要保证两个格式能转：一个是外协单，一个是报价单。需要保证双端都能做。」）：
+#: 照加工承揽合同那一条填一遍，落文件时由程序并成一种产品一行、没写价的照价目表补（`bll/formats/quote_sheet`）。
+#: Word 与 Excel 两种都出（用户拍板），「转 Excel」下面是 `QUOTE`、「转 Word」下面是 `QUOTE_WORD`（转换那一条只交版式键，
+#: 出什么文件由键定）；键与 `any_export.QUOTE_LAYOUT` / `QUOTE_WORD_LAYOUT` 一样（用例钉着）
+QUOTE = "quote"
+QUOTE_WORD = "quote_word"
+QUOTE_NAME = "报价单"
+#: 整理页自己派生的两种整份文书（不是厂里版式清单里的那几种）→ 只出哪一种文件
+_DERIVED = {OUTSOURCE: "xlsx", QUOTE: "xlsx", QUOTE_WORD: "docx"}
 
 #: 转 DXF 那几种做法（值, 名字）的先后照第二个框里摆的先后
 DXF_OPTIONS = ("numbering", "underlay", "sketch", "pdf_scaled", "pdf_raw")
@@ -272,7 +281,10 @@ def options_for(box: Box, target: str) -> list:
             out.append((lay.key, lay.title, True))
         if target == "xlsx":
             out.append((OUTSOURCE, OUTSOURCE_NAME, True))
+            out.append((QUOTE, QUOTE_NAME, True))
             out.append((CUSTOM_LAYOUT, "其他", True))
+        elif target == "docx":
+            out.append((QUOTE_WORD, QUOTE_NAME, True))
         return out
     if target == "dxf":
         out = []
@@ -393,7 +405,7 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
         if kind == "drawing":
             if target == "pdf" and n > 1 and not box.all_cad:
                 return one_at_a_time(n)
-            if target in ("xlsx", "pdf"):
+            if target in ("xlsx", "pdf") or is_doc_plan(target, option):
                 return ""
             from bll.formats.any_export import TABLE_FORMATS
 
@@ -463,7 +475,7 @@ def route(box: Box, target: str, option: str) -> Route:
         return Route("sheet_index")
     if target == "xlsx" and option == PDF_SAME:
         return Route("pdf_same")
-    if option in DOC_LAYOUTS or option in (CUSTOM_LAYOUT, OUTSOURCE):
+    if option in DOC_LAYOUTS or option in (CUSTOM_LAYOUT, *_DERIVED):
         return Route("content", (target, option))
     if target == "xlsx" and option == "detail" and one and box.is_final_sheet():
         return Route("content", (target, option))
@@ -474,13 +486,15 @@ def route(box: Box, target: str, option: str) -> Route:
 
 def is_doc_plan(target: str, option: str) -> bool:
     """`content` 那条里走「填 → 问缺漏 → 落文件」的那几种：厂里的整份文书（只出它模板那一种文件：合同订单对账单是 Excel、
-    大合同是 Word，`any_export.doc_format`）、「其他」与「外协单」（都只出 Excel）。"""
+    大合同是 Word，`any_export.doc_format`）、「其他」与「外协单」（都只出 Excel）、「报价单」（Excel 与 Word 各一个键）。"""
     from bll.formats.any_export import DOC_LAYOUTS, doc_format
 
     if not option:
         return False
-    if option in (CUSTOM_LAYOUT, OUTSOURCE):
+    if option == CUSTOM_LAYOUT:
         return target == "xlsx"
+    if option in _DERIVED:
+        return target == _DERIVED[option]
     return option in DOC_LAYOUTS and target == doc_format(option)
 
 
@@ -492,6 +506,8 @@ def doc_label(option: str) -> str:
         return "Excel（其他（自己放的版式））"
     if option == OUTSOURCE:
         return f"Excel（{OUTSOURCE_NAME}）"
+    if option in (QUOTE, QUOTE_WORD):
+        return f"{'Word' if _DERIVED[option] == 'docx' else 'Excel'}（{QUOTE_NAME}）"
     what = "Word" if doc_format(option) == "docx" else "Excel"
     return f"{what}（{_LAYOUT_ZH.get(option, option)}）"
 
@@ -562,8 +578,8 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
         return none(PDF_SAME_SAID)
     if option in DOC_LAYOUTS:
         return uses(option)
-    if option == OUTSOURCE:
-        # 外协单照加工承揽合同那一条填（同一份规则），之后的挑片与派生不经过模型
+    if option in _DERIVED:
+        # 外协单、报价单照加工承揽合同那一条填（同一份规则），之后的挑片、并行、补价与派生不经过模型
         return uses("contract")
     if option == CUSTOM_LAYOUT:
         # 「其他」那张空白表是什么单据由人放表后的小窗定（2026-11-13，`Box.custom_kind`）：

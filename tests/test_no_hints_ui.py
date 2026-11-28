@@ -502,6 +502,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/form_check.py", "bll/formats/any_export.py", "bll/exports_contract_xls.py",
     # 大合同（2026-11-01）：出完那一句与缺项（整理页提示条、对话里转出来的文件那一句）
     "bll/exports_big_contract.py",
+    # 报价单（2026-11-28）：出完那一句（补了几种单价、几种空着、本厂资料缺哪几格）
+    "bll/formats/quote_sheet.py", "bll/exports_quote_sheet.py",
     # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
     "bll/update/service.py", "bll/update/client.py",
     # ERP 助手扩展由电脑版代为更新（2026-10-27）：换成了 / 没装成那一句进底栏，关于页那一格

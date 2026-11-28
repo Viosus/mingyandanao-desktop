@@ -522,8 +522,9 @@ def _route_ctx(route, kinds, single):
         option = args[1]
         if option in DOC_LAYOUTS:
             return option, has_cad
-        if option == "outsource":
-            return "contract", has_cad       # 外协单照加工承揽合同那一条填（2026-11-23，`any_export._plan_outsource`）
+        if option in ("outsource", "quote", "quote_word"):
+            # 外协单（2026-11-23，`any_export._plan_outsource`）、报价单（2026-11-28，`_plan_quote`）照加工承揽合同那一条填
+            return "contract", has_cad
         if option == "other":
             return "", False
         if not option:

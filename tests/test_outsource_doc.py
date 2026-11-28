@@ -487,7 +487,7 @@ def test_the_format_page_offers_the_outsource_sheet_under_excel() -> None:
     assert any_export.OUTSOURCE_LAYOUT not in any_export.DOC_LAYOUTS, "它不是另一种要模型填的版式"
     box = planner.Box(layouts=[])
     keys = [k for k, _t, _ok in planner.options_for(box, "xlsx")]
-    assert keys[-2:] == [planner.OUTSOURCE, planner.CUSTOM_LAYOUT]
+    assert keys[-3:] == [planner.OUTSOURCE, planner.QUOTE, planner.CUSTOM_LAYOUT]       # 报价单（2026-11-28）排在外协单后面
     for target in ("pdf", "docx"):
         assert planner.OUTSOURCE not in [k for k, _t, _ok in planner.options_for(box, target)]
     assert planner.is_doc_plan("xlsx", planner.OUTSOURCE) and not planner.is_doc_plan("pdf", planner.OUTSOURCE)
