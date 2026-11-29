@@ -3,7 +3,8 @@
      - 报价：三个框并排（4:3:4，同电脑版 quote_workbench）
        · 要报价的文件：拖进来 / Ctrl+V / 点框「从电脑上选…」，也收资源页拖来的库里的文件；工作簿多于一张表时勾哪几张；框底下「规格」小框
          （在规格里 Ctrl+V 一份文件也是交文件，粘的是字照常进这一格）；「清空」连规格一起清；框里那一行按住拖到屏顶屏底「丢掉」
-         是拿掉、拖出浏览器是下载（同电脑版 check_drop_box，2026-11-05）。
+         是拿掉、拖出浏览器是下载（同电脑版 check_drop_box，2026-11-05）；框里的几行能多选（2026-11-28，同整理页那个框）：单击只选中、
+         Ctrl / Shift 点加选、Ctrl+A 全选、Delete 拿掉选中的、Esc 清掉、右键「下载」「拿掉」与拖动打在选中的那几行上（几份一起拿只重算一次）。
          没有「确认」键：框里的东西一变就交给服务端读一遍、算一遍（文件当场，规格停笔 0.8 秒），服务端按代次丢掉过时的那一趟；
        · 条目：客户一格（改了重算）、每一条一个勾、头上「N/M 已确认」、底下「全部确认」、「相关知识（N）」；
        · 价格：名称一格 + 总报价、计算明细树（双击改数、右键恢复原值 / 复制）、选中一条时那一行「上次报价」（只摆不套用）、警示、
@@ -24,8 +25,9 @@ import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
 import { askAi } from '../chat/chatState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import { useFileSelection } from '../composables/fileSelection'
 import { askConfirm, askForm } from '../dialogs'
-import { setDownloadUrl, sourceUrl } from '../files'
+import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob, type JobHandle } from '../jobs'
 import { libraryFilesIn } from '../libraryClipboard'
 import { zh } from '../locale/zh-CN'
@@ -40,6 +42,8 @@ import { isBuilt } from './registry'
 const LIBRARY_MIME = 'application/x-brain-files'
 /** 框里那一行正被拖着（同电脑版 check_drop_box 拖出去：屏顶屏底「丢掉」= 拿掉，拖到桌面 = 下载） */
 const QUOTEFILE_MIME = 'application/x-brain-quotefile'
+/** 「要报价的文件」那个框在多选里的键（`useFileSelection`，2026-11-28） */
+const SRC_BOX = 'src'
 const SPEC_ID = 'quote-spec'
 
 const route = useRoute()
@@ -51,12 +55,15 @@ const result = ref('')
 const bad = ref(false)
 const busy = ref(false)
 const dragOn = ref(false)
-/** 框里正被拖着的那一份（来源）；屏顶屏底那两条「丢掉」哪一条正被压住 */
-const moving = ref('')
+/** 框里正被拖着的那几份（来源；按住选中的一行拖 = 选中的全部，按住没选中的一行只拖它，2026-11-28 多选）；
+ *  屏顶屏底那两条「丢掉」哪一条正被压住 */
+const moving = ref<string[] | null>(null)
 const discardOn = ref<'top' | 'bottom' | null>(null)
 
 /** 框里那几份（本地这一份是人眼前的；交给服务端之后照它回的 note 补上读出了什么） */
 const sources = ref<QuoteSource[]>([])
+/** 框里那几行的多选（2026-11-28 用户「所有文件列表都需要可以多选」，照资源管理器） */
+const srcSel = useFileSelection(() => ({ [SRC_BOX]: sources.value.map((s) => s.src) }))
 const spec = ref('')
 const title = ref('')
 const customer = ref('')
@@ -292,9 +299,12 @@ async function dropStagedOf(gone: QuoteSource[]) {
   if (staged.length) await dropStaged(staged)
 }
 
-function removeSource(src: string) {
-  const gone = sources.value.filter((s) => s.src === src)
-  sources.value = sources.value.filter((s) => s.src !== src)
+/** 拿掉框里的几份（叉、右键「拿掉」、Delete、拖到「丢掉」）：几份一起拿也只重读重算一次 */
+function removeSources(srcs: string[]) {
+  const drop = new Set(srcs)
+  const gone = sources.value.filter((s) => drop.has(s.src))
+  if (!gone.length) return
+  sources.value = sources.value.filter((s) => !drop.has(s.src))
   void dropStagedOf(gone)
   schedule(0)
 }
@@ -313,19 +323,21 @@ function clearBox() {
 
 function onFileDragStart(ev: DragEvent, s: QuoteSource) {
   if (!ev.dataTransfer) return
+  const keys = srcSel.dragKeys(SRC_BOX, s.src)
   ev.dataTransfer.setData(QUOTEFILE_MIME, s.src)
-  setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
+  // 拖到桌面 = 下载只认一份（浏览器的 DownloadURL 只收一个）：拖着几行时不带它
+  if (keys.length === 1) setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
   ev.dataTransfer.effectAllowed = 'copyMove'
-  moving.value = s.src
+  moving.value = keys
 }
 
 function onFileDragEnd() {
-  moving.value = ''
+  moving.value = null
   discardOn.value = null
 }
 
 function isQuoteFileDrag(ev: DragEvent): boolean {
-  return !!moving.value && !!ev.dataTransfer?.types.includes(QUOTEFILE_MIME)
+  return !!moving.value?.length && !!ev.dataTransfer?.types.includes(QUOTEFILE_MIME)
 }
 
 function onDiscardOver(ev: DragEvent, where: 'top' | 'bottom') {
@@ -336,15 +348,44 @@ function onDiscardOver(ev: DragEvent, where: 'top' | 'bottom') {
 }
 
 function onDiscardDrop(ev: DragEvent) {
-  const src = moving.value
+  const srcs = moving.value ?? []
   discardOn.value = null
-  if (!src || !isQuoteFileDrag(ev)) return
+  if (!srcs.length || !isQuoteFileDrag(ev)) return
   ev.preventDefault()
-  moving.value = ''
-  removeSource(src)
+  moving.value = null
+  removeSources(srcs)
 }
 
+/** 几份一份一份下载（浏览器自己会问存到哪儿）；一份没下成就说原因、接着下别的 */
+async function downloadSources(rows: QuoteSource[]) {
+  for (const s of rows) {
+    try {
+      await downloadSource(s.src, s.name)
+    } catch (err) {
+      say(errorText(err), true)
+    }
+  }
+}
+
+/** 框里一行的右键（同整理页、核对页那一行，2026-11-28 多选）：点在没选中的那一行上先只选它，菜单打在选中的那几行上 */
+function fileMenu(ev: MouseEvent, s: QuoteSource) {
+  srcSel.ensure(SRC_BOX, s.src)
+  const keys = srcSel.picks(SRC_BOX)
+  const rows = sources.value.filter((x) => keys.includes(x.src))
+  const n = rows.length
+  openMenu(ev, [
+    { key: 'download', label: n > 1 ? zh.name.downloadN(n) : zh.name.download },
+    { key: 'sep', label: '', divider: true },
+    { key: 'remove', label: n > 1 ? zh.name.takeOutN(n) : zh.name.takeOut },
+  ], (key) => {
+    if (key === 'download') void downloadSources(rows)
+    else if (key === 'remove') removeSources(rows.map((x) => x.src))
+  })
+}
+
+/** 点框的标题或空白处：清掉选中、弹框的菜单 */
 function boxMenu(ev: MouseEvent) {
+  srcSel.clear(SRC_BOX)
   openMenu(ev, [
     { key: 'disk', label: names.value.pick || '' },
     { key: 'sep', label: '', divider: true },
@@ -751,16 +792,22 @@ onBeforeUnmount(() => {
         <section class="col source" :class="{ drag: dragOn }" data-tour="source"
                  @dragover="onDragOver" @dragleave="dragOn = false" @drop="onDrop">
           <div class="col-title" @click="boxMenu">{{ names.source_box }}</div>
-          <ul v-if="sources.length" class="files">
-            <li v-for="s in sources" :key="s.src" class="file" draggable="true" :class="{ moving: moving === s.src }"
-                @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd">
+          <ul v-if="sources.length" class="files" tabindex="0" role="listbox" aria-multiselectable="true"
+              :aria-label="names.source_box" @click.self="boxMenu"
+              @keydown="(ev: KeyboardEvent) => srcSel.onKey(ev, SRC_BOX, removeSources)">
+            <li v-for="s in sources" :key="s.src" class="file" draggable="true" role="option"
+                :aria-selected="srcSel.isPicked(SRC_BOX, s.src)"
+                :class="{ moving: !!moving?.includes(s.src), on: srcSel.isPicked(SRC_BOX, s.src) }"
+                @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd"
+                @click="(ev: MouseEvent) => srcSel.click(SRC_BOX, s.src, ev)"
+                @contextmenu="(ev: MouseEvent) => fileMenu(ev, s)">
               <div class="file-main">
                 <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
                 <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
-                            @click="removeSource(s.src)" />
+                            @click="(ev: MouseEvent) => { ev.stopPropagation(); removeSources([s.src]) }" />
               </div>
               <button v-if="sheetText(s)" type="button" class="sheets" :title="sheetText(s)"
-                      @click="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
+                      @click.stop="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
               <div v-if="s.note" class="note" :title="s.note" data-kind="data">{{ s.note }}</div>
             </li>
           </ul>
@@ -972,10 +1019,23 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+  user-select: none;
+  outline: none;
+}
+
+.files:focus-visible {
+  outline: 1px solid var(--accent-primary);
+  outline-offset: -1px;
 }
 
 .file {
-  padding: 2px 0;
+  padding: 2px 4px;
+  border-radius: var(--radius-chip);
+}
+
+/* 选中的那几行（2026-11-28 多选）：同整理页、核对页框里选中的颜色 */
+.file.on {
+  background: var(--table-sel);
 }
 
 .file.moving {

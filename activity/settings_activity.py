@@ -1277,9 +1277,12 @@ class SettingsActivity(PageActivity):
         """换了「合同预览」那一格：存进这台电脑的 ui.yaml，下一次进文件夹就照它（不用重启）。返回那一句结果。"""
         from bll.config import update_ui_config
 
+        from bll.formats.contract_draft import FILL_CHOSEN_KEY
+
         key = str(self._fill_box.currentData() or "")
         try:
-            update_ui_config(doc_preview={"fill": key})
+            # 带上「是人选的」那个记号：没有它的 `fill: auto` 当模板抄进去的老值（contract_draft 文件头 2026-11-28）
+            update_ui_config(doc_preview={"fill": key, FILL_CHOSEN_KEY: True})
         except OSError as exc:
             said = f"合同预览的设置存不下来：{errtext.said(exc)}"
         else:

@@ -3,11 +3,16 @@
      与「改哪几类规则」那一排勾选（同「AI 规矩」里「版式」那一排：都适用 + 五种单据，最后一种取不掉），底下「取消」「开始优化」。
      **人工那份和输入分两个框放，程序就不用让模型猜哪份是哪份**。「开始优化」要人工那份有了、输入有文件或写了临时信息才亮
      （灰着不说为什么，铁律 12）。点框从电脑上选；拖文件进框；资源页拖来的库里的文件记编号（服务端直接记，不再登记一遍）。
-     纯界面：点「开始优化」只是把这几样交出去（窗关上），开新对话、登记文件、发那句话是 chatState.startRuleOptimize 的事。 -->
+     纯界面：点「开始优化」只是把这几样交出去（窗关上），开新对话、登记文件、发那句话是 chatState.startRuleOptimize 的事。
+     「输入的文件」那几行能多选（2026-11-28 用户「所有文件列表都需要可以多选」，照资源管理器，同整理页那个框）：单击只选中、
+     Ctrl / Shift 点加选、Ctrl+A 全选、Delete 拿掉选中的、Esc 清掉选中、右键「拿掉」打在选中的那几行上；「人工做的文件」只装一份，不多选。 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRaw, watch } from 'vue'
+import ContextMenu from '../components/ContextMenu.vue'
 import IconButton from '../components/IconButton.vue'
+import { useFileSelection } from '../composables/fileSelection'
 import { zh } from '../locale/zh-CN'
+import type { MenuEntry } from '../types'
 import { filesIn, pickFiles } from '../uploads'
 import type { OptimizeEntry } from './chatTypes'
 
@@ -27,6 +32,22 @@ const chosen = ref<string[]>([])
 const over = ref('')
 /** 指针停在哪个框上（Ctrl+V 进那个框；不在框上进「输入的文件」） */
 const hover = ref<'' | 'human' | 'inputs'>('')
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+
+/** 「输入的文件」那几行在多选里的键：一份一个（放进来那一刻起的，同名的两份也分得开） */
+const INPUTS = 'inputs'
+const entryKeys = new WeakMap<OptimizeEntry, string>()
+let nextKey = 0
+function keyOf(e: OptimizeEntry): string {
+  const raw = toRaw(e)
+  let k = entryKeys.get(raw)
+  if (!k) {
+    k = `e${++nextKey}`
+    entryKeys.set(raw, k)
+  }
+  return k
+}
+const fileSel = useFileSelection(() => ({ [INPUTS]: inputs.value.map(keyOf) }))
 
 const kinds = computed(() => props.layouts.filter((l) => l.key !== 'any'))
 const anyLabel = computed(() => props.layouts.find((l) => l.key === 'any')?.label ?? '')
@@ -110,6 +131,42 @@ function remove(box: 'human' | 'inputs', i: number) {
   else inputs.value = inputs.value.filter((_e, j) => j !== i)
 }
 
+/** 拿掉「输入的文件」里的几份（右键「拿掉」、Delete） */
+function removeInputs(keys: string[]) {
+  const drop = new Set(keys)
+  inputs.value = inputs.value.filter((e) => !drop.has(keyOf(e)))
+}
+
+/** 点框的标题或空白处：清掉选中、从电脑上选（同原来） */
+function clickBox(box: 'human' | 'inputs') {
+  if (box === 'inputs') fileSel.clear(INPUTS)
+  void pick(box)
+}
+
+function rowClick(box: 'human' | 'inputs', e: OptimizeEntry, ev: MouseEvent) {
+  if (box === 'inputs') fileSel.click(INPUTS, keyOf(e), ev)
+}
+
+function rowKey(box: 'human' | 'inputs', ev: KeyboardEvent) {
+  if (box === 'inputs') fileSel.onKey(ev, INPUTS, removeInputs)
+}
+
+/** 「输入的文件」那一行的右键：点在没选中的那一行上先只选它，「拿掉」打在选中的那几行上 */
+function rowMenu(box: 'human' | 'inputs', e: OptimizeEntry, ev: MouseEvent) {
+  if (box !== 'inputs') return
+  ev.preventDefault()
+  fileSel.ensure(INPUTS, keyOf(e))
+  const keys = fileSel.picks(INPUTS)
+  const n = keys.length
+  menu.value = {
+    open: true, x: ev.clientX, y: ev.clientY,
+    items: [{ key: 'remove', label: n > 1 ? zh.name.takeOutN(n) : zh.name.takeOut }],
+    on: (k) => {
+      if (k === 'remove') removeInputs(keys)
+    },
+  }
+}
+
 function start() {
   if (!canStart.value) return
   emit('start', { human: human.value, inputs: inputs.value, notes: notes.value.trim(), layouts: layoutValue.value })
@@ -123,13 +180,21 @@ function start() {
       <section v-for="box in (['human', 'inputs'] as const)" :key="box" class="box" :class="{ over: over === box }"
                @dragover.prevent="over = box" @dragleave="over = ''" @drop.prevent="onDrop(box, $event)"
                @mouseenter="hover = box" @mouseleave="hover = ''">
-        <button type="button" class="box-title" @click="pick(box)">
+        <button type="button" class="box-title" @click="clickBox(box)">
           {{ box === 'human' ? zh.name.humanFile : zh.name.inputFiles }}
         </button>
-        <ul class="list" @click.self="pick(box)">
-          <li v-for="(e, i) in (box === 'human' ? human : inputs)" :key="`${e.name}-${i}`">
+        <ul class="list" :tabindex="box === 'inputs' ? 0 : undefined" :role="box === 'inputs' ? 'listbox' : undefined"
+            :aria-multiselectable="box === 'inputs' ? 'true' : undefined"
+            :aria-label="box === 'inputs' ? zh.name.inputFiles : undefined"
+            @click.self="clickBox(box)" @keydown="(ev: KeyboardEvent) => rowKey(box, ev)">
+          <li v-for="(e, i) in (box === 'human' ? human : inputs)" :key="box === 'inputs' ? keyOf(e) : `${e.name}-${i}`"
+              :role="box === 'inputs' ? 'option' : undefined"
+              :aria-selected="box === 'inputs' ? fileSel.isPicked(INPUTS, keyOf(e)) : undefined"
+              :class="{ on: box === 'inputs' && fileSel.isPicked(INPUTS, keyOf(e)) }"
+              @click="(ev: MouseEvent) => rowClick(box, e, ev)" @contextmenu="(ev: MouseEvent) => rowMenu(box, e, ev)">
             <span class="name" data-kind="data" :title="e.name">{{ e.name }}</span>
-            <IconButton icon="close" :name="zh.name.remove" @click="remove(box, i)" />
+            <IconButton icon="close" :name="zh.name.remove"
+                        @click="(ev: MouseEvent) => { ev.stopPropagation(); remove(box, i) }" />
           </li>
         </ul>
         <a-textarea v-if="box === 'inputs'" v-model:value="notes" class="notes" :rows="3"
@@ -147,6 +212,8 @@ function start() {
       <a-button @click="emit('close')">{{ zh.name.cancel }}</a-button>
       <a-button type="primary" :disabled="!canStart" @click="start">{{ zh.name.startOptimize }}</a-button>
     </div>
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
   </a-modal>
 </template>
 
@@ -191,6 +258,13 @@ function start() {
   list-style: none;
   cursor: pointer;
   min-height: 80px;
+  user-select: none;
+  outline: none;
+}
+
+.list:focus-visible {
+  outline: 1px solid var(--accent-primary);
+  outline-offset: -1px;
 }
 
 .list li {
@@ -198,6 +272,13 @@ function start() {
   align-items: center;
   gap: 4px;
   cursor: default;
+  padding: 0 4px;
+  border-radius: var(--radius-chip);
+}
+
+/* 选中的那几行（2026-11-28 多选）：同整理页、核对页框里选中的颜色 */
+.list li.on {
+  background: var(--table-sel);
 }
 
 .name {

@@ -87,6 +87,8 @@ export const zh = {
     filesOfOrder: '看这一单的文件',
     preview: '预览',
     download: '下载',
+    /** 文件框里选中了几行时右键那一项（2026-11-28 文件框多选） */
+    downloadN: (n: number) => `下载（${n} 份）`,
     todoItems: '待办事项',
     addTodoItem: '记一条待办',
     collapseTodos: '收起待办',
@@ -196,6 +198,9 @@ export const zh = {
     openOwnFile: '打开所属文件',
     sendToCheck: (n: number) => `放进核对框 ${n}`,
     removeFromBox: (x: string) => `拿掉「${x}」`,
+    /** 文件框里右键「拿掉」选中的那几行（2026-11-28 文件框多选；一行叫「拿掉」，几行带数） */
+    takeOut: '拿掉',
+    takeOutN: (n: number) => `拿掉（${n} 份）`,
     // 明言AI（第 4 期，电脑版对话页与面板头上的名字；电脑版菜单项后面的「…」不带）
     newChat: '新建对话',
     startChat: '开始新对话',

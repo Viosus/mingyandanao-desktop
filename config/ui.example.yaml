@@ -171,7 +171,9 @@ todos:
 folds: {}
 
 # 合同预览什么时候让整理功能填（2026-11-21，bll/formats/contract_draft.py 的 fill_mode；设置页「模型」那一组「合同预览」那一格写这里）：
-# auto = 打开文件夹就填合同、换成订单才填订单、收件齐了后台也填；manual = 只在人点预览上的「填写」时填（在意成本的厂家选这个）。
-# **代码里有同一份缺省**（contract_draft.FILL_DEFAULT，测试拿两份比着钉住）：升级上来的机器那份 ui.yaml 读不到这一段，照代码缺省（auto）
+# manual = 只在人点预览上的「填写」时填，打开文件夹只摆空格子标红的那一份；auto = 打开文件夹就填合同、换成订单才填订单、收件齐了后台也填。
+# 2026-11-28 缺省改成 manual（用户：「ai审单不要默认自动填写预览的格式，默认标红信息不完全的区域就行了」）。
+# auto 要同一段写着 chosen: true 才算（设置页存的时候带上）：老文件里没有它的 fill: auto 是当初整份抄进来的模板，照缺省。
+# **代码里有同一份缺省**（contract_draft.FILL_DEFAULT，测试拿两份比着钉住）：升级上来的机器那份 ui.yaml 读不到这一段，照代码缺省（manual）
 doc_preview:
-  fill: auto
+  fill: manual

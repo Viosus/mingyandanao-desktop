@@ -36,6 +36,11 @@
   预览（`bll/inbox/doc_preview.build(filled=…)`）拿它当底子拼——空着的格子标红、人填的字压在上面，同一份规则与闸门出的数。
 - 什么时候填由设置定（`fill_mode`，ui.yaml 的 `doc_preview.fill`：auto = 打开文件夹就填、后台收件齐了也填；manual = 只在
   人点「填写」时填）。2026-11-21 用户：「设置里面可以调，调成手动点一下才填，有些厂家对于成本控制有要求，有些没有」。
+- **2026-11-28 缺省改成 manual**（用户：「ai审单不要默认自动填写预览的格式，默认标红信息不完全的区域就行了」）：
+  打开文件夹只摆零模型拼的那一份、空着的格子标红，点「填写」才让整理功能填；后台收件齐了也不填。
+  老机器 ui.yaml 里的 `fill: auto` 多半是第一次存界面设置时**整份模板抄进去的**（`bll/config.update_ui_config`），
+  不是人选的——所以 auto 只在那一段还写着 `chosen: true`（设置页那一格存的时候带上）时才算数，没写的当没设过。
+  manual 不论有没有 `chosen` 都照办。
 """
 
 from __future__ import annotations
@@ -63,9 +68,11 @@ _DRAFT_NAMES = {"contract": "合同草稿", "contract_flat": "合同草稿", "or
 #: 什么时候填（ui.yaml 的 `doc_preview.fill`）：auto = 打开文件夹就填；manual = 点「填写」才填
 FILL_AUTO = "auto"
 FILL_MANUAL = "manual"
-FILL_DEFAULT = FILL_AUTO
-#: 设置页那一格的两项（名字；铁律 12 不带「点…」这种下一步）
-FILL_MODES = ((FILL_AUTO, "自动填写"), (FILL_MANUAL, "手动填写"))
+FILL_DEFAULT = FILL_MANUAL
+#: 设置页那一格的两项（名字；铁律 12 不带「点…」这种下一步）。缺省那一项排在前面
+FILL_MODES = ((FILL_MANUAL, "手动填写"), (FILL_AUTO, "自动填写"))
+#: 设置页存「合同预览」那一格时一起写的记号（见文件头 2026-11-28）：有它，`fill: auto` 才是人选的
+FILL_CHOSEN_KEY = "chosen"
 
 #: 测试与自检关掉（同 `activity/inbox_board.AUTO`）：关着时界面那一层不排、不起线程
 AUTO = True
@@ -116,15 +123,23 @@ def ready(level: str) -> bool:
 
 
 def fill_mode() -> str:
-    """合同预览什么时候填（每次现读 ui.yaml，铁律 4）：`FILL_AUTO` / `FILL_MANUAL`。认不出、读不出照缺省（打开文件夹就填）。"""
+    """合同预览什么时候填（每次现读 ui.yaml，铁律 4）：`FILL_AUTO` / `FILL_MANUAL`。认不出、读不出照缺省（点「填写」才填）。
+
+    `fill: auto` 只在同一段写着 `chosen: true` 时才算（模板抄进去的老值不算，见文件头 2026-11-28）。"""
     try:
         from bll.config import load_ui_config
 
-        got = ((load_ui_config() or {}).get("doc_preview") or {}).get("fill")
+        section = (load_ui_config() or {}).get("doc_preview") or {}
+        if not isinstance(section, dict):
+            section = {}
     except Exception:  # noqa: BLE001 - 读不出配置照缺省
-        got = None
-    got = str(got or "").strip().lower()
-    return got if got in (FILL_AUTO, FILL_MANUAL) else FILL_DEFAULT
+        section = {}
+    got = str(section.get("fill") or "").strip().lower()
+    if got == FILL_MANUAL:
+        return FILL_MANUAL
+    if got == FILL_AUTO and section.get(FILL_CHOSEN_KEY) is True:
+        return FILL_AUTO
+    return FILL_DEFAULT
 
 
 def auto_fill() -> bool:

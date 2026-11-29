@@ -837,13 +837,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
             hint.setText(f"{_ctx_said(ctx)}的文件夹里没有{what}。")
             return
         dlg = QDialog(self.dialog_parent())
-        dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
+        dlg.setWindowTitle(_ft.ORDER_FILES_TITLE if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
         # 只摆对象名（是哪一单的文件），不写「认的是库里的记录…」这类说明（2026-09-28 铁律 12）
         head = QLabel(_ctx_said(ctx))
         head.setObjectName("formatPickOrderNo")
         v.addWidget(head)
         lst = QListWidget()
+        lst.setObjectName("formatPickList")
+        # 能多选（2026-11-28 用户：「整理功能的从云库/本单里选功能需要能多选文件」）：同核对页那扇与网页版那扇，
+        # Ctrl 点加减一份、Shift 点连着选一段、Ctrl+A 全选；挑中的几份按列表上的先后一份份取回放进框
+        lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         from activity.order_file_choices import choice_label
 
         for r in rows:
@@ -853,15 +857,26 @@ class FormatActivity(PageDragFeedback, PageActivity):
         v.addWidget(lst)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("用这份")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setText(_ft.ORDER_FILES_OK)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(_ft.CANCEL)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         v.addWidget(buttons)
+        # 一份都没选中（Ctrl 点掉了最后一份）时「用选中的」灰着——点了没反应最糟
+        lst.itemSelectionChanged.connect(lambda: ok.setEnabled(bool(lst.selectedIndexes())))
         lst.itemDoubleClicked.connect(lambda _i: dlg.accept())
-        if dlg.exec() != QDialog.DialogCode.Accepted or lst.currentRow() < 0:
+        from activity.file_fetch import dispose
+
+        # 选中的那几行在收窗之前读出来，读完把窗交给 Qt 收（同核对页那扇，原先每开一次留一扇）
+        try:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            picked = [rows[i] for i in sorted({ix.row() for ix in lst.selectedIndexes()})] if accepted else []
+        finally:
+            dispose(dlg)
+        if not picked:
             return
-        self._fetch_order_file(rows[lst.currentRow()], which)
+        self._fetch_rows(picked, which)
 
     def _fetch_order_file(self, row: dict, which: str) -> str:
         """把库里这一条文件取回本机（只在云上的要先下载）再放进框。返回中文一句话。
@@ -931,14 +946,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
             said = "交过来的文件没有库里的编号，没有放进框里。"
             self._hint.setText(said)
             return said
+        return self._fetch_rows(picked, "any")
+
+    def _fetch_rows(self, rows: list[dict], which: str) -> str:
+        """库里的几份文件逐份取回（`_fetch_order_file`）放进「要转的文件」框；几份时提示条说一共几份在取。
+        「从云库/本单里选」挑中的几份与资源页交过来的几份都走这里。返回中文一句话。"""
         said = ""
-        for row in picked:
-            said = self._fetch_order_file(row, "any")
-        if len(picked) > 1:
+        for row in rows:
+            said = self._fetch_order_file(row, which)
+        if len(rows) > 1:
             from activity import upload_tasks
 
             if not upload_tasks.SYNC:
-                said = f"正在取回 {len(picked)} 份文件……"
+                said = f"正在取回 {len(rows)} 份文件……"
                 self._hint.setText(said)
         return said
 

@@ -64,6 +64,12 @@
     background-color: @{bg.hover};
 }
 
+/* 选中的那几行（2026-11-28 用户「所有文件列表都需要可以多选」）：同表格选中行那一支底色，悬停不换回浅底 */
+#checkDropRow[chosen="true"],
+#checkDropRow[chosen="true"]:hover {
+    background-color: @{table.sel};
+}
+
 #checkDropRowNote {
     color: @{text.faint};
     font-size: 14px;

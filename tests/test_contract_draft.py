@@ -258,7 +258,7 @@ def test_the_fill_defaults_and_layouts_match_their_twins() -> None:
     from bll.inbox import doc_preview
 
     ui = yaml.safe_load((ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8"))
-    assert ui["doc_preview"]["fill"] == cd.FILL_DEFAULT == cd.FILL_AUTO
+    assert ui["doc_preview"]["fill"] == cd.FILL_DEFAULT == cd.FILL_MANUAL
     assert cd.FILL_LAYOUTS == doc_preview.LAYOUTS
     assert {k for k, _n in cd.FILL_MODES} == {cd.FILL_AUTO, cd.FILL_MANUAL}
 
@@ -266,12 +266,19 @@ def test_the_fill_defaults_and_layouts_match_their_twins() -> None:
 def test_fill_mode_reads_the_ui_setting(monkeypatch) -> None:
     import bll.config as cfg
 
-    for raw, want in (({"doc_preview": {"fill": "manual"}}, cd.FILL_MANUAL), ({}, cd.FILL_AUTO),
-                      ({"doc_preview": {"fill": "乱写"}}, cd.FILL_AUTO), ({"doc_preview": "坏了"}, cd.FILL_AUTO)):
+    for raw, want in (({"doc_preview": {"fill": "manual"}}, cd.FILL_MANUAL), ({}, cd.FILL_MANUAL),
+                      ({"doc_preview": {"fill": "乱写"}}, cd.FILL_MANUAL), ({"doc_preview": "坏了"}, cd.FILL_MANUAL),
+                      # 2026-11-28：老文件里模板抄进来的 auto（没有 chosen）当没设过；设置页存的 auto 带 chosen 才算
+                      ({"doc_preview": {"fill": "auto"}}, cd.FILL_MANUAL),
+                      ({"doc_preview": {"fill": "auto", "chosen": "true"}}, cd.FILL_MANUAL),
+                      ({"doc_preview": {"fill": "auto", "chosen": True}}, cd.FILL_AUTO),
+                      ({"doc_preview": {"fill": "manual", "chosen": True}}, cd.FILL_MANUAL)):
         monkeypatch.setattr(cfg, "load_ui_config", lambda raw=raw: raw)
         assert cd.fill_mode() == want, raw
     monkeypatch.setattr(cfg, "load_ui_config", lambda: {"doc_preview": {"fill": "manual"}})
     assert not cd.auto_fill()
+    monkeypatch.setattr(cfg, "load_ui_config", lambda: {"doc_preview": {"fill": "auto", "chosen": True}})
+    assert cd.auto_fill()
 
 
 def test_an_order_fill_lands_beside_the_contract_and_keeps_what_was_printed(db, model, monkeypatch) -> None:

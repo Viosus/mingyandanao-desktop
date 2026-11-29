@@ -73,16 +73,23 @@ def carries_box_file(mime) -> bool:
         return False
 
 
-def box_file_path(mime) -> str:
-    """mime 里带的那条路径（不是我们的 mime 给空串）。"""
+def box_file_paths(mime) -> list[str]:
+    """mime 里带的那几条路径（不是我们的 mime 给空列表）。框里选中几份一起拖时一行一条（2026-11-28）。"""
     if not carries_box_file(mime):
-        return ""
+        return []
     try:
         raw = mime.data(BOX_MIME)
         data = raw.data() if hasattr(raw, "data") else bytes(raw)
-        return bytes(data).decode("utf-8", errors="replace")
+        text = bytes(data).decode("utf-8", errors="replace")
     except (AttributeError, TypeError, RuntimeError, UnicodeDecodeError):
-        return ""
+        return []
+    return [p for p in text.split("\n") if p]
+
+
+def box_file_path(mime) -> str:
+    """mime 里带的第一条路径（不是我们的 mime 给空串）。"""
+    got = box_file_paths(mime)
+    return got[0] if got else ""
 
 
 class _DiscardZone(QWidget):

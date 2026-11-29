@@ -6,7 +6,9 @@
        一份一份传（2026-11-09）：传不上的点名说原因、不拦别的；文件夹（拖进来的、「整个文件夹都放进来…」）里名字对得上
        服务端扫文件夹跳过的那几个模式（CAD 的 .bak 自动备份、锁文件）与超过上传上限的先不传，传成的交给 check/folder 挑；
        每一份一行：名字、读出了什么 / 为什么没读（数据）、工作簿多于一张表时勾哪几张、拿掉它的叉；
-       那一行右键 下载（= 电脑版「另存为…」）/ 拿掉它；按住拖到另一个框是移、拖到屏顶屏底「丢掉」是拿掉、拖出浏览器是下载（2026-11-05）；
+       那一行右键 下载（= 电脑版「另存为…」）/ 拿掉；按住拖到另一个框是移、拖到屏顶屏底「丢掉」是拿掉、拖出浏览器是下载（2026-11-05）；
+       框里的几行能多选（2026-11-28，照资源管理器，composables/fileSelection）：单击只选中、Ctrl / Shift 点加选、点框的标题或空白处清掉选中
+       并弹框的菜单，框有焦点时 Ctrl+A 全选、Delete 拿掉选中的、Esc 清掉；右键与拖动打在选中的那几行上（几行一起拿、一起挪只重核一次）；
      - 右上角：此刻按哪一级筛着 + 看全部、这一次是谁跑的（悬停：用的是哪几份）、「更多」（导入文件到这一单… / 刷新库里的核对结果 /
        看已忽略的发现）、增加核对框；
      - 「核对要求」那一格（2026-11-04）：打一句、回车或离开这一格就按它重核；每份读得出东西的文件名下面一格「核对项」，点开勾要核的那几行、
@@ -28,6 +30,7 @@ import FilePreview from '../components/FilePreview.vue'
 import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import { useFileSelection } from '../composables/fileSelection'
 import { useSelection } from '../composables/selection'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob, type JobHandle } from '../jobs'
@@ -109,12 +112,15 @@ const busy = ref(false)
 const ctx = ref<Ctx>({ order_id: null, who: '', customer: '' })
 const hover = ref<number | null>(null)
 const dragOn = ref<number | null>(null)
-/** 框里那一行正被拖着（第 8 期，同电脑版 check_drop_box 的 _FileRow 拖出去）：从哪个框、哪一份 */
-const moving = ref<{ from: number; src: string } | null>(null)
+/** 框里那几行正被拖着（第 8 期，同电脑版 check_drop_box 的 _FileRow 拖出去）：从哪个框、哪几份
+ *  （2026-11-28 多选：按住选中的一行拖 = 选中的全部，按住没选中的一行只拖它） */
+const moving = ref<{ from: number; srcs: string[] } | null>(null)
 /** 屏顶屏底那两条「丢掉」，哪一条正被拖着压住 */
 const discardOn = ref<'top' | 'bottom' | null>(null)
 const BOXFILE_MIME = 'application/x-brain-boxfile'
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+/** 每个框里那几行的多选（2026-11-28 用户「所有文件列表都需要可以多选」，照资源管理器）：框的键是它的 uid，各管各的 */
+const fileSel = useFileSelection(() => Object.fromEntries(state.boxes.map((b) => [String(b.uid), b.sources.map((s) => s.src)])))
 const picker = ref({ open: false, box: 0, head: '', title: '', rows: [] as { id: number; name: string; label: string }[],
   chosen: [] as number[] })
 const sheets = ref<Record<string, string[]>>({})
@@ -147,6 +153,11 @@ function say(text: string, bad = false) {
 
 function boxTitle(i: number): string {
   return fill(meta.value?.box_title || '', { n: i + 1 })
+}
+
+/** 第 i 个框在多选里的键 */
+function boxKey(i: number): string {
+  return String(state.boxes[i]?.uid ?? '')
 }
 
 function boxRole(i: number): string {
@@ -187,20 +198,28 @@ async function dropStagedOf(sources: BoxSource[]) {
   if (staged.length) await dropStaged(staged)
 }
 
-/** 把一份从第 from 个框挪到第 to 个框（勾了哪几张表、读出了什么那一句跟着走；交上来的暂存不删——它还在用） */
-function moveSource(from: number, to: number, src: string) {
+/** 把几份从第 from 个框挪到第 to 个框（勾了哪几张表、读出了什么那一句跟着走；交上来的暂存不删——它还在用）；
+ *  几份一起挪也只重核一次 */
+function moveSources(from: number, to: number, srcs: string[]) {
   const a = state.boxes[from]
   const b = state.boxes[to]
   if (!a || !b || from === to) return
-  const one = a.sources.find((s) => s.src === src)
-  if (!one) return
-  a.sources = a.sources.filter((s) => s.src !== src)
-  const note = a.notes[src]
-  delete a.notes[src]
+  const want = new Set(srcs)
+  const moved = a.sources.filter((s) => want.has(s.src))
+  if (!moved.length) return
+  a.sources = a.sources.filter((s) => !want.has(s.src))
+  const have = new Set(b.sources.map((s) => s.src))
+  const fresh: BoxSource[] = []
+  for (const one of moved) {
+    const note = a.notes[one.src]
+    delete a.notes[one.src]
+    if (have.has(one.src)) continue
+    fresh.push(one)
+    if (note) b.notes[one.src] = note
+  }
   if (!a.sources.length) a.summary = ''
-  if (!b.sources.some((s) => s.src === src)) {
-    b.sources = [...b.sources, one]
-    if (note) b.notes[src] = note
+  if (fresh.length) {
+    b.sources = [...b.sources, ...fresh]
     b.summary = fill(said.value.box_reading, { n: b.sources.length })
   }
   schedule()
@@ -208,23 +227,41 @@ function moveSource(from: number, to: number, src: string) {
 
 function onFileDragStart(ev: DragEvent, i: number, s: BoxSource) {
   if (!ev.dataTransfer) return
-  ev.dataTransfer.setData(BOXFILE_MIME, JSON.stringify({ from: i, src: s.src }))
+  const srcs = fileSel.dragKeys(boxKey(i), s.src)
+  ev.dataTransfer.setData(BOXFILE_MIME, JSON.stringify({ from: i, srcs }))
   // 拖出浏览器 = 下载那一份（同电脑版 drag_mime 带的系统级文件 URL：拖到资源管理器是复制，框里照留）；
-  // 拖进另一个框 / 屏顶屏底「丢掉」照旧是移
-  setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
+  // 浏览器的 DownloadURL 只收一个：拖着几行时不带它。拖进另一个框 / 屏顶屏底「丢掉」照旧是移
+  if (srcs.length === 1) setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
   ev.dataTransfer.effectAllowed = 'copyMove'
-  moving.value = { from: i, src: s.src }
+  moving.value = { from: i, srcs }
 }
 
-/** 框里一份文件的右键（同电脑版 show_file_menu 的「另存为…」：网页上是下载），外加拿掉它 */
+/** 几份一份一份下载（浏览器自己会问存到哪儿）；一份没下成就说原因、接着下别的 */
+async function downloadSources(rows: BoxSource[]) {
+  for (const s of rows) {
+    try {
+      await downloadSource(s.src, s.name)
+    } catch (err) {
+      say(errorText(err), true)
+    }
+  }
+}
+
+/** 框里一份文件的右键（同电脑版 show_file_menu 的「另存为…」：网页上是下载），外加拿掉；
+ *  点在没选中的那一行上先只选它，菜单打在选中的那几行上（2026-11-28 多选） */
 function fileMenu(ev: MouseEvent, i: number, s: BoxSource) {
+  const key = boxKey(i)
+  fileSel.ensure(key, s.src)
+  const picks = fileSel.picks(key)
+  const rows = (state.boxes[i]?.sources ?? []).filter((x) => picks.includes(x.src))
+  const n = rows.length
   openMenu(ev, [
-    { key: 'download', label: zh.name.download },
+    { key: 'download', label: n > 1 ? zh.name.downloadN(n) : zh.name.download },
     { key: 'sep', label: '', divider: true },
-    { key: 'remove', label: zh.name.removeFromBox(s.name) },
-  ], (key) => {
-    if (key === 'download') void downloadSource(s.src, s.name).catch((err) => say(errorText(err), true))
-    else if (key === 'remove') removeSource(i, s.src)
+    { key: 'remove', label: n > 1 ? zh.name.takeOutN(n) : zh.name.takeOut },
+  ], (k) => {
+    if (k === 'download') void downloadSources(rows)
+    else if (k === 'remove') removeSources(i, rows.map((x) => x.src))
   })
 }
 
@@ -250,16 +287,19 @@ function onDiscardDrop(ev: DragEvent) {
   discardOn.value = null
   if (!m || !isBoxFileDrag(ev)) return
   ev.preventDefault()
-  removeSource(m.from, m.src)
+  removeSources(m.from, m.srcs)
   moving.value = null
 }
 
-function removeSource(i: number, src: string) {
+/** 拿掉第 i 个框里的几份（叉、右键「拿掉」、Delete、拖到「丢掉」）：几份一起拿也只重核一次 */
+function removeSources(i: number, srcs: string[]) {
   const box = state.boxes[i]
   if (!box) return
-  const gone = box.sources.filter((s) => s.src === src)
-  box.sources = box.sources.filter((s) => s.src !== src)
-  delete box.notes[src]
+  const drop = new Set(srcs)
+  const gone = box.sources.filter((s) => drop.has(s.src))
+  if (!gone.length) return
+  box.sources = box.sources.filter((s) => !drop.has(s.src))
+  for (const s of gone) delete box.notes[s.src]
   if (!box.sources.length) box.summary = ''
   void dropStagedOf(gone)
   schedule()
@@ -415,7 +455,9 @@ function sheetMenu(ev: MouseEvent, i: number, s: BoxSource) {
 
 // ---- 框的菜单 ----
 
+/** 点框（标题、空白处）：清掉这个框里的选中、弹框的菜单 */
 function boxMenu(ev: MouseEvent, i: number) {
+  fileSel.clear(boxKey(i))
   const box = state.boxes[i]
   const items: MenuEntry[] = []
   for (const m of meta.value?.box_menu ?? []) {
@@ -502,7 +544,7 @@ function onDrop(ev: DragEvent, i: number) {
   if (isBoxFileDrag(ev)) {
     const m = moving.value
     ev.preventDefault()
-    if (m && m.from !== i) moveSource(m.from, i, m.src)
+    if (m && m.from !== i) moveSources(m.from, i, m.srcs)
     moving.value = null
     return
   }
@@ -1147,20 +1189,24 @@ onBeforeUnmount(() => {
           <span class="name">{{ boxTitle(i) }}</span>
           <span class="role" data-kind="data">{{ boxRole(i) }}</span>
         </div>
-        <ul v-if="box.sources.length" class="files">
-          <li v-for="s in box.sources" :key="s.src" class="file" draggable="true"
-              :class="{ moving: moving?.from === i && moving?.src === s.src }"
+        <ul v-if="box.sources.length" class="files" tabindex="0" role="listbox" aria-multiselectable="true"
+            :aria-label="boxTitle(i)" @click.self="(ev: MouseEvent) => boxMenu(ev, i)"
+            @keydown="(ev: KeyboardEvent) => fileSel.onKey(ev, boxKey(i), (srcs) => removeSources(i, srcs))">
+          <li v-for="s in box.sources" :key="s.src" class="file" draggable="true" role="option"
+              :aria-selected="fileSel.isPicked(boxKey(i), s.src)"
+              :class="{ moving: !!moving && moving.from === i && moving.srcs.includes(s.src), on: fileSel.isPicked(boxKey(i), s.src) }"
               @dragstart="(ev: DragEvent) => onFileDragStart(ev, i, s)" @dragend="onFileDragEnd"
+              @click="(ev: MouseEvent) => fileSel.click(boxKey(i), s.src, ev)"
               @contextmenu.stop="(ev: MouseEvent) => fileMenu(ev, i, s)">
             <div class="file-main">
               <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
               <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
-                          @click="removeSource(i, s.src)" />
+                          @click="(ev: MouseEvent) => { ev.stopPropagation(); removeSources(i, [s.src]) }" />
             </div>
             <button v-if="sheetText(s)" type="button" class="sheets" :title="sheetText(s)"
-                    @click="(ev: MouseEvent) => sheetMenu(ev, i, s)">{{ sheetText(s) }}</button>
+                    @click.stop="(ev: MouseEvent) => sheetMenu(ev, i, s)">{{ sheetText(s) }}</button>
             <button v-if="pickText(s)" type="button" class="sheets" :title="pickText(s)"
-                    @click="openItems(i, s)">{{ pickText(s) }}</button>
+                    @click.stop="openItems(i, s)">{{ pickText(s) }}</button>
             <div v-if="box.notes[s.src]" class="note" :title="box.notes[s.src]" data-kind="data">{{ box.notes[s.src] }}</div>
           </li>
         </ul>
@@ -1353,10 +1399,23 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   flex: 1;
   cursor: default;
+  user-select: none;
+  outline: none;
+}
+
+.files:focus-visible {
+  outline: 1px solid var(--accent-primary);
+  outline-offset: -1px;
 }
 
 .file {
-  padding: 2px 0;
+  padding: 2px 4px;
+  border-radius: var(--radius-chip);
+}
+
+/* 选中的那几行（2026-11-28 多选）：同报告与「从这一单的文件里选」那张清单选中的颜色 */
+.file.on {
+  background: var(--table-sel);
 }
 
 .file-main {

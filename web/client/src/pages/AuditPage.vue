@@ -3,21 +3,25 @@
      - 云文件夹：资源页那一条（GET resources/orders，卡片右上角挂角标、inbox_counts 各组几单）；点一组只列那一组，双击进那一单。
      - 审几个文件：拖进来 / 选文件 → 暂存 → POST audit/loose（登记成散件、不建单、交后台读）→ GET audit/loose 只读的审单详情；
        在读时隔几秒问一次 audit/loose/state，版本变了再取；「放进云文件夹」追加进已有（挑一单）或新建（客户照读出来的预填）。
-       这一组文件记在本机（按人），刷新页面照旧。界面只写名字、数据、结果。 -->
+       这一组文件记在本机（按人），刷新页面照旧。界面只写名字、数据、结果。
+       「要审的文件」那几行能多选（2026-11-28，照资源管理器，同整理页那个框）：单击只选中、Ctrl / Shift 点加选、Ctrl+A 全选、Esc 清掉；
+       Delete 与右键「拿掉」把选中的几份从这一组里拿掉、剩下的照这一组重新审（读过的不再读），右键「下载」下载选中的几份。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { api, errorText } from '../api'
 import { copyText } from '../composables/copy'
+import { useFileSelection } from '../composables/fileSelection'
 import { askForm } from '../dialogs'
 import { downloadFile } from '../files'
 import { waitJob } from '../inbox/run'
 import { zh } from '../locale/zh-CN'
 import { go } from '../router'
 import { can, session } from '../session'
-import type { CardJson } from '../types'
+import type { CardJson, MenuEntry } from '../types'
 import { libraryFilesIn } from '../libraryClipboard'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
 import CardGrid from '../components/CardGrid.vue'
+import ContextMenu from '../components/ContextMenu.vue'
 import FolderPickerDialog, { type FolderWords } from '../components/format/FolderPickerDialog.vue'
 
 interface GroupCount { key: string; label: string; level: string; count: number }
@@ -54,6 +58,10 @@ const busy = ref(false)
 const dragging = ref(false)
 const picking = ref(false)
 const folded = reactive<Record<string, boolean>>({})
+/** 「要审的文件」那几行的多选（2026-11-28 用户「所有文件列表都需要可以多选」，照资源管理器）；键是文件编号 */
+const AUDIT_BOX = 'files'
+const fileSel = useFileSelection(() => ({ [AUDIT_BOX]: (look.value?.files ?? []).map((f) => String(f.id)) }))
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 let timer: number | undefined
 let lastVersion = -1
 let looseSeq = 0
@@ -203,6 +211,62 @@ function clearFiles() {
   say('')
 }
 
+/** 拿掉这一组里的几份（右键「拿掉」、Delete）：剩下的按这一组重新审（读过的不再读，同电脑版从头再审）；几份一起拿只问一次 */
+async function removeFiles(gone: number[]) {
+  if (busy.value) return
+  const drop = new Set(gone)
+  const keep = ids.value.filter((i) => !drop.has(i))
+  if (keep.length === ids.value.length) return
+  if (!keep.length) {
+    clearFiles()
+    return
+  }
+  const unread = (look.value?.files ?? []).some((f) => keep.includes(f.id) && f.state === 'unread')
+  const wasReading = reading.value
+  looseSeq++
+  ids.value = keep
+  remember()
+  if (wasReading || unread) {
+    try {
+      await api('audit/loose/read', { method: 'POST', body: { ids: keep, include_old: false } })
+    } catch (err) {
+      say(errorText(err))
+    }
+  }
+  await loadLoose()
+}
+
+/** 那一行的右键：点在没选中的那一行上先只选它，菜单打在选中的那几行上（下载 / 拿掉） */
+function fileMenu(ev: MouseEvent, f: LooseFile) {
+  fileSel.ensure(AUDIT_BOX, String(f.id))
+  const keys = fileSel.picks(AUDIT_BOX)
+  const rows = (look.value?.files ?? []).filter((x) => keys.includes(String(x.id)))
+  const n = rows.length
+  menu.value = {
+    open: true, x: ev.clientX, y: ev.clientY,
+    items: [
+      { key: 'download', label: n > 1 ? zh.name.downloadN(n) : zh.name.download },
+      { key: 'sep', label: '', divider: true },
+      { key: 'remove', label: n > 1 ? zh.name.takeOutN(n) : zh.name.takeOut, disabled: busy.value },
+    ],
+    on: (key) => {
+      if (key === 'download') void downloadRows(rows)
+      else if (key === 'remove') void removeFiles(rows.map((x) => x.id))
+    },
+  }
+}
+
+/** 几份一份一份下载；一份没下成就说原因、接着下别的 */
+async function downloadRows(rows: LooseFile[]) {
+  for (const f of rows) {
+    try {
+      await downloadFile(f.id, f.name)
+    } catch (err) {
+      say(errorText(err))
+    }
+  }
+}
+
 function openSource(fileId: number | null | undefined) {
   if (!fileId) return
   const name = look.value?.files.find((f) => f.id === fileId)?.name || ''
@@ -328,9 +392,16 @@ onBeforeUnmount(() => {
 
     <section v-if="tab === 'files' && can('audit.files')" class="files">
       <div class="drop" :class="{ on: dragging }" @dragover.prevent="dragging = true"
-           @dragleave="dragging = false" @drop.prevent="onDrop">
-        <div class="drop-title" data-kind="data">{{ zh.name.auditBox }}</div>
-        <div v-for="f in look?.files ?? []" :key="f.id" class="file" data-kind="data">{{ f.name }}</div>
+           @dragleave="dragging = false" @drop.prevent="onDrop" @click.self="fileSel.clear(AUDIT_BOX)">
+        <div class="drop-title" data-kind="data" @click="fileSel.clear(AUDIT_BOX)">{{ zh.name.auditBox }}</div>
+        <ul v-if="look?.files.length" class="file-list" tabindex="0" role="listbox" aria-multiselectable="true"
+            :aria-label="zh.name.auditBox" @click.self="fileSel.clear(AUDIT_BOX)"
+            @keydown="(ev: KeyboardEvent) => fileSel.onKey(ev, AUDIT_BOX, (keys) => void removeFiles(keys.map(Number)))">
+          <li v-for="f in look?.files ?? []" :key="f.id" class="file" role="option" data-kind="data"
+              :aria-selected="fileSel.isPicked(AUDIT_BOX, String(f.id))" :class="{ on: fileSel.isPicked(AUDIT_BOX, String(f.id)) }"
+              @click="(ev: MouseEvent) => fileSel.click(AUDIT_BOX, String(f.id), ev)"
+              @contextmenu.prevent.stop="(ev: MouseEvent) => fileMenu(ev, f)">{{ f.name }}</li>
+        </ul>
       </div>
       <div class="actions">
         <a-button size="small" :disabled="busy" @click="onPick">{{ zh.name.auditPick }}</a-button>
@@ -393,6 +464,8 @@ onBeforeUnmount(() => {
       </div>
     </section>
     <FolderPickerDialog :open="picking" what="existing" url="resources/into_folder" :current="null" @done="onFolderPicked" />
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
   </div>
 </template>
 
@@ -476,9 +549,30 @@ onBeforeUnmount(() => {
   margin-bottom: 6px;
 }
 
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  outline: none;
+}
+
+.file-list:focus-visible {
+  outline: 1px solid var(--accent-primary);
+  outline-offset: -1px;
+}
+
 .file {
   color: var(--text-secondary);
   font-size: 0.875rem;
+  padding: 2px 4px;
+  border-radius: var(--radius-chip);
+  cursor: pointer;
+}
+
+/* 选中的那几行（2026-11-28 多选）：同整理页、核对页框里选中的颜色 */
+.file.on {
+  background: var(--table-sel);
 }
 
 .summary {

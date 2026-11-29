@@ -70,6 +70,15 @@ dragEnter / dragMove / drop）——交给文字控件收它只回 Copy，从别
 结果那一句经 `notice` 交给页面写上提示条（框自己没有提示条）。右键的按下 / 松开这一行自己收下，不往清单的
 viewport 冒——那边会把松手当成「点了这个框」、先弹出选文件的菜单。`show_file_menu()` 是同一个菜单的入口
 （自检的菜单闸门从这里真 exec 一遍；框是空的时那一项灰着）。
+
+**能多选（2026-11-28 用户「所有文件列表都需要可以多选」）**：框里的文件行照资源管理器那样选——**点一行是选中它**
+（原先点一行冒泡成框的 `clicked`、弹「从哪儿选文件」，这一下改了：那个菜单只在点框的空白处与标题时弹，点空白处同时不选）、
+Ctrl 点加减一份、Shift 点从上一次点的那一份连着选（Ctrl+Shift 在原来选的上面加一段）；点过一行之后框拿着焦点，
+Ctrl+A 全选、Delete 拿掉选中的、Esc 不选（选中着几份时 Esc 先归框，眼睛小窗那个 Esc 收起的快捷键轮不到）。
+右键一行：它在选中的几份里，菜单管选中的全部（「另存为…（3 份）」「拿掉（3 份）」），不在就先只选它；按住选中的一行拖，
+选中的几份一起走（mime 里本应用那一条一行一份，`discard_zones.box_file_paths`），对方回 Move 一起拿掉。
+一次拿掉几份 `changed` 只发一次（`_remove_paths`），页面只重跑一遍。选中的记在框里（`_chosen`，与 `_paths` 同一个写法），
+行重建（读完、拿掉一份）时照旧选着，文件离开框就从选中里去掉。行上那枚叉照旧只拿掉它自己那一份。
 """
 
 from __future__ import annotations
@@ -78,7 +87,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QDrag
+from PySide6.QtGui import QDrag, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -95,8 +104,8 @@ from PySide6.QtWidgets import (
 )
 
 from bll.widgets.theme import T
-from ui.styles.loader import mark_card, refresh_style_tree
-from ui.widgets.discard_zones import BOX_MIME, DiscardZones, box_file_path, carries_box_file
+from ui.styles.loader import mark_card, refresh_style, refresh_style_tree
+from ui.widgets.discard_zones import BOX_MIME, DiscardZones, box_file_paths, carries_box_file
 from ui.widgets.library_mime import carries_library_files, library_rows
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import data_tip
@@ -160,12 +169,14 @@ class _FileRow(QFrame):
     """框里的一份文件：名字（折行）+ 读出了什么 / 为什么没读 + 悬停才露出来的那枚叉。
 
     三个信号：`remove_requested(path)`（点了叉）、`drag_started(path)`（按住拖出了起拖距离）、
-    `clicked()`（在行上普通地点了一下、没拖——框把它接成自己的 `clicked`，点一行照旧弹菜单）。
+    `picked(path, ctrl, shift)`（在行上普通地点了一下、没拖——框拿它改选中，2026-11-28 起点一行是选中它，
+    不再弹框的菜单；见框的文件头「能多选」）。
     """
 
     remove_requested = Signal(str)
     drag_started = Signal(str)
-    clicked = Signal()
+    #: 点了这一行：(路径, 按着 Ctrl 没有, 按着 Shift 没有)
+    picked = Signal(str, bool, bool)
     #: 右键这一行：(路径, 全局坐标)
     menu_requested = Signal(str, QPoint)
 
@@ -226,6 +237,14 @@ class _FileRow(QFrame):
     def close_button(self) -> IconButton:
         return self._close
 
+    def set_chosen(self, on: bool) -> None:
+        """选中的样子（`#checkDropRow[chosen="true"]`，check.qss）。没变不刷样式。"""
+        want = "true" if on else "false"
+        if self.property("chosen") == want:
+            return
+        self.setProperty("chosen", want)
+        refresh_style(self)
+
     # ---------------------------------------------------------------- 悬停
 
     def show_path_in_tip(self) -> None:
@@ -279,7 +298,9 @@ class _FileRow(QFrame):
             self._dragged = False
             event.accept()              # 左键松手到此为止，不往清单的 viewport 冒（那边会当成点了框）
             if pressed_here and not dragged:
-                self.clicked.emit()
+                mods = event.modifiers()
+                self.picked.emit(self.path, bool(mods & Qt.KeyboardModifier.ControlModifier),
+                                 bool(mods & Qt.KeyboardModifier.ShiftModifier))
             return
         if event.button() == Qt.MouseButton.RightButton:
             event.accept()              # 同按下：松开不冒到清单的 viewport（那边会当成点了框）
@@ -289,6 +310,8 @@ class _FileRow(QFrame):
 
 #: 右键菜单里那一项的名字（2026-11-24）
 PASTE = "粘贴"
+#: 右键一行「拿掉」：拿掉菜单管的那几份（2026-11-28，选中几份时管几份）
+REMOVE = "拿掉"
 
 
 class CheckDropBox(QFrame):
@@ -348,6 +371,11 @@ class CheckDropBox(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(T.px(260))
         self._paths: list[str] = []
+        #: 选中的那几份（2026-11-28，见文件头「能多选」）：与 `_paths` 里同一个写法；Shift 点连着选时从 `_anchor` 那一份起
+        self._chosen: list[str] = []
+        self._anchor = ""
+        # 点一行之后框拿到焦点，Ctrl+A / Delete / Esc 才收得到（不进 Tab 顺序）
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         #: 清单里那几行加起来多高（`_note_rows_height` 记着，变了才发 `rows_resized`）
         self._rows_height = 0
         self._pick_sheets = bool(pick_sheets)
@@ -531,6 +559,7 @@ class CheckDropBox(QFrame):
             # 页面就会先按空框重刷一遍，界面闪一下）
             self._paths = []
             self._names = {}
+            self._chosen, self._anchor = [], ""
             self._forget_picks()
             self._list.clear()
         for p, n in (names or {}).items():
@@ -580,6 +609,31 @@ class CheckDropBox(QFrame):
             self._show_pending()
         self.changed.emit()
         return True, f"已把「{name}」从「{self._title_text}」里拿掉。"
+
+    def _remove_paths(self, paths) -> tuple[int, str]:
+        """一次拿掉几份（Delete、右键「拿掉（N 份）」、选中几份一起拖走）：`changed` 只发一次，同 `remove_path`。
+        返回 (拿掉了几份, 中文说明)。"""
+        found: list[str] = []
+        for path in paths or ():
+            hit = next((p for p in self._paths if _same_path(p, path)), None)
+            if hit is not None and hit not in found:
+                found.append(hit)
+        if not found:
+            return 0, "这个框里没有这份文件。"
+        if len(found) == 1:
+            ok, said = self.remove_path(found[0])
+            return (1 if ok else 0), said
+        self._paths = [p for p in self._paths if p not in found]
+        for hit in found:
+            self._names.pop(hit, None)
+            self._forget_picks(hit)
+            self._take_row(hit)
+        if not self._paths:
+            self._show_empty()
+        else:
+            self._show_pending()
+        self.changed.emit()
+        return len(found), f"已把 {len(found)} 份文件从「{self._title_text}」里拿掉。"
 
     def clear_files(self) -> None:
         if not self._paths:
@@ -640,8 +694,8 @@ class CheckDropBox(QFrame):
             row = _FileRow(path, self.display_name(path), note or "", picker=self._make_picker(path))
             row.remove_requested.connect(self._on_row_remove)
             row.drag_started.connect(self._start_drag)
-            row.clicked.connect(self.clicked)
-            row.menu_requested.connect(self.show_file_menu)
+            row.picked.connect(self._on_row_picked)
+            row.menu_requested.connect(self._on_row_menu)
             self._list.setItemWidget(item, row)
         # 两份不同目录下的同名文件在清单上长得一模一样（复核实跑）：名字撞了的那几行，悬停带上路径
         rows = self.rows()
@@ -649,6 +703,8 @@ class CheckDropBox(QFrame):
         for r in rows:
             if names.count(r.name) > 1:
                 r.show_path_in_tip()
+        # 选中的跟着走：行是重建的（读完、拿掉一份都重建），还在框里的那几份照旧选着
+        self._set_chosen(self._chosen)
         self._relayout_rows()
         self._list.setVisible(bool(entries))
         self._place_hint(not entries)
@@ -965,14 +1021,97 @@ class CheckDropBox(QFrame):
         return None
 
     def show_file_menu(self, path: str = "", pos: QPoint | None = None) -> None:
-        """框里一份文件的右键菜单：「另存为…」（见文件头）。没给 `path` 时是框里最后那一份；框空着那一项灰着。"""
+        """框里文件的右键菜单：「另存为…」「拿掉」「粘贴」（见文件头）。`path` 在选中的那几份里时管选中的全部
+        （「另存为…（3 份）」「拿掉（3 份）」），不在时只管它这一份。没给 `path` 时是框里最后那一份；框空着时灰着。"""
         from activity.save_as import SaveItem, popup
 
         path = str(path or (self._paths[-1] if self._paths else ""))
-        items = [SaveItem(name=self.display_name(path), path=path)] if path else []
+        chosen = self._chosen_in_order()
+        if path and any(_same_path(path, c) for c in chosen):
+            targets = chosen
+        else:
+            targets = [path] if path else []
+        items = [SaveItem(name=self.display_name(p), path=p) for p in targets]
         if pos is None:
             pos = self.mapToGlobal(self.rect().center())
-        popup(self, pos, items, say=self.notice.emit, extra=self._paste_actions())
+        popup(self, pos, items, say=self.notice.emit, extra=self._remove_actions(targets) + self._paste_actions())
+
+    def _on_row_menu(self, path: str, pos: QPoint) -> None:
+        """右键一行：它不在选中的那几份里就先只选它（同资源管理器），再弹菜单。"""
+        if not any(_same_path(path, c) for c in self._chosen):
+            self._set_chosen([path])
+            self._anchor = path
+        self.show_file_menu(path, pos)
+
+    def _remove_actions(self, targets: list[str]) -> list:
+        """右键菜单里的「拿掉」：拿掉菜单管的那几份（名字；几份时带份数）。"""
+        if not targets:
+            return []
+        inside = [p for p in targets if any(_same_path(p, q) for q in self._paths)]
+        label = REMOVE if len(inside) <= 1 else f"{REMOVE}（{len(inside)} 份）"
+        return [(label, bool(inside), lambda paths=tuple(inside): self._remove_paths(paths))]
+
+    # ------------------------------------------------------------ 选中（2026-11-28）
+
+    def _chosen_in_order(self) -> list[str]:
+        """选中的那几份，按框里的先后。"""
+        return [p for p in self._paths if any(_same_path(p, c) for c in self._chosen)]
+
+    def _set_chosen(self, paths) -> None:
+        """选中这几份（不在框里的扔掉），每一行照它摆样子。"""
+        keep: list[str] = []
+        for path in paths or ():
+            found = next((q for q in self._paths if _same_path(q, path)), None)
+            if found is not None and found not in keep:
+                keep.append(found)
+        self._chosen = keep
+        if self._anchor and not any(_same_path(self._anchor, q) for q in self._paths):
+            self._anchor = ""
+        for row in self.rows():
+            row.set_chosen(any(_same_path(row.path, c) for c in keep))
+
+    def _on_row_picked(self, path: str, ctrl: bool, shift: bool) -> None:
+        """点了一行：普通点只选它、Ctrl 点加减它、Shift 点从上一次点的那一份连着选到它（同资源管理器）。"""
+        order = [r.path for r in self.rows()]
+        at = next((i for i, p in enumerate(order) if _same_path(p, path)), -1)
+        start = next((i for i, p in enumerate(order) if self._anchor and _same_path(p, self._anchor)), -1)
+        if shift and at >= 0 and start >= 0:
+            span = order[min(start, at):max(start, at) + 1]
+            self._set_chosen((self._chosen + span) if ctrl else span)
+        elif ctrl:
+            if any(_same_path(path, c) for c in self._chosen):
+                self._set_chosen([c for c in self._chosen if not _same_path(c, path)])
+            else:
+                self._set_chosen(self._chosen + [path])
+            self._anchor = path
+        else:
+            self._set_chosen([path])
+            self._anchor = path
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def event(self, event) -> bool:  # noqa: A003
+        """选中着几份时 Esc 先归框（取消选中）：眼睛小窗上 Esc 是收起小窗的快捷键，不认领就轮不到 keyPressEvent。"""
+        if (event.type() == QEvent.Type.ShortcutOverride and getattr(self, "_chosen", None)
+                and event.key() == Qt.Key.Key_Escape):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        """Ctrl+A 全选、Delete 拿掉选中的、Esc 不选（框里点过一行、框拿着焦点时）。"""
+        if self._paths and event.matches(QKeySequence.StandardKey.SelectAll):
+            self._set_chosen(list(self._paths))
+            event.accept()
+            return
+        if self._chosen and event.key() == Qt.Key.Key_Delete:
+            self._remove_paths(self._chosen_in_order())
+            event.accept()
+            return
+        if self._chosen and event.key() == Qt.Key.Key_Escape:
+            self._set_chosen([])
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # ------------------------------------------------------------ 粘贴（2026-11-24）
 
@@ -1040,12 +1179,14 @@ class CheckDropBox(QFrame):
 
     # ------------------------------------------------------------ 拖出去
 
-    def drag_mime(self, path: str) -> QMimeData:
-        """按住一行拖起来时递出去的 mime：系统级的文件 URL + 文件名文本 + 本应用自己那一条。"""
+    def drag_mime(self, path) -> QMimeData:
+        """按住一行拖起来时递出去的 mime：系统级的文件 URL + 文件名文本 + 本应用自己那一条。
+        `path` 可以是一条，也可以是选中的几条（2026-11-28：本应用那一条一行一份，`discard_zones.box_file_paths` 拆）。"""
+        paths = [str(path)] if isinstance(path, str) else [str(p) for p in path]
         mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(str(path))])
-        mime.setText(self.display_name(path))
-        mime.setData(BOX_MIME, str(path).encode("utf-8"))
+        mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
+        mime.setText("\n".join(self.display_name(p) for p in paths))
+        mime.setData(BOX_MIME, "\n".join(paths).encode("utf-8"))
         mime.setData(_SOURCE_MIME, self._drag_key().encode("utf-8"))
         return mime
 
@@ -1068,11 +1209,20 @@ class CheckDropBox(QFrame):
             return False
 
     def _start_drag(self, path: str) -> None:
-        """按住一行拖出了起拖距离。阻塞到松手；带子与别的框回 Move 才拿掉，资源管理器回 Copy 留着。"""
-        if not any(_same_path(p, path) for p in self._paths):
+        """按住一行拖出了起拖距离。阻塞到松手；带子与别的框回 Move 才拿掉，资源管理器回 Copy 留着。
+        按住的是选中的那几份之一时，选中的几份一起拖（2026-11-28）；不在选中里的只拖它，并先只选它（同资源管理器）。"""
+        here = next((p for p in self._paths if _same_path(p, path)), None)
+        if here is None:
             return
+        chosen = self._chosen_in_order()
+        if len(chosen) > 1 and here in chosen:
+            paths = chosen
+        else:
+            paths = [here]
+            self._set_chosen(paths)
+            self._anchor = here
         drag = QDrag(self)
-        drag.setMimeData(self.drag_mime(path))
+        drag.setMimeData(self.drag_mime(paths))
         row = self.row_for(path)
         if row is not None:
             try:
@@ -1086,12 +1236,12 @@ class CheckDropBox(QFrame):
                                Qt.DropAction.CopyAction)
         finally:
             zones.hide_all()
-        self._after_drag(path, result)
+        self._after_drag(paths, result)
 
-    def _after_drag(self, path: str, result) -> None:
-        """拖放结束：对方回了 Move 才把这一份拿掉（判据只在这里）。"""
+    def _after_drag(self, path, result) -> None:
+        """拖放结束：对方回了 Move 才把拖出去的那一份（或那几份）拿掉（判据只在这里）。"""
         if result == Qt.DropAction.MoveAction:
-            self.remove_path(path)
+            self._remove_paths([path] if isinstance(path, str) else list(path))
 
     # ------------------------------------------------------------ 交互
 
@@ -1122,6 +1272,7 @@ class CheckDropBox(QFrame):
             if et == QEvent.Type.MouseButtonRelease:
                 if event.button() == Qt.MouseButton.RightButton and callable(self.paste_handler):
                     return True             # 右键是框的菜单（ContextMenu 那一下弹），不当成「点了这个框」
+                self._set_chosen([])        # 点在空白处：不选（同资源管理器），照旧弹框的菜单
                 self.clicked.emit()
                 return True
             if et == QEvent.Type.ContextMenu and callable(self.paste_handler):
@@ -1133,6 +1284,7 @@ class CheckDropBox(QFrame):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._set_chosen([])
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
@@ -1198,8 +1350,7 @@ class CheckDropBox(QFrame):
                 event.ignore()          # 从本框拖出去又放回本框：什么都不做
                 return
             # 从别的框拖过来：收下并回 Move，那边收到 Move 才把它拿掉——文件是「搬」过来的
-            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] or \
-                    [box_file_path(mime)]
+            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] or box_file_paths(mime)
             paths = [p for p in paths if p]
             if not paths:
                 event.ignore()
@@ -1244,6 +1395,7 @@ class CheckDropBox(QFrame):
         self._note_rows_height()
 
     def _show_empty(self) -> None:
+        self._chosen, self._anchor = [], ""
         self._list.clear()
         self._list.hide()
         self._place_hint(True)

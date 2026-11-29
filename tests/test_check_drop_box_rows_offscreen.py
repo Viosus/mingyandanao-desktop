@@ -11,7 +11,10 @@
 3. `set_result` 收路径、名字由框翻——云端取回的哈希名文件显示登记的原名；
 4. 拖出去的 mime 带系统级文件 URL + 本应用自己那条格式；拖回本框是空操作，拖进别的框是「搬」
    （对方回 Move，本框收到 Move 才拿掉）；
-5. 在一行上按住拖过起拖距离发 `drag_started`；普通点一下仍然冒泡成框的 `clicked`（点一行照旧弹菜单）。
+5. 在一行上按住拖过起拖距离发 `drag_started`；普通点一下是选中这一行（2026-11-28 起不再冒泡成框的 `clicked`），
+   点框的空白处与标题照旧发 `clicked`（弹「从哪儿选文件」）；
+6. 能多选（2026-11-28 用户「所有文件列表都需要可以多选」）：Ctrl 点加减、Shift 点连着选、Ctrl+A / Delete / Esc，
+   右键管选中的几份（「另存为…（N 份）」「拿掉（N 份）」），选中几份一起拖、对方回 Move 一起拿掉、`changed` 只发一次。
 """
 
 from __future__ import annotations
@@ -67,11 +70,15 @@ def _drop(mime) -> QDropEvent:
                       Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
 
 
-def _mouse(kind, x: int, y: int) -> QMouseEvent:
+def _mouse(kind, x: int, y: int, mods=Qt.KeyboardModifier.NoModifier) -> QMouseEvent:
     # 六个参数那种写法 PySide6 与 Win7 那套 PySide2 都认（七个参数的只有 Qt6 有）
     return QMouseEvent(kind, QPointF(x, y), QPointF(100 + x, 100 + y),
-                       Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
-                       Qt.KeyboardModifier.NoModifier)
+                       Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, mods)
+
+
+def _click(row, mods=Qt.KeyboardModifier.NoModifier) -> None:
+    QApplication.sendEvent(row, _mouse(QEvent.Type.MouseButtonPress, 3, 3, mods))
+    QApplication.sendEvent(row, _mouse(QEvent.Type.MouseButtonRelease, 3, 3, mods))
 
 
 # ---------------------------------------------------------------- 行与叉
@@ -253,12 +260,13 @@ def test_dropping_from_another_box_moves_the_file(tmp_path) -> None:
     _app.processEvents()
 
 
-def test_pressing_and_moving_a_row_starts_a_drag_and_a_plain_click_still_clicks(tmp_path) -> None:
+def test_pressing_and_moving_a_row_starts_a_drag_and_a_plain_click_selects_it(tmp_path) -> None:
     (a,) = _files(tmp_path, "料单甲.csv")
     box = _box([a])
     row = box.row_for(a)
     started = _count(row.drag_started)
     clicked = _count(box.clicked)
+    picked = _count(row.picked)
     far = QApplication.startDragDistance() + 6
 
     # 按住、拖过起拖距离：发 drag_started；之后松手不算点了一下
@@ -270,11 +278,167 @@ def test_pressing_and_moving_a_row_starts_a_drag_and_a_plain_click_still_clicks(
     QApplication.sendEvent(row, _mouse(QEvent.Type.MouseButtonRelease, 3 + far, 3))
     assert not clicked, "拖过之后松手不是点击"
 
-    # 普通点一下：冒泡成框的 clicked（点一行照旧弹菜单）
-    QApplication.sendEvent(row, _mouse(QEvent.Type.MouseButtonPress, 3, 3))
-    QApplication.sendEvent(row, _mouse(QEvent.Type.MouseButtonRelease, 3, 3))
-    assert len(clicked) == 1 and len(started) == 1
+    # 普通点一下：选中这一行（2026-11-28），不再冒泡成框的 clicked（框的菜单只在点空白处 / 标题时弹）
+    _click(row)
+    assert picked == [(a, False, False)] and not clicked and len(started) == 1
+    assert box._chosen == [a] and row.property("chosen") == "true"          # noqa: SLF001
     box.deleteLater()
+    _app.processEvents()
+
+
+# ---------------------------------------------------------------- 多选（2026-11-28）
+
+def test_click_ctrl_and_shift_select_like_the_file_explorer(tmp_path) -> None:
+    a, b, c, d = _files(tmp_path, "甲.csv", "乙.csv", "丙.csv", "丁.csv")
+    box = _box([a, b, c, d])
+    ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+
+    _click(box.row_for(b))
+    assert box._chosen_in_order() == [b]                                    # noqa: SLF001
+    _click(box.row_for(d), ctrl)
+    assert box._chosen_in_order() == [b, d], "Ctrl 点加一份"                 # noqa: SLF001
+    _click(box.row_for(b), ctrl)
+    assert box._chosen_in_order() == [d], "Ctrl 点已选中的那一份是去掉它"     # noqa: SLF001
+    # 起点是上一次点的那一份（乙，Ctrl 点掉它也算，同资源管理器）
+    _click(box.row_for(a), shift)
+    assert box._chosen_in_order() == [a, b], "Shift 点从上一次点的那一份连着选到这一份"   # noqa: SLF001
+    _click(box.row_for(b))
+    _click(box.row_for(d), shift)
+    assert box._chosen_in_order() == [b, c, d]                              # noqa: SLF001
+    _click(box.row_for(a), ctrl | shift)
+    assert box._chosen_in_order() == [a, b, c, d], "Ctrl+Shift 点是在原来选的上面再连着加一段"   # noqa: SLF001
+    _click(box.row_for(c))
+    assert box._chosen_in_order() == [c], "普通点只剩这一份"                  # noqa: SLF001
+    assert [r.property("chosen") for r in box.rows()] == ["false", "false", "true", "false"]
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_the_selection_survives_a_re_render_and_is_pruned_when_files_leave(tmp_path) -> None:
+    a, b, c = _files(tmp_path, "甲.csv", "乙.csv", "丙.csv")
+    box = _box([a, b, c])
+    box._set_chosen([a, c])                                                 # noqa: SLF001
+    # 读完页面把结果交回来（行全重建）：还选着
+    box.set_result("3 份文件", [(a, "料单"), (b, ""), (c, "")])
+    assert box._chosen_in_order() == [a, c]                                 # noqa: SLF001
+    assert box.row_for(a).property("chosen") == "true" and box.row_for(b).property("chosen") == "false"
+    # × 拿掉选中的一份：选中里也没了
+    box.row_for(a).close_button().click()
+    assert box._chosen_in_order() == [c]                                    # noqa: SLF001
+    box.clear_files()
+    assert box._chosen == [] and box._anchor == ""                          # noqa: SLF001
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_ctrl_a_delete_and_escape_while_the_box_has_focus(tmp_path) -> None:
+    from PySide6.QtGui import QKeyEvent
+
+    a, b, c = _files(tmp_path, "甲.csv", "乙.csv", "丙.csv")
+    box = _box([a, b, c])
+    changed = _count(box.changed)
+
+    def key(k, mods=Qt.KeyboardModifier.NoModifier):
+        box.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, mods))
+
+    key(Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert box._chosen_in_order() == [a, b, c]                              # noqa: SLF001
+    key(Qt.Key.Key_Escape)
+    assert box._chosen == []                                                # noqa: SLF001
+    box._set_chosen([a, c])                                                 # noqa: SLF001
+    key(Qt.Key.Key_Delete)
+    assert box.paths() == [b]
+    assert len(changed) == 1, "一次拿掉几份，changed 只发一次（页面只重跑一遍）"
+    assert box._chosen == []                                                # noqa: SLF001
+    key(Qt.Key.Key_Delete)
+    assert box.paths() == [b], "什么都没选中时 Delete 不拿掉任何一份"
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_clicking_the_blank_area_clears_the_selection_and_still_pops_the_box_menu(tmp_path) -> None:
+    a, b = _files(tmp_path, "甲.csv", "乙.csv")
+    box = _box([a, b])
+    clicked = _count(box.clicked)
+    box._set_chosen([a, b])                                                 # noqa: SLF001
+    QApplication.sendEvent(box._list.viewport(), _mouse(QEvent.Type.MouseButtonRelease, 2, 2))   # noqa: SLF001
+    assert box._chosen == [] and len(clicked) == 1                          # noqa: SLF001
+    box._set_chosen([a])                                                    # noqa: SLF001
+    box.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, 2, 2))
+    assert box._chosen == [] and len(clicked) == 2, "点标题那一块同样不选、照旧弹菜单"   # noqa: SLF001
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_the_row_menu_acts_on_the_whole_selection(tmp_path) -> None:
+    a, b, c = _files(tmp_path, "甲.csv", "乙.csv", "丙.csv")
+    box = _box([a, b, c])
+    box.exec_menus = False
+    box._set_chosen([a, c])                                                 # noqa: SLF001
+    box._on_row_menu(c, box.mapToGlobal(box.rect().center()))              # noqa: SLF001
+    names = [act.text() for act in box.last_menu.actions()]
+    assert names[:2] == ["另存为…（2 份）", "拿掉（2 份）"], names
+    box.last_menu.actions()[1].trigger()
+    assert box.paths() == [b]
+    # 右键没选中的那一行：先只选它，菜单只管它
+    box.add_paths([a])
+    box._set_chosen([a])                                                    # noqa: SLF001
+    box._on_row_menu(b, box.mapToGlobal(box.rect().center()))              # noqa: SLF001
+    assert box._chosen_in_order() == [b]                                    # noqa: SLF001
+    names = [act.text() for act in box.last_menu.actions()]
+    assert names[:2] == ["另存为…", "拿掉"], names
+    box.deleteLater()
+    _app.processEvents()
+
+
+def test_dragging_a_selected_row_carries_the_whole_selection(tmp_path, monkeypatch) -> None:
+    from ui.widgets.discard_zones import box_file_path, box_file_paths
+
+    a, b, c = _files(tmp_path, "甲.csv", "乙.csv", "丙.csv")
+    src = _box([a, b, c])
+    dst = CheckDropBox("核对框 2")
+    src._set_chosen([a, c])                                                 # noqa: SLF001
+    mime = src.drag_mime(src._chosen_in_order())                            # noqa: SLF001
+    assert box_file_paths(mime) == [a, c] and box_file_path(mime) == a
+    assert [Path(u.toLocalFile()) for u in mime.urls()] == [Path(a), Path(c)]
+
+    event = _drop(mime)
+    dst.dropEvent(event)
+    assert event.isAccepted() and event.dropAction() == Qt.DropAction.MoveAction
+    assert dst.paths() == [a, c]
+    changed = _count(src.changed)
+    src._after_drag([a, c], event.dropAction())                             # noqa: SLF001
+    assert src.paths() == [b] and len(changed) == 1
+
+    # 真起拖：按住选中的那一行拖，递出去的是选中的全部；按住没选中的那一行只拖它、并先只选它
+    seen: list = []
+
+    class _Drag:
+        def __init__(self, _owner) -> None:
+            self.mime = None
+
+        def setMimeData(self, m) -> None:                                   # noqa: N802
+            self.mime = m
+            seen.append(box_file_paths(m))
+
+        def setPixmap(self, _p) -> None:                                    # noqa: N802
+            pass
+
+        def exec(self, *_a):                                                # noqa: A003
+            return Qt.DropAction.CopyAction
+
+    from ui.widgets import check_drop_box as cdb
+
+    monkeypatch.setattr(cdb, "QDrag", _Drag)
+    src.add_paths([a, c])
+    src._set_chosen([b, c])                                                 # noqa: SLF001
+    src._start_drag(c)                                                      # noqa: SLF001
+    src._start_drag(a)                                                      # noqa: SLF001
+    assert seen == [[b, c], [a]]
+    assert src._chosen_in_order() == [a]                                    # noqa: SLF001
+    assert src.paths() == [b, a, c], "回的是 Copy：一份都不拿掉"
+    for x in (src, dst):
+        x.deleteLater()
     _app.processEvents()
 
 
