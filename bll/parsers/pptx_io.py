@@ -237,15 +237,3 @@ def pptx_images(path: str | Path, doc: PptxDoc | None = None) -> list[tuple[str,
     except (zipfile.BadZipFile, OSError):
         return []
     return out
-
-
-def pptx_full_text(path: str | Path) -> str:
-    """全文（标题、文字、表格按行拼），给检索 / 摘要用。"""
-    doc = read_pptx(path)
-    lines: list[str] = []
-    for s in doc.slides:
-        lines.append(f"第 {s.index} 页" + (f"：{s.title}" if s.title else ""))
-        lines.extend(s.texts)
-        for t in s.tables:
-            lines.extend(" | ".join(c for c in row) for row in t)
-    return "\n".join(lines)

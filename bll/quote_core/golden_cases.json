@@ -1,5 +1,5 @@
 {
-  "core_version": "1",
+  "core_version": "2",
   "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
   "cases": [
     {
@@ -107,6 +107,75 @@
                            {"id": 2, "name": "门夹", "kind": "per_clamp", "amount": 10, "condition_json": "{}"}]},
       "params": {},
       "expect": {"total": "940.00", "nodes": {"item:d:rule:1": "60.00", "item:d:rule:2": "80.00"}}
+    },
+    {
+      "name": "夹层中空：PVB 按 0.38mm 一层 + 充氩 + 暖边 + 弯钢中空上浮（2026-12-02）",
+      "items": [
+        {"key": "1", "glass_no": "XY-1", "config": "8超白弯钢+1.52PVB+8超白弯钢+12Ar暖边+12超白弯钢", "width_mm": "2000", "height_mm": "3000", "qty": 2}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 8, "amount": 1700, "rule_id": 1},
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 2},
+          {"charge": "pvb", "length_max_m": 8, "amount": 20, "rule_id": 3},
+          {"charge": "insulate", "spacer_mm": 12, "length_max_m": 6, "amount": 40, "rule_id": 4},
+          {"charge": "bend", "direction": "正弯", "glass": "超白", "length_max_m": 6, "amount": 8, "rule_id": 5},
+          {"charge": "insulate_gas", "gas": "Ar", "amount": 10, "rule_id": 6},
+          {"charge": "insulate_warm", "origin": "国产", "amount": 5, "rule_id": 7},
+          {"charge": "insulate_bent", "length_max_m": 6, "amount": 20, "rule_id": 8}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "7022.28", "nodes": {"item:1:unit_price": "585.19", "item:1:unit_price:film1": "80.00", "item:1:unit_price:ins1:gas": "10.00", "item:1:unit_price:ins1:warm": "5.00", "item:1:unit_price:ins1:bent": "20.00", "item:1:area": "12.0000"}}
+    },
+    {
+      "name": "逐片加工费：孔按孔径 + 双孔门夹 + 双面覆膜 + 圆形加量（2026-12-02）",
+      "items": [
+        {"key": "1", "glass_no": "Y-1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "1000", "qty": 2, "holes": 2, "hole_dias": ["18", "30"], "clamps": 2, "clamp_kind": "双孔", "film_sides": 2, "shape": "圆形"}
+      ],
+      "tables": {
+        "book": {"id": 1, "name": "通用"},
+        "items": [{"id": 12, "product_config": "12超白钢化", "unit_price": 300}],
+        "cost_cells": [
+          {"charge": "hole", "where": "单片", "dia_max_mm": 20, "amount": 5, "rule_id": 1},
+          {"charge": "hole", "where": "单片", "dia_min_mm": 20, "dia_max_mm": 49.999, "amount": 10, "rule_id": 2},
+          {"charge": "clamp", "kind": "双孔", "amount": 20, "rule_id": 3},
+          {"charge": "film", "sides": 2, "length_max_m": 6, "amount": 20, "rule_id": 4},
+          {"charge": "shape_allowance", "shape": "圆形", "long_add_mm": 60, "short_add_mm": 60, "amount": 60, "rule_id": 5}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "829.10", "nodes": {"item:1:piece_area": "1.1236", "item:1:base": "674.16", "item:1:fee:hole": "30.00", "item:1:fee:clamp": "80.00", "item:1:fee:film": "44.94"}}
+    },
+    {
+      "name": "调弧费按不同半径 + 只给总面积的行（2026-12-02）",
+      "items": [
+        {"key": "1", "config": "8超白弯钢", "width_mm": "2000", "height_mm": "3000", "total_area_m2": "10", "bend_radius": "1500"},
+        {"key": "2", "config": "8超白弯钢", "width_mm": "2000", "height_mm": "3000", "total_area_m2": "6.5", "bend_radius": "3000"}
+      ],
+      "tables": {
+        "book": {"id": 1, "name": "通用"},
+        "items": [{"id": 3, "product_config": "8超白弯钢", "unit_price": 500}],
+        "cost_cells": [
+          {"charge": "bend_arc", "amount": 500, "rule_id": 1}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "9250.00", "nodes": {"item:1": "5000.00", "item:2": "3250.00", "whole:bend_arc": "1000.00"}}
+    },
+    {
+      "name": "原片 10 米以上：10 米那一档上浮之后每多 1 米再加 300 元/吨（2026-12-02）",
+      "items": [
+        {"key": "1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "10500", "qty": 1}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 1},
+          {"charge": "raw_float", "thickness_min": 10, "length_min_m": 10, "length_max_m": 11, "amount": 60, "add_ton": 300, "rule_id": 2}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 13000, "factor": 0.7}]}
+      },
+      "expect": {"total": "1648.29", "nodes": {"item:1:unit_price:pane1:rawf": "3020.00", "item:1:unit_price": "156.98", "item:1:base": "1648.29"}}
     }
   ]
 }

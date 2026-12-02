@@ -125,6 +125,10 @@ class Film:
 class Spacer:
     mm: float
     raw_text: str = ""
+    #: 充的气（2026-12-02）：「12Ar」「充氩气」→ "Ar"；没写是空串（2025 价格表第 14 页：充氩气另加）
+    gas: str = ""
+    #: 暖边间隔条（2026-12-02）：「暖边」→ "国产"，「进口暖边」→ "进口"；没写是空串
+    warm: str = ""
 
 
 @dataclass
@@ -133,6 +137,47 @@ class Layers:
     films: list[Film] = field(default_factory=list)
     spacers: list[Spacer] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    #: 整条配置（与备注）里写着的几样（2026-12-02，2025 价格表）：进口结构胶、要抽真空、带料 / 来料加工
+    sealant_import: bool = False
+    vacuum: bool = False
+    supplied: bool = False
+
+
+#: 充氩气、暖边、半弯钢这几样的认法（2026-12-02）
+_GAS_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm)?\s*Ar|氩", re.IGNORECASE)
+_SUPPLIED_HEAD_RE = re.compile(r"^\s*(?:带料|来料)(?:加工)?\s*[:：]?\s*")
+_SEMI_RE = re.compile(r"半钢|半弯")
+
+
+def spacer_extras(text: str) -> tuple[str, str]:
+    """一段文字里写没写充氩、暖边：(gas, warm)。"""
+    gas = "Ar" if _GAS_RE.search(text or "") else ""
+    warm = ("进口" if "进口暖边" in text or "暖边（进口" in text or "暖边(进口" in text else "国产") \
+        if "暖边" in (text or "") else ""
+    return gas, warm
+
+
+def apply_words(layers: Layers, text: str) -> None:
+    """整条配置或备注里写着的、管整块玻璃的几样，补到层上（只补，不撤）。
+
+    - 「充氩气」「暖边」写在整条末尾或备注里（不在哪一道中空那一段里）：每一道中空都算（同均质写在末尾那条）；
+    - 「进口结构胶」「抽真空」「带料 / 来料」：整块玻璃的事。
+    """
+    text = str(text or "")
+    gas, warm = spacer_extras(text)
+    # 哪一道中空自己那一段已经写了的，就是逐道写的（「12Ar暖边+12A铝条」），别把它推给另一道
+    if gas and not any(s.gas for s in layers.spacers):
+        for s in layers.spacers:
+            s.gas = gas
+    if warm and not any(s.warm for s in layers.spacers):
+        for s in layers.spacers:
+            s.warm = warm
+    if "进口结构胶" in text:
+        layers.sealant_import = True
+    if "抽真空" in text:
+        layers.vacuum = True
+    if re.search(r"带料|来料", text):
+        layers.supplied = True
 
 
 def _leading_thickness(seg: str) -> float | None:
@@ -152,6 +197,8 @@ def parse_layers(config: str) -> Layers:
         return out
 
     whole = text
+    # 「带料15超白钢化」「来料加工：…」：开头那几个字不是层，拿掉再拆（是不是来料由 `apply_words` 照整条认，2026-12-02）
+    text = _SUPPLIED_HEAD_RE.sub("", text)
     segs = [s.strip() for s in re.split(r"\s*\+\s*", text) if s.strip()]
     for seg in segs:
         thick = _leading_thickness(seg)
@@ -165,7 +212,8 @@ def parse_layers(config: str) -> Layers:
             out.films.append(Film(thick, kind, origin, seg))
             continue
         if _SPACER_RE.match(seg):
-            out.spacers.append(Spacer(thick, seg))
+            gas, warm = spacer_extras(seg)
+            out.spacers.append(Spacer(thick, seg, gas=gas, warm=warm))
             continue
         pane = Pane(thick, raw_text=seg)
         pane.glass = "超白" if "超白" in seg else "白玻"
@@ -183,7 +231,8 @@ def parse_layers(config: str) -> Layers:
             pane.bend = "正弯"
         if "彩釉" in seg:
             out.problems.append(f"「{seg}」是彩釉玻璃，彩釉费与网版费按实际另议，成本模型不算")
-        if "半钢" in seg:
+        if _SEMI_RE.search(seg):
+            # 「半弯钢」（半钢化的弯钢）2026-12-02 前只认连写的「半钢」，被静默当成全钢化弯钢算了价（信义报价单第 4 行）
             out.problems.append(f"「{seg}」是半钢化，价格表只有钢化单片价，成本模型不算")
         out.panes.append(pane)
 
@@ -200,6 +249,7 @@ def parse_layers(config: str) -> Layers:
         direction = "反弯" if "反弯" in whole else "正弯"
         for p in out.panes:
             p.bend = direction
+    apply_words(out, whole)
     for p in out.panes:
         if p.coat == "?":
             out.problems.append(f"「{p.raw_text}」写了 Low-E/镀膜但没写单银还是双银，镀膜费差一档")

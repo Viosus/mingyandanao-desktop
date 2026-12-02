@@ -339,13 +339,17 @@ def items_from_lines(lines: list[dict], *, prefer_given_area: bool = False) -> l
         except (TypeError, ValueError):
             qty = None
         seq = r.get("seq")
-        out.append(QuoteItem(
+        item = QuoteItem(
             key=f"L{r.get('id')}", glass_no=str(r.get("glass_no") or ""),
             config=str(r.get("product_config") or ""), width_mm=w, height_mm=h, qty=qty or None,
             piece_area_m2=given if use_given else None, remark=str(r.get("remark") or ""),
             source=QSource("material_line", f"material_lines#{r.get('id')}",
                            f"料单第 {seq} 行" if seq else f"料单明细 {r.get('id')}"),
-            material_line_id=r.get("id")))
+            material_line_id=r.get("id"))
+        # 备注里写的加工（孔径、门夹种类、倒圆角、副框、覆膜…，2026-12-02）同报价页那一份认法
+        from bll.quote.inputs import fill_processes
+
+        out.append(fill_processes(item, f"{item.remark} {item.config}"))
     return out
 
 
@@ -747,9 +751,19 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
 def _cost_cell_name(cell: dict) -> str:
     """一格价表在报价页规则列表里的可读名字：charge + 键 + 档位。"""
     parts = [str(cell.get("charge") or "")]
-    for key in ("glass", "coat", "origin", "direction"):
+    # where / kind / shape / supplier / gas：2026-12-02 新加的逐片加工费、加量、远厂镀膜、中空附加那几类的键
+    for key in ("glass", "coat", "origin", "direction", "where", "kind", "shape", "supplier", "gas"):
         if cell.get(key):
             parts.append(str(cell[key]))
+    if cell.get("sides") is not None:
+        parts.append("双面" if str(cell["sides"]) == "2" else "单面")
+    for key, yes, no in (("removed", "除膜", "不除膜"), ("polished", "抛光", "不抛光")):
+        if cell.get(key) is not None:
+            parts.append(yes if str(cell[key]) in ("1", "True", "true") else no)
+    for lo_key, hi_key, word in (("dia_min_mm", "dia_max_mm", "孔径"), ("r_min_mm", "r_max_mm", "半径")):
+        lo, hi = cell.get(lo_key), cell.get(hi_key)
+        if lo is not None or hi is not None:
+            parts.append(f"{word}{'' if lo is None else str(lo) + '<'}d≤{hi}mm" if hi is not None else f"{word}>{lo}mm")
     for key, unit in (("thickness_mm", "mm"), ("film_mm", "mm胶片"), ("spacer_mm", "A")):
         if cell.get(key) is not None:
             parts.append(f"{cell[key]}{unit}")
@@ -762,6 +776,8 @@ def _cost_cell_name(cell: dict) -> str:
         if lo is not None or hi is not None:
             parts.append(f"{'' if lo is None else str(lo) + '<'}L≤{hi}{unit}" if hi is not None
                          else f"L>{lo}{unit}")
+    if cell.get("add_ton"):
+        parts.append(f"另加{cell['add_ton']}元/吨")
     return " ".join(p for p in parts if p)[:80]
 
 

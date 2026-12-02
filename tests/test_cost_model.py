@@ -143,9 +143,9 @@ def test_single_pane_matches_price_sheet_formula():
 
 def test_laminated_insulated_and_extras_add_up():
     cells = _cells_from_seed()
-    # 8白玻 + 1.52PVB + 8白玻：两片 45.05 + PVB 20 = 110.10
+    # 8白玻 + 1.52PVB + 8白玻：两片 45.05 + PVB 4 层 × 20 = 170.10（2026-12-02 起 PVB 按 0.38mm 一层收，原先一层 20）
     unit, _, why = _unit_price(_row("8白玻+1.52PVB+8白玻"), cells, PARAMS)
-    assert why == "" and unit == pytest.approx(45.05 * 2 + 20, abs=0.02)
+    assert why == "" and unit == pytest.approx(45.05 * 2 + 4 * 20, abs=0.02)
     # 6超白 + 12A + 6白玻：44.18 + 32.49 + 中空 40
     unit, _, why = _unit_price(_row("6超白+12A+6白玻"), cells, PARAMS)
     expect = (1700 * 0.015 + 1250 * 0.015) / 0.85 / 0.97 / 0.7 + 40
@@ -324,6 +324,7 @@ def test_real_2026_seed_prices_the_shandong_material_list_phrasing():
     unit, steps, why = _unit_price(row, cells, PARAMS)
     assert why == "" and unit and unit > 0
     assert sum(1 for s in steps if "单片价" in s.label) == 4      # 四片玻璃各一步
-    assert sum(1 for s in steps if s.label.startswith("中空")) == 2
+    assert sum(1 for s in steps if s.label.startswith("中空") and "：" in s.label) == 2   # 两道中空各一步
+    assert sum(1 for s in steps if s.label.endswith("充氩气")) == 2      # 18Ar：两道都另加充氩（2026-12-02）
     assert any(s.label.startswith("胶片") for s in steps)
     conn.close()

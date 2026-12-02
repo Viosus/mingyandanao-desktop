@@ -13,7 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "bll" / "quote_core"
 
-_ALLOWED = {"__future__", "dataclasses", "decimal", "datetime", "json", "math", "pathlib", "re", "typing", "types"}
+_ALLOWED = {"__future__", "dataclasses", "decimal", "datetime", "json", "math", "pathlib", "re", "typing", "types",
+            "unicodedata"}
 
 
 def _imports(path: Path):

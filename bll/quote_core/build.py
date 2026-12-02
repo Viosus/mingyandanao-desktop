@@ -26,7 +26,8 @@ from __future__ import annotations
 import datetime as _dt
 
 from .version import CORE_VERSION
-from .cost import COST_BOOK_NAME, build_unit_price
+from .cost import COST_BOOK_NAME, build_unit_price, find_cell, has_charge
+from .fees import allowance, bent, build_fees
 from .match import (
     book_in_force,
     has_condition,
@@ -68,7 +69,7 @@ def _status(item: QuoteItem, field: str, default: str = "原件") -> str:
 
 
 def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params: QuoteParams,
-                exact: bool, cost_steps_out: dict) -> str:
+                exact: bool, cost_steps_out: dict, warnings: list | None = None) -> str:
     k = f"item:{item.key}"
     label = item.label(index)
     src = item.source or Source("material_line", "", "")
@@ -79,6 +80,9 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
                   missing="料单这一行没写数量")
     if qty.value is not None and qty.value <= 0:
         qty.value, qty.missing = None, "料单这一行没写数量"
+    # 原件只给了这一行的总面积、没给片数（2026-12-02，Word 询价单 / 旧报价单常见）：计费面积就用总面积
+    by_total = item.total_area_m2 is not None and qty.value is None
+    alw = allowance(tables.cost_cells, item.shape)
     if item.piece_area_m2 is not None and f"{k}:width" not in b.over and f"{k}:height" not in b.over:
         piece = b.input(f"{k}:piece_area", "单片面积", item.piece_area_m2, "㎡", status=_status(item, "area"),
                         source=src, places=4)
@@ -87,10 +91,27 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
                         missing="料单这一行没有宽高也没有面积，算不出计费面积")
         height = b.input(f"{k}:height", "高", item.height_mm, "mm", status=_status(item, "height"), source=src,
                          missing="料单这一行没有宽高也没有面积，算不出计费面积")
-        piece = b.calc(f"{k}:piece_area", "单片面积", [width.key, height.key], op="custom",
-                       fn=lambda v: v[0] * v[1] / MILLION, formula="宽 × 高 ÷ 1,000,000", unit="㎡", places=4)
-        if piece.value is not None:
-            piece.shown = (f"{text(width.value)} × {text(height.value)} mm = {text(piece.value, 4)} ㎡")
+        if alw is not None:
+            # 计费尺寸加量（2025 价格表第 29 页：圆形直径 +60、平行四边形与直梯长边 +50、异形与三角形长宽各 +50）
+            asrc = Source("cost_cell", f"price_rules#{alw.get('rule_id')}", f"价格表「{alw.get('shape')}加量」")
+            la = b.param(f"cell:{alw.get('rule_id')}:long", f"{alw.get('shape')}长边加量", alw.get("long_add_mm") or 0,
+                         "mm", source=asrc, vis="customer", edit="admin")
+            sa = b.param(f"cell:{alw.get('rule_id')}:short", f"{alw.get('shape')}短边加量",
+                         alw.get("short_add_mm") or 0, "mm", source=asrc, vis="customer", edit="admin")
+            piece = b.calc(f"{k}:piece_area", "单片面积（按加量后的尺寸）", [width.key, height.key, la.key, sa.key],
+                           op="custom",
+                           fn=lambda v: (max(v[0], v[1]) + v[2]) * (min(v[0], v[1]) + v[3]) / MILLION,
+                           formula="（长边 + 加量）×（短边 + 加量）÷ 1,000,000", unit="㎡", places=4)
+            if piece.value is not None:
+                lo, sh = max(width.value, height.value), min(width.value, height.value)
+                piece.shown = (f"（{text(lo)} + {text(la.value)}）×（{text(sh)} + {text(sa.value)}）mm = "
+                               f"{text(piece.value, 4)} ㎡")
+            piece.note = f"{item.shape}按加量后的尺寸计面积"
+        else:
+            piece = b.calc(f"{k}:piece_area", "单片面积", [width.key, height.key], op="custom",
+                           fn=lambda v: v[0] * v[1] / MILLION, formula="宽 × 高 ÷ 1,000,000", unit="㎡", places=4)
+            if piece.value is not None:
+                piece.shown = (f"{text(width.value)} × {text(height.value)} mm = {text(piece.value, 4)} ㎡")
 
     # ---- 单价：价目表 → 成本模型兜底 ----
     unit_key = f"{k}:unit_price"
@@ -161,13 +182,22 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
                          fn=lambda v: ceil_step(v[0], v[1]), formula=f"不足 {text(step)} ㎡ 按 {text(step)} ㎡ 进位",
                          unit="㎡", places=4)
         charge_piece_key = stepped.key
-    area = b.calc(f"{k}:area", "计费面积", [charge_piece_key, qty.key], op="mul", unit="㎡",
-                  places=4 if exact else params.area_decimals, quantize=not exact,
-                  missing_from=[qty.key, piece.key])
+    if by_total:
+        total_in = b.input(f"{k}:total_area", "总面积", item.total_area_m2, "㎡", status=_status(item, "area"),
+                           source=src, places=4)
+        area = b.calc(f"{k}:area", "计费面积", [total_in.key], op="sum", unit="㎡",
+                      places=4 if exact else params.area_decimals, quantize=not exact)
+        area.note = "原件只写了这一行的总面积、没写片数"
+        need_first = [total_in.key]
+    else:
+        area = b.calc(f"{k}:area", "计费面积", [charge_piece_key, qty.key], op="mul", unit="㎡",
+                      places=4 if exact else params.area_decimals, quantize=not exact,
+                      missing_from=[qty.key, piece.key])
+        need_first = [qty.key, piece.key]
 
     # ---- 基价 ----
     base = b.calc(f"{k}:base", "基价", [area.key, unit.key], op="mul", unit="元", places=params.amount_decimals,
-                  quantize=not exact, missing_from=[qty.key, piece.key, unit.key])
+                  quantize=not exact, missing_from=need_first + [unit.key])
 
     # ---- 附加费（逐行加价规则）----
     extra_keys: list[str] = []
@@ -177,17 +207,65 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
         if not rule_applies(rule, line):
             continue
         extra_keys.append(_rule_node(b, k, rule, item, line, qty.key, area.key, base.key, src).key)
+    # ---- 逐片加工费（2026-12-02，`fees.py`：打孔、开夹、倒圆角、异形边、飞边涂黑、粘副框、覆膜）----
+    w_eff, h_eff = line.get("width_mm"), line.get("height_mm")
+    length_m = max(w_eff, h_eff) / 1000.0 if w_eff and h_eff else None
+    fo = build_fees(b, k, item, tables.cost_cells, qty_key=qty.key, area_key=area.key, length_m=length_m, src=src)
+    extra_keys.extend(fo.keys)
+    if warnings is not None:
+        warnings.extend(fo.notes)
     parts = [base.key]
     if extra_keys:
         extras = b.calc(f"{k}:extras", "附加费", extra_keys, op="sum", unit="元", places=params.amount_decimals)
         parts.append(extras.key)
     sub = b.calc(k, f"{label} 小计", parts, op="sum", unit="元", places=params.amount_decimals,
-                 quantize=not exact, missing_from=[qty.key, piece.key, unit.key] + extra_keys,
+                 quantize=not exact, missing_from=need_first + [unit.key] + extra_keys,
                  source=src)
     sub.note = item.config
     if cost_steps:
         cost_steps_out[unit_key] = cost_steps
     return k
+
+
+#: 成本模型价表里的逐片加工费 ↔ 老的加价规则里同一件事的算法：两边都有就会重复收（2026-12-02）
+_OVERLAP = {"hole": ("per_hole", "打孔", "孔"), "hole_polished": ("per_hole", "打孔", "孔"),
+            "clamp": ("per_clamp", "开夹", "门夹")}
+
+
+def _overlap_warning(ledger: Ledger, tables: Tables) -> None:
+    """价表里有了打孔 / 开夹费，加价规则里还留着按孔 / 按门夹计价的那几条：两边会各收一遍，说在明处（不替人删）。"""
+    kinds = {str(r.get("kind")) for r in tables.rules or []}
+    said = set()
+    for charge, (kind, word, unit) in _OVERLAP.items():
+        if word not in said and kind in kinds and has_charge(tables.cost_cells, charge):
+            said.add(word)
+            ledger.warnings.append(f"加价规则里有按{unit}计价的，价格表里也有{word}费，两边会各收一遍")
+
+
+def _bend_arc(b: Builder, items: list[QuoteItem], tables: Tables) -> str:
+    """整单的调弧费（2025 价格表第 5–6 页：调弧费 500 元/个）：有弯钢的行按不同的弯弧半径各收一次。
+
+    价表里没有 `bend_arc` 这一格就不收（老价表）；有弯钢的行有一行没写半径，几个弧定不了——这一项算不出、合计跟着不给。"""
+    cell = find_cell(tables.cost_cells or [], "bend_arc") if tables.cost_cells else None
+    if cell is None:
+        return ""
+    bent_items = [it for it in items if bent(it)]
+    if not bent_items:
+        return ""
+    src = Source("cost_cell", f"price_rules#{cell.get('rule_id')}", "价格表「调弧费」")
+    price = b.param(f"cell:{cell.get('rule_id')}", "调弧费 单价", cell.get("amount"), "元/个", source=src,
+                    vis="customer", edit="admin")
+    unknown = [it.label(i) for i, it in enumerate(bent_items, 1) if it.bend_radius is None]
+    if unknown:
+        cnt = b.input("whole:bend_arc:count", "不同的弯弧个数", None, "个", status="缺", source=src,
+                      missing="有弯钢的行没写弯弧半径（" + "、".join(unknown[:3]) + ("……" if len(unknown) > 3 else "")
+                      + "），调弧费几个定不了")
+    else:
+        radii = sorted({it.bend_radius for it in bent_items})
+        cnt = b.input("whole:bend_arc:count", "不同的弯弧个数", len(radii), "个", status="程序推", source=src)
+        cnt.note = "半径 " + "、".join(f"R{text(r)}" for r in radii)
+    node = b.calc("whole:bend_arc", "调弧费", [cnt.key, price.key], op="mul", unit="元", places=2, source=src)
+    return node.key
 
 
 def _rule_node(b: Builder, k: str, rule: dict, item: QuoteItem, line: dict, qty_key: str, area_key: str,
@@ -263,8 +341,11 @@ def build_ledger(items: list[QuoteItem], tables: Tables, params: QuoteParams | N
         ledger.warnings.append(f"价目表「{_book_label(tables.book)}」不在有效期内，没有用")
         tables = Tables(book=None, items=[], rules=[], cost_cells=tables.cost_cells, cost_params=tables.cost_params)
 
+    notes: list[str] = []
     for i, item in enumerate(items, 1):
-        ledger.items.append(_build_item(b, item, i, tables, params, exact, cost_steps))
+        ledger.items.append(_build_item(b, item, i, tables, params, exact, cost_steps, notes))
+    ledger.warnings.extend(dict.fromkeys(notes))
+    _overlap_warning(ledger, tables)
 
     # ---- 整单项：没有条件的一口价规则、本单填的整单项 ----
     for rule in tables.rules:
@@ -274,6 +355,9 @@ def build_ledger(items: list[QuoteItem], tables: Tables, params: QuoteParams | N
                         source=Source("price_rule", f"price_rules#{rid}", f"加价规则「{rule.get('name') or ''}」（整单一口价）"),
                         vis="customer", edit="admin", places=2)
             ledger.whole.append(n.key)
+    arc = _bend_arc(b, items, tables)
+    if arc:
+        ledger.whole.append(arc)
     for w in params.whole_items:
         key = f"whole:{w.get('key') or w.get('name')}"
         n = b.param(key, str(w.get("name") or "整单项"), w.get("amount"), "元",

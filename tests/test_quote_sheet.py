@@ -170,6 +170,21 @@ def test_terms_come_from_the_contract_requirements_and_extras() -> None:
     assert qs.terms_text({"items": []}, {}) == ""
 
 
+def test_bend_arc_fee_from_the_price_table_when_the_source_did_not_say_it() -> None:
+    """有弯钢、价格表有调弧费、原件没写调弧：照员工的信义报价单接「弯钢调弧费500元/个」（2026-12-02）。"""
+    from bll.quote_core.model import Tables
+
+    tables = Tables(cost_cells=[{"charge": "bend_arc", "amount": 500, "rule_id": 1}])
+    bent = {"items": [{"product_config": "8超白弯钢化+1.52PVB+8超白弯钢化"}], "requirements": "此单价含税。"}
+    values = {"requirements": bent["requirements"]}
+    assert qs.terms_text(bent, values, tables) == "以上单价为含税，弯钢调弧费500元/个。"
+    flat = {"items": [{"product_config": "8超白钢化"}], "requirements": "此单价含税。"}
+    assert qs.terms_text(flat, values, tables) == "以上单价为含税。"
+    said = dict(bent, contract_extras=[{"name": "调弧费", "unit": "个", "unit_price": 600}])
+    assert qs.terms_text(said, values, tables) == "以上单价为含税，调弧费600元/个。"   # 原件写了的不重复
+    assert qs.terms_text(bent, values, None) == "以上单价为含税。"
+
+
 def test_head_values_prefer_the_person_then_the_contract_then_the_rule() -> None:
     got = qs.head_values({"customer": "甲公司"}, answers={"salesman": "张三", "valid_days": "7天"},
                          defaults={"valid_days": "15"}, today="2026-11-28")

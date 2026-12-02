@@ -20,6 +20,7 @@
 - 面积照合同表体那一份逐片面积加（程序算的那几行加没取整的），有一行缺面积这一组的面积空着；
 - 「注」那一句由程序照合同那一份拼：价格说明（「此单价含税」那一行，没有就不写含不含税）、包装与提货那一行
   （`wording_pass` 定过型的「木箱包装，送至…。」，自提写成「出厂价」）、附加计费（「调弧费500元/个」）；
+  原件没写调弧费、有弯钢的片、价格表有调弧费那一格的，照价格表接「弯钢调弧费500元/个」（2026-12-02，员工的信义报价单这么写）；
 - 联系人、联系电话、有效期不在原件里：缺漏确认窗里问，联系人与电话能记成「用户记忆」的常用值（`memory.personal_keys`），
   有效期能在「AI 规矩」里写一条「合同上的格子没写时」的程序规则（`program.FIELD_DEFAULTS["valid_days"]`）预填；
 - 日期写今天（北京时间），落款厂名、地址、电话照本厂资料（`bll/company.py`）。
@@ -301,11 +302,30 @@ def _extras_phrase(data: dict) -> str:
     return "，".join(bits)
 
 
-def terms_text(data: dict, values: dict) -> str:
+def _table_fee_phrase(data: dict, tables) -> str:
+    """价格表里写着、原件没写的整单费（2026-12-02）：有弯钢的片、价格表有调弧费那一格、合同那一份的附加计费里没写调弧——
+    照员工的信义报价单写「弯钢调弧费500元/个」。没有价目表（`tables` 为 None）、没有弯钢就不写。"""
+    from bll.numfmt import fmt_num
+    from bll.quote_core.cost import find_cell
+    from bll.quote_core.layers import parse_layers
+
+    cells = getattr(tables, "cost_cells", None) or []
+    if not cells:
+        return ""
+    if any("调弧" in str((r or {}).get("name") or "") for r in data.get("contract_extras") or [] if isinstance(r, dict)):
+        return ""
+    if not any(p.bend for it in _items(data) for p in parse_layers(str(it.get("product_config") or "")).panes):
+        return ""
+    cell = find_cell(cells, "bend_arc")
+    price = _num((cell or {}).get("amount"))
+    return f"弯钢调弧费{fmt_num(price, 2)}元/个" if price else ""
+
+
+def terms_text(data: dict, values: dict, tables=None) -> str:
     """「注：」后面那半句（带句号；什么都拼不出来是空串，模板上那一行就只剩「如对以上报价有任何疑义请与我公司联系。」）。"""
     lines = _requirement_lines(data, values)
     head = "、".join(p for p in (_tax_phrase(lines), _pack_phrase(lines)) if p)
-    extras = _extras_phrase(data)
+    extras = "，".join(p for p in (_extras_phrase(data), _table_fee_phrase(data, tables)) if p)
     body = "，".join(p for p in ((f"以上单价为{head}" if head else ""), extras) if p)
     return f"{body}。" if body else ""
 
@@ -338,7 +358,7 @@ def collect(data: dict, values: dict, *, tables=None, answers: dict | None = Non
     items = priced_items(data, tables, answers, sources, params=params, today=price_today)
     rows = group_rows(items, data.get("contract_items"))
     head = head_values(values, answers=answers, defaults=defaults, today=today)
-    head["terms"] = terms_text(data, values)
+    head["terms"] = terms_text(data, values, tables)
     notes = []
     if not rows:
         notes.append(NO_ROWS)

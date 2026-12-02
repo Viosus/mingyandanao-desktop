@@ -230,7 +230,7 @@ def test_other_files_are_not_read_and_say_why(db, tmp_path):
     wb.new_from_paths([str(img)])
     _settle(wb)
     assert wb.doc is None and wb._total.text() == ""       # noqa: SLF001
-    assert page._hint.text() == "「照片.png」报不了价：只认图纸（DWG / DXF）、Excel 料单和规格文字。"   # noqa: SLF001
+    assert page._hint.text() == "「照片.png」报不了价：只认图纸（DWG / DXF）、Excel 料单、Word 表格和规格文字。"   # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 在明细上改

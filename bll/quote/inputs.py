@@ -73,6 +73,28 @@ from pathlib import Path
 from bll.quote_core.layers import thickness_sequence
 from bll.quote_core.model import QuoteItem, Source
 from bll.quote_core.num import D
+from bll.quote_core.process_words import HOLE_DIA_RE, fill_item
+
+
+def fill_processes(item: QuoteItem, text: str) -> QuoteItem:
+    """这一行原文里写的加工（孔径、门夹种类、倒圆角、异形边、飞边涂黑、粘副框、覆膜、形状、弯弧半径，2026-12-02）
+    填进条目空着的那几格（`quote_core.process_words`）；粘副框写明了粘哪几条边的，照宽高算出每片几延米
+    （认边与算米同转合同那一份：`frame_text.edges_in_line` / `price_fill.frame_meters`）。"""
+    fill_item(item, text)
+    if "粘副框" in (item.processes or []) and item.frame_m is None and item.width_mm and item.height_mm:
+        try:
+            from bll.formats import frame_text, price_fill
+
+            key = frame_text.edges_in_line(text)
+            if key and key != "mixed":
+                meters, _miss = price_fill.frame_meters(
+                    [{"width_mm": item.width_mm, "height_mm": item.height_mm, "qty": 1}], key)
+                if meters is not None:
+                    item.frame_m = D(meters)
+                    item.status.setdefault("frame_m", "程序推")
+        except Exception:  # noqa: BLE001 - 认边出错就当没写，副框那一项照「缺几延米」说
+            log.exception("报价认副框粘法出错")
+    return item
 
 log = logging.getLogger(__name__)
 
@@ -305,6 +327,10 @@ def _parse_line(line: _Line, no: int) -> tuple[QuoteItem, list[str]]:
         elif value is not None:
             status[field] = FROM_TEXT
 
+    # —— 孔径那一截留在备注里、不参与挑配置（2026-12-02：「孔径20、30mm」里的「30mm」原先像一段厚度）——
+    for m in list(HOLE_DIA_RE.finditer(line.work())):
+        line.take(m.start(), m.end(), keep=True)
+
     # —— 数量：「20片」「数量 20」（采用了才从备注里拿掉；几个数对不上就都留在备注里）——
     qty_spans = _counts(line, _QTY_RES)
     qty_values += [n for n, _s, _e in qty_spans]
@@ -362,6 +388,7 @@ def _parse_line(line: _Line, no: int) -> tuple[QuoteItem, list[str]]:
         key=f"P{no}", glass_no=glass_no, config=config, width_mm=width, height_mm=height, qty=qty,
         holes=counts["holes"], notches=counts["notches"], clamps=counts["clamps"], remark=line.remark(),
         source=Source("paste", f"paste#{no}", f"粘贴第 {no} 行"), status=status)
+    fill_processes(item, line.norm)
     return item, said
 
 
@@ -576,6 +603,27 @@ def _drawing_item(key: str, name: str, piece, figs) -> tuple[QuoteItem, str]:
         key=key, glass_no=glass_no, config=config, width_mm=width, height_mm=height, qty=qty,
         holes=holes, notches=None, clamps=clamps, remark="；".join(dict.fromkeys(remark_bits)),
         source=Source("drawing", f"{name}#{glass_no}", f"图纸「{name}」{glass_no}"), status=status)
+    # 逐片加工费要的几样（2026-12-02）：每个孔多大、什么形（计费加量）、弯弧半径（调弧费）都是图上程序量的
+    if holes:
+        # 同一个编号画了几处：几处量的孔径一样、个数也对得上才用（不一样就空着，打孔费那一项说缺孔径）
+        sets = {tuple(D(x) for x in f.hole_dias) for f in figs if f.hole_dias}
+        if len(sets) == 1:
+            dias = list(next(iter(sets)))
+            if len(dias) == holes and all(d is not None for d in dias):
+                item.hole_dias = dias
+                status["hole_dias"] = FROM_DRAWING
+    kinds = [str(getattr(f, "kind", "") or "") for f in figs if getattr(f, "kind", "")]
+    if kinds and len(set(kinds)) == 1:
+        item.shape = kinds[0]
+        status["shape"] = FROM_DRAWING
+    elif irregular:
+        item.shape = "异形"
+        status["shape"] = FROM_DRAWING
+    radii = {D(getattr(f, "radius", None)) for f in figs if getattr(f, "radius", None)}
+    if len(radii) == 1:
+        item.bend_radius = radii.pop()
+        status["bend_radius"] = FROM_DRAWING
+    fill_processes(item, item.remark)
     said = f"图纸「{name}」{label}：{'；'.join(reasons)}" if reasons else ""
     return item, said
 
@@ -692,20 +740,152 @@ def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[Quo
                 if present:
                     status[field_name] = FROM_TEXT
             where = f"「{name}」{sheet.sheet_name} 第 {ln.seq} 行" if ln.seq else f"「{name}」第 {n} 行"
-            items.append(QuoteItem(
+            item = QuoteItem(
                 key=f"S{n}", glass_no=str(ln.glass_no or "").strip(), config=str(ln.product_config or "").strip(),
                 width_mm=w, height_mm=h, qty=qty, piece_area_m2=given if use_given else None,
                 remark=str(ln.remark or "").strip(),
-                source=Source("sheet", f"{name}#{n}", where), status=status))
+                source=Source("sheet", f"{name}#{n}", where), status=status)
+            items.append(fill_processes(item, f"{item.remark} {item.config}"))
     if not items:
         problems.insert(0, f"「{name}」里没读出逐片明细。")
+    return items, problems
+
+
+# ---------------------------------------------------------------- Word 表格（2026-12-02）
+
+#: 认 Word 表的表头（去空白、去括号里的单位之后）：配置那一列、合在一格的尺寸、编号、数量、面积、备注
+_WORD_CONFIG_HEADS = ("产品名称", "玻璃配置", "产品配置", "配置", "品名", "规格型号", "产品规格", "名称", "产品")
+_WORD_SIZE_HEADS = ("尺寸", "规格尺寸", "规格")
+_WORD_NO_HEADS = ("编号", "玻璃编号", "位置", "标识", "序号")
+_WORD_QTY_HEADS = ("数量", "片数", "块数", "件数")
+_WORD_AREA_HEADS = ("面积", "平方米", "平方数", "平方")
+_WORD_REMARK_HEADS = ("备注", "加工要求", "说明")
+_WORD_TOTAL_RE = re.compile(r"合\s*计|总\s*计|小\s*计")
+
+
+def _head_word(cell) -> str:
+    s = re.sub(r"[\s（(][^）)]*[）)]", "", str(cell or "")).strip()
+    return re.sub(r"\s+", "", s)
+
+
+def _word_header(rows: list[list[str]]) -> tuple[int, dict] | None:
+    """(表头那一行, 列位)：要认得出配置那一列，外加合在一格的尺寸、或分开的宽与高。"""
+    from bll.parsers.piece_table import _map_header_cell
+
+    for r, row in enumerate(rows[:5]):
+        cols: dict[str, int] = {}
+        for c, cell in enumerate(row):
+            w = _head_word(cell)
+            if not w:
+                continue
+            if w in _WORD_CONFIG_HEADS and "config" not in cols:
+                cols["config"] = c
+            elif w in _WORD_SIZE_HEADS and "size" not in cols:
+                cols["size"] = c
+            elif w in _WORD_NO_HEADS and "no" not in cols:
+                cols["no"] = c
+            elif w.startswith(_WORD_QTY_HEADS) and "qty" not in cols:
+                cols["qty"] = c
+            elif w.startswith(_WORD_AREA_HEADS) and "area" not in cols:
+                cols["area"] = c
+            elif w in _WORD_REMARK_HEADS and "remark" not in cols:
+                cols["remark"] = c
+            else:
+                got: dict[str, int] = {}
+                _map_header_cell(w, got, c)
+                for name in ("width_mm", "height_mm"):
+                    if name in got and name not in cols:
+                        cols[name] = c
+        if "config" in cols and ("size" in cols or {"width_mm", "height_mm"} <= set(cols)):
+            return r, cols
+    return None
+
+
+def items_from_word(path, *, name: str = "") -> tuple[list[QuoteItem], list[str]]:
+    """一份 Word（.docx / 老版 .doc）里的表 → 条目（2026-12-02 用户拍板「收 Word 表格」：询价单、旧报价单）。零模型、不抛。
+
+    表头要认得出产品名称（配置）那一列和尺寸（合在一格的「3890×3270 R≥4000」，或分开的宽、高）；
+    **写着的单价、金额不采用**（同 Excel 料单：价由价目表 / 成本模型算）；有片数时面积照宽 × 高算，
+    没写片数、只写了这一行的总面积（信义报价单那种）就按总面积算（`total_area_m2`）。尺寸那一格的「R≥4000」、
+    备注里的孔径、门夹、贴膜这类照 `fill_processes` 认。"""
+    from bll import errtext
+    from bll.formats import content as content_mod
+
+    src = Path(str(path))
+    shown = name or src.name
+    try:
+        c = content_mod.read_content(src)
+    except Exception as exc:  # noqa: BLE001 - read_content 说好不抛；真抛了只说人话
+        log.exception("报价读 Word 失败：%s", src)
+        return [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
+    if not c.ok:
+        return [], [f"「{shown}」读不出来：{c.note or '没读出内容'}"]
+    items: list[QuoteItem] = []
+    problems: list[str] = []
+    seen_table = False
+    for tname, rows in c.grids:
+        head = _word_header([[str(x) for x in row] for row in rows])
+        if head is None:
+            continue
+        seen_table = True
+        r0, cols = head
+
+        def cell(row, key):
+            i = cols.get(key)
+            return str(row[i]).strip() if i is not None and i < len(row) else ""
+
+        for at, row in enumerate(rows[r0 + 1:], start=r0 + 2):
+            row = [str(x) for x in row]
+            config = cell(row, "config")
+            if not config or _WORD_TOTAL_RE.search(config) or _WORD_TOTAL_RE.search(" ".join(row[:2])):
+                continue
+            n = len(items) + 1
+            size_text = cell(row, "size").translate(_FW)
+            w = h = None
+            rest = ""
+            if size_text:
+                m = _SIZE_RE.search(size_text)
+                if m:
+                    w, h = D(m.group(1)), D(m.group(2))
+                    rest = (size_text[:m.start()] + " " + size_text[m.end():]).strip()   # 「R≥4000」这类留进备注
+                else:
+                    rest = size_text
+            else:
+                w, h = _f(cell(row, "width_mm")), _f(cell(row, "height_mm"))
+            qty = _int(cell(row, "qty")) if cell(row, "qty") else None
+            qty = qty if qty and qty > 0 else None
+            area = _f(cell(row, "area"))
+            status = {"config": FROM_TEXT}
+            if w is not None and h is not None:
+                status["width"] = status["height"] = FROM_TEXT
+            if qty is not None:
+                status["qty"] = FROM_TEXT
+            no = cell(row, "no")
+            item = QuoteItem(
+                key=f"W{n}", glass_no=no if no and _CODE_RE.match(no) else "", config=config,
+                width_mm=w, height_mm=h, qty=qty,
+                total_area_m2=area if (qty is None and area is not None and area > 0) else None,
+                remark=" ".join(x for x in (rest, cell(row, "remark")) if x),
+                source=Source("word", f"{shown}#{n}", f"「{shown}」{tname} 第 {at} 行"), status=status)
+            if item.total_area_m2 is not None:
+                item.status["area"] = FROM_TEXT
+            fill_processes(item, f"{size_text} {cell(row, 'remark')} {config}")
+            missing = [word for word, ok in (("尺寸", w is not None and h is not None),
+                                             ("片数或面积", item.qty is not None or item.total_area_m2 is not None)) if not ok]
+            if missing:
+                problems.append(f"「{shown}」第 {n} 条没读出{'、'.join(missing)}")
+            items.append(item)
+    if not seen_table:
+        problems.insert(0, f"「{shown}」里没认出带产品名称和尺寸的表。")
+    elif not items:
+        problems.insert(0, f"「{shown}」的表里没读出一条玻璃。")
     return items, problems
 
 
 # ---------------------------------------------------------------- 几份来源并成一份（2026-10-22）
 
 #: 认不得时那一句（只说原因，铁律 12）
-UNSUPPORTED = "报不了价：只认图纸（DWG / DXF）、Excel 料单和规格文字"
+UNSUPPORTED = "报不了价：只认图纸（DWG / DXF）、Excel 料单、Word 表格和规格文字"
 
 
 def _read_text_file(p: Path) -> str:
@@ -733,8 +913,9 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
                        counts: dict | None = None) -> tuple[list[QuoteItem], list[str]]:
     """「要报价的文件」框里那几份 + 「规格」那几行 → (条目, 要人看的那几句)。零模型、不抛。
 
-    - 每份按**内容**判是什么（`sniff`）：图纸走 `items_from_drawing`，Excel 走 `items_from_sheet`，文本文件当规格读；
-      别的（PDF、图片、Word）不读，说一句 `UNSUPPORTED`（要模型认字的不在这里，铁律 1）。
+    - 每份按**内容**判是什么（`sniff`）：图纸走 `items_from_drawing`，Excel 走 `items_from_sheet`，Word 走 `items_from_word`
+      （2026-12-02，表格按表头读），文本文件当规格读；别的（PDF、图片、PowerPoint）不读，说一句 `UNSUPPORTED`
+      （要模型认字的不在这里，铁律 1）。
     - 键：规格那几行是 `P<行号>`；每份文件的键前面接一个按文件名算的前缀，几份之间不撞。
     - 两份 Excel 逐行一样（同一批货的两种写法，带价版与分单版）只算一份，说一句。
     - **图纸和料单 / 规格写着同一个编号的并成一行**（`dwg.features.norm_no` 归一后相等）：宽高数量配置取料单 / 规格，
@@ -778,8 +959,8 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         p = Path(str(raw))
         shown = str(names.get(str(raw)) or p.name)
         got = sniff(p)
-        kind = "drawing" if got.kind == "drawing" else ("sheet" if got.kind == "sheet" else
-                                                         ("text" if got.kind == "text" else ""))
+        kind = {"drawing": "drawing", "sheet": "sheet", "text": "text",
+                "docx": "word", "doc": "word"}.get(got.kind, "")   # Word 表格 2026-12-02 起收
         if not kind:
             problems.append(f"「{shown}」{UNSUPPORTED}。")
             continue
@@ -799,6 +980,8 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
                 problems.append(f"「{shown}」与「{twin}」逐行一样，只算一份。")
                 continue
             seen_sheets.append((sig, shown))
+        elif kind == "word":
+            got_items, said = items_from_word(p, name=shown)
         else:
             got_items, said = items_from_drawing(p)
         for it in got_items:
@@ -841,6 +1024,12 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
                 if getattr(it, attr) is None and getattr(d, attr) is not None:
                     setattr(it, attr, getattr(d, attr))
                     status[attr] = FROM_DRAWING
+            # 图上量的孔径、形状、弯弧半径（2026-12-02）：料单没写才取图纸的
+            for attr in ("hole_dias", "shape", "bend_radius"):
+                if getattr(it, attr) in (None, "", []) and getattr(d, attr) not in (None, "", []):
+                    setattr(it, attr, getattr(d, attr))
+                    status[attr] = FROM_DRAWING
+            it.processes = list(dict.fromkeys(list(it.processes or []) + list(d.processes or [])))
             extra = [b for b in str(d.remark or "").split("；") if b and b not in str(it.remark or "")]
             if extra:
                 it.remark = "；".join([b for b in [str(it.remark or "").strip()] if b] + extra)

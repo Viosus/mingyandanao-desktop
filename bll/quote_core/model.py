@@ -152,33 +152,59 @@ class QuoteItem:
     source: Source | None = None           # 这一行从哪来
     status: dict = field(default_factory=dict)   # 字段 → 原件 / 图纸 / 程序推 / 人填
     material_line_id: int | None = None
+    # ---- 逐片加工费要的几样（2026-12-02，2025 价格表第 22–31 页；`fees.py`）。没写就是空，不填 0 ----
+    #: 原件里说了要做的加工（「打孔」「开夹」「倒圆角」「八字边」「角度切边」「飞边涂黑」「粘副框」「覆膜」）：
+    #: 说了却没给数（几延米、多大孔）时这一项算不出、写清缺什么——不说就当没有
+    processes: list = field(default_factory=list)
+    hole_dias: list = field(default_factory=list)   # 每个孔多大（mm）；只写了一种孔径时一项
+    hole_polished: bool = False            # 打孔含内抛光
+    clamp_kind: str = ""                   # 常规 / 双孔 / 合页（地锁算常规）
+    corners: int | None = None             # 每片倒圆角几个
+    corner_r: Decimal | None = None        # 倒圆角半径（mm）
+    corner_polished: bool = False          # 倒圆角要抛光
+    edge_kind: str = ""                    # 八字边 / 角度切边
+    edge_m: Decimal | None = None          # 每片异形边磨几延米
+    fly_cm: Decimal | None = None          # 飞边涂黑宽几公分
+    fly_m: Decimal | None = None           # 每片飞边涂黑几延米
+    fly_removed: str = ""                  # 除膜 / 不除膜
+    frame_m: Decimal | None = None         # 每片粘副框几延米
+    film_sides: int | None = None          # 覆膜 1 单面 / 2 双面
+    shape: str = ""                        # 形状（圆形 / 平行四边形 / 直梯 / 三角形 / 异形…），计费尺寸加量用
+    bend_radius: Decimal | None = None     # 弯钢半径（mm），调弧费按不同半径的个数收
+    total_area_m2: Decimal | None = None   # 原件只给了这一行的总面积、没给片数（Word 询价单常见）
 
     def label(self, index: int) -> str:
         return self.glass_no or f"第 {index} 行"
 
-    _DEC_FIELDS = ("width_mm", "height_mm", "piece_area_m2", "perimeter_m")
+    _DEC_FIELDS = ("width_mm", "height_mm", "piece_area_m2", "perimeter_m", "corner_r", "edge_m", "fly_cm", "fly_m",
+                   "frame_m", "bend_radius", "total_area_m2")
+    _INT_FIELDS = ("qty", "holes", "notches", "clamps", "material_line_id", "corners", "film_sides")
+    _STR_FIELDS = ("glass_no", "config", "remark", "clamp_kind", "edge_kind", "fly_removed", "shape")
 
     def to_dict(self) -> dict:
         d = asdict(self)
         for f in self._DEC_FIELDS:
             d[f] = None if d[f] is None else str(d[f])
+        d["hole_dias"] = [str(x) for x in self.hole_dias]
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "QuoteItem":
-        out = {k: d.get(k) for k in ("key", "glass_no", "config", "qty", "holes", "notches", "clamps", "remark",
-                                     "material_line_id")}
-        out["key"] = str(out.get("key") or "")
-        for k in ("glass_no", "config", "remark"):
-            out[k] = str(out.get(k) or "")
-        for k in ("qty", "holes", "notches", "clamps", "material_line_id"):
-            v = out.get(k)
+        out: dict = {"key": str(d.get("key") or "")}
+        for k in cls._STR_FIELDS:
+            out[k] = str(d.get(k) or "")
+        for k in cls._INT_FIELDS:
+            v = d.get(k)
             try:
                 out[k] = None if v is None or v == "" else int(v)
             except (TypeError, ValueError):
                 out[k] = None
         for f in cls._DEC_FIELDS:
             out[f] = D(d.get(f))
+        out["processes"] = [str(x) for x in d.get("processes") or [] if str(x).strip()]
+        out["hole_dias"] = [v for v in (D(x) for x in d.get("hole_dias") or []) if v is not None]
+        out["hole_polished"] = bool(d.get("hole_polished"))
+        out["corner_polished"] = bool(d.get("corner_polished"))
         src = d.get("source")
         out["source"] = Source(**src) if isinstance(src, dict) else None
         out["status"] = dict(d.get("status") or {})

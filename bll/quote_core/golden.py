@@ -25,11 +25,7 @@ CASES_FILE = Path(__file__).with_name("golden_cases.json")
 
 
 def _item(d: dict) -> QuoteItem:
-    out = dict(d)
-    for k in ("width_mm", "height_mm", "piece_area_m2", "perimeter_m"):
-        if out.get(k) is not None:
-            out[k] = D(out[k])
-    return QuoteItem(**out)
+    return QuoteItem.from_dict(d)
 
 
 def _params(d: dict | None) -> QuoteParams:
