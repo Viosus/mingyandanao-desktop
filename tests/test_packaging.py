@@ -359,7 +359,9 @@ def test_the_shipped_file_list_is_not_silently_short() -> None:
 _ONE_FACTORY_WORDS = ("锦绣", "jxqc", "冠鲁", "金昌达", "沐鑫", "格拉斯", "米兰之窗", "保建", "海兴",
                       "江河", "沧州", "青县", "武清",
                       # 2026-11-27 正式版清查：formats.example.yaml 的注释里查到的（比对组的客户、聊天发言人）
-                      "miumiu", "代丽", "肖文", "新华强")
+                      "miumiu", "代丽", "肖文", "新华强",
+                      # 2026-12-02 手画图转绘：第一家的绘图标准只属于那一家，不进随包文件
+                      "中融")
 #: 手机号，与「四位一组」写法的银行账号
 _PRIVATE_NUMBER_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)|\d{4} \d{4} \d{4}")
 

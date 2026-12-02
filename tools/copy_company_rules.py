@@ -72,6 +72,10 @@ def plan(src_rules: list[dict], dst) -> tuple[list[dict], list[str], list[str]]:
     copy, same, held = [], [], []
     item_ids = {r["id"] for r in src_rules if _is_item(r)}
     for r in src_rules:
+        if str(r.get("type_code") or "") == "drawing_standard":
+            # 绘图标准只属于那一家（2026-12-02 用户拍板），不抄给别家
+            held.append(f"「{r['title']}」是那一家自己的绘图标准，不抄")
+            continue
         row = dst.execute("SELECT id, live_version_id FROM rules WHERE owner = '' AND slug = ?", (r["slug"],)).fetchone()
         if row is not None:
             live = None

@@ -292,7 +292,7 @@ def test_settings_groups_follow_their_keys(win, as_user):
     as_user(NO_ROLE)
     win.refresh_identity()
     assert {k for k, b in page._nav_buttons.items() if not b.isHidden()} == {       # noqa: SLF001
-        "appearance", "account", "model", "cad", "advanced", "prices", "about"}
+        "appearance", "account", "model", "cad", "advanced", "prices", "drawing_standard", "about"}
 
 
 # ---------------------------------------------------------------- 明言AI 页

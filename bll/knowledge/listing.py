@@ -46,6 +46,10 @@ def feature_choices(rules: bool) -> list[tuple[str, str]]:
         from bll.dwg import conventions
 
         out.append((conventions.FILTER_KEY, conventions.CATEGORY_ZH))
+        # 「绘图标准」（2026-12-02，`bll/dwg/draw/company`）：这家画图的标准，一家一条，同样单列
+        from bll.dwg.draw import company
+
+        out.append((company.FILTER_KEY, company.CATEGORY_ZH))
     return out
 
 
@@ -92,8 +96,13 @@ def feature_hit(page, feature: str) -> bool:
     if feature == conventions.FILTER_KEY:
         # 「读图纸」（2026-11-28）：只列这家图纸的读法；选别的功能时不列它们
         return conventions.is_convention_rule(page)
+    from bll.dwg.draw import company
+
+    if feature == company.FILTER_KEY:
+        # 「绘图标准」（2026-12-02）：只列这家的绘图标准；选别的功能时不列它
+        return company.is_standard_rule(page)
     return (not is_inbox_page(page) and not naming.is_naming_rule(page) and not conventions.is_convention_rule(page)
-            and page.feature in (feature, "any"))
+            and not company.is_standard_rule(page) and page.feature in (feature, "any"))
 
 
 def keyword_hit(page, keyword: str, tags=()) -> bool:
@@ -164,8 +173,11 @@ def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = 
     # 起名的规则「适用」那一格写「文件起名」（2026-11-14，单开一类；存的是转格式）；图纸的读法写「读图纸」（2026-11-28）
     from bll.dwg import conventions
 
+    from bll.dwg.draw import company
+
     feature_zh = (naming.CATEGORY_ZH if naming.is_naming_rule(page)
                   else conventions.CATEGORY_ZH if conventions.is_convention_rule(page)
+                  else company.CATEGORY_ZH if company.is_standard_rule(page)
                   else FEATURE_ZH.get(page.feature, page.feature))
     values = [page.db_id if page.db_id is not None else "",
               feature_zh, layout_zh(page.layout),

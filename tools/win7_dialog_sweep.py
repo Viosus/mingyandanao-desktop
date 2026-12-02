@@ -1232,6 +1232,36 @@ def main() -> int:
     if settings is not None and hasattr(settings, "_password_dialog"):
         # 设置页「修改密码…」那一扇（2026-11-26，QDialog：原密码 / 新密码 / 再输一次）。只 exec 不点「改密码」——关掉 = 一次请求都不发
         cases.append(("设置页 修改密码", lambda: settings._password_dialog().exec()))      # noqa: SLF001
+    def _redraw_dialog():
+        # 手画图转绘的确认窗（2026-12-02，QDialog：参数表 + 实时预览）。从空白起步那一种、中性基线当标准；关掉 = 不出图
+        from bll.dwg import redraw_review
+        from bll.dwg.draw import standard
+        from ui.widgets.redraw_dialog import RedrawDialog
+
+        dlg = RedrawDialog(redraw_review.blank(), standard.merged(None), window)
+        try:
+            return dlg.exec()
+        finally:
+            dlg.deleteLater()
+
+    cases.append(("整理页 手画图转绘（确认窗）", _redraw_dialog))
+
+    def _standard_history():
+        # 设置页「绘图标准」的「历史」那一扇（2026-12-02，QDialog）：现造两版；关掉 = 不回滚
+        from activity.drawing_standard_panel import StandardHistoryDialog
+        from bll.dwg.draw import standard_form as form
+        from bll.rules.model import Version
+
+        versions = [Version(title="t", body="b", id=k, rule_id=1, no=k, decision=d, params={"name": "示例"},
+                            created_by="示例", created_at=f"2026-12-0{k} 09:00:00")
+                    for k, d in ((1, "superseded"), (2, "confirmed"))]
+        dlg = StandardHistoryDialog(form.history_rows(versions, 2, review=True), window)
+        try:
+            return dlg.exec()
+        finally:
+            dlg.deleteLater()
+
+    cases.append(("设置页 绘图标准的历史", _standard_history))
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

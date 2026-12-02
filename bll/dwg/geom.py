@@ -145,12 +145,16 @@ def dropped_tch(doc) -> int:
         return 0
 
 
-def new_doc(version: str):
-    """按版本号新建一份 DXF 文档（ezdxf，`setup=True`）。
+def new_doc(version: str, *, setup: bool = True):
+    """按版本号新建一份 DXF 文档（ezdxf，缺省 `setup=True`）。
 
     config/dwg.yaml 的 dxf_version 用的是 ODA 的写法（ACAD2018，给 CAD 通道转 DWG 用），
     ezdxf.new 只认 R2018 / AC1032——直接传会 DXFVersionError（2026-09-08 测试踩到）。
     这里把 ACADxxxx 换成 Rxxxx；ezdxf 仍不认就回落 R2010（raster_underlay 已验证能开）。
+
+    `setup=False`（2026-12-02，手画图转绘）：不带 ezdxf 自带的那一套线型、文字样式、标注样式——
+    照公司的绘图标准画图时这些都自己建；自带的 `EZDXF` 标注样式是按米设的（`dimlfac=100`），混进来标出来的数放大一百倍。
+    **不论哪一种，新文档的 `$INSUNITS` 都是 6（米）**，毫米图要调用方自己写成 4。
     """
     import ezdxf
     from ezdxf.lldxf.const import DXFVersionError
@@ -159,9 +163,9 @@ def new_doc(version: str):
     if v.startswith("ACAD"):
         v = "R" + v[4:]
     try:
-        return ezdxf.new(v, setup=True)
+        return ezdxf.new(v, setup=setup)
     except (DXFVersionError, ValueError):
-        return ezdxf.new("R2010", setup=True)
+        return ezdxf.new("R2010", setup=setup)
 
 
 def flip(entity) -> bool:

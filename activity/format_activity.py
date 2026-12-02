@@ -294,6 +294,7 @@ _OPTION_LABEL = _planner.OPTION_LABEL
 
 #: 「转 DXF」下面那几种做法 → 各自的出口方法名
 _DXF_HANDLERS = {
+    "redraw": "_export_redraw",
     "numbering": "_export_dxf",
     "underlay": "_export_underlay",
     "sketch": "_export_sketch",
@@ -562,6 +563,30 @@ class _DocPlanWorker(QThread):
                                             should_stop=lambda: self._stop, sheets=self._sheets,
                                             order_file_ids=self._order_file_ids, **self._kwargs)
         self.done.emit(plan, why)
+
+
+class _RedrawPlanWorker(QThread):
+    """手画图转绘的前一半（2026-12-02，`bll/formats/redraw.plan_redraw`）：取这家公司的绘图标准、让视觉模型把草图
+    读成参数（框空着就是一张空表）。**不落文件**——确认窗只能在 GUI 线程上弹，人确认了主线程才出图。"""
+
+    done = Signal(object, str)      # (RedrawPlan, 没做成时的那一句)
+    progress = Signal(str)
+
+    def __init__(self, src: str, name: str, parent=None) -> None:
+        super().__init__(parent)
+        self._src = src
+        self._name = name
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
+        from bll.formats.redraw import plan_redraw
+
+        plan = plan_redraw(self._src or None, name=self._name, should_stop=lambda: self._stop,
+                           progress=self.progress.emit)
+        self.done.emit(plan, "" if plan.ok else plan.note)
 
 
 class _SheetIndexWorker(QThread):
@@ -1833,7 +1858,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
             scale_busy=self._scale_worker is not None, layouts=self._layouts,
             final_sheet=lambda: self._final_sheet_plan() is not None,
             can_convert_pdf=self._can_convert_pdf,
-            custom_kind=getattr(self, "_custom_kind", ""))
+            custom_kind=getattr(self, "_custom_kind", ""),
+            draw_standard=self._has_draw_standard())
+
+    @staticmethod
+    def _has_draw_standard() -> bool:
+        """这家公司配没配绘图标准（「手画图转绘」亮不亮）。只读本机的规则快照，不连库。"""
+        try:
+            from bll.dwg.draw import company
+
+            return company.ready()
+        except Exception:  # noqa: BLE001 - 判不出就当没配（那一条灰着）
+            return False
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -4115,6 +4151,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _start_plan(self, job) -> None:
         """一条填单据的任务轮到了：起一条 `_DocPlanWorker`（只读任务里存的东西）。"""
         p = job.params
+        if p.get("redraw"):
+            # 手画图转绘（2026-12-02）：同一条「读 → 等人确认 → 落文件」的路，读的那一半换成读草图
+            src = (p.get("src") or [""])[0]
+            self._hint.setText("正在读图上的尺寸" if src else "")
+            worker = _RedrawPlanWorker(src, str(p.get("name") or ""), self)
+            self._export_worker = worker
+            job.worker = worker
+            self._sync_busy()
+            worker.progress.connect(lambda text, j=job: self._on_job_progress(j, text))
+            worker.done.connect(lambda plan, why, j=job: self._on_job_planned(j, plan, why))
+            worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+            worker.start()
+            return
         self._hint.setText("正在读文件内容……")
         worker = _DocPlanWorker(p["src"], self, sheets=dict(p.get("sheets") or {}),
                                 layout_key=p["layout_key"], template=p.get("template"),
@@ -4148,6 +4197,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             self._show_handoff_note()
             return [], said
+        if getattr(plan, "kind", "") == "redraw":
+            # 手画图转绘出的是 DXF：照转 DXF 那几条的收尾摆进右栏（出口自己按 export 登记过档案）
+            self._on_dxf_done(path, said, label)
+            return [path], said
         # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
         said = self._notes_unused_said(path, said, notes_unused)
         self._on_export_done(path, said, label)
@@ -4179,6 +4232,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         没出成时那句话就是原因（没填出来 / 人点了先不出 / 写的时候出错）。"""
         if plan is None or not getattr(plan, "ok", False):
             return "", why or getattr(plan, "note", "") or "没填出这份单据。", False
+        if getattr(plan, "kind", "") == "redraw":
+            return self._render_redraw(plan)
         # 不弹窗时（关了缺漏确认、离屏）也按「我的记忆」补空格（2026-10-06，同对话那条）；弹了窗就以人在窗里的为准
         filled: dict = dict(getattr(plan, "remembered", {}) or {})
         remember: dict = {}
@@ -4472,8 +4527,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ask_missing = bool(asks) and self._confirm_missing()
         # 外协单（2026-11-23）：落文件之前恒要人在确认窗里定（离屏不弹窗时照工艺审核的缺省出）——同缺格子的那一条：
         # 人就在这一页上当场弹，否则停在队里等人点
+        # 手画图转绘（2026-12-02）同理：出图之前恒要人在确认窗里对着原图核
         to_confirm = self._exec_dialogs and any(
-            x is not None and getattr(x, "ok", False) and getattr(x, "kind", "") == "outsource" for x in plans)
+            x is not None and getattr(x, "ok", False) and getattr(x, "kind", "") in ("outsource", "redraw")
+            for x in plans)
         if ask_missing or to_confirm:
             from bll.inbox.outsource_doc import WAITING_TEXT
 
@@ -4799,6 +4856,50 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _export_sketch(self) -> None:
         """手画图自动描线成 DXF 参考稿（与 _export_underlay 同口径：不抛，结果写提示条）。"""
         self._run_dxf(_dxf_sketch, "DXF（自动描线）")
+
+    def _export_redraw(self) -> None:
+        """手画图转绘（2026-12-02）：照这家公司的绘图标准重画一张 DXF。框里有图就先读成参数，框空着就从一张空表填起；
+        两种都要人在确认窗里定了才出图（`_render_redraw`）。排进队走「读 → 等人确认 → 落文件」那条路。"""
+        if getattr(self, "_closing", False):
+            return
+        src = self._source_path
+        if src:
+            src = self._copy_of(self._paged, src) or src      # 选了页的扫描件 PDF 只读那一页
+        job = self._new_job("plan", "DXF（手画图转绘）", params={
+            "redraw": True, "src": [src] if src else [], "name": self._source_name or "",
+            "unused": bool(self._own_notes())})
+        self._submit(job)
+
+    def _render_redraw(self, plan) -> tuple[str, str, bool]:
+        """弹确认窗（左原图、中参数、右预览），人点了「出图」才画。回 (产物路径, 一句话, 出没出成)。
+        离屏（`_exec_dialogs=False`）不弹窗：参数没有待核的、画得出就直接出，否则那一句就是原因。"""
+        from bll.dwg import redraw_review
+        from bll.formats import redraw
+
+        spec = plan.spec
+        if self._exec_dialogs:
+            from ui.widgets.redraw_dialog import RedrawDialog
+
+            dlg = RedrawDialog(spec, plan.std, self.dialog_parent(), image=plan.image, note=plan.note)
+            try:
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    return "", redraw.CANCELLED_SAID, False
+                spec = dlg.spec()
+            finally:
+                dlg.deleteLater()
+        else:
+            status = redraw_review.status(spec, plan.std)
+            if not status.can_draw:
+                return "", " ".join(s for s in (plan.note, status.said) if s), False
+        conn, no_db = self._db_or_why()
+        try:
+            path, said = redraw.render_redraw(plan, spec, conn=conn)
+        finally:
+            if conn is not None:
+                conn.close()
+        if path and no_db:
+            said += f"（这份产物没登记进档案：{no_db}）"
+        return path, said, bool(path)
 
     # ------------------------------------------------------------ 杂项
 

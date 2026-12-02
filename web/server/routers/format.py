@@ -661,6 +661,10 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
     elif r.kind == "dxf":
         how = r.args[0]
         src = paged.get(primary.src) or primary.path if primary else ""
+        if how == planner.REDRAW:
+            # 手画图转绘（2026-12-02）这一期只在电脑版：对着原图逐格确认的那扇窗网页版还没有。网页版的框不报
+            # 这家公司有没有绘图标准（那一条恒灰着），这一支只兜硬交过来的请求——别让它掉进下面按比例那一支
+            return _plain({"said": "网页版还没有「手画图转绘」，要在电脑版上做。", "state": st}, swaps)
         if how == "numbering":
             got = need_review()
             if got:

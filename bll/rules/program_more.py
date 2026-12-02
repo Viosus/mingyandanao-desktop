@@ -31,6 +31,12 @@
   一条字怎么写着一片）。参数、校验、正文、执行都在 `bll/dwg/conventions.py`，这里只转过去；交规则的是读图那一路
   （`bll/dwg/convention_learn`），不在对话的规则助手的类型目录里（`assistant.catalog` 不摆它）。「AI 规矩」页签里单列一类「读图纸」。
   1.22.0 及以前的程序不认这一种：页签上写「认不出这一种程序规则」，读图照旧。
+
+2026-12-02 加的第五种（手画图转绘 CAD，用户：「以后会有公司需要以其他标准绘制，所以要留一个口子给公司管理」）：
+
+- `drawing_standard`「绘图标准」：一家公司画玻璃加工图的那一份标准（线、字、标注、固定说明、五金预设…），一家一条，
+  参数就是整份标准。校验、正文、读取、交一版都在 `bll/dwg/draw/company.py`，这里只转过去；看与改在设置页「绘图标准」，
+  不在对话规则助手的类型目录里。「AI 规矩」页签里单列一类「绘图标准」。1.24.0 及以前的程序不认这一种。
 """
 
 from __future__ import annotations
@@ -38,7 +44,8 @@ from __future__ import annotations
 import re
 
 TYPES = {"config_word": "产品名称的本厂写法", "req_numbering": "加工要求编不编号",
-         "size_order": "没标宽高的尺寸照书写先后", "drawing_convention": "图纸的读法"}
+         "size_order": "没标宽高的尺寸照书写先后", "drawing_convention": "图纸的读法",
+         "drawing_standard": "绘图标准"}
 
 WHERES = {"after_thickness": "厚度后面", "anywhere": "哪里都算"}
 NUMBERINGS = {"none": "不编号", "number": "按「1、2、3」编号"}
@@ -79,6 +86,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         from bll.dwg import conventions
 
         return conventions.validate_params(p)
+    if type_code == "drawing_standard":
+        from bll.dwg.draw import company
+
+        return company.validate_params(p)
     return [f"认不出这一种程序规则（{type_code}）"]
 
 
@@ -108,6 +119,10 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
         from bll.dwg import conventions
 
         return conventions.render(p)
+    if type_code == "drawing_standard":
+        from bll.dwg.draw import company
+
+        return company.render(p)
     return ("", "")
 
 
@@ -124,6 +139,10 @@ def summary(type_code: str, params: dict) -> str:
         from bll.dwg import conventions
 
         return conventions.summary(p)
+    if type_code == "drawing_standard":
+        from bll.dwg.draw import company
+
+        return company.summary(p)
     return ""
 
 

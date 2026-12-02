@@ -149,10 +149,12 @@ def guardrails() -> list[Guard]:
 
 def ai_batch(pages) -> list[Page]:
     """交给模型的那一批里不放收件规则（程序另查），也不放「读图纸」那一类（这家图纸的读法，说的是程序怎么读图，
-    和转单据的写法、护栏都不沾边，2026-11-28）。"""
+    和转单据的写法、护栏都不沾边，2026-11-28），也不放「绘图标准」（这家画图的标准，2026-12-02，同理）。"""
     from bll.dwg.conventions import is_convention_rule
+    from bll.dwg.draw.company import is_standard_rule
 
-    return [p for p in (pages or []) if not is_inbox_rule(p) and not is_convention_rule(p)]
+    return [p for p in (pages or [])
+            if not is_inbox_rule(p) and not is_convention_rule(p) and not is_standard_rule(p)]
 
 
 def _scope(p: Page) -> str:

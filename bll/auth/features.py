@@ -133,6 +133,8 @@ PAGES: tuple[Page, ...] = (
         ("settings.cad", "CAD 通道"),
         ("settings.advanced", "存储位置"),
         ("settings.prices", "价目表"),
+        # 2026-12-02 手画图转绘 CAD：这家公司的绘图标准（门：设置页那一组，`settings_activity._FEATURE_SECTIONS`）
+        ("settings.drawing_standard", "绘图标准"),
     )),
     Page("erp", "ERP"),
 )

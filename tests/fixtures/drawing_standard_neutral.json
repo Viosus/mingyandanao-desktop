@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "name": "测试用标准",
+  "lines": {
+    "glass": {
+      "layer": "G-GLASS",
+      "color": 7,
+      "lw": 50
+    },
+    "waterjet": {
+      "layer": "G-CUT",
+      "color": 3,
+      "lw": 50
+    },
+    "dim": {
+      "layer": "G-DIM",
+      "color": 4,
+      "lw": 18
+    },
+    "text": {
+      "layer": "G-TEXT",
+      "color": 7,
+      "lw": 18
+    },
+    "hatch": {
+      "layer": "G-HATCH",
+      "color": 8,
+      "lw": 18
+    },
+    "detail": {
+      "layer": "G-DETAIL",
+      "color": 7,
+      "lw": 18
+    },
+    "section": {
+      "layer": "G-SECTION",
+      "color": 7,
+      "lw": 18
+    }
+  },
+  "hidden": {
+    "dash": 36.0,
+    "gap": 18.0
+  },
+  "text": {
+    "font": "simhei.ttf",
+    "note_h": 140.0,
+    "label_h": 110.0,
+    "mark_h": 90.0,
+    "spec_h": 120.0
+  },
+  "dim": {
+    "tick": 24.0,
+    "ext_offset": 20.0,
+    "ext_beyond": 25.0,
+    "text_gap": 15.0,
+    "text_color": 2,
+    "h_overall": 140.0,
+    "h_detail": 110.0,
+    "h_min": 70.0,
+    "first_offset": 200.0,
+    "row_gap": 210.0,
+    "overall_min_offset": 420.0,
+    "hole_spacing": "outside",
+    "overall_w": "bottom",
+    "overall_h": "left",
+    "diagonals": true
+  },
+  "leader": {
+    "out": 50.0,
+    "landing": 40.0,
+    "dia_prefix": "D",
+    "radius_prefix": "R"
+  },
+  "arc": {
+    "offset": 160.0
+  },
+  "notes": {
+    "orientation": [
+      "正面朝外",
+      [
+        "正面朝里，",
+        "（背面有釉）"
+      ]
+    ],
+    "below": 260.0,
+    "label_a": "甲片",
+    "label_b": "乙片",
+    "mark_text": "记",
+    "mark_corner": "BR",
+    "waterjet": "水刀线",
+    "finished": "成品",
+    "detail": "大样",
+    "inner": "里",
+    "outer": "外",
+    "frit": [
+      "阴影处上釉"
+    ],
+    "align_edge": "对齐边",
+    "blacken": "涂黑",
+    "arc_len": "弧",
+    "section_title": "剖面",
+    "square_legs": "两边成直角"
+  },
+  "layout": {
+    "pair_gap": 0.7,
+    "view_gap": 500.0,
+    "detail_side": "left"
+  },
+  "opening": {
+    "rect": "finished",
+    "polygon": "waterjet"
+  },
+  "hatch": {
+    "frit_angle": 45.0,
+    "frit_step": 40.0,
+    "slot_angle": 45.0,
+    "slot_step": 8.0
+  },
+  "hardware": {
+    "样例夹": {
+      "family": "door_clamp",
+      "params": {
+        "depth": 30,
+        "flat": 50,
+        "radius": 70,
+        "hole_dia": 18,
+        "hole_side": 120,
+        "hole_edge": 30
+      }
+    },
+    "样例锁": {
+      "family": "floor_lock",
+      "params": {
+        "w": 120,
+        "h": 40,
+        "inner_r": 8
+      }
+    },
+    "样例蝶": {
+      "family": "butterfly",
+      "params": {
+        "opening": 60,
+        "depth": 35,
+        "pitch": 54,
+        "lobe_r": 7,
+        "fillet_r": 3
+      }
+    },
+    "样例槽": {
+      "family": "slot",
+      "params": {
+        "w": 120,
+        "depth": 25
+      }
+    }
+  }
+}

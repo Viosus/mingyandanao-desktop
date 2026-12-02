@@ -857,11 +857,13 @@ def _drop_wipeouts(doc) -> int:
     return n
 
 
-def _record(doc, space, should_stop=None):
+def _record(doc, space, should_stop=None, *, color: bool = False):
     """把一片空间录一遍（文字转轮廓、黑白）。返回 (player, 配置)。
 
     `should_stop`：录制是最慢的一步（122MB 编号图的布局上 12 个视口要录 6 分多钟，视口是绘图前端
     在里面一个个画的，外面插不进去），所以在**记录器**里每收几百个图元看一眼，按了就抛 `_Stopped`。
+    `color`（2026-12-02）：照实体的颜色画（白纸上的白色换成黑色）——屏幕上的预览要看得出哪条是标注、哪条是玻璃；
+    出 PDF 那几条路不给，照旧一律黑。
     """
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.config import (
@@ -872,14 +874,39 @@ def _record(doc, space, should_stop=None):
     )
     from ezdxf.addons.drawing.recorder import Recorder
 
+    # 一律黑白：图纸是拿去打印看的。`color` 时照实体的颜色——底色定成白纸之后，绘图前端自己把 7 号色画成黑的，
+    # 所以用 COLOR；用 COLOR_SWAP_BW 反倒把它换回白色、整张图只剩彩色的字（2026-12-02 实见）
     cfg = Configuration(
-        text_policy=TextPolicy.OUTLINE,      # 文字转轮廓：后端只要会画线就够（见文件头）
+        # 文字转轮廓：后端只要会画线就够（见文件头）；预览要看着像 CAD 屏幕上那样，字填实
+        text_policy=TextPolicy.FILLING if color else TextPolicy.OUTLINE,
         background_policy=BackgroundPolicy.WHITE,
-        color_policy=ColorPolicy.BLACK,      # 一律黑白：图纸是拿去打印看的
+        color_policy=ColorPolicy.COLOR if color else ColorPolicy.BLACK,
     )
     rec = _stoppable_recorder(Recorder, should_stop)
     Frontend(RenderContext(doc), rec, config=cfg).draw_layout(space, finalize=True)
     return rec.player(), cfg
+
+
+def record_doc(doc, space=None, *, color: bool = True, should_stop=None):
+    """把**内存里**的一份文档录一遍，交回绘图记录（Player）；`space` 不给就是模型空间。
+
+    2026-12-02（手画图转绘）：确认窗的实时预览、设置页「绘图标准」的示例图、开发期看图的 `tools/cad_look.py`
+    都要画一份还没落盘的文档，而 `render_pdf` 只吃文件路径。录之前照 `render_pdf` 那样先换中文字体、
+    删掉遮罩——**改的是交进来的这一份**，所以调用方交的应当是一份只为画图建的文档。
+    交回的记录由调用方回放到自己的画布上（`paint`，或界面那边照 `_Canvas` 那几个方法写的 QPainter 画布）。
+    录不出来抛原样的异常，调用方自己说人话。
+    """
+    _use_cjk_fonts(doc)
+    _drop_wipeouts(doc)
+    player, _cfg_unused = _record(doc, space if space is not None else doc.modelspace(), should_stop, color=color)
+    return player
+
+
+def paint(c, player, fit: PageFit) -> int:
+    """把一份绘图记录按给定的换算画到 reportlab 画布上，返回画了多少个图元（不设纸张大小、不翻页）。"""
+    back = _Canvas(c, fit)
+    player.replay(back)
+    return back.drawn
 
 
 #: 记录器每收这么多个图元 / 实体看一眼「停止」

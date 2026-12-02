@@ -97,13 +97,17 @@ _SECTIONS = (
 #: 价目表与加价规则（2026-10-22 从报价页搬来，`activity/price_books_panel.py`）：能调，摆在五组后面、「关于」前面
 _PRICE_SECTIONS = (("prices", "价目表"),)
 
+#: 绘图标准（2026-12-02 手画图转绘 CAD，`activity/drawing_standard_panel.py`）：这家公司画玻璃加工图的那套规矩，
+#: 存它自己的公司库（「AI 规矩」里一条程序执行的规则），在这一组里逐项改。摆在「价目表」后面、「关于」前面
+_DRAWING_SECTIONS = (("drawing_standard", "绘图标准"),)
+
 #: 只能看、不能调的那几组，摆在可调的五组后面（2026-09-24 并页：关于页并进设置）。
 #: 不并进 `_SECTIONS`：那一份说的是「设置只放能调的东西」，关于那一组只是住在这里。
 _INFO_SECTIONS = (("about", "关于"),)
 
 #: 按岗位能收走的那几组（2026-11-02，`bll/auth/features` 的 `settings.<key>`）：外观、账号、关于谁都收不走
 #: （收走了人连登录都找不到地方）。用不了的那一组左边那一项与右边那一页一起不摆（`_apply_features`）
-_FEATURE_SECTIONS = ("model", "cad", "advanced", "prices")
+_FEATURE_SECTIONS = ("model", "cad", "advanced", "prices", "drawing_standard")
 
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 
@@ -247,7 +251,8 @@ class SettingsActivity(PageActivity):
         # 2026-09-25 按用户「设置里面的收起展开功能完全没用，删掉」拿掉了。
         from ui.widgets.nav_rail import NavRail
 
-        self._nav = NavRail(list(_SECTIONS) + list(_PRICE_SECTIONS) + list(_INFO_SECTIONS), min_width=120)
+        self._nav = NavRail(list(_SECTIONS) + list(_PRICE_SECTIONS) + list(_DRAWING_SECTIONS) + list(_INFO_SECTIONS),
+                            min_width=120)
         # 新手引导的锚（2026-10-11）：进设置页那两步指着这条二级导航
         from ui.widgets.coach_mark import mark_anchor
 
@@ -258,7 +263,7 @@ class SettingsActivity(PageActivity):
 
         self._stack = QStackedWidget()
         self._pages_by_key: dict[str, QWidget] = {}
-        for key, _label in _SECTIONS + _PRICE_SECTIONS + _INFO_SECTIONS:
+        for key, _label in _SECTIONS + _PRICE_SECTIONS + _DRAWING_SECTIONS + _INFO_SECTIONS:
             page = getattr(self, f"_build_{key}")()
             self._pages_by_key[key] = page
             self._stack.addWidget(page)
@@ -280,11 +285,17 @@ class SettingsActivity(PageActivity):
 
     @staticmethod
     def _section_allowed(key: str) -> bool:
-        """这一组这个岗位用不用得了：`_FEATURE_SECTIONS` 里的按 `settings.<key>` 问，别的恒能用。"""
+        """这一组这个岗位用不用得了：`_FEATURE_SECTIONS` 里的按 `settings.<key>` 问，别的恒能用。
+        「绘图标准」存在「AI 规矩」里，看不到 AI 规则的账号（`limits.can_view_rules`）这一组也不摆。"""
         if key not in _FEATURE_SECTIONS:
             return True
         from bll.auth import features
 
+        if key == "drawing_standard":
+            from bll.auth import limits
+
+            if not limits.can_view_rules():
+                return False
         return features.allowed(f"settings.{key}")
 
     def _apply_features(self) -> None:
@@ -299,6 +310,7 @@ class SettingsActivity(PageActivity):
     def on_identity_changed(self) -> None:
         """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：岗位可能变了，那几组重新开门关门。"""
         self._apply_features()
+        self._drawing_std.on_identity_changed()      # 连的公司库换了：上一家那份绘图标准不带过来
 
     def show_section(self, key: str) -> None:
         page = self._pages_by_key.get(key)
@@ -325,6 +337,7 @@ class SettingsActivity(PageActivity):
             "cad": self._refresh_cad,
             "advanced": self._refresh_advanced,
             "prices": self._prices.refresh,
+            "drawing_standard": self._drawing_std.refresh,
             "about": self._read_about,
         }
         fn = readers.get(key)
@@ -348,14 +361,16 @@ class SettingsActivity(PageActivity):
         focus = str(params.get("focus") or "").strip()
         if not focus:
             return "已打开设置页。"
-        groups = _SECTIONS + _PRICE_SECTIONS + _INFO_SECTIONS
+        groups = _SECTIONS + _PRICE_SECTIONS + _DRAWING_SECTIONS + _INFO_SECTIONS
         if focus not in self._pages_by_key:
             names = "、".join(label for _k, label in groups)
             return f"设置页没有「{focus}」这一组，只有：{names}。"
         if not self._section_allowed(focus):
             # 岗位用不了这一组（2026-11-02）：那一组根本不摆，照实说一句、不切过去
-            from bll.auth import features
+            from bll.auth import features, limits
 
+            if focus == "drawing_standard" and not limits.can_view_rules():
+                return limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。"
             return features.hidden_said(f"settings.{focus}") + "。"
         if focus == "prices" and str(params.get("tab") or "") in ("items", "rules"):
             self._prices.show_tab(str(params["tab"]))     # 报价页 / AI 点名「价目表」「加价规则」（2026-10-22）
@@ -1931,6 +1946,21 @@ class SettingsActivity(PageActivity):
         holder.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         holder.setWidget(self._prices)
         return holder
+
+    # ------------------------------------------------------------ 绘图标准（2026-12-02 手画图转绘 CAD）
+
+    def _build_drawing_standard(self) -> QWidget:
+        """「绘图标准」一组：整块是 `DrawingStandardPanel`，结果写进本页底下那一行。建页时不读库，切到这一组才读。
+        三栏的编辑器在面板里自己套着滚动区（不把设置页的下限顶过工作区），这里不另套。"""
+        from activity.drawing_standard_panel import DrawingStandardPanel
+
+        self._drawing_std = DrawingStandardPanel(self)
+        self._drawing_std.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
+        return self._drawing_std
+
+    def unsaved_reason(self) -> str:
+        """有没保存的改动时说一句（壳层的退出确认接它，同客户页）：眼下只有绘图标准那一组攥着草稿。"""
+        return self._drawing_std.unsaved_reason()
 
     # ------------------------------------------------------------ 关于（只能看）
 

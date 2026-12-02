@@ -235,6 +235,23 @@ def can_convert_pdf(pdf_path: str | Path, *, page_no: int = 1) -> tuple[bool, st
     return pdf_classify.can_convert(pdf_path, page_no=page_no)
 
 
+def export_redraw_dxf(spec, std: dict | None, *, conn: sqlite3.Connection | None = None,
+                      out_path: str | Path | None = None, stem: str = "") -> tuple[str, str]:
+    """手画图转绘（2026-12-02）：照确认过的参数与这家公司的绘图标准画一张 DXF（`bll/dwg/draw`，画完自检）。
+
+    与另几条出口同一口径：返回 (路径, 中文说明)，不抛；没画成路径是空串、说明是原因（缺哪个数、哪里拼不成、
+    自检哪里对不上）。"""
+    from bll.dwg import draw
+    from bll.exports import export_root, fresh_path
+
+    out = Path(out_path) if out_path else fresh_path(export_root() / f"{stem or '手画图转绘_' + _stamp()}.dxf")
+    path, said = draw.write(spec, std, out)
+    if not path:
+        return "", said
+    _register(conn, path)
+    return path, " ".join(s for s in (f"已画成 DXF：{Path(path).name}。", said) if s)
+
+
 def export_sketch_dxf(image_path: str | Path, *,
                       conn: sqlite3.Connection | None = None,
                       out_path: str | Path | None = None) -> tuple[str, str]:

@@ -1007,6 +1007,98 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 `pdf_vector` 那一处 `.6g`（比例换算系数）是有意留的。另：「AI 整理图内文字」`bll/dwg/text_digest.py` 同一波整份删了——唯一的调用方是
 2026-09-06 删掉的图纸页，同一件事现在走整理页「提取文字 → qwen 整理」。
 
+## 五之四、手画图转绘：照公司的绘图标准重画一张 DXF（2026-12-02）
+
+用户：「现在需要手画图转绘CAD的功能，绘制的标准我会发给你，先按照我给你的来，以后会有公司需要以其他标准绘制，
+所以要留一个口子给公司管理。」第一家的标准是 24 份 DXF 模板（矩形 14、异形 7、弯钢 3、圆弧直加弯 1），是转换器转出来的：
+图层并成一层、标注被炸成线和字、所有线同一个线宽。**这家的模板与照它反推出来的那份标准只属于它**：不进 git、不进安装包、
+不写进随包文件与代码字符串（`docs/绘图标准-*/`、`docs/手画图组/` 在 .gitignore 里；`test_packaging` 的一家厂名单里有它的名字）。
+
+拍板（问过两轮，别再问）：就照这 24 份；**另加线宽区分**（玻璃线粗、标记线细）；矩形、异形、弯钢 / 圆弧三类一起做；
+标注是**真标注**（CAD 里能接着改）；标准存公司库 + 设置页逐项编辑；不放草图也能从空白填起；网页版先不做。
+
+**它不描像素**。2026-08-28「准确矢量化做不到、不承诺」说的是照着照片描线（`sketch_vector` 那条「自动描线（参考稿）」，照旧在）；
+这一条是把图上**写的尺寸**读成参数、人核过、再由程序按参数画——线准不准只看参数对不对，与照片清不清楚无关。
+
+### 三段
+
+| 段 | 在哪 | 干什么 |
+|---|---|---|
+| 识别 | `bll/dwg/sketch_read.py`、`config/prompt_sketch_read.md` | 视觉模型一次交回两样：图上每个数 / 每句字的**抄录表**（编号、原样的字、位置），和**只许引用抄录表编号**的结构（外形、孔、开口、圆角、五金开口、彩釉带、两片、分面示意、朝向说明）。程序只从抄录表取数（`_Table.num`）：结构里直接写了数、写了表里没有的编号，这一格就是「未提供」。读两遍（`twice.second_models(vision=True)`），不一样的格留第一遍的值、`Num.other` 记另一遍的。读不出不挡路：交回一张空表与一句原因，永不抛 |
+| 确认 | `bll/dwg/redraw_review.py`（判据，纯函数）、`ui/widgets/redraw_dialog.py`、`ui/widgets/cad_preview.py` | 左原图、中参数表（名字 / 值 / 来历 / 状态）、右预览。图上读来的数一律「待核」，人改过或勾过才清；`status(spec, std).can_draw` 为真才出图，否则「出图」点了只写原因（主色键没有灰态，不置灰）。空白起步 = `blank()`，同一扇窗、不摆原图 |
+| 绘制 | `bll/dwg/draw/` | 参数 + 标准 → ezdxf 文档 → 自检 → 落盘。同一份参数、同一份标准，画出来逐实体相同 |
+
+接线：`bll/formats/redraw.py`（`plan_redraw` 读图 / 起空表、`render_redraw` 出文件）、`planner.REDRAW`（第二个框那一条：框是图片类或空着时摆，
+没有标准时灰着；空框 + 这一条 + 有标准放行）、`exporters.export_redraw_dxf`、`format_activity._export_redraw` / `_RedrawPlanWorker` / `_render_redraw`
+（排进队走「读 → 待确认 → 落文件」那条 `plan` 的路；页不在眼前时停在队里「待确认」；离屏不弹窗：没有待核且画得出才直接出）。
+网页版 `routers/format.py` 对这一条只回一句。明言AI 的 `convert_file` 照旧不放转 DXF。
+
+### 参数契约 `schemas/sketch.py`
+
+`SketchSpec`：图型 4 种（`rect` / `polygon` / `bent` / `arc_straight`），其余全是特征的组合——`Outline`（矩形宽高 / 四边形四边加对角线 /
+逐个顶点）、`Hole`（圆 / 方 / 沉头，`dia2` 管 A / B 片大小孔）、`Cutout`、`Corner`（圆角 / 切角）、`Hardware`（预设名 + 开在哪）、`Frit`、`Pair`（A / B 片、大小片）、
+`Bend`（半径 / 弧长 / 角度 / 弦长 / 拱高任两样 + 两段直边 + 厚度）、`Lite`（分面示意的一片）、`cavity`（片与片之间是中空层）。
+每个数是 `Num(v, src, review, ref, other)`：`v=None` = 未提供；来历 `sketch / typed / standard / derived`。
+定位用 `Ref(to, v)`（离哪条边 / 哪个孔多少）——**保持人写的基准**，每条 `Ref` 原样出一条标注，不替人换算成别的基准。
+
+### 引擎里谁管什么
+
+| 模块 | 管什么 |
+|---|---|
+| `standard.py` | 一份标准长什么样：`BASELINE`（中性基线：结构、两档线宽、虚线图案、标注的通用数、行业通用的几个词）、`FIELDS`（字段目录：路径 / 名字 / 类型 / 分组，编辑器照它生成控件）、`merged`（公司那一份盖在基线上）、`problems`（坏值逐格点名）、`lacks`（画这张图还缺哪几格）、`dumps / loads / fingerprint`、取值的 `Std` |
+| `company.py` | 公司的口子：规则类型 `drawing_standard`（见 25 号四之二十一）、`active()`（只读本机快照、永不抛、按文件签名缓存）、`ready()`、`state(conn)`、`save(conn, std)` |
+| `standard_form.py`、`examples.py` | 设置页编辑器的纯函数（摆哪几格、人敲的字怎么读、改一格落不落、五金预设的增删改、导入导出、历史行）；示例图用的中性参数（尺寸跟着这份标准的预设长） |
+| `geometry.py`、`hardware.py` | 线段 / 圆弧 / 局部坐标系；门夹、地锁、蝴蝶夹、卡槽四个参数族（**尺寸只在标准的预设里，代码里一个数都没有**） |
+| `resolve.py` | 参数解成坐标：`Model` / `PaneModel`；缺的数、拼不成的形状、孔在轮廓外、开口互压进 `problems`，有一条就不画 |
+| `annotate.py` | 确定性自动标注：`plan(pane, std, …)` 排每一道链、总尺寸、孔距、孔径 / 半径引线（引线避开别的线与别的引线的字） |
+| `views.py` | 排版：主视图、A / B 片并排、切割图与成品图、片内的字、图下面的朝向说明；`draw_extras` 摆剖面与分面示意 |
+| `bent.py` | 圆弧玻璃：`solve(bend)` 任两样解出其余（多给的对不上记一句）、1:1 剖面（块）、立面上两侧的剖切记号、分面示意（块） |
+| `details.py` | 门夹、蝴蝶夹的放大图：一个预设一个圈（块），尺寸标在圈里（`dimlfac = 1 / 倍数`，CAD 里量出来还是真尺寸），圈上引线指到主视图上的每一处 |
+| `emit.py` | 写成 ezdxf 文档：图层、线型、标注样式、真 DIMENSION、引线、文字、填充 |
+| `verify.py` | 自检：写成流再读回来，玻璃层的圆 / 线段数、每条标注的测量值（组码 42 的多重集）、玻璃层外没有散着的 LINE / ARC、`read_features` 读回的孔数与外形——和确认过的参数逐项对，对不上不出文件 |
+| `picture.py` | 预览：内存文档经 `to_pdf.record_doc` / `paint` 回放成一串笔画（`Picture`），`CadPreview` 用 QPainter 画；不另写一套几何、不落临时文件 |
+| `__init__.py` | 入口 `build(spec, std)` → `to_doc(built)` → `write(spec, std, out_path)` |
+
+### 硬约定（纯内存 ezdxf 实测定下的，别退回去）
+
+1. **顶层的 LINE / ARC / CIRCLE 只画 1:1 的玻璃真形**；水切线是带虚线线型的 LWPOLYLINE；彩釉 / 卡槽是 HATCH；
+   **放大图、剖面、分面示意一律装块（INSERT）**——不然本仓自己的读图（`features`）会把放大图里的阴角数成门夹、把虚线读成闭合不上的轮廓，
+   自检第一关就过不了，员工拿这张图再放回明言大脑读也会读错。
+2. **标注是真 DIMENSION**：自建 DIMSTYLE，斜划用 `OBLIQUE`（细线；`ARCHTICK` 是粗线，与「标记线细」相反）；`render()` 不写组码 42，
+   逐条补 `actual_measurement`（统一走 `Dim.measured`：放大图里乘倍数、角度是弧度）；`dimdec=0`、**不写 `dimrnd`**，恰为 .5 的那条实体覆盖 `dimdec=1`。
+3. φ / R 引线：真 DIMENSION + 自绘几何块（穿圆心的斜线、圆外出头、落线），同径只引一个。对角线 `add_aligned_dim(distance=0)`；弧长 `add_arc_dim_cra`。
+4. 比「挤的时候最小字高」还小的字（小剖面、放大图）：斜划、界线、间隙、引线出头跟着字一起缩（`emit.small(std, h)`）。
+5. 新建文档只走 `geom.new_doc(version, setup=False)`，显式写 `$INSUNITS=4`（毫米）、`$LWDISPLAY=1`。
+6. 线宽两档（标准里可配）：玻璃线（外形、孔、开口、水切线）粗，标记线（尺寸、界线、斜划、引线、填充、放大圆、剖面）细；图层线宽 + `dimlwd / dimlwe`。
+7. 四边形不标程序算出来的外接框尺寸（`plan(overall=False)`）；圆弧玻璃立面只标总高，宽那一道是「直段 | 弧长 | 直段」（`spans`）。
+8. 不依赖 cv2。
+
+### 前置工具 `tools/cad_look.py`
+
+Claude Code 看不了 CAD，所以先有这一个：DWG / DXF → PNG（可裁剪放大、两图并排 `--compare`）+ 文字摘要（图层、实体计数、文字、标注与测量值、范围），
+输出只落 `build/cad_look/`，DWG 转换缓存也落那里、不碰数据盘。24 份模板是用它逐张看、逐条量出来的；验收也是用它把程序画的与模板并排看。
+
+### 说在明处
+
+- **识别准确度是未知数**：做的时候没有一张真草图，链路是用现画的图做通的。兜底只有三样——抄录表引用（结构里编不出数）、链闭合与引擎解一遍的校验、
+  确认窗里原图与成图并排，外加图上读来的数一律待核。真样本来了放 `docs/手画图组/`（旁边配同名 `.json` 真值），用 `tools/measure_redraw.py` 量。
+- **真模型量过一轮**（2026-12-02，`tools/measure_redraw.py`：沙箱 + 测试那把 key，约 2.8 元）：九种现画的图（照标准画成 CAD、渲成 PNG）读回来，
+  九次都读成，68 格读对 65、读错 0、漏 3，六张照读回来的参数重画与原图逐圆逐标注一样。qwen4-max 一遍 8～12 秒；第二遍 kimi-k3 常读得不一样
+  （「130」读成「1130」、把矩形读成多边形），只记在那一格的「另一遍读作」里（`Row.other` → 状态那一格）。照出来的三样：
+  ① 弧被放到了旁边那条边上——「第几条边」是模型数的，图上另写了弧长时程序照半径与弧长核、恰好另一条边对得上就挪过去
+  （`sketch_read._settle_arc_edges`，只挪序号不改数，程序唯一会改模型交回的结构的一处）；② 角上的门夹图上没写名字，被读成普通开口加孔
+  （画出来是那个形状，但不是照预设）；③ 边上的五金读成了五金开口、预设空着，要人在确认窗里挑。**这量的是干净的图，手写的字没量过。**
+- **Win7 那套也要画得出**（第一家用这个功能的厂只有 Win7 的电脑）：引擎、识别、确认窗、编辑器的 235 条测试在 Python 3.8 + ezdxf 1.1.4 + PySide2 上都过；
+  运行时算的类型别名写 `typing.Tuple`（`geometry.Pt`、`picture.Pt`），测试里不写 `dict | dict`。
+- 没做的：喇叭孔的沉头剖面示意、卡槽的放大剖面、圆弧玻璃的立体示意；五金开口自己改的尺寸（`Hardware.over`）、弯的那一面朝哪边（`Bend.convex`）、
+  另出哪几张视图（`Views`）确认窗里没有行；只出 DXF，不顺手出 DWG；一次一张图、扫描件只读一页。
+- 窄片 + 大字高时链上的字仍可能挤（已有隔一个翻一侧的处理）；真标注允许员工在 CAD 里接着挪。
+
+测试：`tests/test_draw_engine.py`（标准、几何五金、解参数、标注、写 DXF 与自检、弯钢圆弧、放大图；夹具 `tests/draw_fixtures.py` 与中性标准
+`tests/fixtures/drawing_standard_neutral.json`，数值故意不同于任何一家）、`test_sketch_read.py`、`test_redraw_review.py`、`test_redraw_offscreen.py`、
+`test_drawing_standard_rule.py`、`test_drawing_standard_form.py`、`test_drawing_standard_panel_offscreen.py`；两扇窗（确认窗、标准的历史窗）在
+`tools/win7_dialog_sweep.py` 里。
+
 ## 六、已知的另一个 bug（2026-10-04 W09 已修）
 
 原先：一份**图纸 PDF** 导进来会被 `parsers/registry.detect_format` 判成 `pdf_text` → 丢给任务单解析器
