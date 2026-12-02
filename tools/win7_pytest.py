@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在 Win7 那套环境（Python 3.8 + PySide2 + ezdxf 1.1.4）上把全套测试分组并着跑（2026-12-02 恢复 Win7 构建时加的）。
+r"""在 Win7 那套环境（Python 3.8 + PySide2 + ezdxf 1.1.4）上把全套测试分组并着跑（2026-12-02 恢复 Win7 构建时加的）。
 
 为什么要它：Win7 版与 Win10 版出自同一份源码，但 3.9 以后才有的写法——运行时求值的 `list[str]`、`dict | dict`、
 `str.removeprefix`、新版第三方库才有的接口——在开发机的 Python 3.14 上一路绿，装到 Win7 上才抛。Win7 三关
