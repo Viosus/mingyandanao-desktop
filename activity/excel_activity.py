@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QStyledItemDelegate,
@@ -66,6 +65,7 @@ from ui.styles.loader import (
 )
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.tips import item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 #: 格子数据里放缩略图的角色号（`tips.TIP_KIND_ROLE` 在 0x0100 + 0x0E12，这里离它远一点）
 _IMG_ROLE = Qt.ItemDataRole.UserRole + 41
@@ -147,7 +147,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(10)
 
-        head = QHBoxLayout()
+        # 顶上这一行放不下就折行、键靠右（2026-12-02：排成一行要 902，超过工作区下限 600）
+        head = WrapRow(spacing=10)
         title = QLabel(self.page_title)
         title.setProperty("class", "pageTitle")
         head.addWidget(title)

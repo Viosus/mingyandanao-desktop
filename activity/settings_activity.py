@@ -73,8 +73,10 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from activity.about_activity import AboutPanel
 from bll import errtext
+from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.tips import bare_placeholder
+from ui.widgets.wrap_row import WrapRow
 from ui.styles.loader import (
     mark_panel,
     set_btn_role,
@@ -110,6 +112,9 @@ _INFO_SECTIONS = (("about", "关于"),)
 _FEATURE_SECTIONS = ("model", "cad", "advanced", "prices", "drawing_standard")
 
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
+
+#: 字体下拉、缓存那一行最窄多宽（像素，随字号缩放）：窄的时候跟着缩，设置页才塞得进工作区下限 600（2026-12-02）
+_COMBO_MIN_PX = 120
 
 #: 外观下拉换了之后等多久才真应用（W12）：连着按方向键 / 连点几下只应用最后那一下。
 #: 应用一次 = 整个应用重抛光一遍（开发机 1.5 秒上下、普通电脑估计 5～12 秒），每换一格来一遍就是卡死。
@@ -458,6 +463,8 @@ class SettingsActivity(PageActivity):
         for name in ("Microsoft YaHei", "微软雅黑", "PingFang SC", "SimHei", "Noto Sans CJK SC"):
             self._font_box.addItem(name, name)
         self._font_box.currentIndexChanged.connect(self._schedule_appearance)
+        # 窄的时候跟着缩、名字末尾省略（2026-12-02：这一格把「外观」那一组顶到 436，设置页最窄超过工作区下限 600）
+        self._font_box.setMinimumWidth(T.px(_COMBO_MIN_PX))
         grid.addWidget(_label("字体"), 2, 0)
         grid.addWidget(self._font_box, 2, 1)
 
@@ -1265,6 +1272,8 @@ class SettingsActivity(PageActivity):
         self._cache_state.setObjectName("cacheState")          # 缓存份数、占用、目录（数据）
         self._cache_state.setProperty("class", "infoText")
         self._cache_state.setWordWrap(True)
+        # 目录是一长串路径，自动换行也断不开，原先把「模型」那一组顶到 980（2026-12-02）：最窄给一点、靠换行往下长
+        self._cache_state.setMinimumWidth(T.px(_COMBO_MIN_PX))
         self._cache_state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cl.addWidget(self._cache_state, stretch=1)
         clear_btn = QPushButton("清理缓存")
@@ -1491,9 +1500,8 @@ class SettingsActivity(PageActivity):
         grid.addWidget(row, 1, 1)
 
         keys = QWidget()
-        kl = QHBoxLayout(keys)
-        kl.setContentsMargins(0, 0, 0, 0)
-        kl.setSpacing(6)
+        # 三颗键放不下就折行（2026-12-02：排成一行把「CAD 通道」那一组顶到 473，设置页最窄超过工作区下限 600）
+        kl = WrapRow(keys, spacing=6)
         self._cad_test_btn = QPushButton("测试转换")
         set_btn_role(self._cad_test_btn, "primary")
         self._cad_test_btn.clicked.connect(self._test_cad_channel)
@@ -1515,7 +1523,6 @@ class SettingsActivity(PageActivity):
         self._oda_file_btn.clicked.connect(self._pick_oda_installer)
         self._oda_file_btn.setVisible(supported()[0])
         kl.addWidget(self._oda_file_btn)
-        kl.addStretch(1)
         grid.addWidget(keys, 2, 1)
         self._cad_worker = None
         self._oda_worker = None

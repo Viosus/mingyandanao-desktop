@@ -43,6 +43,7 @@ from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.note_line import NoteLine
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 #: 导出记录的类型名、空着那一句、表头、那三条导出与「生成合同文书」的说法只此一处：`bll/exports_flow.py`
 #: （2026-10-26 网页版第 2 期挪过去，网页版交付页同一份），这里转引。「类型」那一格从此按文件后缀说
@@ -74,8 +75,9 @@ class DeliverActivity(PageActivity):
         # （只为指路的键删掉）整颗删了；导出落点就写在左边这一格里（数据）
         layout.addLayout(head)
 
-        # 四条导出出口（按钮只写名字，悬停说明 2026-09-28 铁律 12 删了）
-        bar = QHBoxLayout()
+        # 四条导出出口（按钮只写名字，悬停说明 2026-09-28 铁律 12 删了）；放不下就折行（2026-12-02：排成一行加上页边要 620，
+        # 超过工作区下限 600）
+        bar = WrapRow(spacing=10)
         plain = QPushButton("导出提料分单")
         set_btn_role(plain, "primary")
         plain.clicked.connect(lambda: self._export_material(with_price=False))
@@ -94,7 +96,6 @@ class DeliverActivity(PageActivity):
         set_btn_role(self._contract_btn, "ghost")
         self._contract_btn.clicked.connect(self._open_contract_form)
         bar.addWidget(self._contract_btn)
-        bar.addStretch()
         layout.addLayout(bar)
 
         cap = QLabel("导出历史")

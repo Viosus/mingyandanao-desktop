@@ -4,6 +4,10 @@
 在文件夹那一行，「客户资料 / 换合同号 / 填单据号 / 删除合同号」在文件夹的「订单概况」页签
 （2026-10-23 只用订单号：顶栏那颗叫「新建订单」，概况里是「客户资料 / 填（改）订单号 / 删除订单」，「填单据号」删了）；
 用户点名「右半边开着明言AI 时一行两三张卡片」，所以还要锁住这个宽度下网格摆 2–3 列。
+
+2026-12-02：页面套上**应用的真样式表**再量（claude-af 在 Win7 那套上查出来的）。原先不套，量的是离屏平台的缺省字体
+（Qt5 Helvetica 12pt、Qt6 Sans Serif 9pt），Qt6 上一直绿、Qt5 上红，而真样式表下两边都超宽——用例没量到真东西。
+套上之后「导出订单/合同」那颗键的样子（大一号的字、22px 内边距）也在量的里面。
 """
 
 import os
@@ -50,8 +54,11 @@ def _page(monkeypatch, tmp_path):
     _use_temp_db(monkeypatch, tmp_path)
     from activity.orders_activity import OrdersActivity
 
+    from ui.styles.loader import load_app_stylesheet
+
     page = OrdersActivity()
     page._exec_dialogs = False  # noqa: SLF001
+    page.setStyleSheet(load_app_stylesheet())
     page.resize(HALF_WIDTH, 900)
     page.show()
     page.refresh()

@@ -41,6 +41,7 @@ from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.segmented_tabs import SegmentedTabs
 from ui.widgets.step_row import NOW, PROBLEM, TODO, WorkflowSteps
 from ui.widgets.tips import item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 
 def _username() -> str:
@@ -123,8 +124,8 @@ class AuditActivity(PageActivity):
         col = QVBoxLayout(w)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(T.px(8))
-        row = QHBoxLayout()
-        row.setSpacing(T.px(6))
+        # 七颗分组键放不下就折行（2026-12-02：排成一行要 920，超过工作区下限 600）
+        row = WrapRow(spacing=T.px(6))
         self._group_btns: dict[str, QPushButton] = {}
         for key, name in [("", at.ALL)] + [(k, n) for k, n, _lv in ct.INBOX_GROUPS]:
             btn = QPushButton(at.group_label(name, 0))
@@ -132,7 +133,6 @@ class AuditActivity(PageActivity):
             btn.clicked.connect(lambda _=False, k=key: self.open_group(k))
             row.addWidget(btn)
             self._group_btns[key] = btn
-        row.addStretch(1)
         groups = QWidget()
         groups.setLayout(row)
         mark_anchor(groups, "groups")           # 新手引导的锚（config/prompt_tour.md `page:audit`）

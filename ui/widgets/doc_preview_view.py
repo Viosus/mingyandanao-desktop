@@ -29,7 +29,6 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -50,6 +49,7 @@ from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.fold_bar import FoldBar
 from ui.widgets.line_icons import token_color
 from ui.widgets.tips import item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 #: 格子上挂着的那一份 `doc_preview.Cell`
 CELL_ROLE = Qt.ItemDataRole.UserRole + 41
@@ -59,6 +59,8 @@ _ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHC
 _MULTILINE_MIN_PX = 140
 #: 预览那张表最矮多高（像素，随字号缩放；手感参数，2026-11-17）
 _TABLE_MIN_PX = 36
+#: 版式下拉最窄多宽（像素，随字号缩放）：窄的时候它跟着缩、名字末尾省略，宽的时候照样摆全（2026-12-02）
+_LAYOUT_BOX_MIN_PX = 140
 
 
 class _Delegate(QStyledItemDelegate):
@@ -142,8 +144,10 @@ class DocPreviewView(QWidget):
         col.setContentsMargins(0, T.px(4), 0, 0)
         col.setSpacing(T.px(6))
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
+        # 这一行放不下就折行（2026-12-02：套上真样式表一行要 967，资源页进文件夹最窄顶到 1019、超过工作区下限 600），
+        # 右边那几颗键是靠右的一组（`wrap_row.WrapRow`）
+        bar = WrapRow(spacing=T.px(6))
+        self._bar = bar
         # 「合同预览」那一行标题能收起来（2026-11-17 用户：「预览功能不能折叠，导致页面拥挤」）：收着只剩这一行
         # （标题、转圈、「空着 N 格」那一格），文件那一块拿到全部高度
         self._fold = FoldBar(dp.PREVIEW_NAME)
@@ -153,6 +157,7 @@ class DocPreviewView(QWidget):
         self._layout_box = QComboBox()
         self._layout_box.setObjectName("docPreviewLayout")
         self._layout_box.activated.connect(self._on_layout_activated)
+        self._layout_box.setMinimumWidth(T.px(_LAYOUT_BOX_MIN_PX))
         bar.addWidget(self._layout_box)
         # 「自动报价」（2026-11-24）：只接人点的那一下（`clicked`），程序摆勾（`set_auto_quote`）不往外报
         self._auto_quote = QCheckBox(dp.AUTO_QUOTE_LABEL)
@@ -172,6 +177,7 @@ class DocPreviewView(QWidget):
         self._note = NoteLine("")
         self._note.setObjectName("docPreviewNote")
         bar.addWidget(self._note, stretch=1)
+        bar.add_stretch()
         self._fill_btn = QPushButton(dp.FILL_LABEL)
         self._fill_btn.setObjectName("docPreviewFill")
         set_btn_role(self._fill_btn, "ghost")
@@ -255,12 +261,22 @@ class DocPreviewView(QWidget):
         self._fill_btn.setVisible(self._fill_wanted and not on)
         self._sync_adjust()
         self._fold_btn.setText(dp.FOLD_SHOW if on else dp.FOLD_HIDE)
-        if on:
-            m = self.layout().contentsMargins()
-            self.setMaximumHeight(max(self._fold.sizeHint().height(), self._layout_box.sizeHint().height())
-                                  + m.top() + m.bottom())
-        else:
+        self._fit_folded_height()
+
+    def _fit_folded_height(self) -> None:
+        """收着时整块只剩标题那一行高；那一行窄的时候会折成两行，按眼前的宽度算（`resizeEvent` 里再算一遍）。"""
+        if not self._fold.folded():
             self.setMaximumHeight(16777215)
+            return
+        m = self.layout().contentsMargins()
+        single = max(self._fold.sizeHint().height(), self._layout_box.sizeHint().height())
+        rows = self._bar.heightForWidth(self.width()) if self.width() > 0 else 0
+        self.setMaximumHeight(max(single, rows) + m.top() + m.bottom())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 的名字
+        super().resizeEvent(event)
+        if self._fold.folded():
+            self._fit_folded_height()
 
     # ------------------------------------------------------------ 版式
 

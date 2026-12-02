@@ -1700,6 +1700,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 同「要转的文件」那个框：只摆名字与虚线框，不传 `empty_hint`（2026-09-28 铁律 12）
         self._tpl_box = CheckDropBox("当版式的空白表", single=True)
         self._tpl_box.setMinimumHeight(88)
+        # 它在中间那一栏：框的通用下限 260 一露出来就把这一页顶到 674、超过工作区下限 600（2026-12-02），跟着那一栏的宽度走
+        from bll.widgets.theme import T
+
+        self._tpl_box.setMinimumWidth(T.px(160))
         self._tpl_box.clicked.connect(self._pick_custom_template)
         # 右键「粘贴」（2026-11-24）：只收本机文件（只当版式用一张 xlsx），库里的文件与截图不收
         self._tpl_box.takes_images = False

@@ -175,6 +175,7 @@ from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.pill_button import PillButton
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 _log = logging.getLogger(__name__)
 
@@ -913,8 +914,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(6)
+        # 这一行放不下就折行（2026-12-02：套上真样式表、开着「录进 ERP」时一行要 657，超过工作区下限 600）：
+        # 左边那格灰字先缩、缩到底再折，右边那几颗键是靠右的一组（`wrap_row.WrapRow`）
+        row = WrapRow(spacing=6)
         self._folder_meta = NoteLine("")
         self._folder_meta.setObjectName("folderMeta")
         self._folder_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -922,6 +924,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
         self._folder_spinner = BusySpinner(page, size=T.icon_px(16))
         row.addWidget(self._folder_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch()
         # 「信息收集完全」（2026-10-24 用户：订单详情界面要一颗更醒目的键改状态）：摆在写着状态的这一行上、五个页签都看得见。
         # 收集中 / 补充中 / N 次补充完成时能按；已是收集完全灰着、不说为什么（铁律 12）。
         # 另两种状态由收件箱自动标（`bll/inbox/status_sync`），人能手改的只有这一颗与右键「改状态」里的「信息收集中」。
@@ -952,8 +955,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._quote_btn = QPushButton("报价")
         set_btn_role(self._quote_btn, "ghost")
         self._quote_btn.clicked.connect(self.quote_current_order)
+        # 不在这里按 sizeHint 钉最窄宽度：建键时样式表还没套上（orders.qss 给这两颗大一号的字与 22px 内边距），那时量的数偏小，
+        # 窄的时候键被挤到那个数、字被裁掉（2026-12-02 截图实见「导出订单/合」）；QPushButton 自己的最窄宽度就是套了样式的 sizeHint
         for b in (self._export_btn, self._erp_btn, self._quote_btn):
-            b.setMinimumWidth(b.sizeHint().width())
             row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         self._refresh_btn2 = IconButton("refresh", "刷新")
         self._refresh_btn2.clicked.connect(self.refresh)
