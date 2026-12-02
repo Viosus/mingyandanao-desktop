@@ -169,6 +169,11 @@ try {
     & "$Venv\Scripts\python.exe" (Join-Path $wt "tools\fetch_libredwg.py") --cache (Join-Path $AsciiRoot "cache\libredwg")
     if ($LASTEXITCODE -ne 0) { throw "取不回 LibreDWG 读图通道（退出码 $LASTEXITCODE），没有打包" }
 
+    # 随包的 7-Zip（解 rar / 7z；Win10 那份 2026-11-18 加的，Win7 这份 2026-12-02 跟上）：同样不进 git，按钉死的 sha256
+    # 取回到工作树的 packaging\7zip\；下载过一次就留在 $AsciiRoot\cache\7zip 里。哈希对不上返回 2，别绕过去
+    & "$Venv\Scripts\python.exe" (Join-Path $wt "tools\fetch_7zip.py") --cache (Join-Path $AsciiRoot "cache\7zip")
+    if ($LASTEXITCODE -ne 0) { throw "取不回随包的 7-Zip（退出码 $LASTEXITCODE），没有打包" }
+
     $buildLog = Join-Path $AsciiRoot "build_win7.log"
     & "$Venv\Scripts\python.exe" -m PyInstaller ERPF_win7.spec --noconfirm --log-level WARN *> $buildLog
     if ($LASTEXITCODE -ne 0) {

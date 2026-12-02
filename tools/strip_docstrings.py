@@ -16,7 +16,8 @@
 `strip_script`（入口 main.py 由 PKG 从源文件编译，写一份剥过的副本给它）。漏没漏由 `tools/verify_dist.py`
 的「说明文字」那一项对着打出来的 exe 查——缓存没生效、PYZ 被沿用了旧的，都在那里拦下。
 
-Win7 那份（ERPF_win7.spec）不接：Win7 包停在 1.13.0、以后不再打（2026-11-08 用户拍板）。
+Win7 那份（ERPF_win7.spec）同样接着（2026-12-02 恢复 Win7 构建时跟上；11-08 到那天之间它停过）：它用 Python 3.8 打，
+这份脚本只用 3.8 就有的东西。
 只用标准库，Python 3.8 起都跑得了（`end_lineno` 3.8 才有）。
 """
 from __future__ import annotations

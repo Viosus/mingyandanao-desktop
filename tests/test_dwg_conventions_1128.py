@@ -275,7 +275,7 @@ def test_remembered_conventions_are_used_without_the_model(tmp_path, monkeypatch
 def test_remembered_reads_the_rules_snapshot_and_skips_unconfirmed_or_broken():
     good = {"kind": "line", "template": "〈编号〉 W=〈宽〉 H=〈高〉", "example": "P-1 W=1200 H=800"}
     broken = {"kind": "line", "template": "〈宽〉x〈高〉", "example": "1x2"}
-    pages = [_rule_page(good), _rule_page(good | {"example": "P-2 W=1500 H=900"}, status="pending"),
+    pages = [_rule_page(good), _rule_page({**good, "example": "P-2 W=1500 H=900"}, status="pending"),
              _rule_page(broken)]
     got = _REAL_REMEMBERED(pages=pages)
     assert [p.params for p in got] == [good]

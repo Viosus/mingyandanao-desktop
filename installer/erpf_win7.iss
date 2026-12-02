@@ -124,11 +124,13 @@ VersionInfoVersion={#AppVersion}
 
 ;
 
-; SetupIconFile：本项目暂时没有 .ico（ui\assets\ 里只有 PNG：logo / logo_light / logo_dark / down_arrow），先不设，用 Inno 默认图标。
+; 应用图标（Win10 那份 2026-11-23 加的，这一份 2026-12-02 恢复 Win7 构建时跟上）：tools\make_app_icon.py 照公司 logo 里那只眼睛画的。
 
-; 以后补了图标再放开下一行：
+; 安装包自己的图标、「程序和功能」里那一行的图标都用它；exe 里也嵌着同一份（ERPF_win7.spec 的 icon=）。
 
-; SetupIconFile=..\ui\assets\brand\erpf.ico
+SetupIconFile=..\ui\assets\app_icon.ico
+
+UninstallDisplayIcon={app}\{#AppExe}
 
 
 

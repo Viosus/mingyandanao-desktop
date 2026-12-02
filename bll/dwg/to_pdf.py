@@ -810,11 +810,20 @@ def _use_cjk_fonts(doc) -> str:
     if not ttf:
         return ""
     fm = fonts.font_manager
+    # 兜底字体先换（各写各的 try）：ezdxf 1.1.x（Win7 那套）的字体管理器没有 `add_synonyms`，原先两句写在同一个 try 里，
+    # 前一句一抛、兜底也没换上——SHX 字库与图上没装的字体全落到 ezdxf 自己挑的兜底上，那台电脑上它没有中文就是一图方框
+    # （2026-12-02 在 Python 3.8 + ezdxf 1.1.4 上跑全套测试照出来的）。本机找不到的字体名都走兜底，所以这一句在老版本上
+    # 就顶了「把 SHX 映射到中文字体」那件事。
     try:
-        fm.add_synonyms({ttf: name for name in _CAD_FONTS})
         fm._fallback_font_name = ttf        # noqa: SLF001 - 没有公开接口设兜底字体
-    except Exception as exc:  # noqa: BLE001 - 映射不上还有第 2 步兜着
-        print(f"[to_pdf] 字体映射失败: {exc!r}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001 - 换不上还有第 2 步兜着
+        print(f"[to_pdf] 兜底字体没换上: {exc!r}", file=sys.stderr, flush=True)
+    add_synonyms = getattr(fm, "add_synonyms", None)
+    if add_synonyms is not None:
+        try:
+            add_synonyms({ttf: name for name in _CAD_FONTS})
+        except Exception as exc:  # noqa: BLE001 - 映射不上还有兜底字体与第 2 步
+            print(f"[to_pdf] 字体映射失败: {exc!r}", file=sys.stderr, flush=True)
     for style in doc.styles:
         try:
             style.dxf.font = ttf

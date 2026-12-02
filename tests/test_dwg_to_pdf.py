@@ -242,3 +242,34 @@ def test_channel_up_still_says_it_is_not_the_channel(tmp_path, monkeypatch) -> N
     assert not got.ok
     assert "不完整" in got.note and "不是通道没配" in got.note, got.note
     assert got.note.count("转换器本身是通的") == 1
+
+
+def test_the_fallback_font_is_switched_even_when_the_font_manager_cannot_map_names(monkeypatch) -> None:
+    """ezdxf 1.1.x（Win7 那套）的字体管理器没有 `add_synonyms`。原先「映射」与「换兜底字体」写在同一个 try 里，
+    前一句一抛兜底也没换上：SHX 字库与本机没装的字体全落到 ezdxf 自己挑的兜底上，那台电脑上它没有中文就是一图方框
+    （2026-12-02 在 Python 3.8 + ezdxf 1.1.4 上跑全套测试照出来的）。兜底要单独换，映射有就做。"""
+    import ezdxf
+    from ezdxf.fonts import fonts
+
+    from bll.dwg import to_pdf
+
+    if not to_pdf._cjk_font_file():                               # noqa: SLF001
+        pytest.skip("这台机器没有中文字体")
+
+    real = fonts.font_manager
+
+    class OldManager:
+        """只有兜底那一格、没有 add_synonyms 的字体管理器（1.1.x 的样子）；本机有没有某个字体照真的那一个答。"""
+
+        _fallback_font_name = "arial.ttf"
+
+        def has_font(self, name):
+            return real.has_font(name)
+
+    old = OldManager()
+    monkeypatch.setattr(fonts, "font_manager", old)
+    doc = ezdxf.new()
+    doc.styles.add("土", font="gbenor.shx")
+    used = to_pdf._use_cjk_fonts(doc)                             # noqa: SLF001
+    assert used and old._fallback_font_name == used, "兜底字体要换成中文字体"   # noqa: SLF001
+    assert doc.styles.get("土").dxf.font == used

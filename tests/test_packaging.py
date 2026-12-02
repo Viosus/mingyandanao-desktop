@@ -6,6 +6,8 @@
 本测试同时锁住这两头：既要覆盖全部模板，又不许出现真配置。
 """
 
+from __future__ import annotations  # Win7 那套 Python 3.8 也要跑这一份：注解里的 list[str] 不在运行时求值
+
 import re
 import sys
 from pathlib import Path
@@ -835,3 +837,45 @@ def test_production_code_never_imports_qttest() -> None:
     if pat.search((ROOT / "main.py").read_text(encoding="utf-8")):
         hits.append("main.py")
     assert hits == [], f"生产代码 import 了 QtTest：{hits}"
+
+
+# ---------------------------------------------------------------- Win7 那份跟着 Win10 那份走（2026-12-02）
+# 2026-11-08 到 12-02 之间 Win7 包停过一阵（当时拍板「不再更新」），ERPF.spec 那期间加的三步——随包的 7-Zip、
+# 打包时剥说明文字、应用图标——Win7 那份都落下了；用户改回「还是要根据 win7 进行更新」之后补齐。
+# 这几条盯的是「以后 ERPF.spec 再加一步，另一份又忘了跟」。
+
+_SPEC_STEPS = {
+    "随包的 7-Zip": ("_fetch_7zip.check(_SEVENZIP)", '"toolchain/7zip"', "_7z_gone"),
+    "剥说明文字": ("strip_code_cache(", "strip_script(", "_main_hit != 1"),
+    "应用图标": ("icon=str(_APP_ICON)", '"app_icon.ico"'),
+}
+
+
+@pytest.mark.parametrize("spec", [ROOT / "ERPF.spec", WIN7_SPEC], ids=lambda p: p.name)
+def test_both_specs_carry_the_same_build_steps(spec) -> None:
+    src = spec.read_text(encoding="utf-8")
+    for step, marks in _SPEC_STEPS.items():
+        missing = [m for m in marks if m not in src]
+        assert not missing, f"{spec.name} 少了「{step}」那一步（找不到 {missing}）"
+
+
+def test_the_win7_build_fetches_what_its_spec_checks() -> None:
+    """spec 里核 7-Zip 与 LibreDWG 齐不齐，缺了不许打包：构建脚本得在 PyInstaller 之前把它们取回来。"""
+    ps1 = (ROOT / "tools" / "build_win7.ps1").read_text(encoding="utf-8-sig")
+    build = ps1.index("PyInstaller ERPF_win7.spec")
+    for tool in ("tools\\fetch_libredwg.py", "tools\\fetch_7zip.py"):
+        assert tool in ps1 and ps1.index(tool) < build, f"build_win7.ps1 要在打包之前跑 {tool}"
+
+
+def test_verify_dist_checks_both_variants_the_same_way() -> None:
+    """说明文字与随包的 7-Zip 两项不许再只查 Win10——Win7 那份同样在下载页上、同样拆得开。"""
+    src = (ROOT / "tools" / "verify_dist.py").read_text(encoding="utf-8")
+    body = src[src.index("def verify("):src.index("def sevenzip_problems")]
+    for name in ('record("code_strings"', 'record("sevenzip"'):
+        at = body.index(name)
+        guard = body.rfind("if variant ==", 0, at)
+        between = body[guard:at] if guard >= 0 else ""
+        # 这一项前面最近的那句 `if variant == …` 得是别的检查的（中间隔着另一个 record(…)），不是它自己的
+        assert guard < 0 or "record(" in between, f"verify_dist 的 {name} 又只对一个变体查了"
+    iss = ISS_WIN7.read_text(encoding="utf-8")
+    assert "\nSetupIconFile=..\\ui\\assets\\app_icon.ico" in iss and "\nUninstallDisplayIcon={app}\\{#AppExe}" in iss

@@ -32,7 +32,7 @@
 6. **Win7：LibreDWG 读图通道**（2026-10-22）：`_internal/toolchain/libredwg/` 里三个程序文件与两份源码包的
    sha256 对、许可证全文与测试图纸在（判据是 `tools/fetch_libredwg.check` 那一份）。它们在 Win7 上起不起得来，
    上一项 DLL 闭包已经一起扫过。
-7. **Win10：随包的 7-Zip**（2026-11-18，解 rar / 7z）：`_internal/toolchain/7zip/` 里 7z.exe、7z.dll、官方 License.txt
+7. **随包的 7-Zip**（2026-11-18，解 rar / 7z；两个变体都带，Win7 那份 2026-12-02 跟上）：`_internal/toolchain/7zip/` 里 7z.exe、7z.dll、官方 License.txt
    与源码包的 sha256 对、README 在（判据是 `tools/fetch_7zip.check` 那一份）。
 
 查完往包里写一份 `_internal/verify_stamp.json`（结果、提交、build_info 与 ERPF.exe 的 SHA-256）。
@@ -197,14 +197,23 @@ def _docstrings_in(code) -> int:
     """一个代码对象（连同嵌在里面的）带着几段非空的说明文字。
 
     模块与类的说明文字编译成「LOAD_CONST <字符串>」紧跟「STORE_NAME __doc__」；函数的在 Python 3.14 起
-    由 `CO_HAS_DOCSTRING` 标着、放在 co_consts[0]（更早的版本只查模块与类）。剥过的写成 `""`，不算。"""
+    由 `CO_HAS_DOCSTRING` 标着、放在 co_consts[0]。Python 3.10 及以前（Win7 那份用 3.8 打、用 3.8 查，2026-12-02）
+    没有这个标志，但 `def` 出来的函数 co_consts[0] 恒是它的说明文字、没有就是 None——lambda 也是 None 打头，
+    推导式与类体不保证，所以只认「带 CO_OPTIMIZED、名字不是 <…>」的那一种（类体与模块没有 CO_OPTIMIZED）。
+    3.11～3.13 两样都靠不住，只查模块与类。剥过的写成 `""`，不算。"""
     import dis
     import inspect
+    import sys
     import types
 
     n = 0
     flag = getattr(inspect, "CO_HAS_DOCSTRING", 0)
-    if flag and code.co_flags & flag and code.co_consts and isinstance(code.co_consts[0], str) and code.co_consts[0]:
+    first = code.co_consts[0] if code.co_consts else None
+    if flag:
+        if code.co_flags & flag and isinstance(first, str) and first:
+            n += 1
+    elif (sys.version_info < (3, 11) and code.co_flags & inspect.CO_OPTIMIZED
+          and not code.co_name.startswith("<") and isinstance(first, str) and first):
         n += 1
     if "__doc__" in code.co_names:
         prev = None
@@ -574,21 +583,21 @@ def verify(dist: Path, variant: str, repo: Path, selftest: bool = True) -> tuple
            "包里没有真配置、没有 key 的形态" if not (leaked or keys) else
            f"包里混进了真配置 {leaked or '无'}，带 key 形态的文件 {keys or '无'}")
 
-    # 3b 代码里的说明文字与 key 形态（Win10；Win7 包停在 1.13.0、以后不再打，2026-11-08 用户拍板）
-    if variant == "win10":
-        try:
-            docs, code_keys, n_code = code_leaks(dist)
-        except Exception as exc:  # noqa: BLE001 - 拆不开就不放行
-            record("code_strings", False, f"拆不开 ERPF.exe 查代码里的说明文字（{exc.__class__.__name__}）")
-        else:
-            ok = not docs and not code_keys and n_code >= 100
-            record("code_strings", ok,
-                   f"代码里的说明文字：查了 {n_code} 个模块"
-                   + ("，都剥掉了，字符串里没有 key 的形态" if ok else
-                      (f"，{len(docs)} 个还带着说明文字（{'、'.join(docs[:5])}…）：spec 里剥说明文字那一步没生效"
-                       if docs else "")
-                      + (f"，字符串里带 key 形态：{'、'.join(code_keys[:5])}" if code_keys else "")
-                      + ("" if n_code >= 100 else "（模块少得不对）")))
+    # 3b 代码里的说明文字与 key 形态。两个变体都查（2026-12-02：Win7 那份恢复更新，ERPF_win7.spec 同样剥说明文字；
+    # 它由 Python 3.8 打、也由 3.8 查——PYZ 里的代码对象别的版本拆不开）
+    try:
+        docs, code_keys, n_code = code_leaks(dist)
+    except Exception as exc:  # noqa: BLE001 - 拆不开就不放行
+        record("code_strings", False, f"拆不开 ERPF.exe 查代码里的说明文字（{exc.__class__.__name__}）")
+    else:
+        ok = not docs and not code_keys and n_code >= 100
+        record("code_strings", ok,
+               f"代码里的说明文字：查了 {n_code} 个模块"
+               + ("，都剥掉了，字符串里没有 key 的形态" if ok else
+                  (f"，{len(docs)} 个还带着说明文字（{'、'.join(docs[:5])}…）：spec 里剥说明文字那一步没生效"
+                   if docs else "")
+                  + (f"，字符串里带 key 形态：{'、'.join(code_keys[:5])}" if code_keys else "")
+                  + ("" if n_code >= 100 else "（模块少得不对）")))
 
     # 4 冻结自检
     if selftest:
@@ -612,11 +621,11 @@ def verify(dist: Path, variant: str, repo: Path, selftest: bool = True) -> tuple
         record("libredwg", not problems,
                "LibreDWG 读图通道齐了" if not problems else "LibreDWG 读图通道：" + "；".join(problems))
 
-    # 7 Win10：随包带的 7-Zip（2026-11-18，解 rar / 7z）——程序文件、官方许可证、LGPL 要的源码包都得在、哈希都得对
-    if variant == "win10":
-        problems = sevenzip_problems(dist)
-        record("sevenzip", not problems,
-               "随包的 7-Zip 齐了" if not problems else "随包的 7-Zip：" + "；".join(problems))
+    # 7 随包带的 7-Zip（2026-11-18，解 rar / 7z；Win7 那份 2026-12-02 跟上）——程序文件、官方许可证、LGPL 要的源码包
+    # 都得在、哈希都得对。它在 Win7 上起不起得来由上面 DLL 闭包那一项顺手查了
+    problems = sevenzip_problems(dist)
+    record("sevenzip", not problems,
+           "随包的 7-Zip 齐了" if not problems else "随包的 7-Zip：" + "；".join(problems))
 
     stamp = make_stamp(dist, variant, failed, checks)
     write_stamp(dist, stamp)

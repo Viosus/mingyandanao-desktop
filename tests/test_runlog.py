@@ -37,7 +37,8 @@ def fresh(monkeypatch):
     monkeypatch.setattr(sys, "stderr", sys.stderr)
     monkeypatch.setattr(sys, "stdout", sys.stdout)
     monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
-    monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+    # `threading.__excepthook__` 3.10 才有；Win7 那套 3.8 上进门时的那一个就是原装的
+    monkeypatch.setattr(threading, "excepthook", getattr(threading, "__excepthook__", threading.excepthook))
     monkeypatch.setattr(runlog, "_installed", None)
     root = logging.getLogger()
     before, level = list(root.handlers), root.level

@@ -10,3 +10,16 @@ Qt5 与 Qt6 的 QTest 在这两条用例用到的那几个函数上签名一致�
 """
 
 from PySide2.QtTest import *        # noqa: F401,F403
+from PySide2.QtTest import QTest as _QTest
+
+if not hasattr(_QTest, "qWait"):
+    # PySide2 5.15 的 QTest 没绑 qWait（PySide6 有）。2026-12-02 在这套环境上跑全套测试时 35 条用例栽在这一句上
+    # （自动更新、新手引导、扩展更新那几份）。照 Qt 自己的做法补一个：转着事件循环等这么多毫秒。
+    def _q_wait(ms: int) -> None:
+        from PySide2.QtCore import QEventLoop, QTimer
+
+        loop = QEventLoop()
+        QTimer.singleShot(max(0, int(ms)), loop.quit)
+        loop.exec_()
+
+    _QTest.qWait = staticmethod(_q_wait)

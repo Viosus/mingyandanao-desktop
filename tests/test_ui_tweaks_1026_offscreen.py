@@ -332,7 +332,8 @@ def test_a_row_in_a_file_box_offers_save_as_and_a_right_click_is_not_a_click_on_
         row = box.rows()[0]
         centre = QPointF(row.rect().center())
         for et in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
-            QApplication.sendEvent(row, QMouseEvent(et, centre, row.mapToGlobal(centre),
+            # 全局坐标按整数点换算再转回 QPointF：Qt5（Win7 那套）的 mapToGlobal 只收 QPoint
+            QApplication.sendEvent(row, QMouseEvent(et, centre, QPointF(row.mapToGlobal(centre.toPoint())),
                                                     Qt.MouseButton.RightButton, Qt.MouseButton.RightButton
                                                     if et == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
                                                     Qt.KeyboardModifier.NoModifier))

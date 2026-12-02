@@ -7,6 +7,11 @@ r"""Win7 版打包配置（2026-09-09 用户：「做一个 win7 能用的版本
    （为什么用垫片而不分叉代码库，见 packaging/win7/PySide6/__init__.py 的文件头）；
 2. 收集 PySide2 而不是 PySide6；
 3. 产物目录叫 ERPF-win7，免得和 Win10 版的 dist/ERPF 互相覆盖。
+另外只有这一份带 LibreDWG 读图通道（Win7 上装不了官网的 ODA 转换器）。
+
+**ERPF.spec 加了一步，这一份同一笔跟上。** 2026-11-08 起这一份停过一阵（当时拍板「Win7 包不再更新」），随包的 7-Zip、
+打包时剥说明文字、应用图标三样都落下了；2026-12-02 用户改回（「我们之后还是要根据win7进行更新的」——有只装着 Win7
+电脑的厂），这三样在那一天补齐，`tools/verify_dist.py` 对两个变体查的也是同一套。
 
 **Win7 上不去的两道坎**（2026-09-09 实测，别再重复排查）：
   ① `python314.dll` 要 `api-ms-win-core-path-l1-1-0.dll`（PathCch*，Win8 才引入）；
@@ -125,12 +130,31 @@ _LIBREDWG_DATAS = [(str(_LIBREDWG / _n), "toolchain/libredwg")
 _LIBREDWG_DATAS += [(str(_LIBREDWG / "source" / _s["name"]), "toolchain/libredwg/source")
                     for _s in _fetch_libredwg.SOURCES]
 
+# ---- 随包带的 7-Zip（Win10 那份 2026-11-18 加的，这一份 2026-12-02 跟上）----
+# 解 rar / 7z 交给它（为什么、怎么调见 bll/archive.py 文件头；Win7 上没有 System32\tar.exe 这条退路，不带它
+# 客户发来的 rar 就只能说「这台电脑上没有能解 rar 的程序」）。做法与 ERPF.spec 同一处一样：构建前由
+# tools/fetch_7zip.py 按钉死的 sha256 取回（build_win7.ps1 自动跑），这里再核一遍，缺一样、哪一份哈希不对都不许打包。
+# 26.06 的 7z.exe / 7z.dll 只导入 kernel32 / msvcrt / user32 / advapi32 / oleaut32（子系统版本 5.2），Win7 上起得来；
+# 换版本之后还起不起得来由 tools/verify_dist.py 的 DLL 闭包那一项对着 Win7 SP1 的清单查。
+_spec_7z = _ilu.spec_from_file_location("_fetch_7zip", str(_ROOT / "tools" / "fetch_7zip.py"))
+_fetch_7zip = _ilu.module_from_spec(_spec_7z)
+_spec_7z.loader.exec_module(_fetch_7zip)
+_SEVENZIP = _ROOT / "packaging" / "7zip"
+_7z_problems = _fetch_7zip.check(_SEVENZIP)
+if _7z_problems:
+    raise SystemExit("[ERPF_win7.spec] 随包的 7-Zip 不齐：" + "；".join(_7z_problems)
+                     + "。先跑 python tools/fetch_7zip.py（build_win7.ps1 会自动跑）。")
+_SEVENZIP_DATAS = [(str(_SEVENZIP / _n), "toolchain/7zip")
+                   for _n in (*_fetch_7zip.MEMBERS, *_fetch_7zip.COMMITTED)]
+_SEVENZIP_DATAS += [(str(_SEVENZIP / "source" / _s["name"]), "toolchain/7zip/source")
+                    for _s in _fetch_7zip.SOURCES]
+
 a = Analysis(
     ["main.py"],
     # 让 `import PySide6` 落到转发给 PySide2 的垫片上
     pathex=[str(_ROOT / "packaging" / "win7")],
     binaries=[],
-    datas=_LIBREDWG_DATAS + [
+    datas=_LIBREDWG_DATAS + _SEVENZIP_DATAS + [
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),
@@ -282,6 +306,10 @@ _lrd_gone = [f"toolchain/libredwg/{_m}" for _m in _fetch_libredwg.MEMBERS
              if f"toolchain/libredwg/{_m}".lower() not in _lrd_kept]
 if _lrd_gone:
     raise SystemExit(f"[ERPF_win7.spec] LibreDWG 读图通道没进包：{_lrd_gone}")
+_7z_gone = [f"toolchain/7zip/{_m}" for _m in _fetch_7zip.MEMBERS
+            if f"toolchain/7zip/{_m}".lower() not in _lrd_kept]
+if _7z_gone:
+    raise SystemExit(f"[ERPF_win7.spec] 随包的 7-Zip 没进包：{_7z_gone}")
 
 _n_bin, _n_dat = len(a.binaries), len(a.datas)
 a.binaries = _slim(a.binaries, _SLIM_BINARIES, "binaries")
@@ -297,7 +325,36 @@ _rth = [str(_s[0]) for _s in a.scripts if str(_s[0]).lower() in ("pyi_rth_setupt
 if _rth:
     raise SystemExit(f"[ERPF_win7.spec] setuptools / pkg_resources 的运行时 hook 又被带进来了：{_rth}")
 
+# ---- 剥掉我们自己代码里的说明文字（Win10 那份 2026-11-08 加的，这一份 2026-12-02 跟上）----
+# 做法与理由见 tools/strip_docstrings.py 文件头与 ERPF.spec 同一处：只剥 bll / activity / ui / schemas 与入口 main.py，
+# 行号不变、断言不动、第三方库不碰。漏没漏由 tools/verify_dist.py 的「说明文字」那一项对着打出来的 exe 查。
+from PyInstaller.config import CONF as _CONF
+
+_sd_spec = _ilu.spec_from_file_location("_erpf_strip_docstrings", str(_ROOT / "tools" / "strip_docstrings.py"))
+_sd = _ilu.module_from_spec(_sd_spec)
+_sd_spec.loader.exec_module(_sd)
+# Analysis 沿用了上一次的结果时 CONF 里没有这一份缓存：setdefault 一份，PYZ 照样先用这里剥过的
+_n_mod, _n_bytes = _sd.strip_code_cache(_CONF["code_cache"].setdefault(id(a.pure), {}), a.pure)
+if _n_mod < 100:
+    raise SystemExit(f"[ERPF_win7.spec] 只剥到 {_n_mod} 个模块的说明文字，bll / activity / ui 没收进来？")
+_main_hit = 0
+_scripts = []
+for _s_name, _s_path, _s_type in a.scripts:
+    if _s_name == "main" and str(_s_path).lower().endswith("main.py"):
+        _s_path = str(_sd.strip_script(_s_path, _Path(_CONF["workpath"]) / "stripped"))
+        _main_hit += 1
+    _scripts.append((_s_name, _s_path, _s_type))
+if _main_hit != 1:
+    raise SystemExit(f"[ERPF_win7.spec] 入口脚本 main.py 在 a.scripts 里认到 {_main_hit} 处，没法剥它的说明文字")
+a.scripts = _scripts
+print(f"[ERPF_win7.spec] 说明文字：剥了 {_n_mod} 个模块与 main.py，共 {_n_bytes // 1024} KB")
+
 pyz = PYZ(a.pure)
+
+# 应用图标（Win10 那份 2026-11-23 加的，这一份 2026-12-02 跟上）：少了它不许打包，理由见 ERPF.spec 同一处
+_APP_ICON = _ROOT / "ui" / "assets" / "app_icon.ico"
+if not _APP_ICON.is_file():
+    raise SystemExit(f"[ERPF_win7.spec] 找不到应用图标 {_APP_ICON}：先跑 tools/make_app_icon.py")
 
 exe = EXE(
     pyz,
@@ -315,6 +372,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(_APP_ICON),
 )
 coll = COLLECT(
     exe,

@@ -111,7 +111,8 @@ def test_evaluate_writes_nothing_and_matches_a_blank_order(tmp_path, model):
     try:
         res = loose.evaluate(conn, data)
     finally:
-        conn.set_authorizer(None)
+        # `set_authorizer(None)` 3.11 起才算撤掉；更早的版本（Win7 那套 3.8）换成一律放行的
+        conn.set_authorizer(lambda *_a: sqlite3.SQLITE_OK)
     assert res is not None and res.loose and res.order_id == loose.LOOSE_ORDER_ID and res.audit_key == data.audit_key
     assert _count(conn, "orders") == orders_before and not model, "零模型、不建单"
     blank = add_order(conn, order_no="", customer="", project="", order_date="")

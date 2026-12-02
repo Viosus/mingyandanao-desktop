@@ -150,8 +150,19 @@ def _status_of(db_path, oid) -> str:
         c.close()
 
 
+#: 取过子菜单的那几个动作留在这里。PySide2（Win7 那套）上从一个临时的 QAction 包装对象取出来的子菜单，
+#: 那个包装对象一被回收它就跟着「已删除」——菜单本身好好的（真点右键没有这回事），只是测试里拿不住。
+_KEPT: list = []
+
+
+def _status_action(menu):
+    act = next(a for a in menu.actions() if a.menu() is not None and a.text().startswith("改状态"))
+    _KEPT.append(act)
+    return act
+
+
 def _status_menu(menu):
-    return next(a.menu() for a in menu.actions() if a.menu() is not None and a.text().startswith("改状态"))
+    return _status_action(menu).menu()
 
 
 def test_the_order_menu_has_a_status_submenu_that_changes_the_selected_orders(monkeypatch, tmp_path) -> None:
@@ -187,7 +198,7 @@ def test_the_status_submenu_acts_on_every_selected_order(monkeypatch, tmp_path) 
         menu = QMenu()
         page._orders_menu_extra(menu, rows)                        # noqa: SLF001
         sub = _status_menu(menu)
-        assert "（2 单）" in next(a.text() for a in menu.actions() if a.menu() is sub)
+        assert "（2 单）" in _status_action(menu).text()
         next(a for a in sub.actions() if a.text() == "信息收集完全").trigger()
         assert _status_of(db_path, ids["A"]) == _status_of(db_path, ids["B"]) == "complete"
     finally:

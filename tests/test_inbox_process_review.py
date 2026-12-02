@@ -450,7 +450,7 @@ def test_the_tool_and_the_panel_show_each_piece(tmp_path) -> None:
     assert rows["BL-2"][0] == "外协（1 片）" and rows["BL-2"][1].startswith("5000 × 2000 × 1")
     assert rows["BL-1"][0] == "能做（2 片）" and rows["BL-1"][1].startswith("1200 × 2400 × 1")
     sig_before = panel._shown_sig                          # noqa: SLF001
-    pr.store(conn, _record(_filled_plant() | {"equipment": _filled_plant()["equipment"]}), inbox_settings())
+    pr.store(conn, _record({**_filled_plant(), "equipment": _filled_plant()["equipment"]}), inbox_settings())
     panel.show_result(service.evaluate(conn, oid, model_evidence=[], plant={}))
     assert panel._shown_sig == sig_before, "参数表没变就不重摆"          # noqa: SLF001
 

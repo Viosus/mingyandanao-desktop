@@ -12,6 +12,8 @@
   圆钮回到右下角原位。
 """
 
+from __future__ import annotations  # Win7 那套 Python 3.8 也要跑这一份
+
 import os
 import sys
 from pathlib import Path
