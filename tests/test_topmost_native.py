@@ -146,7 +146,10 @@ def test_eye_is_raised_back_over_a_foreign_topmost_window() -> None:
     env["QT_QPA_PLATFORM"] = "windows"
     env["TOPMOST_ROOT"] = str(ROOT)
     env["TOPMOST_COMPETITOR"] = _COMPETITOR
-    env.pop("PYTHONPATH", None)
+    if "PySide2" not in sys.modules:
+        # 开发机上 shell 里要是还留着 Win7 那条垫片路径，会把这一套 Qt6 带歪：拿掉。真在 Win7 那套上跑时
+        # （`PySide6` 就是转给 PySide2 的垫片，2026-12-02 起全套也在那套上跑）得留着，不然子进程找不到 PySide6
+        env.pop("PYTHONPATH", None)
     proc = subprocess.run([sys.executable, "-X", "utf8", "-c", _SCRIPT], env=env, cwd=str(ROOT),
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert proc.returncode == 0, proc.stderr[-3000:]

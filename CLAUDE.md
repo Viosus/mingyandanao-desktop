@@ -8067,6 +8067,35 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   painter 包装一丢、视口包装跟着失效，手上留着的 `viewport()` 引用就 `RuntimeError`（PySide6 没这回事，离屏用例
   全绿；Win7 栈上 `test_dropping_on_a_card_enters_that_folder_and_imports_into_it` 从 34541eb 起一直红）。
   改成 `self._view.viewport().devicePixelRatioF()`，与同一个类里 `_pixmap_budget` 一个口径。
+- **2026-12-02 恢复 Win7 构建、重打 1.24.0（用户：「win7可以重新打」）**。提交 `7b3cba41`，**只打包、没发布**。
+  11-08 到这天 `ERPF.spec` 加的三步 `ERPF_win7.spec` 一步没跟，补齐了：随包的 7-Zip（spec 里 `fetch_7zip.check` 再打进 `toolchain/7zip`，
+  `build_win7.ps1` 打包前跑 `tools/fetch_7zip.py`、缓存在构建根 `cache\7zip`；26.06 的 `7z.exe` / `7z.dll` 只导入系统自带的几个 DLL，
+  Win7 上起得来）、打包时剥说明文字（`strip_docstrings` 在 3.8 上照跑）、应用图标（spec 的 `icon=`、`erpf_win7.iss` 的
+  `SetupIconFile` / `UninstallDisplayIcon`）。`verify_dist` 的「代码里的说明文字」「随包的 7-Zip」两项两个变体都查
+  （3.11 以前没有 `CO_HAS_DOCSTRING`，函数的说明文字按 `co_consts[0]` 认）。**别退回去的**：
+  ① **以后 `ERPF.spec` 加一步，`ERPF_win7.spec` 同一笔跟上**：`tests/test_packaging.py::test_both_specs_carry_the_same_build_steps`
+  （名单 `_SPEC_STEPS`）盯着，另两条盯「构建脚本打包前取回 spec 要核的东西」「verify_dist 不再只对一个变体查」。
+  ② **全套测试也要在那套环境上跑**（`tools/win7_pytest.py`：那套环境不装 xdist，自己分六组并着跑，约十分钟；先
+  `build_win7.ps1 -SyncOnly`，再用 3.8 的解释器跑同步过去的那一份）。三关只走到界面那一层，bll 里 3.9 以后才有的写法
+  （运行时求值的 `tuple[float, float]`、`dict | dict`）与老版第三方库没有的接口要靠它照出来。这一回照出一处产品的毛病：
+  `bll/dwg/to_pdf._use_cjk_fonts` 里 ezdxf 1.1.x 的字体管理器没有 `add_synonyms`，它和「换兜底字体」原先写在同一个 try 里，
+  一抛兜底也没换上——SHX 字库与没装的字体落到 ezdxf 自己挑的兜底上，那个字体没有中文就是一图方框（图纸转 PDF / 图片、
+  手画图转绘的预览都走这里）；现在兜底单独换、映射有就做。其余红的都在测试侧（垫片的 `QtTest` 补 `qWait`、几处 3.9+ 写法、
+  PySide2 上从临时 `QAction` 取子菜单会失效的取法）。
+  ③ **那套上照旧会红、不算 Win7 毛病的**（最后一轮 11592 过、15 红、7 错）：同步过去的树没有 `.git`（4 条）、没有 samples
+  （`test_xls_parsers` 7 错）、没装 fastapi（`test_detail_ui_fixes` 一条）、`ast.unparse` 3.9 才有（`test_no_dead_code` 2、
+  `test_gray_text_one_line` 2）、`Path.is_relative_to`（`test_measure_sandbox_snapshot`）、眼睛小窗那条老的不稳用例、下面 ④ 的四条。
+  出了这张单子以外的红才要查。
+  ④ **「Qt5 上页面比 Qt6 宽」是离屏测试量到了缺省字体，不是 Win7 的毛病**：`test_layout_halfwidth_offscreen` 三条与
+  `test_price_books_panel_offscreen` 一条在 Qt5 上红（资源页 711 对 641）。那几条用例不套应用样式表，量的是离屏平台的缺省字体
+  （Qt5 是 Helvetica 12pt、Qt6 是 Sans Serif 9pt）；套上真样式表之后两套绑定逐个控件一样宽。**但套上真样式表两边都是 736**：
+  进了文件夹、合同预览展开着时，预览那一行的版式下拉要 316 像素（没设 `AdjustToMinimumContentsLength…`，同 2026-09-16 整理页
+  那两个下拉的病），资源页的下限顶到 736、超过工作区下限 600，Win10 上一样——那几条半屏用例在 Qt6 上绿只是因为没套样式表
+  （不套时 Qt6 量出 606）。设置页「价目表」那一组同理：不套样式表 Qt6 546 / Qt5 638，套上两边都是 672。
+  **这两页超下限的事这一笔没改，等用户定**；要改的话那几条用例先套上应用样式表再量，不然照旧量不到。
+  ⑤ 打出来的包 `dist_installer\ERPF-Setup-1.24.0-win7.exe`（87.9 MB，程序目录 267 MB），`verify_dist --variant win7` 全过
+  （说明文字 622 个模块都剥了、冻结自检 18 页、DLL 闭包 140 个 PE、LibreDWG 与 7-Zip 齐）。它比已发的 Win10 1.24.0 多三笔
+  （读 PowerPoint、报价补齐、手画图转绘）——**同一个版本号两份内容不一样，发之前要用户定升不升版本号**。真 Win7 机器上照旧没跑过。
 
 ## 常用命令
 

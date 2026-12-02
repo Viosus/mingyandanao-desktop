@@ -7,7 +7,7 @@
 Win7 构建环境没装 pytest-xdist（那是构建环境，不往里添开发工具），所以这里自己把测试文件分成 N 组、每组一个 pytest 进程。
 
 用法（先 `.\tools\build_win7.ps1 -SyncOnly` 把工作树同步到构建根\src，再用 3.8 那个解释器跑**同步过去的这一份**）：
-    D:\erpf7\venv\Scripts\python.exe -X utf8 D:\erpf7\src\tools\win7_pytest.py              # 六组，约半小时到四十分钟
+    D:\erpf7\venv\Scripts\python.exe -X utf8 D:\erpf7\src\tools\win7_pytest.py              # 六组，约十分钟
     D:\erpf7\venv\Scripts\python.exe -X utf8 D:\erpf7\src\tools\win7_pytest.py --only 4,5   # 只重跑第 4、5 组
 
 - 日志落 `<构建根>\logs38\g<i>.log`，末尾打每一组的最后一行与没过的用例名；有一组没过退出码是 1。
@@ -52,7 +52,9 @@ def main(argv=None) -> int:
     only = {int(x) for x in args.only.split(",") if x.strip()} if args.only else None
     LOGS.mkdir(exist_ok=True)
     env = dict(os.environ)
-    env["PYTHONPATH"] = "packaging/win7"          # 让 `import PySide6` 落到转发给 PySide2 的垫片上
+    # 让 `import PySide6` 落到转发给 PySide2 的垫片上。写成绝对路径：有几条用例另起子进程、换了工作目录，
+    # 相对路径到了那里就找不到垫片（第一轮里两条用例因此报「No module named 'PySide6'」）
+    env["PYTHONPATH"] = str(SRC / "packaging" / "win7")
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["PYTHONIOENCODING"] = "utf-8"
     procs = []
