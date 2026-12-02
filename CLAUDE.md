@@ -5516,6 +5516,22 @@
   价表写进锦绣前程公司库（管理员「导入成本模型价表」整表刷新）与三份资料导进公司知识，都要用户点头；标定后信义报价单还差 34～81 元/㎡
   （木箱、送货、税价格表里没数，同配置不同尺寸员工差 49 元现在分不出）；销售服务端还没有 `quote_core`，没同步。测试 `tests/test_quote_fees.py`、
   `tests/test_quote_word_and_processes.py`、`tests/test_pptx_read.py`。没在真显示器、真公司库上跑过。
+  **同日后半**：用户「销售那边现在同步。其他我都同意的」——`tools/sync_quote_core.py --apply` 拷到销售仓 `server/quote_core/`（销售仓不提交，
+  那边还没有代码调用它）；锦绣前程公司库的成本模型价表照新种子刷新成 281 格（刷新前只读核过：库里 132 格与旧种子逐格相同、别的价目表
+  没有按孔 / 按门夹的老规则；旧的 132 格备份在会话 scratchpad）。三份资料**没有导进公司知识**：价格表与孙从广 PPT 是内部成本价、
+  公司知识不按看价权限分，计算方法截图上也有具体钢化费，问过之后用户选了「不导」。
+- **原片与辅材价能随时改：设置里双击改一格并留历史、调价单整列导入、原片按厂家与生效日期记、明言AI 读调价通知（2026-12-02 用户：
+  「我担心的是原片的价格和玻璃辅材的价格是浮动的，需要有办法去实时更新。」拍板四样都要、只有管理员能改）**。代码地图
+  `docs/claude/阶段/04-报价.md` 三「原片与辅材价能随时改」。**别退回去的**：① **零 DDL**，都记在成本模型那本 `price_rules` 格子的
+  `condition_json` 上（`history` / `supplier` / `valid_from` / `source`），更改记录不记价钱；② 算的时候挑哪一格只在 `bll/quote_core/prices.py`
+  （`in_force` 今天已生效的最新一份、`for_supplier` 选用哪家的原片价，那家没有就算不出、不拿别家顶），`CORE_VERSION` 3；
+  ③ 写只在 `bll/pricing/price_updates.py`（`edit_amount`、`plan` / `apply`：没写日期或日期不晚于今天就地改，日期在以后另加一格到日子生效），
+  设置页、网页版、明言AI（`cost_cells` / `cost_price_update`，`pricing` 组、requires_admin、写操作弹卡）都走它；
+  ④ **再导种子不再整表清空**（`merge_seed`）：应用里改过 / 加的格子照留——这取代 2026-09-08「重复导入 = 整表刷新」；
+  ⑤ 调价单零模型只认原片价（白玻 / 超白 + 厚度 + 元/吨 或涨跌，Excel 认厚度列与白玻 / 超白列），图片扫描件交给明言AI；
+  ⑥ 一份报价选用哪家存在 `quote_docs.extras_json` 的 `raw_supplier`，报价页「客户」下面「原片厂家」只在价表里原片分了厂家时才摆。
+  测试 `tests/test_price_updates.py`、`test_price_books_panel_offscreen.py` 末两条、`test_pricing_page_offscreen.py` 末条、`test_web_quote.py` 末两条；
+  Win7 弹窗关多一扇「设置页 导入调价单」。没在真显示器、真公司库上用过。
 
 - **明之言测试版 = 名册里第二家公司 `mzy`，独立 RDS 与 OSS，同一份安装包、同一套账号服务、同一把模型 key
   （2026-10-10 用户：「现在的应用要给明之言的用户开一个测试版，也就是说明之言要用独立的 RDS 和 OSS」）**。

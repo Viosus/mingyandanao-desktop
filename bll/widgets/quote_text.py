@@ -31,8 +31,10 @@ NAMES = {
     "discount": "让价", "whole": "整单项", "save": "存成报价文件", "pick": "从电脑上选…", "clear": "清空",
     "search": "搜索", "open": "打开", "to_order": "转成订单", "delete": "从列表中删除",
     "edit": "改这一格", "reset": "恢复原值", "copy": "复制", "whole_name": "名称", "whole_amount": "金额",
-    "ok": "确定", "cancel": "取消", "close": "关闭",
+    "ok": "确定", "cancel": "取消", "close": "关闭", "supplier": "原片厂家",
 }
+#: 「原片厂家」下拉第一项：用价表里没写厂家的那几格（2026-12-02）
+SUPPLIER_NONE = "不分厂家"
 
 #: 公式那一格的两种颜色
 SLOT_PLAIN = "plain"

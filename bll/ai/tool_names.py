@@ -81,6 +81,7 @@ TOOL_NAME_ZH = {
     "inbox_rule_draft": "读一句收件规矩", "inbox_rule_save": "存一条收件规矩",
     "quote_preview": "试算报价", "quote_save": "存一版报价",
     "price_books": "查看价目表", "price_rows_delete": "删除价目行",
+    "cost_cells": "查看成本价表", "cost_price_update": "改成本价表",
     "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
     "normalize_confirm": "确认归一词",
     "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",

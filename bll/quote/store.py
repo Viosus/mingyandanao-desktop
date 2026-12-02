@@ -71,13 +71,16 @@ class QuoteDoc:
     source_text: str = ""
     #: 报价页「要报价的文件」框里那几份（2026-10-22）：[{"path", "name"}]。再打开这份时放回框里（这台电脑上有的那几份）
     source_files: list = field(default_factory=list)
+    #: 这一份选用哪家的原片价（2026-12-02，`quote_core.prices`；空 = 价表里没写厂家的那几格）。存在 extras_json，零 DDL
+    raw_supplier: str = ""
     created_at: str = ""
     updated_at: str = ""
 
     def extras(self) -> dict:
         return {"whole_items": list(self.whole_items), "discount": self.discount,
                 "source_path": self.source_path, "source_text": self.source_text,
-                "source_files": [dict(f) for f in self.source_files if isinstance(f, dict)]}
+                "source_files": [dict(f) for f in self.source_files if isinstance(f, dict)],
+                "raw_supplier": self.raw_supplier}
 
 
 def _loads(text, default):
@@ -103,6 +106,7 @@ def _row_to_doc(r) -> QuoteDoc:
         note=str(r.get("note") or ""), source_path=str(extras.get("source_path") or ""),
         source_text=str(extras.get("source_text") or ""),
         source_files=[f for f in (extras.get("source_files") or []) if isinstance(f, dict) and f.get("path")],
+        raw_supplier=str(extras.get("raw_supplier") or ""),
         created_at=str(r.get("created_at") or ""),
         updated_at=str(r.get("updated_at") or ""))
 

@@ -1,5 +1,5 @@
 {
-  "core_version": "2",
+  "core_version": "3",
   "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
   "cases": [
     {
@@ -176,6 +176,24 @@
         "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 13000, "factor": 0.7}]}
       },
       "expect": {"total": "1648.29", "nodes": {"item:1:unit_price:pane1:rawf": "3020.00", "item:1:unit_price": "156.98", "item:1:base": "1648.29"}}
+    },
+    {
+      "name": "原片按选用的厂家与生效日期挑：今天已生效的最新一份，还没到日子的不用（2026-12-02）",
+      "today": "2026-12-02",
+      "params": {"raw_supplier": "信义"},
+      "items": [
+        {"key": "1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 1},
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1600, "valid_from": "2026-10-01", "rule_id": 2},
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1650, "valid_from": "2026-11-01", "rule_id": 3},
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1800, "valid_from": "2026-12-10", "rule_id": 4}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "171.54", "nodes": {"cell:3": "1650", "item:1:unit_price": "85.77", "item:1:base": "171.54"}}
     }
   ]
 }

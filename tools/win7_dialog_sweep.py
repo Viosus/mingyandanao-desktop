@@ -1389,6 +1389,17 @@ def main() -> int:
 
     cases.append(("首页 管理「你还可以」", _quick_actions))
 
+    def _price_notice():
+        # 设置「价目表」成本模型那本的「导入调价单…」（2026-12-02，QDialog）：读法给一个不连库的，关掉 = 什么都不改
+        from ui.widgets.price_notice_dialog import PriceNoticeDialog
+
+        def _planner(_path, _text, _supplier, _valid_from):
+            return [], "", "", ""
+
+        return PriceNoticeDialog(_planner, ["信义", "河北南玻"], window).exec()
+
+    cases.append(("设置页 导入调价单", _price_notice))
+
     def _outsource_confirm():
         # 外协单的确认窗（2026-11-23，QDialog）：示例两种产品三片、一行都没有工艺审核的结论；关掉 = 什么都不存
         from bll.inbox import outsource_doc

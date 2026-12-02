@@ -27,6 +27,7 @@ import datetime as _dt
 
 from .version import CORE_VERSION
 from .cost import COST_BOOK_NAME, build_unit_price, find_cell, has_charge
+from .prices import in_force
 from .fees import allowance, bent, build_fees
 from .match import (
     book_in_force,
@@ -138,7 +139,8 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
     else:
         cost = None
         if tables.cost_cells is not None and tables.cost_params:
-            cost = build_unit_price(b, unit_key, line, tables.cost_cells, tables.cost_params)
+            cost = build_unit_price(b, unit_key, line, tables.cost_cells, tables.cost_params,
+                                    supplier=params.raw_supplier)
         if cost is not None and cost.key:
             unit = b.nodes[unit_key]
             unit.vis = "customer"
@@ -337,6 +339,10 @@ def build_ledger(items: list[QuoteItem], tables: Tables, params: QuoteParams | N
     cost_steps: dict = {}
     ledger = Ledger(policy="exact" if exact else "area_first", core_version=CORE_VERSION)
 
+    # 价表格子按生效日期挑今天作数的那一份（2026-12-02，`prices.in_force`；today 不给就不筛）
+    if today is not None and tables.cost_cells:
+        tables = Tables(book=tables.book, items=tables.items, rules=tables.rules,
+                        cost_cells=in_force(tables.cost_cells, today), cost_params=tables.cost_params)
     if today is not None and tables.book is not None and not book_in_force(tables.book, today):
         ledger.warnings.append(f"价目表「{_book_label(tables.book)}」不在有效期内，没有用")
         tables = Tables(book=None, items=[], rules=[], cost_cells=tables.cost_cells, cost_params=tables.cost_params)

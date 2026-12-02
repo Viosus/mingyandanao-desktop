@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from .layers import apply_words, parse_layers
+from .prices import for_supplier
 from .model import Source
 from .num import D, text
 from .tree import Builder
@@ -178,8 +179,11 @@ def _cell_src(cell: dict, label: str) -> Source:
     return Source("cost_cell", f"price_rules#{cell.get('rule_id')}", f"成本表「{label}」")
 
 
-def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None, params: dict | None) -> CostOut:
-    """在 builder 里搭「单价」那一支（key 是单价节点的 key）。算不出时不建单价节点，交回原因。"""
+def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None, params: dict | None, *,
+                     supplier: str = "") -> CostOut:
+    """在 builder 里搭「单价」那一支（key 是单价节点的 key）。算不出时不建单价节点，交回原因。
+
+    `supplier`：这一份报价选用哪家的原片价（2026-12-02，`prices.for_supplier`；空 = 没写厂家的那几格）。"""
     out = CostOut()
     steps = out.steps
     if not params or not params.get("enabled", True):
@@ -247,6 +251,10 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
     parts: list[str] = []
     k0 = key
     floats = has_charge(cells, "raw_float")
+    supplier = str(supplier or "").strip()
+    raw_cells = for_supplier(cells, "raw_glass", supplier)
+    float_cells = for_supplier(cells, "raw_float", supplier, fallback=True)
+    by = f"（{supplier}）" if supplier else ""
     for i, p in enumerate(layers.panes, 1):
         t = D(p.thickness_mm)
         tag = f"第 {i} 片 {text(t)}mm{p.glass}"
@@ -268,21 +276,22 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                 parts.append(pane.key)
                 steps.append((f"{tag} 带料钢化", f"{text(cp.value)} 元/㎡", cp.source.ref, pane.display()))
         else:
-            raw = find_cell(cells, "raw_glass", glass=p.glass, thickness_mm=p.thickness_mm)
+            raw = find_cell(raw_cells, "raw_glass", glass=p.glass, thickness_mm=p.thickness_mm)
             if raw is None:
-                out.why = f"价表里没有 {text(t)}mm {p.glass} 的原片价（raw_glass）"
+                out.why = (f"价表里没有{supplier or ''} {text(t)}mm {p.glass} 的原片价（raw_glass）" if supplier
+                           else f"价表里没有 {text(t)}mm {p.glass} 的原片价（raw_glass）")
                 return out
             factor, band = profit_factor(params, p.thickness_mm, length_mm)
             if factor is None:
                 out.why = (f"{tag} 在长边 {text(D(length_mm))} mm 这一档没有利润系数（pricing.yaml "
                            f"cost_model.profit），价格另议")
                 return out
-            rawp = b.param(f"cell:{raw.get('rule_id')}", f"{text(t)}mm{p.glass}原片", raw.get("amount"), "元/吨",
-                           source=_cell_src(raw, f"原片 {text(t)}mm{p.glass}"), vis="internal", edit="admin")
+            rawp = b.param(f"cell:{raw.get('rule_id')}", f"{text(t)}mm{p.glass}原片{by}", raw.get("amount"), "元/吨",
+                           source=_cell_src(raw, f"原片 {text(t)}mm{p.glass}{by}"), vis="internal", edit="admin")
             raw_key, float_said = rawp.key, ""
             if floats:
                 # 原片按长度上浮（2026-12-02，孙从广《报价相关的知识》第 8 页：原片价是 4 米以内的基价，长了按档加百分比）
-                fc = find_cell(cells, "raw_float", glass=p.glass, thickness_mm=p.thickness_mm, length_m=length_m)
+                fc = find_cell(float_cells, "raw_float", glass=p.glass, thickness_mm=p.thickness_mm, length_m=length_m)
                 if fc is None:
                     out.why = (f"原片上浮表里没有 {text(t)}mm {p.glass} 长边 {text(D(length_m))} 米这一档"
                                f"（raw_float），原片价定不了")

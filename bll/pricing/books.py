@@ -27,7 +27,21 @@ ITEM_FIELDS = (("product_config", "玻璃配置"), ("config_pattern", "配置正
 RULE_FIELDS = (("name", "规则名"), ("kind", "计价方式"), ("amount", "金额"), ("trigger", "触发词"))
 NAMES = {"book": "价目表", "from_contract": "从合同建表", "from_material": "从料单建表",
          "cost_model": "导入成本模型价表", "new_book": "新建空表", "add": "添加", "delete": "删除选中",
-         "pick_title": "价目表 · 选一单", "pick_ok": "照这一单建表"}
+         "pick_title": "价目表 · 选一单", "pick_ok": "照这一单建表",
+         # 成本模型那本的改价（2026-12-02，`bll/pricing/price_updates.py`）
+         "notice": "导入调价单…", "history": "改动记录", "notice_title": "导入调价单", "notice_file": "从文件读…",
+         "notice_text": "调价通知", "notice_read": "读一下", "notice_apply": "改价", "supplier": "厂家",
+         "valid_from": "生效日期", "edit_amount": "改金额", "supplier_none": "不分厂家"}
+#: 成本模型那本（内部成本价，只给管理员）的表头（2026-12-02：能改价、按厂家与生效日期记）
+COST_COLUMNS = ("编号", "哪一格", "金额", "单位", "厂家", "生效日期", "现在作数", "最近改动")
+#: 「金额」在哪一列（双击改的那一列）
+COST_AMOUNT_COL = 2
+#: 调价单那张表的表头
+NOTICE_COLUMNS = ("哪一格", "现在", "改成", "生效日期", "原文")
+#: 价表格子的单位 → 给人看的
+UNIT_ZH = {"per_ton": "元/吨", "per_m2": "元/㎡", "per_layer_m2": "元/㎡/层", "percent": "%", "per_mm_m2": "元/mm/㎡",
+           "per_hole": "元/个", "per_clamp": "元/个", "per_corner": "元/个", "per_arc": "元/个", "per_m": "元/延米",
+           "per_cm_m": "元/公分/延米", "mm": "mm"}
 
 NO_BOOK = "还没有价目表。"
 NO_ROW = "没有选中要删的行。"
@@ -253,3 +267,101 @@ def new_book(conn) -> tuple[int, str]:
     cur = conn.execute("INSERT INTO price_books(name, enabled) VALUES(?, 1)", (f"价目表 {n + 1}",))
     conn.commit()
     return int(cur.lastrowid), "已新建一张通用价目表。"
+
+
+# ---------------------------------------------------------------- 成本模型那本：改价（2026-12-02）
+
+def is_cost_book(conn, book_id) -> bool:
+    """这一本是不是成本模型价表。"""
+    if book_id is None:
+        return False
+    from bll.pricing.cost_model import COST_BOOK_NAME
+
+    row = conn.execute("SELECT name FROM price_books WHERE id = ?", (int(book_id),)).fetchone()
+    if row is None:
+        return False
+    name = row["name"] if hasattr(row, "keys") else row[0]
+    return str(name or "") == COST_BOOK_NAME
+
+
+def cost_rows(conn, book_id, *, today) -> list[dict]:
+    """成本模型那本一格一行：{id, cells（照 COST_COLUMNS）, amount, history（改动记录，新的在前）, name}。只给管理员（调用方判）。"""
+    from bll.pricing import price_updates as pu
+    from bll.quote_core.prices import in_force
+
+    cells = pu.book_cells(conn, int(book_id))
+    live = {c["rule_id"] for c in in_force(cells, today) or []}
+    out = []
+    for c in cells:
+        hist = pu.history_lines(c)
+        out.append({"id": c["rule_id"], "name": pu.label_of(c), "amount": c.get("amount"), "history": hist,
+                    "cells": (str(c["rule_id"]), pu.label_of(c), cell(c.get("amount")),
+                              UNIT_ZH.get(str(c.get("unit") or ""), str(c.get("unit") or "")),
+                              str(c.get("supplier") or NAMES["supplier_none"]), pu.date_of(c) or "一直有效",
+                              "是" if c["rule_id"] in live else "否", hist[0] if hist else "")})
+    return out
+
+
+def edit_cost(conn, rule_id, text: str, *, note: str = "") -> tuple[bool, str]:
+    """改成本模型一格的金额（人在表上填的字）。只给管理员（`price_updates.edit_amount` 判）。"""
+    from bll.pricing import price_updates as pu
+
+    raw = str(text or "").strip().replace(",", "").replace("，", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return False, "金额要是数。"
+    return pu.edit_amount(conn, int(rule_id), value, note=note)
+
+
+def cost_suppliers(conn, book_id) -> list[str]:
+    """价表里原片价分了哪几家（调价单那扇窗的厂家下拉）。"""
+    from bll.pricing import price_updates as pu
+    from bll.quote_core.prices import suppliers
+
+    if book_id is None:
+        return []
+    return suppliers(pu.book_cells(conn, int(book_id)))
+
+
+def notice_rows(planned) -> list[dict]:
+    """调价单读成的那几格 → 表上一行：{cells（照 NOTICE_COLUMNS）, ok（能改）, why}。"""
+    out = []
+    for p in planned:
+        old = "" if p.old is None else cell(p.old)
+        new = "" if p.new is None else cell(p.new)
+        if p.action == "new":
+            old = "新加"
+        out.append({"cells": (p.label or p.change.text or "", old, new if p.action else p.why,
+                              p.valid_from or "", p.change.text or ""),
+                    "ok": bool(p.action), "why": p.why})
+    return out
+
+
+def notice_plan(conn, *, path: str = "", text: str = "", supplier: str = "", valid_from: str = "", today):
+    """调价单：文件或粘贴的字 → (几格怎么改, 通篇的厂家, 通篇的日期, 一句)。不写库。电脑版那扇窗与网页版同一份。
+    `supplier` / `valid_from` 是人在窗上填的（压过通篇认出来的）。"""
+    from bll.pricing import price_updates as pu
+
+    book = pu.cost_book_id(conn)
+    if book is None:
+        return [], "", "", pu.NO_BOOK
+    cells = pu.book_cells(conn, book)
+    sups = cost_suppliers(conn, book)
+    thick = pu.known_thicknesses(cells)
+    if str(text or "").strip():
+        notice, why = pu.notice_from_text(text, today=today, suppliers=sups, known_thick=thick), ""
+    elif path:
+        notice, why = pu.read_notice(path, today=today, suppliers=sups, known_thick=thick)
+    else:
+        return [], "", "", ""
+    if why:
+        return [], "", "", why
+    changes = pu.with_defaults(notice.changes, supplier=supplier or notice.supplier,
+                               valid_from=valid_from or notice.valid_from)
+    planned = pu.plan(cells, changes, today=today)
+    ok = sum(1 for p in planned if p.action)
+    said = f"读出 {len(planned)} 格，能改 {ok} 格。" if planned else "没读出原片价。"
+    if notice.unread:
+        said += f"有 {len(notice.unread)} 行写着价钱、认不出是哪一种原片：{'；'.join(notice.unread[:3])}"
+    return planned, notice.supplier, notice.valid_from, said

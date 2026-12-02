@@ -444,3 +444,41 @@ def test_captions_are_names_only(db):
     for edit in page.findChildren(QLineEdit):
         ph = edit.placeholderText()
         assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
+
+
+# ---------------------------------------------------------------- 原片厂家（2026-12-02）
+
+def test_supplier_dropdown_appears_only_with_supplier_prices_and_switches_the_price(db, monkeypatch):
+    """原片价按厂家记了才摆「原片厂家」下拉；选一家就照那家的原片价算，选着的那一家跟着这一份报价。"""
+    from bll.pricing import engine
+
+    params = {"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
+              "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
+              "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
+                                                  "factor": 0.7}]}
+    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": params})
+    conn = db_mod.connect(db)
+    engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
+        {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"}]})
+    conn.close()
+    page = _page()
+    page.refresh()
+    wb = page._workbench                                   # noqa: SLF001
+    _type_spec(wb, "12超白钢化 1000×2000 1片")
+    assert wb._total.text() == "176.74 元"                 # noqa: SLF001
+    assert wb._supplier.isHidden(), "价表里原片没分厂家：不摆下拉"   # noqa: SLF001
+
+    conn = db_mod.connect(db)
+    from bll.pricing import price_updates as pu
+    import datetime as _dt
+    cells = pu.book_cells(conn, pu.cost_book_id(conn))
+    pu.apply(conn, pu.plan(cells, [pu.Change(glass="超白", thickness_mm=12, supplier="信义", amount=1650)],
+                           today=_dt.date(2026, 12, 2)))
+    conn.close()
+    _type_spec(wb, "12超白钢化 1000×2000 1片 ")
+    assert not wb._supplier.isHidden()                     # noqa: SLF001
+    assert [wb._supplier.itemText(i) for i in range(wb._supplier.count())] == ["不分厂家", "信义"]   # noqa: SLF001
+    wb._supplier.setCurrentIndex(1)                        # noqa: SLF001
+    wb._on_supplier_picked()                               # noqa: SLF001
+    assert wb.doc.raw_supplier == "信义"
+    assert wb._total.text() == "171.54 元"                 # noqa: SLF001

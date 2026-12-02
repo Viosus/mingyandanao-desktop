@@ -453,6 +453,10 @@ async function confirmAll() {
   await post('quote/confirm', { all: true })
 }
 
+async function pickSupplier(value: string) {
+  await post('quote/supplier', { text: value || '' })
+}
+
 async function commitCustomer() {
   customerFocused.value = false
   if (!st.value?.has_quote || customer.value.trim() === (st.value?.customer || '').trim()) return
@@ -821,6 +825,9 @@ onBeforeUnmount(() => {
         <section class="col items" data-tour="items">
           <a-input v-model:value="customer" :placeholder="names.customer" :aria-label="names.customer"
                    @focus="customerFocused = true" @blur="commitCustomer" @press-enter="commitCustomer" />
+          <a-select v-if="st?.suppliers?.length" :value="st.raw_supplier" :aria-label="names.supplier"
+                    :options="[{ value: '', label: st.supplier_none }, ...st.suppliers.map((s) => ({ value: s, label: s }))]"
+                    @change="(v: unknown) => pickSupplier(String(v ?? ''))" />
           <div class="items-head">
             <span class="col-title">{{ names.items }}</span>
             <span class="count" data-kind="data">{{ st?.count_text }}</span>

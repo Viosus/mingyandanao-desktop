@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -41,7 +42,9 @@ def run_case(case: dict):
     tables = Tables(book=t.get("book"), items=t.get("items") or [], rules=t.get("rules") or [],
                     cost_cells=t.get("cost_cells"), cost_params=t.get("cost_params"))
     items = [_item(i) for i in case.get("items") or []]
-    ledger, _steps = build_ledger(items, tables, _params(case.get("params")), overrides=case.get("overrides"))
+    today = _dt.date.fromisoformat(case["today"]) if case.get("today") else None   # 判生效日期用（2026-12-02）
+    ledger, _steps = build_ledger(items, tables, _params(case.get("params")), overrides=case.get("overrides"),
+                                  today=today)
     return ledger
 
 

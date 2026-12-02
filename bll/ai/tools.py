@@ -2062,6 +2062,25 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "ids": {"type": "array", "items": {"type": "integer"}}}, ["table", "ids"]),
              _biz_tools.price_rows_delete, False, preview=_biz_tools.preview_price_rows_delete,
              requires_admin=True),
+    ToolSpec("cost_cells",
+             "看成本模型价表（原片到岸价、胶片、中空、加工费……内部成本价）的格子：rule_id、哪一格、金额、厂家、生效日期、"
+             "现在作数没有、最近一笔改动。charge 只看一类（raw_glass 原片价、raw_float 原片长度上浮、pvb、sgp、insulate…），"
+             "keyword 按名字筛，supplier 只看一家。只有管理员能看。只读",
+             _p({"charge": {"type": "string"}, "keyword": {"type": "string"}, "supplier": {"type": "string"}}),
+             _biz_tools.cost_cells, True, requires_admin=True),
+    ToolSpec("cost_price_update",
+             "按调价通知改成本模型价表，一次交一批。changes 每一条：要么 rule_id（cost_cells 里拿）指一格，要么原片的 "
+             "glass（白玻 / 超白）+ thickness_mm + supplier（厂家，通知上写的；不写 = 不分厂家的那一格）；"
+             "amount 写新价，或 delta 写涨跌（上调 50 = 50，下调 30 = -30）；通知写了从哪天起执行就写 valid_from（YYYY-MM-DD），"
+             "那天在今天之后的到那天才生效；text 抄通知上那一句。note 写来由。数只照通知上写的，不许自己算或补。"
+             "只有管理员能改。写操作，需用户确认",
+             _p({"changes": {"type": "array", "items": {"type": "object", "properties": {
+                     "rule_id": {"type": "integer"}, "glass": {"type": "string"}, "thickness_mm": {"type": "number"},
+                     "supplier": {"type": "string"}, "amount": {"type": "number"}, "delta": {"type": "number"},
+                     "valid_from": {"type": "string"}, "text": {"type": "string"}}}},
+                 "note": {"type": "string"}}, ["changes"]),
+             _biz_tools.cost_price_update, False, preview=_biz_tools.preview_cost_price_update,
+             requires_admin=True),
     ToolSpec("normalize_list",
              "查知识库里的归一词典（同一个东西的几种写法 → 标准写法）：id、类型、别写法、标准写法、状态。只读",
              _p({"keyword": {"type": "string"},
@@ -2363,8 +2382,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 "order_export_readiness", "open_order", "open_form", "erp_push",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
     "pricing": ("报价与价目表",
-                "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）",
-                ("quote_preview", "quote_save", "price_books", "price_rows_delete")),
+                "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）；"
+                "看成本模型价表、按调价通知改原片与辅材价（只有管理员）",
+                ("quote_preview", "quote_save", "price_books", "price_rows_delete", "cost_cells",
+                 "cost_price_update")),
     "customers": ("客户与会话记录",
                   "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
                   "会话记录（手机上录的拜访）的查看与删除；本机客户资料（合同落款用）的查改",

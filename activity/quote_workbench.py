@@ -30,6 +30,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -52,7 +53,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.formula_tree import FormulaTree
-from ui.widgets.tips import bare_placeholder
+from ui.widgets.tips import bare_placeholder, name_tip
 
 _ROLE_ITEM = Qt.ItemDataRole.UserRole + 2
 #: 规格停笔多久才读（毫秒）；文件变了当场读
@@ -122,6 +123,13 @@ class QuoteWorkbench(QFrame):
         bare_placeholder(self._customer, "客户")
         self._customer.editingFinished.connect(self._on_customer_edited)
         v.addWidget(self._customer)
+        # 原片按厂家记了价时才摆（2026-12-02，`bll/quote_core/prices.py`）：这一份用哪家的原片价
+        self._supplier = QComboBox()
+        self._supplier.setObjectName("quoteSupplier")
+        name_tip(self._supplier, qt.NAMES["supplier"])
+        self._supplier.activated.connect(self._on_supplier_picked)
+        self._supplier.hide()
+        v.addWidget(self._supplier)
         head = QHBoxLayout()
         cap2 = QLabel("条目")
         cap2.setProperty("class", "infoText")
@@ -516,6 +524,7 @@ class QuoteWorkbench(QFrame):
             self._last_label.hide()
             self._fill_knowledge()
             return
+        self._fill_suppliers()
         self._tree.set_view(self._s.view())
         self._total.setText(self._s.total_text())
         self._total.setProperty("tone", "" if c.ledger.total is not None else "warn")
@@ -523,6 +532,27 @@ class QuoteWorkbench(QFrame):
         self._warnings.setText(self._s.warnings_line())
         self._fill_items()
         self._fill_knowledge()
+
+    def _fill_suppliers(self) -> None:
+        """「原片厂家」下拉：价表里原片价分了几家才摆；选着的那一项跟着这一份报价。"""
+        names = self._s.suppliers() if self.doc is not None else []
+        self._supplier.blockSignals(True)
+        self._supplier.clear()
+        if names:
+            self._supplier.addItem(qt.SUPPLIER_NONE, "")
+            for n in names:
+                self._supplier.addItem(n, n)
+            at = self._supplier.findData(self.doc.raw_supplier if self.doc is not None else "")
+            self._supplier.setCurrentIndex(max(at, 0))
+        self._supplier.blockSignals(False)
+        self._supplier.setVisible(bool(names))
+
+    def _on_supplier_picked(self, _index: int = 0) -> None:
+        if self.doc is None:
+            return
+        changed = self._with_conn(lambda conn: self._s.set_supplier(conn, str(self._supplier.currentData() or "")))
+        if changed:
+            self._render()
 
     def _fill_items(self) -> None:
         doc = self.doc

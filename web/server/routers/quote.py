@@ -109,6 +109,10 @@ def state_payload(uq: _UserQuote) -> dict:
         "doc_id": doc.id if doc is not None else None,
         "title": doc.title if doc is not None else "",
         "customer": doc.customer if doc is not None else "",
+        # 原片按厂家记了价时才有（2026-12-02，`bll/quote_core/prices.py`）：下拉第一项是不分厂家
+        "suppliers": s.suppliers() if doc is not None else [],
+        "supplier_none": qt.SUPPLIER_NONE,
+        "raw_supplier": doc.raw_supplier if doc is not None else "",
         "total_text": s.total_text(),
         "total_missing": bool(s.has_quote() and s.computed.ledger.total is None),
         "warnings": s.warnings_line(),
@@ -337,6 +341,18 @@ def set_customer(body: TextBody, request: Request, user: WebUser = Depends(curre
         uq.session.set_role(_role())
         with open_conn() as conn:
             uq.session.set_customer(conn, body.text)
+        return _ok(uq)
+
+
+@router.post("/quote/supplier")
+def set_supplier(body: TextBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """这一份用哪家的原片价（空 = 不分厂家）。"""
+    _gate()
+    uq = _mine(request, user)
+    with uq.lock:
+        uq.session.set_role(_role())
+        with open_conn() as conn:
+            uq.session.set_supplier(conn, body.text)
         return _ok(uq)
 
 

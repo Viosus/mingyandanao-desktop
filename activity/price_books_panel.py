@@ -11,6 +11,12 @@
 
 只有一处是新的：设置页里没有「当前单」，从合同 / 从料单建表先弹一扇挑单的窗（`OrderPickerDialog`）。
 
+2026-12-02 成本模型那本能改价（用户：「原片的价格和玻璃辅材的价格是浮动的，需要有办法去实时更新」；只有管理员）：
+选中那本时「加价规则」那张表换成一格一行（`books.COST_COLUMNS`：哪一格、金额、厂家、生效日期、现在作数、最近改动），
+**双击「金额」那一格直接改**（回车写库，改了全公司立刻用新价，`price_updates.edit_amount` 记一笔历史）；选中一格，表下面
+「改动记录」摆它的历史；「导入调价单…」弹 `ui/widgets/price_notice_dialog.py`（文件或粘贴的调价通知 → 哪几格从多少改到多少，
+勾着的点「改价」才写）。判据与写库都在 `bll/pricing/books.py` / `price_updates.py`（网页版同一份）。
+
 2026-10-27 网页版第 6 期：读写价目表的 SQL、看价与管理员的判据、列名与每一格、添加之前查什么都挪进了
 `bll/pricing/books.py`（网页版设置页「价目表」同一份）；这里只摆、只把人点的交过去。下面三个名字留着转引（报价页还按它们取）。
 
@@ -19,7 +25,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -27,6 +33,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLineEdit,
+    QListWidget,
     QPushButton,
     QStackedWidget,
     QTableWidget,
@@ -40,6 +47,7 @@ from bll.pricing import books
 from bll.pricing.books import can_admin, can_see_price, price_denied_text  # noqa: F401 - 报价页按这几个名字取
 from bll.widgets.theme import T
 from ui.styles.loader import mark_panel, mark_table, set_btn_role
+from ui.widgets.note_line import NoteLine
 from ui.widgets.segmented_tabs import SegmentedTabs
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder, name_tip
@@ -61,6 +69,9 @@ class PriceBooksPanel(QFrame):
         self._host = host
         self._book_id: int | None = None
         self._loading_books = False
+        #: 「加价规则」那张表眼下摆的是不是成本模型那本（一格一行、金额能改）
+        self._cost_mode = False
+        self._filling_rules = False
         self.setObjectName("priceBooksPanel")
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -416,6 +427,18 @@ class PriceBooksPanel(QFrame):
         self._remove_rule_btn = remove
         grid.addLayout(acts, 2, 0, 1, 2)
         col.addLayout(grid)
+        self._rule_form = [self._r_name, self._r_kind, self._r_amount, self._r_trigger, add]
+
+        # 成本模型那本（2026-12-02）：导入调价单；表下面摆选中那一格的改动记录
+        notice_row = QHBoxLayout()
+        notice_row.addStretch()
+        self._notice_btn = QPushButton(books.NAMES["notice"])
+        self._notice_btn.setObjectName("priceNoticeBtn")
+        set_btn_role(self._notice_btn, "primary")
+        self._notice_btn.clicked.connect(self.import_notice)
+        notice_row.addWidget(self._notice_btn)
+        self._notice_btn.hide()
+        col.addLayout(notice_row)
 
         self._rules_table = QTableWidget(0, len(books.RULE_COLUMNS))
         self._rules_table.setObjectName("priceRulesTable")
@@ -431,18 +454,140 @@ class PriceBooksPanel(QFrame):
             self._rules_table, kind="price_rule", label="加价规则",
             row_getter=lambda i: self._rule_rows[i] if 0 <= i < len(self._rule_rows) else None)
         _menu.ask_ai.connect(self.ask_ai)
+        self._rules_table.itemChanged.connect(self._on_cost_cell_edited)
+        self._rules_table.itemSelectionChanged.connect(self._show_cost_history)
         col.addWidget(self._rules_table, stretch=1)
+        self._history_title = NoteLine(books.NAMES["history"])
+        col.addWidget(self._history_title)
+        self._history = QListWidget()
+        self._history.setObjectName("priceCostHistory")
+        self._history.setMaximumHeight(T.px(110))
+        col.addWidget(self._history)
+        self._history_title.hide()
+        self._history.hide()
         return page
 
     def _reload_rules(self, conn) -> None:
-        # 成本模型价表格子只给管理员看（判据在 books.list_rules）
-        rows = books.list_rules(conn, self._book_id, admin=can_admin())
-        self._rule_rows = rows
-        self._rules_table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            for c, value in enumerate(books.rule_cells(row)):
-                self._rules_table.setItem(r, c, QTableWidgetItem(value))
-        self._rules_table.resizeColumnsToContents()
+        # 成本模型价表格子只给管理员看（判据在 books.list_rules）；那本选中时一格一行、金额能改（2026-12-02）
+        admin = can_admin()
+        self._cost_mode = bool(admin and books.is_cost_book(conn, self._book_id))
+        self._filling_rules = True
+        try:
+            if self._cost_mode:
+                from bll import clock
+
+                rows = books.cost_rows(conn, self._book_id, today=clock.now().date())
+                columns, cells_of = books.COST_COLUMNS, (lambda row: row["cells"])
+            else:
+                rows = books.list_rules(conn, self._book_id, admin=admin)
+                columns, cells_of = books.RULE_COLUMNS, books.rule_cells
+            self._rule_rows = rows
+            self._rules_table.clear()
+            self._rules_table.setColumnCount(len(columns))
+            self._rules_table.setHorizontalHeaderLabels(columns)
+            self._rules_table.setRowCount(len(rows))
+            for r, row in enumerate(rows):
+                for c, value in enumerate(cells_of(row)):
+                    item = QTableWidgetItem(value)
+                    if not (self._cost_mode and c == books.COST_AMOUNT_COL):
+                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self._rules_table.setItem(r, c, item)
+            self._rules_table.setEditTriggers(
+                (QTableWidget.EditTrigger.DoubleClicked | QTableWidget.EditTrigger.EditKeyPressed)
+                if self._cost_mode else QTableWidget.EditTrigger.NoEditTriggers)
+            self._rules_table.resizeColumnsToContents()
+        finally:
+            self._filling_rules = False
+        for w in self._rule_form:
+            w.setVisible(not self._cost_mode)
+        self._notice_btn.setVisible(self._cost_mode)
+        self._history_title.setVisible(self._cost_mode)
+        self._history.setVisible(self._cost_mode)
+        self._show_cost_history()
+
+    def _show_cost_history(self) -> None:
+        """选中成本模型的一格：表下面摆它的改动记录（数据，新的在前）。"""
+        self._history.clear()
+        if not self._cost_mode:
+            return
+        r = self._rules_table.currentRow()
+        if 0 <= r < len(self._rule_rows):
+            for line in self._rule_rows[r].get("history") or []:
+                self._history.addItem(line)
+
+    def _on_cost_cell_edited(self, item: QTableWidgetItem) -> None:
+        """双击「金额」改完回车：写库（只给管理员，`price_updates.edit_amount` 记历史），再重读这张表。"""
+        if self._filling_rules or not self._cost_mode or item.column() != books.COST_AMOUNT_COL:
+            return
+        r = item.row()
+        if not (0 <= r < len(self._rule_rows)):
+            return
+        row = self._rule_rows[r]
+        self.edit_cost_amount(int(row["id"]), item.text())
+
+    def edit_cost_amount(self, rule_id: int, text: str) -> None:
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            _ok, said = books.edit_cost(conn, rule_id, text)
+            self._reload_rules(conn)
+            for i, row in enumerate(self._rule_rows):
+                if int(row["id"]) == int(rule_id):
+                    self._rules_table.setCurrentCell(i, books.COST_AMOUNT_COL)
+                    break
+        finally:
+            conn.close()
+        self.said.emit(said)
+
+    # ================================================================ 导入调价单（2026-12-02）
+
+    def _notice_planner(self, path: str, text: str, supplier: str, valid_from: str):
+        """调价单那扇窗的读法：文件或粘贴的字 → (几格怎么改, 通篇的厂家, 通篇的日期, 一句)。不写库。"""
+        from bll import clock
+
+        conn = self._connect()
+        if conn is None:
+            return [], "", "", ""
+        try:
+            return books.notice_plan(conn, path=path, text=text, supplier=supplier, valid_from=valid_from,
+                                     today=clock.now().date())
+        finally:
+            conn.close()
+
+    def import_notice(self) -> None:
+        """「导入调价单…」：弹窗读、人勾、点「改价」才写。"""
+        if not can_admin():
+            self.said.emit(books.COST_ADMIN_ONLY)
+            return
+        from ui.widgets.price_notice_dialog import PriceNoticeDialog
+
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            sups = books.cost_suppliers(conn, self._book_id)
+        finally:
+            conn.close()
+        dlg = PriceNoticeDialog(self._notice_planner, sups, self._host.dialog_parent())
+        self._last_notice_dialog = dlg
+        if not getattr(self._host, "_exec_dialogs", True):
+            return
+        if dlg.exec():
+            self.apply_notice(dlg.picked())
+
+    def apply_notice(self, planned) -> None:
+        from bll.pricing import price_updates as pu
+
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            _n, said = pu.apply(conn, list(planned or []), source=pu.SOURCE_IMPORT, note="调价单")
+            self._reload_rules(conn)
+        finally:
+            conn.close()
+        self.said.emit(said)
 
     def _add_rule(self) -> None:
         if self._book_id is None:

@@ -275,3 +275,81 @@ def test_the_desktop_workbench_and_the_web_share_one_session():
     assert quote_workbench.VIEW == VIEW == "sales"
     assert "QuoteSession" in Path(quote_workbench.__file__).read_text(encoding="utf-8")
     assert QuoteSession().is_saved() is False
+
+
+# ---------------------------------------------------------------- 原片与辅材价能改（2026-12-02）
+
+def _seed_cost():
+    from bll.pricing import engine
+    from bll.store import db
+
+    conn = db.connect()
+    engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
+        {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"},
+        {"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1300, "unit": "per_ton"}]})
+    book = conn.execute("SELECT id FROM price_books WHERE name = '成本模型（自动算价）'").fetchone()["id"]
+    conn.close()
+    return int(book)
+
+
+def test_cost_book_edit_and_notice_import_on_the_web():
+    from bll.pricing import books
+
+    _seed()
+    book = _seed_cost()
+    app = _app()
+    admin, ha = _client(app, "czadm")
+    pro, hp = _client(app, "czpro")
+    with admin, pro:
+        got = admin.get(f"/api/prices/books?book_id={book}").json()
+        assert got["cost"] is True and len(got["rules"]) == 2
+        meta = admin.get("/api/prices/meta").json()
+        assert meta["cost_columns"] == list(books.COST_COLUMNS) and meta["cost_amount_col"] == 2
+        rid = next(r["id"] for r in got["rules"] if r["name"] == "12mm超白原片")
+        done = admin.post("/api/prices/cost-edit", json={"rule_id": rid, "text": "1750", "book_id": book},
+                          headers=ha).json()
+        assert done["result"] == "已把「12mm超白原片」从 1700 改成 1750。" and not done["bad"]
+        row = next(r for r in done["rules"] if r["id"] == rid)
+        assert row["cells"][2] == "1750" and "1700 改成 1750" in row["history"][0]
+        read = admin.post("/api/prices/notice/read",
+                          json={"text": "8mm白玻 1250元/吨\n12mm超白 上调50元", "supplier": "",
+                                "valid_from": "", "book_id": book}, headers=ha).json()
+        assert [r["cells"][:3] for r in read["rows"]] == [["8mm白玻原片", "1300", "1250"],
+                                                          ["12mm超白原片", "1750", "1800"]]
+        applied = admin.post("/api/prices/notice/apply",
+                             json={"text": "8mm白玻 1250元/吨\n12mm超白 上调50元", "picks": [0], "book_id": book},
+                             headers=ha).json()
+        assert applied["result"] == "已改 1 格价表。"
+        cells = {r["name"]: r["cells"][2] for r in applied["rules"]}
+        assert cells["8mm白玻原片"] == "1250" and cells["12mm超白原片"] == "1750"
+        # 不是管理员：成本模型那本看不到、改不了
+        assert pro.post("/api/prices/cost-edit", json={"rule_id": rid, "text": "1", "book_id": book},
+                        headers=hp).json()["bad"] is True
+        assert pro.post("/api/prices/notice/read", json={"text": "8mm白玻 1250元/吨"}, headers=hp).status_code == 403
+
+
+def test_quote_supplier_choice_on_the_web(monkeypatch):
+    import datetime as _dt
+
+    from bll.pricing import engine, price_updates as pu
+    from bll.store import db
+
+    params = {"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
+              "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
+              "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
+                                                  "factor": 0.7}]}
+    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": params})
+    _seed_cost()
+    conn = db.connect()
+    cells = pu.book_cells(conn, pu.cost_book_id(conn))
+    pu.apply(conn, pu.plan(cells, [pu.Change(glass="超白", thickness_mm=12, supplier="信义", amount=1650)],
+                           today=_dt.date(2026, 12, 2)))
+    conn.close()
+    app = _app()
+    client, h = _client(app)
+    with client:
+        st = _read(app, client, h, text="12超白钢化 1000×2000 1片")
+        state = st["state"] if "state" in st else st
+        assert state["suppliers"] == ["信义"] and state["raw_supplier"] == "" and state["total_text"] == "176.74 元"
+        got = client.post("/api/quote/supplier", json={"text": "信义"}, headers=h).json()
+        assert got["state"]["raw_supplier"] == "信义" and got["state"]["total_text"] == "171.54 元"

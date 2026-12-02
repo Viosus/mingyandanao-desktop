@@ -122,7 +122,8 @@ def _customer_id(conn: sqlite3.Connection, name: str) -> int | None:
 def compute(conn: sqlite3.Connection, doc: QuoteDoc, *, extra_overrides: dict | None = None,
             tables: Tables | None = None) -> Computed:
     """按这份报价单现在的输入与本单改动搭计算明细（不落库）。`extra_overrides`：「如果……」副本用，不进报价单。"""
-    params = engine.load_quote_params(discount=doc.discount, whole_items=doc.whole_items)
+    params = engine.load_quote_params(discount=doc.discount, whole_items=doc.whole_items,
+                                      raw_supplier=doc.raw_supplier)
     if tables is None:
         tables = engine.load_tables(conn, order_id=doc.order_id, price_book_id=doc.price_book_id,
                                     customer_id=_customer_id(conn, doc.customer))
@@ -146,6 +147,7 @@ def params_snapshot(c: Computed) -> dict:
         "max_discount_percent": _s(getattr(p, "max_discount_percent", None)),
         "book_id": book.get("id"), "book_name": book.get("name"),
         "whole_items": list(getattr(p, "whole_items", []) or []), "discount": _s(getattr(p, "discount", None)),
+        "raw_supplier": str(getattr(p, "raw_supplier", "") or ""),
     }
 
 

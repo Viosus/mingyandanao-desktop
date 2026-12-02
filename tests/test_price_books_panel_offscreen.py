@@ -173,3 +173,80 @@ def test_captions_are_names_only(db):
         assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
     for box in page._prices.findChildren(QDoubleSpinBox):  # noqa: SLF001
         assert box.toolTip() and box.toolTip() == box.accessibleName(), box.toolTip()
+
+
+# ---------------------------------------------------------------- 成本模型那本能改价（2026-12-02）
+
+def _seed_cost(db_path):
+    from bll.pricing import engine
+
+    conn = db_mod.connect(db_path)
+    engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
+        {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"},
+        {"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1300, "unit": "per_ton"},
+        {"charge": "pvb", "length_max_m": 8, "amount": 20, "unit": "per_layer_m2"}]})
+    conn.close()
+
+
+def _cost_panel(db):
+    _seed_cost(db)
+    page = _settings()
+    page.apply_params({"focus": "prices", "tab": "rules"})
+    panel = page._prices                                   # noqa: SLF001
+    idx = panel._book_box.findText("成本模型（自动算价）（通用）")   # noqa: SLF001
+    assert idx >= 0
+    panel._book_box.setCurrentIndex(idx)                   # noqa: SLF001
+    return page, panel
+
+
+def test_cost_book_shows_one_cell_per_row_and_edits_the_amount_with_history(db):
+    from bll.pricing import books
+
+    page, panel = _cost_panel(db)
+    table = panel._rules_table                             # noqa: SLF001
+    heads = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert heads == list(books.COST_COLUMNS)
+    assert table.rowCount() == 3
+    assert not panel._notice_btn.isHidden() and panel._r_name.isHidden()   # noqa: SLF001
+    names = [table.item(r, 1).text() for r in range(3)]
+    r = names.index("12mm超白原片")
+    said = []
+    panel.said.connect(said.append)
+    amount = table.item(r, books.COST_AMOUNT_COL)
+    assert amount.flags() & panel_mod.Qt.ItemFlag.ItemIsEditable
+    assert not (table.item(r, 1).flags() & panel_mod.Qt.ItemFlag.ItemIsEditable)
+    amount.setText("1750")                                 # 双击改完回车：itemChanged 写库
+    assert said[-1] == "已把「12mm超白原片」从 1700 改成 1750。"
+    r = [table.item(i, 1).text() for i in range(table.rowCount())].index("12mm超白原片")
+    assert table.item(r, books.COST_AMOUNT_COL).text() == "1750"
+    table.setCurrentCell(r, books.COST_AMOUNT_COL)
+    assert panel._history.count() == 1 and "1700 改成 1750" in panel._history.item(0).text()   # noqa: SLF001
+    table.item(r, books.COST_AMOUNT_COL).setText("贵")
+    assert said[-1] == "金额要是数。"
+    page.close()
+
+
+def test_import_notice_reads_pasted_text_and_applies_only_checked_rows(db):
+    from ui.widgets.price_notice_dialog import PriceNoticeDialog
+
+    page, panel = _cost_panel(db)
+    said = []
+    panel.said.connect(said.append)
+    panel.import_notice()
+    dlg = panel._last_notice_dialog                        # noqa: SLF001
+    assert isinstance(dlg, PriceNoticeDialog)
+    dlg._text.setPlainText("信义玻璃调价\n8mm白玻 1250元/吨\n12mm超白 上调60元\n15mm 1800元/吨")   # noqa: SLF001
+    dlg.read()
+    assert dlg.supplier() == "信义"
+    table = dlg._table                                     # noqa: SLF001
+    assert table.rowCount() == 2
+    rows = [[table.item(r, c).text() for c in range(table.columnCount())] for r in range(2)]
+    assert rows[0][:3] == ["8mm白玻原片（信义）", "新加", "1250"]
+    assert rows[1][0] == "12mm超白原片（信义）" and "涨跌多少算不出新价" in rows[1][2]   # 信义没记过 12mm 超白
+    assert "认不出是哪一种原片：15mm 1800元/吨" in dlg._said.text()   # noqa: SLF001
+    assert len(dlg.picked()) == 1 and dlg._ok.isEnabled()   # noqa: SLF001
+    panel.apply_notice(dlg.picked())
+    assert said[-1] == "已改 1 格价表。"
+    names = [panel._rules_table.item(r, 1).text() for r in range(panel._rules_table.rowCount())]   # noqa: SLF001
+    assert "8mm白玻原片（信义）" in names
+    page.close()

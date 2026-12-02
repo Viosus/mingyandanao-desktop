@@ -1090,3 +1090,128 @@ def preview_normalize_confirm(conn, args: dict) -> list[str]:
         return ["动的是：确认归一词条 " + "；".join(hit)]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []
+
+
+# ---------------------------------------------------------------- 成本模型价表：看、按调价通知改（2026-12-02）
+
+#: 原片的玻璃叫法 → 价表里写的
+_GLASS_ALIAS = {"超白": "超白", "白玻": "白玻", "普白": "白玻", "白": "白玻"}
+
+
+def _today():
+    from bll import clock
+
+    return clock.now().date()
+
+
+def cost_cells(conn, args: dict) -> str:
+    """看成本模型价表的格子（只给管理员）。args：charge（哪一类，如 raw_glass 原片价 / pvb / insulate）、keyword、supplier。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import price_updates as pu
+    from bll.quote_core.prices import in_force
+
+    held = role_deny("settings.prices", "。")
+    if held:
+        return held
+    if not _admin_ok():
+        return pu.NOT_ADMIN
+    book = pu.cost_book_id(conn)
+    if book is None:
+        return pu.NO_BOOK
+    cells = pu.book_cells(conn, book)
+    live = {c["rule_id"] for c in in_force(cells, _today()) or []}
+    charge = str(args.get("charge") or "").strip()
+    keyword = str(args.get("keyword") or "").strip()
+    supplier = str(args.get("supplier") or "").strip()
+    rows = []
+    for c in cells:
+        if charge and c.get("charge") != charge:
+            continue
+        label = pu.label_of(c)
+        if keyword and keyword not in label and keyword not in str(c.get("name") or ""):
+            continue
+        if supplier and str(c.get("supplier") or "") != supplier:
+            continue
+        hist = pu.history_lines(c)
+        rows.append({"rule_id": c["rule_id"], "哪一格": label, "类别": c.get("charge"), "金额": _n(c.get("amount")),
+                     "单位": _s(c.get("unit")), "厂家": c.get("supplier") or "不分厂家",
+                     "生效日期": pu.date_of(c) or "一直有效", "现在作数": "是" if c["rule_id"] in live else "否",
+                     "最近改动": hist[0] if hist else "没改过"})
+    out = {"格子": rows[:_MAX_ROWS], "共": len(rows)}
+    if len(rows) > _MAX_ROWS:
+        out["没列出的"] = f"还有 {len(rows) - _MAX_ROWS} 格没列出来，换个 charge / keyword 再查"
+    return _dump(out)
+
+
+def _changes(args: dict):
+    """模型交来的 changes → (Change 列表, 认不出时的一句)。"""
+    from bll.pricing.price_updates import Change
+
+    raw = args.get("changes")
+    if not isinstance(raw, list) or not raw:
+        return None, "参数缺失：changes（要改的几格）"
+    out = []
+    for i, d in enumerate(raw, 1):
+        if not isinstance(d, dict):
+            return None, f"changes 第 {i} 条不是一格"
+
+        def num(key, d=d):
+            v = d.get(key)
+            if v in (None, ""):
+                return None
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                raise ValueError(key) from None
+        try:
+            rid = None if d.get("rule_id") in (None, "") else int(d.get("rule_id"))
+            amount, delta, thick = num("amount"), num("delta"), num("thickness_mm")
+        except ValueError as exc:
+            return None, f"changes 第 {i} 条的 {exc} 不是数"
+        glass = _GLASS_ALIAS.get(str(d.get("glass") or "").strip(), str(d.get("glass") or "").strip())
+        out.append(Change(rule_id=rid, charge=str(d.get("charge") or "").strip(), glass=glass, thickness_mm=thick,
+                          supplier=str(d.get("supplier") or "").strip(), amount=amount, delta=delta,
+                          valid_from=str(d.get("valid_from") or "").strip(), text=str(d.get("text") or "").strip()))
+    return out, ""
+
+
+def _cost_plan(conn, args: dict):
+    from bll.pricing import price_updates as pu
+
+    changes, why = _changes(args)
+    if changes is None:
+        return None, why
+    book = pu.cost_book_id(conn)
+    if book is None:
+        return None, pu.NO_BOOK
+    return pu.plan(pu.book_cells(conn, book), changes, today=_today()), ""
+
+
+def cost_price_update(conn, args: dict) -> str:
+    """改成本模型价表（写，只给管理员）。args：changes（[{rule_id 或 glass + thickness_mm (+ supplier)，
+    amount 新价 或 delta 涨跌，valid_from 从哪天起}]）、note（来由，如「河北南玻 12-10 调价通知」）。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import price_updates as pu
+
+    held = role_deny("settings.prices", "，没有改。")
+    if held:
+        return held
+    if not _admin_ok():
+        return f"{pu.NOT_ADMIN}没有改。"
+    planned, why = _cost_plan(conn, args)
+    if planned is None:
+        return f"{why}，没有改。"
+    note = str(args.get("note") or "").strip() or "调价通知"
+    _done, said = pu.apply(conn, planned, source=pu.SOURCE_AI, note=note)
+    return "\n".join([said] + [p.line() for p in planned])
+
+
+def preview_cost_price_update(conn, args: dict) -> list[str]:
+    try:
+        planned, why = _cost_plan(conn, args)
+        if planned is None:
+            return [why] if why else []
+        return ["动的是：" + p.line() for p in planned]
+    except Exception as exc:  # noqa: BLE001 - 预览绝不抛
+        _log(f"改价预览失败：{exc!r}")
+        return []

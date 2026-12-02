@@ -254,6 +254,26 @@ class QuoteSession:
         self.after_change(conn, reload_tables=True)
         return True
 
+    def suppliers(self) -> list[str]:
+        """价表里原片价分了哪几家（选用哪家的下拉；没有就不摆那个下拉，2026-12-02）。这一份选着、价表里已经没有的那家也摆着。"""
+        from bll.quote_core.prices import suppliers
+
+        got = suppliers(getattr(self.tables, "cost_cells", None))
+        chosen = self.doc.raw_supplier if self.doc is not None else ""
+        if chosen and chosen not in got:
+            got.append(chosen)
+        return got
+
+    def set_supplier(self, conn, supplier: str) -> bool:
+        """改选用哪家的原片价（重算，不重读价目表）；没变回 False。"""
+        supplier = (supplier or "").strip()
+        if self.doc is None or supplier == self.doc.raw_supplier:
+            return False
+        self.doc.raw_supplier = supplier
+        self.dirty = True
+        self.after_change(conn, reload_tables=False)
+        return True
+
     def take_fields(self, title: str, customer: str) -> None:
         """名称、客户两格写回报价单（存之前）。"""
         if self.doc is None:

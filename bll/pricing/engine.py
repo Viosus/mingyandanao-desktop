@@ -160,7 +160,7 @@ def _num(value) -> str:
     return fmt_num(value, 4) or "未提供"
 
 
-def load_quote_params(*, discount=None, whole_items: list[dict] | None = None) -> QuoteParams:
+def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, raw_supplier: str = "") -> QuoteParams:
     """报价口径：舍入取 pricing.yaml 的 `rounding`，起算面积 / 起步价 / 让价上限取本厂资料 `quote`。"""
     r = _cfg().get("rounding") or {}
     r = r if isinstance(r, dict) else {}
@@ -190,6 +190,7 @@ def load_quote_params(*, discount=None, whole_items: list[dict] | None = None) -
         min_area_m2=_pos("min_area_m2"), start_price=_pos("start_price"),
         max_discount_percent=pct if pct is not None else None,
         whole_items=list(whole_items or []), discount=D(discount),
+        raw_supplier=str(raw_supplier or "").strip(),
     )
 
 
@@ -778,6 +779,8 @@ def _cost_cell_name(cell: dict) -> str:
                          else f"L>{lo}{unit}")
     if cell.get("add_ton"):
         parts.append(f"另加{cell['add_ton']}元/吨")
+    if cell.get("valid_from"):
+        parts.append(f"{str(cell['valid_from'])[:10]}起")
     return " ".join(p for p in parts if p)[:80]
 
 
@@ -790,6 +793,9 @@ def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
     点「导入成本模型价表」触发，AI 工具够不着）。**重复导入 = 整表刷新**：价表按年换版，旧格子
     留着会跟新数字混在一起——先清该表旧格子再写新的；别的价目表一格不动。
     占位符 / 空金额的格子不导（铁律 3：TODO 不是 0）。
+
+    2026-12-02 改成**并进去**（`price_updates.merge_seed`）：设置里改过、按调价单 / 明言AI 加的格子照留，
+    别的照种子刷新、种子里没有的去掉——原片与辅材价浮动、在应用里随时改，再导种子不许把那些改动冲掉。
     """
     from bll.config import load_cost_model_config
 
@@ -817,6 +823,8 @@ def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
     note = f"全自动算价价表（{version}），由 config/cost_model.yaml 导入"
     row = conn.execute("SELECT id FROM price_books WHERE name = ? ORDER BY id DESC LIMIT 1",
                        (COST_BOOK_NAME,)).fetchone()
+    from bll.pricing.price_updates import merge_said, merge_seed
+
     if row is None:
         cur = conn.execute(
             "INSERT INTO price_books(name, customer_id, enabled, valid_from, note) VALUES(?,NULL,1,?,?)",
@@ -828,19 +836,14 @@ def seed_cost_model_book(conn: sqlite3.Connection, seed: dict | None = None
         created = False
         conn.execute("UPDATE price_books SET valid_from = ?, note = ?, enabled = 1 WHERE id = ?",
                      (version, note, book_id))
-        conn.execute("DELETE FROM price_rules WHERE price_book_id = ?", (book_id,))
-
-    for seq, (c, amount) in enumerate(good, 1):
-        cond = {k: v for k, v in c.items() if k not in ("amount", "unit")}
-        conn.execute(
-            "INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq, note)"
-            " VALUES(?,?,?,?,?,1,?,?)",
-            (book_id, _cost_cell_name(c), str(c.get("unit") or "per_m2"), amount,
-             json.dumps(cond, ensure_ascii=False), seq, f"成本模型 {version}"))
+    counts = merge_seed(conn, book_id, good, version, _cost_cell_name)
     conn.commit()
 
-    said = (f"已{'建出' if created else '刷新'}价目表「{COST_BOOK_NAME}」（{version}），"
-            f"写入 {len(good)} 格价表。")
+    if created:
+        said = f"已建出价目表「{COST_BOOK_NAME}」（{version}），写入 {len(good)} 格价表。"
+    else:
+        what = merge_said(counts)
+        said = f"已刷新价目表「{COST_BOOK_NAME}」（{version}）：{what}。" if what else             f"价目表「{COST_BOOK_NAME}」（{version}）和种子文件一样，没有改动。"
     if skipped:
         said += f" 有 {skipped} 格金额是占位符或空，没有导入。"
     return book_id, said

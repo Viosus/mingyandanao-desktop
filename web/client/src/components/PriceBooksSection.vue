@@ -5,7 +5,9 @@
      - 两张表右键（2026-11-05，同电脑版 install_row_menu：价目行 / 加价规则）：复制「X」、复制整行、全选、问 AI；Ctrl+C、Ctrl+A；
        Shift 点选一段；数字框里 0 摆成「—」（不限，同电脑版 _spin）；
      - 成本模型那本只给管理员看（下拉里不摆、规则表里那几格不摆）；导入成本模型价表要管理员；
-     - 看不到价的账号进来只摆那一句没权限，一个数都不摆。
+     - 看不到价的账号进来只摆那一句没权限，一个数都不摆；
+     - 成本模型那本（只给管理员，2026-12-02）：表换成一格一行（哪一格、金额、厂家、生效日期、现在作数、最近改动），
+       双击一行改金额，选中一行下面摆它的改动记录，「导入调价单…」弹窗读文件或粘贴的调价通知、勾着的点「改价」才写。
      名字、列名、每一格、添加之前查什么全是服务端照 bll/pricing/books 同一份给的；结果一句交给设置页底下那一行（`say`）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -14,10 +16,11 @@ import { askAi } from '../chat/chatState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { orderPicker } from '../composables/resourceActions'
 import { useSelection } from '../composables/selection'
-import { askChoice } from '../dialogs'
+import { askChoice, askText } from '../dialogs'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
-import type { PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
+import type { NoticeRow, PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
+import { pickFiles, uploadFiles } from '../uploads'
 import { can } from '../session'
 import type { MenuEntry } from '../types'
 import ContextMenu from './ContextMenu.vue'
@@ -144,6 +147,76 @@ async function addRule() {
     amount: numberOf(rule.value.amount), trigger: String(rule.value.trigger ?? ''),
   })
   if (p && !p.bad) rule.value = { kind: rule.value.kind }
+}
+
+/** 成本模型那本双击一行：改金额（2026-12-02，同电脑版双击「金额」那一格） */
+async function editCost(id: number) {
+  if (!data.value?.cost) return
+  const row = (data.value.rules ?? []).find((r) => r.id === id)
+  if (!row) return
+  const col = meta.value?.cost_amount_col ?? 2
+  const got = await askText({ title: names.value.edit_amount || '', label: row.cells[1] || '', value: row.cells[col] || '',
+    ok: names.value.edit_amount || '' })
+  if (got === null) return
+  await post('prices/cost-edit', { rule_id: id, text: got, book_id: bookId.value })
+}
+
+const costHistory = computed(() => {
+  if (!data.value?.cost || ruleSel.value.length !== 1) return [] as string[]
+  return (data.value.rules ?? []).find((r) => r.id === ruleSel.value[0])?.history ?? []
+})
+
+const notice = ref({ open: false, token: '', file: '', text: '', supplier: '', validFrom: '', rows: [] as NoticeRow[],
+  picks: [] as number[], said: '' })
+
+function openNotice() {
+  notice.value = { open: true, token: '', file: '', text: '', supplier: '', validFrom: '', rows: [], picks: [], said: '' }
+}
+
+async function noticeFile() {
+  const files = await pickFiles({ multiple: false, accept: '.xls,.xlsx,.csv,.doc,.docx,.pdf,.txt' })
+  if (!files.length) return
+  try {
+    const [st] = await uploadFiles(files)
+    notice.value.token = st.token
+    notice.value.file = st.name
+    await readNotice()
+  } catch (err) {
+    notice.value.said = errorText(err)
+  }
+}
+
+function noticeBody(): Record<string, unknown> {
+  const n = notice.value
+  return { token: n.text.trim() ? '' : n.token, text: n.text, supplier: n.supplier, valid_from: n.validFrom,
+    book_id: bookId.value }
+}
+
+async function readNotice() {
+  try {
+    const got = await api<{ rows: NoticeRow[]; supplier: string; valid_from: string; result: string }>(
+      'prices/notice/read', { method: 'POST', body: noticeBody() })
+    const n = notice.value
+    if (got.supplier && !n.supplier) n.supplier = got.supplier
+    if (got.valid_from && !n.validFrom) n.validFrom = got.valid_from
+    n.rows = got.rows
+    n.picks = got.rows.map((r, i) => (r.ok ? i : -1)).filter((i) => i >= 0)
+    n.said = got.result
+  } catch (err) {
+    notice.value.said = errorText(err)
+  }
+}
+
+function toggleNotice(i: number, on: boolean) {
+  const picks = new Set(notice.value.picks)
+  if (on) picks.add(i)
+  else picks.delete(i)
+  notice.value.picks = [...picks].sort((a, b) => a - b)
+}
+
+async function applyNotice() {
+  const p = await post('prices/notice/apply', { ...noticeBody(), picks: notice.value.picks })
+  if (p && !p.bad) notice.value.open = false
 }
 
 async function removeSelected(table: 'price_items' | 'price_rules') {
@@ -288,7 +361,11 @@ onMounted(async () => {
       </section>
 
       <section v-else class="page">
-        <div class="fields">
+        <div v-if="data?.cost" class="acts">
+          <a-button type="primary" :disabled="busy" @click="openNotice">{{ names.notice }}</a-button>
+          <a-button danger :disabled="busy || !meta.can_admin" @click="removeSelected('price_rules')">{{ names.delete }}</a-button>
+        </div>
+        <div v-else class="fields">
           <a-input v-model:value="rule.name" :placeholder="meta.rule_fields[0]?.label" :aria-label="meta.rule_fields[0]?.label"
                    class="field" />
           <a-select v-model:value="rule.kind" :options="meta.kinds" :aria-label="meta.rule_fields[1]?.label" class="field" />
@@ -303,11 +380,48 @@ onMounted(async () => {
           </div>
         </div>
         <div class="table" tabindex="0" @keydown="(ev: KeyboardEvent) => onTableKey('rules', ev)">
-          <DetailsTable :columns="meta.rule_columns" :rows="ruleRows" :selected="ruleSel"
-                        @pick="(id: number, ev: MouseEvent) => pickRow('rules', id, ev)" @open="() => {}"
+          <DetailsTable :columns="data?.cost ? meta.cost_columns : meta.rule_columns" :rows="ruleRows" :selected="ruleSel"
+                        @pick="(id: number, ev: MouseEvent) => pickRow('rules', id, ev)" @open="(id: number) => editCost(id)"
                         @menu="(ev: MouseEvent, id: number | null) => rowMenu('rules', ev, id)" @clear="rulePick.clear()" />
         </div>
+        <template v-if="data?.cost">
+          <span class="history-title">{{ names.history }}</span>
+          <ul class="history" data-kind="data">
+            <li v-for="(line, i) in costHistory" :key="i">{{ line }}</li>
+          </ul>
+        </template>
       </section>
+      <a-modal :open="notice.open" :title="names.notice_title" :ok-text="names.notice_apply"
+               :ok-button-props="{ disabled: !notice.picks.length || busy }" width="720px"
+               @ok="applyNotice" @cancel="notice.open = false">
+        <div class="notice">
+          <div class="acts">
+            <a-button @click="noticeFile">{{ names.notice_file }}</a-button>
+            <span class="file" data-kind="data">{{ notice.file }}</span>
+          </div>
+          <textarea v-model="notice.text" class="notice-text" rows="4" :placeholder="names.notice_text"
+                    :aria-label="names.notice_text" />
+          <div class="acts">
+            <a-auto-complete v-model:value="notice.supplier" class="field" :placeholder="names.supplier"
+                             :aria-label="names.supplier" :options="(data?.suppliers ?? []).map((s) => ({ value: s }))" />
+            <a-input v-model:value="notice.validFrom" class="field" :placeholder="names.valid_from"
+                     :aria-label="names.valid_from" />
+            <a-button @click="readNotice">{{ names.notice_read }}</a-button>
+          </div>
+          <table class="notice-table">
+            <thead><tr><th />
+              <th v-for="c in meta.notice_columns" :key="c">{{ c }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(r, i) in notice.rows" :key="i" :class="{ off: !r.ok }">
+                <td><a-checkbox :checked="notice.picks.includes(i)" :disabled="!r.ok"
+                                @change="(e: { target: { checked: boolean } }) => toggleNotice(i, e.target.checked)" /></td>
+                <td v-for="(c, j) in r.cells" :key="j" data-kind="data">{{ c }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <span class="said" data-kind="data">{{ notice.said }}</span>
+        </div>
+      </a-modal>
     </template>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on"
                  @close="menu.open = false" />
@@ -389,5 +503,49 @@ onMounted(async () => {
 
 .table:focus {
   outline: none;
+}
+
+.history-title {
+  color: var(--text-secondary);
+}
+
+.history {
+  margin: 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+  max-height: calc(110px * var(--font-scale, 1));
+  overflow: auto;
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notice-text {
+  width: 100%;
+  font: inherit;
+}
+
+.notice-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.notice-table th,
+.notice-table td {
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border-ctrl);
+}
+
+.notice-table tr.off td {
+  color: var(--text-faint);
+}
+
+.file,
+.said {
+  color: var(--text-secondary);
 }
 </style>

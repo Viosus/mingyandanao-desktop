@@ -235,3 +235,4 @@ class QuoteParams:
     max_discount_percent: Decimal | None = None   # 销售在列表价上最多让几个百分点（底价 = 列表价 × (1 − 这个/100)）
     whole_items: list[dict] = field(default_factory=list)  # 本单整单项 [{key, name, amount}]
     discount: Decimal | None = None         # 本单让价（元）
+    raw_supplier: str = ""                  # 本单选用哪家的原片价（2026-12-02，`prices.for_supplier`；空 = 没写厂家的那几格）
