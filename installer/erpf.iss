@@ -38,7 +38,7 @@
 
 #define AppPublisher   "明之言"
 
-#define AppVersion     "1.24.0"
+#define AppVersion     "1.25.0"
 
 #define AppExe         "ERPF.exe"
 
