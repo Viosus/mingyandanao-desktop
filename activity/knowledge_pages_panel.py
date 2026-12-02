@@ -2568,7 +2568,7 @@ class PagesPanel(QWidget):
         # 公司知识页签还收整份的资料文件（国标 PDF、作业指导书 Word），读成一页「参考资料」（2026-09-30）
         kinds = f"{self._noun} (*{EXPORT_SUFFIX})"
         if not self.rules:
-            kinds = f"{self._noun}与资料文件 (*{EXPORT_SUFFIX} *.pdf *.docx);;" + kinds
+            kinds = f"{self._noun}与资料文件 (*{EXPORT_SUFFIX} *.pdf *.docx *.doc *.pptx);;" + kinds
         # 能多选（2026-11-08）：一次挑几份，后台一份份导（`import_paths`）
         paths, _f = QFileDialog.getOpenFileNames(self, f"导入{self._noun}", "", kinds + ";;所有文件 (*)")
         if paths:

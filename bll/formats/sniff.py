@@ -69,6 +69,7 @@ KIND_ZH = {
     "sheet": "Excel 表格",
     "csv": "CSV 表格",
     "docx": "Word 文档",
+    "pptx": "PowerPoint",
     "doc": "老版 Word（.doc）",
     "drawing": "CAD 图纸",
     "text": "文本",
@@ -229,7 +230,8 @@ def _as_zip(p: Path, head: bytes) -> tuple[str, str]:
     if any(n.startswith("word/") for n in names):
         return "docx", ""
     if any(n.startswith("ppt/") for n in names):
-        return "unknown", "这是一份 PowerPoint，这一页还不会读。"
+        # 2026-12-02 起读得了（`bll/parsers/pptx_io`）：用户往 docs/报价文件 放了两份报价培训讲义，原先哪儿都读不了
+        return "pptx", ""
     # 2026-11-18 起压缩包是读得了的一档（`bll/archive.py`：入口处换成里面的文件）。
     # OpenDocument / epub 也是 zip，那几种照旧说读不了
     from bll.archive import zip_is_archive

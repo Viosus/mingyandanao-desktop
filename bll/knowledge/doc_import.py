@@ -541,8 +541,8 @@ def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> 
     except DocUnreadable as exc:
         got.note = str(exc)
         return got
-    except Exception as exc:  # noqa: BLE001
-        got.note = f"这份 Word 打不开（{exc.__class__.__name__}）。"
+    except Exception:  # noqa: BLE001 - 异常类名不上屏（铁律 6；原先印「（ValueError）」）
+        got.note = "这份 Word 打不开（可能损坏或加了密）。"
         return got
     std = _word_standard(blocks, p.name)
     if std is not None:
@@ -576,19 +576,88 @@ def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> 
     return got
 
 
+def from_pptx(path: str | Path, *, title: str = "") -> Imported:
+    """一份 PowerPoint（2026-12-02，`bll/parsers/pptx_io`）→ 一页参考资料：一页讲义一节「### 第 N 页 标题」，
+    表格逐行写成「格 | 格」。页上贴的图这里不认字（`warnings` 里点名几页只有图）；拖进公司知识那条路会让视觉模型认
+    （`doc_digest.read_full`）。不调模型、不改写一个字，读不出说清、不抛。"""
+    from bll.parsers.pptx_io import read_pptx
+
+    p = Path(path)
+    got = Imported()
+    doc = read_pptx(p)
+    if not doc.ok:
+        got.note = doc.note or "这份 PowerPoint 里没读出任何一页。"
+        return got
+    title = title or _doc_title(p)
+    body: list[str] = []
+    picture_only: list[int] = []
+    for s in doc.slides:
+        lines = [_nfkc(t).strip() for t in s.texts if _nfkc(t).strip()]
+        rows: list[str] = []
+        for t, spans in zip(s.tables, s.spans):
+            for r, row in enumerate(t):
+                cells = [_nfkc(c).strip() for k, c in enumerate(row) if (r, k) not in spans]
+                if any(cells):
+                    rows.append(" | ".join(cells))
+        head = _nfkc(s.title).strip() or (lines[0] if lines else "")
+        if not lines and not rows:
+            if s.images:
+                picture_only.append(s.index)
+            continue
+        body.append(f"### 第 {s.index} 页" + (f" {head}" if head else ""))
+        body.extend(ln for ln in lines if ln != head or s.title)
+        body.extend(rows)
+    if not body:
+        got.note = "这份 PowerPoint 里没有文字" + ("，只有图片。" if picture_only else "。")
+        return got
+    page = Page(slug=slugify(title), title=title, body="\n".join(body), kind=REFERENCE_KIND,
+                feature="any", doc_kind=REFERENCE_DOC_KIND, source_ref=f"从文件导入：{p.name}")
+    got.page, got.ok, got.chars = page, True, len(page.body)
+    got.clauses = sum(1 for ln in body if ln.startswith("### "))
+    if picture_only:
+        got.warnings.append("第 " + "、".join(str(i) for i in picture_only) + " 页只有图片，图上的字没有进来")
+    if doc.broken:
+        got.warnings.append("第 " + "、".join(str(i) for i in doc.broken) + " 页读不出来，没有进来")
+    got.note = f"{title}：按页切成 {got.clauses} 节，{got.chars} 字。"
+    return got
+
+
 def from_file(path: str | Path, *, cfg: dict | None = None) -> Imported:
-    """按内容判档：PDF 走国标那条、Word 走 Word 那条，别的说清读不了。"""
+    """按内容判档：PDF 走国标那条、Word 走 Word 那条、PowerPoint 按页存（2026-12-02），别的说清读不了。"""
+    from bll import errtext
+
     p = Path(path)
     try:
         head = p.read_bytes()[:8]
     except OSError as exc:
-        return Imported(note=f"读不出这份文件（{exc.__class__.__name__}）。")
+        return Imported(note=f"读不出这份文件：{errtext.said(exc)}")
     if head.startswith(b"%PDF"):
         return from_standard_pdf(p, cfg=cfg)
     if head.startswith(b"PK") or head.startswith(b"\xd0\xcf\x11\xe0"):
+        from bll.formats.sniff import sniff
+
+        if sniff(p).kind == "pptx":
+            # 原先 zip 一律交给 Word 那条，PowerPoint 被说成「这份 Word 打不开（ValueError）」（2026-12-02 查出）
+            return from_pptx(p)
         # 老版 .doc 2026-10-25 起读得了（读不出 doc_io 会说清）。Word 没有封面可认：标题开头像标准编号的算行业通识
         got = from_word(p, cfg=cfg)
         if got.page is not None:
             auto_industry(got.page)
         return got
-    return Imported(note="只收 PDF 与 Word 两种资料文件。")
+    if is_picture(p):
+        return Imported(note=PICTURE_SAID)
+    return Imported(note="只收 PDF、Word 与 PowerPoint 三种资料文件。")
+
+
+#: 「从文件导入」碰上一张图片时那一句（2026-12-02：原先当知识文件读，只说「存进 0 页」）。只说原因（铁律 12）
+PICTURE_SAID = "这是一张图片，从文件导入不认图上的字，没有导入。"
+
+
+def is_picture(path: str | Path) -> bool:
+    """按内容判是不是一张图片（`sniff` 的 image 档）。判不了当不是。"""
+    try:
+        from bll.formats.sniff import sniff
+
+        return sniff(Path(path)).kind == "image"
+    except Exception:  # noqa: BLE001 - 判档出错就当不是图片，往下照原来那样读
+        return False

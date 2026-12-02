@@ -1133,6 +1133,11 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
         return f"读不出这份文件：{errtext.said(exc)}"
     if not rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
         return import_document(conn, path, industry=industry, owner=owner, who=who, folder_id=folder_id)
+    from bll.knowledge.doc_import import PICTURE_SAID, is_picture
+
+    if is_picture(path):
+        # 原先图片当知识文件读、只说「存进 0 页」（2026-12-02 查出）
+        return f"「{Path(path).name}」：{PICTURE_SAID}"
     text = raw.decode("utf-8-sig", errors="replace")
     if is_old_rules_file(Path(path).name, text):
         return OLD_RULES_SAID
@@ -1329,6 +1334,9 @@ def import_document(conn, path, *, industry: bool = False, owner: str = "", who:
         return _known_said(conn, same, p, sha=sha, who=who, heal=heal)
     _kept, _skipped, said = store.import_pages(conn, [got.page], owner=owner_eff, status="pending", updated_by=who)
     said = got.note + said
+    if got.warnings:
+        # 读成了、但有一截没进来的事实（PowerPoint 只有图的几页，2026-12-02；按意思并段算不了向量）
+        said += " " + "；".join(got.warnings) + "。"
     if got.page.db_id is not None:
         # 先存页、后登记原件：这一次真存进去了才登记，页没存进去不留孤儿行
         fid, note = originals.register(conn, p, name=p.name, sha=sha)

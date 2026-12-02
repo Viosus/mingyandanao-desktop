@@ -277,7 +277,7 @@ def accepted(name: str, zh: str) -> str:
 
 
 def unreadable(name: str, why: str) -> str:
-    return f"{name}：{why or '这种文件这一页还不会读'}。"
+    return f"{name}：{(why or '这种文件这一页还不会读').rstrip('。')}。"
 
 
 def notes_unused_said(path: str, said: str, unused: bool) -> str:

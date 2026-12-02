@@ -210,7 +210,7 @@ def test_old_word_and_unknown_files_are_refused_in_plain_words(tmp_path) -> None
     assert "老版 Word" in note and "另存" not in note, note     # 2026-10-15：只说原因，不教下一步（铁律 12）
     txt = tmp_path / "a.txt"
     txt.write_text("随便写点", encoding="utf-8")
-    assert "只收 PDF 与 Word" in doc_import.from_file(txt).note
+    assert "只收 PDF、Word 与 PowerPoint" in doc_import.from_file(txt).note
 
 
 def test_the_chat_tool_returns_cited_passages(monkeypatch) -> None:

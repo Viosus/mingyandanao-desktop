@@ -561,7 +561,8 @@ def read_into(box: Box, path: Path) -> None:
         # DWG 与 DXF 分开交：原先一律当 DXF 交，DWG 一份都读不出来（读 DXF 那一侧当场拒）。
         # DWG 现在照常转成 DXF 再读，转出来的超过自动读取的上限就不解析（见 _read_drawing）。
         _read_drawing(box, path, kind)
-    elif kind in ("docx", "doc"):
+    elif kind in ("docx", "doc", "pptx"):
+        # PowerPoint 2026-12-02 起也读得了（逐页文字与表，`bll/parsers/pptx_io`），走同一条路。
         # 老版 .doc 2026-10-25 起也读得了（bll/parsers/doc_io），与 docx 同一条路：全文进文字比对，
         # 2026-11-04 起里面的表也读（整理页那一份读法，`box_content`）
         _read_docx(box, path, kind, got)
@@ -1201,10 +1202,11 @@ def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
             text = (text + "\n\n" if text else "") + picked
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("【表格")]
     if not lines:
+        what = "PowerPoint" if fmt == "pptx" else "Word"
         bf = BoxFile(path=str(path), fmt=fmt,
-                     note=(f"这份 Word 里只有 {len(c.images)} 张图片，没读出内容：{why_not}"
+                     note=(f"这份 {what} 里只有 {len(c.images)} 张图片，没读出内容：{why_not}"
                            if c is not None and c.images and why_not
-                           else "这份 Word 里没读出文字（可能整页是图片），没法参与核对。"))
+                           else f"这份 {what} 里没读出文字（可能整页是图片），没法参与核对。"))
         bf.retry = bool(why_not)
         box.files.append(bf)
         return

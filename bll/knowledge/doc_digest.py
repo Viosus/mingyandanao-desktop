@@ -192,6 +192,8 @@ class Full:
     #: `doc_import` 给这一份起的 slug（认出封面的国标按标准号起，「从文件导入」存的就是它；别的同 `slugify(标题)`）。
     #: 2026-11-08 复核：认法 ④ 要拿它去找「从文件导入」的老页——那一页的 slug 不是照标题起的。空串 = 没有另起
     slug: str = ""
+    #: 读成了、但有一截没进来的事实（PowerPoint 页上的图这一次没认字，2026-12-02）：接在结果那句后面
+    gaps: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -301,6 +303,8 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
             return Full(title=title, body=imp.page.body, ok=True, industry=looks_like_standard(title),
                         slug=imp.page.slug)
         return Full(note=_EXC_RE.sub("", imp.note or "这份 Word 读不出来。"))
+    if got.kind == "pptx":
+        return _read_pptx_full(p, title, should_stop=should_stop, llm_cfg=llm_cfg)
     if got.kind == "pdf_text":
         imp = doc_import.from_standard_pdf(p, cfg=cfg)
         if imp.ok and imp.page is not None:
@@ -335,6 +339,46 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
     body = text.text.replace("\r\n", "\n").replace("\r", "\n").strip()
     return Full(title=title, body=body, ok=True, by_model=bool(text.needs_review), clipped=bool(content.truncated),
                 industry=looks_like_standard(title))
+
+
+def _read_pptx_full(p: Path, title: str, *, should_stop=None, llm_cfg: dict | None = None) -> Full:
+    """PowerPoint（2026-12-02）：每页的文字与表照 `doc_import.from_pptx` 一页一节存（不调模型）；页上贴的图
+    （讲义里的价格表常是截图）模型配好了就抄字接在后面一节、这一页按「字是模型认的」待确认，没配好就只存文字、说一句。
+    只有图、模型又没配好的一份不导。"""
+    from bll.formats import ai_convert
+    from bll.formats import content as content_mod
+    from bll.knowledge import doc_import
+
+    stop = should_stop or (lambda: False)
+    imp = doc_import.from_pptx(p, title=title)
+    body = imp.page.body if imp.ok and imp.page is not None else ""
+    pics = content_mod.read_content(p)
+    images = list(pics.images) if pics.ok else []
+    gaps: list[str] = []
+    by_model = False
+    if images:
+        ready, why = model_ready(llm_cfg)
+        if ready:
+            only = content_mod.Content(path=str(p), kind="image", fmt="image", images=images, ok=True,
+                                       method="PowerPoint 页上贴的图")
+            text = ai_convert.extract_text(only, should_stop=stop)
+            if stop():
+                return Full(stopped=True)
+            picked = text.text.replace("\r\n", "\n").strip() if text.ok else ""
+            if picked:
+                body = (body + "\n" if body else "") + "### 页上图片里的字\n" + picked
+                by_model = True
+            else:
+                gaps.append(f"页上 {len(images)} 张图片里的字没认出来")
+        elif body:
+            gaps.append(f"页上 {len(images)} 张图片里的字没有进来：{why.rstrip('。')}")
+        else:
+            return Full(note=f"这份 PowerPoint 只有图片，{why}")
+    gaps.extend(w for w in imp.warnings if not images)
+    if not body.strip():
+        return Full(note=imp.note or "这份 PowerPoint 里没读出字。")
+    return Full(title=title, body=body.strip(), ok=True, by_model=by_model, industry=looks_like_standard(title),
+                gaps=gaps)
 
 
 # ---------------------------------------------------------------- 要点
@@ -755,6 +799,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     # 写成了的要点另带的那几句（几条数字没过回查、超长去掉几条、只按前 N 字写）2026-10-15 起不接（讲 AI 怎么写的）
     if full.clipped:
         tail.append("全文只读到了前面一截")
+    tail.extend(g.rstrip("。") for g in full.gaps)
     if orig_note:
         tail.append(orig_note.rstrip("。"))
     head = f"「{name}」：记下了{'与'.join(parts)}，{_status_said([p for _w, p in saved], full.by_model)}" if parts \

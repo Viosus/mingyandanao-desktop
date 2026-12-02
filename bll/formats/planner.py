@@ -388,7 +388,7 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
         return ARCHIVE_NOT_OPENED.format(name=name)
     if kind not in READABLE_KINDS:
         why = getattr(box.sniff, "why", "") if box.sniff is not None else ""
-        return f"「{name}」{why or '这种文件还不会读'}。"
+        return f"「{name}」{(why or '这种文件还不会读').rstrip('。')}。"
     if target == "text":
         return ""
     if target == "image":

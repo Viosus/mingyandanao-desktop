@@ -1139,7 +1139,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         if kind not in READABLE_KINDS:
-            said = f"{shown}：{self._sniff.why or '这种文件这一页还不会读'}。"
+            said = f"{shown}：{(self._sniff.why or '这种文件这一页还不会读').rstrip('。')}。"
             self._hint.setText(said)
             return said
         # **落框只收下，不自动开工**（2026-09-16 用户反复在说的那件事）。

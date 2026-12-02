@@ -117,6 +117,7 @@ READABLE_KINDS = frozenset({
     "sheet", "csv", "docx", "drawing", "text",
     "doc", "rtf", "xls_html", "xml_sheet",          # 2026-10-25 老格式
     "archive",                                       # 2026-11-18 压缩包：读成里面那几份（`_read_archive`）
+    "pptx",                                          # 2026-12-02 PowerPoint（`bll/parsers/pptx_io`）
 })
 
 #: 整理页「要转的文件」框里那个小文本框的名字（2026-10-05）。并进内容时它就叫这个——标题行、
@@ -254,6 +255,8 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
             _read_docx(p, out, cfg)
         elif got.kind == "doc":
             _read_doc(p, out, cfg)
+        elif got.kind == "pptx":
+            _read_pptx(p, out, cfg)
         elif got.kind == "rtf":
             _read_rtf(p, out, cfg)
         elif got.kind.startswith("pdf_"):
@@ -956,6 +959,45 @@ def _read_doc(p: Path, out: Content, cfg: dict) -> None:
     _take_word_images(out, blobs, cfg)
     out.ok = bool(out.text.strip() or out.images)
     out.note = _word_note(len(got.paragraphs), out)
+
+
+def _read_pptx(p: Path, out: Content, cfg: dict) -> None:
+    """PowerPoint（2026-12-02，`bll/parsers/pptx_io`）：一页一段（「【第 N 页】」+ 标题、文字），表进 `grids`；
+    页上贴的图照 Word 里贴的图那样收进 `images`（同一个上限与最小尺寸），下游照扫描件抄字——讲义里常有价格表的截图。"""
+    from bll.parsers.pptx_io import pptx_images, read_pptx
+
+    out.fmt = "pptx"
+    doc = read_pptx(p)
+    out.pages = len(doc.slides)
+    if not doc.ok:
+        out.note = doc.note or "这份 PowerPoint 里没读出任何一页。"
+        return
+    lines: list[str] = []
+    for s in doc.slides:
+        lines.append(f"【第 {s.index} 页】" + s.title)
+        lines.extend(s.texts)
+        for t, spans in zip(s.tables, s.spans):
+            rows = _trim_grid([[str(c).replace("\n", " ") for c in row] for row in t])
+            if not rows:
+                continue
+            out.grids.append((f"第{s.index}页表格{len(out.grids) + 1}", rows))
+            lines.append(f"【表格{len(out.grids)}】")
+            # 横向合并、照写了几遍的同一段字在正文里只摆一次（`grids` 里照旧每格都写着，认表头用）
+            shown = _trim_grid([["" if (r, c) in spans else str(v).replace("\n", " ") for c, v in enumerate(row)]
+                                for r, row in enumerate(t)])
+            lines.extend("\t".join(row).rstrip("\t") for row in shown)
+    videos = sum(s.videos for s in doc.slides)
+    if videos:
+        out.flags.append(f"里面有 {videos} 段视频，没有进来")
+    if doc.broken:
+        out.flags.append("第 " + "、".join(str(i) for i in doc.broken) + " 页读不出来，没有进来")
+    out.text, out.truncated = _clip_text("\n".join(lines), cfg)
+    out.method = "读 PowerPoint 每一页的文字与表格"
+    _take_word_images(out, pptx_images(p, doc), cfg)
+    out.ok = bool(out.text.strip() or out.images)
+    said = f"读出 {len(doc.slides)} 页、{len(out.grids)} 张表格"
+    out.note = (said + (f"，还有 {len(out.images)} 张图片" if out.images else "")
+                if out.ok else "这份 PowerPoint 里没读出文字。")
 
 
 def _read_rtf(p: Path, out: Content, cfg: dict) -> None:
