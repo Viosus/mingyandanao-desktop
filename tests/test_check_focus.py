@@ -216,7 +216,7 @@ def test_coverage_says_which_box_lacks_the_asked_piece() -> None:
 def test_unread_text_says_so_and_checks_everything() -> None:
     got, text, report = _run("随便看看")
     assert len(got.findings) == len(report.findings)
-    assert "没认出要核哪几样、哪几片，这一次照全部核" in text
+    assert "没认出要核什么，照全部核" in text
 
 
 # ---------------------------------------------------------------- 模型翻译（打的字一样都认不出时）

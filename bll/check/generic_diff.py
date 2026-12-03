@@ -168,15 +168,14 @@ def _one_sided(rule_id: str, severity: str, names: list[str], have: str, miss: s
         sample = "、".join(names[:_SAMPLE_N])
         return [_finding(
             rule_id, "warning",
-            f"「{have}」有 {len(names)} 个《{key_header}》在「{miss}」里找不到"
-            f"（例如 {sample} 等）——两边可能根本不是同一批东西。",
+            f"「{have}」有 {len(names)} 个{key_header}在「{miss}」里找不到：{sample} 等",
             where=f"{have} × {miss}", src=src)]
     out = []
     for name in names:
         row_no = index[name][0].row_no
         out.append(_finding(
             rule_id, severity,
-            f"《{key_header}》「{name}」只有「{have}」里有，「{miss}」里找不到。",
+            f"{key_header}「{name}」只在「{have}」里有",
             expected=f"{miss}：没有", actual=f"{have}：第 {row_no} 行",
             where=_where(table, row_no, key_header, name), src=src, item=name, aspects=("pieces",)))
     return out
@@ -258,9 +257,8 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
             sample = "、".join(f"{k}（{len(v)} 行）" for k, v in list(dups.items())[:_SAMPLE_N])
             out.append(_finding(
                 "table-key-dup", "warning",
-                f"「{label}」里《{key_left if idx is li else key_right}》有 {len(dups)} 个值重复"
-                # 2026-09-28 铁律 12：只说重复与后果；「下面…要当心」是指路加劝告，删
-                f"（{sample}），重复的键没法一一对上。",
+                # 2026-12-02 收短：只说哪几个值重复（「重复的键没法一一对上」是后果的解释，删）
+                f"「{label}」里{key_left if idx is li else key_right}有 {len(dups)} 个值重复：{sample}",
                 where=label, src=table.source, aspects=("pieces",)))
 
     out += _one_sided("table-row-missing", sev_diff,
@@ -281,7 +279,7 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
                 "table-column-diff", "warning",
                 f"「{label}」比「{right_label if label == left_label else left_label}」"
                 f"多了 {len(only)} 列：{'、'.join(only[:_SAMPLE_N])}"
-                f"{' 等' if len(only) > _SAMPLE_N else ''}——这几列没得比。",
+                f"{' 等' if len(only) > _SAMPLE_N else ''}",
                 where=label, src=table.source))
 
     shared = [(l_norm[n], r_norm[n]) for n in l_norm
@@ -318,7 +316,7 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
     if reported >= max_report:
         out.append(_finding(
             "table-value-diff", "info",
-            f"逐格差异只列了前 {max_report} 条，还有更多没列出来。",
+            f"逐格差异只列了前 {max_report} 条。",
             where=f"{left_label} × {right_label}"))
     return out, how
 
@@ -343,6 +341,6 @@ def _cell_verdict(a: str, b: str, vocab: Vocabulary, num_tol: float) -> tuple[st
             return SAME, ""
         return DIFFER, f"{a} 对 {b}"
     if (na is None) != (nb is None):
-        return DIFFER, f"{a or '空着'} 对 {b or '空着'}（一边是数字、一边不是）"
+        return DIFFER, f"{a or '空着'} 对 {b or '空着'}"
     return vocab.compare(a, b)
 

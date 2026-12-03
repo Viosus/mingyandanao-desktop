@@ -85,6 +85,11 @@ def _real(f) -> bool:
     return f.severity != "info"
 
 
+def _left_out_said(msg: str) -> bool:
+    """「图纸没参与逐片比对」那三种说法（2026-12-02 收短后：没读出来 / 上没读出带编号的玻璃 / 放在同一个框里，没参与逐片比对）。"""
+    return any(w in msg for w in ("没读出来", "上没读出带编号的玻璃", "没参与逐片比对"))
+
+
 def _build(findings, checked=(), tallies=()) -> str:
     from bll.check.report_text import build
 
@@ -243,7 +248,7 @@ def _one_row(tmp_path, h, name="t.xlsx"):
 def test_a_far_shorter_edge_of_a_shaped_piece_is_reported(tmp_path):
     """栏杆-23 图上两条竖边 2892.76 / 2450.69，员工写成短的那条 2451：原先几条竖边哪条都认，报「没发现问题」。"""
     _run, text = _report([_parallelogram(tmp_path)], [_one_row(tmp_path, 2451)])
-    assert "玻璃编号「栏杆-23」两边尺寸对不上" in text, text
+    assert "玻璃编号「栏杆-23」尺寸对不上" in text, text
     assert "图上几条竖边 2892.76 / 2450.69" in text, text
 
 
@@ -337,7 +342,7 @@ def test_unreadable_drawings_are_reported_with_the_reason():
     a = _box("核对框 1", drawings=drawings, files=[_drawing_file(n, read=False, note=_NO_CHANNEL) for n in names])
     b = _box("核对框 2", mls=[_ml({"s": [("BL-1", 1000.0, 2000.0, 1)]})])
     findings, checked = compare_boxes([a, b], CFG, tally={})
-    warn = [f for f in findings if f.severity == "warning" and "没参与逐片比对" in f.message]
+    warn = [f for f in findings if f.severity == "warning" and "没读出来" in f.message]
     assert len(warn) == 1, [f.message for f in findings]
     msg = warn[0].message
     assert "2 张图纸" in msg and "1103.dwg" in msg and "2P.dwg" in msg and "本机还没有可用的 CAD 通道" in msg, msg
@@ -415,7 +420,7 @@ def test_a_drawing_that_did_take_part_is_not_reported():
     a = _box("核对框 1", drawings=[d], files=[_drawing_file("1103.dxf")])
     b = _box("核对框 2", mls=[_ml({"s": [("BL-1", 1000.0, 2000.0, 1)]})])
     findings, _ = compare_boxes([a, b], CFG, tally={})
-    assert not any("没参与逐片比对" in f.message for f in findings), [f.message for f in findings]
+    assert not any(_left_out_said(f.message) for f in findings), [f.message for f in findings]
 
 
 # ---------------------------------------------------------------- critic-6：一张图纸对整本员工表
@@ -451,15 +456,18 @@ def test_an_extra_row_on_the_matched_sheet_is_still_reported_one_by_one():
     a = _box("核对框 1", mls=[_ml({"图": [("A-1", 1000.0, 2000.0, 1), ("A-2", 1100.0, 2000.0, 1)]}, src="图.xlsx")])
     b = _box("核对框 2", mls=[_whole_table(extra_on_first_sheet=[("A-3", 1200.0, 2000.0, 1)])])
     findings, _ = compare_boxes([a, b], CFG, tally={})
-    assert any("「核对框 2」有玻璃编号「A-3」，「核对框 1」里没有这一号" in f.message and _real(f) for f in findings), \
+    assert any("玻璃编号「A-3」只在「核对框 2」里有" in f.message and _real(f) for f in findings), \
         [f.message for f in findings]
 
 
-def test_two_unrelated_batches_still_say_they_may_not_be_the_same_batch():
+def test_two_unrelated_batches_are_counted_with_examples_not_guessed_about():
+    """一边多出一整批编号：收成一条、给总数与例子；2026-12-02 起不再猜「两边可能根本不是同一批玻璃」（用户「越简洁越好」）。"""
     a = _box("核对框 1", mls=[_ml({"s": [("BL-101", 1000.0, 2000.0, 1)]}, src="a.xlsx")])
     b = _box("核对框 2", mls=[_ml({"t": [(f"XX-{i:03d}", 1000.0, 2000.0, 1) for i in range(40)]})])
     findings, _ = compare_boxes([a, b], CFG, tally={})
-    assert any("不是同一批" in f.message for f in findings), [f.message for f in findings]
+    assert "「核对框 2」有 40 个玻璃编号在「核对框 1」里找不到：XX-000、XX-001、XX-002、XX-003、XX-004 等" \
+        in [f.message for f in findings], [f.message for f in findings]
+    assert not any("不是同一批" in f.message for f in findings)
 
 
 # ---------------------------------------------------------------- critic-4：核对要求点名了几片
@@ -633,9 +641,9 @@ def test_real_four_drawings_against_the_employee_table_both_ways(wq_drawings):
 def test_real_three_edits_are_all_reported(wq_drawings, tmp_path):
     xlsx = _edited(tmp_path, [(S1, "D3", 3100), (S2, "C47", "R4000"), (S2, "F33", 2)])
     text = _run_real(wq_drawings, read_box([xlsx], label="核对框 2"))
-    assert "玻璃编号「示范区1F-立面玻璃2」两边尺寸对不上" in text, text
-    assert "玻璃编号「栏杆-20」两边弯钢半径对不上" in text, text
-    assert "玻璃编号「栏杆-01」两边数量对不上" in text, text
+    assert "玻璃编号「示范区1F-立面玻璃2」尺寸对不上" in text, text
+    assert "玻璃编号「栏杆-20」弯钢半径对不上" in text, text
+    assert "玻璃编号「栏杆-01」数量对不上" in text, text
 
 
 @real_cad
@@ -650,7 +658,7 @@ def test_real_blank_size_and_blank_radius_are_reported(wq_drawings, tmp_path):
 def test_real_short_edge_and_copied_down_height_are_reported(wq_drawings, tmp_path):
     xlsx = _edited(tmp_path, [(S2, "E50", 2451), (S2, "E46", 1315)])
     text = _run_real(wq_drawings, read_box([xlsx], label="核对框 2"))
-    assert "玻璃编号「栏杆-23」两边尺寸对不上" in text and "玻璃编号「栏杆-19」两边尺寸对不上" in text, text
+    assert "玻璃编号「栏杆-23」尺寸对不上" in text and "玻璃编号「栏杆-19」尺寸对不上" in text, text
 
 
 @real_cad
@@ -672,7 +680,7 @@ def test_real_drawings_without_a_cad_channel_are_named_with_the_reason(monkeypat
         pytest.skip("这台机器的 dwg.yaml 里配了转换器路径，关不掉")
     text = _run_real(drawings, read_box([str(EMP)], label="核对框 2"))
     assert "没发现问题" not in text, text
-    assert "4 张图纸" in text and "没参与逐片比对" in text and "本机还没有可用的 CAD 通道" in text, text
+    assert "4 张图纸" in text and "没读出来：本机还没有可用的 CAD 通道" in text, text
     assert "（这是 DWG；" not in text, text
 
 # ================================================================ 第二轮（2026-11-09，主会话口径 5 / 6 / 7 + 复核那几条）
@@ -722,7 +730,7 @@ def test_a_renumbered_sheet_is_reported_on_both_sides():
     findings, _ = compare_boxes([a, b], CFG, tally={})
     msgs = [f.message for f in findings if f.severity == "error"]
     for no, side in (("F-1", "核对框 1"), ("F-2", "核对框 1"), ("G-1", "核对框 2"), ("G-2", "核对框 2")):
-        assert any(f"「{side}」有玻璃编号「{no}」" in m for m in msgs), msgs
+        assert any(f"玻璃编号「{no}」只在「{side}」里有" in m for m in msgs), msgs
     assert not any("另有" in f.message and "在分表" in f.message for f in findings), [f.message for f in findings]
 
 
@@ -745,7 +753,7 @@ def test_real_four_drawings_against_three_ticked_sheets_report_the_missing_drawi
     text = _run_real(wq_drawings, read_box([str(EMP)], label="核对框 2", sheets={str(EMP): three}))
     assert "没发现问题" not in text, text
     assert "发现 11 处问题" in text, text
-    assert "「核对框 1」有玻璃编号「1F玻璃-1A」，「核对框 2」里没有这一号" in text, text
+    assert "玻璃编号「1F玻璃-1A」只在「核对框 1」里有" in text, text
     assert "合计片数对不上：核对框 1 共 166 片，核对框 2 共 156 片" in text, text
 
 
@@ -758,7 +766,7 @@ def test_unreadable_drawings_next_to_the_table_in_the_only_box_are_reported():
     a = _box("核对框 1", mls=[_ml({"s": [("BL-1", 1000.0, 2000.0, 1)]})], drawings=drawings,
              files=[_drawing_file(n, read=False, note=_NO_CHANNEL) for n in names] + [BoxFile(path="表.xlsx", read=True)])
     findings, checked = compare_boxes([a, Box(label="核对框 2")], CFG, tally={})
-    warn = [f for f in findings if f.severity == "warning" and "没读出来，没参与逐片比对" in f.message]
+    warn = [f for f in findings if f.severity == "warning" and "没读出来：" in f.message]
     assert len(warn) == 1 and "本机还没有可用的 CAD 通道" in warn[0].message, [f.message for f in findings]
     assert "发现 1 处问题" in _build(findings, checked)
 
@@ -777,7 +785,7 @@ def test_a_box_of_only_unreadable_drawings_is_said_once_in_the_not_checked_line(
 
 
 def test_unreadable_drawings_stay_in_the_report_when_only_a_few_pieces_are_named():
-    """点名了几片、图纸又没读出来：「没读出来，没参与逐片比对」那条提醒照摆（它不带编号，原先被当成「不在这次要求里」藏掉，
+    """点名了几片、图纸又没读出来：「没读出来：」那条提醒照摆（它不带编号，原先被当成「不在这次要求里」藏掉，
     报告只写「另有 1 处问题不在这次要求里」，为什么没比成一个字都看不到）。"""
     from bll.check import focus as focus_mod
 
@@ -789,7 +797,7 @@ def test_unreadable_drawings_stay_in_the_report_when_only_a_few_pieces_are_named
     findings, _ = compare_boxes(boxes, CFG, tally={})
     cat = focus_mod.catalog_of(boxes)
     got = focus_mod.apply(findings, [], focus_mod.parse("只核 BL-1", cat), cat, CFG)
-    assert any("没读出来，没参与逐片比对" in f.message for f in got.findings), [f.message for f in got.findings]
+    assert any("没读出来：" in f.message for f in got.findings), [f.message for f in got.findings]
     assert got.hidden == 0, got.lines
 
 
@@ -815,7 +823,7 @@ def test_a_node_drawing_with_only_drawing_numbers_is_not_a_warning():
     a = _box("核对框 1", drawings=[_node()], files=[_drawing_file("节点图.dxf")])
     b = _box("核对框 2", mls=[_ml({"s": [("BL-1", 1000.0, 2000.0, 1)]})])
     findings, _ = compare_boxes([a, b], CFG, tally={})
-    assert not any("没参与逐片比对" in f.message for f in findings), [f.message for f in findings]
+    assert not any(_left_out_said(f.message) for f in findings), [f.message for f in findings]
 
 
 def test_a_drawing_that_took_part_in_the_drawing_number_check_is_not_a_warning():
@@ -826,7 +834,7 @@ def test_a_drawing_that_took_part_in_the_drawing_number_check_is_not_a_warning()
     a = _box("核对框 1", mls=[ml])
     b = _box("核对框 2", drawings=[d], files=[_drawing_file("加工图.dxf")])
     findings, _ = compare_boxes([a, b], CFG, tally={})
-    assert not any("没参与逐片比对" in f.message for f in findings), [f.message for f in findings]
+    assert not any(_left_out_said(f.message) for f in findings), [f.message for f in findings]
 
 
 def test_a_shaped_drawing_without_numbers_is_a_warning_even_beside_a_used_one():
@@ -1012,7 +1020,7 @@ def test_both_sides_half_written_with_different_widths_are_reported():
     findings, _ = compare_boxes([a, b], CFG, tally=pocket)
     got = [f for f in findings if f.item == "BL-1"]
     assert [f.message for f in got] == [
-        "玻璃编号「BL-1」两边宽对不上：核对框 1 是 1200，核对框 2 是 1210（核对框 1 没写高，核对框 2 没写高）"], \
+        "玻璃编号「BL-1」宽对不上：核对框 1 是 1200，核对框 2 是 1210（核对框 1 没写高，核对框 2 没写高）"], \
         [f.message for f in findings]
     assert got[0].severity == "error", got[0]
     assert "两边都没写全宽高、只比了数量的" not in pocket["box-piece-diff"]["note"], pocket["box-piece-diff"]

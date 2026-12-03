@@ -105,7 +105,7 @@ def test_typing_a_focus_rechecks_and_shows_only_what_was_asked(page, tmp_path) -
     _wait(page)
     text = _report(page)
     assert "这一次只核编号 BL-2。" in text, text
-    assert "另有 1 处问题不在这次要求里，没摆出来。" in text
+    assert "另有 1 处问题不在这次要求里。" in text
     assert "发现 1 处问题：" in text and "BL-3" not in text.split("发现 1 处问题：", 1)[1]
 
     # 同一句再回车一次不重核

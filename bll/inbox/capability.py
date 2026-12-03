@@ -12,7 +12,7 @@
 - confirm   要确认：原片厚度、胶片厚度组合、中空层厚度不在工艺清单里（文档没说它一定外协，就不判外协）；
             比设备的最小尺寸还小（2026-09-29 用户拍板：厂里真接过比设备表最小值还小的片，得问车间）
 参数写「不限」= 填过了、这台设备不单独限这一项（`is_unlimited`），不算没填。
-优先级 outsource > unknown > confirm > ok。一单汇总成：工厂能做 / 部分外协（N 行）/ 需外协 / 判断不了 / 要确认。
+优先级 outsource > unknown > confirm > ok。一单汇总成：都能做 / 外协 N 行（、判断不了 M 行）/ 需外协 / 判断不了 N 行 / 要确认 N 行（2026-12-02 收短）。
 
 `missing_params(plant)` 列出还没填的参数（带 label / unit / ask）。
 报价那边 `pricing.yaml` 的 3300 / 13000 是**报价上限**，不在这里用，两份不混。
@@ -167,7 +167,7 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
     name = p.name
     has = _yes(present)                 # 「没有」「否」这类中文写法与 false 同义（下发校验放行的就是这几种）
     if has is False:
-        line.mark(OUTSOURCE, f"{name}：厂里没有这台设备")
+        line.mark(OUTSOURCE, f"{name}：没有这台设备")
         return False
     if has is None:
         line.mark(UNKNOWN, f"{name}：有没有这台设备还没填", p)
@@ -188,13 +188,13 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
             fine = False
             continue
         if op == ">" and got > limit:
-            line.mark(OUTSOURCE, f"{name}：{side} {_fmt(got)} 超过最大 {_fmt(limit)}")
+            line.mark(OUTSOURCE, f"{name}：{side} {_fmt(got)} 超过 {_fmt(limit)}")
             fine = False
         elif op == "<" and got < limit:
             # 小于最小值只判「要确认」、不判外协（2026-09-29 用户拍板）：厂里真接过比设备表上写的最小值
             # 还小的片（一份真合同里 254×2639 的钢化夹胶中空，设备表写钢化炉最小 400），小片多半另有办法，
             # 能不能做得问车间。超过最大值照旧判外协——炉子放不进去就是放不进去。
-            line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 小于最小 {_fmt(limit)}，要跟车间确认")
+            line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 小于 {_fmt(limit)}")
             fine = False
     # 「超过多长 / 多宽要跟车间确认」（软上限；2026-10-19 平钢化炉长边起头，2026-11-15 用户拍板每台设备的长短边都有）：
     # 设备表与作业指导书对不上时两个数都收得进去——最大值照设备表，这一格照知识页「超过 N 的单子要跟车间确认」；
@@ -206,7 +206,7 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
             continue
         top_n = _num(_param(plant, eq_key, top_key)[0])
         if top_n is None or got <= top_n:
-            line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 超过 {_fmt(limit)}，要跟车间确认")
+            line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 超过 {_fmt(limit)}")
             fine = False
     return fine
 
@@ -261,7 +261,7 @@ def _section_num(plant: dict, section: str, key: str) -> float | None:
     return _num(node.get(key)) if isinstance(node, dict) else None
 
 
-def _thickness_range(line: _Line, plant: dict, eq_key: str, panes, what: str) -> None:
+def _thickness_range(line: _Line, plant: dict, eq_key: str, panes) -> None:
     """这台设备的厚度范围（次要，没填不查）：比最厚还厚判外协、比最薄还薄判要确认（同尺寸的口径）。"""
     lo, hi = _opt(plant, eq_key, "thickness_min"), _opt(plant, eq_key, "thickness_max")
     if lo is None and hi is None:
@@ -270,9 +270,9 @@ def _thickness_range(line: _Line, plant: dict, eq_key: str, panes, what: str) ->
     for p in panes:
         t = float(p.thickness_mm)
         if hi is not None and t > hi:
-            line.mark(OUTSOURCE, f"{name}：{_fmt(t)}mm 超过{what}最厚 {_fmt(hi)}mm")
+            line.mark(OUTSOURCE, f"{name}：{_fmt(t)}mm 超过最厚 {_fmt(hi)}mm")
         elif lo is not None and t < lo:
-            line.mark(CONFIRM, f"{name}：{_fmt(t)}mm 比{what}最薄 {_fmt(lo)}mm 还薄，要跟车间确认")
+            line.mark(CONFIRM, f"{name}：{_fmt(t)}mm 小于最薄 {_fmt(lo)}mm")
 
 
 #: 写了 Low-E 时每一种几银对应平钢化炉的哪一格（2026-11-15）
@@ -309,12 +309,12 @@ def _weight(line: _Line, plant: dict, eq_key: str | None, kg: float) -> None:
     else:
         limit, who = _opt(plant, eq_key, "max_weight_kg"), _param(plant, eq_key, "present")[1].name
     if limit is not None and kg > limit:
-        line.mark(OUTSOURCE, f"{who}：这一片约 {_fmt(round(kg))} 公斤，超过最重 {_fmt(limit)} 公斤")
+        line.mark(OUTSOURCE, f"{who}：约 {_fmt(round(kg))} 公斤，超过 {_fmt(limit)} 公斤")
 
 
-#: 3C 证书按公称厚度划的三档（CNCA-C13-01:2026 附件 1）：(这一档最厚, 那一格, 说法)
-_CCC_BANDS = ((6.0, "tempered_t6_max_area_m2", "6 毫米及以下"), (12.0, "tempered_t12_max_area_m2", "6 到 12 毫米"),
-              (float("inf"), "tempered_over12_max_area_m2", "12 毫米以上"))
+#: 3C 证书按公称厚度划的三档（CNCA-C13-01:2026 附件 1）：(这一档最厚, 那一格)
+_CCC_BANDS = ((6.0, "tempered_t6_max_area_m2"), (12.0, "tempered_t12_max_area_m2"),
+              (float("inf"), "tempered_over12_max_area_m2"))
 
 
 def _ccc(line: _Line, plant: dict, spec: glass_spec.GlassSpec, long_, short, mark: str) -> None:
@@ -330,7 +330,7 @@ def _ccc(line: _Line, plant: dict, spec: glass_spec.GlassSpec, long_, short, mar
     has = _yes(((plant or {}).get("ccc") or {}).get("has_cert"))
     if has is False:
         if mark.startswith(("打CCC", "打3C")):
-            line.mark(CONFIRM, "3C：厂里没有 3C 证书，订单要打 3C 标，要确认")
+            line.mark(CONFIRM, "3C：没有证书")
         return
     if long_ is not None and short is not None:
         area = long_ * short / 1e6
@@ -339,13 +339,12 @@ def _ccc(line: _Line, plant: dict, spec: glass_spec.GlassSpec, long_, short, mar
             band = next(b for b in _CCC_BANDS if t <= b[0])
             limit = _section_num(plant, "ccc", band[1])
             if limit is not None and area > limit:
-                line.mark(CONFIRM, f"3C：{_fmt(t)}mm 钢化 {_fmt(round(area, 2))}㎡ 超过证书{band[2]}那一档的最大展开面积"
-                                   f" {_fmt(limit)}㎡，打不了 3C 标，要确认")
+                line.mark(CONFIRM, f"3C：{_fmt(t)}mm 钢化 {_fmt(round(area, 2))}㎡ 超过证书上限 {_fmt(limit)}㎡")
     least = _section_num(plant, "ccc", "laminated_min_total_mm")
     if spec.films and not spec.spacers and least is not None:
         total = total_mm(spec, spacers=False)
         if total < least:
-            line.mark(CONFIRM, f"3C：夹层总厚 {_fmt(total)}mm 小于证书最小总厚 {_fmt(least)}mm，打不了 3C 标，要确认")
+            line.mark(CONFIRM, f"3C：夹层总厚 {_fmt(total)}mm 小于证书下限 {_fmt(least)}mm")
 
 
 def _stackable(total: float, sheets: list[float], max_stack: int) -> bool:
@@ -363,7 +362,7 @@ def _stackable(total: float, sheets: list[float], max_stack: int) -> bool:
 def _flat_furnace(line: _Line, plant: dict, panes, long_, short) -> None:
     """平钢化炉：尺寸（`_machine`）+ 次要的几格——厚度范围、半钢化、哪几银 Low-E、薄玻璃与镀膜玻璃的最大尺寸。"""
     _machine(line, plant, "temper_flat", long_, short)
-    _thickness_range(line, plant, "temper_flat", panes, "能钢化的")
+    _thickness_range(line, plant, "temper_flat", panes)
     if any(p.temper == glass_spec.TEMPER_HALF for p in panes):
         _opt_switch(line, plant, "temper_flat", "hs_ok", "半钢化")
     for coat in dict.fromkeys(_lowe_coat(p, plant) for p in panes):
@@ -376,12 +375,12 @@ def _flat_furnace(line: _Line, plant: dict, panes, long_, short) -> None:
         for key, got, side in (("thin_max_long", long_, "长边"), ("thin_max_short", short, "短边")):
             limit = _opt(plant, "temper_flat", key)
             if limit is not None and got > limit:
-                line.mark(OUTSOURCE, f"平钢化炉：{_fmt(thin)}mm 及以下的薄玻璃{side}最大 {_fmt(limit)}，这一片 {_fmt(got)}")
+                line.mark(OUTSOURCE, f"平钢化炉：{_fmt(thin)}mm 以下薄玻璃{side} {_fmt(got)} 超过 {_fmt(limit)}")
     if any(p.coat for p in panes):
         for key, got, side in (("coated_max_long", long_, "长边"), ("coated_max_short", short, "短边")):
             limit = _opt(plant, "temper_flat", key)
             if limit is not None and got > limit:
-                line.mark(OUTSOURCE, f"平钢化炉：镀膜玻璃{side}最大 {_fmt(limit)}，这一片 {_fmt(got)}")
+                line.mark(OUTSOURCE, f"平钢化炉：镀膜玻璃{side} {_fmt(got)} 超过 {_fmt(limit)}")
 
 
 def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
@@ -405,7 +404,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
     known = [float(t) for t in (raw.get("thicknesses_mm") or []) if _num(t) is not None]
     for p in spec.panes:
         if known and float(p.thickness_mm) not in known:
-            line.mark(CONFIRM, f"原片厚度 {_fmt(p.thickness_mm)}mm 不在工厂常用厚度里")
+            line.mark(CONFIRM, f"原片 {_fmt(p.thickness_mm)}mm 不是常用厚度")
 
     # 切割、磨边：每一行都走
     _machine(line, plant, "cutting", long_, short)
@@ -415,8 +414,8 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         lo, hi = _num(cut_min), _num(cut_max)
         if (lo is not None and p.thickness_mm < lo) or (hi is not None and p.thickness_mm > hi):
             # 要确认、不判外协：工艺文档写的是切割机「一般 3-22mm」，又把 22、25 列为在用的原片厚度
-            line.mark(CONFIRM, f"自动切割机：{_fmt(p.thickness_mm)}mm 超出一般能切的厚度"
-                               f"（{_fmt(lo) if lo is not None else '?'}–{_fmt(hi) if hi is not None else '?'}mm）")
+            line.mark(CONFIRM, f"自动切割机：{_fmt(p.thickness_mm)}mm 超出 "
+                               f"{_fmt(lo) if lo is not None else '?'}–{_fmt(hi) if hi is not None else '?'}mm")
     _machine(line, plant, "edging", long_, short)
     if fine_edge:
         _opt_switch(line, plant, "edging", "four_edge_fine", "四边精磨")
@@ -426,29 +425,29 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
     if tempered_panes and bent:
         _machine(line, plant, "temper_bent", long_, short)
         bent_panes = [p for p in tempered_panes if p.bend] or tempered_panes
-        _thickness_range(line, plant, "temper_bent", bent_panes, "能弯的")
+        _thickness_range(line, plant, "temper_bent", bent_panes)
         if any(_lowe_coat(p, plant) for p in bent_panes):
             _switch(line, plant, "temper_bent", "lowe_ok", "弯 Low-E")
         if radius is not None:
             lo, hi = _opt(plant, "temper_bent", "radius_min"), _opt(plant, "temper_bent", "radius_max")
             if lo is not None and radius < lo:
-                line.mark(OUTSOURCE, f"弯钢化炉：半径 R{_fmt(radius)} 小于最小半径 {_fmt(lo)}")
+                line.mark(OUTSOURCE, f"弯钢化炉：半径 R{_fmt(radius)} 小于 {_fmt(lo)}")
             elif hi is not None and radius > hi:
-                line.mark(CONFIRM, f"弯钢化炉：半径 R{_fmt(radius)} 大于最大半径 {_fmt(hi)}，要跟车间确认")
+                line.mark(CONFIRM, f"弯钢化炉：半径 R{_fmt(radius)} 大于 {_fmt(hi)}")
     elif tempered_panes:
         _flat_furnace(line, plant, tempered_panes, long_, short)
     elif bent:
         _machine(line, plant, "hot_bend", long_, short)
     if any(p.homogenized for p in spec.panes):
         _machine(line, plant, "heat_soak", long_, short)
-        _thickness_range(line, plant, "heat_soak", [p for p in spec.panes if p.homogenized], "能均质的")
+        _thickness_range(line, plant, "heat_soak", [p for p in spec.panes if p.homogenized])
 
     if spec.films:
         _machine(line, plant, "laminating", long_, short)
         for key, got, side in (("autoclave_long", long_, "长"), ("autoclave_short", short, "宽")):
             limit = _opt(plant, "laminating", key)
             if limit is not None and got is not None and got > limit:
-                line.mark(OUTSOURCE, f"夹胶线：{_fmt(got)} 超过高压釜最大{side}度 {_fmt(limit)}")
+                line.mark(OUTSOURCE, f"高压釜：{side} {_fmt(got)} 超过 {_fmt(limit)}")
         if not spec.spacers:            # 夹胶中空不知道哪几片夹在一起：夹胶这一段的厚度与重量不查
             most = _opt(plant, "laminating", "max_total_mm")
             total = total_mm(spec, spacers=False)
@@ -463,7 +462,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         elif n is None:
             line.mark(UNKNOWN, f"夹胶线：{prm.label}还没填", prm)
         elif len(spec.panes) > n:
-            line.mark(OUTSOURCE, f"夹胶线：{len(spec.panes)} 片合片超过最多 {_fmt(n)} 片")
+            line.mark(OUTSOURCE, f"夹胶线：{len(spec.panes)} 片合片超过 {_fmt(n)} 片")
         if any(f.kind == "SGP" for f in spec.films):
             _switch(line, plant, "laminating", "sgp_ok", "SGP 夹胶")
         if bent:
@@ -473,7 +472,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         for f in spec.films:
             sheets = inter.get("sgp_mm" if f.kind == "SGP" else "pvb_mm") or []
             if sheets and not _stackable(f.thickness_mm, [float(s) for s in sheets], stack):
-                line.mark(CONFIRM, f"{f.kind} {_fmt(f.thickness_mm)}mm 叠不出来（工艺清单里的单张厚度凑不成）")
+                line.mark(CONFIRM, f"{f.kind} {_fmt(f.thickness_mm)}mm 叠不出来")
 
     if spec.spacers:
         _machine(line, plant, "insulating_line", long_, short)
@@ -482,7 +481,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         spacer_max = _num(insulating.get("spacer_max_mm"))    # 「中空层厚度小于 30」这种只给上限的写法（2026-10-19）
         for s in spec.spacers:
             if spacer_max is not None and float(s.mm) > spacer_max:
-                line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 超过工厂最大 {_fmt(spacer_max)}mm")
+                line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 超过 {_fmt(spacer_max)}mm")
             elif widths and float(s.mm) not in widths:
                 line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 不在工艺清单里")
         if any(s.argon for s in spec.spacers):
@@ -508,12 +507,12 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         smallest = _opt(plant, "drilling", "hole_min")
         dias = [float(d) for d in holes or () if d]
         if smallest is not None and dias and min(dias) < smallest:
-            line.mark(CONFIRM, f"钻孔：孔径 {_fmt(min(dias))} 小于最小孔径 {_fmt(smallest)}，要跟车间确认")
+            line.mark(CONFIRM, f"钻孔：孔径 {_fmt(min(dias))} 小于 {_fmt(smallest)}")
 
     if coat_after_temper and spec.has_coating:
         coating = (plant or {}).get("coating") or {}
         if coating.get("temper_after_coat_outsource", True) and not coating.get("own_line", False):
-            line.mark(OUTSOURCE, "先钢化后镀膜：工厂没有镀膜线，按工艺标准外协")
+            line.mark(OUTSOURCE, "先钢化后镀膜：没有镀膜线")
     return line
 
 
@@ -575,20 +574,19 @@ def judge(lines: list[dict], plant: dict, *, shape: bool = False, drill: bool = 
     total = len(lines)
     if counts[OUTSOURCE]:
         v.status = OUTSOURCE if counts[OUTSOURCE] == total else "partial"
-        v.summary = "需外协" if counts[OUTSOURCE] == total else f"部分外协（{counts[OUTSOURCE]} 行）"
+        v.summary = "需外协" if counts[OUTSOURCE] == total else f"外协 {counts[OUTSOURCE]} 行"
         v.chip = "需外协" if counts[OUTSOURCE] == total else f"外协 {counts[OUTSOURCE]} 行"
         if counts[UNKNOWN]:
-            v.summary += f"，另有 {counts[UNKNOWN]} 行判断不了"
+            v.summary += f"、判断不了 {counts[UNKNOWN]} 行"
     elif counts[UNKNOWN]:
         v.status = UNKNOWN
-        tail = f"，设备参数还没填 {len(needs)} 个" if needs else ""
-        v.summary = f"判断不了（{counts[UNKNOWN]} 行{tail}）"
+        v.summary = f"判断不了 {counts[UNKNOWN]} 行"
     elif counts[CONFIRM]:
         v.status = CONFIRM
-        v.summary = f"要确认（{counts[CONFIRM]} 行）"
+        v.summary = f"要确认 {counts[CONFIRM]} 行"
     else:
         v.status = OK
-        v.summary = "工厂能做"
+        v.summary = "都能做"
     return v
 
 

@@ -80,7 +80,7 @@ def test_new_secondary_cells_are_not_checked_until_filled() -> None:
 def test_soft_limits_apply_to_every_device_and_both_edges() -> None:
     plant = _plant(**{"temper_flat.confirm_short": 2400, "insulating_line.confirm_long": 5000})
     line = _j("6钢", 3000, 2600, plant)
-    assert line.status == CONFIRM and "平钢化炉：短边 2600 超过 2400，要跟车间确认" in line.reasons
+    assert line.status == CONFIRM and "平钢化炉：短边 2600 超过 2400" in line.reasons
     line = _j("6钢+12A+6钢", 5500, 2000, plant)
     assert line.status == CONFIRM and any("中空生产线：长边 5500 超过 5000" in r for r in line.reasons)
     # 超过最大值的照旧外协，不再另说要确认
@@ -95,12 +95,12 @@ def test_tempering_thickness_thin_glass_coated_half_and_lowe() -> None:
                       "temper_flat.hs_ok": False, "temper_flat.lowe_triple": "不能", "temper_flat.lowe_double": True})
     assert _j("22钢", 2000, 1000, plant).status == OUTSOURCE
     line = _j("3钢", 1000, 800, plant)
-    assert line.status == CONFIRM and any("比能钢化的最薄 4mm 还薄" in r for r in line.reasons)
+    assert line.status == CONFIRM and "平钢化炉：3mm 小于最薄 4mm" in line.reasons
     line = _j("5钢", 2600, 1000, plant)
-    assert line.status == OUTSOURCE and any("薄玻璃长边最大 2400" in r for r in line.reasons)
+    assert line.status == OUTSOURCE and "平钢化炉：5mm 以下薄玻璃长边 2600 超过 2400" in line.reasons
     assert _j("6钢", 2600, 1000, plant).status == OK, "6mm 不算薄玻璃"
     line = _j("8单银Low-E钢", 5000, 2000, plant)
-    assert line.status == OUTSOURCE and any("镀膜玻璃长边最大 4500" in r for r in line.reasons)
+    assert line.status == OUTSOURCE and "平钢化炉：镀膜玻璃长边 5000 超过 4500" in line.reasons
     line = _j("8半钢", 2000, 1000, plant)
     assert line.status == OUTSOURCE and "平钢化炉：半钢化做不了" in line.reasons
     line = _j("6三银Low-E钢+12A+6钢", 2000, 1000, plant)
@@ -115,15 +115,15 @@ def test_the_five_never_compared_cells_now_count() -> None:
                       "drilling.hole_min": 6, "laminating.autoclave_long": 5000, "laminating.autoclave_short": 2500,
                       "edging.four_edge_fine": False})
     line = _j("10钢正弯", 2000, 1000, plant, radius=1500)
-    assert line.status == OUTSOURCE and "弯钢化炉：半径 R1500 小于最小半径 2300" in line.reasons
+    assert line.status == OUTSOURCE and "弯钢化炉：半径 R1500 小于 2300" in line.reasons
     assert _j("10钢正弯", 2000, 1000, plant, radius=3000).status == OK
     assert _j("10钢正弯", 2000, 1000, plant, radius=200000).status == CONFIRM
     line = _j("8钢", 1000, 800, plant, drill=True, holes=[5, 12])
-    assert line.status == CONFIRM and "钻孔：孔径 5 小于最小孔径 6，要跟车间确认" in line.reasons
+    assert line.status == CONFIRM and "钻孔：孔径 5 小于 6" in line.reasons
     line = _j("8+1.52PVB+8", 5500, 2000, plant)
-    assert line.status == OUTSOURCE and any("超过高压釜最大长度 5000" in r for r in line.reasons)
+    assert line.status == OUTSOURCE and any("高压釜：长 5500 超过 5000" in r for r in line.reasons)
     line = _j("8+1.52PVB+8", 3000, 2600, plant)
-    assert line.status == OUTSOURCE and any("超过高压釜最大宽度 2500" in r for r in line.reasons)
+    assert line.status == OUTSOURCE and any("超过 2500" in r for r in line.reasons)
     line = _j("8钢", 2000, 1000, plant, fine_edge=True)
     assert line.status == OUTSOURCE and "双边磨连线：四边精磨做不了" in line.reasons
     assert _j("8钢", 2000, 1000, plant).status == OK, "单子没要精磨就不查"
@@ -147,31 +147,31 @@ def test_total_thickness_and_weight() -> None:
     # 5000×2500 的 8+12A+8：12.5㎡ × 16mm × 2.5 = 500 公斤，正好不超
     assert _j("8钢+12A+8钢", 5000, 2500, plant).status == OK
     line = _j("10钢+12A+10钢", 5000, 2500, plant)
-    assert line.status == OUTSOURCE and any("约 625 公斤，超过最重 500 公斤" in r for r in line.reasons)
+    assert line.status == OUTSOURCE and any("约 625 公斤，超过 500 公斤" in r for r in line.reasons)
     assert _j("19钢", 5500, 3000, plant).status == OK, "约 784 公斤，没超过全厂单片最重 800"
     assert capability.weight_kg(read("19钢"), 5500, 3000, plant) == pytest.approx(783.75)
     plant["handling"]["max_weight_kg"] = 700
     line = _j("19钢", 5500, 3000, plant)
-    assert line.status == OUTSOURCE and any(r.startswith("单片：这一片约 784 公斤") for r in line.reasons)
+    assert line.status == OUTSOURCE and any(r.startswith("单片：约 784 公斤") for r in line.reasons)
 
 
 def test_ccc_scope_is_confirm_not_outsource() -> None:
     plant = _plant(**{"ccc.has_cert": True, "ccc.tempered_t6_max_area_m2": 3, "ccc.tempered_t12_max_area_m2": 8,
                       "ccc.tempered_over12_max_area_m2": 12, "ccc.laminated_min_total_mm": 6.38})
     line = _j("6钢", 2000, 2000, plant)
-    assert line.status == CONFIRM and any("6 毫米及以下那一档的最大展开面积 3㎡" in r for r in line.reasons)
+    assert line.status == CONFIRM and any("超过证书上限 3㎡" in r for r in line.reasons)
     assert _j("8钢", 2000, 2000, plant).status == OK
     assert _j("10钢", 3000, 3000, plant).status == CONFIRM, "9㎡ 超过 6 到 12 毫米那一档的 8㎡"
     assert _j("10钢", 3000, 2500, plant).status == OK
     line = _j("3+0.38PVB+2", 1000, 1000, plant)
-    assert line.status == CONFIRM and any("夹层总厚 5.38mm 小于证书最小总厚 6.38mm" in r for r in line.reasons)
+    assert line.status == CONFIRM and any("夹层总厚 5.38mm 小于证书下限 6.38mm" in r for r in line.reasons)
     # 订单写了不打标 / 打客户自带标：不查本厂 3C 证书
     assert _j("6钢", 2000, 2000, plant, mark="不打任何钢化标").status == OK
     assert _j("6钢", 2000, 2000, plant, mark="打客户自带标").status == OK
     # 没有 3C 证书：要打 3C 标的要确认，没提打标的不拦
     plant["ccc"]["has_cert"] = "没有"
     line = _j("6钢", 1000, 1000, plant, mark="打CCC+代码")
-    assert line.status == CONFIRM and "3C：厂里没有 3C 证书，订单要打 3C 标，要确认" in line.reasons
+    assert line.status == CONFIRM and "3C：没有证书" in line.reasons
     assert _j("6钢", 1000, 1000, plant).status == OK
     assert _j("6", 1000, 1000, plant, mark="打CCC").status == OK, "不钢化、不夹层的不归 3C 管"
 

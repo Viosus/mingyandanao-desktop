@@ -89,7 +89,7 @@ def review_result(res) -> tuple[str, str]:
     """第 3 步（工艺那几组）：(状态, 那一句)。不存在的玻璃、外协、要确认、与内控标准 / 国标不同 → problem。"""
     if res is None:
         return TODO, ""
-    from bll.inbox.capability import CONFIRM, OUTSOURCE
+    from bll.inbox.capability import CONFIRM, OK, OUTSOURCE
 
     bits = []
     if getattr(res, "nonexistent", None):
@@ -114,8 +114,9 @@ def review_result(res) -> tuple[str, str]:
             bits.append(f"{word} {n} 处")
     if bits:
         return PROBLEM, "、".join(bits)
-    if rows:
+    if rows and all(getattr(r, "status", "") == OK for r in rows):
         return DONE, at.REVIEW_FINE
+    # 有判断不了的片（多半是设备参数没填全）：照实说几片能做、几片判断不了，不说「都能做」（2026-12-02）
     summary = str(getattr(rv, "summary", "") or "").strip()
     return DONE, summary or "没得判"
 

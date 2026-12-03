@@ -272,18 +272,17 @@ class Vocabulary:
         if not a and not b:
             return SAME, ""
         if not a or not b:
-            return DIFFER, "一边有、一边空着。"
+            return DIFFER, "一边空着"
         if a == b:
             if _clean(a_raw) != _clean(b_raw):
-                return SAME, f"「{a_raw}」和「{b_raw}」按词典是同一个意思。"
+                return SAME, f"「{a_raw}」和「{b_raw}」是同一个意思"
             return SAME, ""
         if self.is_a(b, a):
-            return BROADER, (f"「{a_raw}」比「{b_raw}」笼统——{b_raw} 是 {a_raw} 的一种。"
-                             f"不冲突，但「{a_raw}」这边没说是不是 {b_raw}。")
+            # 2026-12-02 用户「核对也要越简洁越好」：只说谁比谁笼统 / 具体，不再讲「是…的一种、不冲突、替它定死」
+            return BROADER, f"「{a_raw}」比「{b_raw}」笼统"
         if self.is_a(a, b):
-            return NARROWER, (f"「{a_raw}」比「{b_raw}」具体——{a_raw} 是 {b_raw} 的一种。"
-                              f"「{b_raw}」那边没说这么细，这边是替它定死了。")
-        return DIFFER, f"「{a_raw}」与「{b_raw}」对不上（词典里也查不到这两个词的关系）。"
+            return NARROWER, f"「{a_raw}」比「{b_raw}」具体"
+        return DIFFER, f"「{a_raw}」对「{b_raw}」"
 
     # ---- 长串里的一小处差异 ----
 
@@ -308,19 +307,18 @@ class Vocabulary:
         """
         a_parts, b_parts = _split(a_raw), _split(b_raw)
         if not a_parts or not b_parts or len(a_parts) != len(b_parts):
-            return DIFFER, f"「{a_raw}」与「{b_raw}」对不上（词典里也查不到这两个词的关系）。"
+            return DIFFER, f"「{a_raw}」对「{b_raw}」"
         diffs = [(x, y) for x, y in zip(a_parts, b_parts) if _clean(x) != _clean(y)]
         if len(diffs) != 1:
-            return DIFFER, f"「{a_raw}」与「{b_raw}」对不上（有 {len(diffs)} 处不一样）。"
+            return DIFFER, f"差 {len(diffs)} 处：「{a_raw}」对「{b_raw}」"
         x, y = _strip_common(*diffs[0])
         if not x or not y:
-            return DIFFER, f"「{a_raw}」与「{b_raw}」对不上（差在「{diffs[0][0]}」对「{diffs[0][1]}」）。"
+            return DIFFER, f"差在「{diffs[0][0]}」对「{diffs[0][1]}」"
         if (x, y) == (a_raw, b_raw):
             # 切不开也剥不掉（两个单词），那就是整格比的那一种情形，别换个说法再说一遍
             return self._plain(a_raw, b_raw)
         # **只比一次，不回调 compare**——切不开、剥不掉时那就是自己叫自己
         verdict, why = self._plain(x, y)
         if verdict == DIFFER:
-            return DIFFER, f"「{a_raw}」与「{b_raw}」对不上（差在「{x}」对「{y}」）。"
-        head = "这一处一样" if verdict == SAME else "差的这一处是上下位关系"
-        return verdict, f"整串只差一处——{head}：{why}"
+            return DIFFER, f"差在「{x}」对「{y}」"
+        return verdict, f"只差一处：{why}"

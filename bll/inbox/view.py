@@ -182,15 +182,50 @@ def piece_problem(key: str, piece) -> bool:
     return not piece.has_size or not str(getattr(piece, "qty", "") or "").strip()
 
 
-def short_reasons(reasons) -> str:
+#: 按产品判那一段并进逐片时理由前面接的那一截（`process_review.review`）；格子里不摆
+_BY_PRODUCT = "按产品判："
+#: AI 照知识库判的理由末尾带的原文（`capability_ai._reason_text`）；格子里不摆、悬停照摆
+_BASIS = "（依据："
+
+
+def short_reason(text, status_zh: str = "") -> str:
+    """一条理由在格子里的样子（2026-12-02 用户「工艺审核太过于啰嗦，语言越简洁越好」）：去掉「按产品判：」、
+    末尾「（依据：知识库原文）」（原文在悬停里），以及与这一组结论相同的「外协：」「要确认：」开头（组名已经说了）。
+    只有原文、没写理由的那条留原文。"""
+    t = str(text or "").strip()
+    if t.startswith(_BY_PRODUCT):
+        t = t[len(_BY_PRODUCT):]
+    head, sep, basis = t.partition(_BASIS)
+    if sep:
+        t = head.strip() or (basis[:-1] if basis.endswith("）") else basis).strip()
+    if status_zh and t.startswith(status_zh + "："):
+        t = t[len(status_zh) + 1:]
+    return t.strip()
+
+
+def _unfilled(reasons) -> list:
+    return [x for x in reasons if x.endswith("还没填")]
+
+
+def short_reasons(reasons, status_zh: str = "") -> str:
     """工艺审核那一格的理由（2026-11-17 用户「字太多」）：「某设备：某参数还没填」那一串（参数表没读全时每一片都列十来条、
-    一模一样）收成一句「设备参数缺 N 项」，别的理由照原样；全文在悬停里。"""
+    一模一样）收成一句「设备参数缺 N 项」；别的每条照 `short_reason` 收短、一样的只留一条；全文在悬停里。"""
     reasons = [str(x) for x in (reasons or ()) if str(x)]
-    unfilled = [x for x in reasons if x.endswith("还没填")]
-    rest = [x for x in reasons if not x.endswith("还没填")]
+    unfilled = _unfilled(reasons)
+    rest = list(dict.fromkeys(s for s in (short_reason(x, status_zh) for x in reasons if x not in unfilled) if s))
     if unfilled:
         rest.append(f"设备参数缺 {len(unfilled)} 项")
     return "；".join(rest)
+
+
+def reasons_tip(reasons) -> list:
+    """悬停里的理由：每条全文（带依据），「还没填」的那一串只说一句「设备参数缺 N 项」（缺哪几项在「缺的设备参数」那一组）。"""
+    reasons = [str(x) for x in (reasons or ()) if str(x)]
+    unfilled = _unfilled(reasons)
+    out = [x[len(_BY_PRODUCT):] if x.startswith(_BY_PRODUCT) else x for x in reasons if x not in unfilled]
+    if unfilled:
+        out.append(f"设备参数缺 {len(unfilled)} 项")
+    return out
 
 
 def first_source(res):
@@ -396,10 +431,22 @@ def review_title(rv) -> str:
     return f"工艺审核：{rv.summary or '没得判'}"
 
 
+def review_common(rows) -> str:
+    """一组里每片的理由都一样（参数表没读全时判断不了的那几十片，每片都是「设备参数缺 12 项」）：那一句只在组名后面说一次、
+    格子里空着（2026-12-02 用户「越简洁越好」）。不到两片、各片不一样、理由是空的回空串。"""
+    texts = {short_reasons(r.reasons, r.status_zh) for r in rows}
+    return next(iter(texts)) if len(rows) >= 2 and len(texts) == 1 else ""
+
+
 def review_groups(rv) -> list:
     """工艺审核按结论分组（2026-10-20）：[(组名「外协（2 片）」, 组名本身, 那几片, 缺省展开不展开)]。
-    外协与要确认缺省展开，判断不了与能做缺省收着；认不得的结论码照原样另摆一组，不丢。"""
+    外协与要确认缺省展开，判断不了与能做缺省收着；认不得的结论码照原样另摆一组，不丢。
+    每片理由都一样的那一组组名后面接那一句（`review_common`）。"""
     from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN
+
+    def title(zh: str, rows: list) -> str:
+        common = review_common(rows)
+        return f"{zh}（{len(rows)} 片）" + (f"：{common}" if common else "")
 
     by_status: dict = {}
     for r in rv.rows:
@@ -409,10 +456,10 @@ def review_groups(rv) -> list:
         rows = by_status.pop(status, [])
         if rows:
             zh = rows[0].status_zh
-            out.append((f"{zh}（{len(rows)} 片）", zh, rows, status in (OUTSOURCE, CONFIRM)))
+            out.append((title(zh, rows), zh, rows, status in (OUTSOURCE, CONFIRM)))
     for rows in by_status.values():
         zh = rows[0].status_zh
-        out.append((f"{zh}（{len(rows)} 片）", zh, rows, True))
+        out.append((title(zh, rows), zh, rows, True))
     return out
 
 
@@ -421,16 +468,17 @@ def review_has_problem(rv) -> bool:
     return any(status_problem(r.status) for r in (getattr(rv, "rows", None) or ()))
 
 
-def review_cells(r) -> tuple[tuple, str]:
-    """工艺审核下面一片一行：((编号, 尺寸 × 数量与配置, 理由), 悬停全文)。"""
+def review_cells(r, common: str = "") -> tuple[tuple, str]:
+    """工艺审核下面一片一行：((编号, 尺寸 × 数量与配置, 理由), 悬停全文)。`common`：这一组共同的那句理由
+    （`review_common`，已经写在组名后面），给了就空着理由那一格。悬停：编号与尺寸、配置、每条理由全文。"""
     size = r.size + (f" × {r.qty}" if r.qty else "")
     what = "　".join(x for x in (size, r.name or "") if x)
-    tip = "\n".join([f"{r.no} · {size}", r.name or "", r.status_zh] + list(r.reasons))
-    return (r.no, what, short_reasons(r.reasons)), tip
+    tip = "\n".join([f"{r.no} · {size}"] + ([r.name] if r.name else []) + reasons_tip(r.reasons))
+    return (r.no, what, "" if common else short_reasons(r.reasons, r.status_zh)), tip
 
 
 def review_missing_title(rv) -> str:
-    return f"知识库里没写的参数（{len(rv.missing)}）"
+    return f"缺的设备参数（{len(rv.missing)}）"
 
 
 def capability_title(cap) -> str:
@@ -452,12 +500,13 @@ def capability_cells(g) -> tuple[tuple, str]:
     2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种不写「0 行」。"""
     from bll.inbox.capability import STATUS_ZH
 
-    shown = STATUS_ZH.get(g.status, g.status) + (f"（{g.lines} 行）" if g.lines else "")
-    return (g.config, shown, "；".join(g.reasons)), "\n".join([g.config] + list(g.reasons))
+    zh = STATUS_ZH.get(g.status, g.status)
+    shown = zh + (f"（{g.lines} 行）" if g.lines else "")
+    return (g.config, shown, short_reasons(g.reasons, zh)), "\n".join([g.config] + reasons_tip(g.reasons))
 
 
 def capability_missing_title(cap) -> str:
-    return f"还没填的设备参数（{len(cap.missing)}）"
+    return f"缺的设备参数（{len(cap.missing)}）"
 
 
 def standards_parts(found) -> tuple[str, list, list]:
@@ -621,7 +670,7 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
     if rv is not None:
         subs = [{"title": title, "key": zh, "open": opened, "problem": status_problem(rows[0].status),
                  "rows": [{"cells": list(c), "tooltip": tip, "important": status_problem(r.status)}
-                          for r, (c, tip) in ((r, review_cells(r)) for r in rows)]}
+                          for r, (c, tip) in ((r, review_cells(r, review_common(rows))) for r in rows)]}
                 for title, zh, rows, opened in review_groups(rv)]
         if rv.missing:
             subs.append({"title": review_missing_title(rv), "key": group_key(review_missing_title(rv)), "open": False,
@@ -686,10 +735,11 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
 __all__ = [
     "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "TAB_NAME", "ask_about", "can_clear", "capability_cells",
     "exists_cells", "exists_title", "PROBLEM_GROUPS", "capability_has_problem", "capability_shown", "group_problem",
-    "piece_problem", "review_has_problem", "row_problem", "short_reasons", "status_problem",
+    "piece_problem", "review_has_problem", "row_problem", "short_reason", "short_reasons", "status_problem",
     "cell_rest", "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup",
     "group_key", "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_fold_key", "piece_quote",
-    "piece_rows", "quote_of", "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where",
+    "piece_rows", "quote_of", "reasons_tip", "review_cells", "review_common", "review_groups", "row_data", "row_label",
+    "row_value", "row_where",
     "rule_ref", "sources", "standard_cells", "standard_tips", "standards_parts", "tooltip",
     "INTERNAL_GROUP", "internal_cells", "internal_parts", "internal_tips",
 ]

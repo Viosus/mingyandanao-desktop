@@ -292,14 +292,13 @@ def compare_money(boxes, cfg: dict | None = None, *, tally: dict | None = None,
                           + (f"（分项写法不同：{'；'.join(shown)}）" if parts else ""))
                     ran.append(RULE_ID)
                     continue
-                gap = float(b.total) - float(a.total)
                 _note(tally, compared=1, note=f"{pair}：合计 {fmt_num(a.total, 2)} 对 {fmt_num(b.total, 2)}")
                 ran.append(RULE_ID)
                 found.append(_finding(
                     params,
-                    f"合计金额对不上：「{la}」{_yuan(a.total)}，「{lb}」{_yuan(b.total)}，"
-                    f"「{lb}」{'多' if gap > 0 else '少'} {fmt_num(abs(gap), 2)} 元"
-                    + (f"：{'；'.join(shown)}" if shown else "") + "。",
+                    # 2026-12-02 收短：两边各多少摆着，「「框 2」少 900 元」是同一件事再说一遍，删
+                    f"合计金额对不上：「{la}」{_yuan(a.total)}，「{lb}」{_yuan(b.total)}"
+                    + (f"；{'；'.join(shown)}" if shown else ""),
                     expected=_yuan(a.total), actual=_yuan(b.total), where=pair, spot=_spot(b)))
                 continue
             if not n_items and not parts:

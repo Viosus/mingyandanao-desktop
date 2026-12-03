@@ -849,8 +849,8 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
     plant = (record or {}).get("plant") if isinstance(record, dict) and record.get("ok") else None
     if not isinstance(plant, dict):
         plant = template_plant()
-        out.note = "知识库里没有挑得出的工艺资料" if isinstance(record, dict) and record.get("no_knowledge") \
-            else "参数表还没从知识库里读出来"
+        out.note = "知识库里没有工艺资料" if isinstance(record, dict) and record.get("no_knowledge") \
+            else "设备参数还没读出来"
     shape, drill = _flag_item(items, "shape"), _flag_item(items, "cnc")
     texts = _texts(data, said)
     coat_after = capability.coat_after_temper_in(texts, plant)

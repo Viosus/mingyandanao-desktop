@@ -132,10 +132,9 @@ def say(stat: dict) -> str:
     bits = [f"定位到行号 {hit} 条"]
     # **拿 eligible 减，不拿 looked 减**：两者单位不同，见 `annotate` 的留档
     miss = eligible - hit - int(stat.get("capped") or 0)
+    # 2026-12-02 用户「越简洁越好」：只说几条，查不到的原因、一次最多查几处这两个括号删了
     if miss > 0:
-        why = stat.get("why") or {}
-        top = max(why, key=why.get) if why else ""
-        bits.append(f"另有 {miss} 条查不到行号" + (f"（{top}）" if top else ""))
+        bits.append(f"{miss} 条查不到")
     if stat.get("capped"):
-        bits.append(f"还有 {stat['capped']} 条没查（一次最多查 {params().get('max_lookups')} 处）")
+        bits.append(f"{stat['capped']} 条没查")
     return "；".join(bits) + "。"

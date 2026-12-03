@@ -141,7 +141,7 @@ def test_confirm_long_is_read_and_judged_as_a_confirm_tier(table) -> None:
     spec = glass_spec.read("10mm钢化")
     assert judge_line(spec, 15000, 3000, plant).status == OK
     mid = judge_line(spec, 20000, 3000, plant)
-    assert mid.status == CONFIRM and any("长边 20000 超过 18000，要跟车间确认" in r for r in mid.reasons)
+    assert mid.status == CONFIRM and any("长边 20000 超过 18000" in r for r in mid.reasons)
     assert judge_line(spec, 23000, 3000, plant).status == OUTSOURCE
     # 没填这一格不算判断不了（可选的一档）；最大长边没填的照旧判断不了
     plant2 = pr.fill(pr.template_plant(), {k: x for k, x in v.items() if not k.endswith("confirm_long")})
@@ -225,6 +225,6 @@ def test_sheet_sentences_bounds_stack_and_weights() -> None:
 def test_spacer_over_the_factory_maximum_is_a_confirm() -> None:
     plant = pr.fill(pr.template_plant(), {"insulating.spacer_max_mm": 30})
     over = judge_line(glass_spec.read("6+32A+6钢化中空"), 1200, 800, plant)
-    assert any(r == "中空层 32mm 超过工厂最大 30mm" for r in over.reasons)
+    assert any(r == "中空层 32mm 超过 30mm" for r in over.reasons)
     fine = judge_line(glass_spec.read("6+24A+6钢化中空"), 1200, 800, plant)
     assert not any("中空层" in r for r in fine.reasons)

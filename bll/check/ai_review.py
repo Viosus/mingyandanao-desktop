@@ -112,8 +112,7 @@ ROLE_ZH = {
 }
 VERDICTS = ("same", "broader", "narrower", "differ")
 VERDICT_ZH = {
-    "same": "是一个意思", "broader": "前者比后者笼统", "narrower": "前者比后者具体",
-    "differ": "不是一回事（或认不出关系）",
+    "same": "是一个意思", "broader": "更笼统", "narrower": "更具体", "differ": "不是一回事",
 }
 
 #: 数字列校验：非空格子里至少这么大比例能解析成数字，才信 AI 说的「这一列是宽/高/数量」
@@ -943,12 +942,16 @@ def ai_findings(u: dict, views: list[FileView],
         n_listed += 1
         if pr["verdict"] == "differ":
             n_differ += 1
-        quoted = ""
+        # 2026-12-02 用户「核对也要越简洁越好」：一句话说两边各写了什么、AI 怎么判；文件名在出处那一行，不再「文件 1 / 前者」；
+        # 两边原文都摆出来了就不再接「理由：」，没摆原文时理由就是那半句
+        a = f"{va.box}「{pr['a']['field'] or '文字'}」"
+        b = f"{vb.box}「{pr['b']['field'] or '文字'}」"
         if a_text or b_text:
-            quoted = f"前者写「{a_text or '未提供'}」，后者写「{b_text or '未提供'}」。"
-        msg = (f"文件 {va.index}「{va.name}」的「{pr['a']['field']}」与"
-               f"文件 {vb.index}「{vb.name}」的「{pr['b']['field']}」{VERDICT_ZH[pr['verdict']]}。"
-               f"{quoted}" + (f"理由：{why}" if why else ""))
+            msg = (f"{a}写「{a_text or '未提供'}」，{b}写「{b_text or '未提供'}」："
+                   + ("不是一回事" if pr["verdict"] == "differ" else f"前一个{VERDICT_ZH[pr['verdict']]}"))
+        else:
+            msg = (f"{a}与{b}不是一回事" if pr["verdict"] == "differ" else f"{a}比{b}{VERDICT_ZH[pr['verdict']]}") \
+                + (f"：{why}" if why else "")
         out.append(CheckFinding(
             rule_id=RULE_AI_SEMANTIC,
             severity=sev_differ if pr["verdict"] == "differ" else sev_other,
@@ -974,14 +977,10 @@ def ai_findings(u: dict, views: list[FileView],
             continue
         mk, ak = v.module_kind, f.get("doc_kind", "")
         if mk in ("contract", "material_list", "task_sheet", "drawing") and ak not in ("other", mk):
-            why = sanitize_reply(f.get("why", ""))
-            if _foreign_numbers(why, corpus):
-                why = ""
             out.append(CheckFinding(
                 rule_id=RULE_AI_MAPPING, severity=sev_other,
-                message=(f"文件 {v.index}「{v.name}」是{DOC_KIND_ZH.get(ak, '其他')}"
-                         + (f"（{why}）" if why else "")
-                         + f"，按{DOC_KIND_ZH.get(mk, mk)}读的。"),
+                # 2026-12-02 收短：不写「文件 N」（出处那一行有文件名），不接 AI 的理由
+                message=f"「{v.name}」是{DOC_KIND_ZH.get(ak, '其他')}，按{DOC_KIND_ZH.get(mk, mk)}读的",
                 where=f"{v.box} / {v.name}", source_file=v.path))
 
     n_pairs = len(u.get("pairs") or [])

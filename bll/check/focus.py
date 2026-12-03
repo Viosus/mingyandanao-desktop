@@ -1000,7 +1000,7 @@ def apply(findings, tallies, focus: CheckFocus | None, catalog: Catalog | None =
     lines = [said(focus)]
     lines.extend(coverage(focus, catalog))
     if hidden:
-        lines.append(f"另有 {hidden} 处问题不在这次要求里，没摆出来。")
+        lines.append(f"另有 {hidden} 处问题不在这次要求里。")
     return Focused(findings=kept, tallies=kept_tallies, hidden=hidden, lines=[x for x in lines if x], focus=focus)
 
 
@@ -1155,7 +1155,7 @@ def _compared_said(focus: CheckFocus, catalog: Catalog) -> str:
 
 
 def unread_said(text: str) -> str:
-    return f"「{str(text).strip()[:40]}」里没认出要核哪几样、哪几片，这一次照全部核。"
+    return f"「{str(text).strip()[:40]}」没认出要核什么，照全部核。"
 
 
 def picks_said(pick: dict | None, catalog_file: FileCatalog | None = None) -> str:

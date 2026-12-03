@@ -788,19 +788,19 @@ def verdict_of(record: dict | None, *, has_products: bool = True, sizes=None, na
     total = len(groups)
     if counts[OUTSOURCE]:
         v.status = OUTSOURCE if counts[OUTSOURCE] == total else "partial"
-        v.summary = "需外协" if counts[OUTSOURCE] == total else f"部分外协（{counts[OUTSOURCE]} 种产品）"
+        v.summary = "需外协" if counts[OUTSOURCE] == total else f"外协 {counts[OUTSOURCE]} 种"
         v.chip = "需外协" if counts[OUTSOURCE] == total else f"外协 {counts[OUTSOURCE]} 种"
         if counts[UNKNOWN]:
-            v.summary += f"，另有 {counts[UNKNOWN]} 种判断不了"
+            v.summary += f"、判断不了 {counts[UNKNOWN]} 种"
     elif counts[UNKNOWN]:
         v.status = UNKNOWN
-        v.summary = f"判断不了（{counts[UNKNOWN]} 种产品）"
+        v.summary = f"判断不了 {counts[UNKNOWN]} 种"
     elif counts[CONFIRM]:
         v.status = CONFIRM
-        v.summary = f"要确认（{counts[CONFIRM]} 种产品）"
+        v.summary = f"要确认 {counts[CONFIRM]} 种"
     else:
         v.status = OK
-        v.summary = "工厂能做"
+        v.summary = "都能做"
     return v
 
 

@@ -189,10 +189,10 @@ _CANNOT_PHRASES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), s) f
     # 2026-11-09 复核（critic-1 / critic-6 / sheets-2）：图纸没参与逐片比对、一边另有整张分表对不上、宽高没比的那几句。
     # 第二轮起不是 CAD 图纸的照它是什么说（「PDF」「文件」，`cross_box._kind_noun`），短语里跟着说
     # （文件名里自己带括号，「1104-下沉庭院加工图2P（玻璃）.dxf」那种，所以名词只认开头那一截「「框」里的 X」「「框」里 N 张 X」）
-    (r"^「[^」]+」里(?:的 ?|\s*\d+\s*[张份]\s?)(图纸|PDF|文件).*上没读出带编号的玻璃，没参与逐片比对", "有{0}上没读出带编号的玻璃"),
+    (r"^「[^」]+」里(?:的 ?|\s*\d+\s*[张份]\s?)(图纸|PDF|文件).*上没读出带编号的玻璃", "有{0}上没读出带编号的玻璃"),
     (r"^「[^」]+」里(?:的 ?|\s*\d+\s*[张份]\s?)(图纸|PDF|文件).*和(料单|生产任务单|逐片明细)放在同一个框里，没参与逐片比对",
      "{0}和{1}放在同一个框里"),
-    (r"上没读出带编号的玻璃，没参与逐片比对", "有图纸上没读出带编号的玻璃"),
+    (r"上没读出带编号的玻璃", "有图纸上没读出带编号的玻璃"),
     (r"和(料单|生产任务单|逐片明细)放在同一个框里，没参与逐片比对", "图纸和{0}放在同一个框里"),
     (r"「([^」]+)」另有 (\d+) 个编号在(分表|图纸|任务单)", "「{0}」另有 {1} 个编号在别的{2}上"),
     (r"」图上有 (\d+) 个编号没读出宽高", "图上 {0} 个编号没读出宽高"),
@@ -340,10 +340,10 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
                 names.append(_noun(rid))
         tail.append(ReportLine(text=_BULLET + "没报问题的：" + "、".join(names) + "。", kind="detail"))
     for idx, f in soft[: lim["max_todo"]]:
-        place = _place_of(f, cfg)
-        text = _sentence(f, lim)
-        tail.append(ReportLine(text=_BULLET + "要留意：" + text + (f"（{place}）" if place else ""), kind="item",
-                               finding=idx))
+        # 2026-12-02 用户「越简洁越好」：出处不再括在句尾（AI 的那几条括出来的是「（AI 核对）」，10-15 起不说 AI 怎么干的活）；
+        # 出处在这一行的悬停里，双击照旧跳过去
+        tail.append(ReportLine(text=_BULLET + "要留意：" + _sentence(f, lim), kind="item", finding=idx,
+                               tip=_place_of(f, cfg)))
     if len(soft) > lim["max_todo"]:
         tail.append(ReportLine(text=_BULLET + f"另有 {len(soft) - lim['max_todo']} 条要留意的没逐条列出来。",
                                kind="detail"))

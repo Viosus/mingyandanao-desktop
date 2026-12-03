@@ -105,7 +105,7 @@ def test_fold_keys_are_the_keys_the_desktop_tree_remembers(seeded):
         assert g["key"] == view.group_key(g["title"]), "组的键就是名字去掉条数"
         for s in g["subs"]:
             assert s["key"] == view.group_key(s["title"]), "小组同一套（「外协（1 片）」记成「外协」）"
-    assert [s["key"] for s in by_kind["review"]["subs"]] == ["外协", "能做", "知识库里没写的参数"]
+    assert [s["key"] for s in by_kind["review"]["subs"]] == ["外协", "能做", "缺的设备参数"]
     assert [s["open"] for s in by_kind["review"]["subs"]] == [True, False, False], "外协展开、能做收着（电脑版缺省）"
     sizes = next(it for g in body["groups"] for it in g.get("items") or () if it["key"] == "sizes")
     row = next(r for r in res.items if r.spec.key == "sizes")

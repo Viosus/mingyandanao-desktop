@@ -98,6 +98,6 @@ def test_backtest_rejudges_done_orders_with_fresh_answers(tmp_path) -> None:
     assert got["看了几单"] == 1 and got["一共几片"] == 2
     flagged = got["判成外协、要确认、判断不了的片"]
     over = [r for r in flagged if "8000" in r["尺寸"]]
-    assert over and over[0]["判成"] == "外协" and "平钢化炉：长边 8000 超过最大 6000" in over[0]["理由"]
+    assert over and over[0]["判成"] == "外协" and "平钢化炉：长边 8000 超过 6000" in over[0]["理由"]
     assert got["每种玻璃厂里做过的最大一片"]["钢化单片"]["最长边"] == 8000
     assert isinstance(got["缺的参数（几单用到了）"], dict)

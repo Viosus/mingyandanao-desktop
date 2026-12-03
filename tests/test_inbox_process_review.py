@@ -143,7 +143,7 @@ def test_each_piece_is_judged_against_the_table() -> None:
     assert rv is not None and rv.total == 3
     by = {r.no: r for r in rv.rows}
     assert by["A-1"].status == OK and by["A-1"].size == "1200 × 2400" and by["A-1"].qty == "2"
-    assert by["A-2"].status == OUTSOURCE and any("长边 5000 超过最大 3600" in x for x in by["A-2"].reasons)
+    assert by["A-2"].status == OUTSOURCE and any("长边 5000 超过 3600" in x for x in by["A-2"].reasons)
     assert by["A-3"].status == UNKNOWN and any("读不出" in x for x in by["A-3"].reasons)
     assert rv.counts == {OK: 1, OUTSOURCE: 1, UNKNOWN: 1, CONFIRM: 0}
     assert rv.summary == "1 片能做、1 片外协、1 片判断不了" and rv.chip == "外协 1 片" and rv.status == "partial"
@@ -152,10 +152,10 @@ def test_each_piece_is_judged_against_the_table() -> None:
 
 def test_without_a_table_every_piece_is_unknown_and_the_table_is_said_to_be_missing() -> None:
     rv = pr.review(_data(), [], [_piece("A-1", 1200, 2400, "6钢+12A+6钢")], None, None)
-    assert rv.rows[0].status == UNKNOWN and rv.note == "参数表还没从知识库里读出来" and rv.chip == ""
+    assert rv.rows[0].status == UNKNOWN and rv.note == "设备参数还没读出来" and rv.chip == ""
     assert "平钢化炉最大长边" in rv.missing or "自动切割机版面最大长边" in rv.missing
     rv2 = pr.review(_data(), [], [_piece("A-1", 1200, 2400, "6钢+12A+6钢")], {"no_knowledge": True}, None)
-    assert rv2.note == "知识库里没有挑得出的工艺资料"
+    assert rv2.note == "知识库里没有工艺资料"
     assert pr.review(_data(), [], [], _record(), None) is None, "没有逐片尺寸没得判"
 
 
@@ -378,7 +378,7 @@ def test_no_knowledge_page_stores_an_empty_table_without_asking(tmp_path, monkey
     monkeypatch.setattr(llm_client, "chat", fake)
     rec, said = pr.ensure(conn, inbox_settings(), [], True)
     assert rec["no_knowledge"] and not fake.prompts and not said
-    assert pr.review(_data(), [], [_piece("A", 100, 100, "6钢")], rec, None).note == "知识库里没有挑得出的工艺资料"
+    assert pr.review(_data(), [], [_piece("A", 100, 100, "6钢")], rec, None).note == "知识库里没有工艺资料"
 
 
 def test_disabled_review_judges_nothing(tmp_path, monkeypatch) -> None:
@@ -408,7 +408,7 @@ def test_evaluate_reviews_every_piece_from_the_stored_table_without_a_model(tmp_
     conn, oid = _order(tmp_path)
     monkeypatch.setattr(llm_client, "chat", lambda *a, **k: pytest.fail("evaluate 不该叫模型"))
     before = service.evaluate(conn, oid, model_evidence=[], plant={})
-    assert before.review is not None and before.review.note == "参数表还没从知识库里读出来"
+    assert before.review is not None and before.review.note == "设备参数还没读出来"
     assert all(r.status == UNKNOWN for r in before.review.rows) and before.review.chip == ""
     assert pr.store(conn, _record(), inbox_settings()) in ("公司库", "本机")
     res = service.evaluate(conn, oid, model_evidence=[], plant={})

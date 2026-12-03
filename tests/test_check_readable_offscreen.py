@@ -258,7 +258,7 @@ def test_selecting_rows_never_touches_the_run_result_sentence(page) -> None:
                                              read=True, note="生产任务单 1 张。")])
     report = CheckReport(
         findings=[CheckFinding(rule_id="box-piece-diff", severity="error",
-                               message="玻璃编号「BL-101」两边数量对不上",
+                               message="玻璃编号「BL-101」数量对不上",
                                expected="核对框 1：2", actual="核对框 2：5",
                                where="核对框 1 × 核对框 2")],
         checked_rules=["box-piece-diff"], passed=False,

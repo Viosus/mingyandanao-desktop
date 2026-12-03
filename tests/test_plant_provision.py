@@ -149,7 +149,7 @@ def test_a_piece_smaller_than_the_minimum_needs_confirming_not_outsourcing():
     """2026-09-29 用户拍板：真合同里厂里接过 254×2639 的钢化片，设备表写钢化炉最小 400。"""
     line = capability.judge_line(read("10钢化"), 2639, 254, _min_plant())
     assert line.status == capability.CONFIRM, (line.status, line.reasons)
-    assert any("平钢化炉" in r and "254" in r and "确认" in r for r in line.reasons), line.reasons
+    assert "平钢化炉：短边 254 小于 400" in line.reasons, line.reasons
     # 超过最大值照旧外协
     line = capability.judge_line(read("10钢化"), 7000, 2000, _min_plant())
     assert line.status == capability.OUTSOURCE

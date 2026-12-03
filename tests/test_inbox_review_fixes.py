@@ -170,7 +170,7 @@ def test_either_machine_unknown_means_unknown_not_outsource():
 
 def test_thicker_than_the_cutter_is_to_confirm():
     line = capability.judge_line(glass_spec.read("25钢"), 1000, 1000, plant_settings())
-    assert any("超出一般能切的厚度" in r for r in line.reasons)
+    assert any("自动切割机：25mm 超出" in r for r in line.reasons)
     assert line.status != capability.OUTSOURCE
 
 

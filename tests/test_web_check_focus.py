@@ -99,7 +99,7 @@ def test_a_typed_focus_narrows_the_report(ready):
     out = _run(app, client, h, {"boxes": [{"sources": [{"src": a}]}, {"sources": [{"src": b}]}], "focus": "BL-2"})
     texts = _texts(out)
     assert "这一次只核编号 BL-2。" in texts, texts
-    assert "另有 1 处问题不在这次要求里，没摆出来。" in texts
+    assert "另有 1 处问题不在这次要求里。" in texts
     joined = "\n".join(texts)
     assert "发现 1 处问题：" in joined and "BL-3" not in joined.split("发现 1 处问题：", 1)[1]
 

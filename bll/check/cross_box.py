@@ -723,9 +723,9 @@ def _left_out_finding(label: str, cat: str, reason: str, sev: str, items, *, nou
     who = (f"「{label}」里的{sep}{noun}「{names[0]}」" if one
            else f"「{label}」里 {len(items)} {measure}{sep}{noun}（{shown}）")
     if cat == "unread":
-        msg = f"{who}没读出来，没参与逐片比对" + (f"：{reason}。" if reason else "。")
+        msg = f"{who}没读出来" + (f"：{reason}" if reason else "")
     elif cat == "nopieces":
-        msg = f"{who}上没读出带编号的玻璃，没参与逐片比对" + (f"：{reason}。" if reason else "。")
+        msg = f"{who}上没读出带编号的玻璃" + (f"：{reason}" if reason else "")
     else:
         msg = f"{who}和{reason}放在同一个框里，没参与逐片比对。"
     spot = (items[0][1], "drawing", "") if one else ()
@@ -905,9 +905,9 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.extend(_one_sided(
             rule_id, params, "玻璃编号", side.label, other.label,
             near, cap, side.where_of,
-            # 2026-09-28 铁律 12：留可能的原因，去掉「比如…」那段举例说明
+            # 2026-12-02 收短：不再猜「两边可能根本不是同一批玻璃」
             many_note=(f"；「{other.label}」的 {len(other.pieces)} 个编号在「{side.label}」里都有" if subset
-                       else "——两边可能根本不是同一批玻璃"),
+                       else ""),
             spot_of=side.spot_of, only_file=side.only_file()))
         if far:
             out.append(_far_info(side, other, far, subset=subset and not near))
@@ -929,7 +929,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                 if len(out) < cap:
                     out.append(_finding(
                         rule_id, params,
-                        f"玻璃编号「{no}」两边尺寸对不上：{a.label} 是 {_sizes_text(sa)}，"
+                        f"玻璃编号「{no}」尺寸对不上：{a.label} 是 {_sizes_text(sa)}，"
                         f"{b.label} 是 {_sizes_text(sb)}" + _edges_said(a, b, no),
                         expected=f"{a.label}：{_sizes_text(sa)}",
                         actual=f"{b.label}：{_sizes_text(sb)}",
@@ -984,7 +984,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             if len(out) < cap:
                 out.append(_finding(
                     rule_id, params,
-                    f"玻璃编号「{no}」两边弯钢半径对不上：{a.label} 是 {_radii_text(ra)}，"
+                    f"玻璃编号「{no}」弯钢半径对不上：{a.label} 是 {_radii_text(ra)}，"
                     f"{b.label} 是 {_radii_text(rb)}",
                     expected=f"{a.label}：{_radii_text(ra)}", actual=f"{b.label}：{_radii_text(rb)}",
                     where=f"{a.where_of(no)}　对　{b.where_of(no)}",
@@ -1011,7 +1011,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             if len(out) < cap:
                 out.append(_finding(
                     rule_id, params,
-                    f"玻璃编号「{no}」两边数量对不上：{a.label} 是 {qa} 片，"
+                    f"玻璃编号「{no}」数量对不上：{a.label} 是 {qa} 片，"
                     f"{b.label} 是 {qb} 片",
                     expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}",
                     where=f"{a.where_of(no)}　对　{b.where_of(no)}",
@@ -1056,7 +1056,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.append(_info(
             rule_id,
             # 2026-09-28 铁律 12：「上限在 config/… 的 max_report」是指路，删；条数照说
-            f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出（一次最多列 {cap} 条）。",
+            f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出。",
             where=pair, aspects=("size", "qty")))
     return out
 
@@ -1117,7 +1117,7 @@ def _partial_pair_off(a: BoxIndex, b: BoxIndex, no: str, tol: float) -> str:
     for k, name in _DIMS:
         va, vb = _written_vals(rows_a, k), _written_vals(rows_b, k)
         if va and vb and (_off_from(va, vb, tol) or _off_from(vb, va, tol)):
-            bits.append(f"两边{name}对不上：{a.label} 是 {'、'.join(fmt_num(v, 3) for v in va)}，"
+            bits.append(f"{name}对不上：{a.label} 是 {'、'.join(fmt_num(v, 3) for v in va)}，"
                         f"{b.label} 是 {'、'.join(fmt_num(v, 3) for v in vb)}")
     if not bits:
         return ""
@@ -1239,7 +1239,7 @@ def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
         return [_finding(
             rule_id, params,
             f"「{side}」有 {len(names)} 个{kind_zh}在「{other}」里找不到"
-            f"（例如 {sample} 等）{many_note}",
+            f"：{sample} 等{many_note}",
             expected=f"{other} 也有这些{kind_zh}",
             actual=f"{other} 里一个都没有（共 {len(names)} 个）",
             where=f"{side} × {other}",
@@ -1248,7 +1248,7 @@ def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
     asp = ("drawing",) if kind_zh == "图号" else ("pieces",)
     return [_finding(
         rule_id, params,
-        f"「{side}」有{kind_zh}「{no}」，「{other}」里没有这一号",
+        f"{kind_zh}「{no}」只在「{side}」里有",
         expected=f"{other} 也有 {no}", actual=f"{other} 里没有",
         where=where_of(no),
         spot=spot_of(no) if spot_of else (), item=no if kind_zh != "图号" else "", aspects=asp)
@@ -1316,8 +1316,8 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
             where=f"{a.where_of(no)}　对　{b.where_of(no)}",
             spot=b.spot_of(no), item=no, aspects=("config",)))
     if omitted:
-        out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出"
-                                  f"（一次最多列 {cap} 条）。", where=f"{a.label} × {b.label}"))
+        out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出。",
+                         where=f"{a.label} × {b.label}"))
     return out
 
 
@@ -1378,8 +1378,8 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.append(_finding(
             rule_id, params,
             f"合计片数对不上：{a.label} 共 {qa} 片，{b.label} 共 {qb} 片"
-            # 2026-09-28 铁律 12：「分批下单时两边不等属正常」是原因，留；「请人工确认」删
-            f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常）" + only_said,
+            # 2026-12-02 收短：差几片、「分批下单时两边不等属正常」都删了（两边各多少摆着）
+            + only_said,
             expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair,
             spot=_whole_file(b), aspects=("total", "qty")))
     ra, rb = a.total_area(ga), b.total_area(gb)
@@ -1398,7 +1398,7 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         out.append(_finding(
             rule_id, params,
             f"合计面积对不上：{a.label} 共 {ra:.3f}㎡，{b.label} 共 {rb:.3f}㎡"
-            f"（差 {abs(ra - rb):.3f}㎡）" + only_said,
+            + only_said,
             expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair,
             spot=_whole_file(b), aspects=("total", "area")))
     n_cmp += int(areas_ok)
@@ -1445,8 +1445,6 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
             rule_id, params, "图号", side.label, other.label,
             sorted(set(side.drawing_nos) - set(other.drawing_nos)), cap,
             lambda no, s=side: f"{s.label} / {s.drawing_nos[no]}",
-            many_note="——编号图上标的玻璃编号（BL-101 这种）与料单上的加工图编号"
-                      "（BLJG-601 这种）长得像但不是一回事，两边号段不同时这条参考价值有限",
             spot_of=lambda no, s=side: s.drawing_spot.get(no, ()),
             only_file=side.only_file()))
     return out
@@ -1494,9 +1492,9 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             continue
         out.append(_finding(
             rule_id, params,
-            f"{key}对不上：{a.label} 写的是「{'、'.join(va)}」，"
+            f"{key}对不上：{a.label}「{'、'.join(va)}」，"
             # 2026-09-28 铁律 12：只说两边各写了什么；「请先确认…是不是同一单」是下一步，删
-            f"{b.label} 写的是「{'、'.join(vb)}」。",
+            f"{b.label}「{'、'.join(vb)}」",
             expected=f"{a.label}：{'、'.join(va)}", actual=f"{b.label}：{'、'.join(vb)}",
             where=pair, spot=_whole_file(b)))
     if lonely:

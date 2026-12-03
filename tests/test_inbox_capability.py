@@ -66,7 +66,7 @@ def test_filled_plant_has_nothing_missing():
 def test_unfilled_parameters_mean_unknown_not_ok_or_outsource():
     v = judge(_lines(("6钢+12A+6钢", 1200, 2400)), plant_settings())
     assert v.status == UNKNOWN
-    assert v.summary.startswith("判断不了（1 行，设备参数还没填")
+    assert v.summary == "判断不了 1 行"
     assert v.chip == ""                                     # 判断不了不上卡片
     assert any(p.title == "平钢化炉有没有这台设备" for p in v.missing)
 
@@ -75,22 +75,22 @@ def test_unfilled_parameters_mean_unknown_not_ok_or_outsource():
 
 def test_everything_within_limits_is_doable():
     v = judge(_lines(("6钢+12A+6钢", 1200, 2400), ("8+1.52PVB+8", 900, 1800)), _filled())
-    assert v.status == OK and v.summary == "工厂能做"
+    assert v.status == OK and v.summary == "都能做"
 
 
 def test_oversize_for_the_furnace_is_outsourced_with_the_reason():
     plant = _filled(**{"temper_flat.max_long": 3600, "temper_flat.max_short": 2440})
     v = judge(_lines(("6钢", 1200, 2400), ("6钢", 2500, 4000)), plant)
-    assert v.status == "partial" and v.summary == "部分外协（1 行）" and v.chip == "外协 1 行"
+    assert v.status == "partial" and v.summary == "外协 1 行" and v.chip == "外协 1 行"
     out = next(g for g in v.groups if g.status == OUTSOURCE)
-    assert "平钢化炉：长边 4000 超过最大 3600" in out.reasons
-    assert "平钢化炉：短边 2500 超过最大 2440" in out.reasons
+    assert "平钢化炉：长边 4000 超过 3600" in out.reasons
+    assert "平钢化炉：短边 2500 超过 2440" in out.reasons
 
 
 def test_a_missing_machine_means_outsource():
     v = judge(_lines(("12均质+12A+12", 1000, 1000)), _filled(**{"heat_soak.present": False}))
     assert v.status == OUTSOURCE and v.chip == "需外协"
-    assert "均质炉（热浸炉）：厂里没有这台设备" in v.groups[0].reasons
+    assert "均质炉（热浸炉）：没有这台设备" in v.groups[0].reasons
 
 
 def test_temper_after_coating_is_outsourced_per_the_standard():
@@ -105,7 +105,7 @@ def test_temper_after_coating_is_outsourced_per_the_standard():
 def test_off_list_thicknesses_are_to_confirm_not_outsourced():
     line = judge_line(read("5钢+14A+5钢"), 1000, 1000, _filled())
     assert line.status == CONFIRM
-    assert any("原片厚度 5mm" in r for r in line.reasons)
+    assert "原片 5mm 不是常用厚度" in line.reasons
     assert any("中空层 14mm" in r for r in line.reasons)
 
 

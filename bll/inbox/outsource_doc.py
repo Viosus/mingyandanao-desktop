@@ -247,10 +247,14 @@ class Candidate:
         return STATUS_ZH.get(self.status, self.status) if self.status else ""
 
     def review_text(self) -> str:
-        """「工艺审核」那一格：结论 + 第一条理由；合同上没有的行后面接一截。没有结论是空的。"""
+        """「工艺审核」那一格：结论 + 第一条理由（同审单详情那一格的收短：不带依据原文与重复的结论，`view.short_reasons`）；
+        合同上没有的行后面接一截。没有结论是空的。"""
+        from bll.inbox.view import short_reasons
+
         text = self.status_zh
-        if text and self.reasons:
-            text += "：" + str(self.reasons[0])
+        first = short_reasons(self.reasons, text).split("；")[0] if self.reasons else ""
+        if text and first:
+            text += "：" + first
         if not self.in_contract:
             text = f"{text}（{NOT_IN_CONTRACT}）" if text else NOT_IN_CONTRACT
         return text

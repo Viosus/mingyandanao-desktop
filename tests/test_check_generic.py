@@ -150,7 +150,7 @@ def test_without_the_dictionary_it_is_just_a_mismatch(ours, theirs) -> None:
     a, b = read_tables(ours)[0], read_tables(theirs)[0]
     found, _how = compare_tables(a, b, vocab=Vocabulary())
     car = next(f for f in found if "车型" in f.message)
-    assert car.severity == "error" and "对不上" in car.message
+    assert car.severity == "error" and "车型两边不一样：" in car.message
 
 
 def test_number_tolerance(tmp_path) -> None:
@@ -182,7 +182,7 @@ def test_one_sided_rows_collapse_when_there_are_many(tmp_path) -> None:
                               cfg={"generic": {"max_report": 60}})
     missing = [f for f in found if f.rule_id == "table-row-missing"]
     assert len(missing) == 1, "两百条不该逐条列"
-    assert "199" in missing[0].message and "例如" in missing[0].message
+    assert "199" in missing[0].message and missing[0].message.endswith(" 等")
 
 
 def test_duplicate_keys_are_called_out(tmp_path) -> None:
@@ -195,8 +195,8 @@ def test_duplicate_keys_are_called_out(tmp_path) -> None:
     found, _ = compare_tables(a, b, left_label="甲", right_label="乙",
                               key_left="编号", key_right="编号")
     dup = next(f for f in found if f.rule_id == "table-key-dup")
-    # 2026-09-28 铁律 12：说重复与后果（没法一一对上）就停，「…结论要当心」那条劝告删了
-    assert "重复" in dup.message and "没法一一对上" in dup.message
+    # 2026-12-02 收短：只说哪几个值重复（「没法一一对上」的后果解释也删了）
+    assert dup.message == "「甲」里编号有 1 个值重复：X（2 行）"
     assert "当心" not in dup.message
 
 
@@ -205,7 +205,7 @@ def test_columns_only_one_side_has(tmp_path) -> None:
     b = read_tables(_csv(tmp_path / "b.csv", [["编号", "值"], ["X", "1"]]))[0]
     found, _ = compare_tables(a, b, left_label="甲", right_label="乙")
     col = next(f for f in found if f.rule_id == "table-column-diff")
-    assert "备注" in col.message and "没得比" in col.message
+    assert col.message == "「甲」比「乙」多了 1 列：备注"
 
 
 def test_where_carries_a_real_row_number_for_locating(ours, theirs) -> None:
@@ -283,7 +283,7 @@ def test_a_chosen_column_beats_the_guess(ours, theirs) -> None:
 
     found, how = compare_tables(a, b, key_column="供应商")
     assert "供应商" in how and "你指定的" in how
-    assert any("《供应商》" in f.message for f in found)
+    assert any(f.message.startswith("供应商「") or "里供应商有" in f.message for f in found), [f.message for f in found]
 
 
 def test_a_chosen_column_that_is_missing_falls_back_and_says_so(ours, theirs) -> None:

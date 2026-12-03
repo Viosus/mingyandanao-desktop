@@ -833,7 +833,7 @@ class InboxPanel(QWidget):
     def _review(self, result, expanded: dict) -> None:
         """工艺审核（2026-10-19，`bll/inbox/process_review`）：按结论分几组（外协 / 要确认 / 判断不了 / 能做），
         每组下面一片一行——编号 · 尺寸 × 数量 / 玻璃配置 / 理由（数据，不是说明）。参数表那一头的事实（还没读出来 /
-        知识库里没有）与知识库里没写的参数各一行。
+        知识库里没有）与缺的设备参数各一行。
 
         2026-10-20 按结论分组：几十上百片平铺下来，外协的那两片埋在能做的中间；外协与要确认缺省展开，
         判断不了与能做缺省收着（人展开过的照人的来）。"""
@@ -855,7 +855,7 @@ class InboxPanel(QWidget):
             for title in rv.missing:
                 pi = QTreeWidgetItem(sub, [title, "", ""])
                 item_data_tip(pi, title, 0)
-            sub.setExpanded(expanded.get("知识库里没写的参数", False))
+            sub.setExpanded(expanded.get(_group_key(_view.review_missing_title(rv)), False))
         # 有外协 / 要确认的片才缺省展开（2026-11-17 用户「字太多」）：全是能做 / 判断不了时收着，只露那一行标题
         group.setExpanded(expanded.get("工艺审核", _view.review_has_problem(rv)))
 
@@ -927,8 +927,9 @@ class InboxPanel(QWidget):
         sub.setData(0, _ROLE, None)
         if problem:
             _paint_red(sub, (0,))            # 外协 / 要确认那一小组（2026-11-17 标红）
+        common = _view.review_common(rows)    # 每片理由都一样：组名后面说一次、格子里空着（2026-12-02）
         for r in rows:
-            cells, tip = _view.review_cells(r)
+            cells, tip = _view.review_cells(r, common)
             it = QTreeWidgetItem(sub, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
@@ -955,7 +956,7 @@ class InboxPanel(QWidget):
             for p in cap.missing:
                 pi = QTreeWidgetItem(sub, [p.title, p.unit, ""])
                 item_data_tip(pi, p.ask, 0)
-            sub.setExpanded(expanded.get("还没填的设备参数", False))
+            sub.setExpanded(expanded.get(_group_key(_view.capability_missing_title(cap)), False))
         group.setExpanded(expanded.get("工厂能不能做", _view.capability_has_problem(cap)))
 
     # ------------------------------------------------------------ 查（测试与菜单用）

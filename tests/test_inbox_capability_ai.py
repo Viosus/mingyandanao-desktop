@@ -184,7 +184,7 @@ def test_judged_once_stored_and_shown(tmp_path, monkeypatch):
     after = _evaluate(conn, oid)
     cap = after.capability
     assert not after.capability_pending and after.capability_ok
-    assert cap.summary.startswith("部分外协（1 种产品）") and cap.chip == "外协 1 种"
+    assert cap.summary.startswith("外协 1 种") and cap.chip == "外协 1 种"
     assert [(g.config, g.status, g.lines) for g in cap.groups] == [("6钢+12A+6钢", OUTSOURCE, 2), ("8钢化", OK, 1)]
     assert "（依据：宽不超过 3600）" in cap.groups[0].reasons[0]
     # 「工厂能不能做是 AI 按知识库判的，需人工核对；用到的公司知识：…」那一句 2026-10-15 删了（铁律 12 延伸），

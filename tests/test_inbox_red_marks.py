@@ -88,9 +88,43 @@ def test_what_counts_as_a_problem(tmp_path) -> None:
 
 
 def test_short_reasons_fold_the_unfilled_parameters() -> None:
-    reasons = ["自动切割机：版面最大长边还没填", "平钢化炉：有没有这台设备还没填", "没写宽高", "长边 5000 超过最大 3600"]
-    assert view.short_reasons(reasons) == "没写宽高；长边 5000 超过最大 3600；设备参数缺 2 项"
+    reasons = ["自动切割机：版面最大长边还没填", "平钢化炉：有没有这台设备还没填", "没写宽高", "长边 5000 超过 3600"]
+    assert view.short_reasons(reasons) == "没写宽高；长边 5000 超过 3600；设备参数缺 2 项"
     assert view.short_reasons(["长边超过钢化炉"]) == "长边超过钢化炉"
+
+
+def test_short_reasons_drop_the_basis_the_by_product_prefix_and_the_repeated_verdict() -> None:
+    """2026-12-02 用户「工艺审核太过于啰嗦，语言越简洁越好」：格子里不摆「按产品判：」、知识库原文（「（依据：…）」，
+    悬停照摆）、与这一组结论一样的「外协：」开头；收短之后一样的只留一条。"""
+    reasons = ["按产品判：外协：要先钢化后镀膜（依据：没有自有镀膜线，先钢后镀外协）",
+               "按产品判：外协：要先钢化后镀膜（依据：另一句原文）",
+               "按产品判：能做：尺寸在范围内（依据：长 400～22000）"]
+    assert view.short_reasons(reasons, "外协") == "要先钢化后镀膜；能做：尺寸在范围内"
+    assert view.short_reason("（依据：宽不超过 3600）") == "宽不超过 3600", "只有原文、没写理由的留原文"
+    tip = view.reasons_tip(reasons + ["平钢化炉：最大长边还没填", "自动切割机：版面最大长边还没填"])
+    assert tip[0] == "外协：要先钢化后镀膜（依据：没有自有镀膜线，先钢后镀外协）", "悬停照摆原文"
+    assert tip[-1] == "设备参数缺 2 项" and not any("还没填" in t for t in tip), "还没填的那一串悬停里也只说一句"
+
+
+def test_a_reason_every_piece_shares_is_said_once_on_the_group(tmp_path) -> None:
+    """参数表没读全时判断不了的那几十片每片都是「设备参数缺 N 项」：只在组名后面说一次、格子里空着。"""
+    from bll.inbox.capability import OK, UNKNOWN
+    from bll.inbox.process_review import Review, RowReview
+
+    unfilled = ["平钢化炉：最大长边还没填", "自动切割机：版面最大长边还没填"]
+    rows = [RowReview(no=f"A-{i}", size="1000 × 800", name="6钢", status=UNKNOWN, reasons=list(unfilled))
+            for i in range(3)] + [RowReview(no="B-1", size="900 × 800", name="6钢", status=OK)]
+    rv = Review(rows=rows, summary="1 片能做、3 片判断不了")
+    groups = view.review_groups(rv)
+    assert [g[0] for g in groups] == ["判断不了（3 片）：设备参数缺 2 项", "能做（1 片）"]
+    common = view.review_common(groups[0][2])
+    assert common == "设备参数缺 2 项"
+    (no, what, why), tip = view.review_cells(rows[0], common)
+    assert (no, why) == ("A-0", "") and "6钢" in what
+    assert tip.split("\n") == ["A-0 · 1000 × 800", "6钢", "设备参数缺 2 项"], "悬停不再摆结论、空行与每一条还没填"
+    # 一片的那一组不收（各片理由不一样也不收）
+    assert view.review_common(rows[:1]) == ""
+    assert view.review_cells(rows[0])[0][2] == "设备参数缺 2 项"
 
 
 def test_size_rows_mark_the_gap_and_say_the_source_once(tmp_path) -> None:

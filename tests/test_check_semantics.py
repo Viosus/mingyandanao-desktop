@@ -46,11 +46,11 @@ def test_the_users_example_both_ways(vocab) -> None:
     """Low-E 是镀膜的一种，镀膜不一定是 Low-E——两个方向结论不同。"""
     verdict, why = vocab.compare("镀膜玻璃", "Low-E")
     assert verdict == BROADER
-    assert "笼统" in why and "没说是不是" in why
+    assert why == "「镀膜玻璃」比「Low-E」笼统"
 
     verdict, why = vocab.compare("Low-E", "镀膜玻璃")
     assert verdict == NARROWER
-    assert "具体" in why and "替它定死" in why
+    assert why == "「Low-E」比「镀膜玻璃」具体"
 
 
 def test_neither_direction_is_called_a_mismatch(vocab) -> None:
@@ -73,7 +73,7 @@ def test_is_a_is_transitive(vocab) -> None:
 def test_unrelated_words_are_reported_as_unknown_not_as_equal(vocab) -> None:
     """查不到关系时说「对不上」，**绝不说「一样」**（铁律 3）。"""
     verdict, why = vocab.compare("钢化", "Low-E")
-    assert verdict == DIFFER and "查不到" in why
+    assert verdict == DIFFER and why == "「钢化」对「Low-E」"
 
 
 def test_case_and_spacing_do_not_matter(vocab) -> None:
@@ -102,7 +102,7 @@ def test_two_differences_are_not_explained_away(vocab) -> None:
     """差两处就老实说对不上——逐处判容易把两个真不同的配置说成「只是更笼统」。"""
     other = _CONFIG.replace("双银Low-E", "双银镀膜玻璃").replace("18Ar", "16Ar")
     verdict, why = vocab.compare(_CONFIG, other)
-    assert verdict == DIFFER and "处不一样" in why
+    assert verdict == DIFFER and why.startswith("差 ") and "处：「" in why
 
 
 def test_one_difference_the_dictionary_does_not_know(vocab) -> None:
@@ -110,7 +110,7 @@ def test_one_difference_the_dictionary_does_not_know(vocab) -> None:
     other = _CONFIG.replace("8超白", "8白玻")
     verdict, why = vocab.compare(_CONFIG, other)
     assert verdict == DIFFER
-    assert "对不上" in why
+    assert why.startswith("差 2 处：") and "8白玻" in why
 
 
 def test_empty_side_is_not_a_semantic_match(vocab) -> None:

@@ -55,6 +55,11 @@ def test_review_result_names_outsourcing_and_differences():
     fine = SimpleNamespace(nonexistent=[], review=SimpleNamespace(rows=[SimpleNamespace(status="ok")], summary=""),
                            capability=None, internal=[], standards=[])
     assert audit_flow.review_result(fine) == ("done", at.REVIEW_FINE)
+    # 2026-12-02：每片都判断不了（设备参数没填全）原先也说「都能做」——照实说几片判断不了
+    unknown = SimpleNamespace(nonexistent=[], capability=None, internal=[], standards=[],
+                              review=SimpleNamespace(rows=[SimpleNamespace(status="unknown")] * 3,
+                                                     summary="3 片判断不了"))
+    assert audit_flow.review_result(unknown) == ("done", "3 片判断不了")
     empty = SimpleNamespace(nonexistent=[], review=SimpleNamespace(rows=[], summary="没有逐片尺寸"), capability=None,
                             internal=[], standards=[])
     assert audit_flow.review_result(empty) == ("done", "没有逐片尺寸")

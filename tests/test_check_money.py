@@ -280,7 +280,7 @@ def test_a_missing_fee_is_named() -> None:
     b = Box(label="核对框 2", material_lists=[_order_list("订单.xls", total=1200.0)])
     found, ran, _p = _run([a, b])
     assert [f.message for f in found] == [
-        "合计金额对不上：「核对框 1」1700 元，「核对框 2」1200 元，「核对框 2」少 500 元：运费 500 元只在「核对框 1」有。"]
+        "合计金额对不上：「核对框 1」1700 元，「核对框 2」1200 元；运费 500 元只在「核对框 1」有"]
     assert found[0].severity == "warning" and found[0].source_file == "订单.xls"
 
 
@@ -390,4 +390,4 @@ def test_the_outsource_orders_of_group2_against_their_contracts() -> None:
 
     assert money(HUANGPAI, OUT_72) == []
     said = money(PAIYA, OUT_73)
-    assert len(said) == 1 and "少 1000 元" in said[0] and "附加计费 1900 对 900" in said[0]
+    assert len(said) == 1 and "「核对框 2」" in said[0] and "少 " not in said[0] and "附加计费 1900 对 900" in said[0]

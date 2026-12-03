@@ -131,8 +131,8 @@ def test_a_wrong_width_and_a_wrong_radius_are_reported(tmp_path):
     rows[0] = (INS, "立面玻璃1", None, 3051, 3592, 1, None)
     rows[1] = ("8弯钢化+1.52Pvb+8弯钢化（夹层镀膜玻璃）", "栏杆玻璃28", "R1450", 1878.4, 1000, 1, None)
     _run, text = _report([dxf], [_sheet(tmp_path, rows)])
-    assert "玻璃编号「立面玻璃1」两边尺寸对不上" in text, text
-    assert "玻璃编号「栏杆玻璃28」两边弯钢半径对不上" in text, text
+    assert "玻璃编号「立面玻璃1」尺寸对不上" in text, text
+    assert "玻璃编号「栏杆玻璃28」弯钢半径对不上" in text, text
 
 
 def test_a_shaped_piece_matches_either_vertical_edge(tmp_path):

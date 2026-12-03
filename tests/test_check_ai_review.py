@@ -136,7 +136,7 @@ def test_ai_cannot_override_what_the_module_already_read(tmp_path) -> None:
     mapped = [f for f in res.report.findings if f.rule_id == "ai-mapping"]
     assert len(mapped) == 1
     # 发现正文只说数据（这份像什么、按什么读的），署名「AI 看出来的」「AI 认为」与「以…为准」2026-10-15 删了
-    assert "是图纸（像一张图纸）" in mapped[0].message and "按料单读的" in mapped[0].message, mapped[0].message
+    assert mapped[0].message.endswith("是图纸，按料单读的") and "文件 1" not in mapped[0].message, mapped[0].message
     for gone in ("AI 看出来的", "需人工核实", "AI 认为", "以模块读出的为准"):
         assert gone not in mapped[0].message, gone
     assert not hasattr(ar, "AI_PREFIX")
@@ -177,11 +177,11 @@ def test_semantic_pairs_become_marked_findings_with_configured_severity(tmp_path
     sem = [f for f in res.report.findings if f.rule_id == "ai-semantic"]
     assert len(sem) == 2, "same 的不出发现，只计数"
     assert all("看出来的" not in f.message and "需人工核实" not in f.message for f in sem)
-    assert all("AI 的理由" not in f.message for f in sem) and "理由：磨边工艺不同" in "".join(f.message for f in sem)
+    assert all("AI 的理由" not in f.message and "理由" not in f.message for f in sem), "两边原文都摆了就不接理由"
     by_sev = {f.severity: f for f in sem}
     assert set(by_sev) == {"warning", "info"}
-    assert "不是一回事" in by_sev["warning"].message and "精磨四边" in by_sev["warning"].message
-    assert "笼统" in by_sev["info"].message
+    assert by_sev["warning"].message == "核对框 1「加工要求」写「精磨四边」，核对框 2「配置」写「粗磨四边」：不是一回事"
+    assert by_sev["info"].message == "核对框 1「配置」写「镀膜」，核对框 2「配置」写「Low-E」：前一个更笼统"
     tally = {t.rule_id: t for t in res.report.tallies}["ai-semantic"]
     assert tally.compared == 3 and tally.unit == "处文字" and not tally.note   # 「AI 的判断，需人工核实」2026-10-15 删了
     # differ 与 broader 分开数：一个笼统一个具体不是「不是一个意思」（复核指出，2026-09-28）

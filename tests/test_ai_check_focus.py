@@ -69,7 +69,7 @@ def test_the_users_own_words_narrow_the_report(conn, two):
     assert "这一次只核编号 BL-3。" in said, said
     body = said.split("发现 1 处问题：", 1)[1]
     assert "BL-3" in body and "BL-2" not in body
-    assert "另有 1 处问题不在这次要求里，没摆出来。" in said
+    assert "另有 1 处问题不在这次要求里。" in said
 
 
 def test_aspects_the_model_read_out_are_checked_by_the_program(conn, two):
