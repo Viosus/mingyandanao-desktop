@@ -155,7 +155,7 @@ def test_area_formula_line_total_mismatch():
         [good_material_line(total_area_m2=4.5)])])
     findings = _run_rule("area-formula", ctx)
     assert len(findings) == 1
-    assert "单件×数量" in findings[0].message
+    assert findings[0].message.startswith("行总面积不对：")
     assert findings[0].expected == "4.000"
 
 
@@ -628,7 +628,7 @@ def test_qty_reconcile_mismatch_is_warning():
     f = findings[0]
     assert f.severity == "warning"
     assert f.expected == "10" and f.actual == "8"
-    assert "分批" in f.message
+    assert f.message == "片数对不上：料单合计 10 片，关联任务单合计 8 片"   # 2026-12-02 不再接「分批下单…属正常」
 
 
 def test_qty_reconcile_one_side_missing_is_info():

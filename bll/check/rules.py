@@ -310,8 +310,9 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     if area_off(expect, ln.piece_area_m2, mat_tol):
                         findings.append(_finding(
                             rule_id, params,
-                            f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
-                            f"应为 {expect:.3f}㎡，表中写的是 {_fmt(ln.piece_area_m2)}㎡",
+                            # 2026-12-02 用户「越简洁越好」：一句话说该是多少、表上写的多少
+                            f"单件面积不对：{_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} 应为 {expect:.3f}㎡，"
+                            f"表上写 {_fmt(ln.piece_area_m2)}㎡",
                             expected=f"{expect:.3f}", actual=_fmt(ln.piece_area_m2), where=where, src=ml))
                 if ln.piece_area_m2 is not None and ln.qty is not None and ln.total_area_m2 is not None:
                     touched = True
@@ -319,8 +320,8 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     if area_off(expect_total, ln.total_area_m2, total_tol):
                         findings.append(_finding(
                             rule_id, params,
-                            f"行总面积与 单件×数量 不符：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片 "
-                            f"应为 {expect_total:.3f}㎡，表中写的是 {_fmt(ln.total_area_m2)}㎡",
+                            f"行总面积不对：{_fmt(ln.piece_area_m2)}㎡ × {ln.qty} 片应为 {expect_total:.3f}㎡，"
+                            f"表上写 {_fmt(ln.total_area_m2)}㎡",
                             expected=f"{expect_total:.3f}", actual=_fmt(ln.total_area_m2), where=where, src=ml))
                 n_cmp, n_skip = (n_cmp + 1, n_skip) if touched else (n_cmp, n_skip + 1)
     for ts in ctx.task_sheets:
@@ -331,8 +332,8 @@ def check_area_formula(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 if area_off(expect, ln.area_m2, task_tol):
                     findings.append(_finding(
                         rule_id, params,
-                        f"单件面积与宽×高不符：按 {_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} "
-                        f"应为 {expect:.2f}㎡，表中写的是 {_fmt(ln.area_m2)}㎡",
+                        f"单件面积不对：{_fmt(ln.width_mm)}×{_fmt(ln.height_mm)} 应为 {expect:.2f}㎡，"
+                        f"表上写 {_fmt(ln.area_m2)}㎡",
                         expected=f"{expect:.2f}", actual=_fmt(ln.area_m2),
                         where=_ts_where(ts, ln.glass_no, ln.seq), src=ts))
             else:
@@ -553,10 +554,9 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         names = "、".join(r.name or "（没写名目）" for r in extras_all)
         findings.append(_info(
             rule_id,
-            f"附加计费行核不了：合同上有 {len(extras_all)} 行附加计费"
-            f"（{names}），料单是按片记的，这几行的数量没有核。"
-            # 2026-09-28 铁律 12：只说数量没核这件事；「要人工确认」是下一步，删
-            "写着金额的已经算进合计自洽那一步。",
+            # 2026-09-28 铁律 12：只说数量没核这件事；「要人工确认」是下一步，删。
+            # 2026-12-02 收短：「写着金额的已经算进合计自洽那一步」是讲程序怎么算的，删
+            f"附加计费行核不了：合同上 {len(extras_all)} 行（{names}），料单按片记，数量没核",
             where=where_c, src=c))
 
     # 二、合同金额自洽：Σ价档金额 + Σ附加金额 == 合计
@@ -583,25 +583,24 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                 # 合计比各行相加**少**照旧报（读漏的附加计费只会让合计更大）。先导进来的不重解析（2026-11-24 用户拍板）
                 findings.append(_info(
                     rule_id,
-                    f"这份合同导进来时还读不出木箱、运费这类附加计费，合计金额自洽核不了"
-                    f"（合同合计比各价档与附加计费相加多 {_fmt(gap)} 元）",
+                    f"这份合同导进来时还读不出附加计费，合计没核（合计比各行相加多 {_fmt(gap)} 元）",
                     where=where_c, src=c))
             elif unpriced:
                 # 有附加计费没写金额：差额多半就是它们，核不了，不报「不自洽」（2026-11-24）
                 findings.append(_info(
                     rule_id,
-                    f"附加计费「{'、'.join(r.name or '（没写名目）' for r in unpriced)}」没写金额，合计金额自洽核不了"
-                    f"（合同合计比各价档与附加计费相加{'多' if gap > 0 else '少'} {_fmt(abs(gap))} 元）",
+                    f"附加计费「{'、'.join(r.name or '（没写名目）' for r in unpriced)}」没写金额，合计没核"
+                    f"（合计比各行相加{'多' if gap > 0 else '少'} {_fmt(abs(gap))} 元）",
                     where=where_c, src=c))
             else:
-                parts = f"各价档相加 {_fmt(tiers_sum)} 元"
+                # 2026-12-02 收短：「各价档 1200 元 + 运费 500 元，应为 1700 元，合同写 2000 元」
+                parts = f"各价档 {_fmt(tiers_sum)} 元"
                 if c.extra_rows:
                     names = "、".join(r.name or "（没写名目）" for r in c.extra_rows)
-                    parts += f"，附加计费 {len(c.extra_rows)} 行（{names}）{_fmt(fees_sum)} 元"
+                    parts += f" + {names} {_fmt(fees_sum)} 元"
                 findings.append(_finding(
                     rule_id, params,
-                    f"合同金额不自洽：{parts}，合计应为 {_fmt(total_calc)} 元，"
-                    f"合同合计写的是 {_fmt(c.total_amount)} 元",
+                    f"合同金额不自洽：{parts}，应为 {_fmt(total_calc)} 元，合同写 {_fmt(c.total_amount)} 元",
                     expected=_fmt(total_calc), actual=_fmt(c.total_amount), where=where_c, src=c))
 
     # 三、定金 + 余款 == 合计
@@ -920,7 +919,7 @@ def check_drawing_crossref(ctx: CheckContext, params: dict) -> list[CheckFinding
         if no not in drawn:
             findings.append(_finding(
                 rule_id, params,
-                f"料单点名了图号「{no}」，但给来的图纸里都没有这一号——图可能没给全",
+                f"图号「{no}」料单里有，图纸里没有",
                 expected=f"某张图纸含图号 {no}", actual="图纸里未找到", where=where))
     if not listed:
         # 料单一个加工图编号都没读出来（2026-11-09 武清：员工的尺寸表只有配置 / 编号 / 尺寸，没有「加工图编号」这一列）：
@@ -934,8 +933,8 @@ def check_drawing_crossref(ctx: CheckContext, params: dict) -> list[CheckFinding
         if no not in listed:
             findings.append(_finding(
                 rule_id, params,
-                f"图纸「{fname}」里有图号「{no}」，料单的加工图编号里却没有这一号"
-                "——图可能给错了工程，或料单漏了行",
+                # 2026-12-02 收短：不再猜「图可能给错了工程，或料单漏了行」
+                f"图号「{no}」图纸「{fname}」里有，料单里没有",
                 expected=f"料单 drawing_no / frame_drawing_no 含 {no}",
                 actual="料单里未找到", where=f"图纸 {fname}"))
     return findings
@@ -963,9 +962,8 @@ def check_qty_reconcile(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     if m_qty != t_qty:
         return [_finding(
             rule_id, params,
-            f"片数对不上：料单合计 {m_qty} 片，关联任务单合计 {t_qty} 片"
-            # 2026-09-28 铁律 12：原因留，「请人工确认」删
-            f"（分批下单时两侧不等属正常）",
+            # 2026-12-02 收短：「（分批下单时两侧不等属正常）」是替结果找原因，删（同跨框合计片数那条）
+            f"片数对不上：料单合计 {m_qty} 片，关联任务单合计 {t_qty} 片",
             expected=f"{m_qty}", actual=f"{t_qty}",
             where="料单 × 关联任务单 汇总")]
     return []

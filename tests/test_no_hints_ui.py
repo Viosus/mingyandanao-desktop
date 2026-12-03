@@ -516,6 +516,9 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/store/folder_actions.py", "bll/widgets/progress_text.py",
     # 知识库归一词典 / 用户记忆那一句数、「AI 规矩」「公司知识」列表空着那一句（2026-10-26 从知识库页挪进 bll）
     "bll/widgets/knowledge_text.py", "bll/knowledge/listing.py",
+    # 知识库维护的结果句（存、确认、驳回、关掉、删、导入、二选一，2026-10-28 网页版第 7 期挪进 bll；2026-12-02 收短时补进来，
+    # 原先这一份没扫，而那几句大半在这里拼）
+    "bll/knowledge/maintain.py",
     # 设置「模型」那一组（2026-10-27 网页版第 8 期从设置页挪进 bll，网页版设置页同一份）
     "bll/widgets/model_text.py",
     # 报价页与设置「价目表」的字、眼前这一份报价的判据（2026-10-27 网页版第 6 期从报价页挪进 bll，网页版同一份）

@@ -95,7 +95,7 @@ def test_a_new_import_marks_the_snapshot_and_keeps_the_unpriced_rows(conn, tmp_p
 
     said = _messages(conn, res.order_id)
     assert not [m for m in said if "不自洽" in m], said
-    assert [m for m in said if "副框" in m and "核不了" in m and "多 450" in m], said
+    assert [m for m in said if "副框" in m and "没核" in m and "多 450" in m], said
 
 
 def test_a_new_import_that_adds_up_passes(conn, tmp_path):
@@ -125,7 +125,7 @@ def test_an_old_import_says_it_could_not_check_instead_of_a_false_mismatch(conn,
     assert stores.load_contract(conn, order_id=res.order_id, with_fees=True).fees_complete is False
     said = _messages(conn, res.order_id)
     assert not [m for m in said if "不自洽" in m], said
-    hit = [m for m in said if "导进来时还读不出木箱、运费这类附加计费" in m]
+    hit = [m for m in said if "导进来时还读不出附加计费" in m]
     assert hit and "多 1100 元" in hit[0], said
 
 

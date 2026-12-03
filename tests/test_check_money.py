@@ -218,14 +218,13 @@ def test_an_unpriced_fee_explains_the_gap_instead_of_a_mismatch() -> None:
     c = _contract(unpriced_extras=[ContractExtraRow(name="副框", unit="米", unit_price=45.0)], total_amount=2100.0)
     got = _msgs(c)
     assert not [m for s, m in got if "不自洽" in m]
-    assert ("info", "附加计费「副框」没写金额，合计金额自洽核不了（合同合计比各价档与附加计费相加多 900 元）") in got
+    assert ("info", "附加计费「副框」没写金额，合计没核（合计比各行相加多 900 元）") in got
 
 
 def test_a_real_mismatch_lays_out_the_sum() -> None:
     c = _contract(extra_rows=[ContractExtraRow(name="运费", amount=500.0)], total_amount=2000.0)
     errors = [m for s, m in _msgs(c) if s == "error"]
-    assert errors == ["合同金额不自洽：各价档相加 1200 元，附加计费 1 行（运费）500 元，合计应为 1700 元，"
-                      "合同合计写的是 2000 元"]
+    assert errors == ["合同金额不自洽：各价档 1200 元 + 运费 500 元，应为 1700 元，合同写 2000 元"]
 
 
 def test_no_price_rows_is_not_a_zero_sum() -> None:

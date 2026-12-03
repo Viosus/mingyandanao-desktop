@@ -271,7 +271,7 @@ def test_both_directions_are_checked() -> None:
     findings = _run_rule(_ctx(drawings=[d]))
     msgs = [f.message for f in findings]
     # FKJG-002 料单点名了但图里没有；BLJG-999 图里有但料单没有
-    assert any("FKJG-002" in m and "图可能没给全" in m for m in msgs)
+    assert any(m == "图号「FKJG-002」料单里有，图纸里没有" for m in msgs), msgs
     assert any("BLJG-999" in m and "料单里未找到" in f.actual
                for m, f in zip(msgs, findings))
     assert not any("BLJG-001" in m for m in msgs), "两边都有的号不该报"
