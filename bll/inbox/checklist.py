@@ -281,9 +281,28 @@ def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict, negations: dict 
 
 # ---------------------------------------------------------------- 判定
 
+#: 按「是不是同一家公司」比的项（2026-12-02 用户报「审单详情出现多次提及了客户公司的信息以后没有采集到」：
+#: 合同写全称、聊天写简称、开票资料写带地名的全称，原先逐字比判成有冲突，客户名称这一项就成了冲突、哪一种都不算收到）
+_SAME_COMPANY_KEYS = ("customer",)
+
+
+def _same_company(a: str, b: str) -> bool:
+    """两种写法是不是同一家：核心字（去掉开头的地名、去掉公司字样，`bll/store/customer_match.core`）都够两个字、
+    一边包含另一边。「山东冠鲁建设集团有限公司」对「冠鲁」对「冠鲁建设」都算同一家；「冠鲁」对「金昌达」不算。"""
+    try:
+        from bll.store import customer_match
+
+        params = customer_match.load_params()
+        floor = int(params.get("min_core_chars") or 2)
+        ca, cb = customer_match.core(a, params), customer_match.core(b, params)
+    except Exception:  # noqa: BLE001 - 认不出就照逐字比
+        return False
+    return len(ca) >= floor and len(cb) >= floor and (ca in cb or cb in ca)
+
+
 def _disagree(spec: ItemSpec, a: str, b: str, *, loose: bool = False) -> bool:
     """`loose`：有一边是只收到一半的（配置里写了 SGP 没写国产进口），一边包含另一边就算一致——
-    「国产SGP」对「SGP」不是冲突，「PVB」对「国产SGP」才是。"""
+    「国产SGP」对「SGP」不是冲突，「PVB」对「国产SGP」才是。客户名称按「是不是同一家」比（`_same_company`）。"""
     if a == b:
         return False
     a, b = norm_text(a), norm_text(b)       # 选项名是原样（「国产SGP」），比之前两边都归一
@@ -291,6 +310,8 @@ def _disagree(spec: ItemSpec, a: str, b: str, *, loose: bool = False) -> bool:
         return False
     if (loose or spec.kind != "choice") and a and b and (a in b or b in a):
         return False                        # 文字项一边包含另一边不算冲突（见文件头）
+    if spec.key in _SAME_COMPANY_KEYS and a and b and _same_company(a, b):
+        return False
     return True
 
 
@@ -346,6 +367,11 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
         order = [k for k in order if not any(
             o != k and o.split("|")[0] == k.split("|")[0] and norms[k] and norms[k] in norms[o]
             and len(norms[o]) > len(norms[k]) for o in order)]
+        if spec.key in _SAME_COMPANY_KEYS:
+            # 同一家公司的几种写法只摆最长的那个（全称）
+            order = [k for k in order if not any(
+                o != k and o.split("|")[0] == k.split("|")[0] and len(norms[o]) > len(norms[k])
+                and _same_company(norms[k], norms[o]) for o in order)]
     out = []
     for key in order:
         n = lines[key]

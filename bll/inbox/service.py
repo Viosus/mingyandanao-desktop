@@ -817,7 +817,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: ——同 13，加一让列着的单升级那天整批重算一遍，资料没变的单也轮得到把里面的文件读出来。
 #: 19 = 2026-11-24 图纸再读一遍（`ai_read.READER_REV` 10：异形片的宽1、宽2…、高1、高2…）——同 13，加一让列着的单升级那天
 #: 整批重算一遍（近几天的图纸跟着再读）。
-LOGIC_VERSION = 19
+#: 21 = 2026-12-02 客户公司的信息（`ai_read.READER_REV` 12）：解析过的合同 / 料单 / 任务单的抬头落款交给模型读、长开票资料
+#: 不再被丢、客户名称简称与全称算同一家不判冲突。同 13，加一让列着的单升级那天零模型整批重算一遍。
+LOGIC_VERSION = 21
 
 
 def knowledge_version(pages) -> str:

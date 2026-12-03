@@ -822,6 +822,8 @@ def test_inbox_rereads_pdf_and_word_read_before_the_gap_fixes(monkeypatch) -> No
     # 2026-11-08 起（`_REV_QUALITY`，读文件时另抄质量要求原句）每一份读成了的老记录都要再读一遍——那是另一条原因，
     # 这里只看「读法补漏」那一条管哪几份，把那一条关掉
     monkeypatch.setattr(ai_read, "_REV_QUALITY", 0)
+    # 2026-12-02 起（`_REV_CUSTOMER`，解析过的文件的抬头落款交给模型）解析过的老记录也要再读——同样是另一条原因，关掉
+    monkeypatch.setattr(ai_read, "_REV_CUSTOMER", 0)
     old_ok = {"ok": True, "rev": 5}
     assert ai_read.stale(old_ok, {"src_path": "D:/x/回传合同.PDF"}, None) == ai_read.STALE_REV
     assert ai_read.stale(old_ok, {"name": "底单.docx"}, None) == ai_read.STALE_REV
@@ -845,10 +847,11 @@ def test_inbox_logic_version_moved_with_the_reader() -> None:
 
     # 2026-11-08 又各加了一（读文件时另抄质量要求原句、客户加工要求对内控标准）；2026-11-16 再各加一（图纸上的形状、弯玻璃的宽、
     # 「R1143」不当编号——只有图纸再读）；2026-11-18 再各加一（压缩包能读了，记成「是压缩包」的失败记录重读）；
-    # 2026-11-24 再各加一（异形片的宽1、宽2…、高1、高2…，只有图纸再读）。
+    # 2026-11-24 再各加一（异形片的宽1、宽2…、高1、高2…，只有图纸再读）；
+    # 2026-12-02 再各加一（解析过的文件的抬头落款交给模型、丢过客户那几项的再读）。
     # 读法的版本抬了，判法的版本要跟着抬，不然资料没变的单轮不到再读
     assert ai_read._REV_READ_GAPS == 6 and ai_read._REV_QUALITY == 7  # noqa: SLF001
-    assert ai_read.READER_REV == 10 and service.LOGIC_VERSION >= 19
+    assert ai_read.READER_REV == 12 and service.LOGIC_VERSION >= 21
 
 
 # ---------------------------------------------------------------- 明言AI 读文件：只有图的文件要指路

@@ -108,10 +108,10 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 那几份读失败的记录再读一遍；别的记录不动
 #: 10 = 2026-11-24 异形玻璃的宽1、宽2…、高1、高2…（`features.listing_sides`：图纸上程序整理的清单多「各边宽 | 各边高」两列，
 #: 尺寸那一条另记 `sides`）——近几天读过的图纸再读一遍
-READER_REV = 10
+READER_REV = 12
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
 #: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸；
-#: 9 那一版只涉及读失败过的压缩包；10 那一版只涉及图纸
+#: 9 那一版只涉及读失败过的压缩包；10 那一版只涉及图纸；12 那一版只涉及解析过的合同 / 料单 / 任务单与丢过客户那几项的
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
@@ -121,6 +121,14 @@ _REV_QUALITY = 7
 _REV_SHAPES = 8
 _REV_ARCHIVES = 9
 _REV_SIDES = 10
+_REV_CUSTOMER = 12
+#: 12 那一版重读的：读后记录里丢过这几项的（客户公司的信息，2026-12-02）
+_DROPPED_CUSTOMER_HEADS = ("客户名称「", "联系人电话「", "客户开票信息「", "送货地址「", "业务员姓名「")
+#: 解析过的文件交给模型时，原件抬头取前几行、落款取后几行（不含逐片明细那几行），一共最多多少字
+_HEAD_LINES, _TAIL_LINES, _HEAD_TAIL_CHARS = 25, 35, 3000
+#: 认「这一行是逐片明细」：写着「宽×高」，或者是表格的一行（格子用「|」或制表符隔开）、有三格以上是数
+_PIECE_SIZE_RE = re.compile(r"(?<!\d)\d{3,5}(?:\.\d+)?\s*[×xX*＊]\s*\d{3,5}(?!\d)")
+_CELL_NUM_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?\s*$")
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -233,24 +241,34 @@ def _squash(text: str) -> str:
 
 #: 这几项要的是**客户**的：模型交回来的值或片段里含本厂自己的东西，整条不要
 _OWN_KEYS = ("invoice_info", "contact_phone", "delivery_address", "customer")
-#: 本厂资料里拿来认「这是我方自己的」那几格（`bll/company`，按公司下发，不写死某一家）
-_OWN_FIELDS = ("name", "short_name", "tax_id", "address", "phone", "bank_name", "bank_account")
+#: 本厂资料里拿来认「这是我方自己的」那几格（`bll/company`，按公司下发，不写死某一家）。**只认身份**：厂名、简称、税号、
+#: 账号、电话（2026-12-02 用户报「审单详情出现多次提及了客户公司的信息以后没有采集到」：原先开户行名也在里面，按子串比，
+#: 客户和本厂开在同一家支行，客户的开票信息就被当成本厂的整条丢了）；地址只在够长（一整条，不是一个县名）时才认
+_OWN_FIELDS = ("name", "short_name", "tax_id", "address", "phone", "bank_account")
+#: 本厂地址至少多长才拿来认「这是我方自己的」（短地址像「某某县」会把同县客户的送货地址也扔掉）
+_OWN_ADDRESS_MIN = 10
 
 
 def own_values() -> list[str]:
-    """本厂自己的厂名、税号、地址、电话、开户行、账号（读不出就是空表；太短的不要，免得误伤）。
+    """本厂自己的厂名、简称、税号、地址、电话、账号（读不出就是空表；太短的不要，免得误伤）。
 
     2026-09-28 真模型试跑：合同落款里我方的开户行与账号被模型报成「客户开票信息」——提示词第 6 条
     写着「落款里我方公司自己的……不算」，模型照样交。那一次是被数字闸门碰巧拦下的，这里拦得名正言顺。
+    开户行名不在里面（同一家支行的客户多的是），账号在。
     """
     try:
         from bll import company
 
         prof = company.profile()
-        values = [company.value_of(k, prof) for k in _OWN_FIELDS]
+        values = [(k, company.value_of(k, prof)) for k in _OWN_FIELDS]
     except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
         return []
-    return [b for b in (_bare(v) for v in values) if len(b) >= 4]
+    out = []
+    for key, value in values:
+        bare = _bare(value)
+        if len(bare) >= (_OWN_ADDRESS_MIN if key == "address" else 4):
+            out.append(bare)
+    return out
 
 
 def _bare(text: str) -> str:
@@ -265,12 +283,21 @@ _QUOTE_MAX = 80
 _QUOTE_OVER_VALUE = 40
 
 
+#: 客户公司那几项的片段也按值的长度放宽（2026-12-02：一整块开票资料「单位名称 + 税号 + 开户行 + 账号」常常 100 多字，按 80 字
+#: 一刀切整条丢了——用户报的「客户公司的信息提了好几次也没采集到」就有这一种），但不超过这么长
+_CUSTOMER_LONG_KEYS = ("invoice_info", "delivery_address", "contact_phone")
+_CUSTOMER_QUOTE_MAX = 240
+
+
 def _quote_cap(key: str, value: str, raw: dict | None = None) -> int:
     """片段的上限：一般 80 字；产品明细、尺寸按值本身的长度放宽（片段只许比值多 `_QUOTE_OVER_VALUE` 字，整篇照旧当不了片段）。
     「尺寸」那一行带着的产品名、编号、数量也算进去（2026-10-19 真模型跑 ALA 下单资料：产品名是跨 9 行的合并格，抄成字之后
-    落在每张表第 1 行里，那一行的片段 100 多字，按 80 字一刀切每张表都丢第 1 行——13 行丢了 4 行，逐片核对根本看不见）。"""
+    落在每张表第 1 行里，那一行的片段 100 多字，按 80 字一刀切每张表都丢第 1 行——13 行丢了 4 行，逐片核对根本看不见）。
+    开票信息、送货地址、联系人电话同样按值放宽，最多 `_CUSTOMER_QUOTE_MAX` 字（2026-12-02）。"""
     from bll.inbox.products import PRODUCT_KEYS, SIZES_KEY
 
+    if key in _CUSTOMER_LONG_KEYS:
+        return min(_CUSTOMER_QUOTE_MAX, max(_QUOTE_MAX, len(_squash(value)) + _QUOTE_OVER_VALUE))
     if key in PRODUCT_KEYS:
         extra = 0
         if key == SIZES_KEY and isinstance(raw, dict):
@@ -283,9 +310,14 @@ _TOKEN_RE = re.compile(r"[一-鿿]+|[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*")
 
 
 def _value_in_quote(value: str, quote: str) -> bool:
-    """值里的每个词都在片段里（「赵六 13800000000」对「联系人：赵六 电话：13800000000」算在）。"""
-    q = _squash(quote)
-    tokens = _TOKEN_RE.findall(_squash(value))
+    """值里的每个词都在片段里（「赵六 13800000000」对「联系人：赵六 电话：13800000000」算在）。
+
+    2026-12-02：词按值原来的空格、标点分开再比（原先先把空格去掉再切词，「某某公司 张总」成了一整串「某某公司张总」，
+    片段里两样分在两格就判成不在）；比的时候片段与词都去掉标点（「开户行中国某某银行」对「开户行：中国某某银行」算在）。"""
+    q = re.sub(r"[^\w]", "", _squash(quote))
+    text = unicodedata.normalize("NFKC", str(value or "")).translate(_TIMES)
+    tokens = [re.sub(r"[^\w]", "", t) for t in _TOKEN_RE.findall(text)]
+    tokens = [t for t in tokens if t]
     return bool(tokens) and all(t in q for t in tokens)
 
 
@@ -588,6 +620,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-11-16 图纸上的圆形 / 不写编号的片、弯玻璃的宽、假编号「R1143」读法改了
         if rev < _REV_SIDES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
             return STALE_REV                # 2026-11-24 异形片的宽1、宽2…、高1、高2…原先没有
+        if rev < _REV_CUSTOMER and (parsed or _dropped_customer(got)):
+            return STALE_REV                # 2026-12-02 解析过的文件抬头落款原先不交给模型；开票资料、同支行的客户原先被丢
         return ""
     if rev < _REV_ARCHIVES and "压缩包" in str(got.get("note") or ""):
         return STALE_REV                    # 2026-11-18 压缩包原先读不了（「这是一个压缩包，不是单独的文件」），现在拆开读
@@ -600,6 +634,11 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return ""                       # 图纸开关关着：当初是按图纸没读的，照旧不读（同上面那一条）
         return STALE_REV                    # 2026-11-08 读失败过的 Word / PDF / 图片：读法补过漏、还有文档解析服务兜底
     return ""
+
+
+def _dropped_customer(got: dict | None) -> bool:
+    """这份读后记录里丢过客户公司那几项（客户名称、联系人电话、开票信息、送货地址、业务员）。"""
+    return any(str(d).startswith(_DROPPED_CUSTOMER_HEADS) for d in (got or {}).get("dropped") or [])
 
 
 def _read_gap_file(f: dict) -> bool:
@@ -686,6 +725,43 @@ def _structured_text(data: evidence.OrderData, f: dict) -> str:
         if s.get("file_id") == fid and str(s.get("remark_raw") or "").strip():
             parts.append(f"任务单备注：\n{s['remark_raw']}")
     return "\n\n".join(parts)
+
+
+def _head_and_tail(conn: sqlite3.Connection, f: dict, *, should_stop=None) -> str:
+    """解析过的合同 / 料单 / 任务单原件的抬头与落款（2026-12-02 用户：「审单详情出现多次提及了客户公司的信息以后没有采集到」）。
+
+    解析器只把表体与加工要求、备注存进库，需方地址、联系人电话、开户行、税号这些写在抬头与落款里的东西库里一格都没有，
+    原先交给模型的又只有库里那几段——客户公司的信息再写几遍也读不到。这里取回原件、零模型抽出正文（`content.read_content`），
+    前 `_HEAD_LINES` 行与后 `_TAIL_LINES` 行里去掉逐片明细（一行里有宽高两个数）那几行，最多 `_HEAD_TAIL_CHARS` 字。
+    取不回、读不出就不给（只是少一段，库里那几段照旧交）。"""
+    try:
+        from bll.formats import content
+        from bll.store import blobs
+
+        path, _said = blobs.materialize(conn, {"id": f.get("id")})
+        if not path:
+            return ""
+        got = content.read_content(path, automatic=True, should_stop=should_stop)
+    except Exception:  # noqa: BLE001 - 抬头落款读不出只是少一段
+        return ""
+    lines = [ln.strip() for ln in str(getattr(got, "text", "") or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    picked = lines[:_HEAD_LINES] + (lines[-_TAIL_LINES:] if len(lines) > _HEAD_LINES else [])
+    seen: list[str] = []
+    for line in picked:
+        if _piece_row(line) or line in seen:
+            continue
+        seen.append(line)
+    return "\n".join(seen)[:_HEAD_TAIL_CHARS]
+
+
+def _piece_row(line: str) -> bool:
+    """这一行是逐片明细（抬头落款里不要）：写着「宽×高」，或是表格的一行、三格以上是数。账号「6222 0211 …」不算。"""
+    if _PIECE_SIZE_RE.search(line):
+        return True
+    cells = re.split(r"\s*[|\t]\s*", line)
+    return len(cells) >= 3 and sum(1 for c in cells if _CELL_NUM_RE.match(c)) >= 3
 
 
 def _parsed_with_body(data: evidence.OrderData, f: dict) -> bool:
@@ -777,6 +853,9 @@ def _source_full(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
     if _is_parsed(data, f):
         text = _structured_text(data, f)
         if text.strip() or _parsed_with_body(data, f):
+            head = _head_and_tail(conn, f, should_stop=should_stop)
+            if head:
+                text = (text + "\n\n" if text.strip() else "") + "单据抬头与落款：\n" + head
             return text, False, "", False, "", ""
         # 解析出的是空壳：照没解析过的读原件（见 _parsed_with_body）
     from bll.formats import ai_convert, auto_orient, content

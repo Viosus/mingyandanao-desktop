@@ -12,7 +12,7 @@ SHIPPED: dict = {
         'cnc_drawing': frozenset({'20271fd8afff836d', '61e81b5095068703'}),
         'coating': frozenset({'9648f3f99f024771', 'a950db61b71a7d2f'}),
         'contact_phone': frozenset({'7f9117791983d706', 'ae33f9432b3f806c'}),
-        'customer': frozenset({'29e68e8da1d01de3', '3fb48af78d231a2b', '53977f6f61d6e9cd'}),
+        'customer': frozenset({'29e68e8da1d01de3', '3fb48af78d231a2b', '53977f6f61d6e9cd', '5b8410dddab28c42'}),
         'delivery_address': frozenset({'4157d615011a0007', 'f69678e3b82be4d5'}),
         'delivery_date': frozenset({'33e1a1cf56aa6961'}),
         'edge': frozenset({'56c8c7d4ec32fdb4', 'fa2f83dac92597c8', 'fa43144554c865d0'}),
