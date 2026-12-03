@@ -295,7 +295,11 @@ def test_a_new_product_that_cannot_be_built_says_which_layer_and_reverts():
             box = _product_box(dlg, 0)
             dlg._on_product(0, box.itemData(box.count() - 1), box)
             assert plan.lines[0]["item"] is None and box.currentIndex() == -1
-            assert dlg._status.text() == f"「{name}」没法新建：第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）。"
+            # 2026-12-02 起：先开「新建产品」那一窗逐层挑（离屏不 exec，窗留在 last_layer_dialog），拼不成的原因写在那一窗底下
+            layers = dlg.last_layer_dialog
+            assert layers is not None and not layers._ok.isEnabled()                  # noqa: SLF001
+            assert layers._status.text() == f"「{name}」没法新建：第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）。"   # noqa: SLF001
+            layers.deleteLater()
         finally:
             dlg.deleteLater()
 

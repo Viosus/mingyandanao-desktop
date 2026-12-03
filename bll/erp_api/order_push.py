@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 
 from bll.erp_api import catalog, fees as erp_fees, masterdata, match, new_product, sales_contract
 from bll.erp_api import processes as erp_processes
+from bll.erp_api import steps as erp_steps
 from bll.erp_api.session import ErpError
 from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
@@ -95,6 +96,12 @@ class Plan:
     pack_type: str = ""         # 对成的 ERP 包装方式；有那一行却对不上、又没配「见任务单」那一项时空着
     fh_type: str = ""
     dly_addr: str = ""
+    #: 联系人、联系电话（ERP 订单表头 LinkMan / Linktel；合同上、审单详情「联系人电话」里来的，窗里能改；2026-12-02）
+    link_man: str = ""
+    link_tel: str = ""
+    #: ERP 包装方式 / 运输方式能挑的（ERP 数据字典 sdPackType / sdTranType，同 ERP 订单窗口那两格的下拉；读不出是空的）
+    pack_options: list = field(default_factory=list, repr=False)
+    fh_options: list = field(default_factory=list, repr=False)
     #: 销售合同（`sales_contract.py`）：要不要挂、挂哪一张（existing）还是新建一张（new）；"" = 还没定
     contract_required: bool = False
     contract_mode: str = ""
@@ -113,6 +120,21 @@ class Plan:
     glue: str = ""
     #: ERP 客户清单（2026-11-24 用户拍板「能搜全部客户」：窗里客户那一格能打字搜，候选不止相近的那几家；不摆、不存）
     all_customers: list = field(default_factory=list, repr=False)
+    #: 表头里人在窗里改过的几格（2026-12-02 录单窗照 ERP 新建订单窗口排、表头能改）：{salesman / order_date / delivery_date /
+    #: pack_type / fh_type / dly_addr: 值}；`_derive` 不再盖掉，存待录入单时记进 `draft["header_manual"]`
+    manual: dict = field(default_factory=dict)
+    #: ERP 业务员名单 [(名字, 编号)…]（`/ReportForm/CombData?code=88`；读不出是空的，空着就不核对业务员；不存）
+    salesmen: list = field(default_factory=list, repr=False)
+    #: 每一行明细这一片的工序（ERP 产品各层的工艺流程 + 审核时要逐片加的，`steps.py`）：{第几行: [工序…]}；不存
+    step_routes: dict = field(default_factory=dict, repr=False)
+    #: ERP 工序字典的先后 {工序: FLine}（`processes.wip_order`；读不出是空的）
+    wip_order: dict = field(default_factory=dict, repr=False)
+    #: 读过的 ERP 产品各层 {ItemID: [层…]}（同一个产品只读一次；不存）
+    layer_cache: dict = field(default_factory=dict, repr=False)
+    #: 加工要求框里的字是人改过的（改过之后产品换了只插新冒出来的工序名，不整份重排）
+    req_manual: bool = False
+    #: 上一次录到一半记下的 ERP 单号（录单窗「订单单号」那一格摆它；再录是接着这一张，`execute` 认它）
+    resume_djno: str = ""
 
     def problems(self) -> list[str]:
         """不录的理由（一条一句，不带句号）；空 = 能录。"""
@@ -127,7 +149,9 @@ class Plan:
                 if not self.settings.get("customer_defaults"):
                     out.append("本厂资料里没配 ERP 新客户的缺省值（erp.customer_defaults）")
             if not self.salesman:
-                out.append("单据上没写业务员，ERP 客户档案上也没有")
+                out.append("单据和审单详情上都没写业务员，ERP 客户档案上也没有")
+            elif self.salesmen and self.salesman not in {n for n, _i in self.salesmen}:
+                out.append(f"业务员「{self.salesman}」在 ERP 业务员里没有")
             if self.customer is not None and _s(self.customer.get("IsCountAR")) == "T" \
                     and self.project is None and not self.new_project:
                 # ERP 客户档案「账款区分项目」：不挂项目的单录得进去、审不了（「客户账款区分项目，项目不能为空」，
@@ -185,6 +209,10 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     customers = catalog.customers(session, refresh=refresh, max_hours=hours)
     plan = Plan(draft=dict(draft or {}), settings=settings,
                 order_date=_date(draft.get("order_date")), delivery_date=_date(draft.get("delivery_date")))
+    # 合同上原来那几行（「还原」与下次再开窗认合同换没换用）；接着上一次改过的那一份时 `carry_requirements` 已经带着
+    if not isinstance(plan.draft.get("requirements_source"), list):
+        plan.draft["requirements_source"] = requirement_lines(plan.draft.get("requirements"))
+    plan.manual = {k: _s(v) for k, v in (plan.draft.get("header_manual") or {}).items() if k in HEADER_KEYS}
     number = _s(draft.get("customer_no"))
     if number and not any(c.get("CTNo") == number for c in customers):
         fresh = catalog.customer_by_no(session, number)       # 缓存之后才建的客户：按编号现查这一家
@@ -195,7 +223,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     if plan.customer is not None:
         _fill_projects(session, plan, conn)
     _derive(plan)
-    glue = new_product.glue_depth(draft.get("requirements"))
+    glue = new_product.glue_depth(content_requirements(plan))
     plan.catalog, plan.glue = products, glue
     for row in draft.get("items") or []:
         if not isinstance(row, dict):
@@ -208,7 +236,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
                            "price": _num(row.get("unit_price")), "area": _num(row.get("area_m2")),
                            "amount": _num(row.get("amount"))})
-    plan.processes = erp_processes.plan_needs(draft.get("requirements"), [ln["product"] for ln in plan.lines], settings)
+    plan.processes = erp_processes.plan_needs(content_requirements(plan), [ln["product"] for ln in plan.lines], settings)
     erp_processes.apply_variants(plan)
     _plan_new_products(session, plan, products)
     plan.approve_until = _s(settings.get("approve_until")) or "T"
@@ -217,7 +245,32 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
         plan.fees = erp_fees.plan_fees(extras, plan.lines, settings, erp_fees.options_from(session))
     if plan.customer is not None:
         _prepare_contract(session, plan)
+    plan.salesmen = _salesmen(session)
+    plan.pack_options = _dict_names(session, "sdPackType")
+    plan.fh_options = _dict_names(session, "sdTranType")
+    refresh_steps(session, plan, first=True)
     return plan
+
+
+def _dict_names(session, dicttype: str) -> list[str]:
+    """ERP 数据字典里启用着的那几项的名字（同 ERP 订单窗口下拉那一份）；读不出回 []（按了停止照抛）。"""
+    try:
+        rows = catalog.records(session.get_json("/DataDict/List", {"dicttype": dicttype}))
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        return []
+    return list(dict.fromkeys(_s(r.get("Name")) for r in rows if _s(r.get("Name")) and _s(r.get("Placed") or "T") == "T"))
+
+
+def _salesmen(session) -> list:
+    """ERP 业务员名单 [(名字, 编号)…]；读不出回 []（按了停止照抛）。"""
+    try:
+        return masterdata.salesmen(session)
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        return []
 
 
 def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
@@ -236,11 +289,13 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
         plan.product_drafts[key] = _draft_for(session, plan, name, products, hj)
 
 
-def _draft_for(session, plan: Plan, name: str, products: list[dict], hj) -> "new_product.ProductDraft":
-    """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。"""
+def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None
+               ) -> "new_product.ProductDraft":
+    """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。
+    `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）。"""
     try:
-        return new_product.plan_product(session, name, products, requirements=plan.draft.get("requirements"),
-                                        hj_values=hj)
+        return new_product.plan_product(session, name, products, requirements=content_requirements(plan),
+                                        hj_values=hj, picks=picks)
     except ErpError as exc:
         if exc.code == "stopped":
             raise
@@ -260,16 +315,42 @@ def may_create_product(plan: Plan, index: int) -> bool:
                    for p in plan.catalog)
 
 
-def plan_new_product(session, plan: Plan, index: int) -> "new_product.ProductDraft":
-    """第 index 行要「新建产品」：草稿开窗时算过就用它，没算过（这一行原先对上了 / 超过开窗时算的份数）就现在照 ERP 现成的产品拼。
-    只读 ERP；读不成的理由在草稿的 `problems` 里。"""
+def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None) -> "new_product.ProductDraft":
+    """第 index 行要「新建产品」：草稿开窗时算过（挑的层也一样）就用它，没算过（这一行原先对上了 / 超过开窗时算的份数 /
+    人换了某一层）就现在照 ERP 现成的产品拼。只读 ERP；读不成的理由在草稿的 `problems` 里。"""
     name = plan.lines[index]["product"]
     key = match.norm(name)
     draft = plan.product_drafts.get(key)
-    if draft is None and session is not None:
-        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session))
+    wanted = {int(k): _s(v) for k, v in (picks or {}).items() if _s(v)}
+    if session is not None and (draft is None or (picks is not None and draft.picks != wanted)):
+        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session), picks=wanted)
         plan.product_drafts[key] = draft
     return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
+
+
+def layer_choices(plan: Plan, index: int) -> list[dict]:
+    """「新建产品」那一窗一层一行：[{"part": 合同上这一层, "pick": 现在用的 ERP 层名（没找到是空串）, "options": [能挑的…]}]。
+    零请求（能挑的取产品清单里同一种位置上用过的层名，`new_product.layer_options`）。"""
+    line = plan.lines[index]
+    draft = plan.product_drafts.get(match.norm(line["product"]))
+    parts = list(draft.parts) if draft is not None and draft.parts else (new_product.split_layers(line["product"]) or [])
+    out = []
+    for i, part in enumerate(parts):
+        pick = ""
+        if draft is not None:
+            pick = draft.picks.get(i) or ("" if i in draft.missing else draft.chosen.get(i, ""))
+        out.append({"part": part, "pick": pick, "options": new_product.layer_options(plan.catalog, parts, i)})
+    return out
+
+
+def same_name_item(plan: Plan, draft: "new_product.ProductDraft") -> dict | None:
+    """照挑的各层拼出来的名字 ERP 里已有启用着的产品：交回那一个（就用它，不另建）；没有回 None。"""
+    name = _s(draft.form.get("itemname")) if draft is not None else ""
+    if not name:
+        return None
+    want = match.product_key(name)
+    hits = [p for p in plan.catalog if match.product_key(p.get("ItemName")) == want and _s(p.get("Placed") or "T") != "F"]
+    return hits[0] if len(hits) == 1 else None
 
 
 def new_product_item(draft: "new_product.ProductDraft") -> dict:
@@ -288,15 +369,20 @@ def can_create_product(plan: Plan, index: int) -> "new_product.ProductDraft | No
     return draft if draft is not None and not draft.problems and draft.layers else None
 
 
-def choose_new_product(plan: Plan, index: int, *, session=None) -> bool:
+def choose_new_product(plan: Plan, index: int, *, session=None, picks: dict | None = None, conn=None) -> bool:
     """人给第 index 行（从 0 数）点了「新建产品」：同名的几行一起先用占位，录的时候在 ERP 里照草稿建好再换上。
-    草稿还没算过、给了 `session` 就现在算（`plan_new_product`）；算不成回 False（理由在 `plan.product_drafts` 那一份里）。
+    草稿还没算过、给了 `session` 就现在算（`plan_new_product`，`picks` = 人在那一窗里逐层挑的）；算不成回 False（理由在
+    `plan.product_drafts` 那一份里）。照挑的各层拼出来的名字 ERP 里已经有了：直接用那一个（`choose_product`），不另建。
     要挂合同、还没定挂哪一张、明细都有产品和单价了：新建一张（新产品不在任何一张现成合同里）。"""
     if session is not None:
-        plan_new_product(session, plan, index)
+        plan_new_product(session, plan, index, picks)
     draft = can_create_product(plan, index)
     if draft is None:
         return False
+    existing = same_name_item(plan, draft)
+    if existing is not None:
+        choose_product(plan, index, existing, conn=conn)
+        return True
     name = plan.lines[index]["product"]
     for line in plan.lines:
         if match.norm(line["product"]) == match.norm(name):
@@ -385,28 +471,87 @@ def pack_parts(requirements) -> tuple[str, str]:
     return found
 
 
+#: 表头里人在窗里能改的几格（2026-12-02）
+HEADER_KEYS = ("salesman", "order_date", "delivery_date", "pack_type", "fh_type", "dly_addr", "link_man", "link_tel")
+
+
+def _fh_of(text: str, fh: dict) -> str:
+    """一句话里写着的提货说法 → ERP 运输方式（`delivery_fh` 的键按长到短认，「客户自提」认「自提」）。"""
+    text = _s(text)
+    if not text:
+        return ""
+    if _s(fh.get(text)):
+        return _s(fh[text])
+    for key in sorted(fh, key=len, reverse=True):
+        if _s(key) and _s(key) in text and _s(fh[key]):
+            return _s(fh[key])
+    return ""
+
+
+def _pack_of(text: str, settings: dict) -> str:
+    """审单详情里写的包装（「标准木箱」「铁架裸片」）→ ERP 包装方式：`pack_types` 的键或值（去掉「+」再比）对上就用它；
+    对不上用 `pack_type_other`（同合同上那一行对不上时）。"""
+    table = {k: _s(v) for k, v in (settings.get("pack_types") or {}).items() if _s(v)}
+    want = match.norm(text).replace("+", "")
+    for key, value in table.items():
+        if want in (match.norm(key).replace("+", ""), match.norm(value).replace("+", "")):
+            return value
+    return _s(settings.get("pack_type_other"))
+
+
 def _derive(plan: Plan) -> None:
-    """业务员、包装方式、运输方式、送货地址（纯函数；配置在 `order_settings`）。"""
+    """业务员、包装方式、运输方式、送货地址（纯函数；配置在 `order_settings`）。
+
+    业务员先后（2026-12-02 用户：「已经在审单详情里写过的业务员姓名根本没有自动写上」）：窗里人改的 → 单据 / 审单详情
+    （`from_contract.enrich` 补进 `draft["salesman"]`）→ ERP 销售合同 → ERP 客户档案 → 新建客户。包装、运输方式、送货地址先认
+    加工要求里包装那一行，没有那一行再用审单详情补的（`draft["packaging"]` / `draft["transport"]` / `draft["delivery_address"]`）。
+    人在窗里改过的那几格（`plan.manual`）不盖。"""
     settings, draft = plan.settings, plan.draft
+    inbox = set(draft.get("from_inbox") or [])
     own = _s(draft.get("salesman"))
     signed = _s(plan.contract.head.get("BizOpName")) if plan.contract is not None else ""
     keeper = _s((plan.customer or {}).get("BPName"))
     fresh = _s(plan.new_customer.salesman) if plan.new_customer is not None and plan.customer is None else ""
-    plan.salesman, plan.salesman_from = next(((v, f) for v, f in ((own, "单据"), (signed, "ERP 销售合同"),
+    plan.salesman, plan.salesman_from = next(((v, f) for v, f in ((own, "审单详情" if "salesman" in inbox else "单据"),
+                                                                   (signed, "ERP 销售合同"),
                                                                    (keeper, "ERP 客户档案"), (fresh, "新建客户"))
                                               if v), ("", ""))
-    plan.pack_text, tail = pack_parts(draft.get("requirements"))
+    plan.pack_text, tail = pack_parts(content_requirements(plan))
     table = {match.norm(k): _s(v) for k, v in (settings.get("pack_types") or {}).items() if _s(v)}
     plan.pack_type = (table.get(match.norm(plan.pack_text)) or _s(settings.get("pack_type_other"))) if plan.pack_text else ""
+    if not plan.pack_text and _s(draft.get("packaging")):
+        plan.pack_text = _s(draft.get("packaging"))
+        plan.pack_type = _pack_of(plan.pack_text, settings)
     fh = settings.get("delivery_fh") or {}
     plan.fh_type = _s(fh.get(_s(draft.get("delivery_mode"))))
     if not plan.fh_type and tail:
-        for key in sorted(fh, key=len, reverse=True):
-            if _s(key) and _s(key) in tail and _s(fh[key]):
-                plan.fh_type = _s(fh[key])
-                break
+        plan.fh_type = _fh_of(tail, fh)
+    if not plan.fh_type and _s(draft.get("transport")):
+        plan.fh_type = _fh_of(draft.get("transport"), fh)
     place = _SHIP_TO.search(tail)
-    plan.dly_addr = place.group(1).strip() if place else ""
+    plan.dly_addr = place.group(1).strip() if place else _s(draft.get("delivery_address"))
+    plan.link_man, plan.link_tel = _s(draft.get("customer_rep")), _s(draft.get("customer_tel"))
+    for key, value in plan.manual.items():
+        if key == "salesman":
+            plan.salesman, plan.salesman_from = value, ("窗里改的" if value else "")
+        elif key in ("order_date", "delivery_date"):
+            setattr(plan, key, _date(value))
+        elif key == "pack_type":
+            plan.pack_type = value
+            plan.pack_text = plan.pack_text or value
+        elif key in ("fh_type", "dly_addr", "link_man", "link_tel"):
+            setattr(plan, key, value)
+
+
+def set_header(plan: Plan, key: str, value) -> None:
+    """人在窗里改了表头一格（业务员 / 订单日期 / 交货日期 / 包装方式 / 运输方式 / 送货地址）：记下来、之后不再被推出来的盖掉，
+    存待录入单时一并存（`draft["header_manual"]`，没录完再开窗接着用）。认不出的键不收。"""
+    if key not in HEADER_KEYS:
+        return
+    text = _s(value)
+    plan.manual[key] = _date(text) if key in ("order_date", "delivery_date") else text
+    plan.draft["header_manual"] = dict(plan.manual)
+    _derive(plan)
 
 
 def _fill_projects(session, plan: Plan, conn) -> None:
@@ -509,21 +654,108 @@ def requirement_lines(value, join: str = "") -> list[str]:
 
 
 def requirements_source(plan: Plan) -> list[str]:
-    """合同上原来的那几行加工要求（人在窗里改过之后「还原」用）；没改过就是现在这几行。"""
+    """合同上原来的那几行加工要求（没排过、没改过的那一份）。"""
     source = plan.draft.get("requirements_source")
     return requirement_lines(source if isinstance(source, list) else plan.draft.get("requirements"))
 
 
+def step_names(plan: Plan) -> set:
+    """这一单认得的 ERP 工序名（工序字典 + 各行的工艺流程；读不出字典时用 `steps.KNOWN_STEPS`）。"""
+    return erp_steps.known_steps(plan.wip_order, plan.step_routes)
+
+
+def content_requirements(plan: Plan) -> list[str]:
+    """加工要求去掉只写了工序名的那几行（程序补的「切割」「夹层下架」）：认工序、包装、胶深只看合同上真写了的话。"""
+    return erp_steps.content_lines(requirement_lines(plan.draft.get("requirements")), step_names(plan))
+
+
+def requirements_default(plan: Plan) -> list[str]:
+    """程序排好的那一份（合同上那几行按 ERP 工序一道一行、没写的工序补上工序名，`steps.arrange`）——「还原」回到它。"""
+    products = {i: ln["product"] for i, ln in enumerate(plan.lines)}
+    return erp_steps.arrange(requirements_source(plan), plan.step_routes, products, plan.wip_order)
+
+
+def _layer_rows(session, plan: Plan, line: dict) -> list | None:
+    """这一行 ERP 产品的各层（要新建的用草稿里拿来的那几层）；产品没对上、读不出回 None（按了停止照抛）。"""
+    item = line.get("item")
+    if not item:
+        return None
+    if is_new_item(item):
+        draft = plan.product_drafts.get(match.norm(line["product"]))
+        return list(draft.layers) if draft is not None and draft.layers else None
+    item_id = item.get("ItemID")
+    if item_id in plan.layer_cache:
+        return plan.layer_cache[item_id]
+    if session is None:
+        return None
+    try:
+        rows = catalog.records(session.get_json("/BaseItem/Line", {"itemid": item_id}))
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        return None
+    plan.layer_cache[item_id] = rows
+    return rows
+
+
+def refresh_steps(session, plan: Plan, *, first: bool = False) -> None:
+    """重算每一行的工序（ERP 产品各层的工艺流程 + 审核时要逐片加的），再把加工要求按工序排好（2026-12-02 用户：「加工要求需要
+    按顺序包含所有的工艺步骤，包括打孔、夹层合片、夹层下架等等在合同上不会写的步骤」）。框里的字人没改过就整份重排；
+    改过就只把新冒出来的工序名插到该在的位置、原来的字不动。产品换了、工序做在哪几片改了、附加计费改了都调它。
+
+    `first`：开窗前那一次——接着上一次改过的那一份（`carry_requirements` 带来的）时，和程序排的不一样才算人改过。"""
+    if session is not None and not plan.wip_order:
+        try:
+            plan.wip_order = erp_processes.wip_order(session)
+        except ErpError as exc:
+            if exc.code == "stopped":
+                raise
+            plan.wip_order = {}
+    ids = {i: i + 1 for i in range(len(plan.lines))}
+    extra = merge_routes(erp_fees.routes(plan.fees, ids, plan.settings),
+                         erp_processes.routes(plan.processes, plan.lines, ids))
+    routes: dict = {}
+    for i, line in enumerate(plan.lines):
+        rows = _layer_rows(session, plan, line)
+        base = erp_steps.layer_route(rows) if rows else []
+        if base:
+            routes[i] = erp_steps.with_extras(base, extra.get(str(i + 1), []), plan.wip_order)
+    plan.step_routes = routes
+    current = requirement_lines(plan.draft.get("requirements"))
+    default = requirements_default(plan)
+    if first:
+        plan.req_manual = current not in (requirements_source(plan), default)
+    if not plan.req_manual:
+        plan.draft["requirements"] = default
+    else:
+        products = {i: ln["product"] for i, ln in enumerate(plan.lines)}
+        plan.draft["requirements"] = erp_steps.insert_missing(current, routes, products, plan.wip_order)
+
+
 def carry_requirements(draft: dict, saved: dict | None) -> dict:
-    """上一次在窗里改过的加工要求接着用：存着的那份待录入单（没录完）记着的「合同上原来那几行」正是这一次合同上读出来的
-    那几行，就带上上次改好的几行；合同换过、改过就不带。回一份新的，不改传进来的。"""
+    """上一次在窗里改过的加工要求、表头几格接着用：存着的那份待录入单（没录完）记着的「合同上原来那几行」正是这一次合同上
+    读出来的那几行，就带上上次的那一份（加工要求与人改过的表头 `header_manual`）；合同换过就不带。回一份新的，不改传进来的。"""
     if not isinstance(draft, dict) or not isinstance(saved, dict) or not isinstance(saved.get("requirements_source"), list):
         return draft
     source = requirement_lines(saved["requirements_source"])
-    edited = requirement_lines(saved.get("requirements"))
-    if source != requirement_lines(draft.get("requirements")) or edited == source:
+    if source != requirement_lines(draft.get("requirements")):
         return draft
-    return {**draft, "requirements": edited, "requirements_source": source}
+    edited = requirement_lines(saved.get("requirements"))
+    out = dict(draft)
+    if edited != source:
+        out.update(requirements=edited, requirements_source=source)
+    manual = saved.get("header_manual")
+    if isinstance(manual, dict) and manual:
+        out["header_manual"] = dict(manual)
+    return out if out != draft else draft
+
+
+_QUOTE_HEAD = re.compile(r"^[^\s：:，,；;。（(]{1,10}(?:[（(][^）)]{1,40}[）)])?\s*[：:]\s*")
+
+
+def _quote_core(text: str) -> str:
+    """工序那一句去掉行首「工序：」（排过之后前缀换成了 ERP 工序名，人挑过的那几片按这一句认）。"""
+    return re.sub(r"\s+", "", _QUOTE_HEAD.sub("", _s(text)))
 
 
 def set_requirements(plan: Plan, lines, *, session=None) -> bool:
@@ -536,14 +768,12 @@ def set_requirements(plan: Plan, lines, *, session=None) -> bool:
     old = requirement_lines(plan.draft.get("requirements"))
     if new == old:
         return False
-    source = requirements_source(plan)
-    if new == source:
-        plan.draft.pop("requirements_source", None)
-    else:
-        plan.draft["requirements_source"] = source
+    plan.draft["requirements_source"] = requirements_source(plan)
     plan.draft["requirements"] = new
+    plan.req_manual = new != requirements_default(plan)
     _derive(plan)
-    glue = new_product.glue_depth(new)
+    content = content_requirements(plan)
+    glue = new_product.glue_depth(content)
     redo_drafts = False
     if glue != plan.glue:
         plan.glue = glue
@@ -556,11 +786,11 @@ def set_requirements(plan: Plan, lines, *, session=None) -> bool:
             line.pop("variant", None)
         redo_drafts = bool(plan.product_drafts) or any(ln["item"] is None for ln in plan.lines)
         plan.product_drafts = {}
-    kept = {(n.key, match.norm(n.product)): (n.quote, n.target) for n in plan.processes if n.target}
-    plan.processes = erp_processes.plan_needs(new, [ln["product"] for ln in plan.lines], plan.settings)
+    kept = {(n.key, match.norm(n.product)): (_quote_core(n.quote), n.target) for n in plan.processes if n.target}
+    plan.processes = erp_processes.plan_needs(content, [ln["product"] for ln in plan.lines], plan.settings)
     for need in plan.processes:
         quote, target = kept.get((need.key, match.norm(need.product)), ("", ""))
-        if target and quote == need.quote and target in dict(need.options):
+        if target and quote == _quote_core(need.quote) and target in dict(need.options):
             need.target = target
     erp_processes.apply_variants(plan)
     refresh_contract(plan)
@@ -647,6 +877,10 @@ def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> 
         rec["PackType"] = plan.pack_type
     if plan.dly_addr:
         rec["DlyAddr"] = plan.dly_addr
+    # 联系人、联系电话（ERP 订单窗口那两格）：ERP 这一版的字段表里有才交
+    for key, value in (("LinkMan", plan.link_man), ("Linktel", plan.link_tel)):
+        if value and key in rec:
+            rec[key] = value
     if plan.contract is not None:                 # 挂销售合同：表头同 ERP「转合同」带过来的那几格
         head = plan.contract.head
         rec["TransNo"] = plan.contract.djno

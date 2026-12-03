@@ -14,12 +14,23 @@ PUSH_TITLE = "录进 ERP"
 PUSH_OK = "录进 ERP"
 PUSH_CANCEL = "取消"
 
+#: 表头几格的名字与先后照 ERP「新建加工销售订单」那个窗口（2026-12-02 读 ERP 前端 `/app/view/sellorder/Edit.js`，不登录：
+#: 订单单号、订单日期、订单类型、客户、所属项目、业务员、联系人、联系电话、包装方式、运输方式、交货日期、送货地址、是否开票、
+#: 统计分类、加工要求；用户「录入erp的界面里需要直接跳出erp手动录入时用的模板，这样符合用户习惯」）
+FIELD_DJNO = "订单单号"
+FIELD_ORDER_DATE = "订单日期"
+FIELD_SO_TYPE = "订单类型"
 FIELD_CUSTOMER = "客户"
-FIELD_PROJECT = "项目"
+FIELD_PROJECT = "所属项目"
 FIELD_SALESMAN = "业务员"
-FIELD_DELIVERY = "交货日期"
+FIELD_LINK_MAN = "联系人"
+FIELD_LINK_TEL = "联系电话"
 FIELD_PACK = "包装方式"
 FIELD_FH = "运输方式"
+FIELD_DELIVERY = "交货日期"
+FIELD_DLY_ADDR = "送货地址"
+FIELD_NEEDINV = "是否开票"
+FIELD_CATEGORY = "统计分类"
 FIELD_CONTRACT = "销售合同"
 FIELD_APPROVE = "审核到"
 FIELD_LINES = "明细"
@@ -46,7 +57,19 @@ NEW_CONTRACT = "新建一张"
 UNMATCHED = "未对上"
 NOT_GIVEN = "未提供"
 
-LINE_COLUMNS = ("编号", "合同上的产品", "ERP 产品", "宽", "高", "数量", "单价", "合同行")
+#: 明细几列照 ERP 订单明细表的先后（订序、产品名称、单价、楼层编号、宽(弧长)、高、数量），合同上的产品摆在 ERP 产品名称前面
+LINE_COLUMNS = ("订序", "合同上的产品", "产品名称", "单价", "楼层编号", "宽(弧长)", "高", "数量", "销售合同行")
+#: 明细里 ERP 产品那一列与销售合同行那一列（下标）
+LINE_PRODUCT_COL = 2
+LINE_CONTRACT_COL = 8
+#: 「新建产品」那一窗（2026-12-02 用户拍板「逐层从 ERP 半成品里挑」）
+NEW_PRODUCT_TITLE = "新建产品"
+NEW_PRODUCT_OK = "新建这个产品"
+NEW_PRODUCT_CONTRACT = "合同上的产品"
+NEW_PRODUCT_NAME = "产品名称"
+NEW_PRODUCT_TEMPLATE = "照着建的"
+NEW_PRODUCT_EXISTING = "ERP 里已有"
+LAYER_COLUMNS = ("层", "合同上", "ERP 里的这一层")
 NEW_CONTRACT_COLUMNS = ("产品", "面积", "单价", "金额", "核定提成点", "返利平方单价")
 #: 新建合同那张表里人要填的两列（下标）
 NEW_CONTRACT_EDITABLE = (4, 5)

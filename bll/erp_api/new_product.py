@@ -21,6 +21,12 @@
    编号 = 各层半成品编号「+」接（一组外面套括号）、去掉 mm、有中空接「-胶深」；CompileItemName = 同样拼法的名字去掉 mm、接「-胶深」；
    快速查询 = 各片玻璃厚度「+」接；名字 = 各层半成品名「+」接、**不套括号**（真库里夹层中空的名字套括号的写法不一，平着写最好对得上合同）；
    打印名称同名字、夹层那一层「字母+PVB」写「PVB」；胶深：合同上写了（「胶深18mm」）而 ERP 胶深字典里有这一档就用它；
+**逐层挑**（2026-12-02 用户：「录入erp的时候没法新建产品名称」；拍板「逐层从 ERP 半成品里挑」）：合同上某一层的写法 ERP 里
+   一个都没有（「12Ar暖边(结)」对 ERP 的「12A暖边(结)」这种差几个字的）不再整份作废——那一层记进 `missing`，`layer_options`
+   零请求从产品清单的名字里收**同一种位置**上 ERP 用过的层名、按相近度排好交给人挑；人挑了（`picks`）就按挑的那个名字去拿层，
+   拿法照旧（样板 → 同结构 → 同一种位置，工序跟着位置走，ERP 里不多出没配工序的半成品）。名字一律照 ERP 规矩用各层拼，
+   和合同上写的不一样不再拒收（原先「拼出来的名字…对不上」整份作废，用户报的正是这一句）；拼出来的名字 ERP 里已有启用着的
+   产品时用那一个（`order_push.choose_new_product`）。
 5. 建之前查一遍（整份重取产品清单）有没有同名的，有就用它；`/BaseItem/VerifyWipSort` {Wips, Xtype: baseitem} 核工序先后；
    POST `/BaseItem/Add`（表单，同 ERP 产品定义窗那一下；层里的整数格交整数，交 1.0 ERP 整份拒掉、产品那一行却存下——11-18 实测，
    建到一半的那一个当场删掉）→ 回 {success, ItemId}（ERP 建出来就是启用的；不是就启用 `/BaseItem/Placed`）→ 回读各层核对。
@@ -199,13 +205,19 @@ def erp_names(rows: list[dict]) -> dict:
 
 @dataclass
 class ProductDraft:
-    """要建的那个产品：名字、各层（ERP 层的整行，已改好层号，含夹层中空的虚拟层）、表单那几格、照着哪个现成产品建的。"""
+    """要建的那个产品：名字、各层（ERP 层的整行，已改好层号，含夹层中空的虚拟层）、表单那几格、照着哪个现成产品建的。
+    `parts`：合同上的各层；`chosen`：{层号: 用的 ERP 层名}（找到了的）；`missing`：{层号: 合同上那一层}（ERP 里没找到、要人挑的）；
+    `picks`：人挑的 {层号: ERP 层名}。"""
     name: str
     layers: list = field(default_factory=list)
     form: dict = field(default_factory=dict)
     template: str = ""
     kind: str = ""
     problems: list = field(default_factory=list)
+    parts: list = field(default_factory=list)
+    chosen: dict = field(default_factory=dict)
+    missing: dict = field(default_factory=dict)
+    picks: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         if self.problems or not self.form:
@@ -296,21 +308,54 @@ def _wide_donor(session, products: list[dict], shape: tuple, index: int, want: s
     return None
 
 
+def layer_options(products: list[dict], parts: list[str], index: int) -> list[str]:
+    """第 index 层（从 0 数）能挑的 ERP 层名：产品清单里**同一种位置**（`layer_position`）上用过的层名（零请求，按名字拆），
+    最像合同上那一层的在前（同一个厚度的先，再按字面相近度）。停用的产品不算。"""
+    from difflib import SequenceMatcher
+
+    if not parts or not 0 <= index < len(parts):
+        return []
+    shape = structure(parts)
+    where = layer_position(shape, index)
+    want = _key(parts[index])
+    thick = re.match(r"^\s*(\d+(?:\.\d+)?)", _s(parts[index]))
+    seen: dict = {}
+    for item in products:
+        if _s(item.get("Placed") or "T") == "F":
+            continue
+        their = split_layers(item.get("ItemName"))
+        if their is None:
+            continue
+        kinds = structure(their)
+        for j, part in enumerate(their):
+            if layer_position(kinds, j) == where and _key(part) not in seen:
+                seen[_key(part)] = _s(part)
+
+    def score(key: str) -> tuple:
+        same = bool(thick) and re.match(rf"^{re.escape(thick.group(1))}(?!\d)", key) is not None
+        return (0 if same else 1, -SequenceMatcher(None, want, key).ratio())
+
+    return [seen[k] for k in sorted(seen, key=score)]
+
+
 def plan_product(session, name: str, products: list[dict], *, requirements=None,
-                 hj_values: list | None = None) -> ProductDraft:
+                 hj_values: list | None = None, picks: dict | None = None) -> ProductDraft:
     """照 ERP 现成的产品拼出要建的那个产品（只读 ERP，不写）。拼不成的理由在 `problems` 里（一条一句、不带句号）。
-    `products`：产品清单（`catalog.products`）；`hj_values`：ERP 胶深字典里有的几档（「8mm」…，None = 不核）。"""
+    `products`：产品清单（`catalog.products`）；`hj_values`：ERP 胶深字典里有的几档（「8mm」…，None = 不核）；
+    `picks`：人逐层挑的 {层号: ERP 层名}（合同上那一层的写法 ERP 里没有时，见文件头「逐层挑」）。"""
     draft = ProductDraft(name=_s(name))
     parts = split_layers(name)
     if parts is None:
         draft.problems.append(f"「{name}」里有一层是空的")
         return draft
+    draft.parts = list(parts)
+    draft.picks = {int(k): _s(v) for k, v in (picks or {}).items() if _s(v) and 0 <= int(k) < len(parts)}
     shape = structure(parts)
     groups = units(shape)
     if "玻璃" not in shape or groups is None:
         draft.problems.append(f"「{name}」各层排不成一个产品（玻璃、胶片、中空的先后不对）")
         return draft
-    want = [_key(p) for p in parts]
+    want = [_key(draft.picks.get(i) or p) for i, p in enumerate(parts)]
     peers = []
     for item in products:
         their = split_layers(item.get("ItemName"))
@@ -340,6 +385,7 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
     for i, part in enumerate(parts):
         if _key(t_leaves[i].get("CItemName")) == want[i]:
             layers.append(dict(t_leaves[i]))
+            draft.chosen[i] = _s(t_leaves[i].get("CItemName"))
             continue
         found = None
         donors = [it for _n, it, their in peers if _key(their[i]) == want[i] and it is not t_item][:DONORS]
@@ -352,11 +398,14 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
         if found is None:
             found = _wide_donor(session, products, shape, i, want[i], _s(t_leaves[i].get("LayType")), known=known)
         if found is None:
-            draft.problems.append(f"第 {i + 1} 层「{part}」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）")
+            shown = draft.picks.get(i) or part
+            draft.missing[i] = part
+            draft.problems.append(f"第 {i + 1} 层「{shown}」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）")
         else:
             if _s(found.get("LayType")) == "中空" and _s(t_leaves[i].get("ItemHJPly")):
                 found["ItemHJPly"] = _s(t_leaves[i].get("ItemHJPly"))     # 胶深是产品的事，不跟着捐层的那个产品走
             layers.append(found)
+            draft.chosen[i] = _s(found.get("CItemName"))
     if draft.problems:
         return draft
     hj = glue_depth(requirements)
@@ -370,9 +419,7 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
                 row["ItemHJPly"] = value
     rows = _tag_rows(layers, groups, virtuals)
     names = erp_names(rows)
-    if _key(names["itemname"]) != _key(draft.name):
-        draft.problems.append(f"拼出来的名字「{names['itemname']}」和要建的「{draft.name}」对不上")
-        return draft
+    # 名字照 ERP 规矩用各层拼，和合同上写的不一样不拒收（2026-12-02）：窗里摆出来，人看着拼出来的名字点了才建
     hollow = sum(1 for r in layers if _s(r.get("LayType")) == "中空")
     zk = ZK_TYPES[hollow - 1] if _s(t_item.get("ZKType")) and 0 < hollow <= len(ZK_TYPES) else ""
     draft.layers = rows

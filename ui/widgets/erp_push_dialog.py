@@ -22,6 +22,16 @@
 - 明细每一行的「ERP 产品」都是下拉（原先对上了的是死字、换不了）：对上的那一个、候选、「新建产品」（ERP 里没有启用着的同名产品才有，
   `order_push.may_create_product`），也能打字搜 ERP 全部产品。点「新建产品」那一刻才拼草稿（`order_push.plan_new_product`，对上了的行
   开窗时不算）；拼不成在窗底下说是哪一层、下拉退回原来那一个。
+
+照 ERP 手工录单的样子摆（2026-12-02 用户：「在录入erp的界面里，需要直接跳出erp手动录入时用的模板，这样符合用户习惯」）：
+- 表头几格的名字与先后照 ERP「新建加工销售订单」窗口（`/app/view/sellorder/Edit.js`，三对一行）：订单单号、订单日期、订单类型、
+  客户、所属项目、业务员、联系人、联系电话、包装方式、运输方式、交货日期、送货地址、是否开票、统计分类，再接销售合同、审核到；
+  加工要求在下面整宽一格。**业务员、联系人、联系电话、包装方式、运输方式、订单日期、交货日期、送货地址都能改**
+  （业务员的下拉 = ERP 业务员名单，包装 / 运输方式的下拉 = ERP 数据字典那两份，同 ERP 窗口），改了交给 `order_push.set_header`，
+  之后不再被合同 / 审单详情推出来的盖掉。订单单号、订单类型、是否开票、统计分类只摆（ERP 给、本厂资料给、随客户档案）。
+- 明细几列照 ERP 订单明细表：订序、合同上的产品、产品名称（ERP 产品下拉）、单价、楼层编号、宽(弧长)、高、数量、销售合同行。
+- 「新建产品」点了先开「新建产品」那一窗（`erp_new_product_dialog`，2026-12-02 拍板「逐层从 ERP 半成品里挑」）：一层一行，找得到的预选、
+  找不到的人挑，点「新建这个产品」才算；取消、拼不成下拉退回原来那一个。
 """
 
 from __future__ import annotations
@@ -38,6 +48,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -54,6 +65,7 @@ from PySide6.QtWidgets import (
 from bll.widgets import erp_text as _et
 from ui.styles.loader import set_btn_role
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.date_field import DateField
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 #: 人在「加工要求」框里停手多久才照新的几行重推（毫秒）
@@ -158,8 +170,18 @@ class ErpPushDialog(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(self._body)
         outer.addWidget(scroll, 1)
-        form = QFormLayout()
-        form.setSpacing(6)
+        # 表头：名字与先后照 ERP「新建加工销售订单」窗口，三对一行（见文件头）
+        plan = self._plan
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        self._djno = QLabel()
+        self._djno.setObjectName("erpPushDjno")
+        self._order_date = DateField(_et.FIELD_ORDER_DATE)
+        self._order_date.setObjectName("erpPushOrderDate")
+        self._order_date.date_chosen.connect(lambda text: self._on_header("order_date", text))
+        self._so_type = QLabel()
+        self._so_type.setObjectName("erpPushSoType")
         self._customer = QComboBox()
         self._customer.setObjectName("erpPushCustomer")
         self._customer.setAccessibleName(_et.FIELD_CUSTOMER)
@@ -167,44 +189,55 @@ class ErpPushDialog(QDialog):
         _searchable(self._customer, QStringListModel(list(self._customer_index), self), self._on_customer_search)
         bare_placeholder(self._customer.lineEdit(), "搜索")
         self._customer.lineEdit().editingFinished.connect(self._sync_customer_text)
-        form.addRow(_et.FIELD_CUSTOMER, self._customer)
-        self._build_new_customer()
-        form.addRow(self._new_cust)
         self._project = QComboBox()
         self._project.setObjectName("erpPushProject")
         self._project.setAccessibleName(_et.FIELD_PROJECT)
         self._project.activated.connect(self._on_project)
-        form.addRow(_et.FIELD_PROJECT, self._project)
-        self._salesman = QLabel()
-        self._salesman.setObjectName("erpPushSalesman")
-        form.addRow(_et.FIELD_SALESMAN, self._salesman)
-        self._delivery = QLabel()
+        self._salesman = self._header_combo("erpPushSalesman", _et.FIELD_SALESMAN, "salesman",
+                                            [n for n, _i in plan.salesmen])
+        self._link_man = self._header_edit("erpPushLinkMan", _et.FIELD_LINK_MAN, "link_man")
+        self._link_tel = self._header_edit("erpPushLinkTel", _et.FIELD_LINK_TEL, "link_tel")
+        self._pack = self._header_combo("erpPushPack", _et.FIELD_PACK, "pack_type", plan.pack_options or list(
+            dict.fromkeys(str(v) for v in (plan.settings.get("pack_types") or {}).values() if str(v).strip())))
+        self._fh = self._header_combo("erpPushFh", _et.FIELD_FH, "fh_type", plan.fh_options or list(
+            dict.fromkeys(str(v) for v in (plan.settings.get("delivery_fh") or {}).values() if str(v).strip())))
+        self._delivery = DateField(_et.FIELD_DELIVERY)
         self._delivery.setObjectName("erpPushDelivery")
-        form.addRow(_et.FIELD_DELIVERY, self._delivery)
-        self._pack = QLabel()
-        self._pack.setObjectName("erpPushPack")
-        form.addRow(_et.FIELD_PACK, self._pack)
-        self._fh = QLabel()
-        self._fh.setObjectName("erpPushFh")
-        form.addRow(_et.FIELD_FH, self._fh)
+        self._delivery.date_chosen.connect(lambda text: self._on_header("delivery_date", text))
+        self._dly_addr = self._header_edit("erpPushDlyAddr", _et.FIELD_DLY_ADDR, "dly_addr")
+        self._needinv = QLabel()
+        self._needinv.setObjectName("erpPushNeedinv")
+        self._category = QLabel()
+        self._category.setObjectName("erpPushCategory")
         self._contract = QComboBox()
         self._contract.setObjectName("erpPushContract")
         self._contract.setAccessibleName(_et.FIELD_CONTRACT)
         self._contract.activated.connect(self._on_contract)
         self._contract_label = QLabel(_et.FIELD_CONTRACT)
-        form.addRow(self._contract_label, self._contract)
         self._approve = QComboBox()
         self._approve.setObjectName("erpPushApprove")
         self._approve.setAccessibleName(_et.FIELD_APPROVE)
         for value, name in _et.APPROVE_LEVELS:
             self._approve.addItem(name, value)
         self._approve.activated.connect(self._on_approve)
-        form.addRow(_et.FIELD_APPROVE, self._approve)
-        top = QHBoxLayout()
-        top.setSpacing(16)
-        top.addLayout(form, 3)
-        top.addLayout(self._build_requirements(), 2)
-        v.addLayout(top)
+        pairs = [(_et.FIELD_DJNO, self._djno), (_et.FIELD_ORDER_DATE, self._order_date),
+                 (_et.FIELD_SO_TYPE, self._so_type), (_et.FIELD_CUSTOMER, self._customer),
+                 (_et.FIELD_PROJECT, self._project), (_et.FIELD_SALESMAN, self._salesman),
+                 (_et.FIELD_LINK_MAN, self._link_man), (_et.FIELD_LINK_TEL, self._link_tel),
+                 (_et.FIELD_PACK, self._pack), (_et.FIELD_FH, self._fh),
+                 (_et.FIELD_DELIVERY, self._delivery), (_et.FIELD_DLY_ADDR, self._dly_addr),
+                 (_et.FIELD_NEEDINV, self._needinv), (_et.FIELD_CATEGORY, self._category),
+                 (self._contract_label, self._contract), (_et.FIELD_APPROVE, self._approve)]
+        for n, (label, widget) in enumerate(pairs):
+            row, col = divmod(n, 3)
+            grid.addWidget(label if isinstance(label, QLabel) else QLabel(label), row, col * 2)
+            grid.addWidget(widget, row, col * 2 + 1)
+        for col in (1, 3, 5):
+            grid.setColumnStretch(col, 1)
+        v.addLayout(grid)
+        self._build_new_customer()
+        v.addWidget(self._new_cust)
+        v.addLayout(self._build_requirements())
 
         self._new_title = QLabel(_et.FIELD_NEW_CONTRACT)
         self._new_title.setObjectName("erpPushNewTitle")
@@ -278,10 +311,79 @@ class ErpPushDialog(QDialog):
         self._req.setObjectName("erpPushRequirements")
         self._req.setAccessibleName(_et.FIELD_REQUIREMENTS)
         self._req.setTabChangesFocus(True)
-        self._req.setMinimumHeight(120)
+        self._req.setMinimumHeight(150)
         self._req.textChanged.connect(self._on_requirements_text)
         box.addWidget(self._req, 1)
         return box
+
+    def _header_combo(self, name: str, title: str, key: str, options: list) -> QComboBox:
+        """表头能挑的一格（业务员 / 包装方式 / 运输方式）：下拉 = ERP 那一份，能打字搜；挑了交给 `order_push.set_header`。"""
+        box = QComboBox()
+        box.setObjectName(name)
+        box.setAccessibleName(title)
+        words = [str(x) for x in options if str(x).strip()]
+        box.setProperty("erpOptions", words)
+        for word in words:
+            box.addItem(word, word)
+        box.activated.connect(lambda i, k=key, b=box: self._on_header(k, b.itemData(i) or b.itemText(i)))
+        _searchable(box, QStringListModel(words, self), lambda text, k=key: self._on_header(k, text))
+        box.lineEdit().editingFinished.connect(lambda b=box: self._sync_combo_text(b))
+        return box
+
+    def _header_edit(self, name: str, title: str, key: str) -> QLineEdit:
+        """表头能写的一格（联系人 / 联系电话 / 送货地址）：写完（回车、离开这一格）交给 `order_push.set_header`。"""
+        edit = QLineEdit()
+        edit.setObjectName(name)
+        edit.setAccessibleName(title)
+        bare_placeholder(edit, title)
+        edit.editingFinished.connect(lambda k=key, e=edit: self._on_header(k, e.text()))
+        return edit
+
+    @staticmethod
+    def _put_combo(box: QComboBox, value: str) -> None:
+        """把现在的值摆进下拉（ERP 那一份里没有的也摆上，人一眼看得到填的是什么）；空着就空着。"""
+        value = str(value or "").strip()
+        box.blockSignals(True)
+        try:
+            words = list(box.property("erpOptions") or [])
+            box.clear()
+            for word in words:
+                box.addItem(word, word)
+            if value and box.findData(value) < 0:
+                box.addItem(value, value)
+            box.setCurrentIndex(box.findData(value) if value else -1)
+            box.lineEdit().setText(value)
+        finally:
+            box.blockSignals(False)
+
+    def _sync_combo_text(self, box: QComboBox) -> None:
+        """打了几个字没挑就走开：那一格摆回现在的值。"""
+        if self._filling:
+            return
+        shown = box.itemText(box.currentIndex()) if box.currentIndex() >= 0 else ""
+        if box.lineEdit().text() != shown:
+            box.lineEdit().setText(shown)
+
+    def _fill_header(self) -> None:
+        """表头那几格摆 `Plan` 现在的值（ERP 给的、本厂资料给的、随客户档案的只摆）。"""
+        plan = self._plan
+        settings = plan.settings or {}
+        defaults = settings.get("order_defaults") or {}
+        self._djno.setText(str(getattr(plan, "resume_djno", "") or ""))
+        self._order_date.setText(plan.order_date or "")
+        self._so_type.setText(str(defaults.get("SoTypeName") or "") or _et.NOT_GIVEN)
+        self._put_combo(self._salesman, plan.salesman)
+        self._link_man.setText(plan.link_man or "")
+        self._link_tel.setText(plan.link_tel or "")
+        self._put_combo(self._pack, plan.pack_type)
+        self._put_combo(self._fh, plan.fh_type)
+        self._delivery.setText(plan.delivery_date or "")
+        self._dly_addr.setText(plan.dly_addr or "")
+        category = str((plan.customer or {}).get("FCat") or "")
+        needinv = ((settings.get("by_category") or {}).get(category) or {}).get("Needinv", defaults.get("Needinv"))
+        self._needinv.setText({"1": "是", "0": "否"}.get(str(needinv).strip(), _et.NOT_GIVEN) if needinv is not None
+                              else _et.NOT_GIVEN)
+        self._category.setText(category or _et.NOT_GIVEN)
 
     def _build_new_customer(self) -> None:
         """新建客户那一块：人点了客户下拉里的「新建客户」才露出来；几格的值改了就交回 `order_push.choose_new_customer`。"""
@@ -368,11 +470,7 @@ class ErpPushDialog(QDialog):
                 self._project.clear()
                 self._project.addItem(_et.new_project(plan.new_customer.first_project()), None)
             self._project.setEnabled(not fresh)
-            who = plan.salesman or _et.NOT_GIVEN
-            self._salesman.setText(f"{who}（{plan.salesman_from}）" if plan.salesman and plan.salesman_from else who)
-            self._delivery.setText(plan.delivery_date or _et.NOT_GIVEN)
-            self._pack.setText(plan.pack_type or (_et.UNMATCHED if plan.pack_text else _et.NOT_GIVEN))
-            self._fh.setText(plan.fh_type or _et.NOT_GIVEN)
+            self._fill_header()
             self._fill_contract()
             self._approve.setCurrentIndex(max(0, self._approve.findData(plan.approve_until)))
             self._fill_new()
@@ -468,26 +566,27 @@ class ErpPushDialog(QDialog):
         plan = self._plan
         self._lines.setRowCount(len(plan.lines))
         by_lid = {c["LID"]: c for c in (plan.contract.lines if plan.contract is not None else [])}
+        cline = _et.LINE_CONTRACT_COL
         for r, line in enumerate(plan.lines):
-            cells = (line["glass_no"], line["product"], "", _et.num(line["width"]), _et.num(line["height"]),
-                     _et.num(line["qty"]), _et.num(line["price"]), "")
+            cells = (str(r + 1), line["product"], "", _et.num(line["price"]), line["glass_no"], _et.num(line["width"]),
+                     _et.num(line["height"]), _et.num(line["qty"]), "")
             for c, text in enumerate(cells):
                 self._lines.setItem(r, c, _item(text))
-            put_cell_widget(self._lines, r, 2, self._product_box(r, line))
+            put_cell_widget(self._lines, r, _et.LINE_PRODUCT_COL, self._product_box(r, line))
             if plan.contract_mode == "existing" and plan.contract is not None:
                 if r in plan.contract.links and plan.contract.links[r] in by_lid:
-                    self._lines.setItem(r, 7, _item(sales_contract.line_text(by_lid[plan.contract.links[r]])))
+                    self._lines.setItem(r, cline, _item(sales_contract.line_text(by_lid[plan.contract.links[r]])))
                 elif r in plan.contract.ambiguous:
                     box = QComboBox()
                     box.setObjectName("erpPushContractLinePick")
-                    box.setAccessibleName(_et.LINE_COLUMNS[7])
+                    box.setAccessibleName(_et.LINE_COLUMNS[cline])
                     for lid in plan.contract.ambiguous[r]:
                         box.addItem(sales_contract.line_text(by_lid.get(lid) or {}), lid)
                     box.setCurrentIndex(-1)
                     box.activated.connect(lambda i, row=r, b=box: self._on_contract_line(row, b.itemData(i)))
-                    put_cell_widget(self._lines, r, 7, box)
+                    put_cell_widget(self._lines, r, cline, box)
                 else:
-                    self._lines.setItem(r, 7, _item(_et.UNMATCHED))
+                    self._lines.setItem(r, cline, _item(_et.UNMATCHED))
         self._lines.resizeColumnsToContents()
         fit_rows(self._lines)
 
@@ -498,7 +597,7 @@ class ErpPushDialog(QDialog):
         plan = self._plan
         box = QComboBox()
         box.setObjectName("erpPushProductPick")
-        box.setAccessibleName(_et.LINE_COLUMNS[2])
+        box.setAccessibleName(_et.LINE_COLUMNS[_et.LINE_PRODUCT_COL])
         current = line["item"]
         if order_push.is_new_item(current):
             box.addItem(_et.new_product(current.get("ItemName", "")), current)
@@ -538,7 +637,7 @@ class ErpPushDialog(QDialog):
 
         now = order_push.requirement_lines(self._req.toPlainText(),
                                            str(self._plan.settings.get("requirements_join") or ""))
-        self._req_reset.setEnabled(now != order_push.requirements_source(self._plan))
+        self._req_reset.setEnabled(now != order_push.requirements_default(self._plan))
 
     def _on_requirements_text(self) -> None:
         self._req_timer.start()
@@ -561,11 +660,32 @@ class ErpPushDialog(QDialog):
         self._sync_requirements_reset()
 
     def _reset_requirements(self) -> None:
-        """「还原」：放回合同上原来那几行。"""
+        """「还原」：放回程序排好的那一份（合同上那几行按 ERP 工序一道一行、没写的工序补上工序名）。"""
         from bll.erp_api import order_push
 
-        self._put_requirements(order_push.requirements_source(self._plan))
+        self._put_requirements(order_push.requirements_default(self._plan))
         self._apply_requirements()
+
+    def _refresh_steps(self) -> None:
+        """产品、工序、附加计费换了：重算每一行的工序，加工要求那一格照新的工序摆（人没改过就整份重排，改过只插新冒出来的工序名）。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+
+        self._flush_requirements()
+        try:
+            with self._waiting():
+                order_push.refresh_steps(self._session, self._plan)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+        self._put_requirements(self._plan.draft.get("requirements"))
+
+    def _on_header(self, key: str, value) -> None:
+        """表头一格改了（业务员、联系人、联系电话、包装方式、运输方式、订单日期、交货日期、送货地址）。"""
+        from bll.erp_api import order_push
+
+        if self._filling:
+            return
+        order_push.set_header(self._plan, key, value)
 
     # ---- 人挑 ----
     @contextmanager
@@ -730,17 +850,7 @@ class ErpPushDialog(QDialog):
             return
         line = self._plan.lines[row]
         if isinstance(item, dict) and _et.NEW_PRODUCT_KEY in item:
-            try:
-                with self._waiting():
-                    made = order_push.choose_new_product(self._plan, row, session=self._session)
-            except ErpError as exc:
-                self._status.setText(exc.said)
-                made = False
-            else:
-                if not made:
-                    draft = self._plan.product_drafts.get(match.norm(line["product"]))
-                    why = draft.problems[0] if draft is not None and draft.problems else ""
-                    self._status.setText(_et.product_not_made(line["product"], why))
+            made = self._new_product(row)
             if not made:
                 if box is not None:                     # 下拉退回原来那一个
                     box.setCurrentIndex(0 if line["item"] is not None else -1)
@@ -749,7 +859,71 @@ class ErpPushDialog(QDialog):
             if line["item"] is not None and item.get("ItemID") == line["item"].get("ItemID"):
                 return
             self._with_conn(lambda conn: order_push.choose_product(self._plan, row, item, conn=conn))
+        self._refresh_steps()
         self._fill()
+
+    #: 「新建产品」那一窗 exec 不 exec（None = 看平台：离屏不 exec，窗建好留在 `last_layer_dialog` 给用例自己点；
+    #: `ErpPushFlow` 照发起那一页的 `_exec_dialogs` 设）
+    _exec_layer_dialog = None
+    last_layer_dialog = None
+
+    def _new_product(self, row: int) -> bool:
+        """第 row 行点了「新建产品」：先照 ERP 现成的层拼一份（`order_push.plan_new_product`）。每一层都找到了、拼出来的名字就是合同上
+        那一个：直接用（没什么要人定的）；否则开「新建产品」那一窗逐层挑，点「新建这个产品」才交给 `order_push.choose_new_product`。
+        拼不成、取消回 False（理由写在窗底下）。"""
+        from bll.erp_api import match, order_push
+        from bll.erp_api.session import ErpError
+        from ui.widgets.erp_new_product_dialog import ErpNewProductDialog
+
+        line = self._plan.lines[row]
+        try:
+            with self._waiting():
+                draft = order_push.plan_new_product(self._session, self._plan, row)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            return False
+        ready = order_push.can_create_product(self._plan, row)
+        if ready is not None and match.product_key(ready.form.get("itemname")) == match.product_key(line["product"]):
+            return self.apply_new_product(row, dict(draft.picks))
+        dlg = ErpNewProductDialog(self._plan, row, session=self._session, parent=self)
+        self.last_layer_dialog = dlg
+        run = self._exec_layer_dialog
+        if run is None:
+            from PySide6.QtGui import QGuiApplication
+
+            run = QGuiApplication.platformName() != "offscreen"
+        if not run:
+            return False
+        try:
+            if int(dlg.exec()) != 1:
+                return False
+            picks = dlg.picks()
+        finally:
+            dlg.deleteLater()
+        return self.apply_new_product(row, picks)
+
+    def apply_new_product(self, row: int, picks: dict) -> bool:
+        """「新建产品」那一窗点了「新建这个产品」：照挑的各层交给 `order_push.choose_new_product`（拼出来的名字 ERP 里已经有了就用那一个）。"""
+        from bll.erp_api import match, order_push
+        from bll.erp_api.session import ErpError
+
+        line = self._plan.lines[row]
+        try:
+            conn = self._conn_factory() if self._conn_factory is not None else None
+            try:
+                with self._waiting():
+                    made = order_push.choose_new_product(self._plan, row, session=self._session, picks=picks, conn=conn)
+            finally:
+                if conn is not None:
+                    conn.close()
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            return False
+        if not made:
+            draft = self._plan.product_drafts.get(match.norm(line["product"]))
+            why = draft.problems[0] if draft is not None and draft.problems else ""
+            self._status.setText(_et.product_not_made(line["product"], why))
+        return made
 
     def _on_product_search(self, row: int, text: str, box: QComboBox) -> None:
         """在产品那一格打字搜到一个、选中了：同在下拉里挑。"""
@@ -763,13 +937,15 @@ class ErpPushDialog(QDialog):
         from bll.erp_api import order_push
 
         order_push.choose_process(self._plan, row, str(target))
-        self._fill()                                    # 做在哪几片换了：ERP 产品可能跟着换（带这道工序的现成产品）
+        self._refresh_steps()                           # 做在哪几片换了：ERP 产品、要逐片加的工序跟着换
+        self._fill()
 
     def _on_fee(self, row: int, target) -> None:
         from bll.erp_api import order_push
 
         if target:
             order_push.choose_fee(self._plan, row, str(target))
+            self._refresh_steps()                       # 录不录成明细加工费（打孔）换了：工序跟着换
 
     def _on_contract_line(self, row: int, lid) -> None:
         from bll.erp_api import order_push

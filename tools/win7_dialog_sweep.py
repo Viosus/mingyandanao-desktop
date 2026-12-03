@@ -650,6 +650,27 @@ def erp_push_new_customer_case(fmt):
     return label, run
 
 
+def erp_new_product_case(fmt):
+    """「录进 ERP」窗里点了「新建产品」开出来的那一窗（2026-12-02，`ui/widgets/erp_new_product_dialog.py`，QDialog，
+    真 exec 得到）：合同上的产品 ERP 里没有，一层一行挑 ERP 的层。静态 Plan（产品清单只有两个现成的），不连 ERP。
+    返回 (说明, 可调对象)。"""
+    label = "整理页 录进 ERP（新建产品）"
+
+    def run() -> None:
+        from bll.erp_api import order_push
+        from bll.erp_api.settings import order_settings
+        from ui.widgets.erp_new_product_dialog import ErpNewProductDialog
+
+        lines = [{"glass_no": "B-1", "product": "6mm超白钢化+12A+6mm超白钢化", "item": None, "candidates": [],
+                  "width": 1200, "height": 2400, "qty": 2, "price": 100, "area": None, "amount": None}]
+        plan = order_push.Plan(draft={}, settings=order_settings({"erp": {}}), lines=lines)
+        plan.catalog = [{"ItemID": 1, "ItemName": "6mm超白钢化+12A+6mm超白钢化", "Placed": "F"},
+                        {"ItemID": 2, "ItemName": "5mm白玻钢化+9A+5mm白玻钢化"}]
+        ErpNewProductDialog(plan, 0, parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def erp_scan_review_case(fmt):
     """扫描件录进 ERP 之前的「核对明细」（2026-11-21，`ui/widgets/erp_scan_review_dialog.py`，QDialog，真 exec 得到）。
     喂一份静态的待录入单（两片、一行附加计费、有一格对不上），关掉按取消算。返回 (说明, 可调对象)。"""
@@ -1097,6 +1118,8 @@ def main() -> int:
         # 「录进 ERP…」那一窗（2026-11-18，ErpPushDialog）。见 `erp_push_case`
         cases.append(erp_push_case(fmt))
         cases.append(erp_push_new_customer_case(fmt))
+        # 「新建产品」那一窗（2026-12-02，QDialog）。见 `erp_new_product_case`
+        cases.append(erp_new_product_case(fmt))
         # 扫描件录进 ERP 之前的「核对明细」（2026-11-21，QDialog）。见 `erp_scan_review_case`
         cases.append(erp_scan_review_case(fmt))
 

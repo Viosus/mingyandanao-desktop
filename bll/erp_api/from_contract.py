@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import tempfile
@@ -198,3 +199,70 @@ def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | N
     if scanned:
         draft["scanned"] = True
     return draft, ""
+
+
+# ---- 审单详情补合同上没写的几格（2026-12-02）----
+#: 手机号 / 座机（取电话那一格时只要号码）
+_PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}|0\d{2,3}-?\d{7,8})(?!\d)")
+_PHONE_LABEL_RE = re.compile(r"(联系人|电话|手机|tel)[:：]?", re.I)
+
+
+def phone_parts(text: str) -> tuple[str, str]:
+    """「王总 13800138000」→ ("王总", "13800138000")；没号码回 ("", "")。"""
+    s = _s(text)
+    hit = _PHONE_RE.search(s)
+    if not hit:
+        return "", ""
+    raw = hit.group(1)
+    phone = re.sub(r"[\s-]", "", raw) if raw.startswith("1") else raw.replace(" ", "")
+    rest = _PHONE_LABEL_RE.sub(" ", s[:hit.start()] + " " + s[hit.end():])
+    rest = re.sub(r"[\s,，;；:：、/]+", " ", rest).strip()
+    return (rest.split(" ")[0] if rest else ""), phone
+
+
+#: 待录入单那一格 ← 审单详情那一项（只补合同上没写的）
+_FROM_INBOX = (("salesman", "salesman"), ("delivery_date", "delivery_date"),
+               ("delivery_address", "delivery_address"), ("packaging", "packaging"), ("transport", "transport"))
+
+
+def enrich(conn, order_id, draft: dict, *, values: dict | None = None) -> dict:
+    """合同上没写的几格用这一单的审单详情与本机客户资料补上（回一份新的，不改传进来的）：
+    业务员、交货日期、送货地址、包装、提货方式 ← 审单详情（`bll/inbox/order_values`：人填的 > 有着落的）；
+    联系人、电话 ← 审单详情「联系人电话」（新建客户那一块预填）；ERP 客户编号 ← 本机客户资料（插件从 ERP 同步来的编号）。
+    补了哪几格记在 `from_inbox`（录单窗那一格的出处）。合同上写了的一格不动（已制合同是人核过的那一份）。读不出不抛。"""
+    out = dict(draft or {})
+    if values is None:
+        from bll.inbox.order_values import order_values
+
+        try:
+            values = order_values(conn, order_id)
+        except Exception:  # noqa: BLE001 - 补不上照旧
+            values = {}
+    filled = list(out.get("from_inbox") or [])
+    for key, inbox_key in _FROM_INBOX:
+        got = values.get(inbox_key)
+        if got and not _s(out.get(key)):
+            out[key] = _s(got[0])
+            if key not in filled:
+                filled.append(key)
+    phone = values.get("contact_phone")
+    if phone:
+        rep, tel = phone_parts(phone[0])
+        if tel and not _s(out.get("customer_tel")):
+            out["customer_tel"] = tel
+            filled.append("customer_tel")
+        if rep and not _s(out.get("customer_rep")):
+            out["customer_rep"] = rep
+            filled.append("customer_rep")
+    if not _s(out.get("customer_no")) and conn is not None:
+        try:
+            from bll.erp_entry import customer_no_for
+
+            number = customer_no_for(conn, out.get("customer"))
+        except Exception:  # noqa: BLE001
+            number = ""
+        if number:
+            out["customer_no"] = number
+    if filled:
+        out["from_inbox"] = filled
+    return out

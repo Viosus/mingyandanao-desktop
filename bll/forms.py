@@ -151,6 +151,7 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 fld.required = fld.advise = False
                 fld.default = ""
             _apply_source(fld, context)
+            _apply_inbox(fld, context)
             if not fld.value and fld.default:
                 # 缺省值不算「预填来的」：界面上它跟手敲的一样是可改的普通值，
                 # 也不该显示「未提供」的追问（它本来就有值）。
@@ -158,6 +159,35 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
             group.fields.append(fld)
         spec.groups.append(group)
     return spec
+
+
+#: 表单那一格 → 审单详情那一项（2026-12-02 用户怀疑「审单详情和几个导出功能和格式转化功能根本就没有接通」：资源页表单预填
+#: 原先一处都不读审单详情，人在那里补的业务员、交货日期、送货地址、提货方式，出单时表单上照样「未提供」）。
+#: **只补库里、合同、客户资料都没预填出来的格**；写在代码里不写进 forms.yaml——老机器那份 forms.yaml 不更新
+_FROM_INBOX = (("salesman", "salesman"), ("delivery_address", "delivery_address"),
+               ("customer_tel", "contact_phone"), ("delivery_date", "delivery_date"),
+               ("delivery_mode", "transport"))
+
+
+def _apply_inbox(fld: FormField, ctx: dict) -> None:
+    """预填不出来的格用审单详情补（`_FROM_INBOX`）；补上了就是预填来的，不再说「未提供」的原因。"""
+    if fld.value:
+        return
+    key = dict(_FROM_INBOX).get(fld.key)
+    text = str(ctx.get(f"inbox.{key}") or "").strip() if key else ""
+    if not text:
+        return
+    if key == "transport":
+        from bll.inbox.doc_preview import transport_mode
+
+        text = transport_mode(text)
+        if not text or (fld.options and text not in fld.options):
+            return
+    elif key == "contact_phone":
+        from bll.erp_api.from_contract import phone_parts
+
+        text = phone_parts(text)[1] or text
+    fld.value, fld.prefilled, fld.missing_reason = text, True, ""
 
 
 def _prefill_context(conn: sqlite3.Connection, order_id: int | None) -> dict:
@@ -201,6 +231,15 @@ def _prefill_context(conn: sqlite3.Connection, order_id: int | None) -> dict:
             from bll.store.customers import profile_for_form
 
             ctx.update(profile_for_form(conn, customer))
+    # 审单详情里有着落的、人工补答的那几项（`_FROM_INBOX`）
+    try:
+        from bll.inbox.order_values import order_values
+
+        for key, (text, _src) in order_values(conn, order_id, [k for _f, k in _FROM_INBOX]).items():
+            if str(text or "").strip():
+                ctx[f"inbox.{key}"] = str(text).strip()
+    except Exception:  # noqa: BLE001 - 审单详情读不出就当没有，不拦表单
+        pass
 
     # 合同上读出来的值（2026-09-08 用户「导出订单的时候有很多信息没有读出来」的第二个根因）：
     # 提货方式、定金、余款、合计面积/金额，合同 PDF 里明明都读出来了，但表单能引用的来源

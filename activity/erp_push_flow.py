@@ -131,12 +131,18 @@ class ErpPushFlow:
                 session = erp_session.open_session()
             except erp_session.ErpError as exc:
                 return None, f"没有录进 ERP：{exc.said}", False
+            # 合同上没写的业务员、交货日期、送货地址、包装、提货方式、联系人电话用这一单的审单详情补（2026-12-02 用户：
+            # 「已经在审单详情里写过的业务员姓名根本没有自动写上」），ERP 客户编号用本机客户资料补
+            from bll.erp_api import from_contract
+
+            filled = from_contract.enrich(conn, order_id, draft)
             try:
-                # 上一次在窗里改过加工要求、没录完（存着的待录入单记着）：合同没换就接着用上次改好的那几行
-                plan = order_push.make_plan(session, order_push.carry_requirements(draft, saved), conn=conn)
+                # 上一次在窗里改过加工要求、表头几格，没录完（存着的待录入单记着）：合同没换就接着用上次那一份
+                plan = order_push.make_plan(session, order_push.carry_requirements(filled, saved), conn=conn)
             except erp_session.ErpError as exc:
                 session.close()
                 return None, f"没有录进 ERP：{exc.said}", False
+            plan.resume_djno = str((saved.get("erp_state") or {}).get("djno") or "")
             return (session, plan), "", True
 
         def done(payload, said, ok):
@@ -161,6 +167,7 @@ class ErpPushFlow:
         from ui.widgets.erp_push_dialog import ErpPushDialog
 
         dlg = ErpPushDialog(plan, session=session, conn_factory=self._conn, parent=self.page.dialog_parent())
+        dlg._exec_layer_dialog = getattr(self.page, "_exec_dialogs", True)       # 「新建产品」那一窗同这一页的口径
         self.last_dialog = dlg
         self._pending = (order_id, draft, session, final_id)
         if not getattr(self.page, "_exec_dialogs", True):     # 离屏：窗建好留给用例，用例自己调 `go`

@@ -111,6 +111,9 @@ _ITEM_KEY = {"glass_no": "glass_no", "height": "height_mm", "width": "width_mm",
 _INBOX_FIELDS = (("customer", "customer"), ("project_name", "project_name"), ("delivery_date", "delivery_date"),
                  ("contact_phone", "customer_tel"), ("delivery_address", "delivery_address"),
                  ("salesman", "salesman"))
+#: 收件箱「运输」的选项 → 合同的交货方式（`exports_contract._DELIVERY_MODES` 那三个）；认不出的不填（2026-12-02 用户怀疑
+#: 「审单详情和几个导出功能和格式转化功能根本就没有接通」：审单详情里答了提货方式，预览上交货方式那一格原先一直空着）
+_TRANSPORT_TO_MODE = (("客户自提", "甲方自提"), ("我司送货", "乙方送货"), ("工厂装柜", "工厂装柜"))
 #: 收件箱那一项 → 「下单信息」那一格（这一单原文里没有一句加工要求时才补）
 _INBOX_SHEET = (("edge", "edge"), ("temper", "temper"), ("mark", "mark"), ("mark_position", "mark_position"),
                 ("film_type", "pvb"), ("spacer_color", "spacer"), ("gas", "gas"), ("fly_edge", "fly_edge"),
@@ -382,11 +385,23 @@ def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
     for inbox_key, form_key in _INBOX_FIELDS + (("order_date", date_key),):
         if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
             values[form_key] = got[inbox_key]
+    mode = transport_mode(got.get("transport"))
+    if mode and not str(values.get("delivery_mode") or "").strip():
+        values["delivery_mode"] = mode
     free = str(values.get("requirements") or "").strip() or str(data.get("requirements") or "").strip()
     if not free:
         for inbox_key, form_key in _INBOX_SHEET:
             if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
                 values[form_key] = got[inbox_key]
+
+
+def transport_mode(text) -> str:
+    """收件箱「运输」那一项的值 → 合同的交货方式（甲方自提 / 乙方送货 / 工厂装柜）；认不出回空串。"""
+    text = str(text or "").strip()
+    for option, mode in _TRANSPORT_TO_MODE:
+        if text.startswith(option):
+            return mode
+    return ""
 
 
 def _num(text):

@@ -1,0 +1,214 @@
+"""「新建产品」那一窗（2026-12-02，`bll/erp_api/new_product`）：合同上这个产品 ERP 里没有，照 ERP 现成的层拼一个新产品，
+一层一行摆给人看、就地挑。
+
+用户 2026-12-02：「录入erp的时候没法新建产品名称，依旧只能对应erp现有的产品」；查下来是合同上某一层的写法 ERP 里一个都没有
+（差几个字），或者拼出来的名字和合同不逐字一样，整份就作废了。拍板「逐层从 ERP 半成品里挑」：
+- 一层一行：第几层、合同上这一层、ERP 里的这一层（下拉，能打字搜；能挑的 = 产品清单里同一种位置上 ERP 用过的层名，最像的在前，
+  `order_push.layer_choices` 零请求）。程序找到了的预选，找不到的空着等人挑。
+- 底下摆数据：产品名称（照挑的各层按 ERP 规矩拼）、照着建的那个现成产品；拼出来的名字 ERP 里已经有了也说出来（点了就用那一个）。
+- 换了一层就照新挑的重拼（`order_push.plan_new_product`，读几次 ERP 产品的层；界面线程上最多等 `UI_WAIT_S` 秒）。
+- 每一层都挑了、拼得成才能点「新建这个产品」；ERP 里根本没有这种结构的现成产品时，窗底下只说那一句原因。
+
+零业务逻辑：拼法、挑法都在 `bll/erp_api`；这扇窗只摆、只把人挑的交回（`picks()`），真建是录的时候（`order_push._ensure_products`）。
+铁律 12：只有名字、数据与一句结果。`QDialog` 不是 `QMessageBox`（要进 Win7 弹窗关）。
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+from PySide6.QtCore import QStringListModel, Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QCompleter,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from bll.widgets import erp_text as _et
+from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.tips import bare_placeholder
+
+
+def _item(text: str) -> QTableWidgetItem:
+    it = QTableWidgetItem(str(text))
+    it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+    return it
+
+
+class ErpNewProductDialog(QDialog):
+    """`picks()` 交回 {层号: ERP 层名}（人挑的与程序找到的都在里面）；`exec()` 回 1 = 点了「新建这个产品」。"""
+
+    def __init__(self, plan, row: int, *, session=None, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("erpNewProductDialog")
+        self.setWindowTitle(_et.NEW_PRODUCT_TITLE)
+        self.setModal(True)
+        self.resize(760, 460)
+        self._plan = plan
+        self._row = row
+        self._session = session
+        self._filling = False
+        self._picks: dict = {}
+        self._build()
+        self._fill()
+
+    # ---- 摆 ----
+    def _build(self) -> None:
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
+        head = QFormLayout()
+        head.setSpacing(6)
+        self._contract = QLabel()
+        self._contract.setObjectName("erpNewProductContract")
+        self._contract.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        head.addRow(_et.NEW_PRODUCT_CONTRACT, self._contract)
+        v.addLayout(head)
+        self._layers = QTableWidget(0, len(_et.LAYER_COLUMNS))
+        self._layers.setObjectName("erpNewProductLayers")
+        self._layers.setHorizontalHeaderLabels(list(_et.LAYER_COLUMNS))
+        self._layers.verticalHeader().setVisible(False)
+        self._layers.horizontalHeader().setStretchLastSection(True)
+        v.addWidget(self._layers, 1)
+        tail = QFormLayout()
+        tail.setSpacing(6)
+        self._name = QLabel()
+        self._name.setObjectName("erpNewProductName")
+        self._name.setWordWrap(True)
+        self._name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        tail.addRow(_et.NEW_PRODUCT_NAME, self._name)
+        self._template = QLabel()
+        self._template.setObjectName("erpNewProductTemplate")
+        self._template.setWordWrap(True)
+        tail.addRow(_et.NEW_PRODUCT_TEMPLATE, self._template)
+        self._existing_label = QLabel(_et.NEW_PRODUCT_EXISTING)
+        self._existing = QLabel()
+        self._existing.setObjectName("erpNewProductExisting")
+        tail.addRow(self._existing_label, self._existing)
+        v.addLayout(tail)
+        self._status = QLabel("")
+        self._status.setObjectName("erpNewProductStatus")
+        self._status.setWordWrap(True)
+        v.addWidget(self._status)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self._ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self._ok.setText(_et.NEW_PRODUCT_OK)
+        self._ok.setObjectName("erpNewProductOk")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(_et.PUSH_CANCEL)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        v.addWidget(buttons)
+
+    def _draft(self):
+        from bll.erp_api import match
+
+        line = self._plan.lines[self._row]
+        return self._plan.product_drafts.get(match.norm(line["product"]))
+
+    def _fill(self) -> None:
+        from bll.erp_api import order_push
+
+        plan, row = self._plan, self._row
+        line = plan.lines[row]
+        self._contract.setText(str(line["product"] or _et.NOT_GIVEN))
+        choices = order_push.layer_choices(plan, row)
+        self._filling = True
+        try:
+            self._layers.setRowCount(len(choices))
+            for r, choice in enumerate(choices):
+                self._layers.setItem(r, 0, _item(str(r + 1)))
+                self._layers.setItem(r, 1, _item(choice["part"]))
+                put_cell_widget(self._layers, r, 2, self._layer_box(r, choice))
+                if choice["pick"]:
+                    self._picks[r] = choice["pick"]
+                else:
+                    self._picks.pop(r, None)
+        finally:
+            self._filling = False
+        self._layers.resizeColumnsToContents()
+        fit_rows(self._layers)
+        self._show_result()
+
+    def _layer_box(self, r: int, choice: dict) -> QComboBox:
+        box = QComboBox()
+        box.setObjectName("erpNewProductLayerPick")
+        box.setAccessibleName(_et.LAYER_COLUMNS[2])
+        options = list(choice["options"])
+        if choice["pick"] and choice["pick"] not in options:
+            options.insert(0, choice["pick"])
+        for name in options:
+            box.addItem(name, name)
+        box.setEditable(True)
+        box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        completer = QCompleter(QStringListModel(options, box), box)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        box.setCompleter(completer)
+        box.setCurrentIndex(box.findData(choice["pick"]) if choice["pick"] else -1)
+        if not choice["pick"]:
+            bare_placeholder(box.lineEdit(), "搜索")
+        box.activated.connect(lambda i, layer=r, b=box: self.pick_layer(layer, b.itemData(i)))
+        completer.activated[str].connect(lambda text, layer=r: self.pick_layer(layer, text))
+        return box
+
+    def _show_result(self) -> None:
+        """底下那几格与「新建这个产品」能不能点：照现在这一份草稿。"""
+        from bll.erp_api import order_push
+
+        draft = self._draft()
+        ready = order_push.can_create_product(self._plan, self._row)
+        name = str((ready.form.get("itemname") if ready is not None else "") or "")
+        self._name.setText(name or _et.NOT_GIVEN)
+        self._template.setText(str(getattr(draft, "template", "") or _et.NOT_GIVEN))
+        existing = order_push.same_name_item(self._plan, ready) if ready is not None else None
+        self._existing_label.setVisible(existing is not None)
+        self._existing.setVisible(existing is not None)
+        self._existing.setText(str((existing or {}).get("ItemName") or ""))
+        self._ok.setEnabled(ready is not None)
+        problems = list(getattr(draft, "problems", []) or []) if ready is None else []
+        self._status.setText(_et.product_not_made(self._plan.lines[self._row]["product"], problems[0])
+                             if problems else "")
+
+    @contextmanager
+    def _waiting(self):
+        from bll.erp_api.session import UI_WAIT_S
+
+        waiting = getattr(self._session, "waiting", None)
+        if callable(waiting):
+            with waiting(UI_WAIT_S):
+                yield
+        else:
+            yield
+
+    # ---- 人挑 ----
+    def pick_layer(self, layer: int, name) -> None:
+        """第 layer 层（从 0 数）挑了 ERP 的这一层：照新挑的重拼一份（读几次 ERP 产品的层），再摆。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+
+        name = str(name or "").strip()
+        if self._filling or not name or self._picks.get(layer) == name:
+            return
+        self._picks[layer] = name
+        draft = self._draft()
+        picks = dict(getattr(draft, "picks", {}) or {})
+        picks[layer] = name
+        try:
+            with self._waiting():
+                order_push.plan_new_product(self._session, self._plan, self._row, picks)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            return
+        self._fill()
+
+    def picks(self) -> dict:
+        """人挑过的那几层（{层号: ERP 层名}）；程序找到、人没动的不在里面（交回去照旧由程序找）。"""
+        draft = self._draft()
+        return dict(getattr(draft, "picks", {}) or {})

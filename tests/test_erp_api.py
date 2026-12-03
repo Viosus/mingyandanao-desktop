@@ -177,7 +177,7 @@ def test_header_takes_category_packing_delivery_and_salesman_from_the_right_plac
 
 
 def test_unknown_delivery_stays_blank_and_category_overrides_apply():
-    draft = dict(DRAFT, customer="样品", project_name="", salesman="某销售", delivery_mode="",
+    draft = dict(DRAFT, customer="样品", project_name="", salesman="邱某", delivery_mode="",
                  requirements=["裸片。"])
     fake = FakeErp()
     with _session(fake) as s:
@@ -186,7 +186,7 @@ def test_unknown_delivery_stays_blank_and_category_overrides_apply():
         order_push.execute(s, plan)
     head = fake.headers_posted[0]
     assert head["FHType"] == "" and head["PackType"] == "不需包装"        # 原件没说怎么提货：不替人选「自提」
-    assert head["StatisticsType"] == "散户" and head["Needinv"] == 0 and head["BizOpName"] == "某销售"
+    assert head["StatisticsType"] == "散户" and head["Needinv"] == 0 and head["BizOpName"] == "邱某"
 
 
 def test_contract_customers_missing_salesman_and_unknown_packing_block_the_push():
@@ -472,7 +472,9 @@ def test_requirements_edited_in_the_window_go_into_the_erp_header_and_rederive_t
         assert head["QltyMem"] == ("切割：信义原片&磨边：精磨四边；&中空：折弯铝条，黑色结构胶，充氩气；"
                                    "&标签：贴室内面&裸片，自提。")
         assert order_push.set_requirements(plan, DRAFT["requirements"])                                  # 还原
-        assert "requirements_source" not in plan.draft and plan.pack_text == ""
+        # 合同上原来那几行一直记着（2026-12-02 起：下次再开窗认合同换没换、「还原」回到程序排好的那一份都靠它）
+        assert plan.draft["requirements_source"] == DRAFT["requirements"] and plan.pack_text == ""
+        assert not plan.req_manual
 
 
 def test_a_resumed_order_says_when_its_erp_header_keeps_the_earlier_requirements():

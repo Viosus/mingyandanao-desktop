@@ -76,6 +76,12 @@ MODEL_JS = """Ext.define('XZ.model.SellOrder', {
     }, {
         name: 'QltyMem',
         type: 'string'
+    }, {
+        name: 'LinkMan',
+        type: 'string'
+    }, {
+        name: 'Linktel',
+        type: 'string'
     }],
     identityField: 'DJID',
     proxy: {
@@ -527,7 +533,10 @@ class FakeErp:
             kind = params.get("dicttype", "")
             if kind == "ddFeeType":
                 return self._json([{"Code": c, "Name": n, "Placed": "T"} for c, n in LINE_FEE_TYPES])
-            names = {"sdCTFL": CUSTOMER_CATEGORIES, "sdCTWL": REGIONS, "sdOtherFee": OTHER_FEES}.get(kind, [])
+            names = {"sdCTFL": CUSTOMER_CATEGORIES, "sdCTWL": REGIONS, "sdOtherFee": OTHER_FEES,
+                     # 订单窗口包装方式、运输方式那两格的下拉（2026-12-02，录单窗照 ERP 窗口摆）
+                     "sdPackType": ["不需包装", "标准木箱", "双面贴膜", "垫珍珠棉", "特殊包装（见任务单）"],
+                     "sdTranType": ["送货", "自提", "工厂装柜"]}.get(kind, [])
             return self._json([{"Name": n, "Placed": "T"} for n in names])
         if path == "/Province/ListByParent":
             if params.get("parent") == "0":

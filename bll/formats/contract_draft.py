@@ -284,6 +284,28 @@ def _file_tag(no: str) -> str:
     return re.sub(r'[\\/:*?"<>|\s]+', "_", str(no or "").strip())[:60] or "无订单号"
 
 
+#: 测试与自检关掉（同 `AUTO`）：关着时填表那一趟不带审单详情那一段
+INBOX_NOTES = True
+
+
+def inbox_notes(conn, order_id: int) -> str:
+    """这一单审单详情里有着落的、人工补答的那几项，拼成整理页「临时信息」那一段（`handoff.for_order`，零模型）。
+
+    2026-12-02 用户怀疑「审单详情和几个导出功能和格式转化功能根本就没有接通」：整理页早就把这一段带进临时信息，
+    合同预览让整理功能填的这一趟原先不带——人在审单详情里补的业务员、交货日期、提货方式，预览填出来照样空着。
+    读不出就不带（只是少一段，照原件填）。"""
+    if not INBOX_NOTES:
+        return ""
+    try:
+        from bll.inbox import handoff
+
+        notes, _review = handoff.for_order(conn, int(order_id))
+    except Exception as exc:  # noqa: BLE001 - 审单详情读不出只是少一段
+        _log(f"读审单详情出错 {order_id}: {exc!r}")
+        return ""
+    return str(notes or "")
+
+
 def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, force: bool = False,
          now: datetime | None = None, layout: str | None = None, opened: bool = False) -> Made:
     """给这一单出（或认回）草稿。永不抛：出错一律 `failed` + 中文原因（细节进日志）。
@@ -353,9 +375,10 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         out.status, out.why = "failed", why or "取不回原件。"
         return _remember_failed(out, fp, layout, old, when, conf, transient=True)
     order_no = _order_no(conn, order_id)
+    notes = inbox_notes(conn, order_id)
     try:
         plans = any_export.plan_docs_with_layout(got.paths, layout_key=layout, should_stop=should_stop,
-                                                 order_no=order_no)
+                                                 order_no=order_no, notes=notes or None)
     except Exception as exc:  # noqa: BLE001 - 一单转不出不该拖垮别的单
         _log(f"转合同出错 {order_id}: {exc!r}")
         out.status, out.why = "failed", "转这份合同的时候出错了。"

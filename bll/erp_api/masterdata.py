@@ -106,9 +106,14 @@ def customer_options(session) -> dict:
     china = next((_s(r.get("Code")) for r in countries if _s(r.get("Names")) == "中国"), "")
     provinces = ([_s(r.get("Names")) for r in catalog.records(session.get_json("/Province/ListByParent", {"parent": china}))
                   if _s(r.get("Names"))] if china else [])
-    salesmen = [(_s(r.get("OpName")), _s(r.get("OpID"))) for r in
-                catalog.records(session.get_json("/ReportForm/CombData", {"code": 88})) if _s(r.get("OpName"))]
-    return {"fcats": names("sdCTFL"), "regions": names("sdCTWL"), "provinces": provinces, "salesmen": salesmen}
+    return {"fcats": names("sdCTFL"), "regions": names("sdCTWL"), "provinces": provinces, "salesmen": salesmen(session)}
+
+
+def salesmen(session) -> list[tuple[str, str]]:
+    """ERP 业务员名单 [(名字, 编号)…]（`/ReportForm/CombData?code=88`，同 `sales_contract.salesman_id` 认的那一份）。
+    录单窗业务员那一格的下拉、录之前核对业务员都用它（2026-12-02）。"""
+    return [(_s(r.get("OpName")), _s(r.get("OpID"))) for r in
+            catalog.records(session.get_json("/ReportForm/CombData", {"code": 88})) if _s(r.get("OpName"))]
 
 
 def _short(place: str) -> str:

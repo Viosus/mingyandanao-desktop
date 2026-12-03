@@ -733,7 +733,7 @@ def test_the_requirements_can_be_completed_in_the_window_and_go_into_erp_with_th
 
     reset.click()                                                             # 还原：回到合同上那一行
     assert box.toPlainText() == "磨边：精磨四边；" and not reset.isEnabled()
-    assert "requirements_source" not in dlg.plan().draft
+    assert dlg.plan().draft["requirements_source"] == ["磨边：精磨四边；"] and not dlg.plan().req_manual
 
     box.setPlainText(typed)
     assert dlg.try_accept()                                                   # 没等停手就点「录进 ERP」：录的是改过的
@@ -758,10 +758,10 @@ def test_packing_and_delivery_follow_the_requirements_typed_in_the_window(fake, 
     oid = _order()
     flow.start(oid, _draft(dict(DATA, items=[DATA["items"][0]])), final_id=_final(oid))
     dlg = flow.last_dialog
-    assert dlg._pack.text() == "未提供" and dlg._fh.text() == "未提供"          # noqa: SLF001
+    assert dlg._pack.currentText() == "" and dlg._fh.currentText() == ""        # noqa: SLF001 - 下拉空着
     dlg._req.setPlainText("磨边：精磨四边；\n裸片，自提。")                    # noqa: SLF001
     dlg._apply_requirements()                                                 # noqa: SLF001 - 停手那一下
-    assert dlg._pack.text() == "不需包装" and dlg._fh.text() == "自提"         # noqa: SLF001
+    assert dlg._pack.currentText() == "不需包装" and dlg._fh.currentText() == "自提"   # noqa: SLF001
     assert not dlg._req_timer.isActive()                                      # noqa: SLF001
 
 

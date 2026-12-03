@@ -235,6 +235,44 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
   样板照旧要结构一模一样；`VerifyWipSort` 与建完回读核对一道不少。哪儿都没有：「第 N 层「…」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）」。
 - **没在真 ERP 上验过**（开发机没有 ERP 账号）：放宽找层那一段、搜客户 / 产品只在假 ERP 上跑过，第一次真录要员工在场。
 - 测试 `tests/test_erp_new_product.py`「2026-11-24」那一节、`tests/test_erp_new_customer.py` 末两条。
+
+## 五之五、2026-12-02：逐层挑新建产品、审单详情接进来、录单窗照 ERP 排、加工要求按工序写全
+
+用户：「录入erp的时候没法新建产品名称，依旧只能对应erp现有的产品」「已经在审单详情里写过的业务员姓名根本没有自动写上」
+「系统性查找审单详情和几个导出功能和格式转化功能的交互问题，我怀疑它和录入erp的功能根本就没有接通」「在录入erp的界面里，需要直接跳出
+erp手动录入时用的模板」「加工要求需要按顺序包含所有的工艺步骤，包括打孔、夹层合片、夹层下架等等在合同上不会写的步骤……自动把没写到的
+补充进加工要求，方便人工修改」。拍板四条（问过，别再问）：合同上某一层 ERP 里找不到时**逐层从 ERP 半成品里挑**；录单窗**照 ERP「新建加工销售订单」
+窗口排**、表头能改；加工要求**每道工序一行，合同上说这道工序的那句接在后面**，没写的只写工序名，膜系这类排最前、固定话术排最后，只有部分玻璃做的
+那一道后面写是哪一种。
+
+- **新建产品逐层挑**（`new_product.layer_options` / `plan_product(picks=)`、`order_push.layer_choices` / `plan_new_product(picks=)` /
+  `choose_new_product(picks=)` / `same_name_item`、新窗 `ui/widgets/erp_new_product_dialog.py`）：病根是 `plan_product` 只认 ERP 里逐字有的层名，
+  拼出来的名字和合同不逐字一样也整份拒收——合同写法（暖边(结)、L0W-E、(透明)）和 ERP 半成品名常差几个字。现在找不到的那一层记进
+  `draft.missing`、窗里一层一行「层 | 合同上 | ERP 里的这一层（下拉，能打字搜）」，能挑的 = 产品清单里同一种位置上 ERP 用过的层名
+  （零请求，同厚度在前、按相近度排）；**「拼出来的名字和合同对不上」那道拒收拿掉了**：名字一律照 ERP 规矩用挑的各层拼，ERP 里已有启用着的同名
+  产品就直接用它、不另建。每一层都挑了、拼得成才能点「新建这个产品」。程序找全了、名字又和合同一样时点下拉里的「新建产品」不弹窗。
+- **审单详情接进来**（新 `bll/inbox/order_values.py`：这一单某一格最可信的值，人填 / 确认的压过有着落的，零模型；
+  `from_contract.enrich`：在 `erp_push_flow._read_erp` 的后台活里、`make_plan` 之前调）：**只补合同上没写的格**——业务员、交货日期、
+  送货地址、包装、提货方式 ← 审单详情；联系人、电话 ← 审单详情「联系人电话」（拆出号码，`from_contract.phone_parts`）；ERP 客户编号 ← 本机客户资料。
+  补了哪几格记 `draft["from_inbox"]`。业务员的先后：窗里人改的 → 单据 / 审单详情 → ERP 销售合同 → ERP 客户档案 → 新建客户；
+  `make_plan` 读 ERP 业务员名单（`masterdata.salesmen`），名单读得出而业务员不在里面时拦下（「业务员「X」在 ERP 业务员里没有」）。
+- **录单窗照 ERP 排**（`ui/widgets/erp_push_dialog.py` 表头网格、`erp_text` 那几个 `FIELD_*` 与 `LINE_COLUMNS`）：表头先后照 ERP 前端
+  `/app/view/sellorder/Edit.js`（2026-12-02 只读取得、没登录）：订单单号、订单日期、订单类型、客户、所属项目、业务员、联系人、联系电话、包装方式、
+  运输方式、交货日期、送货地址、是否开票、统计分类，下面销售合同、审核到、加工要求；业务员是 ERP 业务员名单的下拉（能搜），包装 / 运输方式是
+  ERP 字典 `sdPackType` / `sdTranType` 的下拉（读不出退回本厂资料的值），联系人、电话、送货地址能改，订单 / 交货日期点月历。改了走
+  `order_push.set_header`（`HEADER_KEYS`），记 `plan.manual` 与 `draft["header_manual"]`、`_derive` 不再盖掉，没录完再开窗带上
+  （`carry_requirements`）。明细列照 ERP：订序 | 合同上的产品 | 产品名称 | 单价 | 楼层编号 | 宽(弧长) | 高 | 数量 | 销售合同行。
+  `header_payload` 写 LinkMan / Linktel（ERP 前端模型里有这两格才写）。
+- **加工要求按工序排**（新 `bll/erp_api/steps.py`，判据与先后都在它文件头）：每一行 ERP 产品各层的工艺流程（`/BaseItem/Line` 的 Wip；要新建的用草稿的层）
+  并起来，再并上审核时逐片要加的（打孔、彩釉、均质、外协镀膜），先后按 ERP 工序字典的 FLine；合同那几行按「前缀：」/ `remark_slots` 的
+  `process_aliases`、`flow_to_remark` / 关键字（`keyword_steps`，代码层同缺省）归到一道，前缀换成 ERP 工序名（「夹层：」→「夹层合片：」）。
+  `make_plan` 末尾 `refresh_steps(first=True)` 排好放进框；产品换了（挑产品、新建、几行改变体）人没改过框就整份重排，改过就只把新冒出来的
+  工序名插进去（`insert_missing`，`plan.req_manual`）。「还原」= 程序排的那一份（`requirements_default`）；合同原来那几行留在 `requirements_source`。
+- **别退回去的**：① 只写工序名的那几行不拿去认工序与包装（`content_lines` / `content_requirements`：`processes.plan_needs`、`pack_parts`、
+  胶深对产品都只看合同的那几行），不然补的「彩釉」一行会让程序以为要加彩釉；② 审单详情只补空格，已制合同上写了的一格不动；③ 拼出来的名字
+  ERP 里已有就用那一个，不建同名的第二个；④ 工序一道都不编：ERP 工序字典与产品工艺流程读不出时只按合同那几行排、不补。
+- **没在真 ERP 上验过**（开发机没有 ERP 账号）：逐层挑、业务员名单、两份字典、LinkMan / Linktel、加工要求按工序排，第一次真录要员工在场，
+  用测试客户「样品」走一遍再删。测试 `tests/test_erp_push_1202.py`；弹窗关多一扇「整理页 录进 ERP（新建产品）」。
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；
