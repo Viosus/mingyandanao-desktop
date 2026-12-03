@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -412,7 +413,9 @@ def confirm_now(conn, page, said: str, *, rules: bool, edit_id: str = "", who: s
         head = getattr(store, "REPLACED_HEAD", "")
         at = said.find(head) if head else -1
         replaced = said[at:] if at >= 0 else ""             # 那半句总在 `propose` 那一句的最后
-        return " ".join(s for s in (f"已存好「{page.title}」（编号 {page.db_id if rules else target}）。{told}",
+        # 2026-12-02 收短：「已存好…。已确认 1 条。」一次存报两个结果，并成一句
+        told = re.sub(r"^已确认\s*1\s*[条页]。\s*", "", str(told or "").strip())
+        return " ".join(s for s in (f"已存好并确认「{page.title}」（编号 {page.db_id if rules else target}）。{told}",
                                     replaced) if s)
     return f"{said} {told}".strip()
 
@@ -826,16 +829,15 @@ def tag(page) -> str:
 
 
 def conflict_cell(related: list, pages: dict) -> str:
-    """「冲突」那一格：「矛盾：「另一条」#3（待确认）等 2 处」。2026-10-15：不标「（程序查出）」「AI 看出来的」。"""
+    """「冲突」那一格：「矛盾：「另一条」#3 等 2 处」。2026-10-15：不标「（程序查出）」「AI 看出来的」；2026-12-02 不标对方的状态。"""
     if not related:
         return ""
     h = related[0]
     other = pages.get(h.other)
     name = other.title if other is not None else "另一条"
     num = f"#{other.db_id}" if other is not None and other.db_id is not None else ""
-    pending = "（待确认）" if other is not None and other.status == "pending" else ""
     more = f" 等 {len(related)} 处" if len(related) > 1 else ""
-    return f"{h.kind}：「{name}」{num}{pending}{more}"
+    return f"{h.kind}：「{name}」{num}{more}"
 
 
 def conflict_note(n_program: int, n_ai: int) -> str:
@@ -972,7 +974,7 @@ def resolve(conn, keep, drop, *, rules: bool, others: list, who: str) -> tuple[b
         said = (said + " " + snapshot_said(conn)).strip()
     if not confirm_keep and keep.db_id is not None and keep.status == "pending":
         names = "、".join(f"「{o.title}」" for o in others if o is not None) or "别的规则"
-        said += f" 「{keep.title}」还和{names}有冲突，这一次没确认。"
+        said += f" 「{keep.title}」还和{names}有冲突，没确认。"
     return ok, said.strip()
 
 
@@ -1141,7 +1143,7 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
     text = raw.decode("utf-8-sig", errors="replace")
     if is_old_rules_file(Path(path).name, text):
         return OLD_RULES_SAID
-    pages, problems, origin, blocks = parse_export(text, with_blocks=True)
+    pages, problems, _origin, blocks = parse_export(text, with_blocks=True)   # 来历不上屏（2026-12-02 收短）
     block_of = {id(p): b for p, b in zip(pages, blocks)}
     labels = {} if rules else parse_labels(text)
     owner = "" if industry else str(owner or "")
@@ -1182,14 +1184,12 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
         note = _apply_labels(conn, saved, labels, block_of, folder_id=folder_id, who=who)
         if note:
             said += " " + note
-    if origin:
-        said = f"来历：{origin}。" + said
     if moved:
         said += f" 其中 {moved} 页是标准，放进了行业通识。"
     if refused_n:
-        said += f" 文件里另有 {refused_n} 页是标准：{refused_why}，没有导入。"
+        said += f" 另有 {refused_n} 页是标准，没导：{refused_why}。"
     if other:
-        said += f" 文件里另有 {other} 条不是{noun_of(rules, industry)}，这里没收。"
+        said += f" 另有 {other} 条不是{noun_of(rules, industry)}，没收。"
     if problems:
         said += " 有几条没进来：" + "；".join(problems)
     return said
@@ -1284,7 +1284,7 @@ def _known_said(conn, match, path, *, sha: str, who: str, heal: bool = True) -> 
     if not heal:
         return head + "。"
     healed, note, _fid = originals.heal(conn, match, path, name=name, sha=sha, updated_by=who)
-    return head + f"，{'补上了原件，' if healed else ''}没有再导。" + note
+    return head + ("，补上了原件。" if healed else "。") + note
 
 
 def import_document(conn, path, *, industry: bool = False, owner: str = "", who: str,

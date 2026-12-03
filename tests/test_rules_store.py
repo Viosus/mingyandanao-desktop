@@ -116,7 +116,7 @@ def test_anyone_may_propose_a_change_but_replacing_someone_elses_needs_rules_edi
     assert store.propose(conn, _rule(body="甲的改法"), base=f"rule:{rid}", updated_by="甲")[0]
     as_user(_who(username="other"))
     ok, said, _r = store.propose(conn, _rule(body="乙的改法"), base=f"rule:{rid}", updated_by="乙")
-    assert not ok and "已经有一份等审的改法（甲 交的）" in said and "维护 AI 规则" in said
+    assert not ok and "已有甲交的等审的改法，没存：" in said and "维护 AI 规则" in said
     assert store.propose(conn, _rule(body="甲又改了一遍"), base=f"rule:{rid}", updated_by="甲")[0], \
         "替掉自己交的那一份不用权限"
     as_user(_who("rules.edit", username="other"))
@@ -156,9 +156,9 @@ def test_a_program_rule_takes_no_edits(conn, as_user):
     as_user(_who("kb.review", "rules.edit", membership="admin"))
     ok, said, ref = store.propose(conn, _rule(title=base.title, body="日期一律写成 2026-09-18。", layout="forms"),
                                   base=base)
-    assert not ok and said == f"「{base.title}」是程序规则，改不了也关不掉，没存。" and ref == ""
+    assert not ok and said == f"「{base.title}」是程序规则，没存。" and ref == ""
     ok, said = store.close_file_rule(conn, base, updated_by="甲")
-    assert not ok and said == f"「{base.title}」是程序规则，改不了也关不掉，没有关。"
+    assert not ok and said == f"「{base.title}」是程序规则，没有关。"
     ok, said = store.add_file_edit(conn, replace(base, body="改"), updated_by="甲")
     assert not ok and "是程序规则" in said
     assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0

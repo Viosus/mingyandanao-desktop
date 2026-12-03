@@ -204,7 +204,7 @@ def test_way_two_original_fingerprint_on_the_label(conn, tmp_path) -> None:
         assert store.add_page(conn, p, updated_by="t")[0]
     classify.note_original(conn, [full, summary], sha256=_sha(src), name="工艺手册.txt")
     out = D.import_item(conn, D.Item(name="随便起的名字.txt", path=str(src)), chat_fn=_chat())
-    assert out.said.startswith(f"「随便起的名字.txt」导入过了（编号 {summary.db_id}、{full.db_id}），补上了原件，没有再导。")
+    assert out.said.startswith(f"「随便起的名字.txt」导入过了（编号 {summary.db_id}、{full.db_id}），补上了原件。")
     assert {p.file_id for p in _pages(conn)} == {out.original_id} and len(_pages(conn)) == 2
 
 
@@ -216,11 +216,11 @@ def test_way_three_file_name_needs_kb_edit_and_never_saves_another_copy(conn, tm
     _as(monkeypatch, Identity("czme", "pro", "cloud", "jxqc", caps=()))
     chat = _chat()
     out = D.import_item(conn, D.Item(name=src.name, path=str(src)), chat_fn=chat)
-    assert out.said == f"「标准加工工艺.docx」：已有「标准加工工艺」（编号 {old.db_id}），没有再导。"
+    assert out.said == f"「标准加工工艺.docx」：已有「标准加工工艺」（编号 {old.db_id}）。"
     assert _kb_rows(conn) == [] and len(_pages(conn)) == 1 and chat.calls == []
     _as(monkeypatch, Identity("", "admin", "standalone"))
     out = D.import_item(conn, D.Item(name=src.name, path=str(src)), chat_fn=chat)
-    assert out.said.startswith(f"「标准加工工艺.docx」：已有「标准加工工艺」（编号 {old.db_id}），补上了原件，没有再导。")
+    assert out.said.startswith(f"「标准加工工艺.docx」：已有「标准加工工艺」（编号 {old.db_id}），补上了原件。")
     assert len(_pages(conn)) == 1 and store.pages_of(conn, [old.db_id])[0].file_id == out.original_id
     assert chat.calls == [], "③ 不写要点"
 
@@ -260,7 +260,7 @@ def test_another_machines_unuploaded_row_is_pushed_from_this_copy(conn, tmp_path
     bucket: dict = {}
     monkeypatch.setattr(oss, "load_client", lambda *a, **k: _bucket(bucket))
     out = D.import_item(conn, D.Item(name=src.name, path=str(src)), chat_fn=_chat())
-    assert out.said.endswith("没有再导。"), out.said
+    assert out.said.startswith(f"「{src.name}」") and "没有再导" not in out.said, out.said
     (kb2,) = _kb_rows(conn)
     assert kb2["id"] == kb["id"] and kb2["oss_key"] and bucket[kb2["oss_key"]] == src.read_bytes()
     assert kb2["src_path"] == "C:/别的机器/数据盘/cache/kb/x/y/钢化工艺.txt"
@@ -293,7 +293,7 @@ def test_import_document_registers_the_original_and_knows_it_next_time(conn, tmp
     shelf = classify.load(conn)
     assert shelf.folder_of(page) == craft and shelf.label_of(page).orig_sha256 == _sha(path)
     again = maintain.import_file(conn, path, rules=False, who="t")
-    assert again.startswith(f"「工艺.docx」：已有「{page.title}」（编号 {page.db_id}），没有再导。"), again
+    assert again.startswith(f"「工艺.docx」：已有「{page.title}」（编号 {page.db_id}）。"), again
     assert again.endswith("原件还没上云：云存储未启用：还没配置云存储的桶名（oss.yaml 的 bucket 还是占位符）。"),         "原件在、只是还没上云：拿这一份补传，没配云存储照说"
     assert len(_pages(conn)) == 1 and len(_kb_rows(conn)) == 1
 
@@ -460,7 +460,7 @@ def test_a_standard_is_not_filed_into_industry_for_a_role_that_cannot_use_it(con
     path = tmp_path / "x.erpfkb.md"
     path.write_text(text, encoding="utf-8")
     said = maintain.import_file(conn, path, rules=False, who="t")
-    assert "存进 1 页" in said and "文件里另有 1 页是标准：这个岗位用不了「行业通识」，没有导入。" in said, said
+    assert "存进 1 页" in said and "另有 1 页是标准，没导：这个岗位用不了「行业通识」。" in said, said
     assert "放进了行业通识" not in said and "不是公司知识" not in said, said
     assert [p.title for p in _pages(conn)] == ["交货说明"]
     assert _kb_rows(conn) == [], "一份原件都没登记"

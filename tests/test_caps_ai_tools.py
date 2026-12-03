@@ -88,7 +88,7 @@ def test_knowledge_page_lifecycle_through_chat(conn, as_user):
     assert "没有「审核确认」权限" in kb_tools.kb_page_confirm(conn, {"ids": [pid]})
 
     as_user(_who("kb.edit", "kb.review"))
-    assert "已修改" in kb_tools.kb_page_update(conn, {"id": pid, "body": "宽不超过 3600，长 22000"})
+    assert "已改「" in kb_tools.kb_page_update(conn, {"id": pid, "body": "宽不超过 3600，长 22000"})
     assert kb_tools.kb_page_confirm(conn, {"ids": [pid]}).startswith("已确认")
     assert kb_tools.kb_page_hide(conn, {"ids": [pid]}).startswith("已关掉")
     row = conn.execute("SELECT status, body, match_terms FROM knowledge_pages WHERE id=?", (pid,)).fetchone()

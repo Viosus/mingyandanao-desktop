@@ -40,7 +40,7 @@ def test_normalize_add_is_a_proposal_without_rules_edit_and_reviewer_confirms():
     with proposer, reviewer:
         added = proposer.post("/api/knowledge/normalize", json={"dict_type": "膜系", "variant": "双银", "standard": "双银Low-E"},
                               headers={"X-CSRF-Token": c1}).json()
-        assert added["result"] == "没有「维护 AI 规则」权限，已作为待确认的提议记下。"
+        assert added["result"] == "已记下「双银」（待确认：没有「维护 AI 规则」权限）。"
         assert added["columns"] == ["编号", "类型", "变体", "标准名", "状态"]
         row = added["rows"][0]
         assert row["values"][1:] == ["膜系", "双银", "双银Low-E", "待确认"] and row["pending"]

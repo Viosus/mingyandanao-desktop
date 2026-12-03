@@ -55,8 +55,7 @@ TABLE = "knowledge_pages"
 #: 0.9.0 放行审：原先写「所以这些页现在只在这台机器上」，而表没建时新写、改过的页**哪儿都没存**
 #: （`add_page` 失败就返回，快照只照抄库里读到的页），人照这句话以为存在本机了，切走就没了
 #: 2026-09-28 铁律 12：这一族的话只说结果与原因，不接下一步。
-MISSING_SAID = ("公司库里还没有存公司知识的那张表（erpf_knowledge_pages），所以现在新写、改过的页都"
-                "存不进去（知识文件里的页照常能看、能用）。")
+MISSING_SAID = "公司库里还没有存公司知识的那张表（erpf_knowledge_pages），新写、改过的页都存不进去。"
 
 #: 应用账号没有那张表的权限（1142）时说的那句。**不说「表已经建了」**（见文件头）；也不说「没存进去」——
 #: 读的时候也会撞上它，「什么没成」由调用方那一格（`_trouble` 的 `what`）说
@@ -398,7 +397,7 @@ def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
 
     note = ""
     if page.status == "confirmed" and _denied(caps.KB_REVIEW, [page.owner]):
-        page.status, note = "pending", "没有「审核确认」权限，已作为待确认的提议记下；"
+        page.status, note = "pending", "：没有「审核确认」权限"
     elif page.status == "hidden":
         why = _denied(_edit_cap(), [page.owner])
         if why:
@@ -412,7 +411,8 @@ def add_page(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
         if slot is not None:
             return False, _slot_taken_said(page, slot)
     ok, said, _db_failed = _add_page(conn, page, updated_by)
-    return ok, (note + said) if ok else said
+    # 降成待确认的原因接在括号里（2026-12-02 收短：原先前面另起半句「已作为待确认的提议记下；」，「记下」「待确认」各说两遍）
+    return ok, said.replace("待确认）", f"待确认{note}）", 1) if ok and note else said
 
 
 def _slot_taken_said(page: Page, slot: Page) -> str:
@@ -420,7 +420,7 @@ def _slot_taken_said(page: Page, slot: Page) -> str:
     if slot.status == "hidden":
         return f"「{page.title}」本来就关着。"
     if slot.status == "pending":
-        return f"「{page.title}」没关：同一个位置上已经有一页待确认的改法{_named(slot)}。"
+        return f"「{page.title}」没关：已有待确认的改法{_named(slot)}。"
     return f"「{page.title}」没关：它现在已经被{_named(slot)}盖住了。"
 
 
@@ -436,7 +436,7 @@ def add_file_edit(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]
         return False, _trouble(exc, "没存进公司库")
     if slot is not None:
         if slot.status == "pending":
-            return False, f"「{page.title}」没存：同一个位置上已经有一页待确认的改法{_named(slot)}。"
+            return False, f"「{page.title}」没存：已有待确认的改法{_named(slot)}。"
         if slot.status == "hidden":
             return False, f"「{page.title}」没存：它已经被{_named(slot)}关掉了。"
         return False, f"「{page.title}」没存：它现在已经被{_named(slot)}盖住了。"
@@ -474,7 +474,7 @@ def _add_page(conn, page: Page, updated_by: str) -> tuple[bool, str, bool]:
     page.id = f"db:{page.db_id}"
     page.slug = slug
     # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：待确认时后面原先接「，确认之前不会发给 AI」，删了
-    said = f"已记下「{page.title}」（编号 {page.db_id}，状态：{STATUS_ZH.get(page.status, page.status)}）。"
+    said = f"已记下「{page.title}」（编号 {page.db_id}，{STATUS_ZH.get(page.status, page.status)}）。"
     return True, said, False
 
 
@@ -512,7 +512,7 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
         if is_missing_table(exc):
             return False, MISSING_SAID
         return False, _trouble(exc, "没存进公司库")
-    return True, f"已修改第 {page_id} 页，并退回「待确认」。"
+    return True, f"已改「{page.title}」（编号 {page_id}，待确认）。"
 
 
 def _confirm_holds(pages: list[Page]) -> dict[int, str]:
@@ -539,10 +539,9 @@ def _hide_gate(conn, pages: list[Page], with_shipped: bool) -> tuple[dict[int, s
             plan[p.db_id] = "hidden"
         elif with_shipped:
             plan[p.db_id] = "hidden"
-            notes.append(f"随程序发的「{title}」也跟着关掉了（能恢复）。")
+            notes.append(f"随程序发的「{title}」也关掉了。")
         elif p.status == "pending":
-            notes.append(f"{_named(p)}是待确认的改法，和随程序发的「{title}」同名，"
-                         f"关掉它会连「{title}」一起关掉，这一页没关。")
+            notes.append(f"{_named(p)}没关：会连随程序发的「{title}」一起关掉。")
         else:
             plan[p.db_id] = "pending"
             notes.append(f"{_named(p)}退回了待确认，随程序发的「{title}」重新生效。")
@@ -766,7 +765,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
         return 0, len(pages), f"{why}，一页都没有导。"
     note = ""
     if status == "confirmed" and _denied(caps.KB_REVIEW, [owner]):
-        status, note = "pending", "没有「审核确认」权限，都作为待确认的提议导入；"
+        status, note = "pending", "（没有「审核确认」权限）"
     kept = taken = 0
     refused: list[str] = []
     for page in pages:
@@ -791,11 +790,11 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
             kept += 1
         else:
             refused.append((said_one[len("没存："):] if said_one.startswith("没存：") else said_one).rstrip("。"))
-    said = f"{note}存进 {kept} 页"
+    said = f"存进 {kept} 页"
     if taken:
         said += f"，跳过 {taken} 页（已有同名的页）"
     if refused:
         said += f"；{len(refused)} 页没存进去：{refused[0]}"
     if status == "pending" and kept:
-        said += "；都是「待确认」"
+        said += "；都是待确认" + note
     return kept, taken + len(refused), said + "。"

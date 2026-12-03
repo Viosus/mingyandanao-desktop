@@ -448,7 +448,7 @@ def test_normalize_list_filters(conn):
 def test_normalize_add_goes_through_the_gate(conn, as_user):
     as_user(_who())
     said = bt.normalize_add(conn, {"dict_type": "品名", "variant": "精磨", "standard": "精磨边"})
-    assert "待确认的提议" in said
+    assert said.endswith("（待确认：没有「维护 AI 规则」权限）。"), said
     assert conn.execute("SELECT status FROM normalize_dict").fetchone()[0] == "pending"
     as_user(_who("rules.edit"))
     assert bt.normalize_add(conn, {"dict_type": "品名", "variant": "粗磨", "standard": "粗磨边"}).startswith("已添加")

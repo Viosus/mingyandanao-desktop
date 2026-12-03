@@ -474,7 +474,7 @@ def test_import_from_file_is_a_job_that_lands_in_the_folder_and_sweeps_originals
                                                              "owner": "czrev"})
         assert started["job"] and started["result"]
         job = _wait_job(app, started["job"])
-        assert job.state == "done" and job.result["ok"] and "来历" in job.result["result"]
+        assert job.state == "done" and job.result["ok"] and "来历" not in job.result["result"]
         row = _row(client, "彩釉常识")
         assert row["folder_id"] == craft
         assert row["fields"]["owner"] == "", "浏览器交来别人的登录名不算：落公司共享"

@@ -51,7 +51,7 @@ def test_normalize_dict_proposal_does_not_reach_the_checker(conn, as_user):
 
     as_user(_who())
     ok, said = normalize_dict.add(conn, "synonym", "精磨", "精磨边")
-    assert ok and "待确认的提议" in said
+    assert ok and said.endswith("（待确认：没有「维护 AI 规则」权限）。"), said
     assert Vocabulary.from_db(conn)._syn == {}, "提议不许影响核对"
     rid = conn.execute("SELECT id FROM normalize_dict").fetchone()[0]
     assert "没有「维护 AI 规则」权限" in normalize_dict.delete(conn, [rid])
@@ -73,7 +73,7 @@ def test_ai_rule_gates(conn, as_user):
     as_user(_who())
     ok, said = store.add_page(conn, Page(slug="r", title="标题", body="正文", kind="rule",
                                          status="confirmed"), updated_by="sales")
-    assert ok and "待确认的提议" in said, "直接存成已确认要审核权限，没有就降级"
+    assert ok and "待确认：没有「审核确认」权限" in said, "直接存成已确认要审核权限，没有就降级"
     rid = f"rule:{store.find_slot(conn, '', 'r').id}"
     assert store.get_rule(conn, int(rid[5:])).status == "pending"
     changed = Page(slug="r", title="新标题", body="正文", kind="rule")
@@ -103,7 +103,7 @@ def test_knowledge_pages_company_shared_are_gated(conn, as_user):
 
     as_user(_who())
     ok, said = store.add_page(conn, _page(status="confirmed"))
-    assert ok and "待确认的提议" in said
+    assert ok and "待确认：没有「审核确认」权限" in said
     pid = conn.execute("SELECT id, status FROM knowledge_pages").fetchone()
     assert pid[1] == "pending"
     assert store.update_page(conn, pid[0], _page(title="改"))[0] is False

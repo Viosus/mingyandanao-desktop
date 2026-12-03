@@ -136,7 +136,7 @@ def test_export_and_import_round_trip(page, tmp_path) -> None:
     f = tmp_path / "别人给的.erpfkb.md"
     f.write_text(text, encoding="utf-8")
     said = page._pages.import_from(str(f))
-    assert "存进" in said and "待确认" in said and "来历" in said
+    assert "存进" in said and "待确认" in said and "来历" not in said
     assert any(p.source == "db" and p.status == "pending" for p in page._pages.rows)   # noqa: SLF001
 
 
@@ -525,7 +525,7 @@ def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monke
     assert panel.workers_running()
     _select(panel, set(ids.values()))
     panel.confirm_selected()
-    assert panel.hint.text() == "这一批还在查冲突，这一次没确认。"     # 2026-10-15 起不拿 AI 当主语
+    assert panel.hint.text() == "还在查冲突，没确认。"     # 2026-10-15 起不拿 AI 当主语
     assert set(_statuses(panel).values()) == {"pending"}
 
 
@@ -542,7 +542,7 @@ def test_picking_one_that_still_conflicts_with_a_third_rejects_the_other_only(pa
     got = _statuses(panel)
     assert "规则乙" not in got and got["规则甲"] == "pending" and got["规则丁"] == "pending"
     assert "「规则乙」驳回了" in panel.hint.text(), panel.hint.text()
-    assert "「规则甲」还和「规则丁」有冲突，这一次没确认。" in panel.hint.text(), panel.hint.text()
+    assert "「规则甲」还和「规则丁」有冲突，没确认。" in panel.hint.text(), panel.hint.text()
 
 
 def test_program_rules_are_not_listed_and_take_no_new_edits(page, monkeypatch) -> None:
@@ -564,7 +564,7 @@ def test_program_rules_are_not_listed_and_take_no_new_edits(page, monkeypatch) -
     try:
         ok, said = store.add_file_edit(conn, Page(slug=_SHIPPED_SLUG, title=_SHIPPED_TITLE, body="改", kind="rule",
                                                   feature="format", layout="forms", source="shipped"))
-        assert not ok and said == f"「{_SHIPPED_TITLE}」是程序规则，改不了也关不掉，没存。", said
+        assert not ok and said == f"「{_SHIPPED_TITLE}」是程序规则，没存。", said
         assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
     finally:
         conn.close()
@@ -867,7 +867,7 @@ def test_inbox_rules_that_disagree_show_up_as_a_program_conflict(page, inbox_swi
     assert panel.keep_a_btn.text().endswith(f"#{new}") and panel.keep_b_btn.text().endswith(f"#{old}")
     # 只选它一条点「确认选中」：store 那道闸拦下（同档说法相反的不确认）
     panel.confirm_selected()
-    assert "说法相反，这一条没确认" in panel.hint.text(), panel.hint.text()
+    assert "说法相反，没确认" in panel.hint.text(), panel.hint.text()
     assert {p.db_id: p.status for p in panel.rows if p.db_id is not None}[new] == "pending"
 
 

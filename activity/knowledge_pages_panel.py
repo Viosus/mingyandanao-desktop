@@ -2232,7 +2232,7 @@ class PagesPanel(QWidget):
         page = self.page_from_row(row, title, body)
         target = (row.id, row)
         if (page.title, page.body.strip()) == (row.title, row.body.strip()):
-            self.rule_saved.emit(None, f"「{row.title}」没有改动，没有存。")
+            self.rule_saved.emit(None, f"「{row.title}」没有改动。")
             return
         if self._judging():
             self.rule_saved.emit(None, "上一条还在存。")
@@ -2417,7 +2417,7 @@ class PagesPanel(QWidget):
         held: list = []
         if self.rules and len(in_db) > 1:
             if self._checking():
-                self.hint.setText("这一批还在查冲突，这一次没确认。")
+                self.hint.setText("还在查冲突，没确认。")
                 return
             # 已确认的选进来只是不动（重确认一遍什么都不变），不算「有冲突没确认」
             held = [p for p in in_db if p.status != "confirmed" and self._related(p.id)]

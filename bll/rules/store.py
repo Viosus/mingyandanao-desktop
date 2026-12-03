@@ -71,7 +71,7 @@ MISSING_SAID = "公司库里还没有规则中心的那几张表（erpf_rules �
 
 #: 程序规则（随程序发的那几条，`model.is_hard_rule`，2026-10-12 用户「全部都变成硬规则」）改不了、关不掉、删不了。
 #: 写入口碰到它一律拒收说这一句（只说原因，铁律 12）
-HARD_SAID = "「{title}」是程序规则，改不了也关不掉，"
+HARD_SAID = "「{title}」是程序规则，"
 
 #: 交的这一份替下了别人交的那一份等审的改法时，`propose` 那一句后面接的半句的开头（界面当场确认之后还要把它说出来，
 #: `activity/knowledge_pages_panel._confirm_after_save` 按这个开头认）
@@ -558,12 +558,12 @@ def _inbox_confirm_holds(conn, cands: list[tuple[Rule, Page]]) -> dict[int, str]
     for key, others in against.items():
         rule, page = mine[key]
         names = "、".join(f"「{o.title}」（编号 {o.db_id}）" for o in others)
-        holds[rule.id] = f"{_named(rule, page)}和已确认的{names}说法相反，这一条没确认。"
+        holds[rule.id] = f"{_named(rule, page)}和已确认的{names}说法相反，没确认。"
     for a, b in pairs:
         if mine[a][0].id in holds or mine[b][0].id in holds:
             continue
         both = "和".join(_named(*mine[k]) for k in sorted((a, b), key=lambda k: mine[k][0].id))
-        holds[mine[a][0].id] = holds[mine[b][0].id] = f"{both}都没确认：这几条说法相反，这一次一起选了。"
+        holds[mine[a][0].id] = holds[mine[b][0].id] = f"{both}说法相反，都没确认。"
     return holds
 
 
@@ -626,11 +626,11 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
             why = _denied(_rules_edit_cap(), [rule.owner])
             if why:
                 _rollback(conn)
-                by = f"（{rule.pending.created_by} 交的）" if rule.pending.created_by else ""
-                return False, f"{_named(rule)}已经有一份等审的改法{by}，这一份没存：{why}。", ""
+                by = f"{rule.pending.created_by}交的" if rule.pending.created_by else ""
+                return False, f"{_named(rule)}已有{by}等审的改法，没存：{why}。", ""
             # 有「维护 AI 规则」的人替掉别人那一份：照实说替下了谁的（那一版记成被替下，留在历史里）
             by = f"{rule.pending.created_by}交的" if rule.pending.created_by else "别人交的"
-            replaced = f"{REPLACED_HEAD}{by}那一份等审的改法（留在历史里）。"
+            replaced = f"{REPLACED_HEAD}{by}那一份。"
         now = clock.now_str()
         new_rule = rule is None
         # 改的是哪一版（change_log「改前」那一格，同原先 knowledge_pages 那一份：改哪一行记哪一行原来的正文）
@@ -996,7 +996,7 @@ def close_file_rule(conn, page: Page, *, owner: str = "", updated_by: str = "") 
             if rule.closed:
                 return False, f"「{page.title}」本来就关着。"
             if rule.live is not None:
-                return False, f"「{page.title}」没关：它现在已经被{_named(rule)}盖住了，要关就关那一条。"
+                return False, f"「{page.title}」没关：已被{_named(rule)}盖住。"
             conn.execute(f"UPDATE {RULES} SET closed = 1 WHERE id = ?", (rule.id,))
             rid = rule.id
         else:
@@ -1137,7 +1137,7 @@ def delete(conn, refs, *, updated_by: str = "") -> str:
     if gone:
         said.append(f"已删掉 {len(gone)} 条。")
     if withdrawn:
-        said.append(f"撤回了 {withdrawn} 份等审的改法，生效的那一版不动。")
+        said.append(f"撤回了 {withdrawn} 份等审的改法。")
     return " ".join([*said, _proposed_tail(conn, gone), *notes]).strip()
 
 
@@ -1214,7 +1214,7 @@ def dismiss_pair(conn, a_ref: str, a_fp: str, b_ref: str, b_fp: str, kind: str, 
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return False, _trouble(exc, "没记下")
-    return True, "已记下：这一对不算冲突，两条都不改。"
+    return True, "已记下：这一对不算冲突。"
 
 
 # ---------------------------------------------------------------- 二选一 / 用合并稿（要「审核确认」：这就是审核）
@@ -1316,7 +1316,7 @@ def _pair_gate(keep: Page, drop: Page) -> str:
     """二选一 / 合并的方向闸：不许「留收件规则、关别的规则」（收件规则只管收件箱催不催，管不着写单据与对话的规则）；
     程序规则（2026-10-12）关不掉、改不了，二选一与合并都不许动它。"""
     if is_inbox_page(keep) and not is_inbox_page(drop):
-        return "收件规则只管收件箱，留它关掉一条写单据或对话的规则不对，没有改。"
+        return "收件规则管不了写单据或对话的规则，没有改。"
     hard = next((p for p in (drop, keep) if is_hard_rule(p)), None)
     if hard is not None:
         return f"{HARD_SAID.format(title=hard.title)}没有改。"
@@ -1416,11 +1416,11 @@ def add_page(conn, page: Page, *, updated_by: str = "", order_id: int | None = N
     if not ok or not want_live or not ref.startswith("ver:"):
         return ok, said
     if is_inbox_page(page):
-        return True, "收件规则存成了待确认（确认时程序再核一遍）；" + said
+        return True, said.replace("待确认）", "待确认：收件规则不当场确认）", 1)
     from bll.auth import caps
 
     if _denied(caps.KB_REVIEW, [page.owner or ""]):
-        return True, "没有「审核确认」权限，已作为待确认的提议记下；" + said
+        return True, said.replace("待确认）", "待确认：没有「审核确认」权限）", 1)
     return True, confirm(conn, [ref], updated_by=updated_by)
 
 
@@ -1509,7 +1509,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
         return 0, len(pages), f"{why}，一条都没有导。"
     note = ""
     if status == "confirmed" and _denied(caps.KB_REVIEW, [owner]):
-        status, note = "pending", "没有「审核确认」权限，都作为待确认的提议导入；"
+        status, note = "pending", "（没有「审核确认」权限）"
     kept = skipped = 0
     taken = 0                                    # 同一个位置上已经有了，跳过
     refused: list[str] = []                      # 写入口没收的（第一句原话）
@@ -1537,7 +1537,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
         kept += 1
         if status == "confirmed" and ref.startswith("ver:") and not is_inbox_page(page):
             confirm(conn, [ref], updated_by=updated_by)
-    said = f"{note}存进 {kept} 条"
+    said = f"存进 {kept} 条"
     if taken:
         said += f"，跳过 {taken} 条（已有同名的）"
     if refused:
@@ -1545,7 +1545,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     if inbox_refused:
         said += f"；收件规则那几条没存：{inbox_refused[0]}"
     if status == "pending" and kept:
-        said += "；都是「待确认」"
+        said += "；都是待确认" + note
     return kept, skipped, said + "。"
 
 

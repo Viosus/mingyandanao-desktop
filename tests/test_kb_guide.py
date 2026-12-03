@@ -384,7 +384,7 @@ def test_dictated_knowledge_is_pending_until_confirmed(conn, monkeypatch) -> Non
 def test_without_the_review_right_confirm_now_still_lands_as_pending(conn, monkeypatch) -> None:
     monkeypatch.setattr("bll.auth.service.current_identity", lambda: Identity("zs", "basic", "cloud", "jxqc"))
     ok, said = guide.put_text(conn, guide.find("business"), "包装口径", "一律铁架。", confirm=True)
-    assert ok and said.startswith("没有「审核确认」权限，已作为待确认的提议记下；"), said
+    assert ok and said.startswith("已记下") and said.endswith("待确认：没有「审核确认」权限）。"), said
     assert _pages(conn)[0].status == "pending"
 
 

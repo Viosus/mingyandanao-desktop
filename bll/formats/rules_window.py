@@ -38,7 +38,7 @@ OFFLINE_NONE_SAID = "这台电脑上还没有公司库里规则的本机副本�
 
 
 def unchanged_said(title: str) -> str:
-    return f"「{title}」没有改动，没有存。"
+    return f"「{title}」没有改动。"
 
 
 def not_here_said(unconfirmed: bool) -> str:

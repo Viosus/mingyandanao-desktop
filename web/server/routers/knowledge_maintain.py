@@ -323,7 +323,7 @@ def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)
     if not page.title.strip():
         raise bad_request("标题空着。")
     if row is not None and body.confirm_now and (page.title, page.body.strip()) == (row.title, row.body.strip()):
-        return {"job": "", "result": f"「{row.title}」没有改动，没有存。", "ok": False}
+        return {"job": "", "result": f"「{row.title}」没有改动。", "ok": False}
     fallback, ask = maintain.judge_plan(page, row, rules=rules)
     who = _who()
     review = maintain.can("KB_REVIEW")
@@ -376,7 +376,7 @@ def confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
         with _AUDITS_LOCK:
             checking = any(_AUDITS.values())
         if checking and not audited:
-            return {"result": "这一批还在查冲突，这一次没确认。", "ok": False}
+            return {"result": "还在查冲突，没确认。", "ok": False}
         if inp is not None:
             held = [p for p in in_db if p.status != "confirmed"
                     and maintain.related_hits(p.id, inp.program, findings)]

@@ -512,7 +512,7 @@ def _status_said(pages: list[Page], by_model: bool) -> str:
         return "已生效"
     if by_model or states == {"pending"}:
         # 2026-10-15：「字是视觉模型认的」「确认之前不会发给 AI」都删了（铁律 12 延伸）；没有权限是原因，照说
-        return "都是待确认" if by_model else "没有「审核确认」权限，都是待确认"
+        return "都是待确认" if by_model else "都是待确认（没有「审核确认」权限）"
     return "、".join(f"「{p.title}」{STATUS_ZH.get(p.status, p.status)}" for p in pages)
 
 
@@ -529,7 +529,7 @@ def _known_said(out: Outcome, match, *, healed: bool = False, note: str = "", he
     if not heal:
         out.said = f"「{out.name}」：已有{_named_page(shown)}。"
         return out
-    out.said = f"「{out.name}」：已有{_named_page(shown)}，{'补上了原件，' if healed else ''}没有再导。" + note
+    out.said = f"「{out.name}」：已有{_named_page(shown)}" + ("，补上了原件。" if healed else "。") + note
     return out
 
 
@@ -687,15 +687,15 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
             return _known_said(out, match, heal=False)
         healed, note, fid = originals.heal(conn, match, path, name=name, sha=sha, updated_by=updated_by)
         out.ok, out.original_id = True, fid
-        mended = "补上了原件，" if healed else ""
+        mended = "，补上了原件。" if healed else "。"
         if have_full is not None and (is_industry(have_full) or is_internal_standard(have_full)):
             # 早就存成了行业通识 / 内控标准（拖进行业通识、或认出是标准）：这两种不写要点，全文那一页在就算导过
             out.page_ids = [have_full.db_id]
             word = INDUSTRY_DOC_KIND if is_industry(have_full) else INTERNAL_DOC_KIND
-            out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{word}），{mended}没有再导。" + note
+            out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{word}）{mended}" + note
         else:
             out.page_ids = [have_summary.db_id, have_full.db_id]
-            out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}），{mended}没有再导。" + note
+            out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}）{mended}" + note
         return out
     if stop():
         return stopped()

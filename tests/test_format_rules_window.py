@@ -778,7 +778,7 @@ def test_company_rules_can_be_edited_in_the_window(db_file, as_user, review) -> 
         assert panel.title.text() == target.title and panel.body.toPlainText() == target.body
         assert not panel.title.isReadOnly() and not panel.body.isReadOnly() and panel.save_btn.isVisible()
         panel.save()
-        assert panel.hint.text() == f"「{target.title}」没有改动，没有存。"
+        assert panel.hint.text() == f"「{target.title}」没有改动。"
         conn = db.connect()
         try:
             assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == seeded, "一格没改不存"
@@ -906,7 +906,7 @@ def test_adding_a_company_rule_in_the_window(db_file, as_user, review) -> None:
         # 存下的这一条编辑区还摆着、照样能改（2026-10-17）；一格没改就点保存什么都不存
         assert not panel.title.isReadOnly() and not panel.body.isReadOnly() and panel.save_btn.isVisible()
         panel.save()
-        assert panel.hint.text() == f"「{title}」没有改动，没有存。"
+        assert panel.hint.text() == f"「{title}」没有改动。"
         # 再点「新增一条」又能写下一条
         panel.new_btn.click()
         _app.processEvents()
@@ -938,7 +938,7 @@ def test_saving_my_untouched_rule_stores_nothing(db_file, as_user) -> None:
         panel.show_selected()
         assert not panel.body.isReadOnly() and not panel.save_btn.isHidden()
         panel.save()
-        assert panel.hint.text() == "「我的合同规则」没有改动，没有存。"
+        assert panel.hint.text() == "「我的合同规则」没有改动。"
         conn = db.connect()
         try:
             assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 1

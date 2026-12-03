@@ -216,7 +216,7 @@ def test_editing_the_file_row_again_does_not_store_a_second_copy(page) -> None:
     panel.body.setPlainText("需方写全称乙。")
     panel.save()
     said = panel.hint.text()
-    assert said.startswith("「某客户：红章上的字样与全称」没存：同一个位置上已经有一页待确认的改法"), said
+    assert said.startswith("「某客户：红章上的字样与全称」没存：已有待确认的改法"), said
     assert f"（编号 {first}）" in said
     conn = _db()
     try:

@@ -144,7 +144,7 @@ def test_resolve_pair_never_touches_a_program_rule(conn, as_user):
     keep = _live_one(conn, "日期写法（本厂）", "日期写成 2026-09-18。")
     for a, b in ((keep, file_page), (file_page, keep)):
         ok, said = store.resolve_pair(conn, a, b, updated_by="审")
-        assert not ok and said == f"「{file_page.title}」是程序规则，改不了也关不掉，没有改。", said
+        assert not ok and said == f"「{file_page.title}」是程序规则，没有改。", said
     ok, said = store.merge_pair(conn, keep, file_page, "合并", "合并稿。", updated_by="审")
     assert not ok and "是程序规则" in said
     live, _why = store.live_pages(conn, "")
@@ -189,7 +189,7 @@ def test_an_inbox_rule_cannot_push_out_another_rule(conn, as_user):
     drop = _page("写单据的", "正文。")
     drop.id, drop.db_id = "rule:98", 98
     ok, said = store.resolve_pair(conn, keep, drop)
-    assert not ok and "收件规则只管收件箱" in said
+    assert not ok and "收件规则管不了" in said
 
 
 def test_the_audit_does_not_flag_a_rule_against_its_own_pending_change():

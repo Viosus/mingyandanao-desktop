@@ -142,7 +142,7 @@ def test_a_reviewer_cannot_save_an_inbox_rule_straight_as_confirmed(conn, as_use
     page = _inbox_page("是否有返利")
     page.status = "confirmed"
     ok, said = store.add_page(conn, page)
-    assert ok and said.startswith("收件规则存成了待确认（确认时程序再核一遍）；已记下"), said
+    assert ok and said.startswith("已记下") and said.endswith("待确认：收件规则不当场确认）。"), said
     assert _status(conn, page.db_id) == "pending"
 
 
@@ -316,7 +316,7 @@ def test_opposite_rules_in_one_tier_are_not_confirmed(conn, as_user, switch):
     d = _insert(conn, _body("封胶", "算缺", customer="某某门窗"), title="收件：封胶算缺（某某门窗）", slug="inbox-d")
     said = store.set_status(conn, [b], "confirmed")
     assert said == (f"「收件：封胶算缺（加工是中空）」（编号 {b}）和已确认的「收件：封胶不算缺（加工是中空）」"
-                    f"（编号 {a}）说法相反，这一条没确认。")
+                    f"（编号 {a}）说法相反，没确认。")
     # 同样具体、可能套在同一单上的也拦；更具体的（写了客户）不算冲突
     said = store.set_status(conn, [c, d], "confirmed")
     assert said.startswith("已确认 1 条") and f"（编号 {c}）和已确认的" in said, said
@@ -326,13 +326,13 @@ def test_opposite_rules_in_one_tier_are_not_confirmed(conn, as_user, switch):
     e = _insert(conn, _body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-e")
     f = _insert(conn, _body("是否有返利", "算缺"), title="收件：是否有返利算缺", slug="inbox-f")
     said = store.set_status(conn, [f, e], "confirmed")
-    assert said == (f"「收件：是否有返利不算缺」（编号 {e}）和「收件：是否有返利算缺」（编号 {f}）都没确认："
-                    "这几条说法相反，这一次一起选了。")
+    assert said == (f"「收件：是否有返利不算缺」（编号 {e}）和「收件：是否有返利算缺」（编号 {f}）说法相反，"
+                    "都没确认。")
     assert _status(conn, e) == _status(conn, f) == "pending"
 
     # 关掉过的再打开回来也要查
     g = _insert(conn, _body("封胶", "算缺", cond="加工是中空"), status="hidden", title="关掉过的", slug="inbox-g")
-    assert "说法相反，这一条没确认" in store.set_status(conn, [g], "confirmed")
+    assert "说法相反，没确认" in store.set_status(conn, [g], "confirmed")
     assert _status(conn, g) == "hidden"
     # 被老版强转成「都适用」的已确认那条不生效，不拿它拦人
     _insert(conn, _body("胶片颜色", "算缺"), status="confirmed", feature="any", title="强转过的", slug="inbox-h")
@@ -367,10 +367,10 @@ def test_pick_one_never_keeps_an_inbox_rule_over_another_kind_of_rule(conn, as_u
     before = _log(conn)
 
     ok, said = store.resolve_conflict(conn, _row(conn, inbox), _row(conn, fmt.db_id), updated_by=_WHO)
-    assert (ok, said) == (False, "收件规则只管收件箱，留它关掉一条写单据或对话的规则不对，没有改。")
+    assert (ok, said) == (False, "收件规则管不了写单据或对话的规则，没有改。")
     shipped = next(p for p in sources.load_shipped()[0] if p.kind == "rule")
     ok, said = store.resolve_conflict(conn, _row(conn, inbox), shipped, updated_by=_WHO)
-    assert not ok and "收件规则只管收件箱" in said
+    assert not ok and "收件规则管不了" in said
     assert [_status(conn, i) for i in (inbox, fmt.db_id)] == ["pending", "confirmed"]
     assert _count(conn) == 2 and _log(conn) == before, "随包那条也没被一行「已关掉」盖住"
     ok, said = store.merge_pair(conn, _row(conn, fmt.db_id), _row(conn, inbox), "合并", "合并稿", updated_by=_WHO)
@@ -405,7 +405,7 @@ def test_pick_one_between_inbox_rules_logs_both_and_rechecks_the_kept_one(conn, 
                 slug="inbox-e")
     ok, said = store.resolve_conflict(conn, _row(conn, d), _row(conn, e), updated_by=_WHO)
     assert ok and (f"「收件：飞边算缺（运输是客户自提）」（编号 {d}）和已确认的「收件：飞边不算缺（加工是中空）」"
-                   f"（编号 {c}）说法相反，这一条没确认") in said, said
+                   f"（编号 {c}）说法相反，没确认") in said, said
     assert said.startswith("「收件：飞边算缺（加工是中空）」关掉了。"), said     # 2026-10-15 起不接「…开始生效」
     assert (_status(conn, c), _status(conn, d), _status(conn, e)) == ("confirmed", "pending", "hidden")
 
