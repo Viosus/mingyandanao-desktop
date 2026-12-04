@@ -181,6 +181,7 @@ from ui.widgets.tips import item_data_tip
 
 from bll.formats import planner as _planner  # noqa: E402 - 只 import 标准库，启动路上不拖 openpyxl
 from bll.widgets import format_text as _ft  # noqa: E402 - 这一页上的字，网页版同一份（2026-10-27）
+from bll.widgets import doc_template_text as _tx_doc  # noqa: E402 - 出单格式那几个字（2026-12-03）
 from bll.formats import convert_jobs as _convert_jobs  # noqa: E402 - 一次转换的活本身（只 import 标准库）
 
 log = logging.getLogger(__name__)
@@ -3588,7 +3589,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                         "batch": _batch, "time": clock.now_str(),
                                         "sources": list(job.sources) if job is not None else self._source_pairs(),
                                         "notes": job.notes if job is not None else self._notes_text(),
-                                        "erp": (getattr(self, "_erp_by_path", None) or {}).pop(path, None)})
+                                        "erp": (getattr(self, "_erp_by_path", None) or {}).pop(path, None),
+                                        "blank": (getattr(self, "_blank_by_path", None) or {}).pop(path, None)})
         self._products.insertRow(row)
         for col, text in enumerate(("", fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
@@ -4296,6 +4298,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 if getattr(self, "_erp_by_path", None) is None:
                     self._erp_by_path = {}
                 self._erp_by_path[path] = erp
+            blank = getattr(plan, "blank", None) if getattr(plan, "kind", "") == "custom" else None
+            if blank is not None and getattr(blank, "path", ""):
+                # 「其他」那张空白表（2026-12-03）：右键「存成本厂格式」带着它去设置页标记
+                if getattr(self, "_blank_by_path", None) is None:
+                    self._blank_by_path = {}
+                self._blank_by_path[path] = str(blank.path)
         if path and no_db:
             said += f"（这份产物没登记进档案：{no_db}）"
         return path, said, bool(path)
@@ -4732,12 +4740,31 @@ class FormatActivity(PageDragFeedback, PageActivity):
         act.setEnabled(bool(picked))
         act = menu.addAction("对照", lambda r=row: self._compare_product(r))
         act.setEnabled(bool(row and row.get("src_path")))
+        if self._can_save_format():
+            # 「其他」那张空白表存成本厂的出单格式（2026-12-03）：去设置页「出单格式」那一组标记、交一版
+            act = menu.addAction(_tx_doc.SAVE_AS_FORMAT, lambda r=row: self.save_blank_as_format(r))
+            act.setEnabled(bool(isinstance(row, dict) and row.get("blank")))
         if not features.allowed("format.erp_entry") or self._erp_direct():
             return                                  # 岗位用不了「录入 ERP」（2026-11-02）/ 直连 ERP 的厂：那一项根本不摆
         erp = (row or {}).get("erp") if isinstance(row, dict) else None
         usable = bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))
         act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
         act.setEnabled(usable)
+
+    @staticmethod
+    def _can_save_format() -> bool:
+        """「存成本厂格式」摆不摆：设置页「出单格式」那一组这个人用得了（岗位、看得到 AI 规则）才摆。"""
+        from bll.auth import features, limits
+
+        return limits.can_view_rules() and features.allowed("settings.doc_templates")
+
+    def save_blank_as_format(self, row) -> str:
+        """「存成本厂格式」：带着「其他」那张空白表去设置页「出单格式」，在标记窗里标一遍、交一版（新建格式）。"""
+        blank = row.get("blank") if isinstance(row, dict) else ""
+        if not blank or not Path(str(blank)).is_file():
+            self._hint.setText(_tx_doc.NO_BLANK)
+            return _tx_doc.NO_BLANK
+        return self.go("settings", {"focus": "doc_templates", "new_from": str(blank)}) or ""
 
     @staticmethod
     def _erp_of(plan):

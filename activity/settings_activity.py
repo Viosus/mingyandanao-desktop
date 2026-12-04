@@ -101,7 +101,9 @@ _PRICE_SECTIONS = (("prices", "价目表"),)
 
 #: 绘图标准（2026-12-02 手画图转绘 CAD，`activity/drawing_standard_panel.py`）：这家公司画玻璃加工图的那套规矩，
 #: 存它自己的公司库（「AI 规矩」里一条程序执行的规则），在这一组里逐项改。摆在「价目表」后面、「关于」前面
-_DRAWING_SECTIONS = (("drawing_standard", "绘图标准"),)
+_DRAWING_SECTIONS = (("drawing_standard", "绘图标准"), ("doc_templates", "出单格式"))
+#: 出单格式（2026-12-03，`activity/doc_templates_panel.py`）同住这一档：都是这家公司存在「AI 规矩」里的程序规则、
+#: 看不到 AI 规则的账号两组都不摆
 
 #: 只能看、不能调的那几组，摆在可调的五组后面（2026-09-24 并页：关于页并进设置）。
 #: 不并进 `_SECTIONS`：那一份说的是「设置只放能调的东西」，关于那一组只是住在这里。
@@ -109,7 +111,7 @@ _INFO_SECTIONS = (("about", "关于"),)
 
 #: 按岗位能收走的那几组（2026-11-02，`bll/auth/features` 的 `settings.<key>`）：外观、账号、关于谁都收不走
 #: （收走了人连登录都找不到地方）。用不了的那一组左边那一项与右边那一页一起不摆（`_apply_features`）
-_FEATURE_SECTIONS = ("model", "cad", "advanced", "prices", "drawing_standard")
+_FEATURE_SECTIONS = ("model", "cad", "advanced", "prices", "drawing_standard", "doc_templates")
 
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 
@@ -296,7 +298,7 @@ class SettingsActivity(PageActivity):
             return True
         from bll.auth import features
 
-        if key == "drawing_standard":
+        if key in ("drawing_standard", "doc_templates"):
             from bll.auth import limits
 
             if not limits.can_view_rules():
@@ -316,6 +318,7 @@ class SettingsActivity(PageActivity):
         """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：岗位可能变了，那几组重新开门关门。"""
         self._apply_features()
         self._drawing_std.on_identity_changed()      # 连的公司库换了：上一家那份绘图标准不带过来
+        self._doc_templates.on_identity_changed()     # 同上：上一家的出单格式不带过来
 
     def show_section(self, key: str) -> None:
         page = self._pages_by_key.get(key)
@@ -343,6 +346,7 @@ class SettingsActivity(PageActivity):
             "advanced": self._refresh_advanced,
             "prices": self._prices.refresh,
             "drawing_standard": self._drawing_std.refresh,
+            "doc_templates": self._doc_templates.refresh,
             "about": self._read_about,
         }
         fn = readers.get(key)
@@ -374,7 +378,7 @@ class SettingsActivity(PageActivity):
             # 岗位用不了这一组（2026-11-02）：那一组根本不摆，照实说一句、不切过去
             from bll.auth import features, limits
 
-            if focus == "drawing_standard" and not limits.can_view_rules():
+            if focus in ("drawing_standard", "doc_templates") and not limits.can_view_rules():
                 return limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。"
             return features.hidden_said(f"settings.{focus}") + "。"
         if focus == "prices" and str(params.get("tab") or "") in ("items", "rules"):
@@ -384,6 +388,10 @@ class SettingsActivity(PageActivity):
         if focus == "cad" and params.get("install_oda"):
             # 整理页放进 DWG、本机没有转换器、人点了「下载安装」（2026-10-12）
             return self.install_oda()
+        new_from = str(params.get("new_from") or "")
+        if focus == "doc_templates" and new_from:
+            # 整理页「其他」那张空白表「存成本厂格式」（2026-12-03）：标记窗排到下一轮再开——这时还在壳层切页那一串里
+            QTimer.singleShot(0, lambda p=new_from: self._doc_templates.new_format(p))
         return f"已打开设置页的「{label}」。"
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -1964,6 +1972,14 @@ class SettingsActivity(PageActivity):
         self._drawing_std = DrawingStandardPanel(self)
         self._drawing_std.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
         return self._drawing_std
+
+    def _build_doc_templates(self) -> QWidget:
+        """「出单格式」一组（2026-12-03）：整块是 `DocTemplatesPanel`，结果写进本页底下那一行。建页时不读库，切到这一组才读。"""
+        from activity.doc_templates_panel import DocTemplatesPanel
+
+        self._doc_templates = DocTemplatesPanel(self)
+        self._doc_templates.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
+        return self._doc_templates
 
     def unsaved_reason(self) -> str:
         """有没保存的改动时说一句（壳层的退出确认接它，同客户页）：眼下只有绘图标准那一组攥着草稿。"""

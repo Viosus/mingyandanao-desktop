@@ -72,11 +72,11 @@ def test_sections_keep_the_five_and_add_about_last() -> None:
 
     assert [k for k, _ in _SECTIONS] == ["appearance", "account", "model", "cad", "advanced"]
     assert _PRICE_SECTIONS == (("prices", "价目表"),)
-    assert _DRAWING_SECTIONS == (("drawing_standard", "绘图标准"),)
+    assert _DRAWING_SECTIONS == (("drawing_standard", "绘图标准"), ("doc_templates", "出单格式"))
     assert _INFO_SECTIONS == (("about", "关于"),)
     page = SettingsActivity()
     assert list(page._nav_buttons) == [                        # noqa: SLF001
-        "appearance", "account", "model", "cad", "advanced", "prices", "drawing_standard", "about"]
+        "appearance", "account", "model", "cad", "advanced", "prices", "drawing_standard", "doc_templates", "about"]
     assert page._nav_buttons["about"].text() == "关于"           # noqa: SLF001
 
 

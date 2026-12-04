@@ -561,7 +561,8 @@ class Row:
 
     @property
     def title(self) -> str:
-        for params in (self.live, self.pending):
+        # 关掉了（还原成随程序发的）的那一版不算：名字回到随程序发的那一个
+        for params in (self.live if not self.closed else None, self.pending):
             if params and str(params.get("name") or "").strip():
                 return str(params.get("name")).strip()
         return builtin_title(self.key) if self.builtin else self.key
@@ -740,6 +741,42 @@ def set_hidden(conn, key: str, hidden: bool, *, current: dict | None = None) -> 
     if not hidden and is_builtin(key) and not params.get("file"):
         return restore_said(conn, key)
     return save(conn, params, note="停用" if hidden else "启用")
+
+
+def file_of(row: "Row") -> FileRef | None:
+    """这一行眼前那一份模板（等审的那一版优先，没有就是生效的那一版）。"""
+    for params in (row.pending, row.live if not row.closed else None):
+        if params and params.get("file"):
+            return FileRef.from_dict(params.get("file"))
+    return None
+
+
+def original_of(row: "Row") -> FileRef | None:
+    for params in (row.pending, row.live if not row.closed else None):
+        if params and params.get("original"):
+            return FileRef.from_dict(params.get("original"))
+    return None
+
+
+def row_actions(row: "Row") -> set:
+    """设置页那一行能做哪几样（界面照它亮灭键，不另判）：replace 换成本厂的文件（原有格式）、edit 改标记、disable 停用、
+    enable 启用、restore 还原成随程序发的（原有格式换过或停用过）、history 历史版本、save_as 另存为。"""
+    out = set()
+    rec = row.record
+    hidden = bool(rec is not None and rec.hidden)
+    has_file = file_of(row) is not None
+    if row.builtin:
+        out.add("replace")
+        if rec is not None:
+            out.add("restore")
+    if has_file:
+        out |= {"edit", "save_as"}
+    out.add("enable" if hidden else "disable")
+    if not row.builtin and rec is None and not has_file:
+        out.discard("disable")
+    if row.rule_ref:
+        out.add("history")
+    return out
 
 
 def restore_said(conn, key: str) -> tuple:
