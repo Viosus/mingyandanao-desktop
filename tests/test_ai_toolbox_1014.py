@@ -452,14 +452,15 @@ def _price_rows(conn):
     return book, item
 
 
-def test_only_an_admin_deletes_price_rows_and_each_one_is_logged(conn, monkeypatch):
-    """用户「只给管理员删」：判据只在 `bll.auth.service.can_admin`，报价页那颗键、明言AI 的工具都走 `delete_price_rows`。"""
+def test_only_a_price_editor_deletes_price_rows_and_each_one_is_logged(conn, monkeypatch):
+    """用户「只给管理员删」；2026-12-03 起管理员 + 有「维护价格」的人（判据 `books.can_edit_prices`，管理员那一半走
+    `service.can_admin`）。报价页那颗键、明言AI 的工具都走 `delete_price_rows`。"""
     from bll.pricing.engine import delete_price_rows
 
     _book, item = _price_rows(conn)
     _admin(monkeypatch, False)
     said = delete_price_rows(conn, "price_items", [item])
-    assert "只有管理员" in said and "一条都没有删" in said
+    assert "维护价格" in said and "一条都没有删" in said
     assert conn.execute("SELECT COUNT(*) FROM price_items").fetchone()[0] == 1
     _admin(monkeypatch, True)
     said = delete_price_rows(conn, "price_items", [item])
@@ -474,7 +475,7 @@ def test_the_price_delete_tool_is_hidden_and_refused_for_non_admins(monkeypatch)
     _admin(monkeypatch, False)
     names = {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert "price_rows_delete" not in names
-    assert "管理员" in _deny_reason(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[]))
+    assert "维护价格" in _deny_reason(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[]))
     _admin(monkeypatch, True)
     assert "price_rows_delete" in {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert _deny_reason(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[])) == ""

@@ -237,7 +237,7 @@ def _order_with_line(conn, config, w=1000, h=2000):
 
 
 def test_engine_falls_back_to_cost_model_only_when_price_book_misses(monkeypatch):
-    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": PARAMS})
+    monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
     engine.seed_cost_model_book(conn, SEED)
     oid = _order_with_line(conn, "8白玻钢化")
@@ -269,7 +269,7 @@ def test_engine_falls_back_to_cost_model_only_when_price_book_misses(monkeypatch
 
 def test_cost_cells_are_not_applied_as_line_extras_and_book_is_not_picked(monkeypatch):
     """价表格子不能被当成逐行加价（否则 1300 元/吨会加到每行）；成本模型表也不能盖住通用价目表。"""
-    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": PARAMS})
+    monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
     engine.seed_cost_model_book(conn, SEED)
     cost_book = conn.execute("SELECT id FROM price_books WHERE name = ?", (cm.COST_BOOK_NAME,)).fetchone()[0]
@@ -300,7 +300,7 @@ def test_a_new_empty_price_book_does_not_push_out_the_one_with_prices():
 
 
 def test_auto_priced_line_refuses_cleanly_when_cost_model_also_fails(monkeypatch):
-    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": PARAMS})
+    monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
     engine.seed_cost_model_book(conn, SEED)
     oid = _order_with_line(conn, "12mm超白Low-E钢化")     # 没写单双银

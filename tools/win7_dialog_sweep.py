@@ -1462,6 +1462,31 @@ def main() -> int:
 
     cases.append(("设置页 导入调价单", _price_notice))
 
+    def _cost_params():
+        # 设置「价目表」的「成本模型系数…」（2026-12-03，QDialog）：摆一份示例系数，存的那一手不连库；关掉 = 什么都不存
+        from ui.widgets.cost_params_dialog import CostParamsDialog
+
+        values = {"rounding": {"policy": "exact", "area_decimals": 2, "amount_decimals": 2},
+                  "cost_model": {"enabled": True, "density_t_per_m3": 2.5, "tier_round": "up",
+                                 "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
+                                             "factor": 0.7}]},
+                  "quote": {}}
+        return CostParamsDialog(values, ["2026-12-03 10:00 示例：改了取材率"], lambda _p: (False, ""), window).exec()
+
+    def _cost_cell():
+        # 设置「价目表」的「加一格…」（2026-12-03，QDialog）：照一格示例先填好，加的那一手不连库；关掉 = 什么都不加
+        from ui.widgets.cost_cell_dialog import CostCellDialog
+
+        tpl = {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50}
+        return CostCellDialog([tpl], tpl, lambda *_a: (None, ""), window).exec()
+
+    cases += [("设置页 成本模型系数", _cost_params), ("设置页 加一格", _cost_cell)]
+    pricing = pages.get("pricing")
+    wb = getattr(pricing, "_workbench", None) if pricing is not None else None
+    if wb is not None and hasattr(wb, "_new_confirm"):
+        # 报价页「新报价」之前那一问（2026-12-03，ConfirmDialog）：页面上真弹的就是它建的那一扇；关掉 = 什么都不清
+        cases.append(("报价页 新报价（确认框）", lambda: wb._new_confirm().exec()))        # noqa: SLF001
+
     def _outsource_confirm():
         # 外协单的确认窗（2026-11-23，QDialog）：示例两种产品三片、一行都没有工艺审核的结论；关掉 = 什么都不存
         from bll.inbox import outsource_doc

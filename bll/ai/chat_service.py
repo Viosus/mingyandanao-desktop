@@ -1904,7 +1904,11 @@ def _deny_reason(spec, state: TurnState) -> str:
     if cap:
         from bll.auth import caps
 
-        if not caps.has(cap):
+        from bll.ai.tools import cap_allowed
+
+        if not cap_allowed(cap):
+            if cap == caps.PRICE_EDIT:
+                return f"{caps.denied_said(cap)}，{spec.name} 做不了，价钱没有动。"
             return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / "
                     "skill_propose 把想改的记成待确认的提议，等有权限的人确认。")
     if getattr(spec, "requires_admin", False):

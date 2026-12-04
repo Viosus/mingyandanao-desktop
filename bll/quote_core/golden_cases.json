@@ -1,5 +1,5 @@
 {
-  "core_version": "3",
+  "core_version": "4",
   "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
   "cases": [
     {
@@ -194,6 +194,51 @@
         "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
       },
       "expect": {"total": "171.54", "nodes": {"cell:3": "1650", "item:1:unit_price": "85.77", "item:1:base": "171.54"}}
+    },
+    {
+      "name": "16A 中空：价表只有 15A / 18A，缺省往上靠一档按 18A（2026-12-03）",
+      "items": [
+        {"key": "1", "glass_no": "C1", "config": "6超白钢化+16A+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
+          {"charge": "insulate", "spacer_mm": 15, "length_max_m": 6, "amount": 45, "rule_id": 2},
+          {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50, "rule_id": 3}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "276.74", "nodes": {"item:1:unit_price": "138.37"}}
+    },
+    {
+      "name": "16A 中空：这家定的是不靠档，算不出（2026-12-03）",
+      "items": [
+        {"key": "1", "glass_no": "C1", "config": "6超白钢化+16A+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
+          {"charge": "insulate", "spacer_mm": 15, "length_max_m": 6, "amount": 45, "rule_id": 2},
+          {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50, "rule_id": 3}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}], "tier_round": "none"}
+      },
+      "expect": {"total": null}
+    },
+    {
+      "name": "带料 SGP：认价表里的带料 SGP 那一类（supplied_sgp，2026-12-03）",
+      "items": [
+        {"key": "1", "glass_no": "J1", "config": "6超白钢化+1.52SGP+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1, "remark": "带料"}
+      ],
+      "tables": {
+        "cost_cells": [
+          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
+          {"charge": "supplied_temper", "glass": "超白", "thickness_mm": 6, "amount": 60, "rule_id": 4},
+          {"charge": "supplied_sgp", "origin": "国产", "film_mm": 1.52, "length_max_m": 6, "width_max_m": 2.44, "amount": 200, "rule_id": 5}
+        ],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+      },
+      "expect": {"total": "640.00", "nodes": {"item:1:unit_price": "320.00"}}
     }
   ]
 }

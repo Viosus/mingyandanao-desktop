@@ -354,6 +354,8 @@ def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED, 
     body: dict = {"username": username}
     if caps is not UNCHANGED:
         body["caps"] = [c for c in CAPS if c in set(caps or ())]
+        # 告诉账号服务这一版认得哪几项：它不认得的（老客户端没摆出来的）照原样留着、认得的没勾就是收回（2026-12-03）
+        body["caps_known"] = list(CAPS)
     if limits is not UNCHANGED:
         body["limits"] = list(dict.fromkeys(str(x) for x in (limits or ())))
     if scope is not UNCHANGED:

@@ -208,6 +208,12 @@ class QuoteWorkbench(QFrame):
         self._whole_btn.clicked.connect(self._add_whole_item)
         acts.addWidget(self._whole_btn)
         acts.addStretch()
+        # 2026-12-03：存过一份之后要另起一份新报价（原先清空框再放文件，成了老那份的新一版）
+        self._new_btn = QPushButton(qt.NEW_QUOTE)
+        self._new_btn.setObjectName("quoteNewBtn")
+        set_btn_role(self._new_btn, "ghost")
+        self._new_btn.clicked.connect(lambda: self.new_quote())
+        acts.addWidget(self._new_btn)
         v.addLayout(acts)
         # 整行一颗，同整理页「存进本单（云文件夹）」那一颗的摆法
         self._save_btn = QPushButton("存成报价文件")
@@ -283,6 +289,26 @@ class QuoteWorkbench(QFrame):
         self._customer.clear()
         self._title.clear()
         self._render()
+
+    def _new_confirm(self):
+        """「新报价」之前那一问（Win7 弹窗关也调它）：问题 + 对象名（铁律 12）。"""
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        title = (self.doc.title if self.doc is not None else "") or qt.NO_QUOTE
+        return ConfirmDialog(self._host.dialog_parent(), qt.NEW_QUOTE, qt.NEW_ASK.format(title=title),
+                             confirm_text=qt.NEW_QUOTE, danger=True)
+
+    def new_quote(self, *, force: bool = False) -> str:
+        """「新报价」：清掉框、名称、客户与眼前这一份，之后放进来的另起一份。眼前这一份改过没存就先问一句
+        （测试里不弹窗：`force=True` 才清）。返回一句结果。"""
+        if self._s.needs_new_ask() and not force:
+            if not getattr(self._host, "_exec_dialogs", True):
+                return qt.NEW_ASK.format(title=self.doc.title if self.doc is not None else "")
+            if int(self._new_confirm().exec()) != 1:
+                return ""
+        self.clear()
+        self.said.emit(qt.NEW_SAID)
+        return qt.NEW_SAID
 
     def open_order(self, conn, order_id: int) -> None:
         """带着一单进门：这一单有报价文件就开最近那一份，没有就照它的料单建一份（先不存）。"""

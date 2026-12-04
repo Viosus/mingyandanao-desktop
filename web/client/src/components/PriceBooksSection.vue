@@ -8,6 +8,9 @@
      - 看不到价的账号进来只摆那一句没权限，一个数都不摆；
      - 成本模型那本（只给管理员，2026-12-02）：表换成一格一行（哪一格、金额、厂家、生效日期、现在作数、最近改动），
        双击一行改金额，选中一行下面摆它的改动记录，「导入调价单…」弹窗读文件或粘贴的调价通知、勾着的点「改价」才写。
+     - 「成本模型系数」「加一格」两颗键（2026-12-03，同电脑版 cost_params_dialog / cost_cell_dialog；只给有「维护价格」的人，
+       `meta.can_edit`）：系数窗一格一格 + 利润系数表（加一行 / 删掉选中的行）+ 改动记录，「存」写进公司库、没存成的原因摆在窗底下；
+       加一格窗挑哪一类、填那几格与金额，成本模型那张表上选中了一格就照它先填好。判权限、核、写全在 bll（company_params / price_updates）。
      名字、列名、每一格、添加之前查什么全是服务端照 bll/pricing/books 同一份给的；结果一句交给设置页底下那一行（`say`）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -19,7 +22,7 @@ import { useSelection } from '../composables/selection'
 import { askChoice, askText } from '../dialogs'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
-import type { NoticeRow, PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
+import type { CostCellView, CostParamField, CostParamsView, NoticeRow, PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
 import { pickFiles, uploadFiles } from '../uploads'
 import { can } from '../session'
 import type { MenuEntry } from '../types'
@@ -219,6 +222,149 @@ async function applyNotice() {
   if (p && !p.bad) notice.value.open = false
 }
 
+// ---- 「成本模型系数」「加一格」两扇窗（2026-12-03，同电脑版 open_cost_params / add_cost_cell） ----
+
+const params = ref<{ open: boolean; view: CostParamsView | null; values: Record<string, Record<string, string | boolean>>;
+  profit: Record<string, string>[]; picked: number[]; said: string }>(
+  { open: false, view: null, values: {}, profit: [], picked: [], said: '' })
+
+function showParams(view: CostParamsView) {
+  const values: Record<string, Record<string, string | boolean>> = {}
+  for (const [sec, got] of Object.entries(view.values)) values[sec] = { ...got }
+  params.value = { open: true, view, values, profit: view.profit.map((r) => ({ ...r })), picked: [], said: '' }
+}
+
+async function openParams() {
+  try {
+    showParams(await api<CostParamsView>('prices/cost-params'))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function paramOf(f: CostParamField): string | boolean {
+  return params.value.values[f.section]?.[f.key] ?? (f.kind === 'bool' ? true : '')
+}
+
+function setParam(f: CostParamField, value: string | boolean) {
+  const sec = params.value.values[f.section] ?? (params.value.values[f.section] = {})
+  sec[f.key] = value
+}
+
+function addProfitRow() {
+  params.value.profit.push({})
+}
+
+function toggleProfit(i: number, on: boolean) {
+  const picks = new Set(params.value.picked)
+  if (on) picks.add(i)
+  else picks.delete(i)
+  params.value.picked = [...picks].sort((a, b) => a - b)
+}
+
+/** 删掉勾着的几行（同电脑版 _drop_profit_rows：一行都没勾就在窗底下说一句） */
+function dropProfitRows() {
+  const gone = new Set(params.value.picked)
+  if (!gone.size) {
+    params.value.said = zh.result.noRowPicked
+    return
+  }
+  params.value.profit = params.value.profit.filter((_r, i) => !gone.has(i))
+  params.value.picked = []
+  params.value.said = ''
+}
+
+/** 表单上眼下填的那一份（同电脑版 CostParamsDialog.params：三段；空着的格子不写，利润系数表空着的行不交） */
+function paramsBody(): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {}
+  for (const f of params.value.view?.fields ?? []) {
+    const sec = out[f.section] ?? (out[f.section] = {})
+    const v = params.value.values[f.section]?.[f.key]
+    if (f.kind === 'bool') sec[f.key] = Boolean(v)
+    else if (f.kind === 'choice') sec[f.key] = String(v ?? '')
+    else {
+      const text = String(v ?? '').trim()
+      if (text) sec[f.key] = text
+    }
+  }
+  const cols = params.value.view?.profit_columns ?? []
+  const rows = params.value.profit.map((r) => {
+    const row: Record<string, string> = {}
+    for (const c of cols) {
+      const text = String(r[c.key] ?? '').trim()
+      if (text) row[c.key] = text
+    }
+    return row
+  }).filter((r) => Object.keys(r).length)
+  ;(out.cost_model ?? (out.cost_model = {})).profit = rows
+  return out
+}
+
+async function saveParams() {
+  busy.value = true
+  try {
+    const p = await api<PricePayload>('prices/cost-params', { method: 'POST', body: { params: paramsBody(), book_id: bookId.value } })
+    take(p)
+    params.value.said = p.result || ''
+    if (p.ok) params.value.open = false
+  } catch (err) {
+    params.value.said = errorText(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+const cell = ref<{ open: boolean; view: CostCellView | null; charge: string; values: Record<string, string>; amount: string;
+  said: string }>({ open: false, view: null, charge: '', values: {}, amount: '', said: '' })
+const cellCharge = computed(() => cell.value.view?.charges.find((c) => c.value === cell.value.charge) ?? null)
+
+/** 换「哪一类」：跟先填好的那一格同一类就照它填，不同类就空着、金额也清掉（同电脑版 _fill_form） */
+function pickCharge(code: string) {
+  const tpl = cell.value.view?.template ?? null
+  const same = Boolean(tpl && tpl.charge === code)
+  cell.value.charge = code
+  cell.value.values = same && tpl ? { ...tpl.values } : {}
+  if (!same) cell.value.amount = ''
+}
+
+/** 「加一格」：成本模型那张表上选中了一格就照它先填好 */
+async function openCell() {
+  const one = data.value?.cost && ruleSel.value.length === 1 ? ruleSel.value[0] : null
+  try {
+    const view = await api<CostCellView>(`prices/cost-cell${one !== null ? `?rule_id=${one}` : ''}`)
+    const tpl = view.template
+    const first = view.charges.find((c) => c.value === tpl?.charge)?.value ?? view.charges[0]?.value ?? ''
+    cell.value = { open: true, view, charge: '', values: {}, amount: tpl?.amount ?? '', said: '' }
+    pickCharge(first)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function addCell() {
+  const values: Record<string, string> = {}
+  for (const k of cellCharge.value?.keys ?? []) {
+    const text = String(cell.value.values[k.key] ?? '').trim()
+    if (text) values[k.key] = text
+  }
+  busy.value = true
+  try {
+    const p = await api<PricePayload>('prices/cost-cell', { method: 'POST',
+      body: { charge: cell.value.charge, values, amount: cell.value.amount.trim(), book_id: bookId.value } })
+    take(p)
+    cell.value.said = p.result || ''
+    if (p.added_id !== undefined && p.added_id !== null) {
+      cell.value.open = false
+      current.value = 'rules'
+      ruleSel.value = [p.added_id]
+    }
+  } catch (err) {
+    cell.value.said = errorText(err)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function removeSelected(table: 'price_items' | 'price_rules') {
   const ids = table === 'price_items' ? itemSel.value : ruleSel.value
   const p = await post('prices/delete', { table, ids, book_id: bookId.value })
@@ -335,6 +481,10 @@ onMounted(async () => {
         <a-button :disabled="busy" @click="seed('material')">{{ names.from_material }}</a-button>
         <a-button :disabled="busy" @click="seedCost">{{ names.cost_model }}</a-button>
         <a-button :disabled="busy" @click="newBook">{{ names.new_book }}</a-button>
+        <template v-if="meta.can_edit">
+          <a-button :disabled="busy" @click="openParams">{{ zh.name.costParams }}</a-button>
+          <a-button :disabled="busy" @click="openCell">{{ zh.name.addCostCell }}</a-button>
+        </template>
       </div>
       <div class="segments" role="tablist">
         <button v-for="t in meta.tabs" :key="t.key" type="button" role="tab" class="segment"
@@ -421,6 +571,71 @@ onMounted(async () => {
           </table>
           <span class="said" data-kind="data">{{ notice.said }}</span>
         </div>
+      </a-modal>
+      <a-modal :open="params.open" :title="params.view?.title" width="640px" @cancel="params.open = false">
+        <div v-if="params.view" class="cost-params">
+          <div class="param-form">
+            <template v-for="f in params.view.fields" :key="`${f.section}.${f.key}`">
+              <span class="param-label">{{ f.label }}</span>
+              <a-checkbox v-if="f.kind === 'bool'" :checked="Boolean(paramOf(f))" :aria-label="f.label"
+                          @change="(e: { target: { checked: boolean } }) => setParam(f, e.target.checked)" />
+              <a-select v-else-if="f.kind === 'choice'" :value="String(paramOf(f))" :options="f.choices"
+                        :aria-label="f.label" @change="(v: string) => setParam(f, String(v))" />
+              <a-input v-else :value="String(paramOf(f))" :aria-label="f.label"
+                       @update:value="(v: string) => setParam(f, v)" />
+            </template>
+          </div>
+          <span class="history-title">{{ zh.name.profitTable }}</span>
+          <table class="notice-table">
+            <thead><tr><th />
+              <th v-for="c in params.view.profit_columns" :key="c.key">{{ c.label }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, i) in params.profit" :key="i">
+                <td><a-checkbox :checked="params.picked.includes(i)"
+                                @change="(e: { target: { checked: boolean } }) => toggleProfit(i, e.target.checked)" /></td>
+                <td v-for="c in params.view.profit_columns" :key="c.key">
+                  <a-input v-model:value="row[c.key]" size="small" :aria-label="c.label" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="acts">
+            <a-button @click="addProfitRow">{{ zh.name.addOneRow }}</a-button>
+            <a-button @click="dropProfitRows">{{ zh.name.dropPickedRows }}</a-button>
+          </div>
+          <span class="history-title">{{ names.history }}</span>
+          <ul class="history" data-kind="data">
+            <li v-for="(line, i) in params.view.history" :key="i">{{ line }}</li>
+          </ul>
+        </div>
+        <span class="said" data-kind="data">{{ params.said }}</span>
+        <template #footer>
+          <a-button @click="params.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :disabled="busy" @click="saveParams">{{ zh.name.storeIt }}</a-button>
+        </template>
+      </a-modal>
+      <a-modal :open="cell.open" :title="zh.name.addCostCell" width="480px" @cancel="cell.open = false">
+        <div v-if="cell.view" class="param-form">
+          <span class="param-label">{{ zh.name.costCharge }}</span>
+          <a-select :value="cell.charge" :options="cell.view.charges.map((c) => ({ value: c.value, label: c.label }))"
+                    :aria-label="zh.name.costCharge" @change="(v: string) => pickCharge(String(v))" />
+          <template v-for="k in cellCharge?.keys ?? []" :key="`${cell.charge}.${k.key}`">
+            <span class="param-label">{{ k.label }}</span>
+            <a-input v-if="k.numeric" v-model:value="cell.values[k.key]" :aria-label="k.label" />
+            <a-auto-complete v-else v-model:value="cell.values[k.key]" :aria-label="k.label"
+                             :options="k.suggest.map((s) => ({ value: s }))" />
+          </template>
+          <span class="param-label">{{ zh.name.costAmount }}</span>
+          <div class="amount">
+            <a-input v-model:value="cell.amount" :aria-label="zh.name.costAmount" />
+            <span class="unit" data-kind="data">{{ cellCharge?.unit }}</span>
+          </div>
+        </div>
+        <span class="said" data-kind="data">{{ cell.said }}</span>
+        <template #footer>
+          <a-button @click="cell.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :disabled="busy || !cell.charge" @click="addCell">{{ zh.name.addIt }}</a-button>
+        </template>
       </a-modal>
     </template>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on"
@@ -547,5 +762,36 @@ onMounted(async () => {
 .file,
 .said {
   color: var(--text-secondary);
+}
+
+.cost-params {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 62vh;
+  overflow: auto;
+  padding-right: 6px;
+}
+
+.param-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.param-label {
+  color: var(--text-secondary);
+}
+
+.amount {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.unit {
+  color: var(--text-secondary);
+  white-space: nowrap;
 }
 </style>

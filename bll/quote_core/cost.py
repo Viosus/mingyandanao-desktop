@@ -101,6 +101,53 @@ def find_cell(cells: list[dict], charge: str, *, length_m: float | None = None,
     return hits[0]
 
 
+#: 价表上没有那个数（16A 中空、1.14 的胶片）时怎么靠档（2026-12-03 用户拍板缺省往上靠一档，每家在设置「成本模型系数」里改）
+TIER_UP, TIER_DOWN, TIER_NONE = "up", "down", "none"
+TIER_ROUND_DEFAULT = TIER_UP
+
+
+def tier_policy(params: dict | None) -> str:
+    v = str((params or {}).get("tier_round") or TIER_ROUND_DEFAULT).strip()
+    return v if v in (TIER_UP, TIER_DOWN, TIER_NONE) else TIER_ROUND_DEFAULT
+
+
+def find_tier_cell(cells: list[dict], charge: str, tier_key: str, value, policy: str,
+                   **others) -> tuple[dict | None, float | None]:
+    """按一个「数值档」找格子（间隔条宽度 `spacer_mm`、胶片厚度 `film_mm`）。回 (那一格, 用的是哪个数)。
+
+    先找正好那个数；没有时照 `policy` 靠最近的一档：往上靠取比它大的里最小的、往下靠取比它小的里最大的，
+    靠过去那一档在这个长度 / 宽度上也得有格子（没有就再往外靠）；`none` 或一档都靠不上回 (None, 原数)——算不出，不猜。"""
+    exact = find_cell(cells, charge, **{tier_key: value}, **others)
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return exact, None
+    if exact is not None or policy not in (TIER_UP, TIER_DOWN):
+        return exact, v
+    listed = set()
+    for c in cells:
+        if c.get("charge") != charge or c.get(tier_key) is None:
+            continue
+        try:
+            listed.add(float(c[tier_key]))
+        except (TypeError, ValueError):
+            continue
+    if policy == TIER_UP:
+        order = sorted(x for x in listed if x > v + 1e-9)
+    else:
+        order = sorted((x for x in listed if x < v - 1e-9), reverse=True)
+    for x in order:
+        cell = find_cell(cells, charge, **{tier_key: x}, **others)
+        if cell is not None:
+            return cell, x
+    return None, v
+
+
+def _tier_said(asked, used, unit: str) -> str:
+    """「价表没有 16A，按 18A 的价」（记在单价节点的 note 上，计算明细里看得见）。"""
+    return f"价表没有 {text(D(asked))}{unit}，按 {text(D(used))}{unit} 的价"
+
+
 def _clamp(value: Decimal, lo: Decimal | None, hi: Decimal | None) -> Decimal:
     if lo is not None and value < lo:
         value = lo
@@ -110,7 +157,7 @@ def _clamp(value: Decimal, lo: Decimal | None, hi: Decimal | None) -> Decimal:
 
 
 def profit_factor(params: dict, thickness_mm: float, length_mm: float) -> tuple[Decimal | None, int]:
-    """(利润系数, 它是 pricing.yaml profit 表里第几档)。没命中回 (None, -1)。"""
+    """(利润系数, 它是成本模型系数利润系数表里第几档)。没命中回 (None, -1)。"""
     for idx, row in enumerate(params.get("profit") or []):
         try:
             lo_t, hi_t = row.get("thickness_min"), row.get("thickness_max")
@@ -187,7 +234,7 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
     out = CostOut()
     steps = out.steps
     if not params or not params.get("enabled", True):
-        out.why = "成本模型未启用（pricing.yaml 的 cost_model.enabled）"
+        out.why = "成本模型未启用（成本模型系数里关着）"
         return out
     if not cells:
         out.why = "成本模型价表还没导入云库（报价页「导入成本模型价表」）"
@@ -219,14 +266,18 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
         out.why = f"长边 {text(D(length_mm))} mm 超过 {text(D(max_l))}，价格另议"
         return out
 
-    coef = Source("coefficient", "pricing.yaml cost_model", "pricing.yaml 成本模型系数")
+    coef = Source("coefficient", str(params.get("_where") or "pricing.yaml cost_model"), "成本模型系数")
     density = b.param("coef:density", "玻璃密度", params.get("density_t_per_m3") or 2.5, "吨/m³",
                       source=coef, vis="internal", edit="admin")
-    breakage = b.param("coef:breakage", "破损率", params.get("breakage_rate") or 0.97, "",
+    # 破损率不再缺省成 0.97（2026-12-03）：那是某一家价格表上的数，各厂在「成本模型系数」里自己填
+    if params.get("breakage_rate") in (None, "") and "coef:breakage" not in b.over:
+        out.why = "成本模型系数里没填破损率"
+        return out
+    breakage = b.param("coef:breakage", "破损率", params.get("breakage_rate"), "",
                        source=coef, vis="internal", edit="admin")
     y_raw = params.get("yield_rate_default")
     if y_raw is None and "coef:yield" not in b.over:
-        out.why = "取材率没给，也没有缺省值（pricing.yaml cost_model.yield_rate_default）"
+        out.why = "成本模型系数里没填取材率"
         return out
     yield_given = b.param("coef:yield", "取材率", y_raw, "", source=coef, vis="internal", edit="admin")
     y_min, y_max = D(params.get("yield_rate_min")), D(params.get("yield_rate_max"))
@@ -241,7 +292,7 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                             fn=lambda v: _clamp(v[0], y_min, y_max),
                             formula=f"取材率限在 {text(y_min)}～{text(y_max)}", vis="internal")
         steps.append(("取材率", f"给的 {text(yv)} 超出 {text(y_min)}~{text(y_max)}，按 {text(y_used)} 计",
-                      "pricing.yaml cost_model", None))
+                      coef.ref, None))
         y_key = yield_node.key
     else:
         y_key = "coef:yield"
@@ -283,8 +334,7 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                 return out
             factor, band = profit_factor(params, p.thickness_mm, length_mm)
             if factor is None:
-                out.why = (f"{tag} 在长边 {text(D(length_mm))} mm 这一档没有利润系数（pricing.yaml "
-                           f"cost_model.profit），价格另议")
+                out.why = f"{tag} 在长边 {text(D(length_mm))} mm 这一档没有利润系数（成本模型系数），价格另议"
                 return out
             rawp = b.param(f"cell:{raw.get('rule_id')}", f"{text(t)}mm{p.glass}原片{by}", raw.get("amount"), "元/吨",
                            source=_cell_src(raw, f"原片 {text(t)}mm{p.glass}{by}"), vis="internal", edit="admin")
@@ -323,8 +373,8 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
             rawm2 = b.calc(f"{pk}:raw", "原片 元/㎡", [raw_key, tpm.key], op="mul", unit="元/㎡", places=4,
                            vis="internal")
             prof = b.param(f"coef:profit:{band}", "利润系数", factor, "",
-                           source=Source("coefficient", f"pricing.yaml cost_model.profit[{band}]",
-                                         f"pricing.yaml 利润系数（{_band_text(params, band)}）"),
+                           source=Source("coefficient", f"{coef.ref}.profit[{band}]",
+                                         f"利润系数（{_band_text(params, band)}）"),
                            vis="internal", edit="admin")
             pane = b.calc(pk, f"{tag} 单片价", [rawm2.key, y_key, breakage.key, prof.key], op="div",
                           unit="元/㎡", places=2, vis="internal")
@@ -423,17 +473,23 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
             parts.append(film.key)
             steps.append((label, f"{text(cp.value)} 元/㎡/层 × {n} 层", cp.source.ref, film.display()))
             continue
-        if layers.supplied:
-            out.why = "带料夹胶的价只有 PVB 胶片的（按层收），SGP 价格表里没有"
+        # 带料（客户出玻璃）的 SGP 认价表里「带料 SGP」那一类（supplied_sgp，2026-12-03）；这家厂的价表里没有就另议、算不出
+        charge, what = ("supplied_sgp", "带料 SGP") if layers.supplied else ("sgp", "SGP")
+        if layers.supplied and not has_charge(cells, charge):
+            out.why = f"价表里没有带料 SGP 的价（{charge}），价格另议"
             return out
-        cell = find_cell(cells, "sgp", origin=f.origin, film_mm=f.thickness_mm, length_m=length_m, width_m=width_m)
+        cell, used = find_tier_cell(cells, charge, "film_mm", f.thickness_mm, tier_policy(params),
+                                    origin=f.origin, length_m=length_m, width_m=width_m)
         if cell is None:
-            out.why = (f"价表里没有 {f.origin} {text(ft)}mm SGP 在长边 {text(D(length_m))} 米、短边 "
-                       f"{text(D(width_m))} 米这一档的价（sgp）")
+            out.why = (f"价表里没有 {f.origin} {text(ft)}mm {what} 在长边 {text(D(length_m))} 米、短边 "
+                       f"{text(D(width_m))} 米这一档的价（{charge}）")
             return out
-        label = f"胶片 {i}：{text(ft)}SGP（{f.origin}）"
-        cp = b.param(f"cell:{cell.get('rule_id')}", f"SGP 胶片（{f.origin}）", cell.get("amount"), "元/㎡",
-                     source=_cell_src(cell, f"SGP {f.origin}"), vis="internal", edit="admin")
+        label = f"胶片 {i}：{text(ft)}{what}（{f.origin}）"
+        if used is not None and abs(used - float(ft)) > 1e-9:
+            out.notes.append(_tier_said(ft, used, "mm 胶片"))
+            label += f"（按 {text(D(used))}mm）"
+        cp = b.param(f"cell:{cell.get('rule_id')}", f"{what} 胶片（{f.origin}）", cell.get("amount"), "元/㎡",
+                     source=_cell_src(cell, f"{what} {f.origin}"), vis="internal", edit="admin")
         film = b.calc(f"{k0}:film{i}", label, [cp.key], op="sum", unit="元/㎡", places=2, vis="internal")
         parts.append(film.key)
         steps.append((label, f"{text(cp.value)} 元/㎡", cp.source.ref, film.display()))
@@ -448,16 +504,22 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
 
     for i, s in enumerate(layers.spacers, 1):
         sm = D(s.mm)
-        cell = find_cell(cells, "insulate", spacer_mm=s.mm, length_m=length_m)
+        cell, used = find_tier_cell(cells, "insulate", "spacer_mm", s.mm, tier_policy(params), length_m=length_m)
         if cell is None:
             out.why = f"价表里没有 {text(sm)}A 间隔条在长边 {text(D(length_m))} 米这一档的中空费（insulate）"
             return out
-        cp = b.param(f"cell:{cell.get('rule_id')}", f"中空 {text(sm)}A", cell.get("amount"), "元/㎡",
-                     source=_cell_src(cell, f"中空 {text(sm)}A"), vis="internal", edit="admin")
-        ins = b.calc(f"{k0}:ins{i}", f"中空 {i}：{text(sm)}A", [cp.key], op="sum", unit="元/㎡", places=2,
+        ins_label = f"中空 {i}：{text(sm)}A"
+        cell_word = f"中空 {text(sm)}A"
+        if used is not None and abs(used - float(sm)) > 1e-9:
+            out.notes.append(_tier_said(sm, used, "A"))
+            ins_label += f"（按 {text(D(used))}A）"
+            cell_word = f"中空 {text(D(used))}A"
+        cp = b.param(f"cell:{cell.get('rule_id')}", cell_word, cell.get("amount"), "元/㎡",
+                     source=_cell_src(cell, cell_word), vis="internal", edit="admin")
+        ins = b.calc(f"{k0}:ins{i}", ins_label, [cp.key], op="sum", unit="元/㎡", places=2,
                      vis="internal")
         parts.append(ins.key)
-        steps.append((f"中空 {i}：{text(sm)}A", f"{text(cp.value)} 元/㎡", cp.source.ref, ins.display()))
+        steps.append((ins_label, f"{text(cp.value)} 元/㎡", cp.source.ref, ins.display()))
         # 中空附加（2026-12-02，2025 价格表第 14 页）：充氩气、暖边（国产 / 进口，各种宽度都照 12A 那个价，用户拍板）、
         # 弯钢中空在平钢基础上上浮（按长边档，9 米以上另议）、进口结构胶
         adds = []

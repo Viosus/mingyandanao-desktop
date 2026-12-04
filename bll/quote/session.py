@@ -107,8 +107,12 @@ class QuoteSession:
     def set_role(self, role: str) -> None:
         self.role = role or "basic"
 
+    def needs_new_ask(self) -> bool:
+        """「新报价」之前要不要先问一句：眼前有一份、改过没存（2026-12-03）。"""
+        return self.doc is not None and self.dirty and bool(self.doc.items)
+
     def clear(self) -> None:
-        """没看价权限 / 收起：一份都不摆、一个数都不留。"""
+        """没看价权限 / 收起 / 「新报价」：一份都不摆、一个数都不留。之后再往框里放东西就另起一份（`take_items`）。"""
         self.doc = None
         self.computed = None
         self.tables = None

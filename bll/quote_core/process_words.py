@@ -4,6 +4,7 @@
 - 孔径：「孔径 20」「孔径 20、30mm」「开孔直径20mm」「Φ20 孔」；内抛光：「内抛光」「抛光孔」；
 - 门夹种类：「双孔门夹 / 双孔夹」→ 双孔，「合页夹 / 合页」→ 合页，「地锁」「门夹」→ 常规；只写了个数（「3孔2夹」）没写种类的，
   `status["clamp_kind"] = 程序推`（按常规收、要人勾一下）；
+- 门夹个数（2026-12-03）：「3孔2夹」「门夹 3 个」「3个门夹」——锦绣前程员工把它写在料单编号那一列，所以调用方把编号也交进来；
 - 倒圆角：「倒圆角 R30」「R30 圆角」半径，「4 个圆角」「四角倒圆角」个数，「抛光」跟着圆角说的算抛光；
 - 异形边：「八字边」→ 八字边，「角度切边」「45°切边 / 45度切边」「斜切边」→ 角度切边；「八字边 3.2 米」延米；
 - 飞边涂黑：「飞边涂黑」「飞边…涂黑」；「不除膜」「除膜」；「3 公分 / 3cm / 30mm 宽」宽度；「飞边 4.5 米 / 延米」延米；
@@ -37,6 +38,12 @@ _HOLE_COUNT_RES = (
 )
 _HOLE_WORD_RE = re.compile(r"打孔|钻孔|开孔")
 _CLAMP_WORD_RE = re.compile(r"门夹|地锁|合页夹|双孔夹|开夹")
+#: 「3孔2夹」（员工合同、料单编号那一列的写法，2026-12-03）：孔与门夹一起；同 `bll/quote/inputs` 粘贴那一份
+_HOLE_CLAMP_RE = re.compile(r"(?<![\d.])(\d+)\s*孔\s*(\d+)\s*夹(?![胶层丝])")
+_CLAMP_COUNT_RES = (
+    re.compile(r"(?:门夹|开夹|地锁)\s*[:：]?\s*(\d+)(?![\d.])\s*个?"),
+    re.compile(r"(?<![\d.])(\d+)\s*个?\s*(?:门夹|地锁)"),
+)
 _CORNER_R_RES = (re.compile(rf"(?:倒圆角|圆角)\s*[:：]?\s*R\s*({_NUM})", re.IGNORECASE),
                  re.compile(rf"R\s*({_NUM})\s*(?:mm)?\s*(?:的)?(?:倒)?圆角", re.IGNORECASE))
 _CORNER_N_RES = (re.compile(r"(\d+)\s*个\s*(?:倒)?圆角"), re.compile(r"(?:倒)?圆角\s*(\d+)\s*个"))
@@ -115,6 +122,13 @@ def fill_item(item: QuoteItem, text: str) -> QuoteItem:
         item.hole_polished = True
 
     # ---- 门夹 ----
+    if item.clamps is None:
+        counts = {int(m.group(2)) for m in _HOLE_CLAMP_RE.finditer(s)}
+        counts |= {int(m.group(1)) for pat in _CLAMP_COUNT_RES for m in pat.finditer(s)}
+        counts.discard(0)
+        if len(counts) == 1:                               # 写了几个不一样的门夹数不挑
+            item.clamps = counts.pop()
+            item.status.setdefault("clamps", FROM_TEXT)
     if re.search(r"双孔(?:门)?夹", s):
         put("clamp_kind", "双孔")
     elif "合页" in s:

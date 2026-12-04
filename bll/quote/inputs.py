@@ -76,6 +76,14 @@ from bll.quote_core.num import D
 from bll.quote_core.process_words import HOLE_DIA_RE, fill_item
 
 
+def process_text(item: QuoteItem) -> str:
+    """交给 `fill_processes` 认加工的那一段：编号 + 备注 + 配置。
+
+    编号也算（2026-12-03）：锦绣前程员工把孔夹「2孔3夹」、弯钢半径「R10767.44」写在料单编号那一列（编号下面一行），
+    原先只看备注与配置，从订单料单、Excel 料单报价时孔费、门夹费、调弧费都漏了。"""
+    return " ".join(x for x in (str(item.glass_no or ""), str(item.remark or ""), str(item.config or "")) if x)
+
+
 def fill_processes(item: QuoteItem, text: str) -> QuoteItem:
     """这一行原文里写的加工（孔径、门夹种类、倒圆角、异形边、飞边涂黑、粘副框、覆膜、形状、弯弧半径，2026-12-02）
     填进条目空着的那几格（`quote_core.process_words`）；粘副框写明了粘哪几条边的，照宽高算出每片几延米
@@ -745,7 +753,7 @@ def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[Quo
                 width_mm=w, height_mm=h, qty=qty, piece_area_m2=given if use_given else None,
                 remark=str(ln.remark or "").strip(),
                 source=Source("sheet", f"{name}#{n}", where), status=status)
-            items.append(fill_processes(item, f"{item.remark} {item.config}"))
+            items.append(fill_processes(item, process_text(item)))
     if not items:
         problems.insert(0, f"「{name}」里没读出逐片明细。")
     return items, problems
@@ -869,7 +877,7 @@ def items_from_word(path, *, name: str = "") -> tuple[list[QuoteItem], list[str]
                 source=Source("word", f"{shown}#{n}", f"「{shown}」{tname} 第 {at} 行"), status=status)
             if item.total_area_m2 is not None:
                 item.status["area"] = FROM_TEXT
-            fill_processes(item, f"{size_text} {cell(row, 'remark')} {config}")
+            fill_processes(item, " ".join(x for x in (no, size_text, cell(row, "remark"), config) if x))
             missing = [word for word, ok in (("尺寸", w is not None and h is not None),
                                              ("片数或面积", item.qty is not None or item.total_area_m2 is not None)) if not ok]
             if missing:

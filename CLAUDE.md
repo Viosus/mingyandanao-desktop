@@ -5546,6 +5546,26 @@
   ⑥ 一份报价选用哪家存在 `quote_docs.extras_json` 的 `raw_supplier`，报价页「客户」下面「原片厂家」只在价表里原片分了厂家时才摆。
   测试 `tests/test_price_updates.py`、`test_price_books_panel_offscreen.py` 末两条、`test_pricing_page_offscreen.py` 末条、`test_web_quote.py` 末两条；
   Win7 弹窗关多一扇「设置页 导入调价单」。没在真显示器、真公司库上用过。
+- **工厂自己改价钱：系数与舍入按公司存进公司库、价表上能加新的一格、新能力「维护价格」（2026-12-03 用户：「现在锦绣前程的版本里面做的怎么样了，
+  能不能换公司的时候用通用的维护方法」→「三处不行的地方都需要行，工厂不能自己改不了各种价格。其他我都同意做」）**。查下来价表格子早就按公司存在公司库里，
+  不行的三处：系数与舍入在每台电脑的 `pricing.yaml`（随包模板里写的是锦绣前程价格表上的数）、起算面积 / 起步价 / 让价上限在服务器的本厂资料、
+  价表上没有的档没地方加。拍板四条（问过，别再问）：价表上没有的档**往上靠一档**（各厂能改）；**带料 SGP 照另议**；谁能改是**管理员 + 授权的人**；
+  锦绣前程现在那一套**直接写进它的公司库**。代码地图 `docs/claude/阶段/04-报价.md` 三「工厂自己改价钱」。**别退回去的**：
+  ① 系数存在公司库成本模型那本 `price_rules` 的**一行**（「成本模型系数」，`params_of: quote`，**没有 charge**，零 DDL；`bll/pricing/company_params.py`），
+  读 `effective(conn)` 每一格公司库写了的压过本机 `pricing.yaml` / 本厂资料 `quote` 段；这一行不是价表格子也不是加价规则（`is_params_row`，
+  `engine._rules`、`books.list_rules` 跳过；1.25.0 只认带 charge 的行、再导种子时它带着 history 照留）；
+  ② **随包 `config/pricing.example.yaml` 只留通用结构**，各家自己定的数空着、算的时候说「成本模型系数里没填 X」，绝不拿别家的数顶；
+  测试按锦绣前程那一套算（conftest 会话级让 `load_pricing_config` 回 `tests/fixtures/pricing_jxqc.yaml`）；
+  ③ 加新的一格只走 `price_updates.add_cell`（每一类有哪几格在 `bll/pricing/cost_schema.py`），同一格已有不加；
+  ④ 价表上没有的档 `quote_core/cost.find_tier_cell`（`tier_round`：up / down / none），`CORE_VERSION` 4、golden 多三个用例，销售仓已同步（没提交）；
+  ⑤ 「维护价格」= 客户端 `caps.PRICE_EDIT`（还要高级及以上）、判据只在 `books.can_edit_prices()`；账号服务 `D:\GlassApp` `2f4c8db` 加了 `price.edit`，
+  **老客户端整份发回能力时不认得它、它那一格照原样留着**（没带 `caps_known` 的请求，`caps.keep_unknown`）；新客户端带 `caps_known`。
+  以后再加一项能力：账号服务先部署再发客户端。部署记录《账号系统上线_管理员落地》第 17 节（北京 2026-12-04 14:15）。
+  同一笔的程序修补：报价页「新报价」；料单编号那一格里的「2孔3夹」「R10767.44」认得出（`quote/inputs.process_text`）；订单料单开头的条目标「原件」；
+  价目表挂着已经不在的客户写「（客户档案里没有了）」不写「通用」；明言AI `quote_from_text` 照一段规格试算（只读不存）。
+  锦绣前程公司库那一行北京 2026-12-04 写了（`build/quote_deck/write_jx_params.py`）；明之言测试版这里连不上、没写。还没给任何人勾「维护价格」。
+  测试 `tests/test_quote_company_params_1203.py`、`tests/test_quote_price_ui_1203_offscreen.py`、账号服务 `tests/test_price_edit_cap.py`；
+  Win7 弹窗关多三扇（系数窗、加一格、新报价确认）。没在真显示器上看过（离屏）。
 
 - **明之言测试版 = 名册里第二家公司 `mzy`，独立 RDS 与 OSS，同一份安装包、同一套账号服务、同一把模型 key
   （2026-10-10 用户：「现在的应用要给明之言的用户开一个测试版，也就是说明之言要用独立的 RDS 和 OSS」）**。

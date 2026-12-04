@@ -179,7 +179,7 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
     step = params.area_step_m2
     if step is not None and step > 0:
         st = b.param("co:area_step", "进位步长", step, "㎡", source=Source(
-            "company", "pricing.yaml rounding.area_step_m2", "报价口径「面积进位步长」"), vis="sales", edit="admin")
+            "company", "rounding.area_step_m2", "报价口径「面积进位步长」"), vis="sales", edit="admin")
         stepped = b.calc(f"{k}:charge_piece_step", "单片计费面积（进位）", [charge_piece_key, st.key], op="custom",
                          fn=lambda v: ceil_step(v[0], v[1]), formula=f"不足 {text(step)} ㎡ 按 {text(step)} ㎡ 进位",
                          unit="㎡", places=4)

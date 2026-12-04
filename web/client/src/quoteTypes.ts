@@ -121,6 +121,8 @@ export interface PriceMeta {
   can_see: boolean
   denied: string
   can_admin: boolean
+  /** 「成本模型系数」「加一格」两颗键摆不摆（有「维护价格」的人，2026-12-03） */
+  can_edit?: boolean
   /** 成本模型那本一格一行的表头、「金额」在第几列、调价单那张表的表头（2026-12-02） */
   cost_columns: string[]
   cost_amount_col: number
@@ -153,4 +155,49 @@ export interface PricePayload {
   suppliers?: string[]
   result?: string
   bad?: boolean
+  /** 「成本模型系数」存成了（2026-12-03）：存过之后那扇窗摆的（没存成是 null） */
+  ok?: boolean
+  params?: CostParamsView | null
+  /** 「加一格」加上的那一格的编号（没加上是 null） */
+  added_id?: number | null
+}
+
+/** 「成本模型系数」那扇窗（2026-12-03，服务端照 bll/pricing/company_params 给）：表单那几格、利润系数表、改动记录 */
+export interface CostParamField {
+  section: string
+  key: string
+  label: string
+  /** num 数、int 整数、choice 下拉、bool 开关 */
+  kind: 'num' | 'int' | 'choice' | 'bool'
+  choices: { value: string; label: string }[]
+}
+
+export interface CostParamsView {
+  title: string
+  fields: CostParamField[]
+  profit_columns: KeyLabel[]
+  /** {段: {键: 字 / 开关}}：现在报价用的那一份，摆成表单上的样子 */
+  values: Record<string, Record<string, string | boolean>>
+  profit: Record<string, string>[]
+  history: string[]
+}
+
+/** 「加一格」那扇窗（2026-12-03，服务端照 bll/pricing/cost_schema 给）：哪几类、每一类有哪几格、照选中那一格先填好的 */
+export interface CostCellKey {
+  key: string
+  label: string
+  numeric: boolean
+  suggest: string[]
+}
+
+export interface CostCharge {
+  value: string
+  label: string
+  unit: string
+  keys: CostCellKey[]
+}
+
+export interface CostCellView {
+  charges: CostCharge[]
+  template: { charge: string; amount: string; values: Record<string, string> } | null
 }

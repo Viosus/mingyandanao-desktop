@@ -14,6 +14,7 @@
   话术库、归一词典——改、删、关掉、导入、新增直接生效；
 - `kb.review`  审核确认：上面五样里「待确认」的 → 已确认（确认了才发给模型 / 才生效）。
 没有这三项的人**只能提议**：新增一律存成待确认（由各 store 按 `can` 的结果降级），不能改、删、审核。
+（后来又加了两项：`files.share_out` 外发给外协（2026-11-02）、`price.edit` 维护价格（2026-12-03，见下面 `PRICE_EDIT`）。）
 
 判据（`has`）
 ------------
@@ -38,8 +39,13 @@ CAPS = (KB_EDIT, RULES_EDIT, KB_REVIEW)
 #: 外发给外协（2026-11-02 外协，账号服务 `server/outsource.py` 派生进 `c`）：把订单文件夹里的文件发给外协人员（`bll/store/file_shares`）。
 #: 外协人员自己恒没有；admin 恒有；单机全有
 SHARE_OUT = "files.share_out"
-CAPS = (KB_EDIT, RULES_EDIT, KB_REVIEW, SHARE_OUT)
-CAP_LABELS = {KB_EDIT: "维护知识库", RULES_EDIT: "维护 AI 规则", KB_REVIEW: "审核确认", SHARE_OUT: "外发给外协"}
+#: 维护价格（2026-12-03 用户：「工厂不能自己改不了各种价格」，拍板「管理员 + 授权的人」）：成本模型的价表格子（改、加、删、
+#: 导入调价单与种子）、成本模型系数、舍入口径、起算面积 / 起步价 / 让价上限、价目表删行（`bll/pricing/books.can_edit_prices`）。
+#: 账号服务那边存进 `account_caps`（`server/caps.py` 同名一项）；还要能看价（高级及以上）
+PRICE_EDIT = "price.edit"
+CAPS = (KB_EDIT, RULES_EDIT, KB_REVIEW, SHARE_OUT, PRICE_EDIT)
+CAP_LABELS = {KB_EDIT: "维护知识库", RULES_EDIT: "维护 AI 规则", KB_REVIEW: "审核确认", SHARE_OUT: "外发给外协",
+              PRICE_EDIT: "维护价格"}
 
 
 def _identity(ident=None):
@@ -73,6 +79,11 @@ def has(cap: str, ident=None) -> bool:
     got = ident.caps
     if not (bool(got) and cap in got):
         return False
+    if cap == PRICE_EDIT:
+        # 维护价格还得看得到价（2026-12-03）：普通账号看不到单价，勾了这一项也不算
+        from bll.auth.service import PRICE_LEVEL
+
+        return bool(ident.can(PRICE_LEVEL))
     # 看不到的那一样维护不了（2026-11-01 权限管理：知识库 / AI 规则「能不能看」是限制，`bll/auth/limits.py`）。
     # 审核确认管两样：两样都看不到才收掉
     from bll.auth import limits

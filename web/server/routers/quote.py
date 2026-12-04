@@ -13,6 +13,8 @@
 - **回程**：资源页出单发现没价转过来时（`return_to=orders_export`、`doc`），`quote/finish-return` 照电脑版 `finish_and_return`
   判、没存的先存一版，交回要跳的那一页（资源页 `focus=export`）。
 - 服务器上的路径一律不交给浏览器（换成原名，同核对页 `_plain`）。
+- **「新报价」**（2026-12-03，同电脑版 `quote_workbench.new_quote`）：`quote/new` 清掉框、规格、名称、客户与眼前这一份；
+  眼前这一份改过没存（`QuoteSession.needs_new_ask`）就先交回要问的那一句（`ask`），浏览器问完带 `confirm` 再交。
 """
 
 from __future__ import annotations
@@ -158,7 +160,7 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "sections": [{"key": k, "label": v} for k, v in qt.SECTIONS],
         "moved": list(qt.MOVED_TO_SETTINGS),
         "file_columns": list(qt.FILE_COLUMNS),
-        "names": dict(qt.NAMES, source_box=qt.SOURCE_BOX, spec=qt.SPEC),
+        "names": dict(qt.NAMES, source_box=qt.SOURCE_BOX, spec=qt.SPEC, new_quote=qt.NEW_QUOTE),
         "debounce_ms": NOTES_DEBOUNCE_MS,
         "can_see": books.can_see_price(),
         "denied": "" if books.can_see_price() else books.price_denied_text(),
@@ -451,6 +453,30 @@ def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)
         with open_conn() as conn:
             version, said = uq.session.save(conn)
         return _ok(uq, said, bad=version is None)
+
+
+class NewBody(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/quote/new")
+def new_quote(body: NewBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「新报价」：眼前这一份改过没存先回要问的那一句（问题 + 对象名，同电脑版 `_new_confirm`）；
+    不用问或带了 `confirm` 就清掉（在读的那一趟作废），交回空的状态与那一句结果。不碰库。"""
+    from bll.widgets import quote_text as qt
+
+    _gate()
+    uq = _mine(request, user)
+    with uq.lock:
+        s = uq.session
+        if s.needs_new_ask() and not body.confirm:
+            title = (s.doc.title if s.doc is not None else "") or qt.NO_QUOTE
+            return {"ask": qt.NEW_ASK.format(title=title), "title": qt.NEW_QUOTE}
+        uq.read_gen += 1                          # 在读的那一趟作废
+        s.clear()
+        uq.sources = []
+        uq.text = ""
+        return _ok(uq, qt.NEW_SAID)
 
 
 # ---------------------------------------------------------------- 开一份

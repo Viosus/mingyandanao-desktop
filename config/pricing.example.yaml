@@ -42,20 +42,22 @@ rounding:
 # **这里只放公式系数与档位边界（规则参数，铁律 4）。真正的价表数字（原片元/吨、各加工费）
 # 是价格数据，不在这——它们由 config/cost_model.yaml 导入到云库 price_rules 的「成本模型」
 # 价目表里（报价页「导入成本模型价表」），与其他价目表同一处存、同一处审。**
+#
+# **2026-12-03 起各厂的系数存在自己的公司库里**（设置「价目表」→「成本模型系数…」，`bll/pricing/company_params.py`）：
+# 公司库写了的压过这里。这份模板随程序发给每一家，所以下面各家自己定的数（破损率、取材率、镀膜系数、宽长上限、
+# 利润系数表）一律空着——原先写的是某一家价格表上的数，别的厂装上就照它算、一句话不说。空着的那几格算的时候
+# 说「成本模型系数里没填 X」、整行算不出，绝不拿别家的数顶上。
 cost_model:
   enabled: true                  # 关掉后价目表对不上就只报「算不出」，不走成本模型
-  density_t_per_m3: 2.5          # 玻璃密度 t/m³ → 吨/㎡ = 密度 × 厚度(mm) / 1000（样例 8mm=0.02）
-  breakage_rate: 0.97            # 破损率系数：÷0.97
-  yield_rate_default: 0.85       # 取材率缺省（料单没给时用）
-  yield_rate_min: 0.80           # 取材率低于 80% 按 80% 计（PDF 注 2）
-  yield_rate_max: 0.90           # 高于 90% 按 90% 计
-  coating_markup_divisor: 0.7    # 镀膜费报价 = 表价 ÷ 0.7（PDF 第 15/16 页注；运费另计，不在此）
-  max_width_mm: 3300             # 宽度超过 3300 价格另议 → 算不出（不猜）
-  max_length_mm: 13000           # 长度超过 13 米价格另议 → 算不出
-  # 利润系数（÷系数），按厚度档 × 长边档（PDF 第 4 页；5/6mm 按 xlsx 用 0.7）。没命中的档 = 另议。
-  profit:
-    - {thickness_min: 5,  thickness_max: 19, length_max_mm: 6000,  factor: 0.70}
-    - {thickness_min: 12, thickness_max: 12, length_min_mm: 6000,  length_max_mm: 10000, factor: 0.60}
-    - {thickness_min: 15, thickness_max: 19, length_min_mm: 6000,  length_max_mm: 10000, factor: 0.65}
-    - {thickness_min: 12, thickness_max: 12, length_min_mm: 10000, length_max_mm: 13000, factor: 0.55}
-    - {thickness_min: 15, thickness_max: 19, length_min_mm: 10000, length_max_mm: 13000, factor: 0.60}
+  density_t_per_m3: 2.5          # 玻璃密度 t/m³ → 吨/㎡ = 密度 × 厚度(mm) / 1000（样例 8mm=0.02）；物理量，各厂一样
+  breakage_rate:                 # 破损率系数：单片价 ÷ 它（如 0.97）
+  yield_rate_default:            # 取材率缺省（料单没给时用，如 0.85）
+  yield_rate_min:                # 取材率低于它按它计
+  yield_rate_max:                # 高于它按它计
+  coating_markup_divisor:        # 镀膜费报价 = 表价 ÷ 它（空着 = 照表价）
+  max_width_mm:                  # 短边超过它价格另议 → 算不出（空着 = 不设）
+  max_length_mm:                 # 长边超过它价格另议 → 算不出（空着 = 不设）
+  tier_round: up                 # 价表上没有的间隔条宽度 / 胶片厚度：up 往上靠一档（16A 按 18A）/ down 往下靠 / none 不靠、算不出
+  # 利润系数（÷系数），按厚度档 × 长边档，一行一档：{thickness_min, thickness_max, length_min_mm, length_max_mm, factor}。
+  # 没命中的档 = 另议、算不出。
+  profit: []

@@ -65,10 +65,11 @@ def new_from_order(conn: sqlite3.Connection, order_id: int, *, owner: str = "") 
     if row is None:
         raise ValueError("没有这个订单。")
     _ids, _dropped, lines = engine.material_lists_for_quote(conn, int(order_id))
-    params = engine.load_quote_params()
+    params = engine.load_quote_params(conn=conn)
     items = engine.items_from_lines(lines, prefer_given_area=params.rounding == "area_first")
     for it in items:
-        it.status = {k: "原件" for k in ("qty", "width", "height", "area")}
+        # 编号、备注里读出的孔夹、半径那几格的出处照留（2026-12-03；原先整个换掉，「门夹种类程序推、要人勾」丢了）
+        it.status = {**it.status, **{k: "原件" for k in ("qty", "width", "height", "area")}}
     no = str(row["order_no"] or "")
     title = (" ".join(p for p in (str(row["project_name"] or ""), no) if p)
              or str(row["customer"] or "").strip() or "订单（订单号未提供）")
@@ -123,7 +124,7 @@ def compute(conn: sqlite3.Connection, doc: QuoteDoc, *, extra_overrides: dict | 
             tables: Tables | None = None) -> Computed:
     """按这份报价单现在的输入与本单改动搭计算明细（不落库）。`extra_overrides`：「如果……」副本用，不进报价单。"""
     params = engine.load_quote_params(discount=doc.discount, whole_items=doc.whole_items,
-                                      raw_supplier=doc.raw_supplier)
+                                      raw_supplier=doc.raw_supplier, conn=conn)
     if tables is None:
         tables = engine.load_tables(conn, order_id=doc.order_id, price_book_id=doc.price_book_id,
                                     customer_id=_customer_id(conn, doc.customer))

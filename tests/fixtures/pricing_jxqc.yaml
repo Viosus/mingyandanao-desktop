@@ -1,0 +1,43 @@
+# 锦绣前程那一套成本模型系数（2026-12-03 从随包模板挪出来：模板只留通用结构，各家的数都空着）。
+# 测试按这一份算（conftest 会话级让 load_pricing_config 回这一份），写进锦绣前程公司库「成本模型系数」那一行的也是这一份。
+# 来源：2025 价格表第 4 页的利润系数表、第 15/16 页镀膜 ÷0.7、注 2 的取材率上下限。
+rounding:
+  policy: exact
+  area_decimals: 2
+  amount_decimals: 2
+  area_step_m2: 0
+cost_model:
+  enabled: true
+  density_t_per_m3: 2.5
+  breakage_rate: 0.97
+  yield_rate_default: 0.85
+  yield_rate_min: 0.8
+  yield_rate_max: 0.9
+  coating_markup_divisor: 0.7
+  max_width_mm: 3300
+  max_length_mm: 13000
+  profit:
+  - thickness_min: 5
+    thickness_max: 19
+    length_max_mm: 6000
+    factor: 0.7
+  - thickness_min: 12
+    thickness_max: 12
+    length_min_mm: 6000
+    length_max_mm: 10000
+    factor: 0.6
+  - thickness_min: 15
+    thickness_max: 19
+    length_min_mm: 6000
+    length_max_mm: 10000
+    factor: 0.65
+  - thickness_min: 12
+    thickness_max: 12
+    length_min_mm: 10000
+    length_max_mm: 13000
+    factor: 0.55
+  - thickness_min: 15
+    thickness_max: 19
+    length_min_mm: 10000
+    length_max_mm: 13000
+    factor: 0.6

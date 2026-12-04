@@ -186,7 +186,7 @@ def test_cost_model_import_needs_admin_but_standalone_still_passes(pricing_page,
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: Identity("李四", "pro", "cloud", server_id="jxqc"))
     pricing_page._prices._seed_cost_model()                      # noqa: SLF001
-    assert calls == [] and "管理员" in pricing_page._hint.text()  # noqa: SLF001
+    assert calls == [] and "维护价格" in pricing_page._hint.text()  # noqa: SLF001
 
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: Identity("本机", "admin", "standalone"))

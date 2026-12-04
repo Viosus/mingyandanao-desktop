@@ -456,7 +456,7 @@ def test_supplier_dropdown_appears_only_with_supplier_prices_and_switches_the_pr
               "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
               "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
                                                   "factor": 0.7}]}
-    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": params})
+    monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": params})
     conn = db_mod.connect(db)
     engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
         {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"}]})

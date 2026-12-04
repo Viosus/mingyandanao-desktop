@@ -29,7 +29,6 @@ import sys
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from bll.config import load_pricing_config
 from bll.numfmt import fmt_num
 from bll.pricing.cost_model import COST_BOOK_NAME, is_cost_cell, load_cost_cells
 from bll.quote_core import Ledger, QuoteItem, QuoteParams, Tables, build_ledger
@@ -140,14 +139,7 @@ class Quote:
         return f"共 {n} 行，合计面积 {_num(self.total_area_m2)} ㎡，合计金额 {_num(self.total_amount)} 元。"
 
 
-# ---------------------------------------------------------------- 配置
-
-def _cfg() -> dict:
-    try:
-        return load_pricing_config() or {}
-    except Exception:  # noqa: BLE001 - 配置坏了用缺省，不让报价整个瘫掉
-        return {}
-
+# ---------------------------------------------------------------- 配置（2026-12-03 起系数与舍入口径按公司读：`bll/pricing/company_params`）
 
 def _num(value) -> str:
     """给人看的数字：去掉无意义的尾零，**但一位有效数字都不许丢**（写法是 `bll/numfmt.fmt_num`，4 位）。
@@ -160,9 +152,16 @@ def _num(value) -> str:
     return fmt_num(value, 4) or "未提供"
 
 
-def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, raw_supplier: str = "") -> QuoteParams:
-    """报价口径：舍入取 pricing.yaml 的 `rounding`，起算面积 / 起步价 / 让价上限取本厂资料 `quote`。"""
-    r = _cfg().get("rounding") or {}
+def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, raw_supplier: str = "",
+                      conn=None) -> QuoteParams:
+    """报价口径：舍入（`rounding`）与起算面积 / 起步价 / 让价上限（`quote`）。
+
+    给了 `conn` 就照公司库里存的那一份（`company_params.effective`：公司库写了的压过这台电脑的 pricing.yaml 与本厂资料，
+    2026-12-03 工厂自己在设置里改）；没给照这台电脑上的（老调用方、拿不到连接的地方）。"""
+    from bll.pricing import company_params
+
+    eff = company_params.effective(conn) if conn is not None else company_params.machine()
+    r = eff.get("rounding") or {}
     r = r if isinstance(r, dict) else {}
     policy = str(r.get("policy") or "exact").strip()
 
@@ -171,12 +170,7 @@ def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, r
             return int(value)
         except (TypeError, ValueError):
             return default
-    try:
-        from bll.company import quote_settings
-        qs = quote_settings()
-    except Exception as exc:  # noqa: BLE001 - 本厂资料读不出就当没配，报价照算
-        print(f"[pricing] 本厂资料的报价口径读不出来：{exc!r}", file=sys.stderr, flush=True)
-        qs = {}
+    qs = eff.get("quote") or {}
 
     def _pos(key):
         value = D(qs.get(key))
@@ -260,8 +254,11 @@ def _rules(conn: sqlite3.Connection, book_id: int) -> list[dict]:
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM price_rules WHERE price_book_id = ? AND enabled = 1"
         " ORDER BY seq, id", (book_id,))]
-    # 成本模型的价表格子（condition_json 带 charge）只由成本模型消费，不进逐行加价（2026-09-08）
-    return [r for r in rows if not is_cost_cell(r)]
+    # 成本模型的价表格子（condition_json 带 charge）只由成本模型消费，不进逐行加价（2026-09-08）；
+    # 「成本模型系数」那一行（2026-12-03，`company_params`）也不是加价规则
+    from bll.pricing.company_params import is_params_row
+
+    return [r for r in rows if not is_cost_cell(r) and not is_params_row(r)]
 
 
 def load_tables(conn: sqlite3.Connection, *, order_id: int | None = None, price_book_id: int | None = None,
@@ -269,8 +266,10 @@ def load_tables(conn: sqlite3.Connection, *, order_id: int | None = None, price_
     """报价用到的公司数据。价目表给了编号就用它，没给就按客户 / 订单挑。"""
     book = (load_price_book(conn, price_book_id) if price_book_id
             else pick_price_book(conn, order_id=order_id, customer_id=customer_id))
-    cfg = _cfg()
-    cost_params = cfg.get("cost_model") if isinstance(cfg.get("cost_model"), dict) else None
+    # 成本模型系数按公司（2026-12-03，`company_params`）：公司库写了的压过这台电脑的 pricing.yaml
+    from bll.pricing import company_params
+
+    cost_params = company_params.effective(conn).get("cost_model") or None
     cost_cells = None
     if cost_params and cost_params.get("enabled", True):
         cost_cells = load_cost_cells(conn) or None
@@ -347,10 +346,11 @@ def items_from_lines(lines: list[dict], *, prefer_given_area: bool = False) -> l
             source=QSource("material_line", f"material_lines#{r.get('id')}",
                            f"料单第 {seq} 行" if seq else f"料单明细 {r.get('id')}"),
             material_line_id=r.get("id"))
-        # 备注里写的加工（孔径、门夹种类、倒圆角、副框、覆膜…，2026-12-02）同报价页那一份认法
-        from bll.quote.inputs import fill_processes
+        # 备注里写的加工（孔径、门夹种类、倒圆角、副框、覆膜…，2026-12-02）同报价页那一份认法；
+        # 编号那一列也看（2026-12-03：锦绣前程员工把「2孔3夹」「R10767.44」写在编号下面一行）
+        from bll.quote.inputs import fill_processes, process_text
 
-        out.append(fill_processes(item, f"{item.remark} {item.config}"))
+        out.append(fill_processes(item, process_text(item)))
     return out
 
 
@@ -360,7 +360,7 @@ def ledger_for_order(conn: sqlite3.Connection, order_id: int, *, price_book_id: 
                      material_list_id: int | None = None, overrides: dict | None = None,
                      params: QuoteParams | None = None) -> tuple[Ledger, dict, dict]:
     """给一个订单搭计算明细（纯计算不落库）。返回 (Ledger, 成本模型逐句, 取了什么 meta)。"""
-    params = params or load_quote_params()
+    params = params or load_quote_params(conn=conn)
     if material_list_id is not None:
         ids, dropped = [int(material_list_id)], 0
         lines = [dict(r) for r in conn.execute(_LINE_SQL.format(marks="?"), (int(material_list_id),))]
@@ -560,22 +560,23 @@ def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> s
 
     2026-10-14：报价页「删除选中」原先自己写一句 DELETE；明言AI 也要能删（用户拍板「删除也放开到所有」），
     收成这一处两边共用。`table` 只认上面两张，别的一律拒（不抛，回一句话）。
-    **只给管理员删**（同日用户「只给管理员删」：价目表里有成本模型那几格内部成本价，删了全厂自动算价都跟着变）：
-    判据是 `bll.auth.service.can_admin`（单机模式放行），判不出一律不删。看价闸门照旧是调用方的事。
+    **只给有「维护价格」的人删**（同日用户「只给管理员删」：价目表里有成本模型那几格内部成本价，删了全厂自动算价都跟着变；
+    2026-12-03 用户「工厂不能自己改不了各种价格」，放宽到管理员 + 授权的人）：
+    判据是 `bll.pricing.books.can_edit_prices`（单机模式放行），判不出一律不删。看价闸门照旧是调用方的事。
     每删一条记一笔更改记录（`delete_price_row`，只记配置 / 名称，不记单价——更改记录谁都看得到）。
     库那边出错先回滚再原样抛，调用方说原因。"""
     name = _DELETABLE.get(str(table or ""))
     if name is None:
         return f"不能删「{table}」里的东西：只能删价目行（price_items）或加价规则（price_rules）。"
     try:
-        from bll.auth.service import can_admin
+        from bll.pricing.books import can_edit_prices
 
-        allowed = can_admin()
+        allowed = can_edit_prices()
     except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限
-        print(f"[pricing] 判管理员权限失败，按没有权限处理: {exc!r}", file=sys.stderr, flush=True)
+        print(f"[pricing] 判维护价格权限失败，按没有权限处理: {exc!r}", file=sys.stderr, flush=True)
         allowed = False
     if not allowed:
-        return f"只有管理员能删{name}，一条都没有删。"
+        return f"没有「维护价格」权限，{name}一条都没有删。"
     want: list[int] = []
     for i in ids or []:
         try:

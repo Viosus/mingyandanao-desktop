@@ -120,12 +120,12 @@ def _price_allowed() -> str:
 
 
 def _admin_ok() -> bool:
-    """成本模型那本价表（内部成本价）只给管理员看（2026-10-21 堵外泄）。判据是 `bll.auth.service.can_admin`，
-    判不出一律当不是。"""
+    """成本模型那本价表（内部成本价）只给有「维护价格」的人看（2026-10-21 堵外泄；2026-12-03 从「只给管理员」放宽到
+    「管理员 + 授权的人」）。判据是 `bll.pricing.books.can_edit_prices`，判不出一律当没有。"""
     try:
-        from bll.auth.service import can_admin
+        from bll.pricing.books import can_edit_prices
 
-        return bool(can_admin())
+        return bool(can_edit_prices())  # 管理员 + 有「维护价格」的人
     except Exception as exc:  # noqa: BLE001 - 判不出按不是管理员
         _log(f"判管理员权限失败：{exc!r}")
         return False
@@ -735,6 +735,61 @@ def quote_preview(conn, args: dict) -> str:
     kb = _quote_knowledge(conn, order, quote)
     if kb:
         out["本厂报价知识"] = kb
+    return _dump(out)
+
+
+def quote_from_text(conn, args: dict) -> str:
+    """照一段规格试算报价，不存、不建单（只读，2026-12-03 用户：明言AI 原先只能算库里的单，散单规格算不了）。
+
+    args：text（规格，一行一种：配置 尺寸 片数，孔、门夹、弯钢半径照写；同报价页「规格」那一格的读法
+    `bll/quote/inputs.items_from_sources`）、customer（可空：按这家客户挑价目表、看上次报价）。算法同报价页（`quote/service.compute`）。"""
+    deny = _price_allowed()
+    if deny:
+        return deny
+    text = str(args.get("text") or "").strip()
+    if not text:
+        return "没给规格，没有算。"
+    from bll.quote import inputs, service
+
+    try:
+        items, problems = inputs.items_from_sources([], text)
+    except Exception as exc:  # noqa: BLE001 - 读不出说人话
+        _log(f"读规格失败：{exc!r}")
+        return "规格没读出来，没有算。"
+    if not items:
+        why = "；".join(problems[:3]) if problems else ""
+        return f"规格里没读出一条玻璃{('：' + why) if why else ''}。"
+    customer = str(args.get("customer") or "").strip()
+    doc = service.new_from_items(items, source="text", customer=customer)
+    computed = service.compute(conn, doc)
+    ledger = computed.ledger
+    rows = []
+    for item, key in list(zip(doc.items, ledger.items))[:_MAX_ROWS]:
+        node = ledger.nodes.get(key)
+        unit = ledger.nodes.get(f"{key}:unit_price")
+        area = ledger.nodes.get(f"{key}:area")
+        row = {"配置": _s(item.config), "宽mm": _n(item.width_mm), "高mm": _n(item.height_mm), "数量": _n(item.qty)}
+        for word, attr in (("孔", "holes"), ("门夹", "clamps"), ("弯钢半径mm", "bend_radius")):
+            if getattr(item, attr, None):
+                row[word] = _n(getattr(item, attr))
+        if node is None or node.value is None:
+            row["算不出"] = _s((node.missing if node is not None else "") or (unit.missing if unit is not None else ""))
+        else:
+            row.update({"计费面积㎡": _n(area.display() if area is not None else None),
+                        "单价元每㎡": _n(unit.display() if unit is not None else None, 2),
+                        "小计元": _n(node.display(), 2)})
+            if unit is not None and unit.note:
+                row["说明"] = unit.note
+        rows.append(row)
+    out: dict = {"条数": len(doc.items), "明细": rows,
+                 "合计元": _n(ledger.total, 2) if ledger.total is not None else "不给出：有算不出的条目",
+                 "存没存": "没有存，只是照规格算了一遍"}
+    if len(doc.items) > _MAX_ROWS:
+        out["没列出的"] = f"还有 {len(doc.items) - _MAX_ROWS} 条没列出来（合计照全部条算）"
+    if problems:
+        out["读规格时"] = problems[:5]
+    if customer:
+        out["客户"] = customer
     return _dump(out)
 
 

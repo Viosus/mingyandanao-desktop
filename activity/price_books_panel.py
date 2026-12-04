@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 
 from bll import errtext
 from bll.pricing import books
-from bll.pricing.books import can_admin, can_see_price, price_denied_text  # noqa: F401 - 报价页按这几个名字取
+from bll.pricing.books import can_admin, can_edit_prices, can_see_price, price_denied_text  # noqa: F401 - 报价页按这几个名字取
 from bll.widgets.theme import T
 from ui.styles.loader import mark_panel, mark_table, set_btn_role
 from ui.widgets.note_line import NoteLine
@@ -106,6 +106,18 @@ class PriceBooksPanel(QFrame):
         set_btn_role(new_book, "ghost")
         new_book.clicked.connect(self._new_book)
         seed.addWidget(new_book, 1, 1)
+        # 2026-12-03 工厂自己改价：系数、舍入口径、起算面积 / 起步价 / 让价上限按公司存进公司库；成本模型价表能加新的一格
+        # （有「维护价格」的人才摆，`books.can_edit_prices`）
+        self._params_btn = QPushButton("成本模型系数…")
+        self._params_btn.setObjectName("costParamsBtn")
+        set_btn_role(self._params_btn, "ghost")
+        self._params_btn.clicked.connect(self.open_cost_params)
+        seed.addWidget(self._params_btn, 2, 0)
+        self._add_cell_btn = QPushButton("加一格…")
+        self._add_cell_btn.setObjectName("costAddCellBtn")
+        set_btn_role(self._add_cell_btn, "ghost")
+        self._add_cell_btn.clicked.connect(self.add_cost_cell)
+        seed.addWidget(self._add_cell_btn, 2, 1)
         col.addLayout(seed)
 
         self._tabs = SegmentedTabs(list(TABS))
@@ -130,9 +142,11 @@ class PriceBooksPanel(QFrame):
 
     def refresh(self) -> None:
         """重读一遍（一条库连接）。看不到价时清空并说那一句。"""
-        admin = can_admin()
+        admin = can_edit_prices()
         self._remove_item_btn.setEnabled(admin)
         self._remove_rule_btn.setEnabled(admin)
+        self._params_btn.setVisible(admin)
+        self._add_cell_btn.setVisible(admin)
         if not can_see_price():
             self._book_box.clear()
             self._items_table.setRowCount(0)
@@ -163,7 +177,7 @@ class PriceBooksPanel(QFrame):
 
     def _reload_books(self, conn) -> None:
         # 成本模型那本是内部成本价（元/吨、各加工费），只给管理员看（2026-10-21 堵外泄；判据在 books.list_books）
-        rows = books.list_books(conn, admin=can_admin())
+        rows = books.list_books(conn, admin=can_edit_prices())
         current = self._book_id
         self._loading_books = True
         try:
@@ -254,10 +268,103 @@ class PriceBooksPanel(QFrame):
         那份价表是内部成本价，一导就是整表刷新。单机模式仍然放行。"""
         from bll.pricing.engine import seed_cost_model_book
 
-        if not can_admin():
+        if not can_edit_prices():
             self.said.emit(books.COST_ADMIN_ONLY)
             return
         self._seed(seed_cost_model_book, None)
+
+    # ================================================================ 成本模型系数、加一格（2026-12-03）
+
+    def open_cost_params(self) -> None:
+        """「成本模型系数…」：摆现在报价用的那一份，「存」写进公司库（`company_params.save` 判权限、核、记历史）。"""
+        from bll.pricing import company_params
+
+        if not can_edit_prices():
+            self.said.emit(books.NO_PRICE_EDIT)
+            return
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            values = company_params.form_values(conn)
+            history = company_params.history_lines(conn)
+        finally:
+            conn.close()
+        from ui.widgets.cost_params_dialog import CostParamsDialog
+
+        dlg = CostParamsDialog(values, history, self.save_cost_params, self._host.dialog_parent())
+        self._last_params_dialog = dlg
+        if not getattr(self._host, "_exec_dialogs", True):
+            return
+        dlg.exec()
+
+    def save_cost_params(self, params: dict) -> tuple[bool, str]:
+        from bll.pricing import company_params
+
+        conn = self._connect()
+        if conn is None:
+            return False, company_params.NO_DB
+        try:
+            ok, said = company_params.save(conn, params)
+            if ok:
+                self._reload_books(conn)
+                self._reload_rules(conn)
+        finally:
+            conn.close()
+        self.said.emit(said)
+        return ok, said
+
+    def add_cost_cell(self) -> None:
+        """「加一格…」：成本模型那张表上选中了一格就照它先填好。"""
+        from bll.pricing import price_updates as pu
+
+        if not can_edit_prices():
+            self.said.emit(books.NO_PRICE_EDIT)
+            return
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            book = pu.cost_book_id(conn)
+            cells = pu.book_cells(conn, book) if book is not None else []
+        finally:
+            conn.close()
+        template = None
+        if self._cost_mode:
+            r = self._rules_table.currentRow()
+            if 0 <= r < len(self._rule_rows):
+                rid = int(self._rule_rows[r]["id"])
+                template = next((c for c in cells if int(c["rule_id"]) == rid), None)
+        from ui.widgets.cost_cell_dialog import CostCellDialog
+
+        dlg = CostCellDialog(cells, template, self.save_cost_cell, self._host.dialog_parent())
+        self._last_cell_dialog = dlg
+        if not getattr(self._host, "_exec_dialogs", True):
+            return
+        dlg.exec()
+
+    def save_cost_cell(self, charge: str, values: dict, amount) -> tuple[int | None, str]:
+        from bll.pricing import price_updates as pu
+
+        conn = self._connect()
+        if conn is None:
+            return None, "打不开数据库。"
+        try:
+            rule_id, said = pu.add_cell(conn, charge, values, amount)
+            if rule_id is not None:
+                self._book_id = pu.cost_book_id(conn)
+                self._reload_books(conn)
+                self._reload_items(conn)
+                self._reload_rules(conn)
+                self.show_tab("rules")
+                for i, row in enumerate(self._rule_rows):
+                    if int(row["id"]) == int(rule_id):
+                        self._rules_table.setCurrentCell(i, books.COST_AMOUNT_COL)
+                        break
+        finally:
+            conn.close()
+        self.said.emit(said)
+        return rule_id, said
 
     def _new_book(self) -> None:
         conn = self._connect()
@@ -469,7 +576,7 @@ class PriceBooksPanel(QFrame):
 
     def _reload_rules(self, conn) -> None:
         # 成本模型价表格子只给管理员看（判据在 books.list_rules）；那本选中时一格一行、金额能改（2026-12-02）
-        admin = can_admin()
+        admin = can_edit_prices()
         self._cost_mode = bool(admin and books.is_cost_book(conn, self._book_id))
         self._filling_rules = True
         try:
@@ -557,7 +664,7 @@ class PriceBooksPanel(QFrame):
 
     def import_notice(self) -> None:
         """「导入调价单…」：弹窗读、人勾、点「改价」才写。"""
-        if not can_admin():
+        if not can_edit_prices():
             self.said.emit(books.COST_ADMIN_ONLY)
             return
         from ui.widgets.price_notice_dialog import PriceNoticeDialog

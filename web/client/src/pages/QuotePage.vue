@@ -523,6 +523,32 @@ async function wholeItem() {
   await post('quote/whole', { name: String(got.name || '').trim(), amount: String(got.amount || '').trim() })
 }
 
+/** 「新报价」（2026-12-03，同电脑版 quote_workbench.new_quote）：清掉框、规格、名称、客户与眼前这一份；
+ *  眼前这一份改过没存，服务端先交回要问的那一句（问题 + 对象名），点了「新报价」才清 */
+async function newQuote() {
+  try {
+    let r = await api<QuoteReply & { ask?: string; title?: string }>('quote/new', { method: 'POST', body: {} })
+    if (r.ask) {
+      const yes = await askConfirm({ title: r.title || names.value.new_quote || '', body: r.ask,
+        ok: names.value.new_quote || '', danger: true })
+      if (!yes) return
+      r = await api<QuoteReply & { ask?: string; title?: string }>('quote/new', { method: 'POST', body: { confirm: true } })
+    }
+    if (r.ask) return
+    // 停笔还没交的规格、在读的那一趟都作废（服务端也把那一趟作废了）
+    window.clearTimeout(specTimer)
+    specTimer = 0
+    readJob?.close()
+    finishRead()
+    const gone = sources.value
+    editKey.value = ''
+    reply(r, true)
+    void dropStagedOf(gone)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
 async function save() {
   const r = await post('quote/save', { title: title.value, customer: customer.value })
   if (r && !r.bad && section.value === 'files') await loadFiles()
@@ -861,6 +887,7 @@ onBeforeUnmount(() => {
           <div class="acts">
             <a-button @click="discount">{{ names.discount }}</a-button>
             <a-button @click="wholeItem">{{ names.whole }}</a-button>
+            <a-button class="new-quote" @click="newQuote">{{ names.new_quote }}</a-button>
           </div>
           <a-button v-if="can('pricing.save')" type="primary" @click="save">{{ names.save }}</a-button>
         </section>
@@ -1236,6 +1263,10 @@ onBeforeUnmount(() => {
 .acts {
   display: flex;
   gap: 8px;
+}
+
+.acts .new-quote {
+  margin-left: auto;
 }
 
 .bar {

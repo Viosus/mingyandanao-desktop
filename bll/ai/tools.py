@@ -1242,6 +1242,24 @@ class ToolSpec:
     asks: Callable | bool = True
 
 
+def cap_allowed(cap: str) -> bool:
+    """工具上的 `requires_cap` 这个人有没有。「维护价格」走 `bll.pricing.books.can_edit_prices`（2026-12-03，管理员 + 授权的人，
+    同设置页那道门）；别的照 `bll/auth/caps.has`。判不出一律当没有。"""
+    try:
+        from bll.auth import caps
+
+        if cap == caps.PRICE_EDIT:
+            from bll.pricing.books import can_edit_prices
+
+            return bool(can_edit_prices())
+        return bool(caps.has(cap))
+    except Exception as exc:  # noqa: BLE001
+        import sys
+
+        print(f"[tools] 判权限失败: {exc!r}", file=sys.stderr, flush=True)
+        return False
+
+
 def admin_allowed() -> bool:
     """这个人是不是管理员（判不出一律当不是，fail closed）。"""
     try:
@@ -2048,6 +2066,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
                  "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"}}),
              _biz_tools.quote_preview, True),
+    ToolSpec("quote_from_text",
+             "照一段规格试算报价（还没建单的散单），不存、不建单。text 一行一种：配置 尺寸 片数，孔、孔径、门夹、弯钢半径照写"
+             "（同报价页「规格」那一格的读法）；customer 可空（按这家客户挑价目表）。算法同报价页，算不出的写原因。"
+             "要看价权限。只读",
+             _p({"text": {"type": "string", "description": "规格原文，一行一种"},
+                 "customer": {"type": "string", "description": "客户名（可空）"}}, ["text"]),
+             _biz_tools.quote_from_text, True),
     ToolSpec("quote_save",
              "算一单的报价并存成新的一版（与报价页「报价」同一条路）。要看价权限。写操作，需用户确认",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP, "book_id": {"type": "integer"}}),
@@ -2058,30 +2083,30 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _biz_tools.price_books, True),
     ToolSpec("price_rows_delete",
              "删价目表里的几行：table 填 price_items（价目行）或 price_rules（加价规则），ids 从 price_books 里拿。"
-             "只有管理员能删。删了找不回来。写操作，需用户确认",
+             "要有「维护价格」权限（管理员恒有）。删了找不回来。写操作，需用户确认",
              _p({"table": {"type": "string", "description": "price_items / price_rules"},
                  "ids": {"type": "array", "items": {"type": "integer"}}}, ["table", "ids"]),
              _biz_tools.price_rows_delete, False, preview=_biz_tools.preview_price_rows_delete,
-             requires_admin=True),
+             requires_cap="price.edit"),
     ToolSpec("cost_cells",
              "看成本模型价表（原片到岸价、胶片、中空、加工费……内部成本价）的格子：rule_id、哪一格、金额、厂家、生效日期、"
              "现在作数没有、最近一笔改动。charge 只看一类（raw_glass 原片价、raw_float 原片长度上浮、pvb、sgp、insulate…），"
-             "keyword 按名字筛，supplier 只看一家。只有管理员能看。只读",
+             "keyword 按名字筛，supplier 只看一家。要有「维护价格」权限（管理员恒有）。只读",
              _p({"charge": {"type": "string"}, "keyword": {"type": "string"}, "supplier": {"type": "string"}}),
-             _biz_tools.cost_cells, True, requires_admin=True),
+             _biz_tools.cost_cells, True, requires_cap="price.edit"),
     ToolSpec("cost_price_update",
              "按调价通知改成本模型价表，一次交一批。changes 每一条：要么 rule_id（cost_cells 里拿）指一格，要么原片的 "
              "glass（白玻 / 超白）+ thickness_mm + supplier（厂家，通知上写的；不写 = 不分厂家的那一格）；"
              "amount 写新价，或 delta 写涨跌（上调 50 = 50，下调 30 = -30）；通知写了从哪天起执行就写 valid_from（YYYY-MM-DD），"
              "那天在今天之后的到那天才生效；text 抄通知上那一句。note 写来由。数只照通知上写的，不许自己算或补。"
-             "只有管理员能改。写操作，需用户确认",
+             "要有「维护价格」权限（管理员恒有）。写操作，需用户确认",
              _p({"changes": {"type": "array", "items": {"type": "object", "properties": {
                      "rule_id": {"type": "integer"}, "glass": {"type": "string"}, "thickness_mm": {"type": "number"},
                      "supplier": {"type": "string"}, "amount": {"type": "number"}, "delta": {"type": "number"},
                      "valid_from": {"type": "string"}, "text": {"type": "string"}}}},
                  "note": {"type": "string"}}, ["changes"]),
              _biz_tools.cost_price_update, False, preview=_biz_tools.preview_cost_price_update,
-             requires_admin=True),
+             requires_cap="price.edit"),
     ToolSpec("normalize_list",
              "查知识库里的归一词典（同一个东西的几种写法 → 标准写法）：id、类型、别写法、标准写法、状态。只读",
              _p({"keyword": {"type": "string"},
@@ -2384,8 +2409,8 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
     "pricing": ("报价与价目表",
                 "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）；"
-                "看成本模型价表、按调价通知改原片与辅材价（只有管理员）",
-                ("quote_preview", "quote_save", "price_books", "price_rows_delete", "cost_cells",
+                "照一段规格试算（散单）；看成本模型价表、按调价通知改原片与辅材价（要「维护价格」）",
+                ("quote_preview", "quote_from_text", "quote_save", "price_books", "price_rows_delete", "cost_cells",
                  "cost_price_update")),
     "customers": ("客户与会话记录",
                   "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
@@ -2579,7 +2604,7 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
             continue
         if t.requires_mode and t.requires_mode != session_mode:
             continue
-        if t.requires_cap and not caps.has(t.requires_cap):
+        if t.requires_cap and not cap_allowed(t.requires_cap):
             continue
         if t.requires_admin and not admin_allowed():
             continue

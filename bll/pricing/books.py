@@ -45,7 +45,7 @@ UNIT_ZH = {"per_ton": "元/吨", "per_m2": "元/㎡", "per_layer_m2": "元/㎡/�
 
 NO_BOOK = "还没有价目表。"
 NO_ROW = "没有选中要删的行。"
-COST_ADMIN_ONLY = "导入成本模型价表需要管理员权限。"
+COST_ADMIN_ONLY = "没有「维护价格」权限，成本模型价表导不进来。"
 PICK_NO_ID = "挑中的这一单没有带出编号。"
 EVERY_ROW = "每一行都加"
 
@@ -79,6 +79,32 @@ def can_admin() -> bool:
         return False
 
 
+def can_edit_prices() -> bool:
+    """改价钱（成本模型的格子与系数、舍入口径、起算面积 / 起步价 / 让价上限、删价目行）：有「维护价格」的人（2026-12-03 用户拍板
+    「管理员 + 授权的人」；管理员恒有，单机模式恒有）。判据只在 `bll.auth.caps.has(PRICE_EDIT)`；导入链坏了不放行。
+    看得到成本模型那本（内部成本价）的也是这些人。
+
+    管理员与单机模式走 `service.can_admin`（同原先那道门）；别的人看令牌里勾没勾「维护价格」（`caps.has`，还要能看价）。
+    界面置灰、bll 闸门、明言AI 工具的可见与拦截都调这里，别直接读 `caps.has(PRICE_EDIT)`。"""
+    try:
+        from bll.auth import caps
+        from bll.auth.service import can_admin as _admin
+
+        if _admin():
+            return True
+        ident = caps._identity(None)  # noqa: SLF001 - 同一份「当前身份」
+        if ident is None or not ident.authenticated or ident.via == "standalone":
+            return False
+        return caps.has(caps.PRICE_EDIT, ident)
+    except ImportError as exc:
+        _log(f"账号模块导入失败，按无权限处理: {exc!r}")
+        return False
+
+
+#: 没有「维护价格」时说的那一句（铁律 12：只说原因）
+NO_PRICE_EDIT = "没有「维护价格」权限，价钱改不了。"
+
+
 def price_denied_text() -> str:
     """看不到价的原因分「没登录」和「等级不够」（铁律 12：只说原因，不接下一步）。"""
     try:
@@ -105,17 +131,24 @@ def cell(value) -> str:
 
 
 def list_books(conn, *, admin: bool) -> list[dict]:
-    """启用着的价目表（下拉那几本）：{id, name, customer, label}。成本模型那本是内部成本价，只给管理员。"""
+    """启用着的价目表（下拉那几本）：{id, name, customer, label}。成本模型那本是内部成本价，`admin` = 看得到它
+    （调用方传 `can_edit_prices()`：管理员 + 有「维护价格」的人，2026-12-03）。"""
     from bll.pricing.cost_model import COST_BOOK_NAME
 
     rows = [dict(r) for r in conn.execute(
-        "SELECT b.id, b.name, COALESCE(c.name,'') AS customer FROM price_books b"
+        "SELECT b.id, b.name, b.customer_id, COALESCE(c.name,'') AS customer FROM price_books b"
         " LEFT JOIN customers c ON c.id = b.customer_id"
         " WHERE b.enabled = 1 ORDER BY b.id")]
     if not admin:
         rows = [r for r in rows if r["name"] != COST_BOOK_NAME]
     for r in rows:
-        r["label"] = r["name"] + (f"（{r['customer']}）" if r["customer"] else "（通用）")
+        # 挂着客户、而客户档案里已经找不到那一家的不写「通用」（2026-12-03：照「通用」读会以为全厂都用这张表）
+        if r["customer"]:
+            r["label"] = r["name"] + f"（{r['customer']}）"
+        elif r.get("customer_id") is not None:
+            r["label"] = r["name"] + "（客户档案里没有了）"
+        else:
+            r["label"] = r["name"] + "（通用）"
     return rows
 
 
@@ -138,6 +171,9 @@ def list_rules(conn, book_id, *, admin: bool) -> list[dict]:
     rows = [dict(r) for r in conn.execute(
         "SELECT id, name, kind, amount, condition_json FROM price_rules"
         " WHERE price_book_id = ? ORDER BY seq, id", (int(book_id),))]
+    from bll.pricing.company_params import is_params_row
+
+    rows = [r for r in rows if not is_params_row(r)]        # 「成本模型系数」那一行在它自己那扇窗里改，不摆成一条规则
     if not admin:
         from bll.pricing.cost_model import is_cost_cell
 
@@ -199,22 +235,23 @@ def rule_problem(name="", kind="", amount=0) -> str:
     return ""
 
 
-#: 往成本模型那本里加东西时说的那一句（2026-11-04 安全评估：下拉里只给管理员摆，按编号却谁都加得进去）
-COST_EDIT_ADMIN_ONLY = "成本模型价表只有管理员能改。"
+#: 往成本模型那本里加东西时说的那一句（2026-11-04 安全评估：下拉里只给管理员摆，按编号却谁都加得进去；
+#: 2026-12-03 起管理员 + 有「维护价格」的人）
+COST_EDIT_ADMIN_ONLY = "没有「维护价格」权限，成本模型价表改不了。"
 
 
 def _cost_book_locked(conn, book_id) -> bool:
-    """这一本是成本模型价表（内部成本价）而这个人不是管理员。"""
+    """这一本是成本模型价表（内部成本价）而这个人没有「维护价格」。"""
     try:
         from bll.pricing.cost_model import COST_BOOK_NAME
 
         row = conn.execute("SELECT name FROM price_books WHERE id = ?", (int(book_id),)).fetchone()
     except Exception:  # noqa: BLE001 - 判不出来就当是，宁可多拦（内部成本价）
-        return not can_admin()
+        return not can_edit_prices()
     if row is None:
         return False
     name = row["name"] if hasattr(row, "keys") else row[0]
-    return str(name or "") == COST_BOOK_NAME and not can_admin()
+    return str(name or "") == COST_BOOK_NAME and not can_edit_prices()
 
 
 def add_item(conn, book_id, *, product_config: str = "", config_pattern: str = "", thickness_mm=0,

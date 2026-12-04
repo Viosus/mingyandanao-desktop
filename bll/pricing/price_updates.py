@@ -39,7 +39,7 @@ SOURCE_EDIT = "edit"
 SOURCE_IMPORT = "import"
 SOURCE_AI = "ai"
 #: 结果那几句（铁律 12：只说结果与原因）
-NOT_ADMIN = "成本模型价表只有管理员能改。"
+NOT_ADMIN = "没有「维护价格」权限，成本模型价表改不了。"
 NO_BOOK = "成本模型价表还没导入。"
 #: 原片厂家的常见叫法（调价单里认厂家用；价表里已有的厂家也认）
 KNOWN_SUPPLIERS = ("河北南玻", "咸宁南玻", "吴江南玻", "成都南玻", "南玻", "天津信义", "信义", "山东金晶", "滕州金晶", "金晶",
@@ -113,7 +113,14 @@ def label_of(cell: dict) -> str:
         sup = f"（{cell['supplier']}）" if cell.get("supplier") else ""
         when = f" {date_of(cell)}起" if date_of(cell) else ""
         return f"{thick}{cell.get('glass') or ''}原片{sup}{when}"
-    return _cost_cell_name(cell)
+    # 开头那个类别码换成中文名（2026-12-03：表上原先摆的是「insulate 12A L≤6米」）
+    from bll.pricing.cost_schema import CHARGES, charge_zh
+
+    name = _cost_cell_name(cell)
+    code = str(cell.get("charge") or "")
+    if code in CHARGES and name.startswith(code):
+        name = charge_zh(code) + name[len(code):]
+    return name
 
 
 # ---------------------------------------------------------------- 直接改一格
@@ -157,10 +164,10 @@ def _amount_problem(cell: dict, amount) -> str:
 
 
 def edit_amount(conn, rule_id: int, amount, *, note: str = "") -> tuple[bool, str]:
-    """设置页双击改一格：就地改金额、历史记一笔。只给管理员。回 (成没成, 一句)。"""
-    from bll.pricing.books import can_admin
+    """设置页双击改一格：就地改金额、历史记一笔。只给有「维护价格」的人（管理员恒有）。回 (成没成, 一句)。"""
+    from bll.pricing.books import can_edit_prices
 
-    if not can_admin():
+    if not can_edit_prices():
         return False, NOT_ADMIN
     book = cost_book_id(conn)
     if book is None:
@@ -187,6 +194,76 @@ def edit_amount(conn, rule_id: int, amount, *, note: str = "") -> tuple[bool, st
     return True, f"已把「{label_of(dict(cond, amount=new))}」从 {_fmt(old)} 改成 {_fmt(new)}。"
 
 
+# ---------------------------------------------------------------- 加一格（2026-12-03）
+
+def cell_problem(charge: str, values: dict, amount) -> tuple[dict, str]:
+    """加一格之前核（不连库）：回 (整理好的条件, 一句原因)。原因空串 = 可以加。
+
+    只收这一类认的那几格（`cost_schema.keys_of`）；是数的那几格要是数；空着的不写（= 不按它分档）。"""
+    from bll.pricing import cost_schema
+
+    if charge not in cost_schema.CHARGES:
+        return {}, "没有这一类价表格子。"
+    cond: dict = {"charge": charge}
+    for key in cost_schema.keys_of(charge):
+        raw = (values or {}).get(key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        if key in cost_schema.NUMERIC:
+            v = _num(str(raw).replace(",", "").replace("，", "").strip())
+            if v is None or v != v:
+                return {}, f"「{cost_schema.KEY_ZH.get(key, key)}」要是数。"
+            if v < 0:
+                return {}, f"「{cost_schema.KEY_ZH.get(key, key)}」不能是负数。"
+            cond[key] = int(v) if v == int(v) else v
+        else:
+            cond[key] = str(raw).strip()
+    for lo, hi in (("length_min_m", "length_max_m"), ("length_min_mm", "length_max_mm"),
+                   ("width_min_m", "width_max_m"), ("thickness_min", "thickness_max"),
+                   ("dia_min_mm", "dia_max_mm"), ("r_min_mm", "r_max_mm")):
+        if lo in cond and hi in cond and cond[lo] >= cond[hi]:
+            return {}, f"「{cost_schema.KEY_ZH[lo]}」要小于「{cost_schema.KEY_ZH[hi]}」。"
+    why = _amount_problem(cond, amount)
+    if why:
+        return {}, why
+    return cond, ""
+
+
+def add_cell(conn, charge: str, values: dict, amount, *, note: str = "") -> tuple[int | None, str]:
+    """设置页「加一格」：往成本模型那本里加一格（没有那本就先建一本空的）。只给有「维护价格」的人。回 (编号, 一句)。
+
+    已经有完全一样的一格（同一类、每一格都一样、都没写生效日期）就不加、说那一格的编号——要改价在那一格上改。
+    新加的那一格记 `source` = edit（再导种子时照留）、历史里记一笔「新加」。"""
+    from bll.pricing import cost_schema
+    from bll.pricing.books import UNIT_ZH, can_edit_prices
+    from bll.pricing.company_params import ensure_cost_book
+    from bll.pricing.engine import _cost_cell_name  # noqa: PLC2701 - 同一份格子叫法
+
+    if not can_edit_prices():
+        return None, NOT_ADMIN
+    cond, why = cell_problem(charge, values, amount)
+    if why:
+        return None, why
+    book = ensure_cost_book(conn)
+    want = identity(cond)
+    for c in book_cells(conn, book):
+        if identity(c) == want and not date_of(c):
+            conn.rollback()
+            return None, f"价表里已经有这一格了（编号 {c['rule_id']}），要改价在那一格上改。"
+    new = float(amount)
+    cond = _with_history(cond, None, new, note or "新加")
+    cond["source"] = SOURCE_EDIT
+    row = conn.execute("SELECT MAX(seq) AS m FROM price_rules WHERE price_book_id = ?", (book,)).fetchone()
+    seq = int((row["m"] if row is not None else 0) or 0) + 1
+    cur = conn.execute("INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq, note)"
+                       " VALUES(?,?,?,?,?,1,?,?)",
+                       (book, _cost_cell_name(cond), cost_schema.unit_of(charge), new,
+                        json.dumps(cond, ensure_ascii=False), seq, "设置里加的"))
+    conn.commit()
+    unit = UNIT_ZH.get(cost_schema.unit_of(charge), "")
+    return int(cur.lastrowid), f"已加一格「{label_of(cond)}」：{_fmt(new)} {unit}。"
+
+
 # ---------------------------------------------------------------- 再导种子：不冲掉改过的
 
 def _kept_by_app(cell: dict) -> bool:
@@ -209,6 +286,8 @@ def merge_seed(conn, book_id: int, good: list[tuple[dict, float]], version: str,
                           " ORDER BY seq, id", (int(book_id),)):
         r = dict(r)
         cond = _cond(r)
+        if not cond.get("charge"):
+            continue                    # 不是价表格子（「成本模型系数」那一行，`company_params`）：种子不管它
         cell = dict(cond, amount=r.get("amount"), rule_id=int(r["id"]))
         existing.setdefault(_seed_key(cell), []).append(cell)
     counts = {"added": 0, "changed": 0, "removed": 0, "kept": 0}
@@ -390,11 +469,11 @@ def plan(cells: list[dict], changes: list[Change], *, today: _dt.date) -> list[P
 
 
 def apply(conn, planned: list[Planned], *, source: str = SOURCE_IMPORT, note: str = "") -> tuple[int, str]:
-    """照 `plan` 的结果写库（只写有 action 的那几条）。只给管理员。回 (改了几格, 一句)。"""
-    from bll.pricing.books import can_admin
+    """照 `plan` 的结果写库（只写有 action 的那几条）。只给有「维护价格」的人。回 (改了几格, 一句)。"""
+    from bll.pricing.books import can_edit_prices
     from bll.pricing.engine import _cost_cell_name  # noqa: PLC2701 - 同一份格子叫法
 
-    if not can_admin():
+    if not can_edit_prices():
         return 0, NOT_ADMIN
     book = cost_book_id(conn)
     if book is None:

@@ -121,8 +121,9 @@ def test_edit_amount_keeps_history(conn) -> None:
     assert pu.edit_amount(conn, 99999, 10)[0] is False
 
 
-def test_only_an_admin_edits(conn, monkeypatch) -> None:
-    monkeypatch.setattr("bll.pricing.books.can_admin", lambda: False)
+def test_only_a_price_editor_edits(conn, monkeypatch) -> None:
+    """2026-12-03 起「维护价格」（管理员 + 授权的人）才改得了，判据只在 `books.can_edit_prices`。"""
+    monkeypatch.setattr("bll.pricing.books.can_edit_prices", lambda: False)
     cell = _cell(conn, charge="pvb")
     assert pu.edit_amount(conn, cell["rule_id"], 22) == (False, pu.NOT_ADMIN)
     assert pu.apply(conn, [pu.Planned(change=pu.Change(), action="update", rule_id=cell["rule_id"], new=22)]) \
@@ -267,13 +268,15 @@ def test_ai_lists_and_updates_the_cost_table(conn, monkeypatch) -> None:
     assert "不是数" in biz_tools.cost_price_update(conn, {"changes": [{"glass": "超白", "thickness_mm": "厚"}]})
 
 
-def test_ai_cost_tools_are_admin_only(conn, monkeypatch) -> None:
+def test_ai_cost_tools_need_price_edit(conn, monkeypatch) -> None:
     from bll.ai import biz_tools, tools
 
     monkeypatch.setattr(biz_tools, "_admin_ok", lambda: False)
     assert biz_tools.cost_cells(conn, {}) == pu.NOT_ADMIN
     assert biz_tools.cost_price_update(conn, {"changes": [{"rule_id": 1, "amount": 5}]}) == pu.NOT_ADMIN + "没有改。"
     specs = tools.TOOLS
-    assert specs["cost_cells"].requires_admin and specs["cost_price_update"].requires_admin
+    assert specs["cost_cells"].requires_cap == specs["cost_price_update"].requires_cap == "price.edit"
+    assert specs["price_rows_delete"].requires_cap == "price.edit"
+    assert not (specs["cost_cells"].requires_admin or specs["cost_price_update"].requires_admin)
     assert not specs["cost_price_update"].readonly
     assert tools.group_of("cost_price_update") == "pricing"

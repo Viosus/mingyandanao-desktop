@@ -56,6 +56,16 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "twice_pass: 这个用例要转格式填单据时跑两遍比一比（缺省关，见 _twice_pass_off）")
 
+    # 成本模型系数（2026-12-03）：随包模板 config/pricing.example.yaml 空着各厂自己的数，测试照锦绣前程那一套算
+    # （tests/fixtures/pricing_jxqc.yaml）。`company_params.machine` 每次现调 `bll.config.load_pricing_config`，换这一处就够
+    import copy as _copy
+
+    import yaml as _yaml
+    from bll import config as _bll_config
+
+    _jx_pricing = _yaml.safe_load((Path(__file__).parent / "fixtures" / "pricing_jxqc.yaml").read_text(encoding="utf-8"))
+    _bll_config.load_pricing_config = lambda: _copy.deepcopy(_jx_pricing)
+
     global SESSION_SANDBOX
     # 会话沙箱不在收尾时删，由下一轮开跑之前收拾 6 小时以前的（2026-11-09：一个月攒了 4700 个、2.6 GB）。
     # 只在主进程里收拾：并行跑时每个 worker 也走这里，几个进程抢着删同一批没有意义

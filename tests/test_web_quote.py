@@ -338,7 +338,7 @@ def test_quote_supplier_choice_on_the_web(monkeypatch):
               "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
               "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
                                                   "factor": 0.7}]}
-    monkeypatch.setattr(engine, "_cfg", lambda: {"cost_model": params})
+    monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": params})
     _seed_cost()
     conn = db.connect()
     cells = pu.book_cells(conn, pu.cost_book_id(conn))

@@ -341,6 +341,16 @@ export const zh = {
     kindDetail: '订货明细',
     kindOther: '其他',
   },
+    // 设置「价目表」的「成本模型系数」「加一格」两扇窗（2026-12-03，电脑版 cost_params_dialog / cost_cell_dialog 的名字；
+    // 键后面的「…」不带；表单那几格、利润系数表的列、哪几类与每一格的名字由服务端照 bll/pricing 给）
+    costParams: '成本模型系数',
+    addCostCell: '加一格',
+    costCharge: '哪一类',
+    costAmount: '金额',
+    profitTable: '利润系数',
+    addOneRow: '加一行',
+    dropPickedRows: '删掉选中的行',
+    addIt: '加上',
   ph: {
     username: '账号',
     password: '密码',
@@ -487,4 +497,6 @@ export const zh = {
     noSuchFolder: (x: string) => `没有「${x}」这个文件夹。`,
     attachingOriginal: (x: string) => `正在上传原件「${x}」……`,
   },
+    /** 「成本模型系数」窗里点「删掉选中的行」而一行都没选（同电脑版 cost_params_dialog 那一句） */
+    noRowPicked: '没有选中行。',
 }
