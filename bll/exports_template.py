@@ -78,13 +78,14 @@ def _put(cell, template_text: str, values: dict, prefix: str) -> None:
     cell.value = _PH_RE.sub(repl, template_text) or None
 
 
-def _body_rows(comp, has_group: bool) -> list:
-    """表体要摆的行 [(种类, 值)]：种类 group / piece / extra。没有组头那一行时，产品名称写进每一片的「产品名称」那一列。"""
+def _body_rows(source: list, has_group: bool) -> list:
+    """表体要摆的行 [(种类, 值)]：种类 group / piece / extra。没有组头那一行时，产品名称写进每一片的「产品名称」那一列。
+    `source` 是 `build_body_rows`（逐片）或 `build_summary_rows`（按产品汇总）交回的那几行。"""
     out = []
     config = ""
     orig = None
     seq = 0
-    for row in comp.body:
+    for row in source:
         kind = row.get("kind")
         if kind == "group":
             config = sheet.text_of(row.get("config"))
@@ -105,12 +106,38 @@ def _body_rows(comp, has_group: bool) -> list:
     return out
 
 
-def _fill_table(ws, first: int, group_row: int, comp, *, priced: bool, marks) -> int:
-    """表体那一块：`group_row`（组头那一行，没有就是 0）+ `first`（一片一行那一行）换成逐片。回写了几行。"""
+def _block_cols(*shapes) -> list:
+    """表体那一行（或组头）上写着表头字段占位的格子（「{{requirements}}」那一整块）：(起列, 止列)。"""
+    out = []
+    for shape in shapes:
+        if shape is None:
+            continue
+        spans = {c1: c2 for c1, c2 in shape.merges}
+        for c, value, _s in shape.cells:
+            keys = _PH_RE.findall(value) if isinstance(value, str) else []
+            if keys and not any(k.startswith((df.ROW, df.GROUP, df.SUM)) for k in keys):
+                out.append((c, spans.get(c, c)))
+    return out
+
+
+def _merge_block(ws, start: int, n: int, blocks: list) -> None:
+    """右边那一整块（加工要求）照表体伸到多少行就竖着并多少行。"""
+    end = start + n - 1
+    for c1, c2 in blocks:
+        for rng in list(ws.merged_cells.ranges):
+            if rng.max_row >= start and rng.min_row <= end and rng.max_col >= c1 and rng.min_col <= c2:
+                ws.unmerge_cells(str(rng))
+        if end > start or c2 > c1:
+            ws.merge_cells(start_row=start, start_column=c1, end_row=end, end_column=c2)
+
+
+def _fill_table(ws, first: int, group_row: int, source: list, *, prefix: str, priced: bool, marks) -> int:
+    """表体那一块：`group_row`（组头那一行，没有就是 0）+ `first`（一片一行那一行）换成 `source` 那几行。回写了几行。"""
     row_shape = snapshot(ws, first)
     group_shape = snapshot(ws, group_row) if group_row else None
+    blocks = _block_cols(group_shape, row_shape)
     start = group_row or first
-    rows = _body_rows(comp, group_shape is not None)
+    rows = _body_rows(source, group_shape is not None)
     if not rows:
         rows = [("piece", {})]
     shapes = [group_shape if kind == "group" else row_shape for kind, _v in rows]
@@ -120,19 +147,19 @@ def _fill_table(ws, first: int, group_row: int, comp, *, priced: bool, marks) ->
         shape = shapes[i]
         if kind == "extra":
             # 附加计费行：名字写在编号那一列（没有就写产品名称那一列），另一列空着
-            target = "glass_no" if any(f"{df.ROW}glass_no" in str(v) for _c, v, _s in shape.cells) else "product"
+            target = "glass_no" if any(f"{prefix}glass_no" in str(v) for _c, v, _s in shape.cells) else "product"
             values = {**values, ("product" if target == "glass_no" else "glass_no"): None}
         if not priced:
             values = {k: (None if k in _PRICE_ROLES else v) for k, v in values.items()}
         cols = {}
         for c, template_value, _style in shape.cells:
             if isinstance(template_value, str) and "{{" in template_value:
-                prefix = df.GROUP if kind == "group" else df.ROW
-                _put(ws.cell(row=r, column=c), template_value, values, prefix)
+                head = df.GROUP if kind == "group" else prefix
+                _put(ws.cell(row=r, column=c), template_value, values, head)
                 whole = _PH_RE.fullmatch(template_value.strip())
-                if whole and whole.group(1).startswith(prefix):
-                    cols[whole.group(1)[len(prefix):]] = c
-        if marks is None:
+                if whole and whole.group(1).startswith(head):
+                    cols[whole.group(1)[len(head):]] = c
+        if marks is None or prefix != df.ROW:
             continue
         if kind == "group" and "product" in cols:
             marks.body.append((ws, r, "group", values.get("_orig"), {"config": cols["product"]},
@@ -151,20 +178,8 @@ def _fill_table(ws, first: int, group_row: int, comp, *, priced: bool, marks) ->
             c = next((c for c, v, _s in shapes[i].cells if isinstance(v, str) and f"{df.GROUP}product" in v), 1)
             sheet.fit_row_height(ws, r, str(text), sheet.merged_width(ws, c, ws.max_column or c),
                                  shapes[i].height, ws.cell(row=r, column=c).font.size)
-    return len(rows)
-
-
-def _fill_summary(ws, row: int, comp, *, priced: bool) -> int:
-    shape = snapshot(ws, row)
-    rows = comp.summary or [{}]
-    replace_rows(ws, row, 1, [shape] * len(rows))
-    for i, values in enumerate(rows):
-        values = {**values, "seq": i + 1} if values else {}
-        if not priced:
-            values = {k: (None if k in _PRICE_ROLES else v) for k, v in values.items()}
-        for c, template_value, _style in shape.cells:
-            if isinstance(template_value, str) and "{{" in template_value:
-                _put(ws.cell(row=row + i, column=c), template_value, values, df.SUM)
+    if blocks:
+        _merge_block(ws, start, len(rows), blocks)
     return len(rows)
 
 
@@ -183,8 +198,16 @@ def _fill_rest(ws, comp, *, priced: bool, marks) -> list:
             if tick_here:
                 # 打勾格（「□送货 □自提」标记成「{{pickup_ship}}送货 {{pickup_self}}自提」）：选中的写「☑」，别的写「□」
                 chosen = [k for k in ticks if sheet.text_of(fields.get(k)) == "√"]
-                text = _PH_RE.sub(lambda m: (TICK_ON if m.group(1) in chosen else TICK_OFF)
-                                  if m.group(1) in ticks else m.group(0), text)
+
+                def mark(m, chosen=chosen, text=text):
+                    if m.group(1) not in ticks:
+                        return m.group(0)
+                    paren = text[max(0, m.start() - 1):m.start()] in ("（", "(")
+                    if paren:                       # 「代办运输（ ）」那种拿括号当框的：勾写「√」、不勾留空
+                        return "√" if m.group(1) in chosen else " "
+                    return TICK_ON if m.group(1) in chosen else TICK_OFF
+
+                text = _PH_RE.sub(mark, text)
                 cell.value = text
                 if marks is not None:
                     marks.placeholders.append((ws, cell.row, cell.column, tick_here, [] if chosen else tick_here))
@@ -259,19 +282,15 @@ def render(template: str | Path, *, base: str, data: dict, values: dict, title: 
     tables = 0
     for ws in wb.worksheets:
         jobs = []
-        rows = _rows_with(ws, df.ROW)
-        if rows:
-            first = rows[0]
-            groups = [r for r in _rows_with(ws, df.GROUP) if r == first - 1]
-            jobs.append(((groups[0] if groups else first), "row", first, groups[0] if groups else 0))
-        sums = _rows_with(ws, df.SUM)
-        if sums:
-            jobs.append((sums[0], "sum", sums[0], 0))
-        for _start, kind, row, group_row in sorted(jobs, reverse=True):     # 从下往上摆：上面那一块的行号不变
-            if kind == "row":
-                _fill_table(ws, row, group_row, comp, priced=priced, marks=marks)
-            else:
-                _fill_summary(ws, row, comp, priced=priced)
+        group_rows = _rows_with(ws, df.GROUP)
+        for prefix, source in ((df.ROW, comp.body), (df.SUM, comp.summary)):
+            rows = _rows_with(ws, prefix)
+            if rows:
+                first = rows[0]
+                group = first - 1 if (first - 1) in group_rows else 0
+                jobs.append((group or first, prefix, first, group, source))
+        for _start, prefix, row, group_row, source in sorted(jobs, key=lambda j: -j[0]):   # 从下往上摆：上面的行号不变
+            _fill_table(ws, row, group_row, source, prefix=prefix, priced=priced, marks=marks)
             tables += 1
         blank += _fill_rest(ws, comp, priced=priced, marks=marks)
     names = []

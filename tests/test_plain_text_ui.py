@@ -354,8 +354,19 @@ def _shop_pin_dialog(_tmp_path):
                          pins={"rows": {"JX260801004.1": {"r1": ["dp1"]}}, "sheets": {}, "none": [], "all": False})
 
 
+def _template_mark_dialog(_tmp_path):
+    from bll.formats import template_mark as tm
+    from tests.test_template_mark import _blank
+    from ui.widgets.template_mark_dialog import TemplateMarkDialog
+
+    # 出单格式的标记窗（2026-12-03）：一张「别家样子」的空白订单，程序认过一遍、不交给模型
+    wb = _blank()
+    return TemplateMarkDialog(wb, tm.propose(wb), key="tpl-0000abcd", name="别家订单", base="order", ask_model=False)
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
+    ("TemplateMarkDialog", _template_mark_dialog),
     ("ShopCrewDialog", _shop_crew_dialog),
     ("ShopPinDialog", _shop_pin_dialog),
     ("ImageViewer", _image_viewer),

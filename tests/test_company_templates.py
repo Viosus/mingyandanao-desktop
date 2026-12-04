@@ -185,6 +185,32 @@ def test_saving_makes_it_live_and_the_snapshot_carries_it():
         conn.close()
 
 
+def test_submit_keeps_both_files_and_hiding_goes_through_the_same_record():
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        marked, original = b"PK\x03\x04 marked", b"\xd0\xcf\x11\xe0 original xls"
+        ok, said = ct.submit(conn, key="tpl-0000abcd", name="别家订单", base="order", marked=marked,
+                             original=original, original_name="空白订单.xls", note="标记窗：空白订单.xls")
+        assert ok and said.startswith("「别家订单」已生效")
+        rec = ct.active()["tpl-0000abcd"]
+        assert rec.base == "order" and rec.file.size == len(marked) and rec.original.ext == ".xls"
+        assert ct.local_path(rec.file.sha, ".xlsx").read_bytes() == marked
+        assert ct.local_path(rec.original.sha, ".xls").read_bytes() == original
+
+        current = ct.state(conn).row("tpl-0000abcd").live
+        assert ct.set_hidden(conn, "tpl-0000abcd", True, current=current)[0]
+        assert "tpl-0000abcd" in ct.hidden_keys() and ct.new_formats() == []
+
+        # 原有格式：停用不用文件；再启用、又没换过文件 = 还原成随程序发的
+        assert ct.set_hidden(conn, "order", True)[0] and "order" in ct.hidden_keys()
+        ok, said = ct.set_hidden(conn, "order", False, current={"key": "order", "hidden": True})
+        assert ok and "order" not in ct.hidden_keys() and not ct.replaced("order")
+    finally:
+        conn.close()
+
+
 def test_without_review_rights_it_waits(monkeypatch):
     from bll.auth import caps
     from bll.store import db

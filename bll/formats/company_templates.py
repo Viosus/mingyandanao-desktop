@@ -702,6 +702,37 @@ def rollback(conn, key: str, version_id: int) -> tuple:
     return ok, said_
 
 
+def submit(conn, *, key: str, name: str, base: str, marked: bytes, original: bytes = b"",
+           original_name: str = "", note: str = "") -> tuple:
+    """标记窗「保存」那一下：模板与原件留在本机、传进文件桶、交一版记录。返回 (成没成, 那一句)。"""
+    title = str(name or "").strip() or display_name(key)
+    file = keep_local(marked, ".xlsx", name=f"{title}.xlsx")
+    orig = None
+    if original:
+        ext = Path(str(original_name or "")).suffix.lower()
+        orig = keep_local(original, ext if ext in ORIGINAL_EXTS else ".xlsx", name=str(original_name or ""))
+    bad = upload(file, orig)
+    params = make_params(key=key, name=name, base=base, file=file, original=orig)
+    ok, said = save(conn, params, note=note)
+    if ok and bad:
+        said = f"{said} {'；'.join(bad)}"
+    return ok, said
+
+
+def set_hidden(conn, key: str, hidden: bool, *, current: dict | None = None) -> tuple:
+    """停用 / 启用一份格式。`current`：这一份现在生效的那一版参数（没有 = 原有格式还没换过）。"""
+    params = dict(current or {"key": key})
+    params["hidden"] = bool(hidden)
+    if not hidden and is_builtin(key) and not params.get("file"):
+        return restore_said(conn, key)
+    return save(conn, params, note="停用" if hidden else "启用")
+
+
+def restore_said(conn, key: str) -> tuple:
+    said = restore(conn, key)
+    return ("已关掉" in said or "本来就是" in said), said
+
+
 def upload(*refs: FileRef) -> list:
     """把本机留底的几份文件传进文件桶；交回没传上的几句（空列表 = 都传上了或没配云存储但本机有）。"""
     bad = []

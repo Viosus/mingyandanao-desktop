@@ -44,25 +44,6 @@ def _totals_from_data(data: dict) -> dict:
             "amount": sheet.num_cell(data.get("total_amount"))}
 
 
-def summary_rows(data: dict) -> list:
-    """按产品汇总那一张表的行：一个产品、一个单价一行（`build_summary_rows` 的组头并进每一行的产品名称），附加计费行接在后面。"""
-    out: list = []
-    config = ""
-    for row in sheet.build_summary_rows(data):
-        kind = row.get("kind")
-        if kind == "group":
-            config = sheet.text_of(row.get("config"))
-            continue
-        if kind == "extra":
-            out.append({"kind": "extra", "product": row.get("glass_no") or "", "unit_price": row.get("price_text") or None,
-                        "amount": row.get("amount")})
-            continue
-        if kind == "piece":
-            out.append({"kind": "piece", "product": config, "qty": row.get("qty"), "area": row.get("area"),
-                        "unit_price": row.get("unit_price"), "amount": row.get("amount")})
-    return out
-
-
 def _upper(totals: dict) -> None:
     from bll.exports_contract import cn_upper
 
@@ -150,7 +131,8 @@ def compute(base: str, data: dict, values: dict) -> Computed:
     """这一份格式（照 `base` 那种单据填）上每一格的值。`data` 的形状同 `exports_order.collect_order_sheet`。"""
     data = data or {}
     values = dict(values or {})
-    out = Computed(body=sheet.build_body_rows(data), summary=summary_rows(data), totals=_totals_from_data(data))
+    out = Computed(body=sheet.build_body_rows(data), summary=sheet.build_summary_rows(data),
+                   totals=_totals_from_data(data))
     if base == "contract":
         _contract(data, values, out)
     elif base == "order":
@@ -159,6 +141,14 @@ def compute(base: str, data: dict, values: dict) -> Computed:
         _statement(data, values, out)
     else:
         _plain(data, values, out)
+    if "pickup_ship" not in out.fields:
+        # 打勾格（「代办运输 / 自提」）：合同那一路 build_values 已经给了；别的几种照合同那一份对照表打（只此一份）
+        from bll.exports_contract_xls import _DELIVERY_MODES  # noqa: PLC2701 - 提货方式的词只认这一份
+
+        mode = sheet.text_of(values.get("delivery_mode"))
+        if mode in _DELIVERY_MODES:
+            ship = _DELIVERY_MODES[mode]
+            out.fields["pickup_ship"], out.fields["pickup_self"] = ("√", " ") if ship else (" ", "√")
     _upper(out.totals)
     if out.totals.get("amount") is None and any(r.get("kind") == "piece" for r in out.body) \
             and base in ("contract", "order"):

@@ -50,7 +50,7 @@ FIELDS = (
     Field("customer_tax_no", "需方税号", ("需方税号", "税号", "纳税人识别号", "甲方税号")),
     Field("project_name", "项目名称", ("项目", "项目名称", "工程", "工程名称", "工程项目")),
     Field("order_date", "订货日期", ("订货日期", "订货时间", "下单日期", "下单时间", "签订日期", "签订时间", "开单日期",
-                                  "制单日期", "订单日期")),
+                                  "制单日期", "订单日期", "委托日期")),
     Field("delivery_date", "交货日期", ("交货日期", "交货时间", "交期", "送货日期", "交货期", "供货日期")),
     Field("requirements", "加工要求", ("加工要求", "技术要求", "工艺要求", "加工说明")),
     Field("salesman", "业务经理", ("业务经理", "业务员", "销售", "销售员", "业务")),
@@ -98,7 +98,8 @@ ROLES = (
 )
 
 #: 按产品汇总那一张表能有的列（`sum.`）
-SUM_ROLES = ("seq", "product", "qty", "area", "unit_price", "amount", "remark")
+#: 编号那一列写「具体尺寸见明细」（同原有的合同那一张，`exports_piece_sheet.SEE_DETAIL`）
+SUM_ROLES = ("seq", "glass_no", "product", "qty", "area", "unit_price", "amount", "remark")
 
 #: 两边当事人都有、单看一个标签分不出是谁的（标记时交给模型照整张表的样子判，人再核）
 AMBIGUOUS = ("地址", "电话", "开户行", "开户银行", "账号", "银行账号", "名称", "日期", "代表", "代表人", "传真", "电话传真")
@@ -142,28 +143,55 @@ def _norm(label: str) -> str:
 
 
 def field_for_label(label: str) -> str:
-    """标签的字 → 表头字段的键；认不出、或是两边当事人都有的叫法（`AMBIGUOUS`）回空串（交给模型判、人再核）。"""
+    """标签的字 → 表头字段的键；认不出、或是两边当事人都有的叫法（`AMBIGUOUS`）回空串（交给模型判、人再核）。
+    括号里那一截（「提(送)货前应结算货款」「需方（盖章）」）去掉再认一遍。"""
+    import re
+
     text = _norm(label)
-    if not text or text in AMBIGUOUS:
-        return ""
-    hits = [f.key for f in (*FIELDS, *TOTALS) if text in f.words]
-    return hits[0] if len(hits) == 1 else ""
+    for cand in (text, re.sub(r"[（(][^（()）]*[)）]", "", text)):
+        if not cand or cand in AMBIGUOUS:
+            continue
+        hits = [f.key for f in (*FIELDS, *TOTALS) if cand in f.words]
+        if len(hits) == 1:
+            return hits[0]
+    return ""
+
+
+#: 表头里**含着**这几个词就认（逐字没认上之后才用；先后有讲究：「序号」在「编号」前、「单价」在「金额」前，
+#: 同 `exports_piece_sheet._COL_RULES` 那一份认法）。真实单据写「高度H（mm）」「数 量（片）」「宽度/弧长」这类
+_HEADER_CONTAINS = (
+    ("seq", ("序号",)),
+    ("glass_no", ("编号", "标识")),
+    ("unit_price", ("单价",)),
+    ("area", ("面积", "平方")),
+    ("qty", ("数量", "片数", "块数", "件数")),
+    ("height", ("高度", "长度")),
+    ("width", ("宽度", "弧长")),
+    ("amount", ("金额", "总价", "合价")),
+    ("product", ("产品名称", "玻璃配置", "规格型号", "品名", "玻璃品种")),
+    ("remark", ("备注",)),
+)
 
 
 def role_for_header(text: str) -> str:
-    """表头一格的字 → 表体的角色；认不出回空串。去掉空白与「（单位）」之后逐字比。"""
+    """表头一格的字 → 表体的角色；认不出回空串。先去掉空白与「（单位）」逐字比，再按「含着哪个词」认。"""
+    import re
+
     raw = "".join(str(text or "").split())
     if not raw:
         return ""
     for f in ROLES:
         if raw in f.words:
             return f.key
-    import re
-
     bare = re.sub(r"[（(][^（()）]*[)）]$", "", raw)
     for f in ROLES:
         if bare in f.words:
             return f.key
+    if len(raw) > 16:
+        return ""                           # 一大段字（印好的说明）不当表头
+    for key, words in _HEADER_CONTAINS:
+        if any(w in raw for w in words):
+            return key
     return ""
 
 

@@ -30,6 +30,8 @@ ALLOWED = {
     ("bll/formats/glass_takeoff.py", "→"): "玻璃尺寸统计 Excel 里的图例说明（交付件）",
     ("bll/exports_template.py", "☑"): "出单格式填出来的单据上打勾格写的勾（交付件；公司自己的表上原来就是「□送货」）",
     ("bll/exports_template.py", "□"): "出单格式填出来的单据上没勾的那个框（交付件，同上）",
+    ("bll/formats/template_mark.py", "□"): "认公司空白原件上印着的打勾框（「□送货 □自提」）的正则，不上屏",
+    ("bll/formats/template_mark.py", "☐"): "同上（原件上另一种框字）",
 }
 
 

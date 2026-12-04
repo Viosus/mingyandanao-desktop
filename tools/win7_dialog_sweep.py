@@ -1303,6 +1303,27 @@ def main() -> int:
             dlg.deleteLater()
 
     cases.append(("设置页 绘图标准的历史", _standard_history))
+
+    def _template_mark():
+        # 出单格式的标记窗（2026-12-03，QDialog：原件的样子 + 格子与列的两张表）。现造一张空白订单、不交给模型；
+        # 关掉 = 什么都不存
+        from openpyxl import Workbook
+
+        from bll.formats import template_mark
+        from ui.widgets.template_mark_dialog import TemplateMarkDialog
+
+        wb = Workbook()
+        ws = wb.active
+        ws["A1"], ws["A3"], ws["B3"], ws["C3"], ws["D3"] = "客户名称：", "编号", "宽", "高", "数量"
+        ws["A4"], ws["B4"], ws["C4"], ws["D4"] = "C1", 1000, 1500, 2
+        dlg = TemplateMarkDialog(wb, template_mark.propose(wb), key="tpl-0000abcd", name="示例", base="order",
+                                 ask_model=False, parent=window)
+        try:
+            return dlg.exec()
+        finally:
+            dlg.deleteLater()
+
+    cases.append(("设置页 出单格式的标记窗", _template_mark))
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：
