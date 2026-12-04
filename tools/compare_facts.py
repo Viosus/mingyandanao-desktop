@@ -13,6 +13,7 @@
   附加计费的名目 / 数量 / 单价 / 金额，片数，合计金额，抬头里点了名的几格。加工要求的写法、日期这类会随模型措辞与当天日期变的不在里面。
 - **标准**（每组一份 `docs/比对组/标准/<组>.json`，跟着单据走、不进 git；`产物` 里一份产物一项，样子和硬数据一样）：
   哪一格写着值就核哪一格，没写（或写 null、空串）的不核；写「空着」= 这一格就该空着（等人在确认窗里填，程序不许替人猜）。
+  逐字比的那几格（产品名称）里写「*」= 那一截写什么都行、只管一层之内（不跨「+」），给写法不重要的那一截用（2026-12-03 组9 镀膜那一片）。
   标准照**员工开的那一份与用户拍过的板**定：`run_compare_groups.py --bless <那一遍的目录>` 只是把一遍真跑的硬数据抄成底稿，
   抄完要逐格对着员工那份核——照机器的输出认标准，等于把今天的毛病认成对的（2026-11-24 组3 的项目名称就是这么差点认错的）。
 - **判**（`check` → `verdict`）：`对` / `问人`（该有数的格子空着，程序没乱填、在确认窗里问）/ `错`（印出来的数不对、多一行、少一行）。
@@ -33,6 +34,8 @@ from pathlib import Path
 
 #: 标准里写它 = 这一格就该空着
 BLANK = "空着"
+#: 标准里逐字比的那几格（产品名称这类）写「*」= 这一截写什么都行、只管一层之内（2026-12-03，`_same`）
+WILD = "*"
 #: 判出来的结果
 OK, ASK, WRONG = "对", "问人", "错"
 #: 印出来的不对，但这一格是**记在案的不稳**（标准里那份产物写着 `KNOWN_KEY`）：量过它几遍里会错一遍、还没由程序兜住
@@ -174,6 +177,12 @@ def signature(facts: dict | None) -> str:
 
 def _same(want, got, tol: float | None) -> bool:
     if tol is None:
+        if WILD in str(want or ""):
+            # 「*」= 这一截写什么都行，只管一层之内（不跨「+」）：写法不重要的那一截（2026-12-03 用户：「组9的写法不重要，
+            # 因为组9是锦绣前程的写法」——镀膜那一片员工、图纸、模型各写一种，核的是几层、每层钢化程度）
+            pattern = "".join("[^+]*" if part == WILD else re.escape(part)
+                              for part in re.split(r"(\*)", _fold(want)))
+            return re.fullmatch(pattern, _fold(got)) is not None
         return _fold(want) == _fold(got)
     a, b = _num(want), _num(got)
     return a is not None and b is not None and abs(a - b) <= tol + 1e-9

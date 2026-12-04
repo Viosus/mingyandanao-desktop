@@ -341,6 +341,9 @@ class DocPlan:
     #: 的键 → 产品名称
     quote_tables: object = None
     quote_sources: dict = field(default_factory=dict)
+    #: 订货明细那一条（2026-12-03）：面积和宽 × 高 × 数量对不上、确认窗里问了的那几行 → 落文件时照人挑的写面积、算金额要的那几样
+    #: （`_table_area_asks`）
+    area_rows: dict = field(default_factory=dict)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -449,6 +452,10 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if frame and frame[0] in asked and frame[2]:
         plan.choices[frame[0]] = list(frame[2])
     for key, _label, choices in getattr(form, "config_asks", None) or []:
+        if key in asked and choices:
+            plan.choices[key] = list(choices)
+    # 面积和宽 × 高 × 数量对不上的那几问（2026-12-03，`ai_form._area_asks`）：下拉里是原件写的与算出来的两个数
+    for key, _label, choices in getattr(form, "extra_asks", None) or []:
         if key in asked and choices:
             plan.choices[key] = list(choices)
     _apply_memory(plan, form, layout_key)
@@ -594,7 +601,7 @@ def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
     没有看价权限在这一步就停下（报价单整张都是价，读价目表之前先判）。"""
     from bll.exports_contract import require_price_permission
     from bll.formats import quote_sheet
-    from bll.formats.ai_form import CONFIG_ASK
+    from bll.formats.ai_form import AREA_ASK, CONFIG_ASK
     from bll.formats.twice import TWICE_ASK
 
     plan = plan_doc_with_layout(src, layout_key="contract", bubbles=False, **kwargs)
@@ -608,7 +615,8 @@ def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
         return plan
 
     def about_rows(key: str) -> bool:
-        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK))
+        # 面积对不上的那几问（2026-12-03）也问：报价单上每种产品的面积是这几行加起来的
+        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK, AREA_ASK))
 
     form = plan.form
     values = dict(getattr(form, "values", {}) or {})
@@ -928,8 +936,46 @@ def _plan_table(src, *, cfg: dict | None, progress, should_stop,
                 key = f"{_TWICE_ROW}{i}:{j}"
                 plan.asks.append((key, f"第 {i + 1} 行 · {head}", ""))
                 plan.choices[key] = [v for v in (a, b) if v]
+    _table_area_asks(plan, table, layout)
     plan.ok = True
     return plan
+
+
+def _table_area_asks(plan: DocPlan, table, layout) -> None:
+    """订货明细一行写的面积和宽 × 高 × 数量对不上（`price_fill.area_agrees`，2026-12-03 用户「所有对不上的不确定的都要问人」）：
+    那一行面积、金额空着，确认窗里问「第 N 行 · 面积」、下拉里摆原件写的与算出来的两个数；落文件时照人挑的写回去、金额跟着算
+    （`_render_table`）。两遍不一样、那一格已经在问的不再问；宽高数量缺一样没得比的不问。"""
+    from bll.formats import price_fill
+    from bll.numfmt import fmt_num
+
+    col = {role: i for i, role in enumerate(getattr(layout, "roles", None) or [])}
+    if not {"height", "width", "qty", "area"} <= set(col):
+        return
+    asked = {k for k, _label, _v in plan.asks}
+    said: list[str] = []
+    for i, row in enumerate(table.rows or []):
+        def cell(role, row=row):
+            j = col.get(role)
+            return str(row[j]).strip() if j is not None and j < len(row) and row[j] is not None else ""
+
+        key = f"{_TWICE_ROW}{i}:{col['area']}"
+        dims = (cell("height"), cell("width"), cell("qty"))
+        if key in asked or col["area"] >= len(row) or price_fill.area_agrees(cell("area"), *dims) is not False:
+            continue
+        shown, calc = cell("area"), fmt_num(price_fill.piece_area(*dims), price_fill.AREA_PLACES)
+        amount_col = col.get("amount")
+        plan.area_rows[i] = {"area": col["area"], "amount": amount_col, "shown": shown,
+                             "amount0": cell("amount"), "price": cell("unit_price"), "dims": dims}
+        row[col["area"]] = ""
+        if amount_col is not None and amount_col < len(row):
+            row[amount_col] = ""
+        head = (table.headers[col["area"]] if col["area"] < len(table.headers or [])
+                and str(table.headers[col["area"]]).strip() else "面积")
+        plan.asks.append((key, f"第 {i + 1} 行 · {head}", ""))
+        plan.choices[key] = [f"{shown}（原件写的）", f"{calc}（宽×高×数量）"]
+        said.append(f"第 {i + 1} 行（原件写 {shown}，宽×高×数量是 {calc}）")
+    if said:
+        plan.flags.append("面积和宽×高×数量对不上，空着：" + "、".join(said) + "。")
 
 
 def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
@@ -1038,6 +1084,33 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
     return str(out), f"已按你放进来的《{blank.name}》{notes[-1] if notes else '填好了。'}"
 
 
+def _table_area_answers(table, area_rows: dict, area_keys: dict, filled: dict) -> None:
+    """订货明细面积那几问（`_table_area_asks`）人挑 / 写的数写回那一行，金额跟着算：挑的就是原件写的那个，原件写的金额照留；
+    挑了另一个，金额 = 面积 × 单价（`price_fill.amount_of`，宽高数量都在时乘没取整的）。人留空的照旧空着。"""
+    import re
+
+    from bll.formats import price_fill
+    from bll.numfmt import fmt_num, parse_num
+
+    for key, i in area_keys.items():
+        m = re.search(r"\d+(?:\.\d+)?", str(filled.get(key) or ""))
+        got = parse_num(m.group(0)) if m else None
+        meta = area_rows.get(i) or {}
+        if got is None or not 0 <= i < len(table.rows):
+            continue
+        row = table.rows[i]
+        row[meta["area"]] = fmt_num(got, price_fill.AREA_PLACES)
+        amount_col = meta.get("amount")
+        if amount_col is None or amount_col >= len(row):
+            continue
+        if parse_num(meta.get("shown")) == got and str(meta.get("amount0") or "").strip():
+            row[amount_col] = meta["amount0"]
+            continue
+        amount, _raw = price_fill.amount_of(got, meta.get("price"), *(meta.get("dims") or (None, None, None)))
+        if amount is not None:
+            row[amount_col] = fmt_num(amount, price_fill.MONEY_PLACES)
+
+
 def _render_table(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:
     """订货明细（2026-11-13）：两遍不一样、在确认窗里补过的那几格写回表里，再照原来那条路落文件。
     `filled` 的键是「twice:第几行:第几列」。"""
@@ -1045,10 +1118,11 @@ def _render_table(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tupl
 
     table = plan.table
     table.rows = [list(r) for r in (table.rows or [])]
+    area_keys = {f"{_TWICE_ROW}{i}:{meta['area']}": i for i, meta in (plan.area_rows or {}).items()}
     if filled:
         for key, value in filled.items():
             value = str(value).strip()
-            if not value or not str(key).startswith(_TWICE_ROW):
+            if not value or not str(key).startswith(_TWICE_ROW) or key in area_keys:
                 continue
             parts = str(key)[len(_TWICE_ROW):].split(":", 1)
             try:
@@ -1057,6 +1131,7 @@ def _render_table(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tupl
                 continue
             if 0 <= i < len(table.rows) and 0 <= j < len(table.rows[i]):
                 table.rows[i][j] = value
+    _table_area_answers(table, plan.area_rows or {}, area_keys, filled or {})
     if out_path is None:
         out_path = doc_file_name("订货明细",
                                  _column_value(table, ("客户名称", "客户", "需方")),

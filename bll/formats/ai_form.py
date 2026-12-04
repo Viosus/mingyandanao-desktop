@@ -136,6 +136,14 @@ EXTRA_ASK = "extra:"
 #: 确认窗收问法、答完整个重算、不把答案当模板上的格子并进来，这几处都认 `EXTRA_ASK` 打头的键（`any_export._plan_asks` /
 #: `render_plan`、`apply_answers`），不用另开一条路；`rebuild` 里先认它
 PRICE_ASK = EXTRA_ASK + "price:"
+#: 缺漏确认窗里「原件写的面积和宽 × 高 × 数量对不上」那几问的键前缀（2026-12-03，`_area_asks`）；后面接逐片第几行
+#: （填表那一份 JSON 里只数是字典的行）。同 `PRICE_ASK` 接在 `EXTRA_ASK` 后面：确认窗收问法、答完整个重算都现成
+AREA_ASK = EXTRA_ASK + "area:"
+#: 人在确认窗里定的面积，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 面积}。没答的那几行重算时照旧空着
+_AREA_ANSWERS = "_area_answers"
+#: 同上，原件写的金额和面积 × 单价对不上的那几问（2026-12-03，`_area_asks`）与人定的金额
+AMOUNT_ASK = EXTRA_ASK + "amount:"
+_AMOUNT_ANSWERS = "_amount_answers"
 #: 人在确认窗里答的附加计费数量，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 数量}（模型交回的 JSON 里不会有下划线打头的键）
 _EXTRA_ANSWERS = "_extra_qty"
 #: 人在确认窗里写 / 挑的产品名称，`rebuild` 记进填表那一份 JSON 的这个键：[名称…]。人定过的那几行，程序不再照图纸换钢化程度
@@ -523,6 +531,17 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
     changed = False
     for key, value in answers.items():
         text = str(value or "").strip()
+        if str(key).startswith((AREA_ASK, AMOUNT_ASK)):
+            # 面积 / 金额（2026-12-03）：人挑的那一个写进填表那一份，`_build` 里 `_area_asks` 照它填、合计跟着算。
+            # 下拉里那一项是「7.65（原件写的）」，人自己写的可能带千分位逗号（「4,160.94」）：括号前那一截按数读
+            got = _num(re.split(r"[（(]", text, maxsplit=1)[0])
+            got = got if got is not None and got > 0 else None
+            area = str(key).startswith(AREA_ASK)
+            row = str(key)[len(AREA_ASK if area else AMOUNT_ASK):]
+            if got is not None and row.isdigit():
+                obj.setdefault(_AREA_ANSWERS if area else _AMOUNT_ANSWERS, {})[row] = got
+                changed = True
+            continue
         if str(key) == FRAME_ASK:
             # 副框米数（2026-10-27）：写进填表那一份，`_build` 里 `_ensure_frame_extras` 照它填米数
             if _frame_answer(text) is not None:
@@ -2812,6 +2831,67 @@ def _extra_qty_asks(out: FormResult, extras: list[dict], rows: dict | None = Non
         out.extra_asks.append((f"{EXTRA_ASK}{row}", f"{name}数量（{unit}）", []))
 
 
+def _area_asks(out: FormResult, items: list[dict], obj: dict, *, min_area: float = 0.0) -> None:
+    """原件写的这一行面积和宽 × 高 × 数量对不上（`price_fill.area_agrees`）：**不替人挑**，那一行面积、金额空着，
+    缺漏确认窗里问「〈编号〉 面积」、下拉里摆原件写的与按宽 × 高 × 数量算的两个数（就地改 `items`、记进 `out.extra_asks`）。
+
+    2026-12-03 用户：「面积和宽高对不上就问人是必须的，应该说，所有对不上的不确定的都要问人。」起因是订单组1 真跑：
+    看图把原件上的 7.85 抄成了 7.65，`price_fill` 照「原件写着的面积一个不动」乘了单价，合计 4054.5，员工写 4160.94——
+    7.65 在抄出来的字里找得到，落地前那道闸放行；而原件写着 2957 × 2655 × 1 = 7.8508。分不清是面积抄错了还是宽高抄错了，
+    两个都摆出来让人定（铁律 3）。只是取整、按一片多少起算这类写法不一样的不问（见 `area_agrees`）。
+    人答了由 `rebuild` 写进填表那一份（`_AREA_ANSWERS`）、整个 `_build` 重跑：挑的就是原件写的那个，原件写的金额照留；
+    挑了另一个，金额按它重算。没答的照旧空着（合计跟着空着）。"""
+    from bll.formats import price_fill
+    from bll.numfmt import fmt_num
+
+    def sq(value) -> str:           # 面积照 4 位写（`_fmt` 只留 3 位，22.9914 会写成 22.991）
+        return fmt_num(value, price_fill.AREA_PLACES)
+
+    def yuan(value) -> str:
+        return fmt_num(value, price_fill.MONEY_PLACES)
+
+    answers = obj.get(_AREA_ANSWERS) if isinstance(obj.get(_AREA_ANSWERS), dict) else {}
+    amounts = obj.get(_AMOUNT_ANSWERS) if isinstance(obj.get(_AMOUNT_ANSWERS), dict) else {}
+    said: list[str] = []
+    money_said: list[str] = []
+    for i, it in enumerate(items):
+        dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
+        where = _s(it.get("glass_no")) or f"第 {i + 1} 行"
+        if price_fill.area_agrees(it.get("area_m2"), *dims, min_area) is False:
+            shown = it.get("area_m2")
+            got = _num(answers.get(str(i)))
+            if got is None:
+                calc_text = sq(float(price_fill.billing_area(*dims, min_area)))
+                it["area_m2"], it["amount"], it[price_fill.ASKED] = None, None, True
+                out.extra_asks.append((f"{AREA_ASK}{i}", f"{where} 面积",
+                                       [f"{sq(shown)}（原件写的）", f"{calc_text}（宽×高×数量）"]))
+                said.append(f"{where}（原件写 {sq(shown)}，宽×高×数量是 {calc_text}）")
+                continue
+            if abs(got - float(shown)) > 1e-9:
+                it["amount"] = None         # 原件写的金额是照另一个面积算的，按人定的这一个重算
+            it["area_m2"] = got
+        # 面积定了，再看原件写的金额和面积 × 单价对不对得上（金额抄错一位，合计跟着错）
+        if price_fill.amount_agrees(it.get("amount"), it.get("area_m2"), it.get("unit_price"),
+                                    *dims, min_area) is not False:
+            continue
+        written = it.get("amount")
+        got = _num(amounts.get(str(i)))
+        if got is not None:
+            it["amount"] = got
+            continue
+        calc, _raw = price_fill.amount_of(it.get("area_m2"), it.get("unit_price"), *dims)
+        if calc is None:
+            continue
+        it["amount"], it[price_fill.ASKED] = None, True
+        out.extra_asks.append((f"{AMOUNT_ASK}{i}", f"{where} 金额",
+                               [f"{yuan(written)}（原件写的）", f"{yuan(calc)}（面积×单价）"]))
+        money_said.append(f"{where}（原件写 {yuan(written)}，面积×单价是 {yuan(calc)}）")
+    if said:
+        out.flags.append("面积和宽×高×数量对不上，空着：" + "、".join(said) + "。")
+    if money_said:
+        out.flags.append("金额和面积×单价对不上，空着：" + "、".join(money_said) + "。")
+
+
 def _vet_frame_extras(out: FormResult, extras: list[dict], text: str, hints=None) -> None:
     """模型交回的副框按米收那几行先过一道（2026-11-02 用户「副框问题要修」；比对组组10「优化转换规则」真跑：料单 Sheet2 只列了
     副框编号 / 长度 / 数量、一个价钱都没有，模型照它写了五行「副框共计8米」——**数量当成了米数**、没有单价也没有金额，合计、
@@ -3053,9 +3133,13 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         _vet_count_extras(obj, extras, source_text)
     # 按个收、没写几个的附加计费（木箱 300 元/个）：名字写成「木箱」，数量在缺漏确认窗里问（2026-11-05 比对组组11）
     _extra_qty_asks(out, extras, extra_rows, answered=obj.get(_EXTRA_ANSWERS))
+    priced_here = _fam(layout_key) not in _PRICED_BY_SHEET
+    if priced_here:
+        # 原件写的面积和宽 × 高 × 数量对不上：那一行面积、金额空着，缺漏确认窗里问（2026-12-03，`_area_asks`）
+        _area_asks(out, items, obj, min_area=_contract_min_area(layout_key))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
-              if _fam(layout_key) not in _PRICED_BY_SHEET else price_fill.Priced())
+              if priced_here else price_fill.Priced())
     at = len(out.flags)
     if facts is not None and facts.has_rows and facts.money:
         # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算
@@ -3863,7 +3947,10 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
             continue
         if any(p is None for p in parts):
             data[key] = None
-            out.flags.append(f"有行没读出{zh}：原文的合计{zh}核不出来，这一次不采用它")
+            # 空着的只是面积要问人的那几行（`_area_asks` 已经说过一句）：不再说成「没读出」
+            if any(p is None and not it.get(price_fill.ASKED) for p, it in zip(parts, items)) \
+                    or any(p is None for p in parts[len(items):]):
+                out.flags.append(f"有行没读出{zh}：原文的合计{zh}核不出来，这一次不采用它")
             continue
         got = sum(parts)
         said = _num(obj.get(src_key))

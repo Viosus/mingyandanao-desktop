@@ -227,6 +227,26 @@ def test_product_names_are_compared_without_case_and_width() -> None:
     assert cf.signature(a) == cf.signature(b), "只差大小写不算两种样子"
 
 
+def test_a_star_lets_one_layer_be_written_any_way() -> None:
+    """2026-12-03 用户：「组9的写法不重要，因为组9是锦绣前程的写法」——镀膜那一片员工、图纸、模型各写一种。
+    标准里那一截写「*」：写什么都行，但只管一层之内（不跨「+」），别的层与钢化程度照核。"""
+    facts = _facts()
+    expect = cf.bless(facts)
+    want = ["8mm超白半钢化+1.9PVB(透明)+8mm超白*Low-E*半钢化+16A(结)+15mm超白钢化",
+            "8mm超白半钢化+1.9PVB(透明)+8mm超白*高透*半钢化+16A(结)+15mm超白钢化"]
+    expect["逐片"][0]["产品"] = want
+    for ok in ("8mm超白半钢化+1.9PVB(透明)+8mm超白双银Low-E高透半钢化+16A(结)+15mm超白钢化",
+               "8mm超白半钢化+1.9PVB(透明)+8mm超白高透（Low-E双银）半钢化+16A(结)+15mm超白钢化",
+               "8mm超白半钢化+1.9PVB(透明)+8mm超白双银高透半钢化+16A(结)+15mm超白钢化"):
+        facts["逐片"][0]["产品"] = ok
+        assert cf.check(expect, facts) == [], ok
+    for bad in ("8mm超白半钢化+1.9PVB(透明)+8mm超白双银Low-E钢化+16A(结)+15mm超白钢化",      # 钢化程度变了
+                "8mm超白半钢化+1.9PVB(透明)+8mm超白半钢化+16A(结)+15mm超白钢化",              # 镀膜没了
+                "8mm超白半钢化+1.9PVB(透明)+8mm超白Low-E+1.52PVB+8mm半钢化+16A(结)+15mm超白钢化"):  # 「*」不跨层
+        facts["逐片"][0]["产品"] = bad
+        assert [p["级"] for p in cf.check(expect, facts)] == [cf.WRONG], bad
+
+
 def test_rows_without_a_number_in_the_standard_are_matched_by_size_only() -> None:
     """员工那份本来就没写编号（或者编号该写什么还没定）：标准里编号空着，转出来写了什么编号都不算错，按尺寸认行。"""
     facts = _facts()

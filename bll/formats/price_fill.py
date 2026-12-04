@@ -27,6 +27,10 @@
   （编号写「粘附框；BL-xx」的 8 种片算出 330.936 米，员工写 330.928 米），比对组组8 图纸上副框只粘顶上一条宽边、员工按
   Σ宽 × 片数——两单两种粘法，没写就不替人挑。有一片缺高、宽或片数就不算（算出来的会少一截，比空着糟）。
   调用方是 `ai_form._ensure_frame_extras`。
+- **原件写的面积 / 金额和算出来的对不上，不在这里挑**（2026-12-03 用户：「所有对不上的不确定的都要问人」）：
+  `area_agrees` / `amount_agrees` 判对不对得上（只是取整、一片先取整再乘片数、按一片多少起算这类写法不同的算对得上），
+  对不上的那一行由调用方清空、缺漏确认窗里问（`ai_form._area_asks`、订货明细 `any_export._table_area_asks`），
+  `fill_items` 见到 `ASKED` 那一行整行不碰。上面「原件写着的一个不动」「乘原件写的那个」说的是**对得上**的那几行。
 - 四舍五入是「五入」（同 Excel 的 ROUND），不是 Python 的银行家舍入；算的时候走 Decimal（不带二进制尾差）。
 - 只有单价、没有尺寸也没有面积的行算不出，照旧空着；价档表（「4 米以内 370 元」）对不上是哪一片，不拿它算。
 
@@ -119,6 +123,83 @@ def is_rounded_of(shown: Decimal | None, exact: Decimal | None) -> bool:
         return False
     places = max(0, min(4, -shown.as_tuple().exponent))
     return shown == exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
+#: 逐片行上记着「这一行的面积在缺漏确认窗里问人」（`ai_form._area_asks`，2026-12-03）：`fill_items` 不补这一行的面积、
+#: 不算它的金额——补了就是替人挑了一个
+ASKED = "_area_asked"
+#: 原件按一片多少平方米起算时那个数只写到一位小数（0.3、0.5、1）：一片不足它、写的正是它 × 片数的，算对得上
+_FLOOR_MAX = Decimal(1)
+
+
+def area_agrees(shown, height, width, qty, min_area: float = 0.0) -> bool | None:
+    """原件写的这一行面积和宽 × 高 × 数量对不对得上（2026-12-03 用户：「面积和宽高对不上就问人是必须的，应该说，
+    所有对不上的不确定的都要问人」——订单组1 看图把原件上的 7.85 抄成 7.65，程序照 7.65 乘单价，合计少了一百多块）。
+
+    算对得上的（只是写法、取整、起算面积不一样，不是两个数）：
+    - 没取整面积按写的位数五入之后就是它（7.85 对 7.8508）；本厂最低计费面积算出来的那个同样；
+    - 一片的面积先按某个位数取整再乘片数（1234 × 1234 一片写 1.52、50 片写 76）；
+    - 一片不足某个一位小数的起算面积（0.3、0.5、1）、写的正是它 × 片数（原件按自己的起算面积写的）；
+    - 差在核对规则 area-formula 的容差里：行总面积 `line_total_tol` + 片数 × 单件 `material_piece_tol`
+      （同 `scan_selfcheck` 对 Excel 读出来那一行的口径，核对页也按这两个数判）。
+    没写面积、宽高数量缺一样、读不成数：回 None（没得比）。"""
+    s = _dec(shown)
+    exact = exact_area(height, width, qty)
+    if s is None or exact is None:
+        return None
+    if is_rounded_of(s, exact):
+        return True
+    billing = billing_area(height, width, qty, min_area) if min_area else None
+    if billing is not None and is_rounded_of(s, billing):
+        return True
+    q = _dec(qty)
+    one = exact / q
+    for places in range(5):
+        step = Decimal(1).scaleb(-places)
+        if s == one.quantize(step, rounding=ROUND_HALF_UP) * q:
+            return True
+    per = s / q
+    if one < per <= _FLOOR_MAX and per == per.quantize(Decimal("0.1")):
+        return True
+    from bll.check.rules import area_formula_params
+
+    tol = area_formula_params()
+    limit = Decimal(str(tol["line_total_tol"])) + q * Decimal(str(tol["material_piece_tol"]))
+    return abs(s - exact) <= limit + Decimal("1e-9")
+
+
+def amount_agrees(amount, area, unit_price, height, width, qty, min_area: float = 0.0) -> bool | None:
+    """原件写的这一行金额和面积 × 单价对不对得上（2026-12-03，同 `area_agrees`：金额抄错一位，合计跟着错）。
+
+    面积取这几种里任一种都算对得上（原件怎么取整的我们不知道）：原件写的面积、没取整的、本厂最低计费面积算的、
+    一片先按 0～4 位取整再乘片数的、整行按 0～4 位取整的；金额照 Excel 的 ROUND 留 2 位，差一分以内算对得上。
+    一片的金额先取整再乘片数的同样算。金额、单价缺一样、面积一样都拿不到：回 None（没得比）。"""
+    a, price = _dec(amount), _dec(unit_price)
+    if a is None or price is None:
+        return None
+    areas: list[Decimal] = []
+    shown = _dec(area)
+    if shown is not None:
+        areas.append(shown)
+    exact = exact_area(height, width, qty)
+    q = _dec(qty)
+    if exact is not None:
+        areas.append(exact)
+        if min_area:
+            areas.append(billing_area(height, width, qty, min_area))
+        for places in range(5):
+            step = Decimal(1).scaleb(-places)
+            areas.append(exact.quantize(step, rounding=ROUND_HALF_UP))
+            areas.append((exact / q).quantize(step, rounding=ROUND_HALF_UP) * q)
+    if not areas:
+        return None
+    cent = Decimal("0.01")
+    for each in areas:
+        if abs(a - (each * price).quantize(cent, rounding=ROUND_HALF_UP)) <= cent + Decimal("1e-9"):
+            return True
+        if q and abs(a - (each / q * price).quantize(cent, rounding=ROUND_HALF_UP) * q) <= cent + Decimal("1e-9"):
+            return True
+    return False
 
 
 def _money_area(printed, exact: Decimal | None) -> Decimal | None:
@@ -230,6 +311,8 @@ def fill_items(items: list[dict], extras: list[dict] | None = None, *, fix_round
     原件自己按别的口径写了金额的那一行两格都不动。"""
     out = Priced(min_area=float(min_area or 0.0))
     for i, it in enumerate(items):
+        if it.get(ASKED):
+            continue        # 这一行的面积在缺漏确认窗里问人：面积、金额都等人定（`ai_form._area_asks`）
         dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
         exact = exact_area(*dims)
         billing = billing_area(*dims, min_area) if min_area else exact
