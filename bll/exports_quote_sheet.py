@@ -222,7 +222,6 @@ def _render_xlsx(template: Path, rows: list, values: dict, out: Path, filled) ->
         from openpyxl.utils import get_column_letter
     except ImportError as exc:
         raise ValueError("这台机器缺少 openpyxl，出不了 Excel 报价单。") from exc
-    from bll import exports_piece_sheet as sheet
 
     wb = load_workbook(str(template))
     company.fill_workbook(wb, filled=filled)
@@ -231,19 +230,10 @@ def _render_xlsx(template: Path, rows: list, values: dict, out: Path, filled) ->
     n = max(1, len(rows))
     base_height = ws.row_dimensions[body_row].height or 30.0
     if n > 1:
-        below = [rng for rng in list(ws.merged_cells.ranges) if rng.min_row > body_row]
-        for rng in below:
-            ws.unmerge_cells(str(rng))
-        heights = {r: ws.row_dimensions[r].height for r in range(body_row + 1, ws.max_row + 1)}
-        ws.insert_rows(body_row + 1, amount=n - 1)
-        for r, h in heights.items():
-            ws.row_dimensions[r + n - 1].height = h
-        for rng in below:
-            ws.merge_cells(start_row=rng.min_row + n - 1, start_column=rng.min_col,
-                           end_row=rng.max_row + n - 1, end_column=rng.max_col)
-        for i in range(1, n):
-            for c in range(1, ws.max_column + 1):
-                sheet._copy_cell(ws.cell(row=body_row, column=c), ws.cell(row=body_row + i, column=c))  # noqa: SLF001
+        # 「先拆下面的合并、插行、再合并回去、行高跟着挪」收成共用的一份（2026-12-03，出单格式的通用填写器也用它）
+        from bll.xlsx_rows import replace_rows, snapshot
+
+        replace_rows(ws, body_row, 1, [snapshot(ws, body_row)] * n)
     widths = {c: ws.column_dimensions[get_column_letter(c)].width for c in range(1, ws.max_column + 1)}
     for i in range(n):
         r = body_row + i

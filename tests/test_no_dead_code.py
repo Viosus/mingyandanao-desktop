@@ -76,6 +76,10 @@ RESERVED: dict = {
     ("bll/formats/company_templates.py", "new_key"): "出单格式一期第 5 步（设置页「新建格式…」）接上",
     ("bll/formats/company_templates.py", "make_params"): "出单格式一期第 3 步（标记窗「保存」）接上",
     ("bll/formats/company_templates.py", "new_formats"): "出单格式一期第 4 步（整理页第二个框列本厂新建的格式）接上",
+    ("bll/formats/doc_fields.py", "SUM_ROLES"): "出单格式一期第 3 步（标记窗认按产品汇总那一张表）接上",
+    ("bll/formats/doc_fields.py", "field_for_label"): "出单格式一期第 3 步（标记：标签对字段）接上",
+    ("bll/formats/doc_fields.py", "role_for_header"): "出单格式一期第 3 步（标记：认表头的列）接上",
+    ("bll/formats/doc_fields.py", "catalog_lines"): "出单格式一期第 3 步（标记：认不出的标签交给模型挑）接上",
 }
 
 #: (文件, 限定名)。别的会话还没提交的改动里扫出来的（2026-11-15 那一轮没动别人的文件）——主人收完把这几行删掉；

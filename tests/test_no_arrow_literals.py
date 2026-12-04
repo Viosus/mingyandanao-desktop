@@ -28,6 +28,8 @@ ALLOWED = {
     ("bll/exports.py", "→"): "导出到台账 Excel 里的工序先后（交付件，不是界面上的字）",
     ("bll/formats/drawing_sheets.py", "→"): "图纸清单 Excel 里那一张表的标题（交付件）",
     ("bll/formats/glass_takeoff.py", "→"): "玻璃尺寸统计 Excel 里的图例说明（交付件）",
+    ("bll/exports_template.py", "☑"): "出单格式填出来的单据上打勾格写的勾（交付件；公司自己的表上原来就是「□送货」）",
+    ("bll/exports_template.py", "□"): "出单格式填出来的单据上没勾的那个框（交付件，同上）",
 }
 
 
