@@ -1979,6 +1979,7 @@ class SettingsActivity(PageActivity):
 
         self._doc_templates = DocTemplatesPanel(self)
         self._doc_templates.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
+        self._doc_templates.ask_ai.connect(self.ask_ai)
         return self._doc_templates
 
     def unsaved_reason(self) -> str:

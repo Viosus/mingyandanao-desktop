@@ -40,6 +40,7 @@ from bll.formats import company_templates as ct
 from bll.widgets import doc_template_text as tx
 from bll.widgets.theme import T
 from ui.styles.loader import mark_panel, mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import item_data_tip
 from ui.widgets.wrap_row import WrapRow
 
@@ -116,6 +117,8 @@ class DocTemplatesPanel(QFrame):
     """设置页「出单格式」那一组。`host` 是设置页（借它的 `_run_job` / `dialog_parent` / `_exec_dialogs`）。"""
 
     said = Signal(str)
+    #: 右键「问 AI」（同价目表那一组，设置页接到壳层）
+    ask_ai = Signal(str)
 
     def __init__(self, host) -> None:
         super().__init__()
@@ -135,11 +138,13 @@ class DocTemplatesPanel(QFrame):
         self._table.setHorizontalHeaderLabels(list(tx.LIST_HEADERS))
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.itemSelectionChanged.connect(self._sync_buttons)
         mark_table(self._table)
+        # 公用的右键菜单（复制、问 AI；同每一张表）+ 这一组自己的几样（照 `row_actions` 摆）
+        menu = install_row_menu(self._table, kind="doc_template", label=tx.SECTION, row_getter=self._row_dict,
+                                extra=self._menu_extra)
+        menu.ask_ai.connect(self.ask_ai)
         col.addWidget(self._table, 1)
 
         keys = WrapRow()
@@ -187,6 +192,20 @@ class DocTemplatesPanel(QFrame):
         if not started:
             self._busy = False
         return started
+
+    def _row_dict(self, i: int):
+        rows = self._state.rows if self._state is not None else []
+        if not 0 <= i < len(rows):
+            return None
+        return dict(zip(tx.LIST_HEADERS, tx.row_cells(rows[i])), key=rows[i].key)
+
+    def _menu_extra(self, menu, _rows) -> None:
+        row = self._row()
+        allowed = ct.row_actions(row) if row is not None else set()
+        menu.addSeparator()
+        for action, btn in self._buttons.items():
+            if action == "new" or action in allowed:
+                menu.addAction(btn.text(), btn.click)
 
     def _row(self):
         r = self._table.currentRow()
