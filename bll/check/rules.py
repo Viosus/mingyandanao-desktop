@@ -418,22 +418,24 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                 where_txt = "、".join(f"「{n}」" for n in sheets)
                 if size is None:
                     label = f"玻璃编号「{key}」"
-                    why = "这几行没写全尺寸，分不出是不是同一批玻璃——"
+                    why = "没写全尺寸"
                 else:
                     in_box = f"，箱号 {box}" if box else ""
                     label = f"玻璃编号「{key}」（{_fmt(size[0])}×{_fmt(size[1])}{in_box}）"
-                    why = ("几行的尺寸、数量、单价逐字相同——" if same
-                           else "几行尺寸相同、数量或单价不同——")
-                tail = f"多出来的这 {qty} 片" if qty is not None else "多出来的那几行"
+                    why = "尺寸、数量、单价都一样" if same else "尺寸一样、数量或单价不一样"
+                # 2026-12-02 收短：一句话说写了几次、哪儿不一样、多出多少；缺值的那一样不写（铁律 3），
+                # 一样都没有就停在「为什么」上（2026-09-28 铁律 12：不接「请确认…」）
+                bits = []
+                if qty is not None:
+                    bits.append(f"{qty} 片")
                 if area is not None:
-                    tail += f"合计 {area:.2f}㎡"
+                    bits.append(f"{area:.2f}㎡")
                 if money is not None:
-                    tail += f"、按料单单价算 {money:.2f} 元"
-                # 2026-09-28 铁律 12：说到多出来多少就停；「请确认是不是…写了两遍」是下一步，删
-                tail += "。"
+                    bits.append(f"按料单单价 {money:.2f} 元")
+                tail = f"，多出 {'、'.join(bits)}。" if bits else "。"
                 findings.append(_finding(
                     rule_id, params,
-                    f"{label}在这份料单里出现了 {len(hits)} 次（{where_txt}），{why}{tail}",
+                    f"{label}写了 {len(hits)} 次（{where_txt}），{why}{tail}",
                     expected="同一个编号、同一个尺寸只写一行",
                     actual=f"出现 {len(hits)} 次：{'、'.join(sheets)}",
                     where=_ml_where(ml, sheets[0], key, None), src=ml,

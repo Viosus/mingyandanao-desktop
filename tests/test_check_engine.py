@@ -514,8 +514,8 @@ def test_material_dup_same_number_same_size_written_twice_is_flagged():
     out = _run_rule("material-dup", ctx)
     assert len(out) == 1 and out[0].severity == "warning"
     assert "1-玻璃单" in out[0].message and "4-南立面玻璃" in out[0].message
-    assert "逐字相同" in out[0].message
-    assert "多出来的这 4 片合计 12.00㎡、按料单单价算 4440.00 元" in out[0].message
+    assert "尺寸、数量、单价都一样" in out[0].message
+    assert "多出 4 片、12.00㎡、按料单单价 4440.00 元" in out[0].message
     assert ctx.tally["material-dup"]["note"] == "", "没有尺寸不同的编号就别多说那一句"
 
 
@@ -540,7 +540,7 @@ def test_material_dup_only_the_size_that_repeats_is_reported():
     ctx = CheckContext(material_lists=[ml])
     out = _run_rule("material-dup", ctx)
     assert len(out) == 1
-    assert out[0].message.startswith("玻璃编号「BL-503」（1200×1800）在这份料单里出现了 2 次")
+    assert out[0].message.startswith("玻璃编号「BL-503」（1200×1800）写了 2 次")
     assert "1500" not in out[0].message
     assert "1 个编号下写着几种不同尺寸" in ctx.tally["material-dup"]["note"]
 
@@ -556,7 +556,7 @@ def test_material_dup_rows_without_full_size_still_get_a_reminder_that_says_so()
     assert "没写全尺寸" in out[0].message
     assert "0 片" not in out[0].message and "0.00㎡" not in out[0].message
     # 2026-09-28 铁律 12：说到多出来的那几行就停，「请确认…」那条嘱咐删了
-    assert out[0].message.endswith("多出来的那几行。"), out[0].message
+    assert out[0].message.endswith("没写全尺寸。"), out[0].message
     assert "请确认" not in out[0].message
 
 
@@ -749,8 +749,8 @@ def test_material_dup_the_same_box_twice_is_still_flagged_and_names_the_box():
     ctx = CheckContext(material_lists=[ml])
     out = _run_rule("material-dup", ctx)
     assert len(out) == 1
-    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163，箱号 2608110998）在这份料单里出现了 2 次")
-    assert "多出来的这 16 片" in out[0].message
+    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163，箱号 2608110998）写了 2 次")
+    assert "多出 16 片" in out[0].message
 
 
 def test_material_dup_a_row_without_a_box_number_keeps_the_old_reminder():
@@ -759,5 +759,5 @@ def test_material_dup_a_row_without_a_box_number_keeps_the_old_reminder():
     ctx = CheckContext(material_lists=[ml])
     out = _run_rule("material-dup", ctx)
     assert len(out) == 1 and "箱号" not in out[0].message
-    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163）在这份料单里出现了 2 次")
+    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163）写了 2 次")
     assert ctx.tally["material-dup"]["note"] == ""

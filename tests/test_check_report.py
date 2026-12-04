@@ -97,7 +97,7 @@ def test_the_duplicate_glass_numbers_the_sample_report_found() -> None:
     assert "4-南立面玻璃" in both, "要点名重在哪两张分表"
     assert "21.17㎡" in both
     assert "64.77㎡" in both, "合起来 85.94㎡ = 范本给的数"
-    assert "逐字相同" in both, "尺寸数量单价一模一样这件事本身就是判断依据"
+    assert "尺寸、数量、单价都一样" in both, "尺寸数量单价一模一样这件事本身就是判断依据"
 
 
 # ────────────────────── 范本第（三）节：按米按个计费的那几行核不了 ─────────────────
