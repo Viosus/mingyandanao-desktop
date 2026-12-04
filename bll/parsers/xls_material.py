@@ -43,6 +43,15 @@ _HEADER_KEYS = [
     ("备注", "remark"),
 ]
 
+#: 上面那几个词表头里一个都没有时才认的别名（2026-12-03 比对组组12「玻璃明细」：「规格型号」「单块面积/㎡」「面积合计/㎡」
+#: 「加工图」）。另起一份、主名单之后才补：同一张表里两种写法都有的，照旧认主名单那一列，原先读得出的表逐字不变
+_HEADER_FALLBACK = [
+    ("规格型号", "product_config"),
+    ("单块面积", "piece_area_m2"),
+    ("面积合计", "total_area_m2"),
+    ("加工图", "drawing_no"),
+]
+
 _NOTE_CONT_RE = re.compile(r"^\d+、")  # 备注续行形如「2、此单为…」
 
 
@@ -72,10 +81,13 @@ def _cell_num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
     return None
 
 
-def _find_header(sheet: xlrd.sheet.Sheet) -> tuple[int, dict[str, int]] | None:
-    """定位表头行并按文字建立 逻辑列名->列号 映射；找不到返回 None。
+def _find_header(sheet: xlrd.sheet.Sheet) -> tuple[int, dict[str, int], int] | None:
+    """定位表头行并按文字建立 逻辑列名->列号 映射，回 (表头行, 映射, 明细从哪一行起)；找不到返回 None。
 
-    宽/高列在表头次行（「宽度 W」「高度 H」），单独扫描。
+    宽/高列两种写法：冠鲁那种两行表头，在表头次行（「宽度 W」「高度 H」），明细从表头下面第二行起；
+    只有一行表头、宽高就写在表头那一行的（「宽度(L)/mm」「高度(H)/mm」，2026-12-03 比对组组12），明细紧接着表头。
+    原先只看次行：单行表头的表宽高一列都认不出、还把第一行明细当成次行跳过——整理页把这份表当「程序能直接读的料单」，
+    逐片宽高全空、少一行，模型那一遍根本不问逐片，填不回来。
     """
     for r in range(min(sheet.nrows, 10)):
         texts = {c: re.sub(r"\s+", "", _cell_text(sheet, r, c)) for c in range(sheet.ncols)}
@@ -89,23 +101,149 @@ def _find_header(sheet: xlrd.sheet.Sheet) -> tuple[int, dict[str, int]] | None:
                 if key in t and name not in cols:
                     cols[name] = c
                     break
+        taken = set(cols.values())
+        for c, t in texts.items():
+            if not t or c in taken:
+                continue
+            for key, name in _HEADER_FALLBACK:
+                if key in t and name not in cols:
+                    cols[name] = c
+                    taken.add(c)
+                    break
+        # 宽度 / 高度写在表头这一行：单行表头，明细紧接着
+        same = _size_cols(texts)
+        if "width_mm" in same and "height_mm" in same:
+            cols.update(same)
+            return r, cols, r + 1
         # 次行子表头：宽度 W / 高度 H
-        for c in range(sheet.ncols):
-            sub = re.sub(r"\s+", "", _cell_text(sheet, r + 1, c))
-            if sub.startswith("宽度"):
-                cols["width_mm"] = c
-            elif sub.startswith("高度"):
-                cols["height_mm"] = c
-        return r, cols
+        sub = _size_cols({c: re.sub(r"\s+", "", _cell_text(sheet, r + 1, c)) for c in range(sheet.ncols)})
+        cols.update(sub)
+        return r, cols, r + 2
     return None
 
 
-def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
-    """解析单个工作表，返回 (MaterialSheet, 表头是否含单价列)；非料单表返回 None。"""
+#: 「=K3*H3」「=$K$3*H3」：两个格子相乘（金额 = 单价 × 面积）
+_MUL_FORMULA_RE = re.compile(r"^=\s*\$?([A-Z]{1,3})\$?(\d+)\s*\*\s*\$?([A-Z]{1,3})\$?(\d+)\s*$")
+
+
+def _price_by_formula(sheet: xlrd.sheet.Sheet, path: str, header_row: int, first_row: int, cols: dict[str, int],
+                      lines: list[MaterialLine], line_rows: list[int]) -> int | None:
+    """表头里没有「单价」，却有一列表头空着的数，而且每一行都有一格写明「金额 = 这一列 × 面积合计」：这一列就是单价
+    （2026-12-03 比对组组12「玻璃明细」：K 列 550 / 490 没有表头，L 列每一行 `=K3*H3`、H 列是「面积合计」）。
+
+    认法只有两种，**一样都不猜**：
+    - xlsx 里有公式原文：每一行明细都有一格公式正好是「这一列这一行 × 面积合计那一列这一行」，而且每一行是同一列、同一个乘数；
+    - 公式有算好的值（xls、Excel 存过的 xlsx）：两行以上、每一行「这一列 × 面积合计」都等于另一列写着的数（差不过两分），
+      而且只有一列对得上。
+    认出来就把每一行的单价填成那一格写着的数；按算好的值认的，写着积的那一列也是这一行原件写着的金额。认不出回 None，表照原样。
+    """
+    area_c = cols.get("total_area_m2")
+    if area_c is None or not lines or len(lines) != len(line_rows):
+        return None
+    taken = set(cols.values())
+    head_rows = [header_row] + ([first_row - 1] if first_row - 1 > header_row else [])
+    cands = [c for c in range(sheet.ncols)
+             if c not in taken and all(not _cell_text(sheet, hr, c) for hr in head_rows)
+             and all((_cell_num(sheet, r, c) or 0) > 0 for r in line_rows)]
+    if not cands:
+        return None
+    amounts: list[float] | None = None
+    price_c = _price_col_from_formulas(path, sheet.name, area_c, cands, line_rows)
+    if price_c is None:
+        price_c, amounts = _price_col_from_values(sheet, area_c, cands, taken, line_rows)
+    if price_c is None:
+        return None
+    for i, (ln, r) in enumerate(zip(lines, line_rows)):
+        ln.unit_price = _cell_num(sheet, r, price_c)
+        if amounts is not None:
+            ln.amount = amounts[i]
+    return price_c
+
+
+def _price_col_from_formulas(path: str, sheet_name: str, area_c: int, cands: list[int],
+                             line_rows: list[int]) -> int | None:
+    """xlsx 里每一行明细都有同一列的一格公式「=候选列 × 面积合计」：回那一个候选列（0 起）；不是 xlsx、读不了、对不齐回 None。"""
+    p = Path(str(path))
+    try:
+        with open(p, "rb") as f:
+            if f.read(4) != b"PK\x03\x04":
+                return None
+        from openpyxl import load_workbook
+        from openpyxl.utils import column_index_from_string
+
+        wb = load_workbook(str(p), data_only=False)
+    except Exception:  # noqa: BLE001 - 读不了公式就不认，表照原样
+        return None
+    try:
+        if sheet_name not in wb.sheetnames:
+            return None
+        ws = wb[sheet_name]
+        pairs: set[tuple[int, int]] = set()
+        for r in line_rows:
+            row_pairs: set[tuple[int, int]] = set()
+            for c in range(1, (ws.max_column or 0) + 1):
+                value = ws.cell(r + 1, c).value
+                m = _MUL_FORMULA_RE.match(value) if isinstance(value, str) else None
+                if m is None or int(m.group(2)) != r + 1 or int(m.group(4)) != r + 1:
+                    continue
+                a, b = column_index_from_string(m.group(1)) - 1, column_index_from_string(m.group(3)) - 1
+                for x, y in ((a, b), (b, a)):
+                    if y == area_c and x in cands:
+                        row_pairs.add((x, c - 1))
+            if not row_pairs:
+                return None
+            pairs = row_pairs if not pairs else pairs & row_pairs
+            if not pairs:
+                return None
+        prices = {x for x, _amount_c in pairs}
+        return prices.pop() if len(prices) == 1 else None
+    finally:
+        wb.close()
+
+
+def _price_col_from_values(sheet: xlrd.sheet.Sheet, area_c: int, cands: list[int], taken: set[int],
+                           line_rows: list[int]) -> tuple[int | None, list[float] | None]:
+    """两行以上、每一行「候选列 × 面积合计」都等于另一列写着的数：回 (那一个候选列, 每一行写着的金额)；不止一种对得上、对不上回 (None, None)。"""
+    if len(line_rows) < 2:
+        return None, None
+    found: list[tuple[int, int]] = []
+    for x in cands:
+        for y in range(sheet.ncols):
+            if y in (x, area_c) or y in taken:
+                continue
+            ok = True
+            for r in line_rows:
+                price, area, amount = _cell_num(sheet, r, x), _cell_num(sheet, r, area_c), _cell_num(sheet, r, y)
+                if price is None or area is None or amount is None or abs(price * area - amount) > max(0.02, 0.0005 * abs(amount)):
+                    ok = False
+                    break
+            if ok:
+                found.append((x, y))
+    if len({x for x, _y in found}) != 1 or len(found) != 1:
+        return None, None
+    x, y = found[0]
+    return x, [float(_cell_num(sheet, r, y)) for r in line_rows]
+
+
+def _size_cols(texts: dict[int, str]) -> dict[str, int]:
+    """一行里以「宽度」「高度」打头的那两格：{"width_mm": 列, "height_mm": 列}（只认得一个就只回一个）。"""
+    out: dict[str, int] = {}
+    for c, t in texts.items():
+        if t.startswith("宽度"):
+            out["width_mm"] = c
+        elif t.startswith("高度"):
+            out["height_mm"] = c
+    return out
+
+
+def _parse_sheet(sheet: xlrd.sheet.Sheet, path: str = "") -> tuple[MaterialSheet, bool] | None:
+    """解析单个工作表，返回 (MaterialSheet, 表头是否含单价列)；非料单表返回 None。
+
+    `path`：表头里没有「单价」时，拿这份文件里的公式认一认有没有一列是单价（`_price_by_formula`）；不给就不认。"""
     found = _find_header(sheet)
     if found is None:
         return None
-    header_row, cols = found
+    header_row, cols, first_row = found
 
     ms = MaterialSheet(sheet_name=sheet.name)
 
@@ -119,8 +257,9 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
     seq_c = cols.get("seq", 0)
     glass_c = cols.get("glass_no", 1)
     config_c = cols.get("product_config", 2)
+    line_rows: list[int] = []         # 每一行明细在表上第几行（0 起），认单价列用
 
-    for r in range(header_row + 2, sheet.nrows):
+    for r in range(first_row, sheet.nrows):
         seq_v = _cell_num(sheet, r, seq_c)
         glass_v = _cell_text(sheet, r, glass_c)
         if seq_v is not None and glass_v:
@@ -141,6 +280,7 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
                 remark=_cell_text(sheet, r, cols["remark"]) if "remark" in cols else "",
             )
             ms.lines.append(line)
+            line_rows.append(r)
             continue
 
         # 表尾区：按内容归位（备注/总计），见「技术要求」即停
@@ -150,7 +290,7 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
         first = texts[0]
         if first.startswith("技术要求"):
             break
-        if first.startswith("总计"):
+        if first.startswith(("总计", "合计")):     # 组12「玻璃明细」的表尾写「合计」（2026-12-03）
             if "qty" in cols:
                 tq = _cell_num(sheet, r, cols["qty"])
                 ms.total_qty = int(tq) if tq is not None else None
@@ -165,6 +305,10 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
             continue
         # 其余表尾行（设计/校对/日期等）不属于契约字段，跳过
 
+    if "unit_price" not in cols and path and ms.lines:
+        price_c = _price_by_formula(sheet, path, header_row, first_row, cols, ms.lines, line_rows)
+        if price_c is not None:
+            cols["unit_price"] = price_c
     return ms, "unit_price" in cols
 
 
@@ -200,7 +344,7 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     for sheet in book.sheets():
         if not keep(path, sheet.name):
             continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
-        parsed = _parse_sheet(sheet)
+        parsed = _parse_sheet(sheet, str(path))
         if parsed is None:
             parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None,   # 厂里自己开的订单版式，见下
                                         all_fees=all_fees)
