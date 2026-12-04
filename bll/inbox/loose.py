@@ -236,20 +236,11 @@ def load(conn: sqlite3.Connection, file_ids, *, username: str = "", names=None, 
 def enrich(data: LooseData, res, names) -> bool:
     """读出来的客户名对上了档案（逐字 / 简写）就把那一家的档案带进 `data`（放进那一家的新文件夹之后「缺 N 项」不变）。
     带上了回 True（调用方再算一遍）。零写库：只读客户资料。"""
+    # 2026-12-03 起 `service.evaluate` 自己就带（订单与散件同一份 `service.bring_customer`），这里留着给手机服务端的快照那一路
+    from bll.inbox import service
+
     link = getattr(res, "customer_link", None) if res is not None else None
-    name = str(getattr(link, "customer", "") or "") if link is not None else ""
-    if not name or data.customer is not None or str(getattr(link, "kind", "") or "") not in ("exact", "abbrev"):
-        return False
-    try:
-        cust = names.customer(name)
-        for n in names.match(name) or [name]:
-            data.canonical_customer[str(n)] = str((cust or {}).get("name") or name)
-    except Exception:  # noqa: BLE001 - 客户资料读不出只是少一条兜底
-        cust = None
-    if not cust:
-        return False
-    data.customer = cust
-    return True
+    return service.bring_customer(data, link, names)
 
 
 def evaluate(conn: sqlite3.Connection, data: LooseData | None, *, settings=None, plant=None, rules=None,

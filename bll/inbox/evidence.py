@@ -165,6 +165,8 @@ def _in(ids) -> str:
 #: 客户资料改过之后（资源页刷新、人点一单重算时由 `activity/inbox_board` 调 `forget_customer_names`）加一：
 #: 手上的 `CustomerNames` 下一次用时整份重读
 _CUSTOMER_GEN = [0]
+#: 客户资料（`customers` 表）当出处时写的名字（`customer_link.fill_archive` 认它：从客户资料来的不写回客户资料）
+CUSTOMER_SOURCE = "客户资料"
 
 
 def forget_customer_names() -> None:
@@ -486,10 +488,14 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         out.extend(scan_text("\n".join(reqs), source="任务单 · 加工要求列", file_id=None, settings=settings))
 
     # ---- 客户资料：开票信息（其余客户资料只当兜底，在 infer 里）
+    # 2026-12-03：照文件里读到的那一份同样拼（`invoice.from_customer`，带「税号 / 开户行 / 账号」字样），税号、账号、开户行
+    # 有一样就交（原先只认税号）；同一家比税号 / 账号（`checklist._same_invoice`），写法不一样不再算冲突
+    from bll.inbox import invoice
+
     cu = data.customer or {}
-    if cu.get("tax_no"):
-        bits = [f"税号 {cu['tax_no']}"] + [str(cu[k]) for k in ("bank", "bank_account") if cu.get(k)]
-        add(_ev("invoice_info", "，".join(bits), source="客户资料"))
+    inv = invoice.from_customer(cu)
+    if inv:
+        add(_ev("invoice_info", inv, source=CUSTOMER_SOURCE))
 
     # ---- 合同 / 订单表单里人答过的
     keymap = settings.get("form_draft_keys") or {}

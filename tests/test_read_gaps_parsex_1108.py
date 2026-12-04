@@ -824,6 +824,8 @@ def test_inbox_rereads_pdf_and_word_read_before_the_gap_fixes(monkeypatch) -> No
     monkeypatch.setattr(ai_read, "_REV_QUALITY", 0)
     # 2026-12-02 起（`_REV_CUSTOMER`，解析过的文件的抬头落款交给模型）解析过的老记录也要再读——同样是另一条原因，关掉
     monkeypatch.setattr(ai_read, "_REV_CUSTOMER", 0)
+    # 2026-12-03 起（`_REV_INVOICE`，开票资料由程序认）一条客户那几项都没有的老记录也要再读——另一条原因，关掉
+    monkeypatch.setattr(ai_read, "_REV_INVOICE", 0)
     old_ok = {"ok": True, "rev": 5}
     assert ai_read.stale(old_ok, {"src_path": "D:/x/回传合同.PDF"}, None) == ai_read.STALE_REV
     assert ai_read.stale(old_ok, {"name": "底单.docx"}, None) == ai_read.STALE_REV
@@ -849,10 +851,11 @@ def test_inbox_logic_version_moved_with_the_reader() -> None:
     # 「R1143」不当编号——只有图纸再读）；2026-11-18 再各加一（压缩包能读了，记成「是压缩包」的失败记录重读）；
     # 2026-11-24 再各加一（异形片的宽1、宽2…、高1、高2…，只有图纸再读）；
     # 2026-11-29 再各加一（大公司的单据照「单据格式」读，只有当初丢过尺寸 / 产品明细的 Excel 再读）；
-    # 2026-12-02 再各加一（解析过的文件的抬头落款交给模型、丢过客户那几项的再读）。
+    # 2026-12-02 再各加一（解析过的文件的抬头落款交给模型、丢过客户那几项的再读）；
+    # 2026-12-03 再各加一（开票资料由程序照标签认，丢过客户那几项、一条客户那几项都没有的再读）。
     # 读法的版本抬了，判法的版本要跟着抬，不然资料没变的单轮不到再读
     assert ai_read._REV_READ_GAPS == 6 and ai_read._REV_QUALITY == 7  # noqa: SLF001
-    assert ai_read.READER_REV == 12 and service.LOGIC_VERSION >= 21
+    assert ai_read.READER_REV == 13 and service.LOGIC_VERSION >= 22
 
 
 # ---------------------------------------------------------------- 明言AI 读文件：只有图的文件要指路

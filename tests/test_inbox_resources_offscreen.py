@@ -108,9 +108,15 @@ def test_answering_updates_the_card_in_place_and_keeps_the_selection(page):
     from bll.store import db
 
     conn = db.connect()
-    row = conn.execute("SELECT action, new_value FROM change_log ORDER BY id DESC").fetchone()
+    row = conn.execute("SELECT action, new_value FROM change_log WHERE action = 'inbox_answer'"
+                       " ORDER BY id DESC").fetchone()
+    # 2026-12-03 起人填的联系人电话还补进那一家客户资料里空着的联系人 / 手机（`customer_link.fill_archive`），
+    # 那几笔记在补答后面
+    fills = {r["field"]: r["new_value"] for r in conn.execute(
+        "SELECT field, new_value FROM change_log WHERE action = 'customer_fill'")}
     conn.close()
     assert (row["action"], row["new_value"]) == ("inbox_answer", "王总 13800000000")
+    assert fills.get("手机") in (None, "13800000000")
 
 
 def test_the_yes_window_saves_several_items_at_once(page):

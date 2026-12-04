@@ -300,11 +300,31 @@ def _same_company(a: str, b: str) -> bool:
     return len(ca) >= floor and len(cb) >= floor and (ca in cb or cb in ca)
 
 
+#: 客户开票信息按税号 / 账号比（2026-12-03）：合同里抄的、开票资料截图上的、客户资料里存的写法各不一样
+#: （「税号 …；开户行 …」对「纳税人识别号：…」），逐字比全成了有冲突；同一个税号就是同一家，税号不一样才是真冲突
+_INVOICE_KEY = "invoice_info"
+
+
+def _same_invoice(a: str, b: str) -> bool | None:
+    """两句开票信息是不是同一家：都写了税号比税号、都写了账号比账号；没有同一种号可比当同一家（不算冲突）。拆不开回 None。"""
+    try:
+        from bll.inbox import invoice
+
+        got = invoice.same(a, b)
+    except Exception:  # noqa: BLE001 - 拆不开就照逐字比
+        return None
+    return True if got is None else got
+
+
 def _disagree(spec: ItemSpec, a: str, b: str, *, loose: bool = False) -> bool:
     """`loose`：有一边是只收到一半的（配置里写了 SGP 没写国产进口），一边包含另一边就算一致——
     「国产SGP」对「SGP」不是冲突，「PVB」对「国产SGP」才是。客户名称按「是不是同一家」比（`_same_company`）。"""
     if a == b:
         return False
+    if spec.key == _INVOICE_KEY:
+        same = _same_invoice(a, b)
+        if same is not None:
+            return not same
     a, b = norm_text(a), norm_text(b)       # 选项名是原样（「国产SGP」），比之前两边都归一
     if a == b:
         return False
@@ -329,6 +349,13 @@ def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bo
                 continue
             if a.aspect != b.aspect:
                 continue
+            if spec.key == _INVOICE_KEY:
+                # 开票信息拿原文比（归一过的值去掉了冒号，「纳税人识别号」贴着前面的字认不出标签）
+                same = _same_invoice(str(a.value or ""), str(b.value or ""))
+                if same is not None:
+                    if not same:
+                        return True
+                    continue
             if _disagree(spec, norms[id(a)], norms[id(b)], loose=bool(a.partial or b.partial)):
                 return True
     return False
@@ -372,6 +399,11 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
             order = [k for k in order if not any(
                 o != k and o.split("|")[0] == k.split("|")[0] and len(norms[o]) > len(norms[k])
                 and _same_company(norms[k], norms[o]) for o in order)]
+        if spec.key == _INVOICE_KEY:
+            # 同一家的开票信息（税号 / 账号对得上）几种写法只摆最全的那句（2026-12-03）
+            order = [k for k in order if not any(
+                o != k and o.split("|")[0] == k.split("|")[0] and len(shown[o]) > len(shown[k])
+                and _same_invoice(shown[k], shown[o]) for o in order)]
     out = []
     for key in order:
         n = lines[key]

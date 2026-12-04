@@ -292,7 +292,9 @@ def test_customer_names_reread_after_forget_and_never_cross_rounds(tmp_path):
     conn.execute("UPDATE orders SET customer = '冠鲁新写法' WHERE id = ?", (oid,))
     conn.commit()
     first = [v for k, v in _round(conn, oid) if k == "ev"][0]
-    assert first.canonical_customer == {"冠鲁新写法": "冠鲁新写法"}
+    # 订单上那个写法还不是档案里的别名：认不出标准名（2026-12-03 起资料里的「冠鲁」对上了档案、那一家的写法一起带进来，
+    # `service.bring_customer`；订单上那个写法照旧认成它自己）
+    assert first.canonical_customer["冠鲁新写法"] == "冠鲁新写法"
     conn.execute("UPDATE customers SET aliases_json = ? WHERE name = '山东冠鲁玻璃有限公司'",
                  (json.dumps(["山东冠鲁玻璃", "冠鲁新写法"], ensure_ascii=False),))
     conn.commit()

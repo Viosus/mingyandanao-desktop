@@ -123,6 +123,24 @@ def update_customer(conn: sqlite3.Connection, customer_id: int, fields: dict) ->
     return f"已更新客户「{row['name']}」的{changed}。"
 
 
+def fill_blanks(conn: sqlite3.Connection, customer_id: int, fields: dict) -> dict:
+    """只补空着的格（2026-12-03 审单详情认出客户之后补客户资料，`bll/inbox/customer_link.fill_archive`）：
+    每一格条件 UPDATE（`WHERE 那一格是空的`），别的机器、别的人这期间填过的不覆盖；校验同 `validate_field`，
+    过不了的那一格不补（不拦别的格）。返回真补上的 {列: 值}；一格都没补不动 `updated_at`。"""
+    done: dict = {}
+    now = _now()
+    for field, value in (fields or {}).items():
+        text, err = validate_field(str(field), value)
+        if err or not text:
+            continue
+        cur = conn.execute(f"UPDATE customers SET {field} = ?, updated_at = ? WHERE id = ?"
+                           f" AND TRIM(COALESCE({field}, '')) = ''", (text, now, int(customer_id)))
+        if getattr(cur, "rowcount", 0):
+            done[str(field)] = text
+    conn.commit()
+    return done
+
+
 def create_customer(conn: sqlite3.Connection, name: str, fields: dict | None = None, *,
                     source: str = "manual") -> tuple[int, str]:
     """新建客户（名称已存在就返回已有的 id 并说明）。返回 (id, 中文结果)。"""

@@ -116,7 +116,10 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 尺寸那一条另记 `sides`）——近几天读过的图纸再读一遍
 #: 11 = 2026-11-29 单据格式（知识库里那一类页）：认得上的表格单据逐片由程序读（南玻的生产加工单原先尺寸、产品明细都被
 #: 闸门丢掉，页签上「尺寸：没收到」）。只重读**当初丢过尺寸 / 产品明细的 Excel**（`dropped` 里点过名的），别的记录不动
-READER_REV = 12
+#: 12 = 2026-12-02 解析过的文件抬头落款交给模型、开票资料片段放宽、本厂过滤只认身份
+#: 13 = 2026-12-03 开票资料由程序照标签认（`bll/inbox/invoice.py`，`program_invoice`）：模型一项都不交、片段抄短被丢的
+#: 那两种从此由程序接住。重读**丢过客户那几项的**与**一条客户名称 / 开票信息都没有的**（图纸不算），别的记录不动
+READER_REV = 13
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
 #: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸；
 #: 9 那一版只涉及读失败过的压缩包；10 那一版只涉及图纸；12 那一版只涉及解析过的合同 / 料单 / 任务单与丢过客户那几项的
@@ -131,6 +134,7 @@ _REV_ARCHIVES = 9
 _REV_SIDES = 10
 _REV_FORMATS = 11
 _REV_CUSTOMER = 12
+_REV_INVOICE = 13
 #: 12 那一版重读的：读后记录里丢过这几项的（客户公司的信息，2026-12-02）
 _DROPPED_CUSTOMER_HEADS = ("客户名称「", "联系人电话「", "客户开票信息「", "送货地址「", "业务员姓名「")
 #: 解析过的文件交给模型时，原件抬头取前几行、落款取后几行（不含逐片明细那几行），一共最多多少字
@@ -321,6 +325,15 @@ _NO_WORDS = {"无", "没有", "否", "不", "不需要", "不用"}
 _TOKEN_RE = re.compile(r"[一-鿿]+|[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*")
 
 
+def _in_ignoring_marks(key: str, squashed_quote: str, src: str) -> bool:
+    """开票信息、送货地址、联系人电话的片段常跨几格（截图抄成「| 开户行 | 某某银行 |」的表）：模型抄的时候把竖线、冒号丢了，
+    两边去掉标点再比（字还是一个挨一个连着的，2026-12-03）。别的项照旧逐字比。"""
+    if key not in _CUSTOMER_LONG_KEYS:
+        return False
+    q = re.sub(r"[^\w]", "", squashed_quote)
+    return len(q) >= 6 and q in re.sub(r"[^\w]", "", src)
+
+
 def _value_in_quote(value: str, quote: str) -> bool:
     """值里的每个词都在片段里（「赵六 13800000000」对「联系人：赵六 电话：13800000000」算在）。
 
@@ -375,7 +388,7 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
         if not value or is_placeholder(value):
             continue                                    # 占位话：等于没写，不算丢
         squashed_quote = _squash(quote)
-        if not quote or squashed_quote not in src:
+        if not quote or (squashed_quote not in src and not _in_ignoring_marks(key, squashed_quote, src)):
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
             continue
         cap = _quote_cap(key, value, raw)
@@ -388,8 +401,11 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
         if kinds.get(key) != "choice":
             same_day = key == "order_date" and norm_date(value) and norm_date(value) == norm_date(quote)
             if not same_day and not _value_in_quote(value, quote):
-                dropped.append(f"{name}「{value}」：值不在给的原文片段里")
-                continue
+                rebuilt = _invoice_from_quote(quote) if key == "invoice_info" else ""
+                if not rebuilt:
+                    dropped.append(f"{name}「{value}」：值不在给的原文片段里")
+                    continue
+                value = rebuilt            # 照片段原文重拼（模型在值里写了原文没有的标签，2026-12-03）
         bad = [n for n in _NUM_RE.findall(value) if not _num_in_quote(n, squashed_quote, quote)]
         if bad:
             dropped.append(f"{name}「{value}」：数字 {'、'.join(bad)} 不在原文片段里")
@@ -400,6 +416,51 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
             continue
         kept.append({"key": key, "value": value, "quote": quote[:120], **extra})
     return kept, dropped
+
+
+#: 程序认出的开票资料那一段最多存多长（一整块开票资料常常七八行）
+_PROGRAM_QUOTE_MAX = 400
+
+
+def program_invoice(text: str, specs: list, own, kept: list) -> None:
+    """开票资料由程序照标签认（2026-12-03，`bll/inbox/invoice.py`，就地改 `kept`）。
+
+    用户 2026-12-03「经常性读不出公司的账户信息」：真模型读开票资料截图，一张一项都不交（没写「需方」），另一张交了整块、
+    片段只抄一行被闸门丢掉。认出了就交一条「客户开票信息」（值由程序照原文拼，片段是原文那几行），模型交的同一家那几条
+    （税号、账号对得上，或者比不出）不要；开票资料上写着单位名称、模型又没交客户名称的，补一条客户名称（清单上
+    「客户名称」的认法本来就写着开票资料上的单位名称）。本厂自己的那一家不认（`own`）。扫描件 / 图片抄出来的字照旧只算可推断
+    （`model_evidence` 按这份文件抄没抄过定，不看是谁读的）。"""
+    from bll.inbox import invoice
+
+    keys = {getattr(s, "key", "") for s in specs}
+    if "invoice_info" not in keys:
+        return
+    try:
+        found = invoice.find(text, own=own)
+    except Exception:  # noqa: BLE001 - 认不出就照模型那一份
+        _log.exception("程序认开票资料出错")
+        return
+    if found is None:
+        return
+    value = found.value
+    kept[:] = [it for it in kept
+               if not (it.get("key") == "invoice_info" and invoice.same(str(it.get("value") or ""), value) is not False)]
+    kept.append({"key": "invoice_info", "value": value, "quote": found.quote[:_PROGRAM_QUOTE_MAX], "program": True})
+    name = str(found.fields.get("name") or "")
+    if name and found.name_quote and "customer" in keys and not any(it.get("key") == "customer" for it in kept):
+        kept.append({"key": "customer", "value": name, "quote": found.name_quote, "program": True})
+
+
+def _invoice_from_quote(quote: str) -> str:
+    """模型交的开票信息值里夹着它自己写的标签（「税号」对原文「纳税人识别号」）、对不上片段时：照片段原文由程序重拼。
+    片段里认不出税号或账号回空串（照旧丢）。"""
+    from bll.inbox import invoice
+
+    try:
+        fields = invoice.parse(quote)
+    except Exception:  # noqa: BLE001
+        return ""
+    return invoice.compose(fields) if (fields.get("tax_no") or fields.get("bank_account")) else ""
 
 
 #: 加工要求原句：一句最长多少字（提示词说 60）、一段最多收几句、一份文件最多存几句
@@ -636,6 +697,9 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-11-29 认得上单据格式的表格逐片由程序读：当初丢过尺寸 / 产品明细的 Excel 再读
         if rev < _REV_CUSTOMER and (parsed or _dropped_customer(got)):
             return STALE_REV                # 2026-12-02 解析过的文件抬头落款原先不交给模型；开票资料、同支行的客户原先被丢
+        if rev < _REV_INVOICE and str(got.get("origin") or "") != ORIGIN_DRAWING and (
+                _dropped_customer(got) or not _has_customer_items(got)):
+            return STALE_REV                # 2026-12-03 开票资料改由程序认：没读出客户那几项的再读一遍
         return ""
     if rev < _REV_ARCHIVES and "压缩包" in str(got.get("note") or ""):
         return STALE_REV                    # 2026-11-18 压缩包原先读不了（「这是一个压缩包，不是单独的文件」），现在拆开读
@@ -653,6 +717,11 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
 def _dropped_customer(got: dict | None) -> bool:
     """这份读后记录里丢过客户公司那几项（客户名称、联系人电话、开票信息、送货地址、业务员）。"""
     return any(str(d).startswith(_DROPPED_CUSTOMER_HEADS) for d in (got or {}).get("dropped") or [])
+
+
+def _has_customer_items(got: dict | None) -> bool:
+    """这份读后记录里有没有客户名称 / 客户开票信息（13 那一版只重读一条都没有的）。"""
+    return any(isinstance(it, dict) and it.get("key") in ("customer", "invoice_info") for it in (got or {}).get("items") or [])
 
 
 def _read_gap_file(f: dict) -> bool:
@@ -1394,6 +1463,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         known_lines = {_squash(x) for x in quality}
         quality.extend(x for x in lines if _squash(x) not in known_lines)
         dropped.extend(d for d in lost if d not in dropped)
+    program_invoice(text, specs, own, kept)
     covered = chunk_end(text, chunks) if chunks else len(text)
     notes = [n for n in (told, f"只读了前 {covered} 字" if covered < len(text) else "",
                          why if transcribed else "") if n]

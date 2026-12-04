@@ -374,6 +374,32 @@ class InboxResult:
 
 # ---------------------------------------------------------------- 算
 
+def bring_customer(data, link, names) -> bool:
+    """资料里读到的客户名对上了客户资料（逐字 / 简写）、这一单手上还没有客户资料：把那一家带进 `data`（订单与散件同一份，
+    2026-12-03 起订单那一路也带；原先只有 `loose.enrich`）。带上了回 True（调用方再判一遍）。零写库：只读客户资料。"""
+    if data is None or link is None or names is None or getattr(data, "customer", None) is not None:
+        return False
+    if str(getattr(link, "kind", "") or "") not in ("exact", "abbrev"):
+        return False
+    name = str(getattr(link, "customer", "") or "").strip()
+    if not name:
+        return False
+    try:
+        cust = names.customer(name)
+        if not cust:
+            return False
+        canon = str(cust.get("name") or name)
+        for n in names.match(name) or [name]:
+            data.canonical_customer[str(n)] = canon
+    except Exception:  # noqa: BLE001 - 客户资料读不出只是少一条兜底
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱带客户资料出错")
+        return False
+    data.customer = cust
+    return True
+
+
 def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
              model_evidence: list | None = None, settings: dict | None = None,
              plant: dict | None = None, rules=None, data=None, names=None) -> InboxResult | None:
@@ -467,7 +493,6 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         from bll.inbox import ai_read
 
         result.requirements = ai_read.requirement_lines(fact_rows)
-    found = evidence.collect(data, settings) + list(model_evidence or [])
     # 没有料单时，AI 读到的产品配置也照料单那样推（不带 R 不充气、没镀膜……，2026-10-15）；有料单时 infer 自己不用它
     configs: list = []
     if fact_rows and not data.lines:
@@ -482,9 +507,13 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     # 「交货日期」写成「N 天」的：按下单日期往后 N 天换成日子（2026-10-25 用户「提到天数一定是交货日期，直接累加到订货日期」）
     from bll.inbox import delivery_days
 
-    found, day_notes = delivery_days.apply(found, data)
-    result.notes.extend(day_notes)
-    found += infer.infer(data, found, settings, plant, configs=configs)
+    def gather() -> tuple[list, list]:
+        got = evidence.collect(data, settings) + list(model_evidence or [])
+        got, said = delivery_days.apply(got, data)
+        got += infer.infer(data, got, settings, plant, configs=configs)
+        return got, said
+
+    found, day_notes = gather()
     # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
     ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
 
@@ -499,6 +528,13 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         return items
 
     result.items = resolve()
+    # 订单上没写客户、资料里读到的客户名对上了客户资料（2026-12-03 用户「读出来客户以后并没有和客户管理功能做关联，
+    # 理论上地址、银行账号这些应该都能对应上才对」）：把那一家的客户资料带进来再判一遍——开票信息、电话、地址照客户资料补上
+    # （原先只认订单上敲的那个客户名，订单上空着就一样都不带；散件那一路 `loose.enrich` 早就这么做）
+    if bring_customer(data, result.customer_link, names):
+        found, day_notes = gather()
+        result.items = resolve()
+    result.notes.extend(day_notes)
     try:
         result.notes.extend(_relax(conn, data, result.items, specs, ans, settings, rules, names))
     except Exception:  # noqa: BLE001 - 收件规则是旁路：套不上就照清单原样判，说一句，别让整份结论出不来
@@ -822,7 +858,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 当初丢过这两项的 Excel 跟着再读。
 #: 21 = 2026-12-02 客户公司的信息（`ai_read.READER_REV` 12）：解析过的合同 / 料单 / 任务单的抬头落款交给模型读、长开票资料
 #: 不再被丢、客户名称简称与全称算同一家不判冲突。同 13，加一让列着的单升级那天零模型整批重算一遍。
-LOGIC_VERSION = 21
+#: 22 = 2026-12-03 开票信息由程序认（`bll/inbox/invoice.py`、`ai_read.READER_REV` 13）、按税号 / 账号比不再逐字比；
+#: 订单上没写客户而资料里的客户名对上了档案，带上那一家的客户资料判（`bring_customer`）——同样的资料判出来不一样，加一
+LOGIC_VERSION = 22
 
 
 def knowledge_version(pages) -> str:

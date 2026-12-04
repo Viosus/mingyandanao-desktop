@@ -108,7 +108,9 @@ def test_piece_rows_are_told_apart_from_header_lines():
 
 
 def test_old_reads_of_parsed_files_and_dropped_customer_items_are_read_again():
-    base = {"ok": True, "rev": ai_read.READER_REV - 1}
+    # 拿 12 那一版之前的老记录比；带一条客户名称（2026-12-03 起一条客户那几项都没有的老记录另有一条原因要再读）
+    base = {"ok": True, "rev": ai_read._REV_CUSTOMER - 1,  # noqa: SLF001
+            "items": [{"key": "customer", "value": "某某公司", "quote": "需方：某某公司"}]}
     assert ai_read.stale(base, {"id": 1, "src_path": "a.xls"}, {}, parsed=True) == ai_read.STALE_REV
     dropped = {**base, "dropped": ["客户开票信息「…」：给的原文片段太长（超过 80 字）"]}
     assert ai_read.stale(dropped, {"id": 1, "src_path": "a.png"}, {}) == ai_read.STALE_REV

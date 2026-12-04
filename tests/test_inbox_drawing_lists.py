@@ -148,6 +148,8 @@ def test_drawings_read_with_the_old_reader_are_read_again(monkeypatch):
     settings = inbox_settings()
     # 2026-12-02 起（`_REV_CUSTOMER`）解析过的老记录为抬头落款再读一遍——那是另一条原因，这里只看图纸那几条，关掉
     monkeypatch.setattr(ai_read, "_REV_CUSTOMER", 0)
+    # 2026-12-03 起（`_REV_INVOICE`）一条客户那几项都没有的老记录也再读——另一条原因，关掉
+    monkeypatch.setattr(ai_read, "_REV_INVOICE", 0)
     # 「老读法」= 图纸那一版（`_REV_DRAWINGS`）之前；原先写 READER_REV - 1，2026-11-08 READER_REV 到 6 之后那就是 5 了
     old = {"ok": True, "rev": ai_read._REV_DRAWINGS - 1, "origin": ai_read.ORIGIN_DRAWING, "items": []}  # noqa: SLF001
     assert ai_read.stale(old, {"id": 1}, settings) == ai_read.STALE_REV

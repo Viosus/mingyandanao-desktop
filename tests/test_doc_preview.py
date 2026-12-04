@@ -263,6 +263,26 @@ def test_edits_land_on_the_filled_rows_and_blank_cells_take_the_library_values(c
     assert qty and qty[0].text.strip().startswith("3")
 
 
+def test_library_values_never_shadow_what_the_filled_base_wrote_under_another_key(conn, monkeypatch) -> None:
+    """2026-12-03 用户「合同预览里出文件的和整理功能出的有时候不一样」：整理功能把订货时间、项目名称写在取数那一格
+    （`data.order_date` / `data.project_name`），表单那一格（`sign_date` / `project_name`）空着；预览原先按表单的键看是空的、
+    拿库里订单上那一格补上，渲染器又先认表单值——整理功能读出来的日子与项目名被库里的顶掉。"""
+    import copy
+
+    oid = _order(conn)
+    filled = copy.deepcopy(FILLED)
+    filled["data"].update(order_date="2026-11-20", project_name="整理功能读的项目")
+    monkeypatch.setattr(dp, "_form_values", lambda *a, **k: {"sign_date": "2026-08-14", "project_name": "库里的项目",
+                                                              "customer_tel": "0531-1"})
+    data, values = dp._from_filled(conn, oid, "contract", filled)                # noqa: SLF001
+    assert "sign_date" not in values and "project_name" not in values
+    assert values["customer_tel"] == "0531-1"                                  # 真空着的格照旧补
+    pv = dp.build(conn, oid, "contract_flat", priced=True, edits={}, filled=filled)
+    text = _texts(pv.sheets[0])
+    assert "整理功能读的项目" in text and "库里的项目" not in text
+    assert "2026 年 11月 20日" in text or "2026年11月20日" in text.replace(" ", "")
+
+
 def test_no_price_account_never_uses_the_filled_base(conn) -> None:
     oid = _order(conn)
     pv = dp.build(conn, oid, "contract_flat", priced=False, edits={}, filled=FILLED)

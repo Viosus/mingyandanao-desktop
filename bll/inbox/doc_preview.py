@@ -396,7 +396,7 @@ def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
             got[key] = text
     date_key = "order_date" if layout == "order" else "sign_date"
     for inbox_key, form_key in _INBOX_FIELDS + (("order_date", date_key),):
-        if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
+        if got.get(inbox_key) and not str(values.get(form_key) or "").strip() and not _shadowed(form_key, data):
             values[form_key] = got[inbox_key]
     mode = transport_mode(got.get("transport"))
     if mode and not str(values.get("delivery_mode") or "").strip():
@@ -643,9 +643,24 @@ def _from_filled(conn, order_id: int, layout: str, filled: dict) -> tuple[dict, 
         _log(f"表单预填拼不出 {order_id}: {exc!r}")
         library = {}
     for key, value in library.items():
-        if str(value or "").strip() and not str(values.get(key) or "").strip():
+        if str(value or "").strip() and not str(values.get(key) or "").strip() and not _shadowed(key, data):
             values[key] = value
     return data, values
+
+
+#: 表单值 → 渲染器拿它顶掉的取数那一格（`v.get("sign_date") or data.get("order_date")` 这种写法，见各渲染器）。
+#: 2026-12-03 用户「合同预览里出文件的和整理功能出的有时候不一样」：整理功能把订货时间填在 `data.order_date`、项目名称填在
+#: `data.project_name`，表单那一格（`sign_date` / `project_name`）空着；预览「只补空着的格」时按表单的键看是空的，
+#: 就把库里订单那一格（建单时敲的日子、简称）补了进去——渲染器又先认表单值，整理功能读出来的那一格被库里的顶掉。
+_SHADOWS = {"customer": "customer", "sign_date": "order_date", "order_date": "order_date", "salesman": "manager",
+            "preparer": "preparer", "delivery_date": "delivery_date", "requirements": "requirements",
+            "project_name": "project_name", "statement_date": "statement_date"}
+
+
+def _shadowed(key: str, data: dict) -> bool:
+    """这一个表单键补进去会不会顶掉取数那一格已经有的值（有就不补：只补真空着的）。"""
+    target = _SHADOWS.get(str(key))
+    return bool(target) and bool(str((data or {}).get(target) or "").strip())
 
 
 def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None = None,

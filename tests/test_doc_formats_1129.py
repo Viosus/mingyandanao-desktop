@@ -356,9 +356,11 @@ def test_inbox_takes_program_rows_as_received_and_stops_asking_the_model(tmp_pat
                       ("BL-B01", "900", "1800", "4", False)]
 
 
-def test_only_sheets_that_lost_their_sizes_are_read_again():
+def test_only_sheets_that_lost_their_sizes_are_read_again(monkeypatch):
     from bll.inbox import ai_read
 
+    # 2026-12-03 起（`_REV_INVOICE`）一条客户那几项都没有的老记录也再读——另一条原因，关掉
+    monkeypatch.setattr(ai_read, "_REV_INVOICE", 0)
     lost = {"ok": True, "rev": 10, "items": [], "dropped": ["尺寸「1169*4044」：数量「1」不在原文片段里"]}
     fine = {"ok": True, "rev": 10, "items": [], "dropped": []}
     xls, pdf = {"src_path": r"C:\\资料\\加工单.xls"}, {"src_path": r"C:\\资料\\加工单.pdf"}

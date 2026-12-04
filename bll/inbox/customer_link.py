@@ -14,8 +14,13 @@
   每一笔记 `change_log`（`customer_alias` / `create_customer`）。幂等：同名档案已有就不再建、别名已有就不再加。
   写完 `evidence.forget_customer_names()`，下一次算这一单时按新档案认。
 
-**不做的**：不改 `orders.customer`（人建单时敲的字照旧）；可能是哪几家（`AMBIGUOUS`）一个都不替人挑——人在页签上「填写」
-全称，下一次就逐字对上了；像测试单的名字（`JUNK`）不建档、不说。
+**2026-12-03 起多两样**（用户「读出来客户以后并没有和客户管理功能做关联，理论上地址、银行账号这些应该都能对应上才对」
+「没有测试过有没有自动把订单归档到客户名下」）：订单上客户名称**空着**就填成认出的那一家（`fill_order_customer`；人建单时
+敲过的字照旧不改）；那一家客户资料里**空着的**税号、开户行、账号、地址、电话、联系人从审单详情补（`fill_archive`，只用
+已收到 / 人填 / 人确认的，扫描件截图抄来的没确认不补；客户资料自己那一条不算；本厂自己的不补）。读的那一侧在
+`service.bring_customer`：订单上没写客户、资料里的客户名对上了档案，就把档案带进来判（开票信息、电话照客户资料补上）。
+**不做的**：可能是哪几家（`AMBIGUOUS`）一个都不替人挑——人在页签上「填写」全称，下一次就逐字对上了；
+像测试单的名字（`JUNK`）不建档、不说；客户资料里人写过的一格不覆盖。
 纯 bll、零 Qt。
 """
 
@@ -36,6 +41,8 @@ SOURCE = "inbox"
 #: 更改记录的动作（`bll/store/changelog.ACTION_ZH` 里有中文）
 ACTION_ALIAS = "customer_alias"
 ACTION_CREATE = "create_customer"
+#: 从审单详情补客户资料里空着的格（2026-12-03）
+ACTION_FILL = "customer_fill"
 
 
 @dataclass
@@ -68,6 +75,9 @@ def writings(res) -> list[str]:
         return []
     out: list[str] = []
     manual = [str(e.value).strip() for e in res.evidences if e.kind == MANUAL and str(e.value or "").strip()]
+    if res.status == CONFIRMED and str(res.value or "").strip():
+        # 人在页签上点了「确认」的（截图上抄来的客户名只算可推断，确认之后证据还是可推断那几条，2026-12-03 补）
+        manual.append(str(res.value).strip())
     rest = [str(e.value).strip() for e in res.evidences
             if e.kind == RECEIVED and not e.partial and not getattr(e, "blank", False) and str(e.value or "").strip()]
     for name in manual + sorted(set(rest), key=lambda s: (-len(s), s)):
@@ -199,20 +209,195 @@ def _apply(conn, link: Link, order_id, params: dict) -> str:
     return f"已新建客户档案「{link.name}」" + (f"，别名「{'、'.join(link.aliases)}」" if link.aliases else "")
 
 
+def settled_customer(link: Link | None) -> str:
+    """这一单落到哪一家客户档案（标准名）：逐字对上 / 简写 → 那一家；还没有档案（已建）/ 散户人确认了 → 资料里的写法；
+    可能是哪几家、测试名回空串。"""
+    if link is None:
+        return ""
+    if link.kind in (cm.EXACT, cm.ABBREV):
+        return str(link.customer or "")
+    if link.kind == cm.NEW or (link.kind == cm.WALKIN and link.confirmed):
+        return str(link.name or "")
+    return ""
+
+
+def fill_order_customer(conn, order_id, name: str, current: str = "") -> str:
+    """订单上客户名称空着就填成认出的那一家（2026-12-03 用户「没有测试过有没有自动把订单归档到客户名下」：原先
+    从不碰 `orders.customer`，资料里认出了客户、文件夹却挂不到那一家名下——客户页「找订单」、检索栏按客户筛都找不到它）。
+    **只填空的**：人建单时敲过字的照旧（与原先口径一样不改人写的）。条件 UPDATE、看 rowcount（两台机器只有一台写得进）；
+    不碰 `updated_at`（同 `status_sync`：那是指纹里的订单戳，碰了自己触发下一轮）。记一笔 `update_order_field`。返回那一句。"""
+    name = " ".join(str(name or "").split())
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        return ""
+    if not name or oid <= 0 or str(current or "").strip():
+        return ""
+    from bll.store import changelog
+
+    cur = conn.execute("UPDATE orders SET customer = ? WHERE id = ? AND TRIM(COALESCE(customer, '')) = ''", (name, oid))
+    if not getattr(cur, "rowcount", 0):
+        conn.commit()
+        return ""
+    conn.commit()
+    changelog.record(conn, action="update_order_field", entity_kind="order", entity_id=oid, order_id=oid,
+                     field="客户名称", old="", new=name, note="审单详情里认出的客户")
+    return f"这一单归到客户「{name}」名下"
+
+
+#: 从审单详情补进客户资料的几格（客户资料的列 → 审单详情里哪一项、开票信息里哪一格）
+_FILL_FROM_INVOICE = ("tax_no", "address", "phone", "bank", "bank_account")
+
+
+def _phone_parts(text: str) -> tuple[str, str, str]:
+    """「李总 13910301219」→（联系人, 手机, 座机）。认不出的那一格空着。"""
+    import re
+
+    t = str(text or "")
+    mobile = next(iter(re.findall(r"(?<!\d)1[3-9]\d{9}(?!\d)", t)), "")
+    rest = t.replace(mobile, " ") if mobile else t
+    land = next(iter(re.findall(r"(?<!\d)0\d{2,3}[\s\-]?\d{7,8}(?!\d)", rest)), "")
+    words = [w for w in re.findall(r"[一-鿿]{2,4}", t)
+             if not any(x in w for x in ("电话", "手机", "联系", "接货", "收货", "座机", "号码"))]
+    return (words[0] if len(words) == 1 else ""), mobile, re.sub(r"\s", "", land)
+
+
+def _item(result, key: str):
+    return next((r for r in getattr(result, "items", None) or [] if getattr(r.spec, "key", "") == key), None)
+
+
+def _texts_of(res) -> list[str]:
+    """这一项能拿来补客户资料的几句：人填 / 人确认的那一句；已收到的取文件里读到的那几条（**客户资料自己的不算**）。
+    可推断（扫描件、截图抄来的，没确认）、有冲突、没收到的一句都不给（2026-08-27 视觉口径：模型认的字不自己落库）。"""
+    from bll.inbox.evidence import CUSTOMER_SOURCE
+
+    if res is None or res.status not in SETTLED:
+        return []
+    if res.status in (MANUAL, CONFIRMED):
+        return [str(res.value or "").strip()] if str(res.value or "").strip() else []
+    return [str(e.value).strip() for e in res.evidences
+            if e.kind == RECEIVED and not e.partial and e.source != CUSTOMER_SOURCE and str(e.value or "").strip()]
+
+
+def archive_fields(result, archive_name: str, *, own=None) -> dict:
+    """审单详情里能补进这一家客户资料的几格 {列: 值}（只看有着落的、只看文件里读到的 / 人填的）。
+    开票信息上写着别的单位名称（不是这一家）的那一句不用；本厂自己的税号、账号、电话不用；同一格几句说法不一样不用。"""
+    from bll.inbox import invoice
+    from bll.inbox.checklist import _same_company   # noqa: PLC2701 - 同一份「是不是同一家」判据
+
+    if own is None:
+        try:
+            from bll.inbox.ai_read import own_values
+
+            own = own_values()
+        except Exception:  # noqa: BLE001
+            own = []
+    own_bare = {invoice.bare(o) for o in own or [] if invoice.bare(o)}
+    got: dict[str, set] = {}
+    shown: dict[str, str] = {}
+    for text in _texts_of(_item(result, "invoice_info")):
+        fields = invoice.parse(text)
+        name = str(fields.get("name") or "")
+        if name and archive_name and name != archive_name and not _same_company(name, archive_name):
+            continue                                       # 别家的开票资料
+        for col in _FILL_FROM_INVOICE:
+            v = str(fields.get(col) or "").strip()
+            if not v or invoice.bare(v) in own_bare:
+                continue
+            got.setdefault(col, set()).add(invoice._key(col, v))   # noqa: SLF001
+            shown.setdefault(col, v)
+    for text in _texts_of(_item(result, "contact_phone")):
+        who, mobile, land = _phone_parts(text)
+        for col, v in (("contact", who), ("mobile", mobile), ("phone", land)):
+            if v and invoice.bare(v) not in own_bare:
+                got.setdefault(col, set()).add(invoice._key("phone" if col != "contact" else "name", v))   # noqa: SLF001
+                shown.setdefault(col, v)
+    return {col: shown[col] for col, keys in got.items() if len(keys) == 1}
+
+
+def fill_archive(conn, name: str, result, *, order_id=None) -> str:
+    """客户资料里空着的格从审单详情补（2026-12-03 用户「理论上地址、银行账号这些应该都能对应上才对」）：
+    **只补空的**，人写过的、ERP 导进来的一格不动；联系人那一组（联系人、手机、座机）要三格都空着才补（这一单的接货人
+    未必是公司的联系人，有了就别添一个对不上的）。每补一格记一笔 `customer_fill`。返回那一句（空串 = 没补）。"""
+    from bll.store import changelog, customers
+
+    name = str(name or "").strip()
+    if not name:
+        return ""
+    want = archive_fields(result, name)              # 先看审单详情里有没有能补的（没有就不查库：每交一次结论都走这里）
+    if not want:
+        return ""
+    row = conn.execute("SELECT * FROM customers WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        return ""
+    row = dict(row)
+    if any(str(row.get(c) or "").strip() for c in ("contact", "mobile", "phone")):
+        want = {c: v for c, v in want.items() if c not in ("contact", "mobile")}
+    want = {c: v for c, v in want.items() if not str(row.get(c) or "").strip()}
+    done = customers.fill_blanks(conn, int(row["id"]), want)
+    if not done:
+        return ""
+    from bll.inbox import evidence
+
+    evidence.forget_customer_names()
+    labels = dict(customers.EDITABLE_FIELDS)
+    for col, value in done.items():
+        changelog.record(conn, action=ACTION_FILL, entity_kind="customer", entity_id=int(row["id"]), order_id=order_id,
+                         field=labels.get(col, col), new=value, note=f"客户档案「{name}」，从审单详情补")
+    return f"客户档案「{name}」补上了{'、'.join(labels.get(c, c) for c in done)}"
+
+
 def sync(conn, result) -> str:
     """交出结论那一刻调（与 `status_sync.sync` 并排）：该写的写了，把做了什么接进结论的「说明」。返回那一句。
-    散件审单（2026-11-08，`bll/inbox/loose.py`）不写：几份还没放进任何文件夹的文件，读出来的客户名不算数，放进文件夹之后那一单照常建档。"""
+    散件审单（2026-11-08，`bll/inbox/loose.py`）不写：几份还没放进任何文件夹的文件，读出来的客户名不算数，放进文件夹之后那一单照常建档。
+
+    2026-12-03 起多两样（都只填空的）：订单上客户名称空着就填成认出的那一家（`fill_order_customer`）；那一家的客户资料里
+    空着的税号、开户行、账号、地址、电话从审单详情补（`fill_archive`）。"""
     if getattr(result, "loose", False):
         return ""
     link = getattr(result, "customer_link", None)
-    said = apply(conn, link, order_id=getattr(result, "order_id", None))
-    if said:
+    oid = getattr(result, "order_id", None)
+    said = apply(conn, link, order_id=oid)
+    bits = [said] if said else []
+    name = settled_customer(link)
+    if name and (link.kind != cm.NEW or link.done or _archive_exists(conn, name)):
+        try:
+            got = fill_order_customer(conn, oid, name, str((getattr(result, "order", None) or {}).get("customer") or ""))
+            if got:
+                bits.append(got)
+        except Exception:  # noqa: BLE001 - 旁路：填不上不拦结论
+            _log.exception("收件箱给订单填客户出错")
+            _rollback(conn)
+        try:
+            got = fill_archive(conn, name, result, order_id=oid)
+            if got:
+                bits.append(got)
+        except Exception:  # noqa: BLE001
+            _log.exception("收件箱补客户资料出错")
+            _rollback(conn)
+    text = "；".join(bits)
+    if text:
         notes = getattr(result, "notes", None)
         if isinstance(notes, list):
-            if link.said in notes:
+            if link is not None and link.said in notes:
                 notes.remove(link.said)
-            notes.append(said)
-    return said
+            notes.append(text)
+    return text
 
 
-__all__ = ["Link", "CUSTOMER_KEY", "SOURCE", "ACTION_ALIAS", "ACTION_CREATE", "writings", "decide", "apply", "sync"]
+def _archive_exists(conn, name: str) -> bool:
+    try:
+        return conn.execute("SELECT 1 FROM customers WHERE name = ?", (name,)).fetchone() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rollback(conn) -> None:
+    try:
+        conn.rollback()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+__all__ = ["Link", "CUSTOMER_KEY", "SOURCE", "ACTION_ALIAS", "ACTION_CREATE", "ACTION_FILL", "writings", "decide", "apply",
+           "settled_customer", "fill_order_customer", "archive_fields", "fill_archive", "sync"]
