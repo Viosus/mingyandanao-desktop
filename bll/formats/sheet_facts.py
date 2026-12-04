@@ -97,7 +97,19 @@ def _paths_of(content, fmts: tuple[str, ...]) -> list[Path]:
 
 # ---------------------------------------------------------------- 逐片明细
 
-def _read_material(p: Path, facts: SheetFacts):
+def _read_material(p: Path, facts: SheetFacts, ask=None):
+    """程序读这一份料单；读出来的逐片**先过自检**（`material_problem`）才接管。
+
+    2026-12-03 比对组组12：表头只有一行、宽高写在表头那一行，读法只认两行表头——宽高一列都没认出、第一行明细被跳过，
+    程序照样「读出了 3 行」接管了逐片，模型那一遍被告知逐片留空，转出来的合同宽高全空。图纸组卢旺达那份（表头只写
+    「宽」「高」「片数」）同病：54 行宽高数量全空照样接管。用户拍板两层：**接管之前先自检**——宽 / 高 / 数量缺了、
+    读出的面积（没有面积合计时片数）对不上表上的合计，就不接管；**认不出的表头交给模型对列**（`ask` 给了才做）：
+    模型只说哪一列是什么，程序照它读、再过同一道自检（`_read_by_columns`）。两样都不成就交回 None——逐片照旧由模型
+    整份读（同 2026-09-28 之前，模型读的照旧过落地前那道核对）。
+
+    一行都没读出来的表不问模型对列：那种表原先就由模型整份读（组4「玻璃幕墙」、组8 友玻料单），对得好好的，
+    不为它多花一次调用、也不改它们的路子。为什么不接管只进日志（2026-10-15：不说 AI 怎么干的活）。
+    """
     from bll.parsers.xls_material import parse_material_list
 
     try:
@@ -107,8 +119,175 @@ def _read_material(p: Path, facts: SheetFacts):
         return None
     if not any(s.lines for s in ml.sheets):
         return None
+    problem = material_problem(ml)
+    if problem:
+        print(f"[sheet_facts] {p.name}：程序读出的逐片不全（{problem}），不接管", file=sys.stderr, flush=True)
+        ml = _read_by_columns(p, ask) if ask is not None else None
+        if ml is None:
+            return None
     ml.source_file = p.name
     facts.notes.extend(f"{p.name}：{w}" for w in ml.warnings)
+    return ml
+
+
+# ---------------------------------------------------------------- 接管之前的自检（2026-12-03）
+
+#: 宽、高小于这么多毫米的不是一片玻璃——多半是把数量、序号读成了宽（外协单下面那张「单片」小表照上面主表的列位读，宽读成 1）
+_MIN_SIDE_MM = 20
+
+
+def _side_ok(value) -> bool:
+    try:
+        return value is not None and float(value) >= _MIN_SIDE_MM
+    except (TypeError, ValueError):
+        return False
+
+
+def _line_area(line) -> float | None:
+    if line.total_area_m2 is not None:
+        return float(line.total_area_m2)
+    if line.piece_area_m2 is not None and line.qty is not None:
+        return float(line.piece_area_m2) * float(line.qty)
+    return None
+
+
+def material_problem(ml) -> str:
+    """程序读出来的这份料单能不能接管逐片：空串 = 能；不能回一句原因（只进日志）。
+
+    每一行宽、高都要有、都不小于 `_MIN_SIDE_MM`，数量是正整数；表上有面积合计的、逐行面积加起来要对得上（每行留两位小数的尾差
+    按行数放宽）；没有面积合计、有片数合计的，片数要对得上。**先看面积**：哈尔滨华腾那份员工合同表尾片数写 28、逐行加起来 34，
+    面积逐分对得上——读得一行不差，按片数拦就是误伤。"""
+    lines = [ln for s in ml.sheets for ln in s.lines]
+    if not lines:
+        return "一行逐片都没读出来"
+    for i, ln in enumerate(lines, 1):
+        if not _side_ok(ln.width_mm) or not _side_ok(ln.height_mm):
+            return f"第 {i} 行没读出宽或高"
+        try:
+            ok_qty = ln.qty is not None and int(ln.qty) >= 1
+        except (TypeError, ValueError):
+            ok_qty = False
+        if not ok_qty:
+            return f"第 {i} 行没读出数量"
+    for s in ml.sheets:
+        if not s.lines:
+            continue
+        areas = [_line_area(ln) for ln in s.lines]
+        if s.total_area_m2 is not None and all(a is not None for a in areas):
+            tol = max(0.01, 0.005 * len(areas))
+            if abs(sum(areas) - float(s.total_area_m2)) > tol:
+                return f"「{s.sheet_name}」逐行面积 {fmt_num(sum(areas), 4)} 对不上合计 {fmt_num(s.total_area_m2, 4)}"
+        elif s.total_qty is not None and sum(int(ln.qty) for ln in s.lines) != int(s.total_qty):
+            return f"「{s.sheet_name}」逐行 {sum(int(ln.qty) for ln in s.lines)} 片对不上合计 {s.total_qty} 片"
+    return ""
+
+
+# ---------------------------------------------------------------- 认不出的表头交给模型对列（2026-12-03）
+
+#: 模型可以说的那几样（`ai_review.build_material_list` 认的列名，核对页 AI 核对同一套）
+_MAP_ROLES = ("glass_no", "width_mm", "height_mm", "qty", "product_config", "piece_area_m2", "total_area_m2",
+              "unit_price", "drawing_no", "frame_drawing_no", "remark")
+#: 交给模型看几行、几张表、一格最多几个字（只为认表头，用不着整张表）
+_MAP_ROWS, _MAP_SHEETS, _MAP_CELL = 30, 8, 40
+
+COLUMNS_PROMPT = """下面是一份 Excel（{name}）每张工作表的前几行。每一行开头是行号，格子之间用「 | 」隔开。
+
+找出逐片玻璃明细表（每一行是一种玻璃：编号、宽、高、数量……），说出表头在第几行、每一样在哪一列。
+只输出一个 JSON 对象：
+{{"tables": [{{"sheet": "工作表名", "header_row": 表头的行号,
+  "columns": {{"glass_no": "编号那一列的表头", "width_mm": "宽", "height_mm": "高", "qty": "数量",
+              "product_config": "玻璃配置 / 产品名称", "piece_area_m2": "单片面积", "total_area_m2": "面积合计",
+              "unit_price": "单价", "drawing_no": "加工图号", "remark": "备注"}}}}]}}
+
+规矩：
+1. columns 里每一格写那一列表头的原文，一个字不改地照抄（两行表头的写下面那一行的字）；表上没有的那一样不写。
+2. 表头写着宽的是宽，写着高的是高（括号里的字母不算）；只写「长」没写高的，长就是高。
+3. 几张工作表写的是同一批玻璃的，只交一张。
+4. 这份表里没有逐片明细（合同价表、报价、说明）就交 {{"tables": []}}。
+5. 不要抄表里的数，不要算。
+
+{body}
+"""
+
+
+def _trimmed(grid) -> list[list[str]]:
+    rows = []
+    for row in list(grid or [])[:_MAP_ROWS]:
+        cells = [str(c if c is not None else "").replace("\n", " ").strip()[:_MAP_CELL] for c in row]
+        while cells and not cells[-1]:
+            cells.pop()
+        rows.append(cells)
+    return rows
+
+
+def _read_by_columns(p: Path, ask):
+    """程序自己读歪了的表交给模型对列：模型只交「表头在第几行、哪一列是编号 / 宽 / 高 / 数量……」，程序照它读
+    （`ai_review.build_material_list`：列名要逐字在表头里、宽高数量单价这些列六成以上是数，过不了不照做），读出来再过同一道
+    自检。几张表读出来逐行相同的只留一张。不成回 None（照旧由模型整份读）。永不抛。"""
+    from bll.check.ai_review import build_material_list
+    from bll.check.table_read import read_grids
+    from schemas.order import MaterialList
+
+    try:
+        grids = [(str(g[0]), _trimmed(g[1])) for g in read_grids(p)]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[sheet_facts] {p.name} 读不出格子: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    grids = [(name, g) for name, g in grids if any(any(c for c in row) for row in g)][:_MAP_SHEETS]
+    if not grids:
+        return None
+    body = "\n\n".join(f"【工作表 {name}】\n" + "\n".join(f"{i} | " + " | ".join(row) for i, row in enumerate(g, 1))
+                       for name, g in grids)
+    try:
+        got = ask(COLUMNS_PROMPT.format(name=p.name, body=body))
+    except Exception as exc:  # noqa: BLE001 - 模型没回来：照旧由模型整份读
+        print(f"[sheet_facts] {p.name} 对列没问成: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    tables = got.get("tables") if isinstance(got, dict) else None
+    if not isinstance(tables, list) or not tables:
+        return None
+    by_name = dict(grids)
+    full = {str(g[0]): g[1] for g in read_grids(p)}           # 照它读的是整张表，不是给模型看的前几行
+    sheets, seen = [], []
+    for t in tables[:_MAP_SHEETS]:
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("sheet") or "").strip()
+        if name not in by_name:
+            name = grids[0][0] if len(grids) == 1 else ""
+        if not name:
+            continue
+        cols_raw = t.get("columns") if isinstance(t.get("columns"), dict) else {}
+        cols = {k: str(v).strip() for k, v in cols_raw.items() if k in _MAP_ROLES and str(v or "").strip()}
+        try:
+            header_row = int(t.get("header_row") or 0)
+        except (TypeError, ValueError):
+            header_row = 0
+        part, why = build_material_list(full.get(name) or [], {"header_row": header_row, "columns": cols},
+                                        sheet=name, source=p.name)
+        if part is None:
+            print(f"[sheet_facts] {p.name}「{name}」照模型的对列没读成：{why}", file=sys.stderr, flush=True)
+            continue
+        for sheet in part.sheets:
+            # 表尾的「制表 / 审核 / 批准」那一行有一格落在编号那一列（卢旺达那份「批准：」），读成了一片一个数都没有的玻璃：
+            # 只去掉**末尾**这种行；夹在中间的照留——留着就过不了下面的自检、不接管，宁可不接管也不悄悄删一行
+            while sheet.lines and all(getattr(sheet.lines[-1], k) is None for k in ("width_mm", "height_mm", "qty")):
+                sheet.lines.pop()
+            if not sheet.lines:
+                continue
+            key = sorted((str(ln.glass_no), ln.width_mm, ln.height_mm, ln.qty) for ln in sheet.lines)
+            if key in seen:
+                continue                     # 同一批玻璃在另一张表里又写了一遍
+            seen.append(key)
+            sheets.append(sheet)
+    if not sheets:
+        return None
+    ml = MaterialList(source_file=p.name, sheets=sheets,
+                      has_price=any(ln.unit_price is not None for s in sheets for ln in s.lines))
+    problem = material_problem(ml)
+    if problem:
+        print(f"[sheet_facts] {p.name}：照模型的对列读出的逐片也不全（{problem}），不接管", file=sys.stderr, flush=True)
+        return None
     return ml
 
 
@@ -324,14 +503,16 @@ def _take_money(found: list, facts: SheetFacts) -> None:
                    "deposit": c.deposit, "balance_due": c.balance_due}
 
 
-def collect(content) -> SheetFacts:
-    """从这一批文件里把程序能直接读的都读出来。永不抛；读不了的那几份照旧交给模型。"""
+def collect(content, *, ask=None) -> SheetFacts:
+    """从这一批文件里把程序能直接读的都读出来。永不抛；读不了的那几份照旧交给模型。
+
+    `ask(提示词) -> dict`：程序自己读歪了的表拿去问模型对列（`_read_by_columns`）；不给就不问，读歪了的照旧交给模型整份读。"""
     facts = SheetFacts()
     try:
         paths = _paths_of(content, ("sheet",))
         lists, contracts = [], []
         for p in paths:
-            ml = _read_material(p, facts)
+            ml = _read_material(p, facts, ask=ask)
             if ml is not None:
                 lists.append(ml)
             c = _read_contract(p)

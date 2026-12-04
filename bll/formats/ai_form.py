@@ -1457,7 +1457,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
     facts = sheet_facts.from_scan_table(reviewed) if reviewed is not None else sheet_facts.SheetFacts()
     if not facts.has_rows:
-        facts = sheet_facts.collect(content)
+        def _ask_columns(prompt: str) -> dict:
+            # 程序自己读歪了的 Excel 表（自检不过）问一次模型「哪一列是什么」，程序照它读（2026-12-03 比对组组12，
+            # `sheet_facts._read_by_columns`）；没问成交回空的，逐片照旧由模型整份读
+            obj, _why = _ask(prompt, cfg=cfg, progress=None, should_stop=should_stop)
+            return obj
+
+        facts = sheet_facts.collect(content, ask=_ask_columns)
 
     # **图纸和别的文件一起转时，图纸先单独过一层图纸规矩**（2026-09-23 用户拍板）：
     # 第二层拿到的是「料单 + 一小段图纸信息」，不再是「料单 + 几百条散着的标注」。

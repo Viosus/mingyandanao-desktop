@@ -248,7 +248,7 @@ def test_the_drawing_pass_does_not_recopy_rows_the_program_already_read(tmp_path
 
     read = sheet_facts.SheetFacts(rows=[{"glass_no": "BL-101", "qty": 2, "width_mm": 1000, "height_mm": 2000}],
                                   row_files=["料单.xls"])
-    monkeypatch.setattr(sheet_facts, "collect", lambda _content: read)
+    monkeypatch.setattr(sheet_facts, "collect", lambda _content, **_kw: read)
     ai_form.fill_doc_form(read_contents([str(_sheet(tmp_path)), str(_dxf(tmp_path))]), "contract")
     assert drawing_brief._ITEMS_SKIPPED in first[-1] and drawing_brief._ITEMS_LINE not in first[-1]
     assert drawing_brief._ITEMS_RULE not in first[-1]
