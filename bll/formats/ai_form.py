@@ -144,6 +144,27 @@ _AREA_ANSWERS = "_area_answers"
 #: 同上，原件写的金额和面积 × 单价对不上的那几问（2026-12-03，`_area_asks`）与人定的金额
 AMOUNT_ASK = EXTRA_ASK + "amount:"
 _AMOUNT_ANSWERS = "_amount_answers"
+#: 原件里写着两个不一样的定金（2026-12-04，`_deposit_asks`）：确认窗里问「预付定金」；人定的那个记在 `_DEPOSIT_ANSWER`。
+#: `DEPOSIT_ASKED` 记在 data 上：问过人、人留空的，渲染那边不按本厂缺省补 30%（`exports_contract_xls.default_deposit`）
+DEPOSIT_ASK = EXTRA_ASK + "deposit"
+_DEPOSIT_ANSWER = "_deposit_answer"
+DEPOSIT_ASKED = "_deposit_asked"
+#: data 上记着「定金是按临时信息 / 人在确认窗里定的」：合同原件的钱那条路（`_totals_from_contract`）也照它，不照合同上的
+_NOTES_DEPOSIT = "_deposit_from_notes"
+_PICKED_DEPOSIT = "_deposit_picked"
+#: 原件写的合计和逐行加出来的对不上（2026-12-04，`_totals`）：确认窗里问「合计金额 / 合计面积 / 合计数量」，键后面接
+#: `total_amount` 这类；人定的记在 `_TOTAL_ANSWERS`：{键: 数}
+TOTAL_ASK = EXTRA_ASK + "total:"
+_TOTAL_ANSWERS = "_total_answers"
+#: 宽 / 高 / 数量 / 单价在原文里找不到、落地前核对清掉了的那几格（2026-12-04，`form_check` 记在行上、`_cleared_asks` 问）：
+#: 键后面接「行号.格名」；人填的由 `rebuild` 写回那一行
+CELL_ASK = EXTRA_ASK + "cell:"
+#: 逐片行上记着它是填表那一份 JSON 里第几行（只数是字典的行，2026-12-04）：面积、金额、清掉的格那几问都按它认行，
+#: 两遍里只在一遍有的行人选了「不列」之后（`_DROPPED`）后面的行不跟着挪
+ROW_KEY = "_row"
+_DROPPED = "_dropped"
+#: 落地前核对清掉了、要问人的那几格（`form_check._MUST_BE_IN_SOURCE`）与中文名
+_CLEARED_FIELDS = {"width_mm": "宽", "height_mm": "高", "qty": "数量", "unit_price": "单价"}
 #: 人在确认窗里答的附加计费数量，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 数量}（模型交回的 JSON 里不会有下划线打头的键）
 _EXTRA_ANSWERS = "_extra_qty"
 #: 人在确认窗里写 / 挑的产品名称，`rebuild` 记进填表那一份 JSON 的这个键：[名称…]。人定过的那几行，程序不再照图纸换钢化程度
@@ -531,6 +552,29 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
     changed = False
     for key, value in answers.items():
         text = str(value or "").strip()
+        if str(key) == DEPOSIT_ASK or str(key).startswith(TOTAL_ASK):
+            # 定金 / 合计（2026-12-04）：人挑的那一个记进填表那一份，`_build` 照它填、余款跟着算
+            got = _num(re.split(r"[（(]", text, maxsplit=1)[0])
+            if got is not None and got >= 0:
+                if str(key) == DEPOSIT_ASK:
+                    obj[_DEPOSIT_ANSWER] = got
+                else:
+                    obj.setdefault(_TOTAL_ANSWERS, {})[str(key)[len(TOTAL_ASK):]] = got
+                changed = True
+            continue
+        if str(key).startswith(CELL_ASK):
+            # 原文里找不到、清掉了的宽 / 高 / 数量 / 单价（2026-12-04）：人填的写回那一行（行号是填表那一份里只数字典的第几行）
+            got = _num(re.split(r"[（(]", text, maxsplit=1)[0])
+            row, _, field_name = str(key)[len(CELL_ASK):].partition(".")
+            if got is not None and row.isdigit() and field_name in _CLEARED_FIELDS \
+                    and 0 <= int(row) < len(dict_rows):
+                target = obj["items"][dict_rows[int(row)]]
+                target[field_name] = got
+                target["amount"] = None
+                if field_name != "unit_price":
+                    target["area_m2"] = None
+                changed = True
+            continue
         if str(key).startswith((AREA_ASK, AMOUNT_ASK)):
             # 面积 / 金额（2026-12-03）：人挑的那一个写进填表那一份，`_build` 里 `_area_asks` 照它填、合计跟着算。
             # 下拉里那一项是「7.65（原件写的）」，人自己写的可能带千分位逗号（「4,160.94」）：括号前那一截按数读
@@ -583,6 +627,20 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
             continue
         path = str(key)[len(twice.TWICE_ASK):] if str(key).startswith(twice.TWICE_ASK) else ""
         if not path or not text:
+            continue
+        if path.startswith("rows."):
+            # 两遍里只在一遍有的行（2026-12-04，`twice.asks_after_build`）：第一遍有的选「不列」就去掉（只做记号，后面的行号不挪），
+            # 第二遍有的选「列上」就加在最后；选的是照原样的那一项什么都不改
+            kind, _, n = path[len("rows."):].partition(".")
+            if not n.isdigit():
+                continue
+            if kind == "drop" and text.startswith(twice.ROW_SKIP[0]) and int(n) < len(dict_rows):
+                obj["items"][dict_rows[int(n)]][_DROPPED] = True
+                changed = True
+            adds = list(getattr(getattr(form, "twice", None), "add_rows", None) or [])
+            if kind == "add" and text.startswith(twice.ROW_KEEP[0]) and int(n) < len(adds):
+                obj.setdefault("items", []).append(copy.deepcopy(adds[int(n)]))
+                changed = True
             continue
         if path.startswith("items."):
             parts = path.split(".", 2)
@@ -644,8 +702,9 @@ def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
 #: 「25-30 天」这种范围对不上（数后面不是「天」），不算；「工作日」不算（算不准是哪几天）
 _LEAD_DAYS_RE = re.compile(r"(?:工期|交期|交货期|货期|生产周期|交货周期)\s*[为是:：]?\s*(?:约|大约|大概)?\s*(\d{1,3})\s*(?:个)?\s*(?:天|日(?!期))")
 #: 原件里写着的定金（「定金：4万」「4万定金」「预付款 10000 元」）
+#: 「定金改成15000」（临时信息里常这么写，2026-12-04）也认
 _DEPOSIT_RES = (
-    re.compile(r"(?:定金|订金|预付款)\s*[:：为是]?\s*(?:人民币|RMB)?\s*[¥￥]?\s*(\d+(?:\.\d+)?\s*(?:万|千)?)\s*(?:元)?"),
+    re.compile(r"(?:定金|订金|预付款)\s*(?:改成|改为|换成|调成)?\s*[:：为是]?\s*(?:人民币|RMB)?\s*[¥￥]?\s*(\d+(?:\.\d+)?\s*(?:万|千)?)\s*(?:元)?"),
     re.compile(r"[¥￥]?\s*(\d+(?:\.\d+)?\s*(?:万|千)?)\s*(?:元)?\s*(?:的)?\s*(?:定金|订金)"),
 )
 _MONEY_KEYS = ("deposit", "balance", "total_amount")
@@ -754,6 +813,17 @@ def _deposit_in_source(source_text: str, items: list[dict] | None = None,
     那份订货明细，「合计金额：38551.40 | 预付定金：15000.00」，这一单按改后的明细是 30481.96——规则与护栏都要求旧定金空着，
     模型也空着，这里原先照样填回了 15000）。这一单的合计算不出时也不拿那一行的定金；不在合计那一行上的（聊天里
     「定金4万」，2026-10-19 组5）照旧拿。"""
+    found = _deposits_in_source(source_text, items, extras)
+    if len(found) != 1:
+        return None, ""
+    value, raw = next(iter(found.items()))
+    return value, f"原件里写着「{raw}」，预付定金按它填的 {_fmt(value)}。"
+
+
+def _deposits_in_source(source_text: str, items: list[dict] | None = None,
+                        extras: list[dict] | None = None) -> dict[float, str]:
+    """原件里写着的定金：{数: 原话}（合计那一行上、合计和这一单对不上的不算，见 `_deposit_in_source`）。
+    两个以上就是两处说法不一样（2026-12-04，`_deposit_asks`）。"""
     from bll.formats.ai_convert import cn_money
 
     text = str(source_text or "")
@@ -773,10 +843,7 @@ def _deposit_in_source(source_text: str, items: list[dict] | None = None,
                 if theirs is None or ours is None or abs(theirs - ours) > max(1.0, ours * 0.01):
                     continue
             found.setdefault(got, m.group(0).strip())
-    if len(found) != 1:
-        return None, ""
-    value, raw = next(iter(found.items()))
-    return value, f"原件里写着「{raw}」，预付定金按它填的 {_fmt(value)}。"
+    return found
 
 
 def _num(value):
@@ -855,15 +922,21 @@ _BODY_REST = (
 # 2026-10-04 第五波合并删了（用例改成直接查两段）。
 
 
-def _program_items_field(facts, *, ask_configs: bool = True) -> str:
+def _program_items_field(facts, *, ask_configs: bool = True, notes: bool = False) -> str:
     """逐片明细由程序直接从 Excel 读了的时候，问模型的那一项换成这个：
     items 留空，只要它把料单里出现的玻璃配置写成全称（规矩 common 三），程序再逐行换上。
+    `notes`（2026-12-04 用户「临时信息更高权重」）：旁边有临时信息时 items 只写临时信息明确改了的那几行（改过之后的样子），
+    程序照它改 Excel 读出的那几行（`_apply_notes_edits`，改的数要在临时信息里找得到）。
     `ask_configs=False`（2026-10-19，写法整理那一步 `wording_pass` 接管了配置的改写）：只说 items 留空、不问 configs。
     带 `CURVED_MARK` 的那一种是弯玻璃（半径列有数，用户拍板 4A），问的时候要说清记号的意思。"""
     from bll.formats.sheet_facts import CURVED_MARK
 
     head = (f'  "items": [] （留空：逐片明细共 {len(facts.rows)} 行，程序已经直接从 Excel 料单里'
             '读出来了，一行不删一行不改，你不用抄）,\n')
+    if notes:
+        head = (f'  "items": [] （逐片明细共 {len(facts.rows)} 行，程序已经直接从 Excel 料单里读出来了，你不用抄；'
+                '**只把临时信息里明确改了的那几行**按改过之后的样子写进来（编号照写，改了的格子照临时信息写，'
+                '没改的格子照料单写），临时信息没改明细就留空）,\n')
     if not ask_configs:
         return head
     shown = facts.configs[:40]
@@ -1065,8 +1138,8 @@ _NOTES_RULES_PROGRAM = (
     _NOTES_RULES[0],
     (
         _NOTES_RULES[1][0],
-        "逐片明细这一次由程序直接从 Excel 读、不用你抄，临时信息里对明细的改动不用写进 items；"
-        "临时信息没提到的格子照文件抄。",
+        "逐片明细这一次由程序直接从 Excel 读、不用你抄；临时信息明确改了哪几行明细（点名了编号），"
+        "只把那几行按改过之后的样子写进 items，程序照它改；临时信息没提到的格子照文件抄。",
     ),
 )
 
@@ -1304,7 +1377,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         head += (f"\n【这份《{kind_zh}》的空白原版长这样，「＿＿」是要填的空】\n"
                  f"{picture}\n【原版到此为止】\n\n")
     if by_program:
-        items_field = _program_items_field(program, ask_configs=ask_configs)
+        items_field = _program_items_field(program, ask_configs=ask_configs, notes=notes)
         rule_blocks = [_PROGRAM_RULES if ask_configs else _PROGRAM_RULES_NO_CONFIGS]
     else:
         items_field, rule_blocks = _ITEMS_FIELD, ([_MULTI_RULES] if files > 1 else [])
@@ -1707,10 +1780,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                          omitted=knowledge.omitted, chars=knowledge.chars,
                          budget=knowledge.budget, rules=knowledge.rules,
                          note=knowledge.note, probe_hits=knowledge.probe_hits)
+    notes_edited: list[str] = []
     if facts.has_rows and isinstance(obj, dict):
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
-        _use_program_rows(out, obj, facts, context=content.text, program_rules=knowledge.program_rules)
+        from bll.formats.content import split_notes as _split_notes
+
+        notes_edited = _use_program_rows(out, obj, facts, context=content.text,
+                                         program_rules=knowledge.program_rules,
+                                         notes_text=_split_notes(content)[1] if beside_notes else "")
         if content.text.strip() and not scope and not facts.money:
             # 程序从 Excel 读的逐片也照客户说的拿掉（客户说不做的，哪种原件读出来的都不印）；合同原件的钱加得平那条路不动——
             # 那一份的合计、价档取原件，拿掉几片就和原件对不上了
@@ -1732,10 +1810,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats import frame_text
 
     frame_hints = frame_text.hints_of(content)
+    from bll.formats.content import split_notes
+
     build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
                         program_rules=knowledge.program_rules, source_text=content.text,
                         extra_asks=wording.asks if wording is not None else (), order_no=order_no,
-                        frame_edges=frame_hints.edges, frame_hints=frame_hints, scoped=bool(scope))
+                        frame_edges=frame_hints.edges, frame_hints=frame_hints, scoped=bool(scope),
+                        notes_text=split_notes(content)[1] if beside_notes else "")
     if isinstance(obj, dict):
         # 人在确认窗里答了两遍不一样的格、或副框米数（2026-10-27）之后整个 `_build` 重跑要用的那一份
         import copy
@@ -1745,9 +1826,6 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # 价目表上落不进任何一档的那几种玻璃，单价在确认窗里问（`_fill_tier_prices`，2026-11-14）：接在 `_build` 之后——
     # `_build` 里 `_extra_qty_asks` 会把这份清单重开一遍
     out.extra_asks.extend(_price_ask_labels(out))
-    if (not (twice_res is not None and twice_res.cells) and out.frame_ask is None and not out.config_asks
-            and not out.extra_asks):
-        out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if twice_res is not None and out.ok:
         twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
         if out.price_asks:
@@ -1755,6 +1833,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
             # 弯的三层夹胶一遍空着一遍填了表上别种玻璃的价，确认窗里冒出 16 问）
             twice_res.asks = [(k, lab) for k, lab in twice_res.asks if not str(k).endswith(".unit_price")]
             twice_res.choices = {k: v for k, v in twice_res.choices.items() if not str(k).endswith(".unit_price")}
+    if out.ok:
+        # 落地前核对清掉了、最后还空着的宽 / 高 / 数量 / 单价，确认窗里问（2026-12-04）；跑在两遍那几问之后，同一格不问两次
+        _cleared_asks(out)
+    if (not (twice_res is not None and (twice_res.cells or twice_res.asks)) and out.frame_ask is None
+            and not out.config_asks and not out.extra_asks):
+        out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if receipt is not None:
         record(**receipt, twice=twice_res.receipt() if twice_res is not None else None)
     if not out.rows_from and out.data.get("items"):
@@ -1763,7 +1847,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **哪几格是按临时信息填的，程序回原文比，不问模型**（2026-10-05，铁律 1）。值一个字不改。
         for said in (_notes_said(content, out, obj, layout if layout.ok else None, blank_keys,
                                  needs_pickup=needs_pickup),
-                     _program_ignores_notes(content, facts)):
+                     _program_ignores_notes(content, facts, edited=notes_edited, data=out.data)):
             if said:
                 out.flags.append(said)
     if memory_text and out.ok:
@@ -1861,12 +1945,12 @@ def _notes_said(content: Content, out: FormResult, obj: dict, layout, blank_keys
     return notes_filled_line(content, pairs)
 
 
-def _program_ignores_notes(content: Content, facts) -> str:
-    """逐片明细（与合同上的钱）由程序照 Excel 原件读的那一种：临时信息改不动它们，提到了就说一句（2026-10-05）。
+def _program_ignores_notes(content: Content, facts, *, edited=(), data: dict | None = None) -> str:
+    """逐片明细（与合同上的钱）由程序照 Excel 原件读的那一种：临时信息点了名、程序却没照它改的那几样，说一句（2026-10-05）。
 
-    用户拍板临时信息与原件冲突时以临时信息为准，而这一种明细与合计定金是程序逐格照 Excel 读的
-    （2026-09-28「能直接读的料单不经模型」），模型给什么都不采用——临时信息里点名了哪一片、
-    写了定金 / 合计，单据上照样是 Excel 里那个数。不说一句，人会以为临时信息生效了。
+    用户拍板临时信息与原件冲突时以临时信息为准；2026-12-04 起程序照临时信息改那几行（`_apply_notes_edits`，`edited`
+    是改了的编号）、定金照临时信息填（`_deposit_asks`）——改了的不再说。剩下的（临时信息点了名、改的数在临时信息里找不到，
+    或者 Excel 里这个编号不止一行；合同原件的合计 / 货款）照旧说一句，不说人会以为临时信息生效了。
     判据是确定性的：程序读出的编号逐个在临时信息里找；钱字样只在钱也取自原件时才看。
     """
     if facts is None or not getattr(facts, "has_rows", False):
@@ -1876,24 +1960,33 @@ def _program_ignores_notes(content: Content, facts) -> str:
     _files, notes = split_notes(content)
     if not notes.strip():
         return ""
+    done = set(edited or ())
     # 编号两边不许紧挨着字母数字：「BL-1」不算在「BL-10」里出现过
     named = [no for no in dict.fromkeys(str(r.get("glass_no") or "").strip() for r in facts.rows)
-             if no and re.search(r"(?<![A-Za-z0-9])" + re.escape(no) + r"(?![A-Za-z0-9])", notes)]
-    money = [w for w in ("合计", "定金", "货款", "余款") if w in notes] if facts.money else []
+             if no and no not in done
+             and re.search(r"(?<![A-Za-z0-9])" + re.escape(no) + r"(?![A-Za-z0-9])", notes)]
+    money_on = facts.money and not done        # 临时信息改了明细，合同原件的钱这一次本来就不照（`_NOTES_EDITED`）
+    deposit_done = isinstance(data, dict) and _NOTES_DEPOSIT in data
+    money = [w for w in ("合计", "定金", "货款", "余款") if w in notes
+             and not (w == "定金" and deposit_done)] if money_on else []
     if not named and not money:
         return ""
     said = "、".join(named[:5]) + (f" 等 {len(named)} 个编号" if len(named) > 5 else "")
     if money:
         said = "、".join(x for x in (said, "、".join(money)) if x)
-    what = "逐片明细" + ("与合计定金" if facts.money else "")
+    what = "逐片明细" + ("与合计定金" if money_on else "")
     return (f"临时信息里提到了{said}，但这一次{what}是程序照 Excel 原件读的，"
             "没按临时信息改。")
 
 
-def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", program_rules=None) -> None:
-    """把程序从 Excel 料单读出的逐片行换进模型那份 JSON，玻璃配置按模型给的全称改写（有护栏）。"""
+def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", program_rules=None,
+                      notes_text: str = "") -> list[str]:
+    """把程序从 Excel 料单读出的逐片行换进模型那份 JSON，玻璃配置按模型给的全称改写（有护栏）。
+    `notes_text`（2026-12-04 用户「临时信息更高权重」）：临时信息明确改了的那几行照它改（`_apply_notes_edits`）；
+    改了就不再照合同原件的钱（`_NOTES_EDITED`，那份钱是按改之前的明细签的）。回改了的那几个编号。"""
     from bll.formats.sheet_facts import _defaults, apply_config_names
 
+    model_items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     rows = [dict(r) for r in facts.rows]
     renamed, rejected = apply_config_names(rows, obj.get("configs"), context=context,
                                            defaults=_defaults(program_rules))
@@ -1903,12 +1996,87 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", p
             "一行不删、一行不改")
     if renamed:
         said += f"；玻璃配置按格式规矩改写了 {renamed} 种写法"
+    edits, edited = _apply_notes_edits(model_items, rows, notes_text)
+    if edited:
+        said = said.replace("，一行不删、一行不改", "")
     out.flags.append(said)
+    out.flags.extend(edits)
     out.flags.extend(rejected)
     out.flags.extend(n for n in facts.notes if n not in out.flags)
     if facts.money:
         # 合同原件上的附加计费（粘附框按米、切边按个）也由程序读——它们是合计的一部分
         obj["extras"] = [dict(e) for e in facts.extras]
+    if edited:
+        obj[_NOTES_EDITED] = True
+    return edited
+
+
+#: 填表那一份上记着「临时信息改了程序读的那几行」（2026-12-04）：合同原件的钱是按改之前的明细签的，这一次不照它
+_NOTES_EDITED = "_notes_edited_rows"
+#: 临时信息能改的那几格（数要在临时信息里找得到）
+_NOTE_EDIT_FIELDS = {"height_mm": "高", "width_mm": "宽", "qty": "数量", "unit_price": "单价"}
+
+
+def _apply_notes_edits(model_items: list[dict], rows: list[dict], notes_text: str) -> tuple[list[str], list[str]]:
+    """临时信息明确改了的那几行（2026-12-04 用户：「7应该是要给临时信息更高权重」——原先逐片由程序照 Excel 读的那一种，
+    临时信息改不动，只说一句「没按临时信息改」）：模型把那几行改过之后的样子交在 items 里，程序照它改 Excel 读出的那几行
+    （就地改 `rows`）。三道闸，都是程序判（铁律 1）：编号要在临时信息里写着（点了名）；Excel 里这个编号恰好一行；
+    改成的数 / 玻璃配置要在临时信息里找得到——模型从文件里抄来的数改不动 Excel。临时信息里加的一片（Excel 里没有这个编号）、
+    宽高数量都在临时信息里的，加在最后。改了宽高数量的那一行面积、金额清掉由程序重算。回 (说给人听的, 改了的编号)。"""
+    notes = str(notes_text or "")
+    if not notes.strip() or not model_items:
+        return [], []
+    from bll.formats.ai_convert import num_in_text
+    from bll.formats.twice import _norm_no
+
+    folded = re.sub(r"\s+", "", unicodedata.normalize("NFKC", notes)).casefold()
+    index: dict[str, list[dict]] = {}
+    for row in rows:
+        index.setdefault(_norm_no(row.get("glass_no")), []).append(row)
+    changed, added, edited = [], [], []
+    for m in model_items:
+        shown_no = _s(m.get("glass_no"))
+        no = _norm_no(shown_no)
+        if not no or not re.search(r"(?<![A-Za-z0-9])" + re.escape(shown_no) + r"(?![A-Za-z0-9])", notes):
+            continue
+        targets = index.get(no, [])
+        if not targets:
+            nums = [_num(m.get(k)) for k in ("height_mm", "width_mm", "qty")]
+            if all(n is not None and num_in_text(_fmt(n), notes) for n in nums):
+                row = {"glass_no": shown_no, "product_config": _s(m.get("product_config")),
+                       "height_mm": nums[0], "width_mm": nums[1], "qty": nums[2], "area_m2": None,
+                       "unit_price": _num(m.get("unit_price")), "amount": None}
+                rows.append(row)
+                index.setdefault(no, []).append(row)
+                added.append(f"{shown_no}（{_fmt(nums[0])}×{_fmt(nums[1])}，{_fmt(nums[2])} 片）")
+                edited.append(shown_no)
+            continue
+        if len(targets) != 1:
+            continue        # Excel 里这个编号不止一行：分不清改的是哪一行，不改
+        target, bits = targets[0], []
+        for field_name, zh in _NOTE_EDIT_FIELDS.items():
+            new, old = _num(m.get(field_name)), _num(target.get(field_name))
+            if new is None or (old is not None and abs(new - old) < 1e-9) or not num_in_text(_fmt(new), notes):
+                continue
+            target[field_name] = new
+            target["amount"] = None
+            if field_name != "unit_price":
+                target["area_m2"] = None
+            bits.append(f"{zh}改成 {_fmt(new)}")
+        cfg = _s(m.get("product_config"))
+        if cfg and cfg != _s(target.get("product_config")) \
+                and re.sub(r"\s+", "", unicodedata.normalize("NFKC", cfg)).casefold() in folded:
+            target["product_config"] = cfg
+            bits.append(f"玻璃配置改成「{cfg}」")
+        if bits:
+            changed.append(f"{shown_no}{'、'.join(bits)}")
+            edited.append(shown_no)
+    said = []
+    if changed:
+        said.append("这几片照临时信息改了：" + "；".join(changed) + "。")
+    if added:
+        said.append("照临时信息加了：" + "、".join(added) + "。")
+    return said, edited
 
 
 #: 原文里「孔 5 元一个」「门夹 10 元一个」这种单价（2026-10-20 电动门那一单的聊天记录）
@@ -2499,7 +2667,7 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
     quoted = {t[2] for t in tiers}              # 原文报的每一档的价：填成其中别的一档（含别种玻璃的）算落错档
     table_quoted = {t[2] for t in table}
     starts = {lo for lo, _hi, _p, _s, _c in tiers if lo > 0}
-    filled, fixed, cleared, overlong = 0, 0, 0, 0
+    filled, fixed, cleared, overlong, unsure = 0, 0, 0, 0, 0
     for it in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
         cfg = _s(it.get("product_config"))
         sig = _config_sig(cfg)
@@ -2527,11 +2695,14 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
             continue
         want = price_for(mine, longest)
         if want is None:
-            if have is not None and have in table_quoted:
-                # 落不进价目表上这种玻璃的任何一档，填的却是表上的价（2026-11-14 武清：三层夹胶只报了「10-11米」，模型套在 6 米以内的片上）：
-                # 清掉，确认窗里问（用户拍板「落进哪档填哪档，落不进的空着问人」）
+            if have is not None and have in quoted:
+                # 落不进这种玻璃的任何一档（空档、比最高一档长一点、比最低一档短），填的却是报价里的一档：清掉，确认窗里问
+                # （2026-11-14 武清价目表：用户拍板「落进哪档填哪档，落不进的空着问人」；2026-12-04 话里报的档同样——
+                # 原先空档取上面那一档、比最高一档长出 5% 以内照最高那一档，用户「所有对不上的不确定的都要问人」）
                 it["unit_price"], it["amount"] = None, None
                 cleared += 1
+            elif have is None and longest is not None:
+                unsure += 1     # 单价本来就空着、又落不进哪一档：照样问（不是只有填错的那几行才问）
             continue
         if have is not None and (abs(have - want) < 1e-6 or have not in quoted):
             continue
@@ -2548,7 +2719,7 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
         if fixed:
             bits.append(f"改了 {fixed} 行")
         out.flags.append("单价按原文报的尺寸分档、每一行的最长边落档：" + "、".join(bits))
-    if table or overlong:
+    if table or overlong or cleared or unsure:
         _price_asks(out, obj, cleared + overlong, where="价目表上的" if table else "原文报的")
 
 
@@ -2831,6 +3002,60 @@ def _extra_qty_asks(out: FormResult, extras: list[dict], rows: dict | None = Non
         out.extra_asks.append((f"{EXTRA_ASK}{row}", f"{name}数量（{unit}）", []))
 
 
+def _cleared_asks(out: FormResult) -> None:
+    """落地前核对清掉了、到最后还空着的宽 / 高 / 数量 / 单价（`form_check.CLEARED` 记在行上）：缺漏确认窗里问
+    「〈编号〉 宽」这类，下拉里摆模型原来写的那个（「1500（原件里没找到）」）、不预选（2026-12-04 用户「1-6都可以改」——
+    原先清掉就只在提示条上说一句，逐行的格子不进确认窗）。跑两遍那一步已经在问这一格的、单价已经按玻璃种类问了的不再问。
+    人填的由 `rebuild` 写回那一行（`CELL_ASK`）。"""
+    from bll.formats.twice import TWICE_ASK
+
+    asked = {k for k, _label in (getattr(out.twice, "asks", None) or [])}
+    # 单价按玻璃种类问过了（`_price_asks` 跑在落地前核对之后，那时清掉的单价都空着、都在那几问里）
+    priced = bool(out.price_asks)
+    for i, it in enumerate(it for it in (out.data or {}).get("items") or [] if isinstance(it, dict)):
+        cleared = it.get("_cleared") or {}
+        if not cleared:
+            continue
+        row = it.get(ROW_KEY, i)
+        where = _s(it.get("glass_no")) or f"第 {i + 1} 行"
+        for field_name, zh in _CLEARED_FIELDS.items():
+            if field_name not in cleared or it.get(field_name) is not None:
+                continue
+            twice_key = f"{TWICE_ASK}items.{i}." + ("size" if field_name in ("width_mm", "height_mm") else field_name)
+            if twice_key in asked or (field_name == "unit_price" and priced):
+                continue
+            out.extra_asks.append((f"{CELL_ASK}{row}.{field_name}", f"{where} {zh}",
+                                   [f"{cleared[field_name]}（原件里没找到）"]))
+
+
+def _deposit_asks(out: FormResult, obj: dict, data: dict, source_text: str, items: list[dict],
+                  extras: list[dict], *, notes_text: str = "") -> list:
+    """定金两处说法不一样（2026-12-04 用户：「1-6都可以改」——原先两个都不用，渲染那边接着按本厂缺省 30% 印上去了）：
+    确认窗里问「预付定金」，下拉摆原件里写着的那几个、一个都不预选，`data[DEPOSIT_ASKED]` 记上（人留空就空着，不补 30%）。
+    回要问的那一问（`[]` = 不问；`_build` 在 `_extra_qty_asks` 之后接进 `out.extra_asks`）。
+    **临时信息里写着一个定金就按它，不问**（同日：「临时信息更高权重」）；人在确认窗里答过的照答的填。
+    模型自己挑了其中一个也问——两处写着不一样，挑哪个不该由模型定。"""
+    answered = _num(obj.get(_DEPOSIT_ANSWER))
+    if answered is not None:
+        obj["deposit"] = data[_PICKED_DEPOSIT] = answered
+        return []
+    if str(notes_text or "").strip():
+        noted = _deposits_in_source(notes_text, items, extras)
+        if len(noted) == 1:
+            value, raw = next(iter(noted.items()))
+            if _num(obj.get("deposit")) != value:
+                out.flags.append(f"预付定金按临时信息「{raw}」填的 {_fmt(value)}。")
+            obj["deposit"] = data[_NOTES_DEPOSIT] = value
+            return []
+    found = _deposits_in_source(source_text, items, extras)
+    if len(found) < 2:
+        return []
+    obj["deposit"] = None
+    data[DEPOSIT_ASKED] = True
+    out.flags.append("原件里写着几个不一样的预付定金，空着：" + "、".join(f"「{raw}」" for raw in found.values()) + "。")
+    return [(DEPOSIT_ASK, "预付定金", [f"{_fmt(v)}（原件写着「{raw}」）" for v, raw in found.items()])]
+
+
 def _area_asks(out: FormResult, items: list[dict], obj: dict, *, min_area: float = 0.0) -> None:
     """原件写的这一行面积和宽 × 高 × 数量对不上（`price_fill.area_agrees`）：**不替人挑**，那一行面积、金额空着，
     缺漏确认窗里问「〈编号〉 面积」、下拉里摆原件写的与按宽 × 高 × 数量算的两个数（就地改 `items`、记进 `out.extra_asks`）。
@@ -2857,13 +3082,14 @@ def _area_asks(out: FormResult, items: list[dict], obj: dict, *, min_area: float
     for i, it in enumerate(items):
         dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
         where = _s(it.get("glass_no")) or f"第 {i + 1} 行"
+        row = it.get(ROW_KEY, i)        # 按填表那一份里的第几行认（人选了「不列」的行不算进 items，后面的行号不挪）
         if price_fill.area_agrees(it.get("area_m2"), *dims, min_area) is False:
             shown = it.get("area_m2")
-            got = _num(answers.get(str(i)))
+            got = _num(answers.get(str(row)))
             if got is None:
                 calc_text = sq(float(price_fill.billing_area(*dims, min_area)))
                 it["area_m2"], it["amount"], it[price_fill.ASKED] = None, None, True
-                out.extra_asks.append((f"{AREA_ASK}{i}", f"{where} 面积",
+                out.extra_asks.append((f"{AREA_ASK}{row}", f"{where} 面积",
                                        [f"{sq(shown)}（原件写的）", f"{calc_text}（宽×高×数量）"]))
                 said.append(f"{where}（原件写 {sq(shown)}，宽×高×数量是 {calc_text}）")
                 continue
@@ -2875,7 +3101,7 @@ def _area_asks(out: FormResult, items: list[dict], obj: dict, *, min_area: float
                                     *dims, min_area) is not False:
             continue
         written = it.get("amount")
-        got = _num(amounts.get(str(i)))
+        got = _num(amounts.get(str(row)))
         if got is not None:
             it["amount"] = got
             continue
@@ -2883,7 +3109,7 @@ def _area_asks(out: FormResult, items: list[dict], obj: dict, *, min_area: float
         if calc is None:
             continue
         it["amount"], it[price_fill.ASKED] = None, True
-        out.extra_asks.append((f"{AMOUNT_ASK}{i}", f"{where} 金额",
+        out.extra_asks.append((f"{AMOUNT_ASK}{row}", f"{where} 金额",
                                [f"{yuan(written)}（原件写的）", f"{yuan(calc)}（面积×单价）"]))
         money_said.append(f"{where}（原件写 {yuan(written)}，面积×单价是 {yuan(calc)}）")
     if said:
@@ -2946,19 +3172,30 @@ def _vet_frame_extras(out: FormResult, extras: list[dict], text: str, hints=None
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
-           order_no: str = "", frame_edges: str = "", frame_hints=None, scoped: bool = False) -> None:
+           order_no: str = "", frame_edges: str = "", frame_hints=None, scoped: bool = False,
+           notes_text: str = "") -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
     `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
     `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_text.hints_of` 的 `edges`），见 `_ensure_frame_extras`。
     `frame_hints`（2026-11-03）：`frame_text.hints_of` 那一份（原文里副框的价、图纸上画的粘法），见 `_ensure_frame_extras`。
     `scoped`（2026-11-24）：这一份是几份委外单分开出的其中一份（`fill_doc_form(scope=)`）——原文里还有别的委外单的玻璃，
-    「同一种玻璃两处说法不一样」那一问不问（`_temper_conflicts`）。"""
+    「同一种玻璃两处说法不一样」那一问不问（`_temper_conflicts`）。
+    `notes_text`（2026-12-04）：整理页「临时信息」那一段（`content.split_notes`，只有它旁边还有文件时才给）——
+    定金、合同原件的钱照它压过文件（用户：「临时信息更高权重」，`_deposit_asks` / `_totals_from_contract`）。"""
     items = []
+    dict_n = -1
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
             continue
+        dict_n += 1
+        if raw.get(_DROPPED):
+            continue            # 两遍里只在一遍有、人在确认窗里选了「不列」的那一行（2026-12-04，`rebuild`）
         items.append({
+            # 填表那一份 JSON 里只数字典的第几行：确认窗里按行问的那几问认它（2026-12-04，`ROW_KEY`）；不印
+            ROW_KEY: dict_n,
+            # 落地前核对清掉了的宽 / 高 / 数量 / 单价与模型原来写的值（`form_check.CLEARED`）：`_cleared_asks` 问人；不印
+            "_cleared": dict(raw.get("_cleared") or {}) if isinstance(raw.get("_cleared"), dict) else {},
             "product_config": _s(raw.get("product_config")),
             "glass_no": _s(raw.get("glass_no")),
             "height_mm": _num(raw.get("height_mm")),
@@ -3039,7 +3276,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             out.flags.append(said)
     # 钱写成「4万」这种的读成数（2026-10-19 比对组组5：聊天里「定金4万」）；模型没抄定金、原件只有一处写着定金的，按原件填并说出来
     _money_in_plain(obj)
-    if _num(obj.get("deposit")) is None and str(source_text or "").strip():
+    # 定金：临时信息里写了一个就按它（临时信息 > 原件）；原件里写着两个不一样的，确认窗里问（2026-12-04，`_deposit_asks`）
+    pending_asks = _deposit_asks(out, obj, data, source_text, items, extras, notes_text=notes_text)
+    if not pending_asks and _num(obj.get("deposit")) is None and str(source_text or "").strip():
         got, said = _deposit_in_source(source_text, items, extras)
         if got is not None:
             obj["deposit"] = _fmt(got)
@@ -3133,6 +3372,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         _vet_count_extras(obj, extras, source_text)
     # 按个收、没写几个的附加计费（木箱 300 元/个）：名字写成「木箱」，数量在缺漏确认窗里问（2026-11-05 比对组组11）
     _extra_qty_asks(out, extras, extra_rows, answered=obj.get(_EXTRA_ANSWERS))
+    out.extra_asks.extend(pending_asks)         # `_extra_qty_asks` 把这份清单重开了一遍：定金那一问接在它后面
     priced_here = _fam(layout_key) not in _PRICED_BY_SHEET
     if priced_here:
         # 原件写的面积和宽 × 高 × 数量对不上：那一行面积、金额空着，缺漏确认窗里问（2026-12-03，`_area_asks`）
@@ -3141,8 +3381,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
                                     min_area=_contract_min_area(layout_key))
               if priced_here else price_fill.Priced())
     at = len(out.flags)
-    if facts is not None and facts.has_rows and facts.money:
-        # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算
+    if facts is not None and facts.has_rows and facts.money and not obj.get(_NOTES_EDITED):
+        # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算。
+        # 临时信息改了明细（2026-12-04，`_apply_notes_edits`）就不照它——那份钱是按改之前的明细签的，照逐片算、对不上的问人
         _totals_from_contract(out, data, items, facts)
         _keep_prices_if_they_add_up(out, items, extras, facts, priced)
         if any(it.get("amount") is None for it in items):
@@ -3883,9 +4124,20 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
     total = money["total_amount"]
     data["total_amount"] = total
     deposit = money.get("deposit")
+    # 定金按临时信息、或人在确认窗里定的，压过合同原件（2026-12-04 用户：「临时信息更高权重」）；原件里几处说法不一样、
+    # 正在确认窗里问的，空着（`_deposit_asks`）
+    override = data.get(_PICKED_DEPOSIT, data.get(_NOTES_DEPOSIT))
+    if override is not None:
+        if deposit is not None and abs(float(override) - float(deposit)) > 0.005:
+            out.flags.append(f"预付定金没照合同原件的 {_fmt(deposit)}，按{'确认窗里定的' if _PICKED_DEPOSIT in data else '临时信息'}"
+                             f" {_fmt(override)} 填的。")
+        deposit = override
+    elif data.get(DEPOSIT_ASKED):
+        deposit = None
     if deposit is None:
         data["deposit"] = data["balance"] = None
-        out.flags.append("合同原件上没读出预付定金")       # 两格怎么印由渲染那边说（本厂缺省定金，2026-10-20）
+        if not data.get(DEPOSIT_ASKED):
+            out.flags.append("合同原件上没读出预付定金")       # 两格怎么印由渲染那边说（本厂缺省定金，2026-10-20）
     else:
         balance = round(total - float(deposit), 2)
         stated = money.get("balance_due")
@@ -3965,10 +4217,20 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
             # （「玖万叁仟…」）——分不清，所以照旧两个都不采用（给错数比不给数糟），只是不说成「原文写的是」
             unseen = bool(source_text.strip()) and not num_in_text(str(obj.get(src_key)), source_text)
             head = f"读出来的是 {_fmt(said)}（原文里没找到这个数）" if unseen else f"原文写的是 {_fmt(said)}"
-            shown = price_fill.money(got) if key == "total_amount" else got
+            shown = price_fill.money(got) if key == "total_amount" else round(got, 4)
+            answered = _num((obj.get(_TOTAL_ANSWERS) or {}).get(key)) if isinstance(obj.get(_TOTAL_ANSWERS), dict) \
+                else None
+            if answered is not None:
+                # 人在确认窗里挑了 / 写了（2026-12-04，`rebuild`）
+                data[key] = int(round(answered)) if key == "total_qty" else answered
+                continue
             out.flags.append(f"合计{zh}对不上：{head}，"
                              f"逐行加出来是 {_fmt(shown)}"
                              "——两个都没采用")
+            # 两个都摆进确认窗、一个都不预选（2026-12-04 用户「所有对不上的不确定的都要问人」；原先两个都不印就完了）
+            out.extra_asks.append((TOTAL_ASK + key, f"合计{zh}",
+                                   [f"{_fmt(said)}（{'读出来的，原文里没找到' if unseen else '原件写的'}）",
+                                    f"{_fmt(shown)}（逐行加的）"]))
         else:
             if key == "total_qty":
                 data[key] = int(round(got))

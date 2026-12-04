@@ -383,7 +383,8 @@ def test_regrouping_by_the_marks_still_runs_over_cells_the_two_runs_disagreed_on
     assert "items.2.product_config" in form.twice.receipt()["不一样的格"]
     assert form.regroup is not None and form.regroup.done, "清掉的格不许挡住按记号重新分组"
     got = [(r["glass_no"], r["product_config"], r["unit_price"]) for r in form.data["items"]]
-    assert got == [("A-01", "10mm超白钢化", 80.0), ("A-03", "10mm超白钢化", 130.0),
+    # A-03 落在报价两档中间的空档：单价空着、按玻璃种类问（2026-12-04 用户拍板，原先取上面那一档 130）
+    assert got == [("A-01", "10mm超白钢化", 80.0), ("A-03", "10mm超白钢化", None),
                    ("B-01", "10mm超白钢化", 80.0), ("A-02", "15mm超白钢化", 170.0)]
     assert not [k for k, _l in form.twice.asks if "items" in k], "重分组填上了的格不再问"
 

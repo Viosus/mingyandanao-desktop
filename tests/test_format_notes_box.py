@@ -952,12 +952,16 @@ def test_program_read_rows_say_the_notes_did_not_change_them(tmp_path) -> None:
     assert _program_ignores_notes(read_contents([a], notes="BL-01 改"), SheetFacts()) == ""
     assert _program_ignores_notes(read_contents([a], notes="BL-010 改 5 片"), facts) == "", \
         "BL-01 不算在 BL-010 里出现过"
-    # 提示词那一侧：明细归程序时，第二条换成「明细的改动不用写进 items」；不写临时信息时两句都没有
+    # 2026-12-04 起程序照临时信息改了的那几行不再说（`edited`）
+    assert _program_ignores_notes(read_contents([a], notes="BL-01 数量改 5 片"), facts, edited=["BL-01"]) == ""
+    # 提示词那一侧：明细归程序时，第二条换成「只把临时信息改了的那几行写进 items」（2026-12-04 用户「临时信息更高权重」，
+    # 原先是「明细的改动不用写进 items」）；不写临时信息时两句都没有
     from bll.formats.ai_form import _prompt
 
     facts.configs = ["6mm钢化"]
     with_notes = _prompt("加工承揽合同", None, files=2, program=facts, notes=True)[0]
-    assert _WINS in with_notes and "临时信息里对明细的改动不用写进 items" in with_notes
+    assert _WINS in with_notes and "只把那几行按改过之后的样子写进 items" in with_notes
+    assert "只把临时信息里明确改了的那几行" in with_notes
     assert _prompt("加工承揽合同", None, files=2, program=facts)[0] \
         == _prompt("加工承揽合同", None, files=2, program=facts, notes=False)[0]
     assert _WINS not in _prompt("加工承揽合同", None, files=2, program=facts)[0]

@@ -535,7 +535,7 @@ def build_values(data: dict, values: dict) -> tuple[dict[str, str], list[str], s
     if _dec(deposit) is None or _dec(deposit) <= 0:
         from bll.exports_contract_xls import default_deposit
 
-        deposit, deposit_said = default_deposit(total)
+        deposit, deposit_said = default_deposit(total, data)
     mode = v.get("delivery_mode", "")
     ship = SHIP_MODES.get(mode)
     signers = _signers(v.get("order_signer", ""))

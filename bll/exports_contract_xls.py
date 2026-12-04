@@ -182,8 +182,10 @@ def money(data: dict, values: dict) -> tuple[float | None, float | None]:
 _UNIT_ZH = {1: "元", 10: "十元", 100: "百元", 1000: "千元", 10000: "万元"}
 
 
-def default_deposit(total) -> tuple[float | None, str]:
+def default_deposit(total, data: dict | None = None) -> tuple[float | None, str]:
     """原件没写预付定金时按本厂资料补的那一笔：合计 × `contract_wording.deposit_percent`%，
+    **原件里写着两个不一样的定金、缺漏确认窗里问过人的不补**（`data` 上记着 `ai_form.DEPOSIT_ASKED`，2026-12-04 用户
+    「所有对不上的不确定的都要问人」：原先两个都不用之后就照本厂 30% 印上去了；人留空就空着）。
     四舍五入取整到 `deposit_round_to` 元（2026-10-20 用户「合同默认收30%定金，并取整」，追问拍板「取整到千元」
     ——锦绣前程那份本厂资料写 30 / 1000；代码缺省 0 / 1 = 不补，合同两格照 2026-09-18 拍板空着）。
     回 (定金, 说明)：percent 是 0、合计算不出一律 (None, "")；取整之后是 0 的小单也回 None 并说出来
@@ -193,9 +195,11 @@ def default_deposit(total) -> tuple[float | None, str]:
     """
     from decimal import ROUND_HALF_UP, Decimal
 
-    from bll.formats.ai_form import _wording
+    from bll.formats.ai_form import DEPOSIT_ASKED, _wording
     from bll.numfmt import fmt_num
 
+    if isinstance(data, dict) and data.get(DEPOSIT_ASKED):
+        return None, ""
     w = _wording()
     try:
         percent = float(w.get("deposit_percent") or 0)
@@ -222,7 +226,7 @@ def money_with_default(data: dict, values: dict) -> tuple[float | None, float | 
     if deposit is not None:
         return deposit, balance, ""
     total = data.get("total_amount")
-    got, said = default_deposit(total)
+    got, said = default_deposit(total, data)
     if got is None:
         return deposit, balance, said
     return got, round(float(total) - got, 2), said

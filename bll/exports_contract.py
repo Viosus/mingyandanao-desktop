@@ -627,7 +627,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
         # 这张模板上定金那一格是万元；取整到千元以下的数也照换算（0.023 万元），别拿 `_wan` 猜它是元还是万元
         from bll.exports_contract_xls import default_deposit
 
-        got, deposit_said = default_deposit(data.get("total_amount"))
+        got, deposit_said = default_deposit(data.get("total_amount"), data)
         if got is not None:
             filled_values["deposit_wan"] = _fmt(round(got / 10000, 4), 4)
 

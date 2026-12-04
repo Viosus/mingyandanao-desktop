@@ -229,6 +229,13 @@ class Result:
     #: 第二遍实际用的模型（空串 = 与第一遍同一个）；第二个模型没成、照第一遍的模型重跑了的记 `model_b_fallback`
     model_b: str = ""
     model_b_fallback: str = ""
+    #: 两遍里只在一遍有的行（2026-12-04 用户「所有对不上的不确定的都要问人」——原先只记个数进回执，第一遍多读的照印、
+    #: 第二遍多读的丢掉，人看不到）：`only_a` = 只在第一遍（印出去的那一份）有的 [(第一遍的行号, 编号, 同编号第几行, 叫法)]，
+    #: `add_rows` = 只在第二遍有的那几行（过了落地前核对的那一份）。`asks_after_build` 摆成「列上 / 不列」两项问人，
+    #: 人留空照原样（第一遍有的照印、第二遍有的不加）；答了由 `ai_form.rebuild` 去掉 / 加上那一行
+    only_a: list = field(default_factory=list)
+    add_rows: list = field(default_factory=list)
+    add_labels: list = field(default_factory=list)
 
     def taken(self) -> int:
         return sum(1 for c in self.cells if c.take is not None)
@@ -262,6 +269,7 @@ class Result:
             "合议": self.vote,
             "第二遍的模型": self.model_b,
             "第二个模型没成": self.model_b_fallback,
+            "只在一遍有的行": [len(self.only_a), len(self.add_rows)],
         }
 
 
@@ -385,6 +393,42 @@ def _pair_rows(rows_a, rows_b, ratio: float) -> tuple[list, int]:
     return pairs, unmatched
 
 
+#: 两遍里只在一遍有的那一行，确认窗里那一问的两项（`asks_after_build` 摆、`ai_form.rebuild` 认开头那个字）
+ROW_KEEP = "列上（只有一遍读出了这一行）"
+ROW_SKIP = "不列"
+
+
+def row_label(row: dict, where: str) -> str:
+    """「BL-01（1500×2000，2 片）这一行」：只有一遍读出的那一行在确认窗里的叫法。"""
+    h, w, q = _number(row.get("height_mm")), _number(row.get("width_mm")), _number(row.get("qty"))
+    size = f"{_fmt(h)}×{_fmt(w)}" if h is not None and w is not None else ""
+    bits = "，".join(x for x in (size, f"{_fmt(q)} 片" if q is not None else "") if x)
+    return f"{where}（{bits}）这一行" if bits else f"{where} 这一行"
+
+
+def _leftovers(rows_a, rows_b, pairs) -> tuple[list, list]:
+    """配不上的那几行里，真是只在一遍有的：编号、高、宽、数量都一样的先配掉（同编号的行数不一样、整组没配上的，
+    其实大半是同一片）。回 (只在第一遍的 [(行号, 行)], 只在第二遍的 [(行号, 行)])。"""
+    used_a = {ra[0] for ra, _rb, _occ in pairs}
+    used_b = {rb[0] for _ra, rb, _occ in pairs}
+
+    def sig(row):
+        nums = [_number(row.get(k)) for k in ("height_mm", "width_mm", "qty")]
+        return (_norm_no(row.get("glass_no")),) + tuple(None if n is None else round(float(n), 2) for n in nums)
+
+    left_b = [(j, rb) for j, rb in rows_b if j not in used_b]
+    only_a = []
+    for i, ra in rows_a:
+        if i in used_a:
+            continue
+        hit = next((k for k, (_j, rb) in enumerate(left_b) if sig(rb) == sig(ra)), None)
+        if hit is None:
+            only_a.append((i, ra))
+        else:
+            left_b.pop(hit)
+    return only_a, left_b
+
+
 def _decide(raw_a, raw_b, kept_a, kept_b, *, same, shown, backed=None):
     """一格两遍怎么办。`raw_*`：两遍各自交回的值（None = 没写）；`kept_*`：过了落地前核对之后还在的（None = 被清掉或本来没写）；
     `same(x, y)`：两个值算不算一样；`shown(x)`：摆给人看的写法；`backed(x)`：这个值在原文里找得到吗（数字格才给）。
@@ -450,6 +494,19 @@ def compare(a: dict, b: dict, *, header: dict, source_text: str = "", items: boo
     def kept_row(rows, idx):
         row = rows[idx] if 0 <= idx < len(rows) else None
         return row if isinstance(row, dict) else {}
+
+    if res.unmatched:
+        # 只在一遍有的行（2026-12-04）：记下来，`asks_after_build` 问人（原先只记个数）
+        only_a, only_b = _leftovers(rows_a, rows_b, pairs)
+        for i, ra in only_a:
+            no = _norm_no(ra.get("glass_no"))
+            occ = sum(1 for k, r in rows_a if k < i and _norm_no(r.get("glass_no")) == no)
+            res.only_a.append((i, no, occ, row_label(ra, _plain(ra.get("glass_no")) or f"第 {i + 1} 行")))
+        for j, rb in only_b:
+            row = dict(kept_row(kept_rows_b, j) or rb)
+            row.pop("_cleared", None)
+            res.add_rows.append(row)
+            res.add_labels.append(row_label(rb, _plain(rb.get("glass_no")) or f"第二遍第 {j + 1} 行"))
 
     for (i, ra), (j, rb), occ in pairs:
         ka, kb = kept_row(kept_rows_a, i), kept_row(kept_rows_b, j)
@@ -603,3 +660,20 @@ def asks_after_build(res: Result, data: dict, values: dict, blank_keys) -> None:
             key = f"{TWICE_ASK}items.{idx}.{cell.item_field}"
         res.asks.append((key, cell.label))
         res.choices[key] = list(cell.choices)
+    # 两遍里只在一遍有的行（2026-12-04）：「列上 / 不列」两项、一个都不预选；人留空照原样
+    for i, no, occ, label in res.only_a:
+        if no:
+            # 按编号（同编号的第几行）认；认不到就不问——按行号猜会问到别的行上去
+            hits = [k for k, row in enumerate(items) if _norm_no(row.get("glass_no")) == no]
+            idx = hits[occ] if occ < len(hits) else -1
+        else:
+            idx = i if len(items) == res.rows_a and 0 <= i < len(items) else -1
+        if idx < 0:
+            continue
+        key = f"{TWICE_ASK}rows.drop.{idx}"
+        res.asks.append((key, label))
+        res.choices[key] = [ROW_KEEP, ROW_SKIP]
+    for n, label in enumerate(res.add_labels):
+        key = f"{TWICE_ASK}rows.add.{n}"
+        res.asks.append((key, label))
+        res.choices[key] = [ROW_KEEP, ROW_SKIP]

@@ -344,6 +344,8 @@ class DocPlan:
     #: 订货明细那一条（2026-12-03）：面积和宽 × 高 × 数量对不上、确认窗里问了的那几行 → 落文件时照人挑的写面积、算金额要的那几样
     #: （`_table_area_asks`）
     area_rows: dict = field(default_factory=dict)
+    #: 订货明细两遍里只在第二遍有的那几行（2026-12-04，`_table_row_asks`）：人选了「列上」落文件时加在最后
+    add_rows: list = field(default_factory=list)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -474,7 +476,7 @@ def _plan_outsource(src, **kwargs) -> DocPlan:
     产品名称里认不出的一层）照问——外协单的行就是从这几行里挑的。编号对照图是合同那一份的，这一条不画。
     哪几片外协、外协厂家与单价这些由人在确认窗里定（`outsource_choice` 摆、`render_plan(outsource=)` 收）。"""
     from bll.exports_outsource_xls import TITLE
-    from bll.formats.ai_form import CONFIG_ASK
+    from bll.formats.ai_form import CELL_ASK, CONFIG_ASK
     from bll.formats.twice import TWICE_ASK
 
     from bll.formats import company_templates as ct
@@ -486,7 +488,8 @@ def _plan_outsource(src, **kwargs) -> DocPlan:
         return plan
 
     def about_rows(key: str) -> bool:
-        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK))
+        # 逐片那几问：两遍不一样的格、两遍里只在一遍有的行（2026-12-04）、原文里找不到清掉了的格（2026-12-04）
+        return str(key).startswith((TWICE_ASK + "items.", TWICE_ASK + "rows.", CONFIG_ASK, CELL_ASK))
 
     plan.asks = [a for a in plan.asks if about_rows(a[0])]
     plan.choices = {k: v for k, v in plan.choices.items() if about_rows(k)}
@@ -601,7 +604,7 @@ def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
     没有看价权限在这一步就停下（报价单整张都是价，读价目表之前先判）。"""
     from bll.exports_contract import require_price_permission
     from bll.formats import quote_sheet
-    from bll.formats.ai_form import AREA_ASK, CONFIG_ASK
+    from bll.formats.ai_form import AREA_ASK, CELL_ASK, CONFIG_ASK
     from bll.formats.twice import TWICE_ASK
 
     plan = plan_doc_with_layout(src, layout_key="contract", bubbles=False, **kwargs)
@@ -616,7 +619,7 @@ def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
 
     def about_rows(key: str) -> bool:
         # 面积对不上的那几问（2026-12-03）也问：报价单上每种产品的面积是这几行加起来的
-        return str(key).startswith((TWICE_ASK + "items.", CONFIG_ASK, AREA_ASK))
+        return str(key).startswith((TWICE_ASK + "items.", TWICE_ASK + "rows.", CONFIG_ASK, AREA_ASK, CELL_ASK))
 
     form = plan.form
     values = dict(getattr(form, "values", {}) or {})
@@ -918,11 +921,13 @@ def _plan_table(src, *, cfg: dict | None, progress, should_stop,
         second, _used = _second_table(content_b or content, cfg, layout, should_stop)
         if not second.ok:
             plan.flags.append("第二遍没整理出表：" + (second.note or "没交回表。"))
-        elif len(second.rows) != len(table.rows):
-            plan.flags.append(f"两遍行数不一样（{len(table.rows)} 行对 {len(second.rows)} 行），没有比。")
         else:
+            # 两遍行数一样照行号配；不一样按编号（没有编号那一列就按整行）对齐，对不上的行确认窗里问「列上 / 不列」
+            # （2026-12-04 用户「所有对不上的不确定的都要问人」——原先行数不一样就不比、照第一遍出）
+            pairs, only_a, only_b = _table_row_pairs(table.rows, second.rows, layout)
             differ: list[tuple[int, int, str, str]] = []
-            for i, (row_a, row_b) in enumerate(zip(table.rows, second.rows)):
+            for i, i_b in pairs:
+                row_a, row_b = table.rows[i], second.rows[i_b]
                 for j in range(max(len(row_a), len(row_b))):
                     a = (str(row_a[j]).strip() if j < len(row_a) else "")
                     b = (str(row_b[j]).strip() if j < len(row_b) else "")
@@ -936,9 +941,62 @@ def _plan_table(src, *, cfg: dict | None, progress, should_stop,
                 key = f"{_TWICE_ROW}{i}:{j}"
                 plan.asks.append((key, f"第 {i + 1} 行 · {head}", ""))
                 plan.choices[key] = [v for v in (a, b) if v]
+            _table_row_asks(plan, table, second, only_a, only_b, layout)
     _table_area_asks(plan, table, layout)
     plan.ok = True
     return plan
+
+
+def _table_row_pairs(rows_a: list, rows_b: list, layout) -> tuple[list, list, list]:
+    """订货明细两遍的行怎么配：行数一样照行号（原来的口径，一字不改）；不一样按编号对齐（`difflib`，没有编号那一列按整行），
+    一段对一段、长短一样的照先后配上，别的算只在一遍有。回 ([(第一遍行号, 第二遍行号)], 只在第一遍的行号, 只在第二遍的行号)。"""
+    import difflib
+
+    if len(rows_a) == len(rows_b):
+        return [(i, i) for i in range(len(rows_a))], [], []
+    roles = list(getattr(layout, "roles", None) or [])
+    at = roles.index("glass_no") if "glass_no" in roles else -1
+
+    def key(row) -> str:
+        cells = [str(c or "").strip() for c in row]
+        return cells[at] if 0 <= at < len(cells) and cells[at] else "\t".join(cells)
+
+    pairs, only_a, only_b = [], [], []
+    matcher = difflib.SequenceMatcher(a=[key(r) for r in rows_a], b=[key(r) for r in rows_b], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1):
+            pairs.extend(zip(range(i1, i2), range(j1, j2)))
+        else:
+            only_a.extend(range(i1, i2))
+            only_b.extend(range(j1, j2))
+    return pairs, only_a, only_b
+
+
+def _table_row_asks(plan: DocPlan, table, second, only_a: list, only_b: list, layout) -> None:
+    """订货明细两遍里只在一遍有的行：「第 N 行（编号 …）这一行」问「列上 / 不列」、一个都不预选；人留空照原样
+    （第一遍有的照印、第二遍有的不加）。落文件时 `_render_table` 照答的去掉 / 加上。"""
+    from bll.formats.twice import ROW_KEEP, ROW_SKIP
+
+    roles = list(getattr(layout, "roles", None) or [])
+
+    def label(row, where: str) -> str:
+        cell = {r: (str(row[k]).strip() if k < len(row) and row[k] is not None else "") for k, r in enumerate(roles)}
+        size = "×".join(x for x in (cell.get("height", ""), cell.get("width", "")) if x)
+        bits = "，".join(x for x in (cell.get("glass_no", ""), size, f"{cell['qty']} 片" if cell.get("qty") else "") if x)
+        return f"{where}（{bits}）这一行" if bits else f"{where}这一行"
+
+    for i in only_a:
+        key = f"{_TWICE_ROW}drop:{i}"
+        plan.asks.append((key, label(table.rows[i], f"第 {i + 1} 行"), ""))
+        plan.choices[key] = [ROW_KEEP, ROW_SKIP]
+    for j in only_b:
+        key = f"{_TWICE_ROW}add:{len(plan.add_rows)}"
+        plan.add_rows.append(list(second.rows[j]))
+        plan.asks.append((key, label(second.rows[j], f"第二遍第 {j + 1} 行"), ""))
+        plan.choices[key] = [ROW_KEEP, ROW_SKIP]
+    if only_a or only_b:
+        plan.flags.append(f"两遍行数不一样（{len(table.rows)} 行对 {len(second.rows)} 行），"
+                          f"{len(only_a) + len(only_b)} 行只有一遍读出来。")
 
 
 def _table_area_asks(plan: DocPlan, table, layout) -> None:
@@ -1084,6 +1142,27 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
     return str(out), f"已按你放进来的《{blank.name}》{notes[-1] if notes else '填好了。'}"
 
 
+def _table_row_answers(table, add_rows: list, filled: dict) -> None:
+    """订货明细只在一遍有的那几行（`_table_row_asks`）照人答的：第一遍有的选「不列」去掉，第二遍有的选「列上」加在最后。
+    跑在逐格答案、面积那几问写回之后（那几样按第一遍的行号认）；留空照原样。"""
+    from bll.formats.twice import ROW_KEEP, ROW_SKIP
+
+    drop, add = set(), []
+    for key, value in filled.items():
+        text = str(value or "").strip()
+        if not text or not str(key).startswith(_TWICE_ROW):
+            continue
+        kind, _, n = str(key)[len(_TWICE_ROW):].partition(":")
+        if not n.isdigit():
+            continue
+        if kind == "drop" and text.startswith(ROW_SKIP[0]):
+            drop.add(int(n))
+        elif kind == "add" and text.startswith(ROW_KEEP[0]) and int(n) < len(add_rows):
+            add.append(list(add_rows[int(n)]))
+    if drop or add:
+        table.rows = [row for i, row in enumerate(table.rows) if i not in drop] + add
+
+
 def _table_area_answers(table, area_rows: dict, area_keys: dict, filled: dict) -> None:
     """订货明细面积那几问（`_table_area_asks`）人挑 / 写的数写回那一行，金额跟着算：挑的就是原件写的那个，原件写的金额照留；
     挑了另一个，金额 = 面积 × 单价（`price_fill.amount_of`，宽高数量都在时乘没取整的）。人留空的照旧空着。"""
@@ -1132,6 +1211,7 @@ def _render_table(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tupl
             if 0 <= i < len(table.rows) and 0 <= j < len(table.rows[i]):
                 table.rows[i][j] = value
     _table_area_answers(table, plan.area_rows or {}, area_keys, filled or {})
+    _table_row_answers(table, plan.add_rows or [], filled or {})
     if out_path is None:
         out_path = doc_file_name("订货明细",
                                  _column_value(table, ("客户名称", "客户", "需方")),

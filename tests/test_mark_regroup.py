@@ -113,18 +113,20 @@ def test_the_rows_are_regrouped_priced_by_the_program_and_gathered() -> None:
     obj, res = mark_regroup.run({"items": _items(), "customer": "某某"}, source_text=SOURCE,
                                 rules_text="规则1【改过的单子】按记号重新分组",
                                 chat_fn=_fake(_reply(GOOD), seen))
-    assert res.ran and res.done and res.marked == ["A-02"] and res.no_price == []
+    assert res.ran and res.done and res.marked == ["A-02"] and res.no_price == ["A-03"]
     prompt = seen[0]
     assert "画三角是15厘，其余是10厘" in prompt and "2 | A-02 | 2400 | 6500 | 1 | 有 | 15mm超白钢化" in prompt
     assert "15mm超白钢化、10mm超白钢化" in prompt and "按记号重新分组" in prompt and SOURCE.strip() in prompt
     got = [(r["glass_no"], r["product_config"], r["unit_price"], r["amount"]) for r in obj["items"]]
     # 换了种类的两行按 10mm 那一种的报价由程序落档：A-01 最长边 3100 在「4米以内」→ 80；A-03 最长边 5300
-    # 落在「4米以内」与「6-7米」中间的空档 → 上面那一档 130。种类没换的两行单价照底单。
+    # 落在「4米以内」与「6-7米」中间的空档：单价空着问人（2026-12-04 用户拍板，原先取上面那一档 130）。
+    # 种类没换的两行单价照底单。
     # 同一种产品挨在一起：先「其余」那一种（改完之后第一行就是它）、再带记号的；组内照原来的先后
-    assert got == [("A-01", "10mm超白钢化", "80", None), ("A-03", "10mm超白钢化", "130", None),
+    assert got == [("A-01", "10mm超白钢化", "80", None), ("A-03", "10mm超白钢化", None, None),
                    ("B-01", "10mm超白钢化", "80.00", None), ("A-02", "15mm超白钢化", "170.00", None)]
     assert obj["customer"] == "某某"
-    assert res.flags == ["按底单上的记号重新分了组：带记号的 1 行是「15mm超白钢化」、其余 3 行是「10mm超白钢化」。"]
+    assert res.flags == ["按底单上的记号重新分了组：带记号的 1 行是「15mm超白钢化」、其余 3 行是「10mm超白钢化」。",
+                         "这几行换了种类，原文的报价里取不出单价，空着：A-03。"]
 
 
 def test_tiers_are_picked_by_the_program_from_the_longest_edge() -> None:
@@ -137,10 +139,11 @@ def test_tiers_are_picked_by_the_program_from_the_longest_edge() -> None:
     assert tier_bounds("出厂价") is None and tier_bounds(None) is None
     tiers = [(0.0, 4000.0, "80"), (6000.0, 7000.0, "130")]
     assert price_for(tiers, 3548) == "80" and price_for(tiers, 4000) == "80"
-    assert price_for(tiers, 5342) == "130"          # 空档：比下面那一档长，就不在下面那一档里
-    assert price_for(tiers, 6500) == "130"
-    # 比最高一档长出 5% 以内的还算最高那一档（员工把 7013、7079 毫米的两片照「4-7米」算），再长不算
-    assert price_for(tiers, 7079) == "130" and price_for(tiers, 7500) is None
+    assert price_for(tiers, 6500) == "130" and price_for(tiers, 7000.5) == "130", "档边上差一毫米以内也算"
+    # 2026-12-04 用户「所有对不上的不确定的都要问人」：空档、比最高一档长一点都不替人取档（原先空档取上面那一档、
+    # 比最高一档长出 5% 以内照最高那一档——员工把 7013、7079 毫米的两片照「4-7米」算），单价空着问人
+    assert price_for(tiers, 5342) is None
+    assert price_for(tiers, 7079) is None and price_for(tiers, 7500) is None
     assert price_for([(4000.0, 7000.0, "170")], 3000) is None     # 比最低一档还短：报价没报到
     assert price_for([(0.0, float("inf"), "180")], 9000) == "180"  # 不分档的一个价
     assert price_for(tiers, None) is None and price_for([], 3000) is None
@@ -211,7 +214,7 @@ def test_the_fill_step_runs_it_after_the_model(monkeypatch) -> None:
     """接在填表那一步之后：填表照底单上印的分组抄、这一步改过来，程序按报价落档、按改完的单价重算金额。"""
     import bll.ai.llm_client as client
     from bll.ai.llm_client import ChatResult
-    from bll.formats.ai_form import fill_doc_form
+    from bll.formats.ai_form import PRICE_ASK, fill_doc_form
     from bll.formats.content import Content
 
     fill = {"customer": "某某玻璃制品有限公司", "contract_no": None, "order_date": None, "delivery_date": None,
@@ -235,6 +238,8 @@ def test_the_fill_step_runs_it_after_the_model(monkeypatch) -> None:
     assert form.ok, form.note
     assert len(asked) == 2 and form.regroup is not None and form.regroup.done
     got = [(r["glass_no"], r["product_config"], r["unit_price"], r["amount"]) for r in form.data["items"]]
-    assert got == [("A-01", "10mm超白钢化", 80.0, 595.2), ("A-03", "10mm超白钢化", 130.0, 1653.6),
+    # A-03 落在两档中间的空档：单价空着、确认窗里问（2026-12-04 用户拍板，原先取上面那一档 130）
+    assert got == [("A-01", "10mm超白钢化", 80.0, 595.2), ("A-03", "10mm超白钢化", None, None),
                    ("B-01", "10mm超白钢化", 80.0, 217.6), ("A-02", "15mm超白钢化", 170.0, 2652.0)]
+    assert any(k.startswith(PRICE_ASK) for k, _label, _c in form.extra_asks), form.extra_asks
     assert "按底单上的记号重新分了组：带记号的 1 行是「15mm超白钢化」、其余 3 行是「10mm超白钢化」。" in form.flags

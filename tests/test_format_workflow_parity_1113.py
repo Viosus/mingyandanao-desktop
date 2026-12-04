@@ -400,20 +400,29 @@ def test_detail_plan_second_pass_failing_keeps_the_first(tmp_path, monkeypatch) 
     assert any("第二遍没整理出表" in f for f in plan.flags)
 
 
-def test_detail_plan_skips_compare_when_row_counts_differ(tmp_path, monkeypatch) -> None:
-    """两遍行数不一样：不比、照第一遍出表。"""
+def test_detail_plan_asks_about_rows_only_one_run_read(tmp_path, monkeypatch) -> None:
+    """两遍行数不一样：按编号对齐，对上的照比；只在一遍有的那一行问「列上 / 不列」（2026-12-04 用户「所有对不上的不确定的
+    都要问人」——原先不比、照第一遍出表）。人留空照原样。"""
     import bll.formats.ai_convert as ac
-    from bll.formats.any_export import plan_doc_with_layout
+    from bll.formats.any_export import _table_row_answers, plan_doc_with_layout
     from bll.formats import twice
 
     monkeypatch.setattr(twice, "enabled_for", lambda *_a, **_k: True)
     monkeypatch.setattr(twice, "second_models", lambda *_a, **_k: ["kimi-k3"])
     monkeypatch.setattr(ac, "to_table", _fake_to_table(
         first=[["BL-01", "2"], ["BL-02", "1"]],
-        second=[["BL-01", "2"]]))
+        second=[["BL-01", "2"], ["BL-03", "4"], ["BL-04", "5"]]))
     plan = plan_doc_with_layout([str(_source(tmp_path))], layout_key="detail")
-    assert plan.ok and not plan.asks
+    keys = [k for k, _label, _v in plan.asks]
+    assert plan.ok and "twice:drop:1" in keys and "twice:add:0" in keys and "twice:add:1" in keys, keys
+    assert plan.choices["twice:drop:1"] == [twice.ROW_KEEP, twice.ROW_SKIP]
     assert any("两遍行数不一样" in f for f in plan.flags)
+    rows = [list(r) for r in plan.table.rows]
+    _table_row_answers(plan.table, plan.add_rows, {"twice:drop:1": "不列", "twice:add:1": twice.ROW_KEEP})
+    assert len(plan.table.rows) == 2 and plan.table.rows[0] == rows[0] and plan.table.rows[1] == plan.add_rows[1]
+    plan.table.rows = [list(r) for r in rows]
+    _table_row_answers(plan.table, plan.add_rows, {})
+    assert plan.table.rows == rows, "留空照原样"
 
 
 def test_detail_still_writes_into_the_final_sheet_workbook(tmp_path, monkeypatch) -> None:

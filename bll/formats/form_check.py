@@ -110,6 +110,9 @@ _NUM_TOKEN = re.compile(r"\d+(?:[.,]\d+)*")
 
 #: 逐片那几格里，**推不出来、必须在原文里找得到**的
 _MUST_BE_IN_SOURCE = ("width_mm", "height_mm", "qty", "unit_price")
+#: 清掉了的那几格记在这一行的这个键上：{格名: 模型原来写的}（2026-12-04 用户「所有对不上的不确定的都要问人」——
+#: 原先清掉就只在提示条上说一句；`ai_form._cleared_asks` 照它在缺漏确认窗里问，模型写的那个摆在下拉里、不预选）
+CLEARED = "_cleared"
 
 #: 中文名，说人话用
 _ZH = {"width_mm": "宽", "height_mm": "高", "qty": "数量",
@@ -289,6 +292,7 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
             rep.compared += 1
             if not num_in_text(text, source):
                 raw[key] = None
+                raw.setdefault(CLEARED, {})[key] = text
                 rep.cleared += 1
                 rep.flags.append(
                     f"第 {i} 行的{_ZH[key]}「{text}」在原文里找不到，这一格空着了"
