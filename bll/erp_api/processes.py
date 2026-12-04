@@ -269,8 +269,8 @@ def apply_variants(plan) -> None:
     cache: dict = {}
     for line in plan.lines:
         how = line.get("how", "")
-        if how in ("chosen", "remembered") or is_new_item(line.get("item")):
-            continue
+        if how in ("chosen", "remembered", "contract") or is_new_item(line.get("item")):
+            continue                    # contract：跟着挑着的销售合同换上的产品（2026-12-04），工序照加在工艺流程里
         key = match.norm(line["product"])
         if key not in cache:
             name = variant_name(line["product"], by_product.get(key, []), plan.settings)

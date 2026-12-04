@@ -23,7 +23,9 @@ LKD 里订单（JX）要「转合同」挂到一张销售合同上。锦绣前�
 怎么挑（`prepare`，铁律 1：程序只认确定的，拿不准交给人挑）
 ----------------------------------------------------------
 - 候选 = 这个客户（客户编号逐字相等）`contract_days` 天内审核过的合同，新的在前；看最新的 `contract_scan` 张的明细；
-- 一张合同**盖得住**这一单 = 每一行的产品在它里面恰好有一行（几行同产品时按单价认出恰好一行）；
+- 一张合同**盖得住**这一单 = 每一行的产品在它里面恰好有一行（几行同产品时按单价认出恰好一行）；按 ERP 产品编号没对上的，
+  合同里恰好一种产品**名字**（归一后）和它对得上也算（`by_name`，2026-12-04：ERP 里同名产品常有几个），挑了这张合同那几行
+  就换成合同里那个产品（`order_push.take_aligned`）；
 - 盖得住、而且每一行的单价都等于合同那一行的单价的，恰好一张 → 自动挑它（多半就是同一份合同的又一批单）；
 - 否则：每一行都有单价 → 缺省「新建一张」（我们这份合同就是新合同）；有行没单价 → 空着，等人挑；
 - 合同户、或本厂资料 `contract_required` 开着的，不挂合同不录；别的客户可以选「不挂合同」。
@@ -55,6 +57,12 @@ def _num(value):
     return parse_num(value)
 
 
+def item_id(value):
+    """ERP 产品编号统一成数（产品清单里是数；合同明细那几个接口交回的可能是字，2026-12-04 复核：字对数一行都对不上）。"""
+    text = _s(value)
+    return int(text) if text.isdigit() else value
+
+
 def _same_price(a, b) -> bool:
     x, y = _num(a), _num(b)
     return x is not None and y is not None and abs(float(x) - float(y)) <= _EPS
@@ -69,6 +77,10 @@ class Choice:
     missing: list = field(default_factory=list)    # 产品不在这张合同里的明细下标
     ambiguous: dict = field(default_factory=dict)  # {明细下标: [LID…]}（同一种产品几行、单价也认不出）
     same_prices: bool = False                      # 对上的每一行单价都和合同那一行一样
+    #: {明细下标: 合同那一行}：这一行的 ERP 产品和合同里的不是同一个编号、名字却对得上（`by_name`），挑了这张合同就换成合同里那个
+    aligned: dict = field(default_factory=dict)
+    #: 明细读过没有（2026-12-04：这家客户的合同全列出来，只有最新的 `contract_scan` 张先读明细，别的挑了再读，`order_push.load_contract`）
+    loaded: bool = True
 
     @property
     def covers(self) -> bool:
@@ -92,14 +104,27 @@ def candidates(session, customer: dict, *, days: int = 365, today: date | None =
         "xtype": "1", "CTName": name, "DJNo": "", "start": (today - timedelta(days=max(1, int(days)))).isoformat(),
         "end": today.isoformat()}))
     keep = [{k: r.get(k) for k in HEAD_KEYS} for r in rows if _s(r.get("CTNo")) == number and _s(r.get("DJNo"))]
-    keep.sort(key=lambda r: (_s(r.get("DJDate")), _s(r.get("DJNo"))), reverse=True)
+    keep.sort(key=_newest_first, reverse=True)
     return keep
+
+
+def _newest_first(head: dict) -> tuple:
+    """排新旧：日期按日子认（ERP 交回的可能是「2026/9/5」，按字排会排错），再按单号。"""
+    from bll import dates
+
+    return (dates.iso(dates.parse(_s(head.get("DJDate"))[:10])) or _s(head.get("DJDate")), _s(head.get("DJNo")))
 
 
 def contract_lines(session, djno: str) -> list[dict]:
     """一张合同的明细（转合同时的那份，带 LID）。"""
     rows = catalog.records(session.get_json("/SellOrder/SaleSoTurn", {"xtype": "2", "djno": _s(djno)}))
-    return [{k: r.get(k) for k in LINE_KEYS} for r in rows if r.get("LID") not in (None, "")]
+    return [_line(r) for r in rows if r.get("LID") not in (None, "")]
+
+
+def _line(row: dict) -> dict:
+    out = {k: row.get(k) for k in LINE_KEYS}
+    out["ItemID"] = item_id(out.get("ItemID"))
+    return out
 
 
 def assign(lines: list[dict], clines: list[dict]) -> tuple[dict, list, dict]:
@@ -110,7 +135,7 @@ def assign(lines: list[dict], clines: list[dict]) -> tuple[dict, list, dict]:
         item = line.get("item")
         if item is None:
             continue
-        same = [c for c in clines if c.get("ItemID") == item.get("ItemID")]
+        same = [c for c in clines if _s(c.get("ItemID")) == _s(item.get("ItemID"))]
         if len(same) > 1 and line.get("price") is not None:
             narrowed = [c for c in same if _same_price(c.get("Price"), line.get("price"))]
             same = narrowed or same
@@ -123,12 +148,68 @@ def assign(lines: list[dict], clines: list[dict]) -> tuple[dict, list, dict]:
     return links, missing, ambiguous
 
 
-def evaluate(head: dict, clines: list[dict], lines: list[dict]) -> Choice:
+def name_keys(line: dict) -> set:
+    """一行明细认合同用的名字（`match.product_key` 归一）：合同上写的产品名称、它现在对上的 ERP 产品名、
+    换成带工序的产品之前那一个（`processes.apply_variants` 留在 `plain` 里）。"""
+    from bll.erp_api import match
+
+    names = [line.get("product")]
+    item = line.get("item")
+    if isinstance(item, dict):
+        names.append(item.get("ItemName"))
+    plain = line.get("plain")
+    if isinstance(plain, (list, tuple)) and plain and isinstance(plain[0], dict):
+        names.append(plain[0].get("ItemName"))
+    return {k for k in (match.product_key(n) for n in names) if k}
+
+
+def by_name(lines: list[dict], clines: list[dict], indexes, names: dict | None = None, keep=()) -> dict:
+    """{明细下标: [合同行…]}：按编号没对上（或还没对上 ERP 产品）的那几行，合同里**恰好一种产品**名字和它对得上（纯函数）。
+
+    2026-12-04 第一次真录撞到的：挑了这家客户的销售合同，三行明细全报「不在销售合同里」——ERP 里同一个名字常有几个产品
+    （按胶深各建一个、停用了又建一个），合同里用的是其中一个，我们这边对上的（或人挑过记住的、换成带工序的、要新建的）是另一个，
+    按编号比就一行都挂不上。人在 ERP 里「转合同」时明细的产品本来就跟着合同走，所以名字（归一后）对得上、合同里只有这一种的，
+    换成合同里那个产品；对得上两种以上的不猜、照旧算不在。`names`：{ItemID: ERP 产品名}（合同行回填的名字可能带工艺，先认产品清单里的名字）；
+    `keep`：这几行不换（人在窗里刚挑的产品）。"""
+    from bll.erp_api import match
+
+    names = names or {}
+    out: dict = {}
+    for i in indexes:
+        if i in keep:
+            continue
+        want = name_keys(lines[i])
+        if not want:
+            continue
+        hits = [c for c in clines
+                if {match.product_key(names.get(c.get("ItemID"))), match.product_key(c.get("ItemName"))} & want]
+        if len({c.get("ItemID") for c in hits}) == 1:
+            out[i] = hits
+    return out
+
+
+def evaluate(head: dict, clines: list[dict], lines: list[dict], *, names: dict | None = None, keep=()) -> Choice:
+    """一张合同对这一单：先按 ERP 产品编号（`assign`），没对上的再按名字（`by_name`）。按名字对上的记在 `aligned`
+    （挑了这张合同就换成合同里那个产品，`order_push.take_aligned`），算作挂得上。"""
     links, missing, ambiguous = assign(lines, clines)
+    loose = [i for i in missing] + [i for i, ln in enumerate(lines) if ln.get("item") is None]
+    aligned: dict = {}
+    for i, hits in by_name(lines, clines, loose, names, keep).items():
+        price = lines[i].get("price")
+        same = [c for c in hits if price is not None and _same_price(c.get("Price"), price)] if len(hits) > 1 else hits
+        same = same or hits
+        aligned[i] = same[0]
+        if i in missing:
+            missing.remove(i)
+        if len(same) == 1:
+            links[i] = same[0]["LID"]
+        else:
+            ambiguous[i] = [c["LID"] for c in same]
     by_lid = {c["LID"]: c for c in clines}
     same = bool(links) and all(_same_price(by_lid[lid].get("Price"), lines[i].get("price"))
                                for i, lid in links.items())
-    return Choice(head=head, lines=clines, links=links, missing=missing, ambiguous=ambiguous, same_prices=same)
+    return Choice(head=head, lines=clines, links=links, missing=missing, ambiguous=ambiguous, same_prices=same,
+                  aligned=aligned)
 
 
 @dataclass
@@ -348,7 +429,7 @@ def _matches(have, want) -> bool:
 
 def contract_lines_of(session, sno: str) -> list[dict]:
     """合同自己的明细（`/SaleSoCtrl/Line`，没审核也读得到）。"""
-    return [{k: r.get(k) for k in LINE_KEYS} for r in catalog.records(session.get_json("/SaleSoCtrl/Line", {"djno": sno}))]
+    return [_line(r) for r in catalog.records(session.get_json("/SaleSoCtrl/Line", {"djno": sno}))]
 
 
 def salesman_id(session, name: str) -> str:
@@ -376,8 +457,19 @@ def describe(choice: Choice) -> str:
     """一张候选给人看的一行：号、日期、项目、几种产品。"""
     head = choice.head
     bits = [choice.djno, _s(head.get("DJDate"))[:10], _s(head.get("ProjectName")) or "没有项目",
-            f"{len(choice.lines)} 种产品"]
+            f"{len(choice.lines)} 种产品" if choice.loaded else ""]
     return "　".join(x for x in bits if x)
+
+
+def product_names(clines: list[dict], names: dict | None = None) -> list[str]:
+    """一张合同里有哪几种产品（名字先认产品清单里的，照合同行的先后、不重复）——说「不在这张合同里」时摆出来。"""
+    names = names or {}
+    out: list[str] = []
+    for c in clines:
+        name = _s(names.get(c.get("ItemID"))) or _s(c.get("ItemName"))
+        if name and name not in out:
+            out.append(name)
+    return out
 
 
 def line_text(cline: dict) -> str:

@@ -20,6 +20,7 @@
       by_category:                    # 按 ERP 客户档案的分类（FCat：玻璃公司 / 幕墙公司 / 散户）改的那几格，压过 order_defaults
         散户: {Needinv: 0}
       catalog_hours: 24               # ERP 产品 / 客户清单在本机缓存几个小时
+      catalog_recheck_minutes: 10     #   这一单有对不上的客户 / 产品、清单又取回来超过这么久：开窗时重取一次（ERP 里今天才建的）
       contract_prefix: "S"            # 销售合同（sales_contract.py）：新单号前缀；空着 = 不新建（只挂已有的）
       contract_menu_code: "2500"      #   LKD 里「加工销售合同」的菜单编号
       contract_required: true         #   订单都要挂销售合同（不写 = 只有合同户要挂，ERP 自己也这么拦）
@@ -65,6 +66,7 @@ DEFAULTS: dict = {
     "pack_type_other": "",
     "by_category": {},
     "catalog_hours": 24,
+    "catalog_recheck_minutes": 10,
     # 销售合同（2026-11-18，sales_contract.py）
     "contract_menu_code": "2500",
     "contract_prefix": "",
@@ -157,4 +159,7 @@ def order_settings(prof: dict | None = None) -> dict:
     hours = section.get("catalog_hours")
     if isinstance(hours, (int, float)) and not isinstance(hours, bool) and 0 < hours <= 24 * 30:
         out["catalog_hours"] = float(hours)
+    recheck = section.get("catalog_recheck_minutes")
+    if isinstance(recheck, (int, float)) and not isinstance(recheck, bool) and 0 <= recheck <= 24 * 60:
+        out["catalog_recheck_minutes"] = float(recheck)
     return out

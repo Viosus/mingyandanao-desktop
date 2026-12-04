@@ -273,6 +273,55 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   ERP 里已有就用那一个，不建同名的第二个；④ 工序一道都不编：ERP 工序字典与产品工艺流程读不出时只按合同那几行排、不补。
 - **没在真 ERP 上验过**（开发机没有 ERP 账号）：逐层挑、业务员名单、两份字典、LinkMan / Linktel、加工要求按工序排，第一次真录要员工在场，
   用测试客户「样品」走一遍再删。测试 `tests/test_erp_push_1202.py`；弹窗关多一扇「整理页 录进 ERP（新建产品）」。
+
+## 五之六、2026-12-04：挑了销售合同、明细全报「不在销售合同里」
+
+张浩雨第一次真录撞到：「没有录：第 1 行的产品「12mm超白双银LOW-E钢化+15Ar黑铝(结)+12mm超白钢化」不在销售合同 S2611190002 里；第 2 行……；第 3 行……」。
+用户：「这个问题应该是一系列问题中的一角，你整体排查一下。」
+
+- **病根**：订单明细挂合同行只按 ERP 产品编号认（`sales_contract.assign`），而 ERP 里同一个名字常有几个产品（按胶深各建一个、停用了又建一个），
+  合同里用的是其中一个，我们这边对上的是另一个——同名几个时人挑的、记住的（`match.remember`）、换成带工序的（`processes.apply_variants`）、
+  要新建的（`new_product_item`）都会这样，一行都挂不上；窗里只有「同一种产品几行」才给挑合同行，产品不在合同里的那几行没有任何办法改。
+- **现在**：`sales_contract.evaluate(names=, keep=)` 先按编号、没对上（或还没对上 ERP 产品）的再按名字——`name_keys`（合同上写的产品名称、
+  现在对上的 ERP 产品名、换成带工序的之前那一个，`match.product_key` 归一）对合同里每一行的名字（先认产品清单里这个编号的名字，合同行回填的名字
+  可能带工艺），**合同里恰好一种产品对得上**才算（`by_name`，两种以上不猜、照旧算不在），记进 `Choice.aligned`、算挂得上。挑了这张合同
+  （`choose_contract`、自动挑的那一张、接着用上一次新建的那一张 `_ensure_contract`）就把那几行换成合同里那个产品（`order_push.take_aligned`，
+  how = `contract`；产品清单里没有——停用了——照合同行带的编号名字）：ERP 里「转合同」时明细的产品本来就跟着合同走。**人在窗里刚挑的产品不替人换**
+  （`refresh_contract` 带 `keep`），挑合同是后一步时照换。跟着合同换上的几行，之后定工序重挑带工序的产品（`apply_variants`）、胶深变了重对产品都不再动它。
+- **窗里能改**：还不在合同里的那几行，「销售合同行」那一格是下拉（「未对上」+ 合同里每一行），挑一行 = 这一行连同同一个产品名称的几行换成合同那一行的产品
+  （`choose_contract_line`），工序、加工要求跟着重算。表格重摆时先拿掉上一次的下拉（原先挑过之后旧下拉一直盖在那一格上）。
+- **话说一句**：同一个产品的几行并成一句（`order_push.group_rows` / `row_text`：「第 1～3 行」「第 1、3 行」），不在合同里那一句后面带这张合同里是哪几种产品
+  （`sales_contract.product_names`，最多三种）；「在 ERP 里没对上」「没写宽、高」同样按产品 / 缺的那几样并。
+- **同一类的另外几处**（同日派一个只读的助手整条审一遍、逐条对着代码核过再改；测试 `tests/test_erp_push_review_1204.py`，每一条在改之前的代码上都是红的）：
+  ① **合同明细的产品编号是字**：产品清单里 ItemID 是数（`catalog.products` 只收 int），合同明细那两个接口（`/SellOrder/SaleSoTurn?xtype=2`、
+  `/SaleSoCtrl/Line`）交回的是什么没验过——是字的话按编号一行都对不上，正好也是「三行全不在合同里」。读合同明细时统一成数
+  （`sales_contract.item_id` / `_line`），比编号一律按字比（`assign`、`verify`）。
+  ② **回读核对按 1e-6 比**：ERP 存数只留两位小数时（宽 1654.333、副框 330.936 米），每一次重录都报「对不上」、怎么都录不完。宽、高、数量、单价、
+  附加费数量差 0.005 以内算一样（`order_push.VERIFY_TOL`）。
+  ③ **订单表头只交了业务员的名字**：ERP 字段表里有 `BizOpId` 就照业务员名单交编号（销售合同、项目本来就交编号）。
+  ④ **审核没成之后哪儿都审不了**：原先录完就记 done、审核出错只说一句，再点「录进 ERP」只说「已经录进 ERP 了」，逐片要加的工序（打孔、彩釉，
+  `routes`）也就丢了。现在录完的那一份记着 `erp.routes` / `erp.approve_until`，审核走到哪儿记 `erp.approved` / `erp.placed`
+  （`erp_entry.note_approval`）；没审完的再点「录进 ERP」问「ERP 里的 JX… 还没审完，接着审核？」（`erp_push_flow._ask_resume_approve`、
+  `erp_entry.approval_pending`），点了照记下的接着审，ERP 有提醒照旧再问「照样审核」。老的（12-04 之前录完的，没记过审没审完）不问。
+  ⑤ **上一次新建、审过的销售合同对不上了**（两次之间产品或单价改过）：原先每一次重录都停在「新建的销售合同 S… 和这一单的明细对不上」。
+  审过的合同不替人改：它不动、另建一张（`state["contract_left"]`），结果里说「上一次新建的销售合同 S… 和这一单对不上了，没有动它」。
+  ⑥ **接着录上一次那一张、表头换了**：表头不重交（改已有订单的表头没在真 ERP 上验过），客户或项目两次之间换了就停下
+  （`resumed_header_changes`：「ERP 里没录完的 JX… 是按客户「A」建的，这一次是「B」，没有录。」——照旧录就是把明细录进别人的单），
+  业务员、交货日期、包装、运输、送货地址、加工要求不一样的照原来那样写进 `header_kept`、结果里说。
+  ⑦ **点了「新建客户」、ERP 里其实已经有这一家**（`set_up_customer` 交回 created=False）：原先照它录、没项目、没对它的合同户 / 账款按项目分，
+  审核才拦。现在一个字都还没写就停（`_ensure_customer`），补进本机清单（`catalog.remember_customer`），下次开窗就对上它。
+  ⑧ **本机清单缓存 24 小时、窗里没法重取**：这一单有对不上的客户 / 产品、清单又取回来超过 `catalog_recheck_minutes`（本厂资料，缺省 10 分钟，0 = 不重取）
+  时，开窗那一下重取一次（`_stale_and_unmatched`、`catalog.cache_age`）——ERP 里今天才建的原先看不见，只好「新建」出重复的。
+  ⑨ **只列最新的 10 张合同**：一年内审过的都摆出来，最新 `contract_scan` 张先读明细（自动挑也只在这几张里挑），更早的 `Choice.loaded=False`、
+  下拉里不写几种产品，挑了才读（`order_push.load_contract`，窗里 `_on_contract`）。排新旧按日子认（`_newest_first`，ERP 交「2026/9/5」也排得对）。
+  ⑩ **只写了一笔总价的附加计费只能不录**：录成手填附加费时没数量没单价、有总价的交数量 1、单价 = 总价；有数量和总价的单价 = 总价 ÷ 数量
+  （乘回去正好才算，`fees.qty_price`）。
+  ⑪ **停用的客户档案自动对上**：客户清单是整份取回的、停用的也在。缓存多记 `Placed`，名字对上的停用档案不自动对上、摆进候选（`match.match_customer`）。
+- **审出来、这次没改的**（要真 ERP 或要人定）：胶深在产品认法里只在「同名几个」时才看（记住的、只有一个同名的都不看胶深）；新建合同的到期日
+  `DQDate` 等于订单日期，真 ERP 上是不是到期日没查；新建的客户建好之后建项目 / 启用没成、人又改了名字时每一次重录都报「上一次建的客户…不是…」；
+  停用的产品、同名停用的项目 ERP 那边怎么拦没验过。
+- **没在真 ERP 上验过**；那一单的合同里到底是哪个产品、为什么对不上，这台开发机上没有 ERP 账号、也没有那台电脑的运行记录，没查实。
+  测试 `tests/test_erp_contract_names_1204.py`、`tests/test_erp_push_review_1204.py`。
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；

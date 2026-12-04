@@ -22,7 +22,7 @@ _SAFE = re.compile(r"[^\w.\-]")
 PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName", "FKind", "PMJRate", "JGDays", "ZKType", "ItemFName")
 #: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）；
 #: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）
-CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort", "IsCountAR")
+CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort", "IsCountAR", "Placed")
 
 
 def _cache_path(host: str, name: str):
@@ -41,6 +41,17 @@ def _load_cache(host: str, name: str, max_hours: float):
     if time.time() - float(data.get("at") or 0) > max_hours * 3600:
         return None
     return data["items"]
+
+
+def cache_age(host: str, name: str) -> float | None:
+    """本机那份清单取回来多久了（秒）；没有缓存回 None。"""
+    try:
+        data = json.loads(_cache_path(host, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return max(0.0, time.time() - float(data.get("at") or 0))
 
 
 def _save_cache(host: str, name: str, items: list) -> None:

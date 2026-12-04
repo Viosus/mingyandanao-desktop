@@ -164,3 +164,11 @@ def approve_body(djno: str, warnings: list[str]) -> str:
 
 
 APPROVE_ANYWAY = "照样审核"
+
+
+def resume_approve_question(djno: str) -> str:
+    """录进去了、审核没走完的那一单再点「录进 ERP」时问的那一句（2026-12-04）。"""
+    return f"ERP 里的 {djno} 还没审完，接着审核？"
+
+
+APPROVE_RESUME = "接着审核"

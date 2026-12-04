@@ -126,12 +126,26 @@ def plan_fees(extras: list, lines: list, settings: dict, options: dict) -> list[
     return out
 
 
+def qty_price(fee) -> tuple:
+    """录成手填附加费时交 ERP 的 (数量, 单价)（2026-12-04 复核）：合同上只写了一笔总价（「运费 500 元」）的，数量 1、单价 = 总价；
+    写了数量和总价、没写单价的，单价 = 总价 ÷ 数量（乘回去正好等于总价才算）。凑不出回 (原来的数量, 原来的单价)。"""
+    qty, price, amount = fee.qty, fee.price, fee.amount
+    if qty is not None and price is not None or amount is None:
+        return qty, price
+    if qty is None and price is None:
+        return 1.0, round(float(amount), 2)
+    if price is None and qty:
+        each = round(float(amount) / float(qty), 2)
+        return (qty, each) if abs(each * float(qty) - float(amount)) < 0.005 else (qty, price)
+    return qty, price
+
+
 def problems(fees: list) -> list[str]:
     out = []
     for fee in fees:
         if not fee.target:
             out.append(f"附加计费「{fee.name or '未提供'}」还没挑录成 ERP 的哪一项")
-        elif fee.target.startswith("fee:") and (fee.qty is None or fee.price is None):
+        elif fee.target.startswith("fee:") and None in qty_price(fee):
             out.append(f"附加计费「{fee.name}」没写数量或单价")
         elif fee.target.startswith("line:") and fee.price is None:
             out.append(f"附加计费「{fee.name}」没写单价")
@@ -205,9 +219,10 @@ def enter(session, djno: str, fees: list, line_ids: dict) -> None:
         row = dict(fresh[-1])
         _edit(session, djno, row, "FeeName", feename=name)
         row["FeeName"] = name
-        _edit(session, djno, row, "Num", Num=fmt_num(fee.qty))
-        row["Num"] = fee.qty
-        _edit(session, djno, row, "Price", price=fmt_num(fee.price))
+        qty, price = qty_price(fee)
+        _edit(session, djno, row, "Num", Num=fmt_num(qty))
+        row["Num"] = qty
+        _edit(session, djno, row, "Price", price=fmt_num(price))
 
 
 def verify(session, djno: str, fees: list) -> list[str]:
@@ -223,9 +238,10 @@ def verify(session, djno: str, fees: list) -> list[str]:
                 out.append(f"附加费「{fee.name}」")
         elif fee.target.startswith("fee:"):
             name = fee.target[4:]
+            qty, price = qty_price(fee)
             hit = next((r for r in manual if _s(r.get("FeeName")) == name
-                        and abs(float(r.get("Num") or 0) - float(fee.qty or 0)) < 1e-6
-                        and abs(float(r.get("Price") or 0) - float(fee.price or 0)) < 0.005), None)
+                        and abs(float(r.get("Num") or 0) - float(qty or 0)) < 0.005
+                        and abs(float(r.get("Price") or 0) - float(price or 0)) < 0.005), None)
             if hit is None:
                 out.append(f"附加费「{fee.name}」")
             else:

@@ -51,6 +51,9 @@ _TYPE = re.compile(r"type\s*:\s*'([a-z]+)'")
 _DEFAULT = re.compile(r"defaultValue\s*:\s*('([^']*)'|-?[0-9.]+)")
 _FUNC_DEFAULT = re.compile(r"defaultValue\s*:\s*\(")
 _EPS = 1e-6
+#: 回读核对时宽、高、数量、单价差多少算一样（2026-12-04 复核）：ERP 存数可能只留两位小数（宽 1654.33、弧长 1570.8 这种），
+#: 按 1e-6 比，ERP 一舍入每一次重录都报「对不上」、怎么录都录不完
+VERIFY_TOL = 0.005
 #: 一单里最多给几种没对上的产品预备「新建」（每一种要读几个现成产品的层，几次请求）
 MAX_NEW_PRODUCTS = 10
 NEW_PRODUCT_MEMO = "明言大脑按合同新建"
@@ -166,14 +169,18 @@ class Plan:
             out.append("没有交货日期")
         out.extend(erp_fees.problems(self.fees))
         out.extend(erp_processes.problems(self.processes))
-        for i, line in enumerate(self.lines, 1):
-            if line["item"] is None:
-                draft = self.product_drafts.get(match.norm(line["product"]))
-                why = f"（没法照现成的产品新建：{draft.problems[0]}）" if draft is not None and draft.problems else ""
-                out.append(f"第 {i} 行的产品「{line['product'] or '未提供'}」在 ERP 里没对上{why}")
-            missing = [n for n, k in (("宽", "width"), ("高", "height"), ("数量", "qty")) if not line[k]]
+        unmatched = [i for i, line in enumerate(self.lines) if line["item"] is None]
+        for rows, product in group_rows(self.lines, unmatched):
+            draft = self.product_drafts.get(match.norm(product))
+            why = f"（没法照现成的产品新建：{draft.problems[0]}）" if draft is not None and draft.problems else ""
+            out.append(f"{rows}的产品「{product or '未提供'}」在 ERP 里没对上{why}")
+        blank: dict = {}
+        for i, line in enumerate(self.lines):
+            missing = tuple(n for n, k in (("宽", "width"), ("高", "height"), ("数量", "qty")) if not line[k])
             if missing:
-                out.append(f"第 {i} 行没写{'、'.join(missing)}")
+                blank.setdefault(missing, []).append(i)
+        for missing, idx in blank.items():
+            out.append(f"{row_text(idx)}没写{'、'.join(missing)}")
         return out
 
     def contract_problems(self) -> list[str]:
@@ -183,9 +190,12 @@ class Plan:
         name = self.customer.get("CTName", "") if self.customer else ""
         if self.contract_mode == "existing" and self.contract is not None:
             sno = self.contract.djno
-            out = [f"第 {i + 1} 行的产品「{self.lines[i]['product'] or '未提供'}」不在销售合同 {sno} 里"
-                   for i in self.contract.missing]
-            out += [f"第 {i + 1} 行的产品在销售合同 {sno} 里有几行，没挑是哪一行" for i in sorted(self.contract.ambiguous)]
+            has = sales_contract.product_names(self.contract.lines, catalog_names(self))
+            tail = f"（这张合同里是：{'、'.join(has[:3])}{'等' if len(has) > 3 else ''}）" if has else ""
+            out = [f"{rows}的产品「{product or '未提供'}」不在销售合同 {sno} 里{tail}"
+                   for rows, product in group_rows(self.lines, self.contract.missing)]
+            if self.contract.ambiguous:
+                out.append(f"{row_text(sorted(self.contract.ambiguous))}的产品在销售合同 {sno} 里有几行，没挑是哪一行")
             return out
         if self.contract_mode == "new":
             out = []
@@ -207,6 +217,11 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     hours = settings["catalog_hours"]
     products = catalog.products(session, refresh=refresh, max_hours=hours)
     customers = catalog.customers(session, refresh=refresh, max_hours=hours)
+    if not refresh and _stale_and_unmatched(session, draft, products, customers, conn, settings):
+        # 这一单有对不上的客户 / 产品、本机的清单又是一阵子之前取的：多半是今天才在 ERP 里建的，重取一次再对
+        # （2026-12-04 复核：原先清单缓存 24 小时、窗里没有重取，ERP 里今天建的客户 / 产品看不见，只好「新建」出重复的）
+        products = catalog.products(session, refresh=True, max_hours=hours)
+        customers = catalog.customers(session, refresh=True, max_hours=hours)
     plan = Plan(draft=dict(draft or {}), settings=settings,
                 order_date=_date(draft.get("order_date")), delivery_date=_date(draft.get("delivery_date")))
     # 合同上原来那几行（「还原」与下次再开窗认合同换没换用）；接着上一次改过的那一份时 `carry_requirements` 已经带着
@@ -250,6 +265,26 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     plan.fh_options = _dict_names(session, "sdTranType")
     refresh_steps(session, plan, first=True)
     return plan
+
+
+def _stale_and_unmatched(session, draft: dict, products: list, customers: list, conn, settings: dict) -> bool:
+    """这一单的客户或哪一行的产品按本机清单对不上，而清单取回来已经超过 `catalog_recheck_minutes`（0 = 不重取）。"""
+    minutes = float(settings.get("catalog_recheck_minutes") or 0)
+    if minutes <= 0:
+        return False
+    ages = [catalog.cache_age(session.host, name) for name in ("products.json", "customers.json")]
+    if all(a is None or a < minutes * 60 for a in ages):
+        return False
+    number = _s(draft.get("customer_no"))
+    known_no = number and any(c.get("CTNo") == number for c in customers)
+    if not known_no and match.match_customer(draft.get("customer"), number, customers, conn=conn)["item"] is None             and _s(draft.get("customer")):
+        return True
+    glue = new_product.glue_depth(requirement_lines(draft.get("requirements")))
+    for row in draft.get("items") or []:
+        if isinstance(row, dict) and _s(row.get("product_config")) and match.match_product(
+                row.get("product_config"), products, conn=conn, glue_depth=glue)["item"] is None:
+            return True
+    return False
 
 
 def _dict_names(session, dicttype: str) -> list[str]:
@@ -363,6 +398,60 @@ def is_new_item(item: dict | None) -> bool:
     return isinstance(item, dict) and str(item.get("ItemID") or "").startswith(NEW_ITEM_PREFIX)
 
 
+def row_text(indexes) -> str:
+    """几行明细（从 0 数的下标）说成「第 1 行」「第 1、2、5 行」「第 1～8 行」（连着三行以上写成一段）。"""
+    nums = sorted({int(i) + 1 for i in indexes})
+    parts, start = [], None
+    for k, n in enumerate(nums):
+        if start is None:
+            start = n
+        if k + 1 < len(nums) and nums[k + 1] == n + 1:
+            continue
+        parts.append(f"{start}～{n}" if n - start >= 2 else ("、".join(str(x) for x in range(start, n + 1))))
+        start = None
+    return f"第 {'、'.join(parts)} 行"
+
+
+def group_rows(lines: list[dict], indexes) -> list[tuple[str, str]]:
+    """同一个产品的几行并成一句（2026-12-04：三行同一个产品原先说三遍）：[(「第 1～3 行」, 产品名称)…]，照第一次出现的先后。"""
+    groups: dict = {}
+    for i in sorted(indexes):
+        product = lines[i]["product"]
+        groups.setdefault(match.norm(product), (product, []))[1].append(i)
+    return [(row_text(idx), product) for product, idx in groups.values()]
+
+
+def catalog_names(plan: "Plan") -> dict:
+    """{ItemID: ERP 产品名}（认合同里是哪个产品用：合同行回填的名字可能带着工艺）。"""
+    return {p.get("ItemID"): p.get("ItemName") for p in (plan.catalog or []) if isinstance(p, dict)}
+
+
+def _chosen_rows(plan: "Plan") -> set:
+    """人在窗里刚挑过产品的那几行：认合同时不替人换掉。"""
+    return {i for i, line in enumerate(plan.lines) if line.get("how") == "chosen"}
+
+
+def take_aligned(plan: "Plan", choice) -> bool:
+    """挑着的合同里按名字对上的那几行（`Choice.aligned`）换成合同里那个 ERP 产品（how = contract）：ERP 里「转合同」时明细的产品
+    本来就跟着合同走。产品清单里有就用清单那一条（停用的不在清单里：照合同行带的编号、名字）。换了回真。"""
+    if choice is None or not choice.aligned:
+        return False
+    by_id = {p.get("ItemID"): p for p in (plan.catalog or []) if isinstance(p, dict)}
+    changed = False
+    for i, cline in choice.aligned.items():
+        line = plan.lines[i]
+        want = cline.get("ItemID")
+        if isinstance(line.get("item"), dict) and line["item"].get("ItemID") == want:
+            continue
+        item = by_id.get(want) or {"ItemID": want, "ItemNo": _s(cline.get("ItemNo")),
+                                   "ItemName": _s(cline.get("ItemName"))}
+        line.update(item=dict(item), candidates=[], how="contract")
+        line.pop("plain", None)
+        line.pop("variant", None)
+        changed = True
+    return changed
+
+
 def can_create_product(plan: Plan, index: int) -> "new_product.ProductDraft | None":
     """第 index 行（从 0 数）的产品能不能「新建」：能就交回那一份草稿。"""
     draft = plan.product_drafts.get(match.norm(plan.lines[index]["product"]))
@@ -410,34 +499,88 @@ def _prepare_contract(session, plan: Plan) -> None:
     if not plan.contract_required:
         return
     heads = sales_contract.candidates(session, plan.customer, days=settings["contract_days"])
-    for head in heads[: settings["contract_scan"]]:
-        plan.contract_candidates.append(
-            sales_contract.evaluate(head, sales_contract.contract_lines(session, head["DJNo"]), plan.lines))
-    exact = [c for c in plan.contract_candidates if c.covers and c.same_prices]
+    names = catalog_names(plan)
+    for n, head in enumerate(heads):
+        if n < settings["contract_scan"]:
+            plan.contract_candidates.append(sales_contract.evaluate(
+                head, sales_contract.contract_lines(session, head["DJNo"]), plan.lines, names=names))
+        else:
+            # 更早的几张也摆出来、挑了再读明细（2026-12-04 复核：原先只列最新的 contract_scan 张，一个客户几十张合同时
+            # 这一单其实属于的那张老合同挑不到，只好新建一张重复的）
+            plan.contract_candidates.append(sales_contract.Choice(head=head, loaded=False))
+    exact = [c for c in plan.contract_candidates if c.loaded and c.covers and c.same_prices]
     if len(exact) == 1:
         choose_contract(plan, exact[0])
     elif plan.lines and all(ln["item"] is not None and ln["price"] is not None for ln in plan.lines):
         choose_contract(plan, None)
 
 
-def choose_contract(plan: Plan, choice: "sales_contract.Choice | None") -> None:
-    """人挑了一张已有的销售合同（choice），或者要新建一张（None）。挑了已有的：这一单的项目跟合同走（ERP「转合同」也这样）。"""
+def choose_contract(plan: Plan, choice: "sales_contract.Choice | None") -> bool:
+    """人挑了一张已有的销售合同（choice），或者要新建一张（None）。挑了已有的：这一单的项目跟合同走（ERP「转合同」也这样）；
+    明细的 ERP 产品和合同里的编号不一样、名字对得上的（`sales_contract.by_name`）换成合同里那个——人挑合同是后一步，
+    窗里先前挑过的产品也换。换了产品回真（工序、加工要求要跟着重算）。"""
+    changed = False
     if choice is None:
         plan.contract_mode, plan.contract = "new", None
+    elif not choice.loaded:
+        raise ValueError("这张销售合同的明细还没读，先 load_contract")
     else:
+        names = catalog_names(plan)
+        choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names)
+        changed = take_aligned(plan, choice)
+        if changed:
+            choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names)
+            _renew_new_contract(plan)
+            _recount_contracts(plan, names, keep=())
         plan.contract_mode, plan.contract = "existing", choice
         code = _s(choice.head.get("ProjectCode"))
         if code:
             plan.project = {"ProjectCode": code, "ProjectName": _s(choice.head.get("ProjectName"))}
             plan.new_project = ""
     _derive(plan)
+    return changed
 
 
-def choose_contract_line(plan: Plan, index: int, lid) -> None:
-    """同一种产品在合同里有几行时，人给第 index 行（从 0 数）挑了哪一行。"""
-    if plan.contract is None:
-        return
-    plan.contract.links[index] = lid
+def load_contract(session, plan: Plan, choice: "sales_contract.Choice") -> "sales_contract.Choice":
+    """候选里还没读明细的那一张（`Choice.loaded` 为假）：读它的明细、按这一单对一遍，换进候选里。读过的原样交回。"""
+    if choice is None or choice.loaded:
+        return choice
+    fresh = sales_contract.evaluate(choice.head, sales_contract.contract_lines(session, choice.djno), plan.lines,
+                                    names=catalog_names(plan), keep=_chosen_rows(plan))
+    plan.contract_candidates = [fresh if c.djno == choice.djno else c for c in plan.contract_candidates]
+    return fresh
+
+
+def choose_contract_line(plan: Plan, index: int, lid) -> bool:
+    """人给第 index 行（从 0 数）挑了挂合同的哪一行：同一种产品在合同里有几行时挑一行；这一行的产品不在合同里时（2026-12-04）
+    挑了哪一行就用那一行的 ERP 产品（同一个产品名称的几行一起换）。换了产品回真（工序要跟着重算）。"""
+    choice = plan.contract
+    if choice is None:
+        return False
+    cline = next((c for c in choice.lines if c.get("LID") == lid), None)
+    if cline is None:
+        return False
+    item = plan.lines[index].get("item")
+    if isinstance(item, dict) and item.get("ItemID") == cline.get("ItemID"):
+        choice.links[index] = lid
+        choice.ambiguous.pop(index, None)
+        return False
+    name = match.norm(plan.lines[index]["product"])
+    by_id = {p.get("ItemID"): p for p in (plan.catalog or []) if isinstance(p, dict)}
+    new = by_id.get(cline.get("ItemID")) or {"ItemID": cline.get("ItemID"), "ItemNo": _s(cline.get("ItemNo")),
+                                             "ItemName": _s(cline.get("ItemName"))}
+    for line in plan.lines:
+        if match.norm(line["product"]) == name:
+            line.update(item=dict(new), candidates=[], how="contract")
+            line.pop("plain", None)
+            line.pop("variant", None)
+    refresh_contract(plan)
+    if plan.contract is not None:
+        plan.contract.links[index] = lid
+        plan.contract.ambiguous.pop(index, None)
+        if index in plan.contract.missing:
+            plan.contract.missing.remove(index)
+    return True
     plan.contract.ambiguous.pop(index, None)
 
 
@@ -631,15 +774,33 @@ def choose_process(plan: Plan, index: int, target: str) -> None:
 def refresh_contract(plan: Plan) -> None:
     """明细的 ERP 产品换了之后：新建合同那几行重算（人已经填的提成点、返利按「产品 + 单价」带过去），
     挑着的、候选的已有合同按新的明细重新对一遍（纯函数，不连 ERP）。"""
+    names = catalog_names(plan)
+    keep = _chosen_rows(plan)
+    if plan.contract is not None and plan.contract_mode == "existing":
+        # 挑着的那张合同里按名字对得上的行跟着它换（人在窗里刚挑的那几行不替人换）
+        take_aligned(plan, sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines,
+                                                   names=names, keep=keep))
+    _renew_new_contract(plan)
+    _recount_contracts(plan, names, keep=keep)
+
+
+def _renew_new_contract(plan: Plan) -> None:
+    """新建合同那几行照现在的明细重算（人已经填的提成点、返利按「产品 + 单价」带过去）。"""
     kept = {(r.item.get("ItemID"), r.price): (r.commission, r.rebate) for r in plan.new_contract}
     plan.new_contract = sales_contract.new_lines(plan.lines, rebate=_s(plan.draft.get("rebate")))
     for row in plan.new_contract:
         if (row.item.get("ItemID"), row.price) in kept:
             row.commission, row.rebate = kept[(row.item.get("ItemID"), row.price)]
-    plan.contract_candidates = [sales_contract.evaluate(c.head, c.lines, plan.lines) for c in plan.contract_candidates]
+
+
+def _recount_contracts(plan: Plan, names: dict, *, keep) -> None:
+    """候选合同与挑着的那张按现在的明细重新对一遍（纯函数，不连 ERP）。"""
+    plan.contract_candidates = [sales_contract.evaluate(c.head, c.lines, plan.lines, names=names, keep=keep)
+                                if c.loaded else c for c in plan.contract_candidates]
     if plan.contract is not None:
         same = next((c for c in plan.contract_candidates if c.djno == plan.contract.djno), None)
-        plan.contract = same or sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines)
+        plan.contract = same or sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines,
+                                                        names=names, keep=keep)
 
 
 # ---- 人在窗里改加工要求 ----
@@ -778,7 +939,7 @@ def set_requirements(plan: Plan, lines, *, session=None) -> bool:
     if glue != plan.glue:
         plan.glue = glue
         for line in plan.lines:
-            if line.get("how", "") in ("chosen", "remembered"):
+            if line.get("how", "") in ("chosen", "remembered", "contract"):
                 continue
             hit = match.match_product(line["product"], plan.catalog, glue_depth=glue)
             line.update(item=hit["item"], candidates=hit["candidates"], how=hit["how"])
@@ -873,6 +1034,8 @@ def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> 
         # 运输方式认不出就空着（ERP 前端模型的缺省是「自提」，不让它替人选）
         "FHType": plan.fh_type or _s(defaults.get("FHType")),
     })
+    if "BizOpId" in rec:                          # ERP 窗口按编号认业务员（销售合同、项目都交编号；2026-12-04 复核补上）
+        rec["BizOpId"] = next((i for n, i in plan.salesmen if n == plan.salesman), "") or rec.get("BizOpId") or ""
     if plan.pack_type:
         rec["PackType"] = plan.pack_type
     if plan.dly_addr:
@@ -942,9 +1105,9 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
     _ensure_contract(session, plan, state, keep, say, should_stop)
     if head is not None and plan.contract is not None and _s(head.get("TransNo")) not in ("", plan.contract.djno):
         raise ErpError(f"ERP 里的 {state['djno']} 已经挂着销售合同 {head.get('TransNo')}，没有改挂。", code="refused")
-    # 接着录上一次那一张：表头不重交。那张的加工要求和这次要录的不一样（两次之间人在窗里改过）就记下来、结果里说
-    header_kept = ["加工要求"] if head is not None and "".join(_s(head.get("QltyMem")).split()) != "".join(
-        qlty_mem(plan).split()) else []
+    # 接着录上一次那一张：表头不重交（改已有订单的表头没在真 ERP 上验过）。客户、项目两次之间换了：照旧的表头录就是把明细录进
+    # 别人的单，停下（2026-12-04 复核）；别的几格不一样的记下来、结果里说
+    header_kept = resumed_header_changes(plan, head) if head is not None else []
     if head is None:
         _check_stop(should_stop)
         say("正在取 ERP 新单号")
@@ -1033,7 +1196,38 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
             "products_new": list(state.get("products_new") or []),
             "routes": dict(state.get("routes") or {}), "reissued": _s(state.get("reissued")),
-            "header_kept": header_kept}
+            "header_kept": header_kept, "contract_left": _s(state.get("contract_left"))}
+
+
+#: 接着录上一次那一张时比的几格（ERP 表头的格子 → 给人看的名字）；客户、项目不一样不录，别的不一样结果里说
+_RESUME_LABELS = (("BizOpName", "业务员"), ("JHDate", "交货日期"), ("PackType", "包装方式"), ("FHType", "运输方式"),
+                  ("DlyAddr", "送货地址"), ("QltyMem", "加工要求"))
+
+
+def resumed_header_changes(plan: Plan, head: dict) -> list[str]:
+    """接着录上一次建的那一张：表头里和这一次要录的不一样、又没重交的那几格的名字（纯函数）。
+    客户或项目不一样抛 ErpError——表头不重交，照旧录就是把这一单的明细录进那一家 / 那个项目的单里。"""
+    djno = _s(head.get("DJNo"))
+    if _s(head.get("CTNo")) != _s(plan.customer.get("CTNo")):
+        raise ErpError(f"ERP 里没录完的 {djno} 是按客户「{_s(head.get('CTName')) or _s(head.get('CTNo'))}」建的，"
+                       f"这一次是「{_s(plan.customer.get('CTName'))}」，没有录。", code="refused")
+    project = plan.project or {}
+    code = _s(project.get("ProjectCode"))
+    if plan.contract is not None and _s(plan.contract.head.get("ProjectCode")):
+        code, project = _s(plan.contract.head["ProjectCode"]), plan.contract.head
+    if code and _s(head.get("ProjectCode")) and code != _s(head.get("ProjectCode")):
+        raise ErpError(f"ERP 里没录完的 {djno} 是按项目「{_s(head.get('ProjectName')) or _s(head.get('ProjectCode'))}」建的，"
+                       f"这一次是「{_s(project.get('ProjectName')) or code}」，没有录。", code="refused")
+    want = {"BizOpName": plan.salesman, "JHDate": plan.delivery_date, "PackType": plan.pack_type,
+            "FHType": plan.fh_type, "DlyAddr": plan.dly_addr, "QltyMem": qlty_mem(plan)}
+    out = []
+    for key, label in _RESUME_LABELS:
+        mine, theirs = "".join(_s(want[key]).split()), "".join(_s(head.get(key)).split())
+        if key == "JHDate":
+            mine, theirs = mine[:10], theirs[:10]
+        if mine and mine != theirs:
+            out.append(label)
+    return out
 
 
 def _ours(head: dict, state: dict) -> bool:
@@ -1063,9 +1257,15 @@ def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -
     new = plan.new_customer
     _check_stop(should_stop)
     say(f"正在 ERP 里新建客户「{new.name}」")
-    customer, project, _ = masterdata.set_up_customer(
+    customer, project, created = masterdata.set_up_customer(
         session, new, plan.settings, known=_s(state.get("customer_new")),
         on_created=lambda no: keep(customer_new=no, customer_new_name=new.name))
+    if not created:
+        # ERP 里已经有这一家（多半是今天才建的、本机的清单里还没有）：照它录就没有项目、没对它的合同户 / 账款按项目分，
+        # 审核时才拦（2026-12-04 复核）。一个字都还没写，停下；补进本机清单，下次开窗就对上它、照它挑项目和合同
+        catalog.remember_customer(session.host, customer)
+        raise ErpError(f"ERP 里已经有客户「{_s(customer.get('CTName')) or new.name}」（{_s(customer.get('CTNo'))}），"
+                       "这一单没有录。", code="refused")
     plan.customer = customer
     if project is not None:
         plan.project, plan.new_project = project, ""
@@ -1122,6 +1322,15 @@ def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -
     head = sales_contract.contract_head(session, sno) if sno else None
     if head is not None and _s(head.get("CTNo")) != _s(plan.customer.get("CTNo")):
         head = None                      # 上一次建的那一张不在了、S 号给了别家的合同（号会被重新发出去）：另建一张，不碰它
+    names = catalog_names(plan)
+    if head is not None and _s(head.get("Placed")) == "T":
+        # 上一次新建、审过的那一张：这一单的产品或单价两次之间改过，它就盖不住了——原先每一次重录都停在「对不上」、
+        # 怎么改都录不进去（2026-12-04 复核）。审过的合同不替人改，留着不动、另建一张，结果里说出来
+        old = sales_contract.evaluate({k: head.get(k) for k in sales_contract.HEAD_KEYS},
+                                      sales_contract.contract_lines_of(session, sno), plan.lines, names=names)
+        if not (old.covers and old.same_prices):
+            keep(contract_left=sno)
+            head = None
     _check_stop(should_stop)
     if head is None:
         sno = sales_contract.create(session, plan, say=say,
@@ -1132,7 +1341,10 @@ def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -
         sales_contract.approve_contract(session, plan.settings, sno)
         head = sales_contract.contract_head(session, sno) or head
     clines = sales_contract.contract_lines_of(session, sno)
-    choice = sales_contract.evaluate({k: head.get(k) for k in sales_contract.HEAD_KEYS}, clines, plan.lines)
+    head_keys = {k: head.get(k) for k in sales_contract.HEAD_KEYS}
+    choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names)
+    if choice.covers and take_aligned(plan, choice):     # 接着用上一次建的那一张：名字对得上的跟着它的产品
+        choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names)
     if not choice.covers:
         raise ErpError(f"新建的销售合同 {sno} 和这一单的明细对不上，订单没有录。", code="verify")
     plan.contract = choice
@@ -1151,11 +1363,11 @@ def verify(plan: Plan, rows: list[dict]) -> list[str]:
         for label, key, want in (("宽", "Length", ln["width"]), ("高", "Width", ln["height"]),
                                  ("数量", "Num", ln["qty"]), ("单价", "Price", ln["price"])):
             have = _num(row.get(key))
-            if want is not None and (have is None or abs(float(have) - float(want)) > _EPS):
+            if want is not None and (have is None or abs(float(have) - float(want)) > VERIFY_TOL):
                 out.append(f"第 {i} 行{label}合同上是 {want}，ERP 里是 {row.get(key)}")
         if ln["glass_no"] and _s(row.get("Item")) != ln["glass_no"]:
             out.append(f"第 {i} 行楼层编号合同上是「{ln['glass_no']}」，ERP 里是「{_s(row.get('Item'))}」")
-        if ln["item"] is not None and row.get("ItemID") != ln["item"]["ItemID"]:
+        if ln["item"] is not None and _s(row.get("ItemID")) != _s(ln["item"]["ItemID"]):
             out.append(f"第 {i} 行产品不是「{ln['item'].get('ItemName')}」")
         lid = plan.contract.links.get(i - 1) if plan.contract is not None else None
         if lid is not None and (_s(row.get("TransNo")) != plan.contract.djno or _s(row.get("TransID")) != _s(lid)):
@@ -1181,7 +1393,9 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
                      on_state=lambda st: erp_entry.set_erp_state(conn, order_id, st))
     head = result.get("header") or {}
     erp = {"djno": result["djno"], "djid": result["djid"], "lines": result["lines"], "contract": result["contract"],
-           **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")}}
+           **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")},
+           # 审核这一步没走完时下次接着审要用（2026-12-04 复核：原先审核出错之后哪儿都审不了，逐片加的工序也丢了）
+           "routes": dict(result.get("routes") or {}), "approve_until": plan.approve_until}
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
     said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
     if result.get("reissued"):
@@ -1198,6 +1412,9 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     if result["contract"]:
         said += f"，{'新建并' if result['contract_new'] else ''}挂上销售合同 {result['contract']}"
     said += "。"
+    left = result.get("contract_left")
+    if left and left != result["contract"]:
+        said += f"上一次新建的销售合同 {left} 和这一单对不上了，没有动它。"
     left = erp_fees.skipped(plan.fees)
     if left:
         said += f"附加计费没录进 ERP：{'、'.join(left)}。"
@@ -1214,6 +1431,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
         approval = approve_only(session, result["djno"], plan.settings, until=plan.approve_until,
                                 progress=progress, should_stop=should_stop, routes=result.get("routes"))
         result["approval"] = approval
+        erp_entry.note_approval(conn, order_id, approval)
         if approval.get("said"):
             said += approval["said"]
         if approval.get("tasks"):

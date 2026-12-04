@@ -162,8 +162,10 @@ def match_customer(name: str, customer_no: str, catalog: list[dict], *, conn=Non
     if memo and memo.get("id") in by_no:
         return {"item": by_no[memo["id"]], "candidates": [], "how": "remembered"}
     exact = [c for c in catalog if want in (norm(c.get("CTName")), norm(c.get("CTFName")))]
-    if len(exact) == 1:
-        return {"item": exact[0], "candidates": [], "how": "exact"}
+    # 停用的档案不自动对上（2026-12-04 复核：客户清单是整份取回的，停用的也在；对上它录的单 ERP 不收）——摆进候选让人挑
+    live = [c for c in exact if str(c.get("Placed") or "T").strip() != "F"]
+    if len(live) == 1:
+        return {"item": live[0], "candidates": [], "how": "exact"}
     if exact:
         return {"item": None, "candidates": exact[:limit], "how": ""}
     near = [c for c in catalog if norm(c.get("CTName")) and (want in norm(c.get("CTName")) or norm(c.get("CTName")) in want)]

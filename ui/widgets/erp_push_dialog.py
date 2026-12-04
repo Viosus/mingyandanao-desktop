@@ -573,16 +573,21 @@ class ErpPushDialog(QDialog):
             for c, text in enumerate(cells):
                 self._lines.setItem(r, c, _item(text))
             put_cell_widget(self._lines, r, _et.LINE_PRODUCT_COL, self._product_box(r, line))
+            self._lines.removeCellWidget(r, cline)      # 上一次摆的挑合同行的下拉（挑过之后这一格换成字）
             if plan.contract_mode == "existing" and plan.contract is not None:
                 if r in plan.contract.links and plan.contract.links[r] in by_lid:
                     self._lines.setItem(r, cline, _item(sales_contract.line_text(by_lid[plan.contract.links[r]])))
-                elif r in plan.contract.ambiguous:
+                elif r in plan.contract.ambiguous or r in plan.contract.missing or line["item"] is None:
+                    # 同一种产品合同里有几行：挑一行；这一行的产品不在合同里（2026-12-04）：合同里每一行都摆出来，挑了就用那一行的产品
+                    lids = plan.contract.ambiguous.get(r) or [c["LID"] for c in plan.contract.lines]
                     box = QComboBox()
                     box.setObjectName("erpPushContractLinePick")
                     box.setAccessibleName(_et.LINE_COLUMNS[cline])
-                    for lid in plan.contract.ambiguous[r]:
+                    if r not in plan.contract.ambiguous:
+                        box.addItem(_et.UNMATCHED, None)    # 摆着「未对上」：挑一行合同才换
+                    for lid in lids:
                         box.addItem(sales_contract.line_text(by_lid.get(lid) or {}), lid)
-                    box.setCurrentIndex(-1)
+                    box.setCurrentIndex(0 if r not in plan.contract.ambiguous else -1)
                     box.activated.connect(lambda i, row=r, b=box: self._on_contract_line(row, b.itemData(i)))
                     put_cell_widget(self._lines, r, cline, box)
                 else:
@@ -836,7 +841,19 @@ class ErpPushDialog(QDialog):
     def _on_contract(self, index: int) -> None:
         from bll.erp_api import order_push
 
-        order_push.choose_contract(self._plan, self._contract.itemData(index))
+        from bll.erp_api.session import ErpError
+
+        choice = self._contract.itemData(index)
+        if choice is not None and not choice.loaded:     # 更早的那几张：挑了才读明细
+            try:
+                with self._waiting():
+                    choice = order_push.load_contract(self._session, self._plan, choice)
+            except ErpError as exc:
+                self._status.setText(exc.said)
+                self._fill()
+                return
+        if order_push.choose_contract(self._plan, choice):
+            self._refresh_steps()                       # 明细跟着合同换了产品：工序、加工要求跟着重算
         self._fill()
 
     def _on_approve(self, index: int) -> None:
@@ -950,8 +967,9 @@ class ErpPushDialog(QDialog):
     def _on_contract_line(self, row: int, lid) -> None:
         from bll.erp_api import order_push
 
-        if lid is not None:
-            order_push.choose_contract_line(self._plan, row, lid)
+        if lid is not None and order_push.choose_contract_line(self._plan, row, lid):
+            self._refresh_steps()                       # 这一行换成了合同那一行的产品
+            self._fill()
 
     def _on_new_cell(self, cell: QTableWidgetItem) -> None:
         from bll.erp_api import order_push

@@ -304,6 +304,32 @@ def note_tasks(conn: sqlite3.Connection, order_id, tasks: list) -> None:
     save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
 
 
+def note_approval(conn: sqlite3.Connection, order_id, approval: dict) -> None:
+    """审核那一步走到哪儿记进录完的那一份（`erp.approved` / `erp.placed`，2026-12-04 复核）：没审完（ERP 拦了、有提醒人没点
+    「照样审核」、出错）的，下次点「录进 ERP」问要不要接着审——原先录完就记 done，审核没成之后哪儿都审不了，逐片要加的工序
+    （记在 `erp.routes`）也就丢了。这一单没录完不记。"""
+    from bll.forms import save_draft
+
+    values = load(conn, order_id)
+    if not values or values.get("status") != "done" or not isinstance(approval, dict):
+        return
+    erp = dict(values.get("erp") or {})
+    erp["approved"] = bool(approval.get("done"))
+    erp["placed"] = str(approval.get("placed") or "")
+    values["erp"] = erp
+    save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
+
+
+def approval_pending(values: dict | None) -> dict:
+    """录完了、审核没走完的那一份的 `erp` 段（{djno, routes, approve_until, placed…}）；不是这种回 {}。
+    老的（2026-12-04 之前录完的，没记过审没审完）不算。"""
+    values = values or {}
+    erp = values.get("erp") if isinstance(values.get("erp"), dict) else {}
+    if values.get("status") == "done" and erp.get("approved") is False and str(erp.get("djno") or "").strip():
+        return dict(erp)
+    return {}
+
+
 def status_of(conn: sqlite3.Connection, order_id) -> str:
     """这一单的待录入单处在哪一步（pending / filled / done），没有是空串。"""
     if order_id is None:
