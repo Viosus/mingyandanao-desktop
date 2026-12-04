@@ -71,6 +71,7 @@
 | [平台/30-外协.md](平台/30-外协.md) | **外协**（2026-11-02）：把云文件夹里指定的文件发给指定的外协人员（`bll/store/file_shares.py`，form_drafts 零 DDL）；外协人员只看发给自己的文件、只有资源页、没有明言AI（`limits.SHARED_ONLY`，由岗位「外协人员」派生进令牌）；「外发给外协」是一项能力（`caps.SHARE_OUT`）；管理员帮新员工注册账号、取外协名单（`bll/auth/outsource_admin.py`）；电脑版「外协管理」页、网页同页、手机资源页、ERP 扩展关联云文件夹；账号服务 `D:\GlassApp\server\outsource.py` |
 | [平台/31-ERP直连录入.md](平台/31-ERP直连录入.md) | **ERP 直连录入**（2026-11-17 起）：员工不开 ERP，程序用本人的 ERP 账号（DPAPI 存本机）把制好的合同录成 LKD 的加工销售订单（`bll/erp_api/`）；ERP 那边真接口（取号、表头 JSON、快速录入、逐格、回读、删）2026-11-18 在真 ERP 上建删过一张测试单；`Length` 是宽、`Width` 是高、`ItemID` 不是 `FID`；分期与还没接的界面 |
 | [平台/32-车间.md](平台/32-车间.md) | **车间草稿本**（2026-12-02 起）：排单人的电脑版用本人 ERP 账号读生产任务单、自己排成页、对上订单文件夹里的图纸、出 PNG 传云、写一版清单（`bll/shop/`）；工人在安卓平板的手机 App 里勾单、手写，标注按工序分图层、只增不改；`.1` 是任务单、`.001` 是流程卡；四张可选表 `shop_*`；状态机与完工以 ERP 为准；对图判定表；网页版服务端 `/api/shop/*` 与手机桥（版本板不连库）；销售仓契约 v0.33 |
+| [平台/33-出单格式.md](平台/33-出单格式.md) | **出单格式**（2026-12-03 起，一期）：一家公司自己的单据格式——换掉原有的订单 / 合同 / 对账单 / 外协单、新建一种本厂格式（`bll/formats/company_templates.py`，规则中心一条程序规则 + 文件桶 `tpl/` 里按内容存的模板，零 DDL）；标记（程序认 + 模型挑字段 + 标记窗，`template_mark.py`）；通用填写器 `bll/exports_template.py`；接线（`knowledge.model.family`、`any_export.is_doc_layout / company_renderer`）；取不到模板绝不退回随程序发的；订货明细、报价单、大合同二期 |
 | [平台/29-网页版.md](平台/29-网页版.md) | **网页版**（2026-10-26 起）：一家厂一个 FastAPI 进程（`web/server`）直接 import 同仓库的 bll，「谁在用」按请求绑进 `bll/context.py`；Vue 前端（`web/client`）；登录转账号服务、会话 cookie、CSRF、任务与推送；主题与图标从电脑版生成；九期分期与冻结判据；**对齐账本**：手册每一节在网页版上的状态（`tests/test_web_parity_ledger.py` 盯着） |
 
 ## 维护规矩
