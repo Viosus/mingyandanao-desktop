@@ -32,10 +32,12 @@ TimeoutStopSec=180
 # 内存与优先级（2026-11-01 装机当天加）：那台 ECS 只有 1.6 GB，同机跑着账号服务、ERP 插件、销售端与下载页，
 # 装机时一件大活把整台机器拖到 ssh 与 https 都连不上。超过 MemoryHigh 先压着回收，到 MemoryMax 只杀这一个进程
 # （Restart=always 3 秒后重起，在跑的那件任务没了），别的服务不受牵连；内存紧时内核先杀这个（OOMScoreAdjust）。
-# 两家各一个进程，两份上限加起来要给同机别的服务留出地方；大图纸画成 PDF 一件就要近 2 GB，在这台机器上做不成。
-MemoryHigh=500M
-MemoryMax=700M
-MemorySwapMax=200M
+# 两家各一个进程，两份上限加起来要给同机别的服务留出地方。
+# 2026-12-04 那台 ECS 升到 15 GB、4 核之后放宽：原先 700M 时读一张二十几 MB 的 DWG（LibreDWG 转出来再读，实测峰值约 1.4 GB）
+# 整个进程被杀（12-02 明之言那一家 oom-kill 过），大图纸画成 PDF 一件近 2 GB 也做不成。两家各 4G，加起来给别的服务留 7 GB。
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=1G
 OOMScoreAdjust=500
 Nice=10
 IOSchedulingClass=best-effort

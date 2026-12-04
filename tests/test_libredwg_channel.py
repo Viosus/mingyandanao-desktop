@@ -127,6 +127,75 @@ def test_attribute_count_reports_what_a_reference_is_missing(tmp_path) -> None:
     assert (tmp_path / "f.dxf").read_bytes() == full.read_bytes()
 
 
+def _one_block_doc(path: Path, defs: list[str], refs: list[list[str]]) -> None:
+    """一个块带 `defs` 几条可填属性；模型空间每一个引用带 `refs[i]` 那几条 tag。"""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    blk = doc.blocks.new("TK")
+    for i, tag in enumerate(defs):
+        blk.add_attdef(tag, (0, i * 100))
+    msp = doc.modelspace()
+    for n, tags in enumerate(refs):
+        ref = msp.add_blockref("TK", (n * 3000, 0))
+        for tag in tags:
+            ref.add_attrib(tag, "x", (n * 3000, 0))
+    doc.saveas(str(path))
+
+
+def test_the_same_tag_written_two_ways_is_not_missing(tmp_path) -> None:
+    """2026-12-04 示范区平立面那份：块定义里 LibreDWG 把 GBK 的「平面图」写成 `\\U+00C6\\U+00BD…`、引用上写成那几个字节本身，
+    原先逐字比、16 条全算「转丢了」整份不交；ODA 转出来的引用上是正经的「平面图」。三种写法都是同一个 tag。"""
+    src = tmp_path / "a.dxf"
+    _one_block_doc(src, ["QQTAG", "BH"], [["QQTAG", "BH"], ["QQTAG", "BH"]])
+    raw = src.read_bytes()
+    assert raw.count(b"\nQQTAG\r\n") + raw.count(b"\nQQTAG\n") == 3
+    eol = b"\r\n" if b"\nQQTAG\r\n" in raw else b"\n"
+    escaped = "".join(f"\\U+{b:04X}" for b in "平面图".encode("gbk")).encode("ascii")
+    parts = raw.split(b"\nQQTAG" + eol)
+    raw = (parts[0] + b"\n" + escaped + eol + parts[1] + b"\n" + "平面图".encode("gbk") + eol
+           + parts[2] + b"\n" + "平面图".encode("utf-8") + eol + parts[3])
+    src.write_bytes(raw)
+    rep = check_and_repair(src, tmp_path / "b.dxf")
+    assert rep.inserts == 2 and rep.missing_attribs == 0
+
+
+def test_a_multi_line_attribute_split_into_numbered_tags_is_not_missing(tmp_path) -> None:
+    """LibreDWG 0.15 把多行属性按行拆成「工程名称_001」「工程名称_002」…写；块定义自己就有 `_001` 那一条时不替它顶。"""
+    src = tmp_path / "a.dxf"
+    _one_block_doc(src, ["工程名称", "工号"], [["工程名称_001", "工程名称_002", "工号"]])
+    assert check_and_repair(src, tmp_path / "b.dxf").missing_attribs == 0
+    _one_block_doc(src, ["X", "X_001"], [["X_001"]])
+    assert check_and_repair(src, tmp_path / "c.dxf").missing_attribs == 1
+
+
+def test_a_few_references_without_any_attribute_are_tolerated_but_not_many(tmp_path) -> None:
+    """一条属性都没有的引用：块定义后来加了属性、老引用没同步，ODA 转出来同样没有（08fa… 那份 1 个）——几个以内不算转丢的；
+    多了照数（LibreDWG 读 R12 的图会把每个引用的属性整个丢光，不许由这一条放过去）。"""
+    src = tmp_path / "a.dxf"
+    full = ["BH", "BZ"]
+    _one_block_doc(src, full, [full] * 40 + [[]])
+    rep = check_and_repair(src, tmp_path / "b.dxf")
+    assert (rep.inserts, rep.bare_inserts, rep.missing_attribs) == (41, 1, 0)
+    _one_block_doc(src, full, [[]] * 5)
+    rep = check_and_repair(src, tmp_path / "c.dxf")
+    assert (rep.bare_inserts, rep.missing_attribs) == (5, 10)
+    _one_block_doc(src, full, [full] * 2 + [[]] * 4)        # 4 个超过 3 个，也超过 6 个的 5%
+    assert check_and_repair(src, tmp_path / "d.dxf").missing_attribs == 8
+    _one_block_doc(src, full, [["BH"]] + [[]] * 2)          # 少一条的照数，一条都没有的两个放过
+    assert check_and_repair(src, tmp_path / "e.dxf").missing_attribs == 1
+
+
+def test_r13_and_r14_drawings_are_written_as_r2000(tmp_path) -> None:
+    """R13 / R14 照原样写出来的 R13 版 DXF ezdxf 读不回来；R12 及更早写成 R2000 结构会坏，照原样；2000 起照原样。"""
+    for head, want in ((b"AC1012", ["--as", "r2000"]), (b"AC1014", ["--as", "r2000"]),
+                       (b"AC1009", []), (b"AC1015", []), (b"AC1032", []), (b"", [])):
+        p = tmp_path / "in.dwg"
+        p.write_bytes(head + b"\0" * 64)
+        assert libredwg.out_version_args(p) == want
+    assert libredwg.out_version_args(tmp_path / "nope.dwg") == []
+
+
 # ---------------------------------------------------------------- 通道怎么挑
 
 def _fake_libredwg(root: Path, *, dlls: bool = True) -> Path:

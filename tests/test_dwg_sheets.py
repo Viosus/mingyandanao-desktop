@@ -303,3 +303,26 @@ def test_几个一样大的视口不许全被当成伪视口(tmp_path):
                      view_center_point=(12500, 3000), view_height=20000)
     doc.saveas(src)
     assert len(sheets.read_sheet_index(src).sheets) == 2
+
+
+def test_图框外圈是老式二维多段线时照样算进框里(tmp_path):
+    """2026-12-04：R13 的图 LibreDWG 照原样写 POLYLINE（ODA 改写成 LWPOLYLINE）。原先算图框大小只看 LWPOLYLINE 与 LINE，
+    外圈漏掉、框只剩图签那几条 LINE 那么高，说明块全落在框外，59 张小图的配置一条都没有。"""
+    doc = ezdxf.new(setup=True)
+    blk = doc.blocks.new(name="JGTK-A4")
+    blk.add_polyline2d([(0, 0), (297, 0), (297, 210), (0, 210)], close=True)
+    blk.add_line((200, 0), (200, 20))                 # 图签那一截
+    blk.add_line((200, 20), (297, 20))
+    for tag in ("图号", "图名", "比例"):
+        blk.add_attdef(tag=tag, insert=(1, 1), height=2.0)
+    note = doc.blocks.new(name="加工说明细则")
+    note.add_attdef(tag="1、", insert=(0, 0), height=2.0)
+    msp = doc.modelspace()
+    ins = msp.add_blockref("JGTK-A4", (0, 0))
+    ins.add_auto_attribs({"图号": "BLJG-101", "图名": "幕墙玻璃加工图", "比例": "1:5"})
+    msp.add_blockref("加工说明细则", (20.0, 150.0)).add_auto_attribs({"1、": "1、玻璃选用 6超白钢化"})
+    src = tmp_path / "r13.dxf"
+    doc.saveas(src)
+    idx = sheets.read_sheet_index(src)
+    assert len(idx.sheets) == 1
+    assert idx.sheets[0].note_blocks == ["1、玻璃选用 6超白钢化"]

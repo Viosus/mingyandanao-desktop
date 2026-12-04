@@ -303,6 +303,12 @@ def _frame_rect(doc, insert) -> tuple[float, float, float, float] | None:
             for q in e.get_points():
                 xs.append(float(q[0]))
                 ys.append(float(q[1]))
+        elif t == "POLYLINE" and e.is_2d_polyline:
+            # 老式二维多段线（R13 起的图里 LibreDWG 照原样写 POLYLINE，ODA 改写成 LWPOLYLINE）：图框外圈常是它。
+            # 只算这一条漏掉时图框只剩里面几条 LINE 围的图签那一截高，整张小图的说明块全落在框外（2026-12-04 实测）
+            for v in e.vertices:
+                xs.append(float(v.dxf.location.x))
+                ys.append(float(v.dxf.location.y))
         elif t == "LINE":
             xs += [float(e.dxf.start.x), float(e.dxf.end.x)]
             ys += [float(e.dxf.start.y), float(e.dxf.end.y)]

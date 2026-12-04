@@ -31,10 +31,16 @@ apt install -y python3.10-venv fonts-wqy-zenhei fonts-noto-cjk
 python3.10 -m venv /opt/brain-web/app/.venv
 ```
 
-DWG 只读通道：**Ubuntu 22.04 的软件源里没有 `libredwg-tools`**（2026-11-01 `apt-cache policy` 查过）。`first_install.sh` 的
-`WITH_LIBREDWG=1` 拿电脑版 Win7 包钉的那份源码（`D:\erpf7\cache\libredwg\libredwg-0.14.8612.tar.xz`，`tools/fetch_libredwg.py` 按哈希取回的）
-在服务器上编、装到 `/opt/brain-web/libredwg`，各家 `config/dwg.yaml` 的 `libredwg_path` 指过去——与电脑版同一版，读图结果才对得上。
-**2026-11-01 在那台 1.6 GB 的 ECS 上 `make -j2` 编，编到一半整台机器卡死**（ssh、https、账号服务、ERP 插件全连不上）。那台机器上别编：在别处同版本的 Ubuntu 22.04 上编好，只把 `/opt/brain-web/libredwg` 拷上去；脚本里这一步改成了 `nice` + `make -j1`，仍不建议在那台跑。
+DWG 只读通道：**Ubuntu 22.04 的软件源里没有 `libredwg-tools`**（2026-11-01 `apt-cache policy` 查过），自己编。
+**2026-12-04 起用 LibreDWG 0.15 稳定版**，装在 `/opt/brain-web/libredwg-0.15`，各家 `config/dwg.yaml` 的 `libredwg_path` 指它的 `bin/dwg2dxf`
+（用户：「服务器需要能读所有CAD文件。」）。源码包 `D:\erpf7\cache\libredwg\libredwg-0.15.tar.xz`（取自 ftp.gnu.org/gnu/libredwg/，
+GPG 签名核过，sha256 `fa24ad47…66b48d` 写在 `first_install.sh` 里）。`first_install.sh` 的 `WITH_LIBREDWG=1` 在服务器上编：
+关进 `systemd-run --scope`（4G 内存、一个核、最低优先级），`make -j1`（单个源文件编一个就要约 1.7 GB，`-j2` + 3G 时 cc1 撞上限被杀过）。为什么换、拿哪些图对过：`bll/dwg/libredwg.py` 文件头末段。
+R12（AC1009）的图照旧读不了（LibreDWG 把块属性整个丢光，程序拦下、说人话），R13 起都读得与 ODA 一样。
+**原先那一版 0.14.8612（与电脑版 Win7 包同一份）留在 `/opt/brain-web/libredwg`**：回退就把两家 `dwg.yaml` 的 `libredwg_path` 改回
+`/opt/brain-web/libredwg/bin/dwg2dxf`、`systemctl restart brain-web@jxqc brain-web@mzy`。
+**历史**：2026-11-01 在那台当时只有 1.6 GB 的 ECS 上 `make -j2` 编，编到一半整台机器卡死（ssh、https、账号服务、ERP 插件全连不上）；
+11-14 改在别处编好拷上去。12-04 机器已是 15 GB、4 核，照上面那样限着编，别的服务没受影响。
 **不装 ODA**：非会员只许非商业用途。
 
 ## 3. 本厂配置：链到私有目录，不复制

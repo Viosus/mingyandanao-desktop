@@ -38,11 +38,29 @@ GNU LibreDWG（GPLv3）。它是**单独的程序**，我们只按命令行调�
 
 **没验过的**：没在 Win7 真机上跑过（导入表只有 kernel32 / msvcrt / 包里的两个 DLL，子系统版本 5.2，
 `tools/verify_dist.py` 的 Win7 闭包检查会在打包时再扫一遍）；R14 及更早的格式一份样本都没有。
+
+**网页版服务器换 0.15 稳定版（2026-12-04 用户：「服务器需要能读所有CAD文件。」）**：服务器上读 DWG 只有这条通道
+（ODA 非会员只许非商业用途，不装）。11-14 装的是与 Win7 包同一份 0.14.8612，拿 25 份真图纸 + 3 份图各让 ODA 另存成
+R12 / R13 / R14 / 2000～2018 共 27 份版本样本、ODA 那一份当对照逐项比（`drawing_facts` 那一套）：0.14.8612 读 R13 / R14 / 2000
+的图丢块属性或整份读不回来，25 份真图纸里海智和那份（连同它的 .bak）读出来少一片玻璃；**0.15 稳定版**（ftp.gnu.org，GPG 签名与哈希都核过）25 份真图纸全部读得与 ODA
+一样，版本样本里 R13～2018 全部一样。为它改的三样：
+- **各版本**：R13 / R14 的图照原样写出来是 R13 版 DXF，ezdxf 读不回来（缺打印样式，整份打不开）——让它写成 R2000 版
+  （`out_version_args`，0.14 也认 `--as`）；R12 写成 R2000 结构会坏，照原样；2000 起照原样。**R12（AC1009）照旧读不了**：
+  0.15 把 R12 图里每个块引用的属性整个丢光（3 份里 2 份），检查照样拦下、整份不交。
+- **检查数属性时同一个 tag 有几种写法**（`_tag_key`）：块定义里 LibreDWG 把 GBK 的「平面图」写成 `\\U+00C6\\U+00BD…`、引用上写成
+  那几个字节本身，ODA 那一份块定义里是乱码、引用上是正经的「平面图」；0.15 把多行属性按行拆成「工程名称_001」「_002」…几条写
+  （`_SPLIT_TAG`）。原先逐字比，示范区平立面那份 16 条全算「转丢了」整份不交，其实读出来与 ODA 一样。
+- **一条属性都没有的引用**：块定义后来加了属性、老引用没同步，ODA 转出来同样没有（08fa… 那份 1 个）。几个以内不算
+  （`BARE_TOLERANCE`），多了照数——R12 那种整个丢光的不许由这一条放过去。少一两条的照旧一条一条数（0.14 读 2000 格式丢的就是这种，
+  照样拦得住）。
+另：多行属性在 0.15 的产物里是拆开的几条，读图那几处按 tag 认的（图号、图名、BH…）碰上写成多行的会认不出；这一轮的真图纸里没有。
+**Win7 包照旧带 0.14.8612**（0.15 的 Windows 版多两个 DLL，要不要换另定）。量法脚本在当天会话 scratchpad，没进仓库。
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -135,6 +153,7 @@ class FixReport:
     repaired: int = 0            # 挪回去的半个字（处）
     inserts: int = 0             # 块定义里有可填属性的块引用（个）
     missing_attribs: int = 0     # 块定义里有、引用上没有的属性（条）
+    bare_inserts: int = 0        # 其中一条属性都没有的引用（个），少数几个不算转丢的，见 `BARE_TOLERANCE`
 
 
 #: DXF 从这一版起按 UTF-8 写（2007 及以后）；更早的按 $DWGCODEPAGE（GBK 之类），不碰
@@ -278,13 +297,51 @@ def check_and_repair(src: Path, dst: Path, *, should_stop=None) -> FixReport:
         if pending is not None:
             fout.write(pending[0] + pending[1] + pending[2])
 
+    defs = {name: {_tag_key(t) for t in tags} for name, tags in attdefs.items()}
+    bare_missing = 0
     for name, have in inserts:
-        want = attdefs.get(name)
+        want = defs.get(name)
         if not want:
             continue
         rep.inserts += 1
-        rep.missing_attribs += len(want - have)
+        if not have:
+            rep.bare_inserts += 1
+            bare_missing += len(want)
+            continue
+        got = {_tag_key(t) for t in have}
+        got |= {m.group(1) for t in got if (m := _SPLIT_TAG.match(t)) and t not in want}
+        rep.missing_attribs += len(want - got)
+    if rep.bare_inserts > max(BARE_TOLERANCE, rep.inserts // 20):
+        rep.missing_attribs += bare_missing
     return rep
+
+
+#: 一条属性都没有的块引用，几个以内当作 DWG 里本来就没有（2026-12-04）：块定义后来加了属性、老引用没同步，ODA 转出来同样没有
+#: （真图 08fa… 那份 1 个，ODA 那一份也是 1 个）。多了（超过这个数、也超过带属性引用的 5%）就当转丢的照数——
+#: LibreDWG 读 R12 的图会把每个引用的属性整个丢光
+BARE_TOLERANCE = 3
+
+
+#: LibreDWG 0.15 把多行属性（MTEXT 属性）按行拆成「tag_001」「tag_002」…几条写（2026-12-04 实测）
+_SPLIT_TAG = re.compile(r"^(.+)_\d{3}$")
+_U_ESCAPE = re.compile(r"\\U\+([0-9A-Fa-f]{4})")
+
+
+def _tag_key(raw: bytes) -> str:
+    """属性 tag 拿来比的样子（2026-12-04）。同一个 tag，块定义里 LibreDWG 写成 `\\U+00C6\\U+00BD…`、引用上写成那几个字节本身，
+    都是 GBK 的「平面图」被当成 Latin-1：先把 `\\U+XXXX` 换回字、字节读不成 UTF-8 就按 Latin-1，再把只占一个字节的那串
+    按 GBK 还原；AutoCAD 的 tag 不分大小写。"""
+    try:
+        s = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        s = raw.decode("latin-1")
+    s = _U_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), s).strip()
+    if not s.isascii() and all(ord(c) < 256 for c in s):
+        try:
+            s = s.encode("latin-1").decode("gbk")
+        except UnicodeError:
+            pass
+    return s.upper()
 
 
 # ---------------------------------------------------------------- 通道
@@ -386,7 +443,7 @@ class LibreDwgChannel(DwgChannel):
                 _log(f"整理 LibreDWG 产物失败: {e.__class__.__name__}: {e}")
                 raise DwgChannelError("转出来的 DXF 读不回来（临时目录读写出错）。") from e
             _log(f"LibreDWG {src.name}: 版本 {rep.version}，补回半个字 {rep.repaired} 处，"
-                 f"带属性的块引用 {rep.inserts} 个，缺属性 {rep.missing_attribs} 条")
+                 f"带属性的块引用 {rep.inserts} 个（一条都没有的 {rep.bare_inserts} 个），缺属性 {rep.missing_attribs} 条")
             if rep.missing_attribs:
                 raise DwgChannelError(
                     f"LibreDWG 转这份图纸丢了 {rep.missing_attribs} 条块属性（玻璃编号、图号多半写在块属性里），"
@@ -397,7 +454,7 @@ class LibreDwgChannel(DwgChannel):
 
     def _run(self, exe: str, base: Path, src: Path, should_stop) -> None:
         timeout_s = self._timeout()
-        argv = [exe, "-y", "-o", "out.dxf", "in.dwg"]
+        argv = [exe, "-y", *out_version_args(base / "in.dwg"), "-o", "out.dxf", "in.dwg"]
         _log(f"LibreDWG 命令: {argv}（目录 {base}）")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("QT_")}
         kwargs: dict = {"cwd": str(base), "env": env, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
@@ -439,6 +496,27 @@ class LibreDwgChannel(DwgChannel):
         if code:
             _log(f"LibreDWG 退出码={code} stderr 末尾={_tail(err_path)}")
             raise DwgChannelError(f"LibreDWG 没能转完这份图纸：{src.name}（它中途出错退出了，退出代码 {code}）。")
+
+
+#: 照原样版本写 DXF 读不回来的那几个 DWG 版本 → 让它写成哪一版（2026-12-04，见文件头「各版本」）
+_WRITE_AS = {b"AC1012": "r2000", b"AC1014": "r2000"}
+
+
+def dwg_version(path: Path) -> bytes:
+    """DWG 文件头的版本串（前 6 个字节，如 b"AC1032"）；读不出回空。"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(6)
+    except OSError:
+        return b""
+
+
+def out_version_args(path: Path) -> list[str]:
+    """R13 / R14 的图（AC1012 / AC1014）照原样写出来的是 R13 版 DXF，ezdxf 读不回来（缺 Normal 打印样式，整份打不开）：
+    让它写成 R2000 版（实测同三份图 R13 / R14 都读对）。R12 及更早的不能这么写（写成 R2000 结构坏了），照原样；
+    2000 起照原样（与 ODA 那一份逐项一样）。"""
+    as_ = _WRITE_AS.get(dwg_version(path))
+    return ["--as", as_] if as_ else []
 
 
 def _tail(path: Path, n: int = 600) -> str:

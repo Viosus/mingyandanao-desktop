@@ -112,6 +112,17 @@ PyInstaller 之前自动跑，缓存 `C:\erpf7\cache\libredwg`——夜间版的
 放进同一个包最省心。**没验的**：没在 Win7 真机上跑过（导入表只有 kernel32 / msvcrt / 包里两个 DLL，子系统 5.2）；R14 及更早一份样本都没有。
 换 LibreDWG 版本要重做那一轮 21 份对照（脚本在当天会话 scratchpad，没进仓库）。测试 `tests/test_libredwg_channel.py`。
 
+**网页版服务器换 0.15 稳定版（2026-12-04，用户：「服务器需要能读所有CAD文件。」）**：服务器上读 DWG 只有这条通道。拿 25 份真图纸
+（docs、samples、数据盘缓存里所有不重复的 DWG）+ 3 份图各让 ODA 另存成 R12～2018 的 27 份版本样本，ODA 那一份当对照逐项比：
+0.14.8612 读 R13 / R14 / 2000 丢块属性或读不回来、海智和那份少一片玻璃；0.15 稳定版真图纸 25 份、版本样本 R13～2018 全部与 ODA 一样。
+跟着改的（明细在 `libredwg.py` 文件头末段，测试 `test_libredwg_channel.py` 末几条、`test_dwg_sheets.py` 末条）：
+① R13 / R14 的图让它写成 R2000 版 DXF（`out_version_args`）；② 检查数属性时 tag 先归一（`_tag_key`：`\U+XXXX`、GBK 当 Latin-1 的几种写法、
+大小写）、多行属性拆成的「tag_001」…算有（`_SPLIT_TAG`）——原先示范区平立面那份 16 条、08fa… 那份 3 条全是误报，整份不交；
+③ 一条属性都没有的引用几个以内不算（`BARE_TOLERANCE` 3，或带属性引用的 5%），多了照数；④ `sheets._frame_rect` 认老式二维 POLYLINE
+（R13 的图 LibreDWG 照原样写 POLYLINE、ODA 改写成 LWPOLYLINE，原先图框外圈漏掉、整张小图的说明块落在框外）——这一条对哪条通道都成立。
+**R12（AC1009）照旧读不了**：0.15 把每个引用的属性整个丢光，检查拦下。服务器装在 `/opt/brain-web/libredwg-0.15`，0.14.8612 留着回退
+（`web/deploy/DEPLOY.md`）。电脑版 Win7 包照旧 0.14.8612（检查的改动照样生效：误报少了、真丢照拦）。
+
 ### DWG 缓存：按内容 sha 命名、每份一把锁、能停（2026-10-04）
 
 `convert_dwg_to_dxf` 的产物叫 `<sha16>.dxf`（老的「文件名_sha16.dxf」完整的照旧认，升级机器不重转）；每个产物一把
