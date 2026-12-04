@@ -2966,6 +2966,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         act = menu.addAction("看这一单的文件",
                              run(lambda: self._enter_folder_of_row(anchor or {}, navigate)))
         only_one(act)
+        # 车间任务单（2026-12-02 车间草稿本）：去「车间」页选中这一单排在最前的那张生产任务单。没有订单号的单
+        # 不摆（任务单挂在订单号上）；岗位用不了车间、外协人员也不摆（同侧栏那一项，`shop_activity.shop_visible`）
+        shop_no = str((anchor or {}).get("order_no") or "").strip()
+        if shop_no:
+            from activity.shop_activity import shop_visible
+
+            if shop_visible():
+                menu.addAction("车间任务单", run(lambda: self._open_shop(shop_no)))
         # 改订单信息那几项（填 / 改订单号、客户资料、改状态）按岗位摆（`orders.edit`，2026-11-02）
         if self._feat.ok("orders.edit"):
             # 订单号（2026-10-23）：这一单有号写「改订单号…」，没有写「填订单号…」（同订单概况那颗键）
@@ -3042,6 +3050,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if navigate:
             return self._open_order_elsewhere(row)
         return self._open_order_target(row)
+
+    def _open_shop(self, order_no: str) -> str:
+        """订单右键「车间任务单」：跳到车间页、选中这一单排在最前的那张（结果那句由车间页说）。"""
+        self.go("shop", {"order_no": order_no})
+        return ""
 
     # 下面四个是订单右键里「只对一单做」的几项。2026-09-28 起它们**按那一行的 id 做**：不进文件夹、
     # 不改当前单、不往检索栏里写字（同资源管理器：右键菜单作用在鼠标下那一张上）。原先先 `pick_order`

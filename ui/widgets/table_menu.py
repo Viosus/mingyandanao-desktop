@@ -52,7 +52,8 @@ from ui.widgets.card_grid import ROLE_ITEM, CardGridView
 #: 没有「所属文件」概念的表：不加「打开所属文件」那一项
 _NO_FILE_KINDS = ("order", "change_log", "account",      # account：设置页「维护权限」那张人名单（2026-09-29）
                   "quote_doc",                          # quote_doc：报价页「报价文件」那张表（2026-10-22）
-                  "doc_preview")                        # doc_preview：资源页「文件」页签下面那张合同预览（2026-11-04）
+                  "doc_preview",                        # doc_preview：资源页「文件」页签下面那张合同预览（2026-11-04）
+                  "shop")                               # shop：车间页的任务单、工序进度、图纸对应三张表（2026-12-02）
 
 #: `on_open` 那一项的叫法：订单（文件夹）是「打开」，文件是「预览」
 _OPEN_LABELS = {"order": "打开", "file": "预览"}

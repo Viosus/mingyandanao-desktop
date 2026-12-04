@@ -152,6 +152,11 @@ def pytest_configure(config):
 
     _audit_check.SYNC = True
     _audit_check.AI = False
+    # 车间草稿本的同步调度（2026-12-02，`activity/shop_board`）：测试全程不起定时器、不连 ERP；人点的那一趟当场在调用线程上跑完
+    from activity import shop_board as _shop_board
+
+    _shop_board.AUTO = False
+    _shop_board.SYNC = True
     # 整理页把 AI 收件箱读到的资料带进「临时信息」（2026-10-20）：整理页在用例里成百次进门、点名一单，
     # 每次都算一遍收件结论还往框里放字，会改掉一大批照「框底下空着」写的用例。要测它的用例自己打开
     from activity import format_activity as _format_activity

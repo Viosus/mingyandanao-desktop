@@ -80,11 +80,16 @@ ACTION_ZH = {
     "kb_inbox_item_delete": "删除收件检查项",
     # 收件箱这一单的两种人工判断（「这一单不算缺」「这一单还是要问」，2026-10-04）照旧记 inbox_answer、用备注分
     # （`bll/inbox/answers._LOGGED`）：另起动作码的话，0.10～0.12 的「更改记录」翻不出、把原码摆给人看
+    # 2026-12-02 车间草稿本（`bll/shop/store`）：改车间名单（字段 = 账号、改后 = 工序 / 排单 / 停用）。
+    # 任务单的下发、撤回、完工挂在订单上，照旧记 update_order_field（字段 = 车间任务单 JX….n），老客户端翻得出中文
+    "shop_crew_set": "改车间名单",
 }
 
 # 2026-10-09 规则中心：AI 规则（含收件规则）的每一笔记在实体「规则」上，编号 = 规则中心的身份编号
 # （`bll/rules/store`）；老的几笔照旧是「知识库条目」，编号是当时 knowledge_pages 的行号
-ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "knowledge_page": "知识库条目", "rule": "规则"}
+ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "knowledge_page": "知识库条目", "rule": "规则",
+             # 2026-12-02 车间草稿本：一张车间任务单（编号 = shop_sheets.id）、车间名单里的一个账号
+             "shop_sheet": "车间任务单", "shop_crew": "车间名单"}
 
 
 def actor_name() -> str:

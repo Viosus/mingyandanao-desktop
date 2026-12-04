@@ -36,6 +36,7 @@ ALLOWED = {
     "accountHint": "结果", "erpAccountHint": "结果", "provisionHint": "结果", "fillModeHint": "结果",
     "accessState": "结果（不是管理员 / 读名单没成的原因）", "accessPeopleHint": "结果", "accessRolesHint": "结果",
     "accessFolderHint": "结果", "outsourceState": "结果", "auditNote": "结果",
+    "shopHint": "结果（车间页状态行；车间用不了时那一句原因）", "shopCrewSaid": "结果（车间名单保存之后一人一句）",
     "cacheState": "结果（清缓存之后那一句；平时是占用多少）", "cadState": "结果（测试转换之后那一句；平时是可用没有）",
     "todosNote": "空状态的事实（「没有待办」，IDLE_FACTS）",
     "activity/format_activity.py::self._hint": "结果（整理页提示条）",

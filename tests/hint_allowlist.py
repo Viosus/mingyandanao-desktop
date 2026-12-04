@@ -289,6 +289,16 @@ DATA_LABELS.update(_names(
     "格式页「转换规则」小窗（2026-10-05）：这一条转换叫什么、下一次会带几条规则（数据）、"
     "不带规则的那几条转换各自那一句事实（数据）"))
 DATA_LABELS.update(_names(
+    "shopSheetHead shopSheetAlert shopSheetSaid shopLayerName",
+    "车间草稿本的任务单窗（2026-12-02，ui/widgets/shop_sheet_window.py）：最上面一行是任务单号、客户、项目、状态与同步时间"
+    "（数据），后面用警示色写的那一句是撤回了 / 走完流程了 / ERP 里撤了 / 任务单改过（任务单现在的状态，数据）；"
+    "最下面一行是这一下的结果（被退回的原因、勾上了哪一行）；图层面板里是工序名（清单里的数据）"))
+DATA_LABELS.update(_names(
+    "shopHint shopNotes shopCount shopDetailHead shopCrewSaid",
+    "车间页（2026-12-02，activity/shop_activity.py）：状态行是人刚做的那一下的结果（bll/shop/text.py 的原话，车间用不了时"
+    "是那一句原因），下面一行灰字是同步附带的那几句（哪张图纸没出成、页图没上云，数据）；左表下面是几张任务单（数据）；"
+    "右详情顶上是任务单号、客户、项目、状态与同步时间（数据）。车间名单窗底下是保存的结果（一人一句，access.set_member 的原话）"))
+DATA_LABELS.update(_names(
     "aiHeadMode workModeSaid",
     "明言AI 工作模式（2026-10-16，bll/ai/work_modes.py）：面板头名字右边那一小段是眼前这个对话的模式名"
     "（人建的模式名字是人起的，数据）；「创建工作模式」窗底那一行是存不进去的原因（结果）"))

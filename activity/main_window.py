@@ -140,6 +140,7 @@ from activity.split_controller import SplitController
 from activity.todos_activity import TodosActivity
 from activity.access_activity import AccessActivity
 from activity.outsource_activity import OutsourceActivity
+from activity.shop_activity import ShopActivity
 from bll import errtext
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
@@ -497,6 +498,8 @@ class MainWindow(QMainWindow):
             "access": AccessActivity(),
             # 外协管理（2026-11-02 外协，claude-54）：只给有「外发给外协」的人，侧栏那一项按能力开（`_sync_admin_items`）
             "outsource": OutsourceActivity(),
+            # 车间（2026-12-02 车间草稿本）：建页不连库；同步 / 读任务单 / 重新对图交给 `shop_board()` 那一份（下面注入）
+            "shop": ShopActivity(),
         }
         #: 启动落在哪一页（照得到1：首页；岗位用不了首页的落在他能用的第一页——2026-11-02 按岗位管功能，
         #: `bll/auth/features.first_page`，身份一变 `_sync_feature_items` 重算）
@@ -649,6 +652,9 @@ class MainWindow(QMainWindow):
             # 壳层 → 知识库页：「AI 维护」在右半边明言AI 里开一个「知识库维护」对话（2026-11-24）
             if hasattr(page, "maintain_starter"):
                 page.maintain_starter = self.start_kb_maintain
+            # 壳层 → 车间页：同步调度那一份（2026-12-02，`shop_board()` 第一次用到才建——车间页进门那一刻）
+            if hasattr(page, "shop_board_provider"):
+                page.shop_board_provider = self.shop_board
             # 页面里面那一层变了（进文件夹 / 开编辑区 / 回列表）：「返回」键亮不亮跟着重算（2026-09-25）
             page.back_state_changed.connect(self._sync_chrome_state)
 
@@ -1304,6 +1310,16 @@ class MainWindow(QMainWindow):
         """真正启动那条路上调一次（`main.py`）：起到点提醒。测试与自检 `todo_reminder.AUTO = False`，起都不起。"""
         sched = getattr(self, "_todo_reminder", None)
         return bool(sched is not None and sched.start())
+
+    def shop_board(self):
+        """车间草稿本的同步调度（2026-12-02，`activity/shop_board.ShopBoard`）：整扇窗一份，第一次用到才建。
+        定时那一趟只由 `main.py` 真正启动那条路起（`start()`）；车间页人点的同步、重新对图也交给它排队。"""
+        board = getattr(self, "_shop_board", None)
+        if board is None:
+            from activity.shop_board import ShopBoard
+
+            board = self._shop_board = ShopBoard(self)
+        return board
 
     def show_todos(self, select: str = "") -> str:
         """提醒小窗「打开待办」：最小化着 / 在后台运行的主窗口拉回来，去待办页并选中那一条。"""
@@ -2056,11 +2072,15 @@ class MainWindow(QMainWindow):
         from activity.nav_map import ADMIN_KEYS
         from bll.auth import features
 
+        from activity.shop_activity import shop_visible
+
         sidebar = self._sidebar
         for key in list(sidebar.buttons):
             if key in ADMIN_KEYS:
                 continue
-            sidebar.set_item_visible(key, features.page_allowed(key))
+            # 「车间」另不给外协人员摆（2026-12-02：外协进来 bll 也拦，侧栏上干脆不摆）
+            shown = shop_visible() if key == "shop" else features.page_allowed(key)
+            sidebar.set_item_visible(key, shown)
         self._start_page = self._pick_start_page()
         chat_ok = features.page_allowed("chat")
         header = getattr(self, "_content_header", None)
@@ -2570,6 +2590,10 @@ class MainWindow(QMainWindow):
         tour = getattr(self, "_tour_ctl", None)
         if tour is not None:
             tour.on_identity_changed()
+        # 车间的定时同步记着「这个账号不是排单的人」（2026-12-02）：换了人重新判
+        shop = getattr(self, "_shop_board", None)
+        if shop is not None:
+            shop.on_identity_changed()
         # 客户 / 会话记录两页的数据是按账号取的（2026-09-25 P8a）：换了人、登出了，
         # 手上那份是上一个人的，要清掉重取。有这个方法的页才调；一页出错不拦别的页
         for page in list(self._pages.values()):
@@ -3030,6 +3054,13 @@ class MainWindow(QMainWindow):
                 audit_page.shutdown()
             except RuntimeError:
                 pass
+        # 车间页（2026-12-02）：开着的任务单查看窗关掉、停轮询（不然下面等线程时计时器还会起新的一趟），等它的后台读写停
+        shop_page = pages.get("shop")
+        if shop_page is not None and hasattr(shop_page, "stop_workers"):
+            try:
+                shop_page.stop_workers()
+            except RuntimeError:
+                pass
         # 合同草稿（2026-10-21）：同一条理由——不再排，在转的那一单请它停、等它停
         drafts = getattr(pages.get("orders"), "contract_drafts", None)
         if drafts is not None:
@@ -3080,6 +3111,10 @@ class MainWindow(QMainWindow):
         learn = getattr(self, "_learn_sched", None)
         if learn is not None:
             learn.stop()
+        # 车间草稿本的同步（2026-12-02）：不再定时、不再排队；在跑的那一条请它停（顺手断掉等着的 ERP 请求），下面等它停
+        shop = getattr(self, "_shop_board", None)
+        if shop is not None:
+            shop.stop()
         # 待办到点提醒（2026-10-12）：停计时器、收起提醒小窗（它是没有父窗口的顶层窗，不收就留在桌面上）
         reminder = getattr(self, "_todo_reminder", None)
         if reminder is not None:

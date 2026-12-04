@@ -93,7 +93,7 @@ def test_outsourcer_sees_only_orders_and_settings_on_the_sidebar(win, as_user):
     as_user(OUTSOURCE)
     win.refresh_identity()
     assert _shown_nav(win) == {"orders", "settings"}
-    assert _captions(win) == {"文件与知识": False, "客户与拜访": False}, "整组藏了，小标题跟着藏"
+    assert _captions(win) == {"文件与知识": False, "客户与拜访": False, "生产": False}, "整组藏了，小标题跟着藏"
     assert win._content_header._chat_btn.isHidden()                                 # noqa: SLF001
     assert win.current_page_key() == "orders" and win._start_page == "orders"      # noqa: SLF001
     assert "home" not in win._open_tabs                                             # noqa: SLF001
@@ -171,7 +171,7 @@ def test_no_role_standalone_and_admin_keep_everything(win, as_user):
         as_user(ident)
         win.refresh_identity()
         assert _shown_nav(win) == everything, ident
-        assert _captions(win) == {"文件与知识": True, "客户与拜访": True}
+        assert _captions(win) == {"文件与知识": True, "客户与拜访": True, "生产": True}
         assert not win._content_header._chat_btn.isHidden()                        # noqa: SLF001
         assert win._start_page == "home"                                            # noqa: SLF001
     assert win.current_page_key() == "home"

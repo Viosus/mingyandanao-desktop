@@ -248,6 +248,13 @@ def test_every_page_and_state_fits_the_work_area(window) -> None:
         settings.show_section(key)
         note(f"settings.{key}", settings)
 
+    # 车间页（2026-12-02）：右详情摊开时（工序进度、图纸对应两张表与一排排单的键）
+    shop = win._pages["shop"]                           # noqa: SLF001
+    win._go("shop")                                     # noqa: SLF001
+    shop._show_detail(True)                             # noqa: SLF001
+    note("shop.detail", shop)
+    shop._show_detail(False)                            # noqa: SLF001
+
     too_wide = {k: v for k, v in got.items() if v > _WORK_MIN_W}
     assert not too_wide, f"这几页（状态）套上真样式表最窄比工作区下限 {_WORK_MIN_W} 宽：{too_wide}"
 
@@ -264,7 +271,7 @@ def test_no_key_on_a_page_is_squeezed_at_the_work_area_minimum(window) -> None:
     sheet = load_app_stylesheet()
     squeezed = []
     for key in ("orders", "audit", "excel", "deliver", "format", "check", "dict", "access", "settings", "pricing",
-                "todos", "outsource", "customers", "meetings"):
+                "todos", "outsource", "customers", "meetings", "shop"):
         win._go(key)                                    # noqa: SLF001
         _settle()
         page = win._pages[key]                          # noqa: SLF001

@@ -8,6 +8,14 @@
 2026-11-18 补上销售合同（`/SaleSoCtrl/*`、转合同 `/SellOrder/SaleSoTurn*`）与审核（尺寸确认、工艺确认、账款检查、
 `/BillOperate/SHItem` + `BillPass`）：形状照那天在真 ERP 上建测试合同、挂测试单、审核再反审时看到的——合同审核要每行
 填了核定提成点与返利；订单审核「按流程审批」一级一级走（`order_flow`），`max_level` 是这个账号最多能审到哪一级。
+
+2026-12-02 补上生产任务单那一半（`bll/erp_api/tasks.py`，车间草稿本的 ERP 来源），同日照真 ERP 探到的样子改过：
+任务单行 `Id`（内码）、`Wip` / `SumWips`、`ZNum`、`WGNum` / `WWGNum`（完工 / 未完工片数）、`CardNum`，`IsFinished` 恒是 F
+（真 ERP 上它不是「走完了流程」，读的那边不许用它）；任务单明细 `/SellOrder/TaskLine?djno=订单号`（行上 `DJNo` 是任务单号、
+`SoLineId` 订单明细第几行、`WorkCnt` 这一行的加工要求）；流程卡 `/StepCard/List?sodjno=`（一片一张，几层玻璃的产品每片
+另有子卡 P01；`Wiping` 逐道状态；照真 ERP 卡号倒着排、第一张出两行）与 `/StepCard/Line?djno=卡号`（这张卡在哪一行）。
+开关：`add_order`（直接摆一张订单进来；行上 `LCKNo` 给这一行的卡号，不给照片数顺着编）、`finish_task`、`drop_tasks`（反审）、
+`reissue`（号被发给另一张订单）、`fail_tasks_once`，外加几个属性（`hide_task_state`、`no_cards`、`task_ref_on_lines`、翻页那三个）。
 """
 
 from __future__ import annotations
@@ -268,6 +276,14 @@ CONTRACT_MODEL_JS = """Ext.define('XZ.model.SaleSoCtrl', {
 
 SALESPEOPLE = [{"OpName": "邱某", "OpID": "2021003"}, {"OpName": "翟某", "OpID": "2021007"}]
 
+#: `tools/erp_task_probe.py` 会去读的前端脚本（照 ExtJS 的写法造的两小份，不是 LKD 的源码）
+FRONT_SCRIPTS = {
+    "/App/app.js": "Ext.application({ name: 'XZ', controllers: ['SellOrder', 'XZ.controller.ProduceTask'] });",
+    "/app/store/ProduceTask.js": ("Ext.define('XZ.store.ProduceTask', {\n"
+                                  "    proxy: { type: 'ajax', url: '/ProduceTask/List' },\n"
+                                  "    lineUrl: '/SellOrder/TaskLine'\n})"),
+}
+
 
 def contract_line(lid: int, djno: str, item_id: int, name: str, price: float, mj: float = 10.0) -> dict:
     return {"LID": lid, "DJNo": djno, "ItemID": item_id, "ItemNo": "", "ItemName": name, "Price": price, "MJ": mj,
@@ -334,6 +350,90 @@ class FakeErp:
         self.items_added: list = []
         self.next_item = 3433
         self.fail_item_lines_once = False
+        # 生产任务单（2026-12-02）：走完流程的任务单号、各道工序的进度 {任务单号: {工序: (前几片做完了, 总数)}}
+        self.finished_tasks: set = set()
+        self.task_progress: dict = {}
+        self.hide_task_state = False              # 任务单行里不带完工 / 未完工片数（读不出；照流程卡判）
+        self.no_cards = False                     # 还没开流程卡（`/StepCard/List` 交回空）
+        self.card_tails: dict = {}                # {(单号, 明细 ID): [这一行的卡号三位序…]}
+        self.fail_cards_once = False              # 下一次读流程卡回 500
+        self.task_ref_on_lines = True             # 明细行上带不带任务单号 / 任务单内码（不带时 DJNo 是订单号）
+        self.fail_task_lines_once = False         # 下一次读任务单明细回 500
+        self._fail_tasks = False                  # 下一次读任务单回 500（`fail_tasks_once`）
+        self.task_paging = True                   # 任务单清单认不认 start / limit（不认 = 每次交回全部）
+        self.task_page_cap = 0                    # 服务器自己一页最多给几条（0 = 照要的给）
+        self.task_list_total = True               # 清单回不回 total
+        self.next_djid = 20000
+
+    # ---- 生产任务单（2026-12-02）的开关 ----
+    def add_order(self, djno: str, lines: list, *, djid: int | None = None, ctno: str = "00031", ctname: str = "样品",
+                  project: str = "", placed: str = "T", day: str = "2026-12-01", **head) -> dict:
+        """直接摆一张订单进来（不走录单那一串）。`lines` 每行：Item（楼层编号）、ItemID、ItemName、Length（宽）、
+        Width（高）、Num，可带 FMemo（这一行的加工要求）、LCKNo（流程卡，不给就按片数顺着编）、ZMJ（不给照宽高数量算）、
+        Wip（这一行每一片的工艺流程）、FLine（订序，不给就 1、2、3…）、Price。`head` 是表头别的格（JHDate、PackType、
+        QltyMem、QltyLevel…）。回表头那一行。"""
+        self.next_djid += 1
+        done = "T" if placed == "T" else "F"
+        row = {"DJID": int(djid or self.next_djid), "DJNo": djno, "DJDate": day, "CTNo": ctno, "CTName": ctname,
+               "ProjectCode": "", "ProjectName": project, "Placed": placed, "SizeQR": done, "GyQR": done,
+               "JHDate": "", "PackType": "", "QltyMem": "", "TransNo": ""}
+        row.update(head)
+        self.orders[djno] = row
+        rows = self.lines[djno] = []
+        from bll.shop.model import parse_cards
+
+        card = 0
+        for index, spec in enumerate(lines, 1):
+            self.next_line_id += 1
+            num = spec.get("Num", 1)
+            line = {"ID": self.next_line_id, "DJNo": djno, "FLine": str(spec.get("FLine", index)),
+                    "ItemID": spec.get("ItemID", 186), "ItemName": spec.get("ItemName", "6mm白玻"),
+                    "Item": spec.get("Item", ""), "Length": float(spec.get("Length", 0)),
+                    "Width": float(spec.get("Width", 0)), "Num": num, "Price": float(spec.get("Price", 0.0)),
+                    "PFPrice": 0.0, "TransNo": "", "TransID": "", "FMemo": spec.get("FMemo", "")}
+            self._recalc(line)
+            if "ZMJ" in spec:
+                line["ZMJ"] = spec["ZMJ"]
+            pieces = int(num or 0)
+            first, last = card + 1, card + pieces
+            card = last
+            given = spec.get("LCKNo")
+            self.card_tails[(djno, line["ID"])] = (parse_cards(given) if given is not None
+                                                   else [f"{n:03d}" for n in range(first, last + 1)])
+            line["WorkCnt"] = spec.get("WorkCnt", "")
+            if spec.get("Wip"):
+                for tag in self._glass_tags(line["ItemID"]):
+                    self.wips[(djno, line["ID"], tag)] = spec["Wip"]
+            rows.append(line)
+        self._sum(djno)
+        return row
+
+    def finish_task(self, task_no: str) -> None:
+        """这张任务单在 ERP 里走完了流程。"""
+        self.finished_tasks.add(task_no)
+
+    def drop_tasks(self, djno: str) -> None:
+        """反审到制单：订单还在，任务单没了（照真 ERP：尺寸确认、工艺确认也退回）。"""
+        head = self.orders[djno]
+        head.update(Placed="F", SizeQR="F", GyQR="F")
+
+    def reissue(self, djno: str) -> int:
+        """原来那张被删了，ERP 把这个号发给了另一张新单：号一样、内码变了、内容是别人的。回新内码。"""
+        old = self.orders.pop(djno, None) or {}
+        self.lines.pop(djno, None)
+        for key in [k for k in self.wips if k[0] == djno]:
+            del self.wips[key]
+        self.card_tails = {k: v for k, v in self.card_tails.items() if k[0] != djno}
+        self.finished_tasks = {t for t in self.finished_tasks if not t.startswith(djno + ".")}
+        self.task_progress = {t: v for t, v in self.task_progress.items() if not t.startswith(djno + ".")}
+        new_id = int(old.get("DJID") or 0) + 1
+        self.add_order(djno, [{"Item": "别人的-1", "ItemID": 186, "ItemName": "6mm白玻", "Length": 500, "Width": 600,
+                               "Num": 1}], djid=new_id, ctname="另一家客户")
+        return new_id
+
+    def fail_tasks_once(self) -> None:
+        """下一次读任务单清单出错（回 500）。"""
+        self._fail_tasks = True
 
     def add_contract(self, djno: str, ctno: str, ctname: str, lines: list, *, placed: str = "T", project=("", ""),
                      salesman: str = "邱某", day: str = "2026-11-01") -> None:
@@ -407,6 +507,8 @@ class FakeErp:
             return httpx.Response(200, text=CONTRACT_MODEL_JS, headers={"content-type": "application/javascript"})
         if path == "/app/model/Customer.js":
             return httpx.Response(200, text=CUSTOMER_MODEL_JS, headers={"content-type": "application/javascript"})
+        if path in FRONT_SCRIPTS:                # 探查工具读的两份前端脚本（造的，不是 LKD 的源码）
+            return httpx.Response(200, text=FRONT_SCRIPTS[path], headers={"content-type": "application/javascript"})
         handled = self._customers(request, path, params)
         if handled is not None:
             return handled
@@ -470,12 +572,38 @@ class FakeErp:
             if params.get("DJNo"):
                 head = self.orders.get(params["DJNo"])
                 return self._json({"success": True, "records": [head] if head else []})
-            return self._json({"success": True, "records": [{"DJNo": "JX261118001", "DJID": 1, "FHType": "自提",
-                                                             "ProjectName": "旧项目", "Needinv": 1}]})
+            # 不带单号：第一条照旧是那张样例单（录单时拿它的键补表头），后面是这个假 ERP 里的订单，新的在前
+            rows = [{"DJNo": "JX261118001", "DJID": 1, "FHType": "自提", "ProjectName": "旧项目", "Needinv": 1}]
+            rows += sorted(self.orders.values(), key=lambda h: str(h.get("DJDate") or ""), reverse=True)
+            return self._json({"success": True, "records": self._paged(rows, params), "total": len(rows)})
         if path == "/SellOrder/Line":
             return self._json(self.lines.get(params.get("djno", ""), []))
         if path == "/ProduceTask/List":
-            return self._json({"success": True, "records": self.tasks_of(params.get("sodjno", ""))})
+            if self._fail_tasks:
+                self._fail_tasks = False
+                return httpx.Response(500, text="error")
+            djno = params.get("sodjno", "")
+            rows = self.tasks_of(djno) if djno else [t for no in self.orders for t in self.tasks_of(no)]
+            page = self._paged(rows, params, cap=self.task_page_cap) if self.task_paging else rows
+            body = {"success": True, "records": page}
+            if self.task_list_total:
+                body["total"] = len(rows)
+            return self._json(body)
+        if path == "/SellOrder/TaskLine":
+            if self.fail_task_lines_once:
+                self.fail_task_lines_once = False
+                return httpx.Response(500, text="error")
+            return self._json(self.task_lines_of(params.get("djno", "")))
+        if path == "/StepCard/List":
+            if self.fail_cards_once:
+                self.fail_cards_once = False
+                return httpx.Response(500, text="error")
+            return self._json({"success": True, "records": self.card_list_of(params.get("sodjno", ""))})
+        if path == "/StepCard/Line":
+            card = next((c for no in self.orders for c in self.cards_of(no) if c["DJNo"] == params.get("djno")), None)
+            rows = [{"Id": card["Id"], "DJNo": card["DJNo"], "PtDJNo": card["PtDJNo"], "SoLineId": card["SoLineId"],
+                     "Item": card["Item"], "Length": card["Length"], "Width": card["Width"], "Num": 1}] if card else []
+            return self._json({"success": True, "records": rows})
         if path == "/SellOrder/RapidInput":
             form = self._form(request)
             rows = self.lines.setdefault(form["DJNo"], [])
@@ -791,8 +919,19 @@ class FakeErp:
         tags = tuple(r["ItemTag"] for r in sorted(rows, key=lambda r: r["FLine"]) if r.get("LayType") == "玻璃")
         return tags or ("A", "B")
 
-    def tasks_of(self, djno: str) -> list:
-        """照真 ERP：订单生效之后才有生产任务单，按「产品 + 每片的工艺流程」分组，一组一张，号是订单号接 .1、.2。"""
+    @staticmethod
+    def _paged(rows: list, params: dict, cap: int = 0) -> list:
+        """照 start / limit 切一页（limit 不是正数 = 从 start 起全给）；`cap` 是服务器自己一页最多给几条。"""
+        try:
+            start, limit = max(0, int(params.get("start") or 0)), int(params.get("limit") or 0)
+        except ValueError:
+            return list(rows)
+        if cap:
+            limit = min(limit, cap) if limit > 0 else cap
+        return list(rows[start:start + limit]) if limit > 0 else list(rows[start:])
+
+    def _task_groups(self, djno: str) -> list:
+        """[(第几张, (产品, 每片的工艺流程), [订单明细行…])]：订单生效之后才有。"""
         head = self.orders.get(djno) or {}
         if head.get("Placed") != "T":
             return []
@@ -800,9 +939,91 @@ class FakeErp:
         for row in sorted(self.lines.get(djno, []), key=lambda r: int(r["FLine"])):
             route = tuple(self.wips.get((djno, row["ID"], t), self.base_wip) for t in self._glass_tags(row.get("ItemID")))
             groups.setdefault((row.get("ItemID"), route), []).append(row)
-        return [{"DJNo": f"{djno}.{n}", "SoDJNo": djno, "ItemName": rows[0].get("ItemName", ""), "ItemId": key[0],
-                 "Wip": key[1][0] if key[1] else "", "ZNum": sum(r["Num"] for r in rows), "Placed": "F"}
-                for n, (key, rows) in enumerate(groups.items(), 1)]
+        return [(n, key, rows) for n, (key, rows) in enumerate(groups.items(), 1)]
+
+    def _task_uid(self, djno: str, n: int) -> int:
+        return int((self.orders.get(djno) or {}).get("DJID") or 0) * 100 + n
+
+    def cards_of(self, djno: str) -> list:
+        """这张订单的流程卡（生效之后才有）：一片一张，卡号照 `card_tails`；几层玻璃的产品每片另有一张子卡 P01（同一行）。
+        每道工序的状态照 `finished_tasks` / `task_progress`（前几片做完了）。照卡号顺着排。"""
+        if self.no_cards:
+            return []
+        out = []
+        for n, key, rows in self._task_groups(djno):
+            task_no = f"{djno}.{n}"
+            steps = [s for s in (key[1][0] if key[1] else self.base_wip).split(",") if s]
+            progress = self.task_progress.get(task_no, {})
+            piece = 0
+            for row in rows:
+                for tail in self.card_tails.get((djno, row["ID"]), []):
+                    states = [(step, "T" if task_no in self.finished_tasks or piece < progress.get(step, (0, 0))[0]
+                               else "F") for step in steps]
+                    piece += 1
+                    done = [state == "T" for _step, state in states]
+                    flag = "T" if done and all(done) else "B" if any(done) else "F"
+                    subs = [tail] + ([tail + "P01"] if len(set(self._glass_tags(row.get("ItemID")))) > 1 else [])
+                    for number in subs:
+                        out.append({"Id": len(out) + 1, "DJNo": f"{djno}.{number}", "PtDJNo": task_no, "SoDJNo": djno,
+                                    "SoLineId": str(row["FLine"]), "Item": row.get("Item", ""),
+                                    "Length": row["Length"], "Width": row["Width"], "IsFinish": flag,
+                                    "Wiping": ",".join(f"{step}|{state}|||" for step, state in states), "steps": states})
+        return sorted(out, key=lambda c: c["DJNo"])
+
+    def card_list_of(self, djno: str) -> list:
+        """`/StepCard/List` 的样子：卡号倒着排、`SoLineId` 不带（真 ERP 的清单上是空的）、第一张卡多出一行（只差备注）。"""
+        rows = []
+        for card in reversed(self.cards_of(djno)):
+            rows.append({"DJNo": card["DJNo"], "PtDJNo": card["PtDJNo"], "SoDJNo": card["SoDJNo"], "SoLineId": None,
+                         "IsFinish": card["IsFinish"], "Wiping": card["Wiping"], "ZNum": 1, "ItemName": "",
+                         "CTName": (self.orders.get(djno) or {}).get("CTName", "")})
+        if rows:
+            twin = dict(rows[-1])
+            twin["Wiping"] = twin["Wiping"].replace("|||", "|||12.01-兰迪雷霆", 1)
+            rows.append(twin)
+        return rows
+
+    def tasks_of(self, djno: str) -> list:
+        """照真 ERP：订单生效之后才有生产任务单，按「产品 + 每片的工艺流程」分组，一组一张，号是订单号接 .1、.2。
+        行上的键照 2026-12-02 在真 ERP 上看到的：`Id` 内码、`Wip` / `SumWips`、`ZNum`、`WGNum` / `WWGNum`、`CardNum`；
+        没有所属订单内码；`IsFinished` 恒是 F。客户、交期这些任务单行上不带，读的那边回订单表头取。"""
+        head = self.orders.get(djno) or {}
+        cards = self.cards_of(djno) if not self.no_cards else []
+        out = []
+        for n, key, rows in self._task_groups(djno):
+            no = f"{djno}.{n}"
+            pieces = sum(r["Num"] for r in rows)
+            done = sum(1 for c in cards if c["PtDJNo"] == no and "P" not in c["DJNo"].rpartition(".")[2]
+                       and c["IsFinish"] == "T")
+            if no in self.finished_tasks:
+                done = pieces
+            task = {"Id": self._task_uid(djno, n), "DJNo": no, "SoDJNo": djno, "DJDate": head.get("DJDate", ""),
+                    "ItemName": rows[0].get("ItemName", ""), "ItemId": key[0],
+                    "Wip": key[1][0] if key[1] else "", "SumWips": "|".join(key[1]), "ZNum": pieces,
+                    "CardNum": pieces, "Placed": "T", "IsFinished": "F"}
+            if not self.hide_task_state:
+                task["WGNum"], task["WWGNum"] = done, pieces - done
+            out.append(task)
+        return out
+
+    def task_lines_of(self, djno: str) -> list:
+        """这张订单全部任务单的明细行（照订单明细存着的先后）：行上 `DJNo` 任务单号、`ID` 行内码、`SoLineId` 订单明细第几行、
+        `FLine` 这张任务单里第几行、`Item`、宽（Length）高（Width）数量、面积合计、`WorkCnt` 这一行的加工要求、`FMemo`（空）
+        ——外加单价金额两格（读的那边要丢掉）。`task_ref_on_lines` 关着时 `DJNo` 是订单号。"""
+        owner = {row["ID"]: n for n, _key, rows in self._task_groups(djno) for row in rows}
+        out = []
+        seen: dict = {}
+        for row in self.lines.get(djno, []):
+            n = owner.get(row["ID"])
+            if n is None:
+                continue
+            seen[n] = seen.get(n, 0) + 1
+            out.append({"ID": 800000 + row["ID"], "DJNo": f"{djno}.{n}" if self.task_ref_on_lines else djno,
+                        "SoLineId": str(row["FLine"]), "FLine": seen[n], "Item": row.get("Item", ""),
+                        "ItemName": row.get("ItemName", ""), "Length": row["Length"], "Width": row["Width"],
+                        "Num": row["Num"], "ZMJ": row.get("ZMJ"), "WorkCnt": row.get("WorkCnt", ""), "FMemo": "",
+                        "Wip": "", "Price": row.get("Price"), "ZTaxAmt": row.get("ZTaxAmt")})
+        return out
 
     def _level_rank(self, placed: str) -> int:
         return 0 if placed in ("", "F") else (len(self.order_flow) if placed == "T" else self.order_flow.index(placed) + 1)

@@ -1234,6 +1234,24 @@ def main() -> int:
                 p._fill_files()                                                                     # noqa: SLF001
 
         cases.append(("外协管理 外协可见（挑人）", _share_case))
+
+    # 车间页的两扇小窗（2026-12-02 车间草稿本，QDialog）：「车间名单」与「指定图纸」。页面上真弹的就是这两个类（数据由页面在后台读好
+    # 交进来）；这里喂示例数据、不连库，关掉 = 什么都不存
+    def _shop_crew():
+        from ui.widgets.shop_crew_dialog import ShopCrewDialog
+
+        return ShopCrewDialog([{"username": "w1", "name": "王师傅", "role": "worker", "steps": ["钢化"], "active": True}],
+                              ["切割", "磨边", "钢化"], admin=False, parent=window).exec()
+
+    def _shop_pin():
+        from ui.widgets.shop_pin_dialog import ShopPinDialog
+
+        return ShopPinDialog(task_no="JX260801004.1", rows=[{"key": "r1", "seq": 1, "glass_no": "BL-01", "w": 1000,
+                                                             "h": 2000}],
+                             pages=[{"key": "dp1", "file": "加工图.dwg", "page": 1, "title": "BLJG-201", "unused": True}],
+                             pins={}, parent=window).exec()
+
+    cases += [("车间页 车间名单", _shop_crew), ("车间页 指定图纸", _shop_pin)]
     access = pages.get("access")
     if access is not None and hasattr(access, "_delete_confirm"):
         # 「岗位」那一段删岗位之前那一问（2026-11-02，ConfirmDialog）：页面上真弹的就是它建的那一扇（同一份字、同一种键），

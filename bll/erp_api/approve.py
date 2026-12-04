@@ -268,17 +268,13 @@ def tasks_of(session, djno: str) -> list[dict]:
     """这张订单在 ERP 里的生产任务单（2026-11-18 拿锦绣前程最近 85 张任务单对过）：订单审到生效那一刻 ERP 自己生成，
     **按「产品 + 工艺流程」分组、一组一张**，号是订单号接「.1」「.2」（同一个产品、有几行多了打孔，也分成两张）；
     人还能在 ERP「任务单管理」里再拆。明言大脑这一单的订单号是订单号本身（不带 .n，`order_ops.normalize_order_no`
-    认任务单号时去掉 .n 对到这一单）。读不出回 []（只是说不出来，不算没审成）。"""
+    认任务单号时去掉 .n 对到这一单）。读不出回 []（只是说不出来，不算没审成）。
+    读法在 `tasks.list_tasks`（2026-12-02 起，翻页取全、照分单序排好）；吞错只在这一层——车间那边读任务单要的是照抛。"""
+    from bll.erp_api import tasks as erp_tasks
+
     try:
-        rows = catalog.records(session.get_json("/ProduceTask/List", {"sodjno": djno, "page": 1, "start": 0, "limit": 50}))
+        rows = erp_tasks.list_tasks(session, djno)
     except ErpError:
         return []
-    out = [{"djno": _s(r.get("DJNo")), "item": _s(r.get("ItemName")), "pieces": r.get("ZNum"), "wip": _s(r.get("Wip"))}
-           for r in rows if _s(r.get("SoDJNo")) == djno and _s(r.get("DJNo"))]
-
-    def seq(task):
-        tail = task["djno"].rpartition(".")[2]
-        return int(tail) if tail.isdigit() else 0
-
-    return sorted(out, key=seq)
+    return [{"djno": t["task_no"], "item": t["product"], "pieces": t["pieces_raw"], "wip": t["wip"]} for t in rows]
 

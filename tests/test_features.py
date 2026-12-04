@@ -109,7 +109,8 @@ def test_a_role_limited_to_the_orders_page():
     assert features.allowed("deliver", who) and features.allowed("excel", who) and features.allowed("form", who)
     assert features.allowed("no.such.key", who), "目录外的东西不归岗位管"
     hidden = tuple(p.key for p in features.PAGES if not features.allowed(p.key, who))
-    assert hidden == ("home", "todos", "audit", "chat", "format", "check", "pricing", "kb", "customers", "meetings", "erp")
+    assert hidden == ("home", "todos", "audit", "chat", "format", "check", "pricing", "kb", "customers", "meetings", "shop",
+                      "erp")
     assert features.first_page(who) == "orders"
 
 

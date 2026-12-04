@@ -372,6 +372,12 @@ def load_knowledge_config() -> dict:
     return _load_yaml("knowledge")
 
 
+def load_shop_config() -> dict:
+    """车间草稿本的同步间隔、页图清晰度、勾与手写的上限、图层颜色（shop.yaml，2026-12-02）。只读；
+    代码层缺省与夹值在 `bll/shop/config.py`，读到什么逐项覆盖什么。"""
+    return _load_yaml("shop")
+
+
 def load_knowledge_guide_config() -> dict:
     """知识库引导的资料类目清单（knowledge_guide.yaml，2026-11-22）。只读；数据盘上没有这一份时读到的就是随程序发的模板。
     「模板垫底、数据盘那一份按 key 盖上去」的读法在 `bll/knowledge/guide.catalog`。"""

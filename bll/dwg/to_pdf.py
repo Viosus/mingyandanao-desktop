@@ -93,6 +93,10 @@ class RenderResult:
     ok: bool = False
     #: 人按了「停止」：没出文件（2026-10-04）
     stopped: bool = False
+    #: `render_pdf(only=…)` 才填（2026-12-02 车间草稿本）：画了的那几页在这份图纸**全部页**里的页号（从 1 数），
+    #: 照先后与 `titles` 一一对应；`page_total` 是照这种分页这份图纸一共几页（这时 `pages` 只是画了的那几页）
+    page_nos: list[int] = field(default_factory=list)
+    page_total: int = 0
 
 
 #: 停下来时的那句话（PDF 与图片两条出口同一句）
@@ -387,7 +391,7 @@ def _pages_of(doc, src: Path, mode: str, index=None) -> tuple[str, list[tuple[st
 # ---------------------------------------------------------------- 出 PDF
 
 def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto",
-               should_stop=None, progress=None) -> RenderResult:
+               should_stop=None, progress=None, only=None) -> RenderResult:
     """图纸 → PDF。一页一张小图（怎么分页见模块文件头）。
 
     `should_stop`（2026-10-04）：人按了「停止」就停——转 DWG 时杀掉转换器、录制途中每画几百个图元
@@ -395,6 +399,11 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto",
     半份图纸和完整的图纸从外观上分不出来。原先这两个参数在出口那一层就被吞了，按停止没用，
     59 张小图的加工图要两分多钟、122MB 的编号图第一页出来之前就要 7 分钟。
     `progress(str)`：每排一页报一句「正在排版：第 i / n 页」。
+    `only`（2026-12-02 车间草稿本：一张任务单只用得到 59 张小图里的两三张）：只画这几页——页号从 1 数，
+    照 `_pages_of` 定的页序（按小图分页时就是清单「每张小图」的序号）。不给 = 全部页，行为逐字不变。
+    给了：出来的 PDF 只有这几页（照页号从小到大），`pages` / `titles` 只含画了的，`page_nos` 是它们原来的页号、
+    `page_total` 是全部页数；页数上限只算画的这几页；**点了没有的页号就不出并说清**（悄悄少一页，
+    调用方照页号对上去的就是另一张图）；平铺的页是现算的，不认 `only`。
     """
     out = RenderResult(mode=mode)
     p = Path(str(src))
@@ -403,7 +412,7 @@ def render_pdf(src: str | Path, out_path: str | Path, *, mode: str = "auto",
         return out
     target = Path(str(out_path))
     try:
-        return _render_pdf(p, target, mode, out, should_stop, progress)
+        return _render_pdf(p, target, mode, out, should_stop, progress, only)
     except _Stopped:
         # 画布只在最后 save 那一下才落盘，停在这之前就一个字节都没写（不去删目标路径：
         # 那里要是原本就有一份别的文件，不该替人删掉）
@@ -430,12 +439,32 @@ _WHOLE_FLAG = "这份图纸里既没有图纸空间布局、也没切出图框�
 _NO_REPORTLAB = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
 
 
-def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_pages: int):
+def _only_pages(pages: list, only, out: RenderResult):
+    """`render_pdf(only=…)` 点名的那几页（页号从 1 数、照 `_pages_of` 的页序），照页号从小到大。
+    点了没有的页号、一页都没点：回 None，原因写进 `out.note`。"""
+    total = len(pages)
+    try:
+        wanted = sorted({int(n) for n in only})
+    except (TypeError, ValueError):
+        wanted = []
+    bad = [n for n in wanted if not 1 <= n <= total]
+    if bad:
+        out.note = f"这份图纸一共 {total} 页，没有第 {'、'.join(str(n) for n in bad)} 页，这一次没出 PDF。"
+        return None
+    if not wanted:
+        out.note = "没有点名要出哪几页，这一次没出 PDF。"
+        return None
+    out.page_nos, out.page_total = wanted, total
+    return [pages[n - 1] for n in wanted]
+
+
+def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_pages: int, only=None):
     """读图、配中文字体、去白色遮罩、定分页。返回 (doc, 用的分页, 页清单)。
 
     平铺（`tile`）不在这里定页（页数由 `_draw_tiles` 按比例算），页清单回 None。
     读不出 / 这一次不出时 doc 回 None，原因写进 `out.note`。转换途中按了停止抛 `_Stopped`。
     单份（`render_pdf`）与几份并成一份（`render_pdfs`）共用这一段，两条路说的是同一些话。
+    `only`：只留点名的那几页（`render_pdf(only=…)`，见 `_only_pages`）；页数上限算的是留下的这几页。
     """
     _say(progress, "正在读图……")
     doc, why = _open(p, should_stop)
@@ -457,6 +486,9 @@ def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_p
                          "留着会被一起印成黑块、把符号里的编号盖没")
     if mode == "tile":
         out.mode = "tile"
+        if only is not None:
+            out.note = "按 A4 平铺出的图不能只出其中几页，这一次没出 PDF。"
+            return None, "tile", None
         return doc, "tile", None
 
     used, pages = _pages_of(doc, p, mode if mode in PAGE_MODES else "auto")
@@ -465,6 +497,10 @@ def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_p
         out.note = ("这份图纸里没有" + ("图纸空间布局" if used == "layout" else "图框或视口")
                     + "，这一次没出 PDF。")
         return None, used, None
+    if only is not None:
+        pages = _only_pages(pages, only, out)
+        if pages is None:
+            return None, used, None
     if len(pages) > max_pages:
         out.note = (f"这份图纸要出 {len(pages)} 页，超过上限 {max_pages} 页，没有出。"
                     "**不截断**：出一半的图纸和完整的图纸从外观上分不出来，比不出更危险。"
@@ -515,9 +551,9 @@ def _draw_sheets(c, doc, pages, out: RenderResult, *, should_stop=None, progress
 
 
 def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop,
-                progress) -> RenderResult:
+                progress, only=None) -> RenderResult:
     max_pages = _limit("max_pages", 200)
-    doc, used, pages = _prepare(p, mode, out, should_stop, progress, max_pages)
+    doc, used, pages = _prepare(p, mode, out, should_stop, progress, max_pages, only)
     if doc is None:
         return out
     try:
@@ -562,7 +598,8 @@ def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop
         out.flags.append(_WHOLE_FLAG)
     if not drawn_total:
         out.ok = False
-        out.note = _NOTHING_DRAWN
+        # 只出几页时「整份一个图元都没有」是句假话：空的只是点名的这几页
+        out.note = _NOTHING_DRAWN if only is None else "点名的这几页上什么都没画出来。"
     return out
 
 

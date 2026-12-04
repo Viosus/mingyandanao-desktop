@@ -722,6 +722,99 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── 车间草稿本（2026-12-02，用户：「需要有一个给车间用的草稿本功能：将云文件夹中的图纸和 erp 中的 JX 号一一对应……
+# 工人可以在明言大脑中看到最新的生产任务单和其对应的图纸……勾单和手动标注，这些标注都要分图层」；
+# 代码地图 docs/claude/平台/32-车间.md，唯一写入口 `bll/shop/store.py` 与 `bll/shop/marks.py`） ──
+# - `shop_sheets`：一张生产任务单一行。**身份 = (task_no, order_uid)**：`order_uid` 是 ERP 订单的内码
+#   （ERP 会把删掉的单号再发给别的新单，内码不会；已导入的任务单 PDF 那一路写 `local:<orders.id>`）。
+#   `state`：draft 待下发 / released 已下发 / withdrawn 撤回 / done 走完流程 / gone ERP 里没了（`prev_state` 记没了之前是哪一种）。
+#   `sort_no` 是先后（REAL：挪一张取两边的中间值，只改一行）。`only_json` 只给哪几个账号（空 = 按工序自动分）。
+#   `mark_seq` 是这张单自己的标注序号：写标注先 `UPDATE … SET mark_seq = mark_seq + n` 拿行锁，提交顺序 = 序号顺序，
+#   客户端拿它当增量游标（自增 id 在两个进程并发写时会乱序可见）。`progress_json` 缓存各工序勾了几行（列表不读标注表）。
+#   `extra_json` 是以后加字段的唯一出口（共库上 erpf_app 没有 ALTER）。
+# - `shop_revs`：每出一版一行，**只增不改**。`manifest_json` 是这一版的清单（页图、每行的格子、对上的图纸页）；
+#   `content_hash` 只算归一的源数据（不含页图字节与版式版本——不然两台不同版本的电脑会轮流出新版本），`layout_ver` 另存。
+# - `shop_crew`：车间名单，一个账号一行。`role`：worker / planner（**只有管理员改得了谁是排单的人**）；
+#   `steps_json` 是他做哪几道工序。工人第一次打开车间时自己登记一行（没有工序），排单的人再给他定。
+# - `shop_marks`：勾与手写的操作日志，**只增不改**。`kind`：tick / untick / stroke / erase；`step` 是图层（工序名）；
+#   `target`：勾 = 行键、笔迹 = 页键（都不挂在版本号上）；`ref`：擦的是哪一笔的 client_id；`client_id` 由客户端生成、
+#   同一张单里唯一（重发不重存，给以后断网可用留的位置）；`client_at` 是客户端记的时间。
+# 四张都是可选表（`_OPTIONAL_TABLES`）：管理员建之前客户端照常连库，只是没有车间这一页的数据。
+# MySQL 侧 `order_uid` / `username` / `client_id` 用 `utf8mb4_bin`：缺省排序规则不分大小写，只差大小写的两个值会被唯一索引当成同一个。
+_SHOP_SHEETS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_no TEXT NOT NULL DEFAULT '',
+    order_no TEXT NOT NULL DEFAULT '',
+    order_uid TEXT NOT NULL DEFAULT '',
+    erp_uid TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    customer TEXT NOT NULL DEFAULT '',
+    project TEXT NOT NULL DEFAULT '',
+    product TEXT NOT NULL DEFAULT '',
+    flow_json TEXT NOT NULL DEFAULT '[]',
+    cur_rev INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'draft',
+    prev_state TEXT NOT NULL DEFAULT '',
+    sort_no REAL NOT NULL DEFAULT 0,
+    only_json TEXT NOT NULL DEFAULT '[]',
+    mark_seq INTEGER NOT NULL DEFAULT 0,
+    progress_json TEXT NOT NULL DEFAULT '{{}}',
+    extra_json TEXT NOT NULL DEFAULT '{{}}',
+    released_by TEXT NOT NULL DEFAULT '',
+    released_at TEXT NOT NULL DEFAULT '',
+    synced_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+_SHOP_REVS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sheet_id INTEGER NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    content_hash TEXT NOT NULL DEFAULT '',
+    layout_ver INTEGER NOT NULL DEFAULT 0,
+    manifest_json TEXT NOT NULL DEFAULT '{{}}',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+_SHOP_CREW_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'worker',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1,
+    seen_at TEXT NOT NULL DEFAULT '',
+    extra_json TEXT NOT NULL DEFAULT '{{}}',
+    updated_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+_SHOP_MARKS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sheet_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0,
+    rev INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    step TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',
+    data_json TEXT NOT NULL DEFAULT '{{}}',
+    author TEXT NOT NULL DEFAULT '',
+    author_name TEXT NOT NULL DEFAULT '',
+    device TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    client_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
 #: 规则中心那五张，**必需**（`_TABLES`）：读规则的地方 2026-10-09 起都走它们。开发那几笔先挂在可选表下，
 #: 切换这一笔挪进必需——所有电脑同一天升级、管理员先建表并跑 `--migrate-rules`（用户 2026-10-09 拍板）。
 _RULE_TABLES: dict[str, str] = {
@@ -750,6 +843,10 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "quote_versions": _QUOTE_VERSIONS_TABLE_SQL,         # 同上：报价单每一版的计算明细
     "knowledge_folders": _KNOWLEDGE_FOLDERS_TABLE_SQL,   # 2026-11-08 知识库的文件夹（公司知识 / 行业通识两棵树）
     "knowledge_labels": _KNOWLEDGE_LABELS_TABLE_SQL,     # 同上：每一页在哪个文件夹、带哪些标签、原件指纹
+    "shop_sheets": _SHOP_SHEETS_TABLE_SQL,               # 2026-12-02 车间草稿本：一张生产任务单一行
+    "shop_revs": _SHOP_REVS_TABLE_SQL,                   # 同上：任务单每一版的清单（只增不改）
+    "shop_crew": _SHOP_CREW_TABLE_SQL,                   # 同上：车间名单（账号、工序、谁是排单的人）
+    "shop_marks": _SHOP_MARKS_TABLE_SQL,                 # 同上：勾与手写的操作日志（只增不改）
 }
 
 _TABLES: dict[str, str] = {
@@ -869,6 +966,16 @@ _INDEXES = (
     # 一页只有一行分类（按 page_ref）。两条都是普通的唯一索引——不用部分索引（dbapi 翻译时会去掉 UNIQUE）
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_kfolders_sibling ON knowledge_folders(section, parent_id, name_key)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_klabels_ref ON knowledge_labels(page_ref)",
+    # 车间草稿本（2026-12-02）：任务单身份（号 + ERP 订单内码）唯一；列表按状态与先后取；按订单号找它的几张任务单；
+    # 一张单一版只有一行；一个账号在名单里只有一行；标注的序号与客户端编号在一张单里唯一（重发不重存）。
+    # 都是普通的唯一索引——不用部分索引（dbapi 翻译时会去掉 UNIQUE）
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopsheets_ident ON shop_sheets(task_no, order_uid)",
+    "CREATE INDEX IF NOT EXISTS idx_shopsheets_state ON shop_sheets(state, sort_no)",
+    "CREATE INDEX IF NOT EXISTS idx_shopsheets_order ON shop_sheets(order_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shoprevs_rev ON shop_revs(sheet_id, rev)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopcrew_user ON shop_crew(username)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopmarks_seq ON shop_marks(sheet_id, seq)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shopmarks_cid ON shop_marks(sheet_id, client_id)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -1018,6 +1125,12 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "knowledge_folders.section": "VARCHAR(16)",
     "knowledge_folders.name_key": "VARCHAR(100) COLLATE utf8mb4_bin",
     "knowledge_labels.page_ref": "VARCHAR(191) COLLATE utf8mb4_bin",
+    # 车间草稿本（2026-12-02）。order_uid / username / client_id 逐字节比（utf8mb4_bin）：缺省排序规则不分大小写，
+    # 只差大小写的两个客户端编号会被唯一索引当成重复、吞掉一笔
+    "shop_sheets.task_no": "VARCHAR(100)", "shop_sheets.order_no": "VARCHAR(100)",
+    "shop_sheets.order_uid": "VARCHAR(100) COLLATE utf8mb4_bin", "shop_sheets.state": "VARCHAR(16)",
+    "shop_crew.username": "VARCHAR(64) COLLATE utf8mb4_bin",
+    "shop_marks.client_id": "VARCHAR(64) COLLATE utf8mb4_bin",
 }
 
 #: 只有 MySQL 才有的语句（sqlite 的 DDL 翻不出来那几条）：(索引名, 表名(不带前缀), 语句模板)。

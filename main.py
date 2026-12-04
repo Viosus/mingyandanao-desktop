@@ -527,6 +527,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.rules import contract_learn as _contract_learn
 
     _contract_learn.AUTO = False
+    # 车间草稿本的同步（2026-12-02）：自检 / 截图不起定时器、不连 ERP、不往公司库写任务单
+    from activity import shop_board as _shop_board
+
+    _shop_board.AUTO = False
     # ODA 官网也不去（2026-10-12 设置页「下载安装转换器」）：自检真点那颗键也挡在网络之前
     from bll.dwg import oda_install as _oda_install
 
@@ -677,7 +681,9 @@ def main() -> None:
         app.processEvents()
         _take_shots(window, shots)
         QTimer.singleShot(0, app.quit)
-        app.exec()
+        # 同真正启动那条路一样等后台线程停（2026-12-02）：逐页进门起的后台读（车间页那一趟就是）没跑完就退，
+        # 进程析构还在跑的 QThread → 0xC0000409（全套测试八进程并行时自检子进程撞到过一次）
+        _run_event_loop(app)
         return
 
     if selftest:
@@ -697,7 +703,7 @@ def main() -> None:
               f"| menus ok: {n_menus}", f"| caption ok: {n_caption}", f"| split ok: {n_split}",
               f"| tour ok: {n_tour}")
         QTimer.singleShot(0, app.quit)
-        app.exec()
+        _run_event_loop(app)    # 同上：等后台线程停了才退
         return
 
     window.show()
@@ -734,6 +740,9 @@ def main() -> None:
 
     window._learn_sched = ContractLearnScheduler(window)  # noqa: SLF001
     window._learn_sched.start()  # noqa: SLF001
+    # 车间草稿本（2026-12-02，`activity/shop_board.py`）：排单的人开着程序时，定时用他本人的 ERP 账号把生产任务单同步进公司库。
+    # 同上，只在真正启动这条路上起定时器；不是排单的人、这台电脑没存 ERP 账号时一条线程都不起
+    window.shop_board().start()
     # 待办到点提醒（2026-10-12，`activity/todo_reminder.py`）：同上，只在真正启动这条路上起——先把程序关着时
     # 过了点的弹出来，再对准下一个；自检与截图把 `todo_reminder.AUTO` 关着
     window.start_todo_reminders()

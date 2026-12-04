@@ -69,6 +69,11 @@ _ENDPOINT_RE = re.compile(r"^oss-[a-z0-9-]+\.aliyuncs\.com$")
 #: `erpf/blobs/*`（不能删、不能列举），两家公司都落在 `erpf/blobs/kb/`。键怎么组只在 `blobs.key_prefix_for`。
 KB_SUBDIR = "kb/"
 
+#: 车间草稿本的页图分区（2026-12-02）：排单人的电脑把任务单页与图纸页出成 PNG，放在
+#: `<key_prefix>shop/<sha 前 2 位>/<sha>.png`——内容寻址、只增不改（那把 RAM 密钥本来就删不了）。
+#: 这些对象**不进 `files` 表**（不是业务文件），存取只在 `bll/shop/pages.py`。
+SHOP_SUBDIR = "shop/"
+
 #: 签名临时 URL 的默认有效期（秒）
 _DEFAULT_TTL_S = 900
 _TIMEOUT_S = 60.0

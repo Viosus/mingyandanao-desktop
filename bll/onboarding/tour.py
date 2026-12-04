@@ -35,13 +35,14 @@ PAGE_ALIASES = {"kb": "dict", "about": "settings"}
 PAGE_ZH = {
     "home": "首页", "todos": "待办", "orders": "资源", "audit": "AI审单", "pricing": "报价", "chat": "明言AI",
     "format": "整理", "check": "核对",
-    "dict": "知识库", "customers": "客户", "meetings": "会话记录", "settings": "设置",
+    "dict": "知识库", "customers": "客户", "meetings": "会话记录", "shop": "车间", "settings": "设置",
 }
 #: 页在侧栏哪一组（空串 = 最上面那几项；与 `activity/nav_map.NAV_SECTIONS` 对齐，用例钉着）
 SIDEBAR_GROUP = {
     "home": "", "todos": "", "orders": "", "audit": "", "chat": "",
     "format": "文件与知识", "check": "文件与知识", "pricing": "文件与知识", "dict": "文件与知识",
     "customers": "客户与拜访", "meetings": "客户与拜访",
+    "shop": "生产",
     "settings": "最下面",
 }
 #: 页 key → 它在《使用手册》里是哪一节（标题路径，编号去掉；用例钉着这几节在手册里都有）。网页版请求里
@@ -51,7 +52,7 @@ PAGE_MANUAL_PATH = {
     "home": ("首页",), "todos": ("待办",), "orders": ("资源",), "audit": ("资源", "AI审单"),
     "pricing": ("资源", "报价页"),
     "chat": ("明言AI",), "format": ("整理",), "check": ("核对",), "dict": ("知识库",),
-    "customers": ("客户",), "meetings": ("会话记录",), "settings": ("设置",),
+    "customers": ("客户",), "meetings": ("会话记录",), "shop": ("车间",), "settings": ("设置",),
 }
 #: 气泡上那两颗键的名字（写在这里，界面与自检共用）
 BTN_NEXT, BTN_SKIP, BTN_DONE = "下一步", "跳过", "知道了"

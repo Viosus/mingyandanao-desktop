@@ -33,7 +33,9 @@ KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
                "deliver", "excel", "form", "dict", "kb", "settings", "about",
                "home", "customers", "meetings", "todos",
                # 2026-11-08「AI审单」（各云文件夹缺什么、几份散文件先审）
-               "audit")
+               "audit",
+               # 2026-12-02「车间」（车间草稿本：排单的人下发生产任务单，工人勾单与手写标注）
+               "shop")
 
 #: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
 KNOWN_FORMS = {"contract": "工程玻璃定作加工合同（订单）"}
@@ -46,7 +48,7 @@ PAGE_TITLES = {
     "form": "表单",
     "dict": "知识库", "kb": "知识库", "settings": "设置", "about": "关于",
     "home": "首页", "customers": "客户", "meetings": "会话记录",
-    "todos": "待办", "audit": "AI审单",
+    "todos": "待办", "audit": "AI审单", "shop": "车间",
 }
 
 #: 并进别处的页面：「打开它」实际落到哪一页、带什么参数（2026-09-24 并页，改版 P5）。

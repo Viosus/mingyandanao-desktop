@@ -556,6 +556,9 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/inbox/plant_answers.py",
     # 2026-11-22 知识库引导：放没放成、记没记下那几句印在对话的工具条上（`kb_guide_put` / `kb_guide_mark` 的结果）
     "bll/knowledge/guide.py",
+    # 2026-12-02 车间草稿本：车间页状态行、查看窗最下面那一行、车间名单窗的结果、同步那一句与附带的几句
+    "bll/shop/text.py", "bll/shop/service.py", "bll/shop/pins.py", "bll/shop/sync.py", "bll/shop/marks.py",
+    "bll/shop/access.py", "bll/shop/find.py", "activity/shop_board.py",
     # 2026-12-02 手画图转绘：读草图没读成的那一句、确认窗里画不了的原因与改一格没收的原因、自检没过的那一句、
     # 绘图标准哪一格不对 / 存没存上——都写在确认窗、整理页提示条或设置页那一行上
     "bll/dwg/sketch_read.py", "bll/dwg/redraw_review.py", "bll/formats/redraw.py",

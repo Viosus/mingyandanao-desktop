@@ -70,6 +70,8 @@ _PAGE_CLASSES = (
     ("activity.format_activity", "FormatActivity"),
     # 侧栏「待办」页 2026-10-12
     ("activity.todos_activity", "TodosActivity"),
+    # 侧栏「车间」页 2026-12-02 车间草稿本
+    ("activity.shop_activity", "ShopActivity"),
 )
 
 
@@ -329,8 +331,33 @@ def _kb_sort_dialog(_tmp_path):
     return dlg
 
 
+def _shop_crew_dialog(_tmp_path):
+    from ui.widgets.shop_crew_dialog import ShopCrewDialog
+
+    # 车间名单窗（2026-12-02）：两个人、四道工序，窗底下保存的结果也摆出来一起扫
+    dlg = ShopCrewDialog([{"username": "w1", "name": "王师傅", "role": "worker", "steps": ["钢化"], "active": True},
+                          {"username": "p1", "name": "李排单", "role": "planner", "steps": [], "active": True}],
+                         ["切割", "磨边", "钢化", "中空"], admin=False)
+    dlg.show_results(["王师傅：钢化、中空。"])
+    return dlg
+
+
+def _shop_pin_dialog(_tmp_path):
+    from ui.widgets.shop_pin_dialog import ShopPinDialog
+
+    # 指定图纸窗（2026-12-02）：一张单两行、两页图纸（一页哪张任务单都没用上）
+    return ShopPinDialog(task_no="JX260801004.1",
+                         rows=[{"key": "r1", "seq": 1, "glass_no": "BL-01", "w": 1000, "h": 2000},
+                               {"key": "r2", "seq": 2, "glass_no": "", "w": None, "h": 2000}],
+                         pages=[{"key": "dp1", "file": "加工图.dwg", "page": 1, "title": "BLJG-201", "unused": False},
+                                {"key": "dp2", "file": "加工图.dwg", "page": 2, "title": "", "unused": True}],
+                         pins={"rows": {"JX260801004.1": {"r1": ["dp1"]}}, "sheets": {}, "none": [], "all": False})
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
+    ("ShopCrewDialog", _shop_crew_dialog),
+    ("ShopPinDialog", _shop_pin_dialog),
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),
     ("CustomerSyncDialog", _customer_sync_dialog),

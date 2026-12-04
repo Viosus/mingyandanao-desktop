@@ -210,6 +210,14 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import audit as audit_router
 
     app.include_router(audit_router.router, prefix="/api")
+    # 2026-12-02：车间草稿本——浏览器会话门（/api/shop/*）与本机手机桥（/api/bridge/shop/*）共用 `shop_api` 一份处理函数；
+    # 取增量靠的版本板是全进程一份（`shop_hub`，一家公司一个进程），建应用时清空
+    from web.server import shop_hub
+    from web.server.routers import shop as shop_router, shop_bridge
+
+    shop_hub.reset()
+    app.include_router(shop_router.router, prefix="/api")
+    app.include_router(shop_bridge.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

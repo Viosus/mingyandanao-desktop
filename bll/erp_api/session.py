@@ -98,6 +98,7 @@ STEPS = (
     ("/SellOrder/SOWip", "读工艺流程"),
     ("/SellOrder/SopWipsEdit", "改工艺流程"),
     ("/SellOrder/SopWipPass", "工艺确认"),
+    ("/SellOrder/TaskLine", "读生产任务单的明细"),
     ("/SellOrder/JudgeSoRepeat", "审核前检查"),
     ("/SellOrder/AccountsCheck", "审核前检查"),
     ("/BillOperate/", "审核"),

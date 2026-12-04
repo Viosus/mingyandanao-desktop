@@ -29,11 +29,14 @@ def test_the_sidebar_is_what_the_user_asked_for() -> None:
     2026-10-12 用户加了「待办」（「在侧边栏里面专门有一个地方可以管理待办事项」），摆在首页下面；
     2026-10-21 「报价」成了自己的一项（「报价应该是一个单独的功能」），摆在资源下面；
     2026-10-26 用户「侧边栏中报价功能放到文件和知识」：挪进「文件与知识」那一组，排在核对后面。
-    2026-11-08 用户「AI审单没有一个单独的界面，也没有在侧边栏里显而易见」：「AI审单」紧跟资源。"""
+    2026-11-08 用户「AI审单没有一个单独的界面，也没有在侧边栏里显而易见」：「AI审单」紧跟资源。
+    2026-12-02 车间草稿本：「客户与拜访」后面一组「生产」，一项「车间」。"""
     labels = [label for _t, items in NAV_SECTIONS for _k, label, _i in items]
-    assert labels == ["首页", "待办", "资源", "AI审单", "明言AI", "整理", "核对", "报价", "知识库", "客户", "会话记录"]
+    assert labels == ["首页", "待办", "资源", "AI审单", "明言AI", "整理", "核对", "报价", "知识库", "客户", "会话记录",
+                      "车间"]
     groups = {key: title for title, items in NAV_SECTIONS for key, _l, _i in items}
     assert groups["pricing"] == "文件与知识" and groups["orders"] == "" and groups["audit"] == ""
+    assert groups["shop"] == "生产"
     assert SIDEBAR_KEYS[-1] == "settings" and label_of("settings") == "设置"
     assert label_of("orders") == "资源" and label_of("format") == "整理"
 
