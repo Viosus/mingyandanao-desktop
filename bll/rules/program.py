@@ -557,6 +557,21 @@ def _bare_in_source(name: str, params: dict, requirements: str, source_text: str
     return not how.search(str(source_text or ""))
 
 
+def _slot_written(requirements: str, name: str) -> bool:
+    """「中空：」那一行里同一样（`_INSULATING_ORDER` 的同一格：铝条那一格认「铝条 / 暖边 / 间隔条 / 铝框 / 黑铝」）已经写着
+    带说法的一格（不是只写了名字本身）：等于写了，本厂缺省不再补（2026-12-03 比对组组12：原件抬头「结构胶，银铝条」，
+    那一行写着「银铝条」，程序规则的认法里没有「银」字，又补了一格「折弯铝条」，印成「中空：银铝条，折弯铝条」）。
+    同一样不写两遍是程序的事（同 2026-11-05 `req_assemble.merge_lines`），所以判在这里、不靠各厂规则里的认法词。"""
+    slot = next((pat for pat in _INSULATING_ORDER if re.search(pat, str(name or ""))), None)
+    if slot is None:
+        return False
+    lines = str(requirements or "").splitlines()
+    at = _insulating_at(lines)
+    if at < 0:
+        return False
+    return any(item != name and re.search(slot, item) for item in _split_insulating(lines[at])[1])
+
+
 def _bare_placeholder(requirements: str, name: str) -> bool:
     """「中空：」那一行里有一格只写了工序名本身（「铝条」「结构胶」）：规则里那个空没换成字，等于没写写法。"""
     lines = str(requirements or "").splitlines()
@@ -586,6 +601,8 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
         name = str(params["name"]).strip()
         insulating = (params.get("mode") == "fill" and str(params.get("when") or "") == "insulated"
                       and name != "中空" and name not in asked)
+        if insulating and _slot_written(out.requirements, name):
+            continue                    # 中空那一行这一样已经写着带说法的一格（「银铝条」「暖边条」）
         if insulating and _bare_placeholder(out.requirements, name):
             # 「中空：铝条，…」「中空：…，结构胶」：只写了名字、没写是哪一种——照本厂的写法换上（同原件没写时补的那一句）
             merged = _merge_insulating(out.requirements, name, str(params.get("value") or ""))
