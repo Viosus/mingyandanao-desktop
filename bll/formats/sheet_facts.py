@@ -448,6 +448,23 @@ def _color(layer: str) -> str:
 #: 膜系号（「XDTN0080」「XETN0080」「QDE11-58」）：2026-10-19 用户拍板 2A——产品名称里只写「双银Low-E」「无银Low-e」，
 #: 膜系号写在加工要求「膜系」那一行。改写时从配置里拿掉它不算丢字母，只要原件里有这个号
 _FILM_CODE_RE = _re.compile(r"[A-Z]{2,}\d{2,}(?:-\d+)?")
+#: 括号里整个就是一个膜系号的（「镀膜(BJ42N9/TB)」「(XD68118-00-T)」「(TMSE174@)」「(WS86/TB@)」，2026-11-29 大公司单据上的
+#: 产品代号与描述）：整对括号一起拿掉。原先只认开头那一截「字母 + 数字」，剩下的「N9/TB」「@」「-T」留在产品名称里
+#: （「10mm超白镀膜弯钢化(N9/TB)」「Low-EN9/TB」）。括号里另套着括号的（「(QDE11-58(T))」）不归这里，照旧走下面那一条
+_PAREN_FILM_CODE_RE = _re.compile(r"[(（]\s*([A-Z]{2,}\d[A-Z0-9/@\-]*)\s*[)）]")
+#: 一整段都是代号的一片（「15Y0(CH)GM(XD68118-00-T)」「10(C)VM(BJ42N9/TB)」，2026-11-29 大公司单据上的产品代号）：一个汉字都没有、
+#: 去掉膜系号与认得的那几个词之后还剩两个以上连着的字母——那些字母是这家自己的代号，程序不认得，这一片一个字不动
+#: （原先照样拿掉括号里的膜系号、补一个「Low-E」，成了「15Y0(CH)GMLow-E」）。「6C」「5G」这种一个字母的缩写不归这里
+_KNOWN_ASCII_RE = _re.compile(r"[(（][^()（）]*[)）]|l[o0]w-?e|pvb|sgp|eva|mm|ar|hs|tp|ft", _re.IGNORECASE)
+_LETTER_RUN_RE = _re.compile(r"[A-Za-z]{2,}")
+_CJK_RE = _re.compile(r"[\u4e00-\u9fff]")
+
+
+def _opaque_code(piece: str) -> bool:
+    if _CJK_RE.search(piece):
+        return False
+    rest = _FILM_CODE_RE.sub(" ", _PAREN_FILM_CODE_RE.sub(" ", piece))
+    return bool(_LETTER_RUN_RE.search(_KNOWN_ASCII_RE.sub(" ", rest)))
 #: 产品名称里不写的工艺字样（2026-11-14 用户拍板写死：彩釉、烤漆、烤黑油、丝印写在加工要求「彩釉：」那一行）
 _GLAZE_IN_NAME_RE = _re.compile(r"(?:低温|高温)?(?:边部|满版|满板|半版)?(?:彩釉|烤漆|烤黑油|烤釉|丝网印刷|丝网印|丝印)")
 #: 膜系号前面那几个字母是这几样的不是膜系号（钢化代号加厚度「TP15」、「AR16」这种）
@@ -468,8 +485,19 @@ def _strip_name_extras(piece: str) -> str:
     # 厚度后面直接接着膜系号的（「8QDE11-58(T)半钢弯钢」）也是一片玻璃：只要以数字开头
     if not _re.match(r"\s*\d", piece) or _is_film(_norm_config(piece)) or _SPACER_PART_RE.search(piece):
         return piece
+    if _opaque_code(piece):
+        return piece
     text = _GLAZE_IN_NAME_RE.sub("", piece)
     hit = False
+
+    def _whole(m):
+        nonlocal hit
+        if any(m.group(1).upper().startswith(h) for h in _NOT_FILM_CODE_HEADS):
+            return m.group(0)
+        hit = True
+        return "\x00"
+
+    text = _PAREN_FILM_CODE_RE.sub(_whole, text)
     for m in reversed(list(_FILM_CODE_RE.finditer(text))):
         code = m.group(0)
         if any(code.upper().startswith(h) for h in _NOT_FILM_CODE_HEADS):
@@ -916,7 +944,9 @@ _FILM_COLOR_SAID_RE = _re.compile(
 #: 一片玻璃里膜系紧跟在钢化程度后面的（「8mm超白半钢化双银Low-E」）：随包规则「玻璃配置写全称」的格式是
 #: 〈厚〉〈颜色〉〈膜系〉〈钢化程度〉，挪到钢化程度前面（2026-10-23 比对组烟台国晶真跑：模型写成「…半钢化双银Low-E」、
 #: 「…弯半钢化无银Low-e」，用户拍板「程序拦两样写错的」）。只挪紧挨着的那一截，括号里的「钢化(双银…Low-E)」不动
-_TEMPER_TOKEN_RE = _re.compile(r"弯?半?钢化|弯钢|半钢")
+#: 「半弯钢化」（半在弯前面，2026-11-29 南玻的产品描述）也是一个整的钢化程度：原先只认「弯半钢化」，
+#: 「10mm超白半弯钢化镀膜」里的镀膜被挪到「半」和「弯钢化」中间（「半镀膜弯钢化」）
+_TEMPER_TOKEN_RE = _re.compile(r"(?:半弯|弯半|弯|半)?钢化|弯钢|半钢")
 _COATING_TOKEN_RE = _re.compile(r"(?:双银|单银|三银|无银)?\s*[Ll][Oo0][Ww]\s*-?\s*[Ee]|双银|单银|三银|无银|镀膜")
 
 

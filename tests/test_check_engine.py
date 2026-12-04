@@ -719,3 +719,45 @@ def test_run_checks_default_config_from_yaml():
     assert report.passed is True
     assert set(report.checked_rules) == set(RULES)
     assert all(f.severity == "info" for f in report.findings)
+
+
+# ------------------------------------------------------------------ material-dup：箱号（2026-11-29）
+
+def _boxed(no: str, box: str, w: float = 1713, h: float = 1163, *, qty: int = 16) -> MaterialLine:
+    """照「单据格式」读出来的一行：箱号记在备注里（`format_sheet.BOX_MARK`）。"""
+    from bll.parsers.format_sheet import BOX_MARK
+
+    remark = "层一R：2239；弓高：162.6" + (f"；{BOX_MARK}{box}" if box else "")
+    return MaterialLine(glass_no=no, width_mm=w, height_mm=h, qty=qty, remark=remark)
+
+
+def test_material_dup_rows_in_different_boxes_are_not_a_dup():
+    """南玻那种一箱一行的加工单：同一个标签、同一个尺寸在几个箱里各一行，不提醒；计数说明里说一句。"""
+    ml = _two_sheets([_boxed("BL-W1-C01", "2608110998"), _boxed("BL-W1-C01", "2608110999"),
+                      _boxed("BL-W1-A01", "2608111032", 1712, 2968, qty=4)], [])
+    ctx = CheckContext(material_lists=[ml])
+    assert _run_rule("material-dup", ctx) == []
+    t = ctx.tally["material-dup"]
+    assert t["compared"] == 2
+    assert t["note"] == "1 个编号按箱分了几行、箱号不同，不算写重"
+
+
+def test_material_dup_the_same_box_twice_is_still_flagged_and_names_the_box():
+    """箱号也一样的两行才是写重了：照旧提醒，把箱号印出来；另一箱那一行不算在里面。"""
+    ml = _two_sheets([_boxed("BL-W1-C01", "2608110998"), _boxed("BL-W1-C01", "２６０８１１０９９８"),
+                      _boxed("BL-W1-C01", "2608110999")], [])
+    ctx = CheckContext(material_lists=[ml])
+    out = _run_rule("material-dup", ctx)
+    assert len(out) == 1
+    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163，箱号 2608110998）在这份料单里出现了 2 次")
+    assert "多出来的这 16 片" in out[0].message
+
+
+def test_material_dup_a_row_without_a_box_number_keeps_the_old_reminder():
+    """有一行没写箱号就分不出是不是另一箱：整组照旧提醒，不印箱号、也不说按箱分了。"""
+    ml = _two_sheets([_boxed("BL-W1-C01", "2608110998"), _boxed("BL-W1-C01", "")], [])
+    ctx = CheckContext(material_lists=[ml])
+    out = _run_rule("material-dup", ctx)
+    assert len(out) == 1 and "箱号" not in out[0].message
+    assert out[0].message.startswith("玻璃编号「BL-W1-C01」（1713×1163）在这份料单里出现了 2 次")
+    assert ctx.tally["material-dup"]["note"] == ""

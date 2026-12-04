@@ -71,6 +71,7 @@ import sqlite3
 from bll.check.rules import area_formula_params, area_off
 from bll.config import load_check_rules
 from bll.numfmt import cell_text, clean_text, fmt_num, parse_num
+from bll.parsers.format_sheet import box_of
 from bll.store import dbapi
 from bll.parsers.scan_table import COLUMN_ZH, ScanRow, ScanTable
 
@@ -267,17 +268,24 @@ def _check_thickness(row: ScanRow, lim: dict) -> None:
 # ---------------------------------------------------------------- 唯一性
 
 def _check_unique_glass_no(table: ScanTable, *, require_no: bool = True) -> None:
-    seen: dict[str, int] = {}
+    """同一张表里玻璃编号不许重复。
+
+    **箱号不同不算重复**（2026-11-29 用户拍板，同核对的 `rules.check_material_dup`）：照「单据格式」读出来的料单一箱一行，
+    同一个编号在几个箱里各一行是常态——两行备注里都记着箱号（`format_sheet.box_of`）而且不一样就不标；
+    箱号一样、或有一行没写箱号，照旧标。南玻那份真样本 79 行原先 72 行被标成重复、缺省不勾。
+    """
+    seen: dict[str, list[tuple[int, str]]] = {}
     for row in table.detail_rows:
         no = row.get("glass_no")
         if not no:
             if require_no:
                 row.issues.append("玻璃编号没读出来")
             continue
-        if no in seen:
-            row.issues.append(f"玻璃编号「{no}」跟第 {seen[no] + 1} 行重复了")
-        else:
-            seen[no] = row.index
+        box = box_of(row.get("remark")).casefold()
+        clash = next((i for i, b in seen.get(no, []) if not (box and b and box != b)), None)
+        if clash is not None:
+            row.issues.append(f"玻璃编号「{no}」跟第 {clash + 1} 行重复了")
+        seen.setdefault(no, []).append((row.index, box))
 
 
 # ---------------------------------------------------------------- 合计对账

@@ -219,14 +219,21 @@ STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 #: 「规则样本」（2026-10-16「规则学习」第 ⑤ 件，`bll/rules/samples.py`）：一单的原件 + 员工开的单据，草稿规则试转时
 #: 拿来回归。正文是一段 JSON（几个文件编号与版式），**不是给模型看的字**——同「我的记忆」，不进规则与公司知识的挑法、
 #: 不进参考资料检索、不进知识库那两个页签（`assemble._keys_ok`、`retrieve.searchable`、`store.list_pages`）。
-KINDS = ("rule", "profile", "case", "doc", "reference", "memory", "sample")
+#: 「单据格式」（2026-11-29 用户：「从南玻信义等大公司来的单子很多都有自己的表达方式，从编号到长宽的表达到其他都会不一样。
+#: 现在设想在知识库中单开一个类，专门存储大公司相关的格式，帮助整理和审单等功能做识别和核对」）：一页 = 一家公司的一种单据
+#: 怎么认、哪一格是编号 / 尺寸 / 数量（**程序照着读表**，`bll/knowledge/doc_formats.py`、`bll/parsers/format_sheet.py`），
+#: 外加一段给模型看的说明（代号对照这些）。原文对上了它的认法才带进提示词（`assemble`），不按标签整页带。只能是公司共享的。
+#: 「单据」那一格恒填 `FORMAT_DOC_KIND`：1.24.0 及以前的客户端不认这个类型，靠那一格跳过整页带（同参考资料的办法）。
+KINDS = ("rule", "profile", "case", "doc", "reference", "memory", "sample", "format")
 KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档",
-           "reference": "参考资料", "memory": "用户记忆", "sample": "规则样本"}
+           "reference": "参考资料", "memory": "用户记忆", "sample": "规则样本", "format": "单据格式"}
 RULE_KIND = "rule"
 MEMORY_KIND = "memory"
 SAMPLE_KIND = "sample"
+FORMAT_KIND = "format"
+FORMAT_DOC_KIND = "单据格式"
 #: 公司知识那几类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
-KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference")
+KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference", "format")
 
 
 def is_rule(page) -> bool:
@@ -248,6 +255,11 @@ def is_memory(page) -> bool:
 
 def is_sample(page) -> bool:
     return str(getattr(page, "kind", "") or "") == SAMPLE_KIND
+
+
+def is_doc_format(page) -> bool:
+    """这一页是不是「单据格式」（一家公司的一种单据怎么读，2026-11-29）。判据只此一处。"""
+    return str(getattr(page, "kind", "") or "") == FORMAT_KIND
 
 
 #: 参考资料页「单据」那一格的两个值（2026-09-30 起恒填前一个，`doc_import` 原先自己定义，挪到这里）。
@@ -522,6 +534,14 @@ def validate_keys(page: Page) -> list[str]:
         # 规则标了报价，老版规则页签会把阶段改成全阶段、「适用」退回都适用，那就哪儿都带了（见 `QUOTE_STAGE` 上面那段）
         bad.append("「适用」是报价的只能是公司知识（"
                    + "、".join(KIND_ZH[k] for k in KNOWLEDGE_KINDS) + "）")
+    if is_doc_format(page):
+        # 单据格式（2026-11-29）：程序照着读表的那几行写错了就存不进去——存了不生效而一个字不说，比存不进去糟
+        if str(page.owner or "").strip():
+            bad.append(f"「{FORMAT_DOC_KIND}」只能是公司共享的")
+        if str(page.body or "").strip():
+            from bll.knowledge import doc_formats
+
+            bad.extend(doc_formats.problems(page.body))
     return bad
 
 
@@ -559,4 +579,10 @@ def normalize(page: Page) -> Page:
         owner = page.owner
         tag_industry(page)
         page.owner = owner
+    if is_doc_format(page):
+        # 单据格式（2026-11-29）：带不带只看原文对不对得上它自己写的认法（`assemble`），适用 / 版式 / 阶段 / 客户 / 命中词
+        # 对它没有意义，归成缺省；「单据」那一格恒填这个词（老客户端靠它跳过整页带）。归属同上，不在这里改
+        page.doc_kind = FORMAT_DOC_KIND
+        page.feature, page.layout, page.stage = "any", "any", "global"
+        page.customer, page.match_terms = "", ()
     return page

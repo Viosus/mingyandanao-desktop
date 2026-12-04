@@ -19,6 +19,17 @@
 - **读出来的厚度超过 60mm 就不是玻璃配置**：AI 读图纸文字时把整行「926*3332*15mm=2件」当成了规格，`parse_layers`
   照「段首数字是厚度」读出一片 926mm 的玻璃，工艺审核就报「原片厚度 926mm 不在常用厚度里」。哪一片都没有这么厚的玻璃，
   如实交 `unreadable`（多半是把尺寸当成了配置），不拿它判。
+
+2026-11-29（大公司的单据把配置写成全称，南玻生产加工单的「产品描述」：
+「10mm超白半弯钢化/3.04mm透明/10mm超白半弯钢化镀膜(BJ42N9/TB)#2+12mm暖边条氩气(国产结构胶)+10mm超白弯钢化」）补四处——
+原先这一条读成五片玻璃、没有胶片、没有中空层，审单于是报「夹层：否」「中空：否」，和单据上写的打架：
+- **中空层写成字的**（「12mm暖边条氩气(国产结构胶)」「12铝条」）：段首数字后面紧跟暖边 / 铝条 / 铝框 / 间隔条的是间隔层，
+  这一段里有「氩」字就是充氩。只在交给 `parse_layers` 之前把这一段的开头换成它认得的「12Ar」「12A」，那一份一个字不改。
+- **没写名字的胶片**（「/3.04mm透明/」）：厚度是 0.38 或 0.89 的整数倍（胶片的规格）、不是整数、这一段里又没有玻璃的字，
+  是胶片不是一片玻璃；类别（PVB / SGP）单据上没写就空着，不猜。
+- **「半弯钢化」「弯半钢化」是半钢**（原先只认连着写的「半钢」，「半弯钢化」读成了全钢）。
+- **膜系号与膜面写在配置里的**（镀膜那一片后面括号里字母加数字的一串、「#2」）：交给 `coating_marks`，审单「膜系、膜面」
+  那一项不再说「膜系号、膜面没写」。
 """
 
 from __future__ import annotations
@@ -41,6 +52,16 @@ _TAIL_TEMPER_RE = re.compile(r"(半钢化|钢化)\s*(?:夹层|夹胶|中空|双�
 _SLASH_LAYER_RE = re.compile(r"\s*/\s*(?=\d)")
 #: 一片玻璃最厚也到不了这个数（毫米）；读出来超过它，读的就不是配置（多半是尺寸）
 MAX_PANE_MM = 60.0
+#: 中空层写成字的那一段的开头（见文件头 2026-11-29）
+_SPACER_WORD_RE = re.compile(r"^(\s*\d+(?:\.\d+)?)\s*(?:mm)?\s*(?=暖边|铝条|铝框|铝隔条|间隔条|隔条|中空层)", re.IGNORECASE)
+#: 胶片的两种规格（毫米）：PVB 一层 0.38、SGP 一层 0.89；厚度是它们的整数倍、又不是整数的那一段是没写名字的胶片
+_FILM_STEPS = (0.38, 0.89)
+_FILM_MAX_MM = 6.0
+#: 这一段里有这些字就是一片玻璃，不当没写名字的胶片
+_PANE_WORD_RE = re.compile(r"玻|钢|超白|浮法|原片|镀膜|low", re.IGNORECASE)
+#: 镀膜那一片后面括号里的膜系号（字母开头、带数字，「BJ42N9/TB」「XD68118-00-T」「TMSE174@」）与膜面记号「#2」
+_SERIES_RE = re.compile(r"[（(]\s*([A-Za-z]{2,}[A-Za-z0-9]*\d[A-Za-z0-9/@\-]*)\s*[)）]")
+_SURFACE_RE = re.compile(r"#\s*([1-8])(?!\d)")
 
 
 @dataclass
@@ -104,7 +125,7 @@ _LOWE_WORD_RE = re.compile(r"low-?e|[单双三]银", re.IGNORECASE)
 
 
 def _temper_of(seg: str) -> str:
-    if "半钢" in seg:
+    if "半钢" in seg or "半弯钢" in seg:              # 「半弯钢化」「弯半钢化」都是半钢（2026-11-29）
         return TEMPER_HALF
     if _NOT_TEMPERED_RE.search(seg):                  # 不钢 / 非钢化 / 未钢化（2026-09-28 复核：原先都读成全钢）
         return TEMPER_NONE
@@ -121,7 +142,13 @@ def read(config: str) -> GlassSpec:
     if not text:
         out.unreadable = "没写玻璃配置"
         return out
-    layers = parse_layers(_SLASH_LAYER_RE.sub("+", text))
+    layers = parse_layers(_spell_spacers(_SLASH_LAYER_RE.sub("+", text)))
+    # 没写名字的胶片（「/3.04mm透明/」）从玻璃那一堆里挑出来：留在玻璃里就没有夹层、还多出一片 3.04mm 的「玻璃」
+    unnamed = [p for p in layers.panes if _unnamed_film(p)]
+    if unnamed and len(layers.panes) - len(unnamed) >= 2:
+        layers.panes = [p for p in layers.panes if p not in unnamed]
+    else:
+        unnamed = []
     if not layers.panes:
         out.unreadable = "读不出这条配置里的玻璃"
         return out
@@ -144,6 +171,9 @@ def read(config: str) -> GlassSpec:
         m = _FILM_COLOR_RE.search(f.raw_text)
         out.films.append(FilmSpec(thickness_mm=f.thickness_mm, kind=f.kind, origin=origin,
                                   color=m.group(1) if m else "", raw=f.raw_text))
+    for p in unnamed:
+        m = _FILM_COLOR_RE.search(p.raw_text)
+        out.films.append(FilmSpec(thickness_mm=p.thickness_mm, kind="", color=m.group(1) if m else "", raw=p.raw_text))
     # 配置里别处写了「充氩」（`12A充氩气`、`…（充氩）`、`中空充氩`）就是充了：不能照 `12A` 推「不充气」
     argon_said = "氩" in text
     for s in layers.spacers:
@@ -156,6 +186,43 @@ def read(config: str) -> GlassSpec:
         for p in out.panes:
             p.temper = word
     return out
+
+
+def _spell_spacers(text: str) -> str:
+    """中空层写成字的那几段（「12mm暖边条氩气(国产结构胶)」）开头换成 `parse_layers` 认得的「12Ar」「12A」；别的段一个字不动。"""
+    segs = re.split(r"\s*\+\s*", text)
+    for i, seg in enumerate(segs):
+        m = _SPACER_WORD_RE.match(seg)
+        if m:
+            segs[i] = f"{m.group(1)}{'Ar' if '氩' in seg else 'A'}{seg[m.end():]}"
+    return "+".join(segs)
+
+
+def _unnamed_film(pane) -> bool:
+    """`parse_layers` 当成一片玻璃的这一段其实是没写名字的胶片：厚度是胶片规格的整数倍、不是整数、没有玻璃的字。"""
+    t = float(pane.thickness_mm or 0)
+    if t <= 0 or t > _FILM_MAX_MM or float(t).is_integer() or _PANE_WORD_RE.search(pane.raw_text or ""):
+        return False
+    return any(abs(t / step - round(t / step)) < 0.02 and round(t / step) >= 1 for step in _FILM_STEPS)
+
+
+def coating_marks(config: str) -> tuple[list[str], list[str]]:
+    """配置里写着的 (膜系号, 膜面记号)：镀膜 / Low-E 那一片后面括号里字母加数字的一串、「#2」。没写是空表。
+    只在这一片写了镀膜或 Low-E 时才认（「(XD…)」跟在别的字后面的不算）。"""
+    text = unicodedata.normalize("NFKC", str(config or ""))
+    series: list[str] = []
+    faces: list[str] = []
+    for seg in re.split(r"\s*[+/]\s*(?=\d)", text):
+        if not re.search(r"镀膜|low-?e|[单双三]银", seg, re.IGNORECASE):
+            continue
+        for m in _SERIES_RE.finditer(seg):
+            if m.group(1) not in series:
+                series.append(m.group(1))
+        for m in _SURFACE_RE.finditer(seg):
+            mark = f"#{m.group(1)}"
+            if mark not in faces:
+                faces.append(mark)
+    return series, faces
 
 
 TEMPER_BENT = "弯钢"

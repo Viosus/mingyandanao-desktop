@@ -53,6 +53,7 @@ N 条没过核对」「还有 N 份文件没交给 AI 读」「N 天前登记的
 from __future__ import annotations
 
 import datetime as _dt
+import logging
 import re
 import sqlite3
 import sys
@@ -62,6 +63,8 @@ from pathlib import Path
 
 from bll.inbox import checklist, evidence, facts_store
 from bll.inbox.checklist import INFERRED, Evidence
+
+_log = logging.getLogger(__name__)
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _PARSED_KINDS = ("contract", "material_list", "task_sheet")
@@ -85,6 +88,9 @@ NOT_READ_DRAWING_NO_TEXT = "这是一份矢量图纸 PDF，没有文字层，图
 #: 读后记录里「正文从哪来」那一格的值（`FileFacts.origin`）：图纸（DWG / DXF / 矢量图纸 PDF 的文字层）。
 #: 来自图纸的证据恒只算可推断（2026-09-14 口径：CAD 里读出的数恒 needs_review）
 ORIGIN_DRAWING = "drawing"
+#: 照知识库「单据格式」里这家单据的读法由程序读出逐片的表格单据（2026-11-29，`bll/parsers/format_sheet.py`）：
+#: 「产品明细」「尺寸」那几条是程序照单据上那一格读的原值（带 `program`），**算已收到**，不是图纸那种可推断
+ORIGIN_FORMAT = "format"
 NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 
 #: 读法的版本（存进读后记录的 `rev`）。2 = 2026-10-14：读之前先自动摆正（PDF 逐页、图片，`bll/formats/auto_orient`），
@@ -108,6 +114,8 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 那几份读失败的记录再读一遍；别的记录不动
 #: 10 = 2026-11-24 异形玻璃的宽1、宽2…、高1、高2…（`features.listing_sides`：图纸上程序整理的清单多「各边宽 | 各边高」两列，
 #: 尺寸那一条另记 `sides`）——近几天读过的图纸再读一遍
+#: 11 = 2026-11-29 单据格式（知识库里那一类页）：认得上的表格单据逐片由程序读（南玻的生产加工单原先尺寸、产品明细都被
+#: 闸门丢掉，页签上「尺寸：没收到」）。只重读**当初丢过尺寸 / 产品明细的 Excel**（`dropped` 里点过名的），别的记录不动
 READER_REV = 12
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
 #: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片；7 那一版涉及每一份读成了的；8 那一版只涉及图纸；
@@ -121,6 +129,7 @@ _REV_QUALITY = 7
 _REV_SHAPES = 8
 _REV_ARCHIVES = 9
 _REV_SIDES = 10
+_REV_FORMATS = 11
 _REV_CUSTOMER = 12
 #: 12 那一版重读的：读后记录里丢过这几项的（客户公司的信息，2026-12-02）
 _DROPPED_CUSTOMER_HEADS = ("客户名称「", "联系人电话「", "客户开票信息「", "送货地址「", "业务员姓名「")
@@ -129,6 +138,9 @@ _HEAD_LINES, _TAIL_LINES, _HEAD_TAIL_CHARS = 25, 35, 3000
 #: 认「这一行是逐片明细」：写着「宽×高」，或者是表格的一行（格子用「|」或制表符隔开）、有三格以上是数
 _PIECE_SIZE_RE = re.compile(r"(?<!\d)\d{3,5}(?:\.\d+)?\s*[×xX*＊]\s*\d{3,5}(?!\d)")
 _CELL_NUM_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?\s*$")
+#: 11 那一版重读的文件：Excel（看名字的后缀）里当初丢过这两项的
+_SHEET_SUFFIXES = (".xls", ".xlsx", ".xlsm")
+_DROPPED_PRODUCT_HEADS = ("尺寸「", "产品明细「")
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -620,6 +632,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-11-16 图纸上的圆形 / 不写编号的片、弯玻璃的宽、假编号「R1143」读法改了
         if rev < _REV_SIDES and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
             return STALE_REV                # 2026-11-24 异形片的宽1、宽2…、高1、高2…原先没有
+        if rev < _REV_FORMATS and not parsed and _sheet_file(f) and _dropped_products(got):
+            return STALE_REV                # 2026-11-29 认得上单据格式的表格逐片由程序读：当初丢过尺寸 / 产品明细的 Excel 再读
         if rev < _REV_CUSTOMER and (parsed or _dropped_customer(got)):
             return STALE_REV                # 2026-12-02 解析过的文件抬头落款原先不交给模型；开票资料、同支行的客户原先被丢
         return ""
@@ -645,6 +659,16 @@ def _read_gap_file(f: dict) -> bool:
     """6 那一版重读的文件（PDF、Word，看名字的后缀）。"""
     name = str(f.get("src_path") or f.get("name") or "").split("?", 1)[0].lower()
     return name.endswith(_READ_GAP_SUFFIXES)
+
+
+def _sheet_file(f: dict) -> bool:
+    name = str(f.get("src_path") or f.get("name") or "").split("?", 1)[0].lower()
+    return name.endswith(_SHEET_SUFFIXES)
+
+
+def _dropped_products(got: dict) -> bool:
+    """这份读后记录里闸门丢过「尺寸」「产品明细」那几条（`gate` 丢的每一条开头写着是哪一项）。"""
+    return any(isinstance(d, str) and d.startswith(_DROPPED_PRODUCT_HEADS) for d in (got.get("dropped") or []))
 
 
 def _has_product_items(got: dict) -> bool:
@@ -1086,7 +1110,9 @@ def drawing_items(text: str) -> list[dict]:
     return out
 
 
-def _prompt(text: str, specs: list, settings: dict) -> str:
+def _prompt(text: str, specs: list, settings: dict, notes: str = "") -> str:
+    """`notes`：这份单据认得上的「单据格式」那几页（`doc_formats.notes_for`，2026-11-29）——这家的单据哪一格是什么、
+    代号怎么对照；没认上是空串，提示词与原先逐字节一样。"""
     from bll.config import load_prompt_text
 
     rules, _ = load_prompt_text("prompt_inbox.md")
@@ -1099,8 +1125,9 @@ def _prompt(text: str, specs: list, settings: dict) -> str:
         opts = f"｜选项：{' / '.join(s.options)}" if s.options else ""
         hint = f"｜怎么认：{s.hint}" if getattr(s, "hint", "") else ""
         lines.append(f"- {s.key}｜{s.label}{opts}{hint}")
+    known = f"\n\n{notes.strip()}" if str(notes or "").strip() else ""
     return (f"{rules.strip()}\n\n收件清单（键｜名字｜选项｜怎么认）：\n" + "\n".join(lines)
-            + f"\n\n原文：\n{text}\n\n{_TAIL}")
+            + f"{known}\n\n原文：\n{text}\n\n{_TAIL}")
 
 
 def prompt_rules(rules: str, specs: list) -> str:
@@ -1146,8 +1173,8 @@ def _products_block(text: str, *, keep: bool) -> str:
     return "".join(out)
 
 
-def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
-              ) -> tuple[list, list, list, str, bool]:
+def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None,
+              notes: str = "") -> tuple[list, list, list, str, bool]:
     """问一次模型。返回 (原样的 items, 原样的加工要求原句 requirements, 原样的质量要求原句 quality, 没成时的说明,
     没成是不是一时的)。
 
@@ -1159,7 +1186,7 @@ def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: 
     try:
         # 走流式（回调什么都不做）：`should_stop` 只在流式时每收一段查一次——非流式那一次调用没法中途断开，
         # 关窗口时就得干等模型回完（后台线程还在跑时进程退出是 qFatal）
-        result = chat([{"role": "user", "content": _prompt(text, specs, settings)}], cfg=cfg,
+        result = chat([{"role": "user", "content": _prompt(text, specs, settings, notes)}], cfg=cfg,
                       json_mode=True, temperature=0.0, model=str(ai.get("model") or ""),
                       thinking=bool(ai.get("thinking", False)), should_stop=should_stop,
                       stream_cb=lambda _piece: None)
@@ -1179,6 +1206,95 @@ def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: 
     quality = obj.get("quality")
     return (obj["items"], reqs if isinstance(reqs, list) else [], quality if isinstance(quality, list) else [],
             "", False)
+
+
+def _format_notes(text: str) -> str:
+    """这份原文认得上的单据格式那几页（接进提示词的一段）；知识读不出、没认上都是空串。永不抛。"""
+    try:
+        from bll.knowledge import doc_formats
+
+        return doc_formats.notes_for(text)
+    except Exception:  # noqa: BLE001 - 旁路：少一段说明，照旧读
+        _log.exception("收件箱取单据格式出错")
+        return ""
+
+
+def _book_text(path) -> str:
+    """工作簿前面那些行的字（认单据格式用，`format_sheet.book_text`）；不是工作簿、打不开回空串。永不抛。"""
+    try:
+        from bll.check.table_read import _xls_open
+        from bll.parsers import format_sheet
+
+        return format_sheet.book_text(_xls_open(path), path)
+    except Exception:  # noqa: BLE001 - 不是 Excel、坏文件：只是认不上
+        return ""
+
+
+#: 单据格式读法里整张单据一个值的那几条 → 清单上的键（清单上没有 / 停用了的不交）
+_FORMAT_ITEM_KEYS = (("customer", "customer"), ("project", "project_name"), ("order_date", "order_date"),
+                     ("delivery_date", "delivery_date"))
+
+
+def _format_facts(conn: sqlite3.Connection, f: dict, text: str, specs: list, own=(), *,
+                  parsed: bool = False) -> tuple[str, list, set]:
+    """(接进提示词的说明, 程序读出的几条, 不再问模型的键)。没认上哪一页、不是表格、读不出一行：后两格是空的。
+
+    程序读的是单据上那一格的原值（`format_sheet`）：一行尺寸一条，带编号、数量、这一行的产品（`program`）；
+    整份单据只有一个值的需方、项目名称、下单日期也由程序交（几张加工单写得不一样的不交，照旧问模型）。
+    需方那一格写的是本厂自己就不交（同 `gate` 那一道）。永不抛。
+
+    `parsed`（2026-12-02 复核）：导入时已经解析过的文件（`_is_parsed`，多半是 `xls_material` 照单据格式读成的料单）。
+    这时 `text` 只是库里那几段正文加抬头落款，按它认不一定认得上——认不上就按原件那个工作簿的字再认一次；
+    逐片也不再照读法交（库里那份料单就是这几行，再交一遍产品明细里同一批玻璃摆两遍），只交整份一个值的那几格。"""
+    notes = _format_notes(text)
+    if not notes and not parsed:
+        return "", [], set()
+    try:
+        from bll.inbox.products import PRODUCT_KEY, SIZES_KEY
+        from bll.numfmt import fmt_num
+        from bll.parsers import format_sheet
+        from bll.store import blobs
+
+        path, _said = blobs.materialize(conn, {"id": f.get("id")})
+        if not notes:
+            notes = _format_notes(_book_text(path)) if path else ""
+            if not notes:
+                return "", [], set()
+        got = format_sheet.read_file(path) if path else format_sheet.FormatRead()
+        if not got.blocks:
+            return notes, [], set()
+        active = {s.key for s in specs}
+        items: list = []
+        for block in ([] if parsed else got.blocks):
+            for line, quote in zip(block.lines, block.quotes):
+                sized = line.width_mm is not None and line.height_mm is not None
+                item = {"key": SIZES_KEY,
+                        "value": f"{fmt_num(line.width_mm)}×{fmt_num(line.height_mm)}" if sized else "",
+                        "quote": str(quote or line.glass_no or "")[:120], "program": True}
+                if line.glass_no:
+                    item["no"] = line.glass_no
+                if line.qty is not None:
+                    item["qty"] = str(line.qty)
+                if line.product_config:
+                    item["name"] = line.product_config
+                items.append(item)
+        skip = {PRODUCT_KEY, SIZES_KEY}
+        mine = {_squash(v) for v in own or () if str(v).strip()}
+        for fkey, ikey in _FORMAT_ITEM_KEYS:
+            if ikey not in active:
+                continue
+            values = {str(b.fields.get(fkey) or "").strip() for b in got.blocks} - {""}
+            if len(values) != 1:
+                continue
+            value = values.pop()
+            if ikey == "customer" and _squash(value) in mine:
+                continue
+            items.append({"key": ikey, "value": value, "quote": value[:120], "program": True})
+            skip.add(ikey)
+        return notes, items, skip
+    except Exception:  # noqa: BLE001 - 旁路：照旧整份交给模型读
+        _log.exception("收件箱照单据格式读表出错")
+        return notes, [], set()
 
 
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
@@ -1227,13 +1343,28 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
             specs = [s for s in specs if s.key not in skip_keys]
             if not specs:
                 chunks = []
+    # 单据格式（2026-11-29，知识库里那一类页）：这份表格认得上哪一家的单据，逐片就由程序照它的读法读（原值、算已收到），
+    # 这几项不再问模型；认上了的那几页连同代号对照接进提示词，别的项照旧由模型读
+    notes = ""
+    if not transcribed and not origin:
+        notes, prog, skip = _format_facts(conn, f, text, specs, own, parsed=_is_parsed(data, f))
+        if prog:
+            kept.extend(prog)
+            origin = ORIGIN_FORMAT
+            skip_keys = tuple(sorted(skip))
+            specs = [s for s in specs if s.key not in skip_keys]
+            if not specs:
+                chunks = []
+    elif origin != ORIGIN_DRAWING:
+        notes = _format_notes(text)            # 扫描件、照片抄出来的字：只带说明，逐片照旧由模型读
     for cut in chunks:
         if should_stop is not None and should_stop():
             # 停在半路：这一份一条都不交（半截结果比没有更糟），按一时没成处理、下一轮再读
             out = FileFacts(ok=False, note="已停下来了", transcribed=transcribed, origin=origin)
             out.retry = True
             return out
-        items, said, qc_said, err, retry = ask_parts(cut, specs, settings, should_stop=should_stop, cfg=cfg)
+        items, said, qc_said, err, retry = ask_parts(cut, specs, settings, should_stop=should_stop, cfg=cfg,
+                                                     notes=notes)
         if err:
             # **一段没成整份算没成**：前几段读成了也不存——存下去这一份就算「读过了」，没读成的那几段再也不会有人读
             out = FileFacts(ok=False, note=err, transcribed=transcribed, origin=origin)
@@ -1528,7 +1659,9 @@ def product_configs(rows) -> list[dict]:
             if slot not in seen:
                 # 出处只写文件名与位置（2026-10-15：不再挂「（AI 读）」「（图纸，程序读）」）；只算不算可推断照旧
                 if prog:
-                    how = dict(source=f"《{name}》· 玻璃配置", by_model=False, kind=INFERRED)
+                    # 图纸上程序整理的只算可推断；照单据格式从表格里读的是原值（2026-11-29）
+                    how = dict(source=f"《{name}》· 玻璃配置", by_model=False,
+                               kind=checklist.RECEIVED if facts.origin == ORIGIN_FORMAT else INFERRED)
                 else:
                     how = dict(source=f"《{name}》· 产品配置", by_model=True,
                                kind=INFERRED if (facts.transcribed or drawing) else checklist.RECEIVED)
@@ -1670,9 +1803,10 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
         # 有料单时模型 / 图纸上读出的尺寸不进「尺寸」那一项（料单逐行是原值；2026-10-19），逐行照旧进页签展开
         want_sizes = not data.lines
         if prog:
-            # 图纸上程序整理的清单（`drawing_items`）：照旧只算可推断
-            out += _product_evidence(prog, file_id=f.get("id"), how=dict(kind=INFERRED, source=f"《{name}》"),
-                                     sizes=want_sizes)
+            # 图纸上程序整理的清单（`drawing_items`）：照旧只算可推断；照单据格式从表格里读的（2026-11-29）是原值
+            prog_how = (dict(source=f"《{name}》") if facts.origin == ORIGIN_FORMAT
+                        else dict(kind=INFERRED, source=f"《{name}》"))
+            out += _product_evidence(prog, file_id=f.get("id"), how=prog_how, sizes=want_sizes)
         out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how,
                                  sizes=want_sizes, piece_totals=facts.piece_totals)
     return out

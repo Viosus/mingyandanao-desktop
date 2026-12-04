@@ -54,8 +54,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import (DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_hard_rule, is_inbox_page, is_memory, is_rule,
-                                  layout_set)
+from bll.knowledge.model import (DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_doc_format, is_hard_rule, is_inbox_page,
+                                  is_memory, is_rule, layout_set)
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
 HEAD = "〔公司知识 · 本厂资料，由人工确认；与上面各节的序号无关〕"
@@ -178,6 +178,14 @@ def _customer_hit(page: Page, ctx: Context, probe: str,
 
     **规则不看这两格**（2026-10-08 用户拍板「客户这一栏，直接在规则里全局弃用」）：存的时候已经清掉了
     （`model.normalize`），这里再兜一道——库里、快照里留着老数据的规则照通用的带，不再只在提到某个客户时才带。"""
+    if is_doc_format(page):
+        # 单据格式（2026-11-29，`bll/knowledge/doc_formats.py`）：这一页自己写着怎么认这种单据（几组词都要在原文里），
+        # 原文认上了才带——不看客户、命中词那两格（`normalize` 已经清掉了）。读法写错的页不带
+        from bll.knowledge import doc_formats
+
+        fmt, bad = doc_formats.parse(page.body, title=page.title)
+        ok = not bad and bool(probe) and fmt.matches(doc_formats.fold(probe))
+        return ok, ([page.title] if ok else [])
     if is_rule(page) or (not page.customer and not page.match_terms):
         return True, []
     hits: list[str] = []
@@ -308,6 +316,10 @@ def _keys_ok(page: Page, ctx: Context, owner: str) -> bool:
         # 「我的记忆」不走规则与公司知识的挑法（2026-10-06）：它按人取、单独成段（`bll/knowledge/memory.py`），
         # 混进来就会被当成必守的规则一条不裁、或者跟公司知识抢预算、并且以「公司知识」的名义发出去
         return False
+    if is_doc_format(page):
+        # 单据格式（2026-11-29）：带不带只看原文对不对得上它自己的认法（`_customer_hit`），哪个功能、哪种版式、哪个阶段都一样；
+        # 「单据」那一格是给老客户端跳过用的记号，这里不看。只认公司共享的
+        return not page.owner
     if page.kind == "reference":
         # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字
         return False

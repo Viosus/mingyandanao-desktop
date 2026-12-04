@@ -213,6 +213,18 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
         if not result.project_name and ms.project_name:
             result.project_name = ms.project_name
 
+    if not any(s.lines for s in result.sheets):
+        # 上面两种读法一行都没读出来：照知识库「单据格式」里这家单据的读法读（2026-11-29，南玻的生产加工单：编号在「标签」、
+        # 尺寸在「产品规格」一格里写成「宽*高」、一张工作表里摞着好几张加工单，`bll/parsers/format_sheet.py`）。
+        # 认不上哪一页、读不出一行就照旧交回空的；原来读得出的单据走不到这里，逐字不变
+        from bll.parsers import format_sheet
+
+        got = format_sheet.read_book(book, path)
+        if got.blocks:
+            result.sheets = got.sheets()
+            result.project_name = result.project_name or got.first("project")
+            result.warnings.extend(got.notes)
+
     warn = _uncached_formula_warning(path, result, unsized)
     if warn:
         result.warnings.append(warn)

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Callable
 
 from bll.config import load_remark_slots
 from bll.numfmt import fmt_num
+from bll.parsers.format_sheet import box_of
 from bll.remarks.split import split_remark_block
 from schemas.order import CheckFinding, MaterialLine, MaterialList, TaskSheet
 
@@ -363,6 +364,12 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     所以默认只到提醒级（`config/check_rules.yaml` 可改），措辞是「看看是不是写了两遍」。
     手上 5 份真实料单里只有冠鲁这一单（及其分单副本，同一个工程）命中，
     另外三份零命中；**对照样本只有这么多，别把它当成已经验过不误报**。
+
+    **箱号不同不算写重**（2026-11-29 用户拍板）：大公司的加工单（南玻那种）一箱一行，同一个标签、同一个尺寸
+    在几个箱里各有一行——真样本 79 行全是这样，原先 7 个标签报 7 条「写了两遍」。照「单据格式」读出来的行
+    备注里记着箱号（`format_sheet.box_of`）：同一组的每一行都写了箱号时按箱号分开看，箱号不一样的不提醒，
+    **同一个箱号下还有两行的照旧提醒**（并把箱号印出来）；有一行没写箱号就分不出，整组照旧提醒。
+    没写全尺寸的那一组不按箱号分（分不出是不是同一批的还是尺寸）。按箱分开、没报的编号在计数说明里说一句。
     """
     rule_id = "material-dup"
     if not ctx.material_lists:
@@ -371,6 +378,7 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
     findings: list[CheckFinding] = []
     n_no = 0
     n_multi_size = 0
+    n_by_box = 0
     for ml in ctx.material_lists:
         # 编号 → 尺寸 → 落在哪几行。尺寸键 None = 这一行宽或高没写。
         seen: dict[str, dict[tuple | None, list]] = {}
@@ -383,7 +391,14 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
         for key, by_size in seen.items():
             if len([s for s in by_size if s is not None]) > 1:
                 n_multi_size += 1
-            for size, hits in by_size.items():
+            groups: list[tuple] = []
+            split = False
+            for size, rows in by_size.items():
+                parts = _box_parts(rows) if size is not None else [("", rows)]
+                split = split or len(parts) > 1
+                groups += [(size, box, part) for box, part in parts]
+            n_by_box += 1 if split else 0
+            for size, box, hits in groups:
                 if len(hits) < 2:
                     continue
                 sheets = [sh.sheet_name for sh, _ in hits]
@@ -405,7 +420,8 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     label = f"玻璃编号「{key}」"
                     why = "这几行没写全尺寸，分不出是不是同一批玻璃——"
                 else:
-                    label = f"玻璃编号「{key}」（{_fmt(size[0])}×{_fmt(size[1])}）"
+                    in_box = f"，箱号 {box}" if box else ""
+                    label = f"玻璃编号「{key}」（{_fmt(size[0])}×{_fmt(size[1])}{in_box}）"
                     why = ("几行的尺寸、数量、单价逐字相同——" if same
                            else "几行尺寸相同、数量或单价不同——")
                 tail = f"多出来的这 {qty} 片" if qty is not None else "多出来的那几行"
@@ -426,10 +442,28 @@ def check_material_dup(ctx: CheckContext, params: dict) -> list[CheckFinding]:
                     default_severity="warning"))
     # 编号相同、尺寸不同的那些**说在明处**：报告第一节会把这句接在「比了 N 个玻璃编号」后面，
     # 读的人才知道这条规则看见了它们、而且是有意不报的。
-    note = (f"其中 {n_multi_size} 个编号下写着几种不同尺寸，按不同批次算、不算写重"
-            if n_multi_size else "")
-    _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号", note=note)
+    notes = []
+    if n_multi_size:
+        notes.append(f"其中 {n_multi_size} 个编号下写着几种不同尺寸，按不同批次算、不算写重")
+    if n_by_box:
+        notes.append(f"{n_by_box} 个编号按箱分了几行、箱号不同，不算写重")
+    _tally(ctx, rule_id, compared=n_no, unit="个玻璃编号", note="；".join(notes))
     return findings
+
+
+def _box_parts(rows: list) -> list[tuple[str, list]]:
+    """同一个编号、同一个尺寸的几行按箱号分开：[(箱号, 那几行)]。
+
+    每一行都写了箱号才分——箱号不一样的是同一种玻璃装了几箱、一箱一行；有一行没写就分不出，
+    整组放在一起（箱号给空串），往提醒那一边错。箱号比的时候全角半角、大小写不分。
+    """
+    boxes = [box_of(ln.remark) for _, ln in rows]
+    if len(rows) < 2 or not all(boxes):
+        return [("", rows)]
+    parts: dict[str, tuple[str, list]] = {}
+    for row, box in zip(rows, boxes):
+        parts.setdefault(box.casefold(), (box, []))[1].append(row)
+    return list(parts.values())
 
 
 def _size_key(ln: MaterialLine) -> tuple | None:

@@ -556,6 +556,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/inbox/plant_answers.py",
     # 2026-11-22 知识库引导：放没放成、记没记下那几句印在对话的工具条上（`kb_guide_put` / `kb_guide_mark` 的结果）
     "bll/knowledge/guide.py",
+    # 2026-11-29 单据格式：读法写错存不进去的那几句、「同一批货只算一份」那一句
+    "bll/knowledge/doc_formats.py", "bll/parsers/format_sheet.py",
     # 2026-12-02 车间草稿本：车间页状态行、查看窗最下面那一行、车间名单窗的结果、同步那一句与附带的几句
     "bll/shop/text.py", "bll/shop/service.py", "bll/shop/pins.py", "bll/shop/sync.py", "bll/shop/marks.py",
     "bll/shop/access.py", "bll/shop/find.py", "activity/shop_board.py",

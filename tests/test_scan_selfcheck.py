@@ -520,3 +520,17 @@ def test_a_fullwidth_point_is_a_number_on_every_exit():
     assert row.number("width_mm") == save_num("1451．5") == 1451.5
     assert row.number("height_mm") == 1999.9
     assert ScanRow(index=0, cells={"qty": ScanCell("qty", raw="nan")}).number("qty") is None
+
+
+def test_the_same_glass_no_in_different_boxes_is_not_a_duplicate():
+    """2026-11-29：一箱一行的加工单，同一个编号在几个箱里各一行不标；箱号一样、或有一行没写箱号照旧标。"""
+    from bll.parsers.format_sheet import BOX_MARK
+
+    rows = [_good_row(0, glass_no="BL-101", remark=f"弓高：67；{BOX_MARK}2608110998"),
+            _good_row(1, glass_no="BL-101", remark=f"弓高：67；{BOX_MARK}2608110999"),
+            _good_row(2, glass_no="BL-101", remark=f"{BOX_MARK}2608110998"),
+            _good_row(3, glass_no="BL-101", remark="弓高：67")]
+    table = selfcheck(_table(*rows))
+    assert not any("重复" in t for t in table.detail_rows[1].issues), "另一箱的那一行不是重复"
+    assert any("跟第 1 行重复了" in t for t in table.detail_rows[2].issues), "同一个箱号写了两行照旧标"
+    assert any("跟第 1 行重复了" in t for t in table.detail_rows[3].issues), "没写箱号的分不出，照旧标"

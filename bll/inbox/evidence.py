@@ -634,6 +634,12 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
             "Low-E（没写几银）" if c == "?" else ("镀膜" if c == "镀膜" else f"{c}Low-E") for c in coats))
         out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写",
                             needs=(("series", "膜系号"), ("surface", "膜面")), **base))
+        # 膜系号、膜面记号就写在配置里的（大公司的产品描述：「…镀膜(BJ42N9/TB)#2」，2026-11-29）：那两样算写了
+        series, faces = glass_spec.coating_marks(spec.config)
+        if series:
+            out.append(Evidence("coating", "、".join(series), aspect="series", **base))
+        if faces:
+            out.append(Evidence("coating", "、".join(faces), aspect="surface", **base))
     if spec.spacers:
         widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
         out.append(Evidence("spacer", widths, aspect="width", **base))
@@ -644,9 +650,11 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
     if spec.films:
         thick = _joined(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
         out.append(Evidence("film_thickness", thick, **base))
-        kinds = sorted({f.kind for f in spec.films})
+        kinds = sorted({f.kind for f in spec.films if f.kind})
         origins = {f.origin for f in spec.films}
-        if "" in origins:
+        if not kinds:
+            pass                            # 胶片没写是 PVB 还是 SGP（「/3.04mm透明/」，2026-11-29）：类别不记，不猜
+        elif "" in origins:
             out.append(Evidence("film_type", "、".join(kinds), aspect="type",
                                 partial="国产还是进口没写", **base))
         else:

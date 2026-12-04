@@ -271,7 +271,9 @@ def from_fact_rows(rows) -> list[Piece]:
         # 出处只写文件名（2026-10-15 用户：界面上不说 AI 怎么干的活——原先挂「（AI 读）」「（AI 读图纸）」「（图纸，程序读）」）。
         # 同一份文件里程序读的与模型读的不会同时有（图纸上程序读了清单，这两项就不问模型，`ai_read.read_one`），按出处并不会并错
         if prog:
-            out += from_items(prog, source=f"《{name}》", file_id=f.get("id"), review=True, file_name=name)
+            # 图纸上程序整理的要人核；照单据格式从表格里读的是原值（2026-11-29，`ai_read.ORIGIN_FORMAT`）
+            out += from_items(prog, source=f"《{name}》", file_id=f.get("id"),
+                              review=facts.origin != ai_read.ORIGIN_FORMAT, file_name=name)
         if said:
             out += from_items(said, source=f"《{name}》", file_id=f.get("id"), review=review, file_name=name)
     return out
