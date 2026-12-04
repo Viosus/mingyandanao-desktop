@@ -39,6 +39,7 @@ import re
 from dataclasses import dataclass, field
 
 from bll.erp_api import catalog
+from bll.erp_api.match import GAS
 from bll.erp_api.session import ErpError
 
 DONORS = 4
@@ -48,7 +49,7 @@ TEMPLATE_TRIES = 5
 LAYER_MODEL_PATH = "/app/model/BaseItemDtl.js"
 ZK_TYPES = ("单腔", "双腔", "三腔")
 VIRTUAL = "虚拟"
-_GAS = re.compile(r"^\d+(?:\.\d+)?\s*(?:A|Ar|AR|ar|空气|氩气)")
+_GAS = GAS                                       # 中空层：判据只在 `match.GAS`（认胶深管不管这个产品也用它）
 _FILM = re.compile(r"PVB|SGP|EVA|胶片", re.I)
 _HJ = re.compile(r"胶深\s*(\d+(?:\.\d+)?)\s*mm", re.I)
 _LETTERS = "ABCDEFGHIJ"
@@ -448,18 +449,25 @@ def hj_options(session) -> list[str] | None:
     return out or None
 
 
-def find_named(session, name: str) -> dict | None:
-    """ERP 里（整份重取）已经有这个名字的启用产品就交回它。"""
+def _same(item: dict, name: str, glue: str) -> bool:
+    """同一个产品：名字一样，编号带胶深的（中空产品照合同胶深建的）胶深也一样——ERP 里同一个名字按胶深各建一个（2026-12-04）。"""
+    from bll.erp_api.match import glue_of
+
+    return _key(item.get("ItemName")) == _key(name) and (not glue or glue_of(item.get("ItemNo")) == glue)
+
+
+def find_named(session, name: str, glue: str = "") -> dict | None:
+    """ERP 里（整份重取）已经有这个名字（`glue`：连同这个胶深）的启用产品就交回它。"""
     for item in catalog.products(session, refresh=True):
-        if _key(item.get("ItemName")) == _key(name):
+        if _same(item, name, glue):
             return item
     return None
 
 
-def _rows_named(session, name: str, fkind: str) -> list[dict]:
-    """这一类下面（启用的、停用的、作废的都算）叫这个名字的产品那几行（列表那一行的整份字段）。"""
+def _rows_named(session, name: str, fkind: str, glue: str = "") -> list[dict]:
+    """这一类下面（启用的、停用的、作废的都算）叫这个名字（`glue`：连同这个胶深）的产品那几行（列表那一行的整份字段）。"""
     rows = catalog.records(session.get_json("/BaseItem/List", {"kind": fkind, "often": -1, "ctNo": "", "Placed": "All"}))
-    return [r for r in rows if _key(r.get("ItemName")) == _key(name)]
+    return [r for r in rows if _same(r, name, glue)]
 
 
 def delete_product(session, row: dict) -> None:
@@ -508,10 +516,14 @@ def create_product(session, draft: ProductDraft, *, memo: str = "") -> tuple[dic
     if draft.problems or not draft.layers:
         raise ErpError("产品没有建：" + ("；".join(draft.problems) or "没有层") + "。", code="plan")
     name, fkind = draft.form["itemname"], draft.form["fkind"]
-    existing = find_named(session, name)
+    from bll.erp_api.match import glue_of
+
+    glue = glue_of(draft.form.get("itemno"))          # 照合同胶深建的中空产品：同名不同胶深的不算已经有了
+    existing = find_named(session, name, glue)
     if existing:
         return existing, False
-    before_rows = _rows_named(session, name, fkind)
+    same_name = _rows_named(session, name, fkind)       # 同名的全部（别的胶深的也在）：建到一半删的时候一个都不碰
+    before_rows = [r for r in same_name if _same(r, name, glue)]
     if before_rows:
         no = _s(before_rows[0].get("ItemNo"))
         raise ErpError(f"ERP 里有一个同名的产品「{name}」（编号 {no}）没有启用，没有另建。", code="plan")
@@ -539,7 +551,7 @@ def create_product(session, draft: ProductDraft, *, memo: str = "") -> tuple[dic
     except ErpError as exc:
         if exc.code not in ("refused", "data"):
             raise
-        undone = _undo_half_made(session, name, fkind, set())
+        undone = _undo_half_made(session, name, fkind, {r.get("ItemID") for r in same_name})
         tail = "，建到一半的那一个已经删掉" if undone else ""
         raise ErpError(f"ERP 没建成产品「{name}」（{plain(str(exc))}）{tail}。", code="refused") from exc
     item_id = int(got.get("ItemId") or 0) if isinstance(got, dict) else 0

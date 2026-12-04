@@ -205,10 +205,12 @@ def test_the_window_offers_a_new_product_and_shows_what_will_be_built():
         try:
             box = _product_box(dlg, 0)
             texts = [box.itemText(i) for i in range(box.count())]
-            assert erp_text.new_product(TARGET) in texts
-            dlg._on_product(0, box.itemData(texts.index(erp_text.new_product(TARGET))), box)
+            # 中空产品照合同胶深（这里没写，照样板的 10）拼：下拉里带着胶深（2026-12-04：同名按胶深各建一个，光写名字分不出）
+            label = erp_text.new_product(TARGET, "T12(SC)+12A(结)+T8(SC)-10")
+            assert label == f"新建产品「{TARGET}（胶深 10）」" and label in texts
+            dlg._on_product(0, box.itemData(texts.index(label)), box)
             box = _product_box(dlg, 0)
-            assert box.currentText() == erp_text.new_product(TARGET)
+            assert box.currentText() == label
             assert "编号「T12(SC)+12A(结)+T8(SC)-10」" in box.toolTip()
             assert order_push.is_new_item(plan.lines[0]["item"]) and plan.problems() == []
         finally:
@@ -270,12 +272,12 @@ def test_a_matched_row_can_still_be_switched_and_its_draft_is_planned_only_when_
         try:
             box = _product_box(dlg, 0)
             texts = [box.itemText(i) for i in range(box.count())]
-            assert box.currentText() == near["ItemName"]
+            assert box.currentText() == erp_text.product_text(near)
             assert texts[-1] == erp_text.new_product(WIDE)
             assert match.norm(WIDE) not in plan.product_drafts          # 开窗时没算
             dlg._on_product(0, box.itemData(len(texts) - 1), box)
             assert order_push.is_new_item(plan.lines[0]["item"]) and match.norm(WIDE) in plan.product_drafts
-            assert _product_box(dlg, 0).currentText() == erp_text.new_product(WIDE)
+            assert _product_box(dlg, 0).currentText().startswith(erp_text.new_product(WIDE)[:-1])   # 后面带着胶深
         finally:
             dlg.deleteLater()
 

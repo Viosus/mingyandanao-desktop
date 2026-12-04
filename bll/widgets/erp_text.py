@@ -134,9 +134,19 @@ def product_not_made(product: str, why: str = "") -> str:
     return f"「{product or NOT_GIVEN}」没法新建{tail}。"
 
 
-def new_product(name: str) -> str:
-    """明细那一列产品下拉里「照 ERP 现成的产品新建这一个」那一项；挑了之后那一格也这么写。"""
-    return f"新建产品「{name}」"
+def new_product(name: str, item_no: str = "") -> str:
+    """明细那一列产品下拉里「照 ERP 现成的产品新建这一个」那一项；挑了之后那一格也这么写。`item_no`：照合同胶深拼的编号（带上胶深）。"""
+    return f"新建产品「{product_text({'ItemName': name, 'ItemNo': item_no})}」"
+
+
+def product_text(item: dict) -> str:
+    """一个 ERP 产品在下拉里怎么写：名字；中空产品编号末尾带胶深的接「（胶深 N）」——ERP 里同一个名字按胶深各建一个，
+    光写名字分不出是哪一个（2026-12-04）。"""
+    from bll.erp_api import match
+
+    name = str((item or {}).get("ItemName") or "")
+    glue = match.glue_of((item or {}).get("ItemNo"))
+    return f"{name}（胶深 {glue}）" if glue and match.glue_applies(name, glue) else name
 
 
 def new_project(name: str) -> str:

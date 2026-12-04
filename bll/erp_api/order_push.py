@@ -313,8 +313,8 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
     names = []
     for line in plan.lines:
         key = match.norm(line["product"])
-        same = any(match.product_key(c.get("ItemName")) == match.product_key(line["product"]) for c in line["candidates"])
-        if line["item"] is None and key and key not in names and not same:     # ERP 里已经有同名的：人在候选里挑，不另建
+        same = any(match.same_product(c, line["product"], plan.glue) for c in line["candidates"])
+        if line["item"] is None and key and key not in names and not same:     # ERP 里已经有同名（同胶深）的：人在候选里挑，不另建
             names.append(key)
     if not names:
         return
@@ -343,10 +343,10 @@ def may_create_product(plan: Plan, index: int) -> bool:
     """第 index 行（从 0 数）的下拉里摆不摆「新建产品」（2026-11-24 用户「产品也要能新建」）：合同上写了产品名、
     ERP 里没有启用着的同名产品（同名的在下拉里挑，不另建）、这一行还没选新建。草稿算不算得成，点了才知道（`plan_new_product`）。"""
     line = plan.lines[index]
-    want = match.product_key(line["product"])
-    if not want or is_new_item(line["item"]):
+    if not match.product_key(line["product"]) or is_new_item(line["item"]):
         return False
-    return not any(match.product_key(p.get("ItemName")) == want and _s(p.get("Placed") or "T") != "F"
+    # 同名同胶深的（中空产品认名字 + 胶深，2026-12-04 用户「胶深也需要能新建啊」）已经有了就在候选里挑，没有就能新建
+    return not any(match.same_product(p, line["product"], plan.glue) and _s(p.get("Placed") or "T") != "F"
                    for p in plan.catalog)
 
 
@@ -383,8 +383,9 @@ def same_name_item(plan: Plan, draft: "new_product.ProductDraft") -> dict | None
     name = _s(draft.form.get("itemname")) if draft is not None else ""
     if not name:
         return None
-    want = match.product_key(name)
-    hits = [p for p in plan.catalog if match.product_key(p.get("ItemName")) == want and _s(p.get("Placed") or "T") != "F"]
+    want, glue = match.product_key(name), match.glue_of(draft.form.get("itemno"))   # 照合同胶深拼的：同名同胶深才算
+    hits = [p for p in plan.catalog if match.product_key(p.get("ItemName")) == want and _s(p.get("Placed") or "T") != "F"
+            and (not glue or match.glue_of(p.get("ItemNo")) == glue)]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -422,8 +423,8 @@ def group_rows(lines: list[dict], indexes) -> list[tuple[str, str]]:
 
 
 def catalog_names(plan: "Plan") -> dict:
-    """{ItemID: ERP 产品名}（认合同里是哪个产品用：合同行回填的名字可能带着工艺）。"""
-    return {p.get("ItemID"): p.get("ItemName") for p in (plan.catalog or []) if isinstance(p, dict)}
+    """{ItemID: ERP 产品清单里那一条}（认合同里是哪个产品用：合同行回填的名字可能带着工艺；编号末尾的胶深也认这里的）。"""
+    return {p.get("ItemID"): p for p in (plan.catalog or []) if isinstance(p, dict)}
 
 
 def _chosen_rows(plan: "Plan") -> set:
@@ -503,7 +504,7 @@ def _prepare_contract(session, plan: Plan) -> None:
     for n, head in enumerate(heads):
         if n < settings["contract_scan"]:
             plan.contract_candidates.append(sales_contract.evaluate(
-                head, sales_contract.contract_lines(session, head["DJNo"]), plan.lines, names=names))
+                head, sales_contract.contract_lines(session, head["DJNo"]), plan.lines, names=names, glue=plan.glue))
         else:
             # 更早的几张也摆出来、挑了再读明细（2026-12-04 复核：原先只列最新的 contract_scan 张，一个客户几十张合同时
             # 这一单其实属于的那张老合同挑不到，只好新建一张重复的）
@@ -526,10 +527,10 @@ def choose_contract(plan: Plan, choice: "sales_contract.Choice | None") -> bool:
         raise ValueError("这张销售合同的明细还没读，先 load_contract")
     else:
         names = catalog_names(plan)
-        choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names)
+        choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names, glue=plan.glue)
         changed = take_aligned(plan, choice)
         if changed:
-            choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names)
+            choice = sales_contract.evaluate(choice.head, choice.lines, plan.lines, names=names, glue=plan.glue)
             _renew_new_contract(plan)
             _recount_contracts(plan, names, keep=())
         plan.contract_mode, plan.contract = "existing", choice
@@ -546,7 +547,7 @@ def load_contract(session, plan: Plan, choice: "sales_contract.Choice") -> "sale
     if choice is None or choice.loaded:
         return choice
     fresh = sales_contract.evaluate(choice.head, sales_contract.contract_lines(session, choice.djno), plan.lines,
-                                    names=catalog_names(plan), keep=_chosen_rows(plan))
+                                    names=catalog_names(plan), glue=plan.glue, keep=_chosen_rows(plan))
     plan.contract_candidates = [fresh if c.djno == choice.djno else c for c in plan.contract_candidates]
     return fresh
 
@@ -759,7 +760,8 @@ def choose_product(plan: Plan, index: int, item: dict, *, conn=None) -> None:
             line.pop("plain", None)
             line.pop("variant", None)
     if conn is not None and name:
-        match.remember(conn, "p", name, item["ItemID"], item.get("ItemName", ""))
+        match.remember(conn, "p", name, item["ItemID"], item.get("ItemName", ""),
+                       scope=match.product_scope(name, plan.glue))     # 中空产品按胶深分开记
     refresh_contract(plan)
 
 
@@ -779,7 +781,7 @@ def refresh_contract(plan: Plan) -> None:
     if plan.contract is not None and plan.contract_mode == "existing":
         # 挑着的那张合同里按名字对得上的行跟着它换（人在窗里刚挑的那几行不替人换）
         take_aligned(plan, sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines,
-                                                   names=names, keep=keep))
+                                                   names=names, glue=plan.glue, keep=keep))
     _renew_new_contract(plan)
     _recount_contracts(plan, names, keep=keep)
 
@@ -795,12 +797,12 @@ def _renew_new_contract(plan: Plan) -> None:
 
 def _recount_contracts(plan: Plan, names: dict, *, keep) -> None:
     """候选合同与挑着的那张按现在的明细重新对一遍（纯函数，不连 ERP）。"""
-    plan.contract_candidates = [sales_contract.evaluate(c.head, c.lines, plan.lines, names=names, keep=keep)
+    plan.contract_candidates = [sales_contract.evaluate(c.head, c.lines, plan.lines, names=names, glue=plan.glue, keep=keep)
                                 if c.loaded else c for c in plan.contract_candidates]
     if plan.contract is not None:
         same = next((c for c in plan.contract_candidates if c.djno == plan.contract.djno), None)
         plan.contract = same or sales_contract.evaluate(plan.contract.head, plan.contract.lines, plan.lines,
-                                                        names=names, keep=keep)
+                                                        names=names, glue=plan.glue, keep=keep)
 
 
 # ---- 人在窗里改加工要求 ----
@@ -1327,7 +1329,7 @@ def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -
         # 上一次新建、审过的那一张：这一单的产品或单价两次之间改过，它就盖不住了——原先每一次重录都停在「对不上」、
         # 怎么改都录不进去（2026-12-04 复核）。审过的合同不替人改，留着不动、另建一张，结果里说出来
         old = sales_contract.evaluate({k: head.get(k) for k in sales_contract.HEAD_KEYS},
-                                      sales_contract.contract_lines_of(session, sno), plan.lines, names=names)
+                                      sales_contract.contract_lines_of(session, sno), plan.lines, names=names, glue=plan.glue)
         if not (old.covers and old.same_prices):
             keep(contract_left=sno)
             head = None
@@ -1342,9 +1344,9 @@ def _ensure_contract(session, plan: Plan, state: dict, keep, say, should_stop) -
         head = sales_contract.contract_head(session, sno) or head
     clines = sales_contract.contract_lines_of(session, sno)
     head_keys = {k: head.get(k) for k in sales_contract.HEAD_KEYS}
-    choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names)
+    choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names, glue=plan.glue)
     if choice.covers and take_aligned(plan, choice):     # 接着用上一次建的那一张：名字对得上的跟着它的产品
-        choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names)
+        choice = sales_contract.evaluate(head_keys, clines, plan.lines, names=names, glue=plan.glue)
     if not choice.covers:
         raise ErpError(f"新建的销售合同 {sno} 和这一单的明细对不上，订单没有录。", code="verify")
     plan.contract = choice

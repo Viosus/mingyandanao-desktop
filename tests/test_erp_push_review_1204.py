@@ -30,7 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from bll import erp_entry  # noqa: E402
-from bll.erp_api import catalog, fees, masterdata, match, order_push, sales_contract  # noqa: E402
+from bll.erp_api import catalog, fees, masterdata, match, new_product, order_push, sales_contract  # noqa: E402
 from bll.erp_api.session import ErpError, ErpSession  # noqa: E402
 from bll.store import db  # noqa: E402
 from tests.erp_fake import FakeErp, URL, contract_line  # noqa: E402
@@ -255,3 +255,80 @@ def test_a_disabled_customer_is_offered_but_not_picked():
     assert match.match_customer("某某玻璃", "", rows)["item"]["CTNo"] == "2"
     got = match.match_customer("某某玻璃", "", rows[:1])
     assert got["item"] is None and got["candidates"][0]["CTNo"] == "1"
+
+
+# ---------------------------------------------------------------- 胶深也能新建（2026-12-04 用户：「胶深也需要能新建啊，所有在erp里可以新建的都需要能新建」）
+
+GLASS = "12mm超白钢化+12Ar(结)+12mm超白钢化"          # 假 ERP 里只有胶深 10 的那一个（3002，编号末尾「-10」）
+PROF_NP = {"erp": {"url": URL, "order_prefix": "JX", "requirements_join": "&",
+                   "order_defaults": {"SoType": "001", "SoTypeName": "普通订单", "SoType2": "内销", "OursNo": "01",
+                                      "MinMJ": 0.5}, "approve_until": "F"}}
+
+
+def _glass_draft(glue="12"):
+    return {"customer": "嘉林建设集团有限公司", "salesman": "翟某", "order_date": "2026-12-04", "delivery_date": "2026-12-14",
+            "requirements": ["磨边：精磨四边；", f"中空：胶深{glue}mm；"],
+            "items": [{"glass_no": "A-1", "product_config": GLASS, "width_mm": "1000", "height_mm": "2000", "qty": "2",
+                       "area_m2": "4", "unit_price": "300", "amount": "1200"}]}
+
+
+def test_the_glue_depth_is_part_of_an_insulated_product_and_a_missing_one_can_be_created():
+    erp = FakeErp(composites=True)
+    with _session(erp) as s:
+        plan = order_push.make_plan(s, _glass_draft("12"), prof=PROF_NP)
+        line = plan.lines[0]
+        # 同名的只有胶深 10 的：不照用，摆进候选、能新建胶深 12 的
+        assert line["item"] is None and [c["ItemID"] for c in line["candidates"]] == [3002]
+        assert order_push.may_create_product(plan, 0)
+        assert order_push.choose_new_product(plan, 0, session=s)
+        assert order_push.is_new_item(plan.lines[0]["item"]) and plan.lines[0]["item"]["ItemNo"].endswith("-12")
+        assert plan.problems() == []
+        result = order_push.execute(s, plan)
+    made = erp.items_added[0]
+    assert made["itemname"] == GLASS and made["itemno"].endswith("-12")
+    assert result["products_new"] == [GLASS]
+    assert {r["ItemID"] for r in erp.lines[result["djno"]]} == {erp.items[-1]["ItemID"]} != {3002}
+    # 胶深 10 的照旧是现成的：不新建、直接对上
+    with _session(erp) as s:
+        ten = order_push.make_plan(s, _glass_draft("10"), prof=PROF_NP)
+    assert ten.lines[0]["item"]["ItemID"] == 3002 and not order_push.may_create_product(ten, 0)
+
+
+def test_a_product_without_an_insulating_layer_ignores_the_glue_depth():
+    rows = [{"ItemID": 1, "ItemNo": "T8(SC)", "ItemName": "8mm超白钢化"}]
+    assert match.match_product("8mm超白钢化", rows, glue_depth="18")["item"]["ItemID"] == 1
+    assert not match.glue_applies("8mm超白钢化", "18") and match.glue_applies(GLASS, "18")
+    assert match.glue_of("T12(SC)+12Ar(结)+T12(SC)-14") == "14" and match.glue_of("T8(SC)") == ""
+
+
+def test_a_remembered_pick_is_kept_per_glue_depth(monkeypatch):
+    rows = [{"ItemID": 3002, "ItemNo": "T12(SC)+12Ar(结)+T12(SC)-10", "ItemName": GLASS},
+            {"ItemID": 3010, "ItemNo": "T12(SC)+12Ar(结)+T12(SC)-12", "ItemName": GLASS},
+            {"ItemID": 3011, "ItemNo": "T12(SC)+12Ar(结)+T12(SC)-12", "ItemName": GLASS}]
+    memo: dict = {}
+    monkeypatch.setattr(match, "remembered", lambda conn, kind, name, scope="": memo.get(scope, {}))
+    memo[""] = {"id": 3002}                                              # 早先没分胶深记的：胶深 10 那一个
+    assert match.match_product(GLASS, rows, conn=object(), glue_depth="12")["item"] is None   # 胶深对不上：不用
+    assert match.match_product(GLASS, rows, conn=object(), glue_depth="10")["item"]["ItemID"] == 3002
+    memo["hj12"] = {"id": 3011}                                          # 按胶深 12 记的
+    got = match.match_product(GLASS, rows, conn=object(), glue_depth="12")
+    assert got["item"]["ItemID"] == 3011 and got["how"] == "remembered"
+    assert match.product_scope(GLASS, "12") == "hj12" and match.product_scope("8mm超白钢化", "12") == ""
+
+
+def test_a_contract_product_of_another_glue_depth_is_not_taken():
+    lines = [{"product": GLASS, "item": None, "price": 300}]
+    clines = [{"LID": 1, "ItemID": 3002, "ItemNo": "T12(SC)+12Ar(结)+T12(SC)-10", "ItemName": GLASS, "Price": 300.0}]
+    assert sales_contract.evaluate({"DJNo": "S1"}, clines, lines, glue="10").aligned
+    assert not sales_contract.evaluate({"DJNo": "S1"}, clines, lines, glue="12").aligned
+
+
+def test_creating_one_glue_depth_never_touches_the_other_same_name_products():
+    erp = FakeErp(composites=True)
+    with _session(erp) as s:
+        draft = new_product.plan_product(s, GLASS, catalog.products(s, refresh=True), requirements=["中空：胶深12mm；"],
+                                         hj_values=new_product.hj_options(s))
+        assert draft.form["itemno"].endswith("-12")
+        item, created = new_product.create_product(s, draft)
+    assert created and item["ItemID"] != 3002
+    assert any(r["ItemID"] == 3002 for r in erp.items)                    # 胶深 10 那一个还在

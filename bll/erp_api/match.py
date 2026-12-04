@@ -1,8 +1,10 @@
 """合同上的产品名称、客户、项目对 ERP 的哪一条（2026-11-17）。
 
 判据只在这里，**确定性、不猜**（铁律 1 / 3）：
-- **产品**：名称归一（NFKC 全半角、大小写、去空白、`L0W` 写成 `low`、层外面的分组括号去掉）之后**逐字相等、恰好一个**才算对上
-  （同名几个时按合同上写的胶深挑编号末尾那一个）；没有或几个 = 摆候选
+- **产品**：名称归一（NFKC 全半角、大小写、去空白、`L0W` 写成 `low`、层外面的分组括号去掉）之后**逐字相等、恰好一个**才算对上；
+  **中空产品而合同上写了胶深**（2026-12-04 用户：「胶深也需要能新建啊，所有在erp里可以新建的都需要能新建」）：ERP 里同一个名字按胶深
+  各建一个（名字一样，编号末尾「-18」「-12」），所以认的是**名字 + 胶深**——编号末尾正是这个胶深的恰好一个才算；同名的胶深都不对，
+  摆出来当候选、也能新建这个胶深的那一个（原先同名只有一个时不看胶深照用，胶深不对的产品就这么录出去了、也建不了对的）；没有或几个 = 摆候选
   （按「+」拆成层、按相同层数排最像的几条；一层都对不上时按字面相近排，2026-11-18），交给人挑。ERP 产品名的写法与我们转出的产品名称同一套（「12mm超白双银Low-e钢化+
   12Ar(结)+…」），差的多是大小写与括号全半角，归一之后多数对得上。
 - **客户**：先认合同上带的 ERP 客户编号（本机客户资料 `customers.customer_no`，插件从 ERP 同步来的）；再按名称——ERP 档案的
@@ -21,6 +23,32 @@ import unicodedata
 
 MAP_PREFIX = "erp-map"
 _SPACE = re.compile(r"\s+")
+#: 中空层（「12A」「16Ar…」「12空气」）：产品里有这一层，合同上的胶深才是产品的事（`new_product` 认层也用它）
+GAS = re.compile(r"^\d+(?:\.\d+)?\s*(?:A|Ar|AR|ar|空气|氩气)")
+_GLUE_TAIL = re.compile(r"-(\d+(?:\.\d+)?)$")
+
+
+def glue_of(item_no) -> str:
+    """ERP 产品编号末尾的胶深（「T12(SY)+12Ar(结)+T12(SC)-14」里的 14）；没有回空串。"""
+    m = _GLUE_TAIL.search(str(item_no or "").strip())
+    return m.group(1) if m else ""
+
+
+def glue_applies(name, glue) -> bool:
+    """合同上的胶深管不管这个产品：写了胶深、产品里有中空层。"""
+    return bool(str(glue or "").strip()) and any(GAS.match(leaf) for leaf in leaves(name))
+
+
+def product_scope(name, glue) -> str:
+    """记人挑的产品时分开记的那一格（`remember` / `remembered` 的 scope）：胶深管得着的按胶深分开记，管不着的不分。"""
+    return f"hj{str(glue).strip()}" if glue_applies(name, glue) else ""
+
+
+def same_product(item: dict, name, glue="") -> bool:
+    """ERP 这一条是不是「这个名字（胶深管得着时连胶深）」的产品。"""
+    if product_key(item.get("ItemName")) != product_key(name):
+        return False
+    return not glue_applies(name, glue) or glue_of(item.get("ItemNo")) == str(glue).strip()
 
 
 def norm(text) -> str:
@@ -113,17 +141,24 @@ def match_product(name: str, catalog: list[dict], *, conn=None, limit: int = 8, 
     want = product_key(name)
     if not want:
         return {"item": None, "candidates": [], "how": ""}
+    glue = str(glue_depth or "").strip()
+    strict = glue_applies(name, glue)
     by_id = {p.get("ItemID"): p for p in catalog}
-    memo = remembered(conn, "p", name)
-    if memo and memo.get("id") in by_id:
-        return {"item": by_id[memo["id"]], "candidates": [], "how": "remembered"}
+    # 人挑过的：胶深管得着的先认按这个胶深记的；没分胶深记的那一条只在它的胶深正好对得上时才用
+    for scope in ((product_scope(name, glue), "") if strict else ("",)):
+        memo = remembered(conn, "p", name, scope)
+        item = by_id.get(memo.get("id")) if memo else None
+        if item is not None and (scope or not strict or glue_of(item.get("ItemNo")) == glue):
+            return {"item": item, "candidates": [], "how": "remembered"}
     exact = [p for p in catalog if product_key(p.get("ItemName")) == want]
-    if len(exact) == 1:
-        return {"item": exact[0], "candidates": [], "how": "exact"}
-    if exact and str(glue_depth or "").strip():
-        same = [p for p in exact if re.search(rf"-{re.escape(str(glue_depth).strip())}$", str(p.get("ItemNo") or ""))]
+    if strict:
+        same = [p for p in exact if glue_of(p.get("ItemNo")) == glue]
         if len(same) == 1:
             return {"item": same[0], "candidates": [], "how": "glue"}
+        if same or exact:              # 同胶深的几个：人挑；同名的胶深都不对：摆出来，也能新建这个胶深的
+            return {"item": None, "candidates": (same or exact)[:limit], "how": ""}
+    if len(exact) == 1:
+        return {"item": exact[0], "candidates": [], "how": "exact"}
     if exact:
         return {"item": None, "candidates": exact[:limit], "how": ""}
     layers = _layers(name)

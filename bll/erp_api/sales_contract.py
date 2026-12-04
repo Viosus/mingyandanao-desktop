@@ -163,14 +163,23 @@ def name_keys(line: dict) -> set:
     return {k for k in (match.product_key(n) for n in names) if k}
 
 
-def by_name(lines: list[dict], clines: list[dict], indexes, names: dict | None = None, keep=()) -> dict:
+def _known(names: dict, item, key: str) -> str:
+    """产品清单里这个编号的那一格（`names` 的值是那一条产品，或只是名字）。"""
+    got = names.get(item)
+    if isinstance(got, dict):
+        return _s(got.get(key))
+    return _s(got) if key == "ItemName" else ""
+
+
+def by_name(lines: list[dict], clines: list[dict], indexes, names: dict | None = None, keep=(), glue: str = "") -> dict:
     """{明细下标: [合同行…]}：按编号没对上（或还没对上 ERP 产品）的那几行，合同里**恰好一种产品**名字和它对得上（纯函数）。
 
     2026-12-04 第一次真录撞到的：挑了这家客户的销售合同，三行明细全报「不在销售合同里」——ERP 里同一个名字常有几个产品
     （按胶深各建一个、停用了又建一个），合同里用的是其中一个，我们这边对上的（或人挑过记住的、换成带工序的、要新建的）是另一个，
     按编号比就一行都挂不上。人在 ERP 里「转合同」时明细的产品本来就跟着合同走，所以名字（归一后）对得上、合同里只有这一种的，
     换成合同里那个产品；对得上两种以上的不猜、照旧算不在。`names`：{ItemID: ERP 产品名}（合同行回填的名字可能带工艺，先认产品清单里的名字）；
-    `keep`：这几行不换（人在窗里刚挑的产品）。"""
+    `keep`：这几行不换（人在窗里刚挑的产品）；`glue`：合同上写的胶深——中空产品的胶深（编号末尾「-18」）也要一样，
+    不一样的不换（合同里那个是别的胶深，换过去就录错了胶深；人在下拉里挑或新建）。"""
     from bll.erp_api import match
 
     names = names or {}
@@ -182,19 +191,23 @@ def by_name(lines: list[dict], clines: list[dict], indexes, names: dict | None =
         if not want:
             continue
         hits = [c for c in clines
-                if {match.product_key(names.get(c.get("ItemID"))), match.product_key(c.get("ItemName"))} & want]
+                if {match.product_key(_known(names, c.get("ItemID"), "ItemName")), match.product_key(c.get("ItemName"))} & want]
+        if match.glue_applies(lines[i].get("product"), glue):
+            hits = [c for c in hits
+                    if match.glue_of(_known(names, c.get("ItemID"), "ItemNo") or c.get("ItemNo")) == str(glue).strip()]
         if len({c.get("ItemID") for c in hits}) == 1:
             out[i] = hits
     return out
 
 
-def evaluate(head: dict, clines: list[dict], lines: list[dict], *, names: dict | None = None, keep=()) -> Choice:
+def evaluate(head: dict, clines: list[dict], lines: list[dict], *, names: dict | None = None, keep=(),
+             glue: str = "") -> Choice:
     """一张合同对这一单：先按 ERP 产品编号（`assign`），没对上的再按名字（`by_name`）。按名字对上的记在 `aligned`
     （挑了这张合同就换成合同里那个产品，`order_push.take_aligned`），算作挂得上。"""
     links, missing, ambiguous = assign(lines, clines)
     loose = [i for i in missing] + [i for i, ln in enumerate(lines) if ln.get("item") is None]
     aligned: dict = {}
-    for i, hits in by_name(lines, clines, loose, names, keep).items():
+    for i, hits in by_name(lines, clines, loose, names, keep, glue).items():
         price = lines[i].get("price")
         same = [c for c in hits if price is not None and _same_price(c.get("Price"), price)] if len(hits) > 1 else hits
         same = same or hits
@@ -466,7 +479,7 @@ def product_names(clines: list[dict], names: dict | None = None) -> list[str]:
     names = names or {}
     out: list[str] = []
     for c in clines:
-        name = _s(names.get(c.get("ItemID"))) or _s(c.get("ItemName"))
+        name = _known(names, c.get("ItemID"), "ItemName") or _s(c.get("ItemName"))
         if name and name not in out:
             out.append(name)
     return out

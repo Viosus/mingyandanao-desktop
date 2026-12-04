@@ -605,19 +605,20 @@ class ErpPushDialog(QDialog):
         box.setAccessibleName(_et.LINE_COLUMNS[_et.LINE_PRODUCT_COL])
         current = line["item"]
         if order_push.is_new_item(current):
-            box.addItem(_et.new_product(current.get("ItemName", "")), current)
+            box.addItem(_et.new_product(current.get("ItemName", ""), current.get("ItemNo", "")), current)
             draft = plan.product_drafts.get(match.norm(line["product"]))
             data_tip(box, draft.summary() if draft is not None else "")
         elif current is not None:
-            box.addItem(str(current.get("ItemName") or ""), current)
+            box.addItem(_et.product_text(current), current)
         for cand in line["candidates"]:
             if current is not None and cand.get("ItemID") == current.get("ItemID"):
                 continue
-            box.addItem(str(cand.get("ItemName")), cand)
+            box.addItem(_et.product_text(cand), cand)
         if order_push.may_create_product(plan, row):
             draft = plan.product_drafts.get(match.norm(line["product"]))
-            label = (draft.form.get("itemname") if draft is not None and draft.form else "") or line["product"]
-            box.addItem(_et.new_product(label), {_et.NEW_PRODUCT_KEY: row})
+            form = draft.form if draft is not None and draft.form else {}
+            label = form.get("itemname") or line["product"]
+            box.addItem(_et.new_product(label, form.get("itemno", "")), {_et.NEW_PRODUCT_KEY: row})
         box.setCurrentIndex(0 if current is not None else -1)
         box.activated.connect(lambda i, r=row, b=box: self._on_product(r, b.itemData(i), b))
         _searchable(box, self._product_words, lambda text, r=row, b=box: self._on_product_search(r, text, b))
