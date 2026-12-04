@@ -16,6 +16,9 @@
 
 对外的那几个名字照着下拉写（`currentData()` / `setCurrentIndex(0)` / `changed`），编辑区原先对「版式」那个下拉做的事
 （摆一条进来、清空、收件规则锁住）一行不用改。纯文字（铁律 5）；框上只有名字（铁律 12），不挂悬停。
+
+**这家公司新建的出单格式也摆一格**（2026-12-03，`model.pick_layouts`），接在五种后面。一条规则写着这里没有格子的键
+（别的电脑新建、这里还没刷到快照的格式，或者已经删了的）**照原样留着**——原先 `currentData()` 只照格子拼，一存就悄悄丢了。
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
-from bll.knowledge.model import LAYOUT_ZH, PICK_LAYOUTS, layout_set, norm_layout
+from bll.knowledge.model import LAYOUT_ZH, layout_set, norm_layout, pick_layouts
 
 
 class LayoutChecks(QWidget):
@@ -45,8 +48,10 @@ class LayoutChecks(QWidget):
         self._any.toggled.connect(self._on_any)
         row.addWidget(self._any)
         self._boxes: dict[str, QCheckBox] = {}
-        for key in PICK_LAYOUTS:
-            box = QCheckBox(LAYOUT_ZH.get(key, key))
+        #: 这一条写着、这里没有格子的键（见文件头）：照原样留着，取值时并回去
+        self._kept: set[str] = set()
+        for key, name in pick_layouts():
+            box = QCheckBox(name)
             box.setObjectName(f"layoutCheck_{key}")
             box.toggled.connect(lambda on, k=key: self._on_toggled(k, on))
             self._boxes[key] = box
@@ -59,13 +64,16 @@ class LayoutChecks(QWidget):
     def currentData(self) -> str:  # noqa: N802 - 与 QComboBox 同名，编辑区按下拉的写法调它
         if self._any.isChecked():
             return "any"
-        picked = [k for k in PICK_LAYOUTS if self._boxes[k].isChecked()]
+        picked = [k for k, box in self._boxes.items() if box.isChecked()]
+        if picked and self._kept:
+            picked += sorted(self._kept)
         return norm_layout(picked or "any")
 
     # ---------------------------------------------------------------- 摆值
 
     def set_value(self, value) -> None:
         picked = layout_set(value)
+        self._kept = set(picked or ()) - set(self._boxes)
         self._filling = True
         try:
             self._any.setChecked(picked is None)

@@ -72,13 +72,38 @@ LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract",
                 "big_contract": "contract"}
 
 
+#: 本厂新建的出单格式（2026-12-03，`bll/formats/company_templates.py`）：键 `tpl-<8 位>`。规则的「版式」可以写它
+#: （只给这一份格式的规则），转格式时它照自己的「照哪种单据填」（base）那一族带规则。
+FORMAT_KEY_RE = re.compile(r"tpl-[0-9a-f]{8}\Z")
+
+
+def is_format_key(key) -> bool:
+    return bool(FORMAT_KEY_RE.match(str(key or "")))
+
+
+def family(layout_key) -> str:
+    """转格式那边的一个版式键归哪一族（规则那边的词）：同族版式照 `LAYOUT_ALIAS`；本厂新建的出单格式照它的 base
+    （不照哪一种 = 空串）。**判「这一次是不是合同 / 订单 / 对账单那一族」一律问它**，别再写 `layout_key in (…)`。
+    base 现从本机规则快照读（只读、不连库）。"""
+    key = str(layout_key or "")
+    if is_format_key(key):
+        try:
+            from bll.formats import company_templates
+
+            return company_templates.base_of(key)
+        except Exception:  # noqa: BLE001 - 读不到就当不照哪一种（少带规则，不错带）
+            return ""
+    return LAYOUT_ALIAS.get(key, key)
+
+
 def layout_listed(layout_key, layouts) -> bool:
     """这一种版式在不在一张版式名单里（`formats.yaml` 的 review / twice / wording 那几段）：名单里写着它自己、
     或者写着它归的那一种都算（2026-11-01）——升级上来的机器上那几段是装机那天抄出来的，没有新加的版式名字
-    （大合同归加工承揽合同）。"""
+    （大合同归加工承揽合同；本厂新建的出单格式归它的 base）。"""
     key = str(layout_key or "")
     names = {str(x) for x in layouts or []}
-    return key in names or LAYOUT_ALIAS.get(key, "\0") in names
+    fam = family(key)
+    return key in names or bool(fam and fam in names)
 #: `forms` 管得着的版式（归一之后的词）。判据只此一处：装配（`assemble._layout_ok`）、格式页「转换规则」小窗
 #: （`assemble.rules_for`）、版本组（`versions.scopes_meet`）都读它。2026-10-05 起不含 `detail`（见上）
 DOC_LAYOUTS = ("contract", "order", "statement")
@@ -194,12 +219,37 @@ def has_step_in(page, layout: str) -> bool:
     return not (is_config_rule(page) or is_requirements_rule(page))
 
 
+def pick_layouts() -> list[tuple[str, str]]:
+    """编辑器里能勾的版式 [(键, 名字)]：`PICK_LAYOUTS` 那五种，外加这家公司新建、没停用的出单格式（2026-12-03）。"""
+    out = [(k, LAYOUT_ZH.get(k, k)) for k in PICK_LAYOUTS]
+    try:
+        from bll.formats import company_templates
+
+        out += [(rec.key, rec.title) for rec in company_templates.new_formats()]
+    except Exception:  # noqa: BLE001 - 读不到就只摆那五种
+        pass
+    return out
+
+
+def _one_zh(key: str) -> str:
+    if key in LAYOUT_ZH:
+        return LAYOUT_ZH[key]
+    if is_format_key(key):
+        try:
+            from bll.formats import company_templates
+
+            return company_templates.display_name(key)
+        except Exception:  # noqa: BLE001
+            return key
+    return key
+
+
 def layout_zh(value) -> str:
-    """给人看的叫法：都适用 / 各种单据 / 加工承揽合同、订单、订货明细。"""
+    """给人看的叫法：都适用 / 各种单据 / 加工承揽合同、订单、订货明细；本厂新建的出单格式写它的名字。"""
     norm = norm_layout(value)
     if "," not in norm:
-        return LAYOUT_ZH.get(norm, norm)
-    return "、".join(LAYOUT_ZH.get(k, k) for k in norm.split(","))
+        return _one_zh(norm)
+    return "、".join(_one_zh(k) for k in norm.split(","))
 
 #: 阶段。`global` = 每个阶段都带（与 skill_entries 同一词）。
 STAGES = ("global", *STAGE_ORDER)
@@ -512,7 +562,7 @@ def validate_keys(page: Page) -> list[str]:
         bad.append("正文是空的")
     if page.feature not in FEATURES:
         bad.append(f"「适用」只能是 {'/'.join(FEATURES)}，收到的是「{page.feature}」")
-    odd = [k for k in _layout_items(page.layout) if k not in LAYOUTS]
+    odd = [k for k in _layout_items(page.layout) if k not in LAYOUTS and not is_format_key(k)]
     if odd:
         bad.append(f"「版式」只能是 {'/'.join(LAYOUTS)}（几种用逗号接），收到的是「{page.layout}」")
     if page.stage not in STAGES:
@@ -551,7 +601,7 @@ def normalize(page: Page) -> Page:
     page.title = str(page.title or "").strip()
     page.body = str(page.body or "").strip()
     page.feature = (str(page.feature or "any").strip() or "any")
-    if not [k for k in _layout_items(page.layout) if k not in LAYOUTS]:
+    if not [k for k in _layout_items(page.layout) if k not in LAYOUTS and not is_format_key(k)]:
         page.layout = norm_layout(page.layout)      # 认不得的不归一：留给 `validate_keys` 原样说出来
     page.stage = (str(page.stage or "global").strip() or "global")
     if page.feature == QUOTE_FEATURE:

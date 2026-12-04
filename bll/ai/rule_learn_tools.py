@@ -77,9 +77,9 @@ def _conf() -> dict:
 
 
 def _layout_zh(layout: str) -> str:
-    from bll.formats.any_export import _LAYOUT_ZH  # noqa: PLC2701 - 版式中文名只此一份
+    from bll.formats.any_export import layout_title  # 版式中文名只此一份（本厂的出单格式写它的名字）
 
-    return _LAYOUT_ZH.get(layout, layout)
+    return layout_title(layout)
 
 
 def session_sample_paths(conn, ctx, *, cap: int = 6) -> list[str]:

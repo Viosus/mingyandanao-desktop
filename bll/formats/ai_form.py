@@ -194,10 +194,28 @@ def _thinking() -> bool | None:
 _REQ_BLOCK_LAYOUTS = ("contract", "order")
 
 
-def _has_requirements_block(layout_key: str) -> bool:
-    from bll.knowledge.model import LAYOUT_ALIAS
+def _fam(layout_key: str) -> str:
+    """这一种版式归哪一族（同族版式、本厂新建的出单格式照它的 base；判据只在 `knowledge.model.family`）。"""
+    from bll.knowledge.model import family
 
-    return LAYOUT_ALIAS.get(layout_key, layout_key) in _REQ_BLOCK_LAYOUTS
+    return family(layout_key)
+
+
+def _doc_zh(layout_key: str) -> str:
+    """这种单据在提示词里叫什么：厂里那几种照 `_DOC_ZH`；本厂新建的出单格式写它的名字（2026-12-03）。"""
+    if layout_key in _DOC_ZH:
+        return _DOC_ZH[layout_key]
+    from bll.knowledge.model import is_format_key
+
+    if is_format_key(layout_key):
+        from bll.formats import company_templates
+
+        return company_templates.display_name(layout_key)
+    return "单据"
+
+
+def _has_requirements_block(layout_key: str) -> bool:
+    return _fam(layout_key) in _REQ_BLOCK_LAYOUTS
 
 #: 固定话术与「中空玻璃默认交期」的**代码缺省是空的**（2026-09-28 用户：软件不只给一家厂用，
 #: 写死的内容不能影响别的公司）。原先这里写着一家厂的那几句话与「12 天」，别的厂不改配置就照它
@@ -1392,7 +1410,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.rules.program import field_defaults as _field_defaults
 
     out.field_defaults = _field_defaults(knowledge.program_rules)
-    kind_zh = _DOC_ZH.get(layout_key, "单据")
+    kind_zh = _doc_zh(layout_key)
     # **规则拆成两组**（2026-10-19 比对组组5，用户拍板 14A，见 `wording_pass` 文件头）：填表这一次只带「填什么」的规则，
     # 「怎么写」的（标题带「配置」「加工要求」）挪到后面那一步小上下文整理——同一份一万字的提示词里写法规则每次只守一半，
     # 复查改法又一律被拒收。这一步关着（或一条写法规则都没有）时提示词与以前逐字节相同
@@ -2947,7 +2965,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             obj["deposit"] = _fmt(got)
             out.flags.append(said)
     raw_configs = [it["product_config"] for it in items]
-    if layout_key in _CONFIG_NAME_LAYOUTS:
+    if _fam(layout_key) in _CONFIG_NAME_LAYOUTS:
         # 产品名称里程序写得准的那几样（补「mm」、「（全超白）」写进每一片、本厂规则里配了的钢化程度与胶片颜色）由程序写，
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
         # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
@@ -3037,7 +3055,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     _extra_qty_asks(out, extras, extra_rows, answered=obj.get(_EXTRA_ANSWERS))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
-              if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
+              if _fam(layout_key) not in _PRICED_BY_SHEET else price_fill.Priced())
     at = len(out.flags)
     if facts is not None and facts.has_rows and facts.money:
         # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算
@@ -3099,7 +3117,7 @@ def _contract_min_area(layout_key: str) -> float:
     `=MAX(高*宽/1000000,0.5)*数量`，程序算的面积、金额、合计、定金跟它同一个口径（合同上写的就是这条公式，
     `exports_contract_xls`）。数在本厂资料 `statement.min_area_m2`（对账单本来就这么算）；没配就是 0 = 实际面积。
     订单不在射程里（2026-10-12 拍板的「面积按实际面积」照旧）。大合同同一个口径（它的说明第 4 条：产品面积（片）＜0.5㎡按0.5㎡计算）。"""
-    if layout_key not in ("contract", "contract_flat", "big_contract"):
+    if _fam(layout_key) != "contract":
         return 0.0
     try:
         from bll.company import statement_min_area

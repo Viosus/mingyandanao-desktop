@@ -45,14 +45,16 @@ FILTER_KEY = "doc_tpl"
 CATEGORY_ZH = "出单格式"
 SLUG_PREFIX = "doc-template-"
 
-#: 原有格式：格式键 → 照哪一种单据（`base`）。名字现取（`builtin_title`），不在这里另抄一份
-BUILTIN = {"contract": "contract", "contract_flat": "contract", "order": "order", "detail": "detail",
-           "statement": "statement", "statement_plain": "statement", "outsource": "outsource", "quote": "quote"}
-#: 不在 `excel_layouts` 里的那两种的名字（同 `planner.OUTSOURCE_NAME` / `quote_sheet.TITLE`）
-_EXTRA_TITLES = {"outsource": "外协单", "quote": "报价单"}
-#: 照哪种单据的规则填（新建格式选它）；空串 = 不照哪一种（只带「都适用」的与挂在它自己身上的规则）
-BASES = {"contract": "加工承揽合同", "order": "订单", "statement": "对账单", "detail": "订货明细",
-         "outsource": "外协单", "quote": "报价单", "": "不照哪一种"}
+#: 原有格式：格式键 → 照哪一种单据（`base`）。名字现取（`builtin_title`），不在这里另抄一份。
+#: **订货明细、报价单这一期不能换**（2026-12-03 接线时定的）：订货明细是模型整理成一张表、没有模板可换；报价单一种产品一行、
+#: 规格是一串字（「1500×1000」）不是宽高两格、还有 Word 那一份——通用填写器的表体是逐片的，硬套进去就是印错。二期另做适配。
+BUILTIN = {"contract": "contract", "contract_flat": "contract", "order": "order",
+           "statement": "statement", "statement_plain": "statement", "outsource": "outsource"}
+#: 不在 `excel_layouts` 里的那一种的名字（同 `planner.OUTSOURCE_NAME`）
+_EXTRA_TITLES = {"outsource": "外协单"}
+#: 照哪种单据的规则填（新建格式选它）；空串 = 不照哪一种（只带「都适用」的与挂在它自己身上的规则）。
+#: 新建的走「填 → 问缺漏 → 落文件」那一条（同合同 / 订单 / 对账单）；外协单是合同那一份派生的另一张，只能换、不能当底子新建
+BASES = {"contract": "加工承揽合同", "order": "订单", "statement": "对账单", "": "不照哪一种"}
 #: 模板文件能是什么（这一期只做 Excel；原件可以是 xls，标记时转成 xlsx）
 TEMPLATE_EXTS = (".xlsx",)
 ORIGINAL_EXTS = (".xlsx", ".xls")
@@ -489,17 +491,29 @@ class Resolved:
         return self.record is not None and self.record.replaced
 
 
-def resolve(key: str, *, client=None) -> Resolved:
+def resolve(key: str, *, client=None, fetch_missing: bool = True) -> Resolved:
     """这个格式由谁填、本机那份模板在哪儿。没换过 / 停用 → `Resolved(record=…或 None)`，`path` 是 None（调用方照原样用随程序发的）；
-    换过的取不到文件 → `said` 写着原因，调用方必须停下、不许退回随程序发的那份。"""
+    换过的取不到文件 → `said` 写着原因，调用方必须停下、不许退回随程序发的那份。
+    `fetch_missing=False`：只看本机有没有、不去文件桶取（界面线程上列选项用；没有时 `path` 是 None、`said` 空）。"""
     rec = record_for(key)
     if rec is None or not rec.replaced:
         return Resolved(record=rec)
+    if not fetch_missing:
+        return Resolved(path=_cached(rec.file), record=rec)
     path, why = fetch(rec.file, client=client)
     if path is None:
         return Resolved(record=rec, said=f"本厂的「{rec.title}」格式文件{NOT_HERE}：{why}" if why != NOT_HERE
                         else f"本厂的「{rec.title}」格式文件{NOT_HERE}。")
     return Resolved(path=path, record=rec)
+
+
+def _cached(ref: FileRef):
+    """本机已经有的那一份（交的那台电脑留底、或取回来的缓存）；没有回 None。不连网。"""
+    try:
+        path = local_path(ref.sha, ref.ext)
+        return path if path is not None and path.is_file() else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def prefetch(*, client=None) -> tuple:

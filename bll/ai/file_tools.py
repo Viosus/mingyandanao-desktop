@@ -542,7 +542,9 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
             return _drawings_pdf(conn, args, ctx, got, stop)
         path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path,
                                                    should_stop=stop)
-    elif layout in any_export.DOC_LAYOUTS:
+    elif layout in _stopped_formats():
+        return f"《{_layout_title(layout)}》这家厂停用了，转不了。"
+    elif any_export.is_doc_layout(layout):
         # 厂里那几种单据**只出得了模板那一种文件**：合同 / 订单 / 对账单的模板是 xlsx，大合同是 docx（2026-11-01）
         need = "word" if any_export.doc_format(layout) == "docx" else "excel"
         if target != need:
@@ -702,6 +704,39 @@ def _check_layout(layout: str, target: str) -> str:
     return ("没有叫「{}」的导出版式。能选的是：{}。不指定版式就把 layout 留空，"
             "由模型自己看着整理。".format(
                 layout, "、".join(f"{r.key}（{r.title}）" for r in rows)))
+
+
+def _stopped_formats() -> set:
+    """这家厂停用的出单格式（2026-12-03）：明言AI 也不拿它出单据。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        return ct.hidden_keys()
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def company_formats_note() -> str:
+    """`convert_file` 工具描述后面接的那一句（2026-12-03 出单格式，只给模型看）：这家厂新建的格式的键与名字、换过名字的、
+    停用的。一样都没有回空串——工具表逐字不变（前缀缓存照旧命中）。"""
+    try:
+        from bll.formats import any_export
+        from bll.formats import company_templates as ct
+
+        recs = ct.active()
+    except Exception:  # noqa: BLE001
+        return ""
+    new = [f"{r.key}（{r.title}）" for r in ct.new_formats() if any_export.is_doc_layout(r.key)]
+    renamed = [f"{k} 叫「{r.name}」" for k, r in recs.items() if ct.is_builtin(k) and r.replaced and r.name]
+    hidden = sorted(ct.hidden_keys())
+    parts = []
+    if new:
+        parts.append("这家厂自己新建的单据版式（target 填 excel，layout 填括号前的键）：" + "、".join(new))
+    if renamed:
+        parts.append("这家厂换过格式的：" + "、".join(renamed))
+    if hidden:
+        parts.append("这家厂停用了、不能用的：" + "、".join(hidden))
+    return ("".join(f"{p}。" for p in parts)) if parts else ""
 
 
 def _layout_title(layout: str) -> str:

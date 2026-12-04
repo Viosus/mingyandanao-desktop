@@ -38,10 +38,10 @@ LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain",
 
 
 def family(layout: str) -> str:
-    """一族单据的写法（不附明细的合同也是合同、不带序号的对账单也是对账单），同 `model.LAYOUT_ALIAS`。"""
-    from bll.knowledge.model import LAYOUT_ALIAS
+    """一族单据的写法（不附明细的合同也是合同、不带序号的对账单也是对账单；本厂新建的出单格式照它的 base），同 `model.family`。"""
+    from bll.knowledge.model import family as _family
 
-    return LAYOUT_ALIAS.get(layout, layout)
+    return _family(layout)
 
 
 @dataclass

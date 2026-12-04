@@ -87,6 +87,29 @@ PDF_SAME = "pdf_same"
 #: 让人勾哪几片外协、补外协厂家与单价，再派生成《外协加工单》（`any_export.OUTSOURCE_LAYOUT`，两处的键与名字用例钉着一样）
 OUTSOURCE = "outsource"
 OUTSOURCE_NAME = "外协单"
+
+
+def outsource_name() -> str:
+    """第二个框里外协单那一条的名字：这家厂换过外协单就写它起的名字（2026-12-03 出单格式），否则 `OUTSOURCE_NAME`。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        rec = ct.record_for(OUTSOURCE)
+        if rec is not None and rec.replaced and rec.name:
+            return rec.name
+    except Exception:  # noqa: BLE001
+        pass
+    return OUTSOURCE_NAME
+
+
+def outsource_hidden() -> bool:
+    """这家厂把外协单停用了（第二个框不列）。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        return OUTSOURCE in ct.hidden_keys()
+    except Exception:  # noqa: BLE001
+        return False
 #: 「报价单」（2026-11-28 用户：「现在整理功能需要保证两个格式能转：一个是外协单，一个是报价单。需要保证双端都能做。」）：
 #: 照加工承揽合同那一条填一遍，落文件时由程序并成一种产品一行、没写价的照价目表补（`bll/formats/quote_sheet`）。
 #: Word 与 Excel 两种都出（用户拍板），「转 Excel」下面是 `QUOTE`、「转 Word」下面是 `QUOTE_WORD`（转换那一条只交版式键，
@@ -253,7 +276,7 @@ def text_options(kind: str) -> list:
 def options_for(box: Box, target: str) -> list:
     """第二个框里该摆哪几条：(值, 名字, 能不能选)。由目标 + 这份文件是什么一起决定；
     空表或只有一条时调用方把这个框连标题一起藏起来。灰着的那几条就是灰着（铁律 12）。"""
-    from bll.formats.any_export import DOC_LAYOUTS
+    from bll.formats.any_export import is_doc_layout
 
     kind = box.kind
     if target == "text":
@@ -284,11 +307,12 @@ def options_for(box: Box, target: str) -> list:
             if not lay.ok:
                 out.append(("", lay.title, False))       # 摆出来但点不中，别悄悄少一项
                 continue
-            if lay.key in DOC_LAYOUTS and target != getattr(lay, "fmt", "xlsx"):
+            if is_doc_layout(lay.key) and target != getattr(lay, "fmt", "xlsx"):
                 continue                                  # 整份文书只出得了模板那一种（合同订单对账单是 Excel、大合同是 Word）
             out.append((lay.key, lay.title, True))
         if target == "xlsx":
-            out.append((OUTSOURCE, OUTSOURCE_NAME, True))
+            if not outsource_hidden():
+                out.append((OUTSOURCE, outsource_name(), True))
             out.append((QUOTE, QUOTE_NAME, True))
             out.append((CUSTOM_LAYOUT, "其他", True))
         elif target == "docx":
@@ -463,7 +487,7 @@ class Route:
 
 def route(box: Box, target: str, option: str) -> Route:
     """「确认转换」（闸门已经过了）走哪条出口。照电脑版 `_on_confirm` 原来的先后一条一条判。"""
-    from bll.formats.any_export import DOC_LAYOUTS
+    from bll.formats.any_export import is_doc_layout
 
     kind = box.kind
     one = box.one
@@ -494,7 +518,7 @@ def route(box: Box, target: str, option: str) -> Route:
         return Route("sheet_index")
     if target == "xlsx" and option == PDF_SAME:
         return Route("pdf_same")
-    if option in DOC_LAYOUTS or option in (CUSTOM_LAYOUT, *_DERIVED):
+    if is_doc_layout(option) or option in (CUSTOM_LAYOUT, *_DERIVED):
         return Route("content", (target, option))
     if target == "xlsx" and option == "detail" and one and box.is_final_sheet():
         return Route("content", (target, option))
@@ -506,7 +530,7 @@ def route(box: Box, target: str, option: str) -> Route:
 def is_doc_plan(target: str, option: str) -> bool:
     """`content` 那条里走「填 → 问缺漏 → 落文件」的那几种：厂里的整份文书（只出它模板那一种文件：合同订单对账单是 Excel、
     大合同是 Word，`any_export.doc_format`）、「其他」与「外协单」（都只出 Excel）、「报价单」（Excel 与 Word 各一个键）。"""
-    from bll.formats.any_export import DOC_LAYOUTS, doc_format
+    from bll.formats.any_export import doc_format, is_doc_layout
 
     if not option:
         return False
@@ -514,21 +538,21 @@ def is_doc_plan(target: str, option: str) -> bool:
         return target == "xlsx"
     if option in _DERIVED:
         return target == _DERIVED[option]
-    return option in DOC_LAYOUTS and target == doc_format(option)
+    return is_doc_layout(option) and target == doc_format(option)
 
 
 def doc_label(option: str) -> str:
     """整份文书那几种在转换队列里摆的名字：「Excel（订单）」「Word（工程玻璃定作加工合同（大合同））」。"""
-    from bll.formats.any_export import _LAYOUT_ZH, doc_format
+    from bll.formats.any_export import doc_format, layout_title
 
     if option == CUSTOM_LAYOUT:
         return "Excel（其他（自己放的版式））"
     if option == OUTSOURCE:
-        return f"Excel（{OUTSOURCE_NAME}）"
+        return f"Excel（{outsource_name()}）"
     if option in (QUOTE, QUOTE_WORD):
         return f"{'Word' if _DERIVED[option] == 'docx' else 'Excel'}（{QUOTE_NAME}）"
     what = "Word" if doc_format(option) == "docx" else "Excel"
-    return f"{what}（{_LAYOUT_ZH.get(option, option)}）"
+    return f"{what}（{layout_title(option)}）"
 
 
 # ---------------------------------------------------------------- 「转换规则」小窗带哪一类
@@ -554,7 +578,7 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
     `busy`：上一份还在转（这时文件那一头的原因是一时的，照常列规则）；
     `blocked`：「确认转换」那道闸给的原因（字符串，或零参数函数；None = 这里现算 `convert_blocked`）。
     这一条本身转不了（比如图纸出不了 Word）就不列规则、摆那一句原因；框里空着照常分（人常先想改合同的规矩）。"""
-    from bll.formats.any_export import DOC_LAYOUTS
+    from bll.formats.any_export import is_doc_layout
 
     kind = box.kind
     one = box.one
@@ -595,7 +619,7 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
         return none(NO_MODEL_SAID)
     if target == "xlsx" and option == PDF_SAME:
         return none(PDF_SAME_SAID)
-    if option in DOC_LAYOUTS:
+    if is_doc_layout(option):
         return uses(option)
     if option in _DERIVED:
         # 外协单、报价单照加工承揽合同那一条填（同一份规则），之后的挑片、并行、补价与派生不经过模型

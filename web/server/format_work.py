@@ -97,7 +97,7 @@ class Product:
                 "time": self.time, "job": self.job,
                 # 能不能在 Excel 编辑页改（同电脑版「修改」：只有 .xlsx 进应用里的 Excel 页）
                 "xlsx": self.name.lower().endswith(".xlsx"),
-                "erp": bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))}
+                "erp": bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))}
 
 
 class FormatSession:

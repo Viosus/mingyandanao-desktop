@@ -2654,7 +2654,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll import erp_entry
 
         erp = row.get("erp") if isinstance(row, dict) else None
-        return bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))
+        return bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))
 
     @staticmethod
     def _erp_direct() -> bool:
@@ -4735,7 +4735,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not features.allowed("format.erp_entry") or self._erp_direct():
             return                                  # 岗位用不了「录入 ERP」（2026-11-02）/ 直连 ERP 的厂：那一项根本不摆
         erp = (row or {}).get("erp") if isinstance(row, dict) else None
-        usable = bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict))
+        usable = bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))
         act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
         act.setEnabled(usable)
 

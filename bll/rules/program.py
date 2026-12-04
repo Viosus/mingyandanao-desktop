@@ -90,6 +90,16 @@ MODES = {
 #: 只有这几种版式有加工要求那一栏（合同、不附明细的合同、订单；大合同的加工要求写在产品表的「备注」那一格）
 LAYOUTS_WITH_REQUIREMENTS = ("contract", "contract_flat", "order", "big_contract")
 
+
+def has_requirements(layout_key: str) -> bool:
+    """这一种版式有没有加工要求那一栏（程序规则补 / 问的地方）：`LAYOUTS_WITH_REQUIREMENTS` 那几种，外加本厂新建、照合同或订单
+    填的出单格式（2026-12-03，`knowledge.model.family`）。"""
+    if layout_key in LAYOUTS_WITH_REQUIREMENTS:
+        return True
+    from bll.knowledge.model import family
+
+    return family(layout_key) in LAYOUTS_WITH_REQUIREMENTS
+
 #: 「原件没写时」只往加工要求那一栏补一行或问一句：这些是单据上别的格子，不是加工要求里的工序，名字里带它们的不收
 #: （2026-10-10 真 qwen 实测：用户要「原件没写金额就算出来填」，模型退而交了一条工序名叫「金额」的，
 #: 照它执行就是往加工要求里补一行「金额：」——参数校验原先放行了）。这是这一种类型能管什么的定义，同 `TYPES` 一起由开发者写。
@@ -558,7 +568,7 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
     """把程序执行的规则用到这一份单据上。`rules`：[(规则编号, type_code, params)]。
     不是有加工要求那一栏的版式、条件不成立、原件写了的，都不动。永不抛（参数坏了的那一条跳过并说一句）。"""
     out = Applied(requirements=str(requirements or ""))
-    if layout_key not in LAYOUTS_WITH_REQUIREMENTS:
+    if not has_requirements(layout_key):
         return out
     # **同一道工序先问后补**（2026-10-14）：「有小于 300 毫米的就问磨边、别的补精磨四边」是两条——一条问、一条补。
     # 照规则的先后跑，补的那一条先跑就补上了一行、问的那一条再看「原件写了」就不问；问的先跑、补的照样补，

@@ -176,7 +176,18 @@ def layout_titles() -> list[tuple[str, str]]:
     from bll.formats import excel_layouts
 
     titles = excel_layouts.layout_titles()
-    return [(k, titles.get(k) or k) for k in LAYOUTS]
+    hidden = _hidden_layouts()
+    return [(k, titles.get(k) or k) for k in LAYOUTS if k == DEFAULT_LAYOUT or k not in hidden]
+
+
+def _hidden_layouts() -> set:
+    """这家公司停用的出单格式（2026-12-03）：预览的版式下拉里不摆（缺省那一种照摆——它是预览的底子）。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        return ct.hidden_keys()
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 def norm_layout(key) -> str:
@@ -190,6 +201,8 @@ def order_layout_titles(inbox=None) -> list[tuple[str, str]]:
     片数同审单详情「工艺审核」那一组）；没给、没有判外协的只有名字。"""
     from bll.inbox import outsource_doc
 
+    if OUTSOURCE in _hidden_layouts():
+        return layout_titles()
     n = outsource_doc.outsourced_count(getattr(inbox, "review", None)) if inbox is not None else 0
     title = outsource_doc.TITLE_COUNT_SHAPE.format(n=n) if n else outsource_doc.TITLE
     return layout_titles() + [(OUTSOURCE, title)]
@@ -781,8 +794,14 @@ def preview_dir(order_id: int) -> Path:
 
 
 def _renderer(layout: str):
+    """这一种版式用谁填：这家公司换过的用通用填写器照公司那一份模板（2026-12-03；取不到模板抛 ValueError），否则原来那个。"""
     import importlib
 
+    from bll.formats.any_export import company_renderer
+
+    own = company_renderer(layout)
+    if own is not None:
+        return own
     if layout == OUTSOURCE:
         from bll.exports_outsource_xls import render_outsource_sheet
 
@@ -853,8 +872,8 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced, outsource=choice)
     tmp = out_dir / f"{layout}.{os.getpid()}.{id(data)}.tmp.xlsx"
     final = out_dir / f"{layout}.xlsx"
-    render = _renderer(layout)
     try:
+        render = _renderer(layout)
         with preview_marks(keys) as marks:
             if priced:
                 render(data, values, out_path=tmp, allow_empty=True)

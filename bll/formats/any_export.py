@@ -199,6 +199,65 @@ _SHEET_RENDERERS = {
 #: 修了一处、另外两处还错着（2026-09-17 加对账单时差点又这样）。
 DOC_LAYOUTS = frozenset(_SHEET_RENDERERS)
 
+#: 本厂新建的出单格式里走「填 → 问缺漏 → 落文件」那一条的几种底子（2026-12-03，`company_templates.BASES`）
+_DOC_BASES = ("contract", "order", "statement", "")
+
+
+def is_doc_layout(key: str) -> bool:
+    """**整份文书**（有独立渲染器的那几种，外加本厂新建、照合同 / 订单 / 对账单或不照哪种填的出单格式，2026-12-03）。
+    判「这一条走不走整份文书那条路」一律问它，别再写 `in DOC_LAYOUTS`——那一份是固定的，看不见本厂新建的格式。"""
+    key = str(key or "")
+    if key in DOC_LAYOUTS:
+        return True
+    try:
+        from bll.formats import company_templates as ct
+
+        if not ct.is_new_key(key):
+            return False
+        rec = ct.record_for(key)
+    except Exception:  # noqa: BLE001 - 读不到就当没有
+        return False
+    return rec is not None and rec.replaced and rec.base in _DOC_BASES
+
+
+def company_renderer(layout_key: str):
+    """这一种版式由这家公司自己的模板填时，交回一个同原渲染器签名的函数（`render(data, values, out_path=, allow_empty=)`，
+    回 (路径, 缺项, 说明)）；不归公司管交回 None（调用方照原来那个渲染器）。
+    **换过的取不到模板文件就抛 ValueError（中文原因），绝不退回随程序发的那一份**（那等于把别家的抬头印到这家的单子上）。"""
+    from bll.formats import company_templates as ct
+
+    got = ct.resolve(layout_key)
+    if not got.company:
+        return None
+    if got.path is None:
+        raise ValueError(got.said or f"本厂的「{ct.display_name(layout_key)}」格式文件{ct.NOT_HERE}。")
+    from bll import exports_template
+
+    path, rec = got.path, got.record
+    base = ct.base_of(layout_key)
+
+    def render(data, values, *, out_path=None, allow_empty=True, **_kw):
+        return exports_template.render(path, base=base, data=data, values=values, title=rec.title,
+                                       out_path=out_path, layout=layout_key, kind_zh=rec.title,
+                                       allow_empty=allow_empty)
+
+    return render
+
+
+def layout_title(key: str) -> str:
+    """版式的中文名（说话用）：本厂起的名字 → `_LAYOUT_ZH` → 键本身。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        rec = ct.record_for(key)
+        if rec is not None and rec.replaced and rec.name:
+            return rec.name
+        if ct.is_new_key(key):
+            return ct.display_name(key)
+    except Exception:  # noqa: BLE001
+        pass
+    return _LAYOUT_ZH.get(key, key)
+
 
 #: 「其他」：人自己放一份空白表当版式（2026-09-20 用户）。不在 `DOC_LAYOUTS` 里
 #: ——它没有固定模板、也没有独立渲染器，走 `bll/formats/custom_form` 那条逐格填的路。
@@ -358,7 +417,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
 
     from bll.formats.ai_form import fill_doc_form
 
-    plan = DocPlan(layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
+    plan = DocPlan(layout_key=layout_key, title=layout_title(layout_key))
     content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
@@ -411,8 +470,11 @@ def _plan_outsource(src, **kwargs) -> DocPlan:
     from bll.formats.ai_form import CONFIG_ASK
     from bll.formats.twice import TWICE_ASK
 
+    from bll.formats import company_templates as ct
+
     plan = plan_doc_with_layout(src, layout_key="contract", bubbles=False, **kwargs)
-    plan.kind, plan.layout_key, plan.title = "outsource", OUTSOURCE_LAYOUT, TITLE
+    plan.kind, plan.layout_key = "outsource", OUTSOURCE_LAYOUT
+    plan.title = layout_title(OUTSOURCE_LAYOUT) if ct.replaced(OUTSOURCE_LAYOUT) else TITLE
     if not plan.ok:
         return plan
 
@@ -492,7 +554,9 @@ def _render_outsource(plan: DocPlan, *, conn, out_path, filled: dict | None, out
     if not made.ok:
         return "", made.said
     try:
-        out, _missing, note = render_outsource_sheet(made.data, made.values, out_path=out_path)
+        # 换过外协单的厂照它自己那一份模板填（2026-12-03）；行与抬头还是外协单那一份挑出来的（卖给客户的价一格不带）
+        render = company_renderer(OUTSOURCE_LAYOUT) or render_outsource_sheet
+        out, _missing, note = render(made.data, made.values, out_path=out_path)
     except (PermissionError, ValueError, OSError) as exc:
         return "", errtext.said(exc)
     _register(conn, out)
@@ -674,7 +738,7 @@ def plan_docs_with_layout(src, *, layout_key: str, progress: Callable[[str], Non
     订货明细也不拆（2026-11-13 起它走 plan，原先的一次出表不拆）。"""
     from bll.formats.order_split import split_by_order
 
-    groups = (split_by_order(_paths_of(src)) if layout_key in DOC_LAYOUTS else [("", _paths_of(src))])
+    groups = (split_by_order(_paths_of(src)) if is_doc_layout(layout_key) else [("", _paths_of(src))])
     if len(groups) <= 1:
         return [plan_doc_with_layout(src, layout_key=layout_key, progress=progress,
                                      should_stop=should_stop, **kwargs)]
@@ -811,7 +875,7 @@ def _plan_table(src, *, cfg: dict | None, progress, should_stop,
     from bll.formats.excel_layouts import load_layout
 
     layout_key = "detail"
-    plan = DocPlan(kind="table", layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
+    plan = DocPlan(kind="table", layout_key=layout_key, title=layout_title(layout_key))
     layout = load_layout(layout_key)
     content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     if progress is not None:
@@ -921,9 +985,16 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     # 真印出去的那一份挂回 plan（给「录入 ERP…」存待录入单，2026-11-02）；渲染件拿的是另一份拷贝，改不到它
     plan.final_values, plan.final_data = dict(values), dict(data)
 
-    where = _SHEET_RENDERERS.get(plan.layout_key)
-    mod = importlib.import_module(where[0])
-    render = getattr(mod, where[1])
+    try:
+        # 这家公司换过 / 新建的格式由通用填写器照公司那一份模板填（2026-12-03）；取不到模板文件当场停下说原因
+        render = company_renderer(plan.layout_key)
+    except ValueError as exc:
+        _drop_bubbles(plan)
+        return "", errtext.said(exc)
+    if render is None:
+        where = _SHEET_RENDERERS.get(plan.layout_key)
+        mod = importlib.import_module(where[0])
+        render = getattr(mod, where[1])
     try:
         # `allow_empty=True`：格式页这条路是「从一份文件里读出多少算多少」，
         # 读不出逐片明细也要出一份表体空着的单据（2026-09-18 用户「不要直接不出了」）。
@@ -1023,8 +1094,7 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     回的那一句只说结果（2026-10-15 用户：界面上不留提醒）——原先这里把合计对不上、几格空着这些
     提示一句不截地接在后面（2026-09-16 对抗式复核），现在那几句只在 `plan.flags` 里。
     """
-    where = _SHEET_RENDERERS.get(layout_key)
-    if where is None and layout_key != CUSTOM_LAYOUT:
+    if not is_doc_layout(layout_key) and layout_key != CUSTOM_LAYOUT:
         # 「订货明细」那种没有独立文书，仍走通用表
         return export_content_as(src, fmt="xlsx", conn=conn, cfg=cfg, out_path=out_path,
                                  layout_key=layout_key, progress=progress,
@@ -1044,7 +1114,7 @@ def export_docs_with_layout(src, *, layout_key: str, conn: sqlite3.Connection | 
     """同 `export_doc_with_layout`，几份委外单一起放进来时一份委外单出一份（2026-10-16，`plan_docs_with_layout`）。
     回 [(产物路径, 一句话)]；只有一份时与 `export_doc_with_layout` 一样（`out_path` 只对那一份有用）。
     `order_no`：同 `export_doc_with_layout`（几份委外单分开出时一份都不印，见 `plan_docs_with_layout`）。"""
-    if _SHEET_RENDERERS.get(layout_key) is None:
+    if not is_doc_layout(layout_key):
         return [export_doc_with_layout(src, layout_key=layout_key, conn=conn, cfg=cfg, out_path=out_path,
                                        progress=progress, should_stop=should_stop, notes=notes,
                                        order_no=order_no, **_ignored)]

@@ -134,10 +134,14 @@ def first_tab(me: str) -> str:
 
 
 def scope_layout(ctx) -> str:
-    """新加一条时「版式」缺省勾哪一种：这一条转换的版式（同族的归一，合同不附明细也是合同）；没有就都适用。"""
-    from bll.knowledge.model import LAYOUT_ALIAS, LAYOUTS
+    """新加一条时「版式」缺省勾哪一种：这一条转换的版式（同族的归一，合同不附明细也是合同；本厂新建的出单格式就是它自己）；
+    没有就都适用。"""
+    from bll.knowledge.model import LAYOUTS, family, is_format_key
 
-    want = LAYOUT_ALIAS.get(ctx.layout, ctx.layout) if ctx is not None else ""
+    layout = ctx.layout if ctx is not None else ""
+    if is_format_key(layout):
+        return layout
+    want = family(layout)
     return want if want in LAYOUTS else "any"
 
 

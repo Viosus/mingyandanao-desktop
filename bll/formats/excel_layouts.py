@@ -132,7 +132,32 @@ def _declared() -> list[dict]:
                     # 配置里没写就按「有备注栏」——升级上来的机器读到的是老那一段，
                     # 而老那三种确实都有（同 `_BUILTIN_LAYOUTS` 上面那条注释）
                     "block": bool(row.get("block", True))})
+    return _with_company(out)
+
+
+def _with_company(rows: list[dict]) -> list[dict]:
+    """盖上这家公司的出单格式（2026-12-03，`company_templates`）：换过的原有格式换名字、记下「公司那一份」，停用的拿掉，
+    本厂新建的接在后面。模板路径这里**不去文件桶取**（界面线程上也调）：本机有就写本机那一份，没有留给 `load_layout` 取。"""
+    try:
+        from bll.formats import company_templates as ct
+
+        recs = ct.active()
+    except Exception:  # noqa: BLE001 - 读不到就照随程序发的
+        return rows
+    if not recs:
+        return rows
+    out = []
+    for row in rows:
+        rec = recs.get(row["key"])
+        if rec is not None and rec.hidden:
+            continue
+        if rec is not None and rec.replaced:
+            row = {**row, "title": rec.title, "company": rec.key, "block": True}
+        out.append(row)
+    for rec in ct.new_formats():
+        out.append({"key": rec.key, "title": rec.title, "template": "", "company": rec.key, "block": True})
     return out
+
 
 
 def layout_titles() -> dict[str, str]:
@@ -219,15 +244,37 @@ def doc_format(key: str) -> str:
     return "docx" if row is not None and _is_docx(row["template"]) else "xlsx"
 
 
-def load_layout(key: str) -> ExcelLayout:
+def _missing_why(key: str) -> str:
+    try:
+        from bll.formats import company_templates as ct
+
+        if key in ct.hidden_keys():
+            return f"「{ct.display_name(key)}」已经停用。"
+    except Exception:  # noqa: BLE001
+        pass
+    return f"配置里没有「{key}」这种版式（config/formats.yaml 的 excel_layouts）。"
+
+
+def load_layout(key: str, *, fetch: bool = True) -> ExcelLayout:
     """按 key 取一种版式（含列名）。取不到时 `ok=False`、`why` 说人话。
 
     读模板表头按「模板文件 + 改动时间 + 大小」缓存（`_LAYOUT_CACHE`），模板一改下一次就重读。
+    这家公司换过 / 新建的格式读公司那一份模板（2026-12-03）；`fetch=False`：本机没有那一份时不去文件桶取（界面线程上列选项）。
     """
     row = next((d for d in _declared() if d["key"] == key), None)
     if row is None:
-        return ExcelLayout(key=key, ok=False,
-                           why=f"配置里没有「{key}」这种版式（config/formats.yaml 的 excel_layouts）。")
+        return ExcelLayout(key=key, ok=False, why=_missing_why(key))
+    if row.get("company"):
+        # 这家公司自己的模板（2026-12-03）：取不到就停下说原因，绝不退回随程序发的那一份
+        from bll.formats import company_templates as ct
+
+        got = ct.resolve(key, fetch_missing=fetch)
+        if got.path is None and got.said:
+            return ExcelLayout(key=key, title=row["title"], ok=False, why=got.said)
+        if got.path is None:
+            # 本机还没有、这一次又不许去取（界面线程上列选项）：照能选摆着，转换那一刻在后台取
+            return ExcelLayout(key=key, title=row["title"], ok=True, block=True)
+        row = {**row, "template": str(got.path)}
     out = ExcelLayout(key=row["key"], title=row["title"], template=row["template"],
                       block=bool(row.get("block", True)),
                       fmt="docx" if _is_docx(row["template"]) else "xlsx")
@@ -243,10 +290,39 @@ def load_layout(key: str) -> ExcelLayout:
     hit = _LAYOUT_CACHE.get(slot)
     if stamp is not None and hit is not None and hit[0] == want:
         return _copy(hit[1])
-    got = _read_layout(out, row, path)
+    got = _read_company_layout(out, path) if row.get("company") else _read_layout(out, row, path)
     if stamp is not None:
         _LAYOUT_CACHE[slot] = (want, _copy(got))
     return got
+
+
+def _read_company_layout(out: ExcelLayout, path) -> ExcelLayout:
+    """公司的模板（标记过、带占位）：表体那几列从占位读回来（`template_mark.read_marked`），不照随程序发的那几份认表头。
+    表体一列都没有也照样能选（填表那一条看的是模板上的空格，`template_blanks`）。"""
+    try:
+        from openpyxl import load_workbook
+
+        from bll.formats import doc_fields as df
+        from bll.formats import template_mark
+
+        wb = load_workbook(str(path))
+        try:
+            table = template_mark.read_marked(wb).table
+        finally:
+            wb.close()
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        import sys
+
+        print(f"[excel_layouts] 读不了公司模板 {path}: {exc!r}", file=sys.stderr, flush=True)
+        out.why = f"本厂的「{out.title}」格式文件读不出来（文件可能坏了）。"
+        return out
+    if table is not None:
+        for col in sorted(table.columns):
+            role = table.columns[col]
+            out.columns.append(df.name_of(df.ROW + role))
+            out.roles.append(role)
+    out.ok = True
+    return out
 
 
 def _read_layout(out: ExcelLayout, row: dict, path) -> ExcelLayout:
@@ -330,7 +406,7 @@ def available() -> list[ExcelLayout]:
 
     模板没改过时走 `load_layout` 的缓存：只剩读配置（`bll/config` 自己也按改动时间缓存）
     与每份模板一次 stat，界面每刷新一次调一遍也不卡。"""
-    return [load_layout(d["key"]) for d in _declared()]
+    return [load_layout(d["key"], fetch=False) for d in _declared()]
 
 
 # ---------------------------------------------------------------- 把空白原版喂给模型
@@ -435,7 +511,8 @@ def _clean_label(text: str, key: str) -> str:
     said = company.picture_text(str(text or ""))
     for slot, shown in _PROGRAM_SLOTS.items():
         said = said.replace("{{" + slot + "}}", shown)
-    said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", said)
+    # 公司模板（2026-12-03）还有带点的占位（`{{row.width}}`、`{{total.amount}}`）：一样写成空格；随程序发的那几份没有
+    said = re.sub(r"\{\{[a-zA-Z0-9_.]+\}\}", "＿＿", said)
     said = " ".join(said.split())
     return said[:60]
 

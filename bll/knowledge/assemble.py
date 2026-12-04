@@ -54,7 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import (DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_doc_format, is_hard_rule, is_inbox_page,
+from bll.knowledge.model import (DOC_LAYOUTS, Page, family, is_doc_format, is_hard_rule, is_inbox_page,
                                   is_memory, is_rule, layout_set)
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
@@ -143,8 +143,8 @@ def _layout_ok(page: Page, ctx: Context) -> bool:
         return True
     if ctx.feature != "format":
         return False
-    want = LAYOUT_ALIAS.get(ctx.layout, ctx.layout)
-    if want in picked:
+    # 本厂新建的出单格式（2026-12-03）：挂在它自己身上的规则、照它那一族（base）的规则都带
+    if ctx.layout in picked or family(ctx.layout) in picked:
         return True
     return bool(ctx.drawing and "drawing" in picked)
 

@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from bll.knowledge.model import LAYOUT_ALIAS, MEMORY_KIND, Page, is_memory, slugify
+from bll.knowledge.model import LAYOUT_ALIAS, MEMORY_KIND, Page, family, is_memory, slugify
 
 #: 代码层缺省（升级机器上的 knowledge.yaml 没有 `memory` 这一段；覆盖安装不合并配置）
 DEFAULTS: dict = {
@@ -71,11 +71,15 @@ def layout_label(layout: str) -> str:
     layout = str(layout or "")
     if layout in ("", "any"):
         return ""
+    if layout == "custom":
+        return "自己放的版式"
     try:
-        from bll.formats.any_export import _LAYOUT_ZH
+        from bll.formats.any_export import layout_title
+
+        said = layout_title(layout)
     except Exception:  # noqa: BLE001 - 翻译表取不到就按兜底说
-        _LAYOUT_ZH = {}
-    return _LAYOUT_ZH.get(layout) or {"custom": "自己放的版式"}.get(layout) or "某一种单据"
+        said = ""
+    return said if said and said != layout else "某一种单据"
 
 
 def shown_text(page) -> str:
@@ -155,7 +159,8 @@ def _layout_hit(page_layout: str, layout: str) -> bool:
     pl = LAYOUT_ALIAS.get(page_layout or "any", page_layout or "any")
     if pl in ("", "any"):
         return True
-    return pl == LAYOUT_ALIAS.get(layout or "", layout or "")
+    # 本厂新建的出单格式（2026-12-03）：记在它自己身上的、记在它那一族上的都算
+    return pl == (layout or "") or pl == family(layout or "")
 
 
 def select(pages, *, owner: str, feature: str, layout: str = "", customer: str = "",

@@ -85,8 +85,18 @@ def test_a_builtin_can_be_turned_off_without_a_file_and_a_new_one_needs_everythi
 
 def test_names_come_from_one_place():
     assert ct.builtin_title("contract") == "加工承揽合同（附明细表）"
-    assert ct.builtin_title("outsource") == "外协单" and ct.builtin_title("quote") == "报价单"
+    assert ct.builtin_title("outsource") == "外协单"
     assert ct.display_name("order") == "订单"
+
+
+def test_detail_and_quote_are_not_replaceable_in_phase_one():
+    # 订货明细是模型整理成一张表、报价单一种产品一行（规格一串字、还有 Word）：通用填写器的逐片表体套不进去（2026-12-03 接线时定）
+    for key in ("detail", "quote", "quote_word", "big_contract"):
+        assert not ct.is_builtin(key)
+        assert "格式的键不对" in ct.validate_params(ct.make_params(key=key, file=_ref()))
+    for base in ("detail", "outsource", "quote"):
+        new = ct.make_params(key="tpl-0123abcd", name="x", base=base, file=_ref())
+        assert any("照哪种单据" in b for b in ct.validate_params(new))
 
 
 # ---------------------------------------------------------------- 只读快照

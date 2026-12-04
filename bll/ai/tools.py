@@ -2590,6 +2590,10 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t.name == "open_tools":
             out.append(open_tools_schema())
             continue
+        description = t.description
+        if t.name == "convert_file":
+            # 这家厂的出单格式（2026-12-03）：没有就一个字不加，有了才接一句（同一个对话里不变）
+            description += _file_tools.company_formats_note()
         out.append({"type": "function", "function": {
-            "name": t.name, "description": t.description, "parameters": t.parameters}})
+            "name": t.name, "description": description, "parameters": t.parameters}})
     return out

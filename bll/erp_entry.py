@@ -52,6 +52,17 @@ from bll.numfmt import fmt_num
 FORM_KEY = "erp-entry"
 #: 哪几种单据转出来的能存成待录入单（订货明细、对账单上没有表头那几格）
 LAYOUTS = ("contract", "contract_flat", "order")
+
+
+def layout_ok(layout) -> bool:
+    """这一种单据转出来的能不能存成待录入单：`LAYOUTS` 那几种，外加本厂换过 / 新建、照合同或订单填的出单格式
+    （2026-12-03，表头那几格与逐片同一种样子）。"""
+    key = str(layout or "")
+    if key in LAYOUTS:
+        return True
+    from bll.knowledge.model import family
+
+    return family(key) in ("contract", "order")
 STATUS_ZH = {"pending": "待录入", "filled": "正在录 ERP", "done": "已录入"}
 #: 逐片一行里带过去的键（与 `FormResult.data["items"]` 同名）；插件 `iframe-web/app.js` 的 `LINE_ZH` 认的就是这几个
 ITEM_KEYS = ("glass_no", "product_config", "width_mm", "height_mm", "qty", "area_m2", "unit_price", "amount")
