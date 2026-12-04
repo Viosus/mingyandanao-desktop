@@ -278,6 +278,9 @@ def selftest_menu_targets(window) -> list:
         # 明言AI 输入框那一排的「模式切换」（2026-10-16 工作模式）：普通对话 / 总结规则 / 维护模式 / 人建的，
         # 下面「创建工作模式…」与改、删人建的两个子菜单
         ("明言AI『模式切换』", getattr(window, "_pages", {}).get("chat"), "show_mode_menu"),
+        # 明言AI 做出来的那份文件卡片上「存进文件夹」（2026-12-03）：存进本单 / 存进已有文件夹 / 新建文件夹；
+        # 自检时没有卡片、没有当前单，不点任何一项
+        ("明言AI『文件卡片存进文件夹』", getattr(window, "_pages", {}).get("chat"), "show_card_folder_menu"),
         # 报价页「要报价的文件」框（2026-10-22 报价页收成两块）：从电脑上选… / 清空；框空着时「清空」灰着
         ("报价页『要报价的文件』", getattr(getattr(window, "_pages", {}).get("pricing"), "_workbench", None),
          "_show_box_menu"),

@@ -1730,11 +1730,30 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._discard_empty_block()
         name = str(payload.get("name") or "").strip() or "（无文件名）"
         fid = payload.get("file_id")
-        card = FileResultCard(name, str(payload.get("note") or ""),
-                              file_id=int(fid) if isinstance(fid, int) else None,
-                              path=str(payload.get("path") or ""))
+        file_id = int(fid) if isinstance(fid, int) else None
+        path = str(payload.get("path") or "")
+        card = FileResultCard(name, str(payload.get("note") or ""), file_id=file_id, path=path)
+        # 「存进文件夹」（2026-12-03：试转出来的那一份原先只在本机缓存，人没有办法把它放进云文件夹，`activity/save_to_folder.py`）
+        card.folder_requested.connect(
+            lambda pos, c=card, n=name, p=path, f=file_id: self.show_card_folder_menu(c, pos, name=n, path=p, file_id=f))
         self._add(card)
         self._scroll_to_bottom()
+
+    def show_card_folder_menu(self, card=None, pos=None, *, name: str = "", path: str = "",
+                              file_id: int | None = None):
+        """卡片上「存进文件夹」那三项（存进本单 / 存进已有文件夹 / 新建文件夹）。**进了 `main.py --selftest` 的菜单闸门**
+        （自检不带卡片调：没有文件，弹在光标处、不点任何一项）。离屏用例只建不弹（建出来就算数）。"""
+        from PySide6.QtGui import QCursor
+
+        from activity import save_to_folder
+
+        say = card.show_said if card is not None else (lambda _text: None)
+        menu = save_to_folder.build_menu(
+            self, lambda how: save_to_folder.save_file(self, how, path=path, name=name, file_id=file_id, say=say))
+        if self._exec_dialogs:
+            menu.exec(pos if pos is not None else QCursor.pos())
+            menu.deleteLater()
+        return menu
 
     def _discard_empty_block(self) -> None:
         if self._current_block is not None:

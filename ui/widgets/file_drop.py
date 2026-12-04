@@ -55,6 +55,7 @@ from ui.widgets.tips import data_tip
 from bll.widgets.chat_text import can_parse as _can_parse  # noqa: E402
 from bll.widgets.chat_text import describe_file  # noqa: E402
 from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
+from bll.widgets.format_text import SAVE_TO_FOLDER  # noqa: E402
 
 
 #: 「核对项」那一格只给这几种（读起来不叫模型、不转 CAD）
@@ -363,7 +364,14 @@ class FileResultCard(QFrame):
       刚写完，不必绕一趟云端）；路径不在了再按 file_id 走 `local_path_for` 取件。
     - 打不开要**说人话**（铁律 6）：没装对应程序、文件被占用，每种都有一句中文，
       异常只进日志。
+
+    「存进文件夹」（2026-12-03 用户报「AI 规则维护功能没能把改好的文件真正上传进文件夹」：试转出来的那一份只在本机缓存、
+    卡片上只有「打开」）：点了发 `folder_requested(全局坐标)`，页面弹「存进本单 / 存进已有文件夹 / 新建文件夹」那三项
+    （`activity/save_to_folder.py`，判据同整理页），结果经 `show_said` 写在卡片底下。
     """
+
+    #: 点了「存进文件夹」：带那颗键左下角的全局坐标（菜单弹在那儿）
+    folder_requested = Signal(object)
 
     def __init__(self, name: str, note: str = "", *, file_id: int | None = None,
                  path: str = "", parent: QWidget | None = None) -> None:
@@ -392,6 +400,12 @@ class FileResultCard(QFrame):
         row = QHBoxLayout()
         row.setSpacing(T.px(8))
         row.addStretch()
+        self._folder_btn = QPushButton(SAVE_TO_FOLDER)
+        set_btn_role(self._folder_btn, "outline")
+        self._folder_btn.clicked.connect(
+            lambda _=False: self.folder_requested.emit(
+                self._folder_btn.mapToGlobal(self._folder_btn.rect().bottomLeft())))
+        row.addWidget(self._folder_btn)
         self._open_btn = QPushButton("打开")
         set_btn_role(self._open_btn, "primary")
         self._open_btn.clicked.connect(self._open)
@@ -428,6 +442,13 @@ class FileResultCard(QFrame):
     def _say(self, text: str) -> None:
         self._said.setText(text)
         self._said.show()
+
+    def show_said(self, text: str) -> None:
+        """页面把「存进文件夹」的结果写在卡片底下（卡片已经被删了就算了）。"""
+        try:
+            self._say(text)
+        except RuntimeError:
+            pass
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         """右键这张卡片：「另存为…」做好的这一份（刚写出来的路径还在就拷它，不在了按 file_id 取回）。"""
