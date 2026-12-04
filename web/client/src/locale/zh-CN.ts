@@ -87,6 +87,7 @@ export const zh = {
     filesOfOrder: '看这一单的文件',
     preview: '预览',
     download: '下载',
+    saveToFolder: '存进文件夹',
     /** 文件框里选中了几行时右键那一项（2026-11-28 文件框多选） */
     downloadN: (n: number) => `下载（${n} 份）`,
     todoItems: '待办事项',

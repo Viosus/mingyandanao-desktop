@@ -14,6 +14,8 @@
   卡片上的「核对项」（2026-11-05 对齐电脑版 file_drop）：`POST /api/chat/catalog`（读可以挑的那几样，任务）、
   `PUT …/files/{fid}/check`（勾的改了，名单跟着改；登记那一下 `…/files` 也收 `check`）；
 - `GET  /api/chat/files/{号}`：依据表这类没登记进库的产物；`GET /api/chat/side`：功能栏「当前上下文」；
+- 做出来的文件「存进文件夹」（2026-12-03）：`GET /api/chat/files/folder_menu`（那几项）、`GET /api/chat/files/folders`
+  （挑单 / 新建那一扇）、`POST /api/chat/files/to_folder`（后台存，`to_folder.put_all_into_folder`）；
 - `POST /api/chat/ask-text`：表格右键「问 AI」的问句（电脑版同一份拼法）；工作模式 `GET / POST / DELETE /api/chat/modes…`。
 """
 
@@ -31,7 +33,7 @@ from pydantic import BaseModel, Field
 from web.server import chat as hub_mod
 from web.server import staging
 from web.server.db import bad_request, forbidden, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server import features as fx
 from web.server.features import require_feature
 
@@ -897,6 +899,86 @@ def set_pages(sid: int, fid: int, body: PagesBody, user: WebUser = Depends(curre
 
 
 # ---------------------------------------------------------------- 做出来的文件、功能栏、问句
+
+# 「存进文件夹」（2026-12-03，同电脑版 `activity/save_to_folder.py`）：明言AI 做出来的那份文件（试转出来的那一份没有编号、
+# 只挂了一个号；转格式登记过的有编号）存进本单 / 已有文件夹 / 新建一单。判据 `bll/formats/to_folder.put_all_into_folder`
+# （整理页同一份）；挑单那一扇照整理页（`folder_pick.payload`），这里另开是因为整理那几条接口只给用得了「整理」的岗位。
+# **写在 `/chat/files/{token}` 前面**：FastAPI 按先后匹配，写在后面「folders」会被当成一个号。
+
+
+@router.get("/chat/files/folder_menu")
+def product_folder_menu(user: WebUser = Depends(current_user)) -> dict:
+    """「存进文件夹」点了弹的几项（存进本单 / 存进已有文件夹 / 新建文件夹，`format_text.products_folder_menu`）与那几句结果。"""
+    from bll.widgets import format_text as ft
+    from web.server.routers.resources_write import _can_new_folder
+
+    ident = user.ctx.identity
+    return {"items": [{"key": k, "label": label} for k, label in ft.products_folder_menu(
+                can_save=fx.allowed("format.save_material", ident), can_new=_can_new_folder(ident))],
+            "said": {"cancelled": ft.SAVE_CANCELLED, "no_current": f"{ft.NO_CURRENT.rstrip('。')}，没有存进文件夹。"}}
+
+
+@router.get("/chat/files/folders")
+def product_folders(mode: str = Query("existing"), current: int | None = Query(None),
+                    user: WebUser = Depends(current_user)) -> dict:
+    """挑单那一扇（`mode=existing`）或新建那一扇的几格与客户名册（`mode=new`），同整理页 `GET format/folders`。"""
+    from web.server import folder_pick
+    from web.server.routers.resources_write import _can_new_folder
+
+    if mode == "new":
+        return folder_pick.payload(pack=True, can_new=_can_new_folder(user.ctx.identity), rows=False, new_form=True)
+    return folder_pick.payload(current=current, pack=True, can_new=False, new_form=False)
+
+
+class ProductToFolderBody(BaseModel):
+    file_id: int | None = None
+    token: str = ""
+    name: str = ""
+    order_id: int | None = None
+    new_order: dict[str, str] | None = None
+
+
+@router.post("/chat/files/to_folder", dependencies=WRITABLE)
+def product_to_folder(body: ProductToFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """存进文件夹（后台）：有编号的当「框里的库里文件」交（没挂单的归过来，在别的文件夹里的不挪）；只挂了号的当「转出来的文件」交
+    （登记成 converted、上云、挂到这一单）。交回 `{job_id, said}`，任务做完交回 `{said, ok, order}`。"""
+    from bll.formats.to_folder import BoxFile, Made
+    from bll.widgets import format_text as ft
+
+    if body.new_order is None and body.order_id is None:
+        return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    if body.new_order is not None:
+        fx.check("orders.new", user.ctx.identity)     # 岗位用不了「新建订单」：403 照实说（同整理页）
+    if body.file_id is not None:
+        files, made = [BoxFile(path="", name=body.name or f"#{int(body.file_id)}", file_id=int(body.file_id))], []
+    else:
+        path = hub_mod.product_path(_uc(request, user), body.token)
+        if path is None:
+            raise not_found(NO_SUCH_FILE)
+        files, made = [], [Made(path=str(path), doc_kind="converted", name=body.name or path.name)]
+    order_id = None if body.new_order is not None else int(body.order_id)
+    new_order = dict(body.new_order) if body.new_order is not None else None
+    state = request.app.state.brain
+
+    def work(job):
+        from bll.formats import to_folder as tf
+        from bll.store import db
+
+        def progress(done, total, name=""):
+            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""), verb=ft.SAVE_VERB)
+
+        conn = db.connect()
+        try:
+            got = tf.put_all_into_folder(conn, files, made, order_id=order_id, new_order=new_order, progress=progress)
+        finally:
+            conn.close()
+        if got.ok:
+            from web.server.routers.badges import invalidate_stages
+
+            invalidate_stages()
+        return {"said": got.said, "ok": bool(got.ok), "order": got.order}
+
+    return {"job_id": state.jobs.submit(user.key, "chat_to_folder", work, heavy=True).id, "said": ft.save_started(1)}
 
 
 @router.get("/chat/files/{token}")

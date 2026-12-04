@@ -15,7 +15,9 @@ import ContextMenu from '../components/ContextMenu.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
 import PdfPagesDialog from '../components/PdfPagesDialog.vue'
-import { askConfirm, askText } from '../dialogs'
+import FolderPickerDialog from '../components/format/FolderPickerDialog.vue'
+import { askConfirm, askForm, askText } from '../dialogs'
+import { followJob } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { resourcesState } from '../pages/resourcesState'
 import { go } from '../router'
@@ -370,6 +372,107 @@ async function fetchProduct(url: string, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(href), 60_000)
 }
 
+// ---- 做出来的文件「存进文件夹」（2026-12-03，同电脑版 activity/save_to_folder.py：试转出来的那一份原先只能下载，
+// 放不进云文件夹）。点了弹 存进本单 / 存进已有文件夹 / 新建文件夹；挑单那一扇同整理页（FolderPickerDialog），
+// 存走 `POST chat/files/to_folder`（后台，判据 bll/formats/to_folder，整理页同一份） ----
+
+type ProductItem = Extract<ChatItem, { kind: 'product' }>
+const productPick = ref<{ open: boolean; item: ProductItem | null }>({ open: false, item: null })
+let productWords: { cancelled: string; no_current: string } = { cancelled: '', no_current: '' }
+
+async function openProductFolder(ev: MouseEvent, item: ProductItem) {
+  if (item.saving) return
+  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  let got: { items: { key: string; label: string }[]; said: { cancelled: string; no_current: string } }
+  try {
+    got = await api('chat/files/folder_menu')
+  } catch (err) {
+    item.said = errorText(err)
+    return
+  }
+  productWords = got.said
+  const items: MenuEntry[] = got.items.map((m) => ({
+    key: m.key, label: m.label, disabled: m.key === 'order' && currentFolder.value === null }))
+  menu.value = { open: true, x: box.left, y: box.bottom + 4, items, on: (k) => void onProductFolder(k, item) }
+}
+
+async function onProductFolder(key: string, item: ProductItem) {
+  if (key === 'order') {
+    if (currentFolder.value === null) {
+      item.said = productWords.no_current
+      return
+    }
+    await saveProduct(item, { order_id: currentFolder.value })
+    return
+  }
+  if (key === 'existing') {
+    productPick.value = { open: true, item }
+    return
+  }
+  if (key !== 'new') return
+  let data: { why?: string; new?: { title: string; ok: string; customers: string[]; today: string;
+    fields: { key: string; label: string; date: boolean }[] } }
+  try {
+    data = await api('chat/files/folders?mode=new')
+  } catch (err) {
+    item.said = errorText(err)
+    return
+  }
+  const nf = data.new
+  if (data.why || !nf) {
+    item.said = data.why || productWords.cancelled
+    return
+  }
+  const values = await askForm({
+    title: nf.title, ok: nf.ok,
+    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
+      options: f.key === 'customer' ? nf.customers : undefined })),
+    values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
+  })
+  if (!values) {
+    item.said = productWords.cancelled
+    return
+  }
+  await saveProduct(item, { new_order: values })
+}
+
+async function onProductPicked(got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string) {
+  const item = productPick.value.item
+  productPick.value = { open: false, item: null }
+  if (!item) return
+  if (!got || got.kind !== 'picked') {
+    item.said = said || productWords.cancelled
+    return
+  }
+  await saveProduct(item, { order_id: got.id })
+}
+
+async function saveProduct(item: ProductItem, target: Record<string, unknown>) {
+  item.saving = true
+  try {
+    const started = await api<{ said: string; ok?: boolean; job_id?: string }>('chat/files/to_folder',
+      { method: 'POST', body: { file_id: item.file_id, token: item.token, name: item.name, ...target } })
+    item.said = started.said
+    if (!started.job_id) {
+      item.saving = false
+      return
+    }
+    followJob<{ said: string; ok: boolean }>(started.job_id, {
+      done: (r) => {
+        item.saving = false
+        if (r) item.said = r.said
+      },
+      error: (message) => {
+        item.saving = false
+        item.said = message
+      },
+    })
+  } catch (err) {
+    item.saving = false
+    item.said = errorText(err)
+  }
+}
+
 const parseFor = ref<DropFile | null>(null)
 const pagesFor = ref<DropFile | null>(null)
 
@@ -574,8 +677,10 @@ onBeforeUnmount(() => {
                 <span class="file-name" data-kind="data">{{ item.name }}</span>
                 <span v-if="item.note" class="file-info" data-kind="data">{{ item.note }}</span>
                 <div class="file-buttons">
+                  <a-button size="small" :loading="item.saving" @click="openProductFolder($event, item)">{{ zh.name.saveToFolder }}</a-button>
                   <a-button size="small" @click="downloadProduct(item)">{{ zh.name.download }}</a-button>
                 </div>
+                <span v-if="item.said" class="file-info" data-kind="data">{{ item.said }}</span>
               </div>
               <div v-else-if="item.kind === 'drop'" class="file-card">
                 <span class="file-name" data-kind="data">{{ item.drop.name }}</span>
@@ -662,6 +767,8 @@ onBeforeUnmount(() => {
                        @pick="onParseChosen" @close="onParseCancelled" />
     <CheckItemsDialog :open="!!checkFor" :name="checkFor?.name || ''" :catalog="checkFor?.catalog ?? null"
                       :pick="checkFor?.check ?? null" :focus="focusMeta" @pick="onCheckPicked" @close="checkFor = null" />
+    <FolderPickerDialog :open="productPick.open" what="" url="chat/files/folders" :current="currentFolder"
+                        @done="onProductPicked" />
     <PdfPagesDialog :open="!!pagesFor" :src="pagesFor ? pagesSrc(pagesFor) : ''" :name="pagesFor?.name || ''"
                     :total="pagesFor?.pageTotal || 0" :selected="pagesFor?.pages || []" @pick="onPages"
                     @close="pagesFor = null" />

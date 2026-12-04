@@ -139,7 +139,9 @@ export type ChatItem =
   | { kind: 'card'; uid: number; card: CardJson; state: 'waiting' | 'running' | 'cancelled' | 'done'; result: string
       /** 多项卡：每一项勾没勾（缺省勾上）、写回的结果（按卡上的先后） */
       picks: boolean[]; results: string[] }
-  | { kind: 'product'; uid: number; name: string; note: string; file_id: number | null; token: string; preview: string }
+  | { kind: 'product'; uid: number; name: string; note: string; file_id: number | null; token: string; preview: string;
+      /** 「存进文件夹」那一句结果、正在存（2026-12-03） */
+      said?: string; saving?: boolean }
   | { kind: 'drop'; uid: number; drop: DropFile }
   | { kind: 'form'; uid: number }
 
