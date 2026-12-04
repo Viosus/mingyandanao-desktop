@@ -904,6 +904,7 @@ class ErpPushDialog(QDialog):
         if ready is not None and match.product_key(ready.form.get("itemname")) == match.product_key(line["product"]):
             return self.apply_new_product(row, dict(draft.picks))
         dlg = ErpNewProductDialog(self._plan, row, session=self._session, parent=self)
+        dlg._exec_new_layer = self._exec_layer_dialog       # 窗里再开「新建这一层」那一窗，exec 不 exec 照这一窗
         self.last_layer_dialog = dlg
         run = self._exec_layer_dialog
         if run is None:

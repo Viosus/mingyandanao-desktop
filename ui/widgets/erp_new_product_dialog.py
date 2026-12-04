@@ -8,6 +8,9 @@
 - 底下摆数据：产品名称（照挑的各层按 ERP 规矩拼）、照着建的那个现成产品；拼出来的名字 ERP 里已经有了也说出来（点了就用那一个）。
 - 换了一层就照新挑的重拼（`order_push.plan_new_product`，读几次 ERP 产品的层；界面线程上最多等 `UI_WAIT_S` 秒）。
 - 每一层都挑了、拼得成才能点「新建这个产品」；ERP 里根本没有这种结构的现成产品时，窗底下只说那一句原因。
+- 每一层下拉最后一项「新建这一层」（2026-12-04 用户「所有在erp里可以新建的都需要能新建」）：开「新建这一层」那一窗
+  （`erp_new_layer_dialog`，照 ERP 产品定义窗那几格从字典里挑），挑好的那一份当这一层的挑法交给 `plan_new_product`；
+  新拼的那一层在下拉里写「名字（新建）」。
 
 零业务逻辑：拼法、挑法都在 `bll/erp_api`；这扇窗只摆、只把人挑的交回（`picks()`），真建是录的时候（`order_push._ensure_products`）。
 铁律 12：只有名字、数据与一句结果。`QDialog` 不是 `QMessageBox`（要进 Win7 弹窗关）。
@@ -140,10 +143,15 @@ class ErpNewProductDialog(QDialog):
         box.setObjectName("erpNewProductLayerPick")
         box.setAccessibleName(_et.LAYER_COLUMNS[2])
         options = list(choice["options"])
-        if choice["pick"] and choice["pick"] not in options:
+        spec = choice.get("spec")
+        if choice["pick"] and choice["pick"] not in options and not spec:
             options.insert(0, choice["pick"])
+        if spec:                                    # 挑过「新建这一层」：那一份在最上面（数据就是那一份挑法）
+            shown = choice["pick"] + (_et.LAYER_NEW_MARK if choice.get("new") else "") if choice["pick"] else _et.NEW_LAYER
+            box.addItem(shown, dict(spec))
         for name in options:
             box.addItem(name, name)
+        box.addItem(_et.NEW_LAYER, {_et.NEW_LAYER_KEY: True})
         box.setEditable(True)
         box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         completer = QCompleter(QStringListModel(options, box), box)
@@ -151,8 +159,8 @@ class ErpNewProductDialog(QDialog):
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         box.setCompleter(completer)
-        box.setCurrentIndex(box.findData(choice["pick"]) if choice["pick"] else -1)
-        if not choice["pick"]:
+        box.setCurrentIndex(0 if spec else (box.findData(choice["pick"]) if choice["pick"] else -1))
+        if not choice["pick"] and not spec:
             bare_placeholder(box.lineEdit(), "搜索")
         box.activated.connect(lambda i, layer=r, b=box: self.pick_layer(layer, b.itemData(i)))
         completer.activated[str].connect(lambda text, layer=r: self.pick_layer(layer, text))
@@ -188,13 +196,64 @@ class ErpNewProductDialog(QDialog):
             yield
 
     # ---- 人挑 ----
+    #: 「新建这一层」那一窗 exec 不 exec（None = 看平台：离屏不 exec，窗建好留在 `last_new_layer_dialog` 给用例自己点）
+    _exec_new_layer = None
+    last_new_layer_dialog = None
+
+    def new_layer(self, layer: int) -> bool:
+        """第 layer 层（从 0 数）挑了「新建这一层」：读 ERP 字典（每一份草稿一次）、开「新建这一层」那一窗，点了「确定」就照挑的重拼。
+        开不出（样板没有、字典读不出）把原因写在窗底下；取消、开不出回 False（下拉退回原来那一个）。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+        from ui.widgets.erp_new_layer_dialog import ErpNewLayerDialog
+
+        try:
+            with self._waiting():
+                form = order_push.new_layer_form(self._session, self._plan, self._row, layer)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            self._fill()
+            return False
+        if isinstance(form, str):
+            self._status.setText(_et.layer_not_made(form))
+            self._fill()
+            return False
+        parts = order_push.layer_choices(self._plan, self._row)
+        part = parts[layer]["part"] if 0 <= layer < len(parts) else ""
+        dlg = ErpNewLayerDialog(form, part=part, parent=self)
+        self.last_new_layer_dialog = dlg
+        run = self._exec_new_layer
+        if run is None:
+            from PySide6.QtGui import QGuiApplication
+
+            run = QGuiApplication.platformName() != "offscreen"
+        if not run:
+            self._fill()
+            return False
+        try:
+            if int(dlg.exec()) != 1:
+                self._fill()
+                return False
+            spec = dlg.spec()
+        finally:
+            dlg.deleteLater()
+        self.pick_layer(layer, spec)
+        return True
+
     def pick_layer(self, layer: int, name) -> None:
-        """第 layer 层（从 0 数）挑了 ERP 的这一层：照新挑的重拼一份（读几次 ERP 产品的层），再摆。"""
+        """第 layer 层（从 0 数）挑了 ERP 的这一层（层名），或「新建这一层」那一窗交回的挑法（dict）：照新挑的重拼一份
+        （读几次 ERP 产品的层），再摆。挑的是「新建这一层」那一项就开那一窗（`new_layer`）。"""
         from bll.erp_api import order_push
         from bll.erp_api.session import ErpError
 
-        name = str(name or "").strip()
-        if self._filling or not name or self._picks.get(layer) == name:
+        if self._filling:
+            return
+        if (isinstance(name, dict) and name.get(_et.NEW_LAYER_KEY)) or name == _et.NEW_LAYER:
+            self.new_layer(layer)
+            return
+        if not isinstance(name, dict):
+            name = str(name or "").strip()
+        if not name or self._picks.get(layer) == name:
             return
         self._picks[layer] = name
         draft = self._draft()
@@ -209,6 +268,6 @@ class ErpNewProductDialog(QDialog):
         self._fill()
 
     def picks(self) -> dict:
-        """人挑过的那几层（{层号: ERP 层名}）；程序找到、人没动的不在里面（交回去照旧由程序找）。"""
+        """人挑过的那几层（{层号: ERP 层名，或「新建这一层」的挑法 dict}）；程序找到、人没动的不在里面（交回去照旧由程序找）。"""
         draft = self._draft()
         return dict(getattr(draft, "picks", {}) or {})

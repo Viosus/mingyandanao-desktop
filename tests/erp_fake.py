@@ -142,6 +142,24 @@ _INT_LAYER_KEYS = ("FID", "ItemID", "PreID", "LvlID", "FLine", "UseNum", "PieceN
 HJ_DICT = [{"FName": "8mm", "Code": "8", "Name": "8mm(8)"}, {"FName": "10mm", "Code": "10", "Name": "10mm(10)"},
            {"FName": "12mm", "Code": "12", "Name": "12mm(12)"}, {"FName": "7mm", "Code": "14", "Name": "7mm(14)"}]
 KIND_NAMES = {"0403": "双钢中空", "0419": "双银中空", "0309": "白玻夹层", "0404": "夹层中空"}
+#: 产品定义窗那几个下拉的数据字典（`/DataDict/DefinePro?dicttype=`）与 ProDict 的强化 / 膜面：照 2026-12-04 读的 ERP 前端的形状造，
+#: 和下面 COMPOSITES 那几层照 ERP 的拼法逐一拼得回去（`new_layer` 核拼法参数用）
+LAYER_DICTS = {
+    "ddItemGPly": [{"FName": f"{n}mm", "Code": str(n), "Name": f"{n}mm({n})"} for n in (5, 6, 8, 10, 12, 15)],
+    "ddItemGColor": [{"FName": "超白", "Code": "SC", "Name": "超白", "NameMemo": "超白(SC)"},
+                     {"FName": "白玻", "Code": "C", "Name": "白玻", "NameMemo": "白玻(C)"},
+                     {"FName": "超白双银Low-e", "Code": "SY", "Name": "超白双银Low-e", "NameMemo": "超白双银Low-e(SY)"},
+                     {"FName": "超白三银Low-e", "Code": "SS", "Name": "超白三银Low-e", "NameMemo": "超白三银Low-e(SS)[新]"}],
+    "ddItemHPly": [{"FName": f"{n}mm", "Code": str(n), "Name": f"{n}mm({n})"} for n in (9, 12, 15, 16)],
+    "ddItemHGas": [{"FName": "空气", "Code": "A", "Name": "空气(A)"}, {"FName": "氩气", "Code": "Ar", "Name": "氩气(Ar)"}],
+    "ddItemHFType": [{"FName": "铝条", "Code": "", "Name": "铝条"}, {"FName": "暖边", "Code": "暖边", "Name": "暖边(暖边)"}],
+    "ddItemHJType": [{"FName": "结", "Code": "结", "Name": "结(结)"}, {"FName": "丁", "Code": "丁", "Name": "丁(丁)"}],
+    "ddItemIPly": [{"FName": f"{n}mm", "Code": str(n), "Name": f"{n}mm({n})"} for n in ("0.76", "1.14", "1.52", "2.28")],
+    "ddItemJColor": [{"FName": "透明", "Code": "C", "Name": "透明(C)"}, {"FName": "灰", "Code": "H", "Name": "灰(H)"}],
+    "ddItemJType": [{"FName": "PVB", "Code": "PVB", "Name": "PVB(PVB)"}, {"FName": "SGP", "Code": "SGP", "Name": "SGP(SGP)"}],
+}
+STYPE = [{"FName": "钢化", "Name": "钢化(T)"}, {"FName": "半钢化", "Name": "半钢化(B)"}, {"FName": "无处理", "Name": "无处理"}]
+SURDEAL = [{"FName": "磨砂", "Code": "01", "Name": "磨砂(M)"}, {"FName": "彩釉", "Code": "02", "Name": "彩釉(CY)"}]
 
 
 def _glass(no, name, ply, color, wip, gs="钢化"):
@@ -282,7 +300,23 @@ FRONT_SCRIPTS = {
     "/app/store/ProduceTask.js": ("Ext.define('XZ.store.ProduceTask', {\n"
                                   "    proxy: { type: 'ajax', url: '/ProduceTask/List' },\n"
                                   "    lineUrl: '/SellOrder/TaskLine'\n})"),
+    # `tools/erp_dict_probe.py` 读的维护字典那个窗（同样是照 ExtJS 写法造的，接口名与字段名是编的，只为验探查工具读得出它们）
+    "/app/controller/FakeDicts.js": ("Ext.define('XZ.controller.FakeDicts', {\n"
+                                     "    models: ['FakeDict'], stores: ['FakeDicts'], views: ['fakedict.List', 'fakedict.Edit'],\n"
+                                     "    doPlaced: function () { Ext.Ajax.request({ url: '/FakeDict/Placed' }); }\n})"),
+    "/app/model/FakeDict.js": ("Ext.define('XZ.model.FakeDict', {\n"
+                               "    fields: [{ name: 'FID', type: 'int' }, { name: 'DictType', type: 'string' },\n"
+                               "        { name: 'Name', type: 'string' }],\n"
+                               "    proxy: { type: 'ajax', api: { read: '/FakeDict/List', create: '/FakeDict/Add' } }\n})"),
+    "/app/view/fakedict/Edit.js": "Ext.define('XZ.view.fakedict.Edit', { title: '字典' });",
 }
+#: `/SysMenu/UserAllMenuTree` 的样子（顶层一项一组、children 是一段 JSON 字串，照 ERP 主界面读它的那一段）
+MENU_TREE = [{"MenuName": "基础设置", "MenuCode": "20", "children": json.dumps([
+    {"MenuName": "数据字典", "MenuCode": "2002", "MenuCtrl": "FakeDicts", "MenuUrl": "fakedictlist"},
+    {"MenuName": "客户资料", "MenuCode": "2003", "MenuCtrl": "Customers", "MenuUrl": "customerlist"}], ensure_ascii=False)},
+    {"MenuName": "销售管理", "MenuCode": "30", "children": json.dumps([
+        {"MenuName": "附加费用", "MenuCode": "3009", "MenuCtrl": "../evil", "MenuUrl": "x"}], ensure_ascii=False)}]
+BASEINFO_SORTS = [{"SortType": "20107", "SortName": "币种定义"}, {"SortType": "20211", "SortName": "包装方式"}]
 
 
 def contract_line(lid: int, djno: str, item_id: int, name: str, price: float, mj: float = 10.0) -> dict:
@@ -349,6 +383,8 @@ class FakeErp:
                            for p, rows in COMPOSITES} if composites else {}
         self.items_added: list = []
         self.next_item = 3433
+        # 产品定义窗那几份字典（每个假 ERP 一份，用例能删一份测「读不出」）
+        self.layer_dicts = {k: [dict(r) for r in v] for k, v in LAYER_DICTS.items()}
         self.fail_item_lines_once = False
         # 生产任务单（2026-12-02）：走完流程的任务单号、各道工序的进度 {任务单号: {工序: (前几片做完了, 总数)}}
         self.finished_tasks: set = set()
@@ -666,6 +702,10 @@ class FakeErp:
                      "sdPackType": ["不需包装", "标准木箱", "双面贴膜", "垫珍珠棉", "特殊包装（见任务单）"],
                      "sdTranType": ["送货", "自提", "工厂装柜"]}.get(kind, [])
             return self._json([{"Name": n, "Placed": "T"} for n in names])
+        if path == "/SysMenu/UserAllMenuTree":
+            return self._json(MENU_TREE)
+        if path == "/BaseInfo/Parent":
+            return self._json(BASEINFO_SORTS)
         if path == "/Province/ListByParent":
             if params.get("parent") == "0":
                 return self._json([{"Code": "01", "Names": "中国"}, {"Code": "02", "Names": "英国"}])
@@ -680,11 +720,14 @@ class FakeErp:
             return httpx.Response(200, text=LAYER_MODEL_JS, headers={"content-type": "application/javascript"})
         if path == "/DataDict/DefinePro" and params.get("dicttype") == "ddItemHJPly":
             return self._json(HJ_DICT)
+        if path == "/DataDict/DefinePro" and params.get("dicttype") in self.layer_dicts:
+            return self._json(self.layer_dicts[params["dicttype"]])
         if path == "/BaseItem/Line":
             iid = int(params.get("itemid") or 0)
             return self._json(self.item_lines.get(iid) or [dict(r, ItemID=iid) for r in PRODUCT_LAYERS.get(iid, [])])
         if path == "/BaseItem/ProDict":
-            return self._json({"BaseWip": [{"WipName": n, "FLine": f} for n, f in BASE_WIP], "SType": [], "SurDeal": []})
+            return self._json({"BaseWip": [{"WipName": n, "FLine": f} for n, f in BASE_WIP], "SType": list(STYPE),
+                               "SurDeal": list(SURDEAL)})
         if path == "/BaseItem/Add":
             form = self._form(request)
             self.items_added.append(form)

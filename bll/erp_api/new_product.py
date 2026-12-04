@@ -16,7 +16,10 @@
    新建」——原先只认结构一模一样的，换个厚度、换个膜就建不出来）。位置 = (这一层的种类, 产品里有没有中空, 这片玻璃是不是挨着胶片)，
    `layer_position`：ERP 的工序跟着位置走（中空里多「中空」、夹胶里多「夹层合片,夹层下架」，11-18 读真库核过），同一种位置上拿来的
    那一层工序就是对的；单片产品、只夹胶的产品里的那一层不拿去做中空（位置不同）。
-   哪一层哪儿都找不到 → 不建、说清是哪一层（2026-11-24 拍板：不替 ERP 建半成品）。中空层的胶深跟样板（胶深是产品的事，不跟着捐层的那个产品走）；
+   哪一层哪儿都找不到 → 不建、说清是哪一层（2026-11-24 拍板：不替 ERP 建半成品）；**2026-12-04 改了**：人在窗里给那一层挑了
+   「新建这一层」（`picks` 里那一层交的是一份挑法 {"kind": …, 各格}，见 `new_layer`），就照样板同一位置那一层的整行、换上挑的几格、
+   照 ERP 的拼法拼编号名字、照 ERP 窗里的改法改工序（`new_layer.build`）；拼出来的这一层 ERP 里同一种位置上已经有了就拿现成的那一层。
+   中空层的胶深跟样板（胶深是产品的事，不跟着捐层的那个产品走）；
 4. 名字、编号照 ERP 产品定义窗的拼法（`app/controller/BaseItems.js` 保存那一段，照真库最近建的产品核过）：
    编号 = 各层半成品编号「+」接（一组外面套括号）、去掉 mm、有中空接「-胶深」；CompileItemName = 同样拼法的名字去掉 mm、接「-胶深」；
    快速查询 = 各片玻璃厚度「+」接；名字 = 各层半成品名「+」接、**不套括号**（真库里夹层中空的名字套括号的写法不一，平着写最好对得上合同）；
@@ -38,7 +41,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from bll.erp_api import catalog
+from bll.erp_api import catalog, new_layer
 from bll.erp_api.match import GAS
 from bll.erp_api.session import ErpError
 
@@ -208,7 +211,9 @@ def erp_names(rows: list[dict]) -> dict:
 class ProductDraft:
     """要建的那个产品：名字、各层（ERP 层的整行，已改好层号，含夹层中空的虚拟层）、表单那几格、照着哪个现成产品建的。
     `parts`：合同上的各层；`chosen`：{层号: 用的 ERP 层名}（找到了的）；`missing`：{层号: 合同上那一层}（ERP 里没找到、要人挑的）；
-    `picks`：人挑的 {层号: ERP 层名}。"""
+    `picks`：人挑的 {层号: ERP 层名，或「新建这一层」的挑法 dict}；`created`：{层号: 新拼的那一层的名字}（ERP 里原先没有的，2026-12-04）；
+    `bases`：{层号: 样板那一层的整行}（「新建这一层」照它建、照它预填）；`kind_no`：样板的产品类别（读 ProDict 用）；
+    `seen_rows`：这一趟读过的现成层（核这家 ERP 的拼法参数用，`new_layer.rules`）；`dicts`：读过的字典（`new_layer.Dicts`，没读过是 None）。"""
     name: str
     layers: list = field(default_factory=list)
     form: dict = field(default_factory=dict)
@@ -219,6 +224,11 @@ class ProductDraft:
     chosen: dict = field(default_factory=dict)
     missing: dict = field(default_factory=dict)
     picks: dict = field(default_factory=dict)
+    created: dict = field(default_factory=dict)
+    bases: dict = field(default_factory=dict)
+    kind_no: str = ""
+    seen_rows: list = field(default_factory=list)
+    dicts: object = None
 
     def summary(self) -> str:
         if self.problems or not self.form:
@@ -339,24 +349,106 @@ def layer_options(products: list[dict], parts: list[str], index: int) -> list[st
     return [seen[k] for k in sorted(seen, key=score)]
 
 
+def _pick_name(value) -> str:
+    """一层的挑法摆出来的名字：挑的 ERP 层名；「新建这一层」那一份没有名字（拼了才有）回空串。"""
+    return "" if isinstance(value, dict) else _s(value)
+
+
+def norm_picks(picks, n: int) -> dict:
+    """人挑的几层归一：{层号(int): ERP 层名 str 或「新建这一层」的挑法 dict}；层号超出、空着的不要。"""
+    out: dict = {}
+    for k, v in (picks or {}).items():
+        try:
+            i = int(k)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= i < n:
+            continue
+        if isinstance(v, dict):
+            kind = _s(v.get("kind"))
+            if kind in new_layer.FIELDS:
+                spec = {"kind": kind}
+                for f in new_layer.FIELDS[kind]:
+                    got = v.get(f)
+                    if (kind, f) in new_layer.MULTI:
+                        got = [got] if isinstance(got, str) else list(got or [])
+                        spec[f] = [_s(x) for x in got if _s(x)]
+                    else:
+                        spec[f] = _s(got)
+                out[i] = spec
+        elif _s(v):
+            out[i] = _s(v)
+    return out
+
+
+def layer_dicts(session, draft: "ProductDraft") -> "new_layer.Dicts":
+    """这一份草稿要用的 ERP 字典（读一次记在草稿上；按了停止照抛）。"""
+    if draft.dicts is None or getattr(draft.dicts, "kind_no", "") != draft.kind_no:
+        draft.dicts = new_layer.load(session, draft.kind_no)
+    return draft.dicts
+
+
+def layer_rules(draft: "ProductDraft", dicts) -> list:
+    """照样板与读过的现成层核出来的拼法参数（`new_layer.rules`）。"""
+    rows = list(draft.seen_rows) or [dict(r) for r in draft.bases.values()]
+    return new_layer.rules(rows, dicts)
+
+
+def catalog_layer_names(products: list[dict]) -> list[tuple[str, str]]:
+    """产品清单里启用着的产品各层的名字 [(种类, 名字)…]（零请求，按名字拆；拼法分不出时当旁证，`new_layer.name_votes`）。"""
+    out, seen = [], set()
+    for item in products or []:
+        if _s(item.get("Placed") or "T") == "F":
+            continue
+        for part in split_layers(item.get("ItemName")) or []:
+            key = (kind_of(part), _s(part))
+            if key not in seen:
+                seen.add(key)
+                out.append(key)
+    return out
+
+
+def _new_layer(session, draft: "ProductDraft", products: list[dict], shape: tuple, index: int, spec: dict,
+               known: dict) -> dict | str:
+    """第 index 层照挑法新拼一层（`new_layer.build`，照样板同一位置那一层）；拼出来的名字 ERP 里同一种位置上已经有了就拿那一层。"""
+    base = draft.bases.get(index)
+    if base is None:
+        return "样板里没有这一层"
+    dicts = layer_dicts(session, draft)
+    rows = [dict(r) for rows_ in known.values() for r in leaf_rows(rows_)]
+    combos = new_layer.rules(rows, dicts)
+    built = new_layer.build(base, spec, dicts, combos, catalog_layer_names(products))
+    if isinstance(built, str):
+        return built
+    existing = _wide_donor(session, products, shape, index, _key(built.get("CItemName")), _s(base.get("LayType")),
+                           known=known)
+    if existing is not None:
+        if _s(existing.get("LayType")) == "中空" and _s(base.get("ItemHJPly")):
+            existing["ItemHJPly"] = _s(base.get("ItemHJPly"))
+        return existing
+    draft.created[index] = _s(built.get("CItemName"))
+    return built
+
+
 def plan_product(session, name: str, products: list[dict], *, requirements=None,
-                 hj_values: list | None = None, picks: dict | None = None) -> ProductDraft:
+                 hj_values: list | None = None, picks: dict | None = None, dicts=None) -> ProductDraft:
     """照 ERP 现成的产品拼出要建的那个产品（只读 ERP，不写）。拼不成的理由在 `problems` 里（一条一句、不带句号）。
     `products`：产品清单（`catalog.products`）；`hj_values`：ERP 胶深字典里有的几档（「8mm」…，None = 不核）；
-    `picks`：人逐层挑的 {层号: ERP 层名}（合同上那一层的写法 ERP 里没有时，见文件头「逐层挑」）。"""
+    `picks`：人逐层挑的 {层号: ERP 层名}（合同上那一层的写法 ERP 里没有时，见文件头「逐层挑」）；
+    `dicts`：上一份草稿读过的字典（同一个产品类别就接着用，换一层不再读一遍）。"""
     draft = ProductDraft(name=_s(name))
     parts = split_layers(name)
     if parts is None:
         draft.problems.append(f"「{name}」里有一层是空的")
         return draft
     draft.parts = list(parts)
-    draft.picks = {int(k): _s(v) for k, v in (picks or {}).items() if _s(v) and 0 <= int(k) < len(parts)}
+    draft.picks = norm_picks(picks, len(parts))
     shape = structure(parts)
     groups = units(shape)
     if "玻璃" not in shape or groups is None:
         draft.problems.append(f"「{name}」各层排不成一个产品（玻璃、胶片、中空的先后不对）")
         return draft
-    want = [_key(draft.picks.get(i) or p) for i, p in enumerate(parts)]
+    want = [_key(_pick_name(draft.picks.get(i)) or p) for i, p in enumerate(parts)]
     peers = []
     for item in products:
         their = split_layers(item.get("ItemName"))
@@ -382,8 +474,22 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
     known = {t_item.get("ItemID"): t_rows}         # 读过的产品的层（同一种位置上找层时不再读一遍）
     virtuals = [r for r in _ordered(t_rows) if _s(r.get("LayType")) == VIRTUAL]
     draft.template, draft.kind = _s(t_item.get("ItemName")), _s(t_item.get("KindName"))
+    draft.kind_no = _s(t_item.get("FKind"))
+    if dicts is not None and getattr(dicts, "kind_no", None) == draft.kind_no:
+        draft.dicts = dicts
+    draft.bases = {i: dict(row) for i, row in enumerate(t_leaves)}
     layers = []
     for i, part in enumerate(parts):
+        spec = draft.picks.get(i)
+        if isinstance(spec, dict):                  # 人挑了「新建这一层」（2026-12-04）
+            got = _new_layer(session, draft, products, shape, i, spec, known)
+            if isinstance(got, str):
+                draft.missing[i] = part
+                draft.problems.append(f"第 {i + 1} 层新建不了：{got}")
+            else:
+                layers.append(got)
+                draft.chosen[i] = _s(got.get("CItemName"))
+            continue
         if _key(t_leaves[i].get("CItemName")) == want[i]:
             layers.append(dict(t_leaves[i]))
             draft.chosen[i] = _s(t_leaves[i].get("CItemName"))
@@ -407,6 +513,7 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
                 found["ItemHJPly"] = _s(t_leaves[i].get("ItemHJPly"))     # 胶深是产品的事，不跟着捐层的那个产品走
             layers.append(found)
             draft.chosen[i] = _s(found.get("CItemName"))
+    draft.seen_rows = [dict(r) for rows in known.values() for r in leaf_rows(rows)]
     if draft.problems:
         return draft
     hj = glue_depth(requirements)

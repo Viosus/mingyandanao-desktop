@@ -329,6 +329,36 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   停用的产品、同名停用的项目 ERP 那边怎么拦没验过。
 - **没在真 ERP 上验过**；那一单的合同里到底是哪个产品、为什么对不上，这台开发机上没有 ERP 账号、也没有那台电脑的运行记录，没查实。
   测试 `tests/test_erp_contract_names_1204.py`、`tests/test_erp_push_review_1204.py`。
+
+## 五之七、2026-12-04：新建产品时「新建这一层」（半成品）；四本字典的写接口先只读探
+
+用户：「胶深也需要能新建啊，所有在erp里可以新建的都需要能新建」，问了能新建的几样之后勾了「半成品（某一层）」「胶深档」「包装方式、运输方式」
+「附加费名称」——**取代 2026-11-24「不替 ERP 建半成品」**。
+
+- **ERP 里的半成品不是单独一张档案**，是产品的一层（`/BaseItem/Line` 那一行），在「产品定义」窗里挑厚度、颜色、强化、膜面（玻璃）/ 厚度、气体、
+  间隔条、封胶（中空）/ 厚度、胶膜颜色、胶膜类别（夹层）拼出编号与名字，存产品时连层一起交。所以「新建这一层」= 照这几格拼一行、跟新产品一起
+  `/BaseItem/Add`（`bll/erp_api/new_layer.py`）。拼法照抄 ERP 前端（`/app/controller/BaseItems.js` 切换层那一段、`/app/view/baseitem/Edit.js`，
+  2026-12-04 不登录读的）：字典 `/DataDict/DefinePro?dicttype=ddItemGPly / ddItemGColor / ddItemHPly / ddItemHGas / ddItemHFType / ddItemHJType /
+  ddItemIPly / ddItemJColor / ddItemJType`，强化与膜面是 `/BaseItem/ProDict` 的 SType / SurDeal（单选 / 复选，值 FName、显示 Name）。
+- **ERP 系统参数 `bsItemCItemName`（名字六种拼法）与 `bsItemZKJGW`（中空里间隔条与气体谁在前）我们读不到**（登录后才在 `MyApp.userSyscfg` 里）：
+  拿样板与这一趟读过的现成层倒回去重拼，编号名字都一模一样的参数才算（`new_layer.rules`）；照还剩的几种拼新的这一层，拼出来不一样时再拿产品清单里
+  各层的名字当旁证（`name_votes` / `_narrow`，零请求，一种参数至少两条名字才收窄、并列的都留），还不一样就不建、说「分不出用的是哪一种拼法」（铁律 3）。
+  假 ERP 的中空层间隔条没有括号，正是这种情形（`test_a_hollow_layer_with_a_spacer_needs_evidence_of_which_comes_first`）。
+- **工序**跟样板同一位置那一层，强化 / 膜面改了照 ERP 窗里那两段改（`adjust_wip`）。**有一处没照抄**：ERP 那一段先加「钢化」再去掉旧的，旧的正是「钢化」
+  （钢化 改 半钢化）时刚加的也被去掉、这一层没了钢化工序；照它的意思排成先去后加。新加的照工序字典先后插（`processes.insert_wip`），存之前
+  `/BaseItem/VerifyWipSort` 照旧核。
+- 拼出来的这一层 ERP 里同一种位置上已经有了就拿现成的那一层（`new_product._new_layer` → `_wide_donor`），不新建。中空层的胶深照旧跟样板。
+- **界面**：「新建产品」那一窗每一层下拉最后一项「新建这一层」→ `order_push.new_layer_form`（读字典与 ProDict，每份草稿一次；换一层重拼时接着用
+  `ProductDraft.dicts`，按产品类别认）→ `ui/widgets/erp_new_layer_dialog.ErpNewLayerDialog`：那几格只能从字典里挑（膜面复选、「其他」手填），
+  预填照合同上这一层的写法**只认逐字出现在写法里的**字典项（`new_layer.from_text`，认不出的照样板那一层），底下摆照 ERP 拼法拼出来的名称、编号，
+  拼不成「确定」灰着、摆那一句原因。新拼的那一层在下拉里写「名字（新建）」。弹窗关多一扇。
+- **胶深档、包装方式、运输方式、附加费名称**是 ERP 数据字典里加一条（`ddItemHJPly` / `sdPackType` / `sdTranType` / `sdOtherFee`）。维护字典那个窗的
+  前端脚本登录后才读得到（不登录读 `/app/view/datadict/*.js` 是 404），**接口与交哪几格不知道，没做**；写了只读探查 `tools/erp_dict_probe.py`
+  （菜单树 `/SysMenu/UserAllMenuTree` 里相关几项 → 它们的控制器 / model / view 脚本里的接口与字段 → 四本字典的形状 → `/BaseInfo/Parent` 的类别，全是 GET、
+  不印字典里的值）。**`/BaseInfo/Add` 不登录也会执行（交空的就回「未将对象引用设置到对象的实例」），探的时候不许往里交任何东西。**
+  要一台存了 ERP 账号的电脑跑一次探查，照结果写「加一条」，第一次真加要员工在场、加一条测试的再删。
+- **没在真 ERP 上验过**；测试 `tests/test_erp_new_layer_1204.py`、`tests/test_erp_dict_probe.py`。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；

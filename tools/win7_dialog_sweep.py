@@ -671,6 +671,27 @@ def erp_new_product_case(fmt):
     return label, run
 
 
+def erp_new_layer_case(fmt):
+    """「新建产品」那一窗里某一层挑「新建这一层」开出来的那一窗（2026-12-04，`ui/widgets/erp_new_layer_dialog.py`，QDialog，
+    真 exec 得到）：照 ERP 产品定义窗那几格从字典里挑一层玻璃。静态字典，不连 ERP。返回 (说明, 可调对象)。"""
+    label = "整理页 录进 ERP（新建这一层）"
+
+    def run() -> None:
+        from bll.erp_api import new_layer
+        from ui.widgets.erp_new_layer_dialog import ErpNewLayerDialog
+
+        dicts = new_layer.Dicts(rows={
+            "ddItemGPly": [{"FName": f"{n}mm", "Name": f"{n}mm({n})"} for n in (8, 12, 15)],
+            "ddItemGColor": [{"FName": "超白", "NameMemo": "超白(SC)"}, {"FName": "白玻", "NameMemo": "白玻(C)"}],
+        }, stype=[{"FName": "钢化", "Name": "钢化(T)"}, {"FName": "无处理", "Name": "无处理"}],
+            surdeal=[{"FName": "彩釉", "Name": "彩釉(CY)"}])
+        form = {"kind": "玻璃", "dicts": dicts, "prefill": {"kind": "玻璃", "ply": "15mm", "color": "超白", "temper": "钢化"},
+                "combos": [("0", "0")], "names": []}
+        ErpNewLayerDialog(form, part="15mm超白钢化", parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def erp_scan_review_case(fmt):
     """扫描件录进 ERP 之前的「核对明细」（2026-11-21，`ui/widgets/erp_scan_review_dialog.py`，QDialog，真 exec 得到）。
     喂一份静态的待录入单（两片、一行附加计费、有一格对不上），关掉按取消算。返回 (说明, 可调对象)。"""
@@ -1120,6 +1141,8 @@ def main() -> int:
         cases.append(erp_push_new_customer_case(fmt))
         # 「新建产品」那一窗（2026-12-02，QDialog）。见 `erp_new_product_case`
         cases.append(erp_new_product_case(fmt))
+        # 「新建这一层」那一窗（2026-12-04，QDialog）。见 `erp_new_layer_case`
+        cases.append(erp_new_layer_case(fmt))
         # 扫描件录进 ERP 之前的「核对明细」（2026-11-21，QDialog）。见 `erp_scan_review_case`
         cases.append(erp_scan_review_case(fmt))
 

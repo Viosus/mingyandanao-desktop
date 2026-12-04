@@ -70,6 +70,17 @@ NEW_PRODUCT_NAME = "产品名称"
 NEW_PRODUCT_TEMPLATE = "照着建的"
 NEW_PRODUCT_EXISTING = "ERP 里已有"
 LAYER_COLUMNS = ("层", "合同上", "ERP 里的这一层")
+#: 每一层下拉里「新建这一层」那一项的数据与字、新拼的那一层后面接的标记、「新建这一层」那一窗（2026-12-04 用户：
+#: 「所有在erp里可以新建的都需要能新建」，`bll/erp_api/new_layer`；几格的名字取 `new_layer.kind_label`）
+NEW_LAYER_KEY = "__new_layer__"
+NEW_LAYER = "新建这一层"
+LAYER_NEW_MARK = "（新建）"
+NEW_LAYER_TITLE = "新建这一层"
+NEW_LAYER_OK = "确定"
+NEW_LAYER_CONTRACT = "合同上"
+NEW_LAYER_NAME = "名称"
+NEW_LAYER_NO = "编号"
+LAYER_NONE = "无"
 NEW_CONTRACT_COLUMNS = ("产品", "面积", "单价", "金额", "核定提成点", "返利平方单价")
 #: 新建合同那张表里人要填的两列（下标）
 NEW_CONTRACT_EDITABLE = (4, 5)
@@ -126,6 +137,12 @@ def new_customer(name: str = "") -> str:
     写「新建客户」，名称在新建客户那一块里填。"""
     name = str(name or "").strip()
     return f"新建客户「{name}」" if name else FIELD_NEW_CUSTOMER
+
+
+def layer_not_made(why: str = "") -> str:
+    """点了「新建这一层」却开不出那一窗 / 拼不成（只说结果与原因）。"""
+    tail = f"：{str(why).rstrip('。')}" if why else ""
+    return f"这一层没法新建{tail}。"
 
 
 def product_not_made(product: str, why: str = "") -> str:

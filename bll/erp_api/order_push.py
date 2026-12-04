@@ -324,13 +324,13 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
         plan.product_drafts[key] = _draft_for(session, plan, name, products, hj)
 
 
-def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None
-               ) -> "new_product.ProductDraft":
+def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None,
+               dicts=None) -> "new_product.ProductDraft":
     """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。
     `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）。"""
     try:
         return new_product.plan_product(session, name, products, requirements=content_requirements(plan),
-                                        hj_values=hj, picks=picks)
+                                        hj_values=hj, picks=picks, dicts=dicts)
     except ErpError as exc:
         if exc.code == "stopped":
             raise
@@ -356,26 +356,65 @@ def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None)
     name = plan.lines[index]["product"]
     key = match.norm(name)
     draft = plan.product_drafts.get(key)
-    wanted = {int(k): _s(v) for k, v in (picks or {}).items() if _s(v)}
+    wanted = new_product.norm_picks(picks, len(new_product.split_layers(name) or []))
     if session is not None and (draft is None or (picks is not None and draft.picks != wanted)):
-        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session), picks=wanted)
+        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session), picks=wanted,
+                           dicts=draft.dicts if draft is not None else None)
         plan.product_drafts[key] = draft
     return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
 
 
 def layer_choices(plan: Plan, index: int) -> list[dict]:
-    """「新建产品」那一窗一层一行：[{"part": 合同上这一层, "pick": 现在用的 ERP 层名（没找到是空串）, "options": [能挑的…]}]。
+    """「新建产品」那一窗一层一行：[{"part": 合同上这一层, "pick": 现在用的 ERP 层名（没找到是空串）, "options": [能挑的…],
+    "new": 这一层是不是新拼的（ERP 里原先没有，2026-12-04）, "spec": 新拼那一层的挑法（不是新拼的是 None）}]。
     零请求（能挑的取产品清单里同一种位置上用过的层名，`new_product.layer_options`）。"""
     line = plan.lines[index]
     draft = plan.product_drafts.get(match.norm(line["product"]))
     parts = list(draft.parts) if draft is not None and draft.parts else (new_product.split_layers(line["product"]) or [])
     out = []
     for i, part in enumerate(parts):
-        pick = ""
+        pick, spec = "", None
         if draft is not None:
-            pick = draft.picks.get(i) or ("" if i in draft.missing else draft.chosen.get(i, ""))
-        out.append({"part": part, "pick": pick, "options": new_product.layer_options(plan.catalog, parts, i)})
+            got = draft.picks.get(i)
+            if isinstance(got, dict):
+                spec = got
+                pick = "" if i in draft.missing else draft.chosen.get(i, "")
+            else:
+                pick = got or ("" if i in draft.missing else draft.chosen.get(i, ""))
+        out.append({"part": part, "pick": pick, "options": new_product.layer_options(plan.catalog, parts, i),
+                    "new": draft is not None and i in draft.created, "spec": spec})
     return out
+
+
+def new_layer_form(session, plan: Plan, index: int, layer: int) -> dict | str:
+    """第 index 行要新建的产品、第 layer 层（从 0 数）点了「新建这一层」：窗里要的东西——{"kind": 层的种类,
+    "dicts": 字典（`new_layer.Dicts`）, "prefill": 预填的挑法（照合同上这一层的写法认、认不出的那一格照样板同一位置那一层，
+    `new_layer.from_text`；挑过的照挑过的）, "combos": 这家 ERP 的拼法参数（`new_layer.rules`）, "names": 产品清单里各层的名字
+    （拼法分不出时的旁证）}。样板都没找到、这一种层不会新建、字典读不出：回一句原因（不带句号）。
+    读 ERP 的字典与 ProDict（每一份草稿只读一次）；按了停止照抛。"""
+    from bll.erp_api import new_layer
+
+    draft = plan_new_product(session, plan, index)
+    base = draft.bases.get(layer) if draft is not None else None
+    if base is None:
+        return (draft.problems[0] if draft is not None and draft.problems else "ERP 里没有能照着建的现成产品")
+    kind = _s(base.get("LayType"))
+    if kind not in new_layer.FIELDS:
+        return f"「{kind}」这种层不会新建"
+    try:
+        dicts = new_product.layer_dicts(session, draft)
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        return f"读 ERP 字典时没成（{exc.said.rstrip('。')}）"
+    gone = new_layer.missing_dicts(dicts, kind)
+    if gone:
+        return f"ERP 字典「{gone[0]}」读不出来"
+    got = draft.picks.get(layer)
+    part = draft.parts[layer] if 0 <= layer < len(draft.parts) else ""
+    prefill = dict(got) if isinstance(got, dict) else new_layer.from_text(kind, part, dicts, new_layer.decode(base, dicts))
+    return {"kind": kind, "dicts": dicts, "prefill": prefill, "combos": new_product.layer_rules(draft, dicts),
+            "names": new_product.catalog_layer_names(plan.catalog)}
 
 
 def same_name_item(plan: Plan, draft: "new_product.ProductDraft") -> dict | None:
