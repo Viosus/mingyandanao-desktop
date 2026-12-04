@@ -37,6 +37,12 @@
 - `drawing_standard`「绘图标准」：一家公司画玻璃加工图的那一份标准（线、字、标注、固定说明、五金预设…），一家一条，
   参数就是整份标准。校验、正文、读取、交一版都在 `bll/dwg/draw/company.py`，这里只转过去；看与改在设置页「绘图标准」，
   不在对话规则助手的类型目录里。「AI 规矩」页签里单列一类「绘图标准」。1.24.0 及以前的程序不认这一种。
+
+2026-12-03 加的第六种（单据格式自助管理，中融上线计划「中融人员可以在软件里随时更换任一种单据的格式文件，也可以新建一种格式」）：
+
+- `doc_template`「出单格式」：一家公司自己的一份单据格式（换掉的原有格式、本厂新建的格式），一个格式一条。参数、校验、正文、
+  读取、交一版都在 `bll/formats/company_templates.py`，这里只转过去；看与改在设置页「出单格式」，不在对话规则助手的类型目录里，
+  不进体检、不抄给别家。「AI 规矩」页签里单列一类「出单格式」。1.26.0 及以前的程序不认这一种（照旧用随程序发的格式）。
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ import re
 
 TYPES = {"config_word": "产品名称的本厂写法", "req_numbering": "加工要求编不编号",
          "size_order": "没标宽高的尺寸照书写先后", "drawing_convention": "图纸的读法",
-         "drawing_standard": "绘图标准"}
+         "drawing_standard": "绘图标准", "doc_template": "出单格式"}
 
 WHERES = {"after_thickness": "厚度后面", "anywhere": "哪里都算"}
 NUMBERINGS = {"none": "不编号", "number": "按「1、2、3」编号"}
@@ -90,6 +96,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         from bll.dwg.draw import company
 
         return company.validate_params(p)
+    if type_code == "doc_template":
+        from bll.formats import company_templates
+
+        return company_templates.validate_params(p)
     return [f"认不出这一种程序规则（{type_code}）"]
 
 
@@ -123,6 +133,10 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
         from bll.dwg.draw import company
 
         return company.render(p)
+    if type_code == "doc_template":
+        from bll.formats import company_templates
+
+        return company_templates.render(p)
     return ("", "")
 
 
@@ -143,6 +157,10 @@ def summary(type_code: str, params: dict) -> str:
         from bll.dwg.draw import company
 
         return company.summary(p)
+    if type_code == "doc_template":
+        from bll.formats import company_templates
+
+        return company_templates.summary(p)
     return ""
 
 

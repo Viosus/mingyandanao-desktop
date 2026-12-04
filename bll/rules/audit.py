@@ -152,9 +152,12 @@ def ai_batch(pages) -> list[Page]:
     和转单据的写法、护栏都不沾边，2026-11-28），也不放「绘图标准」（这家画图的标准，2026-12-02，同理）。"""
     from bll.dwg.conventions import is_convention_rule
     from bll.dwg.draw.company import is_standard_rule
+    from bll.formats.company_templates import is_template_rule
 
+    # 「出单格式」（2026-12-03，`bll/formats/company_templates`）同理：说的是单据长什么样，不是模型怎么写
     return [p for p in (pages or [])
-            if not is_inbox_rule(p) and not is_convention_rule(p) and not is_standard_rule(p)]
+            if not is_inbox_rule(p) and not is_convention_rule(p) and not is_standard_rule(p)
+            and not is_template_rule(p)]
 
 
 def _scope(p: Page) -> str:

@@ -74,6 +74,10 @@ KB_SUBDIR = "kb/"
 #: 这些对象**不进 `files` 表**（不是业务文件），存取只在 `bll/shop/pages.py`。
 SHOP_SUBDIR = "shop/"
 
+#: 出单格式的模板分区（2026-12-03）：一家公司自己的单据格式（标记过的模板与它的原件）放在
+#: `<key_prefix>tpl/<sha 前 2 位>/<sha><后缀>`——内容寻址、只增不改；**不进 `files` 表**，存取只在 `bll/formats/company_templates.py`。
+TPL_SUBDIR = "tpl/"
+
 #: 签名临时 URL 的默认有效期（秒）
 _DEFAULT_TTL_S = 900
 _TIMEOUT_S = 60.0

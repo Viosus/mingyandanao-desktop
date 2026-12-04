@@ -71,6 +71,17 @@ def warm() -> None:
             print(f"[knowledge] 规则效果账没补传上去（补了 {added} 行）：{why}", file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"[knowledge] 补传规则效果账出错：{exc!r}", file=sys.stderr, flush=True)
+    try:
+        # 出单格式（2026-12-03，`bll/formats/company_templates`）：快照刷完，把这家公司生效的那几份模板先取回本机，
+        # 转格式那一刻不用等文件桶
+        from bll.formats import company_templates
+
+        company_templates.forget()
+        _got, bad = company_templates.prefetch()
+        if bad:
+            print(f"[knowledge] 出单格式的模板有几份没取回来：{'；'.join(bad)}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 预取出单格式的模板出错：{exc!r}", file=sys.stderr, flush=True)
     finally:
         try:
             conn.close()

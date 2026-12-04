@@ -50,6 +50,10 @@ def feature_choices(rules: bool) -> list[tuple[str, str]]:
         from bll.dwg.draw import company
 
         out.append((company.FILTER_KEY, company.CATEGORY_ZH))
+        # 「出单格式」（2026-12-03，`bll/formats/company_templates`）：这家公司自己的单据格式，一个格式一条，同样单列
+        from bll.formats import company_templates
+
+        out.append((company_templates.FILTER_KEY, company_templates.CATEGORY_ZH))
     return out
 
 
@@ -101,8 +105,14 @@ def feature_hit(page, feature: str) -> bool:
     if feature == company.FILTER_KEY:
         # 「绘图标准」（2026-12-02）：只列这家的绘图标准；选别的功能时不列它
         return company.is_standard_rule(page)
+    from bll.formats import company_templates
+
+    if feature == company_templates.FILTER_KEY:
+        # 「出单格式」（2026-12-03）：只列这家的出单格式；选别的功能时不列它们
+        return company_templates.is_template_rule(page)
     return (not is_inbox_page(page) and not naming.is_naming_rule(page) and not conventions.is_convention_rule(page)
-            and not company.is_standard_rule(page) and page.feature in (feature, "any"))
+            and not company.is_standard_rule(page) and not company_templates.is_template_rule(page)
+            and page.feature in (feature, "any"))
 
 
 def keyword_hit(page, keyword: str, tags=()) -> bool:
@@ -174,10 +184,12 @@ def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = 
     from bll.dwg import conventions
 
     from bll.dwg.draw import company
+    from bll.formats import company_templates
 
     feature_zh = (naming.CATEGORY_ZH if naming.is_naming_rule(page)
                   else conventions.CATEGORY_ZH if conventions.is_convention_rule(page)
                   else company.CATEGORY_ZH if company.is_standard_rule(page)
+                  else company_templates.CATEGORY_ZH if company_templates.is_template_rule(page)
                   else FEATURE_ZH.get(page.feature, page.feature))
     values = [page.db_id if page.db_id is not None else "",
               feature_zh, layout_zh(page.layout),

@@ -165,9 +165,10 @@ def catalog() -> dict:
     return {
         "enforce": "program",
         # 「图纸的读法」（drawing_convention）由读图那一路交（`bll/dwg/convention_learn`），对话里不交，不摆；
-        # 「绘图标准」（drawing_standard）在设置页那一组里看与改（`bll/dwg/draw/company`），同样不摆
+        # 「绘图标准」（drawing_standard）在设置页那一组里看与改（`bll/dwg/draw/company`），同样不摆；
+        # 「出单格式」（doc_template，2026-12-03）在设置页「出单格式」那一组里换与建（`bll/formats/company_templates`），也不摆
         "type": {code: zh for code, zh in program.TYPES.items()
-                 if code not in ("drawing_convention", "drawing_standard")},
+                 if code not in ("drawing_convention", "drawing_standard", "doc_template")},
         "params（when_missing）": {
             "name": "这一项工序叫什么，最多 12 个字（如 磨边、钢化标、中空、结构胶）",
             "detect": "认这一项写没写的几个字，列表，每个最多 10 个字（如 [\"磨\"]、[\"CCC\", \"3C\", \"自带标\"]）",
