@@ -22,7 +22,9 @@ import json
 
 #: 不算「是哪一格」的那几个键：金额一类的值、日期、记账用的
 VALUE_KEYS = frozenset({"amount", "add_ton", "long_add_mm", "short_add_mm", "unit", "rule_id", "valid_from",
-                        "history", "note", "source", "by", "name"})
+                        "history", "note", "source", "by", "name",
+                        # 流动价格表（2026-12-04，`brands.py`）：品牌行的身份只是 (类别, 品牌)，「其他」的成员、表上的先后、缺省、空着不算
+                        "members", "seq", "default", "blank"})
 
 
 def identity(cell: dict) -> str:

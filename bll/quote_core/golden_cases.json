@@ -1,244 +1,2432 @@
 {
-  "core_version": "4",
+  "core_version": "5",
   "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
   "cases": [
     {
       "name": "两种玻璃：价目表一行 + 成本模型兜底 + 延米磨边 + 按孔 + 铁架",
       "items": [
-        {"key": "1", "glass_no": "GL-01", "config": "6超白钢+12A+6LowE钢", "width_mm": "1200", "height_mm": "1800", "qty": 20, "holes": 2},
-        {"key": "2", "glass_no": "GL-02", "config": "8白玻钢化", "width_mm": "900", "height_mm": "2100", "qty": 10}
+        {
+          "key": "1",
+          "glass_no": "GL-01",
+          "config": "6超白钢+12A+6LowE钢",
+          "width_mm": "1200",
+          "height_mm": "1800",
+          "qty": 20,
+          "holes": 2
+        },
+        {
+          "key": "2",
+          "glass_no": "GL-02",
+          "config": "8白玻钢化",
+          "width_mm": "900",
+          "height_mm": "2100",
+          "qty": 10
+        }
       ],
       "tables": {
-        "book": {"id": 1, "name": "通用"},
-        "items": [{"id": 12, "product_config": "6超白钢+12A+6LowE钢", "unit_price": 285.0}],
-        "rules": [
-          {"id": 31, "name": "精磨四边", "kind": "per_meter", "amount": 3, "condition_json": "{}"},
-          {"id": 32, "name": "打孔", "kind": "per_hole", "amount": 5, "condition_json": "{\"config_pattern\": \"LowE\"}"}
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 12,
+            "product_config": "6超白钢+12A+6LowE钢",
+            "unit_price": 285.0
+          }
         ],
-        "cost_cells": [{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900, "rule_id": 901}],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
-                        "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]}
+        "rules": [
+          {
+            "id": 31,
+            "name": "精磨四边",
+            "kind": "per_meter",
+            "amount": 3,
+            "condition_json": "{}"
+          },
+          {
+            "id": 32,
+            "name": "打孔",
+            "kind": "per_hole",
+            "amount": 5,
+            "condition_json": "{\"config_pattern\": \"LowE\"}"
+          }
+        ],
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "白玻 8mm-12mm",
+            "rule_id": 900,
+            "source": "seed",
+            "glass": "白玻",
+            "thickness_min": 8,
+            "thickness_max": 12
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "某厂",
+            "amount": 1900,
+            "rule_id": 901,
+            "source": "seed"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "profit_default": 0.5
+        }
       },
-      "params": {"whole_items": [{"key": "rack", "name": "铁架", "amount": 400}]},
+      "params": {
+        "whole_items": [
+          {
+            "key": "rack",
+            "name": "铁架",
+            "amount": 400
+          }
+        ]
+      },
       "expect": {
         "total": "15194.20",
-        "nodes": {"item:1": "12872.00", "item:1:base": "12312.00", "item:1:rule:31": "360.00", "item:1:rule:32": "200.00",
-                  "item:2": "1922.20", "item:2:unit_price": "92.18", "item:2:base": "1742.20", "item:2:area": "18.9000"}
+        "nodes": {
+          "item:1": "12872.00",
+          "item:1:base": "12312.00",
+          "item:1:rule:31": "360.00",
+          "item:1:rule:32": "200.00",
+          "item:2": "1922.20",
+          "item:2:unit_price": "92.18",
+          "item:2:base": "1742.20",
+          "item:2:area": "18.9000"
+        }
       }
     },
     {
       "name": "同上，本单把 GL-01 单价改成 255",
       "items": [
-        {"key": "1", "glass_no": "GL-01", "config": "6超白钢+12A+6LowE钢", "width_mm": "1200", "height_mm": "1800", "qty": 20, "holes": 2},
-        {"key": "2", "glass_no": "GL-02", "config": "8白玻钢化", "width_mm": "900", "height_mm": "2100", "qty": 10}
+        {
+          "key": "1",
+          "glass_no": "GL-01",
+          "config": "6超白钢+12A+6LowE钢",
+          "width_mm": "1200",
+          "height_mm": "1800",
+          "qty": 20,
+          "holes": 2
+        },
+        {
+          "key": "2",
+          "glass_no": "GL-02",
+          "config": "8白玻钢化",
+          "width_mm": "900",
+          "height_mm": "2100",
+          "qty": 10
+        }
       ],
       "tables": {
-        "book": {"id": 1, "name": "通用"},
-        "items": [{"id": 12, "product_config": "6超白钢+12A+6LowE钢", "unit_price": 285.0}],
-        "rules": [
-          {"id": 31, "name": "精磨四边", "kind": "per_meter", "amount": 3, "condition_json": "{}"},
-          {"id": 32, "name": "打孔", "kind": "per_hole", "amount": 5, "condition_json": "{\"config_pattern\": \"LowE\"}"}
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 12,
+            "product_config": "6超白钢+12A+6LowE钢",
+            "unit_price": 285.0
+          }
         ],
-        "cost_cells": [{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900, "rule_id": 901}],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
-                        "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]}
+        "rules": [
+          {
+            "id": 31,
+            "name": "精磨四边",
+            "kind": "per_meter",
+            "amount": 3,
+            "condition_json": "{}"
+          },
+          {
+            "id": 32,
+            "name": "打孔",
+            "kind": "per_hole",
+            "amount": 5,
+            "condition_json": "{\"config_pattern\": \"LowE\"}"
+          }
+        ],
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "白玻 8mm-12mm",
+            "rule_id": 900,
+            "source": "seed",
+            "glass": "白玻",
+            "thickness_min": 8,
+            "thickness_max": 12
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "某厂",
+            "amount": 1900,
+            "rule_id": 901,
+            "source": "seed"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "profit_default": 0.5
+        }
       },
-      "params": {"whole_items": [{"key": "rack", "name": "铁架", "amount": 400}]},
-      "overrides": {"item:1:unit_price": "255"},
-      "expect": {"total": "13898.20", "nodes": {"item:1": "11576.00", "item:1:unit_price": "255.00"}}
+      "params": {
+        "whole_items": [
+          {
+            "key": "rack",
+            "name": "铁架",
+            "amount": 400
+          }
+        ]
+      },
+      "overrides": {
+        "item:1:unit_price": "255"
+      },
+      "expect": {
+        "total": "13898.20",
+        "nodes": {
+          "item:1": "11576.00",
+          "item:1:unit_price": "255.00"
+        }
+      }
     },
     {
       "name": "员工 Excel 口径：面积不取整再乘",
-      "items": [{"key": "x", "glass_no": "A", "config": "6钢", "width_mm": "3334", "height_mm": "439", "qty": 2}],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 370}]},
+      "items": [
+        {
+          "key": "x",
+          "glass_no": "A",
+          "config": "6钢",
+          "width_mm": "3334",
+          "height_mm": "439",
+          "qty": 2
+        }
+      ],
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 370
+          }
+        ]
+      },
       "params": {},
-      "expect": {"total": "1083.08", "nodes": {"item:x:area": "2.9273", "item:x": "1083.08"}}
+      "expect": {
+        "total": "1083.08",
+        "nodes": {
+          "item:x:area": "2.9273",
+          "item:x": "1083.08"
+        }
+      }
     },
     {
       "name": "老算法：面积先留两位",
-      "items": [{"key": "x", "glass_no": "A", "config": "6钢", "width_mm": "3334", "height_mm": "439", "qty": 2}],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 370}]},
-      "params": {"rounding": "area_first"},
-      "expect": {"total": "1084.10", "nodes": {"item:x:area": "2.93", "item:x": "1084.10"}}
+      "items": [
+        {
+          "key": "x",
+          "glass_no": "A",
+          "config": "6钢",
+          "width_mm": "3334",
+          "height_mm": "439",
+          "qty": 2
+        }
+      ],
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 370
+          }
+        ]
+      },
+      "params": {
+        "rounding": "area_first"
+      },
+      "expect": {
+        "total": "1084.10",
+        "nodes": {
+          "item:x:area": "2.93",
+          "item:x": "1084.10"
+        }
+      }
     },
     {
       "name": "两行各 1.005：逐行显示 1.01，合计 2.01，尾差 -0.01",
       "items": [
-        {"key": "a", "config": "6钢", "width_mm": "1000", "height_mm": "1005", "qty": 1},
-        {"key": "b", "config": "6钢", "width_mm": "1000", "height_mm": "1005", "qty": 1}
+        {
+          "key": "a",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1005",
+          "qty": 1
+        },
+        {
+          "key": "b",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1005",
+          "qty": 1
+        }
       ],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 1}]},
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 1
+          }
+        ]
+      },
       "params": {},
-      "expect": {"total": "2.01", "nodes": {"item:a": "1.01", "item:b": "1.01"}, "residual": {"total": "-0.01"}}
+      "expect": {
+        "total": "2.01",
+        "nodes": {
+          "item:a": "1.01",
+          "item:b": "1.01"
+        },
+        "residual": {
+          "total": "-0.01"
+        }
+      }
     },
     {
       "name": "起算面积按片、面积步长进位",
       "items": [
-        {"key": "s", "config": "6钢", "width_mm": "300", "height_mm": "400", "qty": 3},
-        {"key": "t", "config": "6钢", "width_mm": "1000", "height_mm": "1100", "qty": 1}
+        {
+          "key": "s",
+          "config": "6钢",
+          "width_mm": "300",
+          "height_mm": "400",
+          "qty": 3
+        },
+        {
+          "key": "t",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1100",
+          "qty": 1
+        }
       ],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
-      "params": {"min_area_m2": "0.5", "area_step_m2": "0.5"},
-      "expect": {"total": "300.00", "nodes": {"item:s:area": "1.5000", "item:t:area": "1.5000"}}
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 100
+          }
+        ]
+      },
+      "params": {
+        "min_area_m2": "0.5",
+        "area_step_m2": "0.5"
+      },
+      "expect": {
+        "total": "300.00",
+        "nodes": {
+          "item:s:area": "1.5000",
+          "item:t:area": "1.5000"
+        }
+      }
     },
     {
       "name": "整单起步价与让价",
-      "items": [{"key": "1", "config": "6钢", "width_mm": "1000", "height_mm": "1000", "qty": 1}],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
-      "params": {"start_price": "300", "discount": "10"},
-      "expect": {"total": "300.00", "nodes": {"pre_total": "90.00"}}
+      "items": [
+        {
+          "key": "1",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 100
+          }
+        ]
+      },
+      "params": {
+        "start_price": "300",
+        "discount": "10"
+      },
+      "expect": {
+        "total": "300.00",
+        "nodes": {
+          "pre_total": "90.00"
+        }
+      }
     },
     {
       "name": "缺数量：这一行算不出，合计不给",
       "items": [
-        {"key": "1", "config": "6钢", "width_mm": "1000", "height_mm": "1000", "qty": 1},
-        {"key": "2", "config": "6钢", "width_mm": "1000", "height_mm": "1000"}
+        {
+          "key": "1",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "2",
+          "config": "6钢",
+          "width_mm": "1000",
+          "height_mm": "1000"
+        }
       ],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "6钢",
+            "unit_price": 100
+          }
+        ]
+      },
       "params": {},
-      "expect": {"total": null, "nodes": {"item:1": "100.00", "item:2": null},
-                 "missing": {"item:2": "料单这一行没写数量", "total": "1 行算不出"}}
+      "expect": {
+        "total": null,
+        "nodes": {
+          "item:1": "100.00",
+          "item:2": null
+        },
+        "missing": {
+          "item:2": "料单这一行没写数量",
+          "total": "1 行算不出"
+        }
+      }
     },
     {
       "name": "缺口与门夹按图纸数",
-      "items": [{"key": "d", "config": "10钢", "width_mm": "1000", "height_mm": "2000", "qty": 4, "notches": 1, "clamps": 2}],
-      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "10钢", "unit_price": 100}],
-                 "rules": [{"id": 1, "name": "缺口", "kind": "per_notch", "amount": 15, "condition_json": "{}"},
-                           {"id": 2, "name": "门夹", "kind": "per_clamp", "amount": 10, "condition_json": "{}"}]},
+      "items": [
+        {
+          "key": "d",
+          "config": "10钢",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 4,
+          "notches": 1,
+          "clamps": 2
+        }
+      ],
+      "tables": {
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 1,
+            "product_config": "10钢",
+            "unit_price": 100
+          }
+        ],
+        "rules": [
+          {
+            "id": 1,
+            "name": "缺口",
+            "kind": "per_notch",
+            "amount": 15,
+            "condition_json": "{}"
+          },
+          {
+            "id": 2,
+            "name": "门夹",
+            "kind": "per_clamp",
+            "amount": 10,
+            "condition_json": "{}"
+          }
+        ]
+      },
       "params": {},
-      "expect": {"total": "940.00", "nodes": {"item:d:rule:1": "60.00", "item:d:rule:2": "80.00"}}
+      "expect": {
+        "total": "940.00",
+        "nodes": {
+          "item:d:rule:1": "60.00",
+          "item:d:rule:2": "80.00"
+        }
+      }
     },
     {
-      "name": "夹层中空：PVB 按 0.38mm 一层 + 充氩 + 暖边 + 弯钢中空上浮（2026-12-02）",
+      "name": "夹层中空：PVB 按 0.38mm 一张 + 充氩 + 暖边 + 弯钢中空上浮（2026-12-02；2026-12-04 价取流动价格表）",
       "items": [
-        {"key": "1", "glass_no": "XY-1", "config": "8超白弯钢+1.52PVB+8超白弯钢+12Ar暖边+12超白弯钢", "width_mm": "2000", "height_mm": "3000", "qty": 2}
+        {
+          "key": "1",
+          "glass_no": "XY-1",
+          "config": "8超白弯钢+1.52PVB+8超白弯钢+12Ar暖边+12超白弯钢",
+          "width_mm": "2000",
+          "height_mm": "3000",
+          "qty": 2
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 8, "amount": 1700, "rule_id": 1},
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 2},
-          {"charge": "pvb", "length_max_m": 8, "amount": 20, "rule_id": 3},
-          {"charge": "insulate", "spacer_mm": 12, "length_max_m": 6, "amount": 40, "rule_id": 4},
-          {"charge": "bend", "direction": "正弯", "glass": "超白", "length_max_m": 6, "amount": 8, "rule_id": 5},
-          {"charge": "insulate_gas", "gas": "Ar", "amount": 10, "rule_id": 6},
-          {"charge": "insulate_warm", "origin": "国产", "amount": 5, "rule_id": 7},
-          {"charge": "insulate_bent", "length_max_m": 6, "amount": 20, "rule_id": 8}
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "p1",
+            "kind": "pvb",
+            "name": "胶片PVB",
+            "rule_id": 101,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "p1",
+            "brand": "国产",
+            "amount": 20,
+            "rule_id": 3,
+            "source": "seed"
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 12,
+            "length_max_m": 6,
+            "amount": 40,
+            "rule_id": 4
+          },
+          {
+            "charge": "bend",
+            "direction": "正弯",
+            "glass": "超白",
+            "length_max_m": 6,
+            "amount": 8,
+            "rule_id": 5
+          },
+          {
+            "charge": "insulate_gas",
+            "gas": "Ar",
+            "amount": 10,
+            "rule_id": 6
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "w1",
+            "kind": "spacer_warm",
+            "name": "暖边条",
+            "rule_id": 102,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "w1",
+            "brand": "国产",
+            "amount": 5,
+            "rule_id": 7,
+            "source": "seed"
+          },
+          {
+            "charge": "insulate_bent",
+            "length_max_m": 6,
+            "amount": 20,
+            "rule_id": 8
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
       },
-      "expect": {"total": "7022.28", "nodes": {"item:1:unit_price": "585.19", "item:1:unit_price:film1": "80.00", "item:1:unit_price:ins1:gas": "10.00", "item:1:unit_price:ins1:warm": "5.00", "item:1:unit_price:ins1:bent": "20.00", "item:1:area": "12.0000"}}
+      "expect": {
+        "total": "7022.28",
+        "nodes": {
+          "item:1:unit_price": "585.19",
+          "item:1:unit_price:film1": "80.00",
+          "item:1:unit_price:ins1:gas": "10.00",
+          "item:1:unit_price:ins1:bent": "20.00",
+          "item:1:area": "12.0000",
+          "item:1:unit_price:ins1:spacer": "5.00"
+        }
+      }
     },
     {
       "name": "逐片加工费：孔按孔径 + 双孔门夹 + 双面覆膜 + 圆形加量（2026-12-02）",
       "items": [
-        {"key": "1", "glass_no": "Y-1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "1000", "qty": 2, "holes": 2, "hole_dias": ["18", "30"], "clamps": 2, "clamp_kind": "双孔", "film_sides": 2, "shape": "圆形"}
+        {
+          "key": "1",
+          "glass_no": "Y-1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "1000",
+          "qty": 2,
+          "holes": 2,
+          "hole_dias": [
+            "18",
+            "30"
+          ],
+          "clamps": 2,
+          "clamp_kind": "双孔",
+          "film_sides": 2,
+          "shape": "圆形"
+        }
       ],
       "tables": {
-        "book": {"id": 1, "name": "通用"},
-        "items": [{"id": 12, "product_config": "12超白钢化", "unit_price": 300}],
-        "cost_cells": [
-          {"charge": "hole", "where": "单片", "dia_max_mm": 20, "amount": 5, "rule_id": 1},
-          {"charge": "hole", "where": "单片", "dia_min_mm": 20, "dia_max_mm": 49.999, "amount": 10, "rule_id": 2},
-          {"charge": "clamp", "kind": "双孔", "amount": 20, "rule_id": 3},
-          {"charge": "film", "sides": 2, "length_max_m": 6, "amount": 20, "rule_id": 4},
-          {"charge": "shape_allowance", "shape": "圆形", "long_add_mm": 60, "short_add_mm": 60, "amount": 60, "rule_id": 5}
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 12,
+            "product_config": "12超白钢化",
+            "unit_price": 300
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_cells": [
+          {
+            "charge": "hole",
+            "where": "单片",
+            "dia_max_mm": 20,
+            "amount": 5,
+            "rule_id": 1
+          },
+          {
+            "charge": "hole",
+            "where": "单片",
+            "dia_min_mm": 20,
+            "dia_max_mm": 49.999,
+            "amount": 10,
+            "rule_id": 2
+          },
+          {
+            "charge": "clamp",
+            "kind": "双孔",
+            "amount": 20,
+            "rule_id": 3
+          },
+          {
+            "charge": "film",
+            "sides": 2,
+            "length_max_m": 6,
+            "amount": 20,
+            "rule_id": 4
+          },
+          {
+            "charge": "shape_allowance",
+            "shape": "圆形",
+            "long_add_mm": 60,
+            "short_add_mm": 60,
+            "amount": 60,
+            "rule_id": 5
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
       },
-      "expect": {"total": "829.10", "nodes": {"item:1:piece_area": "1.1236", "item:1:base": "674.16", "item:1:fee:hole": "30.00", "item:1:fee:clamp": "80.00", "item:1:fee:film": "44.94"}}
+      "expect": {
+        "total": "829.10",
+        "nodes": {
+          "item:1:piece_area": "1.1236",
+          "item:1:base": "674.16",
+          "item:1:fee:hole": "30.00",
+          "item:1:fee:clamp": "80.00",
+          "item:1:fee:film": "44.94"
+        }
+      }
     },
     {
       "name": "调弧费按不同半径 + 只给总面积的行（2026-12-02）",
       "items": [
-        {"key": "1", "config": "8超白弯钢", "width_mm": "2000", "height_mm": "3000", "total_area_m2": "10", "bend_radius": "1500"},
-        {"key": "2", "config": "8超白弯钢", "width_mm": "2000", "height_mm": "3000", "total_area_m2": "6.5", "bend_radius": "3000"}
+        {
+          "key": "1",
+          "config": "8超白弯钢",
+          "width_mm": "2000",
+          "height_mm": "3000",
+          "total_area_m2": "10",
+          "bend_radius": "1500"
+        },
+        {
+          "key": "2",
+          "config": "8超白弯钢",
+          "width_mm": "2000",
+          "height_mm": "3000",
+          "total_area_m2": "6.5",
+          "bend_radius": "3000"
+        }
       ],
       "tables": {
-        "book": {"id": 1, "name": "通用"},
-        "items": [{"id": 3, "product_config": "8超白弯钢", "unit_price": 500}],
-        "cost_cells": [
-          {"charge": "bend_arc", "amount": 500, "rule_id": 1}
+        "book": {
+          "id": 1,
+          "name": "通用"
+        },
+        "items": [
+          {
+            "id": 3,
+            "product_config": "8超白弯钢",
+            "unit_price": 500
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_cells": [
+          {
+            "charge": "bend_arc",
+            "amount": 500,
+            "rule_id": 1
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
       },
-      "expect": {"total": "9250.00", "nodes": {"item:1": "5000.00", "item:2": "3250.00", "whole:bend_arc": "1000.00"}}
+      "expect": {
+        "total": "9250.00",
+        "nodes": {
+          "item:1": "5000.00",
+          "item:2": "3250.00",
+          "whole:bend_arc": "1000.00"
+        }
+      }
     },
     {
       "name": "原片 10 米以上：10 米那一档上浮之后每多 1 米再加 300 元/吨（2026-12-02）",
       "items": [
-        {"key": "1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "10500", "qty": 1}
+        {
+          "key": "1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "10500",
+          "qty": 1
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 1},
-          {"charge": "raw_float", "thickness_min": 10, "length_min_m": 10, "length_max_m": 11, "amount": 60, "add_ton": 300, "rule_id": 2}
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "raw_float",
+            "thickness_min": 10,
+            "length_min_m": 10,
+            "length_max_m": 11,
+            "amount": 60,
+            "add_ton": 300,
+            "rule_id": 2
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 13000, "factor": 0.7}]}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
       },
-      "expect": {"total": "1648.29", "nodes": {"item:1:unit_price:pane1:rawf": "3020.00", "item:1:unit_price": "156.98", "item:1:base": "1648.29"}}
+      "expect": {
+        "total": "1648.29",
+        "nodes": {
+          "item:1:unit_price:pane1:rawf": "3020.00",
+          "item:1:unit_price": "156.98",
+          "item:1:base": "1648.29"
+        }
+      }
     },
     {
-      "name": "原片按选用的厂家与生效日期挑：今天已生效的最新一份，还没到日子的不用（2026-12-02）",
+      "name": "原片按选的品牌与生效日期挑：今天已生效的最新一份，还没到日子的不用（2026-12-02；2026-12-04 流动价格表）",
       "today": "2026-12-02",
-      "params": {"raw_supplier": "信义"},
+      "params": {
+        "brands": {
+          "g1": "信义"
+        }
+      },
       "items": [
-        {"key": "1", "config": "12超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+        {
+          "key": "1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "rule_id": 1},
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1600, "valid_from": "2026-10-01", "rule_id": 2},
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1650, "valid_from": "2026-11-01", "rule_id": 3},
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1800, "valid_from": "2026-12-10", "rule_id": 4}
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "12超白",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 12,
+            "thickness_max": 12,
+            "default": "某厂"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "某厂",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1600,
+            "rule_id": 2,
+            "source": "seed",
+            "valid_from": "2026-10-01"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1650,
+            "rule_id": 3,
+            "source": "seed",
+            "valid_from": "2026-11-01"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1800,
+            "rule_id": 4,
+            "source": "seed",
+            "valid_from": "2026-12-10"
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
       },
-      "expect": {"total": "171.54", "nodes": {"cell:3": "1650", "item:1:unit_price": "85.77", "item:1:base": "171.54"}}
+      "expect": {
+        "total": "171.54",
+        "nodes": {
+          "cell:3": "1650",
+          "item:1:unit_price": "85.77",
+          "item:1:base": "171.54"
+        }
+      }
     },
     {
       "name": "16A 中空：价表只有 15A / 18A，缺省往上靠一档按 18A（2026-12-03）",
       "items": [
-        {"key": "1", "glass_no": "C1", "config": "6超白钢化+16A+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+        {
+          "key": "1",
+          "glass_no": "C1",
+          "config": "6超白钢化+16A+6超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
-          {"charge": "insulate", "spacer_mm": 15, "length_max_m": 6, "amount": 45, "rule_id": 2},
-          {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50, "rule_id": 3}
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "6超白",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 6,
+            "thickness_max": 6
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 15,
+            "length_max_m": 6,
+            "amount": 45,
+            "rule_id": 2
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 18,
+            "length_max_m": 6,
+            "amount": 50,
+            "rule_id": 3
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7,
+          "thin_as_mm": 0
+        }
       },
-      "expect": {"total": "276.74", "nodes": {"item:1:unit_price": "138.37"}}
+      "expect": {
+        "total": "276.74",
+        "nodes": {
+          "item:1:unit_price": "138.37"
+        }
+      }
     },
     {
       "name": "16A 中空：这家定的是不靠档，算不出（2026-12-03）",
       "items": [
-        {"key": "1", "glass_no": "C1", "config": "6超白钢化+16A+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1}
+        {
+          "key": "1",
+          "glass_no": "C1",
+          "config": "6超白钢化+16A+6超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
-          {"charge": "insulate", "spacer_mm": 15, "length_max_m": 6, "amount": 45, "rule_id": 2},
-          {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50, "rule_id": 3}
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "6超白",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 6,
+            "thickness_max": 6
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 15,
+            "length_max_m": 6,
+            "amount": 45,
+            "rule_id": 2
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 18,
+            "length_max_m": 6,
+            "amount": 50,
+            "rule_id": 3
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}], "tier_round": "none"}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "tier_round": "none",
+          "profit_default": 0.7,
+          "thin_as_mm": 0
+        }
       },
-      "expect": {"total": null}
+      "expect": {
+        "total": null
+      }
     },
     {
       "name": "带料 SGP：认价表里的带料 SGP 那一类（supplied_sgp，2026-12-03）",
       "items": [
-        {"key": "1", "glass_no": "J1", "config": "6超白钢化+1.52SGP+6超白钢化", "width_mm": "1000", "height_mm": "2000", "qty": 1, "remark": "带料"}
+        {
+          "key": "1",
+          "glass_no": "J1",
+          "config": "6超白钢化+1.52SGP+6超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1,
+          "remark": "带料"
+        }
       ],
       "tables": {
         "cost_cells": [
-          {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "rule_id": 1},
-          {"charge": "supplied_temper", "glass": "超白", "thickness_mm": 6, "amount": 60, "rule_id": 4},
-          {"charge": "supplied_sgp", "origin": "国产", "film_mm": 1.52, "length_max_m": 6, "width_max_m": 2.44, "amount": 200, "rule_id": 5}
+          {
+            "charge": "supplied_temper",
+            "glass": "超白",
+            "thickness_mm": 6,
+            "amount": 60,
+            "rule_id": 4
+          },
+          {
+            "charge": "supplied_sgp",
+            "origin": "国产",
+            "film_mm": 1.52,
+            "length_max_m": 6,
+            "width_max_m": 2.44,
+            "amount": 200,
+            "rule_id": 5
+          }
         ],
-        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85, "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300, "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.7}]}
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7,
+          "thin_as_mm": 0
+        }
       },
-      "expect": {"total": "640.00", "nodes": {"item:1:unit_price": "320.00"}}
+      "expect": {
+        "total": "640.00",
+        "nodes": {
+          "item:1:unit_price": "320.00"
+        }
+      }
+    },
+    {
+      "name": "老单的「原片厂家」：原片那一类没选品牌时拿它当选的（2026-12-04）",
+      "today": "2026-12-02",
+      "params": {
+        "raw_supplier": "信义"
+      },
+      "items": [
+        {
+          "key": "1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "12超白",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 12,
+            "thickness_max": 12,
+            "default": "某厂"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "某厂",
+            "amount": 1700,
+            "rule_id": 1,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1600,
+            "rule_id": 2,
+            "source": "seed",
+            "valid_from": "2026-10-01"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1650,
+            "rule_id": 3,
+            "source": "seed",
+            "valid_from": "2026-11-01"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "信义",
+            "amount": 1800,
+            "rule_id": 4,
+            "source": "seed",
+            "valid_from": "2026-12-10"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "171.54",
+        "nodes": {
+          "cell:3": "1650",
+          "item:1:unit_price": "85.77",
+          "item:1:base": "171.54"
+        }
+      }
+    },
+    {
+      "name": "流动价格表：选的是「其他」的成员，用「其他」那一行的价（2026-12-04）",
+      "params": {
+        "brands": {
+          "g1": "南玻"
+        }
+      },
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "166.34",
+        "nodes": {
+          "cell:12": "1600",
+          "item:1:unit_price": "83.17"
+        }
+      }
+    },
+    {
+      "name": "流动价格表：一条单换品牌 > 原件写明 > 缺省（2026-12-04）",
+      "params": {
+        "item_brands": {
+          "a": {
+            "g1": "其他"
+          }
+        }
+      },
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "b",
+          "glass_no": "B",
+          "config": "12超白信义钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "c",
+          "glass_no": "C",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "509.42",
+        "nodes": {
+          "item:a:unit_price": "83.17",
+          "item:b:unit_price": "83.17",
+          "item:c:unit_price": "88.37"
+        }
+      }
+    },
+    {
+      "name": "流动价格表：那一家没填价，这一行算不出（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": null,
+            "rule_id": 11,
+            "source": "seed"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": null,
+        "missing": {
+          "item:1": "没填价"
+        }
+      }
+    },
+    {
+      "name": "薄于 8mm 的这一片整片按 8mm 算（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "6超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "117.82",
+        "nodes": {
+          "item:1:unit_price:pane1:t_used": "8",
+          "item:1:unit_price": "58.91"
+        }
+      }
+    },
+    {
+      "name": "厚于 19mm 整行交给人：没填时算不出（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "22超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 2
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        },
+        "rules": [
+          {
+            "id": 41,
+            "name": "包装",
+            "kind": "per_piece",
+            "amount": 10,
+            "condition_json": "{}"
+          }
+        ]
+      },
+      "expect": {
+        "total": null,
+        "missing": {
+          "item:1": "超过 19mm，这一行由人填"
+        }
+      }
+    },
+    {
+      "name": "厚于 19mm 整行交给人：人填了单价，附加费不算（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "22超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 2
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        },
+        "rules": [
+          {
+            "id": 41,
+            "name": "包装",
+            "kind": "per_piece",
+            "amount": 10,
+            "condition_json": "{}"
+          }
+        ]
+      },
+      "overrides": {
+        "item:1:unit_price": "500"
+      },
+      "expect": {
+        "total": "2000.00",
+        "nodes": {
+          "item:1:base": "2000.00",
+          "item:1": "2000.00"
+        }
+      }
+    },
+    {
+      "name": "厚于 19mm 整行交给人：人直接填这一行小计（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "22超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 2
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        },
+        "rules": [
+          {
+            "id": 41,
+            "name": "包装",
+            "kind": "per_piece",
+            "amount": 10,
+            "condition_json": "{}"
+          }
+        ]
+      },
+      "overrides": {
+        "item:1": "3000"
+      },
+      "expect": {
+        "total": "3000.00",
+        "nodes": {
+          "item:1": "3000.00"
+        }
+      }
+    },
+    {
+      "name": "利润系数：这一单改了框、某一条单改（2026-12-04）",
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "b",
+          "glass_no": "B",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "overrides": {
+        "coef:profit": "0.8",
+        "item:b:profit": "0.6"
+      },
+      "expect": {
+        "total": "360.82",
+        "nodes": {
+          "item:a:unit_price": "77.32",
+          "item:b:unit_price": "103.09"
+        }
+      }
+    },
+    {
+      "name": "利润系数：本厂没填缺省、框里也没填，算不出（2026-12-04）",
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "12超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000
+        }
+      },
+      "expect": {
+        "total": null,
+        "missing": {
+          "item:a": "没填利润系数"
+        }
+      }
+    },
+    {
+      "name": "SGP 按每 0.76mm 一份：1.14 = 1.5 份（2026-12-04）",
+      "items": [
+        {
+          "key": "1",
+          "glass_no": "1",
+          "config": "8超白钢化+1.14SGP+8超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "s1",
+            "kind": "sgp",
+            "name": "胶片SGP",
+            "rule_id": 200,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "s1",
+            "brand": "进口",
+            "amount": 200,
+            "rule_id": 51,
+            "source": "seed"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "835.64",
+        "nodes": {
+          "item:1:unit_price:film1:share": "1.5000",
+          "item:1:unit_price:film1": "300.00",
+          "item:1:unit_price": "417.82"
+        }
+      }
+    },
+    {
+      "name": "间隔条三种 + 结构胶：每平方米加在中空加工费上（2026-12-04）",
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "8超白钢化+12A+8超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "b",
+          "glass_no": "B",
+          "config": "8超白钢化+12A不锈钢+8超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "c",
+          "glass_no": "C",
+          "config": "8超白钢化+12A暖边（进口）+8超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1
+        },
+        {
+          "key": "d",
+          "glass_no": "D",
+          "config": "8超白钢化+12A+8超白钢化",
+          "width_mm": "1000",
+          "height_mm": "2000",
+          "qty": 1,
+          "remark": "进口结构胶"
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          },
+          {
+            "charge": "insulate",
+            "spacer_mm": 12,
+            "length_max_m": 6,
+            "amount": 40,
+            "rule_id": 60
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "a1",
+            "kind": "spacer_alu",
+            "name": "铝条",
+            "rule_id": 300,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "a1",
+            "brand": "国产",
+            "amount": 0,
+            "rule_id": 61,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "st1",
+            "kind": "spacer_steel",
+            "name": "不锈钢条",
+            "rule_id": 301,
+            "source": "seed",
+            "default": "国产"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "st1",
+            "brand": "国产",
+            "amount": 8,
+            "rule_id": 62,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "st1",
+            "brand": "进口",
+            "amount": 15,
+            "rule_id": 63,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "w1",
+            "kind": "spacer_warm",
+            "name": "暖边条",
+            "rule_id": 302,
+            "source": "seed",
+            "default": "国产"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "w1",
+            "brand": "国产",
+            "amount": 5,
+            "rule_id": 64,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "w1",
+            "brand": "进口",
+            "amount": 12,
+            "rule_id": 65,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "se1",
+            "kind": "sealant",
+            "name": "结构胶",
+            "rule_id": 303,
+            "source": "seed",
+            "default": "国产"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "se1",
+            "brand": "国产",
+            "amount": 0,
+            "rule_id": 66,
+            "source": "seed"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "se1",
+            "brand": "进口",
+            "amount": 6,
+            "rule_id": 67,
+            "source": "seed"
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": "1314.56",
+        "nodes": {
+          "item:a:unit_price": "157.82",
+          "item:b:unit_price:ins1:spacer": "8.00",
+          "item:c:unit_price:ins1:spacer": "12.00",
+          "item:d:unit_price:ins1:sealant": "6.00",
+          "item:d:unit_price": "163.82"
+        }
+      }
+    },
+    {
+      "name": "胶片拼接：一条边超过 2400，0.38 单层、0.76 双层、1.14 由人填、两层各收（2026-12-04）",
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "8超白钢化+0.38PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 2
+        },
+        {
+          "key": "b",
+          "glass_no": "B",
+          "config": "8超白钢化+0.76PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "c",
+          "glass_no": "C",
+          "config": "8超白钢化+1.14PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "d",
+          "glass_no": "D",
+          "config": "8超白钢化+0.76PVB+8超白钢化+0.38PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "e",
+          "glass_no": "E",
+          "config": "8超白钢化+0.76PVB+8超白钢化",
+          "width_mm": "2000",
+          "height_mm": "1000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "p1",
+            "kind": "pvb",
+            "name": "胶片PVB",
+            "rule_id": 400,
+            "source": "seed",
+            "default": "国产"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "p1",
+            "brand": "国产",
+            "amount": 20,
+            "rule_id": 70,
+            "source": "seed"
+          },
+          {
+            "charge": "film_splice",
+            "sheets": 1,
+            "amount": 30,
+            "rule_id": 71
+          },
+          {
+            "charge": "film_splice",
+            "sheets": 2,
+            "amount": 50,
+            "rule_id": 72
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "expect": {
+        "total": null,
+        "nodes": {
+          "item:a:fee:splice1": "60.00",
+          "item:b:fee:splice1": "50.00",
+          "item:d:fee:splice1": "50.00",
+          "item:d:fee:splice2": "30.00",
+          "item:e:fee:splice1": null
+        },
+        "missing": {
+          "item:c:fee:splice1": "拼接费由人填"
+        }
+      }
+    },
+    {
+      "name": "胶片拼接：1.14 那一项人填了单价（2026-12-04）",
+      "items": [
+        {
+          "key": "a",
+          "glass_no": "A",
+          "config": "8超白钢化+0.38PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 2
+        },
+        {
+          "key": "b",
+          "glass_no": "B",
+          "config": "8超白钢化+0.76PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "c",
+          "glass_no": "C",
+          "config": "8超白钢化+1.14PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "d",
+          "glass_no": "D",
+          "config": "8超白钢化+0.76PVB+8超白钢化+0.38PVB+8超白钢化",
+          "width_mm": "3000",
+          "height_mm": "1000",
+          "qty": 1
+        },
+        {
+          "key": "e",
+          "glass_no": "E",
+          "config": "8超白钢化+0.76PVB+8超白钢化",
+          "width_mm": "2000",
+          "height_mm": "1000",
+          "qty": 1
+        }
+      ],
+      "tables": {
+        "cost_cells": [
+          {
+            "charge": "mat_cat",
+            "cat": "g1",
+            "kind": "raw_glass",
+            "name": "8mm-12mm",
+            "rule_id": 100,
+            "source": "seed",
+            "glass": "超白",
+            "thickness_min": 8,
+            "thickness_max": 12,
+            "default": "金晶"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "金晶",
+            "amount": 1700,
+            "rule_id": 11,
+            "source": "seed",
+            "seq": 1
+          },
+          {
+            "charge": "mat_price",
+            "cat": "g1",
+            "brand": "其他",
+            "amount": 1600,
+            "rule_id": 12,
+            "source": "seed",
+            "seq": 2,
+            "members": [
+              "南玻",
+              "信义"
+            ]
+          },
+          {
+            "charge": "mat_cat",
+            "cat": "p1",
+            "kind": "pvb",
+            "name": "胶片PVB",
+            "rule_id": 400,
+            "source": "seed",
+            "default": "国产"
+          },
+          {
+            "charge": "mat_price",
+            "cat": "p1",
+            "brand": "国产",
+            "amount": 20,
+            "rule_id": 70,
+            "source": "seed"
+          },
+          {
+            "charge": "film_splice",
+            "sheets": 1,
+            "amount": 30,
+            "rule_id": 71
+          },
+          {
+            "charge": "film_splice",
+            "sheets": 2,
+            "amount": 50,
+            "rule_id": 72
+          }
+        ],
+        "cost_params": {
+          "enabled": true,
+          "density_t_per_m3": 2.5,
+          "breakage_rate": 0.97,
+          "yield_rate_default": 0.85,
+          "yield_rate_min": 0.8,
+          "yield_rate_max": 0.9,
+          "coating_markup_divisor": 0.7,
+          "max_width_mm": 3300,
+          "max_length_mm": 13000,
+          "profit_default": 0.7
+        }
+      },
+      "overrides": {
+        "item:c:fee:splice1:price": "70"
+      },
+      "expect": {
+        "total": "3119.67",
+        "nodes": {
+          "item:c:fee:splice1": "70.00",
+          "item:c": "603.46"
+        }
+      }
     }
   ]
 }

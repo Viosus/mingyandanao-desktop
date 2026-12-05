@@ -141,7 +141,6 @@ export const zh = {
     exportOrderContract: '导出订单/合同',
     sendToFormat: '放进整理',
     quote: '报价',
-    prices: '价目表',
     fillOrderNo: '填订单号',
     changeOrderNo: '改订单号',
     deleteOrder: '删除订单',
@@ -341,16 +340,19 @@ export const zh = {
     kindStatement: '对账单',
     kindDetail: '订货明细',
     kindOther: '其他',
-    // 设置「价目表」的「成本模型系数」「加一格」两扇窗（2026-12-03，电脑版 cost_params_dialog / cost_cell_dialog 的名字；
-    // 键后面的「…」不带；表单那几格、利润系数表的列、哪几类与每一格的名字由服务端照 bll/pricing 给）
-    costParams: '成本模型系数',
+    // 报价页「价目表」→「加工费」的「加一格」那扇窗（2026-12-03，电脑版 cost_cell_dialog 的名字；键后面的「…」不带；
+    // 哪几类与每一格的名字由服务端照 bll/pricing 给）。「本厂参数」那一页表单的格子名由服务端给
     addCostCell: '加一格',
     costCharge: '哪一类',
     costAmount: '金额',
-    profitTable: '利润系数',
-    addOneRow: '加一行',
-    dropPickedRows: '删掉选中的行',
     addIt: '加上',
+    // 「流动价格」那张表的右键（2026-12-04，电脑版 brand_table_panel.build_menu 写死的那几项；别的项名字由服务端照
+    // bll/pricing/brand_table.NAMES 给；菜单项后面的「…」不带）
+    editPrice: '改价',
+    editCategory: '改这一类',
+    moveCategoryUp: '上移这一类',
+    moveCategoryDown: '下移这一类',
+    deleteCategory: '删除这一类',
   },
   ph: {
     username: '账号',
@@ -429,8 +431,17 @@ export const zh = {
     moreConds: (text: string) => `另有条件：${text}`,
     // 侧栏「权限管理」的「岗位」那一段（2026-11-02）：删岗位先问一句（问题 + 对象名，同电脑版 ConfirmDialog）
     deleteRoleAsk: (name: string) => `删除岗位「${name}」？`,
-    /** 设置「价目表」那几个数字框里 0 摆成这个（不限，同电脑版 _spin 的 setSpecialValueText；2026-11-05） */
+    /** 「价目表」那几个数字框里 0 摆成这个（不限，同电脑版 _spin 的 setSpecialValueText；2026-11-05） */
     noLimitMark: '—',
+    // 报价页「价目表」与报价时选品牌（2026-12-04，电脑版 brand_table_panel / brand_row_dialog / quote_brand_dialog 同一份写法）
+    /** 名字后面括一截：「用缺省（金晶）」「奥华（其他）」「加一个品牌（8mm-12mm）」「改价（8mm-12mm 金晶）」 */
+    withNote: (name: string, note: string) => `${name}（${note}）`,
+    /** 改一类那扇窗的窗题 */
+    editNamed: (name: string) => `改「${name}」`,
+    /** 删一个品牌 / 一类先问一句（问题 + 对象名，同电脑版 ConfirmDialog） */
+    deleteNamedAsk: (name: string) => `删除「${name}」？`,
+    /** 流动价格表右键「问 AI」填进对话框的那一句（同电脑版 brand_table_panel 那一句） */
+    brandAsk: (cat: string, brand: string) => `流动价格表里「${cat} ${brand}」这一行`,
   },
   result: {
     unreachable: '连不上网页版服务器。',
@@ -497,7 +508,7 @@ export const zh = {
     nothingPicked: '没有勾选任何一页。',
     noSuchFolder: (x: string) => `没有「${x}」这个文件夹。`,
     attachingOriginal: (x: string) => `正在上传原件「${x}」……`,
-    /** 「成本模型系数」窗里点「删掉选中的行」而一行都没选（同电脑版 cost_params_dialog 那一句） */
-    noRowPicked: '没有选中行。',
+    /** 流动价格表里一类都没有时点「加一个品牌」（电脑版 brand_table_panel 那一句，铁律 12 只留原因） */
+    noBrandCategory: '流动价格表里还没有一类。',
   },
 }

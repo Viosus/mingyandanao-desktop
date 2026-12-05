@@ -235,4 +235,8 @@ class QuoteParams:
     max_discount_percent: Decimal | None = None   # 销售在列表价上最多让几个百分点（底价 = 列表价 × (1 − 这个/100)）
     whole_items: list[dict] = field(default_factory=list)  # 本单整单项 [{key, name, amount}]
     discount: Decimal | None = None         # 本单让价（元）
-    raw_supplier: str = ""                  # 本单选用哪家的原片价（2026-12-02，`prices.for_supplier`；空 = 没写厂家的那几格）
+    raw_supplier: str = ""                  # 老单的「原片厂家」（2026-12-02）；2026-12-04 起只当老数据的入口：原片那几类没选品牌时拿它当选的
+    #: 这一单每一类材料选的品牌（2026-12-04 流动价格表，`brands.resolve`）：{类别键 cat: 品牌名}
+    brands: dict = field(default_factory=dict)
+    #: 某一条单换的品牌：{条目 key: {类别键: 品牌名}}
+    item_brands: dict = field(default_factory=dict)

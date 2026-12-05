@@ -73,14 +73,24 @@ class QuoteDoc:
     source_files: list = field(default_factory=list)
     #: 这一份选用哪家的原片价（2026-12-02，`quote_core.prices`；空 = 价表里没写厂家的那几格）。存在 extras_json，零 DDL
     raw_supplier: str = ""
+    #: 这一份每一类材料选的品牌（2026-12-04 流动价格表）：{类别键: 品牌名}；某一条单换的：{条目 key: {类别键: 品牌名}}
+    brands: dict = field(default_factory=dict)
+    item_brands: dict = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
+    #: extras_json 里认不得的键（以后的版本加的）：原样存回去，别一存就抹掉（2026-12-04）
+    extras_rest: dict = field(default_factory=dict)
 
     def extras(self) -> dict:
-        return {"whole_items": list(self.whole_items), "discount": self.discount,
-                "source_path": self.source_path, "source_text": self.source_text,
-                "source_files": [dict(f) for f in self.source_files if isinstance(f, dict)],
-                "raw_supplier": self.raw_supplier}
+        out = dict(self.extras_rest)
+        out.update({"whole_items": list(self.whole_items), "discount": self.discount,
+                    "source_path": self.source_path, "source_text": self.source_text,
+                    "source_files": [dict(f) for f in self.source_files if isinstance(f, dict)],
+                    "raw_supplier": self.raw_supplier,
+                    "brands": {str(k): str(v) for k, v in self.brands.items() if str(v or "").strip()},
+                    "item_brands": {str(k): {str(c): str(b) for c, b in (v or {}).items() if str(b or "").strip()}
+                                    for k, v in self.item_brands.items() if isinstance(v, dict) and v}})
+        return out
 
 
 def _loads(text, default):
@@ -107,8 +117,18 @@ def _row_to_doc(r) -> QuoteDoc:
         source_text=str(extras.get("source_text") or ""),
         source_files=[f for f in (extras.get("source_files") or []) if isinstance(f, dict) and f.get("path")],
         raw_supplier=str(extras.get("raw_supplier") or ""),
+        brands={str(k): str(v) for k, v in (extras.get("brands") or {}).items()} if isinstance(extras.get("brands"), dict)
+        else {},
+        item_brands={str(k): {str(c): str(b) for c, b in v.items()} for k, v in (extras.get("item_brands") or {}).items()
+                     if isinstance(v, dict)} if isinstance(extras.get("item_brands"), dict) else {},
+        extras_rest={k: v for k, v in extras.items() if k not in _EXTRAS_KNOWN},
         created_at=str(r.get("created_at") or ""),
         updated_at=str(r.get("updated_at") or ""))
+
+
+#: extras_json 里这一版认得的键（别的原样带着）
+_EXTRAS_KNOWN = frozenset({"whole_items", "discount", "source_path", "source_text", "source_files", "raw_supplier",
+                           "brands", "item_brands"})
 
 
 def _doc_values(doc: QuoteDoc) -> tuple:

@@ -1,17 +1,16 @@
-<!-- 设置 →「价目表」那一组（2026-10-27 网页版第 6 期），照电脑版 activity/price_books_panel.py：
-     - 价目表下拉 + 四颗建表键（从合同建表 / 从料单建表 / 导入成本模型价表 / 新建空表），两行两列；
-       设置页里没有「当前单」：从合同 / 从料单建表先挑一单（订单名册同资源页那一份）；
-     - 「基价」「加价规则」两段，各一排输入框 + 添加 / 删除选中 + 一张表（删除选中只给管理员，灰着不说为什么）；
-     - 两张表右键（2026-11-05，同电脑版 install_row_menu：价目行 / 加价规则）：复制「X」、复制整行、全选、问 AI；Ctrl+C、Ctrl+A；
-       Shift 点选一段；数字框里 0 摆成「—」（不限，同电脑版 _spin）；
-     - 成本模型那本只给管理员看（下拉里不摆、规则表里那几格不摆）；导入成本模型价表要管理员；
-     - 看不到价的账号进来只摆那一句没权限，一个数都不摆；
-     - 成本模型那本（只给管理员，2026-12-02）：表换成一格一行（哪一格、金额、厂家、生效日期、现在作数、最近改动），
-       双击一行改金额，选中一行下面摆它的改动记录，「导入调价单…」弹窗读文件或粘贴的调价通知、勾着的点「改价」才写。
-     - 「成本模型系数」「加一格」两颗键（2026-12-03，同电脑版 cost_params_dialog / cost_cell_dialog；只给有「维护价格」的人，
-       `meta.can_edit`）：系数窗一格一格 + 利润系数表（加一行 / 删掉选中的行）+ 改动记录，「存」写进公司库、没存成的原因摆在窗底下；
-       加一格窗挑哪一类、填那几格与金额，成本模型那张表上选中了一格就照它先填好。判权限、核、写全在 bll（company_params / price_updates）。
-     名字、列名、每一格、添加之前查什么全是服务端照 bll/pricing/books 同一份给的；结果一句交给设置页底下那一行（`say`）。 -->
+<!-- 报价页「价目表」里的三个页签（2026-12-04 报价改版，照电脑版 activity/price_maintenance.py；原先 2026-10-27 网页版第 6 期在设置页
+     「价目表」那一组）。一个组件按 `part` 摆三样，名字、列名、每一格、添加之前查什么全是服务端照 bll/pricing 同一份给的：
+     - `part="books"`「基价与加价规则」（同电脑版 PriceBooksPanel(part="books")）：价目表下拉（不摆成本模型那本）+ 三颗建表键
+       （从合同建表 / 从料单建表 / 新建空表；报价页「价目表」里没有「当前单」，从合同 / 从料单先挑一单）、「基价」「加价规则」两段，
+       各一排输入框 + 添加 / 删除选中 + 一张表（删除选中只给管理员，灰着不说为什么）；
+     - `part="fees"`「加工费」（同电脑版 PriceBooksPanel(part="fees")）：只摆成本模型那本、一格一行（原片 / PVB / 间隔条那几类挪进了
+       「流动价格」，这里不摆），双击一行改金额、选中一行下面摆它的改动记录、「导入成本模型价表」「加一格」「删除选中」；
+     - `part="params"`「本厂参数」（同电脑版 cost_params_dialog.CostParamsForm，原先「成本模型系数」那扇窗）：一格一格 + 改动记录 + 「存」，
+       2026-12-04 起**没有利润系数表**（只有缺省利润系数那一格，报价时那个框先填它）。
+     两张表右键（2026-11-05，同电脑版 install_row_menu：价目行 / 加价规则）：复制「X」、复制整行、全选、问 AI；Ctrl+C、Ctrl+A；
+     Shift 点选一段；数字框里 0 摆成「—」（不限，同电脑版 _spin）。
+     加工费、本厂参数只给有「维护价格」的人（报价页那一段按 `meta.can_edit` 摆页签，服务端照样 403）。
+     改了价或参数发 `changed`（报价页切回「报价」时按新的重算）；结果一句交给报价页底下那一行（`say`）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorText } from '../api'
@@ -22,21 +21,18 @@ import { useSelection } from '../composables/selection'
 import { askChoice, askText } from '../dialogs'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
-import type { CostCellView, CostParamField, CostParamsView, NoticeRow, PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
-import { pickFiles, uploadFiles } from '../uploads'
+import type { CostCellView, CostParamField, CostParamsView, PriceMeta, PricePayload, PriceRow } from '../quoteTypes'
 import { can } from '../session'
 import type { MenuEntry } from '../types'
 import ContextMenu from './ContextMenu.vue'
 import DetailsTable from './DetailsTable.vue'
 
-const props = defineProps<{ tab?: string }>()
-const emit = defineEmits<{ (e: 'say', text: string, bad: boolean): void }>()
+const props = defineProps<{ part: 'books' | 'fees' | 'params'; meta: PriceMeta; tab?: string }>()
+const emit = defineEmits<{ (e: 'say', text: string, bad: boolean): void; (e: 'changed'): void }>()
 
-const meta = ref<PriceMeta | null>(null)
-const denied = ref('')
 const data = ref<PricePayload | null>(null)
 const bookId = ref<number | null>(null)
-const current = ref('items')
+const current = ref(props.part === 'fees' ? 'rules' : 'items')
 const busy = ref(false)
 // 选中规则同别的表（composables/selection：单击选一行、Ctrl 点加减、Shift 点选一段）
 const itemPick = useSelection<number>(() => (data.value?.items ?? []).map((r) => r.id))
@@ -47,9 +43,11 @@ const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: s
 /** 最后点中的那一格（Ctrl+C 一行选中时复制它，同电脑版 copy_current） */
 let lastCell: { which: string; id: number | null; text: string } = { which: '', id: null, text: '' }
 const item = ref<Record<string, string | number | null>>({})
-const rule = ref<Record<string, string | number | null>>({ kind: '' })
+const rule = ref<Record<string, string | number | null>>({ kind: props.meta.kinds[0]?.value ?? '' })
 
-const names = computed(() => meta.value?.names ?? {})
+const meta = computed(() => props.meta)
+const names = computed(() => props.meta.names ?? {})
+const fees = computed(() => props.part === 'fees')
 const NUMBER_FIELDS = ['thickness_mm', 'unit_price', 'area_min_m2', 'area_max_m2', 'min_charge_m2']
 
 function say(text: string, bad = false) {
@@ -72,15 +70,43 @@ async function load(id: number | null = bookId.value) {
   }
 }
 
+/** 「加工费」：成本模型那本一格一行（2026-12-04 `prices/fees`） */
+async function loadFees() {
+  try {
+    take(await api<PricePayload>('prices/fees'))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
 async function post(path: string, body: Record<string, unknown>): Promise<PricePayload | null> {
   busy.value = true
   try {
     const p = await api<PricePayload>(path, { method: 'POST', body })
     take(p)
+    if (!p.bad) emit('changed')
     return p
   } catch (err) {
     say(errorText(err), true)
     return null
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 加工费那一页的写（改金额、删除选中、导入成本模型价表）：那几个接口交回的是「基价与加价规则」那一份（下拉不摆成本模型那本），
+ *  所以只取那一句结果、再把成本模型那本重读一遍 */
+async function postFees(path: string, body: Record<string, unknown>): Promise<boolean> {
+  busy.value = true
+  try {
+    const p = await api<PricePayload>(path, { method: 'POST', body })
+    if (p.result) say(p.result, Boolean(p.bad))
+    await loadFees()
+    if (!p.bad) emit('changed')
+    return !p.bad
+  } catch (err) {
+    say(errorText(err), true)
+    return false
   } finally {
     busy.value = false
   }
@@ -111,7 +137,7 @@ async function seed(kind: 'contract' | 'material') {
 }
 
 async function seedCost() {
-  await post('prices/seed', { kind: 'cost' })
+  await postFees('prices/seed', { kind: 'cost' })
 }
 
 async function newBook() {
@@ -137,7 +163,7 @@ function numberOf(v: string | number | null | undefined): number {
 
 async function addItem() {
   const body: Record<string, unknown> = { book_id: bookId.value }
-  for (const f of meta.value?.item_fields ?? []) {
+  for (const f of meta.value.item_fields ?? []) {
     body[f.key] = NUMBER_FIELDS.includes(f.key) ? numberOf(item.value[f.key]) : String(item.value[f.key] ?? '')
   }
   const p = await post('prices/items', body)
@@ -152,89 +178,35 @@ async function addRule() {
   if (p && !p.bad) rule.value = { kind: rule.value.kind }
 }
 
-/** 成本模型那本双击一行：改金额（2026-12-02，同电脑版双击「金额」那一格） */
+/** 加工费那一页双击一行：改金额（2026-12-02，同电脑版双击「金额」那一格） */
 async function editCost(id: number) {
-  if (!data.value?.cost) return
-  const row = (data.value.rules ?? []).find((r) => r.id === id)
+  if (!fees.value) return
+  const row = (data.value?.rules ?? []).find((r) => r.id === id)
   if (!row) return
-  const col = meta.value?.cost_amount_col ?? 2
+  const col = meta.value.cost_amount_col ?? 2
   const got = await askText({ title: names.value.edit_amount || '', label: row.cells[1] || '', value: row.cells[col] || '',
     ok: names.value.edit_amount || '' })
   if (got === null) return
-  await post('prices/cost-edit', { rule_id: id, text: got, book_id: bookId.value })
+  await postFees('prices/cost-edit', { rule_id: id, text: got, book_id: bookId.value })
 }
 
 const costHistory = computed(() => {
-  if (!data.value?.cost || ruleSel.value.length !== 1) return [] as string[]
-  return (data.value.rules ?? []).find((r) => r.id === ruleSel.value[0])?.history ?? []
+  if (!fees.value || ruleSel.value.length !== 1) return [] as string[]
+  return (data.value?.rules ?? []).find((r) => r.id === ruleSel.value[0])?.history ?? []
 })
 
-const notice = ref({ open: false, token: '', file: '', text: '', supplier: '', validFrom: '', rows: [] as NoticeRow[],
-  picks: [] as number[], said: '' })
+// ---- 「本厂参数」（2026-12-03 起；2026-12-04 从「成本模型系数」那扇窗改成页签本身，同电脑版 CostParamsForm） ----
 
-function openNotice() {
-  notice.value = { open: true, token: '', file: '', text: '', supplier: '', validFrom: '', rows: [], picks: [], said: '' }
-}
-
-async function noticeFile() {
-  const files = await pickFiles({ multiple: false, accept: '.xls,.xlsx,.csv,.doc,.docx,.pdf,.txt' })
-  if (!files.length) return
-  try {
-    const [st] = await uploadFiles(files)
-    notice.value.token = st.token
-    notice.value.file = st.name
-    await readNotice()
-  } catch (err) {
-    notice.value.said = errorText(err)
-  }
-}
-
-function noticeBody(): Record<string, unknown> {
-  const n = notice.value
-  return { token: n.text.trim() ? '' : n.token, text: n.text, supplier: n.supplier, valid_from: n.validFrom,
-    book_id: bookId.value }
-}
-
-async function readNotice() {
-  try {
-    const got = await api<{ rows: NoticeRow[]; supplier: string; valid_from: string; result: string }>(
-      'prices/notice/read', { method: 'POST', body: noticeBody() })
-    const n = notice.value
-    if (got.supplier && !n.supplier) n.supplier = got.supplier
-    if (got.valid_from && !n.validFrom) n.validFrom = got.valid_from
-    n.rows = got.rows
-    n.picks = got.rows.map((r, i) => (r.ok ? i : -1)).filter((i) => i >= 0)
-    n.said = got.result
-  } catch (err) {
-    notice.value.said = errorText(err)
-  }
-}
-
-function toggleNotice(i: number, on: boolean) {
-  const picks = new Set(notice.value.picks)
-  if (on) picks.add(i)
-  else picks.delete(i)
-  notice.value.picks = [...picks].sort((a, b) => a - b)
-}
-
-async function applyNotice() {
-  const p = await post('prices/notice/apply', { ...noticeBody(), picks: notice.value.picks })
-  if (p && !p.bad) notice.value.open = false
-}
-
-// ---- 「成本模型系数」「加一格」两扇窗（2026-12-03，同电脑版 open_cost_params / add_cost_cell） ----
-
-const params = ref<{ open: boolean; view: CostParamsView | null; values: Record<string, Record<string, string | boolean>>;
-  profit: Record<string, string>[]; picked: number[]; said: string }>(
-  { open: false, view: null, values: {}, profit: [], picked: [], said: '' })
+const params = ref<{ view: CostParamsView | null; values: Record<string, Record<string, string | boolean>>; said: string }>(
+  { view: null, values: {}, said: '' })
 
 function showParams(view: CostParamsView) {
   const values: Record<string, Record<string, string | boolean>> = {}
   for (const [sec, got] of Object.entries(view.values)) values[sec] = { ...got }
-  params.value = { open: true, view, values, profit: view.profit.map((r) => ({ ...r })), picked: [], said: '' }
+  params.value = { view, values, said: params.value.said }
 }
 
-async function openParams() {
+async function loadParams() {
   try {
     showParams(await api<CostParamsView>('prices/cost-params'))
   } catch (err) {
@@ -251,30 +223,7 @@ function setParam(f: CostParamField, value: string | boolean) {
   sec[f.key] = value
 }
 
-function addProfitRow() {
-  params.value.profit.push({})
-}
-
-function toggleProfit(i: number, on: boolean) {
-  const picks = new Set(params.value.picked)
-  if (on) picks.add(i)
-  else picks.delete(i)
-  params.value.picked = [...picks].sort((a, b) => a - b)
-}
-
-/** 删掉勾着的几行（同电脑版 _drop_profit_rows：一行都没勾就在窗底下说一句） */
-function dropProfitRows() {
-  const gone = new Set(params.value.picked)
-  if (!gone.size) {
-    params.value.said = zh.result.noRowPicked
-    return
-  }
-  params.value.profit = params.value.profit.filter((_r, i) => !gone.has(i))
-  params.value.picked = []
-  params.value.said = ''
-}
-
-/** 表单上眼下填的那一份（同电脑版 CostParamsDialog.params：三段；空着的格子不写，利润系数表空着的行不交） */
+/** 表单上眼下填的那一份（同电脑版 CostParamsForm.params：几段；空着的格子不写；没有利润系数表——bll 存的时候原样带过去） */
 function paramsBody(): Record<string, Record<string, unknown>> {
   const out: Record<string, Record<string, unknown>> = {}
   for (const f of params.value.view?.fields ?? []) {
@@ -287,32 +236,27 @@ function paramsBody(): Record<string, Record<string, unknown>> {
       if (text) sec[f.key] = text
     }
   }
-  const cols = params.value.view?.profit_columns ?? []
-  const rows = params.value.profit.map((r) => {
-    const row: Record<string, string> = {}
-    for (const c of cols) {
-      const text = String(r[c.key] ?? '').trim()
-      if (text) row[c.key] = text
-    }
-    return row
-  }).filter((r) => Object.keys(r).length)
-  ;(out.cost_model ?? (out.cost_model = {})).profit = rows
   return out
 }
 
 async function saveParams() {
   busy.value = true
   try {
-    const p = await api<PricePayload>('prices/cost-params', { method: 'POST', body: { params: paramsBody(), book_id: bookId.value } })
-    take(p)
+    const p = await api<PricePayload>('prices/cost-params', { method: 'POST', body: { params: paramsBody() } })
     params.value.said = p.result || ''
-    if (p.ok) params.value.open = false
+    if (p.result) say(p.result, Boolean(p.bad))
+    if (p.ok && p.params) {
+      showParams(p.params)
+      emit('changed')
+    }
   } catch (err) {
     params.value.said = errorText(err)
   } finally {
     busy.value = false
   }
 }
+
+// ---- 「加一格」那扇窗（2026-12-03，同电脑版 add_cost_cell；2026-12-04 只在「加工费」那一页） ----
 
 const cell = ref<{ open: boolean; view: CostCellView | null; charge: string; values: Record<string, string>; amount: string;
   said: string }>({ open: false, view: null, charge: '', values: {}, amount: '', said: '' })
@@ -327,9 +271,9 @@ function pickCharge(code: string) {
   if (!same) cell.value.amount = ''
 }
 
-/** 「加一格」：成本模型那张表上选中了一格就照它先填好 */
+/** 「加一格」：加工费那张表上选中了一格就照它先填好 */
 async function openCell() {
-  const one = data.value?.cost && ruleSel.value.length === 1 ? ruleSel.value[0] : null
+  const one = fees.value && ruleSel.value.length === 1 ? ruleSel.value[0] : null
   try {
     const view = await api<CostCellView>(`prices/cost-cell${one !== null ? `?rule_id=${one}` : ''}`)
     const tpl = view.template
@@ -355,8 +299,8 @@ async function addCell() {
     cell.value.said = p.result || ''
     if (p.added_id !== undefined && p.added_id !== null) {
       cell.value.open = false
-      current.value = 'rules'
       ruleSel.value = [p.added_id]
+      emit('changed')
     }
   } catch (err) {
     cell.value.said = errorText(err)
@@ -367,6 +311,10 @@ async function addCell() {
 
 async function removeSelected(table: 'price_items' | 'price_rules') {
   const ids = table === 'price_items' ? itemSel.value : ruleSel.value
+  if (fees.value) {
+    if (await postFees('prices/delete', { table, ids, book_id: bookId.value })) ruleSel.value = []
+    return
+  }
   const p = await post('prices/delete', { table, ids, book_id: bookId.value })
   if (p) {
     if (table === 'price_items') itemSel.value = []
@@ -422,6 +370,7 @@ function rowMenu(which: 'items' | 'rules', ev: MouseEvent, id: number | null) {
 /** Ctrl+C（同电脑版 table_menu.copy_selection）：一行选中复制点中的那一格、几行选中按行拼起来。
  *  光标在输入框里、或页面上选着一段字时不管 */
 function onCopy(ev: ClipboardEvent) {
+  if (props.part === 'params') return
   const t = ev.target as HTMLElement | null
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
   if (String(window.getSelection?.() ?? '').trim()) return
@@ -448,43 +397,73 @@ function onTableKey(which: 'items' | 'rules', ev: KeyboardEvent) {
 const itemRows = computed(() => (data.value?.items ?? []).map((r) => ({ id: r.id, values: r.cells })))
 const ruleRows = computed(() => (data.value?.rules ?? []).map((r) => ({ id: r.id, values: r.cells })))
 
-watch(() => props.tab, (t) => { if (t === 'items' || t === 'rules') current.value = t }, { immediate: true })
+watch(() => props.tab, (t) => { if (props.part === 'books' && (t === 'items' || t === 'rules')) current.value = t },
+  { immediate: true })
 
 onBeforeUnmount(() => window.removeEventListener('copy', onCopy))
 
 onMounted(async () => {
   window.addEventListener('copy', onCopy)
-  try {
-    meta.value = await api<PriceMeta>('prices/meta')
-  } catch (err) {
-    say(errorText(err), true)
-    return
-  }
-  if (!meta.value.can_see) {
-    denied.value = meta.value.denied
-    return
-  }
-  rule.value = { kind: meta.value.kinds[0]?.value ?? '' }
-  await load(null)
+  if (props.part === 'fees') await loadFees()
+  else if (props.part === 'params') await loadParams()
+  else await load(null)
 })
 </script>
 
 <template>
   <div class="prices">
-    <div v-if="denied" class="denied" data-kind="data">{{ denied }}</div>
-    <template v-else-if="meta">
+    <!-- 本厂参数：一格一格 + 改动记录 + 「存」 -->
+    <template v-if="part === 'params'">
+      <div v-if="params.view" class="cost-params">
+        <div class="param-form">
+          <template v-for="f in params.view.fields" :key="`${f.section}.${f.key}`">
+            <span class="param-label">{{ f.label }}</span>
+            <a-checkbox v-if="f.kind === 'bool'" :checked="Boolean(paramOf(f))" :aria-label="f.label"
+                        @change="(e: { target: { checked: boolean } }) => setParam(f, e.target.checked)" />
+            <a-select v-else-if="f.kind === 'choice'" :value="String(paramOf(f))" :options="f.choices"
+                      :aria-label="f.label" @change="(v: string) => setParam(f, String(v))" />
+            <a-input v-else :value="String(paramOf(f))" :aria-label="f.label"
+                     @update:value="(v: string) => setParam(f, v)" />
+          </template>
+        </div>
+        <span class="history-title">{{ names.history }}</span>
+        <ul class="history" data-kind="data">
+          <li v-for="(line, i) in params.view.history" :key="i">{{ line }}</li>
+        </ul>
+      </div>
+      <div class="acts save-row">
+        <span class="said" data-kind="data">{{ params.said }}</span>
+        <a-button type="primary" :disabled="busy || !params.view" @click="saveParams">{{ zh.name.storeIt }}</a-button>
+      </div>
+    </template>
+
+    <!-- 加工费：成本模型那本一格一行 -->
+    <template v-else-if="part === 'fees'">
+      <div class="acts">
+        <a-button :disabled="busy" @click="seedCost">{{ names.cost_model }}</a-button>
+        <a-button v-if="meta.can_edit" :disabled="busy" @click="openCell">{{ zh.name.addCostCell }}</a-button>
+        <a-button danger :disabled="busy || !meta.can_admin" @click="removeSelected('price_rules')">{{ names.delete }}</a-button>
+      </div>
+      <div class="table" tabindex="0" @keydown="(ev: KeyboardEvent) => onTableKey('rules', ev)">
+        <DetailsTable :columns="meta.cost_columns" :rows="ruleRows" :selected="ruleSel"
+                      @pick="(id: number, ev: MouseEvent) => pickRow('rules', id, ev)" @open="(id: number) => editCost(id)"
+                      @menu="(ev: MouseEvent, id: number | null) => rowMenu('rules', ev, id)" @clear="rulePick.clear()" />
+      </div>
+      <span class="history-title">{{ names.history }}</span>
+      <ul class="history" data-kind="data">
+        <li v-for="(line, i) in costHistory" :key="i">{{ line }}</li>
+      </ul>
+    </template>
+
+    <!-- 基价与加价规则 -->
+    <template v-else>
       <a-select class="book" :value="bookId ?? undefined" :aria-label="names.book" :placeholder="names.book"
                 :options="(data?.books ?? []).map((b) => ({ value: b.id, label: b.label }))"
                 @change="(v: number) => onBook(Number(v))" />
       <div class="seed">
         <a-button type="primary" :disabled="busy" @click="seed('contract')">{{ names.from_contract }}</a-button>
         <a-button :disabled="busy" @click="seed('material')">{{ names.from_material }}</a-button>
-        <a-button :disabled="busy" @click="seedCost">{{ names.cost_model }}</a-button>
         <a-button :disabled="busy" @click="newBook">{{ names.new_book }}</a-button>
-        <template v-if="meta.can_edit">
-          <a-button :disabled="busy" @click="openParams">{{ zh.name.costParams }}</a-button>
-          <a-button :disabled="busy" @click="openCell">{{ zh.name.addCostCell }}</a-button>
-        </template>
       </div>
       <div class="segments" role="tablist">
         <button v-for="t in meta.tabs" :key="t.key" type="button" role="tab" class="segment"
@@ -511,11 +490,7 @@ onMounted(async () => {
       </section>
 
       <section v-else class="page">
-        <div v-if="data?.cost" class="acts">
-          <a-button type="primary" :disabled="busy" @click="openNotice">{{ names.notice }}</a-button>
-          <a-button danger :disabled="busy || !meta.can_admin" @click="removeSelected('price_rules')">{{ names.delete }}</a-button>
-        </div>
-        <div v-else class="fields">
+        <div class="fields">
           <a-input v-model:value="rule.name" :placeholder="meta.rule_fields[0]?.label" :aria-label="meta.rule_fields[0]?.label"
                    class="field" />
           <a-select v-model:value="rule.kind" :options="meta.kinds" :aria-label="meta.rule_fields[1]?.label" class="field" />
@@ -530,114 +505,36 @@ onMounted(async () => {
           </div>
         </div>
         <div class="table" tabindex="0" @keydown="(ev: KeyboardEvent) => onTableKey('rules', ev)">
-          <DetailsTable :columns="data?.cost ? meta.cost_columns : meta.rule_columns" :rows="ruleRows" :selected="ruleSel"
-                        @pick="(id: number, ev: MouseEvent) => pickRow('rules', id, ev)" @open="(id: number) => editCost(id)"
+          <DetailsTable :columns="meta.rule_columns" :rows="ruleRows" :selected="ruleSel"
+                        @pick="(id: number, ev: MouseEvent) => pickRow('rules', id, ev)" @open="() => {}"
                         @menu="(ev: MouseEvent, id: number | null) => rowMenu('rules', ev, id)" @clear="rulePick.clear()" />
         </div>
-        <template v-if="data?.cost">
-          <span class="history-title">{{ names.history }}</span>
-          <ul class="history" data-kind="data">
-            <li v-for="(line, i) in costHistory" :key="i">{{ line }}</li>
-          </ul>
-        </template>
       </section>
-      <a-modal :open="notice.open" :title="names.notice_title" :ok-text="names.notice_apply"
-               :ok-button-props="{ disabled: !notice.picks.length || busy }" width="720px"
-               @ok="applyNotice" @cancel="notice.open = false">
-        <div class="notice">
-          <div class="acts">
-            <a-button @click="noticeFile">{{ names.notice_file }}</a-button>
-            <span class="file" data-kind="data">{{ notice.file }}</span>
-          </div>
-          <textarea v-model="notice.text" class="notice-text" rows="4" :placeholder="names.notice_text"
-                    :aria-label="names.notice_text" />
-          <div class="acts">
-            <a-auto-complete v-model:value="notice.supplier" class="field" :placeholder="names.supplier"
-                             :aria-label="names.supplier" :options="(data?.suppliers ?? []).map((s) => ({ value: s }))" />
-            <a-input v-model:value="notice.validFrom" class="field" :placeholder="names.valid_from"
-                     :aria-label="names.valid_from" />
-            <a-button @click="readNotice">{{ names.notice_read }}</a-button>
-          </div>
-          <table class="notice-table">
-            <thead><tr><th />
-              <th v-for="c in meta.notice_columns" :key="c">{{ c }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(r, i) in notice.rows" :key="i" :class="{ off: !r.ok }">
-                <td><a-checkbox :checked="notice.picks.includes(i)" :disabled="!r.ok"
-                                @change="(e: { target: { checked: boolean } }) => toggleNotice(i, e.target.checked)" /></td>
-                <td v-for="(c, j) in r.cells" :key="j" data-kind="data">{{ c }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <span class="said" data-kind="data">{{ notice.said }}</span>
-        </div>
-      </a-modal>
-      <a-modal :open="params.open" :title="params.view?.title" width="640px" @cancel="params.open = false">
-        <div v-if="params.view" class="cost-params">
-          <div class="param-form">
-            <template v-for="f in params.view.fields" :key="`${f.section}.${f.key}`">
-              <span class="param-label">{{ f.label }}</span>
-              <a-checkbox v-if="f.kind === 'bool'" :checked="Boolean(paramOf(f))" :aria-label="f.label"
-                          @change="(e: { target: { checked: boolean } }) => setParam(f, e.target.checked)" />
-              <a-select v-else-if="f.kind === 'choice'" :value="String(paramOf(f))" :options="f.choices"
-                        :aria-label="f.label" @change="(v: string) => setParam(f, String(v))" />
-              <a-input v-else :value="String(paramOf(f))" :aria-label="f.label"
-                       @update:value="(v: string) => setParam(f, v)" />
-            </template>
-          </div>
-          <span class="history-title">{{ zh.name.profitTable }}</span>
-          <table class="notice-table">
-            <thead><tr><th />
-              <th v-for="c in params.view.profit_columns" :key="c.key">{{ c.label }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(row, i) in params.profit" :key="i">
-                <td><a-checkbox :checked="params.picked.includes(i)"
-                                @change="(e: { target: { checked: boolean } }) => toggleProfit(i, e.target.checked)" /></td>
-                <td v-for="c in params.view.profit_columns" :key="c.key">
-                  <a-input v-model:value="row[c.key]" size="small" :aria-label="c.label" />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="acts">
-            <a-button @click="addProfitRow">{{ zh.name.addOneRow }}</a-button>
-            <a-button @click="dropProfitRows">{{ zh.name.dropPickedRows }}</a-button>
-          </div>
-          <span class="history-title">{{ names.history }}</span>
-          <ul class="history" data-kind="data">
-            <li v-for="(line, i) in params.view.history" :key="i">{{ line }}</li>
-          </ul>
-        </div>
-        <span class="said" data-kind="data">{{ params.said }}</span>
-        <template #footer>
-          <a-button @click="params.open = false">{{ zh.name.cancel }}</a-button>
-          <a-button type="primary" :disabled="busy" @click="saveParams">{{ zh.name.storeIt }}</a-button>
-        </template>
-      </a-modal>
-      <a-modal :open="cell.open" :title="zh.name.addCostCell" width="480px" @cancel="cell.open = false">
-        <div v-if="cell.view" class="param-form">
-          <span class="param-label">{{ zh.name.costCharge }}</span>
-          <a-select :value="cell.charge" :options="cell.view.charges.map((c) => ({ value: c.value, label: c.label }))"
-                    :aria-label="zh.name.costCharge" @change="(v: string) => pickCharge(String(v))" />
-          <template v-for="k in cellCharge?.keys ?? []" :key="`${cell.charge}.${k.key}`">
-            <span class="param-label">{{ k.label }}</span>
-            <a-input v-if="k.numeric" v-model:value="cell.values[k.key]" :aria-label="k.label" />
-            <a-auto-complete v-else v-model:value="cell.values[k.key]" :aria-label="k.label"
-                             :options="k.suggest.map((s) => ({ value: s }))" />
-          </template>
-          <span class="param-label">{{ zh.name.costAmount }}</span>
-          <div class="amount">
-            <a-input v-model:value="cell.amount" :aria-label="zh.name.costAmount" />
-            <span class="unit" data-kind="data">{{ cellCharge?.unit }}</span>
-          </div>
-        </div>
-        <span class="said" data-kind="data">{{ cell.said }}</span>
-        <template #footer>
-          <a-button @click="cell.open = false">{{ zh.name.cancel }}</a-button>
-          <a-button type="primary" :disabled="busy || !cell.charge" @click="addCell">{{ zh.name.addIt }}</a-button>
-        </template>
-      </a-modal>
     </template>
+
+    <a-modal :open="cell.open" :title="zh.name.addCostCell" width="480px" @cancel="cell.open = false">
+      <div v-if="cell.view" class="param-form">
+        <span class="param-label">{{ zh.name.costCharge }}</span>
+        <a-select :value="cell.charge" :options="cell.view.charges.map((c) => ({ value: c.value, label: c.label }))"
+                  :aria-label="zh.name.costCharge" @change="(v: string) => pickCharge(String(v))" />
+        <template v-for="k in cellCharge?.keys ?? []" :key="`${cell.charge}.${k.key}`">
+          <span class="param-label">{{ k.label }}</span>
+          <a-input v-if="k.numeric" v-model:value="cell.values[k.key]" :aria-label="k.label" />
+          <a-auto-complete v-else v-model:value="cell.values[k.key]" :aria-label="k.label"
+                           :options="k.suggest.map((s) => ({ value: s }))" />
+        </template>
+        <span class="param-label">{{ zh.name.costAmount }}</span>
+        <div class="amount">
+          <a-input v-model:value="cell.amount" :aria-label="zh.name.costAmount" />
+          <span class="unit" data-kind="data">{{ cellCharge?.unit }}</span>
+        </div>
+      </div>
+      <span class="said" data-kind="data">{{ cell.said }}</span>
+      <template #footer>
+        <a-button @click="cell.open = false">{{ zh.name.cancel }}</a-button>
+        <a-button type="primary" :disabled="busy || !cell.charge" @click="addCell">{{ zh.name.addIt }}</a-button>
+      </template>
+    </a-modal>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on"
                  @close="menu.open = false" />
   </div>
@@ -648,10 +545,6 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.denied {
-  color: var(--text-secondary);
 }
 
 .book {
@@ -712,6 +605,16 @@ onMounted(async () => {
   gap: 6px;
 }
 
+.save-row {
+  align-items: center;
+  justify-content: flex-end;
+  max-width: 640px;
+}
+
+.save-row .said {
+  flex: 1;
+}
+
 .table {
   height: calc(320px * var(--font-scale, 1));
 }
@@ -732,34 +635,6 @@ onMounted(async () => {
   overflow: auto;
 }
 
-.notice {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.notice-text {
-  width: 100%;
-  font: inherit;
-}
-
-.notice-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.notice-table th,
-.notice-table td {
-  text-align: left;
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--border-ctrl);
-}
-
-.notice-table tr.off td {
-  color: var(--text-faint);
-}
-
-.file,
 .said {
   color: var(--text-secondary);
 }
@@ -768,9 +643,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 62vh;
-  overflow: auto;
-  padding-right: 6px;
+  max-width: 640px;
 }
 
 .param-form {

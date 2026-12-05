@@ -405,12 +405,12 @@ def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "delete_price_rows", lambda *a, **k: calls.append(a[1:]) or real_delete(*a, **k))
 
     import activity.price_books_panel as panel_mod
-    from activity.settings_activity import SettingsActivity
+    from activity.pricing_activity import PricingActivity
 
     monkeypatch.setattr(panel_mod, "can_see_price", lambda: True)
-    page = SettingsActivity()
-    page.apply_params({"focus": "prices"})
-    panel = page._prices                                         # noqa: SLF001
+    page = PricingActivity()
+    page.apply_params({"focus": "prices", "tab": "books"})       # 2026-12-04 价目表在报价页「价目表」那一段
+    panel = page._prices.books                                   # noqa: SLF001
     assert panel._items_table.rowCount() == 2                    # noqa: SLF001
     panel._items_table.selectRow(0)                              # noqa: SLF001
     panel._delete_row("price_items", panel._items_table)         # noqa: SLF001

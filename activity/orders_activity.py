@@ -231,10 +231,10 @@ _FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有�
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = folder_text.SORT_CHOICES
 #: 这一页按岗位开门关门的那几把钥匙（`bll/auth/features.py` 的目录，2026-11-02；判据在那里，这里只摆 / 藏）：
-#: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 设置「价目表」/ 整理 / 核对）
+#: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 报价页「价目表」/ 整理 / 核对）
 _FEATURE_KEYS = ("orders.new", "orders.import", "orders.export", "orders.edit", "orders.delete",
                  "orders.excel", "orders.deliver", "orders.inbox", "orders.preview", "orders.final", "orders.cloud",
-                 "pricing", "settings.prices", "format", "check")
+                 "pricing", "pricing.prices", "format", "check")
 _VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
 #: 只说原因、不接下一步（铁律 12，2026-09-28）
@@ -5180,11 +5180,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _more_menu_actions(self) -> list:
         """「更多」的选项（None = 分隔线）。报价与交付 2026-09-24 收进资源页，入口在这里。
         菜单项只有名字、不挂悬停说明（2026-09-28 铁律 12）。"""
-        # 名字在 folder_text.MORE_MENU（网页版资源页同一份）。价目表与加价规则 2026-10-22 搬进设置页「价目表」那一组
-        # （报价页收成两块）；Ctrl+K 也说 Excel 编辑「在资源里」——说在这儿就得真在这儿（措辞不同，指路必须一致）
+        # 名字在 folder_text.MORE_MENU（网页版资源页同一份）。价目表 2026-12-04 挪回报价页「价目表」那一段
+        # （原先 2026-10-22 搬进设置页）；Ctrl+K 也说 Excel 编辑「在资源里」——说在这儿就得真在这儿（措辞不同，指路必须一致）
         handlers = {
             "pricing": self.open_pricing,
-            "prices": lambda: self._go_page("settings", {"focus": "prices"}),
+            "prices": lambda: self._go_page("pricing", {"focus": "prices"}),
             "excel": lambda: self._go_page("excel"),
             "deliver": lambda: self._go_page("deliver"),
             "ledger": self.export_ledger,
@@ -5192,7 +5192,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "customer_profile": self.customer_profile_dialog,
         }
         # 每一项归哪一把岗位钥匙（`bll/auth/features.py`，2026-11-02）：用不了的根本不摆；挨着的分隔线不连着出两条
-        needs = {"pricing": "pricing", "prices": "settings.prices", "excel": "orders.excel",
+        needs = {"pricing": "pricing", "prices": "pricing.prices", "excel": "orders.excel",
                  "deliver": "orders.deliver", "ledger": "orders.deliver", "customer_profile": "orders.edit"}
         out: list = []
         for e in folder_text.MORE_MENU:

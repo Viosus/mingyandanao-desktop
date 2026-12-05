@@ -14,6 +14,7 @@ import pytest
 from bll.quote_core import cost, fees, layers
 from bll.quote_core.build import build_ledger
 from bll.quote_core.model import QuoteItem, QuoteParams, Tables
+from tests import quote_mat
 
 PARAMS = {
     "enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97,
@@ -74,13 +75,17 @@ EXTRA = [
 
 
 def _cells(*groups) -> list[dict]:
+    """老写法的格子编号后换成流动价格表的行（2026-12-04：原片 / PVB / 暖边 / 进口结构胶取自流动价格表）。"""
     out = []
     for g in groups:
         for c in g:
             cell = dict(c)
             cell["rule_id"] = len(out) + 1
             out.append(cell)
-    return out
+    return quote_mat.convert(out)
+
+
+PARAMS = quote_mat.params(PARAMS)
 
 
 def _ledger(items, cells=None, rules=None):
@@ -149,7 +154,7 @@ def test_insulating_add_ons_argon_warm_edge_bent_and_imported_sealant() -> None:
     led = _ledger([_item(config="12超白弯钢+12Ar暖边条+12超白弯钢（进口结构胶）", w=2000, h=3000)])
     bend = 8 * 12
     assert _f(_unit(led).value) == pytest.approx(round(2 * (PANE12 + bend) + 40 + 10 + 5 + 20 + 50, 2), abs=0.02)
-    for suffix in ("gas", "warm", "bent", "sealant"):
+    for suffix in ("gas", "spacer", "bent", "sealant"):
         assert f"item:1:unit_price:ins1:{suffix}" in led.nodes
 
 
@@ -191,7 +196,7 @@ def test_vacuum_only_on_laminated_glass() -> None:
 
 def test_remark_words_reach_the_cost_model() -> None:
     led = _ledger([_item(config="12超白+12A+12超白", remark="充氩气，暖边")])
-    assert "item:1:unit_price:ins1:gas" in led.nodes and "item:1:unit_price:ins1:warm" in led.nodes
+    assert "item:1:unit_price:ins1:gas" in led.nodes and "item:1:unit_price:ins1:spacer" in led.nodes
 
 
 # ---------------------------------------------------------------- 原片长度上浮、远厂镀膜、来料加工

@@ -7,7 +7,8 @@
      第 8 期：「模型」那一组（运行模式、两段模型、key 配没配、公司数据库、云存储与待上云、文件缓存；字由服务端照
      bll/widgets/model_text 给，网页上不摆主机、库名、桶名与 key 的字）；「清理缓存」只给管理员（服务器上一家公司共用那一份）；
      外观里「新手引导：重新看一遍」（同电脑版）。左边那条二级导航是新手引导「nav」那两步的锚。
-     第 6 期：「价目表」那一组（components/PriceBooksSection.vue，同电脑版 price_books_panel）；?focus=prices&tab=items|rules 落到那一段。
+     第 6 期在这里做的「价目表」那一组 2026-12-04 挪回报价页「价目表」那一段（同电脑版 settings_activity `_PRICE_MOVED`）：
+     老的 ?focus=prices&tab=… 转到报价页 ?focus=prices&tab=…（router.replace，不另记一格历史）。
      2026-11-26：账号那一组多「修改密码」（components/ChangePasswordDialog.vue，同电脑版设置页那一扇）；现在的密码是统一的初始密码时
      那几行里多一行「密码」（服务端 account_rows 拼），改好了跟着没。 -->
 <script setup lang="ts">
@@ -15,22 +16,23 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { zh } from '../locale/zh-CN'
+import { router } from '../router'
 import { can, changePassword, logout, refreshAccount, savePrefs, session } from '../session'
 import { restartTour } from '../shell/tour'
 import type { AboutSection } from '../types'
-import PriceBooksSection from '../components/PriceBooksSection.vue'
 import ChangePasswordDialog from '../components/ChangePasswordDialog.vue'
 import type { PasswordBody } from '../components/ChangePasswordDialog.vue'
 
 const route = useRoute()
-// 「模型」「价目表」两组按岗位摆（2026-11-02，settings.model / settings.prices，session.can）；账号、外观、关于谁都收不走
+// 「模型」那一组按岗位摆（2026-11-02，settings.model，session.can）；账号、外观、关于谁都收不走
 const SECTIONS = computed(() => [
   { key: 'account', label: zh.name.account },
   ...(can('settings.model') ? [{ key: 'model', label: zh.name.model }] : []),
   { key: 'appearance', label: zh.name.appearance },
-  ...(can('settings.prices') ? [{ key: 'prices', label: zh.name.prices }] : []),
   { key: 'about', label: zh.name.about },
 ])
+/** 「价目表」那一组 2026-12-04 挪回报价页（同电脑版 settings_activity `_PRICE_MOVED`）：老调用的 focus 转过去 */
+const PRICE_MOVED = 'prices'
 const current = ref('account')
 const result = ref('')
 const bad = ref(false)
@@ -54,7 +56,13 @@ function pick(key: string) {
   if (current.value === 'model') void loadModel()
 }
 
-watch(() => route.query.focus, (focus) => pick(String(focus || 'account')), { immediate: true })
+watch(() => route.query.focus, (focus) => {
+  if (String(focus || '') === PRICE_MOVED) {
+    void router.replace({ name: 'pricing', query: { focus: 'prices', tab: String(route.query.tab || '') } })
+    return
+  }
+  pick(String(focus || 'account'))
+}, { immediate: true })
 
 async function loadAbout() {
   try {
@@ -243,11 +251,6 @@ watch(current, () => { cacheSaid.value = '' })
           <dt>{{ zh.name.tour }}</dt>
           <dd><a-button @click="onRestartTour">{{ zh.name.tourAgain }}</a-button></dd>
         </dl>
-      </template>
-
-      <template v-else-if="current === 'prices'">
-        <h2 class="section-title">{{ zh.name.prices }}</h2>
-        <PriceBooksSection :tab="String(route.query.tab || '')" @say="say" />
       </template>
 
       <template v-else>

@@ -1,4 +1,15 @@
-"""设置 →「价目表」那一组（2026-10-27 网页版第 6 期），照电脑版 `activity/price_books_panel.py`。
+"""报价页「价目表」那一段（2026-10-27 网页版第 6 期在设置页；2026-12-04 报价改版挪回报价页，照电脑版
+`activity/price_maintenance.py` 四个页签）。
+
+2026-12-04（用户：「把价目表从设置里转移到报价功能里面去维护」）：
+- 岗位键 `pricing.prices`（老键 `settings.prices` 照认，`features.KEY_RENAMED`）；
+- 「流动价格」（`bll/pricing/brand_table.py`，电脑版同一份）：`prices/brands` 读整张表（一行一行 + 每一类的样子），
+  `prices/brand-op` 一条接口做加一类 / 改一类 / 删一类 / 加一个品牌 / 改价 / 单列出来 / 并回其他 / 设为缺省 / 改名 /
+  其他里包含 / 删除 / 上移下移（`op` 只认 `BRAND_OPS` 里那几样）；调价单 `prices/notice/*` 改投到这张表；
+- 「加工费」：`prices/fees` 只交成本模型那本（流动价格表那几类与退役的老格子不交，`books.cost_rows`）；
+- 「基价与加价规则」：`prices/books` 的下拉不再摆成本模型那本；
+- 「本厂参数」：`prices/cost-params` 不再交利润系数表（存的时候 bll 把存着的原样带过去）。
+流动价格、加工费、本厂参数只给有「维护价格」的人（`books.can_edit_prices`）。下面是原先的留档。
 
 读写与判据都在 `bll/pricing/books.py`（电脑版同一份）：下拉里摆哪几本（成本模型那本只给管理员）、基价与加价规则两张表、
 添加之前查什么、新建一张空表；建表（从合同 / 从料单 / 导入成本模型价表）与删价目行在 `bll/pricing/engine.py`
@@ -23,9 +34,27 @@ from pydantic import BaseModel, Field
 from web.server.db import bad_request, forbidden, open_conn
 from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
+from bll.pricing import brand_table as bt
 
-# 岗位用不了设置「价目表」那一组（`settings.prices`，2026-11-02）的人：整组接口 403、照实说一句；看价权限那道闸照旧在后面
-router = APIRouter(dependencies=[Depends(require_feature("settings.prices"))])
+# 岗位用不了「价目表」（`pricing.prices`，2026-12-04 前是设置页的 `settings.prices`）的人：整组接口 403、照实说一句；
+# 看价权限那道闸照旧在后面
+router = APIRouter(dependencies=[Depends(require_feature("pricing.prices"))])
+
+#: 流动价格表能做的几样：op → (bll 函数名, 交过去的参数名)。浏览器交 {op, args}，只认这里有的
+BRAND_OPS = {
+    "add_category": ("add_category", ("kind", "name", "glass", "thickness_min", "thickness_max")),
+    "edit_category": ("edit_category", ("cat", "name", "glass", "thickness_min", "thickness_max")),
+    "delete_category": ("delete_category", ("cat",)),
+    "add_brand": ("add_brand", ("cat", "brand", "amount", "members")),
+    "edit_price": ("edit_price", ("rule_id", "amount", "valid_from")),
+    "split": ("split_out", ("rule_id", "member", "amount")),
+    "merge": ("merge_back", ("rule_id",)),
+    "default": ("set_default", ("cat", "brand")),
+    "rename": ("rename_brand", ("rule_id", "name")),
+    "members": ("set_members", ("rule_id", "members")),
+    "delete": ("delete_brand", ("rule_id",)),
+    "move": ("move", ("rule_id", "delta")),
+}
 
 
 def _gate() -> None:
@@ -53,6 +82,10 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
         "can_edit": books.can_edit_prices(),
         "cost_columns": list(books.COST_COLUMNS), "cost_amount_col": books.COST_AMOUNT_COL,
         "notice_columns": list(books.NOTICE_COLUMNS),
+        # 流动价格那一页（2026-12-04）：列名、几颗键与几格的名字、能加的种类、原片颜色
+        "brand_columns": list(bt.COLUMNS), "brand_names": dict(bt.NAMES),
+        "brand_kinds": [{"value": k, "label": v} for k, v in bt.KIND_CHOICES], "glass_choices": list(bt.GLASS_CHOICES),
+        "no_price_edit": books.NO_PRICE_EDIT,
     }
 
 
@@ -61,7 +94,7 @@ def _rows(conn, book_id) -> dict:
     from bll.pricing import books
 
     admin = books.can_edit_prices()
-    if admin and books.is_cost_book(conn, book_id):
+    if admin and book_id is not None and books.is_cost_book(conn, book_id):
         # 成本模型那本（2026-12-02）：一格一行、带改动记录（新的在前）
         return {
             "items": [{"id": int(r["id"]), "cells": list(books.item_cells(r))} for r in books.list_items(conn, book_id)],
@@ -79,9 +112,10 @@ def _rows(conn, book_id) -> dict:
 
 
 def _payload(conn, book_id) -> dict:
+    """「基价与加价规则」：下拉不摆成本模型那本（2026-12-04 起它在「加工费」）。"""
     from bll.pricing import books
 
-    rows = books.list_books(conn, admin=books.can_edit_prices())
+    rows = books.list_books(conn, admin=False)
     ids = [int(r["id"]) for r in rows]
     if book_id not in ids:
         book_id = ids[0] if ids else None
@@ -95,6 +129,85 @@ def list_books(book_id: int | None = Query(None), user: WebUser = Depends(curren
     _gate()
     with open_conn() as conn:
         return _payload(conn, book_id)
+
+
+def _fees(conn) -> dict:
+    """「加工费」：成本模型那本一格一行（2026-12-04）。"""
+    from bll.pricing import price_updates as pu
+
+    book = pu.cost_book_id(conn)
+    out = {"book_id": book}
+    out.update(_rows(conn, book) if book is not None else {"items": [], "rules": [], "cost": True, "suppliers": []})
+    return out
+
+
+@router.get("/prices/fees")
+def list_fees(user: WebUser = Depends(current_user)) -> dict:
+    _edit_gate()
+    with open_conn() as conn:
+        return _fees(conn)
+
+
+# ---------------------------------------------------------------- 流动价格（2026-12-04）
+
+def _brands(conn) -> dict:
+    from bll import clock
+
+    blocks = bt.table(conn, clock.now().date())
+    return {
+        "rows": [dict(r, cells=list(r["cells"])) for r in bt.flat_rows(blocks, expanded={
+            b.rule_id for blk in blocks for b in blk.brands if b.members})],
+        "blocks": [{"cat": b.cat, "rule_id": b.rule_id, "name": b.name, "kind": b.kind, "kind_zh": b.kind_zh,
+                    "glass": b.glass, "thickness_min": b.thickness_min, "thickness_max": b.thickness_max,
+                    "default": b.default, "unit": b.unit,
+                    "brands": [{"rule_id": x.rule_id, "brand": x.brand, "amount": x.amount, "members": list(x.members),
+                                "history": list(x.history), "is_default": x.is_default} for x in b.brands]}
+                   for b in blocks],
+    }
+
+
+@router.get("/prices/brands")
+def list_brands(user: WebUser = Depends(current_user)) -> dict:
+    """整张流动价格表（「其他」的成员一律摆出来：浏览器自己收起 / 展开，行上有 `kind`=member 与它挂的那一行编号）。"""
+    _edit_gate()
+    with open_conn() as conn:
+        return _brands(conn)
+
+
+class BrandOpBody(BaseModel):
+    op: str
+    args: dict = Field(default_factory=dict)
+
+
+@router.post("/prices/brand-op", dependencies=WRITABLE)
+def brand_op(body: BrandOpBody, user: WebUser = Depends(current_user)) -> dict:
+    """流动价格表上做一件事（判权限、核、记历史全在 `brand_table`）；交回整张表与那一句。"""
+    _edit_gate()
+    got = BRAND_OPS.get(str(body.op or ""))
+    if got is None:
+        raise bad_request("没有这一样。")
+    fn_name, keys = got
+    args = dict(body.args or {})
+    kwargs = {k: args[k] for k in keys if k in args}
+    for k in ("rule_id", "delta"):
+        if k in kwargs:
+            try:
+                kwargs[k] = int(kwargs[k])
+            except (TypeError, ValueError):
+                raise bad_request("编号不对。") from None
+    if "members" in kwargs and not isinstance(kwargs["members"], list):
+        kwargs["members"] = [x.strip() for x in str(kwargs["members"] or "").replace("，", "、").replace(",", "、")
+                             .split("、") if x.strip()]
+    fn = getattr(bt, fn_name)
+    with open_conn() as conn:
+        try:
+            res = fn(conn, **kwargs)
+        except TypeError:
+            raise bad_request("少了几格。") from None
+        ok = res[0] is not None and res[0] is not False
+        out = _brands(conn)
+    out.update(result=res[1], bad=not ok)
+    return out
 
 
 class ItemBody(BaseModel):
@@ -253,12 +366,10 @@ def _notice(conn, body: NoticeBody, user):
 
 @router.post("/prices/notice/read")
 def notice_read(body: NoticeBody, user: WebUser = Depends(current_user)) -> dict:
-    """读调价单：哪几格从多少改到多少（不写库）。"""
+    """读调价单：流动价格表哪几行从多少改到多少（不写库；2026-12-04 起改投到流动价格表）。"""
     from bll.pricing import books
 
-    _gate()
-    if not books.can_edit_prices():
-        raise forbidden(books.COST_ADMIN_ONLY)
+    _edit_gate()
     with open_conn() as conn:
         planned, supplier, valid_from, said = _notice(conn, body, user)
     return {"rows": books.notice_rows(planned), "supplier": supplier, "valid_from": valid_from, "result": said}
@@ -266,18 +377,15 @@ def notice_read(body: NoticeBody, user: WebUser = Depends(current_user)) -> dict
 
 @router.post("/prices/notice/apply")
 def notice_apply(body: NoticeBody, user: WebUser = Depends(current_user)) -> dict:
-    """照勾着的那几格改（重读一遍再改：读的那一刻与点「改价」之间价表可能变了）。"""
+    """照勾着的那几行改（重读一遍再改：读的那一刻与点「改价」之间表可能变了）。交回整张流动价格表。"""
     from bll.pricing import books
-    from bll.pricing import price_updates as pu
 
-    _gate()
-    if not books.can_edit_prices():
-        raise forbidden(books.COST_ADMIN_ONLY)
+    _edit_gate()
     with open_conn() as conn:
         planned, _supplier, _valid_from, _said = _notice(conn, body, user)
         chosen = [p for i, p in enumerate(planned) if i in set(body.picks) and p.action]
-        _n, said = pu.apply(conn, chosen, source=pu.SOURCE_IMPORT, note="调价单")
-        out = _payload(conn, body.book_id)
+        _n, said = books.apply_notice(conn, chosen, note="调价单")
+        out = _brands(conn)
     out.update(result=said, bad=not chosen)
     return out
 
@@ -307,7 +415,8 @@ def _form_text(value) -> str:
 
 
 def _params_view(conn) -> dict:
-    """表单那几格（名字、种类、下拉几项）、利润系数表的列、现在报价用的那一份（摆成表单上的样子）、改动记录。"""
+    """表单那几格（名字、种类、下拉几项）、现在报价用的那一份（摆成表单上的样子）、改动记录。
+    利润系数表 2026-12-04 起不交（表单上只有缺省利润系数；存的时候 bll 把存着的那张原样带过去）。"""
     from bll.pricing import company_params as cp
 
     values = cp.form_values(conn)
@@ -322,15 +431,12 @@ def _params_view(conn) -> dict:
         else:
             got = _form_text(v)
         shown.setdefault(sec, {})[key] = got
-    profit = [{k: _form_text(row.get(k)) for k, _n in cp.PROFIT_COLUMNS}
-              for row in ((values.get("cost_model") or {}).get("profit") or []) if isinstance(row, dict)]
     return {
         "title": cp.ROW_NAME,
         "fields": [{"section": sec, "key": key, "label": name, "kind": kind,
                     "choices": [{"value": c, "label": n} for c, n in cp.CHOICES.get((sec, key), ())]}
                    for sec, key, name, kind in cp.FIELDS],
-        "profit_columns": [{"key": k, "label": n} for k, n in cp.PROFIT_COLUMNS],
-        "values": shown, "profit": profit,
+        "values": shown,
         "history": cp.history_lines(conn),
     }
 
@@ -344,7 +450,7 @@ def cost_params(user: WebUser = Depends(current_user)) -> dict:
 
 
 class CostParamsBody(BaseModel):
-    #: 三段 {段: {键: 值}}；`cost_model.profit` 是利润系数表一行一档（同电脑版 `CostParamsDialog.params`）
+    #: 三段 {段: {键: 值}}（同电脑版 `CostParamsForm.params`；不带利润系数表）
     params: dict = Field(default_factory=dict)
     note: str = ""
     book_id: int | None = None
@@ -357,9 +463,10 @@ def save_cost_params(body: CostParamsBody, user: WebUser = Depends(current_user)
 
     _gate()
     with open_conn() as conn:
-        ok, said = cp.save(conn, dict(body.params or {}), note=str(body.note or "").strip())
-        out = _payload(conn, body.book_id)
-        out["params"] = _params_view(conn) if ok else None
+        params = dict(body.params or {})
+        (params.get("cost_model") or {}).pop("profit", None)     # 表单上没有了：照存着的带过去（bll）
+        ok, said = cp.save(conn, params, note=str(body.note or "").strip())
+        out = {"params": _params_view(conn) if ok else None}
     out.update(result=said, bad=not ok, ok=ok)
     return out
 
@@ -409,6 +516,6 @@ def add_cost_cell(body: CostCellBody, user: WebUser = Depends(current_user)) -> 
     values = {str(k): ("" if v is None else str(v)) for k, v in dict(body.values or {}).items()}
     with open_conn() as conn:
         rule_id, said = pu.add_cell(conn, str(body.charge or ""), values, str(body.amount or "").strip())
-        out = _payload(conn, pu.cost_book_id(conn) if rule_id is not None else body.book_id)
+        out = _fees(conn)
     out.update(result=said, bad=rule_id is None, added_id=rule_id)
     return out

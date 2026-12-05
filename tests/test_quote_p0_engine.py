@@ -89,12 +89,10 @@ def test_priced_and_split_views_of_the_same_batch_count_once(conn):
 
 
 def _cost_setup(conn):
-    book = conn.execute("INSERT INTO price_books(name, enabled, valid_from) VALUES(?, 1, '2026')",
-                        (COST_BOOK_NAME,)).lastrowid
-    conn.execute("INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq)"
-                 " VALUES(?, '原片 8mm白玻', 'per_ton', 1900, ?, 1, 1)",
-                 (book, json.dumps({"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8})))
-    conn.commit()
+    """成本模型那本 + 流动价格表里一格 8mm 白玻原片 1900 元/吨（2026-12-04 起原片价取自流动价格表）。"""
+    from tests import quote_mat
+
+    quote_mat.insert_into_db(conn, [{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900}])
 
 
 def test_cost_model_internals_are_not_saved_and_not_shown_to_non_admin(conn):

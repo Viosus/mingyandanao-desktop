@@ -21,6 +21,12 @@
   max_width_mm、max_length_mm、tier_round（价表上没有的间隔条宽度 / 胶片厚度往上 / 往下靠一档，或不靠）、profit（利润系数表）；
 - `quote`：min_area_m2、start_price、max_discount_percent。
 
+2026-12-04（报价改版，用户一次给的八条）：利润系数不再按厚度 × 长边查表，改成报价时那一个框（`cost.py`）——这里只留
+**缺省利润系数**（框里先填它）；另加三道阀门（薄于多少按多少算、厚于多少交给人、胶片超过多长要拼接）与「没写颜色按」。
+这五格存在那一行 `condition_json` 顶层的 **`params_ext`**（不进 `params`）：1.27.0 及以前的客户端存表单时只换 `params`、
+而且按它认得的格子重建，放进 `params` 会被它们一存就抹掉；它们的利润系数表（`params.cost_model.profit`）新客户端存的时候原样带过去，
+还没升级的电脑照旧按它算。
+
 读的先后（`effective`）
 ---------------------
 每一段每一格：**公司库这一行写了的** > 这台电脑的 `pricing.yaml`（老机器装机那天铺的；随包模板只留通用结构，各家的数都空着）
@@ -57,7 +63,14 @@ FIELDS = (
     ("cost_model", "coating_markup_divisor", "镀膜系数（表价 ÷ 它）", "num"),
     ("cost_model", "max_width_mm", "短边上限（mm）", "num"),
     ("cost_model", "max_length_mm", "长边上限（mm）", "num"),
-    ("cost_model", "tier_round", "价表上没有的宽度 / 厚度", "choice"),
+    # 名字不超过 12 个字（2026-12-04 本厂参数成了报价页上的一页，铁律 12 的名字长度照查）
+    ("cost_model", "tier_round", "价表缺档时", "choice"),
+    # 2026-12-04：存在 `params_ext`（见文件头）
+    ("cost_model", "profit_default", "缺省利润系数", "num"),
+    ("cost_model", "thin_as_mm", "薄于多少按多少算（mm）", "num"),
+    ("cost_model", "thick_manual_above_mm", "厚于多少交给人（mm）", "num"),
+    ("cost_model", "film_splice_over_mm", "超过多长拼接胶片（mm）", "num"),
+    ("cost_model", "unnamed_glass", "没写颜色按", "choice"),
     ("rounding", "policy", "面积怎么算", "choice"),
     ("rounding", "area_decimals", "面积保留几位", "int"),
     ("rounding", "amount_decimals", "金额保留几位", "int"),
@@ -70,7 +83,10 @@ FIELDS = (
 CHOICES = {
     ("cost_model", "tier_round"): (("up", "往上靠一档"), ("down", "往下靠一档"), ("none", "不靠，算不出")),
     ("rounding", "policy"): (("exact", "面积不取整（照员工的 Excel）"), ("area_first", "面积先取整再乘单价")),
+    ("cost_model", "unnamed_glass"): (("超白", "超白"), ("白玻", "白玻")),
 }
+#: 存在 `params_ext` 的那几格（2026-12-04，见文件头）
+EXT_KEYS = frozenset({"profit_default", "thin_as_mm", "thick_manual_above_mm", "film_splice_over_mm", "unnamed_glass"})
 #: 利润系数表的列：(键, 名字)
 PROFIT_COLUMNS = (("thickness_min", "厚度下限mm"), ("thickness_max", "厚度上限mm"),
                   ("length_min_mm", "长边下限mm"), ("length_max_mm", "长边上限mm"), ("factor", "利润系数"))
@@ -82,6 +98,8 @@ _RANGES = {
     "max_width_mm": (0, 100000, True), "max_length_mm": (0, 100000, True), "area_decimals": (0, 6, False),
     "amount_decimals": (0, 6, False), "area_step_m2": (0, 100, False), "min_area_m2": (0, 100, False),
     "start_price": (0, 10_000_000, False), "max_discount_percent": (0, 100, False),
+    "profit_default": (0, 1, True), "thin_as_mm": (0, 100, False), "thick_manual_above_mm": (0, 1000, False),
+    "film_splice_over_mm": (0, 100000, False),
 }
 
 #: 结果那几句（铁律 12）
@@ -149,8 +167,18 @@ def stored(conn) -> dict:
         return {}
     if got is None:
         return {}
-    params = got[1].get("params")
-    return _clean(params) if isinstance(params, dict) else {}
+    return _clean(_merged(got[1]))
+
+
+def _merged(cond: dict) -> dict:
+    """那一行的 `params` 与 `params_ext`（2026-12-04）合成一份三段的。"""
+    params = cond.get("params") if isinstance(cond.get("params"), dict) else {}
+    out = {sec: dict(v) for sec, v in params.items() if isinstance(v, dict)}
+    ext = cond.get("params_ext") if isinstance(cond.get("params_ext"), dict) else {}
+    for sec, v in ext.items():
+        if isinstance(v, dict):
+            out.setdefault(sec, {}).update(v)
+    return out
 
 
 def machine() -> dict:
@@ -367,7 +395,11 @@ def save(conn, params: dict, *, note: str = "") -> tuple[bool, str]:
         return False, bad[0]
     new = _clean(params or {})
     got = _row(conn)
-    old = _clean((got[1].get("params") or {}) if got else {})
+    old = _clean(_merged(got[1]) if got else {})
+    # 利润系数表 2026-12-04 起表单上没有了：存着的照原样带过去（还没升级的电脑照它算）
+    old_profit = (old.get("cost_model") or {}).get("profit")
+    if old_profit is not None and "profit" not in ((params or {}).get("cost_model") or {}):
+        new.setdefault("cost_model", {})["profit"] = old_profit
     if got is not None and new == old:
         return False, UNCHANGED
     from bll import clock
@@ -376,7 +408,14 @@ def save(conn, params: dict, *, note: str = "") -> tuple[bool, str]:
     cond = copy.deepcopy(got[1]) if got else {"params_of": PARAMS_OF}
     cond["params_of"] = PARAMS_OF
     cond.pop("charge", None)
-    cond["params"] = new
+    ext = {k: v for k, v in (new.get("cost_model") or {}).items() if k in EXT_KEYS}
+    base = {sec: {k: v for k, v in vals.items() if not (sec == "cost_model" and k in EXT_KEYS)}
+            for sec, vals in new.items()}
+    cond["params"] = {sec: vals for sec, vals in base.items() if vals}
+    if ext:
+        cond["params_ext"] = {"cost_model": ext}
+    else:
+        cond.pop("params_ext", None)
     hist = [h for h in (cond.get("history") or []) if isinstance(h, dict)]
     entry = {"at": clock.now_str()[:16], "by": _actor(), "changed": labels}
     if note:

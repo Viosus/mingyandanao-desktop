@@ -41,7 +41,9 @@ NOTICE_COLUMNS = ("哪一格", "现在", "改成", "生效日期", "原文")
 #: 价表格子的单位 → 给人看的
 UNIT_ZH = {"per_ton": "元/吨", "per_m2": "元/㎡", "per_layer_m2": "元/㎡/层", "percent": "%", "per_mm_m2": "元/mm/㎡",
            "per_hole": "元/个", "per_clamp": "元/个", "per_corner": "元/个", "per_arc": "元/个", "per_m": "元/延米",
-           "per_cm_m": "元/公分/延米", "mm": "mm"}
+           "per_cm_m": "元/公分/延米", "mm": "mm",
+           # 流动价格表与胶片拼接（2026-12-04）
+           "per_sheet_m2": "元/㎡/张", "per_076_m2": "元/㎡/0.76mm", "per_piece": "元/片"}
 
 NO_BOOK = "还没有价目表。"
 NO_ROW = "没有选中要删的行。"
@@ -322,11 +324,17 @@ def is_cost_book(conn, book_id) -> bool:
 
 
 def cost_rows(conn, book_id, *, today) -> list[dict]:
-    """成本模型那本一格一行：{id, cells（照 COST_COLUMNS）, amount, history（改动记录，新的在前）, name}。只给管理员（调用方判）。"""
+    """成本模型那本一格一行：{id, cells（照 COST_COLUMNS）, amount, history（改动记录，新的在前）, name}。只给管理员（调用方判）。
+
+    2026-12-04 起这张表是报价页「价目表」→「加工费」：流动价格表那几行（原片、PVB、SGP、间隔条、结构胶按品牌）在「流动价格」里，
+    老的 `raw_glass` / `pvb` / `sgp` / `insulate_warm` / `sealant_import` 那几类这一版起不读（还没升级的电脑照旧用），都不摆；按类排。"""
+    from bll.pricing import cost_schema
     from bll.pricing import price_updates as pu
     from bll.quote_core.prices import in_force
 
-    cells = pu.book_cells(conn, int(book_id))
+    cells = [c for c in pu.book_cells(conn, int(book_id)) if cost_schema.shown_in_fees(str(c.get("charge") or ""))]
+    order = {k: i for i, k in enumerate(cost_schema.CHARGES)}
+    cells.sort(key=lambda c: (order.get(str(c.get("charge") or ""), 999), c["rule_id"]))
     live = {c["rule_id"] for c in in_force(cells, today) or []}
     out = []
     for c in cells:
@@ -352,40 +360,42 @@ def edit_cost(conn, rule_id, text: str, *, note: str = "") -> tuple[bool, str]:
 
 
 def cost_suppliers(conn, book_id) -> list[str]:
-    """价表里原片价分了哪几家（调价单那扇窗的厂家下拉）。"""
-    from bll.pricing import price_updates as pu
-    from bll.quote_core.prices import suppliers
+    """流动价格表里原片那几类有哪些品牌（调价单那扇窗的厂家下拉；2026-12-04 起取自流动价格表）。"""
+    from bll.pricing import brand_table
 
     if book_id is None:
         return []
-    return suppliers(pu.book_cells(conn, int(book_id)))
+    return brand_table.suppliers(brand_table.rows(conn))
 
 
 def notice_rows(planned) -> list[dict]:
-    """调价单读成的那几格 → 表上一行：{cells（照 NOTICE_COLUMNS）, ok（能改）, why}。"""
-    out = []
-    for p in planned:
-        old = "" if p.old is None else cell(p.old)
-        new = "" if p.new is None else cell(p.new)
-        if p.action == "new":
-            old = "新加"
-        out.append({"cells": (p.label or p.change.text or "", old, new if p.action else p.why,
-                              p.valid_from or "", p.change.text or ""),
-                    "ok": bool(p.action), "why": p.why})
-    return out
+    """调价单读成的那几行 → 表上一行：{cells（照 NOTICE_COLUMNS）, ok（能改）, why}。"""
+    from bll.pricing import brand_table
+
+    return brand_table.notice_rows(planned)
+
+
+def apply_notice(conn, planned, *, note: str = "调价单") -> tuple[int, str]:
+    """调价单那扇窗点「改」：照 `notice_plan` 的结果写流动价格表（2026-12-04 起调价单改投到这张表）。"""
+    from bll.pricing import brand_table
+
+    return brand_table.apply_notice(conn, list(planned or []), note=note)
 
 
 def notice_plan(conn, *, path: str = "", text: str = "", supplier: str = "", valid_from: str = "", today):
     """调价单：文件或粘贴的字 → (几格怎么改, 通篇的厂家, 通篇的日期, 一句)。不写库。电脑版那扇窗与网页版同一份。
     `supplier` / `valid_from` 是人在窗上填的（压过通篇认出来的）。"""
+    from bll.pricing import brand_table
     from bll.pricing import price_updates as pu
 
     book = pu.cost_book_id(conn)
     if book is None:
         return [], "", "", pu.NO_BOOK
-    cells = pu.book_cells(conn, book)
-    sups = cost_suppliers(conn, book)
-    thick = pu.known_thicknesses(cells)
+    table_rows = brand_table.rows(conn)
+    if not table_rows:
+        return [], "", "", "流动价格表还没建。"
+    sups = brand_table.suppliers(table_rows)
+    thick = brand_table.known_thicknesses(table_rows)
     if str(text or "").strip():
         notice, why = pu.notice_from_text(text, today=today, suppliers=sups, known_thick=thick), ""
     elif path:
@@ -396,9 +406,9 @@ def notice_plan(conn, *, path: str = "", text: str = "", supplier: str = "", val
         return [], "", "", why
     changes = pu.with_defaults(notice.changes, supplier=supplier or notice.supplier,
                                valid_from=valid_from or notice.valid_from)
-    planned = pu.plan(cells, changes, today=today)
+    planned = brand_table.plan_notice(table_rows, changes, today=today)
     ok = sum(1 for p in planned if p.action)
-    said = f"读出 {len(planned)} 格，能改 {ok} 格。" if planned else "没读出原片价。"
+    said = f"读出 {len(planned)} 行，能改 {ok} 行。" if planned else "没读出原片价。"
     if notice.unread:
         said += f"有 {len(notice.unread)} 行写着价钱、认不出是哪一种原片：{'；'.join(notice.unread[:3])}"
     return planned, notice.supplier, notice.valid_from, said

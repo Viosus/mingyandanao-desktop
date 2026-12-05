@@ -23,6 +23,7 @@ from bll.pricing import books, company_params as cp, engine, price_updates as pu
 from bll.quote_core.build import build_ledger  # noqa: E402
 from bll.quote_core.model import QuoteItem, QuoteParams, Tables  # noqa: E402
 from bll.store import db  # noqa: E402
+from tests import quote_mat  # noqa: E402
 
 SEED = {"version": "2026", "cells": [
     {"charge": "raw_glass", "glass": "超白", "thickness_mm": 6, "amount": 1700, "unit": "per_ton"},
@@ -35,6 +36,8 @@ SEED = {"version": "2026", "cells": [
 def conn():
     c = db.connect(":memory:")
     engine.seed_cost_model_book(c, SEED)
+    # 2026-12-04：原片价在流动价格表里；6mm 照薄玻璃那道阀门按 8mm 算，所以这一格是 8mm
+    quote_mat.insert_into_db(c, [{"charge": "raw_glass", "glass": "超白", "thickness_mm": 8, "amount": 1700}])
     yield c
     c.close()
 
@@ -60,18 +63,18 @@ def test_company_params_override_this_computer_and_record_who_changed_what(conn,
     eff = cp.effective(conn)
     assert eff["cost_model"]["_where"] == "pricing.yaml cost_model" and not cp.stored(conn)
     vals = cp.form_values(conn)
-    vals["cost_model"]["profit"] = [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": "0.5"}]
+    vals["cost_model"]["profit_default"] = "0.5"
     vals["cost_model"]["tier_round"] = "none"
     ok, said = cp.save(conn, vals)
-    assert ok and "利润系数表" in said and "价表上没有的宽度 / 厚度" in said
+    assert ok and "缺省利润系数" in said and "价表缺档时" in said
     assert cp.effective(conn)["cost_model"]["_where"] == "公司库 成本模型系数"
     after = _unit(conn)
     assert after.value is None and "16A" in (after.missing or "")       # 这家改成不靠档：算不出
     after = _unit(conn, config="6超白钢化+15A+6超白钢化")
-    assert after.value is not None                                     # 利润系数换成 0.5，单价跟着变
+    assert after.value is not None                                     # 缺省利润系数换成 0.5，单价跟着变
     assert cp.save(conn, vals) == (False, cp.UNCHANGED)
     hist = cp.history_lines(conn)
-    assert len(hist) == 1 and "利润系数表" in hist[0]
+    assert len(hist) == 1 and "缺省利润系数" in hist[0]
     # 那一行不是价表格子：读格子、刷种子都不碰它
     assert all(c.get("charge") for c in pu.book_cells(conn, pu.cost_book_id(conn)))
     _bid, said = engine.seed_cost_model_book(conn, SEED)
@@ -119,10 +122,13 @@ def test_the_shipped_template_carries_no_factory_numbers():
 
     tpl = yaml.safe_load((ROOT / "config" / "pricing.example.yaml").read_text(encoding="utf-8"))
     cm = tpl["cost_model"]
-    assert cm["profit"] == [] and cm["tier_round"] == "up"
+    assert "profit" not in cm and cm["tier_round"] == "up"
     for key in ("breakage_rate", "yield_rate_default", "yield_rate_min", "yield_rate_max", "coating_markup_divisor",
-                "max_width_mm", "max_length_mm"):
+                "max_width_mm", "max_length_mm", "profit_default"):
         assert cm[key] is None, key
+    # 2026-12-04 三道阀门与「没写颜色按」是行业通用的缺省（用户原话里的数），不是哪一家的
+    assert (cm["thin_as_mm"], cm["thick_manual_above_mm"], cm["film_splice_over_mm"], cm["unnamed_glass"]) == (
+        8, 19, 2400, "超白")
 
 
 def test_missing_breakage_rate_is_said_not_assumed():
@@ -141,7 +147,7 @@ def test_adding_a_cell_fills_a_missing_tier(conn, monkeypatch):
     rid, said = pu.add_cell(conn, "insulate", {"spacer_mm": "16", "length_max_m": "6"}, "48")
     assert rid is not None and "中空 16A" in said and "48" in said
     unit = _unit(conn)
-    assert unit.value is not None and "按" not in (unit.note or "")      # 有了 16A 就照 16A
+    assert unit.value is not None and "按 18A" not in (unit.note or "")   # 有了 16A 就照 16A
     cell = next(c for c in pu.book_cells(conn, pu.cost_book_id(conn)) if c["rule_id"] == rid)
     assert cell["source"] == pu.SOURCE_EDIT and cell["history"][-1]["note"] == "新加"
     rid2, said = pu.add_cell(conn, "insulate", {"spacer_mm": 16, "length_max_m": 6}, 49)
@@ -155,7 +161,7 @@ def test_adding_a_cell_fills_a_missing_tier(conn, monkeypatch):
 
 def test_supplied_sgp_is_another_cell_class_and_otherwise_unpriced(conn, monkeypatch):
     _editor(monkeypatch)
-    pu.add_cell(conn, "supplied_temper", {"glass": "超白", "thickness_mm": 6}, 60)
+    pu.add_cell(conn, "supplied_temper", {"glass": "超白", "thickness_mm": 8}, 60)     # 6mm 按 8mm 算
     item = QuoteItem(key="1", config="6超白钢化+1.52SGP+6超白钢化", width_mm=Decimal(1000), height_mm=Decimal(2000),
                      qty=1, remark="带料")
     led, _ = build_ledger([item], engine.load_tables(conn), engine.load_quote_params(conn=conn))

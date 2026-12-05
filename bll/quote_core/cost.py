@@ -2,8 +2,15 @@
 
 公式与口径照 2026-09-08 用户拍板的那份（原 `bll/pricing/cost_model.py` 文件头）：
 
-    单片价 = 原片(元/吨) × 吨/㎡ ÷ 取材率 ÷ 破损率 ÷ 利润系数(按厚度 × 长边档)
+    单片价 = 原片(元/吨) × 吨/㎡ ÷ 取材率 ÷ 破损率 ÷ 利润系数
     元/㎡  = Σ 各片单片价 + 镀膜(表价 ÷ 0.7) + 均质 / 弯钢(元/mm/㎡ × 厚度) + 防火 + 胶片 + 中空
+
+2026-12-04 起（CORE_VERSION 5，用户一次给的八条）：原片、PVB、SGP、间隔条（铝条 / 不锈钢条 / 暖边条）、结构胶的价取自
+**流动价格表**（`brands.py`：材料类别 × 厂家品牌，这一单 / 这一条选哪家）；利润系数不再按厚度 × 长边查表，是报价时
+那一个框（`coef:profit`，缺省本厂参数 `profit_default`）、每条可单改（`item:{k}:profit`）；薄于「薄玻璃按」（缺省 8mm）的
+这一片整片按 8mm 算，厚于「厚于多少交给人」（缺省 19mm）的整行交给人（`CostOut.manual`）；PVB 每张 0.38、SGP 每 0.76mm
+一份，按品牌价乘，不再分长宽档；间隔条与结构胶是加在中空加工费（`insulate`）上的每平方米价。
+老格子 `raw_glass` / `pvb` / `sgp` / `insulate_warm` / `sealant_import` 与利润系数表这一版起不读（还没升级的电脑照旧用）。
 
 这些节点的看法等级是 internal（只有内部核算看得到元/吨、取材率、利润系数）；挂在它们上面的
 「单价」节点是 sales，销售只看到「成本模型算的 92.18 元/㎡」（2026-10-21 堵成本价外泄）。
@@ -19,10 +26,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from .brands import KINDS, SPACER_KIND, brand_names, categories, category_for, category_name, has_table, resolve
 from .layers import apply_words, parse_layers
 from .prices import for_supplier
 from .model import Source
-from .num import D, text
+from .num import D, q, text
 from .tree import Builder
 
 COST_BOOK_NAME = "成本模型（自动算价）"
@@ -156,36 +164,29 @@ def _clamp(value: Decimal, lo: Decimal | None, hi: Decimal | None) -> Decimal:
     return value
 
 
-def profit_factor(params: dict, thickness_mm: float, length_mm: float) -> tuple[Decimal | None, int]:
-    """(利润系数, 它是成本模型系数利润系数表里第几档)。没命中回 (None, -1)。"""
-    for idx, row in enumerate(params.get("profit") or []):
-        try:
-            lo_t, hi_t = row.get("thickness_min"), row.get("thickness_max")
-            if lo_t is not None and thickness_mm < float(lo_t) - 1e-9:
-                continue
-            if hi_t is not None and thickness_mm > float(hi_t) + 1e-9:
-                continue
-            if not _in_band(length_mm, row.get("length_min_mm"), row.get("length_max_mm")):
-                continue
-            return D(row["factor"]), idx
-        except (TypeError, ValueError, KeyError):
-            continue
-    return None, -1
+#: 厚度阀门与「没写颜色按」的代码层缺省（2026-12-04 用户：「玻璃低于 8mm 厚度按 8mm 算，过了 19mm 就完全交给用户算，这个阀门需要可以调」；
+#: 「只要有一条边过了 2400mm 就需要拼接了，这个数字需要能变动」；没写白玻还是超白按超白）。本厂参数里写了以它为准，写 0 = 不设这道阀门。
+THIN_AS_DEFAULT = Decimal(8)
+THICK_MANUAL_DEFAULT = Decimal(19)
+SPLICE_OVER_DEFAULT = Decimal(2400)
+UNNAMED_GLASS_DEFAULT = "超白"
+#: SGP 按每 0.76mm 厚一份收（2026-12-04 用户拍板：「每 0.76mm 厚每平方米一个价，按厚度倍数乘」）
+SGP_SHARE_MM = Decimal("0.76")
 
 
-def _band_text(params: dict, idx: int) -> str:
-    row = (params.get("profit") or [])[idx]
-    t = f"{row.get('thickness_min', '')}～{row.get('thickness_max', '')}mm"
-    lo, hi = row.get("length_min_mm"), row.get("length_max_mm")
-    if lo is not None and hi is not None:
-        L = f"长边 {lo}～{hi} mm"
-    elif hi is not None:
-        L = f"长边 ≤ {hi} mm"
-    elif lo is not None:
-        L = f"长边 > {lo} mm"
-    else:
-        L = "长边不限"
-    return f"{t}、{L}"
+def threshold(params: dict | None, key: str, default: Decimal) -> Decimal | None:
+    """本厂参数里的一道阀门：没写用代码缺省，写 0 或负数 = 不设（回 None）。"""
+    v = (params or {}).get(key)
+    if v is None or v == "":
+        return default
+    d = D(v)
+    return None if d is None or d <= 0 else d
+
+
+def unnamed_glass(params: dict | None) -> str:
+    """配置里没写白玻还是超白时按哪一种找原片（本厂参数 `unnamed_glass`，缺省超白）。"""
+    v = str((params or {}).get("unnamed_glass") or "").strip()
+    return v if v in ("超白", "白玻") else UNNAMED_GLASS_DEFAULT
 
 
 @dataclass
@@ -198,6 +199,10 @@ class CostOut:
     #: 算出来了、但要说在明处的几句（2026-12-02）：价表里还没有这一类加价所以没算、三玻两腔按两道各算……
     #: 记在单价节点的 note 上，计算明细里看得见
     notes: list[str] = field(default_factory=list)
+    #: 这一行整行交给人（2026-12-04：有一片超过「厚于多少交给人」那道阀门）：附加费不算，单价与小计由人填
+    manual: bool = False
+    #: 按本厂缺省利润系数算出来的单价（2026-12-04）：定底价用——报价框把系数改大了，照样标「低于底价」
+    base_at_default: Decimal | None = None
 
 
 #: PVB 胶片一层多厚（2026-12-02 用户拍板「按 0.38mm 一层」：1.52PVB = 4 层、2.28 = 6 层；价表 `pvb` 那一格是元/㎡/层）
@@ -226,11 +231,17 @@ def _cell_src(cell: dict, label: str) -> Source:
     return Source("cost_cell", f"price_rules#{cell.get('rule_id')}", f"成本表「{label}」")
 
 
+def _mat_src(row: dict, label: str) -> Source:
+    return Source("cost_cell", f"price_rules#{row.get('rule_id')}", f"流动价格表「{label}」")
+
+
 def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None, params: dict | None, *,
-                     supplier: str = "") -> CostOut:
+                     supplier: str = "", brands: dict | None = None, item_brands: dict | None = None) -> CostOut:
     """在 builder 里搭「单价」那一支（key 是单价节点的 key）。算不出时不建单价节点，交回原因。
 
-    `supplier`：这一份报价选用哪家的原片价（2026-12-02，`prices.for_supplier`；空 = 没写厂家的那几格）。"""
+    2026-12-04 起原片、PVB、SGP、间隔条、结构胶的价取自流动价格表（`brands.py`）：`brands` = 这一单每一类选的品牌
+    {类别键: 品牌名}，`item_brands` = 这一条单换的；`supplier` 是老单的「原片厂家」，原片那几类没选时拿它当选的。
+    利润系数是报价框里那一个数（`coef:profit`，缺省本厂参数 `profit_default`）、每条可单改（`item:{k}:profit`）。"""
     out = CostOut()
     steps = out.steps
     if not params or not params.get("enabled", True):
@@ -246,6 +257,15 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
         out.why = "；".join(layers.problems)
         return out
     apply_words(layers, str(line.get("remark") or ""))   # 备注里写的「充氩气」「暖边」「抽真空」「带料」（2026-12-02）
+
+    # 厚于阀门的整行交给人（2026-12-04 用户拍板「整行都交给人」）：单价、附加费都不算
+    thick_limit = threshold(params, "thick_manual_above_mm", THICK_MANUAL_DEFAULT)
+    if thick_limit is not None:
+        for i, p in enumerate(layers.panes, 1):
+            if D(p.thickness_mm) > thick_limit:
+                out.why = f"第 {i} 片 {text(D(p.thickness_mm))}mm 超过 {text(thick_limit)}mm，这一行由人填"
+                out.manual = True
+                return out
 
     w, h = line.get("width_mm"), line.get("height_mm")
     try:
@@ -299,51 +319,94 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
     steps.append(("尺寸档", f"长边 {text(D(length_mm))} mm（{text(D(length_m))} 米）、短边 {text(D(width_mm))} mm"
                   f"（{text(D(width_m))} 米）", "", None))
 
+    item_key = key[: -len(":unit_price")] if key.endswith(":unit_price") else key
+    picked = dict(brands or {})
+    mine = dict(item_brands or {})
+    supplier = str(supplier or "").strip()
+
+    def pick(kind: str, *, glass: str = "", thickness=None, text_: str = "", origin: str = "", what: str = ""):
+        """这一种材料落进哪一类、用哪家：回 (类别行, Resolved, 原因)。"""
+        if not has_table(cells):
+            return None, None, "流动价格表还没建"
+        cat_row = category_for(cells, kind, glass=glass, thickness=thickness)
+        if cat_row is None:
+            return None, None, f"流动价格表里没有{what or KINDS[kind][0]}这一类"
+        cat = str(cat_row.get("cat") or "")
+        choice = str(picked.get(cat) or "").strip()
+        if not choice and kind == "raw_glass" and supplier and supplier in brand_names(cells, cat):
+            choice = supplier
+        r = resolve(cells, cat_row, item_choice=str(mine.get(cat) or ""), text_=text_, origin=origin,
+                    quote_choice=choice)
+        return cat_row, r, r.why
+
+    # ---- 利润系数（2026-12-04：一单一个框、每条可单改；不再按厚度 × 长边查表）----
+    prof_key = None
+    if not layers.supplied:
+        pd = b.param("coef:profit", "利润系数", params.get("profit_default"), "",
+                     source=Source("coefficient", "quote.profit", "利润系数（这一单）"), vis="internal",
+                     edit="sales", missing="没填利润系数")
+        ip = b.calc(f"{item_key}:profit", "利润系数（这一条）", [pd.key], op="sum", vis="internal", edit="sales",
+                    overridable=True, formula="同这一单")
+        if ip.value is None:
+            out.why = "没填利润系数"
+            return out
+        if ip.value <= 0:
+            out.why = "利润系数要大于 0"
+            return out
+        prof_key = ip.key
+
+    thin = threshold(params, "thin_as_mm", THIN_AS_DEFAULT)
+    unnamed = unnamed_glass(params)
     parts: list[str] = []
     k0 = key
     floats = has_charge(cells, "raw_float")
-    supplier = str(supplier or "").strip()
-    raw_cells = for_supplier(cells, "raw_glass", supplier)
-    float_cells = for_supplier(cells, "raw_float", supplier, fallback=True)
-    by = f"（{supplier}）" if supplier else ""
+    raw_cost = Decimal(0)          # Σ 原片 元/㎡ ÷ 取材率 ÷ 破损率（还没除利润系数），定底价用
     for i, p in enumerate(layers.panes, 1):
         t = D(p.thickness_mm)
-        tag = f"第 {i} 片 {text(t)}mm{p.glass}"
+        glass = p.glass if p.glass_said else unnamed
+        if not p.glass_said:
+            out.notes.append(f"没写白玻还是超白，按{glass}")
+        tag = f"第 {i} 片 {text(t)}mm{glass}"
         pk = f"{k0}:pane{i}"
         thick = b.input(f"{pk}:t", "厚度", t, "mm", status="配置", vis="internal", edit="",
                         source=Source("derived", "", "配置里读出的厚度"))
+        t_key, t_val = thick.key, t
+        if thin is not None and t < thin:
+            tn = b.param("coef:thin_as", "薄玻璃按", thin, "mm", source=coef, vis="internal", edit="admin")
+            tu = b.calc(f"{pk}:t_used", "计价厚度", [thick.key, tn.key], op="max", unit="mm", vis="internal")
+            t_key, t_val = tu.key, thin
+            out.notes.append(f"{text(t)}mm 按 {text(thin)}mm 算")
         if layers.supplied:
             # 带料 / 来料加工（2026-12-02，2025 价格表第 22 页）：玻璃是客户的，不算原片与利润系数；
             # 要钢化的片按「带料钢化」收（表里只有 15 / 19mm 白玻、超白），只夹胶不钢化的片不收这一项
             if "钢" in p.raw_text or "钢化" in config:
-                cell = find_cell(cells, "supplied_temper", glass=p.glass, thickness_mm=p.thickness_mm)
+                cell = find_cell(cells, "supplied_temper", glass=glass, thickness_mm=float(t_val))
                 if cell is None:
-                    out.why = f"价表里没有 {text(t)}mm {p.glass} 的带料钢化价（supplied_temper）"
+                    out.why = f"价表里没有 {text(t_val)}mm {glass} 的带料钢化价（supplied_temper）"
                     return out
-                cp = b.param(f"cell:{cell.get('rule_id')}", f"{text(t)}mm{p.glass}带料钢化", cell.get("amount"),
-                             "元/㎡", source=_cell_src(cell, f"带料钢化 {text(t)}mm{p.glass}"), vis="internal",
+                cp = b.param(f"cell:{cell.get('rule_id')}", f"{text(t_val)}mm{glass}带料钢化", cell.get("amount"),
+                             "元/㎡", source=_cell_src(cell, f"带料钢化 {text(t_val)}mm{glass}"), vis="internal",
                              edit="admin")
                 pane = b.calc(pk, f"{tag} 带料钢化", [cp.key], op="sum", unit="元/㎡", places=2, vis="internal")
                 parts.append(pane.key)
                 steps.append((f"{tag} 带料钢化", f"{text(cp.value)} 元/㎡", cp.source.ref, pane.display()))
         else:
-            raw = find_cell(raw_cells, "raw_glass", glass=p.glass, thickness_mm=p.thickness_mm)
-            if raw is None:
-                out.why = (f"价表里没有{supplier or ''} {text(t)}mm {p.glass} 的原片价（raw_glass）" if supplier
-                           else f"价表里没有 {text(t)}mm {p.glass} 的原片价（raw_glass）")
+            cat_row, r, why = pick("raw_glass", glass=glass, thickness=float(t_val), text_=p.raw_text,
+                                   what=f" {text(t_val)}mm {glass}原片")
+            if why:
+                out.why = why
                 return out
-            factor, band = profit_factor(params, p.thickness_mm, length_mm)
-            if factor is None:
-                out.why = f"{tag} 在长边 {text(D(length_mm))} mm 这一档没有利润系数（成本模型系数），价格另议"
-                return out
-            rawp = b.param(f"cell:{raw.get('rule_id')}", f"{text(t)}mm{p.glass}原片{by}", raw.get("amount"), "元/吨",
-                           source=_cell_src(raw, f"原片 {text(t)}mm{p.glass}{by}"), vis="internal", edit="admin")
+            row = r.row
+            label = f"{category_name(cat_row)} {r.shown}"
+            rawp = b.param(f"cell:{row.get('rule_id')}", f"{text(t_val)}mm{glass}原片（{r.shown}）", r.amount, "元/吨",
+                           source=_mat_src(row, label), vis="internal", edit="admin")
             raw_key, float_said = rawp.key, ""
             if floats:
                 # 原片按长度上浮（2026-12-02，孙从广《报价相关的知识》第 8 页：原片价是 4 米以内的基价，长了按档加百分比）
-                fc = find_cell(float_cells, "raw_float", glass=p.glass, thickness_mm=p.thickness_mm, length_m=length_m)
+                float_cells = for_supplier(cells, "raw_float", r.brand, fallback=True)
+                fc = find_cell(float_cells, "raw_float", glass=glass, thickness_mm=float(t_val), length_m=length_m)
                 if fc is None:
-                    out.why = (f"原片上浮表里没有 {text(t)}mm {p.glass} 长边 {text(D(length_m))} 米这一档"
+                    out.why = (f"原片上浮表里没有 {text(t_val)}mm {glass} 长边 {text(D(length_m))} 米这一档"
                                f"（raw_float），原片价定不了")
                     return out
                 fp = b.param(f"cell:{fc.get('rule_id')}", "原片长度上浮", fc.get("amount"), "%",
@@ -356,44 +419,42 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                     ap = b.param(f"cell:{fc.get('rule_id')}:add", "原片长度加价", add, "元/吨",
                                  source=_cell_src(fc, f"原片加价 长边 {text(D(length_m))} 米"), vis="internal",
                                  edit="admin")
-                    adj = b.calc(f"{pk}:rawf", f"{text(t)}mm{p.glass}原片（按长度上浮）", [rawp.key, fp.key, ap.key],
+                    adj = b.calc(f"{pk}:rawf", f"{text(t_val)}mm{glass}原片（按长度上浮）", [rawp.key, fp.key, ap.key],
                                  op="custom", fn=lambda v: v[0] * (1 + v[1] / 100) + v[2],
                                  formula="原片 × (1 + 上浮 ÷ 100) + 加价", unit="元/吨", places=2, vis="internal")
                     raw_key = adj.key
                     float_said = (f"（长边上浮 {text(fp.value)}% 再加 {text(ap.value)} 元/吨后 "
                                   f"{text(adj.value, 2)} 元/吨）")
                 elif fp.value:
-                    adj = b.calc(f"{pk}:rawf", f"{text(t)}mm{p.glass}原片（按长度上浮）", [rawp.key, fp.key],
+                    adj = b.calc(f"{pk}:rawf", f"{text(t_val)}mm{glass}原片（按长度上浮）", [rawp.key, fp.key],
                                  op="custom", fn=lambda v: v[0] * (1 + v[1] / 100), formula="原片 × (1 + 上浮 ÷ 100)",
                                  unit="元/吨", places=2, vis="internal")
                     raw_key = adj.key
                     float_said = f"（长边上浮 {text(fp.value)}% 后 {text(adj.value, 2)} 元/吨）"
-            tpm = b.calc(f"{pk}:tpm", "吨/㎡", [density.key, thick.key], op="custom",
+            tpm = b.calc(f"{pk}:tpm", "吨/㎡", [density.key, t_key], op="custom",
                          fn=lambda v: v[0] * v[1] / 1000, formula="密度 × 厚度 ÷ 1000", unit="吨/㎡", vis="internal")
             rawm2 = b.calc(f"{pk}:raw", "原片 元/㎡", [raw_key, tpm.key], op="mul", unit="元/㎡", places=4,
                            vis="internal")
-            prof = b.param(f"coef:profit:{band}", "利润系数", factor, "",
-                           source=Source("coefficient", f"{coef.ref}.profit[{band}]",
-                                         f"利润系数（{_band_text(params, band)}）"),
-                           vis="internal", edit="admin")
-            pane = b.calc(pk, f"{tag} 单片价", [rawm2.key, y_key, breakage.key, prof.key], op="div",
+            pane = b.calc(pk, f"{tag} 单片价", [rawm2.key, y_key, breakage.key, prof_key], op="div",
                           unit="元/㎡", places=2, vis="internal")
             parts.append(pane.key)
+            if rawm2.value is not None and b.nodes[y_key].value and breakage.value:
+                raw_cost += rawm2.value / b.nodes[y_key].value / breakage.value
             steps.append((f"{tag} 单片价",
                            f"{text(rawp.value)} 元/吨{float_said} × {text(tpm.value)} 吨/㎡ = {text(rawm2.value, 4)} 元/㎡，"
                            f"÷ 取材率 {text(b.nodes[y_key].value)} ÷ 破损率 {text(breakage.value)} ÷ 利润系数 "
-                           f"{text(prof.value)} = {text(pane.value, 2)} 元/㎡",
+                           f"{text(b.nodes[prof_key].value)} = {text(pane.value, 2)} 元/㎡",
                            rawp.source.ref, pane.display()))
 
         if p.coat in ("单银", "双银") and not layers.supplied:
-            cell = find_cell(cells, "coating", coat=p.coat, thickness_mm=p.thickness_mm, length_mm=length_mm)
+            cell = find_cell(cells, "coating", coat=p.coat, thickness_mm=float(t_val), length_mm=length_mm)
             where = ""
             if cell is None:
                 # 青岛那条线（7500×2440）没有这一档时找另一家（2025 价格表第 16 页河南安彩：6–15mm、到 12 米，2026-12-02）
-                cell = find_cell(cells, "coating_far", coat=p.coat, thickness_mm=p.thickness_mm, length_mm=length_mm)
+                cell = find_cell(cells, "coating_far", coat=p.coat, thickness_mm=float(t_val), length_mm=length_mm)
                 where = str((cell or {}).get("supplier") or "")
             if cell is None:
-                out.why = (f"价表里没有 {text(t)}mm {p.coat} 在长边 {text(D(length_mm))} mm 这一档的镀膜费（coating）")
+                out.why = (f"价表里没有 {text(t_val)}mm {p.coat} 在长边 {text(D(length_mm))} mm 这一档的镀膜费（coating）")
                 return out
             cp = b.param(f"cell:{cell.get('rule_id')}", f"{p.coat}镀膜表价" + (f"（{where}）" if where else ""),
                          cell.get("amount"), "元/㎡",
@@ -420,16 +481,16 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                 return out
             cp = b.param(f"cell:{cell.get('rule_id')}", "均质费", cell.get("amount"), "元/mm/㎡",
                          source=_cell_src(cell, "均质"), vis="internal", edit="admin")
-            hom = b.calc(f"{pk}:homo", f"{tag} 均质", [cp.key, thick.key], op="mul", unit="元/㎡", places=2,
+            hom = b.calc(f"{pk}:homo", f"{tag} 均质", [cp.key, t_key], op="mul", unit="元/㎡", places=2,
                          vis="internal")
             parts.append(hom.key)
-            steps.append((f"{tag} 均质", f"{text(cp.value)} 元/mm/㎡ × {text(t)} mm = {text(hom.value, 2)} 元/㎡",
+            steps.append((f"{tag} 均质", f"{text(cp.value)} 元/mm/㎡ × {text(t_val)} mm = {text(hom.value, 2)} 元/㎡",
                           cp.source.ref, hom.display()))
 
         if p.fire:
-            cell = find_cell(cells, "fire", thickness_mm=p.thickness_mm, length_m=length_m)
+            cell = find_cell(cells, "fire", thickness_mm=float(t_val), length_m=length_m)
             if cell is None:
-                out.why = f"价表里没有 {text(t)}mm 在长边 {text(D(length_m))} 米这一档的防火费（fire）"
+                out.why = f"价表里没有 {text(t_val)}mm 在长边 {text(D(length_m))} 米这一档的防火费（fire）"
                 return out
             cp = b.param(f"cell:{cell.get('rule_id')}", "防火费", cell.get("amount"), "元/㎡",
                          source=_cell_src(cell, "防火"), vis="internal", edit="admin")
@@ -438,61 +499,85 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
             steps.append((f"{tag} 防火", f"{text(cp.value)} 元/㎡", cp.source.ref, fire.display()))
 
         if p.bend:
-            glass_kind = "镀膜" if p.coat in ("单银", "双银") else p.glass
+            glass_kind = "镀膜" if p.coat in ("单银", "双银") else glass
             cell = find_cell(cells, "bend", direction=p.bend, glass=glass_kind, length_m=length_m)
             if cell is None:
                 out.why = (f"价表里没有 {p.bend} {glass_kind} 在长边 {text(D(length_m))} 米这一档的弯钢费（bend）")
                 return out
             cp = b.param(f"cell:{cell.get('rule_id')}", f"{p.bend}费", cell.get("amount"), "元/mm/㎡",
                          source=_cell_src(cell, f"弯钢 {p.bend} {glass_kind}"), vis="internal", edit="admin")
-            bend = b.calc(f"{pk}:bend", f"{tag} {p.bend}", [cp.key, thick.key], op="mul", unit="元/㎡", places=2,
+            bend = b.calc(f"{pk}:bend", f"{tag} {p.bend}", [cp.key, t_key], op="mul", unit="元/㎡", places=2,
                           vis="internal")
             parts.append(bend.key)
-            steps.append((f"{tag} {p.bend}", f"{text(cp.value)} 元/mm/㎡ × {text(t)} mm = {text(bend.value, 2)} 元/㎡",
+            steps.append((f"{tag} {p.bend}", f"{text(cp.value)} 元/mm/㎡ × {text(t_val)} mm = {text(bend.value, 2)} 元/㎡",
                           cp.source.ref, bend.display()))
 
     for i, f in enumerate(layers.films, 1):
         ft = D(f.thickness_mm)
         if f.kind == "PVB":
-            # 按 0.38mm 一层收（2026-12-02 用户拍板；原先不论多厚都收一层，1.52 与 2.28 一个价）
+            # 按 0.38mm 一张收（2026-12-02 用户拍板；2026-12-04 起价取流动价格表那一家，不再按长边档）
             n = pvb_layers(f.thickness_mm)
             if n is None:
                 out.why = f"PVB 胶片 {text(ft)}mm 不是 0.38mm 的整数倍，定不了按几层收"
                 return out
-            charge, what = ("supplied_laminate", "带料夹胶") if layers.supplied else ("pvb", "PVB 胶片")
-            cell = find_cell(cells, charge, length_m=length_m)
-            if cell is None:
-                out.why = f"价表里没有长边 {text(D(length_m))} 米这一档的{what}价（{charge}）"
-                return out
             label = f"胶片 {i}：{text(ft)}PVB"
-            cp = b.param(f"cell:{cell.get('rule_id')}", what, cell.get("amount"), "元/㎡/层",
-                         source=_cell_src(cell, what), vis="internal", edit="admin")
-            nl = b.param(f"{k0}:film{i}:layers", "层数", n, "层",
-                         source=Source("derived", "", f"{text(ft)}mm ÷ 0.38mm 一层"), vis="internal")
+            if layers.supplied:
+                cell = find_cell(cells, "supplied_laminate", length_m=length_m)
+                if cell is None:
+                    out.why = f"价表里没有长边 {text(D(length_m))} 米这一档的带料夹胶价（supplied_laminate）"
+                    return out
+                cp = b.param(f"cell:{cell.get('rule_id')}", "带料夹胶", cell.get("amount"), "元/㎡/层",
+                             source=_cell_src(cell, "带料夹胶"), vis="internal", edit="admin")
+            else:
+                cat_row, r, why = pick("pvb", text_=f.raw_text, origin=f.origin_said)
+                if why:
+                    out.why = why
+                    return out
+                label += f"（{r.shown}）"
+                cp = b.param(f"cell:{r.row.get('rule_id')}", f"PVB 胶片（{r.shown}）", r.amount, "元/㎡/张",
+                             source=_mat_src(r.row, f"{category_name(cat_row)} {r.shown}"), vis="internal",
+                             edit="admin")
+            nl = b.param(f"{k0}:film{i}:layers", "张数", n, "张",
+                         source=Source("derived", "", f"{text(ft)}mm ÷ 0.38mm 一张"), vis="internal")
             film = b.calc(f"{k0}:film{i}", label, [cp.key, nl.key], op="mul", unit="元/㎡", places=2, vis="internal")
             parts.append(film.key)
-            steps.append((label, f"{text(cp.value)} 元/㎡/层 × {n} 层", cp.source.ref, film.display()))
+            steps.append((label, f"{text(cp.value)} 元/㎡/张 × {n} 张", cp.source.ref, film.display()))
             continue
-        # 带料（客户出玻璃）的 SGP 认价表里「带料 SGP」那一类（supplied_sgp，2026-12-03）；这家厂的价表里没有就另议、算不出
-        charge, what = ("supplied_sgp", "带料 SGP") if layers.supplied else ("sgp", "SGP")
-        if layers.supplied and not has_charge(cells, charge):
-            out.why = f"价表里没有带料 SGP 的价（{charge}），价格另议"
+        if layers.supplied:
+            # 带料（客户出玻璃）的 SGP 认价表里「带料 SGP」那一类（supplied_sgp，2026-12-03）；这家厂的价表里没有就另议、算不出
+            if not has_charge(cells, "supplied_sgp"):
+                out.why = "价表里没有带料 SGP 的价（supplied_sgp），价格另议"
+                return out
+            cell, used = find_tier_cell(cells, "supplied_sgp", "film_mm", f.thickness_mm, tier_policy(params),
+                                        origin=f.origin, length_m=length_m, width_m=width_m)
+            if cell is None:
+                out.why = (f"价表里没有 {f.origin} {text(ft)}mm 带料 SGP 在长边 {text(D(length_m))} 米、短边 "
+                           f"{text(D(width_m))} 米这一档的价（supplied_sgp）")
+                return out
+            label = f"胶片 {i}：{text(ft)}带料 SGP（{f.origin}）"
+            if used is not None and abs(used - float(ft)) > 1e-9:
+                out.notes.append(_tier_said(ft, used, "mm 胶片"))
+                label += f"（按 {text(D(used))}mm）"
+            cp = b.param(f"cell:{cell.get('rule_id')}", f"带料 SGP 胶片（{f.origin}）", cell.get("amount"), "元/㎡",
+                         source=_cell_src(cell, f"带料 SGP {f.origin}"), vis="internal", edit="admin")
+            film = b.calc(f"{k0}:film{i}", label, [cp.key], op="sum", unit="元/㎡", places=2, vis="internal")
+            parts.append(film.key)
+            steps.append((label, f"{text(cp.value)} 元/㎡", cp.source.ref, film.display()))
+            continue
+        # SGP 按每 0.76mm 厚一份收（2026-12-04 用户拍板），1.14 = 1.5 份；不再分长宽档
+        cat_row, r, why = pick("sgp", text_=f.raw_text, origin=f.origin_said)
+        if why:
+            out.why = why
             return out
-        cell, used = find_tier_cell(cells, charge, "film_mm", f.thickness_mm, tier_policy(params),
-                                    origin=f.origin, length_m=length_m, width_m=width_m)
-        if cell is None:
-            out.why = (f"价表里没有 {f.origin} {text(ft)}mm {what} 在长边 {text(D(length_m))} 米、短边 "
-                       f"{text(D(width_m))} 米这一档的价（{charge}）")
-            return out
-        label = f"胶片 {i}：{text(ft)}{what}（{f.origin}）"
-        if used is not None and abs(used - float(ft)) > 1e-9:
-            out.notes.append(_tier_said(ft, used, "mm 胶片"))
-            label += f"（按 {text(D(used))}mm）"
-        cp = b.param(f"cell:{cell.get('rule_id')}", f"{what} 胶片（{f.origin}）", cell.get("amount"), "元/㎡",
-                     source=_cell_src(cell, f"{what} {f.origin}"), vis="internal", edit="admin")
-        film = b.calc(f"{k0}:film{i}", label, [cp.key], op="sum", unit="元/㎡", places=2, vis="internal")
+        label = f"胶片 {i}：{text(ft)}SGP（{r.shown}）"
+        cp = b.param(f"cell:{r.row.get('rule_id')}", f"SGP 胶片（{r.shown}）", r.amount, "元/㎡/0.76mm",
+                     source=_mat_src(r.row, f"{category_name(cat_row)} {r.shown}"), vis="internal", edit="admin")
+        share = b.param(f"{k0}:film{i}:share", "按 0.76mm 折几份", ft / SGP_SHARE_MM, "份", places=4,
+                        source=Source("derived", "", f"{text(ft)}mm ÷ 0.76mm"), vis="internal")
+        film = b.calc(f"{k0}:film{i}", label, [cp.key, share.key], op="mul", unit="元/㎡", places=2, vis="internal")
         parts.append(film.key)
-        steps.append((label, f"{text(cp.value)} 元/㎡", cp.source.ref, film.display()))
+        steps.append((label, f"{text(cp.value)} 元/㎡/0.76mm × {text(share.value, 4)} 份", cp.source.ref,
+                      film.display()))
 
     if layers.vacuum and layers.films:
         # 抽真空（2025 价格表第 8 页：需抽真空另加 50 元/㎡）
@@ -520,17 +605,29 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                      vis="internal")
         parts.append(ins.key)
         steps.append((ins_label, f"{text(cp.value)} 元/㎡", cp.source.ref, ins.display()))
-        # 中空附加（2026-12-02，2025 价格表第 14 页）：充氩气、暖边（国产 / 进口，各种宽度都照 12A 那个价，用户拍板）、
-        # 弯钢中空在平钢基础上上浮（按长边档，9 米以上另议）、进口结构胶
+        # 间隔条与结构胶按流动价格表那一家每平方米另加（2026-12-04 用户拍板：加在按间隔条宽度查的中空加工费上面）
+        for kind, suffix, text_, origin in ((SPACER_KIND.get(s.kind, "spacer_alu"), "spacer", s.raw_text, s.origin),
+                                            ("sealant", "sealant", "", layers.sealant_origin)):
+            word = KINDS[kind][0]
+            if not categories(cells, kind):
+                out.notes.append(f"流动价格表里还没有「{word}」这一类，没算")
+                continue
+            cat_row, r, why = pick(kind, text_=text_, origin=origin)
+            if why:
+                out.why = why
+                return out
+            mp = b.param(f"cell:{r.row.get('rule_id')}", f"{word}（{r.shown}）", r.amount, "元/㎡",
+                         source=_mat_src(r.row, f"{category_name(cat_row)} {r.shown}"), vis="internal", edit="admin")
+            node = b.calc(f"{k0}:ins{i}:{suffix}", f"中空 {i} {word}（{r.shown}）", [mp.key], op="sum", unit="元/㎡",
+                          places=2, vis="internal")
+            parts.append(node.key)
+            steps.append((node.name, f"{text(mp.value)} 元/㎡", mp.source.ref, node.display()))
+        # 中空附加（2026-12-02，2025 价格表第 14 页）：充氩气、弯钢中空在平钢基础上上浮（按长边档，9 米以上另议）
         adds = []
         if s.gas:
             adds.append(("insulate_gas", "gas", f"中空 {i} 充氩气", "充氩气", {"gas": s.gas}))
-        if s.warm:
-            adds.append(("insulate_warm", "warm", f"中空 {i} {s.warm}暖边", f"{s.warm}暖边", {"origin": s.warm}))
         if any(pp.bend for pp in layers.panes):
             adds.append(("insulate_bent", "bent", f"中空 {i} 弯钢中空上浮", "弯钢中空上浮", {"length_m": length_m}))
-        if layers.sealant_import:
-            adds.append(("sealant_import", "sealant", f"中空 {i} 进口结构胶", "进口结构胶", {}))
         for charge, suffix, label, word, keys in adds:
             got = _surcharge(b, out, cells, charge, f"{k0}:ins{i}:{suffix}", label, word, keys)
             if got is False:
@@ -544,6 +641,13 @@ def build_unit_price(b: Builder, key: str, line: dict, cells: list[dict] | None,
                   formula="成本模型各层相加", overridable=True, edit="sales",
                   source=Source("cost_model", COST_BOOK_NAME, "成本模型"), note="；".join(dict.fromkeys(out.notes)))
     steps.append(("成本模型合价", f"以上各项相加 = {text(unit.default, 2)} 元/㎡", "", unit.default))
+    # 底价按本厂缺省利润系数算（报价框改大了系数，单价跟着低，照样要标「低于底价」）
+    p0 = D(params.get("profit_default"))
+    if unit.default is not None and prof_key is not None and p0 is not None and p0 > 0:
+        used = b.nodes[prof_key].value
+        out.base_at_default = q(unit.default - raw_cost / used + raw_cost / p0, 2)
+    else:
+        out.base_at_default = unit.default
     out.key = key
     return out
 

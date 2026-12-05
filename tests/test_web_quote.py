@@ -116,7 +116,7 @@ def test_spec_text_gives_a_price_like_the_desktop():
     client, h = _client(app)
     with client:
         meta = client.get("/api/quote/meta").json()
-        assert [s["label"] for s in meta["sections"]] == ["报价", "报价文件"]
+        assert [s["label"] for s in meta["sections"]] == ["报价", "报价文件", "价目表"]
         assert meta["file_columns"] == list(qt.FILE_COLUMNS) and meta["debounce_ms"] == 800
         got = _read(app, client, h)
         s = got["state"]
@@ -292,64 +292,92 @@ def _seed_cost():
     return int(book)
 
 
-def test_cost_book_edit_and_notice_import_on_the_web():
+def test_fees_brand_table_and_notice_import_on_the_web():
+    """2026-12-04：价目表在报价页「价目表」那一段——加工费单独一页（原片 / PVB 不在里面）、流动价格表、调价单改投到流动价格表。"""
     from bll.pricing import books
 
     _seed()
-    book = _seed_cost()
+    _seed_cost()
+    from bll.pricing import engine as _engine  # noqa: F401
+    from bll.store import db
+    from tests import quote_mat
+
+    conn = db.connect()
+    engine_cells = [{"charge": "insulate", "spacer_mm": 12, "length_max_m": 6, "amount": 40}]
+    conn.close()
     app = _app()
     admin, ha = _client(app, "czadm")
     pro, hp = _client(app, "czpro")
     with admin, pro:
-        got = admin.get(f"/api/prices/books?book_id={book}").json()
-        assert got["cost"] is True and len(got["rules"]) == 2
+        fees = admin.get("/api/prices/fees").json()
+        assert fees["cost"] is True and fees["rules"] == [], "原片在流动价格表里：加工费那一页不摆"
+        assert all("成本模型" not in b["label"] for b in admin.get("/api/prices/books").json()["books"])
         meta = admin.get("/api/prices/meta").json()
-        assert meta["cost_columns"] == list(books.COST_COLUMNS) and meta["cost_amount_col"] == 2
-        rid = next(r["id"] for r in got["rules"] if r["name"] == "12mm超白原片")
-        done = admin.post("/api/prices/cost-edit", json={"rule_id": rid, "text": "1750", "book_id": book},
-                          headers=ha).json()
-        assert done["result"] == "已把「12mm超白原片」从 1700 改成 1750。" and not done["bad"]
-        row = next(r for r in done["rules"] if r["id"] == rid)
-        assert row["cells"][2] == "1750" and "1700 改成 1750" in row["history"][0]
+        assert meta["brand_columns"][:4] == ["序号", "材料类别", "厂家品牌", "价格"]
+        done = admin.post("/api/prices/brand-op", json={"op": "add_category", "args": {
+            "kind": "raw_glass", "name": "8mm-12mm", "glass": "白玻", "thickness_min": 8, "thickness_max": 12}},
+            headers=ha).json()
+        assert done["result"] == "已加一类「8mm-12mm」。" and not done["bad"]
+        cat = done["blocks"][0]["cat"]
+        done = admin.post("/api/prices/brand-op", json={"op": "add_brand", "args": {
+            "cat": cat, "brand": "其他", "amount": "1300", "members": "金晶、奥华"}}, headers=ha).json()
+        other = next(r for r in done["rows"] if r["brand"] == "其他")
+        assert other["members"] == ["金晶", "奥华"] and other["cells"][3] == "1300"
+        assert [r["brand"] for r in done["rows"] if r["kind"] == "member"] == ["金晶", "奥华"]
+        done = admin.post("/api/prices/brand-op", json={"op": "edit_price", "args": {
+            "rule_id": other["rule_id"], "amount": "贵"}}, headers=ha).json()
+        assert done["bad"] and done["result"] == "价格要是数。"
+        assert admin.post("/api/prices/brand-op", json={"op": "drop_table", "args": {}}, headers=ha).status_code == 400
         read = admin.post("/api/prices/notice/read",
-                          json={"text": "8mm白玻 1250元/吨\n12mm超白 上调50元", "supplier": "",
-                                "valid_from": "", "book_id": book}, headers=ha).json()
-        assert [r["cells"][:3] for r in read["rows"]] == [["8mm白玻原片", "1300", "1250"],
-                                                          ["12mm超白原片", "1750", "1800"]]
+                          json={"text": "金晶调价\n10mm白玻 1250元/吨", "supplier": "", "valid_from": ""},
+                          headers=ha).json()
+        assert read["rows"][0]["cells"][:3] == ["8mm-12mm 金晶", "新加", "1250"]
         applied = admin.post("/api/prices/notice/apply",
-                             json={"text": "8mm白玻 1250元/吨\n12mm超白 上调50元", "picks": [0], "book_id": book},
-                             headers=ha).json()
-        assert applied["result"] == "已改 1 格价表。"
-        cells = {r["name"]: r["cells"][2] for r in applied["rules"]}
-        assert cells["8mm白玻原片"] == "1250" and cells["12mm超白原片"] == "1750"
-        # 不是管理员：成本模型那本看不到、改不了
-        assert pro.post("/api/prices/cost-edit", json={"rule_id": rid, "text": "1", "book_id": book},
-                        headers=hp).json()["bad"] is True
+                             json={"text": "金晶调价\n10mm白玻 1250元/吨", "picks": [0]}, headers=ha).json()
+        assert applied["result"] == "已改流动价格表 1 行。"
+        assert any(r["kind"] == "brand" and r["brand"] == "金晶" and r["cells"][3] == "1250" for r in applied["rows"])
+        # 不是管理员（没有「维护价格」）：流动价格、加工费、调价单都 403
+        assert pro.get("/api/prices/brands").status_code == 403
+        assert pro.get("/api/prices/fees").status_code == 403
         assert pro.post("/api/prices/notice/read", json={"text": "8mm白玻 1250元/吨"}, headers=hp).status_code == 403
+    assert engine_cells and books.NO_PRICE_EDIT and quote_mat
 
 
-def test_quote_supplier_choice_on_the_web(monkeypatch):
-    import datetime as _dt
-
-    from bll.pricing import engine, price_updates as pu
+def test_quote_brands_and_profit_on_the_web(monkeypatch):
+    from bll.pricing import brand_table as bt
     from bll.store import db
+    from tests import quote_mat
 
     params = {"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
               "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
-              "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
-                                                  "factor": 0.7}]}
+              "max_length_mm": 13000, "profit_default": 0.7}
     monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": params})
-    _seed_cost()
+    monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: True)
     conn = db.connect()
-    cells = pu.book_cells(conn, pu.cost_book_id(conn))
-    pu.apply(conn, pu.plan(cells, [pu.Change(glass="超白", thickness_mm=12, supplier="信义", amount=1650)],
-                           today=_dt.date(2026, 12, 2)))
+    quote_mat.insert_into_db(conn, [{"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700,
+                                     "supplier": "金晶"}])
+    cat = next(r["cat"] for r in bt.rows(conn) if r.get("charge") == "mat_cat")
+    bt.add_brand(conn, cat, "信义", 1650)
     conn.close()
     app = _app()
     client, h = _client(app)
     with client:
         st = _read(app, client, h, text="12超白钢化 1000×2000 1片")
         state = st["state"] if "state" in st else st
-        assert state["suppliers"] == ["信义"] and state["raw_supplier"] == "" and state["total_text"] == "176.74 元"
-        got = client.post("/api/quote/supplier", json={"text": "信义"}, headers=h).json()
-        assert got["state"]["raw_supplier"] == "信义" and got["state"]["total_text"] == "171.54 元"
+        assert state["total_text"] == "176.74 元" and state["profit"] == "0.7"
+        assert state["brands"][0]["cat"] == cat and state["brands"][0]["brands"] == ["金晶", "信义"]
+        assert state["brands_line"] == "12超白：金晶（缺省）"
+        got = client.post("/api/quote/brands", json={"picks": {cat: "信义"}}, headers=h).json()
+        assert got["state"]["total_text"] == "171.54 元" and got["state"]["brands_line"] == "12超白：信义"
+        bad = client.post("/api/quote/profit", json={"text": "1.5"}, headers=h).json()
+        assert bad["bad"] and bad["result"] == "利润系数要是大于 0、不大于 1 的数。"
+        got = client.post("/api/quote/profit", json={"text": "0.5"}, headers=h).json()
+        assert got["state"]["profit"] == "0.5" and got["state"]["total_text"] != "171.54 元"
+        key = got["state"]["items"][0]["key"]
+        one = client.get(f"/api/quote/item-brands?key={key}").json()
+        assert one["rows"][0]["quote_chosen"] == "信义" and one["profit"] == ""
+        got = client.post("/api/quote/brands", json={"picks": {cat: "金晶"}, "item_key": key, "profit": "0.6"},
+                          headers=h).json()
+        assert not got["bad"]
+        one = client.get(f"/api/quote/item-brands?key={key}").json()
+        assert one["rows"][0]["chosen"] == "金晶" and one["profit"] == "0.6"

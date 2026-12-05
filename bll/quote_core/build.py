@@ -119,6 +119,7 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
     matched, why, others = match_price_item(tables.items, line)
     pct = params.max_discount_percent
     cost_steps: list = []
+    manual = False          # 2026-12-04：有一片厚于「厚于多少交给人」→ 整行交给人（附加费不算，单价与小计由人填）
     if matched is not None:
         layer = "customer" if (tables.book or {}).get("customer_id") else "company"
         unit_price = matched.get("unit_price")
@@ -140,25 +141,33 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
         cost = None
         if tables.cost_cells is not None and tables.cost_params:
             cost = build_unit_price(b, unit_key, line, tables.cost_cells, tables.cost_params,
-                                    supplier=params.raw_supplier)
+                                    supplier=params.raw_supplier, brands=params.brands,
+                                    item_brands=(params.item_brands or {}).get(item.key))
         if cost is not None and cost.key:
             unit = b.nodes[unit_key]
             unit.vis = "customer"
             unit.places = 2
-            if unit.default is not None:
-                unit.floor = unit.default * (1 - pct / 100) if pct is not None else unit.default
+            # 底价按本厂缺省利润系数算出的单价定（2026-12-04：报价框把系数改大了，照样标「低于底价」）
+            base = cost.base_at_default if cost.base_at_default is not None else unit.default
+            if base is not None:
+                unit.floor = base * (1 - pct / 100) if pct is not None else base
+            if unit.default is not None and unit.floor is not None and unit.default < unit.floor                     and "below_floor" not in unit.flags:
+                unit.flags.append("below_floor")
             cost_steps = cost.steps
         else:
             reason = why
             if cost is not None and cost.why:
                 reason = f"{why}；成本模型也算不出：{cost.why}"
+            if cost is not None and cost.manual:
+                manual = True
+                reason = cost.why
             if tables.book is None and not (tables.cost_cells and tables.cost_params):
                 reason = "还没有可用的价目表，也没导入成本模型价表"
             unit = b.param(unit_key, "单价", None, "元/㎡", vis="customer", edit="sales", places=2,
                            source=Source("", "", ""), missing=reason)
             if others:
                 unit.flags.append("ambiguous")
-    if unit.value is not None and unit.floor is not None and unit.value < unit.floor:
+    if unit.value is not None and unit.floor is not None and unit.value < unit.floor and "below_floor" not in unit.flags:
         unit.flags.append("below_floor")
 
     # ---- 计费面积 ----
@@ -203,27 +212,32 @@ def _build_item(b: Builder, item: QuoteItem, index: int, tables: Tables, params:
 
     # ---- 附加费（逐行加价规则）----
     extra_keys: list[str] = []
-    for rule in tables.rules:
-        if str(rule.get("kind")) == "fixed" and not has_condition(rule):
-            continue
-        if not rule_applies(rule, line):
-            continue
-        extra_keys.append(_rule_node(b, k, rule, item, line, qty.key, area.key, base.key, src).key)
-    # ---- 逐片加工费（2026-12-02，`fees.py`：打孔、开夹、倒圆角、异形边、飞边涂黑、粘副框、覆膜）----
-    w_eff, h_eff = line.get("width_mm"), line.get("height_mm")
-    length_m = max(w_eff, h_eff) / 1000.0 if w_eff and h_eff else None
-    fo = build_fees(b, k, item, tables.cost_cells, qty_key=qty.key, area_key=area.key, length_m=length_m, src=src)
-    extra_keys.extend(fo.keys)
-    if warnings is not None:
-        warnings.extend(fo.notes)
+    if not manual:
+        for rule in tables.rules:
+            if str(rule.get("kind")) == "fixed" and not has_condition(rule):
+                continue
+            if not rule_applies(rule, line):
+                continue
+            extra_keys.append(_rule_node(b, k, rule, item, line, qty.key, area.key, base.key, src).key)
+        # ---- 逐片加工费（2026-12-02，`fees.py`：打孔、开夹、倒圆角、异形边、飞边涂黑、粘副框、覆膜；2026-12-04 胶片拼接）----
+        w_eff, h_eff = line.get("width_mm"), line.get("height_mm")
+        length_m = max(w_eff, h_eff) / 1000.0 if w_eff and h_eff else None
+        fo = build_fees(b, k, item, tables.cost_cells, qty_key=qty.key, area_key=area.key, length_m=length_m, src=src,
+                        cost_params=tables.cost_params)
+        extra_keys.extend(fo.keys)
+        if warnings is not None:
+            warnings.extend(fo.notes)
     parts = [base.key]
     if extra_keys:
         extras = b.calc(f"{k}:extras", "附加费", extra_keys, op="sum", unit="元", places=params.amount_decimals)
         parts.append(extras.key)
+    # 整行交给人的那一行（2026-12-04）：小计也能由人直接填
     sub = b.calc(k, f"{label} 小计", parts, op="sum", unit="元", places=params.amount_decimals,
                  quantize=not exact, missing_from=need_first + [unit.key] + extra_keys,
-                 source=src)
+                 source=src, overridable=manual, edit="sales" if manual else "")
     sub.note = item.config
+    if manual:
+        sub.flags.append("manual")
     if cost_steps:
         cost_steps_out[unit_key] = cost_steps
     return k

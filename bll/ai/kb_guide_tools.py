@@ -44,7 +44,7 @@ def _brief(cover) -> dict:
            "放哪儿": guide.DEST_ZH.get(c.dest, c.dest)}
     if not c.is_page and c.where:
         # 不存知识页的那几类，去处照这一句说——简列里不带它，模型就凭名字猜去处
-        #（真跑时把价目表说成了「报价页」，应是设置里的「价目表」）
+        #（2026-11-22 真跑时它凭名字猜去处；2026-12-04 起价目表在报价页「价目表」那一段）
         row["怎么放"] = c.where
     return row
 

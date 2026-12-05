@@ -1475,7 +1475,8 @@ def main() -> int:
     cases.append(("首页 管理「你还可以」", _quick_actions))
 
     def _price_notice():
-        # 设置「价目表」成本模型那本的「导入调价单…」（2026-12-02，QDialog）：读法给一个不连库的，关掉 = 什么都不改
+        # 报价页「价目表」→「流动价格」的「导入调价单…」（2026-12-02，QDialog；2026-12-04 从设置页挪来）：读法给一个不连库的，
+        # 关掉 = 什么都不改
         from ui.widgets.price_notice_dialog import PriceNoticeDialog
 
         def _planner(_path, _text, _supplier, _valid_from):
@@ -1483,27 +1484,33 @@ def main() -> int:
 
         return PriceNoticeDialog(_planner, ["信义", "河北南玻"], window).exec()
 
-    cases.append(("设置页 导入调价单", _price_notice))
+    cases.append(("报价页 导入调价单", _price_notice))
 
-    def _cost_params():
-        # 设置「价目表」的「成本模型系数…」（2026-12-03，QDialog）：摆一份示例系数，存的那一手不连库；关掉 = 什么都不存
-        from ui.widgets.cost_params_dialog import CostParamsDialog
+    def _brand_row():
+        # 报价页「价目表」→「流动价格」的「加一类…」（2026-12-04，QDialog；本厂参数原先那扇窗成了页签里的表单）：
+        # 存的那一手不连库；关掉 = 什么都不加
+        from ui.widgets.brand_row_dialog import FieldsDialog, category_fields
 
-        values = {"rounding": {"policy": "exact", "area_decimals": 2, "amount_decimals": 2},
-                  "cost_model": {"enabled": True, "density_t_per_m3": 2.5, "tier_round": "up",
-                                 "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
-                                             "factor": 0.7}]},
-                  "quote": {}}
-        return CostParamsDialog(values, ["2026-12-03 10:00 示例：改了取材率"], lambda _p: (False, ""), window).exec()
+        return FieldsDialog("加一类", category_fields(), lambda _v: (False, ""), parent=window).exec()
+
+    def _quote_brands():
+        # 报价页条目右键「这一条的品牌与系数…」（2026-12-04，QDialog）：示例一类原片、成员写「奥华（其他）」；关掉 = 什么都不改
+        from ui.widgets.quote_brand_dialog import QuoteBrandDialog
+
+        rows = [{"cat": "g1", "name": "19超白", "brands": ["金晶", "其他", "奥华"], "default": "金晶",
+                 "others": {"奥华": "其他"}, "chosen": "", "quote_chosen": "金晶"}]
+        return QuoteBrandDialog(rows, item=True, profit="0.7", parent=window).exec()
 
     def _cost_cell():
-        # 设置「价目表」的「加一格…」（2026-12-03，QDialog）：照一格示例先填好，加的那一手不连库；关掉 = 什么都不加
+        # 报价页「价目表」→「加工费」的「加一格…」（2026-12-03，QDialog；2026-12-04 从设置页挪来）：照一格示例先填好，
+        # 加的那一手不连库；关掉 = 什么都不加
         from ui.widgets.cost_cell_dialog import CostCellDialog
 
         tpl = {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50}
         return CostCellDialog([tpl], tpl, lambda *_a: (None, ""), window).exec()
 
-    cases += [("设置页 成本模型系数", _cost_params), ("设置页 加一格", _cost_cell)]
+    cases += [("报价页 流动价格 加一类", _brand_row), ("报价页 这一条的品牌与系数", _quote_brands),
+              ("报价页 加一格", _cost_cell)]
     pricing = pages.get("pricing")
     wb = getattr(pricing, "_workbench", None) if pricing is not None else None
     if wb is not None and hasattr(wb, "_new_confirm"):
@@ -1535,7 +1542,7 @@ def main() -> int:
 
         return QuoteKnowledgeDialog([("起步价与运费", "整单不足 2000 元按 2000 元收。")], "", window).exec()
 
-    # 设置页「价目表」那一组从合同 / 料单建表先挑一单（2026-10-22 从报价页搬来）：与资源页那扇是同一个类
+    # 报价页「价目表」→「基价与加价规则」从合同 / 料单建表先挑一单（2026-12-04 从设置页挪回来）：与资源页那扇是同一个类
     def _price_book_pick_order():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
@@ -1545,7 +1552,7 @@ def main() -> int:
         return dlg.exec()
 
     cases += [("报价页 整单项", _quote_whole_item), ("报价页 相关知识", _quote_knowledge),
-              ("设置页 价目表 挑一单建表", _price_book_pick_order)]
+              ("报价页 价目表 挑一单建表", _price_book_pick_order)]
 
     # 客户 / 会话记录两页（2026-09-25 P8a）：八个入口——会话记录三扇（挑一项、关联客户、本场信息）、
     # 会话记录两扇确认（删除这一场、生成复盘，第二轮复核 D5 补进来的），客户页三扇确认。全是 QDialog，

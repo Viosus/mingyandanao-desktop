@@ -1065,3 +1065,57 @@ def _drop_missing_said(problems: list[str], d: QuoteItem) -> None:
         else:
             problems.pop(i)
         return
+
+
+# ---------------------------------------------------------------- 手机的订单明细（2026-12-04 手机报价换成本仓算法，`bll/quote/mobile.py`）
+
+#: 手机 `order_item.process_notes` 那几道（契约 order_item：切割 / 磨边 / 打孔 / 彩釉 / 钢化 / 中空 / 夹层 / 包装）
+_MOBILE_NOTE_KEYS = ("切割", "磨边", "打孔", "彩釉", "钢化", "中空", "夹层", "包装")
+
+
+def _mobile_int(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        n = int(str(value).strip())
+    except (TypeError, ValueError):
+        try:
+            f = float(str(value).strip())
+        except (TypeError, ValueError):
+            return None
+        n = int(f) if f == int(f) else None
+    return n if n is not None and n > 0 else None
+
+
+def items_from_order_items(rows) -> tuple[list[QuoteItem], list[str]]:
+    """手机交来的订单明细（契约 order_item：`seq`、`item_no`、`spec_text_raw`、`width_mm`、`height_mm`、`qty`、
+    `remark`、`process_list`、`process_notes`）→ (条目, 说明)。
+
+    - 编号 = item_no，配置 = spec_text_raw，宽高数量照原样（读不出留空，不补 0）；备注 = remark + 工艺说明那几道（「打孔：4-Φ10」）；
+      孔、门夹、半径这类从编号 + 备注 + 配置里认（`fill_processes`，同料单）。
+    - **单价、金额不用**：手机上写着的那个价是老算法的结果，这里重算；整行的面积（area_m2）也不用（宽高在就按宽高算）。
+    - 每一格的出处都是「原件」，`source = Source("paste", "mobile#<seq>", "手机明细第 N 行")`，key 是 `M<seq>`。"""
+    items: list[QuoteItem] = []
+    problems: list[str] = []
+    for n, row in enumerate(r for r in (rows or []) if isinstance(r, dict)):
+        seq = _mobile_int(row.get("seq")) or (n + 1)
+        key = f"M{seq}"
+        while any(i.key == key for i in items):
+            key += "_"
+        notes = row.get("process_notes") if isinstance(row.get("process_notes"), dict) else {}
+        said = [f"{k}：{str(notes.get(k)).strip()}" for k in _MOBILE_NOTE_KEYS if str(notes.get(k) or "").strip()]
+        remark = "；".join([x for x in [str(row.get("remark") or "").strip()] if x] + said)
+        item = QuoteItem(key=key, glass_no=str(row.get("item_no") or "").strip(),
+                         config=str(row.get("spec_text_raw") or "").strip(),
+                         width_mm=D(row.get("width_mm")), height_mm=D(row.get("height_mm")),
+                         qty=_mobile_int(row.get("qty")), remark=remark,
+                         source=Source("paste", f"mobile#{seq}", f"手机明细第 {seq} 行"),
+                         status={k: FROM_TEXT for k in ("qty", "width", "height", "config")})
+        procs = [str(p).strip() for p in (row.get("process_list") or []) if str(p or "").strip()]
+        fill_processes(item, " ".join([process_text(item)] + procs))
+        lacks = [name for name, v in (("配置", item.config), ("宽高", item.width_mm is not None and item.height_mm is not None),
+                                      ("数量", item.qty)) if not v]
+        if lacks:
+            problems.append(f"手机明细第 {seq} 行没写{'、'.join(lacks)}。")
+        items.append(item)
+    return items, problems

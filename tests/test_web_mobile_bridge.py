@@ -293,7 +293,7 @@ def test_hello_认得散件_带判法与读文件版本(bridge):
 
     app, fake, _ids = bridge
     got = _client(app).get("/api/bridge/hello", headers=_h(fake)).json()
-    assert got == {"features": ["inbox", "drafts", "loose", "shop"], "logic_version": LOGIC_VERSION,
+    assert got == {"features": ["inbox", "drafts", "loose", "shop", "quote"], "logic_version": LOGIC_VERSION,
                    "reader_rev": READER_REV}
     assert _client(app, local=False).get("/api/bridge/hello", headers=_h(fake)).status_code == 403
 

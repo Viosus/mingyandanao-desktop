@@ -1,5 +1,14 @@
-<!-- 报价页（2026-10-27 网页版第 6 期），照电脑版 activity/pricing_activity.py：两段——**报价**（放图纸和规格进去，直接出价格和价格明细）
-     与**报价文件**（存下来的那些）。价目表与加价规则在设置页「价目表」那一组（老的 focus=items|rules 转过去，同电脑版）。
+<!-- 报价页（2026-10-27 网页版第 6 期），照电脑版 activity/pricing_activity.py：三段——**报价**（放图纸和规格进去，直接出价格和价格明细）、
+     **报价文件**（存下来的那些）与**价目表**（2026-12-04 报价改版从设置页挪回来，同电脑版 activity/price_maintenance.py）。
+     - 价目表（岗位用不了 `pricing.prices` 就不摆那一段）：四个页签——流动价格（components/BrandTableSection.vue）、加工费 / 基价与加价规则 /
+       本厂参数（components/PriceBooksSection.vue 的 part）；流动价格、加工费、本厂参数只给有「维护价格」的人（prices/meta 的 can_edit），
+       没有的人只摆「基价与加价规则」。地址上 `focus=prices|items|rules` + `tab=`（老的 items / rules / cost / prices 照
+       `price_tab_aliases` 认）落到那一段那一页；设置页 `focus=prices` 转过来。价目表里改过价或参数，切回「报价」时眼前这一份按新的重算
+       （quote/state 有报价就重算，同电脑版 `_recompute_after_prices`）。
+     - 条目那一栏（2026-12-04）：客户下面「利润系数」一格（本厂缺省先填着，改了回车 / 点别处就重算；核不过说那一句、摆回原来的）、
+       「品牌」一行（这一单用到的流动价格表那几类现在用哪家，数据）+「品牌…」（一类一个下拉，第一项「用缺省（X）」）；用不到流动价格表时
+       整行不摆。条目右键「这一条的品牌与系数…」：这一条每一类单换哪家（第一项「跟这一单（X）」）、这一条的利润系数（空 = 跟这一单）。
+       下拉里只有名字没有价。
      - 报价：三个框并排（4:3:4，同电脑版 quote_workbench）
        · 要报价的文件：拖进来 / Ctrl+V / 点框「从电脑上选…」，也收资源页拖来的库里的文件；工作簿多于一张表时勾哪几张；框底下「规格」小框
          （在规格里 Ctrl+V 一份文件也是交文件，粘的是字照常进这一格）；「清空」连规格一起清；框里那一行按住拖到屏顶屏底「丢掉」
@@ -18,10 +27,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, ApiError, errorText } from '../api'
+import BrandTableSection from '../components/BrandTableSection.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import FormulaTree from '../components/FormulaTree.vue'
 import IconButton from '../components/IconButton.vue'
+import PriceBooksSection from '../components/PriceBooksSection.vue'
 import StateLine from '../components/StateLine.vue'
 import { askAi } from '../chat/chatState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
@@ -31,7 +42,7 @@ import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob, type JobHandle } from '../jobs'
 import { libraryFilesIn } from '../libraryClipboard'
 import { zh } from '../locale/zh-CN'
-import type { QuoteFileRow, QuoteMeta, QuoteReply, QuoteSource, QuoteState } from '../quoteTypes'
+import type { PriceMeta, QuoteBrandRow, QuoteFileRow, QuoteMeta, QuoteReply, QuoteSource, QuoteState } from '../quoteTypes'
 import { go, router } from '../router'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
@@ -69,6 +80,17 @@ const title = ref('')
 const customer = ref('')
 const titleFocused = ref(false)
 const customerFocused = ref(false)
+/** 利润系数那一格（2026-12-04）：正在打字时不让服务端交回来的冲掉 */
+const profit = ref('')
+const profitFocused = ref(false)
+/** 品牌窗（「品牌…」= 这一单；条目右键 = 某一条，带利润系数那一格） */
+const brandDlg = ref<{ open: boolean; itemKey: string; rows: QuoteBrandRow[]; picks: Record<string, string>;
+  profit: string | null }>({ open: false, itemKey: '', rows: [], picks: {}, profit: null })
+// 价目表那一段（2026-12-04）：prices/meta 第一次进那一段才取；改过价或参数，切回「报价」时重算眼前这一份
+const pricesMeta = ref<PriceMeta | null>(null)
+const pricesDenied = ref('')
+const priceTab = ref('')
+let pricesDirty = false
 const sheets = ref<Record<string, string[]>>({})
 const sheetTpl = ref({ all: '', some: '' })
 /** 选中的条目（条目列表或计算明细里选中的那一行）——「上次报价」那一行按它摆 */
@@ -117,6 +139,7 @@ function take(next: QuoteState, force = false) {
   if (force) spec.value = next.text
   if (force || !titleFocused.value) title.value = next.title
   if (force || !customerFocused.value) customer.value = next.customer
+  if (force || !profitFocused.value) profit.value = next.profit ?? ''
   if (pickedItem.value && !next.items.some((i) => i.key === pickedItem.value)) {
     pickedItem.value = ''
     pickedConfig.value = ''
@@ -453,8 +476,75 @@ async function confirmAll() {
   await post('quote/confirm', { all: true })
 }
 
-async function pickSupplier(value: string) {
-  await post('quote/supplier', { text: value || '' })
+// ---- 利润系数与品牌（2026-12-04，同电脑版 quote_workbench 条目框那两格与 quote_brand_dialog） ----
+
+/** 利润系数改完（回车 / 点别处，同电脑版 editingFinished）：没报价、没改不交；核不过那一句照说、那一格摆回服务端那一份 */
+async function commitProfit() {
+  profitFocused.value = false
+  if (!st.value?.has_quote) {
+    profit.value = st.value?.profit ?? ''
+    return
+  }
+  if (profit.value.trim() === (st.value.profit || '').trim()) return
+  const r = await post('quote/profit', { text: profit.value })
+  if (!r) profit.value = st.value?.profit ?? ''
+}
+
+/** 下拉第一项（不单选时用的那一家）：这一单写「用缺省（X）」，某一条写「跟这一单（X）」（同电脑版 first_option） */
+function firstOption(row: QuoteBrandRow, item: boolean): string {
+  const n = names.value
+  const label = (item ? n.follow_quote : n.follow_default) || ''
+  const got = item ? (row.quote_chosen || row.default || '') : (row.default || '')
+  return got ? zh.data.withNote(label, got) : label
+}
+
+/** 一类的几项：「其他」的成员写「奥华（其他）」（同电脑版 options）；第一项交空串 = 不单选 */
+function brandOptions(row: QuoteBrandRow, item: boolean): { value: string; label: string }[] {
+  const others = row.others || {}
+  return [{ value: '', label: firstOption(row, item) },
+    ...(row.brands || []).map((b) => ({ value: b, label: others[b] ? zh.data.withNote(b, others[b]) : b }))]
+}
+
+/** 窗题：这一单叫「品牌」，某一条用右键那一项的名字去掉末尾的「…」（同电脑版） */
+const brandTitle = computed(() => (brandDlg.value.itemKey ? (names.value.item_brands || '').replace(/…$/, '') : names.value.brands || ''))
+
+function openBrands() {
+  const rows = st.value?.brands ?? []
+  if (!st.value?.has_quote || !rows.length) return
+  brandDlg.value = { open: true, itemKey: '', rows, picks: Object.fromEntries(rows.map((r) => [r.cat, r.chosen || ''])),
+    profit: null }
+}
+
+/** 条目右键「这一条的品牌与系数…」：这一条用到的几类（第一项「跟这一单（X）」）+ 这一条的利润系数 */
+async function openItemBrands(key: string) {
+  if (!st.value?.has_quote) return
+  try {
+    const got = await api<{ rows: QuoteBrandRow[]; profit: string }>(`quote/item-brands?key=${encodeURIComponent(key)}`)
+    brandDlg.value = { open: true, itemKey: key, rows: got.rows,
+      picks: Object.fromEntries(got.rows.map((r) => [r.cat, r.chosen || ''])), profit: got.profit ?? '' }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+/** 「确定」：只重算一遍（`item_key` 给了是那一条单换，带上那一条的利润系数） */
+async function applyBrands() {
+  const d = brandDlg.value
+  const body: Record<string, unknown> = { picks: { ...d.picks } }
+  if (d.itemKey) {
+    body.item_key = d.itemKey
+    body.profit = (d.profit ?? '').trim()
+  }
+  brandDlg.value.open = false
+  await post('quote/brands', body)
+}
+
+function itemMenu(ev: MouseEvent, key: string) {
+  pickItem(key)
+  if (!st.value?.has_quote) return
+  openMenu(ev, [{ key: 'brands', label: names.value.item_brands || '' }], (k) => {
+    if (k === 'brands') void openItemBrands(key)
+  })
 }
 
 async function commitCustomer() {
@@ -708,10 +798,64 @@ watch(search, () => {
 
 // ================================================================ 段、菜单、进门
 
+/** 顶上那几段：「价目表」岗位用不了（`pricing.prices`）就根本不摆（同电脑版 `_apply_price_feature`） */
+const sections = computed(() => (meta.value?.sections ?? []).filter((s) => s.key !== 'prices' || can('pricing.prices')))
+
+/** 价目表那一段摆哪几个页签：流动价格、加工费、本厂参数只给有「维护价格」的人（同电脑版 EDITOR_TABS） */
+const EDITOR_TABS = ['brands', 'fees', 'params']
+const priceTabs = computed(() => (meta.value?.price_tabs ?? [])
+  .filter((t) => !EDITOR_TABS.includes(t.key) || Boolean(pricesMeta.value?.can_edit)))
+
+/** 加工费 / 基价与加价规则 / 本厂参数那三页是同一个组件的三样 */
+const BOOK_PARTS = ['books', 'fees', 'params'] as const
+const booksPart = computed(() => BOOK_PARTS.find((k) => k === priceTab.value) ?? null)
+
+/** 落到哪个页签（老的 items / rules / cost / prices 照 `price_tab_aliases` 认；没有这一页、或没权限的落到能摆的第一页） */
+function settlePriceTab(want: string) {
+  const key = meta.value?.price_tab_aliases?.[want] ?? want
+  const keys = priceTabs.value.map((t) => t.key)
+  if (keys.includes(key)) priceTab.value = key
+  else if (!keys.includes(priceTab.value)) priceTab.value = keys[0] ?? ''
+}
+
+async function ensurePricesMeta() {
+  if (pricesMeta.value || pricesDenied.value) return
+  try {
+    pricesMeta.value = await api<PriceMeta>('prices/meta')
+    if (!pricesMeta.value.can_see) pricesDenied.value = pricesMeta.value.denied
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function enterPrices(want: string) {
+  await ensurePricesMeta()
+  settlePriceTab(want || priceTab.value || (pricesMeta.value?.can_edit ? 'brands' : 'books'))
+}
+
+/** 价目表里改过价或参数（同电脑版 `_on_prices_changed`） */
+function onPricesChanged() {
+  pricesDirty = true
+}
+
 function pick(key: string) {
-  const keys = (meta.value?.sections ?? []).map((s) => s.key)
+  const keys = sections.value.map((s) => s.key)
   section.value = keys.includes(key) ? key : 'quote'
   if (section.value === 'files') void loadFiles()
+  else if (section.value === 'prices') void enterPrices('')
+  else if (section.value === 'quote' && pricesDirty) {
+    // 价目表里改过价或参数：眼前这一份按新的重算（quote/state 有报价就重算，不重读框里的文件）
+    pricesDirty = false
+    if (st.value?.has_quote) void recompute()
+  }
+}
+
+async function recompute() {
+  try {
+    take((await api<{ state: QuoteState }>('quote/state')).state)
+  } catch (err) {
+    say(errorText(err), true)
+  }
 }
 
 function openMenu(ev: MouseEvent, entries: MenuEntry[], on: (k: string) => void) {
@@ -729,13 +873,21 @@ async function loadState() {
   }
 }
 
-/** 地址上带来的那几样（同电脑版 apply_params）：`focus=items|rules` 转去设置页「价目表」；带着一单进门开这一单的报价 */
+/** 老调用里点名价目表那几段的 focus（2026-10-22 那一版的两段；设置页转过来的 `prices`），同电脑版 `_PRICE_FOCUS` */
+const PRICE_FOCUS = ['items', 'rules', 'prices']
+
+/** 地址上带来的那几样（同电脑版 apply_params）：`focus=prices|items|rules`（+ `tab=`）落到「价目表」那一段那一页；
+ *  带着一单进门开这一单的报价 */
 async function applyRoute() {
   const q = route.query
-  const focus = String(q.focus || '').trim()
-  if ((meta.value?.moved ?? []).includes(focus)) {
-    void router.replace({ name: 'settings', query: { focus: 'prices', tab: focus } })
-    return
+  let focus = String(q.focus || '').trim()
+  if (PRICE_FOCUS.includes(focus)) {
+    const tab = String(q.tab || '').trim() || (focus !== 'prices' ? focus : '')
+    focus = 'prices'
+    if (can('pricing.prices')) {
+      await ensurePricesMeta()
+      settlePriceTab(tab || priceTab.value || (pricesMeta.value?.can_edit ? 'brands' : 'books'))
+    }
   }
   const oid = Number(q.order_id)
   if (q.order_id !== undefined && Number.isInteger(oid)) {
@@ -795,7 +947,7 @@ onBeforeUnmount(() => {
       <h1 class="page-title">{{ pageTitle }}</h1>
       <!-- 新手引导「files」那一步指着这两段（电脑版指着「报价文件」那一颗） -->
       <div v-if="meta && !denied" class="segments" role="tablist" data-tour="files">
-        <button v-for="s in meta.sections" :key="s.key" type="button" role="tab" class="segment"
+        <button v-for="s in sections" :key="s.key" type="button" role="tab" class="segment"
                 :class="{ on: s.key === section }" :aria-selected="s.key === section" @click="pick(s.key)">{{ s.label }}</button>
       </div>
     </header>
@@ -851,16 +1003,23 @@ onBeforeUnmount(() => {
         <section class="col items" data-tour="items">
           <a-input v-model:value="customer" :placeholder="names.customer" :aria-label="names.customer"
                    @focus="customerFocused = true" @blur="commitCustomer" @press-enter="commitCustomer" />
-          <a-select v-if="st?.suppliers?.length" :value="st.raw_supplier" :aria-label="names.supplier"
-                    :options="[{ value: '', label: st.supplier_none }, ...st.suppliers.map((s) => ({ value: s, label: s }))]"
-                    @change="(v: unknown) => pickSupplier(String(v ?? ''))" />
+          <label class="profit-row">
+            <span class="profit-name">{{ names.profit }}</span>
+            <a-input v-model:value="profit" class="profit" :aria-label="names.profit"
+                     @focus="profitFocused = true" @blur="commitProfit" @press-enter="commitProfit" />
+          </label>
+          <div v-if="st?.has_quote && st.brands?.length" class="brands-row">
+            <span class="brands-line" :title="st.brands_line" data-kind="data">{{ st.brands_line }}</span>
+            <a-button size="small" @click="openBrands">{{ names.brand_pick }}</a-button>
+          </div>
           <div class="items-head">
             <span class="col-title">{{ names.items }}</span>
             <span class="count" data-kind="data">{{ st?.count_text }}</span>
           </div>
           <ul class="item-list" role="listbox">
             <li v-for="it in items" :key="it.key" class="item" :class="{ on: pickedItem === it.key, look: it.look }"
-                role="option" :aria-selected="pickedItem === it.key" @click="pickItem(it.key)">
+                role="option" :aria-selected="pickedItem === it.key" @click="pickItem(it.key)"
+                @contextmenu="(ev: MouseEvent) => itemMenu(ev, it.key)">
               <a-checkbox :checked="it.checked" :aria-label="it.head"
                           @change="(e: { target: { checked: boolean } }) => onCheck(it.key, e.target.checked)" @click.stop />
               <div class="item-text">
@@ -906,6 +1065,23 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
+    <template v-else-if="meta && section === 'prices'">
+      <div v-if="pricesDenied" class="denied" data-kind="data">{{ pricesDenied }}</div>
+      <div v-else-if="pricesMeta" class="prices-body">
+        <div class="segments price-tabs" role="tablist">
+          <button v-for="t in priceTabs" :key="t.key" type="button" role="tab" class="segment"
+                  :class="{ on: t.key === priceTab }" :aria-selected="t.key === priceTab" @click="priceTab = t.key">{{ t.label }}</button>
+        </div>
+        <div class="price-page">
+          <BrandTableSection v-if="priceTab === 'brands'" :meta="pricesMeta"
+                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged" />
+          <PriceBooksSection v-else-if="booksPart" :key="booksPart" :part="booksPart" :meta="pricesMeta"
+                             :tab="String(route.query.tab || route.query.focus || '')"
+                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged" />
+        </div>
+      </div>
+    </template>
+
     <StateLine :text="result" :tone="bad ? 'error' : 'info'" :busy="busy" />
 
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
@@ -924,6 +1100,26 @@ onBeforeUnmount(() => {
       </div>
       <div class="keys">
         <a-button @click="kb.open = false">{{ names.close }}</a-button>
+      </div>
+    </a-modal>
+
+    <!-- 品牌窗（同电脑版 quote_brand_dialog：一类一个下拉，只有名字没有价；某一条的多一格利润系数） -->
+    <a-modal :open="brandDlg.open" :title="brandTitle" :footer="null" width="420px" centered destroy-on-close
+             @cancel="brandDlg.open = false">
+      <div class="brand-form">
+        <template v-for="row in brandDlg.rows" :key="row.cat">
+          <span class="brand-name" data-kind="data">{{ row.name || row.kind_zh }}</span>
+          <a-select v-model:value="brandDlg.picks[row.cat]" :options="brandOptions(row, !!brandDlg.itemKey)"
+                    :aria-label="row.name || row.kind_zh" />
+        </template>
+        <template v-if="brandDlg.profit !== null">
+          <span class="brand-name">{{ names.profit }}</span>
+          <a-input v-model:value="brandDlg.profit" :aria-label="names.profit" @press-enter="applyBrands" />
+        </template>
+      </div>
+      <div class="keys">
+        <a-button @click="brandDlg.open = false">{{ names.cancel }}</a-button>
+        <a-button type="primary" @click="applyBrands">{{ names.ok }}</a-button>
       </div>
     </a-modal>
   </div>
@@ -1179,6 +1375,68 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.profit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profit-name {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.profit {
+  flex: 1;
+  min-width: 0;
+}
+
+.brands-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brands-line {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brand-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.brand-name {
+  color: var(--text-secondary);
+}
+
+.prices-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.price-tabs {
+  align-self: flex-start;
+}
+
+.price-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 .count {

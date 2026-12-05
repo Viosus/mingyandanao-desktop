@@ -69,7 +69,6 @@ def _form_params(view: dict) -> dict:
             sec[f["key"]] = str(v)
         elif str(v).strip():
             sec[f["key"]] = str(v).strip()
-    out.setdefault("cost_model", {})["profit"] = [{k: x for k, x in r.items() if str(x).strip()} for r in view["profit"]]
     return out
 
 
@@ -101,7 +100,7 @@ def test_cost_params_read_shows_the_fields_and_what_quotes_use_now():
         assert [(f["section"], f["key"], f["label"], f["kind"]) for f in view["fields"]] == list(cp.FIELDS)
         policy = next(f for f in view["fields"] if f["key"] == "policy")
         assert [(c["value"], c["label"]) for c in policy["choices"]] == list(cp.CHOICES[("rounding", "policy")])
-        assert [(c["key"], c["label"]) for c in view["profit_columns"]] == list(cp.PROFIT_COLUMNS)
+        assert "profit_columns" not in view and "profit" not in view, "利润系数表 2026-12-04 起表单上没有了"
         # 摆的是现在报价用的那一份（测试照锦绣前程那套 pricing.yaml）
         from bll.store import db
 
@@ -113,7 +112,7 @@ def test_cost_params_read_shows_the_fields_and_what_quotes_use_now():
         density = now["cost_model"]["density_t_per_m3"]
         assert view["values"]["cost_model"]["density_t_per_m3"] == fmt_num(density, 6)
         assert view["values"]["cost_model"]["enabled"] is bool(now["cost_model"].get("enabled", True))
-        assert len(view["profit"]) == len(now["cost_model"].get("profit") or [])
+        assert view["values"]["cost_model"]["profit_default"] == fmt_num(now["cost_model"]["profit_default"], 6)
         assert view["history"] == []
         # 没有「维护价格」：读都不给读
         got = pro.get("/api/prices/cost-params")
@@ -145,8 +144,8 @@ def test_cost_params_save_writes_with_permission_and_refuses_without():
         assert _stored()["quote"]["min_area_m2"] == 0.5
         assert done["params"]["values"]["quote"]["min_area_m2"] == "0.5"
         assert len(done["params"]["history"]) == 1 and "起算面积" in done["params"]["history"][0]
-        # 成本模型那本跟着建了（还没有那本的厂第一次存时建一本空的），下拉里看得到
-        assert any(b["label"].startswith("成本模型") for b in done["books"])
+        # 成本模型那本跟着建了（还没有那本的厂第一次存时建一本空的）；「加工费」那一页读得到它
+        assert price.get("/api/prices/fees").json()["book_id"] is not None
         again = price.post("/api/prices/cost-params", json={"params": body}, headers=hpr).json()
         assert again["bad"] is True and again["result"] == cp.UNCHANGED
 
@@ -161,18 +160,17 @@ def test_add_cell_prefills_from_the_picked_cell_adds_and_refuses_a_duplicate():
     admin, ha = _client(app)
     pro, hp = _client(app, "czpro")
     with admin, pro:
-        rows = admin.get(f"/api/prices/books?book_id={book}").json()["rules"]
-        rid = next(r["id"] for r in rows if r["name"] == "12mm超白原片")
+        rows = admin.get("/api/prices/fees").json()["rules"]       # 2026-12-04 加工费单独一页，原片不在里面
+        assert len(rows) == 1 and "中空" in rows[0]["name"]
+        rid = rows[0]["id"]
         view = admin.get(f"/api/prices/cost-cell?rule_id={rid}").json()
         assert [c["value"] for c in view["charges"]] == [c for c, _n in cs.charge_list()]
         insulate = next(c for c in view["charges"] if c["value"] == "insulate")
         assert insulate["label"] == cs.charge_zh("insulate") and insulate["unit"] == books.UNIT_ZH["per_m2"]
         assert [k["key"] for k in insulate["keys"]] == list(cs.keys_of("insulate"))
-        raw = next(c for c in view["charges"] if c["value"] == "raw_glass")
-        glass = next(k for k in raw["keys"] if k["key"] == "glass")
-        assert glass["numeric"] is False and glass["suggest"][:2] == ["白玻", "超白"]
-        assert view["template"] == {"charge": "raw_glass", "amount": "1700",
-                                    "values": {"glass": "超白", "thickness_mm": "12"}}
+        assert "raw_glass" not in [c["value"] for c in view["charges"]], "原片价在流动价格表里（2026-12-04）"
+        assert view["template"] == {"charge": "insulate", "amount": "35",
+                                    "values": {"spacer_mm": "12", "length_max_m": "6"}}
         assert admin.get("/api/prices/cost-cell").json()["template"] is None
         # 加一格：16A 中空
         got = admin.post("/api/prices/cost-cell", json={"charge": "insulate", "values": {"spacer_mm": "16",

@@ -660,7 +660,7 @@ def inbox_status(conn, args: dict) -> str:
 
 # ================================================================ 报价与价目表（要看价权限）
 
-def _quote_for(conn, args: dict):
+def _quote_for(conn, args: dict, *, brands: dict | None = None, overrides: dict | None = None):
     """(订单, 报价, 找不到 / 算不了时那一句)。按 order_no 找单，book_id 给了就按那一张价目表算。"""
     from bll.pricing import engine
 
@@ -676,7 +676,8 @@ def _quote_for(conn, args: dict):
             return order, None, f"book_id 要是整数（给的是「{raw}」）"
         if engine.load_price_book(conn, book_id) is None:
             return order, None, f"没有编号为 {book_id} 的价目表"
-    quote = engine.quote_for_order(conn, int(order["id"]), price_book_id=book_id)
+    quote = engine.quote_for_order(conn, int(order["id"]), price_book_id=book_id, brands=brands or None,
+                                   overrides=overrides or None)
     if quote.material_list_id is None or not quote.lines:
         return order, None, f"{_order_label(order)}还没有料单明细，没法报价"
     return order, quote, ""
@@ -721,16 +722,55 @@ def _quote_dict(conn, order: dict, quote) -> dict:
     return out
 
 
+def _brand_args(conn, args: dict) -> tuple[dict, dict, str]:
+    """模型交的 brands（{类别名或类别键: 品牌名}）与 profit → ({类别键: 品牌}, overrides, 认不出时那一句）。2026-12-04。"""
+    from bll.pricing import brand_table as bt
+
+    picks: dict = {}
+    raw = args.get("brands")
+    if raw not in (None, "", {}):
+        if not isinstance(raw, dict):
+            return {}, {}, "brands 要是 {材料类别: 品牌}"
+        cats = bt.choices(bt.rows(conn))
+        for name, brand in raw.items():
+            key = str(name or "").strip()
+            hit = [c for c in cats if key in (c["cat"], c["name"])] or [c for c in cats if key == c["kind_zh"]]
+            if len(hit) != 1:
+                have = "、".join(c["name"] for c in cats) or "（流动价格表还没建）"
+                return {}, {}, f"流动价格表里认不出「{key}」这一类（有：{have}）"
+            brand = str(brand or "").strip()
+            if brand and brand not in hit[0]["brands"]:
+                return {}, {}, f"「{hit[0]['name']}」里没有「{brand}」（有：{'、'.join(hit[0]['brands'])}）"
+            picks[hit[0]["cat"]] = brand
+    overrides: dict = {}
+    profit = args.get("profit")
+    if profit not in (None, ""):
+        from bll.quote_core.num import D
+
+        v = D(str(profit))
+        if v is None or not 0 < v <= 1:
+            return {}, {}, "profit（利润系数）要是大于 0、不大于 1 的数"
+        overrides["coef:profit"] = str(v)
+    return picks, overrides, ""
+
+
 def quote_preview(conn, args: dict) -> str:
     """按报价页的算法算一遍这一单的报价，不存（只读）。args：order_no（订单号；没号的单给 order_id）、
-    book_id（可空，不给按报价页的挑法）。"""
+    book_id（可空，不给按报价页的挑法）、brands（可空，{材料类别: 品牌}）、profit（可空，利润系数）。"""
     deny = _price_allowed()
     if deny:
         return deny
-    order, quote, why = _quote_for(conn, args)
+    picks, overrides, why = _brand_args(conn, args)
+    if why:
+        return why + "，没有算。"
+    order, quote, why = _quote_for(conn, args, brands=picks, overrides=overrides)
     if quote is None:
         return why
     out = _quote_dict(conn, order, quote)
+    if picks:
+        out["选的品牌"] = {k: v or "缺省" for k, v in picks.items()}
+    if overrides:
+        out["利润系数"] = overrides["coef:profit"]
     out["存没存"] = "没有存，只是算了一遍"
     kb = _quote_knowledge(conn, order, quote)
     if kb:
@@ -742,13 +782,17 @@ def quote_from_text(conn, args: dict) -> str:
     """照一段规格试算报价，不存、不建单（只读，2026-12-03 用户：明言AI 原先只能算库里的单，散单规格算不了）。
 
     args：text（规格，一行一种：配置 尺寸 片数，孔、门夹、弯钢半径照写；同报价页「规格」那一格的读法
-    `bll/quote/inputs.items_from_sources`）、customer（可空：按这家客户挑价目表、看上次报价）。算法同报价页（`quote/service.compute`）。"""
+    `bll/quote/inputs.items_from_sources`）、customer（可空：按这家客户挑价目表、看上次报价）、
+    brands（可空，{材料类别: 品牌}）、profit（可空，利润系数，2026-12-04）。算法同报价页（`quote/service.compute`）。"""
     deny = _price_allowed()
     if deny:
         return deny
     text = str(args.get("text") or "").strip()
     if not text:
         return "没给规格，没有算。"
+    picks, overrides, why = _brand_args(conn, args)
+    if why:
+        return why + "，没有算。"
     from bll.quote import inputs, service
 
     try:
@@ -761,6 +805,8 @@ def quote_from_text(conn, args: dict) -> str:
         return f"规格里没读出一条玻璃{('：' + why) if why else ''}。"
     customer = str(args.get("customer") or "").strip()
     doc = service.new_from_items(items, source="text", customer=customer)
+    doc.brands = {k: v for k, v in picks.items() if v}
+    doc.overrides.update(overrides)
     computed = service.compute(conn, doc)
     ledger = computed.ledger
     rows = []
@@ -790,6 +836,10 @@ def quote_from_text(conn, args: dict) -> str:
         out["读规格时"] = problems[:5]
     if customer:
         out["客户"] = customer
+    if picks:
+        out["选的品牌"] = {k: v or "缺省" for k, v in picks.items()}
+    if overrides:
+        out["利润系数"] = overrides["coef:profit"]
     return _dump(out)
 
 
@@ -949,8 +999,8 @@ def price_rows_delete(conn, args: dict) -> str:
     from bll.ai.role_gate import deny as role_deny
     from bll.pricing.engine import delete_price_rows
 
-    # 岗位硬闸（2026-11-02）：价目行 / 加价规则在设置页「价目表」那一组，归 `settings.prices` 那把钥匙
-    held = role_deny("settings.prices", "，没有删。")
+    # 岗位硬闸（2026-11-02）：价目行 / 加价规则在报价页「价目表」那一段，归 `pricing.prices` 那把钥匙（2026-12-04 前是 `settings.prices`）
+    held = role_deny("pricing.prices", "，没有删。")
     if held:
         return held
     deny = _price_allowed()
@@ -1160,12 +1210,13 @@ def _today():
 
 
 def cost_cells(conn, args: dict) -> str:
-    """看成本模型价表的格子（只给管理员）。args：charge（哪一类，如 raw_glass 原片价 / pvb / insulate）、keyword、supplier。"""
+    """看成本模型价表的加工费格子（有「维护价格」的人）。args：charge（哪一类，如 insulate / hole）、keyword、supplier。
+    2026-12-04：原片、胶片、间隔条、结构胶的价在流动价格表里（`brand_prices`），这里不列它们与退役的老格子。"""
     from bll.ai.role_gate import deny as role_deny
     from bll.pricing import price_updates as pu
     from bll.quote_core.prices import in_force
 
-    held = role_deny("settings.prices", "。")
+    held = role_deny("pricing.prices", "。")
     if held:
         return held
     if not _admin_ok():
@@ -1173,7 +1224,9 @@ def cost_cells(conn, args: dict) -> str:
     book = pu.cost_book_id(conn)
     if book is None:
         return pu.NO_BOOK
-    cells = pu.book_cells(conn, book)
+    from bll.pricing.cost_schema import shown_in_fees
+
+    cells = [c for c in pu.book_cells(conn, book) if shown_in_fees(str(c.get("charge") or ""))]
     live = {c["rule_id"] for c in in_force(cells, _today()) or []}
     charge = str(args.get("charge") or "").strip()
     keyword = str(args.get("keyword") or "").strip()
@@ -1196,6 +1249,43 @@ def cost_cells(conn, args: dict) -> str:
     if len(rows) > _MAX_ROWS:
         out["没列出的"] = f"还有 {len(rows) - _MAX_ROWS} 格没列出来，换个 charge / keyword 再查"
     return _dump(out)
+
+
+def brand_prices(conn, args: dict) -> str:
+    """看流动价格表（有「维护价格」的人，2026-12-04）：每一类（原片 / 胶片 / 间隔条 / 结构胶）有哪几家、各多少钱、
+    「其他」里包含哪些、缺省用哪家。args：keyword（按类别或品牌名筛，可空）。只读。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import brand_table as bt
+    from bll.pricing import price_updates as pu
+
+    held = role_deny("pricing.prices", "。")
+    if held:
+        return held
+    if not _admin_ok():
+        return pu.NOT_ADMIN
+    keyword = str(args.get("keyword") or "").strip()
+    out = []
+    for blk in bt.table(conn, _today()):
+        lines = []
+        for b in blk.brands:
+            if keyword and keyword not in blk.name and keyword not in b.brand and not any(keyword in m for m in b.members):
+                continue
+            row = {"rule_id": b.rule_id, "品牌": b.brand, "价": _n(b.amount) if b.amount is not None else "未提供",
+                   "缺省": "是" if b.is_default else "否"}
+            if b.members:
+                row["其他里包含"] = list(b.members)
+            if b.valid_from:
+                row["生效日期"] = b.valid_from
+            if b.later:
+                row["以后生效"] = [f"{d} 起 {_n(v)}" for d, v in b.later]
+            if b.history:
+                row["最近改动"] = b.history[0]
+            lines.append(row)
+        if lines or (keyword and keyword in blk.name):
+            out.append({"类别": blk.name, "种类": blk.kind_zh, "单位": blk.unit, "品牌": lines})
+    if not out:
+        return "流动价格表还没建。" if not keyword else f"流动价格表里没有含「{keyword}」的类别或品牌。"
+    return _dump({"流动价格表": out})
 
 
 def _changes(args: dict):
@@ -1231,42 +1321,73 @@ def _changes(args: dict):
 
 
 def _cost_plan(conn, args: dict):
+    """(流动价格表那几行怎么改, 加工费那几格怎么改, 认不出时那一句)。2026-12-04：原片（玻璃颜色 + 厚度）与流动价格表的行号
+    改到流动价格表（`brand_table.plan_notice`）；别的行号照旧改成本模型那本的加工费格子。"""
+    from bll.pricing import brand_table as bt
     from bll.pricing import price_updates as pu
 
     changes, why = _changes(args)
     if changes is None:
-        return None, why
-    book = pu.cost_book_id(conn)
-    if book is None:
-        return None, pu.NO_BOOK
-    return pu.plan(pu.book_cells(conn, book), changes, today=_today()), ""
+        return None, None, why
+    rows = bt.rows(conn)
+    brand_ids = {r["rule_id"]: r for r in rows if r.get("charge") == bt.B.MAT_PRICE}
+    by_text = [c for c in changes if c.rule_id is None and c.glass]
+    by_brand = [c for c in changes if c.rule_id in brand_ids]
+    rest = [c for c in changes if c not in by_text and c not in by_brand]
+    brand_plan = bt.plan_notice(rows, by_text, today=_today()) if by_text else []
+    for c in by_brand:
+        row = brand_ids[c.rule_id]
+        cat_row = next((r for r in bt.B.categories(rows) if str(r.get("cat")) == str(row.get("cat"))), {})
+        label = f"{bt.B.category_name(cat_row)} {row.get('brand')}"
+        old = row.get("amount")
+        new = c.amount if c.amount is not None else (None if old is None or c.delta is None else old + c.delta)
+        line = bt.NoticeLine(text=c.text, label=label, rule_id=c.rule_id, cat=str(row.get("cat")),
+                             brand=str(row.get("brand") or ""), old=old, new=new, valid_from=c.valid_from)
+        if new is None:
+            line.why = "现在没有价，涨跌多少算不出新价"
+        else:
+            line.action = "dated" if c.valid_from and c.valid_from > _today().isoformat() else "update"
+        brand_plan.append(line)
+    fee_plan = []
+    if rest:
+        book = pu.cost_book_id(conn)
+        if book is None:
+            return None, None, pu.NO_BOOK
+        fee_plan = pu.plan(pu.book_cells(conn, book), rest, today=_today())
+    return brand_plan, fee_plan, ""
 
 
 def cost_price_update(conn, args: dict) -> str:
-    """改成本模型价表（写，只给管理员）。args：changes（[{rule_id 或 glass + thickness_mm (+ supplier)，
-    amount 新价 或 delta 涨跌，valid_from 从哪天起}]）、note（来由，如「河北南玻 12-10 调价通知」）。"""
+    """改价（写，有「维护价格」的人）。args：changes（[{rule_id 或 glass + thickness_mm (+ supplier)，
+    amount 新价 或 delta 涨跌，valid_from 从哪天起}]）、note（来由，如「河北南玻 12-10 调价通知」）。
+    原片与流动价格表的行改流动价格表（2026-12-04），别的行号改加工费那几格。"""
     from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import books
     from bll.pricing import price_updates as pu
 
-    held = role_deny("settings.prices", "，没有改。")
+    held = role_deny("pricing.prices", "，没有改。")
     if held:
         return held
     if not _admin_ok():
         return f"{pu.NOT_ADMIN}没有改。"
-    planned, why = _cost_plan(conn, args)
-    if planned is None:
+    brand_plan, fee_plan, why = _cost_plan(conn, args)
+    if brand_plan is None:
         return f"{why}，没有改。"
     note = str(args.get("note") or "").strip() or "调价通知"
-    _done, said = pu.apply(conn, planned, source=pu.SOURCE_AI, note=note)
-    return "\n".join([said] + [p.line() for p in planned])
+    said = []
+    if [p for p in brand_plan if p.action]:
+        said.append(books.apply_notice(conn, brand_plan, note=note)[1])
+    if [p for p in fee_plan if p.action]:
+        said.append(pu.apply(conn, fee_plan, source=pu.SOURCE_AI, note=note)[1])
+    return "\n".join((said or ["没有要改的。"]) + [p.line() for p in brand_plan + fee_plan])
 
 
 def preview_cost_price_update(conn, args: dict) -> list[str]:
     try:
-        planned, why = _cost_plan(conn, args)
-        if planned is None:
+        brand_plan, fee_plan, why = _cost_plan(conn, args)
+        if brand_plan is None:
             return [why] if why else []
-        return ["动的是：" + p.line() for p in planned]
+        return ["动的是：" + p.line() for p in brand_plan + fee_plan]
     except Exception as exc:  # noqa: BLE001 - 预览绝不抛
         _log(f"改价预览失败：{exc!r}")
         return []

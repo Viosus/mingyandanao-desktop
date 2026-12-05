@@ -98,6 +98,7 @@ def replace_items(doc: QuoteDoc, items: list[QuoteItem]) -> None:
     doc.confirmed = [k for k in doc.confirmed if k in keep]
     doc.overrides = {k: v for k, v in doc.overrides.items()
                      if not k.startswith("item:") or k.split(":")[1] in keep}
+    doc.item_brands = {k: v for k, v in doc.item_brands.items() if k in keep}
     auto_confirm(doc)
 
 
@@ -124,7 +125,8 @@ def compute(conn: sqlite3.Connection, doc: QuoteDoc, *, extra_overrides: dict | 
             tables: Tables | None = None) -> Computed:
     """按这份报价单现在的输入与本单改动搭计算明细（不落库）。`extra_overrides`：「如果……」副本用，不进报价单。"""
     params = engine.load_quote_params(discount=doc.discount, whole_items=doc.whole_items,
-                                      raw_supplier=doc.raw_supplier, conn=conn)
+                                      raw_supplier=doc.raw_supplier, conn=conn, brands=doc.brands,
+                                      item_brands=doc.item_brands)
     if tables is None:
         tables = engine.load_tables(conn, order_id=doc.order_id, price_book_id=doc.price_book_id,
                                     customer_id=_customer_id(conn, doc.customer))
@@ -149,7 +151,16 @@ def params_snapshot(c: Computed) -> dict:
         "book_id": book.get("id"), "book_name": book.get("name"),
         "whole_items": list(getattr(p, "whole_items", []) or []), "discount": _s(getattr(p, "discount", None)),
         "raw_supplier": str(getattr(p, "raw_supplier", "") or ""),
+        # 2026-12-04：这一版选的品牌与利润系数（价表后来改了，旧版照样说得清当时按哪家、按多少系数算的）
+        "brands": dict(getattr(p, "brands", {}) or {}), "item_brands": dict(getattr(p, "item_brands", {}) or {}),
+        "profit": _s(_profit_used(c)),
     }
+
+
+def _profit_used(c: Computed):
+    """这一版用的利润系数（框里填的，没填是本厂缺省）。没有走成本模型的行就没有。"""
+    node = c.ledger.nodes.get("coef:profit")
+    return None if node is None else node.value
 
 
 def _s(value):

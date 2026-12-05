@@ -13,6 +13,10 @@
 - **回程**：资源页出单发现没价转过来时（`return_to=orders_export`、`doc`），`quote/finish-return` 照电脑版 `finish_and_return`
   判、没存的先存一版，交回要跳的那一页（资源页 `focus=export`）。
 - 服务器上的路径一律不交给浏览器（换成原名，同核对页 `_plain`）。
+- **品牌与利润系数**（2026-12-04 报价改版，同电脑版条目框那两格）：状态里带 `profit`（利润系数那一格摆的）与 `brands`
+  （这一单用到的流动价格表那几类：名字、能选的品牌、缺省、选着的；**没有价**）；`quote/brands` 交 {类别键: 品牌名}
+  （带 `item_key` = 那一条单换，同时可带那一条的 `profit`），`quote/profit` 改这一单的利润系数，`quote/item-brands` 读某一条的。
+  原先的 `quote/supplier`（原片厂家）删了。价目表那一段（`focus=prices`）在 `routers/prices.py`。
 - **「新报价」**（2026-12-03，同电脑版 `quote_workbench.new_quote`）：`quote/new` 清掉框、规格、名称、客户与眼前这一份；
   眼前这一份改过没存（`QuoteSession.needs_new_ask`）就先交回要问的那一句（`ask`），浏览器问完带 `confirm` 再交。
 """
@@ -111,10 +115,10 @@ def state_payload(uq: _UserQuote) -> dict:
         "doc_id": doc.id if doc is not None else None,
         "title": doc.title if doc is not None else "",
         "customer": doc.customer if doc is not None else "",
-        # 原片按厂家记了价时才有（2026-12-02，`bll/quote_core/prices.py`）：下拉第一项是不分厂家
-        "suppliers": s.suppliers() if doc is not None else [],
-        "supplier_none": qt.SUPPLIER_NONE,
-        "raw_supplier": doc.raw_supplier if doc is not None else "",
+        # 利润系数那一格与「品牌」那一行（2026-12-04，`QuoteSession.profit_text` / `brand_rows`；只有名字没有价）
+        "profit": s.profit_text() if doc is not None else "",
+        "brands": s.brand_rows() if doc is not None else [],
+        "brands_line": qt.brands_line(s.brand_rows()) if doc is not None else "",
         "total_text": s.total_text(),
         "total_missing": bool(s.has_quote() and s.computed.ledger.total is None),
         "warnings": s.warnings_line(),
@@ -158,7 +162,8 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
 
     return {
         "sections": [{"key": k, "label": v} for k, v in qt.SECTIONS],
-        "moved": list(qt.MOVED_TO_SETTINGS),
+        "price_tabs": [{"key": k, "label": v} for k, v in qt.PRICE_TABS],
+        "price_tab_aliases": dict(qt.PRICE_TAB_ALIASES),
         "file_columns": list(qt.FILE_COLUMNS),
         "names": dict(qt.NAMES, source_box=qt.SOURCE_BOX, spec=qt.SPEC, new_quote=qt.NEW_QUOTE),
         "debounce_ms": NOTES_DEBOUNCE_MS,
@@ -346,16 +351,49 @@ def set_customer(body: TextBody, request: Request, user: WebUser = Depends(curre
         return _ok(uq)
 
 
-@router.post("/quote/supplier")
-def set_supplier(body: TextBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """这一份用哪家的原片价（空 = 不分厂家）。"""
+class BrandsBody(BaseModel):
+    #: {类别键: 品牌名}（空 = 这一单跟缺省 / 这一条跟这一单）
+    picks: dict = Field(default_factory=dict)
+    #: 给了就是那一条单换
+    item_key: str = ""
+    #: 那一条的利润系数（只在 item_key 给了时认；None = 不动）
+    profit: str | None = None
+
+
+@router.post("/quote/brands")
+def set_brands(body: BrandsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """品牌窗点「确定」（同电脑版 `quote_workbench.apply_brands`）：只重算一遍。"""
+    _gate()
+    uq = _mine(request, user)
+    picks = {str(k): str(v or "") for k, v in dict(body.picks or {}).items()}
+    with uq.lock:
+        uq.session.set_role(_role())
+        with open_conn() as conn:
+            _changed, why = uq.session.set_brands(conn, picks, item_key=str(body.item_key or ""))
+            if body.profit is not None and body.item_key and not why:
+                _more, why = uq.session.set_item_profit(conn, str(body.item_key), str(body.profit))
+        return _ok(uq, why, bad=bool(why))
+
+
+@router.post("/quote/profit")
+def set_profit(body: TextBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """这一单的利润系数（空 = 用本厂缺省）；核不过回那一句（同电脑版 `_on_profit_edited`）。"""
     _gate()
     uq = _mine(request, user)
     with uq.lock:
         uq.session.set_role(_role())
         with open_conn() as conn:
-            uq.session.set_supplier(conn, body.text)
-        return _ok(uq)
+            _changed, why = uq.session.set_profit(conn, body.text)
+        return _ok(uq, why, bad=bool(why))
+
+
+@router.get("/quote/item-brands")
+def item_brands(key: str, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """某一条的品牌与系数那扇窗摆的（第一项写「跟这一单（X）」由浏览器照 `quote_chosen` 拼）。"""
+    _gate()
+    uq = _mine(request, user)
+    with uq.lock:
+        return {"rows": uq.session.item_brand_rows(str(key)), "profit": uq.session.item_profit_text(str(key))}
 
 
 class ValueBody(BaseModel):

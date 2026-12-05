@@ -1,8 +1,8 @@
 """工厂自己改价钱的那几扇窗与「新报价」（离屏，2026-12-03）。
 
 锁的事：
-- 设置「价目表」：「成本模型系数…」「加一格…」只给有「维护价格」的人摆；
-- 系数窗摆现在报价用的那一份，改了点「存」写进公司库，核不过的那一句写在窗底下、不关窗；
+- 报价页「价目表」（2026-12-04 从设置页挪来）：流动价格 / 加工费 / 本厂参数三个页签与「加一格…」只给有「维护价格」的人摆；
+- 本厂参数那一页摆现在报价用的那一份，改了点「存」写进公司库，核不过的那一句写在底下；
 - 加一格：成本模型那张表上选中一格再点，照那一格先填好（16A 照 18A 改一个数）；加上了表上选中新那一格；
 - 报价页「新报价」：清掉框、名称、客户与眼前这一份，之后放进来的另起一份；改过没存的先问一句（测试里只回问句、不清）。
 """
@@ -53,44 +53,57 @@ def _editor(monkeypatch, yes: bool):
     monkeypatch.setattr(panel_mod, "can_edit_prices", lambda: yes)
 
 
-def _panel():
-    from activity.settings_activity import SettingsActivity
+def _page(tab: str):
+    """报价页「价目表」那一段的某个页签（2026-12-04 从设置页挪来）。"""
+    from activity.pricing_activity import PricingActivity
 
-    page = SettingsActivity()
+    page = PricingActivity()
     page._exec_dialogs = False                           # noqa: SLF001
-    page.apply_params({"focus": "prices"})
+    page.apply_params({"focus": "prices", "tab": tab})
     return page, page._prices                            # noqa: SLF001
 
 
-def test_the_two_buttons_only_show_for_price_editors(db, monkeypatch):
+def _shown(prices) -> list[str]:
+    return [k for k, b in prices._tabs.buttons.items() if not b.isHidden()]   # noqa: SLF001
+
+
+def test_the_editor_tabs_and_add_cell_only_show_for_price_editors(db, monkeypatch):
     _editor(monkeypatch, False)
-    page, panel = _panel()
-    panel.refresh()
-    assert panel._params_btn.isHidden() and panel._add_cell_btn.isHidden()            # noqa: SLF001
+    page, prices = _page("fees")
+    assert prices.current_tab() == "books" and _shown(prices) == ["books"]
+    assert prices.fees._add_cell_btn.isHidden()           # noqa: SLF001
     _editor(monkeypatch, True)
-    panel.refresh()
-    assert not panel._params_btn.isHidden() and not panel._add_cell_btn.isHidden()    # noqa: SLF001
+    prices.apply_rights()
+    prices.show_tab("fees")
+    assert _shown(prices) == ["brands", "fees", "books", "params"]
+    assert not prices.fees._add_cell_btn.isHidden()       # noqa: SLF001
     page.deleteLater()
 
 
-def test_params_dialog_shows_what_quotes_use_and_saves_to_the_company(db, monkeypatch):
+def test_params_page_shows_what_quotes_use_and_saves_to_the_company(db, monkeypatch):
     _editor(monkeypatch, True)
-    page, panel = _panel()
-    panel.open_cost_params()
-    dlg = panel._last_params_dialog                      # noqa: SLF001
-    assert dlg.windowTitle() == "成本模型系数"
-    edit = dlg._edits[("cost_model", "yield_rate_default")]                           # noqa: SLF001
+    c = db_mod.connect()
+    try:                                                  # 1.27.0 那样的老客户端先存过一份利润系数表
+        assert cp.save(c, {"cost_model": {"profit": [{"thickness_min": 5, "thickness_max": 19,
+                                                       "length_max_mm": 6000, "factor": 0.7}]}})[0]
+    finally:
+        c.close()
+    page, prices = _page("params")
+    form = prices.params
+    edit = form._edits[("cost_model", "yield_rate_default")]                          # noqa: SLF001
     assert edit.text() == "0.85", "摆现在报价用的那一份（测试里是锦绣前程那一套）"
-    assert dlg._profit.rowCount() == 5                    # noqa: SLF001
+    assert form._edits[("cost_model", "profit_default")].text() == "0.7"            # noqa: SLF001
+    assert not hasattr(form, "_profit"), "利润系数表拿掉了（2026-12-04）"
     edit.setText("八成")
-    assert "取材率" in dlg.save() and dlg.result() == 0, "核不过：窗不关，原因写在底下"
+    assert "取材率" in form.save()
     edit.setText("0.82")
-    said = dlg.save()
+    said = form.save()
     assert said.startswith(cp.SAVED)
     c = db_mod.connect()
     try:
-        assert cp.stored(c)["cost_model"]["yield_rate_default"] == 0.82
-        assert len(cp.stored(c)["cost_model"]["profit"]) == 5
+        stored = cp.stored(c)
+        assert stored["cost_model"]["yield_rate_default"] == 0.82
+        assert len(stored["cost_model"]["profit"]) == 1, "还没升级的电脑照旧按它算：存的时候原样带过去"
     finally:
         c.close()
     page.deleteLater()
@@ -98,13 +111,8 @@ def test_params_dialog_shows_what_quotes_use_and_saves_to_the_company(db, monkey
 
 def test_add_a_cell_from_the_selected_one(db, monkeypatch):
     _editor(monkeypatch, True)
-    page, panel = _panel()
-    c = db_mod.connect()
-    try:
-        book = pu.cost_book_id(c)
-    finally:
-        c.close()
-    panel._book_box.setCurrentIndex(panel._book_box.findData(book))                  # noqa: SLF001
+    page, prices = _page("fees")
+    panel = prices.fees
     assert panel._cost_mode                               # noqa: SLF001
     row = next(i for i, r in enumerate(panel._rule_rows) if "18A" in r["name"])       # noqa: SLF001
     panel._rules_table.setCurrentCell(row, 1)            # noqa: SLF001

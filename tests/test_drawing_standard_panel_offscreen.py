@@ -97,7 +97,8 @@ def test_settings_has_the_group_and_building_reads_nothing():
     page = _settings()
     keys = list(page._nav_buttons)                          # noqa: SLF001
     # 2026-12-03 起它后面紧跟「出单格式」（同一档：都是这家公司存在「AI 规矩」里的程序规则），再是「关于」
-    assert keys.index(KEY) == keys.index("prices") + 1 == keys.index("doc_templates") - 1 == keys.index("about") - 2
+    # （2026-12-04「价目表」挪回报价页之后，它紧跟在「存储位置」后面）
+    assert keys.index(KEY) == keys.index("advanced") + 1 == keys.index("doc_templates") - 1 == keys.index("about") - 2
     assert page._nav_buttons[KEY].text() == "绘图标准"       # noqa: SLF001
     panel = page._drawing_std                               # noqa: SLF001
     assert panel._state is None and panel._live_line.text() == ""          # noqa: SLF001 - 建页不读库

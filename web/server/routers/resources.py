@@ -43,7 +43,7 @@ router = APIRouter()
 ORDERS_PAGE = [Depends(require_feature("orders"))]
 #: 「更多」里各项是哪个功能的门（2026-11-02）：岗位用不了就不摆；没在这里的项只看这一页
 MORE_FEATURES = {"excel": "orders.excel", "deliver": "orders.deliver", "ledger": "orders.deliver",
-                 "pricing": "pricing", "prices": "settings.prices"}
+                 "pricing": "pricing", "prices": "pricing.prices"}
 #: 文件夹里的页签是哪个功能的门：「AI收件箱」「已制合同」岗位用不了就不摆
 TAB_FEATURES = {"inbox": "orders.inbox", "final": "orders.final"}
 

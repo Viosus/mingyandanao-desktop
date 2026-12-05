@@ -498,7 +498,7 @@ def test_ai_tools_refuse_with_the_same_sentence(as_user, temp_db):
         assert biz_tools.quote_save(conn, {"order_id": 1}).startswith(features.hidden_said("pricing.save"))
         as_user(_ident("settings"))
         assert biz_tools.price_rows_delete(conn, {"table": "price_items", "ids": [1]}).startswith(
-            features.hidden_said("settings.prices"))
+            features.hidden_said("pricing.prices"))
         as_user(_ident("customers"))
         assert brain_tools.brain_customer_delete(None, {"customer_id": 1}).startswith(features.hidden_said("customers.edit"))
         as_user(_ident("meetings"))

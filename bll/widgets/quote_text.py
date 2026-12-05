@@ -15,10 +15,12 @@ from pathlib import Path
 
 from bll.quote_core.num import text as num_text
 
-#: 报价页顶上两段（`focus=quote|files`）
-SECTIONS = (("quote", "报价"), ("files", "报价文件"))
-#: 2026-10-22 搬进设置页「价目表」那一组的两段（老调用照认，转过去）
-MOVED_TO_SETTINGS = ("items", "rules")
+#: 报价页顶上三段（`focus=quote|files|prices`）。「价目表」2026-12-04 从设置页挪回来（用户：「把价目表从设置里转移到报价功能里面去维护」）
+SECTIONS = (("quote", "报价"), ("files", "报价文件"), ("prices", "价目表"))
+#: 「价目表」那一段里的几个页签（`focus=prices&tab=…`；老的 `items` / `rules` 落到「基价与加价规则」）
+PRICE_TABS = (("brands", "流动价格"), ("fees", "加工费"), ("books", "基价与加价规则"), ("params", "本厂参数"))
+#: 老调用（AI 的 `open_page pricing focus=items|rules`、设置页 `focus=prices`）落到哪个页签
+PRICE_TAB_ALIASES = {"items": "books", "rules": "books", "cost": "fees", "prices": "brands"}
 
 #: 「报价文件」那张表的表头（名字，铁律 12）
 FILE_COLUMNS = ("名称", "客户", "合计", "版本", "已确认", "状态", "更新时间")
@@ -31,16 +33,20 @@ NAMES = {
     "discount": "让价", "whole": "整单项", "save": "存成报价文件", "pick": "从电脑上选…", "clear": "清空",
     "search": "搜索", "open": "打开", "to_order": "转成订单", "delete": "从列表中删除",
     "edit": "改这一格", "reset": "恢复原值", "copy": "复制", "whole_name": "名称", "whole_amount": "金额",
-    "ok": "确定", "cancel": "取消", "close": "关闭", "supplier": "原片厂家",
+    "ok": "确定", "cancel": "取消", "close": "关闭",
+    # 2026-12-04：材料品牌、利润系数
+    "brands": "品牌", "brand_pick": "品牌…", "profit": "利润系数", "item_brands": "这一条的品牌与系数…",
+    "follow_quote": "跟这一单", "follow_default": "用缺省",
 }
-#: 「原片厂家」下拉第一项：用价表里没写厂家的那几格（2026-12-02）
-SUPPLIER_NONE = "不分厂家"
 
 #: 公式那一格的两种颜色
 SLOT_PLAIN = "plain"
 SLOT_ERROR = "error"
 
 NO_QUOTE = "还没有报价。"
+#: 品牌 / 利润系数那几句（2026-12-04）
+BRAND_GONE = "流动价格表里已经没有这一家。"
+PROFIT_BAD = "利润系数要是大于 0、不大于 1 的数。"
 DOC_GONE = "这份报价文件已经不在了。"
 RESET_SAID = "已恢复原值。"
 #: 「新报价」（2026-12-03：存过一份之后清空框再放文件，原先成了老那份的新一版）
@@ -354,4 +360,23 @@ def section_said(key: str) -> str:
     return f"已打开报价页的「{dict(SECTIONS).get(key, key)}」。"
 
 
-MOVED_SAID = "价目表与加价规则在设置页的「价目表」里，已转过去。"
+MOVED_SAID = "已打开报价页的「价目表」。"
+
+
+def coef_text(value) -> str:
+    """利润系数这类小数：去掉尾零（0.70 → 0.7）。读不成数原样。"""
+    from bll.quote_core.num import D
+
+    d = D(value)
+    if d is None:
+        return str(value or "")
+    return format(d.normalize(), "f")
+
+
+def brands_line(rows: list[dict]) -> str:
+    """「品牌」那一行的数据：「原片 8mm-12mm：金晶；暖边条：国产」。没选的写缺省、都没有写「未选」。"""
+    parts = []
+    for r in rows or []:
+        got = r.get("chosen") or (f"{r['default']}（缺省）" if r.get("default") else "未选")
+        parts.append(f"{r.get('name') or r.get('kind_zh')}：{got}")
+    return "；".join(parts)

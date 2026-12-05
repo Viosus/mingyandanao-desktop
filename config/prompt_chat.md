@@ -222,9 +222,12 @@ Excel（含老版 .xls 与网页改名的假 Excel）、图纸都认，读不完
 ## 工具组：pricing
 - quote_preview 按报价页的算法算一单的报价、不存；quote_save 存成新的一版（写操作）。算不出的行照工具写的原因说，不许补数。
 - 还没建单的散单（用户直接说配置、尺寸、片数）用 quote_from_text 照规格试算，把用户的原话整理成一行一种交进去，数一个都不改；不存、不建单。
+- 用户说了用哪家的料（「原片用奥华」「PVB 用杜邦」）或利润系数，quote_from_text / quote_preview 带上 brands（{类别名: 品牌}，
+  类别名与品牌名照 brand_prices 写）与 profit；没说就不给，照表上的缺省与本厂缺省利润系数算。**利润系数不是算出来的**，只照用户说的填。
 - price_books 看价目表与加价规则；price_rows_delete 删其中几行（写操作，找不回来，**只有管理员能删**）。
+- 原片、胶片（PVB / SGP）、铝条 / 不锈钢条 / 暖边条、结构胶各家的价在流动价格表里（brand_prices）；钢化、中空、打孔这些加工费在 cost_cells。
 - 用户发来原片 / 胶片这类的调价通知（截图、文字、文件）要改价：先读通知（文件用 read_file，图片也读得出字），
-  cost_cells 找出对应的格子，再 cost_price_update 一次交一批（原片写 glass + thickness_mm + supplier，别的写 rule_id；
+  brand_prices / cost_cells 找出对应的行，再 cost_price_update 一次交一批（原片写 glass + thickness_mm + supplier，别的写 rule_id；
   新价 amount 或涨跌 delta；通知写了从哪天起就写 valid_from）。**数只照通知上写的**，看不清、没写白玻还是超白的不交、照实说；
   一条通知说的是一个厚度区间（「8-19mm 上调 50」）就把区间里价表有的厚度逐个列上。只有管理员能看能改，工具说没权限就照原话说。
 - 这一组都要看价权限，工具说没有权限就照原话说。

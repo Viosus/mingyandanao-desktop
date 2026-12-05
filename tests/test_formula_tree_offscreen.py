@@ -35,6 +35,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget  # noqa: E402
 
+from tests import quote_mat  # noqa: E402
 from bll.quote_core import QuoteItem, QuoteParams, Tables, build_ledger, view_of  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from ui.styles import loader  # noqa: E402
@@ -79,9 +80,13 @@ def _tables():
         rules=[{"id": 31, "name": "精磨四边", "kind": "per_meter", "amount": 3, "condition_json": "{}"},
                {"id": 32, "name": "打孔", "kind": "per_hole", "amount": 5,
                 "condition_json": json.dumps({"config_pattern": "LowE"})}],
-        cost_cells=[{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900, "rule_id": 901}],
-        cost_params={"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
-                     "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]},
+        # 2026-12-04：原片价摆成流动价格表的一类一个品牌、利润系数表换成缺省系数（tests/quote_mat.py，同 test_quote_core）
+        cost_cells=quote_mat.convert([{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900,
+                                       "rule_id": 901}]),
+        cost_params=quote_mat.params({"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97,
+                                      "yield_rate_default": 0.85,
+                                      "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
+                                                  "factor": 0.5}]}),
     )
 
 

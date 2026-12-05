@@ -13,6 +13,11 @@
 | `film` | 元/㎡ × 计费面积，按单面 / 双面 × 长边档 | 覆膜 |
 | `shape_allowance` | 计费尺寸加量（不是钱）：长边 / 短边各加几 mm | 圆形直径 +60、平行四边形与直梯长边 +50、异形与三角形长宽 +50 |
 | `bend_arc`（整单） | 每个不同的弯弧半径收一次 | 调弧费 500 元/个 |
+| `film_splice` | 每一层胶片 × 片数（`sheets` 1 单层 / 2 双层，元/片） | 2026-12-04 用户：一条边超过 2400mm（本厂参数能改）胶片要拼接 |
+
+胶片拼接（2026-12-04 用户：「胶片拼接需要加钱，拼接也要分两层和单层，目前是只要有一条边过了 2400mm 就需要拼接了，这个数字需要能变动」）。
+拍板：按片收、**每一层胶片各收一份**；单层 / 双层 = 这一层胶片叠了几张 0.38——0.38 收单层价、0.76 收双层价、1.14 及以上由人填
+（那一项单价空着、`edit="sales"`）；SGP 算一张（单层）。
 
 格子与成本模型的价表放在同一本里（`config/cost_model.yaml` 导进云库「成本模型（自动算价）」那本），读法同 `cost.find_cell`。
 **这几项是卖给客户的价，不是成本**：节点看法 customer（成本模型那几层才是 internal）。
@@ -31,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from .cost import _in_band, find_cell, has_charge
+from .cost import SPLICE_OVER_DEFAULT, _in_band, find_cell, has_charge, pvb_layers, threshold
 from .layers import parse_layers
 from .model import QuoteItem, Source
 from .num import D, text
@@ -46,6 +51,8 @@ PROCESS_ANGLE = "角度切边"
 PROCESS_FLY = "飞边涂黑"
 PROCESS_FRAME = "粘副框"
 PROCESS_FILM = "覆膜"
+#: 拼接按几张收：1 单层价、2 双层价；再多由人填
+SPLICE_SHEETS = {1: "单层", 2: "双层"}
 
 #: 形状 → 加量规则那一格的叫法（`shape_allowance` 格子的 `shape`）。别的不是矩形的形一律按「异形」
 SHAPE_ALIAS = {"圆形": "圆形", "平行四边形": "平行四边形", "菱形": "平行四边形", "直梯": "直梯", "直角梯形": "直梯",
@@ -100,12 +107,13 @@ def _missing(b: Builder, key: str, name: str, why: str, src: Source) -> str:
 
 
 def build_fees(b: Builder, k: str, item: QuoteItem, cells: list[dict] | None, *, qty_key: str, area_key: str,
-               length_m: float | None, src: Source) -> FeeOut:
+               length_m: float | None, src: Source, cost_params: dict | None = None) -> FeeOut:
     """这一行的逐片加工费节点。没有价表格子就什么都不做。"""
     out = FeeOut()
     if not cells:
         return out
-    insulated = bool(parse_layers(item.config).spacers)
+    parsed = parse_layers(item.config)
+    insulated = bool(parsed.spacers)
 
     def need(charge_names: tuple[str, ...], word: str) -> bool:
         if any(has_charge(cells, c) for c in charge_names):
@@ -155,7 +163,41 @@ def build_fees(b: Builder, k: str, item: QuoteItem, cells: list[dict] | None, *,
     if item.film_sides or _said(item, PROCESS_FILM):
         if need(("film",), "覆膜"):
             out.keys.append(_film(b, k, item, cells, area_key, length_m, src))
+
+    # ---- 胶片拼接（2026-12-04）----
+    over = threshold(cost_params, "film_splice_over_mm", SPLICE_OVER_DEFAULT)
+    if parsed.films and over is not None and length_m is not None and D(length_m) * 1000 > over:
+        if need(("film_splice",), "胶片拼接"):
+            for i, f in enumerate(parsed.films, 1):
+                out.keys.append(_splice(b, k, i, f, cells, over, qty_key, src))
     return out
+
+
+def _splice(b: Builder, k: str, i: int, film, cells, over, qty_key: str, src: Source) -> str:
+    """一层胶片的拼接费：张数 × 片数（见文件头）。"""
+    key = f"{k}:fee:splice{i}"
+    ft = D(film.thickness_mm)
+    what = f"胶片 {i} 拼接（{text(ft)}{film.kind}）"
+    if film.kind == "SGP":
+        sheets = 1
+    else:
+        sheets = pvb_layers(film.thickness_mm)
+        if sheets is None:
+            return _missing(b, key, f"{what}费", f"{text(ft)}mm PVB 不是 0.38mm 的整数倍，拼接按单层还是双层定不了", src)
+    if sheets in SPLICE_SHEETS:
+        cell = find_cell(cells, "film_splice", sheets=sheets)
+        word = SPLICE_SHEETS[sheets]
+        if cell is None:
+            return _missing(b, key, f"{what}费", f"价格表里没有胶片{word}拼接的价（film_splice）", src)
+        price = b.param(f"cell:{cell.get('rule_id')}", f"胶片{word}拼接", cell.get("amount"), "元/片",
+                        source=_src(cell, f"胶片{word}拼接"), vis="customer", edit="admin")
+    else:
+        price = b.param(f"{key}:price", f"胶片 {i} 拼接 单价", None, "元/片", source=src, vis="customer",
+                        edit="sales", layer="quote",
+                        missing=f"{text(ft)}mm 胶片叠了 {sheets} 张，拼接费由人填")
+    node = b.calc(key, what, [qty_key, price.key], op="mul", unit="元", places=2, source=price.source)
+    node.note = f"一条边超过 {text(over)}mm，胶片要拼接"
+    return node.key
 
 
 def _holes(b: Builder, k: str, item: QuoteItem, cells, charge: str, word: str, insulated: bool, qty_key: str,

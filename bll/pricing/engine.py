@@ -153,7 +153,7 @@ def _num(value) -> str:
 
 
 def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, raw_supplier: str = "",
-                      conn=None) -> QuoteParams:
+                      conn=None, brands: dict | None = None, item_brands: dict | None = None) -> QuoteParams:
     """报价口径：舍入（`rounding`）与起算面积 / 起步价 / 让价上限（`quote`）。
 
     给了 `conn` 就照公司库里存的那一份（`company_params.effective`：公司库写了的压过这台电脑的 pricing.yaml 与本厂资料，
@@ -185,6 +185,9 @@ def load_quote_params(*, discount=None, whole_items: list[dict] | None = None, r
         max_discount_percent=pct if pct is not None else None,
         whole_items=list(whole_items or []), discount=D(discount),
         raw_supplier=str(raw_supplier or "").strip(),
+        # 2026-12-04 流动价格表：这一单 / 这一条选的品牌（没选的那一类用表上的缺省，`quote_core.brands.resolve`）
+        brands=dict(brands or {}), item_brands={str(k): dict(v) for k, v in (item_brands or {}).items()
+                                                 if isinstance(v, dict)},
     )
 
 
@@ -376,13 +379,16 @@ def ledger_for_order(conn: sqlite3.Connection, order_id: int, *, price_book_id: 
 def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
                     price_book_id: int | None = None,
                     material_list_id: int | None = None,
-                    overrides: dict | None = None) -> Quote:
+                    overrides: dict | None = None,
+                    brands: dict | None = None) -> Quote:
     """给一个订单算报价（**纯计算不落库**，要存调 save_quote_versioned）。
 
     `material_list_id` 不给时取这一单全部料单（同一批的两种写法只留一份，见 `material_lists_for_quote`）。
+    `brands`：流动价格表每一类用哪家（{类别键: 品牌名}，2026-12-04）；利润系数走 `overrides["coef:profit"]`。
     """
+    params = load_quote_params(conn=conn, brands=brands) if brands else None
     ledger, steps, meta = ledger_for_order(conn, order_id, price_book_id=price_book_id,
-                                           material_list_id=material_list_id, overrides=overrides)
+                                           material_list_id=material_list_id, overrides=overrides, params=params)
     return quote_from_ledger(ledger, steps, meta, order_id=order_id)
 
 

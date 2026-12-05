@@ -1,4 +1,9 @@
-"""报价页：两段——**报价**（放图纸和规格进去，直接出价格和价格明细）与**报价文件**（存下来的那些）。
+"""报价页：三段——**报价**（放图纸和规格进去，直接出价格和价格明细）、**报价文件**（存下来的那些）、
+**价目表**（2026-12-04 从设置页挪回来：流动价格 / 加工费 / 基价与加价规则 / 本厂参数，`activity/price_maintenance.py`）。
+
+2026-12-04 报价改版（用户一次给的八条）：「把价目表从设置里转移到报价功能里面去维护」——第三段「价目表」，岗位键
+`pricing.prices`（老键 `settings.prices` 照认）；设置页 `focus=prices`、报价页老的 `focus=items|rules` 都转到这一段。
+这一段里改了价或参数，切回「报价」时眼前那一份按新的重算。下面是 2026-10-22 起的留档（「搬进设置页」那一条已被取代）。
 
 2026-10-22 用户：「现在的报价界面太复杂，用户用起来只有两个板块，一个是把图纸和规格放进去然后直出价格和价格明细，
 一个是报价文件管理界面」「报价界面的设计参考整理界面」。所以：
@@ -22,7 +27,6 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
 from activity._base import PageActivity
@@ -35,10 +39,10 @@ from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.segmented_tabs import SegmentedTabs
 
-#: 两段与搬进设置页的那两段：名字在 `bll/widgets/quote_text.py`（网页版报价页同一份）
+#: 三段：名字在 `bll/widgets/quote_text.py`（网页版报价页同一份）
 _SECTIONS = qt.SECTIONS
-#: 2026-10-22 搬进设置页「价目表」那一组的两段（老调用照认，转过去）
-_MOVED_TO_SETTINGS = qt.MOVED_TO_SETTINGS
+#: 老调用里点名价目表那几段的 focus（2026-10-22 那一版的两段；设置页转过来的 `prices`）→ 落到「价目表」的哪个页签
+_PRICE_FOCUS = frozenset({"items", "rules", "prices"})
 
 
 class PricingActivity(PageActivity):
@@ -52,6 +56,8 @@ class PricingActivity(PageActivity):
         #: 当初点的是哪一个键（"order" / "contract"）——报完价要回到**同一个**，
         #: 2026-09-14 起这是两种不同的单据，回错一个等于白跑一趟
         self._return_doc = "order"
+        #: 「价目表」那一段里改过价或参数（切回「报价」时重算一次）
+        self._prices_dirty = False
 
         layout = QVBoxLayout(self)
         # 左右留白 12（同整理页）：三个框并排，留 24 会把这一页撑过工作区下限 600
@@ -77,7 +83,8 @@ class PricingActivity(PageActivity):
         layout.addWidget(self._bar)
 
         self._stack = QStackedWidget()
-        self._sections: dict[str, QWidget] = {"quote": self._build_quote(), "files": self._build_files()}
+        self._sections: dict[str, QWidget] = {"quote": self._build_quote(), "files": self._build_files(),
+                                              "prices": self._build_prices()}
         for page in self._sections.values():
             self._stack.addWidget(page)
         layout.addWidget(self._stack, stretch=1)
@@ -92,6 +99,7 @@ class PricingActivity(PageActivity):
         self._workbench.busy.connect(self._busy.set_busy)
 
         wire_button_cursors(self)
+        self._apply_price_feature()
         self.show_section("quote")
 
     def _build_quote(self) -> QWidget:
@@ -112,21 +120,70 @@ class PricingActivity(PageActivity):
         self._files.ask_ai.connect(self.ask_ai)
         return self._files
 
+    def _build_prices(self) -> QWidget:
+        from activity.price_maintenance import PriceMaintenance
+
+        self._prices = PriceMaintenance(self)
+        self._prices.said.connect(self._say)
+        self._prices.ask_ai.connect(self.ask_ai)
+        self._prices.changed.connect(self._on_prices_changed)
+        return self._prices
+
+    def _on_prices_changed(self) -> None:
+        self._prices_dirty = True
+
+    def _apply_price_feature(self) -> None:
+        """「价目表」那一段按岗位摆（`pricing.prices`）：用不了就根本不摆那颗页签（铁律 12，同别的子功能）。"""
+        from bll.auth import features
+
+        self._tabs.buttons["prices"].setVisible(features.allowed("pricing.prices"))
+
     def _on_bar_action(self, action: str) -> None:
         if action == "finish_return":
             self.finish_and_return()
 
     def on_identity_changed(self) -> None:
-        """登录 / 登出 / 刷新配置之后壳层逐页调：岗位可能换了，「存成报价文件」那颗键重摆一遍
-        （`bll/auth/features.py` 的 `pricing.save`；报价文件右键的「转成订单」「从列表中删除」建菜单时现问）。"""
+        """登录 / 登出 / 刷新配置之后壳层逐页调：岗位可能换了，「存成报价文件」那颗键与「价目表」那一段重摆一遍
+        （`bll/auth/features.py` 的 `pricing.save` / `pricing.prices`；报价文件右键的「转成订单」「从列表中删除」建菜单时现问）。"""
         self._workbench.apply_features()
+        self._apply_price_feature()
+        self._prices.apply_rights()
+        if self.current_section() == "prices" and self._tabs.buttons["prices"].isHidden():
+            self.show_section("quote")
 
     def show_section(self, key: str) -> None:
         page = self._sections.get(key)
         if page is None:
             return
+        if key == "prices":
+            from bll.auth import features
+
+            if not features.allowed("pricing.prices"):
+                self._hint.setText(features.hidden_said("pricing.prices") + "。")
+                return
         self._stack.setCurrentWidget(page)
         self._tabs.set_current(key)
+        if key == "prices":
+            self._prices.refresh()
+        elif key == "quote" and self._prices_dirty:
+            self._prices_dirty = False
+            self._recompute_after_prices()
+
+    def _recompute_after_prices(self) -> None:
+        """「价目表」里改过价或参数：眼前这一份按新的重算（不重读框里的文件）。"""
+        if not self._workbench.has_quote() or not self._can_see_price():
+            return
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
+            return
+        try:
+            self._workbench.recompute_with(conn)
+        finally:
+            conn.close()
 
     def current_section(self) -> str:
         return self._tabs.current()
@@ -141,9 +198,15 @@ class PricingActivity(PageActivity):
 
     def apply_params(self, params: dict) -> str:
         focus = str(params.get("focus") or "").strip()
-        if focus in _MOVED_TO_SETTINGS:
-            # 价目表 / 加价规则 2026-10-22 搬进设置页：排到下一轮再跳（这会儿还在壳层切页那一串调用里）
-            QTimer.singleShot(0, lambda: self.go("settings", {"focus": "prices", "tab": focus}))
+        if focus in _PRICE_FOCUS:
+            # 价目表那一段（2026-12-04 从设置页挪回来）；老的 items / rules 落到「基价与加价规则」
+            from bll.auth import features
+
+            if not features.allowed("pricing.prices"):
+                return features.hidden_said("pricing.prices") + "。"
+            tab = str(params.get("tab") or "").strip() or (focus if focus != "prices" else "")
+            self._prices.show_tab(tab or self._prices.current_tab() or "brands", read=False)
+            self.show_section("prices")
             return qt.MOVED_SAID
         order_id = params.get("order_id")
         open_order = False
@@ -263,6 +326,8 @@ class PricingActivity(PageActivity):
         finally:
             conn.close()
         self._show_return_hint()
+        if self.current_section() == "prices":
+            self._prices.refresh()
 
     # ------------------------------------------------------------ 两段之间
 

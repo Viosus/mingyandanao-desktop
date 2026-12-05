@@ -28,6 +28,10 @@ from bll.widgets import quote_text as qt
 VIEW = "sales"
 
 
+#: 报价框「利润系数」存在报价单 overrides 里的那个键（2026-12-04，`quote_core.cost`）
+PROFIT_KEY = "coef:profit"
+
+
 def _log(msg: str) -> None:
     print(f"[quote.session] {msg}", file=sys.stderr, flush=True)
 
@@ -258,25 +262,126 @@ class QuoteSession:
         self.after_change(conn, reload_tables=True)
         return True
 
-    def suppliers(self) -> list[str]:
-        """价表里原片价分了哪几家（选用哪家的下拉；没有就不摆那个下拉，2026-12-02）。这一份选着、价表里已经没有的那家也摆着。"""
-        from bll.quote_core.prices import suppliers
+    # ---------------------------------------------------------------- 品牌与利润系数（2026-12-04）
 
-        got = suppliers(getattr(self.tables, "cost_cells", None))
-        chosen = self.doc.raw_supplier if self.doc is not None else ""
-        if chosen and chosen not in got:
-            got.append(chosen)
-        return got
+    def _cells(self):
+        return getattr(self.tables, "cost_cells", None)
 
-    def set_supplier(self, conn, supplier: str) -> bool:
-        """改选用哪家的原片价（重算，不重读价目表）；没变回 False。"""
-        supplier = (supplier or "").strip()
-        if self.doc is None or supplier == self.doc.raw_supplier:
-            return False
-        self.doc.raw_supplier = supplier
+    def _cost_params(self) -> dict:
+        return dict(getattr(self.tables, "cost_params", None) or {})
+
+    def brand_rows(self) -> list[dict]:
+        """「品牌」那一行：这一份的条目用到的几类材料，每一类 {cat, name, kind_zh, brands, default, chosen}。
+        只有名字、没有价；流动价格表还没建、或这一份没有走流动价格表的材料时是空的。"""
+        from bll.pricing.brand_table import used_categories
+
+        if self.doc is None:
+            return []
+        rows = used_categories(self._cells(), self._cost_params(), [i.config for i in self.doc.items])
+        for r in rows:
+            r["chosen"] = str(self.doc.brands.get(r["cat"]) or "")
+            if not r["chosen"] and r["kind"] == "raw_glass" and self.doc.raw_supplier in r["brands"]:
+                r["chosen"] = self.doc.raw_supplier          # 老单的「原片厂家」（2026-12-02）
+        return rows
+
+    def item_brand_rows(self, key: str) -> list[dict]:
+        """某一条的「品牌」：它自己用到的几类，`chosen` 是这一条单换的（空 = 跟这一单）、`quote_chosen` 是这一单选的。"""
+        from bll.pricing.brand_table import used_categories
+
+        item = next((i for i in (self.doc.items if self.doc else []) if i.key == key), None)
+        if item is None:
+            return []
+        rows = used_categories(self._cells(), self._cost_params(), [item.config])
+        mine = self.doc.item_brands.get(key) or {}
+        quote = {r["cat"]: r["chosen"] for r in self.brand_rows()}
+        for r in rows:
+            r["chosen"] = str(mine.get(r["cat"]) or "")
+            r["quote_chosen"] = quote.get(r["cat"], "")
+        return rows
+
+    def _brand_ok(self, cat: str, brand: str) -> str:
+        from bll.quote_core import brands as B
+
+        brand = str(brand or "").strip()
+        if brand and brand not in B.brand_names(self._cells(), cat):
+            return qt.BRAND_GONE
+        return ""
+
+    def set_brands(self, conn, picks: dict, *, item_key: str = "") -> tuple[bool, str]:
+        """一次定几类（品牌窗点「确定」）：{类别键: 品牌名}，空 = 这一单跟缺省 / 这一条跟这一单。
+        `item_key` 给了就是那一条单换。只重算一遍、不重读价目表。回 (改没改, 一句)。"""
+        if self.doc is None:
+            return False, qt.NO_QUOTE
+        clean = {str(cat): str(brand or "").strip() for cat, brand in (picks or {}).items()}
+        for cat, brand in clean.items():
+            why = self._brand_ok(cat, brand)
+            if why:
+                return False, why
+        if item_key:
+            target = dict(self.doc.item_brands.get(item_key) or {})
+        else:
+            target = dict(self.doc.brands)
+        before = dict(target)
+        for cat, brand in clean.items():
+            if brand:
+                target[cat] = brand
+            else:
+                target.pop(cat, None)
+        if target == before:
+            return False, ""
+        if not item_key:
+            self.doc.brands = target
+        elif target:
+            self.doc.item_brands[item_key] = target
+        else:
+            self.doc.item_brands.pop(item_key, None)
         self.dirty = True
         self.after_change(conn, reload_tables=False)
-        return True
+        return True, ""
+
+    def profit_text(self) -> str:
+        """「利润系数」那一格摆的：这一单填的，没填是本厂缺省（都没有是空串）。"""
+        if self.doc is not None and self.doc.overrides.get(PROFIT_KEY):
+            return qt.coef_text(self.doc.overrides[PROFIT_KEY])
+        d = self._cost_params().get("profit_default")
+        return "" if d in (None, "") else qt.coef_text(d)
+
+    def item_profit_text(self, key: str) -> str:
+        """某一条单改的利润系数（空 = 跟这一单）。"""
+        if self.doc is None:
+            return ""
+        v = self.doc.overrides.get(f"item:{key}:profit")
+        return qt.coef_text(v) if v else ""
+
+    def _set_profit_override(self, conn, okey: str, text: str) -> tuple[bool, str]:
+        if self.doc is None:
+            return False, qt.NO_QUOTE
+        raw = str(text or "").strip()
+        if not raw:
+            if okey not in self.doc.overrides:
+                return False, ""
+            self.doc.overrides.pop(okey)
+        else:
+            from bll.quote_core.num import D
+
+            v = D(raw.replace("，", ",").replace(",", ""))
+            if v is None or not 0 < v <= 1:
+                return False, qt.PROFIT_BAD
+            if self.doc.overrides.get(okey) == str(v):
+                return False, ""
+            self.doc.overrides[okey] = str(v)
+        self.dirty = True
+        self.compute(conn, reload_tables=False)
+        self.persist_draft(conn)
+        return True, ""
+
+    def set_profit(self, conn, text: str) -> tuple[bool, str]:
+        """报价框里的利润系数（空 = 用本厂缺省）。只重算、不重读价目表。"""
+        return self._set_profit_override(conn, PROFIT_KEY, text)
+
+    def set_item_profit(self, conn, key: str, text: str) -> tuple[bool, str]:
+        """某一条单改的利润系数（空 = 跟这一单）。"""
+        return self._set_profit_override(conn, f"item:{key}:profit", text)
 
     def take_fields(self, title: str, customer: str) -> None:
         """名称、客户两格写回报价单（存之前）。"""

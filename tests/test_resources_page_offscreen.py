@@ -662,7 +662,7 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
     menu = page._show_more_menu()                                  # noqa: SLF001
     assert isinstance(menu, QMenu)
     assert [a.text() for a in menu.actions()] == [
-        "报价", "价目表与加价规则", "Excel 编辑", "", "交付导出", "导出台账", "",
+        "报价", "价目表", "Excel 编辑", "", "交付导出", "导出台账", "",
         "当前范围的全部文件、概况与更改记录", "", "客户资料…"]
     # 菜单项只有名字，不挂悬停说明（铁律 12）
     assert not menu.toolTipsVisible()
@@ -671,10 +671,10 @@ def test_more_menu_items_and_where_they_go(monkeypatch, tmp_path) -> None:
     select_order(page, "JX-A")                                      # 检索栏锁着 A
     acts = {a.text(): a for a in page._show_more_menu().actions()}  # noqa: SLF001
     acts["报价"].trigger()
-    acts["价目表与加价规则"].trigger()
+    acts["价目表"].trigger()
     acts["Excel 编辑"].trigger()
     acts["交付导出"].trigger()
-    assert jumps == [("pricing", {"order_id": ids["A"]}), ("settings", {"focus": "prices"}),
+    assert jumps == [("pricing", {"order_id": ids["A"]}), ("pricing", {"focus": "prices"}),
                      ("excel", None), ("deliver", None)]
     acts["当前范围的全部文件、概况与更改记录"].trigger()
     assert page.folder_key() == "scope"

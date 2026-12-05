@@ -572,7 +572,9 @@ def _auto_quote(conn, order_id: int, data: dict, edits: dict) -> str:
 
     try:
         # 照价目表算单价那一段与整理页「报价单」共用一份（`quote_sheet.price_rows`，2026-11-28）
-        prices, extra_of = price_rows(rows, engine.load_tables(conn, order_id=int(order_id)))
+        # 舍入、起算面积照公司库那一份（同报价页 `load_quote_params(conn=)`；缺省品牌与缺省利润系数在价表那一份里，2026-12-04）
+        prices, extra_of = price_rows(rows, engine.load_tables(conn, order_id=int(order_id)),
+                                      engine.load_quote_params(conn=conn))
     except Exception as exc:  # noqa: BLE001 - 价目表读不出：一行都不补，原因进日志（预览照常摆）
         _log(f"自动报价没算成 {order_id}: {exc!r}")
         return AUTO_QUOTE_MISSED.format(n=len(rows))

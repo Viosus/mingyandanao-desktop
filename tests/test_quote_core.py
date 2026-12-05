@@ -31,6 +31,7 @@ from bll.quote_core import (  # noqa: E402
 )
 from bll.quote_core.views import can_edit, clamp_view, visible  # noqa: E402
 from bll.quote_core.num import text  # noqa: E402
+from tests import quote_mat  # noqa: E402
 
 
 def leak_free(ledger, view: str) -> bool:
@@ -68,6 +69,9 @@ def _tables(**over):
                      "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]},
     )
     t.update(over)
+    # 2026-12-04：原片价摆成流动价格表的一类一个品牌、利润系数表换成缺省系数（tests/quote_mat.py）
+    t["cost_cells"] = quote_mat.convert(t["cost_cells"])
+    t["cost_params"] = quote_mat.params(t["cost_params"])
     return Tables(**t)
 
 

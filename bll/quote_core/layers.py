@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .brands import kind_of_spacer
+
 # ---------------------------------------------------------------- 指纹（原 config_match）
 
 #: 厚度：层串接文法里每层开头的数字（mm 可省）。1.9PVB 这种小数也要认。
@@ -111,6 +113,8 @@ class Pane:
     fire: bool = False
     bend: str = ""               # "" / 正弯 / 反弯
     raw_text: str = ""
+    #: 这一段写没写颜色（2026-12-04：没写的按本厂参数「没写颜色按」找原片那一类，缺省超白——用户 2026-10-25 说的行业缺省）
+    glass_said: bool = False
 
 
 @dataclass
@@ -119,6 +123,8 @@ class Film:
     kind: str                    # PVB / SGP
     origin: str = "国产"
     raw_text: str = ""
+    #: 原件这一段写明的产地（「进口」「国产」；没写是空串）——流动价格表按它挑品牌（2026-12-04）
+    origin_said: str = ""
 
 
 @dataclass
@@ -129,6 +135,10 @@ class Spacer:
     gas: str = ""
     #: 暖边间隔条（2026-12-02）：「暖边」→ "国产"，「进口暖边」→ "进口"；没写是空串
     warm: str = ""
+    #: 哪一种间隔条（2026-12-04 流动价格表）：铝条 / 不锈钢 / 暖边，都没写是铝条
+    kind: str = "铝条"
+    #: 原件写明的间隔条产地（「进口暖边」→ 进口；没写是空串）
+    origin: str = ""
 
 
 @dataclass
@@ -141,6 +151,8 @@ class Layers:
     sealant_import: bool = False
     vacuum: bool = False
     supplied: bool = False
+    #: 原件写明的结构胶产地（2026-12-04）：「进口结构胶」→ 进口、「国产结构胶」→ 国产，没写是空串
+    sealant_origin: str = ""
 
 
 #: 充氩气、暖边、半弯钢这几样的认法（2026-12-02）
@@ -155,6 +167,16 @@ def spacer_extras(text: str) -> tuple[str, str]:
     warm = ("进口" if "进口暖边" in text or "暖边（进口" in text or "暖边(进口" in text else "国产") \
         if "暖边" in (text or "") else ""
     return gas, warm
+
+
+def _warm_origin(text: str) -> str:
+    """暖边写明的产地：「进口暖边」「暖边（进口）」→ 进口，「国产暖边」→ 国产，没写是空串。"""
+    t = str(text or "")
+    if "进口暖边" in t or "暖边（进口" in t or "暖边(进口" in t:
+        return "进口"
+    if "国产暖边" in t or "暖边（国产" in t or "暖边(国产" in t:
+        return "国产"
+    return ""
 
 
 def apply_words(layers: Layers, text: str) -> None:
@@ -172,8 +194,18 @@ def apply_words(layers: Layers, text: str) -> None:
     if warm and not any(s.warm for s in layers.spacers):
         for s in layers.spacers:
             s.warm = warm
+            s.kind = "暖边"
+            if not s.origin:
+                s.origin = _warm_origin(text)
+    # 整条或备注里写的「不锈钢间隔条」：每一道都算（同暖边那条）
+    if re.search(r"不锈钢|钢间隔", text) and all(s.kind == "铝条" for s in layers.spacers):
+        for s in layers.spacers:
+            s.kind = "不锈钢"
     if "进口结构胶" in text:
         layers.sealant_import = True
+        layers.sealant_origin = "进口"
+    elif "国产结构胶" in text and not layers.sealant_origin:
+        layers.sealant_origin = "国产"
     if "抽真空" in text:
         layers.vacuum = True
     if re.search(r"带料|来料", text):
@@ -209,14 +241,17 @@ def parse_layers(config: str) -> Layers:
         if _FILM_RE.search(seg):
             kind = "SGP" if "SGP" in seg.upper() else "PVB"
             origin = "进口" if "进口" in seg else "国产"
-            out.films.append(Film(thick, kind, origin, seg))
+            said = next((o for o in ("进口", "国产") if o in seg), "")
+            out.films.append(Film(thick, kind, origin, seg, origin_said=said))
             continue
         if _SPACER_RE.match(seg):
             gas, warm = spacer_extras(seg)
-            out.spacers.append(Spacer(thick, seg, gas=gas, warm=warm))
+            out.spacers.append(Spacer(thick, seg, gas=gas, warm=warm, kind=kind_of_spacer(seg),
+                                      origin=_warm_origin(seg) or next((o for o in ("进口", "国产") if o in seg), "")))
             continue
         pane = Pane(thick, raw_text=seg)
         pane.glass = "超白" if "超白" in seg else "白玻"
+        pane.glass_said = bool(re.search(r"超白|白玻|普白|普通白|浮法", seg))
         if "双银" in seg:
             pane.coat = "双银"
         elif "单银" in seg:

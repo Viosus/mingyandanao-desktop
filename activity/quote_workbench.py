@@ -7,7 +7,9 @@
 - **要报价的文件**：`CheckDropBox`（与整理页同一个控件）收图纸（DWG / DXF）、Excel 料单、文本文件，也收资源页拖来的
   库里的文件（按编号在后台取回）；框底下「规格」小框写几行规格。**没有「确认」键**：框里的东西一变就读一遍、算一遍
   （文件当场，规格停笔 0.8 秒）。读法只在 `bll/quote/inputs.items_from_sources`（零模型，铁律 1）。
-- **条目**：客户一格（改了重算：价目表按客户挑），每一条一个勾、头上「N/M 已确认」、底下「全部确认」。
+- **条目**：客户一格（改了重算：价目表按客户挑）、利润系数一格（2026-12-04：本厂缺省先填着，改了重算）、「品牌」一行
+  （这一单用到的流动价格表那几类现在用哪家，「品牌…」开 `ui/widgets/quote_brand_dialog.py` 一类一个下拉；条目右键
+  「这一条的品牌与系数…」单换某一条），每一条一个勾、头上「N/M 已确认」、底下「全部确认」。
   每一格都写在原件上的条目一建就勾上（`service.auto_confirm`），要人勾的只剩图纸上程序数出来的。
 - **价格**：名称一格 + 总报价；计算明细树（`FormulaTree`，双击改数、改过标原值、右键恢复）；选中一条时那一行「上次报价」
   （只摆不套用）；「让价」「整单项」「相关知识（N）」「存成报价文件」。看法固定销售版（公式 + 来源）。
@@ -30,7 +32,6 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -53,6 +54,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.formula_tree import FormulaTree
+from ui.widgets.note_line import NoteLine
 from ui.widgets.tips import bare_placeholder, name_tip
 
 _ROLE_ITEM = Qt.ItemDataRole.UserRole + 2
@@ -123,13 +125,29 @@ class QuoteWorkbench(QFrame):
         bare_placeholder(self._customer, "客户")
         self._customer.editingFinished.connect(self._on_customer_edited)
         v.addWidget(self._customer)
-        # 原片按厂家记了价时才摆（2026-12-02，`bll/quote_core/prices.py`）：这一份用哪家的原片价
-        self._supplier = QComboBox()
-        self._supplier.setObjectName("quoteSupplier")
-        name_tip(self._supplier, qt.NAMES["supplier"])
-        self._supplier.activated.connect(self._on_supplier_picked)
-        self._supplier.hide()
-        v.addWidget(self._supplier)
+        # 利润系数（2026-12-04 用户：「只需要给用户在计算价格的时候留一个框填系数就行了，这样方便用户根据系数带来的价格变动
+        # 调整系数」）：本厂缺省先填着；改了重算
+        cap_p = QLabel("利润系数")                 # 名字（同 `qt.NAMES["profit"]`）
+        cap_p.setProperty("class", "infoText")
+        v.addWidget(cap_p)
+        self._profit = QLineEdit()
+        self._profit.setObjectName("quoteProfit")
+        name_tip(self._profit, qt.NAMES["profit"])
+        self._profit.editingFinished.connect(self._on_profit_edited)
+        v.addWidget(self._profit)
+        # 「品牌」一行：这一单用到的流动价格表那几类现在用哪家（数据）+「品牌…」；表还没建 / 用不到时整行藏着
+        brow = QHBoxLayout()
+        self._brands_line = NoteLine("")
+        self._brands_line.setObjectName("quoteBrands")
+        brow.addWidget(self._brands_line, 1)
+        self._brands_btn = QPushButton(qt.NAMES["brand_pick"])
+        self._brands_btn.setObjectName("quoteBrandsBtn")
+        set_btn_role(self._brands_btn, "ghost")
+        self._brands_btn.clicked.connect(self.open_brands)
+        brow.addWidget(self._brands_btn)
+        v.addLayout(brow)
+        self._brands_line.hide()
+        self._brands_btn.hide()
         head = QHBoxLayout()
         cap2 = QLabel("条目")
         cap2.setProperty("class", "infoText")
@@ -144,6 +162,8 @@ class QuoteWorkbench(QFrame):
         _wrap_list(self._item_list)
         self._item_list.itemChanged.connect(self._on_item_checked)
         self._item_list.currentRowChanged.connect(self._on_item_row)
+        self._item_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._item_list.customContextMenuRequested.connect(self._show_item_menu)
         mark_anchor(self._item_list, "items")
         v.addWidget(self._item_list, 1)
         self._all_ok = QPushButton("全部确认")
@@ -550,7 +570,7 @@ class QuoteWorkbench(QFrame):
             self._last_label.hide()
             self._fill_knowledge()
             return
-        self._fill_suppliers()
+        self._fill_brands()
         self._tree.set_view(self._s.view())
         self._total.setText(self._s.total_text())
         self._total.setProperty("tone", "" if c.ledger.total is not None else "warn")
@@ -559,26 +579,80 @@ class QuoteWorkbench(QFrame):
         self._fill_items()
         self._fill_knowledge()
 
-    def _fill_suppliers(self) -> None:
-        """「原片厂家」下拉：价表里原片价分了几家才摆；选着的那一项跟着这一份报价。"""
-        names = self._s.suppliers() if self.doc is not None else []
-        self._supplier.blockSignals(True)
-        self._supplier.clear()
-        if names:
-            self._supplier.addItem(qt.SUPPLIER_NONE, "")
-            for n in names:
-                self._supplier.addItem(n, n)
-            at = self._supplier.findData(self.doc.raw_supplier if self.doc is not None else "")
-            self._supplier.setCurrentIndex(max(at, 0))
-        self._supplier.blockSignals(False)
-        self._supplier.setVisible(bool(names))
+    def _fill_brands(self) -> None:
+        """利润系数那一格与「品牌」那一行照这一份报价摆（品牌行只有名字，没有价）。"""
+        if not self._profit.hasFocus():
+            self._profit.setText(self._s.profit_text() if self.doc is not None else "")
+        rows = self._s.brand_rows() if self.doc is not None else []
+        self._brands_line.setText(qt.brands_line(rows))
+        self._brands_line.setVisible(bool(rows))
+        self._brands_btn.setVisible(bool(rows))
 
-    def _on_supplier_picked(self, _index: int = 0) -> None:
+    def _on_profit_edited(self) -> None:
         if self.doc is None:
             return
-        changed = self._with_conn(lambda conn: self._s.set_supplier(conn, str(self._supplier.currentData() or "")))
+        got = self._with_conn(lambda conn: self._s.set_profit(conn, self._profit.text()))
+        if got is None:
+            return
+        changed, why = got
+        if why:
+            self.said.emit(why)
+            self._profit.setText(self._s.profit_text())
         if changed:
             self._render()
+
+    def open_brands(self):
+        """「品牌…」：这一单每一类用哪家。点「确定」才改、只重算一遍。回那扇窗（用例与 Win7 弹窗关用）。"""
+        from ui.widgets.quote_brand_dialog import QuoteBrandDialog
+
+        rows = self._s.brand_rows() if self.doc is not None else []
+        if not rows:
+            return None
+        dlg = QuoteBrandDialog(rows, parent=self._host.dialog_parent())
+        self._last_brand_dialog = dlg
+        if getattr(self._host, "_exec_dialogs", True) and dlg.exec():
+            self.apply_brands(dlg.picks())
+        return dlg
+
+    def apply_brands(self, picks: dict, *, item_key: str = "", profit: str | None = None) -> None:
+        """品牌窗交回的几类（`item_key` 给了是那一条单换；`profit` 不是 None 时一并改那一条的利润系数）。"""
+        def run(conn):
+            changed, why = self._s.set_brands(conn, picks, item_key=item_key)
+            if profit is not None and item_key and not why:
+                more, why = self._s.set_item_profit(conn, item_key, profit)
+                changed = changed or more
+            return changed, why
+        got = self._with_conn(run)
+        if got is None:
+            return
+        changed, why = got
+        if why:
+            self.said.emit(why)
+        if changed:
+            self._render()
+
+    def _show_item_menu(self, pos) -> None:
+        row = self._item_list.itemAt(pos)
+        if row is None:
+            return
+        key = str(row.data(_ROLE_ITEM) or "")
+        menu = QMenu(self)
+        menu.addAction(qt.NAMES["item_brands"], lambda: self.open_item_brands(key))
+        menu.exec(self._item_list.viewport().mapToGlobal(pos))
+
+    def open_item_brands(self, key: str):
+        """条目右键「这一条的品牌与系数…」：这一条每一类单换哪家、这一条的利润系数（空 = 跟这一单）。"""
+        from ui.widgets.quote_brand_dialog import QuoteBrandDialog
+
+        if self.doc is None:
+            return None
+        rows = self._s.item_brand_rows(key)
+        dlg = QuoteBrandDialog(rows, item=True, profit=self._s.item_profit_text(key),
+                               parent=self._host.dialog_parent())
+        self._last_brand_dialog = dlg
+        if getattr(self._host, "_exec_dialogs", True) and dlg.exec():
+            self.apply_brands(dlg.picks(), item_key=key, profit=dlg.profit_text())
+        return dlg
 
     def _fill_items(self) -> None:
         doc = self.doc

@@ -445,9 +445,10 @@ const moreHandlers: Record<string, () => void> = {
     if (file.id !== null) void downloadExport(file.id, file.name).catch((err) => say(errorText(err), true))
   }),
   customer_profile: () => { profile.value = { open: true, name: currentCustomer() } },
-  // 报价（第 6 期）：有开着的那一单就带过去（同电脑版 open_pricing）；价目表与加价规则在设置页「价目表」那一组
+  // 报价（第 6 期）：有开着的那一单就带过去（同电脑版 open_pricing）；价目表 2026-12-04 挪回报价页「价目表」那一段
+  // （原先在设置页，同电脑版 `_more_menu_actions`）
   pricing: () => void router.push({ name: 'pricing', query: folderId.value !== null ? { order_id: String(folderId.value) } : {} }),
-  prices: () => void router.push({ name: 'settings', query: { focus: 'prices' } }),
+  prices: () => void router.push({ name: 'pricing', query: { focus: 'prices' } }),
 }
 const importHandlers: Record<string, () => void> = {
   disk: () => void importFromDisk(),

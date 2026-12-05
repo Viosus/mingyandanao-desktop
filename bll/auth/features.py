@@ -109,6 +109,8 @@ PAGES: tuple[Page, ...] = (
         ("pricing.save", "存成报价文件"),
         ("pricing.to_order", "转成订单"),
         ("pricing.delete", "删除报价文件"),
+        # 2026-12-04 价目表从设置页挪回报价页（门：报价页「价目表」那一段，`pricing_activity`）；老键 `settings.prices` 照认
+        ("pricing.prices", "价目表"),
     )),
     Page("kb", "知识库", (
         ("kb.normalize", "归一词典"),
@@ -139,7 +141,6 @@ PAGES: tuple[Page, ...] = (
         ("settings.model", "模型"),
         ("settings.cad", "CAD 通道"),
         ("settings.advanced", "存储位置"),
-        ("settings.prices", "价目表"),
         # 2026-12-02 手画图转绘 CAD：这家公司的绘图标准（门：设置页那一组，`settings_activity._FEATURE_SECTIONS`）
         ("settings.drawing_standard", "绘图标准"),
         # 2026-12-03 出单格式：这家公司自己的单据格式（门：设置页那一组，同上）
@@ -150,6 +151,10 @@ PAGES: tuple[Page, ...] = (
 
 #: 谁都收不走的：「设置」这一页本身（外观、账号、关于那三组）
 ALWAYS: frozenset[str] = frozenset({"settings"})
+
+#: 改过名的键：老键 → 新键（2026-12-04「价目表」从设置页挪回报价页）。岗位里存着的老键照新键认；
+#: 存岗位时勾了新键顺手把老键也写上（1.27.0 及以前的客户端只认老键，还没升级的电脑照旧摆得出设置页那一组）
+KEY_RENAMED: dict[str, str] = {"settings.prices": "pricing.prices"}
 
 #: 页面 key 的别名 → 目录里的键（`activity/ui_actions.KNOWN_PAGES` 里不在侧栏上的那几页）
 PAGE_ALIASES: dict[str, str] = {
@@ -246,6 +251,8 @@ def expand(features) -> set[str]:
                 out.update(page.sub_keys)
         elif key in LABELS:
             out.add(key)
+        elif key in KEY_RENAMED:
+            out.add(KEY_RENAMED[key])
     return out
 
 
@@ -269,7 +276,15 @@ def compact(keys) -> list[str]:
             full = False
             out.append(page.key)
             out.extend(subs)
-    return [ALL] if full else out
+    if full:
+        return [ALL]
+    for old, new in KEY_RENAMED.items():
+        old_page = old.split(".", 1)[0]
+        if f"{old_page}{_PAGE_ALL_SUFFIX}" in out:
+            continue                        # 老键那一页整页勾着（`settings.*`）：老客户端照它展开就有，不另写
+        if new in have and page_of(new) in have and old not in out:
+            out.append(old)                 # 老客户端只认老键（见 `KEY_RENAMED`）
+    return out
 
 
 def is_all(features) -> bool:
@@ -310,6 +325,7 @@ def allowed(key: str, ident=None) -> bool:
     """这个功能这个人能不能用。认不得的键（不在目录里的）恒能用——目录外的东西不归岗位管。
     子功能要先有它那一页；别名（`dict` / `about` / `deliver` / `excel` / `form`）按 `PAGE_ALIASES` 认。"""
     key = PAGE_ALIASES.get(str(key or ""), str(key or ""))
+    key = KEY_RENAMED.get(key, key)
     if key in ALWAYS:
         return True
     if key not in LABELS:
@@ -342,7 +358,8 @@ def hidden_keys(ident=None) -> tuple[str, ...]:
 
 def hidden_said(key: str) -> str:
     """硬走到一个用不了的功能时说的那一句。"""
-    return HIDDEN_SAID.format(label=label_of(PAGE_ALIASES.get(str(key or ""), str(key or ""))))
+    key = PAGE_ALIASES.get(str(key or ""), str(key or ""))
+    return HIDDEN_SAID.format(label=label_of(KEY_RENAMED.get(key, key)))
 
 
 def role_name(ident=None) -> str:

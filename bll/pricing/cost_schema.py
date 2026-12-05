@@ -20,13 +20,13 @@ KEY_ZH = {
     "film_mm": "胶片厚度mm", "spacer_mm": "间隔条mm", "gas": "气体", "direction": "弯向", "where": "打在哪",
     "dia_min_mm": "孔径下限mm", "dia_max_mm": "孔径上限mm", "kind": "种类", "polished": "抛光（1 是 0 否）",
     "r_min_mm": "半径下限mm", "r_max_mm": "半径上限mm", "removed": "除膜（1 是 0 否）", "sides": "几面",
-    "shape": "形状", "long_add_mm": "长边加mm", "short_add_mm": "短边加mm",
+    "shape": "形状", "long_add_mm": "长边加mm", "short_add_mm": "短边加mm", "sheets": "胶片几张（1 单层 2 双层）",
 }
 #: 是数的那几格（别的是字）
 NUMERIC = frozenset({"thickness_mm", "thickness_min", "thickness_max", "length_min_m", "length_max_m",
                      "length_min_mm", "length_max_mm", "width_min_m", "width_max_m", "add_ton", "film_mm",
                      "spacer_mm", "dia_min_mm", "dia_max_mm", "polished", "r_min_mm", "r_max_mm", "removed",
-                     "sides", "long_add_mm", "short_add_mm"})
+                     "sides", "long_add_mm", "short_add_mm", "sheets"})
 #: 字的那几格可以挑的几种（价表里已有的也会摆进下拉，这里是缺省的几种）
 SUGGEST = {
     "glass": ("白玻", "超白"), "coat": ("单银", "双银", "三银"), "origin": ("国产", "进口"), "gas": ("Ar",),
@@ -67,7 +67,20 @@ CHARGES = {
     "frame": ("粘副框", "per_m", _L_M),
     "film": ("覆膜", "per_m2", ("sides",) + _L_M),
     "shape_allowance": ("异形计费加量", "mm", ("shape", "long_add_mm", "short_add_mm")),
+    # 胶片拼接（2026-12-04 用户：有一条边超过 2400mm 胶片要拼接加钱，分单层 / 双层；按片收、每一层胶片各收一份）
+    "film_splice": ("胶片拼接", "per_piece", ("sheets",)),
 }
+
+#: 2026-12-04 起算价不读的几类：原片、PVB、SGP、暖边、进口结构胶改由流动价格表按品牌取价（`bll/quote_core/brands.py`），
+#: 利润系数表改成报价框。格子留在库里给还没升级的电脑用，「加工费」表不摆、「加一格」不给选。
+RETIRED = frozenset({"raw_glass", "pvb", "sgp", "insulate_warm", "sealant_import"})
+#: 流动价格表那两种行（不在「加工费」里摆）
+MATERIAL_CHARGES = frozenset({"mat_cat", "mat_price"})
+
+
+def shown_in_fees(charge: str) -> bool:
+    """这一类在「价目表」→「加工费」那张表里摆不摆。"""
+    return charge not in RETIRED and charge not in MATERIAL_CHARGES
 
 
 def charge_zh(charge: str) -> str:
@@ -86,8 +99,8 @@ def unit_of(charge: str) -> str:
 
 
 def charge_list() -> list[tuple[str, str]]:
-    """加一格那扇窗「哪一类」下拉：(码, 名字)，照这里的先后。"""
-    return [(c, v[0]) for c, v in CHARGES.items()]
+    """加一格那扇窗「哪一类」下拉：(码, 名字)，照这里的先后（不再读的几类不给选）。"""
+    return [(c, v[0]) for c, v in CHARGES.items() if c not in RETIRED]
 
 
 def suggestions(charge: str, key: str, cells: list[dict] | None = None) -> list[str]:

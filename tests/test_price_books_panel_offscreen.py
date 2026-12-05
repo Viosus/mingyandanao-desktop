@@ -1,10 +1,15 @@
-"""设置页「价目表」那一组（离屏）：价目表与加价规则 2026-10-22 从报价页搬来（`activity/price_books_panel.py`）。
+"""报价页「价目表」那一段的「基价与加价规则」「加工费」（离屏，`activity/price_books_panel.py`）。
 
-锁的事（与原先报价页上那两段同一套判据，搬家没改）：
+2026-12-04 报价改版：价目表从设置页挪回报价页（用户：「把价目表从设置里转移到报价功能里面去维护」）。一个类摆两个页签：
+`part="books"`「基价与加价规则」、`part="fees"`「加工费」（成本模型那本里剩下的格子）。流动价格那一页在
+`tests/test_price_maintenance_offscreen.py`。
+
+锁的事（与原先设置页那一组同一套判据）：
 - 添加基价要配置或配置正则、单价大于 0；添加规则要名字、金额大于 0，计价方式显示中文；
-- 新建空表落在「基价」上；从合同 / 料单建表在设置页里先挑一单（测试里直接给编号）；
-- 没看价权限时一行都不摆、说那一句没权限；成本模型那本只给管理员看；
-- 设置页 `focus=prices` 带 `tab=rules` 落到加价规则；这一组不把设置页撑过工作区下限 600；
+- 新建空表落在「基价」上；从合同 / 料单建表先挑一单（测试里直接给编号）；
+- 没看价权限时一行都不摆、说那一句没权限；「基价与加价规则」的下拉不摆成本模型那本（它在「加工费」）；
+- 「加工费」一格一行、不摆流动价格表那几类与退役的老格子；双击金额改、记历史；没有「维护价格」一格都不摆；
+- 设置页再也没有「价目表」那一组，老的 `focus=prices` 转到报价页；这一段不把报价页撑过工作区下限 600；
 - 结果只说成没成，不接下一步（铁律 12）。
 """
 
@@ -22,6 +27,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import activity.price_books_panel as panel_mod  # noqa: E402
@@ -37,6 +43,7 @@ def db(monkeypatch, tmp_path):
     real = db_mod.connect
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(path))
     monkeypatch.setattr(panel_mod, "can_see_price", lambda: True)
+    monkeypatch.setattr("activity.pricing_activity.can_see_price", lambda: True)
     monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: True)
     return path
 
@@ -55,31 +62,49 @@ def _seed(db_path, *, with_price=True):
     conn.close()
 
 
-def _settings():
-    from activity.settings_activity import SettingsActivity
+def _page():
+    from activity.pricing_activity import PricingActivity
 
-    page = SettingsActivity()
+    page = PricingActivity()
     page._exec_dialogs = False                           # noqa: SLF001
     return page
 
 
-def test_settings_has_a_price_group_and_stays_narrow(db):
+def _books(page, tab="books"):
+    page.apply_params({"focus": "prices", "tab": tab})
+    return page._prices.books                              # noqa: SLF001
+
+
+def test_the_quote_page_has_the_price_section_and_stays_narrow(db):
     _seed(db)
-    page = _settings()
-    assert "prices" in page._nav_buttons and page._nav_buttons["prices"].text() == "价目表"   # noqa: SLF001
+    page = _page()
     said = page.apply_params({"focus": "prices", "tab": "rules"})
-    assert said == "已打开设置页的「价目表」。"
-    panel = page._prices                                  # noqa: SLF001
+    assert said == "已打开报价页的「价目表」。"
+    panel = page._prices.books                             # noqa: SLF001
+    assert page._prices.current_tab() == "books"           # noqa: SLF001
+    panel.show_tab("rules")
     assert panel._stack.currentWidget() is panel._pages["rules"]   # noqa: SLF001
     assert panel._rules_table.rowCount() == 1             # noqa: SLF001
     assert page.minimumSizeHint().width() <= 600
 
 
+def test_settings_no_longer_has_a_price_group_and_forwards_the_old_focus(db):
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    page._exec_dialogs = False                           # noqa: SLF001
+    assert "prices" not in page._nav_buttons             # noqa: SLF001
+    jumps: list[tuple] = []
+    page.navigate.connect(lambda p, q: jumps.append((p, q)))
+    assert page.apply_params({"focus": "prices", "tab": "rules"}) == "已打开报价页的「价目表」。"
+    _app.processEvents()
+    assert jumps == [("pricing", {"focus": "prices", "tab": "rules"})]
+
+
 def test_add_price_item_requires_config_and_price(db):
     _seed(db)
-    page = _settings()
-    page.apply_params({"focus": "prices"})
-    panel = page._prices                                  # noqa: SLF001
+    page = _page()
+    panel = _books(page)
     panel._i_config.setText("")                           # noqa: SLF001
     panel._i_pattern.setText("")                          # noqa: SLF001
     panel._i_price.setValue(100)                          # noqa: SLF001
@@ -98,9 +123,9 @@ def test_add_price_item_requires_config_and_price(db):
 
 def test_add_rule(db):
     _seed(db)
-    page = _settings()
-    page.apply_params({"focus": "prices", "tab": "rules"})
-    panel = page._prices                                  # noqa: SLF001
+    page = _page()
+    panel = _books(page)
+    panel.show_tab("rules")
     panel._r_name.setText("打孔费")                        # noqa: SLF001
     panel._r_kind.setCurrentIndex(panel._r_kind.findData("per_hole"))   # noqa: SLF001
     panel._r_amount.setValue(5)                           # noqa: SLF001
@@ -113,9 +138,9 @@ def test_add_rule(db):
 
 def test_new_book_lands_on_base_prices_and_says_only_the_outcome(db):
     _seed(db, with_price=False)
-    page = _settings()
-    page.apply_params({"focus": "prices", "tab": "rules"})
-    panel = page._prices                                  # noqa: SLF001
+    page = _page()
+    panel = _books(page)
+    panel.show_tab("rules")
     panel._add_item()                                     # noqa: SLF001
     assert page._hint.text() == "还没有价目表。"            # noqa: SLF001
     panel._new_book()                                     # noqa: SLF001
@@ -128,9 +153,8 @@ def test_seeding_from_an_order_picks_one_first(db, monkeypatch):
     calls = []
     monkeypatch.setattr("bll.pricing.engine.seed_book_from_contract",
                         lambda conn, oid: (calls.append(oid), (None, "这一单没有合同价档。"))[1])
-    page = _settings()
-    page.apply_params({"focus": "prices"})
-    panel = page._prices                                  # noqa: SLF001
+    page = _page()
+    panel = _books(page)
     panel._seed_from_contract()                           # noqa: SLF001 - 测试里不弹挑单窗：什么都不做
     assert calls == []
     panel._seed_from_contract(1)                          # noqa: SLF001
@@ -140,15 +164,15 @@ def test_seeding_from_an_order_picks_one_first(db, monkeypatch):
 def test_no_price_permission_shows_nothing(db, monkeypatch):
     _seed(db)
     monkeypatch.setattr(panel_mod, "can_see_price", lambda: False)
-    page = _settings()
-    page.apply_params({"focus": "prices"})
-    panel = page._prices                                  # noqa: SLF001
+    page = _page()
+    panel = _books(page)
     assert "没有查看价格的权限" in page._hint.text() or "未登录" in page._hint.text()   # noqa: SLF001
     assert panel._items_table.rowCount() == 0 and panel._rules_table.rowCount() == 0   # noqa: SLF001
     assert panel._book_box.count() == 0                   # noqa: SLF001
 
 
-def test_cost_book_is_hidden_from_non_admins(db, monkeypatch):
+def test_the_books_tab_never_lists_the_cost_book(db):
+    """成本模型那本 2026-12-04 起在「加工费」那一页单独摆：管理员看「基价与加价规则」的下拉里也没有它。"""
     from bll.pricing.cost_model import COST_BOOK_NAME
 
     _seed(db)
@@ -156,10 +180,8 @@ def test_cost_book_is_hidden_from_non_admins(db, monkeypatch):
     conn.execute("INSERT INTO price_books(name, enabled) VALUES(?, 1)", (COST_BOOK_NAME,))
     conn.commit()
     conn.close()
-    monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: False)
-    page = _settings()
-    page.apply_params({"focus": "prices"})
-    box = page._prices._book_box                          # noqa: SLF001
+    page = _page()
+    box = _books(page)._book_box                          # noqa: SLF001
     names = [box.itemText(i) for i in range(box.count())]
     assert names and not any(COST_BOOK_NAME in n for n in names), names
 
@@ -167,15 +189,16 @@ def test_cost_book_is_hidden_from_non_admins(db, monkeypatch):
 def test_captions_are_names_only(db):
     from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit
 
-    page = _settings()
-    for edit in page._prices.findChildren(QLineEdit):     # noqa: SLF001
-        ph = edit.placeholderText()
-        assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
-    for box in page._prices.findChildren(QDoubleSpinBox):  # noqa: SLF001
-        assert box.toolTip() and box.toolTip() == box.accessibleName(), box.toolTip()
+    page = _page()
+    for part in (page._prices.books, page._prices.fees):   # noqa: SLF001
+        for edit in part.findChildren(QLineEdit):
+            ph = edit.placeholderText()
+            assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
+        for box in part.findChildren(QDoubleSpinBox):
+            assert box.toolTip() and box.toolTip() == box.accessibleName(), box.toolTip()
 
 
-# ---------------------------------------------------------------- 成本模型那本能改价（2026-12-02）
+# ---------------------------------------------------------------- 加工费（成本模型那本，2026-12-02 能改价；2026-12-04 单独一页）
 
 def _seed_cost(db_path):
     from bll.pricing import engine
@@ -183,70 +206,44 @@ def _seed_cost(db_path):
     conn = db_mod.connect(db_path)
     engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
         {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"},
-        {"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1300, "unit": "per_ton"},
+        {"charge": "insulate", "spacer_mm": 12, "length_max_m": 6, "amount": 40, "unit": "per_m2"},
+        {"charge": "insulate", "spacer_mm": 16, "length_max_m": 6, "amount": 47, "unit": "per_m2"},
         {"charge": "pvb", "length_max_m": 8, "amount": 20, "unit": "per_layer_m2"}]})
     conn.close()
 
 
-def _cost_panel(db):
-    _seed_cost(db)
-    page = _settings()
-    page.apply_params({"focus": "prices", "tab": "rules"})
-    panel = page._prices                                   # noqa: SLF001
-    idx = panel._book_box.findText("成本模型（自动算价）（通用）")   # noqa: SLF001
-    assert idx >= 0
-    panel._book_box.setCurrentIndex(idx)                   # noqa: SLF001
-    return page, panel
-
-
-def test_cost_book_shows_one_cell_per_row_and_edits_the_amount_with_history(db):
+def test_fees_show_one_cell_per_row_without_the_moved_ones_and_edit_with_history(db):
     from bll.pricing import books
 
-    page, panel = _cost_panel(db)
+    _seed_cost(db)
+    page = _page()
+    page.apply_params({"focus": "prices", "tab": "fees"})
+    panel = page._prices.fees                              # noqa: SLF001
     table = panel._rules_table                             # noqa: SLF001
     heads = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
     assert heads == list(books.COST_COLUMNS)
-    assert table.rowCount() == 3
-    assert not panel._notice_btn.isHidden() and panel._r_name.isHidden()   # noqa: SLF001
-    names = [table.item(r, 1).text() for r in range(3)]
-    r = names.index("12mm超白原片")
+    names = [table.item(r, 1).text() for r in range(table.rowCount())]
+    assert len(names) == 2 and all("中空" in n for n in names), names   # 原片 / PVB 在流动价格表里，老格子不摆
+    assert panel._book_box.isHidden() and panel._r_name.isHidden()   # noqa: SLF001
     said = []
     panel.said.connect(said.append)
-    amount = table.item(r, books.COST_AMOUNT_COL)
-    assert amount.flags() & panel_mod.Qt.ItemFlag.ItemIsEditable
-    assert not (table.item(r, 1).flags() & panel_mod.Qt.ItemFlag.ItemIsEditable)
-    amount.setText("1750")                                 # 双击改完回车：itemChanged 写库
-    assert said[-1] == "已把「12mm超白原片」从 1700 改成 1750。"
-    r = [table.item(i, 1).text() for i in range(table.rowCount())].index("12mm超白原片")
-    assert table.item(r, books.COST_AMOUNT_COL).text() == "1750"
+    amount = table.item(0, books.COST_AMOUNT_COL)
+    assert amount.flags() & Qt.ItemFlag.ItemIsEditable
+    old = amount.text()
+    amount.setText("44")                                   # 双击改完回车：itemChanged 写库
+    assert said[-1] == f"已把「{names[0]}」从 {old} 改成 44。"
+    r = [table.item(i, 1).text() for i in range(table.rowCount())].index(names[0])
     table.setCurrentCell(r, books.COST_AMOUNT_COL)
-    assert panel._history.count() == 1 and "1700 改成 1750" in panel._history.item(0).text()   # noqa: SLF001
+    assert panel._history.count() == 1 and f"{old} 改成 44" in panel._history.item(0).text()   # noqa: SLF001
     table.item(r, books.COST_AMOUNT_COL).setText("贵")
     assert said[-1] == "金额要是数。"
     page.close()
 
 
-def test_import_notice_reads_pasted_text_and_applies_only_checked_rows(db):
-    from ui.widgets.price_notice_dialog import PriceNoticeDialog
-
-    page, panel = _cost_panel(db)
-    said = []
-    panel.said.connect(said.append)
-    panel.import_notice()
-    dlg = panel._last_notice_dialog                        # noqa: SLF001
-    assert isinstance(dlg, PriceNoticeDialog)
-    dlg._text.setPlainText("信义玻璃调价\n8mm白玻 1250元/吨\n12mm超白 上调60元\n15mm 1800元/吨")   # noqa: SLF001
-    dlg.read()
-    assert dlg.supplier() == "信义"
-    table = dlg._table                                     # noqa: SLF001
-    assert table.rowCount() == 2
-    rows = [[table.item(r, c).text() for c in range(table.columnCount())] for r in range(2)]
-    assert rows[0][:3] == ["8mm白玻原片（信义）", "新加", "1250"]
-    assert rows[1][0] == "12mm超白原片（信义）" and "涨跌多少算不出新价" in rows[1][2]   # 信义没记过 12mm 超白
-    assert "认不出是哪一种原片：15mm 1800元/吨" in dlg._said.text()   # noqa: SLF001
-    assert len(dlg.picked()) == 1 and dlg._ok.isEnabled()   # noqa: SLF001
-    panel.apply_notice(dlg.picked())
-    assert said[-1] == "已改 1 格价表。"
-    names = [panel._rules_table.item(r, 1).text() for r in range(panel._rules_table.rowCount())]   # noqa: SLF001
-    assert "8mm白玻原片（信义）" in names
-    page.close()
+def test_fees_need_price_edit(db, monkeypatch):
+    _seed_cost(db)
+    monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: False)
+    page = _page()
+    assert page._prices._tabs.buttons["fees"].isHidden()  # noqa: SLF001
+    page._prices.fees.refresh()                            # noqa: SLF001
+    assert page._prices.fees._rules_table.rowCount() == 0  # noqa: SLF001

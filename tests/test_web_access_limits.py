@@ -131,7 +131,7 @@ def test_a_role_with_only_the_resources_page_sees_nothing_else():
         assert shell["role"] == "外协甲" and shell["first_page"] == "orders"
         hidden = shell["hidden"]
         for key in ("home", "home.folders", "todos", "chat", "chat.files", "format", "format.xlsx", "check", "check.ai",
-                    "pricing", "kb", "kb.pages", "customers", "meetings", "settings.model", "settings.prices", "dict"):
+                    "pricing", "kb", "kb.pages", "customers", "meetings", "settings.model", "pricing.prices", "dict"):
             assert key in hidden, key
         # 别名跟着它指的那一样走：`dict` → 知识库（用不了）；`excel` / `deliver` / `form` → 资源页的子功能、`about` → 设置（都用得了）
         for key in ("orders", "orders.import", "orders.export", "orders.inbox", "settings", "excel", "deliver", "form", "about"):

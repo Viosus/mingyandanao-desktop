@@ -114,6 +114,10 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
 ORDER_NO_PROP = {"type": "string", "description": "订单号（JX 开头）"}
 ORDER_ID_PROP = {"type": "integer",
                  "description": "订单 id：还没有订单号的单用它（get_order、search_files 交回的「订单 id」）"}
+#: 报价时选的材料品牌与利润系数（2026-12-04 报价改版）
+BRANDS_PROP = {"type": "object", "description": "可空：流动价格表里每一类用哪家，{类别名: 品牌}（类别名与品牌名照 brand_prices 写；"
+               "用户没说就不给，照表上的缺省）"}
+PROFIT_PROP = {"type": "string", "description": "可空：利润系数（大于 0、不大于 1；用户没说就不给，照本厂缺省）"}
 
 #: 参数都没给时那一句
 _ORDER_ARG_MISSING = "参数缺失：order_no（订单号，JX 开头；还没有订单号的单传 order_id）"
@@ -1903,7 +1907,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                          " customers 客户（明言大脑服务器上的客户档案，与手机端同一份） /"
                                          " meetings 会话记录（手机上录的拜访录音、转写与复盘） /"
                                          " shop 车间（生产任务单的下发、勾单与标注） /"
-                                         " pricing 报价（报价单、价目表、加价规则） / deliver 交付（在资源里） /"
+                                         " pricing 报价（报价单；focus=prices 是价目表那一段：流动价格、加工费、"
+                                         "基价与加价规则、本厂参数） / deliver 交付（在资源里） /"
                                          " dict 归一词典、AI 规矩、公司知识、用户记忆（在知识库里，打开 kb 落到的就是这一页；"
                                          "要定位到其中一栏用 focus_dict） /"
                                          " about 关于（在设置里） /"
@@ -2064,14 +2069,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("quote_preview",
              "按报价页的算法算一单的报价（逐行配置、面积、单价、金额，算不出的写原因，再给合计），不存。要看价权限。只读",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
-                 "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"}}),
+                 "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"},
+                 "brands": BRANDS_PROP, "profit": PROFIT_PROP}),
              _biz_tools.quote_preview, True),
     ToolSpec("quote_from_text",
              "照一段规格试算报价（还没建单的散单），不存、不建单。text 一行一种：配置 尺寸 片数，孔、孔径、门夹、弯钢半径照写"
              "（同报价页「规格」那一格的读法）；customer 可空（按这家客户挑价目表）。算法同报价页，算不出的写原因。"
              "要看价权限。只读",
              _p({"text": {"type": "string", "description": "规格原文，一行一种"},
-                 "customer": {"type": "string", "description": "客户名（可空）"}}, ["text"]),
+                 "customer": {"type": "string", "description": "客户名（可空）"},
+                 "brands": BRANDS_PROP, "profit": PROFIT_PROP}, ["text"]),
              _biz_tools.quote_from_text, True),
     ToolSpec("quote_save",
              "算一单的报价并存成新的一版（与报价页「报价」同一条路）。要看价权限。写操作，需用户确认",
@@ -2088,15 +2095,22 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "ids": {"type": "array", "items": {"type": "integer"}}}, ["table", "ids"]),
              _biz_tools.price_rows_delete, False, preview=_biz_tools.preview_price_rows_delete,
              requires_cap="price.edit"),
+    ToolSpec("brand_prices",
+             "看流动价格表（原片、胶片 PVB / SGP、铝条 / 不锈钢条 / 暖边条、结构胶各家的价，内部成本价）：每一类有哪几家、"
+             "各多少钱、「其他」里包含哪些品牌、缺省用哪家、生效日期与最近改动（带 rule_id，改价时用）。keyword 按类别或品牌筛。"
+             "要有「维护价格」权限（管理员恒有）。只读",
+             _p({"keyword": {"type": "string"}}),
+             _biz_tools.brand_prices, True, requires_cap="price.edit"),
     ToolSpec("cost_cells",
-             "看成本模型价表（原片到岸价、胶片、中空、加工费……内部成本价）的格子：rule_id、哪一格、金额、厂家、生效日期、"
-             "现在作数没有、最近一笔改动。charge 只看一类（raw_glass 原片价、raw_float 原片长度上浮、pvb、sgp、insulate…），"
-             "keyword 按名字筛，supplier 只看一家。要有「维护价格」权限（管理员恒有）。只读",
+             "看成本模型价表里的加工费格子（钢化、中空、镀膜、打孔、磨边……内部成本价）：rule_id、哪一格、金额、厂家、生效日期、"
+             "现在作数没有、最近一笔改动。原片、胶片、间隔条、结构胶的价不在这里（看 brand_prices）。charge 只看一类"
+             "（raw_float 原片长度上浮、insulate、hole…），keyword 按名字筛，supplier 只看一家。要有「维护价格」权限（管理员恒有）。只读",
              _p({"charge": {"type": "string"}, "keyword": {"type": "string"}, "supplier": {"type": "string"}}),
              _biz_tools.cost_cells, True, requires_cap="price.edit"),
     ToolSpec("cost_price_update",
-             "按调价通知改成本模型价表，一次交一批。changes 每一条：要么 rule_id（cost_cells 里拿）指一格，要么原片的 "
-             "glass（白玻 / 超白）+ thickness_mm + supplier（厂家，通知上写的；不写 = 不分厂家的那一格）；"
+             "按调价通知改价，一次交一批。changes 每一条：要么 rule_id（brand_prices 或 cost_cells 里拿）指一行 / 一格，"
+             "要么原片的 glass（白玻 / 超白）+ thickness_mm + supplier（厂家，通知上写的）——原片改到流动价格表里那一类"
+             "（那一类各厚度一个价，通知分厚度报了不同的价就不改、说原因；厂家是「其他」里的就单列出来）；"
              "amount 写新价，或 delta 写涨跌（上调 50 = 50，下调 30 = -30）；通知写了从哪天起执行就写 valid_from（YYYY-MM-DD），"
              "那天在今天之后的到那天才生效；text 抄通知上那一句。note 写来由。数只照通知上写的，不许自己算或补。"
              "要有「维护价格」权限（管理员恒有）。写操作，需用户确认",
@@ -2409,9 +2423,9 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
     "pricing": ("报价与价目表",
                 "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）；"
-                "照一段规格试算（散单）；看成本模型价表、按调价通知改原片与辅材价（要「维护价格」）",
-                ("quote_preview", "quote_from_text", "quote_save", "price_books", "price_rows_delete", "cost_cells",
-                 "cost_price_update")),
+                "照一段规格试算（散单），可选材料品牌与利润系数；看流动价格表与加工费、按调价通知改原片与辅材价（要「维护价格」）",
+                ("quote_preview", "quote_from_text", "quote_save", "price_books", "price_rows_delete", "brand_prices",
+                 "cost_cells", "cost_price_update")),
     "customers": ("客户与会话记录",
                   "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
                   "会话记录（手机上录的拜访）的查看与删除；本机客户资料（合同落款用）的查改",

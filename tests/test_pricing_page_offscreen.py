@@ -1,5 +1,5 @@
-"""报价页（离屏）。2026-10-22 起两段：「报价」（照整理页三个框）与「报价文件」；价目表与加价规则搬进了设置页
-（那几条在 `tests/test_price_books_panel_offscreen.py`）。
+"""报价页（离屏）。2026-10-22 起「报价」（照整理页三个框）与「报价文件」两段；2026-12-04 第三段「价目表」从设置页挪回来
+（那一段的几个页签在 `tests/test_price_maintenance_offscreen.py`、`tests/test_price_books_panel_offscreen.py`）。
 
 锁的事：
 - 放进文件 / 写规格就直接出价，没有「确认」键；算不出的行**金额写「算不出」、合计不给**（铁律 3）；
@@ -9,7 +9,8 @@
 - 存成报价文件之后在「报价文件」里看得见；双击回「报价」打开它；右键转成订单、删除；
 - 没看价权限时不藏入口，进来如实说没权限，一个数都不摆；
 - 回程：资源页出单没价转过来，「报价完成，回去出X」照旧起头；
-- 老的 `focus=items|rules` 转到设置页「价目表」那一组。
+- 老的 `focus=items|rules` 落到本页「价目表」那一段的「基价与加价规则」；
+- 2026-12-04：条目框「利润系数」一格与「品牌」一行，改了重算；条目右键单换某一条的品牌与系数。
 """
 
 from __future__ import annotations
@@ -120,10 +121,10 @@ def _drawing(path: Path) -> Path:
 
 # ---------------------------------------------------------------- 两段
 
-def test_the_page_has_two_sections_and_three_boxes(db):
+def test_the_page_has_three_sections_and_three_boxes(db):
     page = _page()
-    assert [k for k, _ in page._tabs.buttons.items()] == ["quote", "files"]   # noqa: SLF001
-    assert [b.text() for b in page._tabs.buttons.values()] == ["报价", "报价文件"]   # noqa: SLF001
+    assert [k for k, _ in page._tabs.buttons.items()] == ["quote", "files", "prices"]   # noqa: SLF001
+    assert [b.text() for b in page._tabs.buttons.values()] == ["报价", "报价文件", "价目表"]   # noqa: SLF001
     wb = page._workbench                                   # noqa: SLF001
     assert wb._box.title() == "要报价的文件"                # noqa: SLF001
     assert wb._save_btn.text() == "存成报价文件"            # noqa: SLF001
@@ -421,14 +422,30 @@ def test_no_price_permission_says_so_and_shows_nothing(db, monkeypatch):
     assert page._files._table.rowCount() == 0              # noqa: SLF001
 
 
-def test_old_items_and_rules_focus_goes_to_settings(db):
+def test_old_items_and_rules_focus_lands_on_the_price_section(db):
+    """2026-12-04：价目表挪回报价页——老的 focus=items|rules 落到本页「价目表」的「基价与加价规则」，不再跳设置页。"""
     page = _page()
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.apply_params({"focus": "rules"})
-    assert "设置页的「价目表」" in said
+    assert said == "已打开报价页的「价目表」。"
     _app.processEvents()
-    assert jumps == [("settings", {"focus": "prices", "tab": "rules"})]
+    assert jumps == []
+    assert page.current_section() == "prices" and page._prices.current_tab() == "books"   # noqa: SLF001
+    page.apply_params({"focus": "prices", "tab": "params"})
+    assert page._prices.current_tab() == "params"          # noqa: SLF001
+
+
+def test_the_price_section_follows_its_feature_key(db, monkeypatch):
+    """岗位用不了「价目表」（`pricing.prices`，老键 `settings.prices` 照认）：那颗页签不摆，硬点名只说一句。"""
+    from bll.auth import features
+
+    page = _page()
+    assert not page._tabs.buttons["prices"].isHidden()     # noqa: SLF001
+    monkeypatch.setattr(features, "allowed", lambda key, ident=None: key != "pricing.prices")
+    page.on_identity_changed()
+    assert page._tabs.buttons["prices"].isHidden()         # noqa: SLF001
+    assert "价目表" in page.apply_params({"focus": "prices"}) and page.current_section() != "prices"
 
 
 def test_captions_are_names_only(db):
@@ -446,39 +463,88 @@ def test_captions_are_names_only(db):
         assert "（" not in ph and "如" not in ph and len(ph) <= 8, ph
 
 
-# ---------------------------------------------------------------- 原片厂家（2026-12-02）
+# ---------------------------------------------------------------- 品牌与利润系数（2026-12-04）
 
-def test_supplier_dropdown_appears_only_with_supplier_prices_and_switches_the_price(db, monkeypatch):
-    """原片价按厂家记了才摆「原片厂家」下拉；选一家就照那家的原片价算，选着的那一家跟着这一份报价。"""
-    from bll.pricing import engine
+def _brand_setup(db, monkeypatch):
+    from tests import quote_mat
 
     params = {"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
               "yield_rate_min": 0.8, "yield_rate_max": 0.9, "coating_markup_divisor": 0.7, "max_width_mm": 3300,
-              "max_length_mm": 13000, "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000,
-                                                  "factor": 0.7}]}
+              "max_length_mm": 13000, "profit_default": 0.7, "thin_as_mm": 8}
     monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": params})
     conn = db_mod.connect(db)
-    engine.seed_cost_model_book(conn, {"version": "2026", "cells": [
-        {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700, "unit": "per_ton"}]})
+    quote_mat.insert_into_db(conn, [{"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "amount": 1700,
+                                     "supplier": "金晶"}])
     conn.close()
+
+
+def test_brands_row_and_dialog_switch_the_price_for_the_whole_quote(db, monkeypatch):
+    """流动价格表里原片 12mm 超白：金晶 1700（缺省）；加一家信义 1650 → 「品牌…」选信义，整单照信义的价算，跟着这一份报价。"""
+    from bll.pricing import brand_table as bt
+
+    _brand_setup(db, monkeypatch)
     page = _page()
     page.refresh()
     wb = page._workbench                                   # noqa: SLF001
     _type_spec(wb, "12超白钢化 1000×2000 1片")
     assert wb._total.text() == "176.74 元"                 # noqa: SLF001
-    assert wb._supplier.isHidden(), "价表里原片没分厂家：不摆下拉"   # noqa: SLF001
-
+    assert not wb._brands_line.isHidden() and wb._brands_line.text() == "12超白：金晶（缺省）"   # noqa: SLF001
+    assert wb._profit.text() == "0.7"                      # noqa: SLF001
     conn = db_mod.connect(db)
-    from bll.pricing import price_updates as pu
-    import datetime as _dt
-    cells = pu.book_cells(conn, pu.cost_book_id(conn))
-    pu.apply(conn, pu.plan(cells, [pu.Change(glass="超白", thickness_mm=12, supplier="信义", amount=1650)],
-                           today=_dt.date(2026, 12, 2)))
+    cat = next(r["cat"] for r in bt.rows(conn) if r.get("charge") == "mat_cat")
+    bt.add_brand(conn, cat, "信义", 1650)
     conn.close()
     _type_spec(wb, "12超白钢化 1000×2000 1片 ")
-    assert not wb._supplier.isHidden()                     # noqa: SLF001
-    assert [wb._supplier.itemText(i) for i in range(wb._supplier.count())] == ["不分厂家", "信义"]   # noqa: SLF001
-    wb._supplier.setCurrentIndex(1)                        # noqa: SLF001
-    wb._on_supplier_picked()                               # noqa: SLF001
-    assert wb.doc.raw_supplier == "信义"
-    assert wb._total.text() == "171.54 元"                 # noqa: SLF001
+    dlg = wb.open_brands()
+    combo = dlg._combos[cat]                               # noqa: SLF001
+    assert [combo.itemText(i) for i in range(combo.count())] == ["用缺省（金晶）", "金晶", "信义"]
+    combo.setCurrentIndex(2)
+    wb.apply_brands(dlg.picks())
+    assert wb.doc.brands == {cat: "信义"} and wb._total.text() == "171.54 元"   # noqa: SLF001
+    assert wb._brands_line.text() == "12超白：信义"         # noqa: SLF001
+
+
+def test_the_profit_box_recomputes_and_refuses_bad_numbers(db, monkeypatch):
+    _brand_setup(db, monkeypatch)
+    page = _page()
+    page.refresh()
+    wb = page._workbench                                   # noqa: SLF001
+    said: list[str] = []
+    wb.said.connect(said.append)
+    _type_spec(wb, "12超白钢化 1000×2000 1片")
+    wb._profit.setText("0.5")                              # noqa: SLF001
+    wb._on_profit_edited()                                 # noqa: SLF001
+    assert wb.doc.overrides["coef:profit"] == "0.5"
+    assert wb._total.text() == f"{round(1700 * 0.03 / 0.85 / 0.97 / 0.5, 2) * 2:.2f} 元"   # noqa: SLF001
+    wb._profit.setText("1.5")                              # noqa: SLF001
+    wb._on_profit_edited()                                 # noqa: SLF001
+    assert said[-1] == "利润系数要是大于 0、不大于 1 的数。" and wb._profit.text() == "0.5"   # noqa: SLF001
+    wb._profit.setText("")                                 # noqa: SLF001
+    wb._on_profit_edited()                                 # noqa: SLF001
+    assert "coef:profit" not in wb.doc.overrides and wb._profit.text() == "0.7"   # noqa: SLF001
+
+
+def test_one_item_can_switch_brand_and_profit_alone(db, monkeypatch):
+    """条目右键「这一条的品牌与系数…」：只动这一条，第一项写「跟这一单（金晶）」。"""
+    from bll.pricing import brand_table as bt
+
+    _brand_setup(db, monkeypatch)
+    conn = db_mod.connect(db)
+    cat = next(r["cat"] for r in bt.rows(conn) if r.get("charge") == "mat_cat")
+    bt.add_brand(conn, cat, "信义", 1650)
+    conn.close()
+    page = _page()
+    page.refresh()
+    wb = page._workbench                                   # noqa: SLF001
+    _type_spec(wb, "12超白钢化 1000×2000 1片\n12超白钢化 1000×1000 1片")
+    keys = [i.key for i in wb.doc.items]
+    dlg = wb.open_item_brands(keys[1])
+    combo = dlg._combos[cat]                               # noqa: SLF001
+    assert combo.itemText(0) == "跟这一单（金晶）"
+    combo.setCurrentIndex(combo.findData("信义"))
+    wb.apply_brands(dlg.picks(), item_key=keys[1], profit="0.6")
+    assert wb.doc.item_brands == {keys[1]: {cat: "信义"}} and not wb.doc.brands
+    assert wb.doc.overrides[f"item:{keys[1]}:profit"] == "0.6"
+    led = wb.computed.ledger
+    assert float(led.nodes[f"item:{keys[0]}:unit_price"].value) == pytest.approx(1700 * 0.03 / 0.85 / 0.97 / 0.7, abs=0.01)
+    assert float(led.nodes[f"item:{keys[1]}:unit_price"].value) == pytest.approx(1650 * 0.03 / 0.85 / 0.97 / 0.6, abs=0.01)

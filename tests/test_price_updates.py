@@ -28,6 +28,7 @@ from bll.quote_core.build import build_ledger  # noqa: E402
 from bll.quote_core.model import QuoteItem, QuoteParams, Tables  # noqa: E402
 from bll.quote_core.prices import for_supplier, in_force, suppliers  # noqa: E402
 from bll.store import db  # noqa: E402
+from tests import quote_mat  # noqa: E402
 
 TODAY = _dt.date(2026, 12, 2)
 PARAMS = {"enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
@@ -43,12 +44,13 @@ SEED = {"version": "2026", "cells": [
 ]}
 
 
-def _unit(cells, *, supplier="", today=TODAY, config="12超白钢化"):
+def _unit(cells, *, supplier="", brands=None, today=TODAY, config="12超白钢化"):
+    """老写法的原片格子换成流动价格表（2026-12-04）后算；`supplier` 走老单「原片厂家」那条入口。"""
     for i, c in enumerate(cells, 1):
         c.setdefault("rule_id", i)
     item = QuoteItem(key="1", config=config, width_mm=Decimal(1000), height_mm=Decimal(2000), qty=1)
-    led, _ = build_ledger([item], Tables(cost_cells=cells, cost_params=PARAMS), QuoteParams(raw_supplier=supplier),
-                          today=today)
+    led, _ = build_ledger([item], Tables(cost_cells=quote_mat.convert(cells), cost_params=quote_mat.params(PARAMS)),
+                          QuoteParams(raw_supplier=supplier, brands=brands or {}), today=today)
     return led.nodes["item:1:unit_price"]
 
 
@@ -76,8 +78,13 @@ def test_quote_uses_the_chosen_supplier_and_the_dated_price() -> None:
              {"charge": "raw_glass", "glass": "超白", "thickness_mm": 12, "supplier": "信义", "amount": 1650,
               "valid_from": "2026-11-01"}]
     assert float(_unit([dict(c) for c in cells]).value) == pytest.approx(_pane(1700), abs=0.01)
+    # 2026-12-04：选品牌走流动价格表（这一单选的 > 缺省）；老单的「原片厂家」只在表里有这一家时当选的
+    assert float(_unit([dict(c) for c in cells], brands={"g1": "信义"}).value) == pytest.approx(_pane(1650), abs=0.01)
     assert float(_unit([dict(c) for c in cells], supplier="信义").value) == pytest.approx(_pane(1650), abs=0.01)
-    other = _unit([dict(c) for c in cells], supplier="金晶")
+    # 生效日期照旧：还没到日子的那一份不用
+    early = _unit([dict(c) for c in cells], brands={"g1": "信义"}, today=_dt.date(2026, 10, 1))
+    assert early.value is None and "信义" in early.missing
+    other = _unit([dict(c) for c in cells], brands={"g1": "金晶"})
     assert other.value is None and "金晶" in other.missing
     assert suppliers(cells) == ["信义"]
 
@@ -248,23 +255,34 @@ def test_cell_name_carries_the_date() -> None:
 
 # ---------------------------------------------------------------- 明言AI：看成本价表、按调价通知改
 
-def test_ai_lists_and_updates_the_cost_table(conn, monkeypatch) -> None:
+def test_ai_lists_and_updates_the_brand_table(conn, monkeypatch) -> None:
+    """2026-12-04：原片价在流动价格表里——明言AI 用 brand_prices 看、cost_price_update 改到那张表上；加工费仍是 cost_cells。"""
     from bll.ai import biz_tools
+    from bll.pricing import brand_table as bt
+    from tests import quote_mat
 
     monkeypatch.setattr(biz_tools, "_admin_ok", lambda: True)
     monkeypatch.setattr(biz_tools, "_today", lambda: TODAY)
-    got = json.loads(biz_tools.cost_cells(conn, {"charge": "raw_glass"}))
-    assert got["共"] == 4 and all(r["现在作数"] == "是" for r in got["格子"])
+    monkeypatch.setattr(bt, "_today", lambda: TODAY)
+    monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: True)
+    quote_mat.insert_into_db(conn, [dict(c) for c in SEED["cells"] if c["charge"] == "raw_glass"])
+    got = json.loads(biz_tools.brand_prices(conn, {}))
+    assert [b["类别"] for b in got["流动价格表"]] == ["12超白", "8白玻", "10白玻", "12白玻"]
+    assert json.loads(biz_tools.cost_cells(conn, {"charge": "raw_glass"}))["共"] == 0, "原片不在加工费里"
     args = {"changes": [{"glass": "超白", "thickness_mm": 12, "amount": 1760, "text": "12mm超白 1760"},
                         {"glass": "普白", "thickness_mm": 8, "supplier": "信义", "amount": 1240,
                          "valid_from": "2026-12-20"}],
             "note": "测试通知"}
     preview = biz_tools.preview_cost_price_update(conn, args)
-    assert preview == ["动的是：12mm超白原片：1700 改成 1760", "动的是：8mm白玻原片（信义）：新加 1240（2026-12-20 起）"]
+    assert preview == ["动的是：12超白 某厂：1700 改成 1760", "动的是：8白玻 信义：新加 1240（2026-12-20 起）"]
     said = biz_tools.cost_price_update(conn, args)
-    assert said.startswith("已改 2 格价表。")
-    cell = _cell(conn, charge="raw_glass", glass="超白", thickness_mm=12)
-    assert cell["amount"] == 1760 and cell["source"] == "ai" and cell["history"][-1]["note"] == "测试通知"
+    assert said.startswith("已改流动价格表 2 行。")
+    rows = bt.rows(conn)
+    ultra = next(r for r in rows if r.get("charge") == "mat_price" and r.get("brand") == "某厂"
+                 and r["amount"] == 1760)
+    assert ultra["history"][-1]["note"] == "测试通知"
+    xinyi = sorted((r.get("valid_from") or "", r["amount"]) for r in rows if r.get("brand") == "信义")
+    assert xinyi == [("", None), ("2026-12-20", 1240)], "以后才生效的新一家：今天先没价，到那天起 1240"
     assert "不是数" in biz_tools.cost_price_update(conn, {"changes": [{"glass": "超白", "thickness_mm": "厚"}]})
 
 

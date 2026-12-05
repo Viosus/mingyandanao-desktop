@@ -1,4 +1,12 @@
-"""价目表与加价规则（2026-10-22 从报价页搬进设置页「价目表」那一组）。
+"""价目表与加价规则、成本模型那本的加工费（2026-10-22 从报价页搬进设置页「价目表」那一组；2026-12-04 搬回报价页）。
+
+2026-12-04 报价改版（用户：「把价目表从设置里转移到报价功能里面去维护」）：这一块挪进报价页「价目表」那一段
+（`activity/price_maintenance.py`），一个类摆两个页签——
+- `part="books"`「基价与加价规则」：价目表下拉（不摆成本模型那本）+ 三颗建表键 + 基价 / 加价规则两张表，逻辑一处没改；
+- `part="fees"`「加工费」：只摆成本模型那本、一格一行（流动价格表那几类与退役的老格子不摆，`books.cost_rows`），
+  双击金额改、「加一格…」「导入成本模型价表」（管理员）、改动记录。
+原片 / PVB / SGP / 间隔条 / 结构胶的价挪进「流动价格」（`activity/brand_table_panel.py`），调价单也改投到那张表；
+成本模型系数改成「本厂参数」那一页（`ui/widgets/cost_params_form.py`）。下面是 2026-10-22 起的留档。
 
 用户 2026-10-22：「现在的报价界面太复杂，用户用起来只有两个板块」，问到价目表与加价规则放哪，答「挪到知识库或设置里」。
 放进设置：它们是「价怎么算」的底，不是每单都动的东西；知识库那一页的页头已经挤到工作区下限了。
@@ -57,16 +65,21 @@ TABS = books.TABS
 
 
 class PriceBooksPanel(QFrame):
-    """设置页「价目表」那一组。`host` 是设置页（借它的 dialog_parent / `_exec_dialogs`）。"""
+    """报价页「价目表」里的「基价与加价规则」（`part="books"`）或「加工费」（`part="fees"`）。
+    `host` 是报价页（借它的 dialog_parent / `_exec_dialogs`）。"""
 
     #: 一句结果（设置页写到底下那一行）
     said = Signal(str)
     #: 表格右键「问 AI」那一句
     ask_ai = Signal(str)
+    #: 价改了（加 / 删 / 改一格、建表）——报价页切回「报价」时按新的重算（2026-12-04）
+    priced = Signal()
 
-    def __init__(self, host) -> None:
+    def __init__(self, host, part: str = "books") -> None:
         super().__init__()
         self._host = host
+        #: books = 基价与加价规则；fees = 成本模型那本的加工费（2026-12-04）
+        self._part = "fees" if part == "fees" else "books"
         self._book_id: int | None = None
         self._loading_books = False
         #: 「加价规则」那张表眼下摆的是不是成本模型那本（一格一行、金额能改）
@@ -106,19 +119,19 @@ class PriceBooksPanel(QFrame):
         set_btn_role(new_book, "ghost")
         new_book.clicked.connect(self._new_book)
         seed.addWidget(new_book, 1, 1)
-        # 2026-12-03 工厂自己改价：系数、舍入口径、起算面积 / 起步价 / 让价上限按公司存进公司库；成本模型价表能加新的一格
-        # （有「维护价格」的人才摆，`books.can_edit_prices`）
-        self._params_btn = QPushButton("成本模型系数…")
-        self._params_btn.setObjectName("costParamsBtn")
-        set_btn_role(self._params_btn, "ghost")
-        self._params_btn.clicked.connect(self.open_cost_params)
-        seed.addWidget(self._params_btn, 2, 0)
+        # 2026-12-03 成本模型价表能加新的一格（有「维护价格」的人才摆，`books.can_edit_prices`）；2026-12-04 只在「加工费」那一页
         self._add_cell_btn = QPushButton("加一格…")
         self._add_cell_btn.setObjectName("costAddCellBtn")
         set_btn_role(self._add_cell_btn, "ghost")
         self._add_cell_btn.clicked.connect(self.add_cost_cell)
-        seed.addWidget(self._add_cell_btn, 2, 1)
+        self._add_cell_btn.hide()                # `refresh` 按权限摆
+        seed.addWidget(self._add_cell_btn, 2, 0)
         col.addLayout(seed)
+        fees = self._part == "fees"
+        for w in (self._book_box, from_contract, from_material, new_book):
+            w.setVisible(not fees)
+        self._cost_model_btn = cost_model
+        cost_model.setVisible(fees)
 
         self._tabs = SegmentedTabs(list(TABS))
         self._tabs.setObjectName("priceBookTabs")
@@ -129,7 +142,8 @@ class PriceBooksPanel(QFrame):
         for page in self._pages.values():
             self._stack.addWidget(page)
         col.addWidget(self._stack, 1)
-        self.show_tab("items")
+        self._tabs.setVisible(not fees)
+        self.show_tab("rules" if fees else "items")
 
     # ================================================================ 对外
 
@@ -145,8 +159,13 @@ class PriceBooksPanel(QFrame):
         admin = can_edit_prices()
         self._remove_item_btn.setEnabled(admin)
         self._remove_rule_btn.setEnabled(admin)
-        self._params_btn.setVisible(admin)
-        self._add_cell_btn.setVisible(admin)
+        self._add_cell_btn.setVisible(admin and self._part == "fees")
+        if self._part == "fees" and not admin:
+            # 加工费是内部成本价：只给有「维护价格」的人（同流动价格表）
+            self._rules_table.setRowCount(0)
+            self._rule_rows = []
+            self.said.emit(books.NO_PRICE_EDIT)
+            return
         if not can_see_price():
             self._book_box.clear()
             self._items_table.setRowCount(0)
@@ -176,8 +195,14 @@ class PriceBooksPanel(QFrame):
             return None
 
     def _reload_books(self, conn) -> None:
-        # 成本模型那本是内部成本价（元/吨、各加工费），只给管理员看（2026-10-21 堵外泄；判据在 books.list_books）
-        rows = books.list_books(conn, admin=can_edit_prices())
+        if self._part == "fees":
+            # 「加工费」那一页只摆成本模型那本（2026-12-04）
+            from bll.pricing import price_updates as pu
+
+            self._book_id = pu.cost_book_id(conn)
+            return
+        # 成本模型那本是内部成本价，2026-12-04 起在「加工费」那一页单独摆，这里的下拉不摆它
+        rows = books.list_books(conn, admin=False)
         current = self._book_id
         self._loading_books = True
         try:
@@ -244,6 +269,7 @@ class PriceBooksPanel(QFrame):
         finally:
             conn.close()
         self.said.emit(said)
+        self.priced.emit()
 
     def _seed_from_contract(self, order_id: int | None = None) -> None:
         """从已签合同的价档建价目表（合同里本来就写着谈定的单价，不用手敲）。"""
@@ -273,46 +299,7 @@ class PriceBooksPanel(QFrame):
             return
         self._seed(seed_cost_model_book, None)
 
-    # ================================================================ 成本模型系数、加一格（2026-12-03）
-
-    def open_cost_params(self) -> None:
-        """「成本模型系数…」：摆现在报价用的那一份，「存」写进公司库（`company_params.save` 判权限、核、记历史）。"""
-        from bll.pricing import company_params
-
-        if not can_edit_prices():
-            self.said.emit(books.NO_PRICE_EDIT)
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            values = company_params.form_values(conn)
-            history = company_params.history_lines(conn)
-        finally:
-            conn.close()
-        from ui.widgets.cost_params_dialog import CostParamsDialog
-
-        dlg = CostParamsDialog(values, history, self.save_cost_params, self._host.dialog_parent())
-        self._last_params_dialog = dlg
-        if not getattr(self._host, "_exec_dialogs", True):
-            return
-        dlg.exec()
-
-    def save_cost_params(self, params: dict) -> tuple[bool, str]:
-        from bll.pricing import company_params
-
-        conn = self._connect()
-        if conn is None:
-            return False, company_params.NO_DB
-        try:
-            ok, said = company_params.save(conn, params)
-            if ok:
-                self._reload_books(conn)
-                self._reload_rules(conn)
-        finally:
-            conn.close()
-        self.said.emit(said)
-        return ok, said
+    # ================================================================ 加一格（2026-12-03）
 
     def add_cost_cell(self) -> None:
         """「加一格…」：成本模型那张表上选中了一格就照它先填好。"""
@@ -364,6 +351,7 @@ class PriceBooksPanel(QFrame):
         finally:
             conn.close()
         self.said.emit(said)
+        self.priced.emit()
         return rule_id, said
 
     def _new_book(self) -> None:
@@ -379,6 +367,7 @@ class PriceBooksPanel(QFrame):
             conn.close()
         self.show_tab("items")
         self.said.emit(said)
+        self.priced.emit()
 
     def _delete_row(self, table_name: str, table: QTableWidget) -> None:
         row = table.currentRow()
@@ -403,6 +392,7 @@ class PriceBooksPanel(QFrame):
         finally:
             conn.close()
         self.said.emit(said)
+        self.priced.emit()
 
     # ================================================================ 基价
 
@@ -496,6 +486,7 @@ class PriceBooksPanel(QFrame):
             self._i_config.clear()
             self._i_pattern.clear()
         self.said.emit(said)
+        self.priced.emit()
 
     # ================================================================ 加价规则
 
@@ -536,17 +527,7 @@ class PriceBooksPanel(QFrame):
         col.addLayout(grid)
         self._rule_form = [self._r_name, self._r_kind, self._r_amount, self._r_trigger, add]
 
-        # 成本模型那本（2026-12-02）：导入调价单；表下面摆选中那一格的改动记录
-        notice_row = QHBoxLayout()
-        notice_row.addStretch()
-        self._notice_btn = QPushButton(books.NAMES["notice"])
-        self._notice_btn.setObjectName("priceNoticeBtn")
-        set_btn_role(self._notice_btn, "primary")
-        self._notice_btn.clicked.connect(self.import_notice)
-        notice_row.addWidget(self._notice_btn)
-        self._notice_btn.hide()
-        col.addLayout(notice_row)
-
+        # 成本模型那本（2026-12-02）：表下面摆选中那一格的改动记录（调价单 2026-12-04 起改投到流动价格表）
         self._rules_table = QTableWidget(0, len(books.RULE_COLUMNS))
         self._rules_table.setObjectName("priceRulesTable")
         self._rules_table.setHorizontalHeaderLabels(books.RULE_COLUMNS)
@@ -607,7 +588,6 @@ class PriceBooksPanel(QFrame):
             self._filling_rules = False
         for w in self._rule_form:
             w.setVisible(not self._cost_mode)
-        self._notice_btn.setVisible(self._cost_mode)
         self._history_title.setVisible(self._cost_mode)
         self._history.setVisible(self._cost_mode)
         self._show_cost_history()
@@ -646,55 +626,7 @@ class PriceBooksPanel(QFrame):
         finally:
             conn.close()
         self.said.emit(said)
-
-    # ================================================================ 导入调价单（2026-12-02）
-
-    def _notice_planner(self, path: str, text: str, supplier: str, valid_from: str):
-        """调价单那扇窗的读法：文件或粘贴的字 → (几格怎么改, 通篇的厂家, 通篇的日期, 一句)。不写库。"""
-        from bll import clock
-
-        conn = self._connect()
-        if conn is None:
-            return [], "", "", ""
-        try:
-            return books.notice_plan(conn, path=path, text=text, supplier=supplier, valid_from=valid_from,
-                                     today=clock.now().date())
-        finally:
-            conn.close()
-
-    def import_notice(self) -> None:
-        """「导入调价单…」：弹窗读、人勾、点「改价」才写。"""
-        if not can_edit_prices():
-            self.said.emit(books.COST_ADMIN_ONLY)
-            return
-        from ui.widgets.price_notice_dialog import PriceNoticeDialog
-
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            sups = books.cost_suppliers(conn, self._book_id)
-        finally:
-            conn.close()
-        dlg = PriceNoticeDialog(self._notice_planner, sups, self._host.dialog_parent())
-        self._last_notice_dialog = dlg
-        if not getattr(self._host, "_exec_dialogs", True):
-            return
-        if dlg.exec():
-            self.apply_notice(dlg.picked())
-
-    def apply_notice(self, planned) -> None:
-        from bll.pricing import price_updates as pu
-
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            _n, said = pu.apply(conn, list(planned or []), source=pu.SOURCE_IMPORT, note="调价单")
-            self._reload_rules(conn)
-        finally:
-            conn.close()
-        self.said.emit(said)
+        self.priced.emit()
 
     def _add_rule(self) -> None:
         if self._book_id is None:
@@ -719,6 +651,7 @@ class PriceBooksPanel(QFrame):
             self._r_name.clear()
             self._r_trigger.clear()
         self.said.emit(said)
+        self.priced.emit()
 
 
 def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:

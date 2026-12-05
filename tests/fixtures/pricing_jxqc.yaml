@@ -16,6 +16,8 @@ cost_model:
   coating_markup_divisor: 0.7
   max_width_mm: 3300
   max_length_mm: 13000
+  # 2026-12-04 起利润系数是报价时那一个框，这里是框里先填的缺省（价格表上 6 米以内那一档）；下面那张表只给还没升级的电脑用
+  profit_default: 0.7
   profit:
   - thickness_min: 5
     thickness_max: 19

@@ -329,8 +329,9 @@ def draft_save(oid: int, body: SaveBody, request: Request, user: WebUser = Depen
 # 每一条都按这个人（验过的 gls1）重新收一遍文件：看不见的、知识库原件、有限制的人别人登记的散件一律不收，手机交来的编号不算数。
 
 #: 这一份认得哪几样（手机服务端开「审几个文件」之前先问一声；对不上读文件版本的不开）。
-#: `shop`（2026-12-02）：车间草稿本那几条在 `routers/shop_bridge.py`（`/api/bridge/shop/*`）
-BRIDGE_FEATURES = ("inbox", "drafts", "loose", "shop")
+#: `shop`（2026-12-02）：车间草稿本那几条在 `routers/shop_bridge.py`（`/api/bridge/shop/*`）；
+#: `quote`（2026-12-04）：手机报价那几条在 `routers/quote_bridge.py`（`/api/bridge/quote/*`、`/api/bridge/prices/*`）
+BRIDGE_FEATURES = ("inbox", "drafts", "loose", "shop", "quote")
 
 
 class LooseBody(BaseModel):

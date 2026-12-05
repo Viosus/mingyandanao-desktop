@@ -218,6 +218,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     shop_hub.reset()
     app.include_router(shop_router.router, prefix="/api")
     app.include_router(shop_bridge.router, prefix="/api")
+    # 2026-12-04：手机报价（App 报价页、录音实时报价卡、导出合同都交给这里算，`bll/quote/mobile.py`）
+    from web.server.routers import quote_bridge
+
+    app.include_router(quote_bridge.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

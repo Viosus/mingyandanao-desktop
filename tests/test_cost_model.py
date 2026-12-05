@@ -25,6 +25,7 @@ from bll.pricing import engine  # noqa: E402
 from bll.quote_core.cost import build_unit_price, find_cell  # noqa: E402
 from bll.quote_core.tree import Builder  # noqa: E402
 from bll.store import db, order_ops  # noqa: E402
+from tests import quote_mat  # noqa: E402
 
 # 与 config/pricing.example.yaml 的 cost_model 段同值（测试自带一份，不读文件）
 PARAMS = {
@@ -36,6 +37,8 @@ PARAMS = {
         {"thickness_min": 12, "thickness_max": 12, "length_min_mm": 6000, "length_max_mm": 10000, "factor": 0.60},
     ],
 }
+# 2026-12-04：利润系数表换成缺省系数、薄玻璃那道阀门关掉（老用例里 6mm 照 6mm 的价算），见 tests/quote_mat.py
+PARAMS = quote_mat.params(PARAMS)
 
 SEED = {"version": "TEST", "cells": [
     {"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1300, "unit": "per_ton"},
@@ -55,7 +58,7 @@ SEED = {"version": "TEST", "cells": [
 ]}
 
 
-def _cells_from_seed(seed=SEED) -> list[dict]:
+def _cells_from_seed(seed=SEED, *, convert: bool = True) -> list[dict]:
     """把种子直接变成 find_cell 要的格子（不经库）；占位符格子跳过。"""
     out = []
     for i, c in enumerate(seed["cells"], 1):
@@ -67,7 +70,15 @@ def _cells_from_seed(seed=SEED) -> list[dict]:
         cell["amount"] = amt
         cell["rule_id"] = i
         out.append(cell)
-    return out
+    # 2026-12-04：原片 / PVB 摆成流动价格表（价格行编号照旧）
+    return quote_mat.convert(out) if convert else out
+
+
+def _seeded(conn, seed=SEED):
+    """种子写进库，原片 / PVB 那几类另摆成流动价格表（2026-12-04 起算价只认它）。"""
+    got = engine.seed_cost_model_book(conn, seed)
+    quote_mat.insert_into_db(conn, [c for c in seed["cells"] if isinstance(c.get("amount"), (int, float))])
+    return got
 
 
 # ---------------------------------------------------------------- 层解析
@@ -100,7 +111,7 @@ def test_tail_words_apply_to_every_pane():
 # ---------------------------------------------------------------- 档位匹配
 
 def test_find_cell_bands_are_open_low_closed_high():
-    cells = _cells_from_seed()
+    cells = _cells_from_seed(convert=False)
     assert find_cell(cells, "insulate", spacer_mm=12, length_m=6.0)["amount"] == 40     # L≤6
     assert find_cell(cells, "insulate", spacer_mm=12, length_m=6.001)["amount"] == 50   # 6<L
     assert find_cell(cells, "insulate", spacer_mm=12, length_m=9.5) is None            # 超档不猜
@@ -166,14 +177,15 @@ def test_laminated_insulated_and_extras_add_up():
 def test_missing_rate_or_oversize_never_guesses():
     cells = _cells_from_seed()
     unit, _, why = _unit_price(_row("10白玻"), cells, PARAMS)
-    assert unit is None and "10mm 白玻 的原片价" in why
+    assert unit is None and "10mm 白玻原片" in why
     # 「宽度超过 3300」看的是短边：3400×2000 短边才 2000 不超；3400×3500 短边 3400 才另议
     unit, _, why = _unit_price(_row("8白玻", 3400, 2000), cells, PARAMS)
     assert unit == 45.05 and why == ""
     unit, _, why = _unit_price(_row("8白玻", 3400, 3500), cells, PARAMS)
     assert unit is None and "超过 3300" in why
-    unit, _, why = _unit_price(_row("8白玻", 1000, 7000), cells, PARAMS)   # 8mm 长边 7 米没有利润档
-    assert unit is None and "利润系数" in why
+    # 2026-12-04 起利润系数不按长边分档：本厂没填缺省、报价框里也没填才算不出
+    unit, _, why = _unit_price(_row("8白玻", 1000, 7000), cells, dict(PARAMS, profit_default=None))
+    assert unit is None and "没填利润系数" in why
     unit, _, why = _unit_price(_row("8白玻", None, 2000), cells, PARAMS)
     assert unit is None and "没有宽高" in why
     unit, _, why = _unit_price(_row("8白玻"), [], PARAMS)
@@ -239,7 +251,7 @@ def _order_with_line(conn, config, w=1000, h=2000):
 def test_engine_falls_back_to_cost_model_only_when_price_book_misses(monkeypatch):
     monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
-    engine.seed_cost_model_book(conn, SEED)
+    _seeded(conn)
     oid = _order_with_line(conn, "8白玻钢化")
 
     # 没有普通价目表 → 全部行走成本模型
@@ -271,7 +283,7 @@ def test_cost_cells_are_not_applied_as_line_extras_and_book_is_not_picked(monkey
     """价表格子不能被当成逐行加价（否则 1300 元/吨会加到每行）；成本模型表也不能盖住通用价目表。"""
     monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
-    engine.seed_cost_model_book(conn, SEED)
+    _seeded(conn)
     cost_book = conn.execute("SELECT id FROM price_books WHERE name = ?", (cm.COST_BOOK_NAME,)).fetchone()[0]
     assert engine._rules(conn, cost_book) == []                       # noqa: SLF001
     assert engine.pick_price_book(conn) is None                        # 只有成本模型表 → 不算通用表
@@ -302,7 +314,7 @@ def test_a_new_empty_price_book_does_not_push_out_the_one_with_prices():
 def test_auto_priced_line_refuses_cleanly_when_cost_model_also_fails(monkeypatch):
     monkeypatch.setattr("bll.config.load_pricing_config", lambda: {"cost_model": PARAMS})
     conn = db.connect(":memory:")
-    engine.seed_cost_model_book(conn, SEED)
+    _seeded(conn)
     oid = _order_with_line(conn, "12mm超白Low-E钢化")     # 没写单双银
     ln = engine.quote_for_order(conn, oid).lines[0]
     assert ln.needs_input and ln.amount is None
@@ -319,7 +331,7 @@ def test_real_2026_seed_prices_the_shandong_material_list_phrasing():
     conn = db.connect(":memory:")
     book_id, said = engine.seed_cost_model_book(conn, load_cost_model_config())
     assert book_id is not None and "占位符" not in said
-    cells = cm.load_cost_cells(conn)
+    cells = quote_mat.convert(cm.load_cost_cells(conn))
     row = _row("8超白+1.9PVB+8超白（双银Low-E）+18Ar+12超白（单银Low-E）+18Ar+12钢化夹层双中空玻璃", 1500, 2500)
     unit, steps, why = _unit_price(row, cells, PARAMS)
     assert why == "" and unit and unit > 0

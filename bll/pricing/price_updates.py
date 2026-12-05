@@ -286,8 +286,8 @@ def merge_seed(conn, book_id: int, good: list[tuple[dict, float]], version: str,
                           " ORDER BY seq, id", (int(book_id),)):
         r = dict(r)
         cond = _cond(r)
-        if not cond.get("charge"):
-            continue                    # 不是价表格子（「成本模型系数」那一行，`company_params`）：种子不管它
+        if not cond.get("charge") or cond.get("charge") in ("mat_cat", "mat_price"):
+            continue                    # 「成本模型系数」那一行、流动价格表的行（2026-12-04，`brand_table`）：种子不管它
         cell = dict(cond, amount=r.get("amount"), rule_id=int(r["id"]))
         existing.setdefault(_seed_key(cell), []).append(cell)
     counts = {"added": 0, "changed": 0, "removed": 0, "kept": 0}
