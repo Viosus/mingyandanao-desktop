@@ -11,6 +11,8 @@
 - 每一层下拉最后一项「新建这一层」（2026-12-04 用户「所有在erp里可以新建的都需要能新建」）：开「新建这一层」那一窗
   （`erp_new_layer_dialog`，照 ERP 产品定义窗那几格从字典里挑），挑好的那一份当这一层的挑法交给 `plan_new_product`；
   新拼的那一层在下拉里写「名字（新建）」。
+- 合同上写的胶深 ERP 胶深字典里没有（「胶深18mm」而字典里只有 8 / 10 / 12）：底下一格「新建胶深「18mm」」，勾上就照这一档重拼
+  （`order_push.choose_new_entry`，录的时候先在 ERP 胶深里加这一档，`bll/erp_api/datadict`），去掉就退回去（同一天同一句话）。
 
 零业务逻辑：拼法、挑法都在 `bll/erp_api`；这扇窗只摆、只把人挑的交回（`picks()`），真建是录的时候（`order_push._ensure_products`）。
 铁律 12：只有名字、数据与一句结果。`QDialog` 不是 `QMessageBox`（要进 Win7 弹窗关）。
@@ -22,6 +24,7 @@ from contextlib import contextmanager
 
 from PySide6.QtCore import QStringListModel, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDialog,
@@ -95,6 +98,11 @@ class ErpNewProductDialog(QDialog):
         self._existing.setObjectName("erpNewProductExisting")
         tail.addRow(self._existing_label, self._existing)
         v.addLayout(tail)
+        self._glue = QCheckBox()
+        self._glue.setObjectName("erpNewProductGlue")
+        self._glue.setVisible(False)
+        self._glue.toggled.connect(self.toggle_glue)
+        v.addWidget(self._glue)
         self._status = QLabel("")
         self._status.setObjectName("erpNewProductStatus")
         self._status.setWordWrap(True)
@@ -180,6 +188,15 @@ class ErpNewProductDialog(QDialog):
         self._existing.setVisible(existing is not None)
         self._existing.setText(str((existing or {}).get("ItemName") or ""))
         self._ok.setEnabled(ready is not None)
+        glue, chosen = order_push.glue_choice(self._plan, self._row)
+        self._glue.blockSignals(True)
+        try:
+            self._glue.setText(_et.new_glue(glue) if glue else "")
+            self._glue.setAccessibleName(_et.new_glue(glue) if glue else "")
+            self._glue.setChecked(chosen)
+            self._glue.setVisible(bool(glue))
+        finally:
+            self._glue.blockSignals(False)
         problems = list(getattr(draft, "problems", []) or []) if ready is None else []
         self._status.setText(_et.product_not_made(self._plan.lines[self._row]["product"], problems[0])
                              if problems else "")
@@ -239,6 +256,28 @@ class ErpNewProductDialog(QDialog):
             dlg.deleteLater()
         self.pick_layer(layer, spec)
         return True
+
+    def toggle_glue(self, on: bool) -> None:
+        """「新建胶深」勾上 / 去掉：记下来（录的时候先在 ERP 胶深里加这一档）、用到合同胶深的新建产品草稿照旧的挑法重拼，再摆。"""
+        from bll.erp_api import order_push
+        from bll.erp_api.session import ErpError
+
+        if self._filling:
+            return
+        glue, _chosen = order_push.glue_choice(self._plan, self._row)
+        why = ""
+        try:
+            with self._waiting():
+                if on and glue:
+                    why = order_push.choose_new_entry(self._plan, "glue", glue, session=self._session)
+                else:
+                    order_push.clear_new_entry(self._plan, "glue", session=self._session)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            return
+        self._fill()
+        if why:
+            self._status.setText(_et.dict_not_made(why))
 
     def pick_layer(self, layer: int, name) -> None:
         """第 layer 层（从 0 数）挑了 ERP 的这一层（层名），或「新建这一层」那一窗交回的挑法（dict）：照新挑的重拼一份

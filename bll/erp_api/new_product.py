@@ -229,6 +229,8 @@ class ProductDraft:
     kind_no: str = ""
     seen_rows: list = field(default_factory=list)
     dicts: object = None
+    #: 合同上写的胶深 ERP 胶深字典里没有（「18mm」）：窗里摆「新建胶深」，人勾了录的时候先在 ERP 里加这一档（`datadict`，2026-12-04）
+    glue_missing: str = ""
 
     def summary(self) -> str:
         if self.problems or not self.form:
@@ -520,6 +522,7 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
     if hj and any(_s(r.get("LayType")) == "中空" for r in layers):
         value = f"{hj}mm"
         if hj_values is not None and value not in hj_values:
+            draft.glue_missing = value
             draft.problems.append(f"合同上写的胶深 {value} ERP 胶深里没有这一档")
             return draft
         for row in layers:

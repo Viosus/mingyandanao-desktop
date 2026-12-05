@@ -317,6 +317,37 @@ MENU_TREE = [{"MenuName": "基础设置", "MenuCode": "20", "children": json.dum
     {"MenuName": "销售管理", "MenuCode": "30", "children": json.dumps([
         {"MenuName": "附加费用", "MenuCode": "3009", "MenuCtrl": "../evil", "MenuUrl": "x"}], ensure_ascii=False)}]
 BASEINFO_SORTS = [{"SortType": "20107", "SortName": "币种定义"}, {"SortType": "20211", "SortName": "包装方式"}]
+#: 数据字典（2026-12-04，`bll/erp_api/datadict`）：{类别: [(名称, 启用 T / 停用 F, 编码)]}；照锦绣前程那套 ERP 的样子，
+#: 停用着的也有几条（真 ERP 的运输方式里「快递」停用着、其他费用里「打孔费」停用着）
+DICT_LABELS = {"sdPackType": "包装方式", "sdTranType": "运输方式", "sdOtherFee": "其他费用", "sdCTFL": "客户分类",
+               "sdCTWL": "物流区域", "ddItemHJPly": "中空胶深"}
+DICT_SEED = {
+    "sdPackType": [(n, "T", f"{i + 1:03d}") for i, n in enumerate(
+        ["不需包装", "标准木箱", "双面贴膜", "垫珍珠棉", "特殊包装（见任务单）"])] + [("铁架裸片", "F", "006")],
+    "sdTranType": [("送货", "T", "01"), ("自提", "T", "02"), ("工厂装柜", "T", "09"), ("快递", "F", "04")],
+    "sdOtherFee": [(n, "T", f"{i + 1:03d}") for i, n in enumerate(OTHER_FEES)] + [("打孔费", "F", "010")],
+    "sdCTFL": [(n, "T", f"{i + 1:02d}") for i, n in enumerate(CUSTOMER_CATEGORIES)],
+    "sdCTWL": [(n, "T", f"{i + 1:02d}") for i, n in enumerate(REGIONS)],
+    "ddItemHJPly": [(r["FName"], "T", r["Code"]) for r in HJ_DICT],
+}
+#: 销售字典 / 生产字典的前端模型（照 ExtJS 写法造的，字段名照 2026-12-04 读到的真 ERP 那两份取一部分）
+SALE_DICT_MODEL_JS = """Ext.define('XZ.model.SaleDict', {
+    extend: 'Framework.base.DirectModel',
+    idProperty: 'FID',
+    fields: [{ name: 'FID', type: 'int' }, { name: 'SeqNo', type: 'int' }, { name: 'Code', type: 'string' },
+        { name: 'Name', type: 'string' }, { name: 'Memo', type: 'string' }, { name: 'DictType', type: 'string' },
+        { name: 'DictName', type: 'string' }, { name: 'Sys', type: 'string', defaultValue: 'F' },
+        { name: 'Placed', type: 'string', defaultValue: 'F' }, { name: 'SortNo', type: 'float' }],
+    identityField: 'FID',
+    keyFields: ['Code'],
+    maxCode: 'Code',
+    parentCode: 'DictType',
+    proxy: { type: 'ajax', api: { read: '/DataDict/List1?ext=sd', create: '/DataDict/Add', update: '/DataDict/Edit' } }
+})"""
+PRODUCE_DICT_MODEL_JS = SALE_DICT_MODEL_JS.replace("SaleDict", "ProduceDict").replace("ext=sd", "ext=dd").replace(
+    "{ name: 'SortNo', type: 'float' }", "{ name: 'SortNo', type: 'float' }, { name: 'LaborRatio', type: 'float' }, "
+    "{ name: 'ElectricRatio', type: 'float' }")
+DICT_MENUS = {"2006": "dd", "2007": "sd"}
 
 
 def contract_line(lid: int, djno: str, item_id: int, name: str, price: float, mj: float = 10.0) -> dict:
@@ -385,6 +416,19 @@ class FakeErp:
         self.next_item = 3433
         # 产品定义窗那几份字典（每个假 ERP 一份，用例能删一份测「读不出」）
         self.layer_dicts = {k: [dict(r) for r in v] for k, v in LAYER_DICTS.items()}
+        # 数据字典（每个假 ERP 一份）：新加的照真 ERP 先存成停用、点「启用」（`/DataDict/Edit` Placed T）才启用
+        self.next_dict_fid = 5000
+        self.data_dicts = {}
+        for kind, rows in DICT_SEED.items():
+            self.data_dicts[kind] = []
+            for name, placed, code in rows:
+                self.next_dict_fid += 1
+                self.data_dicts[kind].append({"FID": self.next_dict_fid, "Code": code, "Name": name, "DictType": kind,
+                                              "DictName": DICT_LABELS[kind], "Placed": placed, "Sys": "F"})
+        self.dicts_added: list = []
+        self.dicts_edited: list = []
+        self.dict_add_error = ""                  # `/DataDict/Add` 回 ERP 自己说的失败（测拦下）
+        self.dict_add_lands_placed = ""           # 加进去的那一条直接存成这个状态（"T" = 真 ERP 若不用再启用）
         self.fail_item_lines_once = False
         # 生产任务单（2026-12-02）：走完流程的任务单号、各道工序的进度 {任务单号: {工序: (前几片做完了, 总数)}}
         self.finished_tasks: set = set()
@@ -545,6 +589,9 @@ class FakeErp:
             return httpx.Response(200, text=CUSTOMER_MODEL_JS, headers={"content-type": "application/javascript"})
         if path in FRONT_SCRIPTS:                # 探查工具读的两份前端脚本（造的，不是 LKD 的源码）
             return httpx.Response(200, text=FRONT_SCRIPTS[path], headers={"content-type": "application/javascript"})
+        handled = self._dict_routes(request, path, params)
+        if handled is not None:
+            return handled
         handled = self._customers(request, path, params)
         if handled is not None:
             return handled
@@ -672,6 +719,62 @@ class FakeErp:
             self._sum(form["djno"])
             return self._json({"success": True})
         return httpx.Response(404, text="not found")
+
+    # ---- 数据字典（2026-12-04） ----
+    def dict_names(self, kind: str, placed: str = "T") -> list:
+        return [r["Name"] for r in self.data_dicts.get(kind, []) if not placed or r["Placed"] == placed]
+
+    def _dict_routes(self, request: httpx.Request, path: str, params: dict):
+        if path == "/app/model/SaleDict.js":
+            return httpx.Response(200, text=SALE_DICT_MODEL_JS, headers={"content-type": "application/javascript"})
+        if path == "/app/model/ProduceDict.js":
+            return httpx.Response(200, text=PRODUCE_DICT_MODEL_JS, headers={"content-type": "application/javascript"})
+        if path == "/DataDict/List" and params.get("dicttype") in self.data_dicts:
+            return self._json([{"Name": r["Name"], "Placed": "T"} for r in self.data_dicts[params["dicttype"]]
+                               if r["Placed"] == "T"])
+        if path == "/DataDict/List1":
+            kind, placed = params.get("dicttype", ""), params.get("Placed", "")
+            return self._json([dict(r) for r in self.data_dicts.get(kind, []) if not placed or r["Placed"] == placed])
+        if path == "/DataDict/DefinePro" and params.get("dicttype") == "ddItemHJPly":
+            return self._json([{"FName": r["Name"], "Code": r["Code"], "Name": f"{r['Name']}({r['Code']})"}
+                               for r in self.data_dicts["ddItemHJPly"] if r["Placed"] == "T"])
+        form = self._form(request) if request.method == "POST" and path.startswith("/CodeFormat/") else {}
+        if path == "/CodeFormat/MaxCode" and form.get("code") in DICT_MENUS:
+            rows = self.data_dicts.get(form.get("parentcode", ""), [])
+            nums = [int(r["Code"]) for r in rows if str(r["Code"]).isdigit()]
+            width = max((len(r["Code"]) for r in rows), default=3)
+            return self._json({"usercode": "2026017", "username": "张三", "shortdate": "2026-12-04",
+                               "maxcode": f"{(max(nums) if nums else 0) + 1:0{width}d}", "Id": "0", "sortNo": 0,
+                               "versionno": 0})
+        if path == "/CodeFormat/ExistCode" and form.get("parentcode") in self.data_dicts:
+            taken = any(r["Code"] == form.get("code") for r in self.data_dicts[form["parentcode"]])
+            return self._json({"result": taken, "mcode": ""})
+        if path in ("/DataDict/Add", "/DataDict/Edit"):
+            body = json.loads(request.content.decode("utf-8"))
+            kind = body.get("DictType", "")
+            if kind not in self.data_dicts:
+                return self._json({"success": False, "error": "没有这个字典类别"})
+            rows = self.data_dicts[kind]
+            if path == "/DataDict/Add":
+                if self.dict_add_error:
+                    return self._json({"success": False, "error": self.dict_add_error})
+                if not body.get("Code") or not body.get("Name"):
+                    return self._json({"success": False, "error": "编码和名称不能为空"})
+                if any(r["Code"] == body["Code"] for r in rows):
+                    return self._json({"success": False, "error": "编码已存在"})
+                self.dicts_added.append(body)
+                self.next_dict_fid += 1
+                rows.append({"FID": self.next_dict_fid, "Code": body["Code"], "Name": body["Name"], "DictType": kind,
+                             "DictName": body.get("DictName", ""), "Sys": body.get("Sys", "F"),
+                             "Placed": self.dict_add_lands_placed or body.get("Placed", "F")})
+                return self._json({"success": True})
+            row = next((r for r in rows if r["FID"] == body.get("FID")), None)
+            if row is None:
+                return self._json({"success": False, "error": "编辑失败：没有这一条"})
+            self.dicts_edited.append(body)
+            row.update({k: body[k] for k in ("Code", "Name", "Placed", "Sys") if k in body})
+            return self._json({"success": True})
+        return None
 
     # ---- 新建客户 ----
     def _customers(self, request: httpx.Request, path: str, params: dict):
@@ -806,7 +909,7 @@ class FakeErp:
             if row is None:
                 return self._json({"success": False, "error": "没有这一行"})
             if form.get("field") == "FeeName":
-                if form.get("feename") not in OTHER_FEES:
+                if form.get("feename") not in self.dict_names("sdOtherFee"):
                     return self._json({"success": False, "error": "费用名称不对"})
                 row["FeeName"] = form["feename"]
             row["Num"] = float(form.get("Num") or 0) if row.get("IsFT") != 1 else row["Num"]

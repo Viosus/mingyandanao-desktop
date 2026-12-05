@@ -37,7 +37,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from bll.erp_api import catalog, fees as erp_fees, masterdata, match, new_product, sales_contract
+from bll.erp_api import catalog, datadict, fees as erp_fees, masterdata, match, new_product, sales_contract
 from bll.erp_api import processes as erp_processes
 from bll.erp_api import steps as erp_steps
 from bll.erp_api.session import ErpError
@@ -138,6 +138,9 @@ class Plan:
     req_manual: bool = False
     #: 上一次录到一半记下的 ERP 单号（录单窗「订单单号」那一格摆它；再录是接着这一张，`execute` 认它）
     resume_djno: str = ""
+    #: 人挑了「新建」、录的时候要先在 ERP 数据字典里备好的：{glue: 胶深「18mm」 / pack: 包装方式 / tran: 运输方式}（`datadict`，
+    #: 2026-12-04 用户「所有在erp里可以新建的都需要能新建」）；附加费名称挂在各行 `FeeLine.create` 上。存待录入单时记进 `draft["dict_new"]`
+    new_entries: dict = field(default_factory=dict)
 
     def problems(self) -> list[str]:
         """不录的理由（一条一句，不带句号）；空 = 能录。"""
@@ -163,6 +166,10 @@ class Plan:
             out.extend(self.contract_problems())
         if self.pack_text and not self.pack_type:
             out.append(f"包装「{self.pack_text}」在 ERP 的包装方式里没对上")
+        for key, name in self.new_entries.items():
+            why = datadict.name_problem(key, name)
+            if why:
+                out.append(why)
         if not self.lines:
             out.append("没有明细")
         if not self.delivery_date:
@@ -174,6 +181,12 @@ class Plan:
             draft = self.product_drafts.get(match.norm(product))
             why = f"（没法照现成的产品新建：{draft.problems[0]}）" if draft is not None and draft.problems else ""
             out.append(f"{rows}的产品「{product or '未提供'}」在 ERP 里没对上{why}")
+        # 选了「新建产品」、之后草稿又拼不成了的（例：「新建胶深」又去掉了）：录的时候才报就晚了，先说
+        broken = [i for i, line in enumerate(self.lines) if is_new_item(line["item"])
+                  and getattr(self.product_drafts.get(match.norm(line["product"])), "problems", None)]
+        for rows, product in group_rows(self.lines, broken):
+            draft = self.product_drafts.get(match.norm(product))
+            out.append(f"{rows}的产品「{product or '未提供'}」新建不了：{draft.problems[0]}")
         blank: dict = {}
         for i, line in enumerate(self.lines):
             missing = tuple(n for n, k in (("宽", "width"), ("高", "height"), ("数量", "qty")) if not line[k])
@@ -228,6 +241,8 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     if not isinstance(plan.draft.get("requirements_source"), list):
         plan.draft["requirements_source"] = requirement_lines(plan.draft.get("requirements"))
     plan.manual = {k: _s(v) for k, v in (plan.draft.get("header_manual") or {}).items() if k in HEADER_KEYS}
+    plan.new_entries = {k: datadict.clean(k, v) for k, v in (plan.draft.get("dict_new") or {}).items()
+                        if k in NEW_ENTRY_KEYS and not datadict.name_problem(k, v)}
     number = _s(draft.get("customer_no"))
     if number and not any(c.get("CTNo") == number for c in customers):
         fresh = catalog.customer_by_no(session, number)       # 缓存之后才建的客户：按编号现查这一家
@@ -318,10 +333,19 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
             names.append(key)
     if not names:
         return
-    hj = new_product.hj_options(session)
+    hj = _hj(session, plan)
     for key in names[:MAX_NEW_PRODUCTS]:
         name = next(ln["product"] for ln in plan.lines if match.norm(ln["product"]) == key)
         plan.product_drafts[key] = _draft_for(session, plan, name, products, hj)
+
+
+def _hj(session, plan: Plan) -> list | None:
+    """ERP 胶深字典里有的几档（`new_product.hj_options`）；人挑了「新建胶深」的那一档也算有（录的时候先加，`_ensure_dicts`）。"""
+    hj = new_product.hj_options(session)
+    glue = plan.new_entries.get("glue")
+    if hj is not None and glue and glue not in hj:
+        hj = [*hj, glue]
+    return hj
 
 
 def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None,
@@ -350,15 +374,19 @@ def may_create_product(plan: Plan, index: int) -> bool:
                    for p in plan.catalog)
 
 
-def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None) -> "new_product.ProductDraft":
+def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None, *,
+                     force: bool = False) -> "new_product.ProductDraft":
     """第 index 行要「新建产品」：草稿开窗时算过（挑的层也一样）就用它，没算过（这一行原先对上了 / 超过开窗时算的份数 /
-    人换了某一层）就现在照 ERP 现成的产品拼。只读 ERP；读不成的理由在草稿的 `problems` 里。"""
+    人换了某一层）就现在照 ERP 现成的产品拼。`force`：照旧的挑法重拼（「新建胶深」勾上 / 去掉之后）。
+    只读 ERP；读不成的理由在草稿的 `problems` 里。"""
     name = plan.lines[index]["product"]
     key = match.norm(name)
     draft = plan.product_drafts.get(key)
+    if picks is None and force and draft is not None:
+        picks = dict(draft.picks)
     wanted = new_product.norm_picks(picks, len(new_product.split_layers(name) or []))
-    if session is not None and (draft is None or (picks is not None and draft.picks != wanted)):
-        draft = _draft_for(session, plan, name, plan.catalog, new_product.hj_options(session), picks=wanted,
+    if session is not None and (draft is None or force or (picks is not None and draft.picks != wanted)):
+        draft = _draft_for(session, plan, name, plan.catalog, _hj(session, plan), picks=wanted,
                            dicts=draft.dicts if draft is not None else None)
         plan.product_drafts[key] = draft
     return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
@@ -524,10 +552,103 @@ def choose_new_product(plan: Plan, index: int, *, session=None, picks: dict | No
 
 
 def choose_fee(plan: Plan, index: int, target: str) -> None:
-    """人给第 index 行附加计费（从 0 数）挑了录成 ERP 的哪一项（`fees.SKIP` = 不录）。"""
-    fee = plan.fees[index]
-    if target in dict(fee.options):
-        fee.target = target
+    """人给第 index 行附加计费（从 0 数）挑了录成 ERP 的哪一项（`fees.SKIP` = 不录；`fees.NEW_FEE` 开头 = 在 ERP 其他费用里新加
+    这个名字，录的时候先加）。"""
+    erp_fees.choose(plan.fees[index], target)
+
+
+#: 能在录单窗里「新建」、录的时候先在 ERP 数据字典里备好的几样（附加费名称在 `fees` 那一块）
+NEW_ENTRY_KEYS = ("glue", "pack", "tran")
+
+
+def _replan_glue(session, plan: Plan) -> None:
+    """「新建胶深」勾上 / 去掉了：用到合同胶深的那几份新建产品草稿照旧的挑法重拼。"""
+    value = f"{plan.glue}mm" if plan.glue else ""
+    if not value:
+        return
+    hj = _hj(session, plan)
+    for key, draft in list(plan.product_drafts.items()):
+        uses = draft.glue_missing or any(_s(r.get("LayType")) == "中空" and _s(r.get("ItemHJPly")) == value
+                                         for r in draft.layers)
+        if uses:
+            plan.product_drafts[key] = _draft_for(session, plan, draft.name, plan.catalog, hj,
+                                                  picks=dict(draft.picks) or None, dicts=draft.dicts)
+
+
+def choose_new_entry(plan: Plan, key: str, name, *, session=None) -> str:
+    """人在录单窗里点了「新建」（胶深 / 包装方式 / 运输方式）：记下来，录的时候先在 ERP 字典里备好（`_ensure_dicts`）。
+    回不能新建的原因（空串 = 记下了）。包装、运输方式的名字 ERP 里已经启用着（下拉里有）就直接挑那一个、不记新建；
+    胶深给了 `session` 就把用到它的新建产品草稿重拼。"""
+    if key not in NEW_ENTRY_KEYS:
+        return "认不出要新建的是哪一样"
+    why = datadict.name_problem(key, name)
+    if why:
+        return why
+    name = datadict.clean(key, name)
+    if key in ("pack", "tran"):
+        options = plan.pack_options if key == "pack" else plan.fh_options
+        hit = next((o for o in options if match.norm(o) == match.norm(name)), None)
+        if hit is not None:
+            plan.new_entries.pop(key, None)
+            plan.draft["dict_new"] = dict(plan.new_entries)
+            set_header(plan, "pack_type" if key == "pack" else "fh_type", hit)
+            return ""
+    if key == "glue" and session is not None:
+        conflict = datadict.glue_conflict(datadict.entries(session, "glue"), name)
+        if conflict:
+            return conflict
+    plan.new_entries[key] = name
+    plan.draft["dict_new"] = dict(plan.new_entries)
+    if key == "pack":
+        set_header(plan, "pack_type", name)
+    elif key == "tran":
+        set_header(plan, "fh_type", name)
+    elif session is not None:
+        _replan_glue(session, plan)
+    return ""
+
+
+def clear_new_entry(plan: Plan, key: str, *, session=None) -> None:
+    """「新建」那一样不要了（胶深给了 `session` 就把草稿重拼回去）。"""
+    if plan.new_entries.pop(key, None) is None:
+        return
+    plan.draft["dict_new"] = dict(plan.new_entries)
+    if key == "glue" and session is not None:
+        _replan_glue(session, plan)
+
+
+def glue_choice(plan: Plan, index: int) -> tuple[str, bool]:
+    """第 index 行的新建产品要不要「新建胶深」：(那一档「18mm」, 勾没勾)；用不着（没有中空、胶深 ERP 里有）回 ("", False)。"""
+    draft = plan.product_drafts.get(match.norm(plan.lines[index]["product"]))
+    if draft is None:
+        return "", False
+    new = plan.new_entries.get("glue", "")
+    if draft.glue_missing:
+        return draft.glue_missing, draft.glue_missing == new
+    if new and any(_s(r.get("LayType")) == "中空" and _s(r.get("ItemHJPly")) == new for r in draft.layers):
+        return new, True
+    return "", False
+
+
+def dict_needs(plan: Plan) -> list[tuple[str, str]]:
+    """这一趟录之前要在 ERP 字典里备好的（种类, 名字）：人挑了「新建」、而且真用上了的（产品用到的胶深、表头那两格、附加费）。"""
+    out: list = []
+    glue = plan.new_entries.get("glue")
+    if glue:
+        for line in plan.lines:
+            draft = plan.product_drafts.get(match.norm(line["product"])) if is_new_item(line["item"]) else None
+            if draft is not None and any(_s(r.get("ItemHJPly")) == glue for r in draft.layers):
+                out.append(("glue", glue))
+                break
+    for key, attr in (("pack", "pack_type"), ("tran", "fh_type")):
+        name = plan.new_entries.get(key)
+        if name and getattr(plan, attr) == name:
+            out.append((key, name))
+    for fee in plan.fees:
+        name = erp_fees.created_name(fee)
+        if name and ("fee", name) not in out:
+            out.append(("fee", name))
+    return out
 
 
 def _prepare_contract(session, plan: Plan) -> None:
@@ -1140,6 +1261,7 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         if on_state is not None:
             on_state(dict(state))
 
+    _ensure_dicts(session, plan, state, keep, say, should_stop)
     _ensure_customer(session, plan, state, keep, say, should_stop)
     _ensure_project(session, plan, state, keep, say, should_stop)
     _ensure_products(session, plan, state, keep, say, should_stop)
@@ -1236,6 +1358,7 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             "project_new": _s(state.get("project_new")),
             "customer_new": _s(state.get("customer_new")), "customer_new_name": _s(state.get("customer_new_name")),
             "products_new": list(state.get("products_new") or []),
+            "dicts_new": list(state.get("dicts_new") or []),
             "routes": dict(state.get("routes") or {}), "reissued": _s(state.get("reissued")),
             "header_kept": header_kept, "contract_left": _s(state.get("contract_left"))}
 
@@ -1289,6 +1412,18 @@ def merge_routes(*parts: dict) -> dict:
                 if entry not in out.setdefault(str(sid), []):
                     out[str(sid)].append(entry)
     return out
+
+
+def _ensure_dicts(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
+    """人挑了「新建」的胶深、包装方式、运输方式、附加费名称，建客户、产品、订单之前先在 ERP 字典里备好（同名停用着的启用它，
+    都没有才加；`datadict.ensure`）。加了 / 启用了的记账（结果那句话说出来；断了再录时同名的已经启用着、不再加）。"""
+    for key, name in dict_needs(plan):
+        _check_stop(should_stop)
+        say(f"正在 ERP {datadict.kind(key).label}里备好「{name}」")
+        _row, how = datadict.ensure(session, key, name)
+        text = datadict.said(key, name, how)
+        if text and text not in (state.get("dicts_new") or []):
+            keep(dicts_new=[*(state.get("dicts_new") or []), text])
 
 
 def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -> None:
@@ -1450,6 +1585,8 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
         said += f"，新建了项目「{result['project_new']}」"
     if result.get("products_new"):
         said += "，新建了产品" + "、".join(f"「{n}」" for n in result["products_new"])
+    for text in result.get("dicts_new") or []:
+        said += f"，{text}"
     if result["contract"]:
         said += f"，{'新建并' if result['contract_new'] else ''}挂上销售合同 {result['contract']}"
     said += "。"

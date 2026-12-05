@@ -356,10 +356,44 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   前端脚本登录后才读得到（不登录读 `/app/view/datadict/*.js` 是 404），**接口与交哪几格不知道，没做**；写了只读探查 `tools/erp_dict_probe.py`
   （菜单树 `/SysMenu/UserAllMenuTree` 里相关几项 → 它们的控制器 / model / view 脚本里的接口与字段 → 四本字典的形状 → `/BaseInfo/Parent` 的类别，全是 GET、
   不印字典里的值）。**`/BaseInfo/Add` 不登录也会执行（交空的就回「未将对象引用设置到对象的实例」），探的时候不许往里交任何东西。**
-  要一台存了 ERP 账号的电脑跑一次探查，照结果写「加一条」，第一次真加要员工在场、加一条测试的再删。
+  要一台存了 ERP 账号的电脑跑一次探查，照结果写「加一条」，第一次真加要员工在场、加一条测试的再删。（同日探了、做了，见五之八。）
 - **没在真 ERP 上验过**；测试 `tests/test_erp_new_layer_1204.py`、`tests/test_erp_dict_probe.py`。
+
+## 五之八、2026-12-04：胶深、包装方式、运输方式、附加费名称在 ERP 字典里「新建」
+
+同日用户给了一位营运的 ERP 账号让探（「这是erp账号密码，你可以试试」）：在开发机上跑了 `tools/erp_dict_probe.py` 与几份只读脚本（全是 GET，
+口令只经环境变量传、不存盘；结果与读回来的前端脚本在开发机 `build/erp_probe/`，不进 git）。探到的：
+
+- 胶深在「生产字典」窗（菜单 2006、控制器 ProduceDicts、模型 `XZ.model.ProduceDict`），包装方式、运输方式、其他费用在「销售字典」窗（菜单 2007、
+  SaleDicts、`XZ.model.SaleDict`）。两个模型 proxy 一样：read `/DataDict/List1?ext=dd|sd`（参数 dicttype、Placed：T 启用 / F 停用 / 空 = 全部）、
+  create `/DataDict/Add`、update `/DataDict/Edit`、destroy `/DataDict/Delete`。
+- 窗里「新建」走公共底层 `/app/Framework/base/BaseController.js` 的 `doCreate → maxCode`：POST `/CodeFormat/MaxCode` {code: 菜单, parentcode: 字典类别,
+  FPrefix: ""}，回的 Id 填 FID、maxcode 填编码、sortNo 大于 0 才填排序号、versionno 填 add_VersionNo；「保存」走 `doExist`（`/CodeFormat/ExistCode`
+  {id, code, parentcode: 字典类别, menucode: 菜单}，result 为真 = 编码已有）再 `record.save()`（整条记录 JSON 交 `/DataDict/Add`）。新的一条模型缺省
+  **Placed = F（停用）**，「启用」= `doUse`：那一行 Placed 改 T、Status 改 1，整条交 `/DataDict/Edit`。
+- **胶深的编码就是那个数**：生产字典窗保存时胶深 / 中空厚度 / 玻璃厚度要求编码是数字、等于名称去掉 mm（不等问人要不要改）。锦绣前程的胶深里有一档
+  「7mm」编码 14（有人点了「不改」），所以照它拼的产品编号对不上，不用、不在它上面新建（`datadict.glue_conflict`）。
+- 下拉读的 `/DataDict/List` / `DefinePro` 只交启用着的。锦绣前程停用着不少：运输方式里「代办货运」「快递」「空运」「海运」两种「送货（卸货由…负责）」，
+  其他费用里「打孔费」「挖豁费用」「U型槽」「吊装费」「拖车费」……所以先在全部（List1 Placed 空）里按名字找：启用着的直接用、停用着的启用、都没有才加。
+
+**做法**（`bll/erp_api/datadict.py`，`ensure(session, 种类, 名字)` 回 (那一条, had / enabled / created)，写完回读）：
+- 窗里只记、**录的时候才写**：`order_push.execute` 最前面 `_ensure_dicts`，在建客户、项目、产品、合同、订单之前；只写真用上的那几样（`dict_needs`：
+  新建产品用到的胶深、表头那两格现在的值、挑了「新建」的附加费）。ERP 拒加（没有权限之类）照它的原话停下，订单一个字没写。加了 / 启用了的记账
+  （`dicts_new`），结果那句话里说「在 ERP 运输方式里加了「空运」」「启用了 ERP 包装方式里的「铁架裸片」」；断了再录同名的已启用、不再加。
+- **胶深**：合同上写的胶深 ERP 胶深里没有时，新建产品草稿记 `ProductDraft.glue_missing`；「新建产品」那一窗底下一格「新建胶深「18mm」」，勾上 =
+  `order_push.choose_new_entry(plan, "glue", …, session=)`（先读一遍胶深字典核编码冲突，`glue_conflict`）、把用到合同胶深的草稿照旧的挑法重拼（`_replan_glue`，
+  `_hj` 把这一档算作有），去掉就退回去；选了新建产品、草稿又拼不成的 `problems()` 先说（「新建不了：…」）。
+- **包装方式、运输方式**：表头那两格下拉最后一项「新建包装方式 / 新建运输方式」→ `ask_name`（`QInputDialog` 的薄包装，缺省填合同上那一截）→
+  `choose_new_entry`：名字下拉里本来就有（启用着的）就直接挑它、不记新建；新的一个在下拉里写「名字（新建）」。人挑回现成的就不写。
+- **附加费名称**：附加计费那一列在 ERP 其他费用的名字后面多一项「新建「合同上的名字」」（去掉「共计…」那一截；名字和启用着的一个一样就不摆），
+  值 `fees.NEW_FEE` + 名字，挑了 target 记成 `fee:名字`、`FeeLine.create` 为真（`fees.choose` / `created_name` / `FeeLine.pick`），录的时候先加再照手填附加费录。
+  （真 ERP 改附加费名称时多半也只认字典里的名字，假 ERP 照这样核。）
+- 包装、运输、胶深挑了新建记在 `plan.new_entries`，存待录入单时进 `draft["dict_new"]`，没录完再开窗带回来；附加费不存（下次再挑）。
+- **没在真 ERP 上写过**（只读探了）：`/DataDict/Add` 交的那几格（模型字段 + 名称编码类别）、新加的停用着要启用、ExistCode 带字典类别这几条是照前端脚本推的，
+  第一次真加要员工在场、拿一个一看就是测试的名字加一条再停用（或删掉）。测试 `tests/test_erp_datadict_1204.py`（假 ERP 的字典有了启用 / 停用两种状态，
+  改附加费名称只认启用着的名字）。
 
 ## 六、测试
 
-`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py -q`；
+`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_datadict_1204.py -q`；
 弹窗关 `tools/win7_dialog_sweep.py`（「整理页 录进 ERP（挑选窗）」）；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。

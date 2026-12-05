@@ -17,6 +17,10 @@
 和原来一样时灰着。界面线程上等 ERP 的那几下（换客户、新建客户、胶深换了重拼新建产品）最多等 `UI_WAIT_S` 秒。
 
 能新建、能搜（2026-11-24 用户：「需要能在erp里新建客户而不是只能对应已有客户，产品也要能新建」；拍板「能搜全部客户」）：
+- 包装方式、运输方式两格下拉最后一项「新建包装方式 / 新建运输方式」，附加计费那一列多一项「新建「合同上的名字」」，
+  新建产品那一窗里合同胶深 ERP 没有时一格「新建胶深「18mm」」（2026-12-04 用户「所有在erp里可以新建的都需要能新建」）：
+  只记下来（`order_push.choose_new_entry` / `choose_fee`），录的时候先在 ERP 数据字典里备好（`bll/erp_api/datadict`）。
+  包装、运输方式问名字用 `ask_name`（`QInputDialog` 的薄包装，用例打桩），缺省填合同上那一截；新加的那一个在下拉里写「名字（新建）」。
 - 客户那一格能打字搜 ERP 全部客户（`plan.all_customers`，按包含、不分大小写），选中一家同下拉里挑；「新建客户」**永远是最后一项**
   （需方空着、或 ERP 里已有同名的写「新建客户」，名称在那一块里填）。没对上时那一格空着、占位「搜索」。
 - 明细每一行的「ERP 产品」都是下拉（原先对上了的是死字、换不了）：对上的那一个、候选、「新建产品」（ERP 里没有启用着的同名产品才有，
@@ -70,6 +74,14 @@ from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 #: 人在「加工要求」框里停手多久才照新的几行重推（毫秒）
 _REQ_DEBOUNCE_MS = 350
+
+
+def ask_name(parent, title: str, label: str, text: str = "") -> str | None:
+    """问一个名字（`QInputDialog` 的薄包装：包装方式、运输方式点了「新建」用；用例打桩，不弹真窗）。取消回 None。"""
+    from PySide6.QtWidgets import QInputDialog
+
+    got, ok = QInputDialog.getText(parent, title, label, text=text)
+    return str(got) if ok else None
 
 
 def _entries(rows, label) -> dict[str, dict]:
@@ -198,9 +210,11 @@ class ErpPushDialog(QDialog):
         self._link_man = self._header_edit("erpPushLinkMan", _et.FIELD_LINK_MAN, "link_man")
         self._link_tel = self._header_edit("erpPushLinkTel", _et.FIELD_LINK_TEL, "link_tel")
         self._pack = self._header_combo("erpPushPack", _et.FIELD_PACK, "pack_type", plan.pack_options or list(
-            dict.fromkeys(str(v) for v in (plan.settings.get("pack_types") or {}).values() if str(v).strip())))
+            dict.fromkeys(str(v) for v in (plan.settings.get("pack_types") or {}).values() if str(v).strip())),
+            new_key="pack")
         self._fh = self._header_combo("erpPushFh", _et.FIELD_FH, "fh_type", plan.fh_options or list(
-            dict.fromkeys(str(v) for v in (plan.settings.get("delivery_fh") or {}).values() if str(v).strip())))
+            dict.fromkeys(str(v) for v in (plan.settings.get("delivery_fh") or {}).values() if str(v).strip())),
+            new_key="tran")
         self._delivery = DateField(_et.FIELD_DELIVERY)
         self._delivery.setObjectName("erpPushDelivery")
         self._delivery.date_chosen.connect(lambda text: self._on_header("delivery_date", text))
@@ -316,15 +330,19 @@ class ErpPushDialog(QDialog):
         box.addWidget(self._req, 1)
         return box
 
-    def _header_combo(self, name: str, title: str, key: str, options: list) -> QComboBox:
-        """表头能挑的一格（业务员 / 包装方式 / 运输方式）：下拉 = ERP 那一份，能打字搜；挑了交给 `order_push.set_header`。"""
+    def _header_combo(self, name: str, title: str, key: str, options: list, *, new_key: str = "") -> QComboBox:
+        """表头能挑的一格（业务员 / 包装方式 / 运输方式）：下拉 = ERP 那一份，能打字搜；挑了交给 `order_push.set_header`。
+        `new_key`（pack / tran）：下拉最后一项「新建…」，挑了问名字、交给 `order_push.choose_new_entry`。"""
         box = QComboBox()
         box.setObjectName(name)
         box.setAccessibleName(title)
         words = [str(x) for x in options if str(x).strip()]
         box.setProperty("erpOptions", words)
+        box.setProperty("erpNewKey", new_key)
         for word in words:
             box.addItem(word, word)
+        if new_key:
+            box.addItem(_et.NEW_DICT_ITEMS[new_key], {_et.NEW_DICT_KEY: new_key})
         box.activated.connect(lambda i, k=key, b=box: self._on_header(k, b.itemData(i) or b.itemText(i)))
         _searchable(box, QStringListModel(words, self), lambda text, k=key: self._on_header(k, text))
         box.lineEdit().editingFinished.connect(lambda b=box: self._sync_combo_text(b))
@@ -340,9 +358,11 @@ class ErpPushDialog(QDialog):
         return edit
 
     @staticmethod
-    def _put_combo(box: QComboBox, value: str) -> None:
-        """把现在的值摆进下拉（ERP 那一份里没有的也摆上，人一眼看得到填的是什么）；空着就空着。"""
+    def _put_combo(box: QComboBox, value: str, *, new: bool = False) -> None:
+        """把现在的值摆进下拉（ERP 那一份里没有的也摆上，人一眼看得到填的是什么）；空着就空着。
+        `new`：这个值是人点「新建」记下的（写「名字（新建）」）；能新建的那两格最后一项是「新建…」。"""
         value = str(value or "").strip()
+        new_key = str(box.property("erpNewKey") or "")
         box.blockSignals(True)
         try:
             words = list(box.property("erpOptions") or [])
@@ -350,9 +370,12 @@ class ErpPushDialog(QDialog):
             for word in words:
                 box.addItem(word, word)
             if value and box.findData(value) < 0:
-                box.addItem(value, value)
-            box.setCurrentIndex(box.findData(value) if value else -1)
-            box.lineEdit().setText(value)
+                box.addItem(value + (_et.LAYER_NEW_MARK if new else ""), value)
+            if new_key:
+                box.addItem(_et.NEW_DICT_ITEMS[new_key], {_et.NEW_DICT_KEY: new_key})
+            index = box.findData(value) if value else -1
+            box.setCurrentIndex(index)
+            box.lineEdit().setText(box.itemText(index) if index >= 0 else "")
         finally:
             box.blockSignals(False)
 
@@ -375,8 +398,9 @@ class ErpPushDialog(QDialog):
         self._put_combo(self._salesman, plan.salesman)
         self._link_man.setText(plan.link_man or "")
         self._link_tel.setText(plan.link_tel or "")
-        self._put_combo(self._pack, plan.pack_type)
-        self._put_combo(self._fh, plan.fh_type)
+        entries = getattr(plan, "new_entries", None) or {}
+        self._put_combo(self._pack, plan.pack_type, new=bool(plan.pack_type) and entries.get("pack") == plan.pack_type)
+        self._put_combo(self._fh, plan.fh_type, new=bool(plan.fh_type) and entries.get("tran") == plan.fh_type)
         self._delivery.setText(plan.delivery_date or "")
         self._dly_addr.setText(plan.dly_addr or "")
         category = str((plan.customer or {}).get("FCat") or "")
@@ -515,7 +539,7 @@ class ErpPushDialog(QDialog):
             box.setAccessibleName(_et.FEE_COLUMNS[4])
             for target, label in fee.options:
                 box.addItem(label, target)
-            box.setCurrentIndex(box.findData(fee.target) if fee.target else -1)
+            box.setCurrentIndex(box.findData(fee.pick()) if fee.target else -1)
             box.activated.connect(lambda i, row=r, b=box: self._on_fee(row, b.itemData(i)))
             put_cell_widget(self._fees, r, 4, box)
         self._fees.resizeColumnsToContents()
@@ -691,7 +715,30 @@ class ErpPushDialog(QDialog):
 
         if self._filling:
             return
+        if isinstance(value, dict) and value.get(_et.NEW_DICT_KEY):
+            self.new_dict_entry(str(value[_et.NEW_DICT_KEY]))
+            return
         order_push.set_header(self._plan, key, value)
+
+    def new_dict_entry(self, kind: str) -> bool:
+        """包装方式 / 运输方式挑了「新建…」：问名字（缺省是合同上那一截），记下来，录的时候先在 ERP 字典里加。
+        取消、记不下回 False（那一格摆回原来的值，记不下的原因写在窗底下）。"""
+        from bll.erp_api import order_push
+
+        plan = self._plan
+        if kind == "pack":
+            default = plan.pack_text or plan.pack_type
+        else:
+            default = str(plan.draft.get("transport") or plan.draft.get("delivery_mode") or plan.fh_type or "")
+        title = _et.NEW_DICT_ITEMS.get(kind, "")
+        name = ask_name(self, title, _et.NEW_DICT_NAME, default)
+        if name is None:
+            self._fill_header()
+            return False
+        why = order_push.choose_new_entry(plan, kind, name)
+        self._fill_header()
+        self._status.setText(_et.dict_not_made(why) if why else "")
+        return not why
 
     # ---- 人挑 ----
     @contextmanager

@@ -25,6 +25,9 @@
     .venv\\Scripts\\python.exe -X utf8 tools\\erp_dict_probe.py
     .venv\\Scripts\\python.exe -X utf8 tools\\erp_dict_probe.py --out dict_probe.json
 **不是 pytest 的一部分**（测试全程不连 ERP；`tests/test_erp_dict_probe.py` 拿假 ERP 跑它）。
+
+2026-12-04 在开发机上用一位营运的账号跑过一次（口令只经环境变量传）：胶深在「生产字典」窗（ProduceDicts）、另三本在「销售字典」窗（SaleDicts），
+加一条走 `/DataDict/Add`，照它写成了 `bll/erp_api/datadict.py`（读到的写在那份文件头与代码地图 31 号五之八）。
 """
 from __future__ import annotations
 

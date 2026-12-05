@@ -17,6 +17,9 @@ ERP（锦绣前程那套 LKD）里附加费分两类，2026-11-18 用 2026017 �
 - 否则 → 手填附加费：ERP 附加费名称去掉「费 / 费用」之后与合同上的名字（去掉「成品」「共计…」）互相包含、恰好一个，就预选它；
   本厂资料 `erp.fee_names`（合同上的名字 → ERP 名称）先认。认不出的空着让人挑。
 - 人挑了「不录进 ERP」的不录，结果那句话里说出来。
+- ERP 其他费用里没有合同上这个名字的（启用、停用的都不算，见 `datadict`）：下拉里多一项「新建「名字」」（2026-12-04 用户「所有在erp里
+  可以新建的都需要能新建」），挑了录的时候先在 ERP 其他费用里加这个名字（停用着的同名的启用它，`order_push._ensure_dicts`），
+  再照手填附加费录。
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ from dataclasses import dataclass, field
 from bll.numfmt import fmt_num, parse_num
 
 SKIP = "-"
+#: 下拉里「新建「名字」」那一项的值的开头（挑了之后 target 记成 "fee:名字"、`create` 为真）
+NEW_FEE = "fee+:"
+_TAIL_DROP = re.compile(r"(共计|合计).*$")
 _CORE_DROP = re.compile(r"^成品|共计.*$|合计.*$|费用$|费$")
 
 
@@ -52,10 +58,43 @@ class FeeLine:
     target: str = ""
     counts: dict = field(default_factory=dict)       # 明细加工费：{第几行（从 0 数）: 每片几个}
     options: list = field(default_factory=list)      # [(target, 给人看的名字)]
+    #: 人挑了「新建」：录之前先在 ERP 其他费用里加 target 那个名字
+    create: bool = False
     why_not_line: str = ""                           # 名字像明细加工费、却分不到各行的原因（窗里不摆，回给结果）
 
     def label(self) -> str:
-        return dict(self.options).get(self.target, "")
+        return dict(self.options).get(self.pick(), "")
+
+    def pick(self) -> str:
+        """下拉里该选中的那一项的值（挑了「新建」的是 `NEW_FEE` 那一项）。"""
+        return NEW_FEE + self.target[4:] if self.create and self.target.startswith("fee:") else self.target
+
+
+def new_name(fee: "FeeLine") -> str:
+    """「新建」那一项用的名字：合同上的名字去掉「共计…」「合计…」那一截。"""
+    return _TAIL_DROP.sub("", re.sub(r"\s+", "", _s(fee.name))).strip()
+
+
+def choose(fee: "FeeLine", target: str) -> None:
+    """人挑了这一行录成 ERP 的哪一项（`options` 里的那几个值）。"""
+    if target not in dict(fee.options):
+        return
+    if target.startswith(NEW_FEE):
+        fee.target, fee.create = "fee:" + target[len(NEW_FEE):], True
+    else:
+        fee.target, fee.create = target, False
+
+
+def created_name(fee: "FeeLine") -> str:
+    """这一行要在 ERP 其他费用里新加的名字（没挑「新建」回空串）。"""
+    return fee.target[4:] if fee.create and fee.target.startswith("fee:") else ""
+
+
+def norm_name(text) -> str:
+    """名字比较用（全半角、大小写、空白不分，同 `match.norm`）。"""
+    from bll.erp_api.match import norm
+
+    return norm(text)
 
 
 def options_from(session) -> dict:
@@ -113,6 +152,9 @@ def plan_fees(extras: list, lines: list, settings: dict, options: dict) -> list[
             break
         for name in manual:
             fee.options.append((f"fee:{name}", name))
+        fresh = new_name(fee)
+        if fresh and not any(norm_name(n) == norm_name(fresh) for n in manual):
+            fee.options.append((NEW_FEE + fresh, f"新建「{fresh}」"))
         if not fee.target:
             mapped = fee_names.get(want)
             if mapped and mapped in manual:

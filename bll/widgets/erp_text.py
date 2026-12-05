@@ -81,6 +81,11 @@ NEW_LAYER_CONTRACT = "合同上"
 NEW_LAYER_NAME = "名称"
 NEW_LAYER_NO = "编号"
 LAYER_NONE = "无"
+#: ERP 数据字典里「新建」（2026-12-04 用户「所有在erp里可以新建的都需要能新建」，`bll/erp_api/datadict`）：包装方式、运输方式两格
+#: 下拉最后一项的数据与字、问名字那一窗的标题与那一格的名字
+NEW_DICT_KEY = "__new_dict__"
+NEW_DICT_ITEMS = {"pack": "新建包装方式", "tran": "新建运输方式"}
+NEW_DICT_NAME = "名称"
 NEW_CONTRACT_COLUMNS = ("产品", "面积", "单价", "金额", "核定提成点", "返利平方单价")
 #: 新建合同那张表里人要填的两列（下标）
 NEW_CONTRACT_EDITABLE = (4, 5)
@@ -143,6 +148,17 @@ def layer_not_made(why: str = "") -> str:
     """点了「新建这一层」却开不出那一窗 / 拼不成（只说结果与原因）。"""
     tail = f"：{str(why).rstrip('。')}" if why else ""
     return f"这一层没法新建{tail}。"
+
+
+def new_glue(value: str) -> str:
+    """新建产品那一窗里「新建胶深」那一格的名字（合同上的胶深 ERP 胶深字典里没有）。"""
+    return f"新建胶深「{str(value or '').strip()}」"
+
+
+def dict_not_made(why: str = "") -> str:
+    """点了「新建」（包装方式、运输方式、胶深）却记不下（只说原因）。"""
+    tail = f"：{str(why).rstrip('。')}" if why else ""
+    return f"没有新建{tail}。"
 
 
 def product_not_made(product: str, why: str = "") -> str:
