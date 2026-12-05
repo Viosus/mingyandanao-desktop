@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
 from bll.widgets import erp_text as _et
 from ui.styles.loader import set_btn_role
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.min_rows import keep_lines, keep_rows
 from ui.widgets.date_field import DateField
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
@@ -145,7 +146,7 @@ class ErpPushDialog(QDialog):
         self.setObjectName("erpPushDialog")
         self.setWindowTitle(_et.PUSH_TITLE)
         self.setModal(True)
-        self.resize(1000, 660)
+        self.resize(1000, self._opening_height(parent))
         self._plan = plan
         self._session = session
         self._conn_factory = conn_factory
@@ -162,6 +163,21 @@ class ErpPushDialog(QDialog):
         self._build()
         self._put_requirements(plan.draft.get("requirements"))
         self._fill()
+
+    @staticmethod
+    def _opening_height(parent) -> int:
+        """打开时多高：屏幕放得下就开到 860（明细、工序多露几行，2026-12-04「两栏实在太窄」），放不下按屏幕可用的高度，不矮于 560。"""
+        from PySide6.QtGui import QGuiApplication
+
+        screen = None
+        try:
+            screen = parent.screen() if parent is not None else None
+        except (AttributeError, RuntimeError):
+            screen = None
+        screen = screen or QGuiApplication.primaryScreen()
+        if screen is None:
+            return 660
+        return max(560, min(860, screen.availableGeometry().height() - 60))
 
     # ---- 摆 ----
     def _build(self) -> None:
@@ -262,6 +278,7 @@ class ErpPushDialog(QDialog):
         self._new.verticalHeader().setVisible(False)
         self._new.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
         self._new.itemChanged.connect(self._on_new_cell)
+        keep_rows(self._new)                            # 起码看得见三行（铁律 13）
         v.addWidget(self._new, 1)
 
         v.addWidget(QLabel(_et.FIELD_LINES))
@@ -270,6 +287,7 @@ class ErpPushDialog(QDialog):
         self._lines.setHorizontalHeaderLabels(list(_et.LINE_COLUMNS))
         self._lines.verticalHeader().setVisible(False)
         self._lines.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        keep_rows(self._lines)
         v.addWidget(self._lines, 2)
 
         self._fees_title = QLabel(_et.FIELD_FEES)
@@ -280,6 +298,7 @@ class ErpPushDialog(QDialog):
         self._fees.setHorizontalHeaderLabels(list(_et.FEE_COLUMNS))
         self._fees.verticalHeader().setVisible(False)
         self._fees.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        keep_rows(self._fees)
         v.addWidget(self._fees, 1)
 
         self._procs_title = QLabel(_et.FIELD_PROCESSES)
@@ -290,6 +309,7 @@ class ErpPushDialog(QDialog):
         self._procs.setHorizontalHeaderLabels(list(_et.PROCESS_COLUMNS))
         self._procs.verticalHeader().setVisible(False)
         self._procs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        keep_rows(self._procs)
         v.addWidget(self._procs, 1)
 
         self._status = QLabel("")
@@ -325,7 +345,8 @@ class ErpPushDialog(QDialog):
         self._req.setObjectName("erpPushRequirements")
         self._req.setAccessibleName(_et.FIELD_REQUIREMENTS)
         self._req.setTabChangesFocus(True)
-        self._req.setMinimumHeight(150)
+        # 原先 setMinimumHeight(150)，被 base.qss 的 min-height 盖成一行高（`min_rows` 文件头）；六行是原来那 150 像素的意思
+        keep_lines(self._req, 6)
         self._req.textChanged.connect(self._on_requirements_text)
         box.addWidget(self._req, 1)
         return box
@@ -948,7 +969,9 @@ class ErpPushDialog(QDialog):
             self._status.setText(exc.said)
             return False
         ready = order_push.can_create_product(self._plan, row)
-        if ready is not None and match.product_key(ready.form.get("itemname")) == match.product_key(line["product"]):
+        # 有一层是照合同上的写法新拼的（ERP 里原先没有，2026-12-04 第二回）也开窗：新的半成品要人看过「（新建）」才建
+        if ready is not None and not ready.created \
+                and match.product_key(ready.form.get("itemname")) == match.product_key(line["product"]):
             return self.apply_new_product(row, dict(draft.picks))
         dlg = ErpNewProductDialog(self._plan, row, session=self._session, parent=self)
         dlg._exec_new_layer = self._exec_layer_dialog       # 窗里再开「新建这一层」那一窗，exec 不 exec 照这一窗

@@ -393,7 +393,32 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   第一次真加要员工在场、拿一个一看就是测试的名字加一条再停用（或删掉）。测试 `tests/test_erp_datadict_1204.py`（假 ERP 的字典有了启用 / 停用两种状态，
   改附加费名称只认启用着的名字）。
 
+## 五之九、2026-12-04 第二回：新建产品「发了新版也没解决」；明细、工序两栏太窄
+
+用户发了一张截图：合同上「12mm单银Low-E钢化+12A(结)+12mm白玻钢化+12A(结)+12mm白玻钢化」，照「15mmLow-e钢化+…」建，窗底下写「第 1 层
+「12mm白玻钢化镀膜」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）」。那一行说的名字是**人在下拉里挑的**（下拉照产品名摆、
+同厚度的排前面），挑了却拿不到——下拉摆得出、按层名读不到。查代码看到一处确定的不对称：ERP 拼层名只去掉**第一个**「无处理」
+（`new_layer._glass_name`），拼产品名去掉**全部**（`new_product.erp_names`）；原始名字里有两个「无处理」的层（两面膜面都挑了「无处理」），
+产品名里是「12mm白玻钢化镀膜」、层上存的是「12mm白玻无处理钢化镀膜」。真 ERP 上是不是这个原因**没验**（开发机没有 ERP 账号），所以几条一起做：
+
+- **比层名一律去掉「无处理」**（`new_product.layer_key` / `layer_name`）：样板、同结构、同一种位置找层，新拼的那一层查重，下拉去重与摆出来的名字。
+- **挑了读不到的**：说「第 N 层「X」只在 ERP 的产品名称里出现过，读那几个产品存的层都不叫这个名字」（不再说「哪个产品里都没有」），这一层的挑法
+  拿掉，名字记进 `ProductDraft.dead`、下拉不再摆，换一层重拼带着（`plan_product(dead=)`、`order_push.plan_new_product` / `_replan_glue`）。
+  读过哪几个产品、它们那个位置上存的什么写进运行记录（`logging` WARNING，`<data_root>/logs/运行记录.log`），真 ERP 上再出这一句能对着查。
+- **合同上那一层 ERP 里没有、照 ERP 字典拼得回合同上的写法**（`new_product._auto_spec`：`new_layer.from_text` 不给样板、只认字典里逐字出现的，
+  拼出来与合同上那一层归一后一模一样才算）：当这一层挑了「新建这一层」（`picks`、`created`），窗打开就能点、那一层写「名字（新建）」。
+  拼不回原样的（字典里没有那个颜色之类）照旧空着等人挑。录单窗点「新建产品」时**有新拼的层一律开窗**（`erp_push_dialog._new_product`
+  只在没有新拼的层、名字又和合同一样时才直接用），新的半成品要人看过才建。`make_plan` 里几份草稿接着用读过的字典（同一个产品类别）。
+- `from_text` 两个字以上的字典项大小写、全半角、空白不分（合同写「Low-E」、字典是「Low-e」）；一个字的代号照旧逐字比；气体代号两个字以上的
+  也不分大小写（原先「12AR(结)」只认得开头那个「A」，预填成空气）。
+- **认拼法参数**（`new_layer.rules`）：每一行都拼得回的一种都不剩时（有人手改过名字的层、按老拼法建的老层），退一步取拼得回过半、至少两行的那几种；
+  不到这个数照旧认不出、不建。
+- **明细、工序两栏太窄**：见 17 号文档十四之六（`ui/widgets/min_rows.py`，铁律 13）。录单窗的新建销售合同、明细、附加计费、工序四张表，
+  新建产品窗的各层、扫描件核对明细的两张表起码三行；「加工要求」框原先的 150 像素被样式表盖成 42，改成六行；录单窗按屏幕开到 860 高。
+- 测试 `tests/test_erp_new_product_layers_1204b.py`、`tests/test_min_rows.py`；原先拿「15mm超白钢化」当「ERP 里没有的层」的几条用例换成「茶色」
+  （假 ERP 的字典里没有，拼不回原样）。**没在真 ERP 上验过**：要用一个 ERP 账号只读看一下那几个带「12mm白玻钢化镀膜」的产品存的层叫什么。
+
 ## 六、测试
 
-`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_datadict_1204.py -q`；
+`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；
 弹窗关 `tools/win7_dialog_sweep.py`（「整理页 录进 ERP（挑选窗）」）；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。

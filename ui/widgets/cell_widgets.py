@@ -198,3 +198,8 @@ def fit_rows(table: QTableWidget) -> None:
     if changed or tallest:
         # 当场把控件摆到新的格子里（不然要等表格自己排到下一轮，这期间控件还停在老位置上、压着别的行）
         table.doItemsLayout()
+    if changed:
+        # 行加高了：「起码看得见三行」的最小高度跟着重算（改缺省行高 Qt 不发 sectionResized，`min_rows` 听不到）
+        from ui.widgets.min_rows import refresh
+
+        refresh(table)

@@ -89,13 +89,14 @@ def test_glue_depth_written_on_the_contract_is_used_when_erp_has_that_option():
 
 
 def test_what_cannot_be_built_from_existing_layers_is_said_not_guessed():
+    """「茶色」假 ERP 的颜色字典里没有：哪个产品里都没有、也照字典拼不回合同上的写法（2026-12-04 第二回起拼得回的不再算「没有」）。"""
     fake = FakeErp(composites=True)
-    nested = _plan(fake, "6mm超白钢化+1.52PVB(透明)+6mm超白钢化+12Ar(结)+8mm超白钢化")
+    nested = _plan(fake, "6mm茶色钢化+1.52PVB(透明)+6mm茶色钢化+12Ar(结)+8mm超白钢化")
     no_peer = _plan(fake, "8mm白玻+1.52PVB(透明)+8mm白玻")
-    no_layer = _plan(fake, "15mm超白钢化+12A(结)+8mm超白钢化")
-    assert nested.problems[0] == "第 1 层「6mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"
+    no_layer = _plan(fake, "15mm茶色钢化+12A(结)+8mm超白钢化")
+    assert nested.problems[0] == "第 1 层「6mm茶色钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"
     assert "没有结构是「玻璃+夹层+玻璃」" in no_peer.problems[0]
-    assert no_layer.problems == ["第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"]
+    assert no_layer.problems == ["第 1 层「15mm茶色钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）"]
     assert not (nested.layers or no_peer.layers or no_layer.layers)
 
 
@@ -170,11 +171,11 @@ def test_the_order_creates_the_product_first_and_enters_lines_with_its_erp_id():
 
 def test_unbuildable_products_say_why_in_the_plan():
     fake = FakeErp(composites=True)
-    draft = dict(DRAFT, items=[dict(DRAFT["items"][0], product_config="15mm超白钢化+12A(结)+8mm超白钢化")])
+    draft = dict(DRAFT, items=[dict(DRAFT["items"][0], product_config="15mm茶色钢化+12A(结)+8mm超白钢化")])
     with _session(fake) as s:
         plan = order_push.make_plan(s, draft, prof=PROF)
     assert order_push.can_create_product(plan, 0) is None and not order_push.choose_new_product(plan, 0)
-    assert any("没法照现成的产品新建：第 1 层「15mm超白钢化」" in p for p in plan.problems())
+    assert any("没法照现成的产品新建：第 1 层「15mm茶色钢化」" in p for p in plan.problems())
 
 
 def test_push_for_order_says_the_product_was_created(tmp_path, monkeypatch):
@@ -288,7 +289,7 @@ def test_a_new_product_that_cannot_be_built_says_which_layer_and_reverts():
     QApplication.instance() or QApplication([])
     from ui.widgets.erp_push_dialog import ErpPushDialog
 
-    name = "15mm超白钢化+12A(结)+8mm超白钢化"
+    name = "15mm茶色钢化+12A(结)+8mm超白钢化"
     fake = FakeErp(composites=True)
     with _session(fake) as s:
         plan = order_push.make_plan(s, dict(DRAFT, items=[dict(DRAFT["items"][0], product_config=name)]), prof=PROF)
@@ -300,7 +301,7 @@ def test_a_new_product_that_cannot_be_built_says_which_layer_and_reverts():
             # 2026-12-02 起：先开「新建产品」那一窗逐层挑（离屏不 exec，窗留在 last_layer_dialog），拼不成的原因写在那一窗底下
             layers = dlg.last_layer_dialog
             assert layers is not None and not layers._ok.isEnabled()                  # noqa: SLF001
-            assert layers._status.text() == f"「{name}」没法新建：第 1 层「15mm超白钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）。"   # noqa: SLF001
+            assert layers._status.text() == f"「{name}」没法新建：第 1 层「15mm茶色钢化」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）。"   # noqa: SLF001
             layers.deleteLater()
         finally:
             dlg.deleteLater()

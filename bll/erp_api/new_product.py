@@ -30,6 +30,17 @@
    拿法照旧（样板 → 同结构 → 同一种位置，工序跟着位置走，ERP 里不多出没配工序的半成品）。名字一律照 ERP 规矩用各层拼，
    和合同上写的不一样不再拒收（原先「拼出来的名字…对不上」整份作废，用户报的正是这一句）；拼出来的名字 ERP 里已有启用着的
    产品时用那一个（`order_push.choose_new_product`）。
+**2026-12-04 第二回**（用户：「新建产品的问题发了新版也没解决」，截图是挑了下拉里的「12mm白玻钢化镀膜」又被说成「ERP 里没有现成的这一层」）：
+   - **认层名不看「无处理」**（`layer_key`）：ERP 拼一层的名字只去掉**第一个**「无处理」（`new_layer._glass_name`），拼产品名时去掉**全部**
+     （`erp_names`）——原始名字里有两个「无处理」的那一层（两面膜面都挑了「无处理」这种），产品名里写「12mm白玻钢化镀膜」、层上存的是
+     「12mm白玻无处理钢化镀膜」，下拉照产品名摆得出、按层名一个都对不上。比层名一律两边都去掉「无处理」。
+   - **下拉里挑的读不到就说实话、拿掉**：照产品名摆出来的层名，读那几个产品的层都不叫这个名字（还有人手改过产品名的可能），这一层
+     的挑法拿掉、这个名字记进 `dead` 不再摆（换一层重拼时带着），那一句说的是「只在产品名称里出现过」，不再说「哪个产品里都没有」。
+   - **合同上那一层 ERP 里没有、照 ERP 字典拼得回合同上的写法**（`_auto_layer`：`new_layer.from_text` 只认字典里逐字出现在写法里的、
+     认不出的那几格空着，拼出来的名字与合同上那一层归一后**一模一样**才算）：不用人点就当这一层挑了「新建这一层」（记进 `picks`、
+     `created`），窗里那一层写「名字（新建）」、底下的产品名照拼；拼不回原样的照旧空着等人挑。录单窗遇到有新拼的层一律开窗给人看
+     （`erp_push_dialog._new_product`），不会悄悄多出一个半成品。
+   - 一层找不到时把读过哪几个产品、它们那个位置上叫什么记进运行记录（`logging` WARNING），真 ERP 上再出这一句能对着查。
 5. 建之前查一遍（整份重取产品清单）有没有同名的，有就用它；`/BaseItem/VerifyWipSort` {Wips, Xtype: baseitem} 核工序先后；
    POST `/BaseItem/Add`（表单，同 ERP 产品定义窗那一下；层里的整数格交整数，交 1.0 ERP 整份拒掉、产品那一行却存下——11-18 实测，
    建到一半的那一个当场删掉）→ 回 {success, ItemId}（ERP 建出来就是启用的；不是就启用 `/BaseItem/Placed`）→ 回读各层核对。
@@ -38,12 +49,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 
 from bll.erp_api import catalog, new_layer
 from bll.erp_api.match import GAS
 from bll.erp_api.session import ErpError
+
+log = logging.getLogger(__name__)
 
 DONORS = 4
 #: 结构不一样、同一种位置上有这一层的现成产品最多读几个（每个一次 `/BaseItem/Line`）
@@ -66,6 +80,20 @@ def _key(text) -> str:
     from bll.erp_api import match
 
     return match.product_key(text)
+
+
+#: ERP 拼名字时去掉的那几个字（层名去掉第一个、产品名去掉全部，见文件头 2026-12-04 第二回）
+_NO_TREATMENT = "无处理"
+
+
+def layer_name(text) -> str:
+    """一层摆出来的名字：去掉「无处理」（与产品名里那一截同一个写法，下拉里不会出现同一层两种写法）。"""
+    return _s(text).replace(_NO_TREATMENT, "")
+
+
+def layer_key(text) -> str:
+    """比层名用的写法：去掉「无处理」再归一（产品名里那一截与层上存的 CItemName 都用它比）。"""
+    return _key(layer_name(text))
 
 
 def _fmt(value) -> str:
@@ -231,6 +259,8 @@ class ProductDraft:
     dicts: object = None
     #: 合同上写的胶深 ERP 胶深字典里没有（「18mm」）：窗里摆「新建胶深」，人勾了录的时候先在 ERP 里加这一档（`datadict`，2026-12-04）
     glue_missing: str = ""
+    #: {层号: {层名的 `layer_key`…}}：照产品名摆出来、读层却读不到的名字（下拉里不再摆；换一层重拼时带着，2026-12-04 第二回）
+    dead: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         if self.problems or not self.form:
@@ -291,9 +321,10 @@ def _tag_rows(layers: list[dict], groups: list, virtuals: list[dict]) -> list[di
 
 
 def _wide_donor(session, products: list[dict], shape: tuple, index: int, want: str, lay_type: str,
-                *, known: dict) -> dict | None:
+                *, known: dict, trace: list | None = None) -> dict | None:
     """同一种位置上有这一层的现成产品里拿那一层（`layer_position`；最近建的先看，最多读 `DONORS_WIDE` 个）。样板自己别的位置上
-    有这一层也算（它的层已经读过，在 `known` 里：{ItemID: 层}，不再读一遍）。"""
+    有这一层也算（它的层已经读过，在 `known` 里：{ItemID: 层}，不再读一遍）。`want` 是 `layer_key`。
+    `trace`：读过、名字对得上却没拿成的产品记进去（「产品名 → 那个位置上存的层名 / 层的种类」，找不到时写进运行记录）。"""
     where = layer_position(shape, index)
     seen = 0
     for item in sorted(products, key=lambda it: -int(it.get("ItemID") or 0)):
@@ -303,7 +334,7 @@ def _wide_donor(session, products: list[dict], shape: tuple, index: int, want: s
         if their is None:
             continue
         kinds = structure(their)
-        spots = [j for j, part in enumerate(their) if _key(part) == want and layer_position(kinds, j) == where]
+        spots = [j for j, part in enumerate(their) if layer_key(part) == want and layer_position(kinds, j) == where]
         if not spots:
             continue
         rows = known.get(item.get("ItemID"))
@@ -314,24 +345,30 @@ def _wide_donor(session, products: list[dict], shape: tuple, index: int, want: s
             rows = known[item.get("ItemID")] = _lines_of(session, item.get("ItemID"))
         got = leaf_rows(rows)
         if len(got) != len(their):
+            if trace is not None:
+                trace.append(f"{_s(item.get('ItemName'))}：存了 {len(got)} 层、名字是 {len(their)} 层")
             continue
         for j in spots:
-            if _key(got[j].get("CItemName")) == want and _s(got[j].get("LayType")) == lay_type:
+            if layer_key(got[j].get("CItemName")) == want and _s(got[j].get("LayType")) == lay_type:
                 return dict(got[j])
+        if trace is not None:
+            trace.append(f"{_s(item.get('ItemName'))}：第 {spots[0] + 1} 层存的是「{_s(got[spots[0]].get('CItemName'))}」"
+                         f"（{_s(got[spots[0]].get('LayType'))}）")
     return None
 
 
-def layer_options(products: list[dict], parts: list[str], index: int) -> list[str]:
+def layer_options(products: list[dict], parts: list[str], index: int, skip=()) -> list[str]:
     """第 index 层（从 0 数）能挑的 ERP 层名：产品清单里**同一种位置**（`layer_position`）上用过的层名（零请求，按名字拆），
-    最像合同上那一层的在前（同一个厚度的先，再按字面相近度）。停用的产品不算。"""
+    最像合同上那一层的在前（同一个厚度的先，再按字面相近度）。停用的产品不算。`skip`：读过、读不到的那几个（`layer_key`）不摆。"""
     from difflib import SequenceMatcher
 
     if not parts or not 0 <= index < len(parts):
         return []
     shape = structure(parts)
     where = layer_position(shape, index)
-    want = _key(parts[index])
+    want = layer_key(parts[index])
     thick = re.match(r"^\s*(\d+(?:\.\d+)?)", _s(parts[index]))
+    skip = set(skip or ())
     seen: dict = {}
     for item in products:
         if _s(item.get("Placed") or "T") == "F":
@@ -341,8 +378,9 @@ def layer_options(products: list[dict], parts: list[str], index: int) -> list[st
             continue
         kinds = structure(their)
         for j, part in enumerate(their):
-            if layer_position(kinds, j) == where and _key(part) not in seen:
-                seen[_key(part)] = _s(part)
+            key = layer_key(part)
+            if layer_position(kinds, j) == where and key not in seen and key not in skip:
+                seen[key] = layer_name(part)
 
     def score(key: str) -> tuple:
         same = bool(thick) and re.match(rf"^{re.escape(thick.group(1))}(?!\d)", key) is not None
@@ -422,22 +460,50 @@ def _new_layer(session, draft: "ProductDraft", products: list[dict], shape: tupl
     built = new_layer.build(base, spec, dicts, combos, catalog_layer_names(products))
     if isinstance(built, str):
         return built
-    existing = _wide_donor(session, products, shape, index, _key(built.get("CItemName")), _s(base.get("LayType")),
+    existing = _wide_donor(session, products, shape, index, layer_key(built.get("CItemName")), _s(base.get("LayType")),
                            known=known)
     if existing is not None:
         if _s(existing.get("LayType")) == "中空" and _s(base.get("ItemHJPly")):
             existing["ItemHJPly"] = _s(base.get("ItemHJPly"))
         return existing
-    draft.created[index] = _s(built.get("CItemName"))
+    draft.created[index] = layer_name(built.get("CItemName"))
     return built
 
 
+def _auto_spec(session, draft: "ProductDraft", products: list[dict], index: int, part: str, known: dict) -> dict | None:
+    """合同上第 index 层 ERP 里哪个产品都没有：照 ERP 字典拼得回合同上的写法，就交回那一份「新建这一层」的挑法（文件头 2026-12-04
+    第二回）。只认字典里逐字出现在写法里的（`new_layer.from_text` 不给样板那一层），认不出的那几格空着；拼出来的名字与合同上那一层
+    归一后（大小写、全半角、空白、「无处理」）一模一样才算，差一个字回 None（交给人挑）。读字典没成（不是按了停止）也回 None。"""
+    base = draft.bases.get(index)
+    if base is None:
+        return None
+    kind = _s(base.get("LayType"))
+    if kind not in new_layer.FIELDS or kind != kind_of(part):
+        return None
+    try:
+        dicts = layer_dicts(session, draft)
+    except ErpError as exc:
+        if exc.code == "stopped":
+            raise
+        return None
+    spec = new_layer.from_text(kind, part, dicts)
+    if new_layer.problems(dicts, kind, spec):
+        return None
+    rows = [dict(r) for rows_ in known.values() for r in leaf_rows(rows_)]
+    got = new_layer.resolve(kind, spec, dicts, new_layer.rules(rows, dicts), catalog_layer_names(products))
+    if isinstance(got, str) or layer_key(got[1]) != layer_key(part):
+        return None
+    return norm_picks({index: spec}, index + 1).get(index)
+
+
 def plan_product(session, name: str, products: list[dict], *, requirements=None,
-                 hj_values: list | None = None, picks: dict | None = None, dicts=None) -> ProductDraft:
+                 hj_values: list | None = None, picks: dict | None = None, dicts=None,
+                 dead: dict | None = None) -> ProductDraft:
     """照 ERP 现成的产品拼出要建的那个产品（只读 ERP，不写）。拼不成的理由在 `problems` 里（一条一句、不带句号）。
     `products`：产品清单（`catalog.products`）；`hj_values`：ERP 胶深字典里有的几档（「8mm」…，None = 不核）；
     `picks`：人逐层挑的 {层号: ERP 层名}（合同上那一层的写法 ERP 里没有时，见文件头「逐层挑」）；
-    `dicts`：上一份草稿读过的字典（同一个产品类别就接着用，换一层不再读一遍）。"""
+    `dicts`：上一份草稿读过的字典（同一个产品类别就接着用，换一层不再读一遍）；
+    `dead`：上一份草稿记下的读不到的层名（`ProductDraft.dead`，接着不摆）。"""
     draft = ProductDraft(name=_s(name))
     parts = split_layers(name)
     if parts is None:
@@ -445,18 +511,19 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
         return draft
     draft.parts = list(parts)
     draft.picks = norm_picks(picks, len(parts))
+    draft.dead = {int(k): set(v) for k, v in (dead or {}).items() if str(k).lstrip("-").isdigit()}
     shape = structure(parts)
     groups = units(shape)
     if "玻璃" not in shape or groups is None:
         draft.problems.append(f"「{name}」各层排不成一个产品（玻璃、胶片、中空的先后不对）")
         return draft
-    want = [_key(_pick_name(draft.picks.get(i)) or p) for i, p in enumerate(parts)]
+    want = [layer_key(_pick_name(draft.picks.get(i)) or p) for i, p in enumerate(parts)]
     peers = []
     for item in products:
         their = split_layers(item.get("ItemName"))
         if their is None or structure(their) != shape:
             continue
-        same = sum(1 for a, b in zip(want, (_key(x) for x in their)) if a == b)
+        same = sum(1 for a, b in zip(want, (layer_key(x) for x in their)) if a == b)
         peers.append((same, item, their))
     if not peers:
         draft.problems.append(f"ERP 里没有结构是「{'+'.join(shape)}」的现成产品可以照着建")
@@ -490,31 +557,54 @@ def plan_product(session, name: str, products: list[dict], *, requirements=None,
                 draft.problems.append(f"第 {i + 1} 层新建不了：{got}")
             else:
                 layers.append(got)
-                draft.chosen[i] = _s(got.get("CItemName"))
+                draft.chosen[i] = layer_name(got.get("CItemName"))
             continue
-        if _key(t_leaves[i].get("CItemName")) == want[i]:
+        if layer_key(t_leaves[i].get("CItemName")) == want[i]:
             layers.append(dict(t_leaves[i]))
-            draft.chosen[i] = _s(t_leaves[i].get("CItemName"))
+            draft.chosen[i] = layer_name(t_leaves[i].get("CItemName"))
             continue
         found = None
-        donors = [it for _n, it, their in peers if _key(their[i]) == want[i] and it is not t_item][:DONORS]
+        trace: list = []
+        lay_type = _s(t_leaves[i].get("LayType"))
+        donors = [it for _n, it, their in peers if layer_key(their[i]) == want[i] and it is not t_item][:DONORS]
         for it in donors:
-            got = leaf_rows(_lines_of(session, it.get("ItemID")))
-            if len(got) == len(parts) and _key(got[i].get("CItemName")) == want[i] \
-                    and _s(got[i].get("LayType")) == _s(t_leaves[i].get("LayType")):
+            rows = known.get(it.get("ItemID"))
+            if rows is None:
+                rows = known[it.get("ItemID")] = _lines_of(session, it.get("ItemID"))
+            got = leaf_rows(rows)
+            if len(got) == len(parts) and layer_key(got[i].get("CItemName")) == want[i]                     and _s(got[i].get("LayType")) == lay_type:
                 found = dict(got[i])
                 break
+            if len(got) == len(parts):
+                trace.append(f"{_s(it.get('ItemName'))}：第 {i + 1} 层存的是「{_s(got[i].get('CItemName'))}」"
+                             f"（{_s(got[i].get('LayType'))}）")
         if found is None:
-            found = _wide_donor(session, products, shape, i, want[i], _s(t_leaves[i].get("LayType")), known=known)
+            found = _wide_donor(session, products, shape, i, want[i], lay_type, known=known, trace=trace)
+        if found is None and not spec:              # 人没挑：照 ERP 字典拼得回合同上的写法就当挑了「新建这一层」
+            auto = _auto_spec(session, draft, products, i, part, known)
+            got = _new_layer(session, draft, products, shape, i, auto, known) if auto is not None else None
+            if isinstance(got, dict):
+                draft.picks[i] = auto
+                layers.append(got)
+                draft.chosen[i] = layer_name(got.get("CItemName"))
+                continue
         if found is None:
-            shown = draft.picks.get(i) or part
             draft.missing[i] = part
-            draft.problems.append(f"第 {i + 1} 层「{shown}」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）")
+            if spec:                                # 照产品名摆出来的、读层读不到：记下不再摆，挑法拿掉
+                draft.dead.setdefault(i, set()).add(want[i])
+                draft.picks.pop(i, None)
+                draft.problems.append(f"第 {i + 1} 层「{layer_name(spec)}」只在 ERP 的产品名称里出现过，"
+                                      f"读那几个产品存的层都不叫这个名字")
+            else:
+                draft.problems.append(f"第 {i + 1} 层「{part}」ERP 里没有现成的这一层（哪个产品里都没有在同一种位置上的）")
+            log.warning("新建产品「%s」第 %d 层「%s」没找到（照着建的「%s」）：%s", draft.name, i + 1,
+                        layer_name(spec) if spec else part, draft.template,
+                        "；".join(trace) if trace else "同一种位置上没有叫这个名字的产品")
         else:
             if _s(found.get("LayType")) == "中空" and _s(t_leaves[i].get("ItemHJPly")):
                 found["ItemHJPly"] = _s(t_leaves[i].get("ItemHJPly"))     # 胶深是产品的事，不跟着捐层的那个产品走
             layers.append(found)
-            draft.chosen[i] = _s(found.get("CItemName"))
+            draft.chosen[i] = layer_name(found.get("CItemName"))
     draft.seen_rows = [dict(r) for rows in known.values() for r in leaf_rows(rows)]
     if draft.problems:
         return draft

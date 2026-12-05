@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from bll.widgets import erp_text as _et
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.min_rows import keep_rows
 from ui.widgets.tips import bare_placeholder
 
 
@@ -81,6 +82,7 @@ class ErpNewProductDialog(QDialog):
         self._layers.setHorizontalHeaderLabels(list(_et.LAYER_COLUMNS))
         self._layers.verticalHeader().setVisible(False)
         self._layers.horizontalHeader().setStretchLastSection(True)
+        keep_rows(self._layers)                          # 起码看得见三行（铁律 13）
         v.addWidget(self._layers, 1)
         tail = QFormLayout()
         tail.setSpacing(6)

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from bll.erp_api import scan_review as sr
 from ui.styles.loader import set_btn_role
 from ui.widgets.line_icons import token_color
+from ui.widgets.min_rows import keep_rows
 
 #: 每一行认的是原待录入单里的第几行（新加的行是 None）
 _INDEX_ROLE = Qt.ItemDataRole.UserRole + 51
@@ -75,6 +76,7 @@ class _RowsTable(QTableWidget):
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
                              | QAbstractItemView.EditTrigger.AnyKeyPressed)
         self.itemChanged.connect(self._on_changed)
+        keep_rows(self)                                  # 起码看得见三行（铁律 13）
 
     def fill(self, rows: list[dict]) -> None:
         self._filling = True

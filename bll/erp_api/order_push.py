@@ -334,9 +334,11 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
     if not names:
         return
     hj = _hj(session, plan)
+    dicts = None                                    # 读过的 ERP 字典：同一个产品类别的几份草稿接着用（拼缺的那一层要它）
     for key in names[:MAX_NEW_PRODUCTS]:
         name = next(ln["product"] for ln in plan.lines if match.norm(ln["product"]) == key)
-        plan.product_drafts[key] = _draft_for(session, plan, name, products, hj)
+        draft = plan.product_drafts[key] = _draft_for(session, plan, name, products, hj, dicts=dicts)
+        dicts = draft.dicts or dicts
 
 
 def _hj(session, plan: Plan) -> list | None:
@@ -349,12 +351,12 @@ def _hj(session, plan: Plan) -> list | None:
 
 
 def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None,
-               dicts=None) -> "new_product.ProductDraft":
+               dicts=None, dead: dict | None = None) -> "new_product.ProductDraft":
     """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。
-    `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）。"""
+    `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）；`dead`：上一份记下的读不到的层名（接着不摆）。"""
     try:
         return new_product.plan_product(session, name, products, requirements=content_requirements(plan),
-                                        hj_values=hj, picks=picks, dicts=dicts)
+                                        hj_values=hj, picks=picks, dicts=dicts, dead=dead)
     except ErpError as exc:
         if exc.code == "stopped":
             raise
@@ -387,7 +389,8 @@ def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None,
     wanted = new_product.norm_picks(picks, len(new_product.split_layers(name) or []))
     if session is not None and (draft is None or force or (picks is not None and draft.picks != wanted)):
         draft = _draft_for(session, plan, name, plan.catalog, _hj(session, plan), picks=wanted,
-                           dicts=draft.dicts if draft is not None else None)
+                           dicts=draft.dicts if draft is not None else None,
+                           dead=draft.dead if draft is not None else None)
         plan.product_drafts[key] = draft
     return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
 
@@ -409,7 +412,8 @@ def layer_choices(plan: Plan, index: int) -> list[dict]:
                 pick = "" if i in draft.missing else draft.chosen.get(i, "")
             else:
                 pick = got or ("" if i in draft.missing else draft.chosen.get(i, ""))
-        out.append({"part": part, "pick": pick, "options": new_product.layer_options(plan.catalog, parts, i),
+        dead = draft.dead.get(i, ()) if draft is not None else ()
+        out.append({"part": part, "pick": pick, "options": new_product.layer_options(plan.catalog, parts, i, dead),
                     "new": draft is not None and i in draft.created, "spec": spec})
     return out
 
@@ -572,7 +576,8 @@ def _replan_glue(session, plan: Plan) -> None:
                                          for r in draft.layers)
         if uses:
             plan.product_drafts[key] = _draft_for(session, plan, draft.name, plan.catalog, hj,
-                                                  picks=dict(draft.picks) or None, dicts=draft.dicts)
+                                                  picks=dict(draft.picks) or None, dicts=draft.dicts,
+                                                  dead=draft.dead)
 
 
 def choose_new_entry(plan: Plan, key: str, name, *, session=None) -> str:

@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 from bll.erp_api import catalog, from_contract, new_product, order_push, steps  # noqa: E402
 from bll.erp_api.session import ErpSession  # noqa: E402
 from bll.inbox import answers, order_values  # noqa: E402
+from bll.widgets import erp_text as _et  # noqa: E402
 from bll.store import db, order_ops  # noqa: E402
 from tests.erp_fake import FakeErp, URL  # noqa: E402
 
@@ -195,10 +196,10 @@ def _products(fake):
 def test_a_missing_layer_is_offered_from_layers_erp_already_has_in_the_same_place():
     fake = FakeErp(composites=True)
     products = _products(fake)
-    name = "15mm超白钢化+12A(结)+8mm超白钢化"
+    name = "15mm茶色钢化+12A(结)+8mm超白钢化"         # 「茶色」字典里没有：照字典拼不回原样，等人挑
     with _session(fake) as s:
         draft = new_product.plan_product(s, name, products)
-    assert draft.missing == {0: "15mm超白钢化"} and draft.chosen.get(2) == "8mm超白钢化"
+    assert draft.missing == {0: "15mm茶色钢化"} and draft.chosen.get(2) == "8mm超白钢化"
     options = new_product.layer_options(products, draft.parts, 0)
     assert "12mm超白钢化" in options and "12A(结)" not in options              # 只摆同一种位置（中空里的玻璃）
     with _session(fake) as s:
@@ -221,7 +222,7 @@ def test_a_name_that_differs_from_the_contract_is_no_longer_refused_and_an_exist
 
 
 def test_the_new_product_window_lets_a_layer_be_picked(qapp=None):
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QComboBox
 
     QApplication.instance() or QApplication([])
     from ui.widgets.erp_new_product_dialog import ErpNewProductDialog
@@ -235,9 +236,14 @@ def test_the_new_product_window_lets_a_layer_be_picked(qapp=None):
         push = ErpPushDialog(plan, session=s)
         try:
             push._exec_layer_dialog = False                                        # noqa: SLF001
-            assert not push._new_product(0)                                        # noqa: SLF001 - 窗开着等人挑
+            assert not push._new_product(0)                                        # noqa: SLF001 - 窗开着给人看
             dlg = push.last_layer_dialog
-            assert isinstance(dlg, ErpNewProductDialog) and not dlg._ok.isEnabled()  # noqa: SLF001
+            # 2026-12-04 第二回：第 1 层 ERP 里没有，照字典拼得回合同上的写法，已经当「新建这一层」摆好、能点；人照样能换一层
+            assert isinstance(dlg, ErpNewProductDialog) and dlg._ok.isEnabled()    # noqa: SLF001
+            assert dlg._name.text() == name                                        # noqa: SLF001
+            box = dlg._layers.cellWidget(0, 2)                                     # noqa: SLF001
+            box = box if isinstance(box, QComboBox) else box.findChild(QComboBox)
+            assert box.currentText() == "15mm超白钢化" + _et.LAYER_NEW_MARK
             dlg.pick_layer(0, "12mm超白钢化")
             assert dlg._ok.isEnabled() and dlg._name.text() == "12mm超白钢化+12A(结)+8mm超白钢化"   # noqa: SLF001
             assert push.apply_new_product(0, dlg.picks())

@@ -312,13 +312,25 @@ def _ply_num(row: dict) -> str:
     return _num(raw)
 
 
+def _fold(text) -> str:
+    """比字用的写法：全半角、大小写、空白、L0W 都不分（`match.norm`；合同上写「Low-E」、ERP 字典里是「Low-e」，2026-12-04 第二回）。"""
+    from bll.erp_api.match import norm
+
+    return norm(text)
+
+
 def _longest(rows: list, text: str, keys) -> str | None:
-    """字典里逐字出现在这一层写法里的那一项（几项都出现取最长的；最长的不止一项回 None）。"""
+    """字典里逐字出现在这一层写法里的那一项（几项都出现取最长的；最长的不止一项回 None）。两个字以上的比的时候全半角、大小写、
+    空白不分（`_fold`）；一个字的（间隔条、气体的代号「A」这种）照旧逐字比，不然会认进别的词里的小写字母。"""
     hits = {}
+    folded = _fold(text)
     for row in rows or []:
         for word in keys(row):
-            word = _s(word)
-            if word and word in text:
+            raw = _s(word)
+            if not raw:
+                continue
+            word = _fold(raw) if len(raw) >= 2 else raw
+            if word and word in (folded if len(raw) >= 2 else text):
                 hits[_value(row)] = max(hits.get(_value(row), 0), len(word))
     if not hits:
         return None
@@ -347,10 +359,13 @@ def from_text(kind: str, text: str, dicts: Dicts, base: dict | None = None) -> d
         if temper:
             spec["temper"] = temper
         for side in ("sur1", "sur2"):                # 样板那一层的膜面合同上没写的不带过来
-            spec[side] = [v for v in spec.get(side) or [] if _s(v) and _s(v) in rest]
+            spec[side] = [v for v in spec.get(side) or [] if _s(v) and _fold(v) in _fold(rest)]
     elif kind == HOLLOW:
+        def leads(code: str) -> bool:               # 写法以气体代号开头；两个字以上的大小写不分（「12AR」是氩气，不是「A」空气）
+            return bool(code) and (_fold(rest).startswith(_fold(code)) if len(code) >= 2 else rest.startswith(code))
+
         gas = _longest(_source(dicts, HOLLOW, "gas"), rest,
-                       lambda r: [_value(r)] + ([vesplit(r.get("Name"))] if rest.startswith(vesplit(r.get("Name"))) else []))
+                       lambda r: [_value(r)] + ([vesplit(r.get("Name"))] if leads(vesplit(r.get("Name"))) else []))
         if gas:
             spec["gas"] = gas
         spacer = _longest(_source(dicts, HOLLOW, "spacer"), rest, lambda r: [_value(r), vesplit(r.get("Name"))])
@@ -432,21 +447,28 @@ def decode(row: dict, dicts: Dicts) -> dict | None:
 
 def rules(rows: list[dict], dicts: Dicts) -> list[tuple[str, str]]:
     """这家 ERP 的拼法参数 (bsItemCItemName, bsItemZKJGW) 里，照这几行现成的层倒回去重拼、编号名字都一模一样的那几种。
-    一行都倒不回来的种类不约束参数（交回的就多几种，`resolve` 再看拼出来一不一样）。"""
+    一行都倒不回来的种类不约束参数（交回的就多几种，`resolve` 再看拼出来一不一样）。
+    **2026-12-04 第二回**：每一行都拼得回的那几种一种都不剩时（ERP 里有人手改过名字的层、按老拼法建的老层，一行就把交集清空了、
+    「新建这一层」整个建不了），退一步取拼得回**过半、至少两行**的那几种；不到这个数照旧交回空的（认不出就不建，铁律 3）。"""
     combos = [(r, z) for r in NAME_RULES for z in ZK_RULES]
-    for row in rows:
-        spec = decode(row, dicts)
-        if spec is None:
-            continue
-        keep = []
-        for rule, zk in combos:
-            got = names(spec["kind"], spec, dicts, rule, zk)
-            if got is not None and got[0] == _s(row.get("CItemNo")) and got[1] == _s(row.get("CItemName")):
-                keep.append((rule, zk))
-        combos = keep
-        if not combos:
+    decoded = [(row, spec) for row, spec in ((row, decode(row, dicts)) for row in rows) if spec is not None]
+
+    def fits(combo, row, spec) -> bool:
+        got = names(spec["kind"], spec, dicts, combo[0], combo[1])
+        return got is not None and got[0] == _s(row.get("CItemNo")) and got[1] == _s(row.get("CItemName"))
+
+    strict = list(combos)
+    for row, spec in decoded:
+        strict = [c for c in strict if fits(c, row, spec)]
+        if not strict:
             break
-    return combos
+    if strict or not decoded:
+        return strict
+    counts = {c: sum(1 for row, spec in decoded if fits(c, row, spec)) for c in combos}
+    best = max(counts.values())
+    if best < 2 or best * 2 <= len(decoded):
+        return []
+    return [c for c in combos if counts[c] == best]
 
 
 #: 名字旁证至少几条才拿来收窄（一条可能是碰巧）
@@ -485,7 +507,8 @@ def name_votes(layer_names, dicts: Dicts) -> tuple[dict, dict]:
                                           "temper": _value(temper) if temper else ""}, dicts)
                         if p is None:
                             continue
-                        hits.update(rule for rule in NAME_RULES if _glass_name(p, rule) == name)
+                        # 产品清单里的层名是从产品名拆的，「无处理」全去掉了（层名只去掉第一个，见 `new_product` 文件头）
+                        hits.update(rule for rule in NAME_RULES if _glass_name(p, rule).replace("无处理", "") == name)
             if hits and len(hits) < len(NAME_RULES):
                 for rule in hits:
                     rule_votes[rule] = rule_votes.get(rule, 0) + 1
