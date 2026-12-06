@@ -46,18 +46,22 @@ def as_user(monkeypatch):
 # ---------------------------------------------------------------- 归一词典
 
 def test_normalize_dict_proposal_does_not_reach_the_checker(conn, as_user):
-    from bll.check.semantics import Vocabulary
     from bll.store import normalize_dict
+    from bll.terms.library import vocabulary
+
+    def knows():
+        # 词表里别的词是随程序发的行业术语（2026-12-05）；这里只看这一条本厂的提议进没进去
+        return vocabulary(conn)[0]._syn.get("防爆玻璃")
 
     as_user(_who())
-    ok, said = normalize_dict.add(conn, "synonym", "精磨", "精磨边")
+    ok, said = normalize_dict.add(conn, "synonym", "防爆玻璃", "夹丝玻璃")
     assert ok and said.endswith("（待确认：没有「维护 AI 规则」权限）。"), said
-    assert Vocabulary.from_db(conn)._syn == {}, "提议不许影响核对"
+    assert knows() is None, "提议不许影响核对"
     rid = conn.execute("SELECT id FROM normalize_dict").fetchone()[0]
     assert "没有「维护 AI 规则」权限" in normalize_dict.delete(conn, [rid])
     as_user(_who("kb.review"))
     assert normalize_dict.confirm(conn, [rid]).startswith("已确认")
-    assert Vocabulary.from_db(conn)._syn == {"精磨": "精磨边"}
+    assert knows() == "夹丝玻璃"
     as_user(_who("rules.edit"))
     assert normalize_dict.delete(conn, [rid]).startswith("已删除")
 

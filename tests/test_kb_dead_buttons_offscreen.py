@@ -116,6 +116,11 @@ def test_every_lit_list_button_says_something_when_nothing_is_picked(page, key, 
     assert {"确认选中", "关掉选中", "删除选中", "导出给别人"} <= set(names)
 
 
+def _own_rows(table) -> int:
+    """表里本厂的那几行（有编号的；2026-12-05 起随程序发的词条也摆在同一张表里、排在后面、没有编号）。"""
+    return sum(1 for r in range(table.rowCount()) if table.item(r, 0) and table.item(r, 0).text().strip())
+
+
 def test_normalize_confirm_and_delete_with_nothing_picked_say_so(page) -> None:
     from bll.widgets.knowledge_text import NORMALIZE_NOTHING_PICKED
 
@@ -123,18 +128,30 @@ def test_normalize_confirm_and_delete_with_nothing_picked_say_so(page) -> None:
     page._d_variant.setText("精磨")                       # noqa: SLF001
     page._d_standard.setText("精磨边")                    # noqa: SLF001
     page._add_dict_entry()                                # noqa: SLF001
-    assert page._d_table.rowCount() == 1                  # noqa: SLF001
+    assert _own_rows(page._d_table) == 1                  # noqa: SLF001
     for btn in (page._d_confirm_btn, page._d_delete_btn):  # noqa: SLF001
         page._d_table.clearSelection()                    # noqa: SLF001
         page._d_hint.setText("")                          # noqa: SLF001
         assert btn.isEnabled()
         btn.click()
         assert page._d_hint.text() == NORMALIZE_NOTHING_PICKED == "没有选中映射。"   # noqa: SLF001
-    assert page._d_table.rowCount() == 1, "什么都没删"     # noqa: SLF001
-    # 选中了照旧做事
+    assert _own_rows(page._d_table) == 1, "什么都没删"     # noqa: SLF001
+    # 选中了照旧做事（本厂的排在最前面）
     page._d_table.selectRow(0)                            # noqa: SLF001
     page._d_delete_btn.click()                            # noqa: SLF001
-    assert "删除" in page._d_hint.text() and page._d_table.rowCount() == 0   # noqa: SLF001
+    assert "删除" in page._d_hint.text() and _own_rows(page._d_table) == 0   # noqa: SLF001
+    # 选中的只有随程序发的词条：不删、说一句
+    from bll.widgets.knowledge_text import NORMALIZE_SHIPPED_PICKED
+
+    shipped = page._d_table.rowCount()                    # noqa: SLF001
+    assert shipped > 0
+    for btn in (page._d_confirm_btn, page._d_delete_btn):  # noqa: SLF001
+        page._d_table.clearSelection()                    # noqa: SLF001
+        page._d_table.selectRow(0)                        # noqa: SLF001
+        page._d_hint.setText("")                          # noqa: SLF001
+        btn.click()
+        assert page._d_hint.text() == NORMALIZE_SHIPPED_PICKED   # noqa: SLF001
+    assert page._d_table.rowCount() == shipped            # noqa: SLF001
 
 
 def test_empty_tag_name_says_so_and_cancel_stays_quiet(page, monkeypatch) -> None:

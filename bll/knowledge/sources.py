@@ -208,6 +208,13 @@ def refresh_snapshot(conn, owner: str = "") -> tuple[bool, str]:
     if path is None:
         return False, "快照没写成（取不到数据盘）。"
     try:
+        # 归一词典（术语库的公司那一层，2026-12-05）跟着刷：转格式、审单读文件只读它的本机快照
+        from bll.terms import library as terms
+
+        terms.refresh(conn)
+    except Exception as exc:  # noqa: BLE001 - 术语快照刷不成不拦知识快照
+        print(f"[knowledge] 刷快照之后刷术语快照出错：{exc!r}", file=sys.stderr, flush=True)
+    try:
         # 刚存 / 确认的参考资料缺向量的段在后台补一次（2026-10-10，`vectors.py`）；补不上检索退回字面并说原因
         from bll.knowledge import vectors
 

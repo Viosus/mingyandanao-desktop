@@ -1995,7 +1995,7 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", p
     model_items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     rows = [dict(r) for r in facts.rows]
     renamed, rejected = apply_config_names(rows, obj.get("configs"), context=context,
-                                           defaults=_defaults(program_rules))
+                                           defaults=_defaults(program_rules, context))
     obj["items"] = rows
     out.rows_from = "program"
     said = (f"逐片明细 {len(rows)} 行是程序直接从 Excel 料单读的（{'、'.join(facts.row_files)}），"
@@ -3465,9 +3465,9 @@ _CONFIG_NAME_LAYOUTS = ("contract", "contract_flat", "order", "statement", "stat
 def _canonical_items(out: FormResult, items: list[dict], source_text: str, program_rules=None) -> None:
     """逐片行的产品名称过一遍 `sheet_facts.canonical_config`（就地改）；按本厂缺省补了的说一句。
     本厂缺省 = 这一次挑上的「产品名称没写时」那几条程序规则（`program.config_defaults`）。"""
-    from bll.formats.sheet_facts import _defaults, canonical_config, source_marks
+    from bll.formats.sheet_facts import _defaults, _words_for, canonical_config, source_marks
 
-    defaults = _defaults(program_rules)
+    defaults = _defaults(program_rules, source_text)
     cache: dict[str, str] = {}
     for it in items:
         cur = str(it.get("product_config") or "")
@@ -3477,7 +3477,7 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
             got, notes = canonical_config(cur, source_text, temper=defaults.get("temper", ""),
                                           film_color=defaults.get("film_color", ""),
                                           glass_color=defaults.get("glass_color", ""),
-                                          words=defaults.get("words"))
+                                          words=_words_for(defaults, cur), spell=defaults.get("spell"))
             # 原件写了结构胶 / 透明胶片的 (结) / (透明)（同 `apply_config_names` 那一处；写法整理没跑时这里补上）
             got, _added = source_marks(got, source_text)
             cache[cur] = got

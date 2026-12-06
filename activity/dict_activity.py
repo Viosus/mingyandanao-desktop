@@ -630,6 +630,9 @@ class DictActivity(PageDragFeedback, PageActivity):
 
         for t in DICT_TYPES:
             self._d_type.addItem(t)
+        # 哪家的写法（2026-12-05 术语库）：空着 = 本厂 / 不分哪家；写了就只在认得出原件是那家的时候才用
+        self._d_scope = QLineEdit()
+        bare_placeholder(self._d_scope, "哪家的写法")
         self._d_variant = QLineEdit()
         bare_placeholder(self._d_variant, "变体写法")
         self._d_standard = QLineEdit()
@@ -647,7 +650,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_dict_selected)
         self._d_confirm_btn, self._d_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
-        for w in (self._d_type, self._d_variant, self._d_standard, add, refresh):
+        for w in (self._d_type, self._d_scope, self._d_variant, self._d_standard, add, refresh):
             bar.addWidget(w)
         bar.addStretch()
         v.addLayout(bar)
@@ -664,7 +667,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         acts.addStretch()
         v.addLayout(acts)
 
-        self._d_table = QTableWidget(0, 5)
+        self._d_table = QTableWidget(0, len(NORMALIZE_COLUMNS))
         self._d_table.setHorizontalHeaderLabels(NORMALIZE_COLUMNS)
         self._d_table.verticalHeader().setVisible(False)
         self._d_table.setAlternatingRowColors(True)
@@ -688,24 +691,30 @@ class DictActivity(PageDragFeedback, PageActivity):
         return page
 
     def refresh_dict(self) -> None:
+        """本厂的词条（公司库）在前、随程序发的在后（`bll/terms/library.listing`）。连不上公司库时照旧说原因，
+        随程序发的那一批照摆——它们不在库里。"""
         self._sync_caps()
-        conn = self._open_db(self._d_hint)
-        if conn is None:
-            return
-        from bll.store.normalize_dict import list_entries
+        from bll.terms import library as terms
         from bll.widgets.knowledge_text import normalize_note, normalize_values
 
-        try:
-            rows = list_entries(conn)
-        finally:
-            conn.close()
+        conn = self._open_db(self._d_hint)
+        own, why = [], ""
+        if conn is not None:
+            try:
+                own, why = terms.company_rows(conn)
+            finally:
+                conn.close()
+        rows = terms.listing(own)
         self._d_rows = rows
         self._d_table.setRowCount(len(rows))
         for i, r in enumerate(self._d_rows):
             for c, value in enumerate(normalize_values(r)):
                 self._d_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._d_table.resizeColumnsToContents()
-        self._d_hint.setText(normalize_note(len(rows)))
+        if conn is None:
+            return                                  # 连不上库的原因已经写在那一行上了
+        self._d_hint.setText(f"本厂的词条没读出来：{why}" if why else
+                             normalize_note(len(own), len(rows) - len(own)))
 
     def auto_tidy(self) -> str:
         """「自动整理」：后台找候选、问 AI、记成待确认（`normalize_suggest.tidy`），回来重列。返回中文一句话。"""
@@ -748,14 +757,25 @@ class DictActivity(PageDragFeedback, PageActivity):
         model = self._d_table.selectionModel()
         rows = model.selectedRows() if model is not None else []
         d_rows = getattr(self, "_d_rows", [])
-        return [d_rows[ix.row()]["id"] for ix in rows if 0 <= ix.row() < len(d_rows)]
+        return [d_rows[ix.row()]["id"] for ix in rows
+                if 0 <= ix.row() < len(d_rows) and d_rows[ix.row()].get("id")]
+
+    def _picked_only_shipped(self) -> bool:
+        """选中了行、可全是随程序发的那一批（没有编号，不在公司库里）。"""
+        model = self._d_table.selectionModel()
+        return bool(model is not None and model.selectedRows()) and not self._picked_dict_ids()
+
+    def _nothing_picked_said(self) -> str:
+        from bll.widgets.knowledge_text import NORMALIZE_SHIPPED_PICKED
+
+        return NORMALIZE_SHIPPED_PICKED if self._picked_only_shipped() else NOTHING_PICKED_SAID
 
     def _confirm_dict_selected(self) -> None:
         """待确认的映射 → 生效（2026-09-29）。要「审核确认」，闸门在 bll/store/normalize_dict。"""
         ids = self._picked_dict_ids()
         if not ids:
             # 一行没选也说一句结果（2026-11-26 用户报「删除选中」这类键点了没有任何反应），同 AI 规矩那几颗
-            self._d_hint.setText(NOTHING_PICKED_SAID)
+            self._d_hint.setText(self._nothing_picked_said())
             return
         conn = self._open_db(self._d_hint)
         if conn is None:
@@ -799,7 +819,8 @@ class DictActivity(PageDragFeedback, PageActivity):
         from bll.store import normalize_dict
 
         try:
-            ok, said = normalize_dict.add(conn, self._d_type.currentText(), variant, standard)
+            ok, said = normalize_dict.add(conn, self._d_type.currentText(), variant, standard,
+                                          scope=self._d_scope.text().strip())
         finally:
             conn.close()
         if ok:
@@ -811,7 +832,7 @@ class DictActivity(PageDragFeedback, PageActivity):
     def _delete_dict_selected(self) -> None:
         ids = self._picked_dict_ids()
         if not ids:
-            self._d_hint.setText(NOTHING_PICKED_SAID)
+            self._d_hint.setText(self._nothing_picked_said())
             return
         conn = self._open_db(self._d_hint)
         if conn is None:

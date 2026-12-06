@@ -170,6 +170,14 @@ rules:
     severity: warning
     max_report: 60
 
+  # 同一个编号两边是不是同一种玻璃（2026-12-05）：两边的配置先照术语库把代号写成标准写法，再读成
+  # 几片玻璃 / 胶片 / 中空层来比——片数、厚度、胶片、中空层、充不充氩，以及两边都写了的钢化程度、几银、颜色。
+  # 写法不同、读出来一样的不报（这是它和上面那条逐字比的分别）；有一边读不出的不比。
+  box-glass-diff:
+    enabled: true
+    severity: warning
+    max_report: 60
+
   # 两个框各自的合计片数与合计面积
   box-total-diff:
     enabled: true

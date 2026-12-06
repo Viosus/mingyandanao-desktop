@@ -142,7 +142,12 @@ def read(config: str) -> GlassSpec:
     if not text:
         out.unreadable = "没写玻璃配置"
         return out
-    layers = parse_layers(_spell_spacers(_SLASH_LAYER_RE.sub("+", text)))
+    # 术语库认得的代号先写成标准写法再读（2026-12-05，`bll/terms/library.expand_config`）：膜系号写成几银、
+    # 厚度后面的代号写成颜色（「6CH XETN0080-T#2+12A+6CH」读成超白单银 Low-E）。`out.config` 照旧是原样那一串
+    # （膜系号、膜面记号要从原样里取）；没有认得的代号时一个字不变
+    from bll.terms.library import expand_config
+
+    layers = parse_layers(_spell_spacers(_SLASH_LAYER_RE.sub("+", expand_config(text))))
     # 没写名字的胶片（「/3.04mm透明/」）从玻璃那一堆里挑出来：留在玻璃里就没有夹层、还多出一片 3.04mm 的「玻璃」
     unnamed = [p for p in layers.panes if _unnamed_film(p)]
     if unnamed and len(layers.panes) - len(unnamed) >= 2:

@@ -163,21 +163,22 @@ def job_sheets(rest) -> dict | None:
 
 
 def vocabulary():
-    """语义词表（同义 + 上下位），从知识库「归一词典」那张 `normalize_dict` 装。回 (词表, 没装上时的那一句)。
+    """语义词表（同义 + 上下位）：随程序发的行业术语 + 知识库「归一词典」里本厂已确认的词条
+    （`bll/terms/library.vocabulary`，2026-12-05）。回 (词表, 本厂那一层没装上时的那一句)。
 
-    装不上就退回纯字面比对——词表读不到不该让整次核对崩掉（铁律 6）；**要说出来**：没登录时 db.connect() 抛
-    DbUnavailable，静默退回空词表的话语义规则会对每个不相等的格说「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。"""
-    from bll.check.semantics import Vocabulary
+    公司库连不上、那张表读不到都不让整次核对崩掉（铁律 6），随程序发的那一份照用；**要说出来**：没登录时
+    db.connect() 抛 DbUnavailable，静默只用随程序发的那一份的话，核对的措辞会像查过本厂的词典一样。"""
+    from bll.terms import library as terms
 
     conn = None
     try:
         from bll.store import db
 
         conn = db.connect()
-        return Vocabulary.from_db(conn), ""
-    except Exception as exc:    # noqa: BLE001 - 词表是锦上添花，读不到就比字面
-        print(f"[check] 语义词表读不到，本次按字面比: {exc!r}", file=sys.stderr, flush=True)
-        return Vocabulary(), f"这一次没用上知识库「归一词典」：{errtext.said(exc)}"
+        return terms.vocabulary(conn)
+    except Exception as exc:    # noqa: BLE001 - 本厂的词条是锦上添花，读不到就只用随程序发的
+        print(f"[check] 公司库的归一词典读不到，本次只用随程序发的术语: {exc!r}", file=sys.stderr, flush=True)
+        return terms.vocabulary(None)[0], terms.VOCAB_MISSED + errtext.said(exc)
     finally:
         if conn is not None:
             try:

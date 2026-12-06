@@ -121,40 +121,67 @@ def test_empty_side_is_not_a_semantic_match(vocab) -> None:
 # ---------------------------------------------------------------- 词表来自库
 
 def test_vocabulary_comes_from_the_dictionary_page(tmp_path) -> None:
-    """词表就是词典页那张 `normalize_dict`——**零 DDL**，只是给 dict_type 一个新取值。"""
+    """词表 = 随程序发的行业术语 + 词典页那张 `normalize_dict`（2026-12-05 起由 `bll/terms/library.vocabulary` 合）
+    ——**零 DDL**，上下位只是给 dict_type 一个取值。"""
+    from bll.terms.library import vocabulary
+
     conn = db_mod.connect(str(tmp_path / "v.db"))
     try:
         conn.executemany(
             "INSERT INTO normalize_dict(dict_type, variant, standard, status)"
             " VALUES(?,?,?,?)",
-            [("product_config", "低辐射玻璃", "Low-E", "confirmed"),
-             (IS_A, "Low-E", "镀膜玻璃", "confirmed")])
+            [("product_config", "防爆玻璃", "夹丝玻璃", "confirmed"),
+             (IS_A, "夹丝玻璃", "特种玻璃", "confirmed")])
         conn.commit()
-        v = Vocabulary.from_db(conn)
+        v, note = vocabulary(conn)
     finally:
         conn.close()
-    assert v.compare("低辐射玻璃", "Low-E")[0] == SAME
-    assert v.compare("镀膜玻璃", "Low-E")[0] == BROADER
+    assert note == ""
+    assert v.compare("防爆玻璃", "夹丝玻璃")[0] == SAME
+    assert v.compare("特种玻璃", "夹丝玻璃")[0] == BROADER
+    assert v.compare("特种玻璃", "防爆玻璃")[0] == BROADER, "同义与上下位要能接起来"
 
 
 def test_pending_entries_do_not_decide_anything(tmp_path) -> None:
     """AI 只能**提议**词条（落成 pending），人在词典页点头才算数（铁律 1 / 2）。"""
+    from bll.terms.library import vocabulary
+
     conn = db_mod.connect(str(tmp_path / "v.db"))
     try:
         conn.execute("INSERT INTO normalize_dict(dict_type, variant, standard, status)"
-                     " VALUES(?,?,?,'pending')", (IS_A, "Low-E", "镀膜玻璃"))
+                     " VALUES(?,?,?,'pending')", (IS_A, "夹丝玻璃", "特种玻璃"))
         conn.commit()
-        v = Vocabulary.from_db(conn)
+        v, _note = vocabulary(conn)
     finally:
         conn.close()
-    assert v.compare("镀膜玻璃", "Low-E")[0] == DIFFER, "没人确认过的词条不该左右判定"
+    assert v.compare("特种玻璃", "夹丝玻璃")[0] == DIFFER, "没人确认过的词条不该左右判定"
 
 
-def test_no_database_means_plain_text_comparison() -> None:
-    """连不上库就退回纯字面比，不崩（铁律 6）。"""
-    v = Vocabulary.from_db(None)
+def test_no_database_still_has_the_shipped_terms() -> None:
+    """连不上公司库不崩（铁律 6）：本厂的词条没有，随程序发的行业术语照用（2026-12-05，原先退回纯字面比）。"""
+    from bll.terms.library import vocabulary
+
+    v, note = vocabulary(None)
+    assert note == ""
     assert v.compare("Low-E", "Low-E")[0] == SAME
-    assert v.compare("镀膜玻璃", "Low-E")[0] == DIFFER
+    assert v.compare("镀膜玻璃", "Low-E")[0] == BROADER       # 随程序发的：Low-E 是镀膜玻璃的一种
+    assert v.compare("夹胶", "夹层")[0] == SAME
+    assert v.compare("特种玻璃", "夹丝玻璃")[0] == DIFFER       # 术语库里没有的照旧认不出、不猜
+
+
+def test_a_broken_dictionary_table_is_said_not_swallowed(tmp_path) -> None:
+    """公司库那张表读不出：随程序发的照用，**并把原因交回去**（核对的结果句要说，不能像查过本厂的词典一样）。"""
+    import sqlite3
+
+    from bll.terms.library import VOCAB_MISSED, vocabulary
+
+    conn = sqlite3.connect(str(tmp_path / "empty.db"))     # 没有 normalize_dict 这张表
+    try:
+        v, note = vocabulary(conn)
+    finally:
+        conn.close()
+    assert note.startswith(VOCAB_MISSED) and len(note) > len(VOCAB_MISSED)
+    assert v.compare("夹胶", "夹层")[0] == SAME
 
 
 def test_semantics_never_calls_a_model() -> None:

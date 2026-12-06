@@ -1172,9 +1172,13 @@ def _norm_status(value) -> str:
 
 
 def normalize_list(conn, args: dict) -> str:
-    """列归一词典（只读）。args：keyword（可空，按类型 / 别写法 / 标准写法找）、status（pending / confirmed / 空=全部）、
-    limit（缺省 50）。"""
+    """列归一词典（只读）。args：keyword（可空，按类型 / 哪家的写法 / 别写法 / 标准写法找）、
+    status（pending / confirmed / 空=全部）、limit（缺省 50）。
+
+    2026-12-05 起它是行业术语库：本厂的词条（公司库，有 id）在前，随程序发的那一批（没有 id，改不了删不了）在后，
+    每条带「哪家的写法」（`bll/terms/library.listing`，与知识库那一页同一份）。按状态筛时只列本厂的。"""
     from bll.store.normalize_dict import CONFIRMED, PENDING, STATUS_ZH
+    from bll.terms import library as terms
 
     status = str(args.get("status") or "").strip().lower()
     if status not in ("", PENDING, CONFIRMED):
@@ -1185,29 +1189,40 @@ def normalize_list(conn, args: dict) -> str:
         limit = 50
     limit = max(1, min(limit, 500))
     keyword = str(args.get("keyword") or "").strip().casefold()
-    rows = [dict(r) for r in conn.execute(
+    own = [dict(r) for r in conn.execute(
         "SELECT id, dict_type, variant, standard, status FROM normalize_dict ORDER BY dict_type, id")]
+    rows = terms.listing(own)
     hit = []
     for r in rows:
+        shipped = r.get("source") == terms.SHIPPED
         st = _norm_status(r.get("status"))
-        if status and st != status:
+        if status and (shipped or st != status):
             continue
         if keyword and not any(keyword in str(r.get(k) or "").casefold()
-                               for k in ("dict_type", "variant", "standard")):
+                               for k in ("kind", "scope", "term", "standard")):
             continue
-        hit.append({"id": int(r["id"]), "类型": _s(r.get("dict_type")), "别写法": _s(r.get("variant")),
-                    "标准写法": _s(r.get("standard")), "状态": STATUS_ZH.get(st, "认不出的状态")})
-    out: dict = {"词条": hit[:limit], "符合条件的": len(hit), "词典一共": len(rows)}
+        row = {"类型": _s(r.get("kind")), "别写法": _s(r.get("term")), "标准写法": _s(r.get("standard")),
+               "状态": "随程序发" if shipped else STATUS_ZH.get(st, "认不出的状态")}
+        if r.get("id"):
+            row = {"id": int(r["id"]), **row}
+        if r.get("scope"):
+            row["哪家的写法"] = _s(r.get("scope"))
+        hit.append(row)
+    out: dict = {"词条": hit[:limit], "符合条件的": len(hit), "本厂的": len(own),
+                 "随程序发的": len(rows) - len(own)}
     if len(hit) > limit:
         out["没列出的"] = f"还有 {len(hit) - limit} 条没列出来（limit 调大才列）"
     return _dump(out)
 
 
 def normalize_add(conn, args: dict) -> str:
-    """新增一条归一词条（写）。args：dict_type、variant、standard。没有「维护 AI 规则」时存成待确认（闸门在 normalize_dict）。"""
+    """新增一条归一词条（写）。args：dict_type、variant、standard，可带 scope（哪家的写法）、after_thickness
+    （紧跟在厚度后面才认的代号）。没有「维护 AI 规则」时存成待确认（闸门在 normalize_dict）。"""
     from bll.store import normalize_dict
 
-    _ok, said = normalize_dict.add(conn, args.get("dict_type"), args.get("variant"), args.get("standard"))
+    _ok, said = normalize_dict.add(conn, args.get("dict_type"), args.get("variant"), args.get("standard"),
+                                   scope=str(args.get("scope") or ""),
+                                   after_thickness=args.get("after_thickness") is True)
     return said
 
 
@@ -1297,7 +1312,9 @@ def preview_normalize_add(conn, args: dict) -> list[str]:
         if not dict_type or not variant or not standard:
             return []
         how = "直接生效" if caps.has(caps.RULES_EDIT) else "存成待确认的提议（没有「维护 AI 规则」权限）"
-        return [f"动的是：新加归一词条「{variant}」统一写成「{standard}」（{dict_type}），{how}"]
+        scope = str(args.get("scope") or "").strip()
+        whose = f"，{scope}的写法" if scope else ""
+        return [f"动的是：新加归一词条「{variant}」统一写成「{standard}」（{dict_type}{whose}），{how}"]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []
 

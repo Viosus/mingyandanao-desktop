@@ -64,7 +64,7 @@ from schemas.order import CheckFinding
 #: **这是「本模块一共有哪几条」**，给三处用：中文名与说明的名册检查、出厂 YAML 的
 #: 声明检查、`from_files` 收 tally。**不是「compare_boxes 这一趟跑了哪几条」**——
 #: 那是下面那一份。
-RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
+RULE_IDS = ("box-piece-diff", "box-config-diff", "box-glass-diff", "box-total-diff",
             "box-drawing-diff", "box-head-diff", "box-text-diff", "box-money-diff")
 
 #: `compare_boxes` **自己**跑的那几条（两两比逐片 / 配置 / 合计 / 图号 / 抬头）。
@@ -84,7 +84,7 @@ RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
 #:
 #: 往本模块加规则时想清楚它归哪一边：`compare_boxes` 跑的才进这一份。
 #: `box-money-diff`（2026-11-24，两框金额对账）同 `box-text-diff`：在 `bll/check/box_money.compare_money` 里跑，不进这一份。
-_PAIR_RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
+_PAIR_RULE_IDS = ("box-piece-diff", "box-config-diff", "box-glass-diff", "box-total-diff",
                   "box-drawing-diff", "box-head-diff")
 
 #: 各条跨框规则 `enabled` 那一格**没写时**算开还是关。只此一份：`compare_boxes` 报 `checked`、各条规则自己判开关都读它。
@@ -230,6 +230,9 @@ class BoxIndex:
     #: 图纸 → 图上读出几片玻璃（带不带编号都算：按轮廓读出的、编号图的块，加工图图框里的占位矩形不算）。
     #: 一片都没有、只读出图号的是加工图 / 节点图，本来就只对图号（2026-11-09 第二轮口径 5 (b)）
     drawing_shapes: dict[str, int] = field(default_factory=dict)
+    #: 这一框自己的文字（文件名、抬头、读出来的文字，2026-12-05）：术语库认「这是哪家的写法」用
+    #: （`bll/terms/library.Library.active`），只给 `_glass_diff` 展开代号时当上下文
+    probe: str = ""
 
     def qty_of(self, no: str) -> int | None:
         """这个编号在本框里合计多少片。一行都没写数量时返回 None（≠ 0 片）。"""
@@ -495,7 +498,21 @@ def index_box(box) -> BoxIndex:
 
         for v in extract_drawing_nos(box.texts):
             _add_drawing_no(idx, v, "文字稿")
+    idx.probe = _probe_of(box, idx)
     return idx
+
+
+#: 认「这是哪家的写法」时最多看这一框多少字（文件名与抬头在最前面；整份文字只取开头这么多）
+_PROBE_CHARS = 20000
+
+
+def _probe_of(box, idx: BoxIndex) -> str:
+    """这一框自己的文字：文件名、抬头、读出来的文字、说明文字。只用来认是哪家的写法，不参与比对。"""
+    bits = [Path(str(getattr(f, "path", "") or "")).name for f in getattr(box, "files", None) or []]
+    bits += [v for vals in idx.heads.values() for v in vals]
+    bits += [str(t) for t in getattr(box, "texts", None) or []]
+    bits += [text for _name, text, _p, _k in idx.text_blocks]
+    return "\n".join(b for b in bits if b)[:_PROBE_CHARS]
 
 
 def _add_piece(idx: BoxIndex, piece: Piece) -> None:
@@ -807,6 +824,7 @@ def _compare_pair(a: BoxIndex, b: BoxIndex, rules_section: dict,
     scope = _pair_scope(a, b)
     out.extend(_piece_diff(a, b, rules_section, pocket, scope=scope))
     out.extend(_config_diff(a, b, rules_section))
+    out.extend(_glass_diff(a, b, rules_section, pocket))
     out.extend(_total_diff(a, b, rules_section, pocket, scope=scope))
     out.extend(_drawing_diff(a, b, rules_section))
     out.extend(_head_diff(a, b, rules_section, pocket))
@@ -1318,6 +1336,61 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
     if omitted:
         out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出。",
                          where=f"{a.label} × {b.label}"))
+    return out
+
+
+def _glass_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
+                pocket: dict | None = None) -> list[CheckFinding]:
+    """同一个编号两边是不是同一种玻璃（2026-12-05，判法与留档在 `bll/check/glass_diff.py`）。
+
+    和上面那条逐字比的不一样：两边的配置先照术语库把代号写成标准写法，再读成几片玻璃 / 胶片 / 中空层来比，
+    写法不同、读出来一样的不报。一个编号在一边写着几种配置的、有一边读不出的不比，记进「没比成」。"""
+    from bll.check import glass_diff
+
+    rule_id = glass_diff.RULE_ID
+    params = {**glass_diff.DEFAULTS, **(rules_section.get(rule_id) or {})}
+    if not params.get("enabled", True):
+        return []
+    cap = _int(params, "max_report") or glass_diff.DEFAULTS["max_report"]
+    out: list[CheckFinding] = []
+    compared = skipped = omitted = 0
+    cache: dict[tuple[int, str], object] = {}
+
+    def spec_of(idx: BoxIndex, config: str):
+        key = (id(idx), config)
+        if key not in cache:
+            cache[key] = glass_diff.read(config, idx.probe)
+        return cache[key]
+
+    for no in sorted(set(a.pieces) & set(b.pieces)):
+        ca, cb = a.configs_of(no), b.configs_of(no)
+        if not ca or not cb:
+            continue                         # 有一边这个编号没写配置：没有可比的，不算没比成
+        if len(ca) != 1 or len(cb) != 1:
+            skipped += 1
+            continue
+        diffs = glass_diff.differences(spec_of(a, ca[0]), spec_of(b, cb[0]))
+        if diffs is None:
+            skipped += 1
+            continue
+        compared += 1
+        if not diffs:
+            continue
+        if len(out) >= cap:
+            omitted += 1
+            continue
+        out.append(_finding(
+            rule_id, params,
+            f"玻璃编号「{no}」两边不是同一种玻璃：{'；'.join(diffs)}",
+            expected=f"{a.label}：{ca[0]}", actual=f"{b.label}：{cb[0]}",
+            where=f"{a.where_of(no)}　对　{b.where_of(no)}",
+            spot=b.spot_of(no), item=no, aspects=("config",)))
+    if omitted:
+        out.append(_info(rule_id, f"{a.label} × {b.label}：玻璃不一样的还有 {omitted} 个编号没列出。",
+                         where=f"{a.label} × {b.label}", aspects=("config",)))
+    if compared or skipped:
+        _note(pocket, rule_id, compared=compared, unit=glass_diff.UNIT, skipped=skipped,
+              note=f"{skipped} 个编号的配置读不出或一个编号写着几种，没比" if skipped else "")
     return out
 
 

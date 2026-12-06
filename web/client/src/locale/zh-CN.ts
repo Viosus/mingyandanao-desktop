@@ -100,6 +100,7 @@ export const zh = {
     refreshFolders: '刷新订单文件夹',
     filter: '筛选',
     dictType: '类型',
+    termScope: '哪家的写法',
     variant: '变体写法',
     standard: '标准名',
     add: '添加',
@@ -369,6 +370,7 @@ export const zh = {
     projectName: '项目名称',
     dateFrom: '起始日期',
     dateTo: '截止日期',
+    termScope: '哪家的写法',
     variant: '变体写法',
     standard: '标准名',
     // 首页会话框（第 4 期；用户 2026-09-24 点名要的那一句，同电脑版 prompt_box.PLACEHOLDER）

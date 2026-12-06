@@ -653,21 +653,26 @@ _NOT_FILM_CODE_HEADS = ("HS", "TP", "FT", "AR", "PVB", "SGP", "EVA", "LOW", "L0W
 _EMPTY_PAREN_RE = _re.compile(r"[(（]\s*[)）]")
 
 
-def _strip_all_extras(text: str) -> str:
+def _strip_all_extras(text: str, spell=None) -> str:
     """整串都过一遍 `_strip_name_extras`（认不出、整串不动的那一条路上也拿掉彩釉与膜系号），分隔符写回「+」。"""
-    return "+".join(_strip_name_extras(p) for p in _split_top(text))
+    return "+".join(_strip_name_extras(p, spell) for p in _split_top(text))
 
 
-def _strip_name_extras(piece: str) -> str:
+def _strip_name_extras(piece: str, spell=None) -> str:
     """一片玻璃里不写进产品名称的那两样拿掉（2026-11-14 用户拍板写死，原先交给规则 8 与模型）：
     彩釉、烤漆、烤黑油、丝印那几个字；膜系号（「QDE11-58」「XETN0080」，写在加工要求「膜系」那一行）——拿掉之后这一片
     一个镀膜的字都没有了，写「Low-E」（随包规则「玻璃配置写全称」：只给了膜系号、没说几银的，只写「Low-E」）。
-    只认以厚度开头的一片玻璃；胶片、中空层、认不出的那一截一个字不动。"""
+    只认以厚度开头的一片玻璃；胶片、中空层、认不出的那一截一个字不动。
+
+    `spell`（2026-12-05 术语库，`bll/terms/library.Library.spell_coats`）：这一片里**术语库认得的**膜系号先写成它是
+    哪一种镀膜（「8XETN0080-T钢化」→「8单银Low-E钢化」），不认得的照旧拿掉、只写「Low-E」。整段都是代号的那一片照旧不动。"""
     # 厚度后面直接接着膜系号的（「8QDE11-58(T)半钢弯钢」）也是一片玻璃：只要以数字开头
     if not _re.match(r"\s*\d", piece) or _is_film(_norm_config(piece)) or _SPACER_PART_RE.search(piece):
         return piece
     if _opaque_code(piece):
         return piece
+    if spell is not None:
+        piece = spell(piece)
     text = _GLAZE_IN_NAME_RE.sub("", piece)
     hit = False
 
@@ -1311,7 +1316,7 @@ def category_temper(config: str) -> str:
 
 def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "",
                      pane_temper: str = "", glass_color: str = "", unread: list | None = None,
-                     words=None) -> tuple[str, list[str]]:
+                     words=None, spell=None) -> tuple[str, list[str]]:
     """产品名称（玻璃配置）里**程序写得准**的那几样，由程序写（2026-10-23 用户：「为什么过了这么久还是做不到
     每次在产品名字里补上 mm」）。回 (写好的配置, 按本厂缺省补了什么)。
 
@@ -1339,6 +1344,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
       原先括号整组当一片、只有括号外最后一片补上 mm）；产品名称里不写彩釉、烤漆、丝印和膜系号（`_strip_name_extras`）。
     - `words`：本厂「AI 规矩」里「产品名称的本厂写法」那几条（`program_more.config_words`，锦绣前程：厚度后面的「C」写「超白」、
       「黑色铝条」写「黑铝」），在别的几样之前换（换成「6超白」之后照常补 mm）。
+    - `spell`：术语库认得的膜系号写成它是哪一种镀膜（见 `_strip_name_extras`；`_defaults` 给，没有就照旧只写「Low-E」）。
     数字、层数、片与片的先后、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着；
     `unread` 给了列表的，认不出的那几截记进去（`unreadable_layers`）。
     """
@@ -1407,7 +1413,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
                 f"{_TEMPER_CODE_NAME.get(t, t)}" for t in dict.fromkeys(code_temper.values())))
     # 胶片写成小写的（图纸上「1.9pvb」，2026-10-28 比对组组9）：字母写大写，认成胶片（原先认不出、整串不动）
     parts = [_FILM_CASE_RE.sub(lambda fm: fm.group(0).upper(), p) if _is_film(_norm_config(p)) else p for p in parts]
-    parts = [_strip_name_extras(_FACE_MARK_RE.sub("", p)) for p in parts]
+    parts = [_strip_name_extras(_FACE_MARK_RE.sub("", p), spell) for p in parts]
     kinds = []
     for p in parts:
         if _OTHER_SEP_RE.search(p):
@@ -1431,7 +1437,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     if "other" in kinds and not between:
         # 有一片是程序认不出的写法（「6C双银Low-E钢」「5G」「10*2」）：整串不动——只改一半，一组里一片写了 mm、
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
-        return _strip_all_extras(start), []
+        return _strip_all_extras(start, spell), []
     out = [_AR_CASE_RE.sub(r"\1Ar", p) if k == "spacer" else p for p, k in zip(parts, kinds)]
     if warm_all:
         for i, (p, kind) in enumerate(zip(parts, kinds)):
@@ -1618,11 +1624,36 @@ def heat_soak_text(configs) -> str:
     return "、".join(thick) + "全钢化做均质处理"
 
 
-def _defaults(program_rules=None) -> dict:
-    """这一次挑上的程序规则里产品名称的那几样缺省（钢化程度 / 胶片颜色 / 玻璃颜色；没有就是都不补）。"""
+def _defaults(program_rules=None, context: str = "") -> dict:
+    """这一次挑上的程序规则里产品名称的那几样缺省（钢化程度 / 胶片颜色 / 玻璃颜色；没有就是都不补）。
+
+    `context`（整份原文）给了的，另带术语库的两样（2026-12-05，`bll/terms/library.py`，用户拍板「程序把代号写成全称」）：
+    `term_words(配置)` = 这一串配置里厚度后面的代号怎么写（认得出是哪家的写法才有：「6CH」→「6超白」）；
+    `spell(一片)` = 认得的膜系号写成它是哪一种镀膜。术语库读不出、原文没给就是没有这两样，照旧。"""
     from bll.rules.program import config_defaults
 
-    return config_defaults(program_rules)
+    out = config_defaults(program_rules)
+    if str(context or "").strip():
+        try:
+            from bll.terms.library import library
+
+            lib = library()
+            out["term_words"] = lambda config: lib.config_words(context, config)
+            out["spell"] = lambda piece: lib.spell_coats(piece, context)
+        except Exception:  # noqa: BLE001 - 术语库出错只是少认几个代号
+            pass
+    return out
+
+
+def _words_for(defaults: dict, config: str) -> list:
+    """这一串配置用的「厚度后面的代号怎么写」：术语库认得出是那家写法的那几条在前（那份单据自己的写法），
+    本厂「产品名称的本厂写法」那几条在后——前面换过了（「6白玻」），后面那条（厚度后面的 C）就不再对得上。"""
+    fn = defaults.get("term_words")
+    try:
+        mine = list(fn(config)) if fn else []
+    except Exception:  # noqa: BLE001
+        mine = []
+    return mine + list(defaults.get("words") or [])
 
 
 def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, list[str]]:
@@ -1698,14 +1729,14 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     `defaults`：本厂那几样缺省（`program.config_defaults` 给的；不给就是不补）。
     """
     inserts = allowed_inserts(cfg)
-    defaults = _defaults() if defaults is None else defaults
+    defaults = _defaults(context=context) if defaults is None else defaults
     temper, film = str(defaults.get("temper") or ""), str(defaults.get("film_color") or "")
     glass = str(defaults.get("glass_color") or "")
     said_defaults: list[str] = []
 
     def canon(text: str) -> str:
         got, notes = canonical_config(text, context, temper=temper, film_color=film, glass_color=glass,
-                                      words=defaults.get("words"))
+                                      words=_words_for(defaults, text), spell=defaults.get("spell"))
         said_defaults.extend(n for n in notes if n not in said_defaults)
         return got
 
@@ -1734,7 +1765,8 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
         src = src[:-len(CURVED_MARK)].strip() if curved else src
         dst = dst.replace(CURVED_MARK, "").strip()
         # 几银只认原配置那一串自己写着的：另一句膜系里的「单银」模型带进来的去掉（2026-11-24，`_drop_unsaid_silver`）
-        dst, unsaid = _drop_unsaid_silver(dst, src)
+        # 术语库认得的膜系号由程序写成了几银（`canon`，2026-12-05）：那也算配置自己说了的，不当成模型带进来的去掉
+        dst, unsaid = _drop_unsaid_silver(dst, f"{src}\n{canon(src)}" if src else src)
         if unsaid:
             rejected.append(f"玻璃配置「{dst}」：原配置里没写的「{'、'.join(unsaid)}」去掉了")
         if not src or not dst or src == dst:

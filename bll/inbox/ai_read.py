@@ -1278,11 +1278,13 @@ def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: 
 
 
 def _format_notes(text: str) -> str:
-    """这份原文认得上的单据格式那几页（接进提示词的一段）；知识读不出、没认上都是空串。永不抛。"""
+    """这份原文认得上的单据格式那几页，外加原文里出现的代号对照（术语库，2026-12-05，`bll/terms/library.note_for`）：
+    接进提示词的一段；知识读不出、没认上、没有认得的代号都是空串（提示词逐字节不变）。永不抛。"""
     try:
         from bll.knowledge import doc_formats
+        from bll.terms.library import note_for
 
-        return doc_formats.notes_for(text)
+        return "\n\n".join(t for t in (doc_formats.notes_for(text), note_for(text)) if t)
     except Exception:  # noqa: BLE001 - 旁路：少一段说明，照旧读
         _log.exception("收件箱取单据格式出错")
         return ""

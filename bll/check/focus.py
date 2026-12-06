@@ -123,6 +123,7 @@ RULE_ASPECTS: dict[str, tuple[str, ...]] = {
     "box-head-diff": ("head",),
     "box-drawing-diff": ("drawing",),
     "box-config-diff": ("config",),
+    "box-glass-diff": ("config",),
     "box-text-diff": ("text",),
     "box-money-diff": ("price", "total"),
     "box-nothing-to-compare": (),
@@ -141,6 +142,7 @@ _LEFT_OUT_RULE = "box-nothing-to-compare"
 
 #: 只核几个编号时要放开上限的那几格：(配置里的段, 规则 id 或 None, 键)
 _LIFT_KEYS = (("rules", "box-piece-diff", "max_report"), ("rules", "box-config-diff", "max_report"),
+              ("rules", "box-glass-diff", "max_report"),
               ("rules", "box-drawing-diff", "max_report"), ("generic", None, "max_report"))
 
 

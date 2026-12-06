@@ -1055,6 +1055,8 @@ RULE_TITLES: dict[str, str] = {
     # 判词由级别列与报告分节承担。
     "box-piece-diff": "两框逐片对账",
     "box-config-diff": "两框配置写法",
+    # 2026-12-05：按读出来的结构比（代号先照术语库写成标准写法），判法在 bll/check/glass_diff.py
+    "box-glass-diff": "两框逐片是不是同一种玻璃",
     "box-total-diff": "两框合计对账",
     "box-drawing-diff": "两框图号对账",
     "box-head-diff": "两框抬头对不对得上",

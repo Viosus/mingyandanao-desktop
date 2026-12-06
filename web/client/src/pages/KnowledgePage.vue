@@ -77,6 +77,7 @@ function say(text: string, isBad = false) {
 
 const norm = ref<NormalizePayload | null>(null)
 const nType = ref('')
+const nScope = ref('')
 const nVariant = ref('')
 const nStandard = ref('')
 const tidying = ref(false)
@@ -103,7 +104,8 @@ async function normCall(path: string, opts: Parameters<typeof api>[1] = {}) {
 
 async function addNorm() {
   const p = await normCall('knowledge/normalize', {
-    method: 'POST', body: { dict_type: nType.value, variant: nVariant.value, standard: nStandard.value },
+    method: 'POST',
+    body: { dict_type: nType.value, variant: nVariant.value, standard: nStandard.value, scope: nScope.value },
   })
   if (p?.ok) {
     nVariant.value = ''
@@ -983,6 +985,8 @@ onBeforeUnmount(() => tidyJob?.close())
       <div class="bar">
         <a-select v-model:value="nType" class="type" :options="(norm?.types ?? []).map((t) => ({ value: t, label: t }))"
                   :aria-label="zh.name.dictType" />
+        <a-input v-model:value="nScope" class="grow" :placeholder="zh.ph.termScope" :aria-label="zh.name.termScope"
+                 @press-enter="addNorm" />
         <a-input v-model:value="nVariant" class="grow" :placeholder="zh.ph.variant" :aria-label="zh.name.variant"
                  @press-enter="addNorm" />
         <a-input v-model:value="nStandard" class="grow" :placeholder="zh.ph.standard" :aria-label="zh.name.standard"

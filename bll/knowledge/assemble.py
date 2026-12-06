@@ -126,6 +126,9 @@ class Assembled:
     #: 程序执行的规则（2026-10-09 规则中心，`bll/rules/program.py`）：键对得上、已确认的那几条，
     #: [(规则编号, 类型, 参数)]。**不进提示词**，由调用方（转格式）交给 `program.apply`
     program_rules: list = field(default_factory=list)
+    #: 术语对照（2026-12-05，`bll/terms/library.note_for`）：原文里出现了、模型自己猜不准的代号与它的意思。
+    #: 接在 `knowledge_text` 后面一起发；没有命中是空串、提示词逐字节不变。不占知识页的预算（`chars` 不算它）
+    terms_text: str = ""
 
 
 def _fold(text) -> str:
@@ -382,12 +385,17 @@ def program_rules_for(pages: list[Page], ctx: Context, owner: str) -> list[tuple
     return out
 
 
+def _probe_chars(conf: dict) -> int:
+    """在原文的前多少字里找（命中词、术语对照同一个数）。"""
+    try:
+        return int(conf.get("probe_chars") or 20000)
+    except (TypeError, ValueError):
+        return 20000
+
+
 def _probe_of(ctx: Context, conf: dict) -> tuple[str, str, set[str]]:
     """(归属, 归一过的原文, 归一过的客户名)：`assemble` 与 `rules_for` 同一份算法。"""
-    try:
-        probe_chars = int(conf.get("probe_chars") or 20000)
-    except (TypeError, ValueError):
-        probe_chars = 20000
+    probe_chars = _probe_chars(conf)
     owner = ctx.owner if ctx.owner is not None else ""
     probe = _fold((ctx.text_probe or "")[:probe_chars])
     folded_customers = {_fold(c) for c in ctx.customers if str(c).strip()}
@@ -499,6 +507,13 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
     if chosen:
         out.knowledge_text = HEAD + "\n" + "\n\n".join(_render_page(p) for p in chosen)
     out.chars = len(out.knowledge_text)
+    # 术语对照：原文（或用户那句话）里出现的代号才带，认是哪家的写法也看这一段原文；只读本机，不连库
+    if ctx.text_probe:
+        from bll.terms.library import note_for
+
+        out.terms_text = note_for(ctx.text_probe[:_probe_chars(conf)])
+        if out.terms_text:
+            out.knowledge_text = "\n\n".join(t for t in (out.knowledge_text, out.terms_text) if t)
     out.text = "\n\n".join(t for t in (out.rules_text, out.knowledge_text) if t)
 
     notes: list[str] = []

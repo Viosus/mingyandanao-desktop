@@ -942,21 +942,12 @@ def _rules_cfg() -> dict:
 
 
 def _vocabulary(conn: sqlite3.Connection):
-    """语义词表（词典页那张 `normalize_dict`）。装不上就按字面比，**并且说出来**。
-
-    口径与核对页 `_BoxCheckWorker._vocabulary` 同一份：空词表下 `semantics._plain` 会对
-    每个不相等的格说「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过，
-    那是假话（2026-09-17 修过一次）。
+    """语义词表：随程序发的行业术语 + 知识库「归一词典」里本厂已确认的词条（`bll/terms/library.vocabulary`，
+    与核对页同一份）。本厂那一层没读到时**说出来**（随程序发的照用），不静默。
     """
-    from bll.check.semantics import Vocabulary
+    from bll.terms import library as terms
 
-    try:
-        return Vocabulary.from_db(conn), ""
-    except Exception as exc:  # noqa: BLE001 - 词表是锦上添花，读不到不该拦住核对
-        import sys
-
-        print(f"[ai] 语义词表读不到，本次按字面比: {exc!r}", file=sys.stderr, flush=True)
-        return Vocabulary(), f"这一次没用上知识库「归一词典」：{exc}"
+    return terms.vocabulary(conn)
 
 
 # ---------------------------------------------------------------- 刚放进来的那份

@@ -457,9 +457,16 @@ def test_normalize_list_filters(conn):
     _norm(conn, "品名", "精磨", "精磨边")
     _norm(conn, "品名", "粗磨", "粗磨边", status="pending")
     _norm(conn, "客户名", "冠鲁", "山东冠鲁玻璃有限公司")
-    out = json.loads(bt.normalize_list(conn, {}))
-    assert out["词典一共"] == 3 and out["符合条件的"] == 3
-    assert {r["状态"] for r in out["词条"]} == {"生效", "待确认"}
+    out = json.loads(bt.normalize_list(conn, {"limit": 500}))
+    # 2026-12-05：本厂的三条在前（有 id），后面是随程序发的行业术语（没有 id）
+    assert out["本厂的"] == 3 and out["随程序发的"] > 0
+    assert out["符合条件的"] == out["本厂的"] + out["随程序发的"]
+    own = [r for r in out["词条"] if "id" in r]
+    assert len(own) == 3 and out["词条"][:3] == own
+    assert {r["状态"] for r in own} == {"生效", "待确认"}
+    assert {r["状态"] for r in out["词条"] if "id" not in r} == {"随程序发"}
+    xinyi = json.loads(bt.normalize_list(conn, {"keyword": "XDTN0080"}))["词条"]
+    assert xinyi and xinyi[0]["哪家的写法"] == "信义" and "双银" in xinyi[0]["标准写法"]
     pend = json.loads(bt.normalize_list(conn, {"status": "pending"}))
     assert [r["别写法"] for r in pend["词条"]] == ["粗磨"]
     hit = json.loads(bt.normalize_list(conn, {"keyword": "冠鲁"}))

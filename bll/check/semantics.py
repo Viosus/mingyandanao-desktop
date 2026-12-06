@@ -137,7 +137,7 @@ def _clean(text) -> str:
 class Vocabulary:
     """一份词表：同义（variant → standard）+ 上下位（窄 → 宽）。
 
-    从库里装（`from_db`）或直接给字典（测试与配置用）。**不缓存**——
+    直接给字典；从术语库装的那一份由 `bll/terms/library.vocabulary` 给（随程序发的 + 公司库的）。**不缓存**——
     词典页改完即生效，口径同 `load_check_rules`（铁律 4）。
     """
 
@@ -169,30 +169,8 @@ class Vocabulary:
         out._is_a = {k: set(v) for k, v in self._is_a.items()}   # noqa: SLF001
         return out
 
-    @classmethod
-    def from_db(cls, conn, *, dict_types=None) -> "Vocabulary":
-        """从 `normalize_dict` 装。只取人确认过的词条（pending 的不算数）。"""
-        syn: dict[str, str] = {}
-        is_a: dict[str, list[str]] = {}
-        if conn is None:
-            return cls()
-        try:
-            rows = conn.execute(
-                "SELECT dict_type, variant, standard, status FROM normalize_dict").fetchall()
-        except Exception:       # noqa: BLE001 - 词表读不到就退回纯字面比，不许崩
-            return cls()
-        for r in rows:
-            if str(r["status"] or "").strip() == "pending":
-                continue
-            kind = str(r["dict_type"] or "").strip()
-            variant, standard = str(r["variant"] or ""), str(r["standard"] or "")
-            if not variant or not standard:
-                continue
-            if kind == IS_A:
-                is_a.setdefault(variant, []).append(standard)
-            elif dict_types is None or kind in dict_types:
-                syn[variant] = standard
-        return cls(syn, is_a)
+    # 从库里装词表的那一步 2026-12-05 挪进 `bll/terms/library.vocabulary`：词表 = 随程序发的行业术语 +
+    # 公司库 `normalize_dict` 里已确认的词条（待确认的不算数，口径不变），两层在那里合。
 
     # ---- 归一 ----
 

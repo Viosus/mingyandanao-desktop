@@ -84,12 +84,12 @@ def test_normalize_proposal_shows_as_pending_and_can_be_confirmed(temp_db, as_us
     page._d_standard.setText("精磨边")       # noqa: SLF001
     page._add_dict_entry()                   # noqa: SLF001
     assert "待确认：没有「维护 AI 规则」权限" in page._d_hint.text()   # noqa: SLF001
-    assert page._d_table.item(0, 4).text() == "待确认"   # noqa: SLF001
+    assert page._d_table.item(0, 5).text() == "待确认"   # noqa: SLF001 - 2026-12-05 起六列，状态是最后一列
     as_user(_who("kb.review"))
     page.refresh_dict()
     page._d_table.selectRow(0)               # noqa: SLF001
     page._confirm_dict_selected()            # noqa: SLF001
-    assert page._d_table.item(0, 4).text() == "生效"     # noqa: SLF001
+    assert page._d_table.item(0, 5).text() == "生效"     # noqa: SLF001
 
 
 # 记录库页（常用功能）那一条 2026-10-08 随 kb 页删了。

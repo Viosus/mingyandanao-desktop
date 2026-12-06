@@ -41,20 +41,32 @@ def test_normalize_add_is_a_proposal_without_rules_edit_and_reviewer_confirms():
         added = proposer.post("/api/knowledge/normalize", json={"dict_type": "膜系", "variant": "双银", "standard": "双银Low-E"},
                               headers={"X-CSRF-Token": c1}).json()
         assert added["result"] == "已记下「双银」（待确认：没有「维护 AI 规则」权限）。"
-        assert added["columns"] == ["编号", "类型", "变体", "标准名", "状态"]
+        assert added["columns"] == ["编号", "类型", "哪家的写法", "变体", "标准名", "状态"]
         row = added["rows"][0]
-        assert row["values"][1:] == ["膜系", "双银", "双银Low-E", "待确认"] and row["pending"]
-        assert added["note"] == "共 1 条映射。"
+        assert row["values"][1:] == ["膜系", "", "双银", "双银Low-E", "待确认"] and row["pending"]
+        # 2026-12-05：表上本厂的在前，后面是随程序发的行业术语（没有编号、行键是负数、状态「随程序发」）
+        shipped = [r for r in added["rows"] if r["id"] < 0]
+        assert shipped and len(shipped) == len(added["rows"]) - 1
+        assert all(r["values"][0] == "" and r["values"][5] == "随程序发" and not r["pending"] for r in shipped)
+        assert added["note"] == f"本厂 1 条，随程序发 {len(shipped)} 条。"
         assert added["caps"] == {"review": False, "rules_edit": False, "kb_edit": True}
         denied = proposer.post("/api/knowledge/normalize/confirm", json={"ids": [row["id"]]},
                                headers={"X-CSRF-Token": c1}).json()
         assert denied["result"].endswith("没有确认。") and denied["rows"][0]["pending"]
         ok = reviewer.post("/api/knowledge/normalize/confirm", json={"ids": [row["id"]]},
                            headers={"X-CSRF-Token": c2}).json()
-        assert ok["result"] == "已确认 1 条。" and ok["rows"][0]["values"][4] == "生效"
+        assert ok["result"] == "已确认 1 条。" and ok["rows"][0]["values"][5] == "生效"
+        # 随程序发的不在公司库里：确认、删除都只认本厂的那几条
+        kept = reviewer.post("/api/knowledge/normalize/delete", json={"ids": [shipped[0]["id"]]},
+                             headers={"X-CSRF-Token": c2}).json()
+        assert kept["result"] == "选中的是随程序发的词条，没有改。" and len(kept["rows"]) == len(ok["rows"])
         gone = reviewer.post("/api/knowledge/normalize/delete", json={"ids": [row["id"]]},
                              headers={"X-CSRF-Token": c2}).json()
-        assert gone["result"] == "已删除 1 条。" and gone["rows"] == []
+        assert gone["result"] == "已删除 1 条。" and all(r["id"] < 0 for r in gone["rows"])
+        scoped = reviewer.post("/api/knowledge/normalize",
+                               json={"dict_type": "玻璃颜色", "variant": "Y0", "standard": "优质浮法", "scope": "信义"},
+                               headers={"X-CSRF-Token": c2}).json()
+        assert scoped["rows"][0]["values"][1:5] == ["玻璃颜色", "信义", "Y0", "优质浮法"]
         empty = proposer.post("/api/knowledge/normalize", json={"dict_type": "膜系", "variant": " ", "standard": "x"},
                               headers={"X-CSRF-Token": c1})
         assert empty.status_code == 400 and empty.json()["detail"] == "变体与标准名都要填。"

@@ -48,6 +48,8 @@ class NormalizeBody(BaseModel):
     dict_type: str = ""
     variant: str = ""
     standard: str = ""
+    #: 哪家的写法（2026-12-05 术语库）：空着 = 本厂 / 不分哪家
+    scope: str = ""
 
 
 class IdsBody(BaseModel):
@@ -73,19 +75,33 @@ def _caps() -> dict:
 
 
 def _normalize_payload(conn, result: str = "") -> dict:
-    from bll.store.normalize_dict import list_entries
+    from bll.terms import library as terms
     from bll.widgets import knowledge_text
 
-    rows = list_entries(conn)
+    # 本厂的词条（公司库）在前、随程序发的在后（同电脑版 `refresh_dict`）。随程序发的没有编号：给负数当行键，
+    # 确认 / 删除只认正数的编号（`_own_ids`）
+    own, why = terms.company_rows(conn)
+    rows = terms.listing(own)
     return {
         "columns": list(knowledge_text.NORMALIZE_COLUMNS),
         "types": list(knowledge_text.DICT_TYPES),
-        "rows": [{"id": int(r["id"]), "values": list(knowledge_text.normalize_values(r)),
-                  "pending": str(r.get("status") or "") == "pending"} for r in rows],
-        "note": knowledge_text.normalize_note(len(rows)),
+        "rows": [{"id": int(r["id"]) if r.get("id") else -(i + 1), "values": list(knowledge_text.normalize_values(r)),
+                  "pending": str(r.get("status") or "") == "pending"} for i, r in enumerate(rows)],
+        "note": (f"本厂的词条没读出来：{why}" if why
+                 else knowledge_text.normalize_note(len(own), len(rows) - len(own))),
         "result": result,
         "caps": _caps(),
     }
+
+
+def _own_ids(ids) -> tuple[list[int], str]:
+    """交来的编号里公司库的那几条（正数），与一条都没有时那一句（选中的全是随程序发的 / 一行没选）。"""
+    from bll.widgets import knowledge_text
+
+    own = [int(i) for i in ids or [] if int(i) > 0]
+    if own:
+        return own, ""
+    return [], (knowledge_text.NORMALIZE_SHIPPED_PICKED if ids else knowledge_text.NORMALIZE_NOTHING_PICKED)
 
 
 def require_tab(tab: str) -> None:
@@ -119,7 +135,7 @@ def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) ->
     if not body.variant.strip() or not body.standard.strip():
         raise bad_request("变体与标准名都要填。")
     with open_conn() as conn:
-        ok, said = normalize_dict.add(conn, body.dict_type, body.variant, body.standard)
+        ok, said = normalize_dict.add(conn, body.dict_type, body.variant, body.standard, scope=body.scope)
         payload = _normalize_payload(conn, said)
     payload["ok"] = bool(ok)
     return payload
@@ -129,8 +145,9 @@ def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) ->
 def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
+    ids, none_said = _own_ids(body.ids)
     with open_conn() as conn:
-        said = normalize_dict.confirm(conn, list(body.ids))
+        said = normalize_dict.confirm(conn, ids) if ids else none_said
         return _normalize_payload(conn, said)
 
 
@@ -138,8 +155,9 @@ def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> d
 def normalize_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
+    ids, none_said = _own_ids(body.ids)
     with open_conn() as conn:
-        said = normalize_dict.delete(conn, list(body.ids))
+        said = normalize_dict.delete(conn, ids) if ids else none_said
         return _normalize_payload(conn, said)
 
 

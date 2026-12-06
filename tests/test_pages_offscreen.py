@@ -124,19 +124,39 @@ def test_dict_page_normalize_dict_crud(monkeypatch, tmp_path) -> None:
     from activity.dict_activity import DictActivity
 
     _use_temp_db(monkeypatch, tmp_path, "dict_ui.db")
+    def own():
+        # 2026-12-05 起这张表上还摆着随程序发的行业术语（没有编号、状态「随程序发」）；本厂的词条在前
+        return [r for r in page._d_rows if r.get("source") == "company"]  # noqa: SLF001
+
     page = DictActivity()
     page.refresh_dict()
-    assert page._d_rows == []  # noqa: SLF001
+    assert own() == []
+    assert page._d_rows and all(r["status"] == "shipped" and not r["id"] for r in page._d_rows)  # noqa: SLF001
 
     page._d_variant.setText("歇甲城")  # noqa: SLF001
     page._d_standard.setText("昌平区北七家镇歇甲庄村(A地块)")  # noqa: SLF001
     page._add_dict_entry()  # noqa: SLF001
-    assert len(page._d_rows) == 1  # noqa: SLF001
-    assert page._d_rows[0]["variant"] == "歇甲城"  # noqa: SLF001
+    assert len(own()) == 1
+    assert own()[0]["term"] == "歇甲城" and page._d_rows[0] is own()[0]  # noqa: SLF001
     # 变体或标准名缺一不可
     page._d_variant.setText("只有变体")  # noqa: SLF001
     page._add_dict_entry()  # noqa: SLF001
-    assert len(page._d_rows) == 1  # noqa: SLF001
+    assert len(own()) == 1
+    # 哪家的写法：写进原词那一格（零 DDL），表上单列一格
+    page._d_scope.setText("信义")  # noqa: SLF001
+    page._d_variant.setText("Y0")  # noqa: SLF001
+    page._d_standard.setText("优质浮法")  # noqa: SLF001
+    page._add_dict_entry()  # noqa: SLF001
+    scoped = [r for r in own() if r["scope"] == "信义"]
+    assert len(scoped) == 1 and scoped[0]["term"] == "Y0"
+    col = [page._d_table.horizontalHeaderItem(c).text() for c in range(page._d_table.columnCount())]  # noqa: SLF001
+    assert col == ["编号", "类型", "哪家的写法", "变体", "标准名", "状态"]
+    # 选中的全是随程序发的：删不了，说一句
+    page._d_table.clearSelection()  # noqa: SLF001
+    page._d_table.selectRow(len(own()))  # noqa: SLF001
+    page._delete_dict_selected()  # noqa: SLF001
+    assert page._d_hint.text() == "选中的是随程序发的词条，没有改。"  # noqa: SLF001
+    assert len(own()) == 2
 
 
 def test_settings_has_no_sources_panel_any_more() -> None:

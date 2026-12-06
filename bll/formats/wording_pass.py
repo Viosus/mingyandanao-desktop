@@ -559,7 +559,7 @@ def _config_prompt(keys: list[str], rules_text: str, excerpt: str, *, blind: boo
 def _apply_configs(obj: dict, facts, answer, context: str, res: Result, program_rules=None) -> None:
     from bll.formats.sheet_facts import _defaults, apply_config_names
 
-    defaults = _defaults(program_rules)
+    defaults = _defaults(program_rules, context)
     if facts is not None and getattr(facts, "has_rows", False):
         # 程序读的逐片：改写交给 `_use_program_rows` 那一处用（同一道闸），这里只记一句
         obj["configs"] = answer
@@ -1071,7 +1071,7 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
             if isinstance(obj.get("configs"), list):
                 from bll.formats.sheet_facts import _defaults, apply_config_names
 
-                apply_config_names(rows, obj.get("configs"), context=basis, defaults=_defaults(program_rules))
+                apply_config_names(rows, obj.get("configs"), context=basis, defaults=_defaults(program_rules, basis))
             configs = list(dict.fromkeys(str(r.get("product_config") or "") for r in rows if r.get("product_config")))
         else:
             configs = list(dict.fromkeys(str(r.get("product_config") or "").replace(CURVED_MARK, "")
