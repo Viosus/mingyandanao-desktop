@@ -461,6 +461,8 @@ class MainWindow(QMainWindow):
         # 要等下面建好眼睛之后才挂（它转调 `_go_keep_chat`：AI 开某一页时对话留在右边，不跟着收掉；
         # 对话正开在眼睛的小窗里时，AI 要开明言AI 就留在小窗里）。
         self._chat.collapse_requested.connect(self._on_chat_collapse)
+        # 明言AI 改了价目表（2026-12-06「价目表维护」）：报价页那一边跟着重读 / 重算
+        self._chat.prices_changed.connect(self._on_ai_prices_changed)
         self._chat.open_full_requested.connect(self._on_chat_open_full)
         # 对话页外面套一个空壳（2026-09-23）：眼睛那个小浮层要把对话页整页借走，借的是壳里那一页
         self._chat_holder = QFrame()
@@ -652,6 +654,9 @@ class MainWindow(QMainWindow):
             # 壳层 → 知识库页：「AI 维护」在右半边明言AI 里开一个「知识库维护」对话（2026-11-24）
             if hasattr(page, "maintain_starter"):
                 page.maintain_starter = self.start_kb_maintain
+            # 壳层 → 报价页：「价目表」那一段的「AI 维护」在右半边明言AI 里开一个「价目表维护」对话（2026-12-06）
+            if hasattr(page, "price_maintain_starter"):
+                page.price_maintain_starter = self.start_price_maintain
             # 壳层 → 车间页：同步调度那一份（2026-12-02，`shop_board()` 第一次用到才建——车间页进门那一刻）
             if hasattr(page, "shop_board_provider"):
                 page.shop_board_provider = self.shop_board
@@ -1409,6 +1414,14 @@ class MainWindow(QMainWindow):
                     out.update(kb.env_focus())
                 except Exception:  # noqa: BLE001
                     pass
+        if key == "pricing":
+            # 报价页（2026-12-06「价目表维护」）：看着「价目表」的哪个页签、选中的是哪一行（只有名字与编号，没有价）
+            pricing = self._pages.get("pricing")
+            if hasattr(pricing, "env_focus"):
+                try:
+                    out.update(pricing.env_focus())
+                except Exception:  # noqa: BLE001
+                    pass
         fmt = self._pages.get("format")
         if hasattr(fmt, "box_file_names"):
             try:
@@ -1824,6 +1837,27 @@ class MainWindow(QMainWindow):
         if said:
             self._footer.notice(said)
         return said
+
+    def start_price_maintain(self) -> str:
+        """报价页「价目表」那一段点了「AI 维护」（2026-12-06 用户：价目表「更好的是配ai助手专门帮忙维护」）：
+        右边打开明言AI（五五分），开一个「价目表维护」对话、不替人发话、光标放进对话框
+        （`ChatActivity.start_price_maintain`）。返回空串 = 开始了；否则是为什么没开始（同时写在底栏上）。"""
+        why = _chat_hidden_said()
+        if why:
+            self._footer.notice(why)
+            return why + "。"
+        self._bring_forward()
+        self.open_ai_panel(focus=False)
+        said = self._chat.start_price_maintain()
+        if said:
+            self._footer.notice(said)
+        return said
+
+    def _on_ai_prices_changed(self) -> None:
+        """明言AI 改了价目表（`ChatActivity.prices_changed`）：报价页左边那张表重读、眼前那份报价按新价重算。"""
+        hook = getattr(self._pages.get("pricing"), "on_prices_changed_outside", None)
+        if callable(hook):
+            hook()
 
     def submit_to_ai(self, text: str, paths=()) -> str:
         """首页会话框按了发送。返回空串 = 交出去了（框可以清空）；否则是为什么没发。

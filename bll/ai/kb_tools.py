@@ -39,6 +39,8 @@ import json
 import sys
 from dataclasses import dataclass, field
 
+from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, as_list, file_said, int_list, listed
+
 def _who() -> str:
     """记在「谁交的 / 谁改的」那一格：对话里谁在说话（2026-09-30 起写明是谁，审核的人分得清）。"""
     try:
@@ -439,23 +441,47 @@ def kb_page_delete(conn, args: dict) -> str:
     return " ".join(s for s in [said, *gone] if s)
 
 
-def preview_kb_page_delete(conn, args: dict) -> list[str]:
-    """确认卡上摆的那几行：删的是哪几页。只摆看的人看得见的知识页（别人的个人页、用户记忆的标题不上卡；旧的规则行
-    store 不删，也不摆）。查不到返回空列表，不拦确认。"""
-    from bll.knowledge import store
+def _named_pages(conn, ids) -> dict:
+    """确认卡上点名用：这几个编号里看的人看得见的知识页 {编号: 页}。别人的个人页、用户记忆、规则样本、旧的规则行、
+    岗位用不了那一段的页都不在里面（同 `_db_pages_gate` 那几条判据）——句子里一律写「没查到」，不摆标题。"""
+    from bll.knowledge import classify, store
     from bll.knowledge.model import RULE_KIND
 
-    ids = _ids(args)
-    if not ids:
-        return []
+    out: dict = {}
     try:
-        pages = [p for p in store.pages_of(conn, ids) if p.kind != RULE_KIND and _visible_page(p)]
-    except Exception:  # noqa: BLE001
-        return []
-    if not pages:
-        return []
-    names = "；".join(f"「{p.title}」（编号 {p.db_id}，{_owner_zh(p.owner)}）" for p in pages)
-    return [f"动的是：删除公司知识 {len(pages)} 页：{names}"]
+        found = store.pages_of(conn, ids)
+    except Exception as exc:  # noqa: BLE001 - 读不出就都不点名
+        print(f"[kb-tools] 确认卡点名时读不出这几页: {exc!r}", file=sys.stderr, flush=True)
+        return out
+    for page in found:
+        if page.kind == RULE_KIND or not _visible_page(page):
+            continue
+        if _section_refusal(classify.section_of(page)):
+            continue
+        out[page.db_id] = page
+    return out
+
+
+def _page_said(pages: dict, page_id: int, *, owner: bool = False) -> str:
+    """一页在句子里的写法：「标题」（编号 N）；`owner` 时把归谁一起摆。不在 `pages` 里的写没查到。"""
+    page = pages.get(page_id)
+    if page is None:
+        return f"知识页（编号 {page_id}，没查到）"
+    return f"「{page.title}」（编号 {page_id}" + (f"，{_owner_zh(page.owner)}" if owner else "") + "）"
+
+
+def brief_kb_page_ids(verb: str, *, owner: bool = False):
+    """给按编号动几页公司知识的写工具（关掉 / 确认 / 删除）造确认卡上那一句（`ToolSpec.brief`）：
+    「<verb>公司知识 N 页：「A」（编号 3）、…。」。`owner`：删除时把这一页归谁（公司共享 / 个人）一起摆出来。"""
+    def brief(conn, args: dict, ctx=None) -> Brief:
+        ids = int_list(args.get("ids"))
+        if not ids:
+            return Brief(f"{verb}公司知识（没给是哪几页）。", unit="页")
+        pages = _named_pages(conn, ids)
+        names = [_page_said(pages, i, owner=owner) for i in ids]
+        return Brief(f"{verb}公司知识 {len(ids)} 页：{listed(names, '页')}。",
+                     lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="页")
+    return brief
 
 
 def search_reference(conn, args: dict) -> str:
@@ -503,6 +529,18 @@ def kb_page_propose(conn, args: dict) -> str:
         return _inbox_refused("交")
     _ok, said = store.add_page(conn, page, updated_by=_who())
     return said
+
+
+def brief_kb_page_propose(conn, args: dict, ctx=None) -> Brief:
+    """工具条上那一句（`ToolSpec.brief`）：提议一页什么、哪一类（没给时 handler 按制度文档）。不读库。"""
+    from bll.ai import arg_labels
+
+    title = str(args.get("title") or "").strip()
+    kind_zh = arg_labels.say("kb_page_propose", "kind", str(args.get("kind") or "doc").strip() or "doc")[0]
+    rows = list(arg_labels.arg_rows("kb_page_propose", args, conn, skip=("kind",)))
+    rows.insert(1 if rows else 0, Row(arg_labels.label("kb_page_propose", "kind"), kind_zh))
+    name = f"「{title}」" if title else "（没给标题）"
+    return Brief(f"提议一页公司知识{name}（{kind_zh}），存成待确认。", rows=tuple(rows))
 
 
 # ---------------------------------------------------------------- AI 规则（2026-09-30；2026-10-09 起读写规则中心）
@@ -833,35 +871,184 @@ def skill_reopen(conn, args: dict) -> str:
     return rules_store.reopen(conn, refs, updated_by=_who())
 
 
-def _rule_titles(conn, refs) -> list[str]:
-    """确认卡上点名用：编号 → 「标题」（编号）。查不到的照编号写。"""
+def _ref_tail(ref) -> str:
+    """规则编号写进括号里的那一截（内部写法不上屏）：生效 / 关掉的那一行「编号 12」，等审的那一版「等审的改法，编号 7」，
+    本机文件里的、随程序发的各有说法。"""
+    text = _ref_of(ref if isinstance(ref, (int, str)) else "")
+    head, _, tail = text.partition(":")
+    if head in ("rule", "db") and tail.isdigit():
+        return f"编号 {int(tail)}"
+    if head == "ver" and tail.isdigit():
+        return f"等审的改法，编号 {int(tail)}"
+    if head == "local":
+        return "本机文件里的"
+    if head == "shipped":
+        return "随程序发的"
+    return f"编号 {text}" if text else "没给编号"
+
+
+def _rule_page(conn, ref):
+    """确认卡上点名用：按编号取一条规矩。查不到、读不出、别人的个人规矩都交 None（看得见才点名）；
+    本机文件里的在 `_all_rules` 那一册里找，随程序发的不在规则库里。"""
+    from bll.knowledge.sources import current_owner_name
     from bll.rules import store as rules_store
 
-    out = []
-    for ref in refs:
-        try:
-            page = rules_store.page_of(conn, ref)
-        except Exception:  # noqa: BLE001
-            page = None
-        out.append(f"「{page.title}」（{ref}）" if page is not None else ref)
-    return out
+    ref = _ref_of(ref if isinstance(ref, (int, str)) else "")
+    if not ref or ref.startswith("shipped:"):
+        return None
+    try:
+        if ref.startswith("local:"):
+            files, _why = _all_rules(conn)
+            return next((p for p in files if p.id == ref), None)
+        page = rules_store.page_of(conn, ref)
+    except Exception as exc:  # noqa: BLE001 - 读不出就不点名
+        print(f"[kb-tools] 确认卡点名时读不出这一条规矩: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    if page is None:
+        return None
+    owner = str(getattr(page, "owner", "") or "")
+    return page if not owner or owner == current_owner_name() else None
 
 
-def preview_skill_ids(verb: str):
-    """给几个按编号动规则的写工具造确认卡预览：「动的是：<verb> N 条规则：…」。
+def _rule_named(page, ref) -> str:
+    """一条规矩在句子里的写法：「标题」（编号 12）；没查到的只有括号那一截（前面的「规矩」由句子自己带）。"""
+    tail = _ref_tail(ref)
+    return f"「{page.title}」（{tail}）" if page is not None else f"（{tail}，没查到）"
 
-    原先还收一个 `tail`，删除那条配「删掉之后：找不回来（每一版与审计记录留在库里）」——2026-10-15 用户
-    「检查所有页面上的提醒文字，全删」，确认卡只留问题 + 对象，那一行与这个参数一起删了。"""
-    def preview(conn, args: dict) -> list[str]:
-        refs = _refs(args)
+
+def brief_skill_ids(verb: str):
+    """给几个按编号动规矩的写工具（确认 / 驳回 / 关掉 / 重新打开 / 删除）造确认卡上那一句（`ToolSpec.brief`）：
+    「<verb> N 条规矩：「A」（编号 12）、「B」（等审的改法，编号 7）。」。多于三条的全量另列。
+
+    2026-10-15 用户「检查所有页面上的提醒文字，全删」：只说动的是哪几条，删除那条不接「找不回来」这类后果。"""
+    def brief(conn, args: dict, ctx=None) -> Brief:
+        refs = [r for r in (_ref_of(x) for x in as_list(args.get("ids"))) if r]
         if not refs:
-            return []
-        try:
-            names = _rule_titles(conn, refs)
-        except Exception:  # noqa: BLE001
-            return []
-        return [f"动的是：{verb} {len(refs)} 条规则：" + "；".join(names)]
-    return preview
+            return Brief(f"{verb}规矩（没给是哪几条）。", unit="条")
+        names = []
+        for ref in refs:
+            page = _rule_page(conn, ref)
+            names.append(_rule_named(page, ref) if page is not None else "规矩" + _rule_named(None, ref))
+        return Brief(f"{verb} {len(refs)} 条规矩：{listed(names, '条')}。",
+                     lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="条")
+    return brief
+
+
+def _program_said(args: dict) -> str:
+    """程序执行的规矩由程序写成的那一句（【标题】正文）；参数不对照实说存不进去。不是程序执行的回空串。"""
+    if str(args.get("enforce") or "") != "program":
+        return ""
+    from bll.rules import program
+
+    type_code = str(args.get("type") or "when_missing")
+    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    try:
+        bad = program.validate(type_code, params)
+        if bad:
+            return "参数不对，存不进去（" + "；".join(str(b) for b in bad) + "）"
+        title, body = program.render(type_code, params)
+    except Exception as exc:  # noqa: BLE001 - 写不出这一句只是少一行
+        print(f"[kb-tools] 程序规矩那一句没写成: {exc!r}", file=sys.stderr, flush=True)
+        return ""
+    return f"【{title}】{body}"
+
+
+def _scope_said(args: dict, base) -> tuple[str, str]:
+    """(这一份要用在哪, 「用在哪」那一行)。改已有那一条而范围变了，那一行写「原来的，改成 现在的」
+    （真 qwen 实测：一份只该改合同加工要求的提议把范围放到了各种单据，人得在卡上看得见）。认不出回两个空串。"""
+    from bll.rules import assistant
+
+    try:
+        eff = assistant.with_base_scope(args, base)
+        now = assistant.scope_zh(eff.get("feature"), eff.get("layout"))
+        was = assistant.scope_zh(base.feature, base.layout) if base is not None else now
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kb-tools] 「用在哪」那一行没写成: {exc!r}", file=sys.stderr, flush=True)
+        return "", ""
+    return now, (now if was == now else f"{was}，改成 {now}")
+
+
+def _can_review() -> bool:
+    """这个人有没有「审核确认」（判不出按没有）。"""
+    try:
+        from bll.auth import caps
+
+        return bool(caps.has(caps.KB_REVIEW))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _coded_row(tool: str, args: dict, key: str) -> Row:
+    """参数里是码的那一格（阶段、级别）摆成一行：中文名 + 翻好的值；没给就是空行（出口那边不摆）。"""
+    from bll.ai import arg_labels
+
+    value = str(args.get(key) or "").strip()
+    return Row(arg_labels.label(tool, key), arg_labels.say(tool, key, value)[0] if value else "")
+
+
+def brief_skill_propose(conn, args: dict, ctx=None) -> Brief:
+    """确认卡 / 工具条上那一句与这一次动作的名字（`ToolSpec.brief`；2026-12-06 之前这几行由 `chat_service` 另补）：
+    新提一条 = 提议一条规矩；带 `rule_id` = 给已有那一条交改法（摆出它现在的正文，范围变没变写在「用在哪」）；
+    `mine` = 记一条自己的规矩。程序执行的规矩把程序会写成的那一句摆出来（参数不对照实说存不进去）。
+    参数原值里只有 `rule:12` 与一串 params，人看不出自己在确认什么（铁律 2 的「参数原值回显」要让人看得懂）。"""
+    from bll.ai import arg_labels
+
+    ref = args.get("rule_id")
+    changing = ref not in (None, "")
+    base = _rule_page(conn, ref) if changing else None
+    title = str(args.get("title") or "").strip()
+    program_said = _program_said(args)
+    scope_now, scope_row = _scope_said(args, base)
+    name = f"「{title}」" if title else "（没给标题）"
+    mine = not changing and _truthy(args.get("mine"))
+    if changing:
+        said, action = f"给规矩{_rule_named(base, ref)}交一份改法", "给规矩交改法"
+    else:
+        action = "记一条自己的规矩" if mine else "提议一条规矩"
+        said = action + name + (f"，用在{scope_now}" if scope_now else "")
+        if program_said:
+            said += "，由程序执行"
+    if _truthy(args.get("confirm_now")) and (mine or _can_review()):
+        # 当场确认只有有「审核确认」的人做得成（自己的规矩不用审）；没有这一项的照旧是待确认，这半句不说
+        said += "，交完当场生效"
+    rows = (Row(arg_labels.label("skill_propose", "title"), title),
+            Row(arg_labels.label("skill_propose", "body"), str(args.get("body") or "").strip()),
+            Row("用在哪", scope_row),
+            _coded_row("skill_propose", args, "stage"), _coded_row("skill_propose", args, "severity"),
+            Row("现在的正文", str(getattr(base, "body", "") or "")),
+            Row("程序会写成", program_said),
+            Row(arg_labels.label("skill_propose", "source_text"), str(args.get("source_text") or "").strip()))
+    return Brief(said + "。", rows=rows, title=action)
+
+
+#: skill_update 能改的几格 → 句子里的叫法（适用与版式合起来就是「用在哪」）
+_RULE_EDIT_ZH = (("title", "标题"), ("body", "正文"), ("feature", "用在哪"), ("layout", "用在哪"),
+                 ("stage", "阶段"), ("severity", "级别"), ("priority", "级别"))
+
+
+def brief_skill_update(conn, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句（`ToolSpec.brief`）：改的是哪一条规矩、改哪几样；它现在的正文与「用在哪」变没变摆在下面几行。"""
+    from bll.ai import arg_labels
+
+    ref = args.get("id")
+    if ref in (None, ""):
+        return Brief("改一条规矩（没给是哪一条）。")
+    page = _rule_page(conn, ref)
+    names: list[str] = []
+    for key, zh in _RULE_EDIT_ZH:
+        raw = args.get(key)
+        given = bool(raw) if isinstance(raw, (list, tuple)) else bool(str(raw or "").strip())
+        if given and zh not in names:
+            names.append(zh)
+    _now, scope_row = _scope_said(args, page)
+    what = _rule_named(page, ref)
+    said = f"改规矩{what}的{'、'.join(names)}。" if names else f"改规矩{what}（没给要改什么）。"
+    rows = (Row(arg_labels.label("skill_update", "title"), str(args.get("title") or "").strip()),
+            Row(arg_labels.label("skill_update", "body"), str(args.get("body") or "").strip()),
+            Row("用在哪", scope_row),
+            _coded_row("skill_update", args, "stage"), _coded_row("skill_update", args, "severity"),
+            Row("现在的正文", str(getattr(page, "body", "") or "")))
+    return Brief(said, rows=rows)
 
 
 def skill_confirm(conn, args: dict) -> str:
@@ -1017,6 +1204,28 @@ def kb_page_update(conn, args: dict) -> str:
     return said
 
 
+def brief_kb_page_update(conn, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句（`ToolSpec.brief`）：改的是哪一页、改哪几样。别人的个人页、用户记忆、岗位用不了那一段的页
+    不摆标题（`_named_pages`）。改正文时把它现在的正文摆在下面。"""
+    from bll.ai import arg_labels
+
+    try:
+        page_id = int(args.get("id"))
+    except (TypeError, ValueError):
+        return Brief("改公司知识的一页（没给是哪一页）。")
+    page = _named_pages(conn, [page_id]).get(page_id)
+    keys = [k for k in ("title", "body", "feature") if str(args.get(k) or "").strip()]
+    if args.get("match_terms") is not None:
+        keys.append("match_terms")
+    names = [arg_labels.label("kb_page_update", k) for k in keys]
+    what = f"「{page.title}」（编号 {page_id}）" if page is not None else f"（编号 {page_id}，没查到）"
+    said = f"改公司知识{what}的{'、'.join(names)}。" if names else f"改公司知识{what}（没给要改什么）。"
+    rows = list(arg_labels.arg_rows("kb_page_update", args, conn, only=keys))
+    if page is not None and "body" in keys:
+        rows.append(Row("现在的正文", page.body))
+    return Brief(said, rows=tuple(rows))
+
+
 def kb_page_hide(conn, args: dict) -> str:
     """关掉几页（不再发给 AI，能恢复）。要「维护知识库」。别人的个人页、用户记忆当没有，岗位用不了那一段的不动
     （`_db_pages_gate`）。"""
@@ -1129,6 +1338,32 @@ def kb_folder_create(conn, args: dict) -> str:
     return said
 
 
+def _folder_given(raw) -> str:
+    """模型交来的那个文件夹照原样摆出来的写法（认不出、没查到时句子里用它）。"""
+    if isinstance(raw, (list, tuple)):
+        return " / ".join(str(x).strip() for x in raw if str(x if x is not None else "").strip())
+    return str(raw if raw is not None else "").strip()
+
+
+def brief_kb_folder_create(conn, args: dict, ctx=None) -> Brief:
+    """工具条上那一句（`ToolSpec.brief`）：在哪个页签里新建哪个文件夹（路径照 `classify.split_path` 认）。不读库。"""
+    from bll.knowledge import classify
+
+    section, _why = _section_arg(args)
+    where = classify.SECTION_ZH.get(section, "知识库")
+    raw = args.get("folder")
+    name = _folder_given(raw)
+    try:
+        parts, why = classify.split_path(raw if isinstance(raw, (list, tuple)) else name)
+        if parts and not why:
+            name = classify.PATH_SEP.join(parts)
+    except Exception as exc:  # noqa: BLE001 - 路径认不出就照给的写
+        print(f"[kb-tools] 文件夹路径没认成: {exc!r}", file=sys.stderr, flush=True)
+    if not name:
+        return Brief(f"在{where}里新建文件夹（没给叫什么）。")
+    return Brief(f"在{where}里新建文件夹「{name}」。", rows=(Row("页签", where), Row("文件夹", name)))
+
+
 def _folder_target(conn, args: dict) -> tuple[tuple | None, str]:
     """kb_folder_edit 指的那个文件夹：((段, 读好的分类, 文件夹编号), "") 或 (None, 认不出时那一句)。"""
     from bll.knowledge import classify
@@ -1195,26 +1430,41 @@ def precheck_kb_folder_edit(conn, args: dict) -> str:
     return ""
 
 
-def preview_kb_folder_edit(conn, args: dict) -> list[str]:
-    """确认卡上那一行：「动的是：删除文件夹「工艺」（连同下面 2 个）」/「动的是：把文件夹「工艺 / 钢化」改名为「钢化线」」。
-    查不到返回空列表，不拦确认。"""
+def brief_kb_folder_edit(conn, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句与这一次动作的名字（`ToolSpec.brief`，与 handler、弹卡前的检查同一份 `_folder_target`）：
+    「把文件夹「工艺 / 钢化」改名为「钢化线」。」/「删除文件夹「工艺」（连同下面 2 个）。」。"""
     from bll.knowledge import classify
 
-    got, why = _folder_target(conn, args)
-    action, bad = _folder_action(args)
-    if why or bad or got is None:
-        return []
-    _section, shelf, fid = got
+    try:
+        got, _why = _folder_target(conn, args)
+    except Exception as exc:  # noqa: BLE001 - 认不出就照给的写
+        print(f"[kb-tools] 确认卡上认文件夹出错: {exc!r}", file=sys.stderr, flush=True)
+        got = None
+    action, _bad = _folder_action(args)
+    title = {"rename": "给文件夹改名", "delete": "删除文件夹"}.get(action, "")
+    given = _folder_given(args.get("folder"))
+    if got is None:
+        path = f"「{given}」（没查到）" if given else "（没给是哪一个）"
+        where, deleting = "", ""
+    else:
+        section, shelf, fid = got
+        path = f"「{shelf.path_text(fid)}」"
+        where = classify.SECTION_ZH.get(section, "")
+        deleting = classify.delete_preview(shelf, fid)          # 「删除文件夹「工艺」（连同下面 2 个）」
+    new = str(args.get("new_name") if args.get("new_name") is not None else "").strip()
     if action == "rename":
-        new, problem = classify.norm_name(args.get("new_name"))
-        return [] if problem else [f"动的是：把文件夹「{shelf.path_text(fid)}」改名为「{new}」"]
-    line = classify.delete_preview(shelf, fid)
-    return [f"动的是：{line}"] if line else []
+        said = f"把文件夹{path}改名为" + (f"「{new}」" if new else "（没给新名字）")
+    elif action == "delete":
+        said = deleting or f"删除文件夹{path}"
+    else:
+        said = f"改文件夹{path}（没说是改名还是删除）"
+    rows = (Row("页签", where), Row("文件夹", path), Row("新名字", new if action == "rename" else ""))
+    return Brief(said + "。", rows=rows, title=title)
 
 
 def kb_folder_edit(conn, args: dict) -> str:
     """改一个文件夹的名字（`classify.rename_folder`），或删掉它（`classify.delete_folder`：子文件夹一起删、里面的页挪到被删那一层的
-    上一层，顶层的进未分类，页本身一个字不动）。要「维护知识库」。写操作、弹卡（`preview_kb_folder_edit` 写清动的是哪个文件夹）。"""
+    上一层，顶层的进未分类，页本身一个字不动）。要「维护知识库」。写操作、弹卡（`brief_kb_folder_edit` 写清动的是哪个文件夹）。"""
     from bll.knowledge import classify
 
     got, why = _folder_target(conn, args)
@@ -1358,27 +1608,40 @@ def precheck_kb_page_classify(conn, args: dict) -> str:
     return f"{refused}，没有改。" if refused else ""
 
 
-def preview_kb_page_classify(conn, args: dict) -> list[str]:
-    """确认卡上那一行：「动的是：把「X」「Y」放进「工艺 / 钢化」；加标签：钢化」/「动的是：给「X」去掉标签：中空」。
-    查不到返回空列表，不拦确认。"""
-    plan, why = _classify_plan(conn, args)
-    if why or plan is None:
-        return []
-    names = "".join(f"「{p.title}」" for p in plan.pages)
-    tags = (["加标签：" + "、".join(plan.add)] if plan.add else []) + \
-        (["去掉标签：" + "、".join(plan.remove)] if plan.remove else [])
+def brief_kb_page_classify(conn, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句（`ToolSpec.brief`，与 handler、弹卡前的检查同一份 `_classify_plan`）：
+    「把「X」、「Y」放进文件夹「工艺 / 钢化」，加标签：钢化。」/「给「X」去掉标签：中空。」。"""
+    from bll.knowledge import classify
+
+    try:
+        plan, _why = _classify_plan(conn, args)
+    except Exception as exc:  # noqa: BLE001 - 认不出就只说几页
+        print(f"[kb-tools] 确认卡上认分类出错: {exc!r}", file=sys.stderr, flush=True)
+        plan = None
+    if plan is None:
+        count = len(as_list(args.get("ids")))
+        if not count:
+            return Brief("给知识页分类（没给是哪几页）。", unit="页")
+        return Brief(f"给 {count} 页知识页分类（这几页或要放进的文件夹没查到）。", unit="页")
+    names = [f"「{p.title}」" for p in plan.pages]
+    tags = ([f"加标签：{'、'.join(plan.add)}"] if plan.add else []) \
+        + ([f"去掉标签：{'、'.join(plan.remove)}"] if plan.remove else [])
+    who = listed(names, "页")
     if plan.target is not None:
-        line = f"把{names}放进「{plan.folder_text}」" + "".join("；" + t for t in tags)
+        where = "「未分类」" if plan.folder_text == classify.NONE_NAME else f"文件夹「{plan.folder_text}」"
+        said = f"把{who}放进{where}" + "".join("，" + t for t in tags)
     else:
-        line = f"给{names}" + "；".join(tags)
-    return ["动的是：" + line]
+        said = f"给{who}" + "，".join(tags)
+    rows = (Row("哪几页", "、".join(names)), Row("放进", plan.folder_text),
+            Row("加标签", "、".join(plan.add)), Row("去标签", "、".join(plan.remove)))
+    return Brief(said + "。", rows=rows, lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="页")
 
 
 def kb_page_classify(conn, args: dict) -> str:
     """给几页分类（2026-11-08）：放进一个已有的文件夹（`classify.set_folder`；「未分类」= 拿出文件夹）、加去标签
     （`classify.change_tags`，AI 交来的照导入那样截：太长的不收、多的截掉并报数）。只改分类行，页本身一个字不动、不退回待确认。
     闸在 classify（改公司共享的页要「维护知识库」，自己的个人页不要；这几页所在那一段要用得了）。写操作、弹卡
-    （`preview_kb_page_classify` 写清动的是哪几页、放进哪儿、加去哪几个标签）。"""
+    （`brief_kb_page_classify` 写清动的是哪几页、放进哪儿、加去哪几个标签）。"""
     from bll.knowledge import classify
 
     plan, why = _classify_plan(conn, args)
@@ -1466,3 +1729,23 @@ def kb_file_import(conn, args: dict, ctx=None) -> str:
                                      industry=True if section == "industry" else None, heal=False)
         said += [o.said for o in outs if o.said]
     return " ".join(s for s in said if s) or "没有导入。"
+
+
+def brief_kb_file_import(conn, args: dict, ctx=None) -> Brief:
+    """工具条上那一句（`ToolSpec.brief`）：把哪几份文件存进哪个页签。没给编号 = 对话里最近放进来的那一批
+    （同 handler 的 `file_tools.context_ids`）；看不见的那几份不摆名字（`tool_brief.file_said`）。"""
+    from bll.ai.file_tools import context_ids
+    from bll.knowledge import classify
+
+    section, _why = _section_arg(args)
+    where = classify.SECTION_ZH.get(section, "知识库")
+    raw = args.get("file_ids")
+    ids = int_list(raw) if _given(raw) else context_ids(ctx)
+    names = [file_said(conn, i) for i in ids]
+    rows = (Row("页签", where),)
+    if not names:
+        return Brief(f"把文件存进{where}（没给是哪几份）。", rows=rows, unit="份")
+    if len(names) == 1:
+        return Brief(f"把{names[0]}存进{where}。", rows=rows, unit="份")
+    return Brief(f"把 {len(names)} 份文件存进{where}：{listed(names, '份')}。", rows=rows,
+                 lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="份")

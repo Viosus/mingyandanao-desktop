@@ -19,6 +19,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -29,11 +30,22 @@ from PySide6.QtWidgets import (
 
 from bll.ai.tool_names import TOOL_NAME_ZH
 from bll.widgets.chat_text import EXAMPLE_QUESTIONS, GREETING  # noqa: F401  （空对话；网页版同一份）
+from bll.widgets.chat_text import LINES_PAGE as _LINES_PAGE
+from bll.widgets.chat_text import LINES_SHOWN as _LINES_SHOWN
+from bll.widgets.chat_text import RAW_ARGS_CLOSE as _RAW_ARGS_CLOSE
+from bll.widgets.chat_text import RAW_ARGS_OPEN as _RAW_ARGS_OPEN
+from bll.widgets.chat_text import ROWS_FOLD as _ROWS_FOLD
+from bll.widgets.chat_text import ROWS_UNFOLD as _ROWS_UNFOLD
 from bll.widgets.chat_text import TOOL_ARG_LIMIT as _TOOL_ARG_LIMIT
 from bll.widgets.chat_text import TOOL_RESULT_LIMIT as _TOOL_RESULT_LIMIT
+from bll.widgets.chat_text import brief_for_display as _brief_for_display
+from bll.widgets.chat_text import card_title as _card_title
 from bll.widgets.chat_text import clip as _clip
+from bll.widgets.chat_text import more_said as _more_said
+from bll.widgets.chat_text import raw_args_text as _raw_args_text
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.flow_label import FlowLabel
+from ui.widgets.tips import data_tip
 
 # 内容区宽度上限：单行 60-75 个汉字最易读，超过就要来回扫视。
 # 限宽在**列容器**上做，不在各消息组件上做——组件一律撑满列宽，
@@ -138,6 +150,170 @@ class MessageBlock(QFrame):
         self._body.setText(self._text + (_STREAM_CURSOR if self._streaming else ""))
 
 
+def _plain(label: FlowLabel) -> FlowLabel:
+    """数据标签一律按纯文字摆：值里有尖括号也不当富文本画（库里、文件里来的字什么样都有）。"""
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def _flat_button(text: str) -> QPushButton:
+    """卡片与工具条里那几颗平键（「展开原始参数」「另有 N 格」「收起明细」）：只有名字，没有悬停。"""
+    btn = QPushButton(text)
+    btn.setProperty("class", "briefToggle")
+    btn.setFlat(True)
+    return btn
+
+
+class BriefBlock(QWidget):
+    """「要做的事」那一句下面的几样：逐项「中文名  值」两列、逐件那几行、「展开原始参数」（2026-12-06）。
+
+    用户：「每次都不用自然语言告诉用户执行的指令和代码是什么意思」。拍板：程序写一句人话 + 逐项「中文名：值」，
+    那块 JSON 收进「展开原始参数」。确认卡与工具条共用这一块；**那一句本身由调用方摆**（单项卡在标题下面、
+    多项卡在勾选框旁边、工具条在名字下面），这里从逐项行摆起。
+
+    - 逐项行：`QGridLayout` 两列，名字一列、值一列（值自动折行；截短的那一格悬停给全文，数据悬停）；
+    - 逐件行（每格 / 每条一句）：前 `LINES_SHOWN` 条拼成一个标签，其余点「另有 N 格」一块一块补（一块一个标签，
+      最多 `LINES_PAGE` 条）——几千格的表也不会建出几千个控件；存档里只留了前几条的写「另有 N 格」一行数据；
+    - 原始参数：平键「展开原始参数」，标签建好但藏着，点了才露出来（铁律 2：原值一字不差，只是不摆在面上）；
+    - `foldable`：多项卡上每一项的逐项行能「收起明细 / 展开明细」。
+
+    `brief` 的形状见 `bll/ai/tool_brief.read`：`{title, said, rows:[{name, value, full?}], lines, unit, more}`。
+    `where`："card" / "tool"，只决定原始参数那一块用哪一身样式。
+    """
+
+    def __init__(self, brief: dict, arguments: str = "", parent: QWidget | None = None, *,
+                 where: str = "card", raw_limit: int = 0, foldable: bool = False) -> None:
+        super().__init__(parent)
+        self.setObjectName("briefBlock")
+        _fill_width(self)
+        brief = brief if isinstance(brief, dict) else {}
+        self._unit = str(brief.get("unit") or "项")
+        rows = [r for r in (brief.get("rows") or []) if isinstance(r, dict)]
+        lines = [str(ln) for ln in (brief.get("lines") or [])]
+        self._rest = lines[_LINES_SHOWN:]
+        try:
+            self._more = max(0, int(brief.get("more") or 0))
+        except (TypeError, ValueError):
+            self._more = 0
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        # ---- 逐项行与逐件行（能整个收起来的那一截）
+        self._details = QWidget()
+        box = QVBoxLayout(self._details)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+        self._lines_box = box
+        self._row_values: list[FlowLabel] = []
+        if rows:
+            grid = QGridLayout()
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(3)
+            grid.setColumnStretch(1, 1)
+            for i, row in enumerate(rows):
+                name = QLabel(str(row.get("name") or ""))
+                name.setProperty("class", "briefRowName")
+                name.setTextFormat(Qt.TextFormat.PlainText)
+                name.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+                value = _plain(body_label(str(row.get("value") or "")))
+                value.setProperty("class", "briefRowValue")
+                if row.get("full"):
+                    data_tip(value, str(row.get("full")))
+                grid.addWidget(name, i, 0)
+                grid.addWidget(value, i, 1)
+                self._row_values.append(value)
+            box.addLayout(grid)
+        self._line_labels: list[FlowLabel] = []
+        self._more_btn: QPushButton | None = None
+        if lines:
+            self._add_lines(lines[:_LINES_SHOWN])
+        if self._rest:
+            self._more_btn = _flat_button(_more_said(len(self._rest), self._unit))
+            self._more_btn.clicked.connect(self._show_more)
+            box.addWidget(self._more_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        elif self._more:
+            self._add_tail()
+        has_details = bool(rows or lines or self._more)
+        self._details.setVisible(has_details)
+        layout.addWidget(self._details)
+
+        # ---- 那几颗平键：收起明细、展开原始参数
+        raw = _raw_args_text(arguments, raw_limit)
+        self._fold_btn: QPushButton | None = None
+        self._raw_btn: QPushButton | None = None
+        self._raw: FlowLabel | None = None
+        if (foldable and has_details) or raw:
+            keys = QHBoxLayout()
+            keys.setContentsMargins(0, 0, 0, 0)
+            keys.setSpacing(10)
+            if foldable and has_details:
+                self._fold_btn = _flat_button(_ROWS_FOLD)
+                self._fold_btn.clicked.connect(self._toggle_rows)
+                keys.addWidget(self._fold_btn)
+            if raw:
+                self._raw_btn = _flat_button(_RAW_ARGS_OPEN)
+                self._raw_btn.clicked.connect(self._toggle_raw)
+                keys.addWidget(self._raw_btn)
+            keys.addStretch()
+            layout.addLayout(keys)
+        if raw:
+            self._raw = _plain(body_label(raw))
+            self._raw.setProperty("class", "toolBody" if where == "tool" else "confirmArgs")
+            self._raw.hide()
+            layout.addWidget(self._raw)
+
+    # ---- 逐件行
+
+    def _add_lines(self, lines: list[str]) -> None:
+        label = _plain(body_label("\n".join(lines)))
+        label.setProperty("class", "briefLines")
+        at = self._lines_box.indexOf(self._more_btn) if self._more_btn is not None else -1
+        if at >= 0:
+            self._lines_box.insertWidget(at, label)
+        else:
+            self._lines_box.addWidget(label)
+        self._line_labels.append(label)
+
+    def _add_tail(self) -> None:
+        """存档里只留了前几条：剩几条写成一行数据（那几条已经不在了，点不开）。"""
+        tail = _plain(body_label(_more_said(self._more, self._unit)))
+        tail.setProperty("class", "briefLines")
+        self._lines_box.addWidget(tail)
+        self._line_labels.append(tail)
+
+    def _show_more(self) -> None:
+        """「另有 N 格」：再补一块（最多 `LINES_PAGE` 条），补完这颗键就收起来。"""
+        page, self._rest = self._rest[:_LINES_PAGE], self._rest[_LINES_PAGE:]
+        if page:
+            self._add_lines(page)
+        if self._more_btn is None:
+            return
+        if self._rest:
+            self._more_btn.setText(_more_said(len(self._rest), self._unit))
+            return
+        self._more_btn.hide()
+        if self._more:
+            self._add_tail()
+
+    # ---- 收放
+
+    def _toggle_rows(self) -> None:
+        shown = self._details.isHidden()
+        self._details.setVisible(shown)
+        if self._fold_btn is not None:
+            self._fold_btn.setText(_ROWS_FOLD if shown else _ROWS_UNFOLD)
+
+    def _toggle_raw(self) -> None:
+        if self._raw is None or self._raw_btn is None:
+            return
+        shown = self._raw.isHidden()
+        self._raw.setVisible(shown)
+        self._raw_btn.setText(_RAW_ARGS_CLOSE if shown else _RAW_ARGS_OPEN)
+
+
 class ToolStrip(QFrame):
     """工具调用条：默认折叠成一行，点「展开」看参数与结果。
 
@@ -145,19 +321,30 @@ class ToolStrip(QFrame):
     展开一看便知（这正是我们踩过编造数据的坑之后最需要的透明度）。
 
     `wrote=True`（2026-11-05）：没弹确认卡、直接做了的写操作（只新增一条、只产一份文件的那几样）。
-    结果那一句不折进「展开」里，就摆在名字下面——干了什么一眼看得见；参数原值照旧在「展开」里。
+    结果那一句不折进「展开」里，就摆在名字下面——干了什么一眼看得见。
+
+    2026-12-06「说人话」：`brief` = 对话服务交来的那一份（`bll/ai/tool_brief`；写操作才有）。有句子就摆在名字下面
+    （「进行中」时就看得见，结果句照旧在它下面）；`title` 是这一次动作的名字（空 = 工具中文名）。
+    「展开」里的内容**第一次点开才建**（长对话重开要建几百条工具条）：逐项「中文名  值」（没有 brief 的只读工具
+    按参数现算，`chat_text.brief_for_display`）、逐件行、「展开原始参数」、结果。那块 JSON 不再直接摆出来。
     """
 
     #: 中文名只此一份（2026-10-27 挪到 `bll/ai/tool_names.py`，网页版同一份）
     _NAME_ZH = TOOL_NAME_ZH
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None, *,
-                 wrote: bool = False) -> None:
+                 wrote: bool = False, brief: dict | None = None, title: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("toolStrip")
         _fill_width(self)
         self._expanded = False
         self._wrote = bool(wrote)
+        self._name = str(name or "")
+        self._arguments = str(arguments or "")
+        self._brief = brief if isinstance(brief, dict) else None
+        self._result_text = ""
+        self._built = False
+        self._block: BriefBlock | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 7, 12, 7)
@@ -165,7 +352,7 @@ class ToolStrip(QFrame):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        zh = self._NAME_ZH.get(name, name)
+        zh = str(title or (self._brief or {}).get("title") or "") or self._NAME_ZH.get(name, name)
         self._title = QLabel(f"{zh}")
         self._title.setProperty("class", "toolTitle")
         head.addWidget(self._title)
@@ -180,6 +367,12 @@ class ToolStrip(QFrame):
         head.addWidget(self._toggle)
         layout.addLayout(head)
 
+        # 「要做的事」那一句：建的时候就摆（还在跑的时候也看得见）
+        self._said = _plain(body_label(str((self._brief or {}).get("said") or "")))
+        self._said.setProperty("class", "toolSaid")
+        self._said.setVisible(bool(self._said.text().strip()))
+        layout.addWidget(self._said)
+
         self._summary = body_label("")
         self._summary.setProperty("class", "toolSummary")
         self._summary.hide()
@@ -189,44 +382,53 @@ class ToolStrip(QFrame):
         dv = QVBoxLayout(self._detail)
         dv.setContentsMargins(0, 2, 0, 0)
         dv.setSpacing(4)
-        args = (arguments or "").strip()
-        if args and args != "{}":
-            cap = QLabel("参数")
-            cap.setProperty("class", "toolCaption")
-            dv.addWidget(cap)
-            body = body_label(_clip(args, _TOOL_ARG_LIMIT))
-            body.setProperty("class", "toolBody")
-            dv.addWidget(body)
-        self._result_caption = QLabel("结果")
-        self._result_caption.setProperty("class", "toolCaption")
-        self._result_caption.hide()
-        dv.addWidget(self._result_caption)
-        self._result = body_label("")
-        self._result.setProperty("class", "toolBody")
-        self._result.hide()
-        dv.addWidget(self._result)
         self._detail.hide()
         layout.addWidget(self._detail)
+        self._result_caption: QLabel | None = None
+        self._result: FlowLabel | None = None
 
         wire_button_cursors(self)
 
+    def _build_detail(self) -> None:
+        """「展开」里的那几样，第一次点开才建。"""
+        self._built = True
+        dv = self._detail.layout()
+        shown = _brief_for_display(self._brief, self._name, self._arguments)
+        self._block = BriefBlock(shown, self._arguments, where="tool",
+                                raw_limit=0 if self._wrote else _TOOL_ARG_LIMIT)
+        dv.addWidget(self._block)
+        self._result_caption = QLabel("结果")
+        self._result_caption.setProperty("class", "toolCaption")
+        dv.addWidget(self._result_caption)
+        self._result = body_label(self._result_text)
+        self._result.setProperty("class", "toolBody")
+        dv.addWidget(self._result)
+        has_result = bool(self._status.property("state") == "done")
+        self._result_caption.setVisible(has_result)
+        self._result.setVisible(has_result)
+        wire_button_cursors(self._detail)
+
     def _on_toggle(self) -> None:
         self._expanded = not self._expanded
+        if self._expanded and not self._built:
+            self._build_detail()
         self._detail.setVisible(self._expanded)
         self._toggle.setText("收起" if self._expanded else "展开")
 
     def set_result(self, result: str) -> None:
         text = (result or "").strip()
-        self._result.setText(_clip(text, _TOOL_RESULT_LIMIT))
-        self._result.show()
-        self._result_caption.show()
-        if self._wrote and text:
-            self._summary.setText(_clip(text, _TOOL_RESULT_LIMIT))
-            self._summary.show()
+        self._result_text = _clip(text, _TOOL_RESULT_LIMIT)
         self._status.setText("已完成")
         self._status.setProperty("state", "done")
         self._status.style().unpolish(self._status)
         self._status.style().polish(self._status)
+        if self._result is not None and self._result_caption is not None:
+            self._result.setText(self._result_text)
+            self._result.show()
+            self._result_caption.show()
+        if self._wrote and text:
+            self._summary.setText(self._result_text)
+            self._summary.show()
 
 
 class _CardItem:
@@ -247,14 +449,23 @@ class ConfirmCard(QFrame):
     "AI 想改你的数据"的时刻，必须一眼看见、不能划过去。
 
     2026-11-05 用户「放行过于繁琐，最好让用户尽量少点按钮」：模型一次交来几项要确认的写操作时合成一张卡
-    （`items` 多于一项）——每一项一个勾选框（缺省勾上）、照旧摆参数原值，点一次「确认执行」做勾上的那几项，
-    「取消」一项都不做。只有一项时样子与原来一模一样。
+    （`items` 多于一项）——每一项一个勾选框（缺省勾上），点一次「确认执行」做勾上的那几项，「取消」一项都不做。
+
+    2026-12-06「说人话」（用户：「每次都不用自然语言告诉用户执行的指令和代码是什么意思」）：带 `brief` 的走新摆法——
+    - 一项：标题「确认{这一次动作的名字}？」→ 那一句「要做的事」→ 逐项「中文名  值」→ 逐件行 →「展开原始参数」
+      （那块 JSON 收着，点了才露出来；一字不差、不截断）→「确认执行」「取消」；不再有「将写入的内容」小标题；
+    - 几项：每一项 = 不带字的勾选框 + 那一句（能折行；勾选框的读屏名是这一项动作的名字）+ 这一项的逐项行
+      （能「收起明细 / 展开明细」）+ 各自的「展开原始参数」+ 结果行。
+    `brief` 的形状见 `bll/ai/tool_brief.read`（对话页先过 `chat_text.brief_for_display`，没有的按参数现算）。
+    **不带 `brief` 的照老摆法**（标题 + 说明 + 「将写入的内容」+ 那几行原样）：表单生成的确认（`activity/form_flow.py`）
+    摆的是人填的那几格，不是工具参数。
     """
 
     decided = Signal(bool)
 
     def __init__(self, name: str, description: str, arguments: str,
-                 parent: QWidget | None = None, *, items: list | None = None) -> None:
+                 parent: QWidget | None = None, *, items: list | None = None,
+                 brief: dict | None = None, title: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("confirmCard")
         _fill_width(self)
@@ -262,51 +473,23 @@ class ConfirmCard(QFrame):
         layout.setContentsMargins(14, 11, 14, 12)
         layout.setSpacing(7)
         self._items: list[_CardItem] = []
+        self._blocks: list[BriefBlock] = []
         many = [it for it in (items or []) if isinstance(it, dict)]
 
         if len(many) <= 1:
-            zh = ToolStrip._NAME_ZH.get(name, name)
-            # 标题就是那一问（2026-10-15：原先写「需要你确认：X」，「需要你…」的口吻按不留提醒删了）
-            title = QLabel(f"确认{zh}？")
-            title.setProperty("class", "confirmTitle")
-            layout.addWidget(title)
-
-            if description:
-                desc = body_label(description)
-                desc.setProperty("class", "confirmDesc")
-                layout.addWidget(desc)
-
-            cap = QLabel("将写入的内容")
-            cap.setProperty("class", "confirmCaption")
-            layout.addWidget(cap)
-            args = body_label(arguments)
-            args.setProperty("class", "confirmArgs")
-            layout.addWidget(args)
+            if not isinstance(brief, dict) and many and isinstance(many[0].get("brief"), dict):
+                brief = many[0].get("brief")
+                title = title or str(many[0].get("title") or "")
+            if isinstance(brief, dict):
+                self._build_one(layout, name, arguments, brief, title)
+            else:
+                self._build_plain(layout, name, description, arguments)
         else:
-            title = QLabel(f"确认这 {len(many)} 项？")
-            title.setProperty("class", "confirmTitle")
-            layout.addWidget(title)
+            head = QLabel(f"确认这 {len(many)} 项？")
+            head.setProperty("class", "confirmTitle")
+            layout.addWidget(head)
             for it in many:
-                item_name = str(it.get("name") or "")
-                box = QCheckBox(ToolStrip._NAME_ZH.get(item_name, item_name))
-                box.setChecked(True)
-                box.setProperty("class", "confirmItem")
-                box.toggled.connect(self._sync_ok)
-                layout.addWidget(box)
-                facts = str(it.get("facts") or "")
-                if facts:
-                    desc = body_label(facts)
-                    desc.setProperty("class", "confirmDesc")
-                    layout.addWidget(desc)
-                args = body_label(str(it.get("arguments") or ""))
-                args.setProperty("class", "confirmArgs")
-                layout.addWidget(args)
-                result = QLabel("")
-                result.setProperty("class", "confirmState")
-                result.setWordWrap(True)
-                result.hide()
-                layout.addWidget(result)
-                self._items.append(_CardItem(str(it.get("call_id") or ""), item_name, box, result))
+                self._build_item(layout, it)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -328,6 +511,87 @@ class ConfirmCard(QFrame):
         self._ok.clicked.connect(lambda: self._decide(True))
         self._cancel.clicked.connect(lambda: self._decide(False))
         wire_button_cursors(self)
+
+    # ---- 三种摆法
+
+    def _build_plain(self, layout, name: str, description: str, arguments: str) -> None:
+        """老摆法（不带 brief）：标题、说明、「将写入的内容」、那几行原样。"""
+        zh = ToolStrip._NAME_ZH.get(name, name)
+        # 标题就是那一问（2026-10-15：原先写「需要你确认：X」，「需要你…」的口吻按不留提醒删了）
+        title = QLabel(_card_title(zh))
+        title.setProperty("class", "confirmTitle")
+        layout.addWidget(title)
+        if description:
+            desc = body_label(description)
+            desc.setProperty("class", "confirmDesc")
+            layout.addWidget(desc)
+        cap = QLabel("将写入的内容")
+        cap.setProperty("class", "confirmCaption")
+        layout.addWidget(cap)
+        args = body_label(arguments)
+        args.setProperty("class", "confirmArgs")
+        layout.addWidget(args)
+
+    def _build_one(self, layout, name: str, arguments: str, brief: dict, title: str) -> None:
+        """一项、带 brief：标题 → 那一句 → 逐项行 / 逐件行 / 展开原始参数。"""
+        zh = str(title or brief.get("title") or "") or ToolStrip._NAME_ZH.get(name, name)
+        head = QLabel(_card_title(zh))
+        head.setProperty("class", "confirmTitle")
+        head.setWordWrap(True)
+        layout.addWidget(head)
+        said = str(brief.get("said") or "").strip()
+        if said:
+            line = _plain(body_label(said))
+            line.setProperty("class", "confirmSaid")
+            layout.addWidget(line)
+        block = BriefBlock(brief, arguments, where="card")
+        self._blocks.append(block)
+        layout.addWidget(block)
+
+    def _build_item(self, layout, it: dict) -> None:
+        """几项合成一张卡时的一项。带 brief：勾选框 + 那一句、逐项行（能收起）、展开原始参数、结果行；不带的照老样子。"""
+        item_name = str(it.get("name") or "")
+        zh = ToolStrip._NAME_ZH.get(item_name, item_name)
+        brief = it.get("brief") if isinstance(it.get("brief"), dict) else None
+        if brief is None:
+            box = QCheckBox(zh)
+            box.setChecked(True)
+            box.setProperty("class", "confirmItem")
+            box.toggled.connect(self._sync_ok)
+            layout.addWidget(box)
+            facts = str(it.get("facts") or "")
+            if facts:
+                desc = body_label(facts)
+                desc.setProperty("class", "confirmDesc")
+                layout.addWidget(desc)
+            args = body_label(str(it.get("arguments") or ""))
+            args.setProperty("class", "confirmArgs")
+            layout.addWidget(args)
+        else:
+            title = str(it.get("title") or brief.get("title") or "") or zh
+            head = QHBoxLayout()
+            head.setContentsMargins(0, 0, 0, 0)
+            head.setSpacing(8)
+            box = QCheckBox("")
+            box.setChecked(True)
+            box.setProperty("class", "confirmItem")
+            box.setAccessibleName(title)
+            box.toggled.connect(self._sync_ok)
+            head.addWidget(box, alignment=Qt.AlignmentFlag.AlignTop)
+            # 勾选框自己不折行（整句塞进去会把卡片的最小宽度撑爆），那一句放旁边一个能折行的标签
+            line = _plain(body_label(str(brief.get("said") or "").strip() or title))
+            line.setProperty("class", "confirmSaid")
+            head.addWidget(line, 1)
+            layout.addLayout(head)
+            block = BriefBlock(brief, str(it.get("arguments") or ""), where="card", foldable=True)
+            self._blocks.append(block)
+            layout.addWidget(block)
+        result = QLabel("")
+        result.setProperty("class", "confirmState")
+        result.setWordWrap(True)
+        result.hide()
+        layout.addWidget(result)
+        self._items.append(_CardItem(str(it.get("call_id") or ""), item_name, box, result))
 
     def _sync_ok(self) -> None:
         """一项都没勾就没什么可确认的：「确认执行」灰着（不说为什么，铁律 12）。"""

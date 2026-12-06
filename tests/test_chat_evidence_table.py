@@ -332,7 +332,7 @@ def test_with_price_permission_the_table_shows_what_the_tool_gave(tmp_path, monk
     events = Events()
     svc.run_turn(sid, "通用价多少", events)
 
-    given = json.loads(_trace_result(svc, sid, "price_books"))["价目行"]
+    given = json.loads(_trace_result(svc, sid, "price_books"))["单价"]      # 2026-12-06 起照约定价页的叫法
     wb = load_workbook(events.of("file_ready")[0]["path"])
     sheet = next(n for n in wb.sheetnames if n != "说明")
     table = _rows(wb[sheet])

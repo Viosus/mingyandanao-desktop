@@ -22,6 +22,9 @@ export interface ChatMeta {
   greeting: string
   examples: string[]
   history_turns: number
+  /** 确认卡与工具条上逐件那几行：先摆几条、点一次「另有 N 格」再补几条（电脑版 bll/widgets/chat_text 的同一份限值） */
+  lines_shown?: number
+  lines_page?: number
   groups: { key: string; label: string }[]
   name_max: number
   instructions_max: number
@@ -76,9 +79,32 @@ export interface LinkPart {
   v: string
 }
 
+/** 「要做的事」那一句与逐项「中文名：值」的几行（2026-12-06；服务端 bll/ai/tool_brief 出，电脑版同一份） */
+export interface BriefRow {
+  name: string
+  value: string
+  /** 值在行里截短了时的全文（悬停看） */
+  full?: string
+}
+
+export interface BriefJson {
+  title: string
+  said: string
+  rows: BriefRow[]
+  /** 逐件的几行（每格 / 每条一句） */
+  lines: string[]
+  /** 逐件那几行的量词（格、条、项…） */
+  unit: string
+  /** 存档时没留下的还有几条 */
+  more?: number
+}
+
 export interface ToolJson {
   name: string
   zh: string
+  /** 工具条的名字：这一次要做的事的叫法（没有就用 zh） */
+  title?: string
+  brief?: BriefJson | null
   arguments: string
   result: string
   cancelled: boolean
@@ -97,6 +123,8 @@ export interface CardItemJson {
   call_id: string
   name: string
   zh: string
+  title?: string
+  brief?: BriefJson | null
   facts: string
   arguments: string
 }
@@ -104,6 +132,8 @@ export interface CardItemJson {
 export interface CardJson {
   name: string
   zh: string
+  title?: string
+  brief?: BriefJson | null
   facts: string
   arguments: string
   /** 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05）；一项的卡也带着这一项 */
@@ -178,6 +208,8 @@ export interface ChatEvent {
   parts?: LinkPart[]
   name?: string
   zh?: string
+  title?: string
+  brief?: BriefJson | null
   arguments?: string
   result?: string
   cancelled?: boolean
@@ -198,6 +230,8 @@ export interface TurnResult {
   todos?: boolean
   sessions?: boolean
   wrote?: boolean
+  /** 这一轮改过价目表（2026-12-06「价目表维护」）：报价页那几张表跟着重读 */
+  prices?: boolean
 }
 
 export interface FileJobResult {

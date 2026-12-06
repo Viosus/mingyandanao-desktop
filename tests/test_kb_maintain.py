@@ -35,7 +35,8 @@ def test_it_is_the_sixth_builtin_mode_with_three_groups_open() -> None:
 
     mode = next(m for m in work_modes.builtins() if m.key == work_modes.KB_MAINTAIN)
     keys = [m.key for m in work_modes.builtins()]
-    assert keys.index("kb_maintain") == keys.index("kb_guide") + 1 == keys.index("maintenance") - 1
+    # 2026-12-06 起它和维护模式之间多了一个「价目表维护」：紧跟「知识库引导」、排在维护模式前面
+    assert keys.index("kb_maintain") == keys.index("kb_guide") + 1 < keys.index("maintenance")
     assert mode.name == work_modes.KB_MAINTAIN_TITLE == "知识库维护"
     assert mode.groups == ("knowledge", "kb_guide", "memory") and all(g in TOOL_GROUPS for g in mode.groups)
     assert mode.strong and work_modes.strong_reason(mode) == "「知识库维护」模式"

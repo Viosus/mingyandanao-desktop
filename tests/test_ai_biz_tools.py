@@ -135,8 +135,7 @@ def test_todo_update_treats_null_as_not_given(conn):
     assert said == "待办「催料单」：标成做完了。"
     item = _todos()[0]
     assert item.done and item.title == "催料单" and item.remind_at == "2099-01-02 09:30"
-    assert bt.preview_todo_update(conn, {"key": key, "title": None, "done": False}) == [
-        "动的是：改待办「催料单」：标成没做完"]
+    assert bt.brief_todo_update(conn, {"key": key, "title": None, "done": False}).said == "把待办「催料单」标成没做完。"
 
 
 def test_todo_delete_needs_keys_and_says_why_server_ones_were_not_deleted(conn):
@@ -185,33 +184,39 @@ def test_todo_update_and_delete_on_the_server_and_ai_todos_only_tick(conn, serve
     mine = next(c for c in server.cards if c["id"] == 901)
     assert mine["title"] == "周六回电话" and mine["resolved"] is True
     assert bt.todo_update(conn, {"key": "meeting:100:11", "title": "改它"}).startswith("AI 提的待办不能改内容")
-    assert bt.preview_todo_update(conn, {"key": "meeting:100:11", "title": "改它"}) == []
+    assert bt.brief_todo_update(conn, {"key": "meeting:100:11", "title": "改它"}).said == \
+        "改待办「寄样品」的内容（这一条是会后自动提的，内容改不了）。"
     said = bt.todo_update(conn, {"key": "meeting:100:11", "remind_at": "2099-01-03 10:00", "done": True})
     assert said == "待办「寄样品」：提醒时间改成 2099-01-03 10:00，标成做完了。"
-    assert bt.preview_todo_delete(conn, {"keys": ["meeting:900:901", "meeting:100:11"]}) == [
-        "动的是：删除待办「周六回电话」"]
+    assert bt.brief_todo_delete(conn, {"keys": ["meeting:900:901", "meeting:100:11"]}).said == \
+        "删除待办「周六回电话」。另有 1 条没查到或删不了。"
     said = bt.todo_delete(conn, {"keys": ["meeting:900:901", "meeting:100:11"]})
     assert said.startswith("已删除 1 条待办：「周六回电话」。") and "AI 提的待办不能改内容、不能删" in said
     assert [c["id"] for c in server.cards] == [11]
 
 
-def test_todo_previews(conn):
-    assert bt.preview_todo_add(conn, {"title": "催款", "remind_at": "2099-01-02 09:30"}) == [
-        "动的是：新加一条待办「催款」，到 2099-01-02 09:30 提醒"]
-    assert bt.preview_todo_add(conn, {"title": ""}) == []
-    assert bt.preview_todo_add(conn, {"title": "催款", "remind_at": "随便"}) == []
+def test_todo_briefs(conn):
+    """确认卡与工具条上那一句（2026-12-06 起是 `brief_*`，原先的 `preview_*` 每行以「动的是：」开头）。"""
+    got = bt.brief_todo_add(conn, {"title": "催款", "remind_at": "2099-01-02 09:30"})
+    assert got.said == "记一条待办「催款」，到 2099-01-02 09:30 提醒。"
+    assert [(r.name, r.value) for r in got.rows] == [("内容", "催款"), ("提醒时间", "2099-01-02 09:30")]
+    assert bt.brief_todo_add(conn, {"title": "催款"}).said == "记一条待办「催款」，不提醒。"
+    assert bt.brief_todo_add(conn, {"title": ""}).said == "记一条待办「（没给）」，不提醒。"
+    assert bt.brief_todo_add(conn, {"title": "催款", "remind_at": "随便"}).said == \
+        "记一条待办「催款」（提醒时间「随便」认不出）。"
     bt.todo_add(conn, {"title": "催料单"})
     key = _todos()[0].key
-    lines = bt.preview_todo_update(conn, {"key": key, "done": True})
-    assert lines == ["动的是：改待办「催料单」：标成做完了"]
-    assert bt.preview_todo_update(conn, {"key": "manual:nope", "done": True}) == []
-    assert bt.preview_todo_update(conn, {"key": key, "title": ""}) == []
-    lines = bt.preview_todo_delete(conn, {"keys": [key]})
+    assert bt.brief_todo_update(conn, {"key": key, "done": True}).said == "把待办「催料单」标成做完了。"
+    # 查不到的那一条不摆它的 key
+    assert bt.brief_todo_update(conn, {"key": "manual:nope", "done": True}).said == "把待办（没查到）标成做完了。"
+    got = bt.brief_todo_update(conn, {"key": key, "title": "催合同", "remind_at": "2099-01-02 09:30"})
+    assert got.said == "改待办「催料单」：内容改成「催合同」，提醒时间改成 2099-01-02 09:30。"
+    assert [(r.name, r.value) for r in got.rows] == [
+        ("哪一条", "催料单"), ("内容", "催料单 改成 催合同"), ("提醒时间", "不提醒 改成 2099-01-02 09:30")]
     # 2026-10-15：确认卡只留问题 + 对象，「删掉之后：找不回来」那一行删了
-    assert lines == ["动的是：删除待办「催料单」"]
-    assert bt.preview_todo_delete(conn, {"keys": ["manual:nope"]}) == []
-    for line in lines:
-        assert line.startswith("动的是：")
+    assert bt.brief_todo_delete(conn, {"keys": [key]}).said == "删除待办「催料单」。"
+    gone = bt.brief_todo_delete(conn, {"keys": ["manual:nope"]})
+    assert gone.said == "删除待办：1 条都没查到或删不了。" and "manual" not in gone.said
 
 
 # ================================================================ AI 收件箱
@@ -326,49 +331,69 @@ def test_quote_save_stores_a_new_version_each_time(conn, price_ok):
     assert "没有存" in bt.quote_save(conn, {"order_no": "JX260404404"})
 
 
-def test_preview_quote_save(conn, price_ok):
+def test_brief_quote_save(conn, price_ok):
     _seed_pricing(conn)
-    lines = bt.preview_quote_save(conn, {"order_no": "JX260001001"})
-    assert lines == ["动的是：给订单号「JX260001001」存一版报价（第 1 版，按「标准价目表」算，共 1 行，合计金额 512 元）"]
-    assert bt.preview_quote_save(conn, {"order_no": "JX260404404"}) == []
+    got = bt.brief_quote_save(conn, {"order_no": "JX260001001"})
+    assert got.said == "给订单号「JX260001001」存一版报价：第 1 版，按「标准价目表」算，共 1 行，合计金额 512 元。"
+    assert [(r.name, r.value) for r in got.rows] == [
+        ("哪一单", "订单号「JX260001001」"), ("第几版", "第 1 版"), ("价目表", "标准价目表"), ("几行", "1 行"),
+        ("合计金额", "512 元")]
+    assert bt.brief_quote_save(conn, {"order_no": "JX260404404"}).said == \
+        "给订单号「JX260404404」（没查到这一单）存一版报价。"
+    assert bt.precheck_quote_save(conn, {"order_no": "JX260001001"}) == ""
 
 
-def test_preview_quote_save_hides_money_without_permission(conn, price_denied):
+def test_brief_quote_save_hides_money_without_permission(conn, price_denied):
     _seed_pricing(conn)
-    lines = bt.preview_quote_save(conn, {"order_no": "JX260001001"})
-    assert lines and "512" not in lines[0]
+    got = bt.brief_quote_save(conn, {"order_no": "JX260001001"})
+    assert got.said == "给订单号「JX260001001」存一版报价。"
+    assert "512" not in got.said + "".join(r.value for r in got.rows)
+    # 确认了也一定被拒的卡不弹（2026-12-06）：弹卡之前就回那一句，同 handler 开头说的
+    held = bt.precheck_quote_save(conn, {"order_no": "JX260001001"})
+    assert held == bt.quote_save(conn, {"order_no": "JX260001001"}) and held.endswith("没有存报价。")
 
 
 def test_price_books_lists_books_and_one_book(conn, price_ok):
     _seed_pricing(conn)
     out = json.loads(bt.price_books(conn, {}))
-    assert out["价目表"] == [{"id": 1, "名称": "标准价目表", "客户": "通用", "启用": "是", "价目行": 2, "加价规则": 1}]
+    # 2026-12-06 起照约定价页的叫法：给谁用、现在在不在用、单价与另加的费用各几条
+    assert out["价目表"] == [{"id": 1, "名称": "标准价目表", "给谁用": "其余客户", "现在": "在用", "单价": 2,
+                           "另加的费用": 1}]
     one = json.loads(bt.price_books(conn, {"book_id": 1}))
-    assert [r["id"] for r in one["价目行"]] == [1, 2]
-    assert one["价目行"][0]["单价元每㎡"] == "128"
-    rule = one["加价规则"][0]
-    assert rule["计价方式"] == "按基价百分比" and rule["触发条件"] == "备注含：异形"
+    assert one["价目表"] == {"id": 1, "名称": "标准价目表", "给谁用": "其余客户", "现在": "在用"}
+    assert [r["id"] for r in one["单价"]] == [1, 2]
+    assert one["单价"][0]["单价元每㎡"] == "128" and one["单价"][0]["读作"] == "6厚钢化：128 元/㎡"
+    rule = one["另加的费用"][0]
+    assert rule["名字"] == "异形加价" and rule["读作"] == "备注或配置里有「异形」：加基价的 15%"
     assert "没有编号为 7 的价目表" in bt.price_books(conn, {"book_id": 7})
 
 
 def test_price_rows_delete_and_preview(conn, price_ok):
     _seed_pricing(conn)
-    lines = bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
-    assert lines == ["动的是：删除价目行 #1「6厚钢化」，单价 128 元/㎡"]   # 「删掉之后：…」2026-10-15 删了
+    got = bt.brief_price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
+    # 「删掉之后：…」2026-10-15 删了；2026-12-06 起是一句人话，库里没有的那一条照实写
+    assert got.said == "删除约定价条目 2 条：「6厚钢化」（编号 1），单价 128 元/㎡；（编号 9，没查到）。"
+    assert got.title == "删除约定价条目" and [(r.name, r.value) for r in got.rows] == [("哪一类", "单价")]
+    fee = bt.brief_price_rows_delete(conn, {"table": "price_rules", "ids": [1]})
+    assert fee.said.startswith("删除约定价条目 1 条：「") and "（编号 1），另加的费用 " in fee.said
     said = bt.price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
-    assert said == "已删除 1 条价目行（编号 1）。编号 9 已经不在了。"
+    assert said == "已删除 1 条单价（编号 1）。编号 9 已经不在了。"     # 2026-12-06 起照约定价页的叫法
     assert [r[0] for r in conn.execute("SELECT id FROM price_items")] == [2]
-    assert "已删除 1 条加价规则" in bt.price_rows_delete(conn, {"table": "price_rules", "ids": [1]})
+    assert "已删除 1 条另加的费用" in bt.price_rows_delete(conn, {"table": "price_rules", "ids": [1]})
     assert "table 只能是" in bt.price_rows_delete(conn, {"table": "orders", "ids": [1]})
     assert "参数缺失" in bt.price_rows_delete(conn, {"table": "price_items", "ids": ["一"]})
-    assert bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [404]}) == []
-    assert bt.preview_price_rows_delete(conn, {"table": "orders", "ids": [1]}) == []
+    assert bt.brief_price_rows_delete(conn, {"table": "price_items", "ids": [404]}).said == \
+        "删除约定价条目 1 条：（编号 404，没查到）。"
+    assert bt.brief_price_rows_delete(conn, {"table": "orders", "ids": [1]}).said == \
+        "删除约定价条目（没说清是单价还是另加的费用）。"
 
 
-def test_preview_price_rows_delete_hides_price_without_permission(conn, price_denied):
+def test_brief_price_rows_delete_hides_price_without_permission(conn, price_denied):
+    """价过 handler 那几道闸：没有看价权限时只说删几条，名字与价都不摆。"""
     _seed_pricing(conn)
-    lines = bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [1]})
-    assert lines[0] == "动的是：删除价目行 #1「6厚钢化」" and "128" not in "".join(lines)
+    got = bt.brief_price_rows_delete(conn, {"table": "price_items", "ids": [1]})
+    assert got.said == "删除约定价条目 1 条。" and not got.lines
+    assert "128" not in got.said + "".join(r.value for r in got.rows)
 
 
 def test_delete_price_rows_only_takes_the_two_price_tables(conn):
@@ -383,12 +408,12 @@ def test_delete_price_rows_only_takes_the_two_price_tables(conn):
     assert conn.execute("SELECT COUNT(*) FROM price_items").fetchone()[0] == 2
     assert delete_price_rows(conn, "price_items", [7, 8]) == "编号 7、8 已经不在了。一条都没有删。"
     assert "不是整数" in delete_price_rows(conn, "price_items", ["x"])
-    assert delete_price_rows(conn, "price_items", [1, 1, 2]) == "已删除 2 条价目行（编号 1、2）。"
+    assert delete_price_rows(conn, "price_items", [1, 1, 2]) == "已删除 2 条单价（编号 1、2）。"
 
 
 def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
-    """价目表「删除选中」改走 `engine.delete_price_rows`；提示条说那一句（删了几条、编号，2026-10-14 起）。
-    2026-10-22 价目表从报价页搬进设置页「价目表」那一组（`activity/price_books_panel.py`），判据一处没改。"""
+    """价目表的删除走 `engine.delete_price_rows`；提示条说那一句（删了几条、编号，2026-10-14 起）。
+    2026-12-06 起这两张表在报价页「价目表」→「约定价」（`activity/agreed_prices_panel.py`），判据一处没改。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
@@ -404,17 +429,16 @@ def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
     real_delete = engine.delete_price_rows
     monkeypatch.setattr(engine, "delete_price_rows", lambda *a, **k: calls.append(a[1:]) or real_delete(*a, **k))
 
-    import activity.price_books_panel as panel_mod
     from activity.pricing_activity import PricingActivity
 
-    monkeypatch.setattr(panel_mod, "can_see_price", lambda: True)
     page = PricingActivity()
+    page._exec_dialogs = False                                   # noqa: SLF001 - 删之前那一问不弹
     page.apply_params({"focus": "prices", "tab": "books"})       # 2026-12-04 价目表在报价页「价目表」那一段
     panel = page._prices.books                                   # noqa: SLF001
     assert panel._items_table.rowCount() == 2                    # noqa: SLF001
     panel._items_table.selectRow(0)                              # noqa: SLF001
-    panel._delete_row("price_items", panel._items_table)         # noqa: SLF001
-    assert page._hint.text().startswith("已删除 1 条价目行")       # noqa: SLF001 - 说 bll 那一句（2026-10-14）
+    panel.delete_rows("price_items")
+    assert page._hint.text().startswith("已删除 1 条单价")         # noqa: SLF001 - 说 bll 那一句（2026-10-14）
     assert panel._items_table.rowCount() == 1                    # noqa: SLF001
     assert calls == [("price_items", [1])]
     page.deleteLater()
@@ -480,16 +504,20 @@ def test_normalize_previews(conn, as_user):
     add = bt.preview_normalize_add(conn, {"dict_type": "品名", "variant": "钢", "standard": "钢化"})
     assert add == ["动的是：新加归一词条「钢」统一写成「钢化」（品名），存成待确认的提议（没有「维护 AI 规则」权限）"]
     assert bt.preview_normalize_add(conn, {"dict_type": "品名"}) == []
-    dele = bt.preview_normalize_delete(conn, {"ids": [a, 99]})
-    assert dele == [f"动的是：删除归一词条 #{a}「精磨」统一写成「精磨边」（品名）"]   # 「删掉之后：…」2026-10-15 删了
-    assert bt.preview_normalize_delete(conn, {"ids": [99]}) == []
-    conf = bt.preview_normalize_confirm(conn, {"ids": [a, b]})
-    assert conf == [f"动的是：确认归一词条 #{a}「精磨」统一写成「精磨边」（品名）"]   # 后果说明 2026-10-15 删了
-    assert bt.preview_normalize_confirm(conn, {"ids": [b]}) == []
+    # 删、确认 2026-12-06 起是一句人话（`brief_*`）；「删掉之后：…」与后果说明 2026-10-15 删了
+    dele = bt.brief_normalize_delete(conn, {"ids": [a, 99]})
+    assert dele.said == f"删除归一词条 1 条：「精磨」统一写成「精磨边」（品名，编号 {a}）、（编号 99，没查到）。"
+    assert bt.brief_normalize_delete(conn, {"ids": [99]}).said == "删除归一词条：（编号 99，没查到）。"
+    conf = bt.brief_normalize_confirm(conn, {"ids": [a, b]})
+    assert conf.said == f"确认归一词条 1 条：「精磨」统一写成「精磨边」（品名，编号 {a}）。另有 1 条本来就生效。"
+    assert bt.brief_normalize_confirm(conn, {"ids": [b]}).said == "确认归一词条：没有待确认的。另有 1 条本来就生效。"
 
 
 def test_previews_never_raise_on_garbage(conn):
-    for fn in (bt.preview_todo_add, bt.preview_todo_update, bt.preview_todo_delete, bt.preview_quote_save,
-               bt.preview_price_rows_delete, bt.preview_normalize_add, bt.preview_normalize_delete,
-               bt.preview_normalize_confirm):
-        assert fn(conn, {"ids": "x", "keys": 3, "order_no": None, "table": 5}) == []
+    garbage = {"ids": "x", "keys": 3, "order_no": None, "table": 5}
+    assert bt.preview_normalize_add(conn, garbage) == []
+    # 2026-12-06 起别的写工具交的是 `brief_*`：参数乱七八糟也出得来一句（句号结尾），不抛
+    for fn in (bt.brief_todo_add, bt.brief_todo_update, bt.brief_todo_delete, bt.brief_quote_save,
+               bt.brief_price_rows_delete, bt.brief_normalize_delete, bt.brief_normalize_confirm,
+               bt.brief_cost_price_update):
+        assert fn(conn, garbage).said.endswith("。")

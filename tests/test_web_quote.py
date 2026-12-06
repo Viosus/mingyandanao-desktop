@@ -236,7 +236,9 @@ def test_coming_from_an_export_returns_to_the_same_document():
 
 
 def test_price_books_read_write_and_admin_gates():
-    from bll.pricing import books
+    """约定价那一页（2026-12-06 重排，细的在 `test_web_agreed_prices.py`）：摆的是 `agreed` 那一份、新增谁看得到价谁就能加、
+    导入成本模型价表与删除要「维护价格」。"""
+    from bll.pricing import agreed, books
 
     _seed()
     app = _app()
@@ -244,18 +246,19 @@ def test_price_books_read_write_and_admin_gates():
     admin, ha = _client(app, "czadm")
     with client, admin:
         meta = client.get("/api/prices/meta").json()
-        assert meta["item_columns"] == list(books.ITEM_COLUMNS) and meta["can_admin"] is False
+        assert meta["item_columns"] == list(agreed.ITEM_COLUMNS) and meta["can_admin"] is False
         got = client.get("/api/prices/books").json()
-        assert [b["label"] for b in got["books"]] == ["标准价目表（通用）"] and got["book_id"] == 1
-        assert got["items"][0]["cells"][1] == "6厚钢化" and got["rules"][0]["cells"][4] == "异形"
-        bad = client.post("/api/prices/items", json={"book_id": 1, "unit_price": 10}, headers=h).json()
-        assert bad["bad"] and bad["result"] == "配置与配置正则至少填一个。"
-        ok = client.post("/api/prices/items", json={"book_id": 1, "product_config": "8厚钢化", "unit_price": 160},
+        assert [b["cells"][:2] for b in got["books"]] == [["标准价目表", agreed.REST]] and got["book_id"] == 1
+        assert "6厚钢化" in got["items"][0]["text"] and "128" in got["items"][0]["text"]
+        assert got["rules"][0]["name"] == "异形加价" and "异形" in got["rules"][0]["text"]
+        bad = client.post("/api/prices/items", json={"book_id": 1, "values": {"unit_price": "10"}}, headers=h).json()
+        assert bad["bad"] and bad["result"] == "配置没填。"
+        ok = client.post("/api/prices/items", json={"book_id": 1, "values": {"config": "8厚钢化", "unit_price": "160"}},
                          headers=h).json()
-        assert ok["result"] == "已添加一条基价。" and len(ok["items"]) == 2
-        rule = client.post("/api/prices/rules", json={"book_id": 1, "name": "打孔", "kind": "per_hole",
-                                                      "amount": 5, "trigger": "孔"}, headers=h).json()
-        assert rule["result"] == "已添加规则「打孔」。"
+        assert not ok["bad"] and ok["result"].startswith("已添加") and len(ok["items"]) == 2
+        rule = client.post("/api/prices/rules", json={"book_id": 1, "values": {
+            "name": "打孔", "when": "cond", "words": "孔", "kind": "per_hole", "amount": "5"}}, headers=h).json()
+        assert not rule["bad"] and rule["result"].startswith("已添加") and len(rule["rules"]) == 2
         nb = client.post("/api/prices/new-book", headers=h).json()
         assert nb["result"] == "已新建一张通用价目表。" and nb["book_id"] == 2
         cost = client.post("/api/prices/seed", json={"kind": "cost"}, headers=h).json()
@@ -311,7 +314,7 @@ def test_fees_brand_table_and_notice_import_on_the_web():
     with admin, pro:
         fees = admin.get("/api/prices/fees").json()
         assert fees["cost"] is True and fees["rules"] == [], "原片在流动价格表里：加工费那一页不摆"
-        assert all("成本模型" not in b["label"] for b in admin.get("/api/prices/books").json()["books"])
+        assert all("成本模型" not in b["cells"][0] for b in admin.get("/api/prices/books").json()["books"])
         meta = admin.get("/api/prices/meta").json()
         assert meta["brand_columns"][:4] == ["序号", "材料类别", "厂家品牌", "价格"]
         done = admin.post("/api/prices/brand-op", json={"op": "add_category", "args": {

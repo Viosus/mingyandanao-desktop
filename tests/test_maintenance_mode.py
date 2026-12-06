@@ -180,20 +180,29 @@ def test_rule_tools_follow_the_caps_not_the_session_mode(monkeypatch) -> None:
 
 def test_calling_skill_confirm_without_the_cap_is_denied_before_the_card(
         tmp_path, monkeypatch) -> None:
-    """没有「审核确认」的人硬调 skill_confirm：**不弹确认卡片**，拒绝原因直接回灌给模型、把人引向提议。"""
+    """没有「审核确认」的人硬调 skill_confirm：**不弹确认卡片**，拒绝原因直接回灌给模型、把模型引向提议。
+    2026-12-06 话拆成两份：工具条上只有给人看的那一句（工具写中文名、只说原因），改走提议那半句只回给模型。"""
     _no_caps(monkeypatch)
     svc, _ = make_service(tmp_path)
     sid = svc.create_session("普通")
-    monkeypatch.setattr(cs, "chat", scripted_chat([
+    fake = scripted_chat([
         _tool_round("skill_confirm", '{"ids": [1]}'),
         ChatResult(content="好的，那我先记成提议。"),
-    ]))
+    ])
+    told: list = []                      # 最后一次问模型时消息里的工具结果（回给模型的那一份）
+
+    def chat(messages, **kwargs):
+        told[:] = [str(m.get("content") or "") for m in messages if m.get("role") == "tool"]
+        return fake(messages, **kwargs)
+
+    monkeypatch.setattr(cs, "chat", chat)
     ev = Events()
     state = svc.run_turn(sid, "把 1 号规矩确认了", ev)
     assert state is None, "被拒的调用不该挂起等确认"
     assert "confirm_required" not in ev.kinds(), "居然弹了确认卡片——用户会确认一个执行不了的操作"
     denied = [p for k, p in ev.items if k == "tool_result"]
-    assert denied and "skill_propose" in str(denied[0].get("result"))
+    assert denied and denied[0].get("result") == "这个账号没有「审核确认」权限，「确认规矩」做不了。"
+    assert told and "skill_propose" in told[-1] and "skill_confirm" in told[-1], "改走提议那条路、英文工具名只回给模型"
 
 
 def test_with_the_cap_skill_confirm_works_in_a_normal_session_after_the_card(tmp_path, monkeypatch) -> None:

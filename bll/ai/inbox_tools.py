@@ -5,13 +5,15 @@
   以及一份结构化的草稿；给了 `order_no`（订单号；还没有订单号的单给 `order_id`）就带着那一单的数据
   （「只这一单不算缺」要它）。要花一次模型调用。
 - `inbox_rule_save`（写操作，过确认卡片）：把草稿原样交回来，程序**重新认一遍**（零模型）再存；卡片上摆的就是那一句
-  大白话（`preview`）；认不出、存不进去的拦在卡片之前（`precheck`），原因回给模型。
+  大白话（`brief`）；认不出、存不进去的拦在卡片之前（`precheck`），原因回给模型。
 页签那一侧（资源页 AI收件箱）走的是同一个模块，两边同一句话得出同一个结果。
 """
 
 from __future__ import annotations
 
 import json
+
+from bll.ai.tool_brief import Brief, Row, order_arg
 
 
 def _dump(obj) -> str:
@@ -97,12 +99,23 @@ def inbox_rule_save(conn, args: dict, ctx=None) -> str:
     return said if ok else f"没存：{said}"
 
 
-def preview_inbox_rule_save(conn, args: dict) -> list:
-    """确认卡上那一行：动的是哪一句。认不出回空列表（precheck 那一道已经拦了）。"""
-    d, _oid, why = _draft_of(conn, args, ask=False)
-    if why or d is None or not d.readout:
-        return []
-    return [f"动的是：{d.readout}"] + [f"动的是：{t}" for t in d.trial]
+def brief_inbox_rule_save(conn, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句（`ToolSpec.brief`）：就是程序照草稿重新认出来的那一句大白话（与 handler 同一份 `_draft_of`），
+    下面逐条摆试跑。认不出的（弹卡前的检查那一道已经拦了）只说没认出来。"""
+    try:
+        d, _oid, why = _draft_of(conn, args, ask=False)
+    except Exception as exc:  # noqa: BLE001 - 认不出就只说没认出来
+        import sys
+
+        print(f"[inbox-tools] 确认卡上认草稿出错: {exc!r}", file=sys.stderr, flush=True)
+        d, why = None, "认不出"
+    if why or d is None or not str(d.readout or "").strip():
+        return Brief("存一条收件规矩（这一份没认出来）。")
+    said = str(d.readout).strip()
+    if said[-1] not in "。！？":
+        said += "。"
+    _order, who = order_arg(conn, args)
+    return Brief(said, rows=(Row("哪一单", who),), lines=tuple(str(t) for t in d.trial if str(t).strip()), unit="条")
 
 
 def precheck_inbox_rule_save(conn, args: dict) -> str:
@@ -115,4 +128,4 @@ def precheck_inbox_rule_save(conn, args: dict) -> str:
     return ""
 
 
-__all__ = ["inbox_rule_draft", "inbox_rule_save", "preview_inbox_rule_save", "precheck_inbox_rule_save"]
+__all__ = ["inbox_rule_draft", "inbox_rule_save", "brief_inbox_rule_save", "precheck_inbox_rule_save"]

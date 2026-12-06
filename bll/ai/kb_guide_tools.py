@@ -215,15 +215,65 @@ def kb_guide_put_asks(conn, args: dict) -> bool:
     return bool(args.get("confirm_now")) and _has_text(args)
 
 
-def preview_kb_guide_put(conn, args: dict) -> list[str]:
-    """确认卡上那一行（只有 confirm_now 的口述那一种会弹卡）。查不到返回空列表，不拦确认。"""
-    try:
-        cat, _why = _category(args)
-        if cat is None or not _has_text(args):
-            return []
-        return [f"动的是：公司知识「{cat.name}」里新记一页「{str(args.get('title')).strip()}」，当场生效"]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+def _category_said(args: dict) -> tuple:
+    """(这一类, 句子里的叫法)：清单上有的写「名字」这一类；没给、清单上没有的照实写。"""
+    raw = str(args.get("category") or "").strip()
+    cat, _why = _category(args)
+    if cat is not None:
+        return cat, f"「{cat.name}」这一类"
+    return None, ("（没给是哪一类）" if not raw else f"「{raw}」（清单里没有这一类）")
+
+
+def _file_ids(raw) -> list:
+    """文件编号那一格（一串或一个）→ 整数列表（去重、保序；认不出的丢掉）。"""
+    out: list = []
+    for x in raw if isinstance(raw, (list, tuple)) else [raw]:
+        try:
+            n = int(str(x).strip())
+        except (TypeError, ValueError):
+            continue
+        if n not in out:
+            out.append(n)
+    return out
+
+
+def brief_kb_guide_put(conn, args: dict, ctx=None):
+    """「放进知识库」那一句（`ToolSpec.brief`，2026-12-06）：口述的——在哪一类里新记哪一页、当场生效还是待确认；
+    放文件——把哪几份放进哪一类（不传编号 = 最近放进对话的那几份，同 handler）。这一类的规矩过不了（`guide.put_refusal`，
+    handler 同一道）就照那一句说。"""
+    from bll.ai.file_tools import context_ids
+    from bll.ai.kb_tools import _given
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, file_said, listed
+    from bll.knowledge import guide
+
+    cat, where = _category_said(args)
+    customer = str(args.get("customer") or "").strip()
+    terms = args.get("terms") if isinstance(args.get("terms"), (list, tuple)) else ()
+    words = [str(t).strip() for t in terms if str(t or "").strip()]
+    rows = [Row("哪一类", cat.name if cat is not None else where)]
+    if customer:
+        rows.append(Row("哪家客户", customer))
+    if cat is not None:
+        why = guide.put_refusal(cat, customer=customer, text=_has_text(args), terms=words)
+        if why:
+            return Brief(said=why, rows=tuple(rows))
+    if _has_text(args):
+        title = str(args.get("title")).strip()
+        how = "存成待确认"
+        if args.get("confirm_now"):
+            from bll.auth import caps
+
+            how = "当场生效" if caps.has(caps.KB_REVIEW) else "存成待确认（没有「审核确认」权限）"
+        rows += [Row("标题", title), Row("正文", str(args.get("body")).strip())]
+        if words:
+            rows.append(Row("命中词", "、".join(words)))
+        return Brief(said=f"在知识库{where}里新记一页「{title}」，{how}。", rows=tuple(rows), unit="页")
+    raw = args.get("file_ids")
+    files = [file_said(conn, i) for i in _file_ids(raw if _given(raw) else context_ids(ctx))]
+    if not files:
+        return Brief(said=f"把文件放进知识库{where}（没给是哪几份）。", rows=tuple(rows), unit="份")
+    return Brief(said=f"把{listed(files, unit='份')}放进知识库{where}。", rows=tuple(rows),
+                 lines=tuple(files) if len(files) > SHOWN_IN_SAID else (), unit="份")
 
 
 def kb_guide_mark(conn, args: dict) -> str:
@@ -246,4 +296,30 @@ def kb_guide_mark(conn, args: dict) -> str:
     return said
 
 
-__all__ = ["kb_guide_status", "kb_guide_put", "kb_guide_put_asks", "preview_kb_guide_put", "kb_guide_mark"]
+#: `kb_guide_mark` 的那一格（码或人话，认法同 `guide.mark`）→ 句子里的说法；空串 = 清掉记号
+_MARK_SAID = {"none": "厂里没有", "没有": "厂里没有", "厂里没有": "厂里没有",
+              "later": "以后再说", "以后再说": "以后再说", "先放着": "以后再说",
+              "clear": "", "清掉": "", "取消": ""}
+
+
+def brief_kb_guide_mark(conn, args: dict, ctx=None):
+    """「记知识库引导的进度」那一句（`ToolSpec.brief`，2026-12-06）：把哪一类记成「厂里没有」/「以后再说」，或清掉记号。"""
+    from bll.ai.tool_brief import Brief, Row
+
+    cat, where = _category_said(args)
+    status = str(args.get("status") or "").strip().lower()
+    rows = [Row("哪一类", cat.name if cat is not None else where)]
+    note = str(args.get("note") or "").strip()
+    if status not in _MARK_SAID:
+        return Brief(said=f"给知识库引导里{where}记进度（没说清记成什么）。", rows=tuple(rows))
+    how = _MARK_SAID[status]
+    rows.append(Row("记成", how or "清掉记号"))
+    if note:
+        rows.append(Row("备注", note))
+    if not how:
+        return Brief(said=f"清掉知识库引导里{where}的记号。", rows=tuple(rows))
+    return Brief(said=f"把知识库引导里{where}记成「{how}」。", rows=tuple(rows))
+
+
+__all__ = ["kb_guide_status", "kb_guide_put", "kb_guide_put_asks", "brief_kb_guide_put", "kb_guide_mark",
+           "brief_kb_guide_mark"]

@@ -155,7 +155,7 @@ def test_seeded_book_matches_contract_tiers_to_the_cent(seeded):
 
     book_id, said = seed_book_from_contract(conn, order_id)
     assert book_id is not None
-    assert "8 条基价" in said
+    assert "8 条单价" in said
 
     quote = quote_for_order(conn, order_id, price_book_id=book_id)
     by_price: dict[float, list[float]] = {}
@@ -254,7 +254,7 @@ def test_j_suffix_marks_the_flying_edge_pieces(seeded):
 def test_seed_book_from_priced_material_list(seeded):
     """没有合同价档、只有带价料单时也能建价目表——让报价「有价可用」。
 
-    真实带价料单 75 行逐片,按 (配置, 单价) 去重成 8 条基价,单价与合同价档一致;
+    真实带价料单 75 行逐片,按 (配置, 单价) 去重成 8 条单价,单价与合同价档一致;
     下车间分单(无价)的行不搬。与 seed_book_from_contract 互补。
     """
     conn, order_id, _contract = seeded
@@ -263,7 +263,7 @@ def test_seed_book_from_priced_material_list(seeded):
     conn.commit()
 
     book_id, said = seed_book_from_material_list(conn, order_id)
-    assert book_id is not None and "8 条基价" in said
+    assert book_id is not None and "8 条单价" in said
 
     items = conn.execute(
         "SELECT product_config, unit_price FROM price_items WHERE price_book_id = ?",

@@ -523,6 +523,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/widgets/model_text.py",
     # 报价页与设置「价目表」的字、眼前这一份报价的判据（2026-10-27 网页版第 6 期从报价页挪进 bll，网页版同一份）
     "bll/widgets/quote_text.py", "bll/quote/session.py", "bll/pricing/books.py",
+    # 约定价（2026-12-06）：每一条读成的那一句、小窗存不进去的原因摆在约定价页与小窗底下；试算那几行与那一句结果
+    "bll/pricing/agreed.py", "bll/quote/trial.py",
     # 2026-10-25 收件箱认客户名（建档 / 记别名那一句进「说明」）、客户标准对国标（页签那一组、说明）、「N 天」当交期（说明）
     "bll/inbox/customer_link.py", "bll/store/customer_match.py", "bll/inbox/standards.py", "bll/inbox/delivery_days.py",
     # 2026-10-14 明言AI 接上应用里其余功能、删除放开：写操作的结果与预览那几行印在对话的确认卡上
@@ -566,6 +568,13 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/sketch_read.py", "bll/dwg/redraw_review.py", "bll/formats/redraw.py",
     "bll/dwg/draw/__init__.py", "bll/dwg/draw/resolve.py", "bll/dwg/draw/verify.py", "bll/dwg/draw/bent.py",
     "bll/dwg/draw/hardware.py", "bll/dwg/draw/standard.py", "bll/dwg/draw/standard_form.py", "bll/dwg/draw/company.py",
+    # 2026-12-06 确认卡与工具条上「要做的事」那一句与逐项「中文名：值」：句子、行名、工具的中文叫法、卡片上那几个字
+    # 都由这几份出，印在确认卡与工具条上（`tools.py` 里是写给模型的工具描述，不在这份名单里）
+    "bll/ai/tool_brief.py", "bll/ai/arg_labels.py", "bll/ai/tool_names.py", "bll/widgets/chat_text.py",
+    "bll/ai/plant_tools.py", "bll/ai/kb_guide_tools.py",
+    "bll/ai/core_briefs.py",            # 登记在 tools.py 的九个写工具的那一句（新建订单、改客户资料、改表格…）
+    # 2026-12-06 价目表维护：六个工具的结果句、确认卡上那一句，流动价格表按名字改时每一步读成的一句与做不了的原因
+    "bll/ai/price_tools.py", "bll/pricing/brand_ops.py",
 )
 
 

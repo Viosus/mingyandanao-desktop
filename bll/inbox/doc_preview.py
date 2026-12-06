@@ -149,7 +149,7 @@ AUTO_QUOTE_LABEL = "自动报价"
 AUTO_QUOTE_KEY = "auto_quote"
 AUTO_QUOTE_FILLED = "自动报价补了 {n} 行单价"
 AUTO_QUOTE_MISSED = "{n} 行价目表与成本模型都算不出"
-AUTO_QUOTE_EXTRAS = "加价规则另有 {amount} 元没算进单价"
+AUTO_QUOTE_EXTRAS = "另加的费用另有 {amount} 元没算进单价"
 FILLING_SHAPE = "正在填写{title}……"
 FILL_FAILED = "没填出来：{why}。"
 

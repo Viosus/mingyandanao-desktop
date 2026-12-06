@@ -255,7 +255,8 @@ def test_a_failed_tool_leaves_nothing_for_the_answer_save_to_commit(tmp_path, mo
     sid = svc.create_session("测试")
     results: list = []
     svc.run_turn(sid, "干", lambda k, p: results.append(p) if k == "tool_result" else None)
-    assert "工具执行出错" in results[0]["result"]
+    # 上屏的只说结果与原因；「换个方式或稍后再试」那半句只回给模型（2026-12-06）
+    assert results[0]["result"] == "w14_boom没做成：程序出错了。"
     titles = [s["title"] for s in svc.sessions_with_history(with_history=False)["sessions"]]
     assert "半截" not in titles, "工具出错留下的半截被后面存回答那一下提交了"
     assert [t["role"] for t in svc.load_history(sid)] == ["user", "assistant"]

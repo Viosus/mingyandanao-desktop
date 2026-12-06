@@ -2,8 +2,8 @@
 
 由来：2026-09-04 用户第 6 条「AI 只能存、管、改，不能删」，这份测试原先锁的就是它；2026-10-14 用户拍板
 「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」——现在锁的是「删得了，但每一次都要用户确定」：
-- 会删东西的工具都在 `_DELETERS` 里，**每一个都是写工具**（readonly=False → 确认卡片），**每一个都配了预览**
-  （`ToolSpec.preview`：卡上摆删的是哪几样、删了能不能找回）；
+- 会删东西的工具都在 `_DELETERS` 里，**每一个都是写工具**（readonly=False → 确认卡片），**每一个都说得出删的是什么**
+  （`ToolSpec.brief`，2026-12-06 起；原先是 `preview`：卡上摆删的是哪几样）；
 - 名单外的工具名字不许像删除、handler 里不许有 DELETE / delete_——新加一个删除工具必须同时登记进名单；
 - bll/ai/tools.py 自己仍不 import bll/store/deletes.py：删业务数据走 `bll/ai/library_tools.py`，
   与资源页按钮同一个函数（`deletes.delete_files` / `delete_order`）。
@@ -26,7 +26,8 @@ _DELETERS = {"file_delete", "order_delete", "kb_page_delete", "skill_delete", "m
              "todo_delete", "price_rows_delete", "normalize_delete", "chat_session_delete",
              "brain_customer_delete", "brain_meeting_delete",
              "rule_sample_delete",          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
-             "kb_folder_edit"}              # 2026-11-08 知识库文件夹：改名或删文件夹（页挪到上一层，页本身一字不动）
+             "kb_folder_edit",              # 2026-11-08 知识库文件夹：改名或删文件夹（页挪到上一层，页本身一字不动）
+             "brand_table_edit"}            # 2026-12-06 改流动价格表：其中删一类、删一个品牌、并回「其他」会删行
 
 
 def test_tools_module_never_imports_deletes():
@@ -40,7 +41,7 @@ def test_every_deleting_tool_asks_first_and_says_what_goes():
         assert spec is not None, f"{name} 不在工具表里"
         assert spec.readonly is False, f"{name} 会删东西，必须是写工具（过确认卡片）"
         assert spec.surface == "data", name
-        assert spec.preview is not None, f"{name} 没有确认卡预览，人看不出删的是什么"
+        assert spec.brief is not None, f"{name} 没有确认卡上那一句（ToolSpec.brief），人看不出删的是什么"
 
 
 def test_no_other_tool_deletes_business_data():
@@ -69,16 +70,17 @@ def test_business_deletes_go_through_the_same_functions_as_the_buttons(tmp_path)
     ml = conn.execute("INSERT INTO material_lists(file_id, order_id) VALUES(?, ?)", (fid, oid)).lastrowid
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no) VALUES(?, 'G')", (ml,))
     conn.commit()
-    preview = tools.TOOLS["order_delete"].preview(conn, {"order_nos": ["JX260101001"]})
-    assert preview and preview[0].startswith("动的是：") and "JX260101001" in preview[0]
+    brief = tools.TOOLS["order_delete"].brief(conn, {"order_nos": ["JX260101001", "JX260101999"]}, None)
+    assert brief.said == "删除 1 单：订单号「JX260101001」（客户 甲，项目 未提供）。", brief
+    assert brief.lines == ("没查到，不会动：订单号「JX260101999」",)
     said = tools.TOOLS["order_delete"].handler(conn, {"order_nos": ["JX260101001"]})
     assert said.startswith("已删除订单号「JX260101001」")
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None
-    preview = tools.TOOLS["file_delete"].preview(conn, {"file_ids": [fid]})
-    # 连带删掉的解析内容并进「动的是」（对象）；「删掉之后：…找不回来」那一行 2026-10-15 删了（确认卡只留问题 + 对象）
-    assert preview and preview[0].startswith("动的是：") and "解析出的任务单、料单、合同" in preview[0], preview
-    assert not any(ln.startswith("删掉之后：") for ln in preview), preview
+    brief = tools.TOOLS["file_delete"].brief(conn, {"file_ids": [fid]}, None)
+    # 连带删掉的解析内容并进那一句（对象）；「删掉之后：…找不回来」那一行 2026-10-15 删了（确认卡只留问题 + 对象）
+    assert brief.said.startswith("删除 1 份文件，连同由它们解析出的任务单、料单、合同：《a.xls》"), brief
+    assert "找不回来" not in brief.said and not brief.lines
     said = tools.TOOLS["file_delete"].handler(conn, {"file_ids": [fid]})
     assert "已删除 1 份文件" in said and "1 份料单" in said
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0
@@ -163,7 +165,12 @@ def test_assign_requires_order_no_unless_unbind_and_validates():
     assert "不能改成空" in tools.TOOLS["update_order_field"].handler(
         conn, {"order_no": no, "field": "customer", "value": " "})
     said = tools.TOOLS["update_order_field"].handler(conn, {"order_no": no, "field": "project_name", "value": "一期"})
-    assert said == "订单号「JX260904001」的 project_name 已改为「一期」", said
+    assert said == "订单号「JX260904001」的项目名称已改为「一期」", said
+    # 结果句与原因里字段写中文名（2026-12-06，`order_ops.ORDER_FIELD_ZH`）
+    why = tools.TOOLS["update_order_field"].handler(conn, {"order_no": no, "field": "delivery_date", "value": "下周三"})
+    assert why == "交货日期必须是 YYYY-MM-DD 格式（给的是「下周三」）", why
+    why = tools.TOOLS["update_order_field"].handler(conn, {"order_no": no, "field": "amount", "value": "1"})
+    assert why == "字段「amount」不允许改（可改：状态、制单日期、交货日期、项目名称、客户名称）", why
     assert "没有找到订单号「JX999999999」" in tools.TOOLS["update_order_field"].handler(
         conn, {"order_no": "JX999999999", "field": "project_name", "value": "x"})
     conn.close()

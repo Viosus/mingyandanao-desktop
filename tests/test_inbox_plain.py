@@ -321,7 +321,9 @@ def test_chat_draft_then_save_is_the_same_pipeline(conn, switch, as_user, monkey
     assert draft["kind"] == "rule" and draft["order_no"] == "JX261018001"
     assert TOOLS["inbox_rule_draft"].readonly and not TOOLS["inbox_rule_save"].readonly
     assert inbox_tools.precheck_inbox_rule_save(conn, draft) == ""
-    assert inbox_tools.preview_inbox_rule_save(conn, draft)[0] == "动的是：加工是中空的单子，「封胶」没收到不算缺。"
+    brief = inbox_tools.brief_inbox_rule_save(conn, draft, None)
+    assert brief.said == "加工是中空的单子，「封胶」没收到不算缺。" and brief.lines[0] == "这一单套得上", brief
+    assert {r.name: r.value for r in brief.rows if r.value} == {"哪一单": "订单号「JX261018001」"}
     said = inbox_tools.inbox_rule_save(conn, draft, _ctx(conn))
     assert "已确认 1 条" in said and "这一单已标「封胶」不算缺" in said, said
     assert [r.item for r in policy.load(conn).rules] == ["sealant"]
@@ -344,7 +346,7 @@ def test_chat_draft_says_what_to_ask_and_what_cannot_be_stored(conn, switch, mon
     assert inbox_tools.inbox_rule_draft(conn, {"text": "x", "order_no": "JX0"}, _ctx(conn)) == "没有找到订单号「JX0」"
     why = inbox_tools.precheck_inbox_rule_save(conn, {"kind": "rule", "item": "尺寸", "action": "不算缺"})
     assert why.startswith("这一份存不了：") and "不许放宽" in why
-    assert inbox_tools.preview_inbox_rule_save(conn, {"kind": "whatever"}) == []
+    assert inbox_tools.brief_inbox_rule_save(conn, {"kind": "whatever"}, None).said == "存一条收件规矩（这一份没认出来）。"
 
 
 def test_the_tools_are_registered_where_the_rules_are() -> None:
@@ -354,4 +356,4 @@ def test_the_tools_are_registered_where_the_rules_are() -> None:
     group = tools.TOOL_GROUPS["knowledge"][2]
     assert "inbox_rule_draft" in group and "inbox_rule_save" in group
     assert ToolStrip._NAME_ZH["inbox_rule_save"] and ToolStrip._NAME_ZH["inbox_rule_draft"]   # noqa: SLF001
-    assert tools.TOOLS["inbox_rule_save"].precheck is not None and tools.TOOLS["inbox_rule_save"].preview is not None
+    assert tools.TOOLS["inbox_rule_save"].precheck is not None and tools.TOOLS["inbox_rule_save"].brief is not None

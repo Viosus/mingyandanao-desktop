@@ -24,8 +24,6 @@ from bll.brain.settings import settings_from
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://106.15.230.133/sales"
 TOKEN = "a" * 48
-#: 确认卡预览每一行的开头。2026-10-15 起只剩「动的是：」——「删掉之后：…」那一行后果说明删了（确认卡只留问题 + 对象）
-PREFIXES = ("动的是：",)
 
 
 # ── 假服务器 ─────────────────────────────────────────────────────────────────
@@ -329,8 +327,9 @@ def test_not_logged_in_sends_nothing_and_says_why(monkeypatch) -> None:
         assert fn(None, args) == f"没取到明言大脑的数据：{why}"
     assert bt.brain_customer_delete(None, {"customer_id": 12}) == f"没删成：{why}"
     assert bt.brain_meeting_delete(None, {"meeting_id": 30}) == f"没删成：{why}"
-    assert bt.preview_brain_customer_delete(None, {"customer_id": 12}) == []
-    assert bt.preview_brain_meeting_delete(None, {"meeting_id": 30}) == []
+    # 确认卡上那一句（2026-12-06）：读不到就不点名，句子照样出得来
+    assert bt.brief_brain_customer_delete(None, {"customer_id": 12}).said == "删除手机端客户（编号 12，没查到）。"
+    assert bt.brief_brain_meeting_delete(None, {"meeting_id": 30}).said == "删除会话记录（编号 30，没查到）。"
 
 
 def test_a_server_outside_the_allowlist_gets_no_request(monkeypatch) -> None:
@@ -347,7 +346,7 @@ def test_the_real_client_factory_respects_the_network_block() -> None:
     """不打桩：conftest 断着网，`from_login()` 一律说「测试不联网」，处理函数不抛。"""
     assert bt.brain_customers(None, {}) == "没取到明言大脑的数据：测试不联网"
     assert bt.brain_meeting_delete(None, {"meeting_id": 30}) == "没删成：测试不联网"
-    assert bt.preview_brain_meeting_delete(None, {"meeting_id": 30}) == []
+    assert bt.brief_brain_meeting_delete(None, {"meeting_id": 30}).said == "删除会话记录（编号 30，没查到）。"
 
 
 def test_an_untranslated_library_error_becomes_plain_chinese(server) -> None:
@@ -431,53 +430,51 @@ def test_delete_results_carry_no_html(server) -> None:
     assert "<" not in out and "某厂" in out
 
 
-# ── 确认卡预览 ─────────────────────────────────────────────────────────────────
+# ── 确认卡上「要做的事」那一句（2026-12-06 起是 `brief_*`；原先的 `preview_*` 每行以「动的是：」开头） ─────────
 
-def test_preview_customer_delete_lines(server) -> None:
+def test_brief_customer_delete_names_who_it_is(server) -> None:
     server.routes[("GET", "/api/customers/12")] = (200, CUSTOMER)
-    lines = bt.preview_brain_customer_delete(None, {"customer_id": 12})
-    assert lines == ["动的是：删除手机端客户「某某玻璃」（编号 12，归属人 zhangsan）"]
-    assert all(ln.startswith(PREFIXES) for ln in lines)
-    assert not any("删掉之后" in ln for ln in lines)
-    assert [c[0] for c in server.calls] == ["GET"]           # 预览只读，不删
+    got = bt.brief_brain_customer_delete(None, {"customer_id": 12})
+    assert got.said == "删除手机端客户「某某玻璃」（编号 12，归属人 zhangsan）。"
+    assert "删掉之后" not in got.said and not got.lines
+    assert [c[0] for c in server.calls] == ["GET"]           # 那一句只读，不删
 
 
-def test_preview_meeting_delete_lines(server) -> None:
+def test_brief_meeting_delete_says_which_meeting(server) -> None:
     server.routes[("GET", "/api/meetings/30")] = (200, dict(MEETING_A, share_state="shared"))
-    lines = bt.preview_brain_meeting_delete(None, {"meeting_id": 30})
-    assert lines[0] == ("动的是：删除会话记录 记录 #30「报价跟进」"
-                        "（某某玻璃，2026-09-30 09:00，已复盘）")
-    assert len(lines) == 1 and all(ln.startswith(PREFIXES) for ln in lines)
+    got = bt.brief_brain_meeting_delete(None, {"meeting_id": 30})
+    assert got.said == "删除会话记录「报价跟进」（编号 30）：客户 某某玻璃，2026-09-30 09:00，已复盘。"
+    assert [(r.name, r.value) for r in got.rows] == [
+        ("客户", "某某玻璃"), ("时间", "2026-09-30 09:00"), ("状态", "已复盘")]
     assert not hasattr(bt, "AFTER_MEETING_DELETE") and not hasattr(bt, "AFTER_CUSTOMER_DELETE")
     server.routes[("GET", "/api/meetings/30")] = (200, dict(MEETING_A, status="recording"))
-    lines = bt.preview_brain_meeting_delete(None, {"meeting_id": 30})
-    # 还在录的那一场：状态照旧印在括号里（数据），「之后再传上来的录音收不进来」那一行后果说明 2026-10-15 删了
-    assert len(lines) == 1 and "录音中" in lines[0] and "收不进来" not in lines[0]
-    assert all(ln.startswith(PREFIXES) for ln in lines)
+    got = bt.brief_brain_meeting_delete(None, {"meeting_id": 30})
+    # 还在录的那一场：状态照旧说（数据），「之后再传上来的录音收不进来」那一行后果说明 2026-10-15 删了
+    assert "录音中" in got.said and "收不进来" not in got.said
     assert all(c[0] == "GET" for c in server.calls)
 
 
-@pytest.mark.parametrize("fn,key,path", [
-    (bt.preview_brain_customer_delete, "customer_id", "/api/customers/12"),
-    (bt.preview_brain_meeting_delete, "meeting_id", "/api/meetings/12"),
+@pytest.mark.parametrize("fn,key,path,said", [
+    (bt.brief_brain_customer_delete, "customer_id", "/api/customers/12", "删除手机端客户（编号 12，没查到）。"),
+    (bt.brief_brain_meeting_delete, "meeting_id", "/api/meetings/12", "删除会话记录（编号 12，没查到）。"),
 ])
-def test_previews_return_empty_when_nothing_is_found_and_never_raise(server, fn, key, path) -> None:
+def test_briefs_do_not_name_what_is_not_found_and_never_raise(server, fn, key, path, said) -> None:
     server.routes[("GET", path)] = (404, {"detail": "不存在"})
-    assert fn(None, {key: 12}) == []
+    assert fn(None, {key: 12}).said == said
 
     def boom(req):
         raise RuntimeError("坏了")
     server.routes[("GET", path)] = boom
-    assert fn(None, {key: 12}) == []
+    assert fn(None, {key: 12}).said == said
     server.calls.clear()
-    assert fn(None, {}) == [] and fn(None, None) == [] and server.calls == []
+    assert fn(None, {}).said.endswith("。") and fn(None, None).said.endswith("。") and server.calls == []
 
 
-def test_previews_survive_a_broken_client_factory(monkeypatch) -> None:
+def test_briefs_survive_a_broken_client_factory(monkeypatch) -> None:
     def broken():
         raise ValueError("配置读坏了")
     monkeypatch.setattr(bt, "_new_client", broken)
-    assert bt.preview_brain_customer_delete(None, {"customer_id": 1}) == []
+    assert bt.brief_brain_customer_delete(None, {"customer_id": 1}).said == "删除手机端客户（编号 1，没查到）。"
     assert bt.brain_customers(None, {}) == f"没取到明言大脑的数据：{errors.FALLBACK_MSG}"
 
 

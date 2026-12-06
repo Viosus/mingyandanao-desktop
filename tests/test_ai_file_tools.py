@@ -201,21 +201,21 @@ def test_excel_set_cells_does_not_resync_when_the_write_failed(conn, tmp_path, m
 
 
 def test_confirm_card_names_the_file_behind_a_file_id(conn, tmp_path):
-    """确认卡上只有 `file_id: 37` 人看不出是哪份表——铁律 2 的原值回显要让人看得懂。"""
-    from bll.ai.chat_service import ChatService
+    """确认卡上只有 `file_id: 37` 人看不出是哪份表——铁律 2 的原值回显要让人看得懂。
+    2026-12-06 起那一句由 `ToolSpec.brief` 交（`core_briefs.brief_excel_set_cells` → `tool_brief.file_said`，
+    原先是对话服务另补的一行「动的是：…」）。"""
+    from bll.ai import tool_brief
 
     oid = _order(conn)
     fid = _cloud_file(conn, oid)
     assert tools.file_label(conn, fid) == f"文件 #{fid}《T6-01 玻璃提料单.xls》（料单）"
     assert tools.file_label(conn, 99999) == ""
 
-    conn.commit()            # _file_arg_note 自己另开一条连接，看不见没提交的行
-    svc = ChatService.__new__(ChatService)
-    svc._db_path = str(tmp_path / "t.db")                                    # noqa: SLF001
-    note = svc._file_arg_note(json.dumps({"file_id": fid, "cells": []}))     # noqa: SLF001
-    assert "T6-01 玻璃提料单.xls" in note and "料单" in note
-    assert svc._file_arg_note(json.dumps({"order_no": "x"})) == ""           # noqa: SLF001
-    assert svc._file_arg_note("not json") == ""                              # noqa: SLF001
+    args = {"file_id": fid, "cells": []}
+    got = tool_brief.payload(tools.TOOLS["excel_set_cells"].brief(conn, args, None), "excel_set_cells", args, conn)
+    assert f"《T6-01 玻璃提料单.xls》（料单，编号 {fid}）" in got["said"]
+    assert tool_brief.file_said(conn, 99999) == "文件（编号 99999，没查到）"
+    assert tool_brief.file_said(conn, "x") == "文件（编号 x，没查到）"
 
 
 # ================================================================ get_order 不再端本机目录

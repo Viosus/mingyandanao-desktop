@@ -8,7 +8,7 @@
   像「原件没写就补默认值」的附上程序执行的规则那份类型目录；带了程序参数的当场校验，对不上不去体检；
 - `skill_propose` 交程序执行的规则：参数过程序校验、正文由程序按参数写；给随程序发的那一条交改法落在它那个位置上；
 - 确认卡上看得见改的是哪一条、它现在的正文、程序执行的规则写成的那一句、用在哪（范围变了写「改成」）
-  （`chat_service._rule_arg_note`）；
+  （`kb_tools.brief_skill_propose`，2026-12-06 之前是 `chat_service._rule_arg_note`）；
 - 一整轮：用户在对话里说一句，模型没查就交被拦回去，查过同一份再交，确认卡弹出来，点了才存，原话存下来。
 2026-10-10 真 qwen 四个场景各 3 遍之后补的（每一条都对着一次实测里的错）：
 - 原话分几句、用「／」接起来交的，每一句都找得到才存；
@@ -398,12 +398,21 @@ def test_one_turn_from_the_users_words_to_a_stored_program_rule(tmp_path, monkey
     # 先没查就交（被拦回去）→ 查同一份 → 再交（新提一条：2026-11-05 起直接交、不弹卡）→ 收笔
     replies = [call("c1", "skill_propose", args), call("c2", "skill_check", checked_args),
                call("c3", "skill_propose", args), ChatResult(content="交上去了，等审核。")]
-    monkeypatch.setattr(cs, "chat", lambda messages, **kw: replies.pop(0))
+    told: list = []                      # 每次问模型时消息里那几条工具结果（回给模型的那一份）
+
+    def fake_chat(messages, **kw):
+        told[:] = [str(m.get("content") or "") for m in messages if m.get("role") == "tool"] + told
+        return replies.pop(0)
+
+    monkeypatch.setattr(cs, "chat", fake_chat)
     monkeypatch.setattr(assistant, "check", lambda *_a, **_k: {"体检": "假的", "和它有关的": "没有"})
     events: list = []
     state = svc.run_turn(sid, SAID, lambda kind, payload: events.append((kind, payload)))
     first = next(p for k, p in events if k == "tool_result" and p.get("name") == "skill_propose")
-    assert first.get("cancelled") and "还没用 skill_check 查过" in first["result"], first
+    # 上屏的那一句只说没查过、没有交；「先用 skill_check 查一遍」只回给模型（2026-12-06）
+    assert first == {"name": "skill_propose", "result": "这一条规矩还没查过和别的规矩有没有矛盾、重复，没有交。",
+                     "cancelled": True}, first
+    assert any("还没用 skill_check 查过" in t for t in told), "回给模型的那一份照旧说要先查"
     assert state is None and not any(k == "confirm_required" for k, _p in events)
     conn = db.connect(db_path)
     try:
@@ -414,29 +423,41 @@ def test_one_turn_from_the_users_words_to_a_stored_program_rule(tmp_path, monkey
 
 
 def test_the_card_names_the_rule_being_changed(tmp_path, monkeypatch) -> None:
-    import bll.ai.chat_service as cs
-    from activity.chat_activity import _card_facts
+    from bll.ai import kb_tools
     from bll.store import db
 
     monkeypatch.setattr(caps, "_identity", lambda ident_=None: Identity("zhy", "basic", "cloud", "jxqc"))
-    db_path = str(tmp_path / "card.db")
-    c = db.connect(db_path)
+    c = db.connect(str(tmp_path / "card.db"))
     try:
         _ok, _s, ref = rules_store.propose(c, Page(slug="", title="合同号照抄", body="合同号逐字照抄。\n不要自己编。",
                                                    kind="rule", feature="format"))
         rid = rules_store.get_version(c, int(ref[4:])).rule_id
+
+        def rows_of(brief) -> dict:
+            return {r.name: r.value for r in brief.rows if r.value}
+
+        brief = kb_tools.brief_skill_propose(c, {"rule_id": f"rule:{rid}", "title": "t", "body": "b"}, None)
+        assert (brief.title, brief.said) == ("给规矩交改法", f"给规矩「合同号照抄」（编号 {rid}）交一份改法。"), brief
+        assert rows_of(brief)["现在的正文"] == "合同号逐字照抄。\n不要自己编。" and rows_of(brief)["用在哪"] == "转格式"
+        assert f"rule:{rid}" not in brief.said, "内部的编号写法不上屏"
+        moved = kb_tools.brief_skill_propose(c, {"rule_id": f"rule:{rid}", "title": "t", "body": "b",
+                                                 "layout": "contract"}, None)
+        assert rows_of(moved)["用在哪"] == f"转格式，改成 {assistant.scope_zh('format', 'contract')}", moved
+        new = kb_tools.brief_skill_propose(c, {"title": "t", "body": "b"}, None)
+        assert (new.title, new.said) == ("提议一条规矩", "提议一条规矩「t」，用在对话。"), new
+        assert rows_of(new)["用在哪"] == "对话", "新提一条没说用在哪的，卡上照实写缺省"
+        now = kb_tools.brief_skill_propose(c, {"title": "t", "body": "b", "mine": True, "confirm_now": True}, None)
+        assert (now.title, now.said) == ("记一条自己的规矩", "记一条自己的规矩「t」，用在对话，交完当场生效。"), now
+        # 没有「审核确认」的人带着 confirm_now 交公司的规矩：做不成当场确认，那半句不说
+        plain = kb_tools.brief_skill_propose(c, {"title": "t", "body": "b", "confirm_now": True}, None)
+        assert plain.said == "提议一条规矩「t」，用在对话。", plain
+        bad = kb_tools.brief_skill_propose(c, {"enforce": "program", "params": {"name": "磨边"}}, None)
+        assert rows_of(bad)["程序会写成"].startswith("参数不对，存不进去"), bad
+        gone = kb_tools.brief_skill_propose(c, {"rule_id": "rule:9999", "title": "t", "body": "b"}, None)
+        assert gone.said == "给规矩（编号 9999，没查到）交一份改法。", gone
+        # 改已有那一条（skill_update）：哪一条、改哪几样、它现在的正文
+        edit = kb_tools.brief_skill_update(c, {"id": f"rule:{rid}", "body": "合同号照抄。", "severity": "must"}, None)
+        assert edit.said == f"改规矩「合同号照抄」（编号 {rid}）的正文、级别。", edit
+        assert rows_of(edit)["现在的正文"] == "合同号逐字照抄。\n不要自己编。" and rows_of(edit)["级别"] == "必守"
     finally:
         c.close()
-    svc = cs.ChatService(db_path=db_path)
-    note = svc._rule_arg_note("skill_propose", json.dumps({"rule_id": f"rule:{rid}", "title": "t", "body": "b"}))  # noqa: SLF001
-    facts = _card_facts("工具说明\n" + note.lstrip("\n"))
-    assert facts.splitlines() == [f"动的是：改「合同号照抄」（rule:{rid}）", "现在的正文：合同号逐字照抄。 不要自己编。",
-                                  "用在哪：转格式"], facts
-    moved = svc._rule_arg_note("skill_propose", json.dumps({"rule_id": f"rule:{rid}", "title": "t", "body": "b",  # noqa: SLF001
-                                                            "layout": "contract"}))
-    assert f"用在哪：转格式，改成 {assistant.scope_zh('format', 'contract')}" in moved, moved
-    new = svc._rule_arg_note("skill_propose", json.dumps({"title": "t", "body": "b"}))  # noqa: SLF001
-    assert _card_facts(new.lstrip("\n")) == "用在哪：对话", "新提一条没说用在哪的，卡上照实写缺省"
-    bad = svc._rule_arg_note("skill_propose", json.dumps({"enforce": "program", "params": {"name": "磨边"}}))  # noqa: SLF001
-    assert "程序会写成：参数不对，存不进去" in bad
-    assert svc._rule_arg_note("kb_page_propose", "{}") == ""                     # noqa: SLF001

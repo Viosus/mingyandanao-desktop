@@ -1,10 +1,14 @@
 <!-- 报价页（2026-10-27 网页版第 6 期），照电脑版 activity/pricing_activity.py：三段——**报价**（放图纸和规格进去，直接出价格和价格明细）、
      **报价文件**（存下来的那些）与**价目表**（2026-12-04 报价改版从设置页挪回来，同电脑版 activity/price_maintenance.py）。
-     - 价目表（岗位用不了 `pricing.prices` 就不摆那一段）：四个页签——流动价格（components/BrandTableSection.vue）、加工费 / 基价与加价规则 /
-       本厂参数（components/PriceBooksSection.vue 的 part）；流动价格、加工费、本厂参数只给有「维护价格」的人（prices/meta 的 can_edit），
-       没有的人只摆「基价与加价规则」。地址上 `focus=prices|items|rules` + `tab=`（老的 items / rules / cost / prices 照
+     - 价目表（岗位用不了 `pricing.prices` 就不摆那一段）：四个页签——流动价格（components/BrandTableSection.vue）、加工费 / 本厂参数
+       （components/PriceBooksSection.vue 的 part）、约定价（components/AgreedPricesSection.vue；2026-12-06 原「基价与加价规则」
+       整页重排，页签 key 仍是 books）；流动价格、加工费、本厂参数只给有「维护价格」的人（prices/meta 的 can_edit），
+       没有的人只摆「约定价」。地址上 `focus=prices|items|rules` + `tab=`（老的 items / rules / cost / prices 照
        `price_tab_aliases` 认）落到那一段那一页；设置页 `focus=prices` 转过来。价目表里改过价或参数，切回「报价」时眼前这一份按新的重算
        （quote/state 有报价就重算，同电脑版 `_recompute_after_prices`）。
+       页签那一排右边一个搜索框（2026-12-06，同电脑版 price_maintenance 的 priceSearch）：一个框筛眼前这一页（流动价格 / 加工费 /
+       约定价；「本厂参数」那一页不摆），停笔 250 毫秒把词交给那一页、由服务端筛（判据只在 bll）；换页签就清空；
+       带着搜索词加的那一条被搜索词挡住时那一页发 `query-dropped`，这里把框清掉。
      - 条目那一栏（2026-12-04）：客户下面「利润系数」一格（本厂缺省先填着，改了回车 / 点别处就重算；核不过说那一句、摆回原来的）、
        「品牌」一行（这一单用到的流动价格表那几类现在用哪家，数据）+「品牌…」（一类一个下拉，第一项「用缺省（X）」）；用不到流动价格表时
        整行不摆。条目右键「这一条的品牌与系数…」：这一条每一类单换哪家（第一项「跟这一单（X）」）、这一条的利润系数（空 = 跟这一单）。
@@ -28,13 +32,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, ApiError, errorText } from '../api'
 import BrandTableSection from '../components/BrandTableSection.vue'
+import AgreedPricesSection from '../components/AgreedPricesSection.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import FormulaTree from '../components/FormulaTree.vue'
 import IconButton from '../components/IconButton.vue'
 import PriceBooksSection from '../components/PriceBooksSection.vue'
 import StateLine from '../components/StateLine.vue'
-import { askAi } from '../chat/chatState'
+import { askAi, chat, startPriceMaintain } from '../chat/chatState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { useFileSelection } from '../composables/fileSelection'
 import { askConfirm, askForm } from '../dialogs'
@@ -90,6 +95,10 @@ const brandDlg = ref<{ open: boolean; itemKey: string; rows: QuoteBrandRow[]; pi
 const pricesMeta = ref<PriceMeta | null>(null)
 const pricesDenied = ref('')
 const priceTab = ref('')
+/** 价目表那一排的搜索框：框里眼下的字、去抖之后交给眼前那一页的词 */
+const priceSearch = ref('')
+const priceQuery = ref('')
+let priceSearchTimer = 0
 let pricesDirty = false
 const sheets = ref<Record<string, string[]>>({})
 const sheetTpl = ref({ all: '', some: '' })
@@ -806,9 +815,27 @@ const EDITOR_TABS = ['brands', 'fees', 'params']
 const priceTabs = computed(() => (meta.value?.price_tabs ?? [])
   .filter((t) => !EDITOR_TABS.includes(t.key) || Boolean(pricesMeta.value?.can_edit)))
 
-/** 加工费 / 基价与加价规则 / 本厂参数那三页是同一个组件的三样 */
-const BOOK_PARTS = ['books', 'fees', 'params'] as const
+/** 加工费 / 本厂参数那两页是同一个组件的两样（约定价是 AgreedPricesSection） */
+const BOOK_PARTS = ['fees', 'params'] as const
 const booksPart = computed(() => BOOK_PARTS.find((k) => k === priceTab.value) ?? null)
+
+/** 搜索框清空（换页签、或带着搜索词加的那一条被挡住时）：当场生效，不等去抖 */
+function clearPriceSearch() {
+  window.clearTimeout(priceSearchTimer)
+  priceSearch.value = ''
+  priceQuery.value = ''
+}
+
+watch(priceSearch, (v) => {
+  window.clearTimeout(priceSearchTimer)
+  if (!v.trim()) {
+    priceQuery.value = ''
+    return
+  }
+  priceSearchTimer = window.setTimeout(() => { priceQuery.value = priceSearch.value.trim() }, 250)
+})
+// 一个框筛眼前这一页：换页签就清空
+watch(priceTab, () => clearPriceSearch())
 
 /** 落到哪个页签（老的 items / rules / cost / prices 照 `price_tab_aliases` 认；没有这一页、或没权限的落到能摆的第一页） */
 function settlePriceTab(want: string) {
@@ -837,6 +864,27 @@ async function enterPrices(want: string) {
 function onPricesChanged() {
   pricesDirty = true
 }
+
+/** 页头「AI 维护」（2026-12-06，同电脑版 `PricingActivity.start_maintain`）：只在「价目表」那一段、这个人用得了
+ *  价目表维护时摆（名字走 shell）；点了开一个「价目表维护」对话、不替人发话；没开成的原因写在这一页的结果行上 */
+const maintainName = computed(() => session.shell?.price_maintain ?? '')
+
+async function startMaintain() {
+  const why = await startPriceMaintain()
+  if (why) say(why, true)
+}
+
+/** 明言AI 改过价目表（同电脑版 `on_prices_changed_outside`）：价目表那几张表重读（换 key 重挂），
+ *  停在「报价」那一段时眼前这一份按新价重算，停在别的段时记着、回到「报价」再算 */
+const priceEpoch = ref(0)
+watch(() => chat.pricesTick, () => {
+  priceEpoch.value += 1
+  if (section.value === 'quote') {
+    if (st.value?.has_quote) void recompute()
+  } else {
+    pricesDirty = true
+  }
+})
 
 function pick(key: string) {
   const keys = sections.value.map((s) => s.key)
@@ -930,6 +978,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('paste', onPaste)
   window.removeEventListener('copy', onCopy)
   window.clearTimeout(searchTimer)
+  window.clearTimeout(priceSearchTimer)
   // 规格停笔还没交的那一下：离开前交出去（服务端照它读、算，回来时摆的就是它）
   if (specTimer) {
     window.clearTimeout(specTimer)
@@ -949,6 +998,9 @@ onBeforeUnmount(() => {
       <div v-if="meta && !denied" class="segments" role="tablist" data-tour="files">
         <button v-for="s in sections" :key="s.key" type="button" role="tab" class="segment"
                 :class="{ on: s.key === section }" :aria-selected="s.key === section" @click="pick(s.key)">{{ s.label }}</button>
+      </div>
+      <div v-if="meta && !denied && maintainName && section === 'prices'" class="head-actions">
+        <a-button class="maintain" @click="startMaintain">{{ maintainName }}</a-button>
       </div>
     </header>
 
@@ -1068,16 +1120,25 @@ onBeforeUnmount(() => {
     <template v-else-if="meta && section === 'prices'">
       <div v-if="pricesDenied" class="denied" data-kind="data">{{ pricesDenied }}</div>
       <div v-else-if="pricesMeta" class="prices-body">
-        <div class="segments price-tabs" role="tablist">
-          <button v-for="t in priceTabs" :key="t.key" type="button" role="tab" class="segment"
-                  :class="{ on: t.key === priceTab }" :aria-selected="t.key === priceTab" @click="priceTab = t.key">{{ t.label }}</button>
+        <div class="price-bar">
+          <div class="segments price-tabs" role="tablist">
+            <button v-for="t in priceTabs" :key="t.key" type="button" role="tab" class="segment"
+                    :class="{ on: t.key === priceTab }" :aria-selected="t.key === priceTab" @click="priceTab = t.key">{{ t.label }}</button>
+          </div>
+          <a-input v-if="priceTab !== 'params'" v-model:value="priceSearch" class="search price-search"
+                   :placeholder="zh.ph.search" :aria-label="zh.ph.search" allow-clear />
         </div>
-        <div class="price-page">
-          <BrandTableSection v-if="priceTab === 'brands'" :meta="pricesMeta"
-                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged" />
-          <PriceBooksSection v-else-if="booksPart" :key="booksPart" :part="booksPart" :meta="pricesMeta"
-                             :tab="String(route.query.tab || route.query.focus || '')"
-                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged" />
+        <div :key="priceEpoch" class="price-page">
+          <BrandTableSection v-if="priceTab === 'brands'" :meta="pricesMeta" :q="priceQuery"
+                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged"
+                             @query-dropped="clearPriceSearch" />
+          <AgreedPricesSection v-else-if="priceTab === 'books'" :meta="pricesMeta" :q="priceQuery"
+                               :tab="String(route.query.tab || route.query.focus || '')"
+                               @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged"
+                               @query-dropped="clearPriceSearch" />
+          <PriceBooksSection v-else-if="booksPart" :key="booksPart" :part="booksPart" :meta="pricesMeta" :q="priceQuery"
+                             @say="(t: string, b: boolean) => say(t, b)" @changed="onPricesChanged"
+                             @query-dropped="clearPriceSearch" />
         </div>
       </div>
     </template>
@@ -1146,6 +1207,12 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 1.375rem;
   font-weight: 600;
+}
+
+.head-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
 }
 
 .segments {
@@ -1429,8 +1496,17 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.price-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
 .price-tabs {
   align-self: flex-start;
+}
+.price-search {
+  margin-left: auto;
 }
 
 .price-page {

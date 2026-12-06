@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 #: 任务的种类（`session_files` 里那一条 `task` 的 `kind`）
@@ -176,13 +177,29 @@ def trial_layout(task: Task) -> str:
     return "contract"
 
 
+#: 交规则、试转被拦时接在事实后面、**只给模型的**那半句（另提一条只管这几类的）。给人看的那一句不带它（`shown_part`）
+_REFUSED_ADVICE = "要改这几类的写法，另提一条只管这几类的（不给 rule_id，feature 填 format）。"
+#: 那一句里规则的内部写法（`rule:12「标题」` 的 `rule:12`）：给人看时去掉，只留标题
+_REF_RE = re.compile(" ?[A-Za-z]+:[^ 「」，。：]*(?=「)")
+
+
 def _refused(task: Task, what: str, why: str, *, verb: str = "交") -> str:
     """拦下来时回给模型的那一句：没做成什么、为什么（`verb`：交 / 动 / 试转）。交规则、试转被拦时多半句给模型的路：
     另提一条只管这几类的；关、删、确认已有的那一条被拦就只说不动它。"""
     head = f"没有{verb}：这个对话只许改「{scope_zh(task)}」这几类转换规则，{what}{why}。"
     if verb == "动":
         return head
-    return head + "要改这几类的写法，另提一条只管这几类的（不给 rule_id，feature 填 format）。"
+    return head + _REFUSED_ADVICE
+
+
+def shown_part(text: str) -> str:
+    """`deny` 那一句里**给人看的**前半句（2026-12-06 对话服务把拒绝的话拆成两份）：只留事实——没做成什么、为什么；
+    只给模型的那半句（另提一条怎么提、填哪几个参数）与规则的内部写法（`rule:12`）不上屏、不进存档。
+    回给模型的那一份照旧是 `deny` 交的全文。"""
+    text = str(text or "")
+    if text.endswith(_REFUSED_ADVICE):
+        text = text[:-len(_REFUSED_ADVICE)]
+    return _REF_RE.sub("", text).strip()
 
 
 # ---------------------------------------------------------------- 补缺省、拦范围

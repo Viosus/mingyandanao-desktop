@@ -273,8 +273,9 @@ def test_ai_lists_and_updates_the_brand_table(conn, monkeypatch) -> None:
                         {"glass": "普白", "thickness_mm": 8, "supplier": "信义", "amount": 1240,
                          "valid_from": "2026-12-20"}],
             "note": "测试通知"}
-    preview = biz_tools.preview_cost_price_update(conn, args)
-    assert preview == ["动的是：12超白 某厂：1700 改成 1760", "动的是：8白玻 信义：新加 1240（2026-12-20 起）"]
+    told = biz_tools.brief_cost_price_update(conn, args)       # 确认卡上那一句与逐处几行（同 handler 的 `_cost_plan`）
+    assert told.said == "按「测试通知」改 2 处价：流动价格表 2 行。" and told.unit == "处"
+    assert told.lines == ("12超白 某厂：1700 改成 1760", "8白玻 信义：新加 1240（2026-12-20 起）")
     said = biz_tools.cost_price_update(conn, args)
     assert said.startswith("已改流动价格表 2 行。")
     rows = bt.rows(conn)

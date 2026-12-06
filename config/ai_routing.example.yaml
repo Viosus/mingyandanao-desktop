@@ -61,6 +61,13 @@ heavy_tools:
   # 规则学习（2026-10-16）：拿差异分类、起草规则、读试转结果，是要动脑子的活
   - contract_diff
   - rule_trial
+  # 价目表维护（2026-12-06）：找条目、对名字、排一批改动，动的是全厂报价的底，普通对话里动价钱也走强模型
+  - price_search
+  - cost_price_update
+  - brand_table_edit
+  - cost_cell_add
+  - agreed_price_save
+  - cost_params_update
 
 # 五、用户这句话里的关键词（子串匹配，出现一个就算命中）。
 #     加词请贴着「这件事要不要动脑子/会不会出错」来加，别把日常寒暄也拖进强模型。

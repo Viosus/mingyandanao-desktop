@@ -380,21 +380,17 @@ def test_converting_is_a_write_and_reading_is_not():
 
 def test_the_confirm_card_names_every_file_being_converted(conn, tmp_path):
     """转格式的确认卡上原先只有 `file_ids: [1, 2]`——人看不出自己在确认什么，
-    铁律 2 的「参数原值回显」就落空了。"""
-    import json
-
-    from bll.ai.chat_service import ChatService
+    铁律 2 的「参数原值回显」就落空了。2026-12-06 起那一句由 `ToolSpec.brief` 交（`file_tools.brief_convert_file`，
+    原先是对话服务另补的一行「动的是：…」）。"""
+    from bll.ai import tool_brief
 
     a = _file(conn, tmp_path / "山东冠鲁合同.xls", doc_kind="contract")
     b = _file(conn, tmp_path / "山东冠鲁料单.xls", doc_kind="material_list")
-    conn.commit()                       # _file_arg_note 自己另开一条连接
-    svc = ChatService.__new__(ChatService)
-    svc._db_path = str(tmp_path / "t.db")                                  # noqa: SLF001
+    args = {"file_ids": [a, b], "target": "excel"}
 
-    note = svc._file_arg_note(json.dumps({"file_ids": [a, b],              # noqa: SLF001
-                                          "target": "excel"}))
+    got = tool_brief.payload(TOOLS["convert_file"].brief(conn, args, None), "convert_file", args, conn)
 
-    assert "山东冠鲁合同.xls" in note and "山东冠鲁料单.xls" in note
+    assert "山东冠鲁合同.xls" in got["said"] and "山东冠鲁料单.xls" in got["said"]
 
 
 def test_recent_files_gives_ids_without_needing_an_order_no(conn, tmp_path):

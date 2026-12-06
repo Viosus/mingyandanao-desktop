@@ -262,7 +262,7 @@ def test_a_tool_that_needs_no_db_runs_while_the_db_is_unreachable(tmp_path, monk
         "db_probe", "探针", {"type": "object", "properties": {}}, lambda conn, args: "不该走到", True))
     assert svc._exec_tool(ToolCall("c1", "nodb_probe", "{}"), None) == "ok conn=None session=0"
     said = svc._exec_tool(ToolCall("c2", "db_probe", "{}"), None)
-    assert "要读数据库" in said and "数据根目录 X 不存在" in said, "要库的工具照旧说连不上"
+    assert said.startswith("现在读不了数据库：数据根目录 X 不存在") and "db_probe" in said, "要库的工具照旧说连不上"
     # 真的那一个：库连不上时联网查走到了自己的闸门（mock 配置 → 没有查），而不是「要读数据库」
     out = svc._exec_tool(ToolCall("c3", "web_search", json.dumps({"query": "ASTM"})), None)
     assert out == web_tools.SAID_MOCK

@@ -27,13 +27,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from activity._base import PageActivity
+from activity.nav_map import AI_MAINTAIN_NAME
 from activity.price_books_panel import can_see_price, price_denied_text
 from bll import errtext
 from bll.widgets import quote_text as qt
-from ui.styles.loader import wire_button_cursors
+from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.hint_bar import HintBar
@@ -48,6 +49,9 @@ _PRICE_FOCUS = frozenset({"items", "rules", "prices"})
 class PricingActivity(PageActivity):
     page_key = "pricing"
     page_title = "报价"
+    #: 壳层注入（`MainWindow.start_price_maintain`，2026-12-06）：点了「AI 维护」请它在右半边明言AI 里开一个
+    #: 「价目表维护」对话。**不叫 `maintain_starter`**——壳层按那个名字给知识库页接「知识库维护」
+    price_maintain_starter = None
 
     def _build(self) -> None:
         self._order_id: int | None = None
@@ -75,6 +79,18 @@ class PricingActivity(PageActivity):
         mark_anchor(self._tabs.buttons["files"], "files")
         head.addWidget(self._tabs)
         head.addStretch()
+        # 「AI 维护」（2026-12-06 用户：价目表「更好的是配ai助手专门帮忙维护」）：只在「价目表」那一段、而且这个人用得了
+        # 「价目表维护」模式与明言AI 时露着（`_sync_maintain_btn`）；键上只有名字。藏着也占着位，切段时页头不跳
+        self._maintain_btn = QPushButton(AI_MAINTAIN_NAME)
+        self._maintain_btn.setObjectName("pricingMaintain")
+        self._maintain_btn.setAccessibleName(AI_MAINTAIN_NAME)
+        set_btn_role(self._maintain_btn, "outline")
+        policy = self._maintain_btn.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self._maintain_btn.setSizePolicy(policy)
+        self._maintain_btn.clicked.connect(lambda _=False: self.start_maintain())
+        self._maintain_btn.hide()
+        head.addWidget(self._maintain_btn)
         layout.addLayout(head)
 
         self._bar = HintBar()
@@ -132,11 +148,64 @@ class PricingActivity(PageActivity):
     def _on_prices_changed(self) -> None:
         self._prices_dirty = True
 
+    def on_prices_changed_outside(self) -> None:
+        """明言AI 那边改了价目表（壳层接 `ChatActivity.prices_changed`，2026-12-06）：左边跟着换。
+        眼前是「价目表」就重读那一页；是「报价」就把眼前这一份按新价重算；别的段记着，切回「报价」时再算。"""
+        self._prices_dirty = True
+        section = self.current_section()
+        if section == "prices":
+            self._prices.refresh()
+        elif section == "quote":
+            self._prices_dirty = False
+            self._recompute_after_prices()
+
     def _apply_price_feature(self) -> None:
         """「价目表」那一段按岗位摆（`pricing.prices`）：用不了就根本不摆那颗页签（铁律 12，同别的子功能）。"""
         from bll.auth import features
 
         self._tabs.buttons["prices"].setVisible(features.allowed("pricing.prices"))
+        self._sync_maintain_btn()
+
+    # ---- 「AI 维护」（2026-12-06）：右半边明言AI 的价目表维护模式 ----
+
+    @staticmethod
+    def _maintain_allowed() -> bool:
+        """「AI 维护」摆不摆：用得了「价目表维护」模式（`work_modes.price_maintain_allowed`：岗位用得了价目表、
+        而且有「维护价格」），岗位也用得了明言AI。**判不出来按没有**（价钱那一边一律 fail closed）。"""
+        try:
+            from bll.ai import work_modes
+            from bll.auth import features
+
+            return bool(work_modes.price_maintain_allowed() and features.allowed("chat"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _sync_maintain_btn(self) -> None:
+        """那颗键只在「价目表」那一段露着（在「报价」「报价文件」两段看到它不知道维护什么）。"""
+        btn = getattr(self, "_maintain_btn", None)
+        if btn is not None:
+            btn.setVisible(self.current_section() == "prices" and self._maintain_allowed())
+
+    def start_maintain(self) -> str:
+        """点了「AI 维护」：请壳层在右半边明言AI 里开一个「价目表维护」对话（不替人发话，光标放进对话框）。
+        返回空串 = 开始了；否则是为什么没开始（这一页自己拒的写在页底那一行，壳层拒的它同时写在底栏上）。"""
+        from bll.ai import work_modes
+
+        why = work_modes.price_maintain_refusal()
+        if not why:
+            starter = self.price_maintain_starter
+            if callable(starter):
+                return str(starter() or "")
+            why = "这里打不开明言AI，没开始价目表维护。"
+        self._hint.setText(why)
+        return why
+
+    def env_focus(self) -> dict:
+        """环境快照要的（`bll/agent/env.Snapshot`，2026-12-06）：人正看着「价目表」的哪个页签、选中的是哪一行。
+        不在「价目表」那一段回空；只读界面上已经有的，不连库。"""
+        if self.current_section() != "prices":
+            return {}
+        return self._prices.env_focus()
 
     def _on_bar_action(self, action: str) -> None:
         if action == "finish_return":
@@ -163,6 +232,7 @@ class PricingActivity(PageActivity):
                 return
         self._stack.setCurrentWidget(page)
         self._tabs.set_current(key)
+        self._sync_maintain_btn()
         if key == "prices":
             self._prices.refresh()
         elif key == "quote" and self._prices_dirty:

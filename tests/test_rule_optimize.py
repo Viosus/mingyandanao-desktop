@@ -92,6 +92,10 @@ def test_existing_rules_that_reach_other_documents_are_off_limits(conn) -> None:
     inbox = insert_rule(conn, "收件规则：封胶 不算缺", feature="inbox", title="收件规则", slug="inbox-x")
     said = optimize.deny(conn, task, "skill_propose", {"rule_id": f"rule:{shared}", "title": "t", "body": "b"})
     assert f"rule:{shared}「加工要求的先后」" in said and "订单" in said, said
+    # 给人看的那一句（工具条的结果、存档）只留事实：不带「另提一条怎么提」那半句与规则的内部写法（2026-12-06）
+    shown = optimize.shown_part(said)
+    assert shown.startswith("没有交：这个对话只许改「加工承揽合同」这几类转换规则，「加工要求的先后」") and shown.endswith("。")
+    assert "另提一条" not in shown and "rule" not in shown and "另提一条" in said
     assert optimize.deny(conn, task, "skill_propose", {"rule_id": f"rule:{mine}", "title": "t", "body": "b"}) == ""
     assert optimize.deny(conn, task, "skill_update", {"id": f"rule:{mine}", "body": "改"}) == ""
     assert optimize.deny(conn, task, "skill_update", {"id": f"rule:{mine}", "layout": "contract,order"}), \
@@ -99,6 +103,8 @@ def test_existing_rules_that_reach_other_documents_are_off_limits(conn) -> None:
     for name in ("skill_close", "skill_delete", "skill_confirm", "skill_reject", "skill_reopen"):
         said = optimize.deny(conn, task, name, {"ids": [f"rule:{shared}"]})
         assert said.startswith("没有动：") and "另提一条" not in said, (name, said)
+        shown = optimize.shown_part(said)
+        assert shown.startswith("没有动：") and "「加工要求的先后」" in shown and "rule:" not in shown, (name, shown)
         assert optimize.deny(conn, task, name, {"ids": [f"rule:{mine}"]}) == "", name
     assert "收件规则" in optimize.deny(conn, task, "skill_close", {"ids": [f"rule:{inbox}"]})
     assert optimize.deny(conn, task, "skill_close", {"ids": ["rule:9999"]}) == "", "认不出的交给工具自己说"
@@ -222,6 +228,8 @@ def test_an_optimize_chat_runs_trials_without_a_card_and_stops_out_of_scope_rule
     assert len(seen) == 1 and seen[0][1] is not None, "试转不弹卡、直接跑，手上拿得到任务"
     wide = next(p for k, p in events if k == "tool_result" and p["name"] == "skill_propose")
     assert wide.get("cancelled") and wide["result"].startswith("没有交：这个对话只许改"), wide
+    assert "另提一条" not in wide["result"] and "rule_id" not in wide["result"], "怎么另提一条只回给模型，不上工具条"
+    assert any("另提一条只管这几类的" in str(m.get("content") or "") for m in sent[2] if m.get("role") == "tool")
     # 新提一条规则 2026-11-05 起直接交（只新增的直接做）；交上去的是补过缺省的参数，补过之后查过的那一份对得上
     assert not any(k == "confirm_required" for k, _p in events)
     sent_call = [p for k, p in events if k == "tool_call" and p["name"] == "skill_propose"][-1]

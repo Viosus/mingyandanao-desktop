@@ -8,9 +8,11 @@
 （会成环），要用它的看价闸门 `price_allowed` 一律在函数体里延迟导入。
 
 签名一律 `fn(conn, args: dict) -> str`（conn 是 chat_service 开好的库连接，sqlite3 或项目的 MySQL 包装）；
-写操作另配一个 `preview_<名字>(conn, args) -> list[str]`，交回确认卡上要摆的几行，每行以「动的是：」开头，
-查不到返回空列表、绝不抛。（原先删除类还配一行「删掉之后：找不回来…」，2026-10-15 用户「检查所有页面上的提醒文字，
-全删」——确认卡只留问题 + 对象，删了。）
+写操作另配一个 `brief_<名字>(conn, args, ctx) -> Brief`（2026-12-06，契约在 `bll/ai/tool_brief.py`）：确认卡与工具条上
+「要做的事」那一句与逐项几行——只读、与处理函数共用同一份判法（改价用 `_cost_plan`）、看得见才点名、价过同几道闸，
+查不到写「（编号 N，没查到）」。`normalize_add` 还是老的 `preview_normalize_add(conn, args) -> list[str]`（每行以
+「动的是：」开头、绝不抛），等它那一段落库再迁。（原先删除类还配一行「删掉之后：找不回来…」，2026-10-15 用户
+「检查所有页面上的提醒文字，全删」——确认卡只留问题 + 对象，删了。）
 
 口径
 ----
@@ -472,70 +474,96 @@ def todo_delete(conn, args: dict) -> str:
     return "".join(parts) + "；".join(notes)
 
 
-def preview_todo_add(conn, args: dict) -> list[str]:
+def brief_todo_add(conn, args: dict, ctx=None):
+    """「记一条待办」那一句（`ToolSpec.brief`，2026-12-06）：内容与提醒时间。认不出的提醒时间照原话摆（执行时说原因）。"""
+    from bll.ai.tool_brief import Brief, Row
+    from bll.todos import model
+
+    title = str(args.get("title") or "").strip() or "（没给）"
+    raw = args.get("remind_at")
+    raw_text = "" if raw is None else str(raw).strip()
     try:
-        from bll.todos import model
-
-        title = str(args.get("title") or "").strip()
-        if not title:
-            return []
-        raw = args.get("remind_at")
-        when = model.remind_text("" if raw is None else str(raw))
-        return [f"动的是：新加一条待办「{title}」，" + (f"到 {when} 提醒" if when else "不提醒")]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+        when = model.remind_text(raw_text)
+    except ValueError:
+        return Brief(said=f"记一条待办「{title}」（提醒时间「{raw_text}」认不出）。",
+                     rows=(Row("内容", title), Row("提醒时间", raw_text)))
+    said = f"记一条待办「{title}」，" + (f"到 {when} 提醒。" if when else "不提醒。")
+    return Brief(said=said, rows=(Row("内容", title), Row("提醒时间", when or "不提醒")))
 
 
-def preview_todo_update(conn, args: dict) -> list[str]:
-    try:
-        from bll.todos import model
+def brief_todo_update(conn, args: dict, ctx=None):
+    """「改待办」那一句：改的是哪一条、内容 / 提醒时间 / 做完没有各改成什么。那一条查不到写「没查到」，不摆它的 key。"""
+    from bll.ai.tool_brief import Brief, Row, changed
+    from bll.todos import model
 
-        key = str(args.get("key") or "").strip()
-        if _check_todo_key(key):
-            return []
+    key = str(args.get("key") or "").strip()
+    item = None
+    if key:
         item, _why = _todo_by_key(key)
-        if item is None:
-            return []
-        bits = []
-        if args.get("title") is not None:
-            title = str(args.get("title") or "").strip()
-            if not title or (title != _todo_title(item) and not item.can_edit()):
-                return []                      # 执行时会拒（空的 / AI 提的不改内容），卡片上不摆一句假的
-            bits.append(f"内容改成「{title}」")
-        if args.get("remind_at") is not None:
-            when = model.remind_text(str(args.get("remind_at")))
+    name = f"待办「{_todo_title(item)}」" if item is not None else "待办（没查到）"
+    if (item is not None and not item.can_edit() and args.get("title") is not None
+            and str(args.get("title") or "").strip() != _todo_title(item)):
+        # 同 handler：记录上自动提的那几条只能勾掉、改提醒时间
+        return Brief(said=f"改{name}的内容（这一条是会后自动提的，内容改不了）。",
+                     rows=(Row("哪一条", _todo_title(item)),))
+    bits: list[str] = []
+    rows = [Row("哪一条", _todo_title(item) if item is not None else "（没查到）")]
+    if args.get("title") is not None:
+        title = str(args.get("title") or "").strip() or "（空）"
+        bits.append(f"内容改成「{title}」")
+        rows.append(Row("内容", changed(_todo_title(item) if item is not None else "", title)))
+    if args.get("remind_at") is not None:
+        raw = str(args.get("remind_at")).strip()
+        try:
+            when = model.remind_text(raw)
             bits.append(f"提醒时间改成 {when}" if when else "清掉提醒时间")
-        if args.get("done") is not None:
-            done = _flag(args.get("done"))
-            if done is not None:
-                bits.append("标成做完了" if done else "标成没做完")
-        if not bits:
-            return []
-        return [f"动的是：改待办「{_todo_title(item)}」：" + "，".join(bits)]
-    except Exception:  # noqa: BLE001 - 预览绝不抛（认不出的提醒时间也到这里：执行时再说原因）
-        return []
+        except ValueError:
+            when = raw
+            bits.append(f"提醒时间改成「{raw}」（认不出）")
+        old = ""
+        if item is not None:
+            old = model.remind_text(item.remind_at) if model.remind_dt(item) is not None else "不提醒"
+        rows.append(Row("提醒时间", changed(old, when or "不提醒")))
+    only_done = ""
+    if args.get("done") is not None:
+        done = _flag(args.get("done"))
+        if done is not None:
+            only_done = "标成做完了" if done else "标成没做完"
+            bits.append(only_done)
+            rows.append(Row("做完没有", "做完了" if done else "没做完"))
+    if not bits:
+        return Brief(said=f"改{name}（没给要改的内容）。", rows=tuple(rows))
+    if len(bits) == 1 and only_done:
+        return Brief(said=f"把{name}{only_done}。", rows=tuple(rows))
+    return Brief(said=f"改{name}：" + "，".join(bits) + "。", rows=tuple(rows))
 
 
-def preview_todo_delete(conn, args: dict) -> list[str]:
-    try:
-        from bll.todos import local_store, server_todos
+def brief_todo_delete(conn, args: dict, ctx=None):
+    """「删除待办」那一句：点名删哪几条；查不到的、会后自动提的（删不了）只报条数，不摆 key。"""
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, listed
+    from bll.todos import local_store, server_todos
 
-        keys = _str_list(args.get("keys")) or []
-        titles = {t.key: _todo_title(t) for t in local_store.load()}
-        if any(server_todos.is_remote_key(k) for k in keys):
-            client, _why = _brain()
-            if client is not None:
-                try:
-                    items, _why = _remote_todos(client, True)
-                finally:
-                    client.close()
-                titles.update({t.key: _todo_title(t) for t in items if t.can_edit()})
-        hit = [titles[k] for k in keys if k in titles]
-        if not hit:
-            return []
-        return ["动的是：删除待办" + "、".join(f"「{t}」" for t in hit)]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+    keys = _str_list(args.get("keys")) or []
+    if not keys:
+        return Brief(said="删除待办（没给是哪几条）。")
+    titles = {t.key: _todo_title(t) for t in local_store.load()}
+    if any(server_todos.is_remote_key(k) for k in keys):
+        client, _why = _brain()
+        if client is not None:
+            try:
+                items, _why = _remote_todos(client, True)
+            finally:
+                client.close()
+            titles.update({t.key: _todo_title(t) for t in items if t.can_edit()})
+    hit = [f"「{titles[k]}」" for k in keys if k in titles]
+    miss = len(keys) - len(hit)
+    tail = f"另有 {miss} 条没查到或删不了。" if miss else ""
+    if not hit:
+        return Brief(said=f"删除待办：{miss} 条都没查到或删不了。", unit="条")
+    if len(hit) == 1:
+        return Brief(said=f"删除待办{hit[0]}。{tail}", unit="条")
+    return Brief(said=f"删除 {len(hit)} 条待办：{listed(hit)}。{tail}",
+                 lines=tuple(hit) if len(hit) > SHOWN_IN_SAID else (), unit="条")
 
 
 # ================================================================ AI 收件箱（只读、零模型）
@@ -860,15 +888,11 @@ def _quote_knowledge(conn, order: dict, quote) -> str:
 
 def quote_save(conn, args: dict) -> str:
     """算出这一单的报价并存一版（写）。args：order_no（订单号；没号的单给 order_id）、book_id（可空）。"""
-    from bll.ai.role_gate import deny as role_deny
     from bll.pricing.engine import save_quote_versioned
 
-    held = role_deny("pricing.save", "，没有存报价。")      # 岗位硬闸（2026-11-02）
+    held = _quote_gate()
     if held:
         return held
-    deny = _price_allowed()
-    if deny:
-        return f"{deny}没有存报价。"
     order, quote, why = _quote_for(conn, args)
     if quote is None:
         return f"{why}，没有存。"
@@ -882,108 +906,111 @@ def quote_save(conn, args: dict) -> str:
             f"合计面积 {_n(quote.total_area_m2)} ㎡，合计金额 {_n(quote.total_amount)} 元。")
 
 
-def preview_quote_save(conn, args: dict) -> list[str]:
-    try:
-        order, quote, _why = _quote_for(conn, args)
-        if quote is None:
-            return []
-        row = conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM quotes WHERE order_id = ?",
-                           (int(order["id"]),)).fetchone()
-        version = int(row[0]) + 1
-        line = (f"动的是：给{_order_label(order)}存一版报价（第 {version} 版，"
-                f"按「{_book_name(conn, quote)}」算，共 {len(quote.lines)} 行")
-        bad = len(quote.needs_input_lines)
-        if bad:
-            line += f"，其中 {bad} 行算不出价"
-        elif _price_ok():
-            line += f"，合计金额 {_n(quote.total_amount)} 元"
-        return [line + "）"]
-    except Exception as exc:  # noqa: BLE001 - 预览绝不抛
-        _log(f"预览存报价出错：{exc!r}")
-        return []
+def _quote_gate() -> str:
+    """存报价那两道闸（岗位、看价）：空串 = 都过；否则那一句（同 `quote_save` 开头说的）。
+    `quote_save`、它弹卡前的检查、它那一句人话共用。"""
+    from bll.ai.role_gate import deny as role_deny
+
+    held = role_deny("pricing.save", "，没有存报价。")      # 岗位硬闸（2026-11-02）
+    if held:
+        return held
+    deny = _price_allowed()
+    return f"{deny}没有存报价。" if deny else ""
 
 
-def _kind_zh(kind) -> str:
-    from bll.pricing.engine import RULE_KINDS, rule_kind_zh
-
-    kind = str(kind or "")
-    return rule_kind_zh(kind) if kind in RULE_KINDS else "认不出的计价方式"
+def precheck_quote_save(conn, args: dict) -> str:
+    """弹确认卡之前（2026-12-06）：岗位用不了「存报价」、或没有看价权限，就不弹那张确认了也一定被拒的卡（回原因）。"""
+    return _quote_gate()
 
 
-def _rule_trigger(rule: dict) -> str:
-    try:
-        cond = json.loads(rule.get("condition_json") or "{}")
-    except ValueError:
-        return "未提供"
-    if not isinstance(cond, dict):
-        return "未提供"
-    words = cond.get("remark_contains") or []
-    if isinstance(words, list) and words:
-        return "备注含：" + "、".join(str(w) for w in words)
-    return "每一行都加" if not cond else "有其他条件"
+def brief_quote_save(conn, args: dict, ctx=None):
+    """「存一版报价」那一句（`ToolSpec.brief`，2026-12-06）：哪一单、第几版、按哪张价目表、几行、合计。
+    与 `quote_save` 同一个 `_quote_for`；过不了岗位 / 看价那两道闸的只说存哪一单，不算、不带金额。"""
+    from bll.ai.tool_brief import Brief, Row, order_arg
+
+    order, label = order_arg(conn, args)       # 找单同 handler（`tools.find_order_arg`）；查不到、看不见的不点名
+    if order is None:
+        return Brief(said=f"给{label}存一版报价。" if label else "存一版报价（没给是哪一单）。")
+    rows = [Row("哪一单", label)]
+    if _quote_gate():
+        return Brief(said=f"给{label}存一版报价。", rows=tuple(rows))
+    _order, quote, why = _quote_for(conn, args)
+    if quote is None:
+        return Brief(said=f"给{label}存一版报价：{why.replace('book_id', '价目表编号')}。", rows=tuple(rows))
+    row = conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM quotes WHERE order_id = ?",
+                       (int(order["id"]),)).fetchone()
+    version = int(row[0]) + 1
+    book = _book_name(conn, quote)
+    said = f"给{label}存一版报价：第 {version} 版，按「{book}」算，共 {len(quote.lines)} 行"
+    rows += [Row("第几版", f"第 {version} 版"), Row("价目表", book), Row("几行", f"{len(quote.lines)} 行")]
+    bad = len(quote.needs_input_lines)
+    if bad:
+        said += f"，其中 {bad} 行算不出价"
+        rows.append(Row("算不出价的", f"{bad} 行"))
+    else:
+        said += f"，合计金额 {_n(quote.total_amount)} 元"
+        rows.append(Row("合计金额", f"{_n(quote.total_amount)} 元"))
+    return Brief(said=said + "。", rows=tuple(rows))
 
 
 def price_books(conn, args: dict) -> str:
-    """价目表（只读）。args：book_id（可空）。不给列全部价目表；给了列那一张的价目行与加价规则（带 id，删除要用）。"""
-    from bll.pricing.cost_model import COST_BOOK_NAME, is_cost_cell
+    """约定价的价目表（只读）。args：book_id（可空）。不给：列全部价目表——给谁用、现在在不在用、单价与另加的费用各几条；
+    给了：列那一张的单价与另加的费用，每条带 id 与「读作」那一句（同约定价页，`bll/pricing/agreed.py`）。
 
+    2026-12-06：先过岗位那道闸；成本模型那本不在这里列（它的 `price_rules` 里住着流动价格表的行、加工费格子、
+    「成本模型系数」，各有各的看法与改法：`brand_prices` / `cost_cells` / `cost_params`），原先连内部编号一起列了出来。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import agreed
+    from bll.pricing.cost_model import COST_BOOK_NAME
+
+    held = role_deny("pricing.prices", "。")
+    if held:
+        return held
     deny = _price_allowed()
     if deny:
         return deny
-    admin = _admin_ok()
+    snap = agreed.snapshot(conn)
+    names = {int(b["id"]): str(b.get("name") or "") for b in snap.books}
     raw = args.get("book_id")
     if raw in (None, ""):
-        books = [dict(r) for r in conn.execute(
-            "SELECT b.id, b.name, COALESCE(c.name, '') AS customer, b.enabled,"
-            " (SELECT COUNT(*) FROM price_items i WHERE i.price_book_id = b.id) AS n_items,"
-            " (SELECT COUNT(*) FROM price_rules r WHERE r.price_book_id = b.id) AS n_rules"
-            " FROM price_books b LEFT JOIN customers c ON c.id = b.customer_id ORDER BY b.id")]
-        if not admin:
-            books = [b for b in books if b.get("name") != COST_BOOK_NAME]
-        rows = [{"id": int(b["id"]), "名称": _s(b.get("name")), "客户": b.get("customer") or "通用",
-                 "启用": "是" if int(b.get("enabled") or 0) else "否",
-                 "价目行": int(b.get("n_items") or 0), "加价规则": int(b.get("n_rules") or 0)} for b in books]
+        rows = [{"id": int(b["id"]), "名称": _s(b.get("name")), "给谁用": agreed.book_who(b),
+                 "现在": agreed.state_text(b, names), "单价": len(snap.items.get(int(b["id"]), [])),
+                 "另加的费用": len(snap.rules.get(int(b["id"]), []))}
+                for b in sorted(snap.books, key=lambda b: int(b["id"]))]
+        cost = conn.execute("SELECT id FROM price_books WHERE name = ?", (COST_BOOK_NAME,)).fetchone()
+        if cost is not None and _admin_ok():
+            # 成本模型那本只给有「维护价格」的人看到有这么一本、去哪儿看；里面的行不在这里列
+            rows.append({"id": int(cost[0]), "名称": COST_BOOK_NAME,
+                         "这一本": "内部成本价，不在这里列（流动价格 brand_prices、加工费 cost_cells、本厂参数 cost_params）"})
         return _dump({"价目表": rows, "张数": len(rows)})
     try:
         book_id = int(raw)
     except (TypeError, ValueError):
         return f"book_id 要是整数（给的是「{raw}」）"
-    book = conn.execute(
-        "SELECT b.id, b.name, COALESCE(c.name, '') AS customer, b.enabled FROM price_books b"
-        " LEFT JOIN customers c ON c.id = b.customer_id WHERE b.id = ?", (book_id,)).fetchone()
+    book = next((b for b in snap.books if int(b["id"]) == book_id), None)
     if book is None:
-        return f"没有编号为 {book_id} 的价目表"
-    book = dict(book)
-    if not admin and book.get("name") == COST_BOOK_NAME:
-        return "成本模型那本是内部成本价，只有管理员看得到。"
-    items = [dict(r) for r in conn.execute(
-        "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2, area_max_m2,"
-        " unit_price, min_charge_m2 FROM price_items WHERE price_book_id = ? ORDER BY id", (book_id,))]
-    rules = [dict(r) for r in conn.execute(
-        "SELECT id, name, kind, amount, condition_json, enabled FROM price_rules"
-        " WHERE price_book_id = ? ORDER BY seq, id", (book_id,))]
-    if not admin:
-        rules = [r for r in rules if not is_cost_cell(r)]
-    item_rows = [{"id": int(i["id"]), "配置": i.get("product_config") or "未提供",
+        row = conn.execute("SELECT name FROM price_books WHERE id = ?", (book_id,)).fetchone()
+        if row is None or str(row[0] or "") != COST_BOOK_NAME:
+            return f"没有编号为 {book_id} 的价目表"
+        if not _admin_ok():
+            return "成本模型那本是内部成本价，没有「维护价格」权限看不到。"
+        return _dump({"价目表": {"id": book_id, "名称": COST_BOOK_NAME},
+                      "这一本不在这里列": "原片、胶片、间隔条、结构胶各家的价在流动价格表（brand_prices），"
+                                    "加工费在 cost_cells，本厂参数在 cost_params"})
+    items, rules = snap.items.get(book_id, []), snap.rules.get(book_id, [])
+    item_rows = [{"id": int(i["id"]), "读作": agreed.item_sentence(i), "配置": i.get("product_config") or "未提供",
                   "配置正则": i.get("config_pattern") or "未提供", "厚度mm": _n(i.get("thickness_mm")),
                   "面积下限㎡": _n(i.get("area_min_m2")), "面积上限㎡": _n(i.get("area_max_m2")),
                   "单价元每㎡": _n(i.get("unit_price")), "最小计费㎡": _n(i.get("min_charge_m2"))}
                  for i in items[:_MAX_ROWS]]
-    rule_rows = []
-    for r in rules[:_MAX_ROWS]:
-        row = {"id": int(r["id"]), "规则名": _s(r.get("name")), "金额": _n(r.get("amount")),
-               "启用": "是" if int(r.get("enabled") or 0) else "否"}
-        if is_cost_cell(r):
-            row["计价方式"] = "成本模型价表格子"
-        else:
-            row["计价方式"] = _kind_zh(r.get("kind"))
-            row["触发条件"] = _rule_trigger(r)
-        rule_rows.append(row)
-    out: dict = {"价目表": {"id": book_id, "名称": _s(book.get("name")), "客户": book.get("customer") or "通用",
-                         "启用": "是" if int(book.get("enabled") or 0) else "否"},
-                 "价目行": item_rows, "加价规则": rule_rows}
-    over = [f"价目行还有 {len(items) - _MAX_ROWS} 行" if len(items) > _MAX_ROWS else "",
-            f"加价规则还有 {len(rules) - _MAX_ROWS} 条" if len(rules) > _MAX_ROWS else ""]
+    rule_rows = [{"id": int(r["id"]), "名字": _s(r.get("name")), "读作": agreed.rule_sentence(r),
+                  "金额": _n(r.get("amount")), "启用": "是" if int(r.get("enabled") or 0) else "否"}
+                 for r in rules[:_MAX_ROWS]]
+    out: dict = {"价目表": {"id": book_id, "名称": _s(book.get("name")), "给谁用": agreed.book_who(book),
+                         "现在": agreed.state_text(book, names)},
+                 "单价": item_rows, "另加的费用": rule_rows}
+    over = [f"单价还有 {len(items) - _MAX_ROWS} 条" if len(items) > _MAX_ROWS else "",
+            f"另加的费用还有 {len(rules) - _MAX_ROWS} 条" if len(rules) > _MAX_ROWS else ""]
     over = [o for o in over if o]
     if over:
         out["没列出的"] = "、".join(over) + "没列出来"
@@ -991,60 +1018,143 @@ def price_books(conn, args: dict) -> str:
 
 
 #: 删价目行能删的两张表 → 叫什么
-_PRICE_TABLES = {"price_items": "价目行", "price_rules": "加价规则"}
+_PRICE_TABLES = {"price_items": "单价", "price_rules": "另加的费用"}
+
+
+def _price_delete_gate(args: dict):
+    """删约定价的条目 / 加工费的格子之前那几道闸（handler 与弹卡之前同一份）：(哪张表, 编号, 过不了时那一句)。"""
+    from bll.ai.role_gate import deny as role_deny
+
+    # 岗位硬闸（2026-11-02）：这两张表在报价页「价目表」那一段，归 `pricing.prices` 那把钥匙（2026-12-04 前是 `settings.prices`）
+    held = role_deny("pricing.prices", "，没有删。")
+    if held:
+        return "", [], held
+    deny = _price_allowed()
+    if deny:
+        return "", [], f"{deny}没有删。"
+    table = str(args.get("table") or "").strip()
+    if table not in _PRICE_TABLES:
+        return "", [], ("table 只能是 price_items（约定价的单价）或 price_rules（约定价里另加的费用、加工费的格子），"
+                        "没有删。")
+    ids = _int_list(args.get("ids"))
+    if ids is None:
+        return "", [], "参数缺失：ids（要删的编号，整数列表），没有删。"
+    return table, ids, ""
 
 
 def price_rows_delete(conn, args: dict) -> str:
-    """删价目行或加价规则（写）。args：table（price_items 价目行 / price_rules 加价规则）、ids（编号数组）。"""
-    from bll.ai.role_gate import deny as role_deny
+    """删约定价的条目或加工费的格子（写，要「维护价格」）。args：table（price_items 约定价的单价 / price_rules
+    约定价里另加的费用、加工费的格子）、ids（编号数组）。流动价格表的类别与品牌、「成本模型系数」那一行、留给还没升级的
+    电脑的老格子不经这里删（`engine.delete_price_rows` 一处拒；流动价格表的用 `brand_table_edit`）。"""
     from bll.pricing.engine import delete_price_rows
 
-    # 岗位硬闸（2026-11-02）：价目行 / 加价规则在报价页「价目表」那一段，归 `pricing.prices` 那把钥匙（2026-12-04 前是 `settings.prices`）
-    held = role_deny("pricing.prices", "，没有删。")
-    if held:
-        return held
-    deny = _price_allowed()
-    if deny:
-        return f"{deny}没有删。"
-    table = str(args.get("table") or "").strip()
-    if table not in _PRICE_TABLES:
-        return "table 只能是 price_items（价目行）或 price_rules（加价规则），没有删。"
-    ids = _int_list(args.get("ids"))
-    if ids is None:
-        return "参数缺失：ids（要删的编号，整数列表），没有删。"
+    table, ids, why = _price_delete_gate(args)
+    if why:
+        return why
     return delete_price_rows(conn, table, ids)
 
 
-def preview_price_rows_delete(conn, args: dict) -> list[str]:
-    try:
-        table = str(args.get("table") or "").strip()
-        ids = _int_list(args.get("ids"))
-        if table not in _PRICE_TABLES or not ids:
-            return []
-        show_price = _price_ok()
-        found: list[str] = []
-        for chunk in _chunks(ids):
-            marks = ",".join("?" * len(chunk))
-            if table == "price_items":
-                sql = (f"SELECT id, product_config, config_pattern, unit_price FROM price_items"
-                       f" WHERE id IN ({marks}) ORDER BY id")
-            else:
-                sql = f"SELECT id, name, kind, amount FROM price_rules WHERE id IN ({marks}) ORDER BY id"
-            for r in conn.execute(sql, chunk):
-                r = dict(r)
-                if table == "price_items":
-                    what = r.get("product_config") or r.get("config_pattern") or "未提供"
-                    price = f"，单价 {_n(r.get('unit_price'))} 元/㎡" if show_price else ""
-                else:
-                    what = r.get("name") or "未提供"
-                    price = f"，金额 {_n(r.get('amount'))}" if show_price else ""
-                found.append(f"#{r['id']}「{what}」{price}")
-        if not found:
-            return []
-        return [f"动的是：删除{_PRICE_TABLES[table]} " + "；".join(found)]
-    except Exception as exc:  # noqa: BLE001 - 预览绝不抛
-        _log(f"预览删价目行出错：{exc!r}")
-        return []
+def _price_rows(conn, table: str, ids: list) -> dict:
+    """这几个编号在库里的行：{编号: 行}。`table` 已经按 `_PRICE_TABLES` 核过。"""
+    rows: dict = {}
+    for chunk in _chunks(ids):
+        marks = ",".join("?" * len(chunk))
+        if table == "price_items":
+            sql = f"SELECT id, product_config, config_pattern, unit_price FROM price_items WHERE id IN ({marks})"
+        else:
+            sql = f"SELECT id, name, kind, amount, condition_json FROM price_rules WHERE id IN ({marks})"
+        for r in conn.execute(sql, chunk):
+            rows[int(r["id"])] = dict(r)
+    return rows
+
+
+def precheck_price_rows_delete(conn, args: dict) -> str:
+    """弹卡之前（2026-12-06）：过不了闸、没有「维护价格」、或给的编号全是这条路不删的行 / 已经不在的行，就不弹卡——
+    确认了也一条都删不掉的卡不让人点。"""
+    table, ids, why = _price_delete_gate(args)
+    if why:
+        return why
+    if not _admin_ok():
+        return f"没有「维护价格」权限，{_PRICE_TABLES[table]}一条都没有删。"
+    rows = _price_rows(conn, table, ids)
+    kept = _kept_here(table, rows)
+    if any(i in rows and i not in kept for i in ids):
+        return ""
+    parts = []
+    if kept:
+        parts.append(f"{len(kept)} 条不在这里删（流动价格表的类别与品牌、「成本模型系数」那一行、留给还没升级的电脑的老格子）")
+    missing = [i for i in ids if i not in rows]
+    if missing:
+        parts.append(f"编号 {_ids_said(missing)} 已经不在了")
+    return "；".join(parts) + "，一条都没有删。"
+
+
+#: 「删除约定价条目」那一句里，两张表的价各叫什么（2026-12-06：报价页「约定价」那一页的叫法）
+_PRICE_ROW_SAID = {"price_items": "单价", "price_rules": "另加的费用"}
+
+
+def _price_row_said(table: str, r: dict) -> str:
+    """约定价里的一条在句子里的写法：「6厚钢化」（编号 1），单价 128 元/㎡。价空着就只有名字与编号；单位取不到不编。"""
+    called = _PRICE_ROW_SAID[table]
+    if table == "price_items":
+        what = r.get("product_config") or r.get("config_pattern") or "未提供"
+        amount, unit = r.get("unit_price"), "元/㎡"
+    else:
+        from bll.pricing.books import UNIT_ZH
+        from bll.pricing.cost_model import is_cost_cell
+        from bll.quote_core.build import RULE_UNIT
+
+        kind = str(r.get("kind") or "")
+        what = r.get("name") or "未提供"
+        amount, unit = r.get("amount"), RULE_UNIT.get(kind) or UNIT_ZH.get(kind, "")
+        if is_cost_cell(r):
+            called = "加工费"       # 成本模型价表的格子住在同一张表里，不叫「另加的费用」（同 `engine.delete_price_rows`）
+    said = f"「{what}」（编号 {r['id']}）"
+    if amount is None:
+        return said
+    price = f"{_n(amount)}%" if unit == "%" else f"{_n(amount)} {unit}".strip()
+    return f"{said}，{called} {price}"
+
+
+def _kept_here(table: str, rows: dict) -> set:
+    """这几条里「删价目行」那条路不删的（流动价格表的行、「成本模型系数」那一行、留给老电脑的格子）：
+    判据是执行时的那一份（`bll.pricing.engine._not_deletable_here`）；那一份没有就一条都不算。"""
+    if table != "price_rules":
+        return set()
+    from bll.pricing import engine
+
+    judge = getattr(engine, "_not_deletable_here", None)
+    if judge is None:
+        return set()
+    return {rid for rid, r in rows.items() if judge(r)}
+
+
+def brief_price_rows_delete(conn, args: dict, ctx=None):
+    """「删除约定价条目」那一句（`ToolSpec.brief`，2026-12-06）：点名删哪几条、各是什么价。
+
+    名字与价过 handler 那几道闸（岗位、看价、维护价格），过不了只说删几条。库里没有的写「（编号 N，没查到）」；
+    这条路不删的那几种行（见 `_kept_here`）只报条数。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, listed
+
+    title = "删除约定价条目"
+    table = str(args.get("table") or "").strip()
+    ids = _int_list(args.get("ids")) or []
+    if table not in _PRICE_TABLES:
+        return Brief(said="删除约定价条目（没说清是单价还是另加的费用）。", title=title, unit="条")
+    kind = Row("哪一类", _PRICE_ROW_SAID[table])
+    if not ids:
+        return Brief(said="删除约定价条目（没给是哪几条）。", rows=(kind,), title=title, unit="条")
+    if role_deny("pricing.prices") or not _price_ok() or not _admin_ok():
+        return Brief(said=f"删除约定价条目 {len(ids)} 条。", rows=(kind,), title=title, unit="条")
+    rows = _price_rows(conn, table, ids)
+    kept = _kept_here(table, rows)
+    names = [_price_row_said(table, rows[i]) if i in rows else f"（编号 {i}，没查到）" for i in ids if i not in kept]
+    tail = f"另有 {len(kept)} 条不在这里删。" if kept else ""
+    if not names:
+        return Brief(said=f"删除约定价条目：{len(kept)} 条都不在这里删。", rows=(kind,), title=title, unit="条")
+    return Brief(said=f"删除约定价条目 {len(names)} 条：{listed(names, sep='；')}。{tail}", rows=(kind,),
+                 lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), title=title, unit="条")
 
 
 def _chunks(ids: list[int]):
@@ -1151,8 +1261,30 @@ def normalize_confirm(conn, args: dict) -> str:
     return normalize_dict.confirm(conn, pending) + tail
 
 
-def _norm_line(r: dict) -> str:
-    return f"#{r['id']}「{r.get('variant') or '未提供'}」统一写成「{r.get('standard') or '未提供'}」（{r.get('dict_type') or '未提供'}）"
+def _norm_shown(rows: dict) -> dict:
+    """几条归一词条在句子里各怎么写：「别写法」统一写成「标准写法」（类型，编号 N）。类型、别写法、哪家的写法照归一词典那一页
+    那一份拆（`bll/terms/library.listing`，上下位写「是…的一种」）；那一份用不上就照库里的原样写。"""
+    seen: dict = {}
+    is_a = ""
+    try:
+        from bll.terms import library as terms
+
+        is_a = terms.IS_A_KIND
+        seen = {int(r["id"]): r for r in terms.listing(list(rows.values())) if r.get("id")}
+    except ImportError:
+        pass                                              # 那一份还没有：照库里的原样写，不记日志
+    except Exception as exc:  # noqa: BLE001 - 拆不出就照库里的原样写
+        _log(f"归一词条没照归一词典那一页拆成：{exc!r}")
+    out: dict = {}
+    for rid, r in rows.items():
+        v = seen.get(rid) or {}
+        kind = v.get("kind") or r.get("dict_type") or "未提供"
+        term = v.get("term") or r.get("variant") or "未提供"
+        standard = v.get("standard") or r.get("standard") or "未提供"
+        whose = f"，{v.get('scope')}的写法" if v.get("scope") else ""
+        how = f"「{term}」是「{standard}」的一种" if is_a and kind == is_a else f"「{term}」统一写成「{standard}」"
+        out[rid] = f"{how}（{kind}{whose}，编号 {rid}）"
+    return out
 
 
 def preview_normalize_add(conn, args: dict) -> list[str]:
@@ -1170,31 +1302,43 @@ def preview_normalize_add(conn, args: dict) -> list[str]:
         return []
 
 
-def preview_normalize_delete(conn, args: dict) -> list[str]:
-    try:
-        ids = _int_list(args.get("ids")) or []
-        rows = _norm_rows(conn, ids) if ids else {}
-        hit = [_norm_line(rows[i]) for i in ids if i in rows]
-        if not hit:
-            return []
-        return ["动的是：删除归一词条 " + "；".join(hit)]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+def brief_normalize_delete(conn, args: dict, ctx=None):
+    """「删除归一词」那一句（`ToolSpec.brief`，2026-12-06）：点名删哪几条（同 handler：只删词典里还在的）；
+    不在词典里的写「（编号 N，没查到）」。"""
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, listed
+
+    ids = _int_list(args.get("ids")) or []
+    if not ids:
+        return Brief(said="删除归一词条（没给是哪几条）。", unit="条")
+    rows = _norm_rows(conn, ids)
+    shown = _norm_shown(rows)
+    hit = [shown[i] for i in ids if i in rows]
+    names = hit + [f"（编号 {i}，没查到）" for i in ids if i not in rows]
+    if not hit:
+        return Brief(said=f"删除归一词条：{listed(names)}。", unit="条")
+    return Brief(said=f"删除归一词条 {len(hit)} 条：{listed(names)}。",
+                 lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="条")
 
 
-def preview_normalize_confirm(conn, args: dict) -> list[str]:
-    try:
-        from bll.store.normalize_dict import PENDING
+def brief_normalize_confirm(conn, args: dict, ctx=None):
+    """「确认归一词」那一句：点名确认哪几条（同 handler：只确认还待确认的）；本来就生效的、不在词典里的只报条数。"""
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, listed
+    from bll.store.normalize_dict import PENDING
 
-        ids = _int_list(args.get("ids")) or []
-        rows = _norm_rows(conn, ids) if ids else {}
-        hit = [_norm_line(rows[i]) for i in ids if i in rows and _norm_status(rows[i].get("status")) == PENDING]
-        if not hit:
-            return []
-        # 2026-10-15：后面那半句「，确认之后核对时生效」是后果说明，确认卡只留问题 + 对象，删了
-        return ["动的是：确认归一词条 " + "；".join(hit)]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+    ids = _int_list(args.get("ids")) or []
+    if not ids:
+        return Brief(said="确认归一词条（没给是哪几条）。", unit="条")
+    rows = _norm_rows(conn, ids)
+    shown = _norm_shown(rows)
+    pending = [i for i in ids if i in rows and _norm_status(rows[i].get("status")) == PENDING]
+    already = len([i for i in ids if i in rows]) - len(pending)
+    missing = len([i for i in ids if i not in rows])
+    tail = (f"另有 {already} 条本来就生效。" if already else "") + (f"另有 {missing} 条没查到。" if missing else "")
+    if not pending:
+        return Brief(said=f"确认归一词条：没有待确认的。{tail}", unit="条")
+    hit = [shown[i] for i in pending]
+    return Brief(said=f"确认归一词条 {len(hit)} 条：{listed(hit)}。{tail}",
+                 lines=tuple(hit) if len(hit) > SHOWN_IN_SAID else (), unit="条")
 
 
 # ---------------------------------------------------------------- 成本模型价表：看、按调价通知改（2026-12-02）
@@ -1209,11 +1353,32 @@ def _today():
     return clock.now().date()
 
 
+def _charge_code(text):
+    """加工费的一类：认码或中文名（`cost_schema.CHARGES`）。(码, 认不出时那一句)。`cost_cells` 与加一格同一份。"""
+    from bll.pricing import cost_schema
+    from bll.pricing.find import fold
+
+    text = str(text or "").strip()
+    if not text:
+        return "", "没说是哪一类"
+    if text in cost_schema.CHARGES:
+        return text, ""
+    hits = [code for code, got in cost_schema.CHARGES.items() if fold(got[0]) == fold(text)]
+    if len(hits) == 1:
+        return hits[0], ""
+    have = "、".join(name for _code, name in cost_schema.charge_list())
+    return "", f"加工费里没有「{text}」这一类（有：{have}）"
+
+
 def cost_cells(conn, args: dict) -> str:
-    """看成本模型价表的加工费格子（有「维护价格」的人）。args：charge（哪一类，如 insulate / hole）、keyword、supplier。
-    2026-12-04：原片、胶片、间隔条、结构胶的价在流动价格表里（`brand_prices`），这里不列它们与退役的老格子。"""
+    """看成本模型价表的加工费格子（有「维护价格」的人）。args：charge（哪一类，名字或码，如 中空 / insulate）、keyword、supplier。
+    2026-12-04：原片、胶片、间隔条、结构胶的价在流动价格表里（`brand_prices`），这里不列它们与退役的老格子。
+    2026-12-06：`charge` 也认中文名；给了 `charge` 时每一格多「条件」（这一格各填了什么），另交「这一类可填的格」
+    （加一格 `cost_cell_add` 的格名照它写）。"""
     from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import cost_schema
     from bll.pricing import price_updates as pu
+    from bll.pricing.books import UNIT_ZH
     from bll.quote_core.prices import in_force
 
     held = role_deny("pricing.prices", "。")
@@ -1224,13 +1389,19 @@ def cost_cells(conn, args: dict) -> str:
     book = pu.cost_book_id(conn)
     if book is None:
         return pu.NO_BOOK
-    from bll.pricing.cost_schema import shown_in_fees
-
-    cells = [c for c in pu.book_cells(conn, book) if shown_in_fees(str(c.get("charge") or ""))]
+    charge = ""
+    if str(args.get("charge") or "").strip():
+        charge, why = _charge_code(args.get("charge"))
+        if why:
+            return why + "。"
+        if not cost_schema.shown_in_fees(charge):
+            return _dump({"格子": [], "共": 0,
+                          "不在这里": f"「{cost_schema.charge_zh(charge)}」的价在流动价格表里（brand_prices）"})
+    cells = [c for c in pu.book_cells(conn, book) if cost_schema.shown_in_fees(str(c.get("charge") or ""))]
     live = {c["rule_id"] for c in in_force(cells, _today()) or []}
-    charge = str(args.get("charge") or "").strip()
     keyword = str(args.get("keyword") or "").strip()
     supplier = str(args.get("supplier") or "").strip()
+    keys = cost_schema.keys_of(charge) if charge else ()
     rows = []
     for c in cells:
         if charge and c.get("charge") != charge:
@@ -1241,11 +1412,17 @@ def cost_cells(conn, args: dict) -> str:
         if supplier and str(c.get("supplier") or "") != supplier:
             continue
         hist = pu.history_lines(c)
-        rows.append({"rule_id": c["rule_id"], "哪一格": label, "类别": c.get("charge"), "金额": _n(c.get("amount")),
-                     "单位": _s(c.get("unit")), "厂家": c.get("supplier") or "不分厂家",
-                     "生效日期": pu.date_of(c) or "一直有效", "现在作数": "是" if c["rule_id"] in live else "否",
-                     "最近改动": hist[0] if hist else "没改过"})
-    out = {"格子": rows[:_MAX_ROWS], "共": len(rows)}
+        row = {"rule_id": c["rule_id"], "哪一格": label, "类别": cost_schema.charge_zh(str(c.get("charge") or "")),
+               "金额": _n(c.get("amount")), "单位": UNIT_ZH.get(str(c.get("unit") or ""), _s(c.get("unit"))),
+               "厂家": c.get("supplier") or "不分厂家",
+               "生效日期": pu.date_of(c) or "一直有效", "现在作数": "是" if c["rule_id"] in live else "否",
+               "最近改动": hist[0] if hist else "没改过"}
+        if charge:
+            row["条件"] = {cost_schema.KEY_ZH.get(k, k): c[k] for k in keys if c.get(k) not in (None, "")}
+        rows.append(row)
+    out: dict = {"格子": rows[:_MAX_ROWS], "共": len(rows)}
+    if charge:
+        out["这一类可填的格"] = [cost_schema.KEY_ZH.get(k, k) for k in keys] or "这一类不分档，没有可填的格"
     if len(rows) > _MAX_ROWS:
         out["没列出的"] = f"还有 {len(rows) - _MAX_ROWS} 格没列出来，换个 charge / keyword 再查"
     return _dump(out)
@@ -1253,9 +1430,11 @@ def cost_cells(conn, args: dict) -> str:
 
 def brand_prices(conn, args: dict) -> str:
     """看流动价格表（有「维护价格」的人，2026-12-04）：每一类（原片 / 胶片 / 间隔条 / 结构胶）有哪几家、各多少钱、
-    「其他」里包含哪些、缺省用哪家。args：keyword（按类别或品牌名筛，可空）。只读。"""
+    「其他」里包含哪些、缺省用哪家。args：keyword（按类别、种类、品牌名、「其他」的成员名筛，可空；判据同价目表那一页的
+    搜索 `bll/pricing/find.py`）。只读。"""
     from bll.ai.role_gate import deny as role_deny
     from bll.pricing import brand_table as bt
+    from bll.pricing import find
     from bll.pricing import price_updates as pu
 
     held = role_deny("pricing.prices", "。")
@@ -1264,11 +1443,13 @@ def brand_prices(conn, args: dict) -> str:
     if not _admin_ok():
         return pu.NOT_ADMIN
     keyword = str(args.get("keyword") or "").strip()
+    want = find.terms(keyword)
     out = []
     for blk in bt.table(conn, _today()):
         lines = []
         for b in blk.brands:
-            if keyword and keyword not in blk.name and keyword not in b.brand and not any(keyword in m for m in b.members):
+            if not (find.hit([blk.name, blk.kind_zh, b.brand], want)
+                    or any(find.hit([blk.name, blk.kind_zh, m], want) for m in b.members)):
                 continue
             row = {"rule_id": b.rule_id, "品牌": b.brand, "价": _n(b.amount) if b.amount is not None else "未提供",
                    "缺省": "是" if b.is_default else "否"}
@@ -1281,7 +1462,7 @@ def brand_prices(conn, args: dict) -> str:
             if b.history:
                 row["最近改动"] = b.history[0]
             lines.append(row)
-        if lines or (keyword and keyword in blk.name):
+        if lines or (want and find.hit([blk.name, blk.kind_zh], want)):
             out.append({"类别": blk.name, "种类": blk.kind_zh, "单位": blk.unit, "品牌": lines})
     if not out:
         return "流动价格表还没建。" if not keyword else f"流动价格表里没有含「{keyword}」的类别或品牌。"
@@ -1353,7 +1534,12 @@ def _cost_plan(conn, args: dict):
         book = pu.cost_book_id(conn)
         if book is None:
             return None, None, pu.NO_BOOK
-        fee_plan = pu.plan(pu.book_cells(conn, book), rest, today=_today())
+        from bll.pricing.cost_schema import shown_in_fees
+
+        # 只在加工费那几格里找（2026-12-06 堵洞）：行号指到流动价格表的类别行、留给还没升级的电脑的老格子时
+        # 照「没有编号 N 那一格」说，不经这里改（「成本模型系数」那一行没有 charge，`book_cells` 本来就不交）
+        cells = [c for c in pu.book_cells(conn, book) if shown_in_fees(str(c.get("charge") or ""))]
+        fee_plan = pu.plan(cells, rest, today=_today())
     return brand_plan, fee_plan, ""
 
 
@@ -1382,12 +1568,98 @@ def cost_price_update(conn, args: dict) -> str:
     return "\n".join((said or ["没有要改的。"]) + [p.line() for p in brand_plan + fee_plan])
 
 
-def preview_cost_price_update(conn, args: dict) -> list[str]:
-    try:
-        brand_plan, fee_plan, why = _cost_plan(conn, args)
-        if brand_plan is None:
-            return [why] if why else []
-        return ["动的是：" + p.line() for p in brand_plan + fee_plan]
-    except Exception as exc:  # noqa: BLE001 - 预览绝不抛
-        _log(f"改价预览失败：{exc!r}")
-        return []
+#: 改价那几格在句子里的叫法（`_changes` 认不出时那一句是给模型看的，带着参数名）
+_CHANGE_KEY_ZH = {"amount": "新价", "delta": "涨跌", "thickness_mm": "厚度"}
+
+
+def _plan_why_said(why: str) -> str:
+    """`_cost_plan` 认不出时那一句（给模型看的，带着参数名）→ 给人看的：第几处、哪一格。别的原因照原话。"""
+    why = str(why or "").strip().rstrip("。")
+    head = "changes 第 "
+    if why.startswith("参数缺失"):
+        return "没给要改哪几处"
+    if why.startswith(head):
+        nth, _sep, rest = why[len(head):].partition(" 条")
+        if rest == "不是一格":
+            return f"第 {nth} 处认不出是哪一格"
+        if rest.startswith("的 ") and rest.endswith(" 不是数"):
+            key = rest[2:-len(" 不是数")]
+            return f"第 {nth} 处的{_CHANGE_KEY_ZH.get(key, '行号')}不是数"
+    return why
+
+
+def _plan_where(p) -> str:
+    """改价计划里的一行在哪张表上：带 `cat` 的是流动价格表的行（`brand_table.NoticeLine`），别的是加工费那一格。"""
+    return "流动价格表" if hasattr(p, "cat") else "加工费"
+
+
+def _plan_units(conn, plans) -> dict:
+    """改价计划里每一行的单位（中文，按 `id(行)` 取）：流动价格表的行取它那一类的单位，加工费那一格取它自己的；
+    取不到就空着，不编。"""
+    from bll.pricing import books
+    from bll.pricing import brand_table as bt
+
+    by_cat: dict = {}
+    if any(hasattr(p, "cat") for p in plans):
+        for r in bt.B.categories(bt.rows(conn)):
+            by_cat[str(r.get("cat"))] = bt.B.KINDS.get(str(r.get("kind") or ""), ("", "", ""))[2]
+    return {id(p): (by_cat.get(str(p.cat), "") if hasattr(p, "cat")
+                    else books.UNIT_ZH.get(str(getattr(p, "unit", "") or ""), "")) for p in plans}
+
+
+def _plan_said(p, unit: str) -> str:
+    """改价计划里做得成的一行 → 那一句（不带句号）：「把流动价格表里「X」的价从 1700 改成 1760 元/吨，2026-12-20 起生效」。"""
+    where = _plan_where(p)
+    new = f"{_n(p.new)} {unit}".strip()
+    when = f"，{p.valid_from} 起生效" if p.valid_from else ""
+    if p.action == "new":
+        return f"在{where}里给「{p.label}」新加一个价 {new}{when}"
+    if p.action == "split":
+        return f"把{where}里的「{p.label}」从「其他」单列出来，价 {new}{when}"
+    if p.old is None:
+        return f"把{where}里「{p.label}」的价填成 {new}{when}"
+    return f"把{where}里「{p.label}」的价从 {_n(p.old)} 改成 {new}{when}"
+
+
+def brief_cost_price_update(conn, args: dict, ctx=None):
+    """「改价」那一句（`ToolSpec.brief`，2026-12-06）：照 handler 同一份计划（`_cost_plan`）说。
+
+    - 一处：把哪张表里哪一行的价从多少改成多少、哪天起生效，下面五行（哪一行 / 现在的价 / 改成 / 生效日期 / 备注）；
+    - 几处：按哪份通知改几处、各在哪张表上，逐处一行（`line()`，改不了的「X：原因」照摆）；
+    - 认不出：把原因说出来（不丢）。
+    价过 handler 开头那两道闸（岗位、维护价格），过不了只说改几处、一个数都不摆。单位取得到才带。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.ai.tool_brief import Brief, Row
+
+    raw = args.get("changes")
+    count = len(raw) if isinstance(raw, list) else 0
+    note = Row("备注", str(args.get("note") or "").strip() or "调价通知")
+    if role_deny("pricing.prices") or not _admin_ok():
+        return Brief(said=f"改 {count} 处价。" if count else "改价（没给要改哪几处）。", unit="处")
+    brand_plan, fee_plan, why = _cost_plan(conn, args)
+    if brand_plan is None:
+        return Brief(said=f"这一批改价认不出来：{_plan_why_said(why)}。", rows=(note,), unit="处")
+    plans = list(brand_plan) + list(fee_plan)
+    if not plans:
+        return Brief(said="这一批改价里没有要改的。", rows=(note,), unit="处")
+    doable = [p for p in plans if p.action]
+    units = _plan_units(conn, plans)
+    if len(plans) == 1 and doable:
+        p, unit = plans[0], units[id(plans[0])]
+        rows = (Row("哪一行", f"「{p.label}」（{_plan_where(p)}）"),
+                Row("现在的价", f"{_n(p.old)} {unit}".strip() if p.old is not None else "未提供"),
+                Row("改成", f"{_n(p.new)} {unit}".strip()),
+                Row("生效日期", p.valid_from or "当天"), note)
+        return Brief(said=_plan_said(p, unit) + "。", rows=rows, unit="处")
+    lines = tuple(p.line() for p in plans)
+    if not doable:
+        if len(plans) == 1:
+            return Brief(said=f"这一处价改不了：{lines[0].rstrip('。')}。", rows=(note,), unit="处")
+        return Brief(said=f"按「{note.value}」改价：{len(plans)} 处都改不了。", rows=(note,), lines=lines, unit="处")
+    n_brand = len([p for p in doable if hasattr(p, "cat")])
+    parts = [f"流动价格表 {n_brand} 行" if n_brand else "",
+             f"加工费 {len(doable) - n_brand} 格" if len(doable) > n_brand else ""]
+    undone = len(plans) - len(doable)
+    said = (f"按「{note.value}」改 {len(doable)} 处价：" + "、".join(x for x in parts if x)
+            + (f"；另有 {undone} 处改不了。" if undone else "。"))
+    return Brief(said=said, rows=(note,), lines=lines, unit="处")

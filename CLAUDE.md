@@ -15,6 +15,9 @@
    只新增一条、只产一份文件的写操作（记待办 / 记忆 / 沟通记录、新建订单与客户、提议规则与知识页、转格式、跑核对、导出、试转）
    不弹卡、直接执行，工具条照摆参数原值与结果；**改已有的、删除、让规则生效的照旧弹卡**，一次回答里的几项合成一张卡点一次。
    判据 `ToolSpec.asks`（`bll/ai/tools.asks_card`），见下面「对话里的放行少点按钮」那条。
+   **2026-12-06 起参数原值的回显换了样子**（用户：「每次都不用自然语言告诉用户执行的指令和代码是什么意思，这让用户有了使用门槛」，
+   拍板「程序写人话，原始参数收进展开」）：卡片与工具条第一行是程序拼的一句「要做的事」（`ToolSpec.brief`），下面逐项「中文名：值」，
+   原始 JSON 收在「展开原始参数」里一字不差；**价目表的写（含新增）恒弹卡**，是「只新增的直接做」的例外。见「价目表三件」那条。
 3. **缺值如实说**：显示「未提供」，绝不编数、绝不用占位数字放行。
 4. **限值/词表/规则参数禁硬编码**：全放 `config/*.yaml`，每次使用现读，改完即生效。
    `*.example.yaml` 进 git，真配置 gitignore，占位写 `TODO(plant)`。
@@ -112,6 +115,11 @@
     - **代码闸门一道没松**：`needs_review`、扫描件识别行默认不勾、`can_auto_parse`、落地前核对清格子、复查改法的 `accept_change`、
       数字回查、确认卡片照旧，只是不说。护栏：`tests/test_no_hints_ui.py` 的 `reminder` 一条（`_REMINDER_MARKERS`），
       只给模型看的提示词里带这些字样的在 `tests/hint_allowlist.py` 登 `rule="reminder"`。
+    **2026-12-06 用户点名要回来的：确认卡与工具条上的自然语言说明**（原话：「现在的ai助手会问用户是否执行某个指令，这没问题，
+    问题在于每次都不用自然语言告诉用户执行的指令和代码是什么意思，这让用户有了使用门槛」）。那一句由**程序**拼（`ToolSpec.brief`，
+    不由模型写），只说事实——做什么、动的是谁、从什么改成什么；不带「请确认」「点确认后…」「删了找不回来」这类下一步与后果，不提 AI。
+    逐项行的名字是名字、值是数据；被拦与没做成时上屏的只有中文原因（英文工具名与指路只回给模型）。登记在 `tests/hint_allowlist.DATA_LABELS`
+    （`confirmSaid toolSaid briefRowValue briefLines`）；`tests/test_tool_brief.py` 盯着每个写工具都有这一句、每个参数都有中文名。
 13. **显示栏位与文本框起码看得见三行（2026-12-04 立）**。用户原话：「录进erp界面的明细和工序两栏实在太窄，连一行都没有完整显示，
     你需要写进配置文件，每次做这种显示栏位或者文本框必须有一个大小下限，起码需要能显示三行。」
     - **表格、列表、树一律交给 `ui/widgets/min_rows.keep_rows(view)`，多行文本框一律 `keep_lines(edit)`**（要更多行就传行数，少于三按三）。
@@ -5646,6 +5654,44 @@
   一次性脚本在 `build/quote_deck/fill_brand_table.py` / `copy_cost_book_to_mzy.py`（不进 git）；`tools/seed_brand_table.py` 这两家不用再跑。
   **两家价表里都还没有「胶片拼接」那一类的格子**（加工费里「加一格…」加）：加上之前超过 2400 的夹胶不收拼接费、报价说一句没算。
   手机那一半由销售仓会话发（服务端 0.34.0 两台 + App 1.34.0+54，销售仓 `0b7e96c`）；手机 → 桥 → 算价整条没拿真令牌对过。
+- **价目表三件：搜索 + AI 维护助手、「约定价」页重做、确认卡说人话（2026-12-06 用户：「1. 现在条目太多，需要有搜索条目的功能，更好的是配ai助手专门帮忙维护。
+  2. 基价与加价规则的界面太过于抽象，人类无法理解使用逻辑。3. 现在的ai助手会问用户是否执行某个指令，这没问题，问题在于每次都不用自然语言告诉用户执行的
+  指令和代码是什么意思，这让用户有了使用门槛」）**。问过两轮拍的板（别再问）：基价页**整页重排、改叫「约定价」**（页签 key 仍是 `books`，两张表叫「单价」「另加的费用」，带试算）；
+  确认卡**程序写人话、原始参数收进「展开原始参数」**（不让模型自己写解释）；AI 助手**全部维护动作都能做、凡是写价目表的（含新增）恒弹确认卡**；约定价**新增照旧
+  （能看价的都能加、能建表），修改 / 改价目表本身 / 删除要「维护价格」**，AI 维护模式只给有「维护价格」的人；通用表「给谁用」写**「其余客户」**；电脑版 + 网页版一起做。
+  代码地图 `docs/claude/阶段/04-报价.md`「约定价页、三处搜索、价目表维护 AI」、`docs/claude/平台/10-AI对话与工具.md`「确认卡片」与八之九、`29-网页版.md` 五之二十四；
+  设计稿与拍板留在 `build/plan_1290/`（不进 git）。**别退回去的**：
+  ① **「哪一本价目表在用」只有一份判据**：`engine._unpickable` 给 `pick_price_book` 与 `engine.book_standings`（在用 / 被顶掉 / 不在有效期 / 空的 / 停用 / 客户档案里没有了）共用；
+  约定价每条「读成一句话」、小窗的格子、存的校验只在 `bll/pricing/agreed.py`（电脑版 `activity/agreed_prices_panel.py`、网页版 `AgreedPricesSection.vue`、明言AI 的 `price_books` / `price_search` 同一份）；
+  句子照引擎的实际行为写（不带条件的一口价 = 整单只收一次、读不懂的正则对不上任何玻璃、停用的写「停用：」），空 = 不限就不写、金额带单位。
+  ② **搜索判据只在 `bll/pricing/find.py`**（NFKC + casefold + 去空白，空格隔开的词都要有）：流动价格搜类别 / 种类 / 品牌 /「其他」的成员（`brand_table.flat_rows(query=)`，类别名落在摆出来的第一行、
+  序号照原表、不搜价；明言AI 的老工具 `brand_prices` 同一份），加工费搜「哪一格」「厂家」（`books.COST_FIND_COLS`），约定价搜价目表与整句（`agreed.hit_row`：一条可以连着它所在价目表的名字一起对，
+  但至少一个词要落在这一条自己身上）；网页版走服务端 `q`、不在前端抄第二份；筛着时双击改价按行缓存取编号。
+  ③ **试算不漏成本层**（`bll/quote/trial.book_trial`）：每个节点过 `quote_core.views.visible(node, "sales")`，对谁都不印元/吨、利润系数、取材率；`bll/quote_core` 这一轮没动，
+  计算明细里仍叫「基价」「附加费」「加价规则「X」」——与约定价页的叫法不一致是已知的，改它要动 `quote_core`、另起一笔。
+  ④ **`engine.delete_price_rows` 在 bll 一处拒三种行**（流动价格表的行、「成本模型系数」那一行、留给老电脑的退役格），界面、网页、AI 一起管住；`price_books` 不再把成本模型那本的内部编号列出来；
+  网页 `prices.py` 的写接口都挂 `WRITABLE`（原先大半没挂）；`books.cost_suppliers(conn)` 去掉了 `book_id`（调价单窗厂家下拉原先恒空）。
+  ⑤ **确认卡的那一句只由 `ToolSpec.brief(conn, args, ctx) -> Brief` 出**（`bll/ai/tool_brief.py`：`said` + `rows` + `lines` + `title`；`payload()` 是唯一出口，没有 / 抛了 / 句子空就退成
+  `bll/ai/arg_labels.py` 的通用渲染，绝不拦弹卡与执行）；句子与 handler 共用同一个计划函数、看得见才点名、金额过 handler 同一道闸（过不了只说「改 N 处价」）；
+  **新加一个写工具要做三件事：`tool_names` 起中文名、`arg_labels` 给每个参数（含嵌套）起名、写 brief**（`tests/test_tool_brief.py` / `test_tool_brief_biz.py` 盯着）；
+  handler 在 `tools.py` 里的那几个，brief 放 `bll/ai/core_briefs.py`（`tools.py` 里全是写给模型的描述，不进铁律 12 的扫描名单）。动作随参数变的交 `title`
+  （带 `rule_id` 的 `skill_propose` 标「给规矩交改法」、`update_customer_info` 新建标「新建客户资料」）。
+  ⑥ **事件与存档**：`confirm_required` 每项与写操作的 `tool_call`（执行**前**算好）带 `title` / `brief`，`tool_calls_json` 每项多 `brief`（`lines` 只存前 8 条 + `more`；老记录没有就只摆名字与通用渲染、**不重算**）；
+  payload 不再带写给模型的 `description`；被拦与没做成拆两段——`chat_service._denial(spec, state) -> (给人看的, 只给模型的)`，上屏与存档只用前一半（中文名 + 原因）；
+  顺手修了「一轮里一项被拦，别的工具记录存丢」（`_archive_trace` 恒从消息重建）与两处工具条停在「进行中」。
+  ⑦ **界面**：两端各一个 `BriefBlock`（`ui/widgets/chat_bubbles.py`、`web/client/src/chat/BriefBlock.vue`）；`ConfirmCard` 不带 brief 时走老摆法（`activity/form_flow.py` 的表单确认还在用）；
+  工具条的展开内容第一次点开才建（长对话重开要建几百条）；`QCheckBox` 不折行，多项卡那一句放旁边的 `FlowLabel`。
+  ⑧ **`normalize_add` 是唯一还走 `ToolSpec.preview` 适配的**（它的登记行与预览夹着术语库那批没提交的改动）：`test_tool_brief.WAITING_PREVIEW` 只许变短，那批落库后迁成 brief、删掉 `preview` 这一格与 `from_card_lines`。
+  `rule_sample_add` 照旧弹卡（2026-11-01 拍板），只是把写错的工具描述改对了。
+  ⑨ **价目表维护模式** `work_modes.PRICE_MAINTAIN`（开 `pricing` 组、强模型、不替人发话，判据 `features.allowed("pricing.prices") and books.can_edit_prices()`、判不出按没有）；
+  入口是报价页「价目表」那一段页头的「AI 维护」（属性叫 `price_maintain_starter`——**不能叫 `maintain_starter`**，壳层按那个名字接知识库维护）与常用工具栏；
+  环境快照多 `pricing_tab` / `pricing_item`（只给名字与编号、不给价；网页版照旧不交快照）；AI 写完价发 `prices_changed`，左边那张表重读。
+  六个新工具在 `bll/ai/price_tools.py`（`price_search` / `brand_table_edit` / `cost_cell_add` / `agreed_price_save` / `cost_params` / `cost_params_update`），流动价格表按「类别名 + 品牌名」对行在
+  `bll/pricing/brand_ops.py`（对不上或重名不猜；一批里各步各自提交、各报各的）；`cost_params_update` 不带 `profit` 老表；改价仍走 `cost_price_update`。
+  **数只照用户说的或通知上写的填**，提示词「## 工作模式：price_maintain」与「## 工具组：pricing」写着；图片形式的调价通知要先转成文字（多绕一轮）。
+  做法：三路调研、三路设计、九个 fork 按文件划界在主树上并行做（共享的 `tools.py` / `biz_tools.py` 各改各的行），主会话按 hunk 让开术语库那批没提交的改动。
+  **真模型试跑过**（沙箱 + 测试 key、qwen4-max，九个场景各两遍，代码地图 04 号这一节末尾）：18 遍都照拍板做了；照出调价通知单列「其他」里的一家时丢了生效日期
+  （1.28.0 的老毛病，`brand_table.apply_notice`：以后才生效的先照「其他」现在的价单列、再记那一天起的新价）与两处搜不到（种类、价目表名连着条目），当场改了，提示词没改。
 
 - **明之言测试版 = 名册里第二家公司 `mzy`，独立 RDS 与 OSS，同一份安装包、同一套账号服务、同一把模型 key
   （2026-10-10 用户：「现在的应用要给明之言的用户开一个测试版，也就是说明之言要用独立的 RDS 和 OSS」）**。

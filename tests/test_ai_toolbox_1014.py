@@ -7,13 +7,13 @@
 
 锁：
 - 全库找文件（search_files）按文件名 / 客户 / 单据类型 / 日期筛、能翻页、不交本机路径；
-- 填改订单号（2026-10-23 起原先的「换合同号」）、改单据类型、删对话（不删眼前这个）走与界面同一个函数；确认卡预览说清动的是什么；
+- 填改订单号（2026-10-23 起原先的「换合同号」）、改单据类型、删对话（不删眼前这个）走与界面同一个函数；确认卡上那一句（`ToolSpec.brief`）说清动的是什么；
 - 规则：普通对话里看得见确认 / 驳回 / 关掉 / 重新打开 / 改 / 删（按权限），「我自己」的规则交了就生效，
   有审核权限的人带 confirm_now 一张卡交完就生效、没有的照旧待确认；
 - 公司知识：kb_page_search 连知识文件里的页一起找、能翻页，kb_page_get 读全文（长的分段），kb_page_delete 删库里的页；
 - read_file / excel_read 读不完能接着读；excel_set_cells 一次几千格、确认卡逐格摆原值与新值；
 - 一句话里最多调几次模型由 ai_routing.yaml 的 max_tool_rounds 定（缺省 20）；
-- chat_service 弹卡前调 `ToolSpec.preview`，那几行进卡片描述；预览出错不拦卡；
+- chat_service 弹卡前调 `ToolSpec.brief`（2026-12-06 起，原先是 `preview`），那一句进卡片；它出错不拦卡；
 - 若依的三个工具不在了。
 身份钉在 `bll.auth.caps._identity`，库是临时 SQLite。
 """
@@ -130,11 +130,14 @@ def test_order_rename_fills_changes_and_clears_the_order_number(conn):
     """填改订单号（2026-10-23 只用订单号）：走资源页同一个函数 `order_ops.set_order_no`；没号的单按 order_id 指；
     号的形态与一号一单由它判，原因原样交回；new_no 空串 = 清掉。"""
     oid = _order(conn, "")
-    preview = tools.TOOLS["order_rename"].preview(conn, {"order_id": oid, "new_no": "jx261014001"})
-    assert preview == ["动的是：「冠鲁」这一单（订单号未提供）的订单号填成「JX261014001」"], preview
+    brief = tools.TOOLS["order_rename"].brief(conn, {"order_id": oid, "new_no": "jx261014001"}, None)
+    assert (brief.title, brief.said) == ("填订单号", "把「冠鲁」这一单的订单号填成「JX261014001」。"), brief
     said = library_tools.order_rename(conn, {"order_id": oid, "new_no": "JX261014001"})
     assert "已填上「JX261014001」" in said, said
     assert conn.execute("SELECT order_no FROM orders").fetchone()[0] == "JX261014001"
+    changing = tools.TOOLS["order_rename"].brief(conn, {"order_no": "JX261014001", "new_no": "JX261014009.1"}, None)
+    assert (changing.title, changing.said) == (
+        "改订单号", "把订单号「JX261014001」（客户 冠鲁，项目 未提供）的订单号改成「JX261014009」。"), changing
     said = library_tools.order_rename(conn, {"order_no": "JX261014001", "new_no": "JX261014009.1"})
     assert "改成「JX261014009」" in said, said
     _order(conn, "JX261014002", "米兰")
@@ -142,8 +145,9 @@ def test_order_rename_fills_changes_and_clears_the_order_number(conn):
     assert said.startswith("订单号没有改：") and "另一单" in said, said
     said = library_tools.order_rename(conn, {"order_no": "JX261014009", "new_no": "LS261014001"})
     assert said.startswith("订单号没有改：") and "形态" in said, said
-    assert tools.TOOLS["order_rename"].preview(conn, {"order_no": "JX261014009", "new_no": ""}) == [
-        "动的是：订单号「JX261014009」（客户 冠鲁，项目 未提供）的订单号清掉"]
+    cleared = tools.TOOLS["order_rename"].brief(conn, {"order_no": "JX261014009", "new_no": ""}, None)
+    assert (cleared.title, cleared.said) == (
+        "清掉订单号", "清掉订单号「JX261014009」（客户 冠鲁，项目 未提供）的订单号。"), cleared
     assert "已清掉" in library_tools.order_rename(conn, {"order_no": "JX261014009", "new_no": ""})
     assert "没有找到" in library_tools.order_rename(conn, {"order_no": "JX999999999", "new_no": "JX261014003"})
     assert "参数缺失：new_no" in library_tools.order_rename(conn, {"order_id": oid})
@@ -158,8 +162,9 @@ def test_chat_session_delete_never_deletes_the_current_one(conn):
     b = int(conn.execute("INSERT INTO chat_sessions(title) VALUES('眼前这个')").lastrowid)
     conn.execute("INSERT INTO chat_turns(session_id, role, content) VALUES(?, 'user', 'x')", (a,))
     conn.commit()
-    preview = library_tools.preview_chat_session_delete(conn, {"session_ids": [a]})
-    assert "旧的" in preview[0] and "1 条记录" in preview[0]
+    brief = library_tools.brief_chat_session_delete(conn, {"session_ids": [a, b]}, SimpleNamespace(session_id=b))
+    assert brief.said == f"删除 1 个对话：「旧的」（编号 {a}，1 条记录）。", brief
+    assert brief.lines == ("眼前这个对话不会删",)
     said = library_tools.chat_session_delete(conn, {"session_ids": [a, b]}, SimpleNamespace(session_id=b))
     assert "已删除对话「旧的」" in said and "眼前这个对话没有删" in said
     left = [r[0] for r in conn.execute("SELECT id FROM chat_sessions")]
@@ -242,8 +247,8 @@ def test_reject_close_reopen_and_get_in_normal_chat(conn, as_user):
     ver = f"ver:{rule.pending_version_id}"
     full = json.loads(kb_tools.skill_get(conn, {"id": ver}))
     assert full["body"] == "磨边一律写精磨四边"
-    preview = tools.TOOLS["skill_confirm"].preview(conn, {"ids": [ver]})
-    assert preview and "磨边写法" in preview[0]
+    brief = tools.TOOLS["skill_confirm"].brief(conn, {"ids": [ver]}, None)
+    assert brief.said == f"确认 1 条规矩：「磨边写法」（等审的改法，编号 {rule.pending_version_id}）。", brief
     assert "已确认 1 条" in kb_tools.skill_confirm(conn, {"ids": [ver]})
     ref = f"rule:{rule.id}"
     assert "已关掉 1 条" in kb_tools.skill_close(conn, {"ids": [ref]})
@@ -282,8 +287,9 @@ def test_kb_page_get_reads_the_whole_page_in_parts(conn, as_user):
     assert first["正文"] + rest["正文"] == body and "后面还有" not in rest
     listed = json.loads(kb_tools.kb_page_search(conn, {"keyword": "长页"}))
     assert listed["pages"][0]["字数"] == 9000
-    preview = tools.TOOLS["kb_page_delete"].preview(conn, {"ids": [pid]})
-    assert preview == [preview[0]] and "长页" in preview[0]   # 「删掉之后：…」2026-10-15 删了
+    brief = tools.TOOLS["kb_page_delete"].brief(conn, {"ids": [pid]}, None)
+    # 只说动的是哪一页：「删掉之后：…」2026-10-15 删了
+    assert brief.said == f"删除公司知识 1 页：「长页」（编号 {pid}，公司共享）。" and not brief.lines, brief
     assert "已删除 1 页" in kb_tools.kb_page_delete(conn, {"ids": [pid]})
 
 
@@ -329,9 +335,11 @@ def test_excel_read_pages_and_set_cells_takes_a_big_batch(conn, tmp_path, monkey
     assert got["rows"][0][0] == "BL-50" and len(got["rows"]) == 31
 
     cells = [{"cell": f"B{r}", "value": 9000 + r} for r in range(2, 82)]          # 80 格，原先上限 20
-    preview = tools.TOOLS["excel_set_cells"].preview(conn, {"file_id": fid, "cells": cells})
-    assert "一共 80 格" in preview[0] and "料单" in preview[0]
-    assert "改的是：B2「1001」改成「9002」" in preview
+    brief = tools.TOOLS["excel_set_cells"].brief(conn, {"file_id": fid, "cells": cells}, None)
+    assert brief.said == f"改《料单.xlsx》（料单，编号 {fid}）工作表「料单」的 80 格。", brief
+    # 逐格全量摆出来（界面分页摆），不再把人指到参数原值里去找
+    assert len(brief.lines) == 80 and brief.unit == "格"
+    assert brief.lines[0] == "B2：「1001」改成「9002」" and brief.lines[-1] == "B81：「1080」改成「9081」"
     said = tools.TOOLS["excel_set_cells"].handler(conn, {"file_id": fid, "cells": cells})
     assert "已改 80 格" in said, said
     from openpyxl import load_workbook
@@ -389,8 +397,7 @@ def test_the_preview_lines_go_onto_the_confirm_card(conn, tmp_path, monkeypatch)
     from bll.ai.llm_client import ToolCall
 
     fid = _file(conn, "要删的料单.xls")
-    svc = cs.ChatService.__new__(cs.ChatService)
-    svc._db_path = str(tmp_path / "toolbox.db")                             # noqa: SLF001
+    svc = cs.ChatService(db_path=str(tmp_path / "toolbox.db"))
     events: list = []
     state = cs.TurnState(session_id=1, messages=[], db_path=svc._db_path, mode="normal",   # noqa: SLF001
                          user_turn_id=1, user_text="删掉它")
@@ -398,31 +405,26 @@ def test_the_preview_lines_go_onto_the_confirm_card(conn, tmp_path, monkeypatch)
     assert svc._process_queue(state, lambda k, p: events.append((k, p))) is False   # noqa: SLF001
     kind, payload = events[-1]
     assert kind == "confirm_required"
-    assert f"#{fid}《要删的料单.xls》" in payload["description"]
-    assert "删掉之后：" not in payload["description"]   # 确认卡只留问题 + 对象（2026-10-15）
+    said = f"删除 1 份文件，连同由它们解析出的任务单、料单、合同：《要删的料单.xls》（料单，编号 {fid}，还没挂单）。"
+    assert payload["brief"]["said"] == said and payload["title"] == "删除文件"
+    assert "找不回来" not in said   # 确认卡只留问题 + 对象（2026-10-15）
 
-    # 预览抛了也照常弹卡
-    def boom(conn, args):
+    # 那一句抛了也照常弹卡（退到照参数逐项摆：文件照样点名）
+    def boom(conn, args, ctx):
         raise RuntimeError("坏了")
 
     spec = tools.TOOLS["file_delete"]
     monkeypatch.setitem(tools.TOOLS, "file_delete",
                         tools.ToolSpec(spec.name, spec.description, spec.parameters, spec.handler, False,
-                                       preview=boom))
+                                       brief=boom))
     monkeypatch.setattr(cs, "TOOLS", tools.TOOLS)
     events.clear()
     state.queue[:] = [ToolCall("c2", "file_delete", json.dumps({"file_ids": [fid]}))]
     state.awaiting = False
     assert svc._process_queue(state, lambda k, p: events.append((k, p))) is False   # noqa: SLF001
     assert events[-1][0] == "confirm_required"
-
-
-def test_the_card_shows_the_new_fact_lines():
-    from activity.chat_activity import _card_facts
-
-    # 「删掉之后：」2026-10-15 起不再是卡上的数据行（各 preview 不交了，开头也从名单上拿掉）
-    text = "写给模型的说明\n动的是：删除 1 份文件\n删掉之后：找不回来\n改的是：B2「1」改成「2」"
-    assert _card_facts(text).splitlines() == ["动的是：删除 1 份文件", "改的是：B2「1」改成「2」"]
+    fallback = events[-1][1]["brief"]
+    assert fallback["said"] == "" and "《要删的料单.xls》" in fallback["rows"][0]["value"], fallback
 
 
 # ---------------------------------------------------------------- 对话文件名单落盘
@@ -470,15 +472,16 @@ def test_only_a_price_editor_deletes_price_rows_and_each_one_is_logged(conn, mon
 
 
 def test_the_price_delete_tool_is_hidden_and_refused_for_non_admins(monkeypatch):
-    from bll.ai.chat_service import TurnState, _deny_reason
+    from bll.ai.chat_service import TurnState, _denial
 
     _admin(monkeypatch, False)
     names = {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert "price_rows_delete" not in names
-    assert "维护价格" in _deny_reason(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[]))
+    said, advice = _denial(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[]))
+    assert "维护价格" in said and "price_rows_delete" not in said and "price_rows_delete" in advice
     _admin(monkeypatch, True)
     assert "price_rows_delete" in {s["function"]["name"] for s in tools.tool_schemas("normal")}
-    assert _deny_reason(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[])) == ""
+    assert _denial(tools.TOOLS["price_rows_delete"], TurnState(session_id=1, messages=[])) == ("", "")
 
 
 def test_can_admin_lets_standalone_through(monkeypatch):
@@ -571,9 +574,10 @@ def test_file_parse_parses_a_library_file_in_place_into_the_named_order(conn, tm
     fid = _file(conn, "料单.xlsx", kind="unknown")
     oid = _order(conn, "JX261014005")
     monkeypatch.setattr(blobs, "materialize", lambda c, row, **kw: (str(p), ""))
-    preview = tools.TOOLS["file_parse"].preview(conn, {"file_id": fid, "order_no": "JX261014005"})
-    assert "解析入库" in preview[0] and "JX261014005" in preview[0]
-    assert "合同号" not in preview[0], "合同上的合同号 2026-10-23 起不读，合同也挂到指定的那一单"
+    brief = tools.TOOLS["file_parse"].brief(conn, {"file_id": fid, "order_no": "JX261014005"}, None)
+    assert brief.said == (f"把《料单.xlsx》（未分类，编号 {fid}）解析入库，读成明细写进业务库，"
+                          "挂到订单号「JX261014005」。"), brief
+    assert "合同号" not in brief.said, "合同上的合同号 2026-10-23 起不读，合同也挂到指定的那一单"
     for _ in range(2):
         said = library_tools.file_parse(conn, {"file_id": fid, "order_no": "JX261014005"})
         assert "已解析入库：料单" in said and "共 2 行" in said and "JX261014005" in said, said
@@ -602,24 +606,30 @@ def test_file_parse_leaves_scans_and_images_alone(conn, tmp_path, monkeypatch):
 
 
 def test_the_pricing_page_greys_its_delete_buttons_for_non_admins(monkeypatch):
-    """价目表那两颗「删除选中」只给管理员（灰着不说为什么，铁律 12）。2026-10-22 起在设置页「价目表」那一组。"""
+    """价目表的删除只给有「维护价格」的人（灰着不说为什么，铁律 12）。2026-12-06 起是两个面板：
+    「约定价」（`activity/agreed_prices_panel.py`）的 修改… / 删除 / 改这一本…，「加工费」（`price_books_panel.py`）的「删除选中」。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
-    import activity.price_books_panel as panel_mod
+    from activity.agreed_prices_panel import AgreedPricesPanel
     from activity.price_books_panel import PriceBooksPanel
 
-    panel = PriceBooksPanel(None)
+    monkeypatch.setattr("bll.auth.service.can_see_price", lambda *a, **k: False)   # 不连库：只看那几颗键
+    agreed_panel, fees = AgreedPricesPanel(None), PriceBooksPanel(None)
+    keys = (agreed_panel._item_edit_btn, agreed_panel._item_del_btn, agreed_panel._rule_edit_btn,   # noqa: SLF001
+            agreed_panel._rule_del_btn, agreed_panel._edit_book_btn, fees._remove_btn)             # noqa: SLF001
     try:
-        monkeypatch.setattr(panel_mod, "can_see_price", lambda: False)
         _admin(monkeypatch, False)
-        panel.refresh()
-        assert not panel._remove_item_btn.isEnabled() and not panel._remove_rule_btn.isEnabled()  # noqa: SLF001
+        agreed_panel.refresh()
+        fees.refresh()
+        assert not any(b.isEnabled() for b in keys) and not any(b.toolTip() for b in keys)
         _admin(monkeypatch, True)
-        panel.refresh()
-        assert panel._remove_item_btn.isEnabled() and panel._remove_rule_btn.isEnabled()          # noqa: SLF001
+        agreed_panel.refresh()
+        fees.refresh()
+        assert all(b.isEnabled() for b in keys)
     finally:
-        panel.deleteLater()
+        agreed_panel.deleteLater()
+        fees.deleteLater()
 
 
 def _dxf(path, label):

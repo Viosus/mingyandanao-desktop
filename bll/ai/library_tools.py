@@ -13,9 +13,9 @@
    原先的「换合同号」`rename_order_no` 换成它）、改单据类型走
    `stores.set_doc_kind`——与资源页、对话页按钮走的是同一个函数，口径一个字不差（删文件只删档案与解析内容、
    原件与云端对象不动；删订单只删这一行、名下的东西解绑）。
-2. **写操作一律 readonly=False，过确认卡片**；每个写函数配一个 `preview_*`，返回摆在确认卡上的几行
-   （「动的是：…」，开头在 `activity/chat_activity._CARD_FACT_PREFIXES` 里），人看得懂自己在确认什么
-   （铁律 2 的「参数原值回显」）。预览查不到就返回空列表，绝不抛、不拦确认。
+2. **写操作一律 readonly=False，过确认卡片**；每个写函数配一个 `brief_*`（`ToolSpec.brief`，2026-12-06 起，
+   原先叫 `preview_*`、交「动的是：…」几行）：交一句人话说清动的是谁（编号换成名字），人看得懂自己在确认什么
+   （铁律 2 的「参数原值回显」）。契约在 `bll/ai/tool_brief.py` 文件头；它抛了由调用方兜住，不拦确认。
    2026-10-15 用户「检查所有页面上的提醒文字，全删」：原先还有一行「删掉之后：…找不回来」，删了，
    确认卡只留问题 + 对象（连带删掉的东西算对象，并进「动的是」）。
 3. **删对话不许删眼前这一个**（handler 拿得到 ctx.session_id）：删掉正在说话的这个对话，这一轮的回答就没处存了。
@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+
+from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, as_list, file_said, int_list, listed, order_arg
 
 #: search_files 一次最多列几份
 _SEARCH_CAP = 100
@@ -262,36 +264,32 @@ def file_delete(conn: sqlite3.Connection, args: dict) -> str:
     return said + hidden_refusal(conn, hidden, "没有删")
 
 
-def preview_file_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
+def brief_file_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句：删的是哪几份（连同由它们解析出的任务单、料单、合同）。知识库原件 `delete_files` 不删、
+    看不见的与没查到的也不动，各列一行「不会动」——看不见的不摆名字，也不说成没有（看不见不等于没有，2026-10-20）。
+    2026-10-15：确认卡只留问题 + 对象，「找不回来」那一类后果不说。"""
     from bll.ai.tools import name_of
     from bll.store.customer_overview import doc_kind_zh, is_kb_original
 
-    ids = _ints(args.get("file_ids") if args.get("file_ids") is not None else args.get("file_id"))
-    try:
-        rows, hidden = _file_rows(conn, ids)
-    except Exception:  # noqa: BLE001 - 只是补几行说明，不拦确认
-        return []
-    if not rows and not hidden:
-        return []
-    # 知识库原件 `delete_files` 不删（2026-11-08）：卡上单列一行「不会动」，不算进要删的那几份
+    ids = int_list(args.get("file_ids") if args.get("file_ids") is not None else args.get("file_id"))
+    if not ids:
+        return Brief("删除文件（没给是哪几份）。", unit="份")
+    rows, hidden = _file_rows(conn, ids)
     kept = [i for i in ids if i in rows and is_kb_original(rows[i])]
-    gone = {i: r for i, r in rows.items() if i not in kept}
-    names = "；".join(
-        f"#{i}《{name_of(gone[i]) or '无文件名'}》（{doc_kind_zh(gone[i].get('doc_kind'))}，"
-        f"{_card_where_of(gone[i])}）"
-        for i in ids if i in gone)
-    # 2026-10-15：确认卡只留问题 + 对象（铁律 12 延伸）——连带删掉的解析内容并进「动的是」，「找不回来」删了
-    lines = [f"动的是：删除 {len(gone)} 份文件（连同由它解析出的任务单、料单、合同）：{names}"] if gone else []
-    if kept:
-        lines.append("动的是：知识库里的原件（不会动）：" + "、".join(f"#{i}" for i in kept))
-    # 看不见的那几份（2026-11-08 复核）：不摆名字，也不说成「库里已经没有」——看不见不等于没有（2026-10-20 那条口径）
-    unseen = [i for i in ids if i in hidden]
-    if unseen:
-        lines.append("动的是：不在你能看的范围里的编号（不会动）：" + "、".join(f"#{i}" for i in unseen))
-    missing = [i for i in ids if i not in rows and i not in hidden]
-    if missing:
-        lines.append("动的是：库里已经没有的编号（不会动）：" + "、".join(f"#{i}" for i in missing))
-    return lines
+    gone = [i for i in ids if i in rows and i not in kept]
+    names = [f"《{name_of(rows[i]) or '无文件名'}》（{doc_kind_zh(rows[i].get('doc_kind'))}，编号 {i}，"
+             f"{_card_where_of(rows[i])}）" for i in gone]
+    lines = list(names) if len(names) > SHOWN_IN_SAID else []
+    for head, nums in (("知识库里的原件，不会动", kept),
+                       ("不在你能看的范围里，不会动", [i for i in ids if i in hidden]),
+                       ("没查到，不会动", [i for i in ids if i not in rows and i not in hidden])):
+        if nums:
+            lines.append(f"{head}：" + "、".join(f"编号 {i}" for i in nums))
+    if gone:
+        said = f"删除 {len(gone)} 份文件，连同由它们解析出的任务单、料单、合同：{listed(names, '份')}。"
+    else:
+        said = f"删除文件：给的 {len(ids)} 个编号里没有会删掉的。"
+    return Brief(said, lines=tuple(lines), unit="份")
 
 
 # ---------------------------------------------------------------- 删订单 / 填改订单号
@@ -323,18 +321,22 @@ def _card_order(order: dict) -> str:
     return f"{said}（客户 {order.get('customer') or '未提供'}，项目 {order.get('project_name') or '未提供'}）"
 
 
+def _order_asks(args: dict) -> list[dict]:
+    """order_nos / order_ids 点的那几单，一单一份参数（`find_order_arg` 认的样子），照给的先后。"""
+    nos = _strs(as_list(args.get("order_nos") if args.get("order_nos") is not None else args.get("order_no")))
+    ids = int_list(args.get("order_ids") if args.get("order_ids") is not None else args.get("order_id"))
+    return [{"order_no": n} for n in nos] + [{"order_id": i} for i in ids]
+
+
 def _orders_of(conn, args: dict) -> tuple[list[dict], list[str]]:
     """order_nos（订单号）与 order_ids（还没有订单号的单）指的那几单：(找到的, 找不到的那几句)。
     这个账号看不见的那一单当找不到（`tools.find_order_arg`）。"""
     from bll.ai.tools import find_order_arg
 
-    nos = _strs(args.get("order_nos") if args.get("order_nos") is not None else args.get("order_no"))
-    ids = _ints(args.get("order_ids") if args.get("order_ids") is not None else args.get("order_id"))
     found: list[dict] = []
     missing: list[str] = []
     seen: set[int] = set()
-    asks = [{"order_no": n} for n in nos] + [{"order_id": i} for i in ids]
-    for ask in asks:
+    for ask in _order_asks(args):
         row, why = find_order_arg(conn, ask)
         if row is None:
             missing.append(why)
@@ -362,19 +364,31 @@ def order_delete(conn: sqlite3.Connection, args: dict) -> str:
     return " ".join(said)
 
 
-def preview_order_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
-    try:
-        found, missing = _orders_of(conn, args)
-    except Exception:  # noqa: BLE001
-        return []
-    if not found:
-        return []
-    names = "；".join(_card_order(o) for o in found)
-    # 2026-10-15：「删掉之后：这一行找不回来；名下的…只是解绑」那一行后果说明删了（确认卡只留问题 + 对象）
-    lines = [f"动的是：删除 {len(found)} 单：{names}"]
+def brief_order_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句：删的是哪几单（客户与项目一起摆）。没查到、这个账号看不见的那几单只写给的号、列一行「不会动」。
+    2026-10-15：「删掉之后：这一行找不回来；名下的…只是解绑」那一行后果说明不说。"""
+    asks = _order_asks(args)
+    if not asks:
+        return Brief("删除订单（没给是哪几单）。", unit="单")
+    found: list[dict] = []
+    missing: list[str] = []
+    seen: set[int] = set()
+    for ask in asks:
+        order, _said = order_arg(conn, ask)
+        if order is None:
+            missing.append(f"订单号「{ask['order_no']}」" if "order_no" in ask else f"编号 {ask['order_id']}")
+        elif int(order["id"]) not in seen:
+            seen.add(int(order["id"]))
+            found.append(order)
+    names = [_card_order(o) for o in found]
+    lines = list(names) if len(names) > SHOWN_IN_SAID else []
     if missing:
-        lines.append("动的是：没找到的（不会动）：" + "；".join(m.rstrip("。") for m in missing))
-    return lines
+        lines.append("没查到，不会动：" + "、".join(missing))
+    if found:
+        said = f"删除 {len(found)} 单：{listed(names, '单')}。"
+    else:
+        said = f"删除订单：给的 {len(asks)} 单都没查到。"
+    return Brief(said, lines=tuple(lines), unit="单")
 
 
 def order_rename(conn: sqlite3.Connection, args: dict) -> str:
@@ -416,23 +430,32 @@ def precheck_order_rename(conn: sqlite3.Connection, args: dict) -> str:
     return f"订单号没有改：{problem}" if problem else ""
 
 
-def preview_order_rename(conn: sqlite3.Connection, args: dict) -> list[str]:
-    from bll.ai.tools import find_order_arg
-    from bll.store.order_ops import normalize_order_no
+def brief_order_rename(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句与这一次动作的名字：这一单原来没号 = 填订单号；有号 = 改订单号；新号是空串 = 清掉订单号。"""
+    from bll.store.order_ops import normalize_order_no, order_no_text
 
+    order, who = order_arg(conn, args)
+    who = who or "一单（没给是哪一单）"
+    old = str(order.get("order_no") or "").strip() if order is not None else ""
+    if order is not None:
+        if old:
+            who = _card_order(order)
+        else:
+            # 没号的一单：只用客户与项目认（这一句正要填它的号，不再接「订单号未提供」）
+            names = " · ".join(x for x in (str(order.get("customer") or "").strip(),
+                                           str(order.get("project_name") or "").strip()) if x)
+            who = f"「{names}」这一单" if names else "这一单"
     if "new_no" not in args:
-        return []
+        return Brief(f"改{who}的订单号（没给改成什么）。", title="改订单号")
     raw = str(args.get("new_no") or "").strip()
-    try:
-        row, _why = find_order_arg(conn, args)
-    except Exception:  # noqa: BLE001
-        return []
-    if row is None:
-        return []
-    who = _card_order(row)
-    if not raw:
-        return [f"动的是：{who}的订单号清掉"]
-    return [f"动的是：{who}的订单号填成「{normalize_order_no(raw)}」"]
+    new = normalize_order_no(raw) if raw else ""
+    rows = (Row("哪一单", who), Row("现在的订单号", order_no_text(order) if order is not None else ""),
+            Row("改成", f"「{new}」" if new else "清掉"))
+    if not new:
+        return Brief(f"清掉{who}的订单号。", rows=rows, title="清掉订单号")
+    if old or order is None:
+        return Brief(f"把{who}的订单号改成「{new}」。", rows=rows, title="改订单号")
+    return Brief(f"把{who}的订单号填成「{new}」。", rows=rows, title="填订单号")
 
 
 # ---------------------------------------------------------------- 改单据类型
@@ -465,19 +488,24 @@ def precheck_file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
     return _visible_kb_refusal(conn, args, KB_KIND_LOCKED_SAID)
 
 
-def preview_file_set_kind(conn: sqlite3.Connection, args: dict) -> list[str]:
-    from bll.ai.tools import file_label
+def brief_file_set_kind(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句：哪份文件的单据类型从什么改成什么。看不见的那一份不摆名字与现在的类型（`tools._shown_row`）。"""
+    from bll.ai.tools import _shown_row, name_of
     from bll.store.customer_overview import doc_kind_zh
 
-    ids = _ints(args.get("file_id"))
+    ids = int_list(args.get("file_id"))
     kind = _kind_code(str(args.get("doc_kind") or ""))
-    try:
-        label = file_label(conn, ids[0]) if ids else ""
-    except Exception:  # noqa: BLE001
-        return []
-    if not label or not kind:
-        return []
-    return [f"动的是：{label} 的单据类型改成「{doc_kind_zh(kind)}」"]
+    new = doc_kind_zh(kind) if kind else (str(args.get("doc_kind") or "").strip() or "（没给）")
+    if not ids:
+        return Brief(f"把一份文件（没给是哪一份）的单据类型改成「{new}」。")
+    row = _shown_row(conn, ids[0])
+    if row is None:
+        what = file_said(conn, ids[0])
+        return Brief(f"把{what}的单据类型改成「{new}」。", rows=(Row("哪份文件", what), Row("改成", new)))
+    what = f"《{name_of(row) or '无文件名'}》（编号 {ids[0]}）"
+    old = doc_kind_zh(row.get("doc_kind"))
+    return Brief(f"把{what}的单据类型从「{old}」改成「{new}」。",
+                 rows=(Row("哪份文件", what), Row("现在的类型", old), Row("改成", new)))
 
 
 # ---------------------------------------------------------------- 解析入库（库里已有的文件）
@@ -508,21 +536,14 @@ def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     return parse_registered(conn, ids[0], order_id=order_id).said
 
 
-def preview_file_parse(conn: sqlite3.Connection, args: dict) -> list[str]:
-    from bll.ai.tools import file_label, find_order_arg
-    from bll.store.order_ops import order_said
-
-    ids = _ints(args.get("file_id"))
-    try:
-        label = file_label(conn, ids[0]) if ids else ""
-        pointed = str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, "")
-        row = find_order_arg(conn, args)[0] if pointed else None
-    except Exception:  # noqa: BLE001
-        return []
-    if not label:
-        return []
-    where = f"挂到{order_said(row)}" if row is not None else "照这份文件原来挂的那一单"
-    return [f"动的是：把{label}解析入库，读成明细写进业务库，{where}"]
+def brief_file_parse(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句：把哪份文件解析入库、挂到哪一单（没指就照这份文件原来挂的）。"""
+    ids = int_list(args.get("file_id"))
+    what = file_said(conn, ids[0]) if ids else "一份文件（没给是哪一份）"
+    _order, who = order_arg(conn, args)
+    where = f"挂到{who}" if who else "照这份文件原来挂的那一单"
+    return Brief(f"把{what}解析入库，读成明细写进业务库，{where}。",
+                 rows=(Row("哪份文件", what), Row("挂到哪一单", who)))
 
 
 def precheck_file_parse(conn: sqlite3.Connection, args: dict) -> str:
@@ -551,28 +572,38 @@ def chat_session_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     return " ".join(s for s in said if s)
 
 
-def preview_chat_session_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
-    ids = _ints(args.get("session_ids") if args.get("session_ids") is not None else args.get("session_id"))
-    if not ids:
-        return []
+def brief_chat_session_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句：删的是哪几个对话（名字、编号、里面几条记录）。眼前这个对话 handler 不删，列一行「不会删」；
+    网页版别人的对话不摆名字（`chat_owner.allows`，电脑版恒真），和库里没有的一样写没查到。"""
     from bll.ai import chat_owner
 
-    ids = [i for i in ids if chat_owner.allows(i)]      # 网页版：别人的对话不摆（电脑版恒真）
+    ids = int_list(args.get("session_ids") if args.get("session_ids") is not None else args.get("session_id"))
     if not ids:
-        return []
-    try:
-        marks = ",".join("?" * len(ids))
-        rows = conn.execute(f"SELECT id, title FROM chat_sessions WHERE id IN ({marks})", tuple(ids)).fetchall()
+        return Brief("删除对话（没给是哪几个）。", unit="个")
+    current = int(getattr(ctx, "session_id", 0) or 0)
+    rest = [i for i in ids if i != current]
+    mine = [i for i in rest if chat_owner.allows(i)]
+    titles: dict[int, str] = {}
+    counts: dict[int, int] = {}
+    if mine:
+        marks = ",".join("?" * len(mine))
+        titles = {int(r["id"]): str(r["title"] or "") for r in conn.execute(
+            f"SELECT id, title FROM chat_sessions WHERE id IN ({marks})", tuple(mine))}
         counts = {int(r["session_id"]): int(r["n"]) for r in conn.execute(
             f"SELECT session_id, COUNT(*) AS n FROM chat_turns WHERE session_id IN ({marks}) GROUP BY session_id",
-            tuple(ids))}
-    except Exception:  # noqa: BLE001
-        return []
-    if not rows:
-        return []
-    names = "；".join(f"「{r['title'] or '新对话'}」（编号 {r['id']}，{counts.get(int(r['id']), 0)} 条记录）"
-                     for r in rows)
-    return [f"动的是：删除 {len(rows)} 个对话：{names}"]
+            tuple(mine))}
+    names = [f"「{titles[i] or '新对话'}」（编号 {i}，{counts.get(i, 0)} 条记录）" for i in mine if i in titles]
+    lines = list(names) if len(names) > SHOWN_IN_SAID else []
+    if current and current in ids:
+        lines.append("眼前这个对话不会删")
+    missing = [i for i in rest if i not in titles]
+    if missing:
+        lines.append("没查到，不会动：" + "、".join(f"编号 {i}" for i in missing))
+    if names:
+        said = f"删除 {len(names)} 个对话：{listed(names, '个')}。"
+    else:
+        said = f"删除对话：给的 {len(ids)} 个编号里没有会删掉的。"
+    return Brief(said, lines=tuple(lines), unit="个")
 
 
 def sessions_list(conn: sqlite3.Connection, args: dict) -> str:

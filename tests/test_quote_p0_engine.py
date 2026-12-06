@@ -121,7 +121,8 @@ def test_ai_price_books_hides_the_cost_book_from_non_admin(conn, monkeypatch):
     listed = json.loads(biz_tools.price_books(conn, {}))
     assert [b["名称"] for b in listed["价目表"]] == ["通用"]
     cost_id = conn.execute("SELECT id FROM price_books WHERE name = ?", (COST_BOOK_NAME,)).fetchone()[0]
-    assert "只有管理员看得到" in biz_tools.price_books(conn, {"book_id": cost_id})
+    # 2026-12-06 起改价钱的是有「维护价格」的人（管理员恒有），那一句不再说「只有管理员」
+    assert "没有「维护价格」权限看不到" in biz_tools.price_books(conn, {"book_id": cost_id})
     monkeypatch.setattr(biz_tools, "_admin_ok", lambda: True)
     listed = json.loads(biz_tools.price_books(conn, {}))
     assert COST_BOOK_NAME in [b["名称"] for b in listed["价目表"]]

@@ -174,14 +174,27 @@ def test_update_someone_elses_customer_says_who_owns_it(server) -> None:
     assert said == "没改成：「某某玻璃」在 zhangsan 名下，只有归属人和管理员能改。"
 
 
-def test_update_preview_lists_each_change_in_the_card_fact_form(server) -> None:
-    from bll.widgets.chat_text import card_facts
-
+def test_update_brief_says_each_change(server) -> None:
+    """确认卡上那一句（2026-12-06 起是 `brief_*`）：一格直接写进句子，几格每格一句；读不到这一家就照参数说。"""
     server.routes[("GET", "/api/customers/12")] = (200, CUSTOMER)
-    lines = bt.preview_brain_customer_update(None, {"customer_id": 12, "phone": "13900000001"})
-    assert lines == ["改的是：客户「某某玻璃」（编号 12，归属人 zhangsan）：联系人 王总 的电话 13800000000 改成 13900000001"]
-    assert card_facts("\n".join(lines)) == lines[0]
-    assert not [c for c in server.calls if c[0] == "PATCH"], "预览只读"
+    got = bt.brief_brain_customer_update(None, {"customer_id": 12, "phone": "13900000001"})
+    assert got.said == "改客户「某某玻璃」（编号 12，归属人 zhangsan）：联系人 王总 的电话 13800000000 改成 13900000001。"
+    many = bt.brief_brain_customer_update(None, {"customer_id": 12, "phone": "13900000001", "address": "新地址"})
+    assert many.said == "改客户「某某玻璃」（编号 12，归属人 zhangsan）的 2 格。" and many.unit == "格"
+    assert len(many.lines) == 2 and any(x.startswith("地址 ") and x.endswith(" 改成 新地址") for x in many.lines)
+    assert not [c for c in server.calls if c[0] == "PATCH"], "那一句只读"
+    server.routes[("GET", "/api/customers/12")] = (404, {"detail": "客户不存在或已删除"})
+    lost = bt.brief_brain_customer_update(None, {"customer_id": 12, "phone": "13900000001"})
+    assert lost.said == "改客户（编号 12，没查到）的信息。" and [(r.name, r.value) for r in lost.rows] == [("电话", "13900000001")]
+
+
+def test_create_brief_is_written_from_the_arguments_without_a_request(server) -> None:
+    got = bt.brief_brain_customer_create(None, {"name": "青岛沐鑫玻璃有限公司", "contact": "王总", "phone": "13900000001",
+                                                 "address": "青岛", "contacts": [{"name": "李工", "role": "采购"}]})
+    assert got.said == "在客户页新建客户「青岛沐鑫玻璃有限公司」，主联系人 王总，电话 13900000001。"
+    assert [(r.name, r.value) for r in got.rows] == [
+        ("名称", "青岛沐鑫玻璃有限公司"), ("地址", "青岛"), ("联系人", "王总"), ("电话", "13900000001")]
+    assert got.lines == ("李工，职务 采购",) and server.calls == []
 
 
 # ── 注册 ─────────────────────────────────────────────────────────────────────
@@ -191,6 +204,6 @@ def test_create_runs_without_a_card_and_update_asks() -> None:
 
     create, update = tools.TOOLS["brain_customer_create"], tools.TOOLS["brain_customer_update"]
     assert not create.readonly and create.asks is False and create.needs_db is False
-    assert not update.readonly and update.asks is True and update.preview is not None
+    assert not update.readonly and update.asks is True and update.brief is not None and create.brief is not None
     assert tools.group_of("brain_customer_create") == tools.group_of("brain_customer_update") == "customers"
     assert TOOL_NAME_ZH["brain_customer_create"] and TOOL_NAME_ZH["brain_customer_update"]

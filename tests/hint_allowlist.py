@@ -81,11 +81,12 @@ SITES: tuple[Site, ...] = (
 
     # ------------------------------------------------------------ bll：不上屏 / 说给模型听的
     Site("tail-marker", "bll/ai/chat_service.py", "ChatService._exec_tool",
-         "工具出错时回给模型的那句（「请重试并给出正确的参数」「请换个方式或稍后再试」是叫模型换个调法，"
-         "不是叫人）。对话页工具条「结果」一格把工具原样的返回摆出来，那是数据（这个数是查来的还是编的）；"
-         "2026-09-28 第三波 bll-a 那一路核过、有意不动"),
-    # bll/ai/chat_service.py 的 _deny_reason 那一条 2026-10-16 拿掉了：维护模式挪进「模式切换」之后那句改写过，
-    # 不再带「请在…点」这类记号（只说用户可以在「模式切换」里换到「维护模式」）
+         "工具没做成时**只回给模型**的那半句（「请重试并给出正确的参数」「请换个方式或稍后再试」是叫模型换个调法，"
+         "不是叫人）。2026-12-06 起话拆成两份：上屏（工具条的结果）与存档只用给人看的那一句"
+         "（「参数读不出来，没有做。」「X没做成：程序出错了。」），这半句接在后面只进回给模型的消息，"
+         "tests/test_chat_service.py 钉着它不上屏"),
+    # bll/ai/chat_service.py 的拒绝句（2026-12-06 起是 _denial，原 _deny_reason）那一条 2026-10-16 拿掉了：维护模式挪进
+    # 「模式切换」之后那句改写过，不再带「请在…点」这类记号（只说用户可以在「模式切换」里换到「维护模式」，而且只给模型）
     Site("tail-marker", "bll/brain/upload.py", "_RETRY_RE",
          "正则不是话：从服务器转过来的原话（5xx 的中文 detail）末尾摘掉「请稍后重试」那半截，"
          "摘完才上屏——它恰恰是这条规矩的执行者"),
@@ -172,8 +173,9 @@ DATA_LABELS.update(_names(
     "对话与表单：结果行、侧栏读不出来的原因、从文件读出来的信息、这一项带不出来的原因"
     "（铁律 3 的缺值状态）、文件卡上的文件名与路径（数据与结果）"))
 DATA_LABELS.update(_names(
-    "confirmTitle confirmDesc confirmArgs confirmState",
-    "对话里写操作的确认卡片（class 属性）：工具名、动的是哪几样、参数原值回显（铁律 2）与执行结果"))
+    "confirmTitle confirmDesc confirmArgs confirmState confirmSaid toolSaid briefRowValue briefLines",
+    "对话里写操作的确认卡片与工具条（class 属性）：工具名、动的是哪几样、参数原值回显（铁律 2）与执行结果；"
+    "2026-12-06 用户点名要的自然语言说明：程序拼的那一句与逐项的值，数据"))
 DATA_LABELS["greeting"] = (
     "对话空状态的问候「你好，来和明言AI聊聊」：照抄得到（2026-09-24 用户「ui 设计将完全照抄得到大脑的"
     "设计……每一个 ui 都要理解其含义然后照抄」），2026-09-28 删提示那一轮拍板留下问候、删掉后面那一段")
@@ -247,6 +249,9 @@ DATA_LABELS.update(_names(
     "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteLastPrice quoteFilesNote",
     "报价页（2026-10-22 起两段：报价 / 报价文件）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"
     "这家客户上一次报这种玻璃的原值（数据），报价文件那两张表没建 / 没权限的原因、状态行与提示条（结果）"))
+DATA_LABELS["agreedBookHead"] = (
+    "报价页「价目表」→「约定价」右边那一栏的抬头（2026-12-06，activity/agreed_prices_panel.py）：选中那一本价目表的名字、"
+    "给谁用、现在在不在用——「冠鲁·合同（冠鲁玻璃，在用）」（数据，`agreed.book_head`）；没有价目表时空着")
 DATA_LABELS.update(_names(
     "quoteKnowledgeEmpty",
     "报价页「相关知识」小窗（2026-10-22）：一页都没有时那一句空状态事实「没有用在报价上的公司知识。」，"

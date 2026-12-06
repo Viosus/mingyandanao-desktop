@@ -12,6 +12,8 @@ import json
 import re
 import sqlite3
 
+from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, int_list, listed
+
 #: 记忆里不许有的东西：像金额、像单号的一串数字（铁律 1：库里的事实只从查询来，记下来就成了「凭记忆答」）
 _FACTISH = re.compile(r"\d{5,}|\d+(?:\.\d+)?\s*(?:元|万|㎡|平方)")
 
@@ -50,6 +52,38 @@ def memory_save(conn: sqlite3.Connection, args: dict) -> str:
     return said
 
 
+#: 那一句里一条记忆最多摆几个字（全文在下面那一行里）
+_SAID_TEXT_MAX = 60
+
+
+def _cut(text) -> str:
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= _SAID_TEXT_MAX else flat[:_SAID_TEXT_MAX] + "…"
+
+
+def brief_memory_save(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """工具条上那一句（`ToolSpec.brief`）：要记的是哪一句、用在哪、只对哪种单据 / 哪家客户。不读库。
+    范围照 handler 的认法：认不得的当都用。"""
+    from bll.ai import arg_labels
+    from bll.knowledge import memory
+
+    text = str(args.get("text") or "").strip()
+    scope = str(args.get("scope") or "any").strip()
+    scope = scope if scope in memory.FEATURES else "any"
+    where = "对话和整理都用" if scope == "any" else f"用在{memory.FEATURE_ZH.get(scope, scope)}"
+    layout = memory.layout_label(str(args.get("layout") or "").strip())
+    customer = str(args.get("customer") or "").strip()
+    said = "记进用户记忆：" + (f"「{_cut(text)}」" if text else "（没给要记什么）") + f"，{where}"
+    if layout:
+        said += f"，只对{layout}"
+    if customer:
+        said += f"，只对客户「{customer}」"
+    rows = (Row(arg_labels.label("memory_save", "text"), text), Row(arg_labels.label("memory_save", "scope"), where),
+            Row(arg_labels.label("memory_save", "layout"), layout),
+            Row(arg_labels.label("memory_save", "customer"), customer))
+    return Brief(said + "。", rows=rows)
+
+
 def memory_forget(conn: sqlite3.Connection, args: dict) -> str:
     from bll.knowledge import memory
 
@@ -59,24 +93,21 @@ def memory_forget(conn: sqlite3.Connection, args: dict) -> str:
     return memory.forget(conn, ids)
 
 
-def preview_memory_forget(conn: sqlite3.Connection, args: dict) -> list[str]:
-    """确认卡上摆删的是哪几条记忆（2026-10-14 删除放开时各删除工具都配一个预览）。只认自己的；查不到返回空列表。"""
+def brief_memory_forget(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
+    """确认卡上那一句（`ToolSpec.brief`）：删的是哪几条用户记忆。只认自己的（同 `memory.forget`）；
+    别人的、不在的、没登录时一律写没查到，不摆内容。"""
     from bll.knowledge import memory, store
 
-    ids = args.get("ids")
-    if not isinstance(ids, list):
-        ids = [ids] if ids is not None else []
-    want = [int(i) for i in ids if str(i).strip().lstrip("-").isdigit()]
+    want = int_list(args.get("ids"))
+    if not want:
+        return Brief("删掉用户记忆（没给是哪几条）。", unit="条")
     owner = memory.who()
-    if not want or not owner:
-        return []
-    try:
+    found: dict[int, str] = {}
+    if owner:
         marks = ",".join("?" for _ in want)
-        rows = conn.execute(f"SELECT id, title, body FROM {store.TABLE} WHERE id IN ({marks}) AND owner = ? AND kind = ?",
-                            (*want, owner, memory.MEMORY_KIND)).fetchall()
-    except Exception:  # noqa: BLE001 - 只是补几行说明，不拦确认
-        return []
-    if not rows:
-        return []
-    names = "；".join(f"「{(r['body'] or r['title'] or '')[:60]}」（编号 {r['id']}）" for r in rows)
-    return [f"动的是：删掉 {len(rows)} 条用户记忆：{names}"]
+        found = {int(r["id"]): str(r["body"] or r["title"] or "") for r in conn.execute(
+            f"SELECT id, title, body FROM {store.TABLE} WHERE id IN ({marks}) AND owner = ? AND kind = ?",
+            (*want, owner, memory.MEMORY_KIND))}
+    names = [f"「{_cut(found[i])}」（编号 {i}）" if i in found else f"记忆（编号 {i}，没查到）" for i in want]
+    return Brief(f"删掉 {len(want)} 条用户记忆：{listed(names, '条')}。",
+                 lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="条")

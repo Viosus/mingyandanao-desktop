@@ -129,17 +129,24 @@ def test_price_rule_rows_carry_their_name_for_asking():
     with client:
         got = client.get("/api/prices/books").json()
     assert got["rules"][0]["name"] == "异形加价"
-    assert "name" not in got["items"][0]       # 价目行没有能认的那一格（电脑版 list_items 的行里也没有）
+    assert "name" not in got["items"][0]       # 单价那一行没有能认的那一格（电脑版那一行的行缓存里也没有）
 
 
 def test_quote_and_price_tables_ask_like_the_desktop_menus():
-    """问句里叫那张表什么照电脑版：报价文件（quote_files.py）、价目行 / 加价规则（price_books_panel.py）。"""
+    """问句里叫那张表什么照电脑版：报价文件（quote_files.py）、约定单价 / 另加的费用（agreed_prices_panel.py，
+    2026-12-06「基价与加价规则」重排成「约定价」，两张表跟着改了名）、加工费（price_books_panel.py）。"""
+    from bll.pricing import agreed
     from bll.widgets.chat_text import default_question
+    from web.server.routers import chat as chat_router
 
     for path, label in (("activity/quote_files.py", 'label="报价文件"'),
-                        ("activity/price_books_panel.py", 'label="价目行"'),
-                        ("activity/price_books_panel.py", 'label="加价规则"')):
+                        ("activity/agreed_prices_panel.py", '"price_item", "约定单价"'),
+                        ("activity/agreed_prices_panel.py", '"price_rule", n["rules"]'),
+                        ("activity/price_books_panel.py", 'label="加工费"')):
         assert label in (ROOT / path).read_text(encoding="utf-8"), (path, label)
+    assert chat_router.ASK_TABLES["price_item"] == "约定单价"
+    assert chat_router.ASK_TABLES["price_rule"] == agreed.NAMES["rules"] == "另加的费用"
+    assert chat_router.ASK_TABLES["price_fee"] == "加工费"
     app = _price_app()
     client, h = _logged_in(app, "czpro")
     with client:
@@ -149,9 +156,13 @@ def test_quote_and_price_tables_ask_like_the_desktop_menus():
                             headers=h).json()
         rules = client.post("/api/chat/ask-text", json={"kind": "table", "table": "price_rule",
                                                         "rows": [{"name": "异形加价"}]}, headers=h).json()
+        fee = client.post("/api/chat/ask-text", json={"kind": "table", "table": "price_fee",
+                                                      "rows": [{"name": "中空 12A"}]}, headers=h).json()
     assert quote["text"] == default_question("报价文件", [{"title": "冠鲁A地块报价"}])
-    assert items["text"] == default_question("价目行", [{}, {}]) == "选中的这 2 条价目行，帮我看看有没有问题？"
-    assert rules["text"] == default_question("加价规则", [{"name": "异形加价"}]) == "关于加价规则异形加价，帮我看看有没有问题？"
+    assert items["text"] == default_question("约定单价", [{}, {}]) == "选中的这 2 条约定单价，帮我看看有没有问题？"
+    assert rules["text"] == default_question("另加的费用", [{"name": "异形加价"}]) == \
+        "关于另加的费用异形加价，帮我看看有没有问题？"
+    assert fee["text"] == default_question("加工费", [{"name": "中空 12A"}])
 
 
 # ── 前端那几处有没有接上（源码层面钉住，别让后来的改动悄悄拿掉） ──────────
@@ -176,9 +187,12 @@ def test_client_pages_wire_the_desktop_table_behaviours():
     head, tail = tpl.split('v-if="denied"', 1)
     between = tail.split('v-else-if="meta && section === \'quote\'"', 1)[0]
     assert "v-if=" not in between and 'v-if="moving"' in head
-    prices = _src("components/PriceBooksSection.vue")
-    for needle in ("'price_item'", "'price_rule'", "rowMenu('items'", "rowMenu('rules'", "noLimitText"):
+    prices = _src("components/AgreedPricesSection.vue")     # 约定价那一页（2026-12-06 从 PriceBooksSection 拆出来）
+    for needle in ("'price_item'", "'price_rule'", "rowMenu('items'", "rowMenu('rules'"):
         assert needle in prices, needle
+    fees = _src("components/PriceBooksSection.vue")         # 加工费那一页：问句里叫「加工费」
+    for needle in ("'price_fee'", "rowMenu("):
+        assert needle in fees, needle
     tree = _src("components/FormulaTree.vue")
     for needle in ("ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", '@dblclick="activate(r)"'):
         assert needle in tree, needle

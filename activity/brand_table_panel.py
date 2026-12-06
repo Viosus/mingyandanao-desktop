@@ -12,6 +12,10 @@
 - 表下面「改动记录」摆选中那一行的历史（数据，新的在前）。
 
 只给有「维护价格」的人（元/吨是成本价；`books.can_edit_prices`）；没有的人进来只说那一句，一个数都不摆。
+
+搜索（2026-12-06，`set_query`，框在 `activity/price_maintenance.py` 页签条右边）：`_rows` 就是 `bt.flat_rows(…, query=…)`
+筛过的那一份，与表格行一一对应——筛着的时候双击改价、右键改的都是眼前那一行；搜的是类别名、品牌名、「其他」的成员名（不搜价）。
+新加的那一类 / 那个品牌被搜索词筛掉时发 `query_dropped`，外面把搜索框清空。
 零业务逻辑：读写都在 `bll/pricing/brand_table.py`（网页版、手机经桥同一份）。只有名字、数据、结果（铁律 12）。
 """
 
@@ -42,6 +46,8 @@ class BrandTablePanel(QFrame):
     ask_ai = Signal(str)
     #: 表上的价变了（报价页切回「报价」时重算）
     changed = Signal()
+    #: 刚加的那一行被搜索词筛掉了：外面把搜索框清空（2026-12-06）
+    query_dropped = Signal()
 
     def __init__(self, host) -> None:
         super().__init__()
@@ -50,6 +56,7 @@ class BrandTablePanel(QFrame):
         self._rows: list[dict] = []
         self._expanded: set = set()
         self._filling = False
+        self._query = ""
         self.setObjectName("brandTablePanel")
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -136,7 +143,7 @@ class BrandTablePanel(QFrame):
 
     def _fill(self, *, select: tuple | None = None) -> None:
         keep = select or self._current_key()
-        self._rows = bt.flat_rows(self._blocks, expanded=self._expanded)
+        self._rows = bt.flat_rows(self._blocks, expanded=self._expanded, query=self._query)
         self._filling = True
         try:
             self._table.setRowCount(len(self._rows))
@@ -156,6 +163,20 @@ class BrandTablePanel(QFrame):
                     break
         self._show_history()
 
+    def set_query(self, text: str) -> None:
+        """搜索词变了：照它筛（不连库；搜类别名、品牌名、「其他」的成员名）。"""
+        text = str(text or "")
+        if text == self._query:
+            return
+        self._query = text
+        self._fill()
+
+    def _reveal_new(self, rule_id) -> None:
+        """刚加的那一行（类别或品牌）被搜索词筛掉了：请外面清空搜索框（清空会重摆）。"""
+        new_row = isinstance(rule_id, int) and not isinstance(rule_id, bool)
+        if self._query and new_row and all(int(r["rule_id"]) != rule_id for r in self._rows):
+            self.query_dropped.emit()
+
     def rows(self) -> list[dict]:
         """表上一行一行（给用例与报价页看）。"""
         return list(self._rows)
@@ -167,6 +188,25 @@ class BrandTablePanel(QFrame):
     def _current_key(self) -> tuple | None:
         row = self._current()
         return (row["kind"], row["rule_id"], row["brand"]) if row else None
+
+    def env_item(self) -> str:
+        """环境快照要的（`bll/agent/env.Snapshot.pricing_item`，2026-12-06「价目表维护」）：选中的是哪一行。
+        只给名字与编号、不给价（数要明言AI 自己调工具拿）；只读行缓存，不连库。没选中回空串。"""
+        row = self._current()
+        if row is None:
+            return ""
+        blk = self._block(row["cat"])
+        cat = blk.name if blk else ""
+        kind = row.get("kind")
+        if kind == "cat":
+            said = f"「{cat}」这一类"
+        elif kind == "member":
+            _blk, line = self._line(int(row["rule_id"]))
+            said = f"「{cat}」里「{line.brand if line else ''}」包含的「{row.get('brand') or ''}」"
+        else:
+            said = f"「{cat} {row.get('brand') or ''}」（编号 {row['rule_id']}）"
+        picked = len({i.row() for i in self._table.selectionModel().selectedRows()})
+        return said + (f" 等 {picked} 行" if picked > 1 else "")
 
     def _block(self, cat: str):
         return next((b for b in self._blocks if b.cat == cat), None)
@@ -276,6 +316,7 @@ class BrandTablePanel(QFrame):
                 conn.close()
             self.said.emit(got[1])
             if ok:
+                self._reveal_new(got[0])
                 self.changed.emit()
             return ok, got[1]
         return save
@@ -439,7 +480,7 @@ class BrandTablePanel(QFrame):
         if conn is None:
             return
         try:
-            sups = books.cost_suppliers(conn, None)
+            sups = books.cost_suppliers(conn)
         finally:
             conn.close()
         dlg = PriceNoticeDialog(self._notice_planner, sups, self._host.dialog_parent())

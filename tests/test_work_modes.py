@@ -58,10 +58,13 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
     from bll.ai.tools import MAINTENANCE_GROUPS, TOOL_GROUPS
 
     keys = [m.key for m in work_modes.builtins()]
-    # 2026-11-15 多一个「填设备参数」、2026-11-22 多一个「知识库引导」、2026-11-24 多一个「知识库维护」，都排在维护模式前面
-    assert keys == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain", "maintenance"]
+    # 2026-11-15 多一个「填设备参数」、2026-11-22 多一个「知识库引导」、2026-11-24 多一个「知识库维护」、
+    # 2026-12-06 多一个「价目表维护」，都排在维护模式前面
+    assert keys == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain", "price_maintain", "maintenance"]
     names = [m.name for m in work_modes.builtins()]
-    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "维护模式"]
+    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "价目表维护", "维护模式"]
+    price = work_modes.builtins()[5]
+    assert price.groups == ("pricing",) and price.strong and "pricing" in TOOL_GROUPS
     keep = work_modes.builtins()[4]
     assert keep.groups == ("knowledge", "kb_guide", "memory") and keep.strong
     guide = work_modes.builtins()[3]
@@ -71,7 +74,7 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
     rule = work_modes.builtins()[1]
     assert rule.groups == ("rule_learn", "knowledge", "files") and rule.strong
     assert set(rule.groups) <= set(TOOL_GROUPS)
-    assert work_modes.builtins()[5].groups == tuple(MAINTENANCE_GROUPS)
+    assert work_modes.builtins()[6].groups == tuple(MAINTENANCE_GROUPS)
     assert all(m.builtin for m in work_modes.builtins())
 
 
@@ -97,7 +100,7 @@ def test_rule_learn_instructions_come_from_their_own_prompt_section() -> None:
     # 数据盘上老的覆盖文件没有那一节：退回代码里那一句
     assert work_modes.RULE_LEARN_FALLBACK in work_modes.prompt_block(work_modes.builtins()[1], {})
     assert work_modes.prompt_block(work_modes.builtins()[0], modes) == ""
-    assert work_modes.prompt_block(work_modes.builtins()[5], modes) == ""
+    assert work_modes.prompt_block(work_modes.builtins()[6], modes) == ""
     # 「填设备参数」的指令来自它自己那一节，读不到退回代码里那一句
     assert "plant" in modes and "plant_answer" in modes["plant"] and "plant_backtest" in guides["plant"]
     plant_block = work_modes.prompt_block(work_modes.builtins()[2], modes)
@@ -242,8 +245,9 @@ def test_the_session_list_read_carries_the_modes_in_the_same_connection(tmp_path
     monkeypatch.setattr(db_mod, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
     entry = svc.sessions_with_history()
     assert len(calls) == 1
-    assert [m.key for m in entry["modes"]][:6] == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain",
-                                                   "maintenance"]
+    # 单机模式有「维护价格」，「价目表维护」摆着（没有的人不摆，见 tests/test_price_maintain.py）
+    assert [m.key for m in entry["modes"]][:7] == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain",
+                                                   "price_maintain", "maintenance"]
     assert entry["modes_why"] == ""
 
 
@@ -333,5 +337,6 @@ def test_the_router_takes_the_strong_reason() -> None:
     assert pick_route("你好", rounds=1, cfg=cfg).profile == FAST
     route = pick_route("你好", rounds=1, cfg=cfg, strong="「出报价」模式")
     assert route.profile == HEAVY and route.why == "「出报价」模式"
-    assert work_modes.strong_reason(work_modes.builtins()[5]) == "", "维护模式照 heavy_in_maintenance 走"
+    assert work_modes.strong_reason(work_modes.builtins()[6]) == "", "维护模式照 heavy_in_maintenance 走"
+    assert work_modes.strong_reason(work_modes.builtins()[5]) == "「价目表维护」模式"
     assert work_modes.strong_reason(work_modes.builtins()[2]) == "「填设备参数」模式"

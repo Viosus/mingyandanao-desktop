@@ -3,8 +3,14 @@
 
 一个工作模式 = 一个对话怎么干活：叫什么、给模型的几句指令、一开始就开着哪几组工具、要不要全程用强模型。
 
-- **随程序发的六个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
-  知识库引导（kb_guide，2026-11-22）、知识库维护（kb_maintain，2026-11-24）、维护模式（maintenance，要维护口令）。
+- **随程序发的七个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
+  知识库引导（kb_guide，2026-11-22）、知识库维护（kb_maintain，2026-11-24）、价目表维护（price_maintain，2026-12-06）、
+  维护模式（maintenance，要维护口令）。
+  **价目表维护**（2026-12-06 用户：「现在条目太多，需要有搜索条目的功能，更好的是配ai助手专门帮忙维护」；拍板：报价页
+  「价目表」那一段页头一颗「AI 维护」，打开右半边明言AI 进这个模式）：一开始只开「报价与价目表」一组（`PRICE_MAINTAIN_GROUPS`）、
+  全程强模型、不替人发话；指令写在「## 工作模式：price_maintain」那一节（读不到用 `PRICE_MAINTAIN_FALLBACK`）。
+  **只给岗位用得了价目表那一段、又有「维护价格」的人**（`price_maintain_allowed`；价钱一律 fail closed：判不出按没有——
+  与知识库那几样「判不出照旧摆」相反）；凡是写价目表的（含新增）都先弹确认卡。
   填设备参数的指令写在「## 工作模式：plant」那一节（读不到用 `PLANT_FALLBACK`），知识库引导的写在「## 工作模式：kb_guide」
   （读不到用 `KB_GUIDE_FALLBACK`），知识库维护的写在「## 工作模式：kb_maintain」（读不到用 `KB_MAINTAIN_FALLBACK`）。
   **知识库维护**（2026-11-24 用户：「公司知识库需要有一个独立的ai对话窗口做维护，可以直接从知识库进入，和明言助手共享历史和
@@ -53,6 +59,8 @@ PLANT = "plant"
 KB_GUIDE = "kb_guide"
 #: 2026-11-24「知识库维护」：从知识库页进来，在右半边明言AI 里整理、改好知识库里已有的东西（见文件头）
 KB_MAINTAIN = "kb_maintain"
+#: 2026-12-06「价目表维护」：从报价页「价目表」那一段进来，在右半边明言AI 里找条目、改价钱、整理价目表（见文件头）
+PRICE_MAINTAIN = "price_maintain"
 MAINTENANCE = "maintenance"
 #: 人建的模式在 chat_sessions.mode 里的写法：custom:<form_drafts 的编号>
 CUSTOM_PREFIX = "custom:"
@@ -98,6 +106,16 @@ KB_MAINTAIN_GROUPS = ("knowledge", "kb_guide", "memory")
 #: 「知识库维护」的名字（模式切换、常用工具栏、新开的对话；电脑版与网页版同一份）
 KB_MAINTAIN_TITLE = "知识库维护"
 
+#: 「价目表维护」的指令，提示词文件里「## 工作模式：price_maintain」那一节读不到时用
+PRICE_MAINTAIN_FALLBACK = ("本对话是「价目表维护」：帮他找条目、改价钱、整理流动价格、加工费、约定价与本厂参数。"
+                           "「报价与价目表」那一组一开始就开着。动手之前用 price_search 找出那一条、看清现在多少；"
+                           "数只照他说的或调价通知上写的填，没说的格不补、不换算；同一批改动一次交完，"
+                           "每一处都要他在确认卡上定了才算数。")
+#: 「价目表维护」一开始就开着的组（读调价通知用常驻的 read_file；截图通知多绕一轮 open_tools，不为它每次多带一组）
+PRICE_MAINTAIN_GROUPS = ("pricing",)
+#: 「价目表维护」的名字（模式切换、常用工具栏、新开的对话；电脑版与网页版同一份）
+PRICE_MAINTAIN_TITLE = "价目表维护"
+
 
 @dataclass(frozen=True)
 class WorkMode:
@@ -118,7 +136,7 @@ class WorkMode:
 
 
 def builtins() -> list[WorkMode]:
-    """随程序发的六个，按菜单里的先后。"""
+    """随程序发的七个，按菜单里的先后。"""
     from bll.ai.tools import MAINTENANCE_GROUPS
 
     return [WorkMode(NORMAL, "普通对话"),
@@ -126,6 +144,7 @@ def builtins() -> list[WorkMode]:
             WorkMode(PLANT, "填设备参数", groups=PLANT_GROUPS, strong=True),
             WorkMode(KB_GUIDE, KB_GUIDE_TITLE, groups=KB_GUIDE_GROUPS, strong=True),
             WorkMode(KB_MAINTAIN, KB_MAINTAIN_TITLE, groups=KB_MAINTAIN_GROUPS, strong=True),
+            WorkMode(PRICE_MAINTAIN, PRICE_MAINTAIN_TITLE, groups=PRICE_MAINTAIN_GROUPS, strong=True),
             WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
 
 
@@ -188,7 +207,7 @@ def can_change(mode: WorkMode, me: str | None = None) -> bool:
 def normalize_key(key) -> str:
     """认得的模式写法原样回去，认不得的一律当普通对话。"""
     text = str(key or "").strip()
-    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, KB_MAINTAIN, MAINTENANCE):
+    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, KB_MAINTAIN, PRICE_MAINTAIN, MAINTENANCE):
         return text
     if re.fullmatch(r"custom:\d+", text):
         return text
@@ -286,8 +305,21 @@ def _shown_builtins() -> list[WorkMode]:
         page_ok = kb_ok = True
     # 「知识库维护」（2026-11-24）管的是公司知识与 AI 规则两样：岗位用得了知识库那一页、两样里看得到一样就摆
     maintain_ok = page_ok and (kb_ok or rules_ok)
+    price_ok = _price_maintain_ok()
     return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key not in (PLANT, KB_GUIDE))
-            and (maintain_ok or m.key != KB_MAINTAIN)]
+            and (maintain_ok or m.key != KB_MAINTAIN) and (price_ok or m.key != PRICE_MAINTAIN)]
+
+
+def _price_maintain_ok() -> bool:
+    """「价目表维护」（2026-12-06）摆不摆：岗位用得了报价页「价目表」那一段、又有「维护价格」。
+    **判不出按没有**（价钱一律 fail closed，同 `books.can_edit_prices`）。"""
+    try:
+        from bll.auth import features
+        from bll.pricing import books
+
+        return bool(features.allowed("pricing.prices") and books.can_edit_prices())
+    except Exception:  # noqa: BLE001 - 判不出来按没有
+        return False
 
 
 def kb_guide_allowed() -> bool:
@@ -329,6 +361,25 @@ def kb_maintain_refusal() -> str:
     return features.hidden_said("kb") + "。"
 
 
+def price_maintain_allowed() -> bool:
+    """这个人能不能用「价目表维护」（报价页「价目表」那一段的「AI 维护」、常用工具栏那一样、模式切换里那一项同一个判据）。"""
+    return _price_maintain_ok()
+
+
+def price_maintain_refusal() -> str:
+    """用不了「价目表维护」时那一句（结果，不指路）；能用回空串。"""
+    if price_maintain_allowed():
+        return ""
+    from bll.auth import caps, features
+
+    try:
+        if not features.allowed("pricing.prices"):
+            return features.hidden_said("pricing.prices") + "。"
+    except Exception:  # noqa: BLE001 - 岗位判不出就照没有「维护价格」说
+        pass
+    return caps.denied_said(caps.PRICE_EDIT) + "。"
+
+
 def kb_guide_session_title() -> str:
     """「知识库引导」「知识库维护」新开的那个对话叫什么：当天的日期（列表里前面本来就摆着模式的名字，「知识库引导 · 11月22日」）。"""
     now = clock.now()
@@ -336,7 +387,7 @@ def kb_guide_session_title() -> str:
 
 
 def available(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
-    """菜单里摆的：随程序发的三个（看不到 AI 规则的人没有「总结规则」）+ 这个人看得见的人建模式。
+    """菜单里摆的：随程序发的那几个里这个人能用的（`_shown_builtins`）+ 这个人看得见的人建模式。
     `conn` 是 None 时只回随程序发的。"""
     if conn is None:
         return _shown_builtins(), ""
@@ -377,6 +428,8 @@ def prompt_block(mode: WorkMode, guides: dict | None = None) -> str:
         text = str((guides or {}).get(KB_GUIDE) or "").strip() or KB_GUIDE_FALLBACK
     elif mode.key == KB_MAINTAIN:
         text = str((guides or {}).get(KB_MAINTAIN) or "").strip() or KB_MAINTAIN_FALLBACK
+    elif mode.key == PRICE_MAINTAIN:
+        text = str((guides or {}).get(PRICE_MAINTAIN) or "").strip() or PRICE_MAINTAIN_FALLBACK
     head = f"【本对话的工作模式：{mode.name}】"
     return f"{head}\n{text}" if text else head
 

@@ -61,6 +61,17 @@ def _stopped() -> bool:
     return job is not None and job.should_stop()
 
 
+def _price_write_tools() -> tuple:
+    """会改价目表的那几个 AI 工具（名单只在 `bll/ai/price_tools.PRICE_WRITE_TOOLS` 一处，电脑版 `ChatActivity` 同一份）。
+    取不到按没有：只是报价页那几张表不跟着重读，对话照常。"""
+    try:
+        from bll.ai.price_tools import PRICE_WRITE_TOOLS
+
+        return tuple(PRICE_WRITE_TOOLS)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
 @dataclass
 class UserChat:
     service: Any
@@ -118,15 +129,21 @@ def _new_service():
 
 
 def tool_json(name: str, arguments: str = "", result: str = "", *, cancelled: bool = False,
-              wrote: bool = False) -> dict:
-    """工具条交给浏览器的样子（参数、结果照电脑版截长）。`wrote`：没弹确认卡、直接做了的写操作（2026-11-05
-    只新增的直接做），浏览器把结果那一句摆在名字下面（同电脑版 `ToolStrip(wrote=True)`）。"""
-    from bll.ai.tool_names import tool_name_zh
-    from bll.widgets.chat_text import TOOL_ARG_LIMIT, TOOL_RESULT_LIMIT, clip
+              wrote: bool = False, brief=None, title: str = "") -> dict:
+    """工具条交给浏览器的样子（结果照电脑版截长）。`wrote`：没弹确认卡、直接做了的写操作（2026-11-05
+    只新增的直接做），浏览器把结果那一句摆在名字下面（同电脑版 `ToolStrip(wrote=True)`）。
 
-    args = (arguments or "").strip()
-    return {"name": name, "zh": tool_name_zh(name),
-            "arguments": "" if args in ("", "{}") else clip(args, TOOL_ARG_LIMIT),
+    `title` / `brief`（2026-12-06 用户点名要的自然语言说明）：名字下面「要做的事」那一句与展开里逐项「中文名：值」的
+    几行。对话服务交来的（写操作）照用；没有的（只读工具、老记录）按参数现算通用渲染、句子空着
+    （`chat_text.brief_for_display`，与电脑版工具条同一份）。原始参数收在「展开原始参数」后面：只读的照旧截长，
+    写操作的不截（铁律 2）。"""
+    from bll.ai.tool_names import tool_name_zh
+    from bll.widgets.chat_text import TOOL_ARG_LIMIT, TOOL_RESULT_LIMIT, brief_for_display, clip, raw_args_text
+
+    shown = brief_for_display(brief, name, arguments)
+    return {"name": name, "zh": tool_name_zh(name), "title": str(title or shown.get("title") or ""),
+            "brief": shown,
+            "arguments": raw_args_text(arguments, 0 if (wrote or brief) else TOOL_ARG_LIMIT),
             "result": clip((result or "").strip(), TOOL_RESULT_LIMIT), "cancelled": bool(cancelled),
             "wrote": bool(wrote)}
 
@@ -138,18 +155,25 @@ def parts_json(text: str) -> list[dict]:
 
 
 def card_json(payload: dict) -> dict:
-    """确认卡：标题取工具的中文名、只摆数据那几行（铁律 12）、参数原值回显（铁律 2）。"""
-    from bll.ai.tool_names import tool_name_zh
-    from bll.widgets.chat_text import card_facts
+    """确认卡：标题是「确认{title}？」那一问，下面是程序拼的那一句与逐项「中文名：值」的几行（`brief`，2026-12-06
+    用户点名要的自然语言说明），参数原值一字不差、收在「展开原始参数」后面（铁律 2）。
 
-    name = str(payload.get("name") or "")
-    # 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05，`items`），每一项照样只摆数据、参数原值
-    items = [{"call_id": str(it.get("call_id") or ""), "name": str(it.get("name") or ""),
-              "zh": tool_name_zh(str(it.get("name") or "")), "facts": card_facts(it.get("description")),
-              "arguments": str(it.get("arguments") or "")}
+    对话服务没交 `brief` 的（老的挂起卡）按参数现算通用渲染（`chat_text.brief_for_display`）。`facts` 留给还没刷新的
+    老页面：那一句与逐项行的纯文字（留一个版本）。"""
+    from bll.ai.tool_names import tool_name_zh
+    from bll.widgets.chat_text import brief_for_display, brief_text
+
+    def one(it: dict) -> dict:
+        name = str(it.get("name") or "")
+        arguments = str(it.get("arguments") or "")
+        brief = brief_for_display(it.get("brief"), name, arguments)
+        return {"name": name, "zh": tool_name_zh(name), "title": str(it.get("title") or brief.get("title") or ""),
+                "brief": brief, "facts": brief_text(brief), "arguments": arguments}
+
+    # 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05，`items`），每一项各有自己的那一句与参数原值
+    items = [{"call_id": str(it.get("call_id") or ""), **one(it)}
              for it in (payload.get("items") or []) if isinstance(it, dict)]
-    return {"name": name, "zh": tool_name_zh(name), "facts": card_facts(payload.get("description")),
-            "arguments": str(payload.get("arguments") or ""), "items": items}
+    return {**one(payload), "items": items}
 
 
 class Relay:
@@ -167,6 +191,7 @@ class Relay:
         self.nav_result: str = ""
         self.wrote = False
         self.todos_changed = False
+        self.prices_changed = False
         self.sessions_changed = False
         self.tools: list[str] = []
         self._buf: list[str] = []
@@ -199,7 +224,9 @@ class Relay:
             name = str(payload.get("name") or "")
             self.tools.append(name)
             self._emit({"k": "tool_call", **tool_json(name, str(payload.get("arguments") or ""),
-                                                       wrote=payload.get("readonly") is False)})
+                                                       wrote=payload.get("readonly") is False,
+                                                       brief=payload.get("brief"),
+                                                       title=str(payload.get("title") or ""))})
         elif kind == "tool_result":
             name = str(payload.get("name") or "")
             cancelled = bool(payload.get("cancelled"))
@@ -238,6 +265,9 @@ class Relay:
             self.wrote = True
         if name in ("todo_add", "todo_update", "todo_delete"):
             self.todos_changed = True
+        if name in _price_write_tools():
+            # 改了价目表（2026-12-06「价目表维护」）：报价页开着「价目表」那一段时那几张表跟着重读
+            self.prices_changed = True
         if name == "chat_session_delete":
             self.sessions_changed = True
 
@@ -338,7 +368,8 @@ def settle(uc: UserChat, relay: Relay, state) -> dict:
         from web.server.routers.badges import invalidate_stages
 
         invalidate_stages()
-    effects = {"todos": relay.todos_changed, "sessions": relay.sessions_changed, "wrote": relay.wrote}
+    effects = {"todos": relay.todos_changed, "sessions": relay.sessions_changed, "wrote": relay.wrote,
+               "prices": relay.prices_changed}
     if state is not None:
         with uc.lock:
             uc.pending[relay.session_id] = state
@@ -395,14 +426,18 @@ def resume_job(uc: UserChat, session_id: int, state, approved: bool, built=None,
 
 
 def turn_json(turn: dict) -> dict:
-    """一条记录交给浏览器的样子：谁说的、正文（助手的切好网址）、按 tool_calls_json 重建的工具条（坏了是 null）。"""
+    """一条记录交给浏览器的样子：谁说的、正文（助手的切好网址）、按 tool_calls_json 重建的工具条（坏了是 null）。
+
+    存档里带着「要做的事」那一句的（写操作，2026-12-06）：工具条上摆那一句与结果（同电脑版重开对话）。"""
     from bll.widgets.chat_text import tool_trace
 
     role = str(turn.get("role") or "")
     text = str(turn.get("content") or "")
     trace = tool_trace(turn)
     out: dict = {"role": role, "text": text,
-                 "tools": None if trace is None else [tool_json(t["name"], t["arguments"], t["result"]) for t in trace]}
+                 "tools": None if trace is None else [
+                     tool_json(t["name"], t["arguments"], t["result"], brief=t.get("brief"), wrote=bool(t.get("brief")))
+                     for t in trace]}
     if role == "assistant":
         out["parts"] = parts_json(text)
     return out

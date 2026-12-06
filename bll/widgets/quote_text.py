@@ -17,8 +17,9 @@ from bll.quote_core.num import text as num_text
 
 #: 报价页顶上三段（`focus=quote|files|prices`）。「价目表」2026-12-04 从设置页挪回来（用户：「把价目表从设置里转移到报价功能里面去维护」）
 SECTIONS = (("quote", "报价"), ("files", "报价文件"), ("prices", "价目表"))
-#: 「价目表」那一段里的几个页签（`focus=prices&tab=…`；老的 `items` / `rules` 落到「基价与加价规则」）
-PRICE_TABS = (("brands", "流动价格"), ("fees", "加工费"), ("books", "基价与加价规则"), ("params", "本厂参数"))
+#: 「价目表」那一段里的几个页签（`focus=prices&tab=…`；老的 `items` / `rules` 落到「约定价」）。
+#: 「约定价」2026-12-06 起的名字（原「基价与加价规则」，用户：「界面太过于抽象，人类无法理解使用逻辑」）；key 仍是 `books`
+PRICE_TABS = (("brands", "流动价格"), ("fees", "加工费"), ("books", "约定价"), ("params", "本厂参数"))
 #: 老调用（AI 的 `open_page pricing focus=items|rules`、设置页 `focus=prices`）落到哪个页签
 PRICE_TAB_ALIASES = {"items": "books", "rules": "books", "cost": "fees", "prices": "brands"}
 

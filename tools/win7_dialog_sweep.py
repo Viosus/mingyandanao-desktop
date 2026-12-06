@@ -1509,8 +1509,35 @@ def main() -> int:
         tpl = {"charge": "insulate", "spacer_mm": 18, "length_max_m": 6, "amount": 50}
         return CostCellDialog([tpl], tpl, lambda *_a: (None, ""), window).exec()
 
+    def _agreed_dialog(form):
+        # 报价页「价目表」→「约定价」的三扇小窗（2026-12-06，都是 `FieldsDialog`；格子取 `bll/pricing/agreed.py`，
+        # 与页面上真弹的是同一份）：新增 / 修改单价、新增 / 修改另加的费用、改这一本。存的那一手不连库；关掉 = 什么都不改
+        from ui.widgets.brand_row_dialog import Field, FieldsDialog
+
+        return FieldsDialog(form["title"], [Field(**f) for f in form["fields"]], lambda _v: (False, ""),
+                            ok_text=form["ok"], parent=window).exec()
+
+    def _agreed_item():
+        from bll.pricing import agreed
+
+        return _agreed_dialog(agreed.item_form({"id": 1, "product_config": "6超白钢化+12A+6超白钢化",
+                                                "unit_price": 380, "area_min_m2": 3}))
+
+    def _agreed_rule():
+        from bll.pricing import agreed
+
+        return _agreed_dialog(agreed.rule_form({"id": 1, "name": "打孔费", "kind": "per_hole", "amount": 5,
+                                                "condition_json": '{"remark_contains": ["打孔"]}', "enabled": 1}))
+
+    def _agreed_book():
+        from bll.pricing import agreed
+
+        return _agreed_dialog(agreed.book_form({"id": 1, "name": "价目表 1", "customer": "山东冠鲁", "customer_id": 1,
+                                                "enabled": 1}, ["山东冠鲁", "示例幕墙工程有限公司"]))
+
     cases += [("报价页 流动价格 加一类", _brand_row), ("报价页 这一条的品牌与系数", _quote_brands),
-              ("报价页 加一格", _cost_cell)]
+              ("报价页 加一格", _cost_cell), ("报价页 约定价 单价", _agreed_item),
+              ("报价页 约定价 另加的费用", _agreed_rule), ("报价页 约定价 改这一本", _agreed_book)]
     pricing = pages.get("pricing")
     wb = getattr(pricing, "_workbench", None) if pricing is not None else None
     if wb is not None and hasattr(wb, "_new_confirm"):
@@ -1542,7 +1569,7 @@ def main() -> int:
 
         return QuoteKnowledgeDialog([("起步价与运费", "整单不足 2000 元按 2000 元收。")], "", window).exec()
 
-    # 报价页「价目表」→「基价与加价规则」从合同 / 料单建表先挑一单（2026-12-04 从设置页挪回来）：与资源页那扇是同一个类
+    # 报价页「价目表」→「约定价」（原「基价与加价规则」）从合同 / 料单建表先挑一单（2026-12-04 从设置页挪回来）：与资源页那扇是同一个类
     def _price_book_pick_order():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 

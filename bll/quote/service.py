@@ -167,6 +167,29 @@ def _s(value):
     return None if value is None else str(value)
 
 
+def why_missing(ledger: Ledger, key: str) -> str:
+    """这一行（或哪一个节点）为什么算不出：从它往下找第一格写着缺什么的（深的优先，那才是原因）。
+
+    手机报价（`bll/quote/mobile.py`，2026-12-04）与约定价页的试算（`bll/quote/trial.py`，2026-12-06）同用这一份；
+    原先是 `mobile._reason`。找不到写着原因的就回「算不出」。"""
+    seen: set = set()
+
+    def walk(k: str) -> str:
+        if k in seen:
+            return ""
+        seen.add(k)
+        node = ledger.nodes.get(k)
+        if node is None or node.value is not None:
+            return ""
+        for a in node.args:
+            got = walk(a[1:] if a.startswith("-") else a)
+            if got:
+                return got
+        return node.missing or ""
+
+    return walk(key) or "算不出"
+
+
 # ---------------------------------------------------------------- 本单改
 
 def set_value(doc: QuoteDoc, ledger: Ledger, key: str, text: str, *, role: str) -> str:

@@ -20,7 +20,8 @@
 人工那份、原件、临时信息没写时按 `ctx.rule_task` 与文件的角色挑（用户在「开始优化」那扇窗里分好了，不用模型猜）；
 对照与样本回归不再只认加工承揽合同（订单、对账单、订货明细同一套对法，`contract_diff.read_contract`）。
 
-登记在 `bll/ai/tools.TOOLS`（组 `rule_learn`「规则学习」），这里只放处理函数与确认卡预览（同 `library_tools` 的分法）。
+登记在 `bll/ai/tools.TOOLS`（组 `rule_learn`「规则学习」），这里只放处理函数与确认卡 / 工具条上「要做的事」那一句
+（`brief_<名字>(conn, args, ctx)`，2026-12-06，契约在 `bll/ai/tool_brief.py`；挑哪几份文件与 handler 共用同一个函数）。
 """
 
 from __future__ import annotations
@@ -276,29 +277,41 @@ def _sample_cases(conn, args: dict, layout: str, original_ids: list[int]) -> tup
     return cases, notes
 
 
-def rule_trial(conn, args: dict, ctx=None) -> str:
-    """按草稿规则试转（写操作：花模型调用、落一份试转文件；草稿不进规则库）。"""
-    from bll import clock
-    from bll.ai.file_tools import _fetch, _offer, context_ids  # noqa: PLC2701
-    from bll.knowledge.sources import current_owner_name, refresh_snapshot
-    from bll.rules import drafts, leak_check, trial
+def _trial_plan(args: dict, ctx) -> tuple:
+    """这一次试转 (转成哪种单据, 员工开的那份的编号, 原件几份的编号, 临时信息)——`rule_trial` 与它那一句
+    `brief_rule_trial` 共用：参数里写了的照参数；没写的按「优化转换规则」对话里用户分好的角色（`_task_files`），
+    再不然是这段对话里刚放进来的那几份（去掉员工开的那份）。"""
+    from bll.ai.file_tools import context_ids
 
-    raw = _drafts_arg(args)
-    task = getattr(ctx, "rule_task", None)
     layout = str(args.get("layout") or "").strip()
     if not layout:
-        from bll.rules import optimize
+        task = getattr(ctx, "rule_task", None)
+        if task is not None:
+            from bll.rules import optimize
 
-        layout = optimize.trial_layout(task) if task is not None else "contract"
-    if layout not in trial.LAYOUTS:
-        return f"layout 只能是 {' / '.join(trial.LAYOUTS)}，收到的是「{layout}」。"
+            layout = optimize.trial_layout(task)
+        else:
+            layout = "contract"
     task_human, task_inputs, task_notes = _task_files(ctx)
     human_id = _one_id(args.get("human_file_id")) or task_human
     ids = (_id_list(args.get("file_ids")) or [i for i in task_inputs if i != human_id]
            or [fid for fid in context_ids(ctx) if fid != human_id])
+    return layout, human_id, ids, str(args.get("notes") or "").strip() or task_notes
+
+
+def rule_trial(conn, args: dict, ctx=None) -> str:
+    """按草稿规则试转（写操作：花模型调用、落一份试转文件；草稿不进规则库）。"""
+    from bll import clock
+    from bll.ai.file_tools import _fetch, _offer  # noqa: PLC2701
+    from bll.knowledge.sources import current_owner_name, refresh_snapshot
+    from bll.rules import drafts, leak_check, trial
+
+    raw = _drafts_arg(args)
+    layout, human_id, ids, notes = _trial_plan(args, ctx)
+    if layout not in trial.LAYOUTS:
+        return f"layout 只能是 {' / '.join(trial.LAYOUTS)}，收到的是「{layout}」。"
     if not ids:
         return "参数缺失：file_ids（原件的文件编号）。"
-    notes = str(args.get("notes") or "").strip() or task_notes
     owner = current_owner_name()
     if conn is not None:
         try:
@@ -441,33 +454,56 @@ def _regress_lines(row: dict) -> list[str]:
     return out
 
 
-def preview_rule_trial(conn, args: dict) -> list[str]:
-    """确认卡上摆：转哪几份、按哪种单据、草稿改的是哪几条、要不要拿样本回归。"""
-    from bll.ai.tools import file_name
-    from bll.rules import drafts, trial
+def _rule_ref_said(conn, ref: str) -> str:
+    """草稿里点名的那一条规则在句子里的写法：「标题」（编号 12）；读不到的写「规则（编号 12，没查到）」。
+    不按编号认的那几种引用（随程序发的）没有编号可写。"""
+    from bll.rules import drafts
 
-    ids = _id_list(args.get("file_ids"))
-    layout = str(args.get("layout") or "contract").strip()
-    what = "、".join(f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in ids) if ids else "这段对话里刚放进来的那几份"
-    if not _drafts_arg(args):
-        return [f"动的是：照现有规则把 {what} 转成{_layout_zh(layout)}，转出来的文件不存进库"]
-    lines = [f"动的是：按草稿规则把 {what} 试转成{_layout_zh(layout)}，草稿不进规则库、转出来的文件不存进库"]
-    for raw in _drafts_arg(args):
-        if not isinstance(raw, dict):
-            continue
-        ref = str(raw.get("rule_id") or "").strip()
-        if ref:
-            base, _why = drafts.base_of(conn, ref)
-            name = f"{ref}「{base.title}」" if base is not None else ref
-            closing = raw.get("close") in (True, "true", "是", 1)
-            lines.append(f"改的是：{'这一次不带' if closing else '改'} {name}")
+    tail = ref.rsplit(":", 1)[-1].strip()
+    no = tail if tail.isdigit() else ""
+    base, _why = drafts.base_of(conn, ref)
+    if base is None:
+        return f"规则（编号 {no}，没查到）" if no else "规则（没查到）"
+    return f"「{base.title}」" + (f"（编号 {no}）" if no else "")
+
+
+def brief_rule_trial(conn, args: dict, ctx=None):
+    """「按草稿试转」那一句（`ToolSpec.brief`，2026-12-06）：转哪几份、转成哪种单据、带不带草稿。
+
+    下面摆原件、转成哪种、员工开的那份、临时信息；草稿改的是哪几条、要不要拿样本回归每样一行。
+    挑文件与单据同 handler（`_trial_plan`）。"""
+    from bll.ai.tool_brief import Brief, Row, file_said, listed
+    from bll.rules import trial
+
+    layout, human_id, ids, notes = _trial_plan(args, ctx)
+    files = [file_said(conn, i) for i in ids]
+    what = listed(files, unit="份") or "原件（没给）"
+    kind = _layout_zh(layout) if layout in trial.LAYOUTS else f"「{layout}」（认不出这种单据）"
+    raw = [d for d in _drafts_arg(args) if isinstance(d, dict)]
+    if raw:
+        said = f"按 {len(raw)} 份草稿规则把{what}试转成{kind}，草稿不进规则库、转出来的文件不存进库。"
+    else:
+        said = f"照现有规则把{what}转成{kind}，转出来的文件不存进库。"
+    rows = [Row("原件", "、".join(files) or "（没给）"), Row("转成哪种", kind)]
+    if human_id is not None:
+        rows.append(Row("员工开的那份", file_said(conn, human_id)))
+    if notes:
+        rows.append(Row("临时信息", notes))
+    lines = []
+    for d in raw:
+        ref = str(d.get("rule_id") or "").strip()
+        if not ref:
+            lines.append(f"新加「{str(d.get('title') or '').strip() or '没标题'}」")
+        elif d.get("close") in (True, "true", "是", 1):
+            lines.append(f"这一次不带{_rule_ref_said(conn, ref)}")
         else:
-            lines.append(f"改的是：新加「{str(raw.get('title') or '').strip() or '（没标题）'}」")
-    if _truthy(args.get("regress"), default=True) and layout in trial.LAYOUTS:
+            lines.append(f"改{_rule_ref_said(conn, ref)}")
+    if raw and _truthy(args.get("regress"), default=True) and layout in trial.LAYOUTS:
         n = len(_id_list(args.get("sample_ids"))) or trial.regress_count()
         if n:
-            lines.append(f"动的是：再拿样本库里最多 {n} 份{_family_zh(layout)}照现有规则、照草稿各转一遍对照")
-    return lines
+            lines.append(f"再拿样本库里最多 {n} 份{_family_zh(layout)}照现有规则、照草稿各转一遍对照")
+    return Brief(said=said, rows=tuple(rows), lines=tuple(lines))
+
 
 
 # ---------------------------------------------------------------- ⑤ 样本库
@@ -491,34 +527,46 @@ def rule_sample_list(conn, args: dict) -> str:
     return _dump({"样本": rows})
 
 
-def rule_sample_add(conn, args: dict, ctx=None) -> str:
+def _sample_files(args: dict, ctx) -> tuple:
+    """存样本时 (原件几份的编号, 员工开的那份的编号)——`rule_sample_add` 与它那一句共用：
+    原件没写就是这段对话里刚放进来的那几份（去掉员工开的那份）。"""
     from bll.ai.file_tools import context_ids
-    from bll.rules import samples
 
     human = _one_id(args.get("human_file_id"))
-    originals = _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human]
+    return _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human], human
+
+
+def rule_sample_add(conn, args: dict, ctx=None) -> str:
+    from bll.rules import samples
+
+    originals, human = _sample_files(args, ctx)
     _ok, said, _sid = samples.add(conn, originals=originals, human=human, layout=str(args.get("layout") or "contract"),
                                   title=str(args.get("title") or ""), note=str(args.get("note") or ""),
                                   updated_by=_who(), notes=str(args.get("notes") or ""))
     return said
 
 
-def preview_rule_sample_add(conn, args: dict) -> list[str]:
-    from bll.ai.tools import file_name
+def brief_rule_sample_add(conn, args: dict, ctx=None):
+    """「存一份规则样本」那一句（`ToolSpec.brief`，2026-12-06）：叫什么、原件是哪几份、员工开的是哪一份、哪种单据；
+    特别之处与临时信息（回归时要和原件一起交进去的那几句）各占一行。"""
+    from bll.ai.tool_brief import Brief, Row, file_said, listed
 
-    originals = _id_list(args.get("file_ids"))
-    human = _one_id(args.get("human_file_id"))
-    what = ("、".join(f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in originals)
-            if originals else "这段对话里刚放进来的那几份")
-    who = f"#{human}「{file_name(conn, human) or '无文件名'}」" if human else "（没说）"
+    originals, human = _sample_files(args, ctx)
+    files = [file_said(conn, i) for i in originals]
+    staff = file_said(conn, human) if human is not None else "（没给）"
     title = str(args.get("title") or "").strip()
-    head = f"存一份规则样本{f'「{title}」' if title else ''}"
-    layout = str(args.get("layout") or "contract")
-    lines = [f"动的是：{head}：原件 {what}，员工开的 {who}（{_layout_zh(layout)}）"]
+    kind = _layout_zh(str(args.get("layout") or "contract").strip())
+    head = "存一份规则样本" + (f"「{title}」" if title else "")
+    rows = [Row("样本名", title)] if title else []
+    rows += [Row("原件", "、".join(files) or "（没给）"), Row("员工开的", staff), Row("哪种单据", kind)]
+    note = str(args.get("note") or "").strip()
+    if note:
+        rows.append(Row("特别之处", note))
     notes = str(args.get("notes") or "").strip()
     if notes:
-        lines.append(f"临时信息：{notes}")
-    return lines
+        rows.append(Row("临时信息", notes))
+    return Brief(said=f"{head}：原件{listed(files, unit='份') or '（没给）'}，员工开的{staff}，单据是{kind}。",
+                 rows=tuple(rows))
 
 
 def rule_sample_delete(conn, args: dict) -> str:
@@ -527,11 +575,16 @@ def rule_sample_delete(conn, args: dict) -> str:
     return samples.delete(conn, _id_list(args.get("ids")), updated_by=_who())
 
 
-def preview_rule_sample_delete(conn, args: dict) -> list[str]:
+def brief_rule_sample_delete(conn, args: dict, ctx=None):
+    """「删除规则样本」那一句：点名删哪几份（样本库里没有的写「（编号 N，没查到）」）。"""
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, listed
     from bll.rules import samples
 
     want = _id_list(args.get("ids"))
-    listed, _why = samples.list_samples(conn)
-    names = {s.id: s.title for s in listed}
-    shown = "、".join(f"#{i}「{names[i]}」" if i in names else f"#{i}" for i in want) or "（没说）"
-    return [f"动的是：删规则样本 {shown}（原件与员工开的那份文件不动）"]
+    if not want:
+        return Brief(said="删规则样本（没给是哪几份）。", unit="份")
+    got, _why = samples.list_samples(conn)
+    names = {s.id: s.title for s in got}
+    shown = [f"「{names[i]}」（编号 {i}）" if i in names else f"（编号 {i}，没查到）" for i in want]
+    return Brief(said=f"删规则样本{listed(shown, unit='份')}，原件与员工开的那份文件不动。",
+                 lines=tuple(shown) if len(shown) > SHOWN_IN_SAID else (), unit="份")

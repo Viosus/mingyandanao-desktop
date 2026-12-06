@@ -103,7 +103,7 @@ def test_the_five_tools_sit_in_one_group_with_the_right_kind() -> None:
     assert tools.TOOLS["contract_diff"].readonly and tools.TOOLS["rule_sample_list"].readonly
     for name in ("rule_trial", "rule_sample_add", "rule_sample_delete"):
         spec = tools.TOOLS[name]
-        assert spec.readonly is False and spec.preview is not None, name
+        assert spec.readonly is False and spec.brief is not None, name
 
 
 def test_the_group_guide_teaches_the_four_kinds_and_placeholders() -> None:
@@ -155,8 +155,10 @@ def test_a_trial_without_drafts_converts_with_the_rules_as_they_are(conn, tmp_pa
     assert len(fake_model) == 1 and ctx.outputs[0]["note"] == "照现有规则转的，没存进库"
     assert "_照现有规则_" in ctx.outputs[0]["name"]
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
-    assert tools.TOOLS["rule_trial"].preview(conn, {"file_ids": [fid]}) == [
-        f"动的是：照现有规则把 #{fid}「下单资料.txt」 转成加工承揽合同（附明细表），转出来的文件不存进库"]
+    told = tools.TOOLS["rule_trial"].brief(conn, {"file_ids": [fid]}, ctx)
+    assert told.said == (f"照现有规则把《下单资料.txt》（底单，编号 {fid}）转成加工承揽合同（附明细表），"
+                         "转出来的文件不存进库。")
+    assert not told.lines and [r.name for r in told.rows] == ["原件", "转成哪种"]
 
 
 def test_rule_trial_converts_compares_and_regresses_against_saved_samples(conn, tmp_path, fake_model,
@@ -168,9 +170,11 @@ def test_rule_trial_converts_compares_and_regresses_against_saved_samples(conn, 
     ctx = _ctx(src_id, human_id)
     draft = {"title": "磨边照原件写", "body": DRAFT_WORDS + "，例如信义原片", "feature": "format", "layout": "contract"}
 
-    preview = tools.TOOLS["rule_trial"].preview(conn, {"drafts": [draft], "human_file_id": human_id})
-    assert preview[0].startswith("动的是：按草稿规则") and "草稿不进规则库" in preview[0]
-    assert preview[1] == "改的是：新加「磨边照原件写」"
+    told = tools.TOOLS["rule_trial"].brief(conn, {"drafts": [draft], "human_file_id": human_id}, ctx)
+    assert told.said.startswith("按 1 份草稿规则把《下单资料.txt》") and "草稿不进规则库" in told.said
+    assert told.lines[0] == "新加「磨边照原件写」"
+    # 原件不写就是这段对话里放进来的那几份（去掉员工开的那份），同 handler
+    assert [r.name for r in told.rows] == ["原件", "转成哪种", "员工开的那份"] and "员工开的" in told.rows[2].value
 
     said = tools.TOOLS["rule_trial"].handler(conn, {"drafts": [draft], "human_file_id": human_id}, ctx)
     lines = said.splitlines()
@@ -190,8 +194,10 @@ def test_rule_trial_converts_compares_and_regresses_against_saved_samples(conn, 
     other_human = _human(tmp_path, other, monkeypatch, "别的单员工开的.xlsx")
     o_src, o_human = _file(conn, other, "base_sheet"), _file(conn, other_human)
     add = tools.TOOLS["rule_sample_add"]
-    assert add.preview(conn, {"file_ids": [o_src], "human_file_id": o_human, "title": "别的单"})[0].startswith(
-        "动的是：存一份规则样本「别的单」")
+    told = add.brief(conn, {"file_ids": [o_src], "human_file_id": o_human, "title": "别的单", "notes": "含税含运"}, _ctx())
+    assert told.said == (f"存一份规则样本「别的单」：原件《别的单.txt》（底单，编号 {o_src}），"
+                         f"员工开的《别的单员工开的.xlsx》（合同，编号 {o_human}），单据是加工承揽合同（附明细表）。")
+    assert ("临时信息", "含税含运") in [(r.name, r.value) for r in told.rows], "临时信息那一行不许丢"
     said = add.handler(conn, {"file_ids": [o_src], "human_file_id": o_human, "title": "别的单"}, _ctx())
     assert said.startswith("已记下「别的单」"), said
     listed = json.loads(tools.TOOLS["rule_sample_list"].handler(conn, {}))["样本"]
@@ -204,8 +210,8 @@ def test_rule_trial_converts_compares_and_regresses_against_saved_samples(conn, 
     assert lines[at + 1] == "- 修好了：加工要求只在人工那份：磨边：精磨四边；"
 
     sid = listed[0]["编号"]
-    assert tools.TOOLS["rule_sample_delete"].preview(conn, {"ids": [sid]}) == [
-        f"动的是：删规则样本 #{sid}「别的单」（原件与员工开的那份文件不动）"]
+    assert tools.TOOLS["rule_sample_delete"].brief(conn, {"ids": [sid]}, None).said == \
+        f"删规则样本「别的单」（编号 {sid}），原件与员工开的那份文件不动。"
     assert tools.TOOLS["rule_sample_delete"].handler(conn, {"ids": [sid]}).startswith("已删除 1 份样本")
 
 

@@ -39,26 +39,6 @@ def _s(value) -> str | None:
     return None if value is None else str(value)
 
 
-def _reason(ledger, key: str) -> str:
-    """这一行为什么算不出：从它往下找第一格写着缺什么的（深的优先，那才是原因）。"""
-    seen: set = set()
-
-    def walk(k: str) -> str:
-        if k in seen:
-            return ""
-        seen.add(k)
-        node = ledger.nodes.get(k)
-        if node is None or node.value is not None:
-            return ""
-        for a in node.args:
-            got = walk(a[1:] if a.startswith("-") else a)
-            if got:
-                return got
-        return node.missing or ""
-
-    return walk(key) or "算不出"
-
-
 def _value(ledger, key: str) -> str | None:
     node = ledger.nodes.get(key)
     if node is None or node.value is None:
@@ -131,7 +111,7 @@ def view_of(s: QuoteSession, *, said: str = "", ok: bool = True) -> dict:
             "width_mm": _s(item.width_mm), "height_mm": _s(item.height_mm), "qty": item.qty,
             "area_m2": _value(ledger, f"{k}:area"), "unit_price": _value(ledger, f"{k}:unit_price"),
             "base": _value(ledger, f"{k}:base"), "extras": _value(ledger, f"{k}:extras"),
-            "amount": amount, "reason": "" if amount is not None else _reason(ledger, key),
+            "amount": amount, "reason": "" if amount is not None else service.why_missing(ledger, key),
             "brands": dict(doc.item_brands.get(item.key) or {}),
             "profit": s.item_profit_text(item.key),
         })

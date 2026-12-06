@@ -338,7 +338,7 @@ def _open_tools_enum(groups=None) -> list:
 
 def test_ai_tools_follow_the_role(as_user, tmp_path):
     from bll.ai import tools, work_modes
-    from bll.ai.chat_service import TurnState, _deny_reason
+    from bll.ai.chat_service import TurnState, _denial
     import bll.ai.chat_service as cs
     from bll.store import db
 
@@ -358,10 +358,11 @@ def test_ai_tools_follow_the_role(as_user, tmp_path):
     assert "check_files" not in _names("normal", ["check", "orders"])
     assert work_modes.RULE_LEARN not in {m.key for m in work_modes.available(None)[0]}
     state = TurnState(session_id=1, messages=[])
-    why = _deny_reason(tools.TOOLS["check_files"], state)
-    assert why.startswith("这个岗位用不了「核对」") and "check_files 不能用，没有做" in why
-    assert _deny_reason(tools.TOOLS["web_search"], state).startswith("这个岗位用不了「联网查」")
-    assert _deny_reason(tools.TOOLS["create_order"], state) == ""
+    # 给人看的那一句写工具的中文名、只说原因；英文工具名只在给模型的那半句里（2026-12-06）
+    why, advice = _denial(tools.TOOLS["check_files"], state)
+    assert why == "这个岗位用不了「核对」，「拿文件互相核对」不能用，没有做。" and "check_files" in advice
+    assert _denial(tools.TOOLS["web_search"], state)[0].startswith("这个岗位用不了「联网查」")
+    assert _denial(tools.TOOLS["create_order"], state) == ("", "")
     # open_tools：用不了的组不开、说一句
     db.connect(str(tmp_path / "f.db")).close()
     svc = cs.ChatService(db_path=str(tmp_path / "f.db"))

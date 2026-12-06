@@ -3,7 +3,7 @@
 
 用户 2026-11-07：「需要一个用文件夹和 tag 分类的知识管理格式」；拍板 5：导入、新增时不让 AI 自动归类。锁：
 - 五个新工具照计划那张表登记：kb_folder_list 只读；kb_folder_create、kb_file_import 只新增、不弹卡（2026-11-05「只新增的直接做」）；
-  kb_folder_edit、kb_page_classify 弹卡，卡上「动的是：…」写清动的是什么；建 / 改 / 删文件夹要「维护知识库」，给页分类的闸在 bll
+  kb_folder_edit、kb_page_classify 弹卡，卡上那一句（`ToolSpec.brief`）写清动的是什么；建 / 改 / 删文件夹要「维护知识库」，给页分类的闸在 bll
   （自己的个人页不拦）；中文名；知识组里每个 kb_* 工具都在 TOOL_VIEW（看不到公司知识库的人一个都用不了）；
 - 带段（页签）的工具先过岗位那一段（`features.allowed('kb.'+段)`），在 bll 这一层拒；
 - kb_page_search 按文件夹（含子文件夹、「未分类」）/ 标签找、关键词也认标签，每行带文件夹 / 标签 / 原件；
@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 
 import bll.ai.chat_service as cs  # noqa: E402
 from bll.ai import kb_tools, tools  # noqa: E402
-from bll.ai.chat_service import TurnState, _deny_reason  # noqa: E402
+from bll.ai.chat_service import TurnState, _denial  # noqa: E402
 from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
 from bll.ai.tool_names import tool_name_zh  # noqa: E402
 from bll.auth import limits  # noqa: E402
@@ -43,7 +43,6 @@ from bll.knowledge import doc_digest as D  # noqa: E402
 from bll.knowledge.model import Page, tag_industry  # noqa: E402
 from bll.store import db  # noqa: E402
 from bll.store.customer_overview import KB_ORIGINAL_KIND, hidden_file_said, size_text  # noqa: E402
-from bll.widgets.chat_text import card_facts  # noqa: E402
 
 _NEW = ("kb_folder_list", "kb_folder_create", "kb_folder_edit", "kb_page_classify", "kb_file_import")
 #: 单机模式（全权）
@@ -148,7 +147,7 @@ def test_the_new_tools_are_registered_as_the_plan_table_says() -> None:
     assert T["kb_page_classify"].requires_cap == "" and T["kb_file_import"].requires_cap == ""
     assert T["kb_folder_list"].requires_cap == ""
     for name in ("kb_folder_edit", "kb_page_classify"):
-        assert T[name].preview is not None and T[name].precheck is not None, name
+        assert T[name].brief is not None and T[name].precheck is not None, name
     assert T["kb_file_import"].needs_ctx is True
     assert set(_NEW) <= set(tools.TOOL_GROUPS["knowledge"][2])
     assert {n: tool_name_zh(n) for n in _NEW} == {
@@ -175,8 +174,8 @@ def test_every_kb_tool_in_the_knowledge_group_is_out_of_reach_when_the_kb_is_hid
     shown = {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert not set(kb_names) & shown
     hidden = limits.VIEW_HIDDEN_SAID[limits.KB_HIDDEN]
-    assert _deny_reason(tools.TOOLS["kb_folder_list"], TurnState(session_id=1, messages=[])) == \
-        f"{hidden}，kb_folder_list 不能用，没有做。"
+    assert _denial(tools.TOOLS["kb_folder_list"], TurnState(session_id=1, messages=[])) == \
+        (f"{hidden}，「看知识库文件夹」不能用，没有做。", "（工具 kb_folder_list）")
     # 绕过 chat_service 直接调 handler：bll 那一层照样拒
     assert kb_tools.kb_folder_list(conn, {}) == f"{hidden}，没有列。"
     assert kb_tools.kb_file_import(conn, {"file_ids": [1]}) == f"{hidden}，没有导入。"
@@ -356,16 +355,19 @@ def test_classify_moves_and_tags_and_never_touches_the_page_itself(conn, monkeyp
     spec = tools.TOOLS["kb_page_classify"]
     args = {"ids": [str(a.db_id), b.db_id], "folder": "工艺/钢化", "add_tags": ["钢化", "#钢化"]}
     assert spec.precheck(conn, args) == ""
-    assert spec.preview(conn, args) == ["动的是：把「钢化炉尺寸」「磨边要求」放进「工艺 / 钢化」；加标签：钢化"]
+    brief = spec.brief(conn, args, None)
+    assert brief.said == "把「钢化炉尺寸」、「磨边要求」放进文件夹「工艺 / 钢化」，加标签：钢化。", brief
+    assert {r.name: r.value for r in brief.rows if r.value} == {
+        "哪几页": "「钢化炉尺寸」、「磨边要求」", "放进": "工艺 / 钢化", "加标签": "钢化"}
     assert spec.handler(conn, args) == "已把 2 页放进「工艺 / 钢化」。 已给 2 页加上标签「钢化」。"
     shelf = classify.load(conn)
     assert {shelf.folder_of(p) for p in (a, b)} == {temper} and shelf.tags_of(a) == ("钢化",)
     assert _rows(conn, "knowledge_pages") == pages_before, "分类一个字都不写 knowledge_pages（不退回待确认）"
     args = {"ids": [a.db_id], "folder": "未分类", "remove_tags": "钢化"}
-    assert spec.preview(conn, args) == ["动的是：把「钢化炉尺寸」放进「未分类」；去掉标签：钢化"]
+    assert spec.brief(conn, args, None).said == "把「钢化炉尺寸」放进「未分类」，去掉标签：钢化。"
     assert spec.handler(conn, args) == "已把 1 页放进「未分类」。 已给 1 页去掉标签「钢化」。"
-    assert spec.preview(conn, {"ids": [b.db_id], "add_tags": ["中空"], "remove_tags": ["钢化"]}) == \
-        ["动的是：给「磨边要求」加标签：中空；去掉标签：钢化"]
+    assert spec.brief(conn, {"ids": [b.db_id], "add_tags": ["中空"], "remove_tags": ["钢化"]}, None).said == \
+        "给「磨边要求」加标签：中空，去掉标签：钢化。"
 
 
 def test_classify_is_stopped_before_the_card_when_it_cannot_be_done(conn, monkeypatch) -> None:
@@ -383,7 +385,9 @@ def test_classify_is_stopped_before_the_card_when_it_cannot_be_done(conn, monkey
     assert spec.precheck(conn, {"ids": [999], "add_tags": ["x"]}) == "没有编号为 999 的页。"
     assert spec.precheck(conn, {"ids": [company.db_id, 999], "add_tags": ["x"]}) == "没有编号为 999 的页。一页都没有改。"
     assert spec.precheck(conn, {"ids": ["rule:3"], "add_tags": ["x"]}) == "「rule:3」不是公司知识页的编号。"
-    assert spec.preview(conn, {"ids": [company.db_id], "folder": "不存在"}) == []
+    # 做不了的那几种弹卡前就拦下了；那一句照样说得出、不点名
+    unsure = spec.brief(conn, {"ids": [company.db_id], "folder": "不存在"}, None)
+    assert unsure.said == "给 1 页知识页分类（这几页或要放进的文件夹没查到）。" and "公司页" not in unsure.said
     labels_before = _rows(conn, "knowledge_labels")
     assert spec.handler(conn, {"ids": [company.db_id], "folder": "不存在"}) == "公司知识里没有「不存在」这个文件夹。"
     assert _rows(conn, "knowledge_labels") == labels_before
@@ -419,8 +423,11 @@ def test_the_old_page_writers_never_touch_what_get_cannot_read(conn, monkeypatch
     # 有「维护知识库」「审核确认」的人：别人的个人页与用户记忆当没有
     _as(monkeypatch, _who("czme", "kb.edit", "kb.review"))
     before = _snapshot(conn)
-    preview = T["kb_page_delete"].preview(conn, {"ids": [other.db_id, mem, company.db_id]})
-    assert preview == [f"动的是：删除公司知识 1 页：「公司页」（编号 {company.db_id}，公司共享）"]
+    brief = T["kb_page_delete"].brief(conn, {"ids": [other.db_id, mem, company.db_id]}, None)
+    # 别人的个人页、用户记忆不摆标题，只写没查到
+    assert brief.said == (f"删除公司知识 3 页：知识页（编号 {other.db_id}，没查到）、知识页（编号 {mem}，没查到）、"
+                          f"「公司页」（编号 {company.db_id}，公司共享）。"), brief
+    assert "他的称呼" not in brief.said and other.title not in brief.said
     assert T["kb_page_delete"].precheck(conn, {"ids": [other.db_id, mem]}) == gone, "一页都动不了：卡片之前就拦下"
     assert T["kb_page_delete"].precheck(conn, {"ids": [other.db_id, company.db_id]}) == ""
     assert kb_tools.kb_page_delete(conn, {"ids": [other.db_id, mem]}) == gone
@@ -469,7 +476,8 @@ def test_folder_create_runs_without_a_card_and_edit_says_what_goes(conn, monkeyp
     classify.set_folder(conn, [p], temper)
     rename = {"folder": "工艺/钢化", "action": "rename", "new_name": "钢化线"}
     assert edit.precheck(conn, rename) == ""
-    assert edit.preview(conn, rename) == ["动的是：把文件夹「工艺 / 钢化」改名为「钢化线」"]
+    told = edit.brief(conn, rename, None)
+    assert (told.title, told.said) == ("给文件夹改名", "把文件夹「工艺 / 钢化」改名为「钢化线」。"), told
     assert edit.handler(conn, rename) == "已把文件夹「工艺 / 钢化」改名为「钢化线」。"
     classify.add_folder(conn, "pages", "包装", parent_id=craft)
     assert edit.precheck(conn, {"folder": "工艺/钢化线", "action": "改名", "new_name": "包装"}) == "同一层已经有「包装」。"
@@ -477,7 +485,8 @@ def test_folder_create_runs_without_a_card_and_edit_says_what_goes(conn, monkeyp
     assert edit.precheck(conn, {"folder": "工艺/钢化线", "action": "rename"}) == "参数缺失：new_name（这一层的新名字）"
     delete = {"folder": "工艺", "action": "delete"}
     assert edit.precheck(conn, delete) == ""
-    assert edit.preview(conn, delete) == ["动的是：删除文件夹「工艺」（连同下面 2 个）"]
+    told = edit.brief(conn, delete, None)
+    assert (told.title, told.said) == ("删除文件夹", "删除文件夹「工艺」（连同下面 2 个）。"), told
     assert edit.handler(conn, delete) == "已删除文件夹「工艺」（连同下面 2 个），里面的 1 页挪进了「未分类」。"
     assert classify.load(conn).folder_of(p) == 0
     assert store.pages_of(conn, [p.db_id])[0].title == "钢化炉尺寸", "页本身一个字不动"
@@ -485,11 +494,11 @@ def test_folder_create_runs_without_a_card_and_edit_says_what_goes(conn, monkeyp
     assert edit.precheck(conn, {"folder": "未分类", "action": "delete"}) == "「未分类」不是文件夹，改不了。"
     assert edit.precheck(conn, {"folder": "规范", "action": "move", "section": "industry"}) == \
         "action 只认 rename（改名）和 delete（删除），收到的是「move」。"
-    assert edit.preview(conn, {"folder": "不存在", "action": "delete"}) == []
+    assert edit.brief(conn, {"folder": "不存在", "action": "delete"}, None).said == "删除文件夹「不存在」（没查到）。"
     # 没有「维护知识库」：模型看不见、chat_service 拦，handler 直接调也在 classify 那一道拒
     _as(monkeypatch, _who("czme"))
     assert create.handler(conn, {"folder": "新的"}) == "没有「维护知识库」权限，没有新建文件夹。"
-    assert "没有「维护知识库」权限" in _deny_reason(create, TurnState(session_id=1, messages=[]))
+    assert "没有「维护知识库」权限" in _denial(create, TurnState(session_id=1, messages=[]))[0]
     names = {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert "kb_folder_create" not in names and "kb_folder_edit" not in names
     assert {"kb_folder_list", "kb_page_classify", "kb_file_import"} <= names
@@ -701,7 +710,11 @@ def test_a_chat_turn_creates_without_a_card_and_classifies_through_one(tmp_path,
     assert created and created[0]["result"] == "已新建文件夹「工艺」。", "只新增：不弹卡、当场做"
     cards = [p for k, p in ev.items if k == "confirm_required"]
     assert state is not None and len(cards) == 1 and cards[0]["name"] == "kb_page_classify"
-    assert card_facts(cards[0]["items"][0]["description"]) == "动的是：把「钢化炉尺寸」放进「工艺」；加标签：钢化"
+    said = "把「钢化炉尺寸」放进文件夹「工艺」，加标签：钢化。"
+    assert cards[0]["items"][0]["brief"]["said"] == said
+    # 直接执行的新建文件夹：工具条上摆同一种那一句
+    told = [p for k, p in ev.items if k == "tool_call" and p["name"] == "kb_folder_create"]
+    assert told and told[0]["brief"]["said"] == "在公司知识里新建文件夹「工艺」。"
     c = db.connect(db_path)
     assert classify.load(c).labels == {}, "卡片点之前一个字没写"
     c.close()

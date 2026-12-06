@@ -234,6 +234,13 @@ class TurnState:
     agent_task: object = None
     #: 这一轮壳层交来的环境快照（`bll/agent/env.Snapshot` 的字典形：人在哪一页、当前单、审单详情、整理框里的文件）；没交是空
     env: dict = field(default_factory=dict)
+    #: 这一轮每个写操作「要做的事」那一句与逐项几行（2026-12-06）：工具调用编号 → `bll/ai/tool_brief.payload` 的字典。
+    #: 弹卡前 / 直接执行前算一遍记在这里，卡片、工具条、存档都取这一份（执行之后对象可能已经改了、删了，不重算）
+    briefs: dict = field(default_factory=dict)
+    #: 这一轮没做成（被拦、参数读不出、连不上库、程序出错）的那几次工具调用**给人看的**那一句：工具调用编号 → 文字
+    #: （2026-12-06）。回给模型的那一份后面还接着只给它的半句（英文工具名、改走哪条路），那半句不上屏、不进存档：
+    #: 工具条的结果与 `_archive_trace` 都取这里的（`_denial` / `_held` / `_exec_tool`）
+    shown: dict = field(default_factory=dict)
 
 
 def _reference_note(user_text: str) -> str:
@@ -610,7 +617,8 @@ class ChatService:
             return ""
 
     def _unchecked_rule(self, call, state) -> str:
-        """交规则（skill_propose）之前没用 skill_check 查过同一份草稿：回一句给模型的话，拦在弹确认卡之前。
+        """交规则（skill_propose）之前没用 skill_check 查过同一份草稿：回一句**只给模型的**话，拦在弹确认卡之前
+        （给人看的那一句在 `_held` 里，只说没查过、没有交）。
         2026-10-10 真 qwen 实测：「不得改写」那一场 3 次里 2 次没查就交了，交上去的那一版把用户没说过的范围写了进去。"""
         if call.name != "skill_propose":
             return ""
@@ -621,6 +629,45 @@ class ChatService:
         return ("这一份还没用 skill_check 查过（标题、正文、用在哪、程序参数、改的是哪一条要和要交的一模一样，"
                 "改过一个字就要再查）：先用同样的参数查一遍，把和它矛盾、重复、与护栏相反的照实告诉用户，"
                 "他定了再交。")
+
+    def _gate(self, call, spec, state) -> tuple[str, str]:
+        """权限与「优化转换规则」的范围这两道闸（弹卡之前拦一次，执行之前再拦一次）：没被拦回 ("", "")，
+        被拦回 (给人看的那一句, 回给模型的那一份)。给人看的只说原因、工具写中文名；回给模型的后面多半句只给它的路。"""
+        shown, advice = _denial(spec, state)
+        if shown:
+            return shown, shown + advice
+        told = self._out_of_task(call, state)
+        if told:
+            from bll.rules import optimize
+
+            return optimize.shown_part(told), told
+        return "", ""
+
+    def _held(self, call, spec, state) -> tuple[str, str]:
+        """这一次调用被拦没有（拦在弹确认卡之前）：没被拦回 ("", "")，被拦回 (给人看的那一句, 回给模型的那一份)。
+
+        四道按先后：权限、「优化转换规则」的范围（`_gate`）、交规则前查没查过（`_unchecked_rule`）、此刻做不做得了
+        （`_precheck`，它那一句本来就是说给人的原因，两份一样）。2026-12-06 拆成两份：工具条的结果与存档只用给人看的
+        那一句（铁律 12：只说原因、不带下一步、不出现英文工具名），怎么再调一次、改走哪个工具只回给模型。"""
+        shown, told = self._gate(call, spec, state)
+        if shown:
+            return shown, told
+        told = self._unchecked_rule(call, state)
+        if told:
+            return "这一条规矩还没查过和别的规矩有没有矛盾、重复，没有交。", told
+        told = self._precheck(spec, call)
+        return told, told
+
+    def _not_done(self, call, state, on_event, shown: str, told: str, *, cancelled: bool = False) -> str:
+        """一次工具调用没做成：`shown` 上屏（工具条的结果）并记进 `state.shown`（存档用它），交回 `told`（给模型的那一份）。"""
+        if state is not None:
+            state.shown[call.call_id] = shown
+        if on_event is not None:
+            payload = {"name": call.name, "result": shown}
+            if cancelled:
+                payload["cancelled"] = True
+            on_event("tool_result", payload)
+        return told
 
     def _stopped(self) -> bool:
         return bool(self._should_stop and self._should_stop())
@@ -667,32 +714,6 @@ class ChatService:
         finally:
             turn.settle()
 
-    def _file_arg_note(self, arguments: str) -> str:
-        """写操作参数里带 `file_id` / `file_ids` 时，补一句「动的是哪几份文件」给确认卡
-        （2026-09-15 立，2026-09-20 补上复数那条）。
-
-        AI 读写文件一律按 file_id 取件（云端为真），确认卡上的原值只剩一个数字——
-        转格式那条更是一串数字，人看不出自己在确认什么，铁律 2 的「参数原值回显」就落空了。
-        查不到就返回空串——卡片照常弹，别因为这一句拦住确认。
-        """
-        try:
-            args = json.loads(arguments, strict=False)
-            ids = args.get("file_ids") or args.get("file_id")
-        except (ValueError, AttributeError):
-            return ""
-        if ids in (None, "", []):
-            return ""
-        if not isinstance(ids, list):
-            ids = [ids]
-        try:
-            with self._borrow() as conn:
-                from bll.ai.tools import file_label
-
-                labels = [lab for lab in (file_label(conn, one) for one in ids) if lab]
-        except Exception:  # noqa: BLE001 - 只是补一句说明，连不上库、出错都不拦确认
-            return ""
-        return ("\n动的是：" + "；".join(labels)) if labels else ""
-
     def _precheck(self, spec, call) -> str:
         """`ToolSpec.precheck`（2026-10-14）：写操作弹卡之前问一句「此刻做得了吗」，做不了回原因（拦在卡片之前）。
         只读工具不问；检查自己出错当放行（handler 那一步还会再判一次）。"""
@@ -709,76 +730,79 @@ class ChatService:
             print(f"[tool] {spec.name} 弹卡前检查出错: {exc!r}", file=sys.stderr, flush=True)
             return ""
 
-    def _preview_note(self, spec, arguments: str) -> str:
-        """工具自己带的确认卡预览（`ToolSpec.preview`，2026-10-14 删除放开时加）：删的是哪几份、删了能不能找回、
-        改的是哪几格原值是什么。查不到、出错都返回空串——卡片照常弹，只是少几行说明。"""
+    def _preview_lines(self, spec, args: dict) -> list[str]:
+        """**过渡件**：还没写 `brief` 的写工具老的确认卡几行（`ToolSpec.preview`）。只剩 `normalize_add` 一个还走这条路
+        （它的登记行夹着术语库那批没提交的改动，这一次没迁）——等术语库那批落库后迁成 brief 再删，连同
+        `ToolSpec.preview` 与 `tool_brief.from_card_lines`。查不到、出错都回空表：卡照常弹，那一句退成照参数逐项摆。"""
         fn = getattr(spec, "preview", None)
         if fn is None:
-            return ""
-        try:
-            args = json.loads(arguments, strict=False) if arguments.strip() else {}
-        except ValueError:
-            return ""
-        if not isinstance(args, dict):
-            return ""
+            return []
         try:
             if getattr(spec, "needs_db", True):
                 with self._borrow() as conn:
                     lines = fn(conn, args)
             else:
                 lines = fn(None, args)
-        except Exception as exc:  # noqa: BLE001 - 只是补几行，连不上库、出错都不拦确认
+        except Exception as exc:  # noqa: BLE001 - 只是少一句话，连不上库、出错都不拦确认
             print(f"[tool] {spec.name} 预览出错: {exc!r}", file=sys.stderr, flush=True)
-            return ""
-        return "".join("\n" + str(ln) for ln in (lines or []) if str(ln).strip())
+            return []
+        return [str(ln) for ln in (lines or []) if str(ln).strip()]
 
-    def _rule_arg_note(self, name: str, arguments: str) -> str:
-        """规则那几个写工具（`skill_propose` / `skill_update`）的确认卡上补的数据（2026-10-09 规则中心第 ⑧ 件）：
-        改的是哪一条、它现在的正文；程序执行的规则由程序写成的那一句（参数不对就照实说存不进去）。
-        参数原值里只有 `rule:12` 与一串 params，人看不出自己在确认什么（铁律 2 的「参数原值回显」要让人看得懂）。
-        每一行的开头在 `chat_activity._CARD_FACT_PREFIXES` 里（只有这几种开头的行上卡片）。查不到就少说一句，不拦确认。"""
-        if name not in ("skill_propose", "skill_update"):
-            return ""
-        try:
-            args = json.loads(arguments, strict=False)
-        except ValueError:
-            return ""
-        if not isinstance(args, dict):
-            return ""
-        from bll.rules import assistant
+    def _tool_ctx(self, state: TurnState | None):
+        """执行一次工具时的会话上下文（`bll/ai/tools.ToolContext`）：`needs_ctx` 的 handler 的第三参，也是 `ToolSpec.brief` 的第三参。"""
+        from bll.ai.tools import ToolContext
 
-        lines: list[str] = []
-        base = None
-        ref = args.get("rule_id") if name == "skill_propose" else args.get("id")
-        if ref not in (None, ""):
+        return ToolContext(
+            session_id=state.session_id if state else 0,
+            mode=state.mode if state else "normal",
+            source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}" if state else ""),
+            should_stop=self._should_stop,
+            context_files=list(getattr(state, "context_files", []) or []),
+            checked=self._checked_for(state.session_id if state else 0),
+            rule_task=getattr(state, "rule_task", None))
+
+    def _brief(self, call: ToolCall, spec, state: TurnState | None) -> dict:
+        """这一次写操作「要做的事」那一句与逐项几行（`bll/ai/tool_brief.payload` 交的字典：title / said / rows / lines / unit）。
+
+        2026-12-06 用户：确认卡上「每次都不用自然语言告诉用户执行的指令和代码是什么意思」。工具写了 `ToolSpec.brief` 就调它；
+        没写的（过渡件，只剩 `normalize_add`）从老的 `preview` 那几行读（`_preview_lines`）；都出不来就照参数逐项摆。
+        **一次调用只算一遍**，记在 `state.briefs`：卡片、工具条、存档取同一份（执行之后对象可能已经变了）。
+        **永不抛**：工具的 `brief` 抛了、库连不上，都落进通用渲染——说不出这一句不许拦住弹卡与执行。"""
+        from bll.ai import tool_brief
+
+        if state is not None and call.call_id in state.briefs:
+            return state.briefs[call.call_id]
+        args = _parse_args(call.arguments)
+        fn = getattr(spec, "brief", None)
+        from_lines = None
+        if fn is None:
             try:
+                from_lines = tool_brief.from_card_lines(self._preview_lines(spec, args))
+            except Exception as exc:  # noqa: BLE001 - 只是少一句话
+                print(f"[tool] {call.name} 老的确认卡几行没读成: {exc!r}", file=sys.stderr, flush=True)
+
+        def build(conn) -> dict:
+            brief = from_lines
+            if fn is not None:
+                try:
+                    brief = fn(conn, args, self._tool_ctx(state))
+                except Exception as exc:  # noqa: BLE001 - 这一句出不来就照参数逐项摆，卡照常弹
+                    print(f"[tool] {call.name} 的那一句出错: {exc!r}", file=sys.stderr, flush=True)
+                    brief = None
+            return tool_brief.payload(brief, call.name, args, conn)
+
+        try:
+            if getattr(spec, "needs_db", True):
                 with self._borrow() as conn:
-                    from bll.ai.kb_tools import _base_page
-
-                    base, _why = _base_page(conn, ref)
-            except Exception:  # noqa: BLE001 - 只是补一句，不拦确认
-                base = None
-            if base is not None:
-                ref = f"rule:{base.db_id}" if base.db_id is not None else base.id
-                lines.append(f"动的是：改「{base.title}」（{ref}）")
-                lines.append("现在的正文：" + _one_line(base.body, 300))
-        # 用在哪：改已有那一条时把范围变没变摆出来（真 qwen 实测：一份只该改合同加工要求的提议把范围放到了各种单据）
-        eff = assistant.with_base_scope(args, base)
-        now = assistant.scope_zh(eff.get("feature"), eff.get("layout"))
-        was = assistant.scope_zh(base.feature, base.layout) if base is not None else now
-        lines.append("用在哪：" + (now if was == now else f"{was}，改成 {now}"))
-        if str(args.get("enforce") or "") == "program":
-            from bll.rules import program
-
-            type_code = str(args.get("type") or "when_missing")
-            params = args.get("params") if isinstance(args.get("params"), dict) else {}
-            bad = program.validate(type_code, params)
-            if bad:
-                lines.append("程序会写成：参数不对，存不进去（" + "；".join(bad) + "）")
+                    got = build(conn)
             else:
-                title, body = program.render(type_code, params)
-                lines.append(f"程序会写成：【{title}】{body}")
-        return "".join("\n" + ln for ln in lines)
+                got = build(None)
+        except Exception as exc:  # noqa: BLE001 - 连不上库：不点名、照参数摆
+            print(f"[tool] {call.name} 算那一句时连不上库: {exc!r}", file=sys.stderr, flush=True)
+            got = tool_brief.payload(from_lines, call.name, args, None)
+        if state is not None:
+            state.briefs[call.call_id] = got
+        return got
 
     # ---- 会话管理 ----
 
@@ -1214,7 +1238,7 @@ class ChatService:
 
         if state.awaiting_kind == "ui_action":
             said = (result or "").strip() or "界面动作已执行，但没拿到结果说明。"
-            state.tool_trace.append({"name": call.name, "arguments": call.arguments,
+            state.tool_trace.append({"call_id": call.call_id, "name": call.name, "arguments": call.arguments,
                                      "result": said})
             on_event("tool_result", {"name": call.name, "result": said})
             state.messages.append({"role": "tool", "tool_call_id": call.call_id,
@@ -1249,19 +1273,16 @@ class ChatService:
             print(f"[tool] {spec.name} 判要不要弹卡时连不上库: {exc!r}", file=sys.stderr, flush=True)
             return True
 
-    def _card_item(self, call: ToolCall, spec) -> dict:
-        """确认卡上的一项：工具名、要摆的说明（只有「动的是：」那几行会上卡）、参数原值（铁律 2）。"""
+    def _card_item(self, call: ToolCall, spec, state: TurnState | None = None) -> dict:
+        """确认卡上的一项：工具名、这一次动作的名字与「要做的事」那一句（`title` / `brief`，见 `_brief`）、参数原值（铁律 2）。
+        写给模型的工具说明（`spec.description`）不随卡走：两端界面只读 `brief`（2026-12-06 起，原先带一格 `description`）。"""
+        brief = self._brief(call, spec, state)
         return {
             "call_id": call.call_id,
             "name": call.name,
-            # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
-            # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
-            "description": (spec.description
-                            + ("" if getattr(spec, "preview", None) is not None
-                               else self._file_arg_note(call.arguments))
-                            + self._rule_arg_note(call.name, call.arguments)
-                            + self._preview_note(spec, call.arguments)),
             "arguments": _pretty_args(call.arguments),
+            "title": brief.get("title") or "",
+            "brief": brief,
         }
 
     def _card_batch(self, state: TurnState) -> list[dict]:
@@ -1275,12 +1296,11 @@ class ChatService:
                 continue
             if index > 0:
                 self._with_task_defaults(call, state)
-                if (_deny_reason(spec, state) or self._out_of_task(call, state)
-                        or self._unchecked_rule(call, state) or self._precheck(spec, call)):
+                if self._held(call, spec, state)[0]:
                     continue
                 if spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)):
                     continue
-            items.append(self._card_item(call, spec))
+            items.append(self._card_item(call, spec, state))
         return items
 
     # ---- 内部循环 ----
@@ -1406,26 +1426,33 @@ class ChatService:
                 self._open_groups(state, [tools_mod.group_of(call.name)])
             _mark_group_used(call.name, state)
             if spec is None:
+                # 给人看的写中文名（退役的工具名册里还留着中文名；认不出照原样），英文名只回给模型
+                from bll.ai.tool_names import tool_name_zh
+
                 ok = False
-                result = f"没有叫「{call.name}」的工具"
-                state.tool_trace.append({"name": call.name, "arguments": call.arguments,
-                                         "result": result})
+                zh = tool_name_zh(call.name)
+                shown = f"没有叫「{zh}」的工具"
+                result = shown if zh == call.name else f"{shown}（工具 {call.name}）"
+                state.shown[call.call_id] = shown
+                state.tool_trace.append({"call_id": call.call_id, "name": call.name, "arguments": call.arguments,
+                                         "result": shown})
             elif call.name == "open_tools":
                 # 打开工具组（2026-10-06）：不碰库、不弹卡，当场回「开了什么、怎么用」
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
                 result = self._open_tools_result(state, call)
                 on_event("tool_result", {"name": call.name, "result": result})
-            elif (deny := _deny_reason(spec, state) or self._out_of_task(call, state)
-                  or self._unchecked_rule(call, state) or self._precheck(spec, call)):
+            elif (held := self._held(call, spec, state))[0]:
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
                 # 回灌给模型，让它改说人话而不是反复重试。
+                # 两份话（2026-12-06）：上屏与存档只用给人看的那一句；回给模型的那一份后面多半句只给它的路
                 ok = False
-                result = deny
-                state.tool_trace.append({"name": call.name, "arguments": call.arguments,
-                                         "result": result, "denied": True})
-                on_event("tool_result", {"name": call.name, "result": result,
+                shown, result = held
+                state.shown[call.call_id] = shown
+                state.tool_trace.append({"call_id": call.call_id, "name": call.name, "arguments": call.arguments,
+                                         "result": shown, "denied": True})
+                on_event("tool_result", {"name": call.name, "result": shown,
                                          "cancelled": True})
             elif spec.surface == "ui" and spec.readonly:
                 self._emit_ui_action(state, call, spec, on_event)
@@ -1438,8 +1465,10 @@ class ChatService:
                 # 不弹卡、直接跑的两种写操作，工具条照常摆出参数原值与结果：
                 # - 「优化转换规则」里点「开始优化」就算同意了的那几个（试转，2026-11-01 用户拍板）；
                 # - 只新增一条、只产一份文件的（`ToolSpec.asks`，2026-11-05 用户拍板「只新增的直接做」）
+                # 那一句在**执行之前**算好（执行之后对象可能已经改了、建了，读出来的「现在」就不是执行前的了）
+                brief = self._brief(call, spec, state)
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
-                                       "readonly": False})
+                                       "readonly": False, "title": brief.get("title") or "", "brief": brief})
                 result = self._exec_tool(call, on_event, state)
             elif call.call_id in state.decisions:
                 # 卡上点过了：确认的照做（会改数据的界面动作这时才抛给 UI），勾掉的 / 取消的不做
@@ -1451,8 +1480,8 @@ class ChatService:
                 else:
                     ok = False
                     result = "用户取消了该操作，未执行。"
-                    state.tool_trace.append({"name": call.name, "arguments": call.arguments,
-                                             "result": result, "cancelled": True})
+                    state.tool_trace.append({"call_id": call.call_id, "name": call.name,
+                                             "arguments": call.arguments, "result": result, "cancelled": True})
                     on_event("tool_result", {"name": call.name, "result": result,
                                              "cancelled": True})
             else:
@@ -1463,8 +1492,9 @@ class ChatService:
                 first = items[0]
                 on_event("confirm_required", {
                     "name": first["name"],
-                    "description": first["description"],
                     "arguments": first["arguments"],
+                    "title": first["title"],
+                    "brief": first["brief"],
                     "items": items,
                     # state 随事件一起送出，见 _emit_ui_action 的口径说明
                     "state": state,
@@ -1487,8 +1517,11 @@ class ChatService:
         confirm_required 同理（它有同一个坑，只是要用户手快才踩得到）。
         """
         state.awaiting_kind = "ui_action"
-        on_event("tool_call", {"name": call.name, "arguments": call.arguments,
-                               "readonly": spec.readonly})
+        shown = {"name": call.name, "arguments": call.arguments, "readonly": spec.readonly}
+        brief = state.briefs.get(call.call_id)
+        if brief is not None:               # 会改数据的界面动作过了卡才走到这里：工具条上摆卡上那一句
+            shown.update(title=brief.get("title") or "", brief=brief)
+        on_event("tool_call", shown)
         on_event("ui_action", {
             "action": spec.ui_action,
             "name": call.name,
@@ -1497,24 +1530,34 @@ class ChatService:
         })
 
     def _exec_tool(self, call: ToolCall, on_event, state: TurnState | None = None) -> str:
+        """执行一次工具，交回**给模型的那一份**结果。
+
+        没做成的三种（参数读不出、连不上库、程序出错）与第二道闸门拦下的，话是两份（2026-12-06）：给人看的那一句
+        上屏（`tool_result` 事件）并记进 `state.shown`（存档用），只说结果与原因；回给模型的那一份后面多半句只给它的
+        （英文工具名、换个调法）。那半句的字面量留在这个函数里——`tests/hint_allowlist.py` 按这个函数名放行它们。"""
+        from bll.ai.tool_names import tool_name_zh
+
         try:
             args = json.loads(call.arguments, strict=False) if call.arguments.strip() else {}
             if not isinstance(args, dict):
                 args = {}
         except ValueError:
-            return "工具参数不是合法 JSON，请重试并给出正确的参数"
+            shown = "参数读不出来，没有做。"
+            return self._not_done(call, state, on_event, shown,
+                                  shown + f"（工具 {call.name} 的参数不是合法 JSON）请重试并给出正确的参数")
         spec = TOOLS[call.name]
         # 第二道权限闸门：这里是 handler 唯一的调用口，哪条路进来都拦得住
         if state is not None:
-            deny = _deny_reason(spec, state) or self._out_of_task(call, state)
-            if deny:
-                return deny
+            shown, told = self._gate(call, spec, state)
+            if shown:
+                return self._not_done(call, state, on_event, shown, told, cancelled=True)
         # **连接要开在 try 里面**：`db.connect()` 连不上公司数据库时抛 DbUnavailable，
         # 原先它开在 try 外面，于是这个异常穿透整个工具循环、把一轮对话整个打断，
         # 用户只看到一句「对话处理出错了」。现在把中文原因当工具结果回灌给模型，
         # 模型据此对用户说实话（铁律 3：连不上就说连不上，不许拿空库装没事）。
         conn = None
         ctx = None
+        shown = None                    # 没做成时给人看的那一句；做成了是 None（工具自己的结果原样上屏）
         turn = self._turn()
         try:
             # 一轮里拿这一轮那条（闲久了先探活，断了重连——连不上照旧抛 DbUnavailable，落到下面那句）。
@@ -1522,29 +1565,20 @@ class ChatService:
             if getattr(spec, "needs_db", True):
                 conn = turn.get() if turn is not None else self._connect()
             if getattr(spec, "needs_ctx", False):
-                from bll.ai.tools import ToolContext
-
-                ctx = ToolContext(
-                    session_id=state.session_id if state else 0,
-                    mode=state.mode if state else "normal",
-                    source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}"
-                                if state else ""),
-                    should_stop=self._should_stop,
-                    context_files=list(getattr(state, "context_files", []) or []),
-                    checked=self._checked_for(state.session_id if state else 0),
-                    rule_task=getattr(state, "rule_task", None))
+                ctx = self._tool_ctx(state)
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)
         except DbUnavailable as e:
             import sys
             print(f"[tool] {call.name} 连库失败: {e!r}", file=sys.stderr, flush=True)
-            result = (f"这个工具要读数据库，但现在读不了：{e} "
-                      "请如实把这句话转达给用户，不要拿「库里没有」当答案。")
+            shown = f"现在读不了数据库：{e}"
+            result = shown + f" （工具 {call.name} 要读数据库）请如实把这句话转达给用户，不要拿「库里没有」当答案。"
         except Exception as e:  # noqa: BLE001 - 工具内部错误给模型可读文案，细节进日志
             import sys
             print(f"[tool] {call.name} 执行异常: {e!r}", file=sys.stderr, flush=True)
-            result = f"工具执行出错（{call.name}），请换个方式或稍后再试"
+            shown = f"{tool_name_zh(call.name)}没做成：程序出错了。"
+            result = shown + f"（工具 {call.name} 执行出错）请换个方式或稍后再试"
         finally:
             if conn is not None:
                 if turn is not None:
@@ -1553,6 +1587,8 @@ class ChatService:
                     turn.settle()
                 else:
                     conn.close()
+        if shown is not None and state is not None:
+            state.shown[call.call_id] = shown
         if on_event is not None:
             # **产出的文件要真的送到用户手里**（2026-09-20）：工具结果里写一句
             # 「已导出到 X」而人打不开，等于没交付。转格式那条把产物挂在 ctx.outputs 上，
@@ -1563,7 +1599,7 @@ class ChatService:
             # 而 ToolStrip 的「展开看结果」本来就是为「这个数是查来的还是编的」设计的
             # （见 ui/widgets/chat_bubbles.ToolStrip）。写操作那条更要紧——确认卡点完
             # 只显示「执行中…」，干成没干成一个字都没有。
-            on_event("tool_result", {"name": call.name, "result": result})
+            on_event("tool_result", {"name": call.name, "result": result if shown is None else shown})
         return result
 
     def _offer_evidence(self, state: TurnState, final: str, on_event) -> None:
@@ -1587,8 +1623,7 @@ class ChatService:
 
     def _finish(self, state: TurnState, final: str) -> None:
         self._remember_groups(state)
-        trace = state.tool_trace or _trace_from_messages(state.messages)
-        self._save_turn(state.session_id, "assistant", final, trace)
+        self._save_turn(state.session_id, "assistant", final, _archive_trace(state))
         task = getattr(state, "agent_task", None)
         if task is not None:
             # 任务记账（2026-11-08）：答完这一轮；步骤都做了就标做完。存不下只进 stderr
@@ -1886,20 +1921,26 @@ def _consented(name: str, state: TurnState) -> bool:
     return optimize.consents(task, name)
 
 
-def _deny_reason(spec, state: TurnState) -> str:
-    """权限判定：这个工具在这轮会话里能不能用。能用返回空串。
+def _denial(spec, state: TurnState) -> tuple[str, str]:
+    """权限判定：这个工具在这轮会话里能不能用。能用回 ("", "")；不能用回 (给人看的那一句, 只给模型的那半句)。
 
-    只看 `requires_mode`——工具自己声明「只有维护模式会话可用」，
+    2026-12-06 拆成两段（确认卡说人话那一批；原先是一句 `_deny_reason`，英文工具名与「改用 skill_propose」直接上了工具条）：
+    - **给人看的那一句**只说原因，工具写中文名（`bll/ai/tool_names`）——工具条的结果与存档只用它（铁律 12：不带下一步）；
+    - **只给模型的那半句**带英文工具名与改走哪条路（换到维护模式、改用提议那两个工具），接在后面回灌给模型
+      （`ChatService._gate`），不上屏、不进存档。
     会话模式在 run_turn 开头从库里读死在 TurnState 上，本轮内不会变。
     """
+    from bll.ai.tool_names import tool_name_zh
+
+    zh = tool_name_zh(spec.name)
+    tool = f"（工具 {spec.name}）"
     required = getattr(spec, "requires_mode", "")
     if required and required != state.mode:
         # 2026-10-16 维护模式挪进了输入框旁边「模式切换」的列表（原先是对话历史那一栏的「维护模式对话…」）
-        return (f"{spec.name} 只能在维护模式的对话里用。用户可以在输入框旁边「模式切换」的列表里换到"
-                "「维护模式」（要维护口令）再来改规矩；"
+        return (f"「{zh}」只能在维护模式的对话里用。",
+                f"{tool}用户可以在输入框旁边「模式切换」的列表里换到「维护模式」（要维护口令）再来改规矩；"
                 "在普通对话里你可以用 skill_propose 先把问题记成待确认的提议。")
-    # 维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）。这句是回灌给模型的，
-    # 要它转告用户并改走提议那条路
+    # 维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）。只给模型的那半句要它改走提议那条路
     cap = getattr(spec, "requires_cap", "")
     if cap:
         from bll.auth import caps
@@ -1908,27 +1949,27 @@ def _deny_reason(spec, state: TurnState) -> str:
 
         if not cap_allowed(cap):
             if cap == caps.PRICE_EDIT:
-                return f"{caps.denied_said(cap)}，{spec.name} 做不了，价钱没有动。"
-            return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / "
-                    "skill_propose 把想改的记成待确认的提议，等有权限的人确认。")
+                return f"这个账号{caps.denied_said(cap)}，「{zh}」做不了，价钱没有动。", tool
+            return (f"这个账号{caps.denied_said(cap)}，「{zh}」做不了。",
+                    f"{tool}可以用 kb_page_propose / skill_propose 把想改的记成待确认的提议，等有权限的人确认。")
     if getattr(spec, "requires_admin", False):
         from bll.ai.tools import admin_allowed
 
         if not admin_allowed():
-            return f"只有管理员能用 {spec.name}，这个账号不是管理员，没有做。"
-    # 看不到公司知识库 / AI 规则（2026-11-01 权限管理，`bll/ai/tools.TOOL_VIEW`）：回给模型，要它照实告诉用户
+            return f"只有管理员能用「{zh}」，这个账号不是管理员，没有做。", tool
+    # 看不到公司知识库 / AI 规则（2026-11-01 权限管理，`bll/ai/tools.TOOL_VIEW`）
     from bll.ai.tools import TOOL_VIEW, feature_allowed, feature_of, view_allowed
 
     if not view_allowed(spec.name):
         from bll.auth import limits
 
-        return f"{limits.VIEW_HIDDEN_SAID.get(TOOL_VIEW[spec.name], '')}，{spec.name} 不能用，没有做。"
+        return f"{limits.VIEW_HIDDEN_SAID.get(TOOL_VIEW[spec.name], '')}，「{zh}」不能用，没有做。", tool
     # 岗位用不了那一页（2026-11-02 按岗位管功能，`bll/auth/features`）：那一页在界面上根本不摆，AI 也不替他干那一页的活
     if not feature_allowed(spec.name):
         from bll.auth import features
 
-        return f"{features.hidden_said(feature_of(spec.name))}，{spec.name} 不能用，没有做。"
-    return ""
+        return f"{features.hidden_said(feature_of(spec.name))}，「{zh}」不能用，没有做。", tool
+    return "", ""
 
 
 def _parse_args(arguments: str) -> dict:
@@ -1938,12 +1979,6 @@ def _parse_args(arguments: str) -> dict:
     except ValueError:
         return {}
     return obj if isinstance(obj, dict) else {}
-
-
-def _one_line(text, limit: int) -> str:
-    """确认卡上那一行：换行收成空格，超过 `limit` 个字截断（卡片上只认一行一行的数据）。"""
-    flat = " ".join(str(text or "").split())
-    return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
 def _pretty_args(arguments: str) -> str:
@@ -1973,20 +2008,60 @@ def _tools_used(messages: list[dict]) -> list[str]:
     return names
 
 
-def _trace_from_messages(messages: list[dict]) -> list[dict]:
-    """从消息序列提取本轮工具调用留痕（assistant.tool_calls + tool 结果配对）。"""
+def _trace_from_messages(messages: list[dict]) -> list[tuple[str, dict]]:
+    """从消息序列提取本轮工具调用留痕（assistant.tool_calls + tool 结果配对）：[(工具调用编号, {name, arguments, result})]。"""
     results: dict[str, str] = {}
     for m in messages:
         if m.get("role") == "tool":
             results[str(m.get("tool_call_id"))] = str(m.get("content") or "")
-    trace: list[dict] = []
+    trace: list[tuple[str, dict]] = []
     for m in snapshot_messages(messages):
         if m.get("role") != "assistant":
             continue
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
-            trace.append({
+            trace.append((str(c.get("id")), {
                 "name": fn.get("name"), "arguments": fn.get("arguments"),
                 "result": results.get(str(c.get("id")), ""),
-            })
+            }))
     return trace
+
+
+def _archive_trace(state: TurnState) -> list[dict]:
+    """这一轮存进 `chat_turns.tool_calls_json` 的工具记录：[{name, arguments, result, denied?, cancelled?, brief?}]。
+
+    **恒从消息序列重建全部工具调用**，再按工具调用编号并上「被拦 / 取消」的标记与写操作那一句（`state.briefs`，
+    存的是 `tool_brief.archived` 那一份：逐件行只留前几条）；没做成的那几项结果换成给人看的那一句（`state.shown`，2026-12-06）。2026-12-06 以前是
+    `state.tool_trace or _trace_from_messages(...)`——`tool_trace` 只记被拦、取消、界面动作、不认识的工具这几类，
+    一轮里只要有一项落进去，别的工具（查了什么、改了什么）就全没存，重开对话那几条工具条整个不见。
+    消息里没有的那几项（不该有；兜底）照 `tool_trace` 里记的补在后面。"""
+    from bll.ai import tool_brief
+
+    marks: dict[str, dict] = {}
+    for entry in state.tool_trace:
+        cid = str(entry.get("call_id") or "")
+        if cid:
+            marks[cid] = entry
+    out: list[dict] = []
+    seen: set[str] = set()
+    for cid, item in _trace_from_messages(state.messages):
+        seen.add(cid)
+        mark = marks.get(cid) or {}
+        for flag in ("denied", "cancelled"):
+            if mark.get(flag):
+                item[flag] = True
+        said = state.shown.get(cid)
+        if said:                        # 没做成的那几项：消息里是回给模型的那一份（后面多半句只给它的），存档只存给人看的
+            item["result"] = said
+        elif not item.get("result") and mark.get("result"):
+            item["result"] = mark["result"]
+        brief = tool_brief.archived(state.briefs.get(cid))
+        if brief is not None:
+            item["brief"] = brief
+        out.append(item)
+    for entry in state.tool_trace:
+        cid = str(entry.get("call_id") or "")
+        if cid and cid in seen:
+            continue
+        out.append({k: v for k, v in entry.items() if k != "call_id"})
+    return out

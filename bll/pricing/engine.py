@@ -208,6 +208,65 @@ def _today():
         return None
 
 
+def _unpickable(book: dict, today, has_anything) -> str:
+    """这一本为什么挑不上："off" 停用 / "out" 不在有效期 / "empty" 一条单价、一条启用着的加价规则都没有；空串 = 挑得上。
+
+    `pick_price_book`（报价时真挑哪一本）与 `book_standings`（约定价页左边那张表写「在用 / 被顶掉 / …」）共用这一份，
+    2026-12-06 从 `pick_price_book` 里抽出来——两处各写一份判据，迟早页面上写着「在用」而报价用的是另一本。
+    `has_anything(book_id) -> bool`；`today` 是 None（时钟读不出）时不判有效期。"""
+    if not int(book.get("enabled") or 0):
+        return "off"
+    if today is not None and not book_in_force(book, today):
+        return "out"
+    if not has_anything(book["id"]):
+        return "empty"
+    return ""
+
+
+def book_standings(conn: sqlite3.Connection) -> list[dict]:
+    """每一本价目表现在作不作数（成本模型那本不算，它不是拿来直接报价的表）。编号大的在前。
+
+    每本：{id, name, customer_id, customer（客户档案里的名字，没有是空串）, valid_from, valid_to, enabled,
+    state, by}。`state`：
+    - used    在用：报价时这家客户（`customer_id` 空 = 没有专属价目表的其余客户）挑的就是它；
+    - beaten  被顶掉：同一家（或同是通用）有一本更新的作数，`by` = 那一本的编号；
+    - off / out / empty  停用 / 不在有效期 / 空的（`_unpickable`）；
+    - orphan  挂着的客户在客户档案里没有了——报价按客户档案认客户，谁都挑不到它。
+    判据与先后同 `pick_price_book`：同一组里编号最大、挑得上的那一本在用。两句 `SELECT DISTINCT` 取「哪几本有内容」，
+    不逐本探（云库上每本两次往返）。"""
+    today = _today()
+    has: set = set()
+    for sql in ("SELECT DISTINCT price_book_id FROM price_items",
+                "SELECT DISTINCT price_book_id FROM price_rules WHERE enabled = 1"):
+        for r in conn.execute(sql):
+            if r[0] is not None:
+                has.add(int(r[0]))
+    rows = [dict(r) for r in conn.execute(
+        "SELECT b.id, b.name, b.customer_id, b.valid_from, b.valid_to, b.enabled,"
+        " COALESCE(c.name, '') AS customer FROM price_books b"
+        " LEFT JOIN customers c ON c.id = b.customer_id WHERE b.name <> ? ORDER BY b.id DESC",
+        (COST_BOOK_NAME,))]
+    winner: dict = {}
+    for book in rows:
+        why = _unpickable(book, today, lambda i: int(i) in has)
+        orphan = book.get("customer_id") is not None and not book.get("customer")
+        book["by"] = None
+        if why == "off":
+            book["state"] = "off"
+        elif orphan:
+            book["state"] = "orphan"
+        elif why:
+            book["state"] = why
+        else:
+            group = book.get("customer_id")
+            if group in winner:
+                book["state"], book["by"] = "beaten", winner[group]
+            else:
+                winner[group] = int(book["id"])
+                book["state"] = "used"
+    return rows
+
+
 def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
                     order_id: int | None = None) -> dict | None:
     """挑一张适用的价目表：客户专属优先，其次通用；都没有返回 None（如实说没有）。
@@ -233,7 +292,7 @@ def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
     def first_in_force(rows) -> dict | None:
         for r in rows:
             book = dict(r)
-            if (today is None or book_in_force(book, today)) and has_anything(book["id"]):
+            if not _unpickable(book, today, has_anything):
                 return book
         return None
 
@@ -553,16 +612,19 @@ def rule_kind_zh(kind: str) -> str:
     return _KIND_ZH.get(kind, kind)
 
 
-# ---------------------------------------------------------------- 删价目行 / 加价规则
+# ---------------------------------------------------------------- 删约定价的条目 / 加工费的格子
 
-#: 能删的两张表 → 叫什么。表名只从这张表里取、绝不拼调用方给的字（防 SQL 注入）
-_DELETABLE = {"price_items": "价目行", "price_rules": "加价规则"}
+#: 能删的两张表 → 叫什么（2026-12-06 起照约定价页的叫法：原「价目行」「加价规则」）。
+#: 表名只从这张表里取、绝不拼调用方给的字（防 SQL 注入）
+_DELETABLE = {"price_items": "单价", "price_rules": "另加的费用"}
+#: `price_rules` 里成本模型的价表格子（带 charge）叫什么——它们在「加工费」那一页删，不叫「另加的费用」
+_FEE_CELL = "加工费"
 #: IN 每块几个（Win7 那套 SQLite 上限 999）
 _IN_CHUNK = 900
 
 
 def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> str:
-    """删几条价目行（`price_items`）或加价规则（`price_rules`），成批、一次事务。返回中文人话：删了几条、哪几条已经不在了。
+    """删几条单价（`price_items`）或另加的费用 / 加工费格子（`price_rules`），成批、一次事务。返回中文人话：删了几条、哪几条已经不在了。
 
     2026-10-14：报价页「删除选中」原先自己写一句 DELETE；明言AI 也要能删（用户拍板「删除也放开到所有」），
     收成这一处两边共用。`table` 只认上面两张，别的一律拒（不抛，回一句话）。
@@ -573,7 +635,7 @@ def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> s
     库那边出错先回滚再原样抛，调用方说原因。"""
     name = _DELETABLE.get(str(table or ""))
     if name is None:
-        return f"不能删「{table}」里的东西：只能删价目行（price_items）或加价规则（price_rules）。"
+        return f"不能删「{table}」里的东西：只能删单价（price_items）或另加的费用（price_rules）。"
     try:
         from bll.pricing.books import can_edit_prices
 
@@ -595,7 +657,10 @@ def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> s
         return f"没有给要删的{name}编号。"
     tbl = str(table)                    # 上面已经按白名单核过
     there: list[int] = []
+    kept: list[tuple[int, str]] = []    # 不在这里删的那几行：(编号, 那一句)
+    called: dict[int, str] = {}         # 删掉的那几行各叫什么（单价 / 另加的费用 / 加工费）
     label_col = "product_config" if tbl == "price_items" else "name"
+    extra_col = ", condition_json" if tbl == "price_rules" else ""
     try:
         from bll.store import changelog
 
@@ -603,12 +668,24 @@ def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> s
             chunk = want[start:start + _IN_CHUNK]
             marks = ",".join("?" * len(chunk))
             rows = [dict(r) for r in conn.execute(
-                f"SELECT id, price_book_id, {label_col} AS label FROM {tbl} WHERE id IN ({marks})", chunk)]
+                f"SELECT id, price_book_id, {label_col} AS label{extra_col} FROM {tbl} WHERE id IN ({marks})", chunk)]
             there += [int(r["id"]) for r in rows]
-            conn.execute(f"DELETE FROM {tbl} WHERE id IN ({marks})", chunk)
+            doomed = []
             for r in rows:
+                why = _not_deletable_here(r) if extra_col else ""
+                if why:
+                    kept.append((int(r["id"]), why))
+                else:
+                    doomed.append(r)
+            if not doomed:
+                continue
+            ids_now = [int(r["id"]) for r in doomed]
+            conn.execute(f"DELETE FROM {tbl} WHERE id IN ({','.join('?' * len(ids_now))})", ids_now)
+            for r in doomed:
+                what = _FEE_CELL if extra_col and is_cost_cell(r) else name
+                called[int(r["id"])] = what
                 changelog.record(conn, action="delete_price_row", entity_kind=tbl, entity_id=int(r["id"]),
-                                 field=name, old=str(r.get("label") or ""),
+                                 field=what, old=str(r.get("label") or ""),
                                  note=f"价目表 {r.get('price_book_id')}", commit=False)
         conn.commit()
     except Exception:
@@ -618,16 +695,49 @@ def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> s
             pass
         raise
     found = set(there)
-    gone = [i for i in want if i in found]
+    held = {i for i, _why in kept}
+    gone = [i for i in want if i in found and i not in held]
     missing = [i for i in want if i not in found]
     said = ""
-    if gone:
-        said = f"已删除 {len(gone)} 条{name}（编号 {'、'.join(str(i) for i in gone)}）。"
+    for what in dict.fromkeys(called.get(i, name) for i in gone):      # 一种一句，照给的先后
+        ids_of = [i for i in gone if called.get(i, name) == what]
+        said += f"已删除 {len(ids_of)} 条{what}（编号 {'、'.join(str(i) for i in ids_of)}）。"
+    said += "".join(dict.fromkeys(why for _i, why in kept))
     if missing:
         said += f"编号 {'、'.join(str(i) for i in missing)} 已经不在了。"
     if not gone:
         said += "一条都没有删。"
     return said
+
+
+def _not_deletable_here(row: dict) -> str:
+    """`price_rules` 里这一行为什么不许经「删约定价条目」删（空串 = 可以删）。2026-12-06 堵洞：
+
+    成本模型那本的 `price_rules` 里除了加工费格子，还住着流动价格表的类别行与品牌行、「成本模型系数」那一行、
+    留给还没升级的电脑用的老格子。原先按编号都删得掉（明言AI 的「删除价目行」拿得到这些编号）：
+    - 流动价格表的行有自己的删法（`brand_table.delete_category` / `delete_brand`：带日期的几份一起删、缺省跟着清），
+      从这里删会留下半截；
+    - 「成本模型系数」那一行删了，各台电脑退回各自的 pricing.yaml，同一单两台电脑算出两个价；
+    - 老格子删了，还没升级的电脑报不出价。
+    界面上「加工费」那张表本来就选不到这三种行（`books.cost_rows` 只摆 `shown_in_fees` 的），行为不变。"""
+    from bll.pricing import cost_schema
+    from bll.pricing.company_params import is_params_row
+
+    try:
+        cond = json.loads(row.get("condition_json") or "{}")
+    except (ValueError, TypeError):
+        cond = {}
+    if not isinstance(cond, dict):
+        cond = {}
+    charge = str(cond.get("charge") or "")
+    rid = row.get("id")
+    if charge in cost_schema.MATERIAL_CHARGES:
+        return f"编号 {rid} 是流动价格表的行，这里没有删。"
+    if is_params_row(row):
+        return "「成本模型系数」那一行不能删。"
+    if charge in cost_schema.RETIRED:
+        return f"编号 {rid} 是留给还没升级的电脑用的老格子，没有删。"
+    return ""
 
 
 # ---------------------------------------------------------------- 从合同建表
@@ -688,7 +798,7 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
         added += 1
     conn.commit()
 
-    said = f"已从合同建出价目表「{book_name}」，搬进 {added} 条基价。"
+    said = f"已从合同建出价目表「{book_name}」，搬进 {added} 条单价。"
     if skipped:
         said += f" 有 {len(skipped)} 条价档缺配置或单价，没有搬。"
     return book_id, said
@@ -717,7 +827,7 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
         " WHERE ml.order_id = ? AND l.unit_price IS NOT NULL"
         " ORDER BY ml.id, l.id", (int(order_id),)).fetchall()
     if not rows:
-        return None, "这个订单的料单里没有带单价的明细（下车间分单不含价），没有可搬的基价。"
+        return None, "这个订单的料单里没有带单价的明细（下车间分单不含价），没有可搬的单价。"
 
     # 按 (配置, 单价) 去重，保持出现顺序；缺配置的行不搬
     seen: dict[tuple[str, float], None] = {}
@@ -750,7 +860,7 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
             " VALUES(?,?,?,?)", (book_id, config, float(price), "来自带价料单"))
     conn.commit()
 
-    said = f"已从带价料单建出价目表「{book_name}」，按配置+单价去重后搬进 {len(seen)} 条基价。"
+    said = f"已从带价料单建出价目表「{book_name}」，按配置+单价去重后搬进 {len(seen)} 条单价。"
     if skipped:
         said += f" 有 {skipped} 行缺配置或单价，没有搬。"
     return book_id, said

@@ -5,6 +5,18 @@
 建表（从合同 / 从料单 / 导入成本模型价表）与删价目行仍在 `bll/pricing/engine.py`（只给管理员删、每条记一笔更改记录）。
 
 只有名字、数据、结果（铁律 12）；缺值「未提供」（铁律 3）。
+
+2026-12-06（用户：「基价与加价规则的界面太过于抽象，人类无法理解使用逻辑」，那一页重做成「约定价」）：
+- **能改已有的一条了**：`update_item` / `update_rule` / `update_book`（原先全仓没有一句 UPDATE price_items）。
+  用户拍板：新增照旧（能看价的人都能加、能建表），**修改、改价目表本身、删除要「维护价格」**（`can_edit_prices`）。
+  给了的格才动（不给 = 不动），所以页面的小窗（整份交）与明言AI（只交要改的几格）走同一个函数；
+  更改记录 `update_price_row` / `update_price_book` 只记改了哪几格的名字，**不记价钱**（更改记录谁都看得到）。
+- 约定价页的列、每条读成的那一句、小窗的格子在 `bll/pricing/agreed.py`；这里只管读写与校验。
+- `add_rule` 收 `condition=`（整份条件）；老的 `trigger=`（一个触发词）随老面板一起删了。
+- 老面板那两张表的列与每一格（`TABS` / `ITEM_COLUMNS` / `RULE_COLUMNS` / `ITEM_FIELDS` / `RULE_FIELDS` / `item_cells` /
+  `rule_cells` / `rule_kinds` / `list_items` / `list_rules`）电脑版、网页版都换成 `agreed.py` 之后删了；
+  结果句跟着改叫法：「已添加一条单价。」「已添加「X」。」
+- `cost_suppliers(conn)` 不再要 `book_id`：原先传 None 时恒回空，调价单窗的厂家下拉只有「不分厂家」一项。
 """
 
 from __future__ import annotations
@@ -14,17 +26,6 @@ import sys
 
 from bll.numfmt import fmt_num
 
-#: 两张表（`show_tab` 认这两个 key；AI 的 `open_page pricing focus=items|rules` 落到这里）
-TABS = (("items", "基价"), ("rules", "加价规则"))
-ITEM_COLUMNS = ("编号", "配置", "配置正则", "厚度", "面积下限", "面积上限", "单价", "最小计费")
-ITEM_KEYS = ("id", "product_config", "config_pattern", "thickness_mm", "area_min_m2", "area_max_m2", "unit_price",
-             "min_charge_m2")
-RULE_COLUMNS = ("编号", "规则名", "计价方式", "金额", "触发条件")
-#: 输入框的名字（占位只写字段名，铁律 12）
-ITEM_FIELDS = (("product_config", "玻璃配置"), ("config_pattern", "配置正则"), ("thickness_mm", "厚度mm"),
-               ("unit_price", "单价"), ("area_min_m2", "面积下限"), ("area_max_m2", "面积上限"),
-               ("min_charge_m2", "最小计费面积"))
-RULE_FIELDS = (("name", "规则名"), ("kind", "计价方式"), ("amount", "金额"), ("trigger", "触发词"))
 NAMES = {"book": "价目表", "from_contract": "从合同建表", "from_material": "从料单建表",
          "cost_model": "导入成本模型价表", "new_book": "新建空表", "add": "添加", "delete": "删除选中",
          "pick_title": "价目表 · 选一单", "pick_ok": "照这一单建表",
@@ -36,6 +37,8 @@ NAMES = {"book": "价目表", "from_contract": "从合同建表", "from_material
 COST_COLUMNS = ("编号", "哪一格", "金额", "单位", "厂家", "生效日期", "现在作数", "最近改动")
 #: 「金额」在哪一列（双击改的那一列）
 COST_AMOUNT_COL = 2
+#: 加工费那张表搜哪几列：「哪一格」与「厂家」（`bll/pricing/find.py`；不搜金额——双击改完价那一行不该自己消失）
+COST_FIND_COLS = (1, 4)
 #: 调价单那张表的表头
 NOTICE_COLUMNS = ("哪一格", "现在", "改成", "生效日期", "原文")
 #: 价表格子的单位 → 给人看的
@@ -49,7 +52,6 @@ NO_BOOK = "还没有价目表。"
 NO_ROW = "没有选中要删的行。"
 COST_ADMIN_ONLY = "没有「维护价格」权限，成本模型价表导不进来。"
 PICK_NO_ID = "挑中的这一单没有带出编号。"
-EVERY_ROW = "每一行都加"
 
 
 def _log(msg: str) -> None:
@@ -154,53 +156,6 @@ def list_books(conn, *, admin: bool) -> list[dict]:
     return rows
 
 
-def list_items(conn, book_id) -> list[dict]:
-    if book_id is None:
-        return []
-    return [dict(r) for r in conn.execute(
-        "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2,"
-        " area_max_m2, unit_price, min_charge_m2 FROM price_items"
-        " WHERE price_book_id = ? ORDER BY id", (int(book_id),))]
-
-
-def item_cells(row: dict) -> tuple:
-    return tuple(cell(row.get(k)) for k in ITEM_KEYS)
-
-
-def list_rules(conn, book_id, *, admin: bool) -> list[dict]:
-    if book_id is None:
-        return []
-    rows = [dict(r) for r in conn.execute(
-        "SELECT id, name, kind, amount, condition_json FROM price_rules"
-        " WHERE price_book_id = ? ORDER BY seq, id", (int(book_id),))]
-    from bll.pricing.company_params import is_params_row
-
-    rows = [r for r in rows if not is_params_row(r)]        # 「成本模型系数」那一行在它自己那扇窗里改，不摆成一条规则
-    if not admin:
-        from bll.pricing.cost_model import is_cost_cell
-
-        rows = [r for r in rows if not is_cost_cell(r)]     # 成本模型价表格子只给管理员看
-    return rows
-
-
-def rule_cells(row: dict) -> tuple:
-    from bll.pricing.engine import rule_kind_zh
-
-    try:
-        cond = json.loads(row.get("condition_json") or "{}")
-    except ValueError:
-        cond = {}
-    words = "、".join(cond.get("remark_contains", []) or []) or EVERY_ROW
-    return (str(row["id"]), row.get("name") or "", rule_kind_zh(row.get("kind")), cell(row.get("amount")), words)
-
-
-def rule_kinds() -> list[tuple[str, str]]:
-    """计价方式下拉：(码, 中文)。"""
-    from bll.pricing.engine import RULE_KINDS, rule_kind_zh
-
-    return [(k, rule_kind_zh(k)) for k in RULE_KINDS]
-
-
 # ---------------------------------------------------------------- 写
 
 def _num(value) -> float:
@@ -215,17 +170,27 @@ def _none_if_zero(value) -> float | None:
     return None if v == 0 else v
 
 
-def item_problem(product_config="", config_pattern="", unit_price=0) -> str:
-    """添加一条基价之前查的（不连库）：空串 = 可以。"""
+def item_problem(product_config="", config_pattern="", unit_price=0, area_min_m2=0, area_max_m2=0) -> str:
+    """添加 / 修改一条基价之前查的（不连库）：空串 = 可以。"""
     if not str(product_config or "").strip() and not str(config_pattern or "").strip():
         return "配置与配置正则至少填一个。"
     if _num(unit_price) <= 0:
         return "单价要大于 0。"
+    lo, hi = _num(area_min_m2), _num(area_max_m2)
+    if lo > 0 and hi > 0 and lo > hi:
+        return "面积下限比上限大。"
     return ""
 
 
-def rule_problem(name="", kind="", amount=0) -> str:
-    """添加一条加价规则之前查的（不连库）：空串 = 可以。"""
+#: 加价规则的条件里成对的上下限（下限比上限大的那一条永远不适用，存之前拦下）
+_COND_RANGES = (("area_min_m2", "area_max_m2", "面积"), ("length_min_m", "length_max_m", "长边"),
+                ("width_min_m", "width_max_m", "短边"))
+
+
+def rule_problem(name="", kind="", amount=0, condition: dict | None = None) -> str:
+    """添加 / 修改一条加价规则之前查的（不连库）：空串 = 可以。`condition` 给了再查里面的正则与上下限。"""
+    import re
+
     from bll.pricing.engine import RULE_KINDS
 
     if not str(name or "").strip():
@@ -234,6 +199,17 @@ def rule_problem(name="", kind="", amount=0) -> str:
         return "没有这种计价方式。"
     if _num(amount) <= 0:
         return "金额要大于 0。"
+    cond = condition if isinstance(condition, dict) else {}
+    pattern = str(cond.get("config_pattern") or "").strip()
+    if pattern:
+        try:
+            re.compile(pattern)
+        except re.error:
+            return "配置的高级写法程序读不懂。"
+    for lo_key, hi_key, word in _COND_RANGES:
+        lo, hi = cond.get(lo_key), cond.get(hi_key)
+        if lo is not None and hi is not None and _num(lo) > _num(hi):
+            return f"{word}下限比上限大。"
     return ""
 
 
@@ -258,12 +234,12 @@ def _cost_book_locked(conn, book_id) -> bool:
 
 def add_item(conn, book_id, *, product_config: str = "", config_pattern: str = "", thickness_mm=0,
              unit_price=0, area_min_m2=0, area_max_m2=0, min_charge_m2=0) -> tuple[bool, str]:
-    """添加一条基价。数字 0 = 不限（存成空）。回 (成没成, 一句)。"""
+    """添加一条单价（约定价页的「单价」，原「基价」）。数字 0 = 不限（存成空）。回 (成没成, 一句)。"""
     if book_id is None:
         return False, NO_BOOK
     if _cost_book_locked(conn, book_id):
         return False, COST_EDIT_ADMIN_ONLY
-    why = item_problem(product_config, config_pattern, unit_price)
+    why = item_problem(product_config, config_pattern, unit_price, area_min_m2, area_max_m2)
     if why:
         return False, why
     config = str(product_config or "").strip()
@@ -276,28 +252,29 @@ def add_item(conn, book_id, *, product_config: str = "", config_pattern: str = "
         (int(book_id), config, pattern, _none_if_zero(thickness_mm), _none_if_zero(area_min_m2),
          _none_if_zero(area_max_m2), price, _none_if_zero(min_charge_m2)))
     conn.commit()
-    return True, "已添加一条基价。"
+    return True, "已添加一条单价。"
 
 
-def add_rule(conn, book_id, *, name: str, kind: str, amount, trigger: str = "") -> tuple[bool, str]:
-    """添加一条加价规则（触发词留空 = 每一行都加）。回 (成没成, 一句)。"""
+def add_rule(conn, book_id, *, name: str, kind: str, amount, condition: dict | None = None) -> tuple[bool, str]:
+    """添加一条另加的费用（约定价页的「另加的费用」，原「加价规则」）。回 (成没成, 一句)。
+
+    `condition` 是整份条件（`quote_core.match.rule_applies` 认的那几个键）；不给 / 空 dict = 每一行都加，一口价则是整单一次。"""
     if book_id is None:
         return False, NO_BOOK
     if _cost_book_locked(conn, book_id):
         return False, COST_EDIT_ADMIN_ONLY
-    why = rule_problem(name, kind, amount)
+    cond = dict(condition or {})
+    why = rule_problem(name, kind, amount, cond)
     if why:
         return False, why
     name = str(name or "").strip()
     value = _num(amount)
-    trigger = str(trigger or "").strip()
-    cond = {"remark_contains": [trigger]} if trigger else {}
     conn.execute(
         "INSERT INTO price_rules(price_book_id, name, kind, amount,"
         " condition_json, enabled, seq) VALUES(?,?,?,?,?,1,0)",
         (int(book_id), name, kind, value, json.dumps(cond, ensure_ascii=False)))
     conn.commit()
-    return True, f"已添加规则「{name}」。"
+    return True, f"已添加「{name}」。"
 
 
 def new_book(conn) -> tuple[int, str]:
@@ -306,6 +283,201 @@ def new_book(conn) -> tuple[int, str]:
     cur = conn.execute("INSERT INTO price_books(name, enabled) VALUES(?, 1)", (f"价目表 {n + 1}",))
     conn.commit()
     return int(cur.lastrowid), "已新建一张通用价目表。"
+
+
+# ---------------------------------------------------------------- 改已有的（2026-12-06，要「维护价格」）
+
+UNCHANGED = "和原来一样，没有改。"
+ROW_GONE = "这一条已经不在了。"
+BOOK_GONE = "这一本价目表已经不在了。"
+#: 成本模型那本里的东西（加工费格子、流动价格表的行、「成本模型系数」）各有各的改法，不经这里
+COST_NOT_HERE = "成本模型价表里的条目不在这里改。"
+
+#: 单价一条里各格的名字（更改记录的「字段」写改了哪几格；只有名字，不记数）
+_ITEM_ZH = (("product_config", "配置"), ("config_pattern", "配置写法"), ("thickness_mm", "厚度"),
+            ("area_min_m2", "面积下限"), ("area_max_m2", "面积上限"), ("unit_price", "单价"),
+            ("min_charge_m2", "最小计费面积"))
+
+
+def _same_num(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) < 1e-9
+
+
+def _cond_of(raw) -> dict:
+    try:
+        got = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def update_item(conn, item_id, *, product_config=None, config_pattern=None, thickness_mm=None, unit_price=None,
+                area_min_m2=None, area_max_m2=None, min_charge_m2=None) -> tuple[bool, str]:
+    """改一条单价（基价）。**给了的格才动**（None = 不动）；数字 0 = 不限（存成空）。回 (成没成, 一句)。
+
+    要「维护价格」；成本模型那本不经这里改；校验同新增（`item_problem`）；和原来一样不写库。
+    更改记录 `update_price_row`：字段 = 改了哪几格的名字，改前 = 配置，不记价钱。"""
+    if not can_edit_prices():
+        return False, NO_PRICE_EDIT
+    try:
+        iid = int(item_id)
+    except (TypeError, ValueError):
+        return False, ROW_GONE
+    row = conn.execute(
+        "SELECT id, price_book_id, product_config, config_pattern, thickness_mm, area_min_m2, area_max_m2,"
+        " unit_price, min_charge_m2 FROM price_items WHERE id = ?", (iid,)).fetchone()
+    if row is None:
+        return False, ROW_GONE
+    old = dict(row)
+    if is_cost_book(conn, old.get("price_book_id")):
+        return False, COST_NOT_HERE
+    new = dict(old)
+    if product_config is not None:
+        new["product_config"] = str(product_config).strip()
+    if config_pattern is not None:
+        new["config_pattern"] = str(config_pattern).strip()
+    for key, given in (("thickness_mm", thickness_mm), ("area_min_m2", area_min_m2),
+                       ("area_max_m2", area_max_m2), ("min_charge_m2", min_charge_m2)):
+        if given is not None:
+            new[key] = _none_if_zero(given)
+    if unit_price is not None:
+        new["unit_price"] = _num(unit_price)
+    why = item_problem(new["product_config"], new["config_pattern"], new["unit_price"] or 0,
+                       new["area_min_m2"] or 0, new["area_max_m2"] or 0)
+    if why:
+        return False, why
+    changed = []
+    for key, name in _ITEM_ZH:
+        if key in ("product_config", "config_pattern"):
+            same = str(old.get(key) or "") == str(new.get(key) or "")
+        else:
+            same = _same_num(old.get(key), new.get(key))
+        if not same:
+            changed.append(name)
+    if not changed:
+        return False, UNCHANGED
+    from bll.store import changelog
+
+    conn.execute(
+        "UPDATE price_items SET product_config = ?, config_pattern = ?, thickness_mm = ?, area_min_m2 = ?,"
+        " area_max_m2 = ?, unit_price = ?, min_charge_m2 = ? WHERE id = ?",
+        (new["product_config"], new["config_pattern"], new["thickness_mm"], new["area_min_m2"],
+         new["area_max_m2"], new["unit_price"], new["min_charge_m2"], iid))
+    changelog.record(conn, action="update_price_row", entity_kind="price_items", entity_id=iid,
+                     field="、".join(changed), old=str(old.get("product_config") or old.get("config_pattern") or ""),
+                     note=f"价目表 {old.get('price_book_id')}", commit=False)
+    conn.commit()
+    return True, "已修改这一条单价。"
+
+
+def update_rule(conn, rule_id, *, name=None, kind=None, amount=None, condition: dict | None = None) -> tuple[bool, str]:
+    """改一条加价规则（另加的费用）。**给了的格才动**（None = 不动；`condition` 给了是整份换）。回 (成没成, 一句)。
+
+    要「维护价格」；成本模型那本里的行（加工费格子、流动价格表、「成本模型系数」）不经这里改；校验同新增（`rule_problem`）。
+    更改记录 `update_price_row`：字段 = 改了哪几格的名字，改前 = 名字，不记价钱。"""
+    if not can_edit_prices():
+        return False, NO_PRICE_EDIT
+    try:
+        rid = int(rule_id)
+    except (TypeError, ValueError):
+        return False, ROW_GONE
+    row = conn.execute("SELECT id, price_book_id, name, kind, amount, condition_json FROM price_rules WHERE id = ?",
+                       (rid,)).fetchone()
+    if row is None:
+        return False, ROW_GONE
+    old = dict(row)
+    from bll.pricing.company_params import is_params_row
+    from bll.pricing.cost_model import is_cost_cell
+
+    if is_cost_book(conn, old.get("price_book_id")) or is_cost_cell(old) or is_params_row(old):
+        return False, COST_NOT_HERE
+    new_name = str(old.get("name") or "") if name is None else str(name).strip()
+    new_kind = str(old.get("kind") or "") if kind is None else str(kind).strip()
+    new_amount = old.get("amount") if amount is None else _num(amount)
+    old_cond = _cond_of(old.get("condition_json"))
+    new_cond = old_cond if condition is None else dict(condition)
+    why = rule_problem(new_name, new_kind, new_amount or 0, new_cond)
+    if why:
+        return False, why
+    changed = []
+    if new_name != str(old.get("name") or ""):
+        changed.append("名字")
+    if new_kind != str(old.get("kind") or ""):
+        changed.append("怎么算")
+    if not _same_num(old.get("amount"), new_amount):
+        changed.append("金额")
+    if condition is not None and new_cond != old_cond:
+        changed.append("什么时候加")
+    if not changed:
+        return False, UNCHANGED
+    from bll.store import changelog
+
+    conn.execute("UPDATE price_rules SET name = ?, kind = ?, amount = ?, condition_json = ? WHERE id = ?",
+                 (new_name, new_kind, new_amount,
+                  json.dumps(new_cond, ensure_ascii=False) if condition is not None
+                  else str(old.get("condition_json") or "{}"), rid))
+    changelog.record(conn, action="update_price_row", entity_kind="price_rules", entity_id=rid,
+                     field="、".join(changed), old=str(old.get("name") or ""),
+                     note=f"价目表 {old.get('price_book_id')}", commit=False)
+    conn.commit()
+    return True, f"已修改「{new_name}」。"
+
+
+def update_book(conn, book_id, *, name=None, customer=None, enabled=None) -> tuple[bool, str]:
+    """改一本价目表本身：名字、给谁用、用不用。**给了的格才动**（None = 不动）。回 (成没成, 一句)。
+
+    `customer`：客户档案里的名字；空串 = 不挂客户（没有专属价目表的其余客户用它）。要「维护价格」；成本模型那本不许。
+    停用的照留在库里（存过的报价单按编号认它），能再改回来。更改记录 `update_price_book`：字段 = 改了哪几格的名字。"""
+    if not can_edit_prices():
+        return False, NO_PRICE_EDIT
+    try:
+        bid = int(book_id)
+    except (TypeError, ValueError):
+        return False, BOOK_GONE
+    row = conn.execute("SELECT id, name, customer_id, enabled FROM price_books WHERE id = ?", (bid,)).fetchone()
+    if row is None:
+        return False, BOOK_GONE
+    old = dict(row)
+    from bll.pricing.cost_model import COST_BOOK_NAME
+
+    if str(old.get("name") or "") == COST_BOOK_NAME:
+        return False, COST_NOT_HERE
+    new_name = str(old.get("name") or "") if name is None else str(name).strip()
+    if not new_name:
+        return False, "名字没填。"
+    if new_name == COST_BOOK_NAME:
+        return False, f"「{COST_BOOK_NAME}」这个名字留给成本模型价表。"
+    new_customer = old.get("customer_id")
+    if customer is not None:
+        who = str(customer).strip()
+        if not who:
+            new_customer = None
+        else:
+            hit = conn.execute("SELECT id FROM customers WHERE name = ?", (who,)).fetchone()
+            if hit is None:
+                return False, f"客户档案里没有「{who}」。"
+            new_customer = int(hit[0])
+    new_enabled = int(old.get("enabled") or 0) if enabled is None else (1 if enabled else 0)
+    changed = []
+    if new_name != str(old.get("name") or ""):
+        changed.append("名字")
+    if new_customer != old.get("customer_id"):
+        changed.append("给谁用")
+    if new_enabled != int(old.get("enabled") or 0):
+        changed.append("用不用")
+    if not changed:
+        return False, UNCHANGED
+    from bll.store import changelog
+
+    conn.execute("UPDATE price_books SET name = ?, customer_id = ?, enabled = ? WHERE id = ?",
+                 (new_name, new_customer, new_enabled, bid))
+    changelog.record(conn, action="update_price_book", entity_kind="price_books", entity_id=bid,
+                     field="、".join(changed), old=str(old.get("name") or ""),
+                     new=new_name if "名字" in changed else "", commit=False)
+    conn.commit()
+    return True, f"已修改价目表「{new_name}」。"
 
 
 # ---------------------------------------------------------------- 成本模型那本：改价（2026-12-02）
@@ -359,12 +531,13 @@ def edit_cost(conn, rule_id, text: str, *, note: str = "") -> tuple[bool, str]:
     return pu.edit_amount(conn, int(rule_id), value, note=note)
 
 
-def cost_suppliers(conn, book_id) -> list[str]:
-    """流动价格表里原片那几类有哪些品牌（调价单那扇窗的厂家下拉；2026-12-04 起取自流动价格表）。"""
+def cost_suppliers(conn) -> list[str]:
+    """流动价格表里原片那几类有哪些品牌（调价单那扇窗的厂家下拉；2026-12-04 起取自流动价格表）。
+
+    2026-12-06 去掉 `book_id`：流动价格表只有一张、与眼前是哪本价目表无关，而原先 `book_id` 是 None 时恒回空——
+    电脑版调价单窗传的正是 None，厂家下拉里只有「不分厂家」一项。"""
     from bll.pricing import brand_table
 
-    if book_id is None:
-        return []
     return brand_table.suppliers(brand_table.rows(conn))
 
 

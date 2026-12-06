@@ -186,22 +186,40 @@ def table(conn, today: _dt.date | None = None) -> list[CategoryBlock]:
     return out
 
 
-def flat_rows(blocks: list[CategoryBlock], *, expanded: set | None = None) -> list[dict]:
+def flat_rows(blocks: list[CategoryBlock], *, expanded: set | None = None, query: str = "") -> list[dict]:
     """表上一行一行（电脑版、网页版、手机同一份）：{kind: cat|brand|member, cat, rule_id, brand, cells（照 COLUMNS）}。
 
-    类别那一格只在每一类第一行写；「其他」展开时成员一行一行摆在它下面、价格写「同其他」。"""
+    类别那一格只在每一类第一行写；「其他」展开时成员一行一行摆在它下面、价格写「同其他」。
+
+    `query`（2026-12-06 搜条目，判据 `bll/pricing/find.py`）：只留搜得到的行。搜的是类别名、种类（原片 / 胶片PVB…）、
+    品牌名、「其他」的成员名（不搜价：不然双击改完价那一行自己就消失了）；空格隔开的几个词都要有。
+    - 品牌行摆不摆：看「类别名 + 品牌名」对不对得上，或者它有成员对得上；
+    - **类别名写在摆出来的第一行**（那一类原来的第一行被筛掉了，名字不能跟着丢）；**序号照原表**，不重排；
+    - 「其他」自己没对上、是成员被搜到的：那一行照摆，下面只摆搜到的那几个成员（行上带 `hit: True`），
+      **不动 `expanded`**——清掉搜索词就回到原来收着 / 展开的样子；
+    - 「其他」那一行自己对上的：成员照旧只在展开着时摆、摆全部；
+    - 还没有品牌的空类别，类别名对上才摆。"""
+    from bll.pricing import find
+
     expanded = set(expanded or ())
+    want = find.terms(query)
     out = []
     n = 0
     for blk in blocks:
         first = True
         if not blk.brands:
             n += 1
+            if not find.hit([blk.name, blk.kind_zh], want):
+                continue
             out.append({"kind": "cat", "cat": blk.cat, "rule_id": blk.rule_id, "brand": "",
                         "cells": (str(n), blk.name, "", "", blk.unit, "", "")})
             continue
         for bl in blk.brands:
             n += 1
+            own = find.hit([blk.name, blk.kind_zh, bl.brand], want)
+            found = [] if own else [m for m in bl.members if find.hit([blk.name, blk.kind_zh, m], want)]
+            if not own and not found:
+                continue
             name = bl.brand + (f"（{NAMES['default_mark']}）" if bl.is_default else "")
             when = bl.valid_from or ""
             if bl.later:
@@ -211,7 +229,11 @@ def flat_rows(blocks: list[CategoryBlock], *, expanded: set | None = None) -> li
                         "cells": (str(n), blk.name if first else "", name, _fmt(bl.amount) if bl.amount is not None
                                   else "未提供", blk.unit, when, bl.history[0] if bl.history else "")})
             first = False
-            if bl.members and bl.rule_id in expanded:
+            if found:
+                for m in found:
+                    out.append({"kind": "member", "cat": blk.cat, "rule_id": bl.rule_id, "brand": m, "hit": True,
+                                "cells": ("", "", f"　{m}", NAMES["same_as_other"], blk.unit, "", "")})
+            elif bl.members and bl.rule_id in expanded:
                 for m in bl.members:
                     out.append({"kind": "member", "cat": blk.cat, "rule_id": bl.rule_id, "brand": m,
                                 "cells": ("", "", f"　{m}", NAMES["same_as_other"], blk.unit, "", "")})
@@ -884,8 +906,13 @@ def apply_notice(conn, planned: list[NoticeLine], *, note: str = "调价单") ->
         if p.action in ("update", "dated"):
             ok, _said = edit_price(conn, int(p.rule_id), p.new, valid_from=p.valid_from, note=note)
         elif p.action == "split":
-            rid, _said = split_out(conn, int(p.rule_id), p.brand, p.new)
+            # 通知写了以后才生效的：先照它在「其他」里现在的价单列出来，再记那一天起的新价（2026-12-06 真模型试跑照出：
+            # 原先当场按新价单列、日期丢了，卡上写着「12-15 起」、今天报价就按新价算了）
+            later = bool(p.valid_from and p.valid_from > _today().isoformat())
+            rid, _said = split_out(conn, int(p.rule_id), p.brand, p.old if later else p.new)
             ok = rid is not None
+            if ok and later:
+                ok, _said = edit_price(conn, int(rid), p.new, valid_from=p.valid_from, note=note)
         else:
             # 新的一家：通知写了以后才生效的，先加一行不带价、再记那一天起的价（今天报价不会用上它）
             later = bool(p.valid_from and p.valid_from > _today().isoformat())

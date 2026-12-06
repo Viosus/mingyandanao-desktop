@@ -74,10 +74,21 @@ def _kb_maintain_ok(ident) -> bool:
         return True
 
 
+def _price_maintain_ok(ident) -> bool:
+    """报价页「价目表」那一段的「AI 维护」摆不摆（同电脑版 `PricingActivity._maintain_allowed`）：用得了「价目表维护」模式
+    （岗位用得了价目表、又有「维护价格」）而且岗位用得了明言AI。**判不出来按没有**（价钱那一边一律 fail closed）。"""
+    try:
+        from bll.ai import work_modes
+
+        return bool(work_modes.price_maintain_allowed() and fx.allowed("chat", ident))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from activity.nav_map import (FOLDED_OWNER, KNOWLEDGE_GUIDE_NAME, KNOWLEDGE_MAINTAIN_NAME, KNOWLEDGE_SEGMENTS,
-                                  NAV_ADMIN, NAV_BOTTOM, NAV_CAPPED, NAV_LINKS, NAV_SECTIONS)
+    from activity.nav_map import (AI_MAINTAIN_NAME, FOLDED_OWNER, KNOWLEDGE_GUIDE_NAME, KNOWLEDGE_MAINTAIN_NAME,
+                                  KNOWLEDGE_SEGMENTS, NAV_ADMIN, NAV_BOTTOM, NAV_CAPPED, NAV_LINKS, NAV_SECTIONS)
     from bll.auth.access_admin import is_admin
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from bll import company
@@ -122,6 +133,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "kb_guide": KNOWLEDGE_GUIDE_NAME if _kb_guide_ok(ident) else "",
         # 它左边那颗「AI 维护」（2026-11-24，电脑版 `knowledge_header.MAINTAIN_NAME` 同一份）：用不了知识库维护时空串、不摆
         "kb_maintain": KNOWLEDGE_MAINTAIN_NAME if _kb_maintain_ok(ident) else "",
+        # 报价页「价目表」那一段页头的「AI 维护」（2026-12-06，电脑版 `pricing_activity` 同一个名字）：用不了价目表维护时空串、不摆
+        "price_maintain": AI_MAINTAIN_NAME if _price_maintain_ok(ident) else "",
         # 首页「你还可以」那几张卡（电脑版 activity/home_actions.registry）：照这个人存下的两张单子排（2026-11-01，
         # `routers/home.py`），没存过照本厂 ui.yaml；网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）；
         # 岗位用不了那一页 / 那一件事的卡不摆

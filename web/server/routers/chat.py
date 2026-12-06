@@ -5,6 +5,7 @@
 - `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（网页上建的那些，`bll/ai/chat_owner`）、开新对话；
 - `POST /api/chat/kb-guide`：开一个「知识库引导」对话、交回替人发的头一句（2026-11-22）；
 - `POST /api/chat/kb-maintain`：开一个「知识库维护」对话，不替人发话（2026-11-24）；
+- `POST /api/chat/price-maintain`：开一个「价目表维护」对话，不替人发话（2026-12-06）；
 - `GET / PATCH / DELETE /api/chat/sessions/{sid}`：记录 + 模式 + 等确认的卡 + 在跑的任务 + 放进来的文件；改名；删；
 - `PUT  /api/chat/sessions/{sid}/mode`：模式切换（维护模式验口令，口令只在这一次请求里走一遭）；
 - `POST /api/chat/sessions/{sid}/turns`：发一句（后台任务，事件 `chat`）；`POST …/confirm`：确认卡点了；
@@ -124,6 +125,8 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
     conf = work_modes.settings()
     return {"greeting": chat_text.GREETING, "examples": list(chat_text.EXAMPLE_QUESTIONS),
             "history_turns": chat_text.history_render_turns(),
+            # 确认卡与工具条上逐件那几行：先摆几条、点一次「另有 N 格」再补几条（2026-12-06，与电脑版同一份限值）
+            "lines_shown": chat_text.LINES_SHOWN, "lines_page": chat_text.LINES_PAGE,
             "groups": [{"key": k, "label": entry[0]} for k, entry in TOOL_GROUPS.items()],
             "name_max": conf["name_max"], "instructions_max": conf["instructions_max"],
             "maintenance_ready": bool(is_configured()),
@@ -263,6 +266,27 @@ def kb_maintain(request: Request, user: WebUser = Depends(current_user)) -> dict
     except OSError as exc:
         raise bad_request(f"打不开数据库，没开始知识库维护：{said(exc)}") from exc
     return {"id": sid, "mode": work_modes.KB_MAINTAIN, "title": title}
+
+
+@router.post("/chat/price-maintain")
+def price_maintain(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「价目表维护」（2026-12-06；报价页「价目表」那一段的「AI 维护」与常用工具栏那一样，同电脑版
+    `ChatActivity.start_price_maintain`）：开一个「价目表维护」模式的新对话，**不替人发话**（浏览器打开这个对话、
+    光标放进对话框）。用不了的人（岗位用不了价目表、没有「维护价格」）403、照实说一句。"""
+    from bll.ai import work_modes
+    from bll.errtext import said
+
+    why = work_modes.price_maintain_refusal()
+    if why:
+        raise forbidden(why)
+    uc = _uc(request, user)
+    title = work_modes.kb_guide_session_title()
+    try:
+        sid = uc.service.create_session(mode=work_modes.PRICE_MAINTAIN)
+        uc.service.rename_session(sid, title)
+    except OSError as exc:
+        raise bad_request(f"打不开数据库，没开始价目表维护：{said(exc)}") from exc
+    return {"id": sid, "mode": work_modes.PRICE_MAINTAIN, "title": title}
 
 
 @router.get("/chat/sessions/{sid}")
@@ -1021,7 +1045,7 @@ ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "c
 #: 认不出就只说几条——同电脑版，一个字不编
 ASK_TABLES = {"change_log": "变更", "check_finding": "核对发现", "excel_row": "表格行", "export_log": "导出记录",
               "products": "转出来的文件", "rules": "规则", "pages": "知识页", "memory": "记忆", "normalize": "归一映射",
-              "roles": "岗位", "price_item": "价目行", "price_rule": "加价规则", "quote_doc": "报价文件", "scan_row": "识别行"}
+              "roles": "岗位", "price_item": "约定单价", "price_rule": "另加的费用", "price_fee": "加工费", "quote_doc": "报价文件", "scan_row": "识别行"}
 #: 表格行里交上来的哪几格算标识（`default_question` 认的键）；别的格一律不收
 _ASK_ROW_KEYS = ("order_no", "glass_no", "drawing_no", "task_no", "rule_id", "title", "name", "text")
 

@@ -40,7 +40,7 @@ llm mock=true 时全流程可离线演示。
 
 2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）。
 这一页删掉的：删对话确认框里的「删了找不回来」；拦住换会话 / 发送时的「明言AI 正在回答上一个问题」改成
-「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（`chat_text.CARD_FACT_PREFIXES` 里那个开头一起拿掉）；
+「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（确认卡 2026-12-06 起只读 `brief`，原先按行首认数据的那份名单删了）；
 转格式结果后面的「　要注意的：…」在源头就不拼了（`bll/formats/any_export`），确认卡与做好的文件卡上只剩结果。
 对话里的旁白（`chat_service` 的 notice）也删了三句：知识页裁掉了几页、分流口径没读进来、回答里的标准号是凭记忆说的。
 """
@@ -97,7 +97,7 @@ from ui.widgets.tips import name_tip
 #: 列表上的名字、确认卡只摆数据、打开对话先摆几条、文件名单与「解析入库」那句话：
 #: 2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版第 4 期用同一份），这里转引，原来的名字照旧在
 from bll.widgets.chat_text import (  # noqa: E402
-    card_facts as _card_facts,
+    brief_for_display as _brief_for_display,
     history_render_turns,
     session_label as _session_label,
 )
@@ -168,6 +168,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     open_full_requested = Signal()
     #: 明言AI 改了手写待办（2026-10-14）：壳层接去让 TodoFeed 重读 todos.json
     todos_changed = Signal()
+    #: 明言AI 改了价目表（`bll/ai/price_tools.PRICE_WRITE_TOOLS` 里的一样做成了，2026-12-06）：
+    #: 壳层接去让报价页左边那张表重读、眼前那份报价按新价重算
+    prices_changed = Signal()
     #: 自动核对报出错误、程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：壳层接去记成待办
     proposals_ready = Signal(list)
 
@@ -1129,7 +1132,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return widgets + [NoticeLine("这一条的工具记录读不出来。", "warn")]
         strips: list[QWidget] = []
         for t in trace:
-            strip = ToolStrip(t["name"], t["arguments"])
+            # 存档里带着「要做的事」那一句的是写操作（2026-12-06）：重开对话照样摆那一句与结果；
+            # 老记录与只读工具没有这一格，只摆名字，参数第一次点「展开」时按中文名现摆
+            brief = t.get("brief")
+            strip = ToolStrip(t["name"], t["arguments"], brief=brief, wrote=bool(brief))
             if t["result"]:
                 strip.set_result(t["result"])
             strips.append(strip)
@@ -1668,7 +1674,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._discard_empty_block()
         name = str(payload.get("name"))
         # 没弹卡、直接做了的写操作（新增类、优化对话里已同意的）：结果那一句摆在名字下面（2026-11-05）
-        strip = ToolStrip(name, str(payload.get("arguments") or ""), wrote=payload.get("readonly") is False)
+        # 写操作带着「要做的事」那一句（`brief`，2026-12-06）：建的时候就摆在名字下面，还在跑也看得见
+        brief = payload.get("brief") if isinstance(payload.get("brief"), dict) else None
+        strip = ToolStrip(name, str(payload.get("arguments") or ""), wrote=payload.get("readonly") is False,
+                          brief=brief, title=str(payload.get("title") or ""))
         self._live_tools[name] = strip
         self._add(strip)
         self._note_tool(name)
@@ -1680,6 +1689,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         finished = not payload.get("cancelled")
         if name in ("todo_add", "todo_update", "todo_delete") and finished:
             self.todos_changed.emit()
+        if finished and name in self._price_write_tools():
+            self.prices_changed.emit()
         if name == "chat_session_delete" and finished:
             # AI 删了几个对话（2026-10-14）：右边那张对话历史跟着重列，别摆着已经没了的对话；
             # 内存里记的别的对话的文件名单放掉（本机那份已经随删对话丢了，用到时再读）
@@ -1709,6 +1720,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 不重列：不报这一声，AI 建的单、改的号在首页上要等到 `stale_after_s` 才看得见）
             if finished:
                 self.notify_stage_changed()
+
+    @staticmethod
+    def _price_write_tools() -> tuple:
+        """会改价目表的那几个工具（名单只在 `bll/ai/price_tools.PRICE_WRITE_TOOLS`，网页版同一份）。取不到按没有算。"""
+        try:
+            from bll.ai.price_tools import PRICE_WRITE_TOOLS
+
+            return tuple(PRICE_WRITE_TOOLS)
+        except Exception:  # noqa: BLE001
+            return ()
 
     @staticmethod
     def _is_write_tool(name: str) -> bool:
@@ -1769,11 +1790,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._discard_empty_block()
         self._capture_state()
         # 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05，`items` 多于一项）；一项的照旧
+        # 卡上摆的是程序写的那一句 + 逐项「中文名  值」（`brief`，2026-12-06），那块 JSON 收进「展开原始参数」；
+        # 写给模型的工具说明（`description`）不上屏。没带 brief 的（不该有）按参数现算通用渲染，照样不摆 JSON
         items = [{"call_id": str(it.get("call_id") or ""), "name": str(it.get("name") or ""),
-                  "facts": _card_facts(it.get("description")), "arguments": str(it.get("arguments") or "")}
+                  "title": str(it.get("title") or ""), "arguments": str(it.get("arguments") or ""),
+                  "brief": _brief_for_display(it.get("brief"), str(it.get("name") or ""), it.get("arguments"))}
                  for it in (payload.get("items") or []) if isinstance(it, dict)]
-        card = ConfirmCard(str(payload.get("name")), _card_facts(payload.get("description")),
-                           str(payload.get("arguments") or ""), items=items)
+        name = str(payload.get("name"))
+        arguments = str(payload.get("arguments") or "")
+        card = ConfirmCard(name, "", arguments, items=items, title=str(payload.get("title") or ""),
+                           brief=_brief_for_display(payload.get("brief"), name, arguments))
         card.decided.connect(self._on_confirm_decided)
         self._last_confirm_card = card
         self._add(card)
@@ -2062,6 +2088,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 maintain.setVisible(work_modes.kb_maintain_allowed())
             except Exception:  # noqa: BLE001
                 maintain.setVisible(True)
+        # 「价目表维护」（2026-12-06）：判据 `work_modes.price_maintain_allowed`（要「维护价格」）；判不出按没有
+        price = self._tools_bar.button("price_maintain") if getattr(self, "_tools_bar", None) is not None else None
+        if price is not None:
+            try:
+                from bll.ai import work_modes
+
+                price.setVisible(bool(work_modes.price_maintain_allowed()))
+            except Exception:  # noqa: BLE001
+                price.setVisible(False)
 
     def use_tool(self, key: str) -> str:
         """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
@@ -2073,6 +2108,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return self.start_kb_guide()
         if key == "kb_maintain":
             return self.start_kb_maintain()
+        if key == "price_maintain":
+            return self.start_price_maintain()
         return ""
 
     def start_kb_maintain(self) -> str:
@@ -2081,28 +2118,41 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         返回空串 = 开好了，否则是为什么没开始（同时写在底下那行提示里）。"""
         from bll.ai import work_modes
 
-        why = work_modes.kb_maintain_refusal()
+        return self._start_quiet_mode(work_modes.KB_MAINTAIN, work_modes.kb_maintain_refusal(), "知识库维护")
+
+    def start_price_maintain(self) -> str:
+        """「价目表维护」（2026-12-06；报价页「价目表」那一段的「AI 维护」、常用工具栏那一样）：开一个「价目表维护」
+        模式的新对话，同样不替人发话、光标放进对话框。返回空串 = 开好了，否则是为什么没开始。"""
+        from bll.ai import work_modes
+
+        return self._start_quiet_mode(work_modes.PRICE_MAINTAIN, work_modes.price_maintain_refusal(), "价目表维护")
+
+    def _start_quiet_mode(self, mode: str, why: str, what: str) -> str:
+        """两个「维护」模式共用的开法：开一个 `mode` 的新对话（对话名 = 当天日期）、不替人发话、光标放进对话框。
+        `why` 是这个人用不了时的那一句（空 = 用得了）；`what` 是这件事的名字，拼进「没开始 X」那几句里。"""
+        from bll.ai import work_modes
+
         if why:
             return self._refuse(why)
         if self._service is None:
             self._init_service()
         if self._service is None:
-            return self._refuse(self._hint.text() or "打不开数据库，没开始知识库维护。")
-        why = self._busy_refusal("没开始知识库维护")
+            return self._refuse(self._hint.text() or f"打不开数据库，没开始{what}。")
+        why = self._busy_refusal(f"没开始{what}")
         if why:
             return why
         if self._input.toPlainText().strip():
             self._input.setFocus()
-            return self._refuse("对话框里还有你没发的半句，没开始知识库维护。")
+            return self._refuse(f"对话框里还有你没发的半句，没开始{what}。")
         try:
-            sid = self._service.create_session(mode=work_modes.KB_MAINTAIN)
+            sid = self._service.create_session(mode=mode)
             self._service.rename_session(sid, work_modes.kb_guide_session_title())
         except OSError as exc:
-            return self._refuse(f"打不开数据库，没开始知识库维护：{errtext.said(exc)}")
+            return self._refuse(f"打不开数据库，没开始{what}：{errtext.said(exc)}")
         self._session_titled = True
         self._reload_sessions(select_id=sid)
         if self._session_id != sid:
-            return self._refuse("新对话没打开，没开始知识库维护。")
+            return self._refuse(f"新对话没打开，没开始{what}。")
         self._input.setFocus()
         return ""
 

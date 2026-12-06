@@ -80,8 +80,11 @@ TOOL_NAME_ZH = {
     "inbox_status": "看收件箱结论",
     "inbox_rule_draft": "读一句收件规矩", "inbox_rule_save": "存一条收件规矩",
     "quote_preview": "试算报价", "quote_from_text": "照规格试算", "quote_save": "存一版报价",
-    "price_books": "查看价目表", "price_rows_delete": "删除价目行",
+    "price_books": "查看价目表", "price_rows_delete": "删除约定价条目",
     "cost_cells": "查看加工费", "cost_price_update": "改价", "brand_prices": "查看流动价格表",
+    # 价目表维护（2026-12-06，`bll/ai/price_tools.py`）
+    "price_search": "搜价目表", "brand_table_edit": "改流动价格表", "cost_cell_add": "加工费加一格",
+    "agreed_price_save": "存约定价", "cost_params": "查看本厂参数", "cost_params_update": "改本厂参数",
     "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
     "normalize_confirm": "确认归一词",
     "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",

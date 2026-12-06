@@ -221,23 +221,238 @@ def test_no_usage_hints_anywhere(tmp_path) -> None:
     assert page._panel_btn.isChecked() and page._panel_btn.toolTip() == "功能栏"  # noqa: SLF001
 
 
+_PRICE_BRIEF = {
+    "title": "改价", "said": "把流动价格表里「8mm-12mm超白 金晶」的价从 1700 改成 1760 元/吨，2026-12-20 起生效。",
+    "rows": [{"name": "哪一行", "value": "8mm-12mm超白 金晶"}, {"name": "现在的价", "value": "1700 元/吨"},
+             {"name": "改成", "value": "1760 元/吨"}, {"name": "生效日期", "value": "2026-12-20"},
+             {"name": "备注", "value": "12 月调价通知，这一格故意写长一些看它在窄的卡片上怎么折行、折成几行"}],
+    "lines": [], "unit": "处", "more": 0}
+_PRICE_ARGS = '{\n "changes": [\n  {\n   "rule_id": 311,\n   "amount": 1760\n  }\n ],\n "note": "12 月调价通知"\n}'
+
+
+def _by_class(widget, name: str) -> list:
+    from PySide6.QtWidgets import QLabel
+
+    return [w for w in widget.findChildren(QLabel) if w.property("class") == name]
+
+
+def _key(widget, text: str):
+    from PySide6.QtWidgets import QPushButton
+
+    return next(b for b in widget.findChildren(QPushButton) if b.text() == text)
+
+
 def test_confirm_card_does_not_show_the_tool_description(tmp_path) -> None:
-    """写操作确认卡上不摆工具说明——那段是写给模型的（2026-09-28 铁律 12：送给模型的字不许
-    再写到页面上）；补上的「动的是：<哪几份文件>」是数据（铁律 2 的原值回显），留着。"""
+    """写操作确认卡上不摆工具说明——那段是写给模型的（2026-09-28 铁律 12：送给模型的字不许再写到页面上）。
+    2026-12-06 起卡上摆的是程序拼的那一句与逐项「中文名  值」；参数原值一字不差（铁律 2），收在
+    「展开原始参数」后面、点了才露出来。"""
     from PySide6.QtWidgets import QLabel
 
     from ui.widgets.chat_bubbles import ConfirmCard
 
     page, _ = _make_page(tmp_path, "card.db")
     page._on_confirm_required({                                      # noqa: SLF001
-        "name": "excel_set_cells",
+        "name": "excel_set_cells", "title": "改 Excel 单元格",
+        "brief": {"title": "改 Excel 单元格", "said": "改《26.8.13山东冠鲁料单.xls》工作表「Sheet1」的 1 格。",
+                  "rows": [{"name": "哪份表", "value": "《26.8.13山东冠鲁料单.xls》"}],
+                  "lines": ["B2：「1」改成「2」"], "unit": "格", "more": 0},
         "description": "按单元格改一份 Excel（只写）。改完回传云端。\n动的是：26.8.13山东冠鲁料单.xls",
         "arguments": '{"file_id": 37}'})
     card = page.findChildren(ConfirmCard)[-1]
     joined = "\n".join(w.text() for w in card.findChildren(QLabel) if w.text())
-    assert "动的是：26.8.13山东冠鲁料单.xls" in joined
-    assert "改完回传云端" not in joined and "只写" not in joined
-    assert '"file_id": 37' in joined
+    assert "改完回传云端" not in joined and "只写" not in joined and "动的是：" not in joined
+    assert [w.text() for w in _by_class(card, "confirmTitle")] == ["确认改 Excel 单元格？"]
+    said = _by_class(card, "confirmSaid")
+    assert [w.text() for w in said] == ["改《26.8.13山东冠鲁料单.xls》工作表「Sheet1」的 1 格。"]
+    assert not said[0].isHidden()
+    assert [w.text() for w in _by_class(card, "briefRowValue")] == ["《26.8.13山东冠鲁料单.xls》"]
+    assert [w.text() for w in _by_class(card, "briefLines")] == ["B2：「1」改成「2」"]
+    assert "将写入的内容" not in joined
+    raw = _by_class(card, "confirmArgs")
+    assert len(raw) == 1 and raw[0].text() == '{"file_id": 37}', "参数原值一字不差"
+    assert raw[0].isHidden(), "原始参数建好但藏着"
+    key = _key(card, "展开原始参数")
+    key.click()
+    assert not raw[0].isHidden() and key.text() == "收起原始参数"
+    key.click()
+    assert raw[0].isHidden() and key.text() == "展开原始参数"
+
+
+def test_a_card_without_a_brief_still_says_each_argument_by_name(tmp_path) -> None:
+    """对话服务没交那一句的（老的挂起卡）：按参数现算逐项「中文名  值」，那块 JSON 照样收着。"""
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    page, _ = _make_page(tmp_path, "card_plain.db")
+    args = '{"order_no": "JX260801004", "field": "delivery_date", "value": "2026-12-20"}'
+    page._on_confirm_required({"name": "update_order_field", "description": "改订单上的一格（只写）。", "arguments": args})  # noqa: SLF001
+    card = page.findChildren(ConfirmCard)[-1]
+    assert [w.text() for w in _by_class(card, "confirmTitle")] == ["确认改订单字段？"]
+    assert not _by_class(card, "confirmDesc") and not _by_class(card, "confirmSaid"), "工具说明不上卡；没有那一句就不摆那一行"
+    names = [w.text() for w in _by_class(card, "briefRowName")]
+    assert names and not {"order_no", "field", "value"} & set(names), "参数按中文名逐项摆"
+    assert [w.text() for w in _by_class(card, "briefRowValue")] == ["JX260801004", "交货日期", "2026-12-20"]
+    raw = _by_class(card, "confirmArgs")
+    assert len(raw) == 1 and raw[0].isHidden() and raw[0].text() == args
+
+
+def test_many_lines_show_eight_first_and_page_in_the_rest() -> None:
+    """逐件那几行先摆 8 条，其余点一次「另有 N 格」补一块（一块一个标签），补完那颗键收起来。"""
+    from PySide6.QtWidgets import QPushButton
+
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    cells = [f"D{i}：「{1300 + i}」改成「{1350 + i}」" for i in range(5, 85)]
+    card = ConfirmCard("excel_set_cells", "", '{"file_id": 37}', brief={
+        "title": "改 Excel 单元格", "said": "改《料单.xlsx》工作表「Sheet1」的 80 格。", "rows": [], "lines": cells,
+        "unit": "格", "more": 0})
+    blocks = _by_class(card, "briefLines")
+    assert len(blocks) == 1 and blocks[0].text().splitlines() == cells[:8]
+    key = _key(card, "另有 72 格")
+    key.click()
+    blocks = _by_class(card, "briefLines")
+    assert len(blocks) == 2 and blocks[1].text().splitlines() == cells[8:], "一块一个标签，不是一格一个控件"
+    assert key.isHidden()
+    assert len(card.findChildren(QPushButton)) <= 5
+
+
+def test_many_item_card_says_one_sentence_per_item() -> None:
+    """多项卡：每一项一个不带字的勾 + 那一句 + 逐项行（能收起）+ 各自的原始参数；勾选与跳过的口径不变。"""
+    from PySide6.QtWidgets import QCheckBox
+
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    todo = {"title": "删除待办", "said": "删除待办「周六回电话」。", "rows": [], "lines": [], "unit": "项", "more": 0}
+    card = ConfirmCard("cost_price_update", "", "{}", items=[
+        {"call_id": "c1", "name": "cost_price_update", "title": "改价", "brief": _PRICE_BRIEF, "arguments": _PRICE_ARGS},
+        {"call_id": "c2", "name": "todo_delete", "title": "删除待办", "brief": todo, "arguments": '{"keys": ["manual:7"]}'},
+    ])
+    boxes = card.findChildren(QCheckBox)
+    assert len(boxes) == 2 and all(b.isChecked() and b.text() == "" for b in boxes)
+    assert [b.accessibleName() for b in boxes] == ["改价", "删除待办"]
+    assert [w.text() for w in _by_class(card, "confirmTitle")] == ["确认这 2 项？"]
+    assert [w.text() for w in _by_class(card, "confirmSaid")] == [_PRICE_BRIEF["said"], todo["said"]]
+    raw = _by_class(card, "confirmArgs")
+    assert [w.text() for w in raw] == [_PRICE_ARGS, '{"keys": ["manual:7"]}'] and all(w.isHidden() for w in raw)
+    values = _by_class(card, "briefRowValue")
+    assert len(values) == 5
+    fold = _key(card, "收起明细")
+    fold.click()
+    assert fold.text() == "展开明细" and all(not v.isVisibleTo(card) for v in values)
+    boxes[1].setChecked(False)
+    assert card.skipped() == ["c2"]
+    boxes[0].setChecked(False)
+    assert not card._ok.isEnabled()                   # noqa: SLF001
+    boxes[0].setChecked(True)
+    assert card._ok.isEnabled()                       # noqa: SLF001
+    assert card.mark_done("已改 1 处。", "cost_price_update") is False
+    assert card.mark_done("已取消。", "todo_delete") is True
+
+
+def test_a_writing_tool_strip_says_what_it_does_while_still_running() -> None:
+    """工具条：写操作的那一句建的时候就摆在名字下面（「进行中」也看得见），结果句在它下面；
+    「展开」里的东西第一次点开才建（重开长对话要建几百条工具条）。"""
+    from ui.widgets.chat_bubbles import BriefBlock, ToolStrip
+
+    brief = {"title": "记一条待办", "said": "记一条待办「催款」，到 2099-01-02 09:30 提醒。",
+             "rows": [{"name": "内容", "value": "催款"}, {"name": "提醒时间", "value": "2099-01-02 09:30"}],
+             "lines": [], "unit": "项", "more": 0}
+    args = '{"title": "催款", "remind_at": "2099-01-02 09:30"}'
+    strip = ToolStrip("todo_add", args, wrote=True, brief=brief, title="记一条待办")
+    assert strip._title.text() == "记一条待办"                      # noqa: SLF001
+    assert "进行中" in strip._status.text()                         # noqa: SLF001
+    assert strip._said.text() == brief["said"] and not strip._said.isHidden()   # noqa: SLF001
+    assert strip._summary.isHidden()                                # noqa: SLF001
+    assert not strip.findChildren(BriefBlock) and not _by_class(strip, "toolBody"), "没点开之前不建展开里的东西"
+
+    strip.set_result("已记下待办「催款」。")
+    assert not strip._summary.isHidden() and strip._summary.text() == "已记下待办「催款」。"   # noqa: SLF001
+    assert not strip.findChildren(BriefBlock)
+
+    strip._on_toggle()                                              # noqa: SLF001
+    assert len(strip.findChildren(BriefBlock)) == 1
+    assert [w.text() for w in _by_class(strip, "briefRowValue")] == ["催款", "2099-01-02 09:30"]
+    raw = next(w for w in _by_class(strip, "toolBody") if w.text() == args)
+    assert raw.isHidden(), "原始参数再收一层"
+    _key(strip, "展开原始参数").click()
+    assert not raw.isHidden()
+    assert any(w.text() == "已记下待办「催款」。" for w in _by_class(strip, "toolBody"))
+    strip._on_toggle()                                              # noqa: SLF001
+    strip._on_toggle()                                              # noqa: SLF001
+    assert len(strip.findChildren(BriefBlock)) == 1, "再点开不重建"
+
+
+def test_a_reading_tool_strip_has_no_sentence_and_keeps_its_json_behind_the_key() -> None:
+    """只读工具：没有那一句；展开里按参数现算逐项「中文名  值」，那块 JSON 同样收在「展开原始参数」后面、照旧截长。"""
+    from ui.widgets.chat_bubbles import ToolStrip
+
+    long_args = '{"keyword": "' + "长" * 900 + '"}'
+    strip = ToolStrip("query_task_sheets", long_args)
+    assert strip._said.isHidden() and strip._said.text() == ""      # noqa: SLF001
+    strip.set_result("找到 3 张")
+    assert strip._summary.isHidden(), "只读的结果照旧在展开里"       # noqa: SLF001
+    strip._on_toggle()                                              # noqa: SLF001
+    assert _by_class(strip, "briefRowValue"), "参数按中文名逐项摆"
+    raw = [w for w in _by_class(strip, "toolBody") if w.text().startswith("{")]
+    assert len(raw) == 1 and raw[0].isHidden() and raw[0].text().endswith("…（已截断）")
+    assert len(raw[0].text()) < len(long_args)
+
+
+def test_a_reopened_turn_shows_the_archived_sentence_and_result(tmp_path) -> None:
+    """重开对话：存档里带着那一句的工具条摆那一句与结果；老记录（没有这一格）照旧只有名字。"""
+    import json
+
+    from ui.widgets.chat_bubbles import ToolStrip
+
+    page, _ = _make_page(tmp_path, "reopen.db")
+    brief = {"title": "删除待办", "said": "删除待办「周六回电话」。", "rows": [], "lines": [], "unit": "项"}
+    turn = {"role": "assistant", "content": "删好了。", "tool_calls_json": json.dumps([
+        {"name": "todo_delete", "arguments": '{"keys": ["manual:7"]}', "result": "已删除 1 条。", "brief": brief},
+        {"name": "query_task_sheets", "arguments": '{"keyword": "JX"}', "result": "{}"},
+    ], ensure_ascii=False)}
+    strips = [w for w in page._turn_widgets(turn) if isinstance(w, ToolStrip)]   # noqa: SLF001
+    assert len(strips) == 2
+    assert strips[0]._title.text() == "删除待办"                                  # noqa: SLF001
+    assert strips[0]._said.text() == "删除待办「周六回电话」。" and not strips[0]._said.isHidden()   # noqa: SLF001
+    assert strips[0]._summary.text() == "已删除 1 条。" and not strips[0]._summary.isHidden()       # noqa: SLF001
+    assert strips[1]._said.isHidden() and strips[1]._summary.isHidden()           # noqa: SLF001
+
+
+def test_the_card_is_exactly_as_tall_as_its_rows_at_any_width() -> None:
+    """不同宽度下卡片的高度等于里面各行真实高度之和（两列里折行的值不许把卡撑出一截空白，也不许被裁掉）。"""
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    from ui.styles.loader import load_app_stylesheet
+    from ui.widgets.chat_bubbles import ConfirmCard
+
+    sheet = load_app_stylesheet()            # 套真样式表量（只套在这一块上，不动整个应用）
+    heights = {}
+    for width in (320, 480, 760):
+        host = QWidget()
+        host.setStyleSheet(sheet)
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        card = ConfirmCard("cost_price_update", "", _PRICE_ARGS, brief=_PRICE_BRIEF, title="改价")
+        lay.addWidget(card)
+        lay.addStretch()
+        host.resize(width, 2000)
+        host.show()
+        for _ in range(4):
+            _app.processEvents()
+        inner = card.layout()
+        margins = inner.contentsMargins()
+        parts = [inner.itemAt(i) for i in range(inner.count())]
+        shown = [it for it in parts if it.widget() is None or not it.widget().isHidden()]
+        total = (margins.top() + margins.bottom() + sum(it.geometry().height() for it in shown)
+                 + inner.spacing() * (len(shown) - 1))
+        assert abs(card.height() - total) <= 2, (width, card.height(), total)
+        values = _by_class(card, "briefRowValue")
+        for v in values:
+            assert v.height() == v.heightForWidth(v.width()), (width, v.text(), v.height(), v.heightForWidth(v.width()))
+        said = _by_class(card, "confirmSaid")[0]
+        assert said.height() == said.heightForWidth(said.width())
+        heights[width] = card.height()
+        host.close()
+    assert heights[320] > heights[480] >= heights[760], heights
 
 
 def test_every_ai_tool_has_a_chinese_name() -> None:

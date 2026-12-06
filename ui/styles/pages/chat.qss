@@ -166,6 +166,47 @@ QLabel[class="messageBody"] {
     line-height: 150%;
 }
 
+/* 「要做的事」那一句（2026-12-06 说人话）：写操作的工具条上摆在名字下面，还在跑也看得见 */
+#toolStrip QLabel[class="toolSaid"] {
+    color: @{text.primary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
+/* ── 逐项「中文名  值」、逐件那几行、那几颗平键（确认卡与工具条共用，2026-12-06） ── */
+
+#briefBlock QLabel[class="briefRowName"] {
+    color: @{text.hint};
+    font-size: 14px;
+}
+
+#briefBlock QLabel[class="briefRowValue"] {
+    color: @{text.primary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
+#briefBlock QLabel[class="briefLines"] {
+    color: @{text.secondary};
+    font-size: 14px;
+    line-height: 155%;
+}
+
+#briefBlock QPushButton[class="briefToggle"] {
+    background: transparent;
+    border: none;
+    color: @{accent.primary};
+    font-size: 13px;
+    padding: 1px 0;
+    min-height: 18px;
+    text-align: left;
+}
+
+#briefBlock QPushButton[class="briefToggle"]:hover {
+    color: @{accent.primary|lighten:15};
+    text-decoration: underline;
+}
+
 /* ── 确认卡：全应用最重的警示，不许被划过去 ── */
 
 #confirmCard {
@@ -184,6 +225,13 @@ QLabel[class="messageBody"] {
 #confirmCard QLabel[class="confirmDesc"] {
     color: @{text.secondary};
     font-size: 15px;
+    line-height: 160%;
+}
+
+/* 「要做的事」那一句（2026-12-06）：卡上最要紧的一行，正文色、比别的行大一号 */
+#confirmCard QLabel[class="confirmSaid"] {
+    color: @{text.primary};
+    font-size: 16px;
     line-height: 160%;
 }
 

@@ -600,6 +600,20 @@ def bind_task_sheets(conn: sqlite3.Connection, order_id: int | None, ids: list[i
 
 #: 可改字段白名单（与 bll/ai/tools._ORDER_FIELDS 一致）
 ORDER_FIELDS = ("status", "order_date", "delivery_date", "project_name", "customer")
+#: 这几格给人看的名字。**只此一份**（2026-12-06）：改订单那一句的结果与下面校验的原因、确认卡上「改哪一格」
+#: （`bll/ai/arg_labels.FIELD_ZH` 引用这里的）都取它——原先结果句里摆的是英文列名
+ORDER_FIELD_ZH = {"status": "状态", "order_date": "制单日期", "delivery_date": "交货日期",
+                  "project_name": "项目名称", "customer": "客户名称"}
+
+
+def order_field_zh(field: str) -> str:
+    """订单上一格给人看的名字；不在能改的那几格里照原样交回（那是参数原值）。"""
+    return ORDER_FIELD_ZH.get(field, field)
+
+
+def order_fields_said() -> str:
+    """「可改：…」那半句里的名单：状态、制单日期、交货日期、项目名称、客户名称。"""
+    return "、".join(ORDER_FIELD_ZH[f] for f in ORDER_FIELDS)
 
 
 def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
@@ -786,9 +800,9 @@ def validate_order_field(field: str, value: str) -> str:
     field = (field or "").strip()
     value = (value or "").strip()
     if field not in ORDER_FIELDS:
-        return f"字段「{field}」不允许改（可改：{'、'.join(ORDER_FIELDS)}）"
+        return f"字段「{field}」不允许改（可改：{order_fields_said()}）"
     if field in ("order_date", "delivery_date") and value and not _DATE_RE.match(value):
-        return f"{field} 必须是 YYYY-MM-DD 格式（给的是「{value}」）"
+        return f"{order_field_zh(field)}必须是 YYYY-MM-DD 格式（给的是「{value}」）"
     if field == "customer" and not value:
         return "客户名不能改成空——它是这一单所有单据的连接键"
     if field == "status":

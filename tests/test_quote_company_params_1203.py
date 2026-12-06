@@ -197,17 +197,18 @@ def test_price_edit_goes_to_admins_and_granted_people_who_see_prices(monkeypatch
 
 def test_the_ai_price_tools_follow_price_edit(monkeypatch):
     from bll.ai import tools
-    from bll.ai.chat_service import TurnState, _deny_reason
+    from bll.ai.chat_service import TurnState, _denial
 
     for name in ("cost_cells", "cost_price_update", "price_rows_delete"):
         assert tools.TOOLS[name].requires_cap == "price.edit" and not tools.TOOLS[name].requires_admin
     _editor(monkeypatch, False)
     names = {s["function"]["name"] for s in tools.tool_schemas("normal")}
     assert "cost_cells" not in names
-    said = _deny_reason(tools.TOOLS["cost_price_update"], TurnState(session_id=1, messages=[]))
-    assert "维护价格" in said and "skill_propose" not in said
+    said, advice = _denial(tools.TOOLS["cost_price_update"], TurnState(session_id=1, messages=[]))
+    assert said == "这个账号没有「维护价格」权限，「改价」做不了，价钱没有动。"
+    assert "skill_propose" not in said + advice and "cost_price_update" in advice
     _editor(monkeypatch, True)
-    assert _deny_reason(tools.TOOLS["cost_cells"], TurnState(session_id=1, messages=[])) == ""
+    assert _denial(tools.TOOLS["cost_cells"], TurnState(session_id=1, messages=[])) == ("", "")
 
 
 # ---------------------------------------------------------------- 程序修补
@@ -272,5 +273,10 @@ def test_the_params_row_is_never_a_markup_rule_nor_listed(conn, monkeypatch):
     book = cp._cost_book(conn)                               # noqa: SLF001
     assert any(cp.is_params_row(dict(r)) for r in conn.execute("SELECT * FROM price_rules"))
     assert all(not cp.is_params_row(r) for r in engine._rules(conn, book))   # noqa: SLF001
-    for admin in (True, False):
-        assert all(r["name"] != cp.ROW_NAME for r in books.list_rules(conn, book, admin=admin))
+    import datetime as _dt
+
+    from bll.pricing import agreed
+
+    # 「加工费」那张表（`books.cost_rows`）与约定价页（`agreed.snapshot`）都不摆它（`books.list_rules` 2026-12-06 随老面板删了）
+    assert all(r["name"] != cp.ROW_NAME for r in books.cost_rows(conn, book, today=_dt.date(2026, 12, 6)))
+    assert all(r["name"] != cp.ROW_NAME for rows in agreed.snapshot(conn).rules.values() for r in rows)

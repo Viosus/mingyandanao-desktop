@@ -73,6 +73,8 @@ export const chat = reactive({
   held: '',
   /** 这一轮有没有写过东西 / 改过待办 / 删过对话（做完了刷新侧栏角标、待办、对话列表） */
   sideTick: 0,
+  /** 明言AI 改过价目表的次数（2026-12-06「价目表维护」）：报价页盯着它，变了就把价目表那几张表重读、眼前的报价重算 */
+  pricesTick: 0,
   /** 「优化转换规则」「改哪几类规则」一开始勾哪几类：这一回上一次点「开始优化」时勾的（同电脑版 `_optimize_layouts`，
    *  整个程序里一份——右半边与整页明言AI 换着开也是这一份），没有就加工承揽合同 */
   optimizeLayouts: 'contract',
@@ -386,8 +388,8 @@ function onEvent(ev: ChatEvent): void {
     case 'tool_call': {
       discardEmptyBlock()
       chat.items.push({ kind: 'tool', uid: nextUid(), done: false, open: false,
-        tool: { name: ev.name || '', zh: ev.zh || '', arguments: ev.arguments || '', result: '', cancelled: false,
-          wrote: !!ev.wrote } })
+        tool: { name: ev.name || '', zh: ev.zh || '', title: ev.title || '', brief: ev.brief || null,
+          arguments: ev.arguments || '', result: '', cancelled: false, wrote: !!ev.wrote } })
       chat.turnTools.push(ev.name || '')
       return
     }
@@ -465,6 +467,7 @@ function follow(jobId: string): void {
         chat.sideTick += 1
         void refreshBadges()
       }
+      if (result?.prices) chat.pricesTick += 1
       if (result?.sessions || result?.wrote) void loadSessions()
     },
     error: (message, state) => {
@@ -499,7 +502,8 @@ export async function decideCard(item: Extract<ChatItem, { kind: 'card' }>, appr
 }
 
 export function cardTitle(card: CardJson): string {
-  return cardMany(card) ? zh.data.confirmManyTitle(card.items?.length || 0) : zh.data.confirmTitle(card.zh || card.name)
+  return cardMany(card) ? zh.data.confirmManyTitle(card.items?.length || 0)
+    : zh.data.confirmTitle(card.title || card.zh || card.name)
 }
 
 /** 多项卡每一项都有结果了（一项的卡看 state） */
@@ -713,14 +717,26 @@ export async function startKbGuide(): Promise<string> {
 
 /** 「知识库维护」（2026-11-24；知识库页的「AI 维护」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_maintain`）：
  *  服务端开一个「知识库维护」模式的新对话，这里打开它、光标放进对话框，**不替人发话**。回空串 = 开好了，否则是为什么没开始。 */
-export async function startKbMaintain(): Promise<string> {
+export function startKbMaintain(): Promise<string> {
+  return startQuietMode('chat/kb-maintain')
+}
+
+/** 「价目表维护」（2026-12-06；报价页「价目表」那一段的「AI 维护」与常用工具栏那一样，同电脑版
+ *  `ChatActivity.start_price_maintain`）：同上，开的是「价目表维护」模式的新对话，不替人发话。 */
+export function startPriceMaintain(): Promise<string> {
+  return startQuietMode('chat/price-maintain')
+}
+
+/** 开一个不替人发话的模式对话（知识库维护、价目表维护同一份）：服务端建好对话，这里打开它、光标放进对话框。
+ *  正在答、有确认卡等着、对话框里有半句话都不开始（同电脑版 `ChatActivity._start_quiet_mode`）。 */
+async function startQuietMode(path: string): Promise<string> {
   chat.panelOpen = true
   if (chat.busy) return refuse(zh.result.busyNotSent)
   if (chat.items.some((i) => i.kind === 'card' && i.state === 'waiting')) return refuse(zh.result.waitingNotSent)
   if (chat.input.trim()) return refuse(zh.result.halfTyped)
   let got: { id: number }
   try {
-    got = await api('chat/kb-maintain', { method: 'POST' })
+    got = await api(path, { method: 'POST' })
   } catch (err) {
     return refuse(errorText(err))
   }

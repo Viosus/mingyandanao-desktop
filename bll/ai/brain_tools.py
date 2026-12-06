@@ -21,8 +21,9 @@
 写（主会话先弹确认卡，用户点了确认才调）：
 - `brain_customer_delete(conn, args)`：删手机端那家客户（客户页「删除客户」走的同一个 `BrainClient.delete_customer`）；
 - `brain_meeting_delete(conn, args)`：删一场记录（会话记录页「删除这场录音」走的同一个 `BrainClient.delete_meeting`）。
-确认卡预览（主会话弹卡之前调，每一行以「动的是：」开头；查不到返回空列表，绝不抛）：
-- `preview_brain_customer_delete(conn, args)`、`preview_brain_meeting_delete(conn, args)`。
+确认卡与工具条上「要做的事」那一句（`ToolSpec.brief`，2026-12-06，契约在 `bll/ai/tool_brief.py`；`conn` 是 None）：
+- `brief_brain_customer_create`（照参数说，不发请求）、`brief_brain_customer_update` / `brief_brain_customer_delete` /
+  `brief_brain_meeting_delete`（读一次服务器；读不到写「（编号 N，没查到）」，不摆名字）。
 
 口径（照 CLAUDE.md「客户与会话记录走明言大脑服务器」那一条与 docs/claude/平台/22，别改松）
 ------------------------------------------------------------------------------------------
@@ -753,19 +754,11 @@ def _write_failed(err: Any, *, at_write: bool, verb: str) -> str:
     return f"没{verb}成：{_why(err)}"
 
 
-def brain_customer_create(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：needs_db=False
-    """在客户页（明言大脑服务器）新建一家客户。args：name（必填）、客户上的几格、主联系人几格、contacts、force。
-    同名的不建；名字相近的不建（force=true 才建）。不弹确认卡（2026-11-05 用户拍板「只新增的直接做」），结果印在工具条上。"""
-    from bll.ai.role_gate import deny
-    from bll.brain.customer_flow import phone_notes
+def _new_draft(name: str, args: Any):
+    """照新建客户的参数叠出草稿（`brain_customer_create` 与它那一句 `brief_brain_customer_create` 共用）：
+    客户上的几格、主联系人那几格（有一格就算一位）、`contacts` 里别的几位（还没有联系人时第一位当主联系人）。"""
     from bll.brain.drafts import CustomerDraft
 
-    held = deny("customers.new", "，没建。")            # 岗位硬闸：客户页「新建客户」那一把
-    if held:
-        return held
-    name = " ".join(_val(args, "name").split())
-    if not name:
-        return "没建：没给客户名称。"
     draft = CustomerDraft(name=name)
     for key, attr, _zh in CUSTOMER_FIELDS:
         value = _val(args, key)
@@ -776,6 +769,22 @@ def brain_customer_create(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不�
         draft.add_contact(is_primary=True, **primary)
     for item in _contact_items(args.get("contacts") if isinstance(args, dict) else None):
         draft.add_contact(is_primary=not draft.filled_contacts(), **item)
+    return draft
+
+
+def brain_customer_create(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：needs_db=False
+    """在客户页（明言大脑服务器）新建一家客户。args：name（必填）、客户上的几格、主联系人几格、contacts、force。
+    同名的不建；名字相近的不建（force=true 才建）。不弹确认卡（2026-11-05 用户拍板「只新增的直接做」），结果印在工具条上。"""
+    from bll.ai.role_gate import deny
+    from bll.brain.customer_flow import phone_notes
+
+    held = deny("customers.new", "，没建。")            # 岗位硬闸：客户页「新建客户」那一把
+    if held:
+        return held
+    name = " ".join(_val(args, "name").split())
+    if not name:
+        return "没建：没给客户名称。"
+    draft = _new_draft(name, args)
     problem = draft.validate()
     if problem:
         return f"没建：{problem}。"
@@ -932,28 +941,99 @@ def brain_customer_update(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不�
     return f"已改客户「{_customer_name(got, cid)}」：" + "；".join(said) + "。"
 
 
-def preview_brain_customer_update(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
-    """改客户的确认卡上摆的几行（「改的是：」开头）：读一次这一家，照参数叠出改动，逐格「A 改成 B」。查不到 / 出错 → []。"""
-    try:
-        from bll.brain.drafts import CustomerDraft
+# ── 确认卡与工具条上「要做的事」那一句（`ToolSpec.brief`，2026-12-06；契约在 `bll/ai/tool_brief.py`） ──────────
+# 这几个工具 needs_db=False：`conn` 是 None。新建那一句照参数说、不发请求；改 / 删读一次服务器，读不到（没登录、断网、
+# 那一家不在了）写「（编号 N，没查到）」、不摆名字——句子照样出得来。
 
-        cid = _id_arg(args, "customer_id")
-        if cid is None:
-            return []
-        c, err = _call(lambda cl: cl.get_customer(cid))
-        if err is not None or c is None:
-            return []
-        draft = CustomerDraft.from_customer(c)
-        if _apply_update(draft, args):
-            return []
-        patch = draft.diff_patch(c, fresh=c)
-        said = _changes_said(patch, c, draft)
-        if not said:
-            return []
-        return [f"改的是：客户{_who(c)}：" + "；".join(said)]
-    except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
-        _log(f"改客户预览出错：{type(exc).__name__}: {exc}")
-        return []
+def _customer_said(c: Any, cid: int) -> str:
+    """一家客户在句子里的写法：「名」（编号 12，归属人 X）；没读到的只写「（编号 12，没查到）」。"""
+    if c is None:
+        return f"（编号 {cid}，没查到）"
+    owner = _t(getattr(c, "owner_username", None))
+    name = _t(getattr(c, "name", None)) or "没写名称"
+    return f"「{name}」（编号 {cid}" + (f"，归属人 {owner}" if owner else "") + "）"
+
+
+def _contact_line(c: Any) -> str:
+    """一位联系人的一句：王总，电话 139…，职务 采购。"""
+    bits = [_t(getattr(c, "name", None)) or "没写姓名"]
+    bits += [f"{zh} {_t(getattr(c, attr, None))}" for attr, zh in (("phone", "电话"), ("role", "职务"),
+                                                                 ("wechat", "微信"), ("note", "备注"))
+             if _t(getattr(c, attr, None))]
+    return "，".join(bits)
+
+
+def brief_brain_customer_create(conn: Any, args: dict, ctx: Any = None):  # noqa: ARG001 - 不碰库、不发请求
+    """「新建客户」那一句：照参数叠出的草稿说（`_new_draft`，同 handler）——名称、主联系人与电话；
+    填了的几格逐项摆，别的联系人每位一句。"""
+    from bll.ai.tool_brief import Brief, Row
+
+    name = " ".join(_val(args, "name").split())
+    draft = _new_draft(name, args)
+    people = draft.filled_contacts()
+    primary = next((c for c in people if c.is_primary), None)
+    said = f"在客户页新建客户「{name}」" if name else "在客户页新建客户（没给名称）"
+    rows = [Row("名称", name or "（没给）")]
+    rows += [Row(zh, _t(getattr(draft, attr, None))) for _key, attr, zh in CUSTOMER_FIELDS
+             if _t(getattr(draft, attr, None))]
+    if primary is not None:
+        if _t(primary.name):
+            said += f"，主联系人 {_t(primary.name)}"
+        if _t(primary.phone):
+            said += f"，电话 {_t(primary.phone)}"
+        rows += [Row(zh, _t(getattr(primary, attr, None))) for _key, attr, zh in CONTACT_FIELDS
+                 if _t(getattr(primary, attr, None))]
+    if isinstance(args, dict) and args.get("force") is True:
+        rows.append(Row("相近也照建", "是"))
+    return Brief(said=said + "。", rows=tuple(rows),
+                 lines=tuple(_contact_line(c) for c in people if c is not primary), unit="位")
+
+
+def _update_rows(args: Any) -> List[Any]:
+    """读不到这一家时，照参数说要改成什么（逐项「中文名  新值」）。"""
+    from bll.ai.tool_brief import Row
+
+    rows = [Row("名称", " ".join(_val(args, "name").split()))] if _val(args, "name") else []
+    for key, _attr, zh in CUSTOMER_FIELDS + CONTACT_FIELDS:
+        if isinstance(args, dict) and args.get(key) is not None:
+            rows.append(Row(zh, _val(args, key) or "（清空）"))
+    return rows
+
+
+def brief_brain_customer_update(conn: Any, args: dict, ctx: Any = None):  # noqa: ARG001 - 不碰库
+    """「改客户信息」那一句：读一次这一家，照 handler 同一套（`_apply_update` → `diff_patch` → `_changes_said`）叠出改动：
+    一格直接写进那一句，几格每格一句。读不到这一家就照参数说要改成什么。"""
+    from bll.ai.tool_brief import Brief
+    from bll.brain.drafts import CustomerDraft
+
+    cid = _id_arg(args, "customer_id")
+    if cid is None:
+        return Brief(said="改客户信息（没给是哪一家）。", rows=tuple(_update_rows(args)), unit="格")
+    added = tuple("加联系人 " + _contact_line(_Bag(item))
+                  for item in _contact_items(args.get("add_contacts") if isinstance(args, dict) else None))
+    c, err = _call(lambda cl: cl.get_customer(cid))
+    if err is not None or c is None:
+        return Brief(said=f"改客户{_customer_said(None, cid)}的信息。", rows=tuple(_update_rows(args)),
+                     lines=added, unit="格")
+    who = _customer_said(c, cid)
+    draft = CustomerDraft.from_customer(c)
+    problem = _apply_update(draft, args) or draft.validate()
+    if problem:
+        # 那一句是给模型看的（后半截教它填哪个参数）：只留前半截原因
+        return Brief(said=f"改客户{who}：{problem.split('（给 ')[0].rstrip('。')}。", rows=tuple(_update_rows(args)), unit="格")
+    said = _changes_said(draft.diff_patch(c, fresh=c), c, draft)
+    if not said:
+        return Brief(said=f"改客户{who}：和现在的一样，没有要改的。", unit="格")
+    if len(said) == 1:
+        return Brief(said=f"改客户{who}：{said[0]}。", unit="格")
+    return Brief(said=f"改客户{who}的 {len(said)} 格。", lines=tuple(said), unit="格")
+
+
+class _Bag:
+    """把一位联系人的参数（dict）当对象读（`_contact_line` 按属性取）。"""
+
+    def __init__(self, data: Dict[str, str]) -> None:
+        self.__dict__.update(data)
 
 
 # ── 删除（写；主会话先弹确认卡） ──────────────────────────────────────────────
@@ -1049,38 +1129,31 @@ def brain_meeting_delete(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰
     return f"已删除这场录音：{label}。"
 
 
-# ── 确认卡预览（查不到返回空列表，绝不抛） ──────────────────────────────────────
+def brief_brain_customer_delete(conn: Any, args: dict, ctx: Any = None):  # noqa: ARG001 - 不碰库
+    """「删除手机端客户」那一句：读一次这一家，点名删的是谁、在谁名下；读不到写「（编号 N，没查到）」。"""
+    from bll.ai.tool_brief import Brief
 
-def preview_brain_customer_delete(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
-    """删客户的确认卡上摆的那一行（「动的是：」开头）。查不到 / 出错 → []。"""
-    try:
-        cid = _id_arg(args, "customer_id")
-        if cid is None:
-            return []
-        c, err = _call(lambda cl: cl.get_customer(cid))
-        if err is not None or c is None:
-            return []
-        owner = _t(c.owner_username)
-        head = (f"动的是：删除手机端客户「{_customer_name(c, cid)}」（编号 {cid}"
-                + (f"，归属人 {owner}" if owner else "") + "）")
-        return [head]
-    except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
-        _log(f"删客户预览出错：{type(exc).__name__}: {exc}")
-        return []
+    cid = _id_arg(args, "customer_id")
+    if cid is None:
+        return Brief(said="删除手机端客户（没给是哪一家）。")
+    c, err = _call(lambda cl: cl.get_customer(cid))
+    return Brief(said=f"删除手机端客户{_customer_said(c if err is None else None, cid)}。")
 
 
-def preview_brain_meeting_delete(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
-    """删会话记录的确认卡上摆的那一行（「动的是：」开头）。查不到 / 出错 → []。"""
-    try:
-        mid = _id_arg(args, "meeting_id")
-        if mid is None:
-            return []
-        m, err = _call(lambda cl: cl.get_meeting(mid))
-        if err is not None or m is None:
-            return []
-        status = present.status_label(m.status, m.share_state, m.mode)
-        facts = [_untag(present.customer_name_for(m)) or UNKNOWN, _when(m.started_at), status]
-        return [f"动的是：删除会话记录 {_meeting_label(m, mid)}（{'，'.join(facts)}）"]
-    except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
-        _log(f"删记录预览出错：{type(exc).__name__}: {exc}")
-        return []
+def brief_brain_meeting_delete(conn: Any, args: dict, ctx: Any = None):  # noqa: ARG001 - 不碰库
+    """「删除会话记录」那一句：读一次这一场，说是哪一场（标题、客户、时间、状态）；读不到写「（编号 N，没查到）」。"""
+    from bll.ai.tool_brief import Brief, Row
+
+    mid = _id_arg(args, "meeting_id")
+    if mid is None:
+        return Brief(said="删除会话记录（没给是哪一场）。")
+    m, err = _call(lambda cl: cl.get_meeting(mid))
+    if err is not None or m is None:
+        return Brief(said=f"删除会话记录（编号 {mid}，没查到）。")
+    title = _t(getattr(m, "title", None))
+    customer = _untag(present.customer_name_for(m)) or UNKNOWN
+    when = _when(m.started_at)
+    status = _untag(present.status_label(m.status, m.share_state, m.mode)) or UNKNOWN
+    head = "删除会话记录" + (f"「{title}」" if title else "") + f"（编号 {mid}）"
+    return Brief(said=f"{head}：客户 {customer}，{when}，{status}。",
+                 rows=(Row("客户", customer), Row("时间", when), Row("状态", status)))

@@ -131,15 +131,27 @@ def plant_answer_asks(conn, args: dict) -> bool:
     return bool(said) or page is not None
 
 
-def preview_plant_answer(conn, args: dict) -> list[str]:
-    try:
-        from bll.inbox import plant_answers as pa
+def brief_plant_answer(conn, args: dict, ctx=None):
+    """「记设备参数」那一句（`ToolSpec.brief`，2026-12-06）：往公司知识那一页里记几格，逐格一行「名字：原值 改成 新值」
+    ——并法就是 `plant_answers.save` 用的那一份 `merge`。那一页读不出来时只说要记几项。"""
+    from bll.ai.tool_brief import Brief
+    from bll.inbox import plant_answers as pa
 
+    where = f"公司知识「{pa.TITLE}」"
+    answers = args.get("answers")
+    if not isinstance(answers, list) or not answers:
+        return Brief(said=f"往{where}里记设备参数（没给要记哪几格）。", unit="格")
+    try:
         _page, current = pa.latest(conn)
-        _merged, changes, _problems = pa.merge(current, args.get("answers") or [])
-        return [f"改的是：公司知识「{pa.TITLE}」——{line}" for line in pa.change_lines(changes)][:30]
-    except Exception:  # noqa: BLE001 - 预览绝不抛
-        return []
+        _merged, changes, problems = pa.merge(current, answers)
+    except Exception:  # noqa: BLE001 - 那一页读不出来：照参数说要记几项
+        return Brief(said=f"往{where}里记 {len(answers)} 项设备参数。", unit="格")
+    lines = tuple(pa.change_lines(changes))
+    bad = f"另有 {len(problems)} 项记不了。" if problems else ""
+    if not lines:
+        why = f"{len(problems)} 项都记不了。" if problems else "和已经记下的一样，没有要改的。"
+        return Brief(said=f"往{where}里记设备参数：{why}", unit="格")
+    return Brief(said=f"往{where}里记 {len(lines)} 格。{bad}", lines=lines, unit="格")
 
 
 def _done_orders(conn, days: int, limit: int) -> list[int]:
@@ -234,4 +246,4 @@ def plant_backtest(conn, args: dict) -> str:
     return _dump(out)
 
 
-__all__ = ["plant_params", "plant_answer", "plant_answer_asks", "preview_plant_answer", "plant_backtest"]
+__all__ = ["plant_params", "plant_answer", "plant_answer_asks", "brief_plant_answer", "plant_backtest"]

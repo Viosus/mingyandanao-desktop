@@ -42,6 +42,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+#: 字段名 → 中文（CONVENTIONS.md 的叫法；表头能翻就翻，翻不了照原名）。2026-12-06 那张表搬到 `bll/ai/arg_labels.py`
+#: （确认卡与工具条逐项「中文名：值」也用它，同一张表不抄两份）；这里照旧叫 `FIELD_ZH`
+from bll.ai.arg_labels import FIELD_ZH
+
 #: 每张表最多放几行（工具自己大多已经封顶在几十到两千行，这里是最后一道兜底）
 MAX_ROWS_PER_TABLE = 5000
 #: Excel 一格最多放多少个字
@@ -63,33 +67,6 @@ NOT_RECORDS = frozenset({
     "contract_diff",       # 员工合同与转出来的那份逐格对照
     "skill_check",         # 一条规则草稿和已生效规则之间的冲突
 })
-
-#: 字段名 → 中文（CONVENTIONS.md 的叫法）。翻不了照原名
-FIELD_ZH = {
-    "id": "编号", "file_id": "文件编号", "session_id": "对话编号", "key": "编号",
-    # 2026-10-23 只用订单号：老结果里的 task_no / contract_no / doc_no（回放老对话）也一律叫订单号
-    "task_no": "订单号", "contract_no": "订单号", "doc_no": "订单号", "order_no": "订单号", "order_id": "订单 id",
-    "quality_grade": "质量等级", "customer": "客户名称", "project_name": "项目名称", "salesman": "业务员",
-    "supplier": "供方", "order_date": "制单日期", "delivery_date": "交货日期", "packaging": "包装方式",
-    "product_name": "产品名称", "total_qty": "总数量", "total_area_m2": "总面积", "total_perimeter_m": "总周长",
-    "page_no": "页码", "seq": "序号", "glass_no": "玻璃编号", "product_config": "玻璃配置",
-    "width_mm": "宽", "height_mm": "高", "qty": "数量", "area_m2": "面积", "piece_area_m2": "单件面积",
-    "perimeter_m": "周长", "process_req": "加工要求", "flow_card": "流程卡号", "sheet_name": "工作表",
-    "drawing_no": "玻璃加工图编号", "frame_drawing_no": "副框加工图编号", "remark": "备注",
-    "remark_raw": "备注原文", "requirements_text": "加工要求", "unit_price": "单价", "amount": "金额",
-    "doc_kind": "单据类型", "status": "状态", "source": "来源", "severity": "要紧程度", "rule_id": "规则",
-    "where_text": "在哪儿", "message": "怎么回事", "expected": "应为", "actual": "实际",
-    "created_at": "创建时间", "updated_at": "修改时间", "started_at": "开始时间", "summary": "摘要",
-    "title": "标题", "name": "名称", "kind": "类型", "feature": "用在", "owner": "归属", "body": "正文",
-    "level": "级别", "layout": "版式", "stage": "阶段", "count": "条数", "total_findings": "发现总数",
-    "passed": "通过了没有", "note": "备注", "query": "查的是", "keyword": "关键词", "limit": "最多几条",
-    "offset": "跳过几条", "top_k": "最多几段", "date_from": "起始日期", "date_to": "截止日期",
-    "book_id": "价目表编号", "include_done": "连做完的", "drawing_nos": "图号",
-    "material_lines": "料单行", "task_lines": "任务单行", "lines": "明细行",
-    # 结果里那一串记录在哪一格（「说明」页的「哪一组」）
-    "task_sheets": "任务单", "findings": "发现", "pages": "页", "rules": "规则", "hits": "条文",
-    "links": "图号关联",
-}
 
 #: 单据类型以外认得的码（只翻认得的；已经是中文的原样）。要紧程度同 `bll/check/dismiss._SEVERITY_ZH`
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}

@@ -6,25 +6,31 @@
      - 右键（同电脑版 build_menu，做不了的不摆）：改价 / 展开、收起 / 其他里包含 / 并回其他 / 设为缺省 / 改名 / 上移 / 下移 / 删除；
        成员行「单列出来」；每一行都有 加一个品牌 / 改这一类 / 上移这一类、下移这一类（这一类第一行）/ 删除这一类；问 AI；
      - 顶上一排：加一类 / 加一个品牌 / 导入调价单（调价单 2026-12-04 起改投到这张表）；表下面「改动记录」摆选中那一行的历史（数据）；
-     - 几扇小窗（加一类、改一类、加一个品牌、改价带生效日期、改名、其他里包含）一扇通吃（同电脑版 brand_row_dialog.FieldsDialog）：
+     - 几扇小窗（加一类、改一类、加一个品牌、改价带生效日期、改名、其他里包含）一扇通吃（components/FieldsDialog.vue，
+       同电脑版 brand_row_dialog.FieldsDialog；2026-12-06 抽出去和约定价那三扇共用）：
        没成留着窗、那一句写在窗底下，成了就关；「种类」选的不是原片时颜色与厚度那几格藏起来。
+     - 搜索（2026-12-06，报价页那一排页签右边的搜索框交来 `q`）：筛由服务端做（`brand_table.flat_rows(query=)`，判据只在 bll），
+       读与写都带着 `q`；搜到的是「其他」的成员时那一行带 `hit`，收着也摆出来（不动收着 / 展开的记法，清掉搜索词就回原样）；
+       带着搜索词加的那一行被挡住时服务端交回没筛过的并标 `dropped`，这里发 `query-dropped` 让报价页把搜索框清掉。
      只给有「维护价格」的人（报价页那一段按 `meta.can_edit` 摆这个页签，服务端照样 403）。判权限、核、写、记历史全在
      bll/pricing/brand_table（电脑版同一份），这里只摆、只把人点的交过去；改了价发 `changed`。 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorText } from '../api'
 import { prefill } from '../chat/chatState'
 import { askConfirm } from '../dialogs'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
-import type { BrandBlock, BrandLine, BrandPayload, BrandTableRow, NoticeRow, PriceMeta } from '../quoteTypes'
+import type { BrandBlock, BrandLine, BrandPayload, BrandTableRow, DialogField, NoticeRow, PriceMeta } from '../quoteTypes'
 import { can } from '../session'
 import type { MenuEntry } from '../types'
 import { pickFiles, uploadFiles } from '../uploads'
 import ContextMenu from './ContextMenu.vue'
+import FieldsDialog from './FieldsDialog.vue'
 
-const props = defineProps<{ meta: PriceMeta }>()
-const emit = defineEmits<{ (e: 'say', text: string, bad: boolean): void; (e: 'changed'): void }>()
+const props = defineProps<{ meta: PriceMeta; q?: string }>()
+const emit = defineEmits<{ (e: 'say', text: string, bad: boolean): void; (e: 'changed'): void;
+  (e: 'query-dropped'): void }>()
 
 const RAW_GLASS = 'raw_glass'
 
@@ -55,7 +61,8 @@ function keyOf(r: BrandTableRow): string {
   return `${r.kind}:${r.rule_id}:${r.brand}`
 }
 
-const shown = computed(() => rows.value.filter((r) => r.kind !== 'member' || expanded.value.includes(r.rule_id)))
+/** 成员那几行：展开着才摆；搜到的成员（`hit`）收着也摆 */
+const shown = computed(() => rows.value.filter((r) => r.kind !== 'member' || r.hit || expanded.value.includes(r.rule_id)))
 const current = computed(() => shown.value.find((r) => keyOf(r) === cur.value) ?? null)
 
 function say(text: string, bad = false) {
@@ -69,13 +76,23 @@ function take(p: BrandPayload) {
   expanded.value = expanded.value.filter((id) => withMembers.has(id))
   if (cur.value && !p.rows.some((r) => keyOf(r) === cur.value)) cur.value = ''
   if (p.result) say(p.result, Boolean(p.bad))
+  if (p.dropped) emit('query-dropped')
 }
 
+function query(): string {
+  return (props.q ?? '').trim()
+}
+
+/** 读的代次：连着换搜索词时晚到的旧回应不摆 */
+let loadSeq = 0
+
 async function load() {
+  const mine = ++loadSeq
   try {
-    take(await api<BrandPayload>('prices/brands'))
+    const p = await api<BrandPayload>(`prices/brands${query() ? `?q=${encodeURIComponent(query())}` : ''}`)
+    if (mine === loadSeq) take(p)
   } catch (err) {
-    say(errorText(err), true)
+    if (mine === loadSeq) say(errorText(err), true)
   }
 }
 
@@ -83,7 +100,8 @@ async function load() {
 async function run(op: string, args: Record<string, unknown>, select = ''): Promise<[boolean, string]> {
   busy.value = true
   try {
-    const p = await api<BrandPayload>('prices/brand-op', { method: 'POST', body: { op, args } })
+    const p = await api<BrandPayload>('prices/brand-op', { method: 'POST', body: { op, args, q: query() } })
+    loadSeq += 1
     take(p)
     if (select && p.rows.some((r) => keyOf(r) === select)) cur.value = select
     if (!p.bad) emit('changed')
@@ -173,51 +191,16 @@ function onEditKey(ev: KeyboardEvent) {
   }
 }
 
-// ---------------------------------------------------------------- 小窗（同电脑版 FieldsDialog）
+// ---------------------------------------------------------------- 小窗（components/FieldsDialog.vue，同电脑版 FieldsDialog）
 
-interface Field {
-  key: string
-  name: string
-  /** text / num / date / choice / list（几个名字，逗号顿号隔开） */
-  kind: 'text' | 'num' | 'date' | 'choice' | 'list'
-  value: string
-  options?: { value: string; label: string }[]
-  /** 只在另一格是这几个值时才摆 */
-  shownWhen?: [string, string[]]
-}
+type Field = DialogField
 
-const dlg = ref<{ open: boolean; title: string; fields: Field[]; values: Record<string, string>; said: string;
+const dlg = ref<{ open: boolean; title: string; fields: Field[];
   save: ((v: Record<string, unknown>) => Promise<[boolean, string]>) | null }>(
-  { open: false, title: '', fields: [], values: {}, said: '', save: null })
+  { open: false, title: '', fields: [], save: null })
 
 function openDialog(title: string, fields: Field[], save: (v: Record<string, unknown>) => Promise<[boolean, string]>) {
-  const values: Record<string, string> = {}
-  for (const f of fields) values[f.key] = f.value
-  dlg.value = { open: true, title, fields, values, said: '', save }
-}
-
-function fieldShown(f: Field): boolean {
-  if (!f.shownWhen) return true
-  return f.shownWhen[1].includes(dlg.value.values[f.shownWhen[0]] ?? '')
-}
-
-/** 眼下填的那几格（藏着的不交；list 那种拆成几个名字） */
-function dialogValues(): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const f of dlg.value.fields) {
-    if (!fieldShown(f)) continue
-    const v = String(dlg.value.values[f.key] ?? '').trim()
-    out[f.key] = f.kind === 'list' ? v.split(/[,，、]/).map((x) => x.trim()).filter(Boolean) : v
-  }
-  return out
-}
-
-async function saveDialog() {
-  const save = dlg.value.save
-  if (!save) return
-  const [ok, said] = await save(dialogValues())
-  dlg.value.said = said
-  if (ok) dlg.value.open = false
+  dlg.value = { open: true, title, fields, save }
 }
 
 function categoryFields(block?: BrandBlock): Field[] {
@@ -373,12 +356,12 @@ const notice = ref({ open: false, token: '', file: '', text: '', supplier: '', v
 
 /** 厂家那一格的补全：表里原片那几类的品牌名（「其他」那一行不算，同 brand_table.suppliers） */
 const suppliers = computed(() => {
-  const others = new Set(rows.value.filter((r) => r.kind === 'brand' && r.is_other).map((r) => r.rule_id))
   const out: string[] = []
   for (const b of blocks.value) {
     if (b.kind !== RAW_GLASS) continue
     for (const line of b.brands) {
-      for (const name of others.has(line.rule_id) ? line.members : [line.brand]) {
+      // 照每一类的样子认「其他」那一行（表被搜索词筛过之后，行上那一格可能不在眼前）
+      for (const name of line.is_other ? line.members : [line.brand]) {
         if (name && !out.includes(name)) out.push(name)
       }
     }
@@ -433,7 +416,9 @@ function toggleNotice(i: number, on: boolean) {
 async function applyNotice() {
   busy.value = true
   try {
-    const p = await api<BrandPayload>('prices/notice/apply', { method: 'POST', body: { ...noticeBody(), picks: notice.value.picks } })
+    const p = await api<BrandPayload>('prices/notice/apply', { method: 'POST',
+      body: { ...noticeBody(), picks: notice.value.picks, q: query() } })
+    loadSeq += 1
     take(p)
     if (!p.bad) {
       notice.value.open = false
@@ -445,6 +430,9 @@ async function applyNotice() {
     busy.value = false
   }
 }
+
+// 搜索词变了（报价页那边去抖过）：照新的重读
+watch(() => props.q, () => void load())
 
 onMounted(() => void load())
 </script>
@@ -479,25 +467,8 @@ onMounted(() => void load())
       <li v-for="(line, i) in history" :key="i">{{ line }}</li>
     </ul>
 
-    <a-modal :open="dlg.open" :title="dlg.title" width="440px" @cancel="dlg.open = false">
-      <div class="param-form">
-        <template v-for="f in dlg.fields" :key="f.key">
-          <template v-if="fieldShown(f)">
-            <span class="param-label">{{ f.name }}</span>
-            <a-select v-if="f.kind === 'choice'" v-model:value="dlg.values[f.key]" :options="f.options" :aria-label="f.name" />
-            <a-date-picker v-else-if="f.kind === 'date'" :value="dlg.values[f.key] || undefined" value-format="YYYY-MM-DD"
-                           :aria-label="f.name"
-                           @change="(v: unknown) => (dlg.values[f.key] = typeof v === 'string' ? v : '')" />
-            <a-input v-else v-model:value="dlg.values[f.key]" :aria-label="f.name" @press-enter="saveDialog" />
-          </template>
-        </template>
-      </div>
-      <span class="said" data-kind="data">{{ dlg.said }}</span>
-      <template #footer>
-        <a-button @click="dlg.open = false">{{ zh.name.cancel }}</a-button>
-        <a-button type="primary" :disabled="busy" @click="saveDialog">{{ zh.name.ok }}</a-button>
-      </template>
-    </a-modal>
+    <FieldsDialog :open="dlg.open" :title="dlg.title" :fields="dlg.fields" :busy="busy" :save="dlg.save"
+                  @close="dlg.open = false" />
 
     <a-modal :open="notice.open" :title="meta.names.notice_title" :ok-text="meta.names.notice_apply"
              :ok-button-props="{ disabled: !notice.picks.length || busy }" width="720px"
@@ -627,17 +598,6 @@ tbody tr.member td {
   list-style: none;
   max-height: calc(130px * var(--font-scale, 1));
   overflow: auto;
-}
-
-.param-form {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 10px;
-}
-
-.param-label {
-  color: var(--text-secondary);
 }
 
 .notice {

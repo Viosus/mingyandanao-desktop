@@ -9,7 +9,7 @@
 - 存成报价文件之后在「报价文件」里看得见；双击回「报价」打开它；右键转成订单、删除；
 - 没看价权限时不藏入口，进来如实说没权限，一个数都不摆；
 - 回程：资源页出单没价转过来，「报价完成，回去出X」照旧起头；
-- 老的 `focus=items|rules` 落到本页「价目表」那一段的「基价与加价规则」；
+- 老的 `focus=items|rules` 落到本页「价目表」那一段的「约定价」（2026-12-06 以前叫「基价与加价规则」）；
 - 2026-12-04：条目框「利润系数」一格与「品牌」一行，改了重算；条目右键单换某一条的品牌与系数。
 """
 
@@ -423,7 +423,7 @@ def test_no_price_permission_says_so_and_shows_nothing(db, monkeypatch):
 
 
 def test_old_items_and_rules_focus_lands_on_the_price_section(db):
-    """2026-12-04：价目表挪回报价页——老的 focus=items|rules 落到本页「价目表」的「基价与加价规则」，不再跳设置页。"""
+    """2026-12-04：价目表挪回报价页——老的 focus=items|rules 落到本页「价目表」的「约定价」（原「基价与加价规则」），不再跳设置页。"""
     page = _page()
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))

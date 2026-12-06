@@ -111,8 +111,17 @@ def test_two_changes_in_one_reply_are_one_card_and_an_unticked_one_is_left_alone
     assert len(boxes) == 2 and all(b.isChecked() for b in boxes)
     title = next(lab.text() for lab in card.findChildren(QLabel) if lab.property("class") == "confirmTitle")
     assert title == "确认这 2 项？"
-    texts = " ".join(lab.text() for lab in card.findChildren(QLabel))
-    assert "0533-2" in texts and "0311-9" in texts, "每一项都摆参数原值"
+    # 2026-12-06：每一项一句人话（勾选框不带字，读屏名是这一项动作的名字），要改成的值在那一句与逐项行里；
+    # 参数原值一字不差，收在各自的「展开原始参数」后面
+    assert all(b.text() == "" and b.accessibleName() == "改客户资料" for b in boxes)
+    said = [lab.text() for lab in card.findChildren(QLabel) if lab.property("class") == "confirmSaid"]
+    assert len(said) == 2 and "冠鲁玻璃" in said[0] and "米兰之窗" in said[1], said
+    shown = " ".join(lab.text() for lab in card.findChildren(QLabel)
+                     if lab.property("class") in ("confirmSaid", "briefRowValue"))
+    assert "0533-2" in shown and "0311-9" in shown, "每一项要改成什么摆在面上"
+    raw = [lab for lab in card.findChildren(QLabel) if lab.property("class") == "confirmArgs"]
+    assert len(raw) == 2 and all(lab.isHidden() for lab in raw), "那块 JSON 收着"
+    assert '"0533-2"' in raw[0].text() and '"0311-9"' in raw[1].text(), "每一项的参数原值都在"
     boxes[1].setChecked(False)
     assert card.skipped() == ["c2"]
     card._ok.click()                                  # noqa: SLF001
@@ -139,7 +148,10 @@ def test_a_new_record_runs_without_a_card_and_shows_its_result(chat_page, monkey
     assert _pump(lambda: _settled(chat))
     assert _pump(lambda: "青岛沐鑫" in _phones(db_path))
     assert not chat.findChildren(ConfirmCard), "新建不弹卡"
-    strip = next(s for s in chat.findChildren(ToolStrip) if s._title.text() == "改客户资料")  # noqa: SLF001
+    # 这家还没有 = 新建，名字跟着换（2026-12-06）；名字下面先是「要做的事」那一句，再是结果那一句
+    strip = next(s for s in chat.findChildren(ToolStrip) if s._title.text() == "新建客户资料")  # noqa: SLF001
+    said = strip._said                               # noqa: SLF001
+    assert not said.isHidden() and "青岛沐鑫" in said.text(), "要做的事那一句摆在名字下面"
     summary = strip._summary                         # noqa: SLF001
     assert not summary.isHidden() and "青岛沐鑫" in summary.text(), "结果那一句不折进「展开」里"
 

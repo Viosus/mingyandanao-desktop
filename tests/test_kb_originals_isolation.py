@@ -527,7 +527,7 @@ def test_web_into_folder_says_why_a_kb_original_was_not_put_in():
 # ================================================================ 4. 看不见的那一份：卡上不摆名字，写的那几条按原因说（2026-11-08 复核）
 
 def test_cards_do_not_name_a_file_the_person_cannot_see(conn, library, monkeypatch):
-    """看不到知识库的人：确认卡（`file_label` / `file_name`——`chat_service._file_arg_note` 与几张卡的预览都走它们）
+    """看不到知识库的人：确认卡（`file_label` / `file_name` 与几张卡上那一句 `ToolSpec.brief`，同一个 `tools._shown_row`）
     不摆那份原件的名字与「知识库原件」，同 `library_tools._file_rows` 那条「看不见的当库里没有」。看得见的人照常摆；
     业务文件、没有限制的账号照常只那一句取名字，不为原件多查。"""
     from bll.ai import library_tools, tools
@@ -536,10 +536,15 @@ def test_cards_do_not_name_a_file_the_person_cannot_see(conn, library, monkeypat
     _as(monkeypatch, KB_OFF)
     assert co.hidden_file_ids(conn, [fid]) == {fid}
     assert (tools.file_label(conn, fid), tools.file_name(conn, fid)) == ("", "")
-    excel = tools.preview_excel_set_cells(conn, {"file_id": fid, "cells": [{"cell": "A1", "value": "1"}]})
-    assert excel and not any("company.pdf" in line or "知识库原件" in line for line in excel), excel
-    assert library_tools.preview_file_set_kind(conn, {"file_id": fid, "doc_kind": "合同"}) == []
-    assert library_tools.preview_file_parse(conn, {"file_id": fid}) == []
+    T = tools.TOOLS
+    told = [T["excel_set_cells"].brief(conn, {"file_id": fid, "cells": [{"cell": "A1", "value": "1"}]}, None),
+            T["file_set_kind"].brief(conn, {"file_id": fid, "doc_kind": "合同"}, None),
+            T["file_parse"].brief(conn, {"file_id": fid}, None)]
+    for brief in told:
+        shown = " ".join([brief.said, *brief.lines, *(r.value for r in brief.rows)])
+        assert f"文件（编号 {fid}，没查到）" in brief.said, brief
+        assert "company.pdf" not in shown and "知识库原件" not in shown, brief
+    assert told[0].lines == ("A1：改成「1」",), "看不见的那一份不取件，原值不摆"
 
     _as(monkeypatch, STAFF)
     assert tools.file_label(conn, fid) == f"文件 #{fid}《company.pdf》（知识库原件）"
@@ -601,14 +606,15 @@ def test_the_delete_card_tells_hidden_from_missing(conn, library, monkeypatch):
 
     _as(monkeypatch, STAFF)
     biz, company, nobody = library["biz"], library["company"], library["nobody"]
-    lines = library_tools.preview_file_delete(conn, {"file_ids": [biz, company, nobody, 99999]})
-    assert lines[0].startswith("动的是：删除 1 份文件") and "散件.xls" in lines[0], lines
-    assert lines[1:] == [f"动的是：知识库里的原件（不会动）：#{company}",
-                         f"动的是：不在你能看的范围里的编号（不会动）：#{nobody}",
-                         "动的是：库里已经没有的编号（不会动）：#99999"], lines
-    assert not any("nobody.pdf" in line for line in lines)
-    assert library_tools.preview_file_delete(conn, {"file_ids": [nobody]}) == [
-        f"动的是：不在你能看的范围里的编号（不会动）：#{nobody}"]
+    brief = library_tools.brief_file_delete(conn, {"file_ids": [biz, company, nobody, 99999]}, None)
+    assert brief.said.startswith("删除 1 份文件") and "散件.xls" in brief.said, brief
+    assert brief.lines == (f"知识库里的原件，不会动：编号 {company}",
+                           f"不在你能看的范围里，不会动：编号 {nobody}",
+                           "没查到，不会动：编号 99999"), brief
+    assert "nobody.pdf" not in brief.said and not any("nobody.pdf" in line for line in brief.lines)
+    only = library_tools.brief_file_delete(conn, {"file_ids": [nobody]}, None)
+    assert only.said == "删除文件：给的 1 个编号里没有会删掉的。"
+    assert only.lines == (f"不在你能看的范围里，不会动：编号 {nobody}",)
 
 
 def test_prechecks_stop_a_visible_kb_original_before_the_card(conn, library, monkeypatch):

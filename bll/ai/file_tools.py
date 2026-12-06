@@ -602,6 +602,38 @@ def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target
     return said + tail
 
 
+def brief_convert_file(conn: sqlite3.Connection, args: dict, ctx=None):
+    """工具条上那一句（`ToolSpec.brief`，2026-12-06）：把哪几份文件转成什么、哪种版式、并不并成一份。
+    没给编号 = 对话里最近放进来的那一批（同 handler 的 `_default_ids`）；看不见的那几份不摆名字（`tool_brief.file_said`）。"""
+    from bll.ai import arg_labels, convert_more
+    from bll.ai.tool_brief import SHOWN_IN_SAID, Brief, Row, file_said, listed
+
+    ids, _defaulted = _default_ids(args, "file_ids", ctx)
+    names = [file_said(conn, i) for i in _ids_of(ids)]
+    target = str(args.get("target") or "").strip().lower()
+    to = TARGETS[target].split("（")[0] if target in TARGETS else (str(args.get("target") or "").strip() or "（没给）")
+    layout = str(args.get("layout") or "").strip()
+    layout_zh = (convert_more.LAYOUTS.get(layout) or arg_labels.say("convert_file", "layout", layout)[0]) if layout else ""
+    merge = _merge_choice(args)
+    said = "转成" + (" " if to[:1].isascii() else "") + to       # 「转成 Excel」「转成图片」
+    if layout_zh:
+        said += f"，版式「{layout_zh}」"
+    if merge is not None and len(names) > 1:
+        said += "，并成一份" if merge else "，分开转"
+    if not names:
+        said = f"把文件（没给是哪几份）{said}"
+    elif len(names) == 1:
+        said = f"把{names[0]}{said}"
+    else:
+        said = f"把 {len(names)} 份文件{said}：{listed(names, '份')}"
+    pages = args.get("pages")
+    rows = (Row("文件", "、".join(names)), Row("转成", to), Row("版式", layout_zh),
+            Row(arg_labels.label("convert_file", "pages"), "" if pages in (None, "", []) else str(pages)),
+            Row(arg_labels.label("convert_file", "notes"), str(args.get("notes") or "").strip()),
+            Row(arg_labels.label("convert_file", "merge"), "" if merge is None else ("是" if merge else "否")))
+    return Brief(said + "。", rows=rows, lines=tuple(names) if len(names) > SHOWN_IN_SAID else (), unit="份")
+
+
 #: 几份图纸转 PDF 没说分开还是并成一份时回给模型的那句（只给模型看：让它去问用户）
 ASK_MERGE = ("这几份都是图纸，转 PDF 之前要先问用户：分开转（每份各出一份 PDF），还是并成一份（按顺序画进同一份 PDF，"
              "书签按每份图纸分好）？问清了再调一次 convert_file，merge 填 true（并成一份）或 false（分开转）。")

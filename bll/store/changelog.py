@@ -43,8 +43,12 @@ ACTION_ZH = {
     "delete_task_sheet": "删除任务单",
     "update_order_field": "改订单字段",
     # 2026-10-14 报价页「删除选中」与明言AI 的 price_rows_delete（`bll/pricing/engine.delete_price_rows`，只给管理员）：
-    # 字段 = 价目行 / 加价规则、改前 = 配置或名称（不记单价，更改记录谁都看得到）
-    "delete_price_row": "删除价目行",
+    # 字段 = 单价 / 另加的费用 / 加工费（2026-12-06 以前记的是「价目行」「加价规则」）、改前 = 配置或名称（不记单价，更改记录谁都看得到）
+    "delete_price_row": "删除约定价条目",
+    # 2026-12-06 约定价能改已有的一条了（`bll/pricing/books.update_item` / `update_rule` / `update_book`，要「维护价格」）：
+    # 字段 = 改了哪几格的名字、改前 = 配置或名字；同样不记价钱
+    "update_price_row": "改约定价条目",
+    "update_price_book": "改价目表",
     # 2026-10-21 独立报价功能（`bll/quote/service.py`）。**不记价钱**（更改记录谁都看得到）：字段 = 改的是哪一格，
     # 改前改后留空；价钱在那一版的计算明细里，按看价权限看
     "quote_create": "新建报价单",

@@ -2,8 +2,8 @@
 """对话里维护知识库的工具与权限闸门（2026-09-29，`bll/ai/kb_tools.py` + `ToolSpec.requires_cap`）。
 
 锁：
-- 没有那一项权限的工具，模型看不见（tool_schemas 软闸），真调了出卡片前与执行前都拦（_deny_reason 硬闸），
-  拦下时那句话要把人引向「提议」；
+- 没有那一项权限的工具，模型看不见（tool_schemas 软闸），真调了出卡片前与执行前都拦（_denial 硬闸），
+  拦下时给人看的那一句只说原因，把模型引向「提议」的那半句只回给模型（2026-12-06 拆成两段）；
 - 公司知识：查 / 提议（人人可，存成待确认）/ 改（回到待确认）/ 关掉 / 确认各走各的权限；
 - 记录库：改、确认；
 - AI 不能删：新工具名里没有 delete / remove，handler 里没有删除（test_ai_no_delete 另有总锁）。
@@ -17,7 +17,7 @@ import json
 import pytest
 
 from bll.ai import kb_tools, tools
-from bll.ai.chat_service import TurnState, _deny_reason
+from bll.ai.chat_service import TurnState, _denial
 from bll.auth import caps
 from bll.auth.service import Identity
 
@@ -63,11 +63,12 @@ def test_tools_without_the_cap_are_hidden_from_the_model(as_user):
 def test_the_hard_gate_stops_before_the_card_and_points_to_proposing(as_user):
     as_user(_who())
     state = TurnState(session_id=1, messages=[])
-    why = _deny_reason(tools.TOOLS["kb_page_update"], state)
-    assert "没有「维护知识库」权限" in why and "kb_page_propose" in why
-    assert _deny_reason(tools.TOOLS["kb_page_propose"], state) == ""
+    why, advice = _denial(tools.TOOLS["kb_page_update"], state)
+    assert why == "这个账号没有「维护知识库」权限，「改公司知识」做不了。"
+    assert "kb_page_propose" in advice and "kb_page_update" in advice, "改走哪条路、英文工具名只给模型"
+    assert _denial(tools.TOOLS["kb_page_propose"], state) == ("", "")
     as_user(_who("kb.edit"))
-    assert _deny_reason(tools.TOOLS["kb_page_update"], state) == ""
+    assert _denial(tools.TOOLS["kb_page_update"], state) == ("", "")
 
 
 def test_new_tools_never_delete():

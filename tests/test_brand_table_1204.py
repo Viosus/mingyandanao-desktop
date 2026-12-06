@@ -96,6 +96,27 @@ def test_split_out_merge_back_default_rename_move_and_delete(conn):
     assert bt.delete_category(conn, cat)[1] == "已删「19超白」。" and bt.rows(conn) == []
 
 
+def test_a_notice_that_singles_out_a_member_later_keeps_todays_price_until_that_day(conn):
+    """调价单说「奥华 12-15 起下调 30」，而奥华在「其他」里：今天起单列出来、价照「其他」现在的，
+    12-15 起才是新价（2026-12-06 价目表维护真模型试跑照出：原先当场按新价单列、日期丢了）。"""
+    from bll.pricing.price_updates import Change
+    cat = _cat(conn)
+    bt.add_brand(conn, cat, "金晶", 1700)
+    other, _ = bt.add_brand(conn, cat, "其他", 1650, members=["奥华", "咸宁"])
+    later = [Change(glass="超白", thickness_mm=19, supplier="奥华", delta=-30, valid_from="2026-12-15", text="奥华下调 30")]
+    planned = bt.plan_notice(bt.rows(conn), later, today=TODAY)
+    assert [(p.action, p.old, p.new, p.valid_from) for p in planned] == [("split", 1650, 1620, "2026-12-15")]
+    assert planned[0].line() == "19超白 奥华：从「其他」单列出来，1620（2026-12-15 起）"
+    assert bt.apply_notice(conn, planned) == (1, "已改流动价格表 1 行。")
+    today = {b.brand: b for b in bt.table(conn, TODAY)[0].brands}
+    assert today["奥华"].amount == 1650 and today["奥华"].later == [("2026-12-15", 1620)]
+    assert bt.table(conn, _dt.date(2026, 12, 15))[0].brands[[b.brand for b in today.values()].index("奥华")].amount == 1620
+    # 没写日期（或日期不晚于今天）的照旧当场按新价单列
+    now = [Change(glass="超白", thickness_mm=19, supplier="咸宁", amount=1600, text="咸宁 1600")]
+    assert bt.apply_notice(conn, bt.plan_notice(bt.rows(conn), now, today=TODAY))[0] == 1
+    assert {b.brand: b.amount for b in bt.table(conn, TODAY)[0].brands}["咸宁"] == 1600
+
+
 def test_only_price_editors_can_write(conn, monkeypatch):
     cat = _cat(conn)
     monkeypatch.setattr("bll.auth.service.can_admin", lambda cfg=None: False)

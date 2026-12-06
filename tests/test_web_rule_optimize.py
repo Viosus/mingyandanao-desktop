@@ -79,7 +79,9 @@ def test_meta_has_the_tools_and_the_layout_row():
     hidden, _h2 = _logged_in(app, "czrl")
     with client, hidden:
         meta = client.get("/api/chat/meta").json()
-        assert [(t["key"], t["label"], t["icon"]) for t in meta["tools"]] == list(chat_text.CHAT_TOOLS)
+        # 「价目表维护」（2026-12-06）只给有「维护价格」的人摆，czzs 没有（另见 tests/test_web_price_maintain.py）
+        assert [(t["key"], t["label"], t["icon"]) for t in meta["tools"]] == [
+            t for t in chat_text.CHAT_TOOLS if t[0] != "price_maintain"]
         assert [x["key"] for x in meta["layouts"]] == ["any", *PICK_LAYOUTS]
         assert meta["layouts"][0]["label"] == LAYOUT_ZH["any"]
         # 看不到 AI 规则的人没有「优化转换规则」；「知识库引导」（2026-11-22）照旧在——那一样看的是公司知识库；

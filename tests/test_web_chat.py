@@ -104,6 +104,8 @@ def test_meta_carries_the_desktop_words(app):
     client, _h = _logged_in(app)
     with client:
         got = client.get("/api/chat/meta").json()
+        # 确认卡与工具条上逐件那几行先摆几条、一次补几条：与电脑版同一份限值（2026-12-06）
+        assert (got["lines_shown"], got["lines_page"]) == (chat_text.LINES_SHOWN, chat_text.LINES_PAGE) == (8, 300)
     assert got["greeting"] == chat_text.GREETING
     assert got["examples"] == list(chat_text.EXAMPLE_QUESTIONS)
     assert got["history_turns"] == chat_text.history_render_turns()
@@ -149,7 +151,9 @@ def test_ai_tools_only_see_and_delete_your_own_sessions(app):
         with context.bind(ctx_b):
             listed = json.loads(library_tools.sessions_list(conn, {}))["对话"]
             assert [r["session_id"] for r in listed] == [sb]
-            assert library_tools.preview_chat_session_delete(conn, {"session_ids": [sa]}) == []
+            brief = library_tools.brief_chat_session_delete(conn, {"session_ids": [sa]})
+            assert "没有会删掉的" in brief.said, "别人的对话不摆名字、不说会删"
+            assert list(brief.lines) == [f"没查到，不会动：编号 {sa}"]
             assert delete_session_rows(conn, sa) == "这个对话已经不在了。"
             assert chat_owner.allows(sb) and not chat_owner.allows(sa)
         assert conn.execute("SELECT COUNT(*) FROM chat_sessions WHERE id = ?", (sa,)).fetchone()[0] == 1
@@ -220,8 +224,17 @@ def test_write_tools_wait_for_the_card_and_run_only_when_confirmed(app, monkeypa
         assert card["zh"] and card["name"] == "update_customer_info"
         assert "0533-2" in card["arguments"]
         assert [it["call_id"] for it in card["items"]] == ["c1"]
-        assert card["facts"] == "" or all(ln.startswith(("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "改的是："))
-                                          for ln in card["facts"].splitlines())
+        # 2026-12-06：卡上是程序拼的那一句与逐项「中文名：值」（`brief`），标题是这一次动作的名字；
+        # 参数原值一字不差（上面那一条），浏览器把它收在「展开原始参数」后面
+        assert card["title"] == "改客户资料" == card["brief"]["title"]
+        assert card["brief"]["said"] == "把客户资料里「冠鲁玻璃」的联系电话从 0533-1 改成 0533-2。"
+        assert card["brief"]["rows"] and all(set(r) <= {"name", "value", "full"} for r in card["brief"]["rows"])
+        assert "customer" not in json.dumps(card["brief"], ensure_ascii=False), "面上不摆参数的英文名"
+        assert card["items"][0]["brief"] == card["brief"] and card["items"][0]["title"] == card["title"]
+        # `facts` 留给还没刷新的老页面：那一句 + 逐项行的纯文字
+        facts = card["facts"].splitlines()
+        assert facts[0] == card["brief"]["said"]
+        assert facts[1:] == [f"{r['name']}：{r['value']}" for r in card["brief"]["rows"]]
         assert client.get(f"/api/chat/sessions/{sid}").json()["card"]["name"] == "update_customer_info"
         assert _phones()["冠鲁玻璃"] == "0533-1"
         refused = client.post(f"/api/chat/sessions/{sid}/turns", json={"text": "再来一句"}, headers=h)
@@ -231,6 +244,11 @@ def test_write_tools_wait_for_the_card_and_run_only_when_confirmed(app, monkeypa
         assert job2.result["state"] == "done" and job2.result["wrote"]
         assert _chat_events(job2)[-1] == {"k": "done", "text": "改好了", "parts": [{"t": "text", "v": "改好了"}]}
         assert _phones()["冠鲁玻璃"] == "0533-2"
+        # 重开对话：存档里带着那一句的工具条照样摆那一句与结果（`wrote`），参数原值不截
+        tools = [t for turn in client.get(f"/api/chat/sessions/{sid}").json()["history"] for t in (turn["tools"] or [])]
+        kept = next(t for t in tools if t["name"] == "update_customer_info")
+        assert kept["brief"]["said"] == card["brief"]["said"] and kept["title"] == "改客户资料"
+        assert kept["wrote"] is True and kept["result"] and "0533-2" in kept["arguments"]
         stale = client.post(f"/api/chat/sessions/{sid}/confirm", json={"approved": True}, headers=h)
         assert stale.status_code == 400 and stale.json()["detail"] == "这一轮已经不在了，确认卡作废了。"
 
@@ -256,6 +274,9 @@ def test_several_changes_share_one_card_and_unticked_ones_are_skipped(app, monke
         card = job.result["card"]
         assert [it["call_id"] for it in card["items"]] == ["c1", "c3"]
         assert all(it["zh"] for it in card["items"])
+        said = [it["brief"]["said"] for it in card["items"]]
+        assert "冠鲁玻璃" in said[0] and "0533-2" in said[0] and "米兰之窗" in said[1] and "0311-9" in said[1], said
+        assert [it["title"] for it in card["items"]] == ["改客户资料", "改客户资料"]
         got = client.post(f"/api/chat/sessions/{sid}/confirm", json={"approved": True, "skip": ["c3"]}, headers=h)
         job2 = _wait_job(app, got.json()["job_id"])
         assert job2.result["state"] == "done"
@@ -264,8 +285,11 @@ def test_several_changes_share_one_card_and_unticked_ones_are_skipped(app, monke
         events = _chat_events(job2)
         wrote = [e for e in events if e["k"] == "tool_call"]
         assert [e["wrote"] for e in wrote] == [True], "新建那一项没弹卡，工具条带 wrote"
+        assert wrote[0]["title"] == "新建客户资料" and "青岛沐鑫" in wrote[0]["brief"]["said"], "那一句随 tool_call 就到"
         results = [e for e in events if e["k"] == "tool_result"]
         assert [e["cancelled"] for e in results] == [False, False, True]
+        assert events.index(wrote[0]) < min(events.index(e) for e in results if e["name"] == "update_customer_info"
+                                            and not e["cancelled"] and "青岛沐鑫" in e["result"]), "那一句先于结果"
 
 
 def test_page_jumps_go_to_the_browser_and_the_turn_carries_on(app, monkeypatch):

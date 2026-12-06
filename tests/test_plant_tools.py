@@ -75,8 +75,9 @@ def test_answer_creates_without_a_card_then_edits_need_one(tmp_path) -> None:
     assert "夹胶线夹胶整片最重：10000 公斤" in said and said.endswith("已生效。")
     nxt = {"answers": [{"path": "equipment.laminating.params.max_weight_kg", "value": 8000}]}
     assert pt.plant_answer_asks(conn, nxt) is True, "那一页已经在了：改已有的要弹卡"
-    assert pt.preview_plant_answer(conn, nxt) == [
-        "改的是：公司知识「本厂设备参数（问卷记下的）」——夹胶线夹胶整片最重：10000 公斤 改成 8000 公斤"]
+    told = pt.brief_plant_answer(conn, nxt)
+    assert told.said == "往公司知识「本厂设备参数（问卷记下的）」里记 1 格。" and told.unit == "格"
+    assert told.lines == ("夹胶线夹胶整片最重：10000 公斤 改成 8000 公斤",)
     assert pt.plant_answer(conn, {"answers": []}).startswith("参数缺失")
 
 

@@ -122,10 +122,12 @@ def test_the_menu_lists_the_modes_with_the_current_one_checked(page, monkeypatch
     monkeypatch.setattr(db, "connect", lambda *a, **k: calls.append(1) or real(*a, **k))
     items = _shown(page)
     assert calls == [], "弹「模式切换」之前不许连库"
-    assert items[:6] == [("普通对话", True, True), ("总结规则", False, True), ("填设备参数", False, True),
-                         ("知识库引导", False, True), ("知识库维护", False, True), ("维护模式", False, True)]
-    assert items[6] == "—" and items[7] == ("创建工作模式…", False, True)
-    assert len(items) == 8, "没有人建的模式时没有改 / 删那两个子菜单"
+    # 单机模式有「维护价格」，「价目表维护」（2026-12-06）摆着；没有的人不摆（tests/test_price_maintain.py）
+    assert items[:7] == [("普通对话", True, True), ("总结规则", False, True), ("填设备参数", False, True),
+                         ("知识库引导", False, True), ("知识库维护", False, True), ("价目表维护", False, True),
+                         ("维护模式", False, True)]
+    assert items[7] == "—" and items[8] == ("创建工作模式…", False, True)
+    assert len(items) == 9, "没有人建的模式时没有改 / 删那两个子菜单"
 
 
 def test_switching_records_the_mode_and_shows_it(page) -> None:

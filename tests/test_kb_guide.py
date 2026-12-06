@@ -411,8 +411,13 @@ def test_the_three_tools_are_registered_the_way_the_rules_say() -> None:
     from bll.auth.features import GROUP_FEATURES
 
     assert GROUP_FEATURES["kb_guide"] == "kb"
-    assert KG.preview_kb_guide_put(None, {"category": "business", "title": "交期口径", "body": "x"}) == \
-        ["动的是：公司知识「交期、包装运输、付款的本厂口径」里新记一页「交期口径」，当场生效"]
+    # 确认卡与工具条上那一句（2026-12-06 起是 `brief_*`）
+    assert T["kb_guide_put"].brief is KG.brief_kb_guide_put and T["kb_guide_mark"].brief is KG.brief_kb_guide_mark
+    told = KG.brief_kb_guide_put(None, {"category": "business", "title": "交期口径", "body": "x", "confirm_now": True})
+    assert told.said == "在知识库「交期、包装运输、付款的本厂口径」这一类里新记一页「交期口径」，当场生效。"
+    assert KG.brief_kb_guide_put(None, {"category": "business", "title": "交期口径", "body": "x"}).said.endswith("存成待确认。")
+    assert KG.brief_kb_guide_mark(None, {"category": "sop", "status": "none"}).said == \
+        "把知识库引导里「各工序的作业指导书与工艺文件」这一类记成「厂里没有」。"
 
 
 def test_status_tells_what_is_there_what_is_missing_and_what_goes_elsewhere(conn, monkeypatch) -> None:
@@ -456,7 +461,7 @@ def test_status_tells_what_is_there_what_is_missing_and_what_goes_elsewhere(conn
 def test_put_refuses_what_does_not_belong_and_writes_nothing(conn, monkeypatch) -> None:
     _as(monkeypatch, ALL)
     put = tools.TOOLS["kb_guide_put"].handler
-    assert put(conn, {"category": "pricing"}) == "「价目表与加价规则」不存成知识页，归「价目表」，没有放。"
+    assert put(conn, {"category": "pricing"}) == "「价目表与约定价」不存成知识页，归「价目表」，没有放。"
     assert put(conn, {"category": "wording"}).endswith("不存成知识页，归「AI 规矩」，没有放。")
     assert put(conn, {}) == "参数缺失：category（kb_guide_status 交回的 key）"
     assert put(conn, {"category": "nope"}).startswith("清单里没有「nope」这一类。")

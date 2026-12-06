@@ -125,7 +125,8 @@ SWITCHER_PAGES = (
     # 都出不来）。tests/test_p8a_registration_offscreen.py 锁着：侧栏上的每一项这里都要有
     ("customers", "客户", ("客户档案", "联系人"), ""),
     ("meetings", "会话记录", ("拜访", "录音", "复盘", "纪要"), ""),
-    ("pricing", "报价", ("算价", "报价文件", "报价单", "价目表", "流动价格", "加价规则", "利润系数"), ""),
+    ("pricing", "报价", ("算价", "报价文件", "报价单", "价目表", "流动价格", "约定价", "另加的费用",
+                         "加价规则", "基价", "利润系数"), ""),
     ("shop", "车间", ("任务单", "生产任务单", "流程卡", "勾单", "排单", "下发"), ""),
     ("deliver", "交付", ("导出", "料单", "任务单"), ""),
     ("excel", "Excel 编辑", ("Excel", "表格"), ""),
@@ -154,5 +155,8 @@ KNOWLEDGE_SEGMENTS = (
 #: 对他们进行输入引导的流程」）：点了在明言AI 里开一个「知识库引导」对话，一类一类问。键上只有名字（铁律 12）；
 #: 电脑版 `activity/knowledge_header.py` 与网页版 `/api/shell` 同一份
 KNOWLEDGE_GUIDE_NAME = "引导录入"
+#: 页头上「在右半边明言AI 里开一个专门的维护对话」那颗键的名字（2026-12-06 起两页共用）：知识库页头开「知识库维护」，
+#: 报价页「价目表」那一段开「价目表维护」（`work_modes.PRICE_MAINTAIN`）。键上只有名字（铁律 12）；网页版 `/api/shell` 同一份
+AI_MAINTAIN_NAME = "AI 维护"
 #: 知识库页头「引导录入」左边那颗键（2026-11-24）：点了在右半边明言AI 里开一个「知识库维护」对话（`work_modes.KB_MAINTAIN`）
-KNOWLEDGE_MAINTAIN_NAME = "AI 维护"
+KNOWLEDGE_MAINTAIN_NAME = AI_MAINTAIN_NAME

@@ -1,187 +1,146 @@
-"""价目表与加价规则、成本模型那本的加工费（2026-10-22 从报价页搬进设置页「价目表」那一组；2026-12-04 搬回报价页）。
+"""报价页「价目表」→「加工费」那一页：成本模型那本里剩下的格子（钢化、中空、磨边、打孔……）。
 
-2026-12-04 报价改版（用户：「把价目表从设置里转移到报价功能里面去维护」）：这一块挪进报价页「价目表」那一段
-（`activity/price_maintenance.py`），一个类摆两个页签——
-- `part="books"`「基价与加价规则」：价目表下拉（不摆成本模型那本）+ 三颗建表键 + 基价 / 加价规则两张表，逻辑一处没改；
-- `part="fees"`「加工费」：只摆成本模型那本、一格一行（流动价格表那几类与退役的老格子不摆，`books.cost_rows`），
-  双击金额改、「加一格…」「导入成本模型价表」（管理员）、改动记录。
-原片 / PVB / SGP / 间隔条 / 结构胶的价挪进「流动价格」（`activity/brand_table_panel.py`），调价单也改投到那张表；
-成本模型系数改成「本厂参数」那一页（`ui/widgets/cost_params_form.py`）。下面是 2026-10-22 起的留档。
+2026-12-06 收成只管加工费（用户：「基价与加价规则的界面太过于抽象，人类无法理解使用逻辑」）：原先一个类摆两个页签
+（`part="books"`「基价与加价规则」/ `part="fees"`「加工费」），「基价与加价规则」那一半整页重排成「约定价」、搬去了
+`activity/agreed_prices_panel.py`——价目表下拉、三颗建表键、内层页签、基价那一页、规则的输入格都跟着走了，这里不再有 `part`。
+文件名与类名没改（报价页、几份测试按这个名字取）。同一天加了搜索（`set_query`，框在 `activity/price_maintenance.py`）。
 
-用户 2026-10-22：「现在的报价界面太复杂，用户用起来只有两个板块」，问到价目表与加价规则放哪，答「挪到知识库或设置里」。
-放进设置：它们是「价怎么算」的底，不是每单都动的东西；知识库那一页的页头已经挤到工作区下限了。
+这一页摆什么（判据与写库都在 `bll/pricing/books.py` / `price_updates.py`，网页版同一份）：
+- 一格一行（`books.COST_COLUMNS`：哪一格、金额、单位、厂家、生效日期、现在作数、最近改动；流动价格表那几类与退役的老格子不摆，
+  `books.cost_rows`）；**双击「金额」那一格直接改**（回车写库，改了全公司立刻用新价，记一笔历史）；
+- 选中一格，表下面「改动记录」摆它的历史（数据，新的在前）；
+- 「加一格…」（表上选中了一格就照它先填好，`ui/widgets/cost_cell_dialog.py`）、「导入成本模型价表」、「删除选中」。
 
-这一块的东西与原先报价页上那两段逐字一样（代码是搬过来的，判据一处没改）：
-- 价目表下拉 + 四颗建表键（从合同建表 / 从料单建表 / 导入成本模型价表 / 新建空表）；
-- 「基价」「加价规则」两张表，添加、删除选中（删只给管理员，`bll/pricing/engine.delete_price_rows` 一处拦）；
-- 成本模型那本（内部成本价）只给管理员看：下拉里不摆、规则表里那几格不摆；导入成本模型价表要管理员；
-- 看不到价的账号进来只写那一句没权限，一个数都不摆。
+加工费是内部成本价：只给有「维护价格」的人（`books.can_edit_prices`，同流动价格表）；没有的人进来只说那一句，一格都不摆。
 
-只有一处是新的：设置页里没有「当前单」，从合同 / 从料单建表先弹一扇挑单的窗（`OrderPickerDialog`）。
+搜索：全量存在 `_all_rows`，表上摆的是 `_rule_rows = find.keep(...)`（搜「哪一格」与「厂家」，`books.COST_FIND_COLS`）；
+双击改金额、加一格、删除都照 `_rule_rows[r]` 取编号，筛着的时候不会改错行。新加的那一格被搜索词筛掉时发 `query_dropped`。
 
-2026-12-02 成本模型那本能改价（用户：「原片的价格和玻璃辅材的价格是浮动的，需要有办法去实时更新」；只有管理员）：
-选中那本时「加价规则」那张表换成一格一行（`books.COST_COLUMNS`：哪一格、金额、厂家、生效日期、现在作数、最近改动），
-**双击「金额」那一格直接改**（回车写库，改了全公司立刻用新价，`price_updates.edit_amount` 记一笔历史）；选中一格，表下面
-「改动记录」摆它的历史；「导入调价单…」弹 `ui/widgets/price_notice_dialog.py`（文件或粘贴的调价通知 → 哪几格从多少改到多少，
-勾着的点「改价」才写）。判据与写库都在 `bll/pricing/books.py` / `price_updates.py`（网页版同一份）。
-
-2026-10-27 网页版第 6 期：读写价目表的 SQL、看价与管理员的判据、列名与每一格、添加之前查什么都挪进了
-`bll/pricing/books.py`（网页版设置页「价目表」同一份）；这里只摆、只把人点的交过去。下面三个名字留着转引（报价页还按它们取）。
-
-界面上只有名字、数据、结果（铁律 12）：灰着的键不说为什么，结果一句写进设置页底下那一行（`said`）。
+下面四个名字留着转引（报价页与几份测试按它们取）。界面上只有名字、数据、结果（铁律 12）：灰着的键不说为什么，
+结果一句写进报价页底下那一行（`said`）。
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDoubleSpinBox,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLineEdit,
-    QListWidget,
-    QPushButton,
-    QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QFrame, QListWidget, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from bll import errtext
-from bll.pricing import books
+from bll.pricing import books, find
 from bll.pricing.books import can_admin, can_edit_prices, can_see_price, price_denied_text  # noqa: F401 - 报价页按这几个名字取
 from bll.widgets.theme import T
-from ui.styles.loader import mark_panel, mark_table, set_btn_role
+from ui.styles.loader import mark_table, set_btn_role
+from ui.widgets.min_rows import keep_rows
 from ui.widgets.note_line import NoteLine
-from ui.widgets.segmented_tabs import SegmentedTabs
 from ui.widgets.table_menu import install_row_menu
-from ui.widgets.tips import bare_placeholder, name_tip
-
-#: 两张表（`show_tab` 认这两个 key；AI 的 `open_page pricing focus=items|rules` 落到这里）
-TABS = books.TABS
+from ui.widgets.wrap_row import WrapRow
 
 
 class PriceBooksPanel(QFrame):
-    """报价页「价目表」里的「基价与加价规则」（`part="books"`）或「加工费」（`part="fees"`）。
-    `host` 是报价页（借它的 dialog_parent / `_exec_dialogs`）。"""
+    """报价页「价目表」里的「加工费」。`host` 是报价页（借它的 dialog_parent / `_exec_dialogs`）。"""
 
-    #: 一句结果（设置页写到底下那一行）
+    #: 一句结果（报价页写到底下那一行）
     said = Signal(str)
     #: 表格右键「问 AI」那一句
     ask_ai = Signal(str)
-    #: 价改了（加 / 删 / 改一格、建表）——报价页切回「报价」时按新的重算（2026-12-04）
+    #: 价改了（加 / 删 / 改一格、导入）——报价页切回「报价」时按新的重算（2026-12-04）
     priced = Signal()
+    #: 刚加的那一格被搜索词筛掉了：外面把搜索框清空（2026-12-06）
+    query_dropped = Signal()
 
-    def __init__(self, host, part: str = "books") -> None:
+    def __init__(self, host) -> None:
         super().__init__()
         self._host = host
-        #: books = 基价与加价规则；fees = 成本模型那本的加工费（2026-12-04）
-        self._part = "fees" if part == "fees" else "books"
+        #: 成本模型那本的编号（没有那一本是 None）
         self._book_id: int | None = None
-        self._loading_books = False
-        #: 「加价规则」那张表眼下摆的是不是成本模型那本（一格一行、金额能改）
+        #: 眼下摆的是不是成本模型那本（一格一行、金额能改）
         self._cost_mode = False
         self._filling_rules = False
+        self._query = ""
+        #: 全部格子（没筛过的）与表上摆的那几行（筛过的；与表格行一一对应）
+        self._all_rows: list[dict] = []
+        self._rule_rows: list[dict] = []
         self.setObjectName("priceBooksPanel")
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
 
-        top = QHBoxLayout()
-        top.setSpacing(6)
-        self._book_box = QComboBox()
-        self._book_box.setMinimumWidth(T.px(200))
-        name_tip(self._book_box, "价目表")
-        self._book_box.currentIndexChanged.connect(self._on_book_changed)
-        top.addWidget(self._book_box, 1)
-        col.addLayout(top)
-
-        # 四颗建表键摆成两行两列：一行摆不下，会把设置页撑过工作区下限 600
-        seed = QGridLayout()
-        seed.setHorizontalSpacing(6)
-        seed.setVerticalSpacing(6)
-        from_contract = QPushButton("从合同建表")
-        set_btn_role(from_contract, "primary")
-        from_contract.clicked.connect(lambda: self._seed_from_contract())
-        seed.addWidget(from_contract, 0, 0)
-        from_material = QPushButton("从料单建表")
-        set_btn_role(from_material, "ghost")
-        from_material.clicked.connect(lambda: self._seed_from_material_list())
-        seed.addWidget(from_material, 0, 1)
-        cost_model = QPushButton("导入成本模型价表")
-        set_btn_role(cost_model, "ghost")
-        cost_model.clicked.connect(self._seed_cost_model)
-        seed.addWidget(cost_model, 1, 0)
-        new_book = QPushButton("新建空表")
-        set_btn_role(new_book, "ghost")
-        new_book.clicked.connect(self._new_book)
-        seed.addWidget(new_book, 1, 1)
-        # 2026-12-03 成本模型价表能加新的一格（有「维护价格」的人才摆，`books.can_edit_prices`）；2026-12-04 只在「加工费」那一页
+        acts = WrapRow()
+        # 2026-12-03 成本模型价表能加新的一格（有「维护价格」的人才摆，`books.can_edit_prices`）
         self._add_cell_btn = QPushButton("加一格…")
         self._add_cell_btn.setObjectName("costAddCellBtn")
         set_btn_role(self._add_cell_btn, "ghost")
         self._add_cell_btn.clicked.connect(self.add_cost_cell)
         self._add_cell_btn.hide()                # `refresh` 按权限摆
-        seed.addWidget(self._add_cell_btn, 2, 0)
-        col.addLayout(seed)
-        fees = self._part == "fees"
-        for w in (self._book_box, from_contract, from_material, new_book):
-            w.setVisible(not fees)
-        self._cost_model_btn = cost_model
-        cost_model.setVisible(fees)
+        acts.addWidget(self._add_cell_btn)
+        self._cost_model_btn = QPushButton(books.NAMES["cost_model"])
+        set_btn_role(self._cost_model_btn, "ghost")
+        self._cost_model_btn.clicked.connect(self._seed_cost_model)
+        acts.addWidget(self._cost_model_btn)
+        acts.add_stretch()
+        #: 删一格只给有「维护价格」的人：没有权限就灰着（铁律 12：灰着不说为什么）
+        self._remove_btn = QPushButton(books.NAMES["delete"])
+        set_btn_role(self._remove_btn, "fail")
+        self._remove_btn.clicked.connect(self._delete_row)
+        acts.addWidget(self._remove_btn)
+        col.addLayout(acts)
 
-        self._tabs = SegmentedTabs(list(TABS))
-        self._tabs.setObjectName("priceBookTabs")
-        self._tabs.picked.connect(self.show_tab)
-        col.addWidget(self._tabs)
-        self._stack = QStackedWidget()
-        self._pages = {"items": self._build_items(), "rules": self._build_rules()}
-        for page in self._pages.values():
-            self._stack.addWidget(page)
-        col.addWidget(self._stack, 1)
-        self._tabs.setVisible(not fees)
-        self.show_tab("rules" if fees else "items")
+        self._rules_table = QTableWidget(0, len(books.COST_COLUMNS))
+        self._rules_table.setObjectName("priceRulesTable")
+        self._rules_table.setHorizontalHeaderLabels(list(books.COST_COLUMNS))
+        self._rules_table.verticalHeader().setVisible(False)
+        self._rules_table.setAlternatingRowColors(True)
+        self._rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._rules_table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked
+                                          | QTableWidget.EditTrigger.EditKeyPressed)
+        self._rules_table.horizontalHeader().setStretchLastSection(True)
+        mark_table(self._rules_table)
+        keep_rows(self._rules_table)
+        _menu = install_row_menu(
+            self._rules_table, kind="price_rule", label="加工费",
+            row_getter=lambda i: self._rule_rows[i] if 0 <= i < len(self._rule_rows) else None)
+        _menu.ask_ai.connect(self.ask_ai)
+        self._rules_table.itemChanged.connect(self._on_cost_cell_edited)
+        self._rules_table.itemSelectionChanged.connect(self._show_cost_history)
+        col.addWidget(self._rules_table, 1)
+
+        # 表下面摆选中那一格的改动记录（调价单 2026-12-04 起改投到流动价格表）
+        self._history_title = NoteLine(books.NAMES["history"])
+        col.addWidget(self._history_title)
+        self._history = QListWidget()
+        self._history.setObjectName("priceCostHistory")
+        self._history.setMaximumHeight(T.px(130))
+        keep_rows(self._history)
+        col.addWidget(self._history)
 
     # ================================================================ 对外
 
-    def show_tab(self, key: str) -> None:
-        page = self._pages.get(key)
-        if page is None:
-            return
-        self._stack.setCurrentWidget(page)
-        self._tabs.set_current(key)
-
     def refresh(self) -> None:
-        """重读一遍（一条库连接）。看不到价时清空并说那一句。"""
-        admin = can_edit_prices()
-        self._remove_item_btn.setEnabled(admin)
-        self._remove_rule_btn.setEnabled(admin)
-        self._add_cell_btn.setVisible(admin and self._part == "fees")
-        if self._part == "fees" and not admin:
+        """重读一遍（一条库连接）。没有「维护价格」、看不到价时清空并说那一句。"""
+        editor = can_edit_prices()
+        self._remove_btn.setEnabled(editor)
+        self._add_cell_btn.setVisible(editor)
+        if not editor or not can_see_price():
             # 加工费是内部成本价：只给有「维护价格」的人（同流动价格表）
-            self._rules_table.setRowCount(0)
-            self._rule_rows = []
-            self.said.emit(books.NO_PRICE_EDIT)
-            return
-        if not can_see_price():
-            self._book_box.clear()
-            self._items_table.setRowCount(0)
-            self._rules_table.setRowCount(0)
-            self._item_rows, self._rule_rows = [], []
-            self.said.emit(price_denied_text())
+            self._all_rows, self._cost_mode = [], False
+            self._fill_rules()
+            self.said.emit(books.NO_PRICE_EDIT if not editor else price_denied_text())
             return
         conn = self._connect()
         if conn is None:
             return
         try:
-            self._reload_books(conn)
-            self._reload_items(conn)
             self._reload_rules(conn)
         finally:
             conn.close()
+
+    def set_query(self, text: str) -> None:
+        """搜索词变了：照它筛（不连库；搜「哪一格」与「厂家」）。"""
+        text = str(text or "")
+        if text == self._query:
+            return
+        self._query = text
+        self._fill_rules()
 
     # ================================================================ 共用
 
@@ -194,115 +153,76 @@ class PriceBooksPanel(QFrame):
             self.said.emit(f"打不开数据库：{errtext.said(exc)}")
             return None
 
-    def _reload_books(self, conn) -> None:
-        if self._part == "fees":
-            # 「加工费」那一页只摆成本模型那本（2026-12-04）
-            from bll.pricing import price_updates as pu
+    def _reload_rules(self, conn, *, select: int | None = None) -> None:
+        """读成本模型那本的格子（只给有「维护价格」的人），再照搜索词摆。`select`：摆完选中这个编号的那一格。"""
+        from bll import clock
+        from bll.pricing import price_updates as pu
 
-            self._book_id = pu.cost_book_id(conn)
-            return
-        # 成本模型那本是内部成本价，2026-12-04 起在「加工费」那一页单独摆，这里的下拉不摆它
-        rows = books.list_books(conn, admin=False)
-        current = self._book_id
-        self._loading_books = True
+        self._book_id = pu.cost_book_id(conn)
+        self._cost_mode = bool(can_edit_prices() and self._book_id is not None)
+        self._all_rows = (books.cost_rows(conn, self._book_id, today=clock.now().date())
+                          if self._cost_mode else [])
+        self._fill_rules(select=select)
+
+    def env_item(self) -> str:
+        """环境快照要的（`bll/agent/env.Snapshot.pricing_item`，2026-12-06「价目表维护」）：选中的是哪一格。
+        只给名字与编号、不给价；只读行缓存，不连库。没选中回空串。"""
+        r = self._rules_table.currentRow()
+        if not (0 <= r < len(self._rule_rows)):
+            return ""
+        row = self._rule_rows[r]
+        picked = len({i.row() for i in self._rules_table.selectionModel().selectedRows()})
+        return f"「{row.get('name') or ''}」（编号 {row['id']}）" + (f" 等 {picked} 行" if picked > 1 else "")
+
+    def _fill_rules(self, *, select: int | None = None) -> None:
+        """把 `_all_rows` 照搜索词筛成 `_rule_rows` 摆上表（行缓存与表格行一一对应）。"""
+        if select is None:
+            r = self._rules_table.currentRow()
+            select = int(self._rule_rows[r]["id"]) if 0 <= r < len(self._rule_rows) else None
+        self._rule_rows = find.keep(self._all_rows, self._query,
+                                    lambda row: [row["cells"][i] for i in books.COST_FIND_COLS])
+        self._filling_rules = True
         try:
-            self._book_box.clear()
-            for r in rows:
-                self._book_box.addItem(r["label"], int(r["id"]))
-            if current is not None:
-                idx = self._book_box.findData(current)
-                if idx >= 0:
-                    self._book_box.setCurrentIndex(idx)
+            self._rules_table.setRowCount(len(self._rule_rows))
+            for r, row in enumerate(self._rule_rows):
+                for c, value in enumerate(row["cells"]):
+                    item = QTableWidgetItem(value)
+                    if c != books.COST_AMOUNT_COL:
+                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self._rules_table.setItem(r, c, item)
+            self._rules_table.resizeColumnsToContents()
         finally:
-            self._loading_books = False
-        self._book_id = self._book_box.currentData()
-
-    def _on_book_changed(self) -> None:
-        if self._loading_books:
-            return
-        self._book_id = self._book_box.currentData()
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            self._reload_items(conn)
-            self._reload_rules(conn)
-        finally:
-            conn.close()
-
-    def _pick_order(self) -> int | None:
-        """设置页里没有当前单：挑一单（取消 = None）。测试里不弹窗，调用方直接给 order_id。"""
-        if not getattr(self._host, "_exec_dialogs", True):
-            return None
-        conn = self._connect()
-        if conn is None:
-            return None
-        try:
-            from bll.store import order_ops
-            from ui.widgets.order_picker_dialog import OrderPickerDialog
-
-            orders = order_ops.orders_for_selector(conn, [])
-        finally:
-            conn.close()
-        dlg = OrderPickerDialog(orders, self._host.dialog_parent(), title=books.NAMES["pick_title"],
-                                confirm_text=books.NAMES["pick_ok"])
-        if not dlg.exec():
-            return None
-        try:
-            return int((dlg.chosen() or {})["id"])
-        except (KeyError, TypeError, ValueError):
-            self.said.emit(books.PICK_NO_ID)
-            return None
-
-    def _seed(self, fn, order_id) -> None:
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            book_id, said = fn(conn, order_id) if order_id is not None else fn(conn)
-            if book_id is not None:
-                self._book_id = book_id
-            self._reload_books(conn)
-            if book_id is not None:
-                self._reload_items(conn)
-                self._reload_rules(conn)
-        finally:
-            conn.close()
-        self.said.emit(said)
-        self.priced.emit()
-
-    def _seed_from_contract(self, order_id: int | None = None) -> None:
-        """从已签合同的价档建价目表（合同里本来就写着谈定的单价，不用手敲）。"""
-        from bll.pricing.engine import seed_book_from_contract
-
-        oid = order_id if order_id is not None else self._pick_order()
-        if oid is None:
-            return
-        self._seed(seed_book_from_contract, oid)
-
-    def _seed_from_material_list(self, order_id: int | None = None) -> None:
-        """从一单带单价的料单建价目表（很多单只有带价料单、没有合同价档）。"""
-        from bll.pricing.engine import seed_book_from_material_list
-
-        oid = order_id if order_id is not None else self._pick_order()
-        if oid is None:
-            return
-        self._seed(seed_book_from_material_list, oid)
+            self._filling_rules = False
+        if select is not None:
+            for r, row in enumerate(self._rule_rows):
+                if int(row["id"]) == int(select):
+                    self._rules_table.setCurrentCell(r, books.COST_AMOUNT_COL)
+                    break
+        self._show_cost_history()
 
     def _seed_cost_model(self) -> None:
-        """把 config/cost_model.yaml 的价表导入「成本模型」价目表。**要管理员**（2026-09-12 那道 admin 门）：
-        那份价表是内部成本价，一导就是整表刷新。单机模式仍然放行。"""
+        """把 config/cost_model.yaml 的价表导入「成本模型」价目表。**要「维护价格」**（2026-09-12 那道 admin 门，
+        2026-12-03 放宽到管理员 + 授权的人）：那份价表是内部成本价。单机模式仍然放行。"""
         from bll.pricing.engine import seed_cost_model_book
 
         if not can_edit_prices():
             self.said.emit(books.COST_ADMIN_ONLY)
             return
-        self._seed(seed_cost_model_book, None)
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            _book_id, said = seed_cost_model_book(conn)
+            self._reload_rules(conn)
+        finally:
+            conn.close()
+        self.said.emit(said)
+        self.priced.emit()
 
     # ================================================================ 加一格（2026-12-03）
 
     def add_cost_cell(self) -> None:
-        """「加一格…」：成本模型那张表上选中了一格就照它先填好。"""
+        """「加一格…」：表上选中了一格就照它先填好。"""
         from bll.pricing import price_updates as pu
 
         if not can_edit_prices():
@@ -339,278 +259,57 @@ class PriceBooksPanel(QFrame):
         try:
             rule_id, said = pu.add_cell(conn, charge, values, amount)
             if rule_id is not None:
-                self._book_id = pu.cost_book_id(conn)
-                self._reload_books(conn)
-                self._reload_items(conn)
-                self._reload_rules(conn)
-                self.show_tab("rules")
-                for i, row in enumerate(self._rule_rows):
-                    if int(row["id"]) == int(rule_id):
-                        self._rules_table.setCurrentCell(i, books.COST_AMOUNT_COL)
-                        break
+                self._reload_rules(conn, select=int(rule_id))
         finally:
             conn.close()
+        if rule_id is not None and self._query \
+                and all(int(row["id"]) != int(rule_id) for row in self._rule_rows):
+            # 新加的那一格被搜索词筛掉了：请外面清空搜索框（清空会重摆），再选中它
+            self.query_dropped.emit()
+            self._fill_rules(select=int(rule_id))
         self.said.emit(said)
         self.priced.emit()
         return rule_id, said
 
-    def _new_book(self) -> None:
+    def _delete_row(self) -> None:
+        """「删除选中」：删表上当前那一格（`engine.delete_price_rows`：要「维护价格」、每条记一笔更改记录）。"""
+        r = self._rules_table.currentRow()
+        if not (0 <= r < len(self._rule_rows)):
+            self.said.emit(books.NO_ROW)
+            return
+        rule_id = int(self._rule_rows[r]["id"])
         conn = self._connect()
         if conn is None:
             return
         try:
-            self._book_id, said = books.new_book(conn)
-            self._reload_books(conn)
-            self._reload_items(conn)
+            # 删的那一句在 bll（明言AI 也走它）：只给有「维护价格」的人删、每条记一笔更改记录，都在那一处
+            from bll.pricing.engine import delete_price_rows
+
+            said = delete_price_rows(conn, "price_rules", [rule_id])
             self._reload_rules(conn)
         finally:
             conn.close()
-        self.show_tab("items")
         self.said.emit(said)
         self.priced.emit()
 
-    def _delete_row(self, table_name: str, table: QTableWidget) -> None:
-        row = table.currentRow()
-        if row < 0:
-            self.said.emit(books.NO_ROW)
-            return
-        item = table.item(row, 0)
-        if item is None:
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            # 删的那一句在 bll（明言AI 也走它）：只给管理员删、每条记一笔更改记录，都在那一处
-            from bll.pricing.engine import delete_price_rows
-
-            said = delete_price_rows(conn, table_name, [int(item.text())])
-            if table_name == "price_items":
-                self._reload_items(conn)
-            else:
-                self._reload_rules(conn)
-        finally:
-            conn.close()
-        self.said.emit(said)
-        self.priced.emit()
-
-    # ================================================================ 基价
-
-    def _build_items(self) -> QWidget:
-        page = QFrame()
-        mark_panel(page)
-        col = QVBoxLayout(page)
-        col.setContentsMargins(14, 10, 14, 12)
-        col.setSpacing(8)
-
-        # 七个输入框两个一行：一行摆不下，会把设置页撑过工作区的下限 600
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        f = dict(books.ITEM_FIELDS)
-        self._i_config = QLineEdit()
-        bare_placeholder(self._i_config, f["product_config"])
-        self._i_pattern = QLineEdit()
-        bare_placeholder(self._i_pattern, f["config_pattern"])
-        self._i_thickness = _spin(f["thickness_mm"], 0, 100, 1)
-        self._i_price = _spin(f["unit_price"], 0, 99999, 2)
-        self._i_area_min = _spin(f["area_min_m2"], 0, 999, 2)
-        self._i_area_max = _spin(f["area_max_m2"], 0, 999, 2)
-        self._i_min_charge = _spin(f["min_charge_m2"], 0, 999, 2)
-        for i, w in enumerate((self._i_config, self._i_pattern, self._i_thickness, self._i_price,
-                               self._i_area_min, self._i_area_max, self._i_min_charge)):
-            grid.addWidget(w, i // 2, i % 2)
-        acts = QHBoxLayout()
-        acts.setSpacing(6)
-        add = QPushButton("添加")
-        set_btn_role(add, "primary")
-        add.clicked.connect(self._add_item)
-        acts.addWidget(add)
-        remove = QPushButton("删除选中")
-        set_btn_role(remove, "fail")
-        remove.clicked.connect(lambda: self._delete_row("price_items", self._items_table))
-        acts.addWidget(remove)
-        #: 删价目行只给管理员（2026-10-14 用户「只给管理员删」）：没有权限就灰着（铁律 12：灰着不说为什么）
-        self._remove_item_btn = remove
-        grid.addLayout(acts, 3, 1)
-        col.addLayout(grid)
-
-        self._items_table = QTableWidget(0, len(books.ITEM_COLUMNS))
-        self._items_table.setObjectName("priceItemsTable")
-        self._items_table.setHorizontalHeaderLabels(books.ITEM_COLUMNS)
-        self._items_table.verticalHeader().setVisible(False)
-        self._items_table.setAlternatingRowColors(True)
-        self._items_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._items_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._items_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._items_table)
-        self._item_rows: list[dict] = []
-        _menu = install_row_menu(
-            self._items_table, kind="price_item", label="价目行",
-            row_getter=lambda i: self._item_rows[i] if 0 <= i < len(self._item_rows) else None)
-        _menu.ask_ai.connect(self.ask_ai)
-        col.addWidget(self._items_table, stretch=1)
-        return page
-
-    def _reload_items(self, conn) -> None:
-        rows = books.list_items(conn, self._book_id)
-        self._item_rows = rows
-        self._items_table.setRowCount(len(rows))
-        for r, row in enumerate(rows):
-            for c, value in enumerate(books.item_cells(row)):
-                self._items_table.setItem(r, c, QTableWidgetItem(value))
-        self._items_table.resizeColumnsToContents()
-
-    def _add_item(self) -> None:
-        if self._book_id is None:
-            self.said.emit(books.NO_BOOK)
-            return
-        values = dict(product_config=self._i_config.text(), config_pattern=self._i_pattern.text(),
-                      thickness_mm=self._i_thickness.value(), unit_price=self._i_price.value(),
-                      area_min_m2=self._i_area_min.value(), area_max_m2=self._i_area_max.value(),
-                      min_charge_m2=self._i_min_charge.value())
-        why = books.item_problem(values["product_config"], values["config_pattern"], values["unit_price"])
-        if why:
-            self.said.emit(why)       # 不连库就能说的（与 books.add_item 同一份判据）
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            ok, said = books.add_item(conn, self._book_id, **values)
-            if ok:
-                self._reload_items(conn)
-        finally:
-            conn.close()
-        if ok:
-            self._i_config.clear()
-            self._i_pattern.clear()
-        self.said.emit(said)
-        self.priced.emit()
-
-    # ================================================================ 加价规则
-
-    def _build_rules(self) -> QWidget:
-        page = QFrame()
-        mark_panel(page)
-        col = QVBoxLayout(page)
-        col.setContentsMargins(14, 10, 14, 12)
-        col.setSpacing(8)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        f = dict(books.RULE_FIELDS)
-        self._r_name = QLineEdit()
-        bare_placeholder(self._r_name, f["name"])
-        self._r_kind = QComboBox()
-        for kind, zh in books.rule_kinds():
-            self._r_kind.addItem(zh, kind)
-        self._r_amount = _spin(f["amount"], 0, 99999, 2)
-        self._r_trigger = QLineEdit()
-        bare_placeholder(self._r_trigger, f["trigger"])
-        for i, w in enumerate((self._r_name, self._r_kind, self._r_amount, self._r_trigger)):
-            grid.addWidget(w, i // 2, i % 2)
-        acts = QHBoxLayout()
-        acts.setSpacing(6)
-        acts.addStretch()
-        add = QPushButton("添加")
-        set_btn_role(add, "primary")
-        add.clicked.connect(self._add_rule)
-        acts.addWidget(add)
-        remove = QPushButton("删除选中")
-        set_btn_role(remove, "fail")
-        remove.clicked.connect(lambda: self._delete_row("price_rules", self._rules_table))
-        acts.addWidget(remove)
-        self._remove_rule_btn = remove
-        grid.addLayout(acts, 2, 0, 1, 2)
-        col.addLayout(grid)
-        self._rule_form = [self._r_name, self._r_kind, self._r_amount, self._r_trigger, add]
-
-        # 成本模型那本（2026-12-02）：表下面摆选中那一格的改动记录（调价单 2026-12-04 起改投到流动价格表）
-        self._rules_table = QTableWidget(0, len(books.RULE_COLUMNS))
-        self._rules_table.setObjectName("priceRulesTable")
-        self._rules_table.setHorizontalHeaderLabels(books.RULE_COLUMNS)
-        self._rules_table.verticalHeader().setVisible(False)
-        self._rules_table.setAlternatingRowColors(True)
-        self._rules_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._rules_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._rules_table)
-        self._rule_rows: list[dict] = []
-        _menu = install_row_menu(
-            self._rules_table, kind="price_rule", label="加价规则",
-            row_getter=lambda i: self._rule_rows[i] if 0 <= i < len(self._rule_rows) else None)
-        _menu.ask_ai.connect(self.ask_ai)
-        self._rules_table.itemChanged.connect(self._on_cost_cell_edited)
-        self._rules_table.itemSelectionChanged.connect(self._show_cost_history)
-        col.addWidget(self._rules_table, stretch=1)
-        self._history_title = NoteLine(books.NAMES["history"])
-        col.addWidget(self._history_title)
-        self._history = QListWidget()
-        self._history.setObjectName("priceCostHistory")
-        self._history.setMaximumHeight(T.px(110))
-        col.addWidget(self._history)
-        self._history_title.hide()
-        self._history.hide()
-        return page
-
-    def _reload_rules(self, conn) -> None:
-        # 成本模型价表格子只给管理员看（判据在 books.list_rules）；那本选中时一格一行、金额能改（2026-12-02）
-        admin = can_edit_prices()
-        self._cost_mode = bool(admin and books.is_cost_book(conn, self._book_id))
-        self._filling_rules = True
-        try:
-            if self._cost_mode:
-                from bll import clock
-
-                rows = books.cost_rows(conn, self._book_id, today=clock.now().date())
-                columns, cells_of = books.COST_COLUMNS, (lambda row: row["cells"])
-            else:
-                rows = books.list_rules(conn, self._book_id, admin=admin)
-                columns, cells_of = books.RULE_COLUMNS, books.rule_cells
-            self._rule_rows = rows
-            self._rules_table.clear()
-            self._rules_table.setColumnCount(len(columns))
-            self._rules_table.setHorizontalHeaderLabels(columns)
-            self._rules_table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                for c, value in enumerate(cells_of(row)):
-                    item = QTableWidgetItem(value)
-                    if not (self._cost_mode and c == books.COST_AMOUNT_COL):
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    self._rules_table.setItem(r, c, item)
-            self._rules_table.setEditTriggers(
-                (QTableWidget.EditTrigger.DoubleClicked | QTableWidget.EditTrigger.EditKeyPressed)
-                if self._cost_mode else QTableWidget.EditTrigger.NoEditTriggers)
-            self._rules_table.resizeColumnsToContents()
-        finally:
-            self._filling_rules = False
-        for w in self._rule_form:
-            w.setVisible(not self._cost_mode)
-        self._history_title.setVisible(self._cost_mode)
-        self._history.setVisible(self._cost_mode)
-        self._show_cost_history()
+    # ================================================================ 改金额、改动记录
 
     def _show_cost_history(self) -> None:
-        """选中成本模型的一格：表下面摆它的改动记录（数据，新的在前）。"""
+        """选中一格：表下面摆它的改动记录（数据，新的在前）。"""
         self._history.clear()
-        if not self._cost_mode:
-            return
         r = self._rules_table.currentRow()
         if 0 <= r < len(self._rule_rows):
             for line in self._rule_rows[r].get("history") or []:
                 self._history.addItem(line)
 
     def _on_cost_cell_edited(self, item: QTableWidgetItem) -> None:
-        """双击「金额」改完回车：写库（只给管理员，`price_updates.edit_amount` 记历史），再重读这张表。"""
+        """双击「金额」改完回车：写库（`price_updates.edit_amount` 记历史），再重读这张表。"""
         if self._filling_rules or not self._cost_mode or item.column() != books.COST_AMOUNT_COL:
             return
         r = item.row()
         if not (0 <= r < len(self._rule_rows)):
             return
-        row = self._rule_rows[r]
-        self.edit_cost_amount(int(row["id"]), item.text())
+        self.edit_cost_amount(int(self._rule_rows[r]["id"]), item.text())
 
     def edit_cost_amount(self, rule_id: int, text: str) -> None:
         conn = self._connect()
@@ -618,47 +317,11 @@ class PriceBooksPanel(QFrame):
             return
         try:
             _ok, said = books.edit_cost(conn, rule_id, text)
-            self._reload_rules(conn)
-            for i, row in enumerate(self._rule_rows):
-                if int(row["id"]) == int(rule_id):
-                    self._rules_table.setCurrentCell(i, books.COST_AMOUNT_COL)
-                    break
+            self._reload_rules(conn, select=int(rule_id))
         finally:
             conn.close()
         self.said.emit(said)
         self.priced.emit()
 
-    def _add_rule(self) -> None:
-        if self._book_id is None:
-            self.said.emit(books.NO_BOOK)
-            return
-        name = self._r_name.text().strip()
-        why = books.rule_problem(name, self._r_kind.currentData(), self._r_amount.value())
-        if why:
-            self.said.emit(why)
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            ok, said = books.add_rule(conn, self._book_id, name=name, kind=self._r_kind.currentData(),
-                                      amount=self._r_amount.value(), trigger=self._r_trigger.text())
-            if ok:
-                self._reload_rules(conn)
-        finally:
-            conn.close()
-        if ok:
-            self._r_name.clear()
-            self._r_trigger.clear()
-        self.said.emit(said)
-        self.priced.emit()
 
-
-def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
-    """数字框旁边没有字段名，悬停与读屏名就是它的名字本身（「厚度mm」「单价」，铁律 12）。"""
-    box = QDoubleSpinBox()
-    box.setRange(lo, hi)
-    box.setDecimals(decimals)
-    name_tip(box, name)
-    box.setSpecialValueText("—")      # 0 显示成「—」，表示不限
-    return box
+__all__ = ["PriceBooksPanel"]

@@ -1,8 +1,10 @@
 <!-- 明言AI（2026-10-27 网页版第 4 期），照电脑版 activity/chat_activity.py 与 ui/widgets/ai_panel_header.py。
      两种摆法读同一份（chatState.ts）：`panel` = 右半边 AI 栏（面板头多「在工作台打开」「收起明言AI」），`page` = 整页明言AI。
      - 面板头：名字 + 眼前这个对话的工作模式、新建对话、对话历史；
-     - 消息流：你 / 助手两种块（助手的回答里网址能点开）、工具条（进行中 / 已完成，展开看参数与结果）、确认卡（铁律 2：
-       只摆数据那几行与参数原值，点「确认执行」才执行）、做出来的文件、放进对话的文件（让 AI 读 / 解析入库 / 取消，PDF 选页）、
+     - 消息流：你 / 助手两种块（助手的回答里网址能点开）、工具条（进行中 / 已完成；写操作名字下面摆「要做的事」那一句，
+       展开看逐项「中文名  值」与结果）、确认卡（铁律 2：标题是那一问，下面是程序拼的那一句与逐项几行，参数原值一字不差、
+       收在「展开原始参数」后面，点「确认执行」才执行；2026-12-06 用户点名要的自然语言说明，BriefBlock.vue）、做出来的文件、
+       放进对话的文件（让 AI 读 / 解析入库 / 取消，PDF 选页）、
        一行一行的提示（出错、自动核对那几步）、「打开合同表单」；最上面「更早的对话」一批一批往上补；
      - 输入区：输入框（Enter 发送、Shift+Enter 换行；拖文件 / 粘文件进来出卡片）、文件、功能栏、模式切换（回答的时候换成转圈与那一句）、
        停止 / 发送；底下一行写动作的结果；
@@ -30,8 +32,9 @@ import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
   addLibraryFiles, cardMany, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
   newSession, offerFiles, offerProducts, openSession, renameSession, send, setDropCheck, setDropPages, showEarlier,
-  startKbGuide, startKbMaintain, startRuleOptimize, stop, switchMode,
+  startKbGuide, startKbMaintain, startPriceMaintain, startRuleOptimize, stop, switchMode,
 } from './chatState'
+import BriefBlock from './BriefBlock.vue'
 import CheckItemsDialog from './CheckItemsDialog.vue'
 import ParseTargetDialog from './ParseTargetDialog.vue'
 import RuleOptimizeDialog from './RuleOptimizeDialog.vue'
@@ -221,7 +224,7 @@ watch(() => chat.sideTick, () => { if (chat.sideOpen) void loadSide() })
 
 const sideTools = computed(() => chat.turnTools.slice(-8).map((name) => {
   const tool = [...chat.items].reverse().find((i) => i.kind === 'tool' && i.tool.name === name)
-  return tool && tool.kind === 'tool' ? (tool.tool.zh || name) : name
+  return tool && tool.kind === 'tool' ? (tool.tool.title || tool.tool.zh || name) : name
 }))
 
 function sessionMenu(ev: MouseEvent, id: number) {
@@ -275,6 +278,9 @@ function useTool(key: string) {
   } else if (key === 'kb_maintain') {
     // 知识库维护（2026-11-24）：开一个「知识库维护」对话，不替人发话
     void startKbMaintain()
+  } else if (key === 'price_maintain') {
+    // 价目表维护（2026-12-06）：开一个「价目表维护」对话，不替人发话
+    void startPriceMaintain()
   }
 }
 
@@ -627,19 +633,18 @@ onBeforeUnmount(() => {
               </div>
               <div v-else-if="item.kind === 'tool'" class="tool">
                 <div class="tool-head">
-                  <span class="tool-title" data-kind="data">{{ item.tool.zh || item.tool.name }}</span>
+                  <span class="tool-title" data-kind="data">{{ item.tool.title || item.tool.zh || item.tool.name }}</span>
                   <span class="tool-state" :class="{ done: item.done }">{{ item.done ? zh.data.toolDone : zh.data.toolRunning }}</span>
                   <span class="grow" />
                   <button type="button" class="toggle" @click="item.open = !item.open">
                     {{ item.open ? zh.name.collapse : zh.name.expand }}</button>
                 </div>
-                <!-- 没弹确认卡、直接做了的写操作：结果那一句摆在名字下面（2026-11-05，同电脑版 ToolStrip wrote） -->
+                <!-- 写操作：「要做的事」那一句摆在名字下面，进行中也看得见（2026-12-06）；没弹确认卡、直接做了的，
+                     结果那一句在它下面（2026-11-05，同电脑版 ToolStrip wrote） -->
+                <p v-if="item.tool.brief?.said" class="tool-said" data-kind="data">{{ item.tool.brief.said }}</p>
                 <p v-if="item.tool.wrote && item.done && item.tool.result" class="tool-summary" data-kind="data">{{ item.tool.result }}</p>
                 <div v-if="item.open" class="tool-detail">
-                  <template v-if="item.tool.arguments">
-                    <span class="cap">{{ zh.name.toolArgs }}</span>
-                    <pre class="body-text" data-kind="data">{{ item.tool.arguments }}</pre>
-                  </template>
+                  <BriefBlock :brief="item.tool.brief" :raw="item.tool.arguments" where="tool" />
                   <template v-if="item.done">
                     <span class="cap">{{ zh.name.toolResult }}</span>
                     <pre class="body-text" data-kind="data">{{ item.tool.result }}</pre>
@@ -650,19 +655,19 @@ onBeforeUnmount(() => {
               <div v-else-if="item.kind === 'card'" class="card">
                 <p class="card-title" data-kind="data">{{ cardTitle(item.card) }}</p>
                 <template v-if="cardMany(item.card)">
-                  <!-- 几项合成一张卡（2026-11-05）：每一项一个勾（缺省勾上），照旧摆参数原值；结果按卡上的先后写回 -->
+                  <!-- 几项合成一张卡（2026-11-05）：每一项一个勾（缺省勾上），勾选框里是这一项要做的事那一句
+                       （2026-12-06；没有那一句的写它的叫法），下面逐项几行与各自的原始参数；结果按卡上的先后写回 -->
                   <div v-for="(it, i) in item.card.items" :key="it.call_id || i" class="card-item">
-                    <a-checkbox v-model:checked="item.picks[i]" :disabled="item.state !== 'waiting'" class="card-item-name">
-                      <span data-kind="data">{{ it.zh || it.name }}</span></a-checkbox>
-                    <p v-if="it.facts" class="card-facts" data-kind="data">{{ it.facts }}</p>
-                    <pre class="card-args" data-kind="data">{{ it.arguments }}</pre>
+                    <a-checkbox v-model:checked="item.picks[i]" :disabled="item.state !== 'waiting'" class="card-item-name"
+                                :aria-label="it.title || it.zh || it.name">
+                      <span data-kind="data">{{ it.brief?.said || it.title || it.zh || it.name }}</span></a-checkbox>
+                    <BriefBlock :brief="it.brief" :raw="it.arguments" foldable class="card-item-brief" />
                     <p v-if="item.results[i]" class="card-state" data-kind="data">{{ item.results[i] }}</p>
                   </div>
                 </template>
                 <template v-else>
-                  <p v-if="item.card.facts" class="card-facts" data-kind="data">{{ item.card.facts }}</p>
-                  <span class="cap">{{ zh.name.writeContent }}</span>
-                  <pre class="card-args" data-kind="data">{{ item.card.arguments }}</pre>
+                  <p v-if="item.card.brief?.said" class="card-said" data-kind="data">{{ item.card.brief.said }}</p>
+                  <BriefBlock :brief="item.card.brief" :raw="item.card.arguments" />
                 </template>
                 <div v-if="item.state === 'waiting'" class="card-buttons">
                   <a-button type="primary" :disabled="cardMany(item.card) && !item.picks.some((p) => p)"
@@ -963,6 +968,13 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
+.tool-said {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .tool-summary {
   margin: 4px 0 0;
   color: var(--text-secondary);
@@ -989,8 +1001,7 @@ onBeforeUnmount(() => {
   font-size: calc(13px * var(--font-scale, 1));
 }
 
-.body-text,
-.card-args {
+.body-text {
   margin: 0;
   overflow: visible;
   white-space: pre-wrap;
@@ -1030,18 +1041,11 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.card-facts {
+.card-said {
   margin: 0;
+  color: var(--text-primary);
   white-space: pre-wrap;
-  color: var(--text-secondary);
-}
-
-.card-args {
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-button);
-  background: var(--bg-panel);
-  color: var(--text-secondary);
+  word-break: break-word;
 }
 
 .card-buttons {
@@ -1056,8 +1060,18 @@ onBeforeUnmount(() => {
 }
 
 .card-item-name {
+  align-items: flex-start;
   color: var(--text-primary);
-  font-weight: 600;
+}
+
+/* 那一句折成几行时，勾选框停在第一行（不跟着居中） */
+.card-item-name :deep(.ant-checkbox) {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.card-item-brief {
+  margin-left: 24px;
 }
 
 .card-state {

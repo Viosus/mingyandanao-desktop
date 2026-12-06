@@ -7,7 +7,9 @@
 - 表照图上的样子摆：一类一块、类别只在第一行写，没填的价写「未提供」；「其他」能展开，成员一行一行、价写「同其他」；
 - 双击价格改：品牌那一行就地改、记一笔历史；成员那一行改 = 单列出来；改不成摆回原样、说原因；
 - 右键：设为缺省、并回其他、单列出来；小窗加一类 / 加一个品牌（没成留着窗、成了关）；
-- 调价单改投到这张表；
+- 调价单改投到这张表，厂家下拉里摆着表上的品牌；
+- 搜索（2026-12-06）：搜类别名、品牌名、「其他」的成员名；筛着的时候双击改价改的是眼前那一行；
+  新加的品牌被搜索词筛掉就把搜索框清空；
 - 只给有「维护价格」的人；这一段里改了价，切回「报价」时眼前那一份按新的重算。
 """
 
@@ -178,6 +180,9 @@ def test_a_price_notice_lands_on_this_table(db):
     page, panel = _page()
     panel.import_notice()
     dlg = panel._last_notice_dialog                      # noqa: SLF001
+    offered = [dlg._supplier.itemText(i) for i in range(dlg._supplier.count())]   # noqa: SLF001
+    # 厂家下拉里摆着表上的品牌（原先 `cost_suppliers` 传 None 恒回空，只有「不分厂家」一项）
+    assert offered == ["不分厂家", "金晶", "奥华", "咸宁"], offered
     dlg._text.setPlainText("奥华玻璃调价\n19mm超白 1620元/吨")   # noqa: SLF001
     dlg.read()
     assert len(dlg.picked()) == 1
@@ -220,4 +225,38 @@ def test_a_price_change_recomputes_the_quote_when_going_back(db):
     panel._table.item(0, 3).setText("1900")              # noqa: SLF001
     page.show_section("quote")
     assert wb._total.text() != before                     # noqa: SLF001
+    page.deleteLater()
+
+
+def test_search_finds_members_and_edits_the_row_in_front(db):
+    """2026-12-06 用户：「现在条目太多，需要有搜索条目的功能」。搜索框在页签条右边，筛眼前这一页。"""
+    cat, _warm = _seed(db)
+    page, panel = _page()
+    box = page._prices._search                            # noqa: SLF001
+    box.setText("奥华")
+    # 「其他」收着，成员被搜到：那一行照摆（类别名写在摆出来的第一行、序号照原表），下面只摆搜到的成员
+    assert [r[:4] for r in _cells(panel)] == [("2", "19超白", "其他", "1600"), ("", "", "　奥华", "同其他")]
+    assert [(r["kind"], r["brand"]) for r in panel.rows()] == [("brand", "其他"), ("member", "奥华")]
+    box.setText("暖边 国产")
+    assert [r[:3] for r in _cells(panel)] == [("3", "暖边条", "国产")], "空格隔开的几个词都要有"
+    box.setText("金晶")
+    said: list[str] = []
+    panel.said.connect(said.append)
+    assert panel._table.rowCount() == 1                  # noqa: SLF001
+    panel._table.item(0, 3).setText("1750")              # noqa: SLF001 - 筛着的时候双击改价：改的是眼前那一行
+    assert said[-1] == "已把「19超白 金晶」从 1700 改成 1750。"
+    assert [r[2:4] for r in _cells(panel)] == [("金晶（缺省）", "1750")], "改完那一行还在（不搜价）"
+    conn = db_mod.connect()
+    try:
+        got = {r["brand"]: r["amount"] for r in bt.rows(conn) if r.get("brand")}
+    finally:
+        conn.close()
+    assert got["金晶"] == 1750 and got["其他"] == 1600
+    # 新加的品牌被搜索词筛掉：清空搜索框，整张表摆回来
+    dlg = panel.add_brand(cat)
+    dlg._edits["brand"].setText("南玻")                   # noqa: SLF001
+    dlg._edits["amount"].setText("1680")                  # noqa: SLF001
+    assert dlg.save() == "已在「19超白」里加「南玻」。"
+    assert box.text() == "" and any(r["brand"] == "南玻" for r in panel.rows())
+    assert panel._table.rowCount() == 4                  # noqa: SLF001
     page.deleteLater()
