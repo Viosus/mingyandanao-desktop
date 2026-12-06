@@ -64,6 +64,19 @@ def test_a_scope_is_on_only_when_the_document_is_that_companys() -> None:
     assert lib.note_for("客户订单 6CH+12A+6CH 钢化") == "", "认不出是哪家的写法：一个字不发"
 
 
+def test_xinyi_g_is_tempered_only_on_its_own_and_only_on_xinyi_documents() -> None:
+    """2026-12-06 用户：信义外协单上「(CH)」暂定超白，G 是钢化（「一般G都是钢化，Y都是异形，起码旗滨是这样」）。
+    只认单独一个 G：「GM」里的 M 没人说过意思，整段不动；「Y0」没认作异形（每一行都有，等用户定）。"""
+    lib = _lib()
+    doc = "信义 外协产品加工单\n厚度 15Y0(CH)G_J\n厚度 15Y0(CH)GM(XD68118-00-T)_J\n图号 BJG12"
+    assert lib.expand_config("15Y0(CH)G_J", doc) == "15Y0(超白)钢化_J"
+    assert lib.expand_config("15Y0(CH)GM(XD68118-00-T)_J", doc) == "15Y0(超白)GM(XD68118-00-T)_J"
+    assert lib.expand_config("6G+12A+6G", "客户订单 6G+12A+6G") == "6G+12A+6G", "不是信义的单据：不动"
+    note = lib.note_for(doc)
+    assert "「G」：钢化（信义的写法）" in note
+    assert "Y0" not in note and "BJG12" not in note and "异形" not in note
+
+
 def test_a_unique_code_is_known_anywhere_but_does_not_switch_the_whole_document() -> None:
     """只提了一句别家的膜系号：那个号本身照认；这家的短代号只在同一串配置里才认。"""
     lib = _lib()
