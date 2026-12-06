@@ -26,13 +26,13 @@ from __future__ import annotations
 
 #: 语义化版本号（与 installer/erpf.iss 的 AppVersion 保持一致）
 
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 
 
 
 #: 界面上显示的短版本（大版本.次版本，不带修订号）
 
-DISPLAY_VERSION = "V1.27"
+DISPLAY_VERSION = "V1.28"
 
 
 
