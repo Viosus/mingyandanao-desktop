@@ -377,9 +377,9 @@ TEST_LLM_NAME = "llm.test.yaml"
 #: 转出来的固定话术、订货时间、最低计费面积、规则都不一样，和以前的结果没法比（11-16 晚开发机登录到测试版，比对组当场
 #: 多出一批假差异）。`tools/eval_gate.TEST_COMPANY` 是同一个值（用例钉着两份相等）
 TEST_COMPANY = "jxqc"
-#: 这一家的本厂资料与规则快照留底（`docs/比对组/` 整个 gitignore，跟着真实单据走）：数据盘正配着这一家时每次沙箱真跑
-#: 顺手刷成数据盘上那一份；配着别家（或单机）时用它，它也没有就停下——不悄悄拿别家的顶上（`--any-company` 明说才照
-#: 数据盘上现在这一家的跑）
+#: 这一家的本厂资料与规则快照留底（`docs/比对组/` 整个 gitignore，跟着真实单据走）：数据盘正配着这一家时两份比新旧，
+#: 数据盘上的新才用它、顺手刷成它，留底的新就用留底（`_keep_pin`）；配着别家（或单机）时用留底，它也没有就停下——
+#: 不悄悄拿别家的顶上（`--any-company` 明说才照数据盘上现在这一家的跑）
 TEST_PROFILE_DIR = ROOT / "docs" / "比对组" / "测试用本厂资料"
 #: 这一轮沙箱里用的是哪一家的本厂资料与规则（`_sandbox` 记下，写进基准的每一行，评测闸门只认测试那一家的）
 MATERIALS = ""
@@ -421,15 +421,51 @@ def _company_of(path: Path) -> str:
     return str(data.get("server_id") or "").strip() if isinstance(data, dict) else ""
 
 
-def _keep_pin(src: Path | None, name: str) -> None:
-    """数据盘正配着测试那一家时，把它那一份留一份底（内容没变不写；写不进只说一句，不拦这一轮）。"""
+#: 规则快照里 `taken_at` 的写法（`clock.now_str()`，北京时间）：两份都是这种写法时按字比就是按时间比
+_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
+def _stamp(path: Path) -> str:
+    """规则快照是哪一刻刷的（`taken_at`）；不是快照、没写、写法不对都是空串。"""
+    try:
+        text = json.loads(path.read_text(encoding="utf-8-sig")).get("taken_at")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return text if isinstance(text, str) and _STAMP_RE.fullmatch(text) else ""
+
+
+def _pin_is_newer(pin: Path, src: Path) -> tuple[bool, str]:
+    """留底比数据盘上那一份新吗，外加一句两边各是什么时候的：两份都写着 `taken_at`（规则快照）比它，
+    别的（本厂资料没有这一格）比文件改动时间。"""
+    a, b = _stamp(pin), _stamp(src)
+    if a and b:
+        return a > b, f"留底 {a} 刷的，数据盘上那一份 {b}"
+    try:
+        newer = pin.stat().st_mtime > src.stat().st_mtime
+    except OSError:
+        return False, ""
+    return newer, "留底的文件改动时间比数据盘上那一份晚"
+
+
+def _keep_pin(src: Path | None, name: str, *, trust_pin: bool = True) -> Path | None:
+    """数据盘正配着测试那一家时，拿它那一份和留底比新旧，交回这一轮用哪一份：数据盘上的新（或内容一样）用它、
+    留底刷成它；留底的新就用留底、不拿旧的盖它（`trust_pin` 为假——留底写着是别家的——照旧拿数据盘上的盖）。
+    写不进只说一句，不拦这一轮。
+
+    由来（2026-12-08）：仓库 app.yaml 指着的那块数据盘登录 11-23 起就过期了，快照停在 11-25；原先只比内容不比新旧，
+    每一轮沙箱真跑都拿它把刚从线上库刷好的留底盖回 11-25 那份，跑的规则跟着回到 11-25。"""
     if src is None:
-        return
+        return None
     dst = TEST_PROFILE_DIR / name
     try:
         data = src.read_bytes()
-        if dst.is_file() and dst.read_bytes() == data:
-            return
+        if dst.is_file():
+            if dst.read_bytes() == data:
+                return src
+            newer, said = _pin_is_newer(dst, src)
+            if newer and trust_pin:
+                print(f"留底比数据盘上的新（{said}），这一轮用留底 {dst}，没拿数据盘上的盖它", flush=True)
+                return dst
         dst.parent.mkdir(parents=True, exist_ok=True)
         part = dst.with_name(dst.name + ".part")
         part.write_bytes(data)
@@ -437,13 +473,15 @@ def _keep_pin(src: Path | None, name: str) -> None:
         print(f"留底刷新：{dst}", flush=True)
     except OSError as exc:
         print(f"留底没刷成（{dst}）：{exc}", file=sys.stderr, flush=True)
+    return src
 
 
 def _test_materials(real_root: Path, *, any_company: bool = False) -> tuple[Path | None, Path | None, str]:
     """沙箱里用哪一份本厂资料与规则快照：`(本厂资料, 规则快照, 是哪一家的)`，没有的那一样是 None。
     要在把数据盘根换成沙箱**之前**调（认这台电脑现在配的是哪一家、按库找快照都要读真的配置，只读）。
 
-    一律是测试那一家（`TEST_COMPANY`）的：数据盘正配着它 → 用数据盘上的、顺手刷新留底（数据盘上缺的那一样用留底补）；
+    一律是测试那一家（`TEST_COMPANY`）的：数据盘正配着它 → 和留底比新旧，用新的那一份，数据盘上的新才顺手刷新留底
+    （数据盘上缺的那一样用留底补）；
     配着别家或单机 → 用留底 `TEST_PROFILE_DIR`，缺一样就停下说清。`any_company`（`--any-company`）才照数据盘上
     现在这一家的跑——量别家的规则时用，结果不能和以前的直接比，评测闸门也不认。"""
     import bll.config as cfg_mod
@@ -465,8 +503,9 @@ def _test_materials(real_root: Path, *, any_company: bool = False) -> tuple[Path
         if live_company.is_file() and _company_of(live_company) in ("", TEST_COMPANY):
             company = live_company
         snap = _real_snapshot(real_root, say_missing=False)
-        _keep_pin(company, pin_company.name)
-        _keep_pin(snap, pin_snap.name)
+        company = _keep_pin(company, pin_company.name,
+                            trust_pin=_company_of(pin_company) in ("", TEST_COMPANY))
+        snap = _keep_pin(snap, pin_snap.name)
         if company is None and pin_company.is_file():
             company = pin_company
             print(f"本厂资料：数据盘上没有 {TEST_COMPANY} 的 company.yaml，用留底 {pin_company}", flush=True)

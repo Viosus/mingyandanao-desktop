@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -168,6 +169,7 @@ def test_on_the_test_company_the_live_copies_are_used_and_the_kept_copy_refreshe
     live_snap = snapshot.path()
     _write_snap(live_snap)
     _write_company(mdf.TEST_PROFILE_DIR / "company.yaml", mdf.TEST_COMPANY, "留底里旧的")
+    _older_than(mdf.TEST_PROFILE_DIR / "company.yaml", live_company)   # 留底真是旧的（本厂资料按改动时间比新旧）
 
     sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
 
@@ -180,6 +182,73 @@ def test_on_the_test_company_the_live_copies_are_used_and_the_kept_copy_refreshe
     stamp = pin.stat().st_mtime_ns
     mdf._keep_pin(live_company, "company.yaml")  # noqa: SLF001 - 内容没变
     assert pin.stat().st_mtime_ns == stamp
+
+
+def _older_than(path: Path, other: Path, seconds: int = 86400) -> None:
+    t = other.stat().st_mtime - seconds
+    os.utime(path, (t, t))
+
+
+def _write_stamped_snap(path: Path, taken_at: str, pages: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"taken_at": taken_at, "pages": pages}, ensure_ascii=False), encoding="utf-8")
+
+
+def test_an_older_disk_snapshot_does_not_overwrite_a_newer_kept_copy(real_disk, capsys):
+    """2026-12-08：仓库指着的那块数据盘登录过期了，快照停在 11-25；留底刚从线上库刷过、新。原先只比内容不比新旧，
+    每一轮沙箱真跑都拿 11-25 那份把留底盖回去。现在用留底、不盖它——比的是 `taken_at`，不是文件改动时间
+    （这里故意后写数据盘那一份，改动时间说它新）。"""
+    pin = mdf.TEST_PROFILE_DIR / snapshot.FILE_NAME
+    _write_stamped_snap(pin, "2026-12-08 22:30:00", [RULE])
+    _write_stamped_snap(snapshot.path(), "2026-11-25 08:26:42", [])
+    before = pin.read_bytes()
+
+    mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_sees_the_rule()
+    assert pin.read_bytes() == before
+    assert "这一轮用留底" in capsys.readouterr().out
+
+
+def test_a_newer_disk_snapshot_still_refreshes_the_kept_copy(real_disk):
+    """反过来：数据盘上那一份是后刷的（`taken_at` 晚），照旧用它、留底刷成它（这里故意后写留底，改动时间说留底新）。"""
+    live = snapshot.path()
+    _write_stamped_snap(live, "2026-12-09 09:00:00", [RULE])
+    pin = mdf.TEST_PROFILE_DIR / snapshot.FILE_NAME
+    _write_stamped_snap(pin, "2026-11-25 08:26:42", [])
+
+    mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_sees_the_rule()
+    assert pin.read_bytes() == live.read_bytes()
+
+
+def test_an_older_disk_company_file_does_not_overwrite_a_newer_kept_copy(real_disk):
+    """本厂资料没有 `taken_at`，按文件改动时间比：留底的新就用留底、不盖它。"""
+    live = real_disk / "config" / "company.yaml"
+    _write_company(live, mdf.TEST_COMPANY, "数据盘上旧的")
+    pin = mdf.TEST_PROFILE_DIR / "company.yaml"
+    _write_company(pin, mdf.TEST_COMPANY, "留底里新的")
+    _older_than(live, pin)
+
+    sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_company(sb)["name"] == "留底里新的"
+    assert yaml.safe_load(open(pin, encoding="utf-8"))["name"] == "留底里新的"
+
+
+def test_a_newer_kept_company_file_of_another_company_is_still_replaced(real_disk):
+    """留底的本厂资料写着别家（放错了）：再新也不用它，照旧拿数据盘上测试那一家的盖掉。"""
+    live = real_disk / "config" / "company.yaml"
+    _write_company(live, mdf.TEST_COMPANY, "数据盘上的")
+    pin = mdf.TEST_PROFILE_DIR / "company.yaml"
+    _write_company(pin, "other", "放错了的")
+    _older_than(live, pin)
+
+    sb = mdf._sandbox(source_first=False, twice_on=False)  # noqa: SLF001
+
+    assert _sandbox_company(sb)["name"] == "数据盘上的"
+    assert pin.read_bytes() == live.read_bytes()
 
 
 def test_on_the_test_company_a_foreign_company_file_on_disk_is_not_used(real_disk):

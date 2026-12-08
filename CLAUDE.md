@@ -7345,12 +7345,16 @@
   `test_drawing_standard_form.py`、`test_drawing_standard_panel_offscreen.py`。
 - **真跑测试一律按锦绣前程的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）**。样本、比对组、人工真值
   全是锦绣前程的单据；11-15 公司分家之后开发机登录到哪一家，数据盘上的 `company.yaml` 与规则快照就是哪一家的，沙箱真跑原先照它复制。
-  现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 用数据盘上的，
-  顺手刷新留底 `docs/比对组/测试用本厂资料/`（`company.yaml` + `pages.json`，那个文件夹整个 gitignore）；登录着别家或单机 → 用留底、
+  现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 数据盘上那一份
+  和留底 `docs/比对组/测试用本厂资料/`（`company.yaml` + `pages.json`，那个文件夹整个 gitignore）比新旧（规则快照比 `taken_at`、本厂资料比
+  文件改动时间），用新的那一份，数据盘上的新才刷新留底（`_keep_pin`，2026-12-08 起；原先只比内容，旧的照样盖新的）；登录着别家或单机 → 用留底、
   说出规则快照是哪天刷的；留底也没有就停，**不悄悄拿别家的顶上**。`--any-company` 明说才照数据盘上现在这一家的跑，基准的每一行记
   「本厂资料」是哪一家，评测闸门（`tools/eval_gate`）不认别家的那几行。**别退回去的**：新写沙箱真跑的脚本一律经 `mdf._sandbox`，
-  别自己从数据盘抄 `company.yaml` / 规则快照；留底里的规则是这台电脑最后一次登录着锦绣前程时刷的（第一份是 2026-11-08 的），
-  公司库里的规则改了、要量新规则，先在这台电脑上登录回锦绣前程开一次程序（刷快照）再跑。
+  别自己从数据盘抄 `company.yaml` / 规则快照。**仓库 app.yaml 指的那块数据盘（`D:\明言大脑电脑版_data`）登录 11-23 起就过期了、
+  规则快照停在 11-25**：12-08 之前每一轮沙箱真跑（每周真跑、批六那三次都在内）用的都是 11-25 的规则，还会把刚从线上库刷好的留底盖回去
+  （差在哪几条见代码地图 25 四之二十二末尾）。公司库里的规则改了、要量新规则：照公司库把留底的 `pages.json` 刷一份再跑——读库不写库，
+  数据盘根借用户天天开的那份 `D:\明之言ERPF系统_data`（登录着），取 `sources._load_from_db(conn, store._me())` 里来源是库的那几页，
+  照快照的样子写上 `taken_at`；老的那份先留成 `pages.json.<日子>.bak`。
   测试 `tests/test_measure_sandbox_snapshot.py`、`tests/test_eval_gate.py`。
 - **长规则拆小，写死的交给程序（2026-11-14 用户：「现在ai规则的复杂度超出qwen3.8的能力范围了吗？上下文会遗忘吗？」→
   「把建议的事情做了。定期和我确认哪些东西应该写死。长规则拆小这个事情是一个大工程，现在该做了。」）**。答复：没超出、不是遗忘
