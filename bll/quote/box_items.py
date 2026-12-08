@@ -223,9 +223,10 @@ def drawing_items(box, *, name: str, key_prefix: str = "BD") -> list[QuoteItem]:
     return out
 
 
-def items_from_read_box(path, name: str = "", *, should_stop=None, key_prefix: str = "B"
+def items_from_read_box(path, name: str = "", *, should_stop=None, key_prefix: str = "B", ctx: list | None = None
                         ) -> tuple[list[QuoteItem], list[str]]:
-    """一份文件交给核对框那一套读法读 → (条目, 要人看的那几句)。不抛。"""
+    """一份文件交给核对框那一套读法读 → (条目, 要人看的那几句)。不抛。
+    `ctx` 给了就往里记 (料单那一类条目, 抄出来 / 读出来的字, 表)，读完一批照本厂「没标宽高的尺寸照书写先后」摆（`size_order`）。"""
     from bll import errtext
     from bll.check.from_files import read_box
 
@@ -237,6 +238,9 @@ def items_from_read_box(path, name: str = "", *, should_stop=None, key_prefix: s
         _log(f"读不了 {p}: {exc!r}")
         return [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
     items, problems = items_from_box(box, name=shown, key_prefix=key_prefix)
+    if ctx is not None:
+        ctx.append((list(items), "\n".join(str(getattr(f, "text", "") or "") for f in box.files),
+                    [g for f in box.files for g in (getattr(f, "grids", None) or [])]))
     if not items:
         items = drawing_items(box, name=shown, key_prefix=key_prefix + "D")
     if not items:
@@ -258,8 +262,10 @@ def file_sha256(path) -> str:
     return h.hexdigest()
 
 
-def items_from_inbox_cache(conn, path, name: str = "", *, key_prefix: str = "A") -> tuple[list[QuoteItem], list[str]]:
-    """这份文件的内容审单读过（任何一单里），就拿它读出的「尺寸」那几条。没读过 / 没读出尺寸回 ([], [])。不抛。"""
+def items_from_inbox_cache(conn, path, name: str = "", *, key_prefix: str = "A", ctx: list | None = None
+                           ) -> tuple[list[QuoteItem], list[str]]:
+    """这份文件的内容审单读过（任何一单里），就拿它读出的「尺寸」那几条。没读过 / 没读出尺寸回 ([], [])。不抛。
+    `ctx` 给了就往里记 (条目, 审单抄下的原文片段, [])，读完一批照本厂「没标宽高的尺寸照书写先后」摆（`size_order`）。"""
     if conn is None:
         return [], []
     sha = file_sha256(path)
@@ -278,8 +284,16 @@ def items_from_inbox_cache(conn, path, name: str = "", *, key_prefix: str = "A")
         return [], []
     shown = name or Path(str(path)).name
     rows = [it for it in got.get("items") or [] if isinstance(it, dict) and it.get("key") in products.PRODUCT_KEYS]
-    return items_from_pieces(products.from_items(rows, source=f"《{shown}》", review=True, file_name=shown),
-                             name=shown, key_prefix=key_prefix)
+    pieces = products.from_items(rows, source=f"《{shown}》", review=True, file_name=shown)
+    items, said = items_from_pieces(pieces, name=shown, key_prefix=key_prefix)
+    if ctx is not None and items:
+        ctx.append((list(items), pieces_text(pieces), []))
+    return items, said
+
+
+def pieces_text(pieces) -> str:
+    """审单读到的那几行抄下来的原文片段（照书写先后摆宽高时拿它认「原文怎么写的」）。"""
+    return "\n".join(str(getattr(p, "quote", "") or "") for p in pieces or [] if str(getattr(p, "quote", "") or "").strip())
 
 
 def items_from_pieces(pieces, *, name: str, key_prefix: str = "A", status: str = FROM_AUDIT

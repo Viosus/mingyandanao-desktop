@@ -256,6 +256,10 @@ def _from_audit(conn, order_id: int) -> tuple[list[tuple[str, list[QuoteItem]]],
                 width_mm=w, height_mm=h, qty=q, remark=remark,
                 source=Source("paste", f"audit#{pre}{n}", f"审单读到的{src}第 {n} 行"), status=st)))
         out.append((src, items))
+    # 审单抄下的原文里没标宽高、只写了两个数的照本厂「没标宽高的尺寸照书写先后」摆（2026-12-08，`size_order`）
+    from bll.quote import box_items, size_order
+
+    size_order.orient([it for _src, its in out for it in its], [box_items.pieces_text(groups[src]) for src in order])
     return out, str(getattr(res, "customer_label", "") or "").strip()
 
 

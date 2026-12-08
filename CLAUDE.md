@@ -5847,6 +5847,9 @@
   （扫描下单资料的「产品名称」列、信义「种类 + 厚度」）照同一张表按表头补（`box_items._fill_configs`，同一张表里编号尺寸行数一样才按先后配）；
   ⑦ 扫描件第 2 页起没有表头时，「列数一样」比上一张最宽的那一行不只表头（`box_content.split_grids`、`grid_items.with_headers`；
   信义表头 10 格、明细行多一格「BT11A」，原先 328 片只读出 43 片，核对页一起受益）。
+  ⑧ **报价也照本厂「没标宽高的尺寸照书写先后」摆宽高**（用户同日「报价也按照那条规则吧」，`bll/quote/size_order.py`）：判据就是转合同那一份
+  `size_orient.orient_by_writing`，一批读完、几份的字和表一起交进去再摆（别处表上标了宽高的不动）；Excel 料单、Word 表格、图纸、整理填过的、
+  库里的料单不动。规则只读本机快照、不连库。
   测试 `tests/test_quote_read_more.py`、`tests/test_quote_from_folder.py`。
 
 - **明之言测试版 = 名册里第二家公司 `mzy`，独立 RDS 与 OSS，同一份安装包、同一套账号服务、同一把模型 key

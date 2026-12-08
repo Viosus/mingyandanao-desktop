@@ -928,7 +928,7 @@ def _rows_signature(items: list[QuoteItem]) -> tuple:
 
 
 def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, allow_model: bool = True,
-              should_stop=None) -> tuple[list[QuoteItem], list[QuoteItem], list[str]]:
+              should_stop=None, ctx: list | None = None) -> tuple[list[QuoteItem], list[QuoteItem], list[str]]:
     """一份文件 → (料单 / 规格那一类条目, 图纸上读出的条目, 要人看的那几句)。读法按 `sniff` 的档，读不出就往下退：
 
     1. 原来那几样：图纸 `items_from_drawing`、Excel `items_from_sheet`、Word `items_from_word`、文本 `parse_pasted`；
@@ -937,33 +937,45 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
     3. 通用表格（`grid_items`）：表头料单解析器不认的 Excel、CSV、网页表格，Word / PDF 上划出来的表；
     4. 整段文字当规格读（`parse_pasted`）：Word、PDF 上一行一行写着的「1200×1800 6+12A+6 20片」，只收尺寸、片数都读出的那几行。
     扫描件、图片先看审单读过没有（`box_items.items_from_inbox_cache`，不花模型）；`allow_model=False` 时审单没读过就不读，
-    PDF 也不走第 2 步（PDF 里夹着的扫描页那一步会抄字）。"""
+    PDF 也不走第 2 步（PDF 里夹着的扫描页那一步会抄字）。
+    `ctx`：给一个 list 就往里记 (宽高可能只照书写先后写的那几条, 这份文件的字, 读出来的表)，读完一批由
+    `size_order.orient` 照本厂规则摆宽高（Excel 料单宽高分列写着，不记条目、只记表给「别处标了宽高」用；Word 表格不记）。"""
     from bll.quote import box_items, grid_items
+
+    def note(items_, text_="", grids_=()) -> None:
+        if ctx is not None:
+            ctx.append((list(items_ or ()), str(text_ or ""), list(grids_ or ())))
 
     kind = _KIND_OF.get(got.kind, "")
     if not kind:
         return [], [], [f"「{shown}」{UNSUPPORTED}。"]
     if kind == "text":
         try:
-            items, said = parse_pasted(_read_text_file(p))
+            raw_text = _read_text_file(p)
+            items, said = parse_pasted(raw_text)
         except OSError as exc:
             return [], [], [f"「{shown}」读不出来：{exc.strerror or exc}"]
+        note(items, raw_text)
         return items, [], [f"「{shown}」{s}" for s in said]
     if kind == "drawing":
         items, said = items_from_drawing(p)
         return [], items, said
     if kind == "visual":
-        items, said = box_items.items_from_inbox_cache(conn, p, shown)
+        items, said = box_items.items_from_inbox_cache(conn, p, shown, ctx=ctx)
         if items:
             return items, [], said
         if not allow_model:
             return [], [], [f"「{shown}」{NOT_READ_VISUAL}。"]
-        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop)
+        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop, ctx=ctx)
         return items, [], said
     said: list[str] = []
     items: list[QuoteItem] = []
     if kind == "sheet":
         items, said = items_from_sheet(p, prefer_given_area=prefer_given_area)
+        if items and ctx is not None:
+            from bll.check.table_read import read_grids
+
+            note((), "", read_grids(str(p), fmt=_GRID_FMT.get(got.kind, "")))   # 宽高分列写着：只拿表认「标了宽高」
     elif kind == "word":
         items, said = items_from_word(p, name=shown)
     if items:
@@ -971,7 +983,7 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
     first_said = list(said)
     # 2. 核对框那一套
     if kind in ("sheet", "word", "pdf") and (allow_model or kind == "sheet"):
-        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop)
+        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop, ctx=ctx)
         if items:
             if any(i.source is not None and i.source.kind == "drawing" for i in items):
                 return [], items, said
@@ -997,6 +1009,9 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
             grids, text = list(c.grids or []), str(c.text or "")
     items, said = grid_items.items_from_grids(grids, name=shown)
     if items:
+        from bll.quote import size_order
+
+        note(items, size_order.grid_text(grids) + "\n" + text, grids)
         return items, [], said
     # 4. 整段文字当规格（只收读得全的那几行：尺寸、片数都有的才算一条，别的段落不当规格）
     if text.strip() and kind in ("word", "pdf", "rtf"):
@@ -1006,6 +1021,7 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
             for n, it in enumerate(full, start=1):
                 it.key = f"T{n}"
                 it.source = Source("paste", f"{shown}#T{n}", f"「{shown}」里写着的第 {n} 条")
+            note(full, text, grids)
             return full, [], []
     head = next((x for x in first_said if "没读出" in x or "没认出" in x), "")
     return [], [], [head or f"「{shown}」里没读出逐片明细。"]
@@ -1039,6 +1055,7 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
     drawings: list[QuoteItem] = []
     problems: list[str] = []
     seen_sheets: list[tuple[tuple, str]] = []
+    ctx: list = []          # (宽高可能照书写先后写的条目, 字, 表)：读完一批照本厂规则摆宽高（`size_order.orient`）
 
     # 压缩包换成里面的文件（2026-11-18）：电脑版的框放进来时已经拆过；网页版框里是整包，在这里拆。
     # 里面那几份读出的条目照数进压缩包那一格（框里那一行旁边摆的数）
@@ -1066,7 +1083,7 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         shown = str(names.get(str(raw)) or p.name)
         got = sniff(p)
         got_items, got_drawings, said = _read_one(p, shown, got, prefer_given_area=prefer_given_area, conn=conn,
-                                                  allow_model=allow_model, should_stop=should_stop)
+                                                  allow_model=allow_model, should_stop=should_stop, ctx=ctx)
         if got_items and _KIND_OF.get(got.kind) in ("sheet", "grid"):
             sig = _rows_signature(got_items)
             twin = next((n for s, n in seen_sheets if s == sig), "")
@@ -1093,6 +1110,16 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         got_items, said = parse_pasted(text)
         primary.extend(got_items)
         problems.extend(f"规格：{s}" for s in said)
+        ctx.append((got_items, str(text), []))
+
+    # 没标宽高、只写了两个数的尺寸照本厂「AI 规矩」那一条摆（2026-12-08 用户「报价也按照那条规则吧」，`size_order`）：
+    # 等这一批都读完、几份的字和表一起交进去——别处标了宽高的那几对数不动（组7 手写单 + 下料单截图）
+    if ctx:
+        from bll.quote import size_order
+
+        kept = {id(it) for it in primary}
+        size_order.orient([it for its, _t, _g in ctx for it in its if id(it) in kept],
+                          [t for _i, t, _g in ctx], [g for _i, _t, gs in ctx for g in gs])
 
     return primary + merge_drawings(primary, drawings, problems), problems
 

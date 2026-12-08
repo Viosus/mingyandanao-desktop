@@ -136,6 +136,20 @@ def test_audit_rows_from_two_files_of_the_same_batch_count_once(conn, monkeypatc
     assert all(service.needs_look(i) for i in read.items), "模型读的出处「审单」要人勾"
 
 
+def test_audit_rows_written_as_two_bare_numbers_follow_the_factory_rule(conn, monkeypatch):
+    """2026-12-08 用户「报价也按照那条规则吧」：审单抄下的原文「1620×6810=7块」没标宽高，照本厂规则（前高后宽）摆。"""
+    _no_filled(monkeypatch)
+    from bll.inbox import service as inbox_service
+    from bll.quote import size_order
+
+    monkeypatch.setattr(size_order, "written_first", lambda: "height")
+    pieces = [_piece("", 1620, 6810, 7, source="《纸板.jpg》", quote="1620×6810=7块", review=True)]
+    monkeypatch.setattr(inbox_service, "evaluate",
+                        lambda *a, **k: SimpleNamespace(products=pieces, customer_label=""))
+    (one,) = from_folder.read_order_folder(conn, 1, fetch=False).items
+    assert (one.height_mm, one.width_mm, one.qty) == (Decimal("1620"), Decimal("6810"), 7)
+
+
 def test_folder_files_are_read_without_models_when_nothing_else_has_rows(conn, monkeypatch, tmp_path):
     _no_filled(monkeypatch)
     _no_audit(monkeypatch)

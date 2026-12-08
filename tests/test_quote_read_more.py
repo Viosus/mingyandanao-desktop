@@ -277,3 +277,62 @@ def test_a_next_page_with_one_more_trailing_column_still_takes_the_header():
     assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["6#-XB09", "6#-XB20", "6#-XB20"]
     items, _ = items_from_grids(grids, name="信义.pdf", status="扫描件")
     assert sum(i.qty for i in items) == 5
+
+
+# ---------------------------------------------------------------- 没标宽高的两个数照本厂规则摆（2026-12-08）
+
+def test_without_the_factory_rule_two_written_numbers_stay_width_first(monkeypatch):
+    from bll.quote import size_order
+
+    monkeypatch.setattr(size_order, "written_first", lambda: "")
+    items, _ = items_from_sources([], "19超白钢 1620×6810 7片")
+    assert [(i.width_mm, i.height_mm) for i in items] == [(Decimal("1620"), Decimal("6810"))]
+
+
+def test_the_factory_rule_puts_height_first_and_moves_the_provenance_along(monkeypatch):
+    """用户「报价也按照那条规则吧」：本厂「AI 规矩」里「没标宽高的尺寸照书写先后」（锦绣前程前高后宽），报价同转合同一样摆。"""
+    from bll.quote import size_order
+
+    monkeypatch.setattr(size_order, "written_first", lambda: "height")
+    items, _ = items_from_sources([], "19超白钢 1620×6810 7片\n10钢 900×900 1片")
+    assert [(i.width_mm, i.height_mm) for i in items] == [(Decimal("6810"), Decimal("1620")),
+                                                          (Decimal("900"), Decimal("900"))]
+    assert items[0].status["width"] == items[0].status["height"]
+
+
+def test_pairs_labelled_elsewhere_in_the_batch_are_left_alone(monkeypatch, tmp_path):
+    """组7：手写「10402×3230=1」，同一批下料单的表上标着宽 10402、高 3230——标了的照标的，不按书写先后对调。"""
+    from bll.quote import size_order
+
+    monkeypatch.setattr(size_order, "written_first", lambda: "height")
+    csv = tmp_path / "下料单.csv"
+    csv.write_text("编号,玻璃宽,玻璃高,数量\nDBL-01,10402,3230,1\n", encoding="utf-8-sig")
+    items, _ = items_from_sources([str(csv)], "15超白钢 10402×3230 1片\n15超白钢 1620×6810 7片")
+    sizes = [(i.glass_no, i.width_mm, i.height_mm) for i in items]
+    assert ("DBL-01", Decimal("10402"), Decimal("3230")) in sizes
+    assert ("", Decimal("10402"), Decimal("3230")) in sizes          # 规格里那一行也不动：下料单上标过
+    assert ("", Decimal("6810"), Decimal("1620")) in sizes           # 哪儿都没标的照书写先后
+
+
+def test_a_handwritten_scan_follows_the_factory_rule(monkeypatch, tmp_path):
+    from bll.check import from_files
+    from bll.quote import size_order
+    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+    monkeypatch.setattr(size_order, "written_first", lambda: "height")
+    img = _png(tmp_path / "纸板.png")
+
+    def fake_read_box(paths, **_k):
+        box = from_files.Box()
+        box.files.append(from_files.BoxFile(path=str(paths[0]), fmt="image", doc_kind="material_list", read=True,
+                                            by_model=True, text="1620×6810=7块\n300×3820=4块"))
+        box.material_lists.append(MaterialList(sheets=[MaterialSheet(sheet_name="抄出的", lines=[
+            MaterialLine(seq=1, glass_no="", width_mm=1620, height_mm=6810, qty=7),
+            MaterialLine(seq=2, glass_no="", width_mm=300, height_mm=3820, qty=4)])]))
+        return box
+
+    monkeypatch.setattr(from_files, "read_box", fake_read_box)
+    items, _ = items_from_sources([str(img)])
+    assert [(i.height_mm, i.width_mm, i.qty) for i in items] == [(Decimal("1620"), Decimal("6810"), 7),
+                                                                 (Decimal("300"), Decimal("3820"), 4)]
+    assert items[0].status["height"] == "图片"
