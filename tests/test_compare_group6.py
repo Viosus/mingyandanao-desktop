@@ -289,7 +289,8 @@ def test_the_delivery_place_the_first_pass_copied_fills_the_line_when_the_model_
     new, _ = wording_pass.pack_line(["珍珠棉全密封箱，我司验货合格后装箱。"], src, place="送三水")
     assert new == "珍珠棉+木箱包装，送至三水。"
     new, _ = wording_pass.pack_line(["木箱。"], src, place="送货新华强工厂")
-    assert new == "珍珠棉+木箱包装，送至新华强工厂。"
+    # 原件说「与已下单2套玻璃一起送货新华强工厂」、送的正是这一家：程序写「与前面订单一起送至〈地点〉」（2026-12-08 规则 38 删成一句时写死）
+    assert new == "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"
     new, _ = wording_pass.pack_line(["木箱，送至新华强工厂。"], src, place="送三水")
     assert new == "珍珠棉+木箱包装，送至三水。", "送到哪儿以第一遍交回的为准（它看的是整份原件、按「聊天里最后说的为准」挑的）"
     new, _ = wording_pass.pack_line(["珍珠棉+木箱，与前面订单一起送至新华强工厂。"], src, place="送三水")

@@ -30,7 +30,7 @@ _app = QApplication.instance() or QApplication([])
 
 SHIPPED_SLUG = "fmt-date-style"
 LEFT_QUOTE = "点隔开"
-RIGHT_QUOTE = "月和日不足两位的前面补 0"
+RIGHT_QUOTE = "绝不用今天顶替"           # 随包「日期写法」那一条 2026-12-08 删成一句之后还在的半句
 
 
 def _who(*granted, username="czzhy"):

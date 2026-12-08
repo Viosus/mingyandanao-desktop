@@ -287,6 +287,8 @@ def test_pdf_or_word_targets_do_not_take_this_route(tmp_path, fake_model, monkey
 
 @pytest.mark.skipif(not _SAMPLE_XLS.is_file(), reason="比对组样本不在仓库里")
 def test_the_real_sample_converts_and_only_the_raw_sheet_goes_to_the_model(fake_model) -> None:
+    """2026-12-08 起这份南玻生产加工单由程序照最终表的列名直接摆（规则 64 写死，`final_sheet.program_rows`）：
+    不交给模型；逐格与员工那张最终表一样（`test_rules_hardcode_1208` 逐格比）。写了临时信息的照旧交给模型。"""
     from openpyxl import load_workbook
 
     from bll.formats.final_sheet import export_detail_workbook
@@ -297,14 +299,20 @@ def test_the_real_sample_converts_and_only_the_raw_sheet_goes_to_the_model(fake_
     path, said = export_detail_workbook(str(_SAMPLE_XLS))
     assert path, said
     assert _sha(_SAMPLE_XLS) == before
-    prompt = fake_model["prompts"][0]
-    assert "MB260811162" in prompt and len(prompt) < 60000, "合并格里的重复清掉之后整张原始表放得下"
-    assert "层一R：2239；弓高：162.6、图号" not in prompt, "最终表里那一列「要求」的写法没交给模型"
+    assert fake_model["prompts"] == [], "认得出的生产加工单不交给模型"
     wb = load_workbook(path)
     assert wb.sheetnames == ["原始表", "最终表"]
     ws = wb["最终表"]
     assert [c.value for c in ws[1]][:3] == ["项目名称", "销售订单号", "产品名称"]
-    assert ws.cell(row=3, column=1).value is None and ws.cell(row=40, column=5).value is None
+    assert ws.cell(row=3, column=1).value is None, "项目名称只写在每张加工单的第一行"
+    assert ws.cell(row=2, column=13).value == "层一R：2239；弓高：162.6、图号：JG-W1-BL-C01"
+
+    # 写了临时信息：照旧交给模型（临时信息说的改动程序照不了）
+    path, said = export_detail_workbook(str(_SAMPLE_XLS), notes="第 3 箱不要了")
+    assert path, said
+    prompt = fake_model["prompts"][0]
+    assert "MB260811162" in prompt and len(prompt) < 60000, "合并格里的重复清掉之后整张原始表放得下"
+    assert "层一R：2239；弓高：162.6、图号" not in prompt, "最终表里那一列「要求」的写法没交给模型"
     assert wb["原始表"].max_row >= 200
 
 

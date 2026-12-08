@@ -8018,13 +8018,30 @@
   **编号本身带的斜杠不拆**（「GS-03/MQ4-04」）；老的「；」照认、拼回去一律「/」。整理填表、出玻璃尺寸表、核对认编号（`norm_glass_no`）、按编号对行
   （`row_guard.norm_no`、`twice._norm_no`）、副框米数、外协单、确认窗里「产品名称（编号）」那一句都走它——**新加一处认编号的地方调 `base_of` / `tidy`，
   别再按「；」或「/」自己切**。程序自己读的 Excel 料单从备注列认异形、几个孔、几个门夹、飞边接上（`sheet_facts._row_of`，否定词不算；那一处原先一个记号都不接，
-  就是用户说的「失守」），模型交回的行照原件表格同一行补（`_mark_rows_from_grids`，编号一样还要尺寸对得上）。锦绣前程公司库规则 26 的新正文在
-  `tools/rules_glass_no_marks_20261207.py`（缺省只读、`--apply` 前先给用户看；回放库 78 盘套上新正文放过一遍都站得住）。
+  就是用户说的「失守」），模型交回的行照原件表格同一行补（`_mark_rows_from_grids`，编号一样还要尺寸对得上）。锦绣前程公司库规则 26 的新正文
+  2026-12-08 并进了批六的 `tools/rules_hardcode_20261208.py`（写法整个交给程序，规则只留「哪几片有什么记号」，见下一条；12-07 那份脚本删了）。
   ② 「这一段是不是中空层」只此一份 `bll/quote_core/layers.is_spacer_segment`（标准库，`CORE_VERSION` 6，销售仓照 `tools/sync_quote_core.py` 同步）：
   数字 + A / Ar、或写着铝条 / 暖边 / 间隔条 / 氩气 / 空气 / 中空层的都算，带 PVB / SGP / 胶片的不算；整理的产品名称、加工要求的叫法、报价拆层、
   ERP 认气体层（`match.is_gas`）都调它——原先各写一份、只认「数字 + A」，「6+9mm铝条氩气+6」被当成三玻。
   ③ 眼睛小窗的文件框下限按眼前字号现量「四行文件」（`CheckDropBox.rows_room`，ui.yaml `eye.panel.min_box_rows` 缺省 4，夹 3～20），核对小窗同一个框。
   测试 `tests/test_glass_no_marks.py`、`tests/test_spacer_layers.py`、`tests/test_eye_dock_offscreen.py` 末三条；比对组标准组4 / 7 / 8 / 9 的编号照新写法改了（注明 12-07 拍板）。
+
+- **程序接管了的规则删掉或只留一句（2026-12-08 批六；用户 12-07：「做完这些以后总结一些ai规则里一些可以写死的规则，让这些规则做到100%遵守。」，
+  逐条问过之后「照着推荐做吧」）**。代码地图 `docs/claude/平台/25-规则中心.md` 四之二十二（哪一条留了什么）、`docs/claude/阶段/02-格式.md` 末节（程序写死的）。
+  锦绣前程公司库那一半 `tools/rules_hardcode_20261208.py`（缺省只读，`--apply` 之前先给用户看）：删 39（两列价）、64（生产加工单 → 订货明细），
+  26 / 33 / 34 / 36 / 38 / 73 / 74 / 75 / 76 / 77 换成只留模型才做得了的那几句（38 删成一句），40 不动，新加两条膜面程序规则；
+  取代没跑过的 `rules_glass_no_marks_20261207.py`（删了）。随包四条（日期写法、钱照抄、提货方式、聊天单价）各删成一句、slug 版式级别不动。
+  **别退回去的**：① 程序只在原件说了才动、带否定的不算：「回厂」= 代办运输、包装写「送至客户工厂」（`form_check.says_back_to_factory`），
+  和之前的订单一起送写「与前面订单一起送至〈地点〉」（`wording_pass._together_to`），膜玻客户提供、打客户自带标、中空补胶深 / U 槽 / 粘附框由客户提供、
+  拿掉丁基胶打胶要求与结构胶牌子（`ai_form._film_glass_line` / `_own_mark_line` / `_insulating_from_source` / `_clean_insulating`），
+  项目名称去掉「第N批」连同后面的部位（`form_check.trim_project_name`）；② 弯钢半径一律「R〈数〉」写在编号下一行（`glass_no_marks.radius_text`），
+  原件表格「半径」那一列写着的由程序接上；③ 一片里的字序 厚度mm + 颜色 + 镀膜 + 弯 + 钢化程度 + 均质（`sheet_facts.pane_order`）；
+  ④ 膜面的本厂缺省是**程序规则**（`when_missing` + `lowe_one` / `lowe_many`；1.29.0 及以前也认，只是补成单独一行），接在膜系那一行后面
+  （`program.face_line` / `merge_face`），镀膜的几种算出来的膜面不止一种不补（`ai_form._face_default_ok`）；
+  ⑤ 认得出的生产加工单（单据格式读得出、最终表每一列对得上）由程序直接摆成订货明细、不问模型（`final_sheet.program_rows`），写了临时信息照旧问模型；
+  ⑥ `fmt-delivery-mode` 那一句里的送货说法要和 `form_check` 的提货闸门同一份词。回放库 78 盘套上新规则放一遍 0 盘变；订货明细组1 1027 格与员工那张一样。
+  **公司库还没写**：12-08 只读试跑 26 / 34 / 74 底下各挂一份等审的改法（ver:177 / 179 / 176，「本次比对一单」、没写提议人），40 挂 ver:117，
+  脚本照规矩跳过这几条，等用户定。测试 `tests/test_rules_hardcode_1208.py`。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

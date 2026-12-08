@@ -53,9 +53,10 @@ class Expanded:
 
 
 def _num(text: str) -> str:
-    """「18.0」写成「18」，「2.28」照写。"""
-    value = float(text)
-    return str(int(value)) if value.is_integer() else f"{value:g}"
+    """「18.0」写成「18」，「2.28」照写（数的写法只此一份：`bll/numfmt.fmt_num`，标准库写的）。"""
+    from bll.numfmt import fmt_num
+
+    return fmt_num(float(text))
 
 
 def _split_top(text: str, seps: str) -> list[str] | None:

@@ -121,6 +121,19 @@ def _self_pickup_in(src: str) -> bool:
 
     return bool(_PICKUP_SELF_RE.search(str(src or ""))) or says_exworks(src)
 _SHIP_TO_RE = re.compile(r"送至([^，,。；;]+)")
+#: 原件说这一单和之前下的订单一起送（「与已下单 2 套玻璃一起送货某某工厂」「跟上次的订单一起发」），认的是去掉空白之后的原件
+_TOGETHER_RE = re.compile(r"(?:与|和|跟|同)[^，,。；;]{0,12}?(?:订单|下单|单子|玻璃)[^，,。；;]{0,6}?一起(?:送|发|运|配送)")
+
+
+def _together_to(src: str, spot: str) -> bool:
+    """原件说「和之前的订单一起送到〈spot〉」：「一起送」那半句（到下一个标点为止）里正好写着这个送货地点。
+    原件另一句写的交货地点不算（2026-10-19 比对组组6：「交货地点 送三水」「与已下单2套玻璃一起送货新华强工厂」，
+    送三水的那一份不是和前面的单一起送）。"""
+    for m in _TOGETHER_RE.finditer(str(src or "")):
+        clause = re.split(r"[，,。；;]", src[m.start():], maxsplit=1)[0]
+        if spot and spot in clause:
+            return True
+    return False
 #: 包装与提货那一行（2026-10-19 比对组组6：模型三遍写了三个样——「木箱，直发。」「珍珠棉+木箱，送货。」
 #: 「珍珠棉全密封箱，我司验货合格后装箱。」，规则 38 写得清清楚楚却守不住）：**由程序定型**——
 #: 包装只认原件里提到的那几样（规则 38：贴膜、珍珠棉、铁架、裸片、箱子，几样用「+」连，都没提写「裸片」），
@@ -289,7 +302,8 @@ def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str,
     「送货地点与补『送货』」）：勾的送货、原件说了送货 → 「送货」；勾的自提、原件说了自提 → 「自提」（只说了装柜写「工厂装柜」）。
     原件认法与落地前核对那道闸同一份（`form_check.ships_said` / `pickup_said`）；没勾、或原件没说那一边就不补。"""
     from bll.formats.ai_form import _wording_core
-    from bll.formats.form_check import _mode_side, own_address, pickup_said, same_place, ships_said
+    from bll.formats.form_check import (_mode_side, own_address, pickup_said, same_place, says_back_to_factory,
+                                        ships_said)
 
     given = [lines] if isinstance(lines, str) else [str(x) for x in lines if str(x).strip()]
     src = re.sub(r"\s+", "", str(source or ""))
@@ -308,12 +322,17 @@ def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str,
             break
     if not delivery and not spot:
         side = _mode_side(str(mode or ""))
-        if side == "ship" and ships_said(source):
+        if side != "pickup" and says_back_to_factory(source) and not pickup_said(source):
+            # 原件写「回厂」= 送回下单那一家的工厂（2026-12-08 写死，原是规则 38 / 77 那一句）
+            delivery = "送至客户工厂"
+        elif side == "ship" and ships_said(source):
             delivery = "送货"
         elif side == "pickup" and pickup_said(source):
             delivery = "工厂装柜" if "装柜" in src and not _self_pickup_in(src) else "自提"
     if spot:
-        if delivery.startswith("与前面订单一起送至"):
+        if delivery.startswith("与前面订单一起送至") or _together_to(src, spot):
+            # 原件说和之前下的订单一起送（「与已下单 2 套玻璃一起送货某某工厂」）：写「与前面订单一起送至〈地点〉」
+            # （2026-12-08 规则 38 删成一句时写死，原是那一条提货半句里的话；2026-10-19 比对组组6）
             delivery = f"与前面订单一起送至{spot}"
         elif not delivery or delivery.startswith("送"):
             delivery = f"送至{spot}"

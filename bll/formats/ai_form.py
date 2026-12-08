@@ -3243,7 +3243,16 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         out.flags.append("没从原文里读出逐片明细，这份单据的表体是空的"
                          "（可能它本来就不是一份带明细的单据）。")
 
-    mode = _delivery_mode(_s(obj.get("delivery_mode")))
+    raw_mode = _s(obj.get("delivery_mode"))
+    if not raw_mode and source_text:
+        from bll.formats import form_check
+
+        if form_check.says_back_to_factory(source_text) and not form_check.pickup_said(source_text):
+            # 原文写「回厂」：送回下单那一家的工厂，提货方式是代办运输（2026-12-08 照用户拍板写死，原是本厂规则
+            # 「送货地点与提货方式」里的一句——那一句交给模型、它常漏；写了自提的不动）
+            raw_mode = "代办运输"
+            out.flags.append("原文写的是「回厂」，提货方式填的是代办运输。")
+    mode = _delivery_mode(raw_mode)
     # 2026-11-21 用户「合同转出来如果没有客户和项目就空着就行了，不要自己脑补公司名字」：
     # 需方照模型抄回来的原样写，读到「…有限」就照「…有限」写，不补「公司」（原先 `complete_company_name` 会补）
     customer = _s(obj.get("customer"))
@@ -3320,6 +3329,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if _has_requirements_block(layout_key):
         # 中空那一行里的中空层宽度拿掉（「15Ar铝条」→「铝条」，2026-11-02），跑在程序规则之前：剩下的「铝条」由本厂写法补
         data["requirements"] = _strip_gap_widths(data["requirements"])
+        # 中空那一行里丁基胶、打胶要求不写，结构胶只写颜色（牌子、型号拿掉；没写颜色的留「结构胶」由本厂写法补）——2026-12-08 规则 76 写死
+        data["requirements"] = _clean_insulating(data["requirements"], source_text)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -3327,6 +3338,10 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         from bll.rules import program
 
         pre_asked = {str(getattr(a, "name", "") or "").strip() for a in extra_asks}
+        if not _face_default_ok(items):
+            # 几种镀膜玻璃按产品名称算出来的膜面不一样（一种第二面、一种第四面）：本厂缺省那一句（「在室外看第二面」）
+            # 对其中一种是错的，这一次不补（2026-12-08）
+            pre_asked.add("膜面")
         rules = [r for r in (program_rules or [])
                  if not (r[1] == "when_missing" and isinstance(r[2], dict)
                          and str(r[2].get("name") or "").strip() in pre_asked)]
@@ -3347,6 +3362,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if _struct_mark_items(items, data["requirements"]):
             # 配置名那道闸先前把模型写的「(结)」当原件没有的去掉了、在说明里记过一句，现在照中空那一行写回去了：那一句不再是真的
             out.flags = _unflag_struct(out.flags)
+        # 2026-12-08 照用户拍板写死的三样（原是本厂规则 74 / 75 / 76 交给模型的几句，模型常漏）：
+        # 原件写了的胶深、U 槽、粘附框由客户提供补进中空那一行；膜玻由客户出的写「膜玻客户提供」；客户自带标只写「打客户自带标」
+        data["requirements"] = _insulating_from_source(out, data["requirements"], items, source_text)
+        data["requirements"] = _film_glass_line(out, data["requirements"], source_text)
+        data["requirements"] = _own_mark_line(out, data["requirements"], source_text)
         # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）；
         # 有夹胶的照产品名称写（2026-11-14 用户拍板写死，`_laminate_line`）
         data["requirements"] = _drop_laminate_line(data["requirements"], items, source_text)
@@ -3530,14 +3550,18 @@ def _mark_rows_from_grids(obj, content) -> None:
             return True
         return any(abs(n - h) <= 1 for n in nums) and any(abs(n - w) <= 1 for n in nums)
 
-    def apply(cells: list[str], *, frame_ok: bool) -> None:
-        hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
-        if not hit:
+    def apply(cells: list[str], *, frame_ok: bool, radius_col: int | None = None) -> None:
+        keys = [re.sub(r"\s+", "", c).upper() for c in cells]
+        at = next((j for j, k in enumerate(keys) if k in by_no), None)
+        if at is None:
             return
+        hit = by_no[keys[at]]
         marks = gnm.marks_from_text(" ".join(cells))
         frame = "粘附框" in marks
         marks = [m for m in marks if m != "粘附框"]
         nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", " ".join(cells))]
+        # 这一行写着的弯钢半径（「半径」那一列、备注里的「R=3256」）：接在编号下一行写「R3256」（2026-12-08 规则 33 写死）
+        radius = _row_radius([c if j != at else "" for j, c in enumerate(cells)], radius_col)
         for it in hit:
             if not size_fits(it, nums):
                 continue
@@ -3547,17 +3571,60 @@ def _mark_rows_from_grids(obj, content) -> None:
             add = [m for m in marks if not gnm.has(no, m)]
             if gnm.has(no, "holes"):
                 add = [m for m in add if (gnm.kind_of(m) or ("", ""))[0] != "holes"]
+            if radius and not gnm.has(no, "radius") and not _RADIUS_LINE_RE.search(gnm.split(no)[2]):
+                add.append(gnm.radius_text(radius))
             if add:
                 it["glass_no"] = gnm.tidy(no, add=add)
 
     for grid in getattr(content, "grids", None) or []:
         rows = grid[1] if isinstance(grid, tuple) and len(grid) == 2 else grid
+        col = None
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, (list, tuple)):
-                apply([str(c or "") for c in row], frame_ok=True)
+                cells = [str(c or "") for c in row]
+                col = _radius_col(cells, col)
+                apply(cells, frame_ok=True, radius_col=col)
+    col = None
     for line in str(getattr(content, "text", "") or "").splitlines():
         if line.count("|") >= 2:
-            apply([c.strip() for c in line.split("|")], frame_ok=False)
+            cells = [c.strip() for c in line.split("|")]
+            col = _radius_col(cells, col)
+            apply(cells, frame_ok=False, radius_col=col)
+
+
+#: 表头上写半径的那一格（「半径」「弯弧半径」「半径(mm)」）
+_RADIUS_HEADS = ("半径", "弯弧半径", "弯钢半径", "弯曲半径", "钢化半径")
+#: 认表头那一行：写着这几样里的一样就是表头（换了一张表，上一张的半径列作废）
+_HEAD_WORDS = ("编号", "玻璃编号", "位置", "标识", "宽", "宽度", "高", "高度", "数量", "片数")
+#: 一格里写着的半径（「R=3256」「R3256」；三位数起）、半径那一列里的数（「1500」「R1500」）
+_RADIUS_IN_CELL_RE = re.compile(r"(?<![A-Za-z0-9])[Rr]\s*[=＝]\s*(\d{3,}(?:\.\d+)?)|(?<![A-Za-z0-9])R(\d{3,}(?:\.\d+)?)(?![\d.])")
+_RADIUS_COL_VALUE_RE = re.compile(r"[Rr]?\s*[=＝]?\s*(\d{3,}(?:\.\d+)?)\s*(?:mm|MM)?")
+#: 编号下一行已经写着半径
+_RADIUS_LINE_RE = re.compile(r"(?mi)^\s*R\s*[=＝]?\s*\d")
+
+
+def _radius_col(cells: list[str], col: int | None) -> int | None:
+    """这一行是不是表头：有一格写着半径的回那一格的位置；别的表头（编号、宽、高…）回 None（换了一张表）；不是表头回原来的。"""
+    names = [re.sub(r"[（(]?(?:mm|MM|毫米)[)）]?$", "", re.sub(r"\s+", "", str(c or ""))) for c in cells]
+    for j, name in enumerate(names):
+        if name in _RADIUS_HEADS:
+            return j
+    if any(name in _HEAD_WORDS for name in names):
+        return None
+    return col
+
+
+def _row_radius(cells: list[str], col: int | None) -> str:
+    """原件表格一行里写着的弯钢半径（只认一个数；几个不一样的不认）：半径那一列的数，或哪一格里写着「R=3256」「R3256」。"""
+    found: set[str] = set()
+    if col is not None and col < len(cells):
+        m = _RADIUS_COL_VALUE_RE.fullmatch(str(cells[col] or "").strip())
+        if m:
+            found.add(m.group(1))
+    for c in cells:
+        for m in _RADIUS_IN_CELL_RE.finditer(str(c or "")):
+            found.add(m.group(1) or m.group(2))
+    return found.pop() if len(found) == 1 else ""
 
 
 def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:
@@ -3650,11 +3717,13 @@ def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, sourc
 def _add_face_line(out: FormResult, text: str, face: int) -> str:
     """加工要求里补「膜面在室外看第〈几〉面」（`_lowe_face_line`）：有「膜系…」那一行就接在它后面（「膜系〈号〉，膜面在室外看第二面；」），
     没有就另起一行，排在「项目名称」之后、别的行之前。原有的行一个字不改。"""
+    from bll.rules.program import merge_face
+
     said = f"膜面在室外看第{_CN_FACE[face]}面"
     lines = text.split("\n") if text else []
     for k, line in enumerate(lines):
         if line.strip().startswith("膜系"):
-            lines[k] = line.rstrip().rstrip("；;。.，, ") + f"，{said}；"
+            lines[k] = merge_face(line, said)
             break
     else:
         head = 0
@@ -3886,6 +3955,205 @@ def _unflag_struct(flags: list[str]) -> list[str]:
 #: 原件里说了充氩气 / 充气的样子；中空那一行里「充氩气」「充气」那一项
 _ARGON_SAID_RE = re.compile(r"氩|充气|\d\s*(?:Ar|AR|ar)(?![A-Za-z])")
 _ARGON_ITEM_RE = re.compile(r"^(?:充氩气|充氩|充气|氩气)$")
+
+
+#: 中空那一行里不写的几样（规则 76：丁基胶、打胶要求不写）：丁基胶、打胶 / 注胶 / 涂胶要求、胶面胶线怎么样
+_INSULATING_NOISE_RE = re.compile(r"丁基|打胶|注胶|涂胶|胶面|胶线")
+#: 中空那一行里结构胶那一格（不是胶深）
+_GLUE_ITEM_RE = re.compile(r"结构胶|硅酮|密封胶")
+#: 结构胶的颜色（规则 76：结构胶写颜色）
+_GLUE_COLOR_RE = re.compile(r"(银灰|黑|灰|白)色?|透明")
+
+
+def _glue_color(text: str) -> str:
+    m = _GLUE_COLOR_RE.search(str(text or ""))
+    if not m:
+        return ""
+    return "透明" if m.group(0) == "透明" else f"{m.group(1)}色"
+
+
+def _clean_insulating(requirements: str, source_text: str = "") -> str:
+    """中空那一行里程序拿掉的（2026-12-08 规则 76 写死，原是「丁基胶、打胶要求、品牌不写」那半句）：丁基胶、打胶要求整格拿掉；
+    结构胶那一格只写颜色——「道康宁995黑色结构胶」写「黑色结构胶」；那一格没写颜色的照原件里写的颜色写，原件也没写的留一个
+    「结构胶」，交给本厂「原件没写结构胶」那条程序规则换成本厂写法（`program._bare_placeholder`）。跑在程序规则之前。
+    没有「中空：」那一行的一个字不动。"""
+    from bll.rules.program import _INSULATING_LINE, _SAID_HOW, _join_insulating, _split_insulating
+
+    lines = str(requirements or "").splitlines()
+    at = next((i for i, ln in enumerate(lines) if _INSULATING_LINE.match(ln)), -1)
+    if at < 0:
+        return str(requirements or "")
+    head, parts, rest = _split_insulating(lines[at])
+    said = _SAID_HOW["结构胶"].search(str(source_text or ""))
+    src_color = _glue_color(said.group(0)) if said else ""
+    out: list[str] = []
+    for part in parts:
+        if _INSULATING_NOISE_RE.search(part) and not _GLUE_ITEM_RE.search(part):
+            continue
+        if _GLUE_ITEM_RE.search(part) and "胶深" not in part:
+            part = f"{_glue_color(part) or src_color}结构胶"
+        if part not in out:
+            out.append(part)
+    if out == parts:
+        return str(requirements or "")
+    lines[at] = _join_insulating(head, out, rest)
+    return "\n".join(lines)
+
+
+def _said_plainly(rx: re.Pattern, text: str) -> bool:
+    """原文里 `rx` 有一处不带否定（匹配到的那一截与紧挨在它前面的两个字里没有「不 / 无 / 免 / 没 / 非」）。"""
+    t = str(text or "")
+    return any(not re.search(r"[不无免没非]", t[max(0, m.start() - 2):m.end()]) for m in rx.finditer(t))
+
+
+#: 原件写的胶深（「胶深18mm」「胶深：12」）
+_DEPTH_SAID_RE = re.compile(r"胶深\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|MM|毫米)?")
+#: 原件写了装 U 槽（「装U槽」「U型槽」）；带否定的不算（`_said_plainly`）
+_U_SLOT_SAID_RE = re.compile(r"(?:装|带|加|配)?\s*U\s*型?\s*槽")
+#: 原件说副框（附框）由客户出：「副框客户提供」「附框我司自带」（下单资料是客户出的，「我司」指客户）、「这副框到时候我给你快递过去」、
+#: 「客供副框」。「副框由贵司提供」不算，带否定的不算（`_said_plainly`）
+_FRAME_BY_CUSTOMER_RE = re.compile(
+    r"[副附]框[^，,。；;\n]{0,12}?(?:客户|甲方|我方|我司|我们|自己)[^，,。；;\n]{0,4}?(?:提供|自带|供|出)"
+    r"|[副附]框[^，,。；;\n]{0,12}?(?:客供|甲供|自带|快递|寄过|寄来|发过来|给你)"
+    r"|(?:客供|甲供|客户提供|客户自带|我司提供|我方提供)[^，,。；;\n]{0,6}?[副附]框")
+
+
+def _insulating_from_source(out: FormResult, requirements: str, items: list[dict], source_text: str) -> str:
+    """原件写了的三样由程序补进中空那一行（2026-12-08 规则 76 写死）：胶深（原件只写了一个数时「胶深18mm」，那一格写的
+    「胶深18mm（不包含铝隔条）」也收成「胶深18mm」）、装 U 槽（「装U槽见图纸」）、粘附框由客户提供。先后照规则那一行排
+    （`program._join_insulating`）。不是中空玻璃、原件没写的不补；没有「中空：」那一行而这一单是中空玻璃的另起一行。"""
+    from bll.rules.program import _INSULATING_LINE, _join_insulating, _split_insulating, insert_line
+
+    src = str(source_text or "")
+    if not src.strip():
+        return str(requirements or "")
+    depths = {_fmt(float(m.group(1))) for m in _DEPTH_SAID_RE.finditer(src)}
+    depth = f"胶深{depths.pop()}mm" if len(depths) == 1 else ""
+    u_slot = _said_plainly(_U_SLOT_SAID_RE, src)
+    frame = _said_plainly(_FRAME_BY_CUSTOMER_RE, re.sub(r"\s+", "", src))
+    if not (depth or u_slot or frame):
+        return str(requirements or "")
+    lines = str(requirements or "").splitlines()
+    at = next((i for i, ln in enumerate(lines) if _INSULATING_LINE.match(ln)), -1)
+    if at < 0:
+        if not _is_insulated(items):
+            return str(requirements or "")
+        lines = insert_line("\n".join(lines), "中空", "").splitlines()
+        at = next(i for i, ln in enumerate(lines) if _INSULATING_LINE.match(ln))
+    head, parts, rest = _split_insulating(lines[at])
+    parts = [x for x in parts if x]
+    added: list[str] = []
+    if depth:
+        have = [x for x in parts if "胶深" in x]
+        if not have:
+            parts.append(depth)
+            added.append(depth)
+        elif len(have) == 1 and have[0] != depth and _DEPTH_SAID_RE.search(have[0]) \
+                and _fmt(float(_DEPTH_SAID_RE.search(have[0]).group(1))) == depth[2:-2]:
+            parts[parts.index(have[0])] = depth           # 同一个数，后面挂着的说明拿掉
+    if u_slot and not any(re.search(r"U\s*型?\s*槽", x) for x in parts):
+        parts.append("装U槽见图纸")
+        added.append("装U槽见图纸")
+    if frame and not any(re.search(r"[副附]框", x) for x in parts):
+        parts.append("粘附框由客户提供")
+        added.append("粘附框由客户提供")
+    new = _join_insulating(head, parts, rest)
+    if new == lines[at]:
+        return str(requirements or "")
+    lines[at] = new
+    if added:
+        out.flags.append("中空那一行照原件补了：" + "、".join(added) + "。")
+    return "\n".join(lines)
+
+
+#: 原件说膜玻（镀膜片）由客户自己出：「膜玻我司提供」（下单资料是客户出的，「我司」指客户，2026-10-13 ALA 一单）、「膜玻客供」、
+#: 「客户自带膜玻」。「膜玻我司不提供」「膜玻由贵司提供」不算
+_FILM_GLASS_BY_CUSTOMER_RE = re.compile(
+    r"(?:膜玻|镀膜(?:玻璃|片|原片))[^，,。；;\n]{0,8}?(?:由)?(?:我司|我方|我们|客户|甲方)(?:自己)?(?:提供|自带|供应|出)"
+    r"|(?:膜玻|镀膜(?:玻璃|片|原片))[^，,。；;\n]{0,8}?(?:客供|甲供|自带)"
+    r"|(?:我司|我方|客户|甲方)(?:提供|自带)[^，,。；;\n]{0,6}?(?:膜玻|镀膜(?:玻璃|片))")
+_FILM_GLASS_WRITTEN_RE = re.compile(r"膜玻[^；;，,。\n]{0,6}?提供")
+
+
+def _film_glass_line(out: FormResult, requirements: str, source_text: str) -> str:
+    """原件说膜玻由客户自己出的，加工要求写「膜玻客户提供」（2026-12-08 规则 74 写死）：模型照抄成「膜玻我司提供」的换掉，
+    漏写的接在「膜系…」那一行后面（「膜系QDE11-58(T)，膜面在室外看第四面；膜玻客户提供；」），没有膜系那一行另起一行排在开头。
+    原件没这么说的一个字不动（原件没提谁提供而模型写了的，写法整理那一步拿掉）。"""
+    text = str(requirements or "")
+    if not _said_plainly(_FILM_GLASS_BY_CUSTOMER_RE, re.sub(r"\s+", "", str(source_text or ""))):
+        return text
+    said = "膜玻客户提供"
+    if said in text:
+        return text
+    lines = text.split("\n") if text else []
+    for k, line in enumerate(lines):
+        m = _FILM_GLASS_WRITTEN_RE.search(line)
+        if m:
+            lines[k] = line[:m.start()] + said + line[m.end():]
+            out.flags.append(f"「{m.group(0)}」写成「{said}」：原件是客户出的单子，「我司」指客户。")
+            return "\n".join(lines)
+    for k, line in enumerate(lines):
+        if line.strip().startswith("膜系"):
+            lines[k] = line.rstrip().rstrip("；;。.，, ") + f"；{said}；"
+            break
+    else:
+        head = 0
+        while head < len(lines) and lines[head].strip().startswith(("项目名称", "膜面")):
+            head += 1
+        lines.insert(head, f"{said}；")
+    out.flags.append(f"加工要求写了「{said}」：原件说膜玻由客户自己出。")
+    return "\n".join(lines)
+
+
+#: 原件说的是客户自己的标（「打客户自带标」「印客户商标」「正标反标」「LOGO」）；「客户标签」「标识」不是
+_OWN_MARK_SAID_RE = re.compile(
+    r"(?:客户[^，,。；;\n]{0,4}|自带|商|正|反)标(?!签|识|记|准|注)|(?:蒙砂)?(?:油)?印[^，,。；;\n]{0,4}标(?!签|识|记|准|注)"
+    r"|LOGO|[Ll]ogo")
+_TEMPER_HEAD_RE = re.compile(r"^(\s*(?:\d+\s*[、.．]\s*)?钢化\s*[：:])(.*)$")
+
+
+def _own_mark_line(out: FormResult, requirements: str, source_text: str) -> str:
+    """原件说的是客户自己的标时，钢化那一行的标只写「打客户自带标」（2026-12-08 规则 75 写死）：那个标在第几面、位置、尺寸、颜色、
+    网号都不写，弯的方向（正弯 / 反弯）照留。原件同时说了 CCC 标、只说了「正常打标」（本厂的 CCC 标）、或说了不打标的不动。
+    没有钢化那一行的补一行「钢化：打客户自带标；」。"""
+    from bll.formats.wording_pass import _BEND_WORDS, _CCC_RE, _NEG_MARK_RE, plain_mark_said
+
+    src = str(source_text or "")
+    if not src.strip() or _CCC_RE.search(src) or plain_mark_said(src):
+        return str(requirements or "")
+    if not _OWN_MARK_SAID_RE.search(_NEG_MARK_RE.sub("", src)):
+        return str(requirements or "")
+    mark = "打客户自带标"
+    lines = str(requirements or "").splitlines()
+    for k, line in enumerate(lines):
+        m = _TEMPER_HEAD_RE.match(line)
+        if not m:
+            continue
+        body = m.group(2).strip().rstrip("；;。. ")
+        if _NEG_MARK_RE.search(body):
+            return str(requirements or "")
+        bends = [w for w in _BEND_WORDS if w in body]
+        new = f"{m.group(1)}{'，'.join([*bends, mark])}；"
+        if new == line.rstrip():
+            return str(requirements or "")
+        lines[k] = new
+        out.flags.append(f"钢化那一行的标只写「{mark}」：原件说的是客户自己的标。")
+        return "\n".join(lines)
+    from bll.rules.program import insert_line
+
+    out.flags.append(f"补了一行「钢化：{mark}；」：原件说的是客户自己的标。")
+    return insert_line("\n".join(lines), "钢化", mark)
+
+
+def _face_default_ok(items: list[dict]) -> bool:
+    """膜面的本厂缺省能不能补：镀了膜的几种产品按产品名称算出来的膜面（`sheet_facts.lowe_face`）不止一种时不补——缺省那一句
+    对其中一种是错的。算不出来的不算（照本厂缺省补）。"""
+    from bll.formats.sheet_facts import _COATING_TOKEN_RE, lowe_face  # noqa: PLC2701 - 同仓，判据只此一份
+
+    faces = {lowe_face(c) for c in (str(it.get("product_config") or "") for it in items)
+             if _COATING_TOKEN_RE.search(c)}
+    faces.discard(None)
+    return len(faces) <= 1
 
 
 def _tidy_insulating(requirements: str, items: list[dict], source_text: str = "") -> str:

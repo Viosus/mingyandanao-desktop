@@ -292,7 +292,7 @@ def test_an_edge_radius_under_the_number_of_a_flat_pane_is_not_a_bend_radius():
     dropped = _drop_edge_radius(obj, content)
     assert [it["glass_no"] for it in obj["items"]] == [
         "YX-04/异形", "YX-01", "B-1\n见图三", "W-1\nR1000", "P-1\nR3340", "YX-04\nR1500", "D-1\nR2000", "没在图上\nR3340"]
-    assert dropped == ["YX-04 R3340", "YX-01 R=600", "B-1 R3670mm"]
+    assert dropped == ["YX-04 R3340", "YX-01 R600", "B-1 R3670"]      # 半径一律写成「R〈数〉」（2026-12-08 规则 33）
     assert _drop_edge_radius({"items": [{"glass_no": "YX-04\nR3340"}]}, _content([])) == []      # 没有图纸
 
 

@@ -1116,6 +1116,15 @@ def to_table(content: Content, *, cfg: dict | None = None,
         from bll.formats import price_fill
 
         out.flags.extend(price_fill.fill_table(out.rows, list(layout.roles)).said())
+        # 编号那一列后面的记号照「形状、孔夹、图号、飞边、粘附框」排、用「/」，弯钢半径写在下一行（2026-12-08 规则 26 / 33 写死；
+        # 合同、订单那条路在 `ai_form._build` 里同一份 `glass_no_marks.tidy`）。没带记号的一个字不动
+        if "glass_no" in layout.roles:
+            from bll.formats import glass_no_marks
+
+            at = list(layout.roles).index("glass_no")
+            for row in out.rows:
+                if at < len(row) and row[at]:
+                    row[at] = glass_no_marks.tidy(row[at])
     out.note = "。".join(b for b in bits if b)
     return out
 

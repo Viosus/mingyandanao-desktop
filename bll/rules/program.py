@@ -409,6 +409,35 @@ def _negated(name: str, *texts) -> bool:
 HEAD_NAMES = ("项目名称", "膜系", "膜面")
 
 
+def merge_face(line: str, said: str) -> str:
+    """「膜系…」那一行接上膜面那半句（`said` = 「膜面在室外看第二面」）：员工写「膜系安彩单银80，膜面在室外看第二面；」，
+    这一行后面已经接着「；膜玻客户提供；」的，膜面插在膜系那半句后面（2026-10-13 ALA 员工合同
+    「膜系QDE11-58(T)，膜面在室外看第四面；膜玻客户提供；」）。"""
+    body = str(line or "").rstrip()
+    cut = re.search(r"[；;]", body)
+    if cut and body[cut.end():].strip():
+        return body[:cut.start()].rstrip("，, ") + f"，{said}" + body[cut.start():]
+    return body.rstrip(_ENDS) + f"，{said}；"
+
+
+def face_line(requirements: str, value: str) -> str:
+    """膜面的本厂缺省照员工的写法补（2026-12-08 规则 74 写死：程序规则「原件没写膜面」，值如「在室外看第二面」）：
+    有「膜系…」那一行就接在它后面（`merge_face`），没有就另起一行「膜面在室外看第二面；」排在开头（项目名称后面）、不编号。
+    原有的行一个字不动。"""
+    said = str(value or "").strip().rstrip(_ENDS)
+    said = said if said.startswith("膜面") else f"膜面{said}"
+    lines = str(requirements or "").splitlines()
+    for k, line in enumerate(lines):
+        if _NUMBERED.sub("", line).strip().startswith("膜系"):
+            lines[k] = merge_face(line, said)
+            return "\n".join(lines)
+    head = 0
+    while head < len(lines) and lines[head].strip().startswith("项目名称"):
+        head += 1
+    lines.insert(head, f"{said}；")
+    return "\n".join(lines)
+
+
 _ENDS = "。；;.，, "
 
 
@@ -626,6 +655,8 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
             if merged is None and insulating:
                 # 还没有「中空：」那一行：起一行「中空：折弯铝条；」，下一条（结构胶）接着补进这一行
                 merged = insert_line(out.requirements, "中空", value)
+            if merged is None and name == "膜面":
+                merged = face_line(out.requirements, value)
             out.requirements = merged if merged is not None else insert_line(out.requirements, name, value, bare=bare)
             out.added.append(f"{name}（{value}）")
         else:

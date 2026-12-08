@@ -472,8 +472,9 @@ def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch, jx_co
     # 原件上真写着「此单价含自爆」（2026-10-16 起原文里没写过的「含…」不并，见 `ai_form._said_in`）
     form = fill_doc_form(_content(_SOURCE + "\n此单价含自爆。\n"), "contract")
     lines = form.values["requirements"].splitlines()
-    # 价格那一句模型写在哪儿就贴在哪儿（2026-10-16）：这里模型写在最后，照旧
-    assert lines == ["1、磨边：精磨四边；", "裸片，自提", "此单价含税含自爆。",
+    # 价格那一句模型写在哪儿就贴在哪儿（2026-10-16）：这里模型写在最后，照旧。
+    # 原件写着「钢化：打客户自带标」、模型那一份漏了：程序照原件补上（2026-12-08 规则 75 写死，`ai_form._own_mark_line`）
+    assert lines == ["1、磨边：精磨四边；", "2、钢化：打客户自带标；", "裸片，自提", "此单价含税含自爆。",
                      "发货前付清余款", "如需代办运输运费另计。"]
 
 
@@ -547,7 +548,8 @@ def test_a_factory_without_its_own_wording_gets_no_tail_and_no_lead_time(monkeyp
     _stub(monkeypatch, _payload(order_date="2026.09.18", delivery_date=None, items=items,
                                 requirements="1、磨边：精磨四边；"))
     form = fill_doc_form(_content(), "contract")
-    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；"]
+    # 钢化那一行是原件写着的「打客户自带标」由程序补的（2026-12-08 规则 75），不是哪家厂的话术
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；", "2、钢化：打客户自带标；"]
     assert form.values["delivery_date"] == ""
 
 
@@ -564,13 +566,14 @@ def test_an_installed_machines_old_formats_wording_still_counts(monkeypatch) -> 
         **real(), "contract_wording": {"price_note": "此单价含税", "tail": ["款到发货"]}})
     _stub(monkeypatch, _payload(requirements="1、磨边：精磨四边；"))
     form = ai_form.fill_doc_form(_content(), "contract")
-    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；", "此单价含税。", "款到发货"]
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；", "2、钢化：打客户自带标；",
+                                                        "此单价含税。", "款到发货"]
 
     # 真填过的本厂资料说了「不要」（tail: []）就照办，不再去翻老位置
     mine = {"name": "某某玻璃科技有限公司", "contract_wording": {"price_note": "", "tail": []}}
     monkeypatch.setattr(company, "load_company_config", lambda: dict(mine))
     form = ai_form.fill_doc_form(_content(), "contract")
-    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；"]
+    assert form.values["requirements"].splitlines() == ["1、磨边：精磨四边；", "2、钢化：打客户自带标；"]
 
 
 def test_the_shipped_rules_cover_every_document_layout() -> None:

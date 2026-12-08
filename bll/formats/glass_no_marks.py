@@ -34,10 +34,17 @@ _HOLES_RE = re.compile(r"^\d+\s*孔(?:\s*\d+\s*夹)?$|^\d+\s*夹$")
 _HOLE_WORDS = {"打孔": "打孔", "钻孔": "打孔", "开孔": "打孔", "门夹": "门夹", "开夹": "门夹"}
 _DRAWING_RE = re.compile(r"^图\s*[0-9A-Za-z][0-9A-Za-z\-_.]*$")
 _FRAMES = {"粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框"}
-_RADIUS_RE = re.compile(r"^R\s*[=＝]?\s*\d+(?:\.\d+)?(?:mm)?$", re.IGNORECASE)
+_RADIUS_RE = re.compile(r"^R\s*[=＝]?\s*(\d+(?:\.\d+)?)\s*(?:mm)?$", re.IGNORECASE)
+#: 第一行末尾用空格或括号接着的半径（「Z2-FF-OC-GL01-040 R3256」「GS-05（R=1500）」）：三位数起（「R1」「R2」多半是版次）
+_TRAILING_RADIUS_RE = re.compile(r"(?:\s+|\s*[(（]\s*)R\s*[=＝]?\s*(\d{3,}(?:\.\d+)?)\s*(?:mm)?\s*[)）]?\s*$", re.IGNORECASE)
 
 #: 记号的种类与先后
 ORDER = ("shape", "holes", "drawing", "fly", "frame")
+
+
+def radius_text(number: str) -> str:
+    """半径的写法：「R」接原件的数（「R=3256」「r 3256mm」都写「R3256」；「R1578.0」照原样，规则「照原件的数」）。"""
+    return f"R{str(number).strip()}"
 
 
 def kind_of(token: str) -> tuple[str, str] | None:
@@ -59,8 +66,9 @@ def kind_of(token: str) -> tuple[str, str] | None:
         return "fly", "飞边"
     if t in _FRAMES:
         return "frame", _FRAMES[t]
-    if _RADIUS_RE.match(t):
-        return "radius", re.sub(r"\s+", "", t)
+    m = _RADIUS_RE.match(t)
+    if m:
+        return "radius", radius_text(m.group(1))
     return None
 
 
@@ -72,13 +80,18 @@ def split(no) -> tuple[str, list[tuple[str, str]], str]:
     """(编号本身, 记号 [(种类, 写法)…], 第一行之后的那几行（带开头的换行）)。
 
     从第一行末尾往前拆名单上的记号，碰到第一截不是记号的就停；再从开头往后拆写在前面的几种（`_FRONT_KINDS`），
-    后面得还剩一截才拆。中间那一段原样当编号（编号里的斜杠照留）。"""
+    后面得还剩一截才拆。中间那一段原样当编号（编号里的斜杠照留）。第一行末尾用空格、括号接着的半径（「GS-05 R1500」
+    「GS-05（R=1500）」）也拆下来（2026-12-08 规则 33 写死：半径写在编号下一行）。"""
     text = str(no or "")
     first, nl, rest = text.partition("\n")
     tail = nl + rest
+    marks: list[tuple[str, str]] = []
+    trailing = _TRAILING_RADIUS_RE.search(first)
+    if trailing and first[:trailing.start()].strip():
+        marks.append(("radius", radius_text(trailing.group(1))))
+        first = first[:trailing.start()]
     seps = list(_SEP_RE.finditer(first))
     end = len(first)
-    marks: list[tuple[str, str]] = []
     for m in reversed(seps):
         token = first[m.end():end]
         if not token.strip():
@@ -87,7 +100,7 @@ def split(no) -> tuple[str, list[tuple[str, str]], str]:
         k = kind_of(token)
         if k is None:
             break
-        marks.insert(0, k)
+        marks.insert(0, k)                   # 排在拆下来的半径前面
         end = m.start()
     start = 0
     front: list[tuple[str, str]] = []
@@ -193,8 +206,12 @@ def tidy(no, *, add=(), drop=(), frame: bool = False) -> str:
         want.append(("frame", "粘附框"))
     drops = set(drop or ())
     want = [k for k in want if k[0] not in drops and k[1] not in drops]
-    if not base or (not want and not marks):
+    lines = [ln for ln in tail.split("\n") if ln.strip()] if tail else []
+    # 下一行的半径写成「R3256」（「R=3256」「r 3256mm」照规则写，2026-12-08）
+    fixed = [radius_text(m.group(1)) if (m := _RADIUS_RE.match(ln.strip())) else ln for ln in lines]
+    if not base or (not want and not marks and fixed == lines):
         return text
+    lines = fixed
     radius = [v for c, v in want if c == "radius"]
     seen: list[tuple[str, str]] = []
     for k in want:
@@ -202,7 +219,6 @@ def tidy(no, *, add=(), drop=(), frame: bool = False) -> str:
             seen.append(k)
     seen.sort(key=lambda k: ORDER.index(k[0]))
     head = SEP.join([base] + [v for _c, v in seen])
-    lines = [ln for ln in tail.split("\n") if ln.strip()] if tail else []
     have = {re.sub(r"\s+", "", ln).upper() for ln in lines}
     for r in radius:
         if r.upper() not in have:

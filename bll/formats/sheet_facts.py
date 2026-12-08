@@ -1152,6 +1152,53 @@ _TEMPER_TOKEN_RE = _re.compile(r"(?:半弯|弯半|弯|半)?钢化|弯钢|半钢"
 _COATING_TOKEN_RE = _re.compile(r"(?:双银|单银|三银|无银)?\s*[Ll][Oo0][Ww]\s*-?\s*[Ee]|双银|单银|三银|无银|镀膜")
 
 
+#: 一片玻璃里写在厚度后面的几样（2026-12-08 规则 73 写死，锦绣前程「玻璃配置（产品名称）的本厂写法」：「厚度mm + 颜色 + 镀膜 +
+#: 弯 + 钢化程度 + 均质」连着写）。颜色只认已经写成中文的（「6C」这类记法由「产品名称的本厂写法」那条规则先换成「6超白」）
+_PANE_COLOR_RE = _re.compile(r"超白|白玻|普白|浮法白|[茶灰蓝绿欧金黑]{1,2}色?")
+_PANE_PARTS = (
+    ("color", _PANE_COLOR_RE),
+    ("coat", _COATING_TOKEN_RE),
+    ("temper", _TEMPER_TOKEN_RE),            # 「弯钢化」「弯半钢化」「半弯钢化」连着写的弯算在钢化程度里
+    ("bend", _re.compile(r"弯")),
+    ("soak", _re.compile(r"均质")),
+)
+
+
+def pane_order(layer: str) -> str:
+    """一片玻璃照「厚度mm + 颜色 + 镀膜 + 弯 + 钢化程度 + 均质」排（2026-12-08，规则 73 写死）：「8mm超白弯半钢化双银Low-E」→
+    「8mm超白双银Low-E弯半钢化」、「10mm超白均质钢化」→「10mm超白钢化均质」、「6mm双银Low-E超白钢化」→「6mm超白双银Low-E钢化」、
+    隔开写的「弯…钢化」并成「弯钢化」。**厚度后面只有这几样、每样至多一次时才排**；有一个字认不出（防火、热弯、括号、各家代号）
+    或哪样写了两次，只做原先那一种挪法（膜系紧跟在钢化程度后面的挪到前面，`_coating_before_temper`）。字一个不改，只换先后。"""
+    g = _GLASS_HEAD_RE.match(layer)
+    if not g:
+        return _coating_before_temper(layer)
+    head, rest = layer[:g.end()], layer[g.end():]
+    toks: list[tuple[str, str]] = []
+    i = 0
+    while i < len(rest):
+        if rest[i].isspace():
+            i += 1
+            continue
+        for kind, rx in _PANE_PARTS:
+            m = rx.match(rest, i)
+            if m and m.end() > i:
+                toks.append((kind, m.group(0)))
+                i = m.end()
+                break
+        else:
+            return _coating_before_temper(layer)
+    kinds = [k for k, _t in toks]
+    if not toks or any(kinds.count(k) > 1 for k in set(kinds)):
+        return _coating_before_temper(layer)
+    got = dict(toks)
+    temper = got.get("temper", "")
+    if got.get("bend"):
+        if "弯" in temper:
+            return _coating_before_temper(layer)
+        temper = f"弯{temper}" if temper else "弯"
+    return head + got.get("color", "") + got.get("coat", "") + temper + got.get("soak", "")
+
+
 def _coating_before_temper(layer: str) -> str:
     """一片玻璃里紧跟在钢化程度后面的膜系挪到它前面；没有这种情形原样回。"""
     t = _TEMPER_TOKEN_RE.search(layer)
@@ -1478,7 +1525,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         if pane_temper and "钢" not in layer:
             at = layer.find("均质")
             layer = layer[:at] + pane_temper + layer[at:] if at >= 0 else layer + pane_temper
-        out[i] = _coating_before_temper(layer)
+        out[i] = pane_order(layer)
     glass_i = [i for i, k in enumerate(kinds) if k == "glass"]
     # 认不出的那一层夹在两片玻璃中间（`between`）：它不是一片玻璃，但这块玻璃照样是夹胶 / 中空
     panes = [i for i, k in enumerate(kinds) if k == "glass" or (k == "other" and not between)]

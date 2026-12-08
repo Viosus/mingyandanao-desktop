@@ -205,6 +205,111 @@ def guess_roles(headers: list[str]) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------- 程序直接摆（2026-12-08 规则 64 写死）
+
+#: 「要求」那一列由程序拼的样子：「〈分组那一格的原文〉、图号：〈图号〉」
+_REQUIRE_HEAD = "要求"
+_GROUP_HEAD = "分组"
+_PROJECT_HEAD = "项目名称"
+_BOX_HEAD = "箱号"
+
+
+def _labels_above(sheet, start: int, stop: int, wanted: set[str]) -> dict[str, str]:
+    """表头上面那一段（第 start 行到第 stop - 1 行）里「标签在左、值在右」的那几格：标签（`label_key` 过）在 `wanted` 里的，
+    右边第一格有字、又和标签不一样的就是它的值（合并格里重复写的标签跳过）。同一个标签写了几次的取第一次。"""
+    from bll.knowledge.doc_formats import label_key
+    from bll.parsers.format_sheet import _text
+
+    out: dict[str, str] = {}
+    for r in range(max(0, start), max(0, stop)):
+        for c in range(sheet.ncols):
+            key = label_key(_text(sheet, r, c))
+            if not key or key not in wanted or key in out:
+                continue
+            for c2 in range(c + 1, sheet.ncols):
+                value = _text(sheet, r, c2).strip()
+                if value and label_key(value) != key:
+                    out[key] = value
+                    break
+    return out
+
+
+def program_rows(path, readable: list[str], headers: list[str]) -> tuple[list[list[str]], list[str]] | None:
+    """原始表认得出是哪家的生产加工单（知识库「单据格式」读得出逐片，`parsers/format_sheet`）时，**程序照最终表的列名直接摆**，
+    不交给模型（2026-12-08 规则 64 写死；原是锦绣前程规则「生产加工单整理成订货明细：要求、项目名称、箱号（本厂）」，
+    2026-10-21 比对组订货明细组1）。最终表的每一列照名字找，先后：
+    - 原始表表头那一行里同名的那一列（箱号、序号、标签、图号、片数、分组…），照原文抄（产品名称、单号、标签、图号不改写）；
+      箱号那一格空着的一行和上一行是同一箱，照写上一行的箱号（`format_sheet.box_of`）；
+    - 宽度 / 高度：程序从「产品规格」那一格拆出的两个数（`guess_roles` 认的 width / height）；
+    - 「要求」：「〈分组〉、图号：〈图号〉」；
+    - 这张加工单表头上面那一段里同名的标签（订单编号、项目名称、销售订单号、产品名称）——项目名称只写在每一张加工单的第一行。
+    有一列照名字哪儿都找不到，整份交回给模型（回 None）；读不出逐片、认不出是哪家的单据也回 None。
+    回 (行, 说给人听的几句)。"""
+    from bll.formats import sheet_pick
+    from bll.check.table_read import _xls_open
+    from bll.knowledge.doc_formats import label_key
+    from bll.numfmt import fmt_num
+    from bll.parsers import format_sheet
+
+    p = Path(path)
+    try:
+        book = _xls_open(p)
+    except Exception:  # noqa: BLE001 - 打不开就照旧交给模型
+        return None
+    try:
+        with sheet_pick.only({str(p): list(readable)}):
+            read = format_sheet.read_book(book, p)
+    except Exception as exc:  # noqa: BLE001 - 读法出任何岔子都照旧交给模型
+        print(f"[final_sheet] 照单据格式读原始表没成: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    if not read.blocks:
+        return None
+    keys = [label_key(h) for h in headers]
+    roles = guess_roles(headers)
+    sheets = {s.name: s for s in book.sheets()}
+    rows: list[list[str]] = []
+    names: dict[str, int] = {}
+    above: dict[str, str] = {}
+    last_end: dict[str, int] = {}
+    for block in read.blocks:
+        sheet = sheets.get(block.sheet)
+        if sheet is None:
+            return None
+        if block.header_row >= 0:
+            names = format_sheet._names_in_row(sheet, block.header_row)
+            above = _labels_above(sheet, last_end.get(block.sheet, 0), block.header_row, set(keys))
+        elif not names:
+            return None
+        # 接着上一张工作表的表头读的（`header_row` 是 -1）：表头那一行的列与上面那一段的值照它接着的那一张
+        if block.rows:
+            last_end[block.sheet] = block.rows[-1] + 1
+        for n, (line, r) in enumerate(zip(block.lines, block.rows)):
+            row: list[str] = []
+            for key, role in zip(keys, roles):
+                col = names.get(key)
+                value = format_sheet._text(sheet, r, col).strip() if col is not None else ""
+                if key == label_key(_BOX_HEAD):
+                    value = value or format_sheet.box_of(line.remark)
+                elif col is not None:
+                    pass
+                elif key == label_key(_REQUIRE_HEAD):
+                    group_col = names.get(label_key(_GROUP_HEAD))
+                    group = format_sheet._text(sheet, r, group_col).strip() if group_col is not None else ""
+                    drawing = str(line.drawing_no or "").strip()
+                    value = "、".join(x for x in (group, f"图号：{drawing}" if drawing else "") if x)
+                elif role == "width":
+                    value = fmt_num(line.width_mm) if line.width_mm is not None else ""
+                elif role == "height":
+                    value = fmt_num(line.height_mm) if line.height_mm is not None else ""
+                elif key in above:
+                    value = above[key] if (key != label_key(_PROJECT_HEAD) or n == 0) else ""
+                else:
+                    return None              # 这一列照名字哪儿都找不到：照旧交给模型
+                row.append(value)
+            rows.append(row)
+    return rows, list(read.notes)
+
+
 # ---------------------------------------------------------------- 出文件
 
 def _as_xlsx(plan: Plan, work: Path) -> tuple[Path | None, str]:
@@ -555,18 +660,27 @@ def export_detail_workbook(src, *, conn: sqlite3.Connection | None = None, cfg: 
             title = base.title or "订货明细"
         layout = ExcelLayout(key="detail", title=title, columns=headers, roles=guess_roles(headers),
                              block=False, ok=True)
-        with sheet_pick.only({str(path): readable}):
-            content = read_contents([path], notes=notes)
-        if progress is not None:
-            progress(f"已读出「{'、'.join(readable)}」：{content.note or ''}")
-        if should_stop is not None and should_stop():
-            return "", "已停下来了，这一次没有出文件。"
-        # 进度不交给 to_table：那一头流式交回来的是整数（字数），页面那条进度只收一句话（复核 2026-10-21）
-        table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop)
-        if should_stop is not None and should_stop():
-            return "", "已停下来了，这一次没有出文件。"
-        if not table.ok or not table.rows:
-            return "", table.note or "没整理出明细。"
+        # 认得出是哪家的生产加工单：程序照最终表的列名直接摆，不交给模型（2026-12-08 规则 64 写死，`program_rows`）。
+        # 写了临时信息的照旧交给模型——临时信息说的改动程序照不了
+        direct = None if str(notes or "").strip() else program_rows(path, readable, headers)
+        if direct is not None and direct[0]:
+            table_rows, table_flags = direct
+            if progress is not None:
+                progress(f"已读出「{'、'.join(readable)}」：{len(table_rows)} 行")
+        else:
+            with sheet_pick.only({str(path): readable}):
+                content = read_contents([path], notes=notes)
+            if progress is not None:
+                progress(f"已读出「{'、'.join(readable)}」：{content.note or ''}")
+            if should_stop is not None and should_stop():
+                return "", "已停下来了，这一次没有出文件。"
+            # 进度不交给 to_table：那一头流式交回来的是整数（字数），页面那条进度只收一句话（复核 2026-10-21）
+            table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop)
+            if should_stop is not None and should_stop():
+                return "", "已停下来了，这一次没有出文件。"
+            if not table.ok or not table.rows:
+                return "", table.note or "没整理出明细。"
+            table_rows, table_flags = [list(r) for r in table.rows], list(table.flags)
         if out_path:
             out = Path(out_path)
         else:
@@ -574,7 +688,7 @@ def export_detail_workbook(src, *, conn: sqlite3.Connection | None = None, cfg: 
 
             out = _out_dir() / f"{Path(shown).stem}_{_STEM_TAIL}_{clock.stamp()}.xlsx"
         notes_lines = [f"来源：{shown}（读的是「{'、'.join(readable)}」）"]
-        flags = [str(f) for f in table.flags if str(f).strip()]
+        flags = [str(f) for f in table_flags if str(f).strip()]
         lost: list[str] = []
         try:
             from bll.excel.session import lossy_parts
@@ -583,7 +697,7 @@ def export_detail_workbook(src, *, conn: sqlite3.Connection | None = None, cfg: 
         except Exception:  # noqa: BLE001 - 算不出就不说
             lost = []
         try:
-            n = _fill_final(book, out, plan, headers, [list(r) for r in table.rows],
+            n = _fill_final(book, out, plan, headers, [list(r) for r in table_rows],
                             notes=(notes_lines + flags) if flags else None, design=look)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             print(f"[final_sheet] 写不进最终表 {path}: {exc!r}", file=sys.stderr, flush=True)
