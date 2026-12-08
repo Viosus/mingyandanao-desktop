@@ -4628,6 +4628,20 @@
   （`activity/file_preview` + `bll/widgets/preview_kind`：Excel 只读表格、Word 与文字看字、CAD 交给 CAD）；「云文件夹…」只存选中的那几份；
   ④ 核对页 `apply_params` 认 `paths`（本机文件原样进框，原名跟着）。网页版同一套（整理页 `POST format/save_all` 多 `products`）。
   测试 `tests/test_files_send_and_preview_offscreen.py`、`tests/test_file_preview_offscreen.py`。
+- **订单文件夹多「外协」「返利明细」两个页签（2026-12-07 用户第 8、6 条：「云文件夹里面在已制合同旁边加一个『外协』页签，外协人员只能看到这一个页签」
+  「加一个『返利明细』页签，里面是返利审批表（docs 里有空白的和填好的），可编辑、可下载、可打印」）**。拍板：放文件时挑给哪几位外协账号
+  （缺省勾这个文件夹上次给过的那几位），和「外协管理」按人发是同一套。代码地图 `docs/claude/平台/30-外协.md` 第八节、`docs/claude/阶段/01-接单.md`、
+  网页 29 号五之二十五。**别退回去的**：
+  ① **外协**：判据与写法只在 `bll/store/outsource_tab.py`，**哪份发给了谁照旧只在 `file_shares`**（不另存）；直接放进来的文件单据类型「外协资料」
+  `outsource_file`（同已制合同：不是客户资料、不在「文件」页签里列、审单核对不读）；外协单「存进本单」也落这里。外协人员进文件夹**只有这一个页签**，
+  网页服务端 `_folder_tabs` 只交它、`files` / `summary` / `logs` / `final` 交空（原先更改记录里发给别家外协那几行他也看得到）；四样写都要「外发给外协」、
+  闸门在 bll。② **返利明细**：判据 `bll/rebate_form.py`、下载 `bll/exports_rebate_xls.py`、模板 `templates/返利审批表.xlsx`（`tools/make_rebate_template.py`
+  照空白原版生成，原版在 `docs/返利审批表/`、真客户、不进 git）；带出照最新那份已制合同（读法同录进 ERP），没有照库里明细；**返利单价只认录 ERP 新建销售合同时
+  人填过的「返利平方单价」**（`order_push.rebates_of` 记进待录入单 `erp.rebates`），别的空着人填、不编数；结算面积 round(高×宽÷1e6, 4)、不足本厂最低计费面积按它计、
+  ×数量，返利总计 = 面积×返利单价不取整（厂里那两份就这么算）；人改过的整张存 `form_drafts(rebate-form)`，主窗口关之前先存；**没有看价权限页签不摆、一行不读**。
+  ③ 「打印」是全仓第一处打印（`QTextDocument` + `QPrintDialog`；网页版交给浏览器打印）：两份 spec `_MUST_KEEP` 加了打印那几份、Win7 垫片多 `QtPrintSupport.py`
+  ——以后加打印照这一套，别漏打包。测试 `tests/test_outsource_rebate_tabs_offscreen.py`、`tests/test_rebate_form.py`、`tests/test_web_folder_tabs.py`。
+  没在真显示器、真打印机、真外协账号上试过（离屏、假账号服务）。
 
 - **规则不让人填阶段 / 级别 / 客户 / 命中词；「我自己」的规则不用审核；首页第四张卡换成「新建订单文件夹」（2026-10-08）**。
   用户：「“你还可以”板块里面，把添加知识库的快捷功能变成“新建订单文件夹”功能。转换规则里不要让用户自己填写阶段和级别，

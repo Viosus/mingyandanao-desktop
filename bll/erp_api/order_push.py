@@ -1561,6 +1561,25 @@ def _money(value) -> float | None:
     return round(float(got), 2) if got is not None else None
 
 
+def rebates_of(plan: Plan) -> list[dict]:
+    """新建销售合同那几行里人填过的返利平方单价，按合同上的产品名称记：[{product, price, rebate}]（同一种产品同一个价只记一条）。
+    产品名称取这一行管着的那几行订单明细在合同上写的（不取 ERP 产品名：返利审批表是照已制合同带出来的）。"""
+    out: list[dict] = []
+    seen: set = set()
+    for row in plan.new_contract or ():
+        rebate = _s(getattr(row, "rebate", ""))
+        if not rebate:
+            continue
+        names = [_s(plan.lines[i].get("product")) for i in (row.rows or ()) if 0 <= i < len(plan.lines)] or [_s(row.product)]
+        for name in dict.fromkeys(n for n in names if n):
+            key = (name, row.price)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"product": name, "price": row.price, "rebate": rebate})
+    return out
+
+
 def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should_stop=None,
                    approve: bool = True) -> tuple[dict, str]:
     """录这一单的待录入单（`bll/erp_entry`）：接着上一次记下的 JX 号录、每一步记账、回读对上之后写回订单号，再审到
@@ -1576,7 +1595,9 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     erp = {"djno": result["djno"], "djid": result["djid"], "lines": result["lines"], "contract": result["contract"],
            **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")},
            # 审核这一步没走完时下次接着审要用（2026-12-04 复核：原先审核出错之后哪儿都审不了，逐片加的工序也丢了）
-           "routes": dict(result.get("routes") or {}), "approve_until": plan.approve_until}
+           "routes": dict(result.get("routes") or {}), "approve_until": plan.approve_until,
+           # 新建销售合同那一窗里人填的返利平方单价（2026-12-07）：「返利明细」页签那张返利审批表照它带（`bll/rebate_form.py`）
+           "rebates": rebates_of(plan) if result.get("contract_new") else []}
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
     said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
     if result.get("reissued"):

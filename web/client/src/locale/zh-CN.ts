@@ -166,6 +166,14 @@ export const zh = {
     moveOtherFolder: '另一个文件夹',
     moveFinal: '已制合同',
     moveFiles: '文件',
+    /** 「移到 ▸ 外协」与「外协」页签那几颗（2026-12-07 第 8 条，同电脑版 folder_text.MOVE_OUTSOURCE / outsource_tab） */
+    moveOutsource: '外协',
+    outsourcePut: '放入外协',
+    outsourceShare: '给哪几位看',
+    outsourceRemove: '移出外协',
+    /** 「返利明细」页签那几颗（2026-12-07 第 6 条，同电脑版 rebate_form 的名字） */
+    rebateCustomer: '客户名称',
+    rebateProject: '项目名称',
     moveFolderTitle: '移到哪一个文件夹',
     project: '项目',
     orderDate: '下单日期',
@@ -489,6 +497,9 @@ export const zh = {
     noOrderNoFilled: '没有填订单号。',
     importStarted: (n: number) => `已开始导入 ${n} 份文件。`,
     finalStarted: (n: number) => `正在放入已制合同 ${n} 份。`,
+    /** 外协页签（2026-12-07，同电脑版 outsource_tab.putting_said / NOT_PUT_SAID） */
+    outsourceStarted: (n: number) => `正在放入外协 ${n} 份。`,
+    outsourceNotPut: '没有放进外协。',
     listGate: (why: string) => `列不出订单：打不开数据库——${why}`,
     // Excel 编辑页（第 2 期）：后台任务在跑时那一句（中性进度）；做完的那一句由服务端照电脑版给
     excelOpening: '正在打开表格……',

@@ -163,7 +163,7 @@ def test_a_role_with_only_the_resources_page_sees_nothing_else():
         made = client.post("/api/resources/orders", json={"customer": "甲"}, headers={"X-CSRF-Token": csrf})
         assert made.status_code == 200
         folder = client.get(f"/api/resources/folder/{int(made.json()['order_id'])}").json()
-        assert [t["key"] for t in folder["tabs"]] == ["files", "summary", "log", "inbox", "final"]
+        assert [t["key"] for t in folder["tabs"]] == ["files", "summary", "log", "inbox", "final", "outsource", "rebate"]
         # Ctrl+K 不列用不了的页
         found = client.get("/api/search", params={"q": "报价"}).json()
         assert not any(h["page"] == "pricing" for h in found["hits"])

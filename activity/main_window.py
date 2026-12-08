@@ -3127,6 +3127,13 @@ class MainWindow(QMainWindow):
         # 那几件仍由 dispose 在等完之后还回去（同「关窗必须交还」那条）
         from activity import upload_tasks
 
+        # 返利明细里改了还没到点存的那几格（2026-12-07）：当场起一趟存，下面 `upload_tasks.wait_all` 等它存完
+        rebate_tab = getattr(pages.get("orders"), "_rebate_tab", None)
+        if rebate_tab is not None:
+            try:
+                rebate_tab.stop()
+            except RuntimeError:
+                pass          # 已经被 Qt 释放了
         check_page = pages.get("check")
         check_busy = bool(check_page is not None and check_page.workers_running())
         # 整理页的转换 / 识别 / 读图、设置页的 CAD 通道测试、对话那条流、文件补传（2026-10-04 卡顿排查

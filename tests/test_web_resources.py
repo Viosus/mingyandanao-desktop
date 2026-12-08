@@ -117,7 +117,8 @@ def test_folder_lists_its_files_summary_log_and_final(seeded):
     assert got["summary"][-2].startswith("任务单：1 张")
     assert got["files_note"] == "共 2 份"
     assert got["log_note"] == "订单号「JX260910001」名下没有变动记录"
-    assert [t["key"] for t in got["tabs"]] == ["files", "summary", "log", "inbox", "final"], "AI收件箱第 7 期接上"
+    tabs = [t["key"] for t in got["tabs"]]
+    assert tabs == ["files", "summary", "log", "inbox", "final", "outsource", "rebate"], "AI收件箱第 7 期接上；外协、返利明细 2026-12-07"
     assert got["final"] == []
     assert gone.status_code == 404 and "不在当前范围里" in gone.json()["detail"]
 

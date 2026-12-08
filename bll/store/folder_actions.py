@@ -131,9 +131,17 @@ def put_final_contracts(conn, paths: list[str], oid: int, customer: str,
     """「放入已制合同」那一趟（2026-10-19）：逐份登记档案（**不解析**——成品合同是厂里自己开的，不进任何解析表）+ 上云 +
     单据类型记成已制合同（`stores.set_doc_kind`，更改记录里有一笔）。回 `(放成的几份, 一句汇总, 放成了没有)`。
     同一份文件早先当「合同」导进过这一单的（sha 与路径都相同），登记那一步拿回的是原来那一行，只改它的单据类型。"""
+    from bll.store.customer_overview import FINAL_CONTRACT_KIND
+
+    return put_tab_files(conn, paths, oid, customer, FINAL_CONTRACT_KIND, "已制合同", report)
+
+
+def put_tab_files(conn, paths: list[str], oid: int, customer: str, kind: str, where: str,
+                  report: Optional[Callable[..., Any]] = None) -> tuple[list, str, bool]:
+    """把电脑上的几份放进这一单文件夹专门那一格（已制合同 / 外协，2026-12-07 抽出来）：逐份登记档案（不解析）+ 上云 +
+    单据类型记成 `kind`。`where` 是那一格的名字（「已放入已制合同 N 份」「已放入外协 N 份」）。回同 `put_final_contracts`。"""
     from bll.sources.importer import import_file
     from bll.store import stores
-    from bll.store.customer_overview import FINAL_CONTRACT_KIND
 
     done, bad, cloud = [], [], []
     for p in paths or []:
@@ -145,13 +153,13 @@ def put_final_contracts(conn, paths: list[str], oid: int, customer: str,
         if not res.ok or res.file_id is None:
             bad.append(f"{name}：{res.message}")
             continue
-        stores.set_doc_kind(conn, int(res.file_id), FINAL_CONTRACT_KIND)
+        stores.set_doc_kind(conn, int(res.file_id), kind)
         done.append(res)
         if getattr(res, "cloud_note", ""):
             cloud.append(f"{name}：{res.cloud_note}")
     bits = []
     if done:
-        bits.append(f"已放入已制合同 {len(done)} 份")
+        bits.append(f"已放入{where} {len(done)} 份")
     if bad:
         bits.append(f"没放进去 {len(bad)} 份（" + "；".join(bad) + "）")
     said = "，".join(bits) + "。"

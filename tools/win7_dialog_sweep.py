@@ -1557,6 +1557,44 @@ def main() -> int:
 
     cases.append(("资源页 确认外协单", _outsource_confirm))
 
+    # 标题栏「公告」那一扇（2026-12-07，QDialog）：随包那一份公告的前两节；关掉 = 什么都不记
+    def _release_notes():
+        from bll import release_notes
+        from ui.widgets.release_notes_dialog import ReleaseNotesDialog
+
+        return ReleaseNotesDialog(release_notes.read()[:2], window).exec()
+
+    cases.append(("标题栏 更新公告", _release_notes))
+
+    orders_page = pages.get("orders")
+    if orders_page is not None and hasattr(orders_page, "_ask_outsourcers"):
+        # 资源页文件夹「外协」页签挑给哪几位外协看（2026-12-07，同「外协管理」的 PeoplePickerDialog）：示例两位、缺省勾一位；
+        # 关掉 = 什么都不放
+        def _outsource_tab_pick(p=orders_page):
+            from bll.auth.outsource_admin import Outsourcer
+
+            saved = p._exec_dialogs                                                                 # noqa: SLF001
+            p._exec_dialogs = True                                                                  # noqa: SLF001
+            try:
+                return p._ask_outsourcers([Outsourcer("wx", "外协甲"), Outsourcer("wx2", "外协乙")], ["wx"])  # noqa: SLF001
+            finally:
+                p._exec_dialogs = saved                                                             # noqa: SLF001
+
+        cases.append(("资源页 外协页签（挑人）", _outsource_tab_pick))
+
+    rebate_tab = getattr(orders_page, "_rebate_tab", None) if orders_page is not None else None
+    if rebate_tab is not None and hasattr(rebate_tab, "_ask_rebuild"):
+        # 「返利明细」页签「照合同重新带出」之前那一问（2026-12-07，ConfirmDialog）；关掉 = 不重新带出
+        def _rebate_rebuild(t=rebate_tab, p=orders_page):
+            saved = getattr(p, "_confirm_dialogs", True)
+            p._confirm_dialogs = True                                                               # noqa: SLF001
+            try:
+                return t._ask_rebuild()                                                             # noqa: SLF001
+            finally:
+                p._confirm_dialogs = saved                                                          # noqa: SLF001
+
+        cases.append(("资源页 返利明细 照合同重新带出（确认框）", _rebate_rebuild))
+
     # 报价页的两扇小窗（QDialog）：加一项整单项（2026-10-21）、相关知识（2026-10-22，「粘贴规格」那扇随报价页收成两块删了）。
     # 关掉 = 什么都不改
     def _quote_whole_item():

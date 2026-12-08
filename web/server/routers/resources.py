@@ -44,8 +44,35 @@ ORDERS_PAGE = [Depends(require_feature("orders"))]
 #: 「更多」里各项是哪个功能的门（2026-11-02）：岗位用不了就不摆；没在这里的项只看这一页
 MORE_FEATURES = {"excel": "orders.excel", "deliver": "orders.deliver", "ledger": "orders.deliver",
                  "pricing": "pricing", "prices": "pricing.prices"}
-#: 文件夹里的页签是哪个功能的门：「AI收件箱」「已制合同」岗位用不了就不摆
-TAB_FEATURES = {"inbox": "orders.inbox", "final": "orders.final"}
+#: 文件夹里的页签是哪个功能的门：「AI收件箱」「已制合同」「外协」「返利明细」岗位用不了就不摆
+#: （外协人员只看得到「外协」，返利明细还要看价权限：都在 `_folder_tabs` 里判，2026-12-07）
+TAB_FEATURES = {"inbox": "orders.inbox", "final": "orders.final", "outsource": "orders.outsource",
+                "rebate": "orders.rebate"}
+
+
+def _can_share_out() -> bool:
+    from bll.auth import caps
+
+    return caps.has(caps.SHARE_OUT)
+
+
+def _folder_tabs(ident) -> list[dict]:
+    """这个人进文件夹看得到哪几个页签（同电脑版 `_set_order_only_tabs`）：外协人员只有「外协」；返利明细带价，没有看价权限不摆。"""
+    from bll.auth import limits
+    from bll.widgets import folder_text
+    from web.server.routers.folder_tabs import rebate_open
+
+    if limits.is_outsourcer(ident):
+        return [{"key": "outsource", "label": folder_text.SECTION_TITLES["outsource"]}]
+    out = []
+    for k in folder_text.FOLDER_TABS:
+        if k == "rebate":
+            shown = rebate_open(ident)
+        else:
+            shown = fx.allowed(TAB_FEATURES.get(k, "orders"), ident)
+        if shown:
+            out.append({"key": k, "label": folder_text.SECTION_TITLES[k]})
+    return out
 
 #: 网页上能在浏览器里直接看的（其余一律下载）：PDF 交给浏览器自己的阅读器、图片直接摆。网页、脚本、SVG 一律不内联
 INLINE_TYPES = {
@@ -284,29 +311,40 @@ def _visible_order(conn, oid: int) -> dict:
 
 @router.get("/resources/folder/{oid}", dependencies=ORDERS_PAGE)
 def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
-    from bll.store import changelog, customer_overview, stores
+    from bll.auth import limits
+    from bll.store import changelog, customer_overview, outsource_tab, stores
     from bll.store.order_filter import LedgerFilter
     from bll.store.order_ops import order_said
     from bll.widgets import card_text, folder_text
 
+    ident = user.ctx.identity
+    # 外协人员（2026-12-07 用户第 8 条：「外协人员只能看到这一个页签」）：文件、概况、更改记录、已制合同一样都不给——
+    # 更改记录里写着这一单发给了别的哪几位外协；他自己那几份在「外协」页签里（`folder_tabs.outsource_state`）
+    outsourcer = limits.is_outsourcer(ident)
     with open_conn() as conn:
         row = _visible_order(conn, oid)
         stats = stores.order_stats_text(conn)
-        overview = customer_overview.build_overview(
-            conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")), orders=[row],
-            skip_kinds=customer_overview.FOLDER_SKIP_KINDS)
-        counts = customer_overview.order_summary(conn, int(oid))
-        logs = changelog.list_changes(conn, order_id=int(oid))
-        final = customer_overview.final_contract_rows(conn, int(oid))
+        if outsourcer:
+            overview, counts, logs, final = {}, {}, [], []
+            shown_count = len(outsource_tab.file_ids(conn, int(oid), ident))
+        else:
+            overview = customer_overview.build_overview(
+                conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")),
+                orders=[row], skip_kinds=customer_overview.FOLDER_SKIP_KINDS)
+            counts = customer_overview.order_summary(conn, int(oid))
+            logs = changelog.list_changes(conn, order_id=int(oid))
+            final = customer_overview.final_contract_rows(conn, int(oid))
+            shown_count = -1
     where = folder_text.where_text(order_no=str(row.get("order_no") or ""), in_folder=True)
     files, cards = _files_json(overview.get("files"), row)
     final_rows, _ = _files_json(final, row)
     title, missing = card_text.folder_title(row)
     order_no = str(row.get("order_no") or "").strip()
+    n_files = shown_count if shown_count >= 0 else len(files)
     return {
         "id": int(oid),
         # 进了这个文件夹之后结果行那一句（同电脑版 `_folder_opened_sentence`：只在这一单的文件真摆上了才这么说）
-        "opened": folder_text.folder_opened(order_no, "" if order_no else order_said(row), len(files)) + "。",
+        "opened": folder_text.folder_opened(order_no, "" if order_no else order_said(row), n_files) + "。",
         "title": title,
         "title_missing": bool(missing),
         "meta": folder_text.folder_meta(row),
@@ -320,17 +358,19 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "files": files,
         "file_cards": cards,
         "files_note": folder_text.files_note(where, len(files)),
-        "summary_title": folder_text.order_summary_title(row),
-        "summary": folder_text.order_summary_lines(row, counts),
+        "summary_title": "" if outsourcer else folder_text.order_summary_title(row),
+        "summary": [] if outsourcer else folder_text.order_summary_lines(row, counts),
         "log_columns": list(folder_text.LOG_COLUMNS),
         "logs": _logs_json(logs),
-        "log_note": folder_text.log_note(where, len(logs)),
+        "log_note": "" if outsourcer else folder_text.log_note(where, len(logs)),
         "final_columns": list(folder_text.FINAL_COLUMNS),
         "final": [{**r, "values": [r["values"][i] for i in folder_text.FINAL_VALUE_INDEXES]} for r in final_rows],
-        "final_note": folder_text.final_note(len(final_rows)),
-        # 五个页签（「AI收件箱」第 7 期接上，页签里的东西由 `web/server/routers/inbox.py` 给）；岗位用不了的那几签不摆
-        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS
-                 if fx.allowed(TAB_FEATURES.get(k, "orders"), user.ctx.identity)],
+        "final_note": "" if outsourcer else folder_text.final_note(len(final_rows)),
+        # 页签（「AI收件箱」第 7 期接上，页签里的东西由 `web/server/routers/inbox.py` 给；「外协」「返利明细」2026-12-07，
+        # 由 `web/server/routers/folder_tabs.py` 给）；岗位用不了的那几签不摆，外协人员只有「外协」
+        "tabs": _folder_tabs(ident),
+        # 能不能往「外协」里放、给外协看（2026-12-07）：岗位那把钥匙 + 「外发给外协」能力（闸门在 bll，这里只为摆不摆那几项）
+        "can_share_out": (not outsourcer) and fx.allowed("orders.outsource", ident) and _can_share_out(),
     }
 
 

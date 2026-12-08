@@ -100,7 +100,7 @@ def test_the_tab_is_the_same_payload_the_desktop_tree_is_built_from(seeded):
     client, _h = _logged_in(app)
     with client:
         folder = client.get(f"/api/resources/folder/{ids['A']}").json()
-        assert [t["key"] for t in folder["tabs"]] == ["files", "summary", "log", "inbox", "final"]
+        assert [t["key"] for t in folder["tabs"]] == ["files", "summary", "log", "inbox", "final", "outsource", "rebate"]
         tab = client.get(f"/api/inbox/{ids['A']}", params={"fresh": 1}).json()
     res, _change = actions.evaluate_now(ids["A"])
     want = view.payload(res)

@@ -240,6 +240,8 @@ _MUST_KEEP = [
     "pyside2/plugins/styles/qwindowsvistastyle.dll",
     "cv2/cv2.pyd",
     "libssl-1_1.dll", "libcrypto-1_1.dll",
+    # 打印（2026-12-07「返利明细」那张表）：Qt5 的 Windows 打印后端是单独一个插件，少了它打印窗里一台打印机都列不出
+    "pyside2/qt5printsupport.dll", "pyside2/plugins/printsupport/windowsprintersupport.dll",
 ]
 # UCRT 单独一张：python38.dll / Qt5Core / pyside2.abi3 导入的 api-ms-win-crt-* 转发库加 ucrtbase。
 # 没装 KB2999226 的 Win7 缺了它们就起不来。它们不在 Python 3.8 安装目录里，是 PyInstaller

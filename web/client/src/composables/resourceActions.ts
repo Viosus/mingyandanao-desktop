@@ -73,6 +73,14 @@ Promise<ActionResult> {
   }))
 }
 
+/** 放入外协（2026-12-07，同电脑版 import_outsource_files）：登记档案不解析 + 上云 + 单据类型外协资料 + 发给挑的那几位 */
+export function putOutsourceFiles(files: File[], orderId: number, usernames: string[], pasted = false):
+Promise<ActionResult> {
+  return stageThen(files, pasted, (staged) => api(`resources/folder/${orderId}/outsource/put`, {
+    method: 'POST', body: { tokens: staged.map((s) => s.token), usernames },
+  }))
+}
+
 /** 放入已制合同（登记档案不解析 + 上云 + 单据类型记成已制合同） */
 export function putFinalContracts(files: File[], orderId: number): Promise<ActionResult> {
   return stageThen(files, false, (staged) => api('resources/final_contracts', {

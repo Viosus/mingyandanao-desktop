@@ -172,6 +172,7 @@ from ui.widgets.fold_bar import remembered as _fold_remembered
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
+from ui.widgets.min_rows import keep_rows
 from ui.widgets.pill_button import PillButton
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
@@ -213,13 +214,15 @@ _PREVIEW_FOLD_KEY = "orders.preview"
 _FILES_MIN_PX = 88
 #: 六个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
 _SECTION_TITLES = folder_text.SECTION_TITLES
-#: 只按一单看的那两个页签（范围视图里藏起来、进文件夹时亮出来）
-_ORDER_ONLY_TABS = ("inbox", "final")
+#: 只按一单看的那几个页签（范围视图里藏起来、进文件夹时亮出来；外协、返利明细 2026-12-07 加）
+_ORDER_ONLY_TABS = ("inbox", "final", "outsource", "rebate")
 #: AI / 别的页带来的 focus 词 → 区块。旧的几个词（drawings / overview / changes）一个都不许丢（AI 契约）
 _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "folder": "files",
                     "overview": "summary", "summary": "summary", "log": "log", "changes": "log",
                     "inbox": "inbox", "审单详情": "inbox", "AI收件箱": "inbox", "收件箱": "inbox",
-                    "final": "final", "已制合同": "final", "完单": "final"}
+                    "final": "final", "已制合同": "final", "完单": "final",
+                    "outsource": "outsource", "外协": "outsource",
+                    "rebate": "rebate", "返利明细": "rebate", "返利": "rebate"}
 #: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
 _FINAL_COLUMNS = folder_text.FINAL_COLUMNS
 _FINAL_VALUE_INDEXES = folder_text.FINAL_VALUE_INDEXES
@@ -234,6 +237,7 @@ _SORT_CHOICES = folder_text.SORT_CHOICES
 #: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 报价页「价目表」/ 整理 / 核对）
 _FEATURE_KEYS = ("orders.new", "orders.import", "orders.export", "orders.edit", "orders.delete",
                  "orders.excel", "orders.deliver", "orders.inbox", "orders.preview", "orders.final", "orders.cloud",
+                 "orders.outsource", "orders.rebate",
                  "pricing", "pricing.prices", "format", "check")
 _VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
@@ -256,6 +260,8 @@ _NO_DB_PLAIN = "打不开数据库"
 _OPEN_FAILED = "开库时出了错"
 #: 单机 SQLite 上撞上别的线程正在建表（「database is locked」）时等多久再来一次（毫秒，见 `_start_listing`）
 _LOCKED_RETRY_MS = 500
+#: 本公司外协人员名单取过多久之内挑人时不再问账号服务（秒；手感参数——管理员刚建的外协账号一分钟内就挑得到）
+_OUTSOURCERS_FRESH_S = 60.0
 
 
 def _db_locked(exc: BaseException) -> bool:
@@ -301,6 +307,9 @@ class _FolderLoad:
     status_change: Any = None
     #: 「已制合同」页签里的那几份（`customer_overview.final_contract_rows`，2026-10-19）
     final: list = field(default_factory=list)
+    #: 「外协」页签里的那几份与这一单上次给过的那几位（`outsource_tab.rows` / `last_people`，2026-12-07）
+    outsource: list = field(default_factory=list)
+    outsource_last: list = field(default_factory=list)
     gone: bool = False
     failed: str = ""
 
@@ -803,12 +812,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         feat.place(self._sync_btn, "orders.cloud")
         for w in (self._final_put_btn, self._final_unmark_btn):
             feat.place(w, "orders.final")
+        # 外协那三颗：岗位用得了「外协」页签、还要有「外发给外协」那项能力（闸门在 bll，这里只摆 / 藏）
+        share_out = self._can_share_out()
+        for w in (self._outsource_put_btn, self._outsource_share_btn, self._outsource_unmark_btn):
+            w.setVisible(feat.ok("orders.outsource") and share_out)
         self._preview_schedule()                    # 合同预览跟着 `orders.preview` 那一把（2026-11-04）
         # 页签：在文件夹里时照钥匙亮 / 藏（范围视图里本来就藏着）；检索栏「收件状态」那一格跟着收件箱
         self._set_order_only_tabs(isinstance(self._folder_key, int))
         self._apply_filter_collapse()
-        if feat.off("orders.inbox") and self.current_section() == "inbox" or \
-                feat.off("orders.final") and self.current_section() == "final":
+        section = self.current_section()
+        if section in _ORDER_ONLY_TABS and not self._folder_tabs.isTabVisible(_FOLDER_TABS.index(section)):
             self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
 
     def on_identity_changed(self) -> None:
@@ -975,14 +988,39 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_tabs.addTab(self._build_log_tab(), _SECTION_TITLES["log"])
         self._folder_tabs.addTab(self._build_inbox_tab(), _SECTION_TITLES["inbox"])
         self._folder_tabs.addTab(self._build_final_tab(), _SECTION_TITLES["final"])
+        self._folder_tabs.addTab(self._build_outsource_tab(), _SECTION_TITLES["outsource"])
+        self._folder_tabs.addTab(self._build_rebate_tab(), _SECTION_TITLES["rebate"])
+        self._folder_tabs.currentChanged.connect(self._on_folder_tab_changed)
         col.addWidget(self._folder_tabs, stretch=1)
         return page
 
+    def _build_rebate_tab(self) -> QWidget:
+        """「返利明细」页签（2026-12-07 用户第 6 条）：整块在 `activity/rebate_tab.py`，这里只建它。"""
+        from activity.rebate_tab import RebateTab
+
+        self._rebate_tab = RebateTab(self)
+        return self._rebate_tab
+
+    def _on_folder_tab_changed(self, index: int) -> None:
+        """换到「返利明细」才读那张表（带出要读已制合同，进文件夹那一趟不为它多等）；换到「外协」先把外协人员名单
+        在后台取一份（「给谁看」那一列按姓名摆；只有能外发的人取得到、也用得着）。"""
+        key = _FOLDER_TABS[index] if 0 <= index < len(_FOLDER_TABS) else ""
+        if key == "rebate":
+            self._rebate_tab.ensure_loaded()
+        elif key == "outsource" and self._outsourcers is None and self._can_share_out() \
+                and not getattr(self, "_outsource_people_task", None):
+            self._with_outsourcers(lambda _people: "", quiet=True)
+
     def _set_order_only_tabs(self, on: bool) -> None:
-        """AI 收件箱与已制合同两个页签按一单看：进文件夹亮出来、范围视图里藏起来（不摆一张空页）。
-        这个岗位用不了的那一个（`orders.inbox` / `orders.final`）哪儿都不摆（2026-11-02）。"""
+        """审单详情、已制合同、外协、返利明细几个页签按一单看：进文件夹亮出来、范围视图里藏起来（不摆一张空页）。
+        这个岗位用不了的那一个（`orders.inbox` / `orders.final` / `orders.outsource` / `orders.rebate`）哪儿都不摆（2026-11-02）。"""
+        from bll import rebate_form
+
         for key in _ORDER_ONLY_TABS:
-            self._folder_tabs.setTabVisible(_FOLDER_TABS.index(key), on and self._feat.ok(f"orders.{key}"))
+            shown = on and self._feat.ok(f"orders.{key}")
+            if key == "rebate":
+                shown = shown and rebate_form.price_ok()      # 带价单据：没有看价权限根本不摆（判不出按没有）
+            self._folder_tabs.setTabVisible(_FOLDER_TABS.index(key), shown)
 
     # ------------------------------------------------------------ 检索栏折叠
 
@@ -1092,6 +1130,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 停在「已制合同」页签上拖进来的（2026-10-19）：放进专门那一格，不当客户资料导
             self.import_final_contracts(paths)
             return
+        if isinstance(self._folder_key, int) and target is None and self.current_section() == "outsource":
+            # 停在「外协」页签上拖进来的（2026-12-07）：放进外协、挑给哪几位看，不当客户资料导
+            self.import_outsource_files(paths)
+            return
         if self._folder_key is None:
             if target is not None:
                 self.enter_folder(target)
@@ -1191,6 +1233,382 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _selected_final_ids(self) -> list[int]:
         return [int(f["id"]) for f in self._selected_final_files() if f.get("id") is not None]
+
+    # ------------------------------------------------------------ 「外协」页签（2026-12-07 用户第 8 条）
+    #
+    # 列这一单发给外协的文件，与直接放进来的「外协资料」（判据、放进 / 移出、缺省给哪几位都在 `bll/store/outsource_tab.py`，
+    # 网页版同一份）。放进来、给哪几位看、移出、「移到 ▸ 外协」都要「外发给外协」那项能力（`caps.SHARE_OUT`，闸门在 bll）；
+    # 外协人员的名单是账号服务给的（`outsource_admin.list_outsourcers`），第一次要用时在后台取一次（`_with_outsourcers`）。
+
+    def _build_outsource_tab(self) -> QWidget:
+        from bll.store import outsource_tab
+
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(8)
+        bar = QHBoxLayout()
+        put = QPushButton(outsource_tab.PUT_LABEL)
+        set_btn_role(put, "primary")
+        put.clicked.connect(self._pick_outsource_files)
+        bar.addWidget(put)
+        share = QPushButton(outsource_tab.SHARE_LABEL)
+        set_btn_role(share, "outline")
+        share.clicked.connect(lambda: self.share_outsource(self._selected_outsource_files()))
+        bar.addWidget(share)
+        preview = IconButton("eye", "预览")
+        preview.clicked.connect(lambda: self._preview_file(self._selected_outsource_file()))
+        bar.addWidget(preview)
+        unmark = IconButton("close", outsource_tab.REMOVE_LABEL)
+        unmark.clicked.connect(lambda: self.move_out_of_outsource(self._selected_outsource_files()))
+        bar.addWidget(unmark)
+        bar.addStretch()
+        self._outsource_note = NoteLine("")
+        self._outsource_note.setObjectName("outsourceNote")
+        bar.addWidget(self._outsource_note, stretch=2)
+        col.addLayout(bar)
+        for b in (put, share, preview, unmark):
+            b.setMinimumWidth(b.sizeHint().width())
+        # 按能力摆 / 藏的那三颗（`_apply_features`）：放进、给哪几位看、移出都要「外发给外协」
+        self._outsource_put_btn, self._outsource_share_btn, self._outsource_unmark_btn = put, share, unmark
+
+        self._outsource_files: list[dict] = []
+        #: 这一单上一次发给外协的那几位（缺省勾他们，`outsource_tab.last_people`）
+        self._outsource_last: list[str] = []
+        #: 账号服务给的本公司外协人员（`outsource_admin.Outsourcer`）；None = 还没取过。取到的时刻（`time.monotonic`）：
+        #: 挑人之前名单旧过 `_OUTSOURCERS_FRESH_S` 就再取一次（管理员刚建的外协账号要挑得到）
+        self._outsourcers = None
+        self._outsourcers_at = 0.0
+        self._outsource_table = _EnterTable(0, len(outsource_tab.COLUMNS))
+        self._outsource_table.setHorizontalHeaderLabels(outsource_tab.COLUMNS)
+        self._outsource_table.verticalHeader().setVisible(False)
+        self._outsource_table.setAlternatingRowColors(True)
+        self._outsource_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._outsource_table.horizontalHeader().setStretchLastSection(True)
+        self._outsource_table.set_key_columns(0)
+        self._outsource_table.set_number_columns("大小")
+        keep_rows(self._outsource_table)                 # 铁律 13：起码看得见三行
+        self._outsource_menu = install_row_menu(
+            self._outsource_table, kind="file", label=outsource_tab.TAB_NAME,
+            row_getter=lambda i: self._outsource_files[i] if 0 <= i < len(self._outsource_files) else None,
+            on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
+            on_result=self._hint_later, extra=self._outsource_menu_extra, copy_mime=self._library_mime_of,
+            delete_feature="orders.delete", copy_items=False)
+        self._outsource_menu.ask_ai.connect(self.ask_ai)
+        self._outsource_table.set_drag_source(
+            lambda rows: self._library_mime_of([f for f in (self._outsource_at(r) for r in rows) if f]))
+        self._outsource_table.itemDoubleClicked.connect(
+            lambda item: self._preview_file(self._outsource_at(item.row())))
+        self._outsource_table.open_row.connect(lambda r: self._preview_file(self._outsource_at(r)))
+        col.addWidget(self._outsource_table, stretch=1)
+        return page
+
+    def _outsource_at(self, index: int) -> dict | None:
+        return self._outsource_files[index] if 0 <= index < len(self._outsource_files) else None
+
+    def _selected_outsource_files(self) -> list[dict]:
+        rows = sorted({i.row() for i in self._outsource_table.selectedIndexes()})
+        return [f for f in (self._outsource_at(r) for r in rows) if f is not None]
+
+    def _selected_outsource_file(self) -> dict | None:
+        picked = self._selected_outsource_files()
+        f = picked[0] if picked else self._outsource_at(self._outsource_table.currentRow())
+        if f is None:
+            self._hint.setText("没有选中文件。")
+        return f
+
+    def _outsource_menu_extra(self, menu, rows: list[dict]) -> None:
+        """「外协」页签那张表的右键：给哪几位看…、「发送到」、「移到」（另一个文件夹… / 文件 = 移出外协）。"""
+        from bll.store import outsource_tab
+
+        if self._can_share_out():
+            act = menu.addAction(outsource_tab.SHARE_LABEL + "…", lambda: self.share_outsource(rows))
+            act.setEnabled(bool(self._library_rows(rows)))
+        self._add_send_actions(menu, rows)
+        self._add_move_actions(menu, rows, here="outsource")
+
+    @staticmethod
+    def _can_share_out() -> bool:
+        from bll.auth import caps
+
+        return caps.has(caps.SHARE_OUT)
+
+    def _outsource_rows(self, conn, oid) -> tuple[list, list]:
+        """这一单「外协」页签那几份与缺省给哪几位（后台线程上调）。岗位用不了这一页签就不读。"""
+        from bll.store import outsource_tab
+
+        if not isinstance(oid, int) or self._feat.off("orders.outsource"):
+            return [], []
+        return (outsource_tab.rows(conn, oid, people=self._outsourcers or []),
+                outsource_tab.last_people(conn, oid))
+
+    def _fill_outsource(self, rows: list[dict], last: list | None = None) -> None:
+        """「外协」页签那张表（文件名 / 大小 / 登记时间 / 给谁看）与旁边那句数。"""
+        from bll.auth.outsource_admin import labels_of
+        from bll.store import outsource_tab
+
+        files = [self._shown_file(f) for f in (rows or [])]
+        self._outsource_files = files
+        if last is not None:
+            self._outsource_last = list(last)
+        table = self._outsource_table
+        table.setRowCount(len(files))
+        for r, f in enumerate(files):
+            users = list(f.get("shared_to") or ())
+            names = "、".join(labels_of(users, self._outsourcers or [])) if users else outsource_tab.NOBODY_SAID
+            values = card_text.file_values(f)
+            for c, text in enumerate((values[0], values[3], values[5], names)):
+                item = QTableWidgetItem(str(text))
+                if c == 0:
+                    item_data_tip(item, history_cloud(f))
+                table.setItem(r, c, item)
+        table.fit_columns()
+        self._outsource_note.setText(outsource_tab.note(len(files)))
+
+    def _clear_outsource(self) -> None:
+        self._outsource_files = []
+        self._outsource_last = []
+        self._outsource_table.setRowCount(0)
+        self._outsource_note.setText("")
+
+    def _with_outsourcers(self, then, *, quiet: bool = False) -> str:
+        """要挑人时先有本公司外协人员的名单：取过了、还不旧当场 `then(名单)`；不然在后台问账号服务一次（BrainTask），
+        回来再调。取不到说原因、不调（一个外协人员都没有不算取不到：交一张空名单）。返回此刻那一句（后台跑着时是空串）。
+        `quiet`：换到「外协」页签时顺手取的那一趟——取不到不往提示条上写（人还什么都没做；单机模式本来就没有账号服务），
+        等他真点了要挑人的那几样再说原因。"""
+        import time
+
+        if self._outsourcers is not None and time.monotonic() - self._outsourcers_at < _OUTSOURCERS_FRESH_S:
+            return then(list(self._outsourcers))
+        from activity import brain_tasks, upload_tasks
+        from bll.auth import outsource_admin
+
+        outcome: list[str] = []
+
+        def finish(result, failed: bool) -> None:
+            self._outsource_people_task = None
+            people, why = (result if isinstance(result, tuple) and len(result) == 2 else (None, ""))
+            if failed or people is None:
+                said = str(why or outsource_admin.READ_ERROR_SAID)
+                if not quiet:
+                    self._hint.setText(said)
+                outcome.append(said)
+                return
+            self._outsourcers = list(people)
+            self._outsourcers_at = time.monotonic()
+            self._fill_outsource(self._outsource_files)         # 「给谁看」那一列按姓名重写
+            outcome.append(then(list(people)))
+
+        if upload_tasks.SYNC:
+            try:
+                got = outsource_admin.list_outsourcers()
+            except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话
+                _log.exception("资源页取外协名单出错")
+                finish(None, True)
+            else:
+                finish(got, False)
+            return outcome[0] if outcome else ""
+        if brain_tasks.quitting():
+            return ""
+        task = brain_tasks.BrainTask(lambda _c, _cancel, _p: outsource_admin.list_outsourcers(),
+                                     client_factory=lambda: None, label=outsource_admin.LIST_PEOPLE_LABEL, writes=False)
+        task.done.connect(lambda result, err: finish(result, err is not None))
+        self._outsource_people_task = task
+        task.start()
+        return ""
+
+    def _ask_outsourcers(self, people: list, picked: list[str]) -> list[str] | None:
+        """挑哪几位外协看（`PeoplePickerDialog`，同「外协管理」那一扇）。取消 / 离屏用例回 None。"""
+        from collections import namedtuple
+
+        from bll.store import outsource_tab
+        from ui.widgets.people_picker_dialog import PeoplePickerDialog
+
+        if not self._exec_dialogs:
+            return None
+        pick = namedtuple("_Pick", "key label")
+        dlg = PeoplePickerDialog([pick(p.username, p.label) for p in people], set(picked or ()),
+                                 title=outsource_tab.PICK_TITLE, scope_mode=False, parent=self.dialog_parent())
+        try:
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return None
+            _all, keys = dlg.values()
+            return list(keys)
+        finally:
+            dlg.deleteLater()
+
+    def _outsource_job(self, oid: int, job, label: str, *, busy: str = "", tail: str = "") -> str:
+        """外协那几样写库都在后台跑（同放入已制合同）；回来重列这一单、停在「外协」页签上。返回此刻那一句：
+        跑完了（用例里当场跑）是结果，还在跑是 `busy`。`tail` 接在结果后面（「这家公司还没有外协人员。」）。"""
+        from activity import upload_tasks
+
+        outcome: list[str] = []
+
+        def run(conn, report):
+            ok, said = job(conn, report)
+            return ok, said, bool(ok)
+
+        def on_done(_payload, said, _ok):
+            text = " ".join(t for t in (str(said or ""), tail) if t)
+            outcome.append(text)
+            self.refresh()
+            self._hint.setText(text)
+            if isinstance(self._folder_key, int) and self._folder_key == oid:
+                self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("outsource"))
+
+        upload_tasks.run_task(self, run, label=label, on_done=on_done)
+        if outcome:
+            return outcome[0]
+        if busy:
+            self._hint.setText(busy)
+        return busy
+
+    def _outsource_gate(self) -> str:
+        """外协那几样能不能做：岗位用得了「外协」页签、有「外发给外协」、开着某一单的文件夹。能做回空串。"""
+        from bll.store import outsource_tab
+
+        if self._feat.off("orders.outsource"):
+            return self._feat.said("orders.outsource")
+        if not self._can_share_out():
+            return outsource_tab.NOT_ALLOWED_SAID
+        if self._final_order_id() is None:
+            return self._no_current("没有放进外协")
+        return ""
+
+    def _pick_outsource_files(self) -> None:
+        """「放入外协」：从电脑上选几份，挑给哪几位看，放进这一单「外协」那一格。"""
+        why = self._outsource_gate()
+        if why:
+            self._hint.setText(why)
+            return
+        if not self._exec_dialogs:
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _flt = QFileDialog.getOpenFileNames(self, "选择外协资料", self._last_import_dir, "所有文件 (*.*)")
+        if not paths:
+            self._hint.setText("没有选择文件。")
+            return
+        self._last_import_dir = str(Path(paths[0]).parent)
+        self.import_outsource_files(paths)
+
+    def import_outsource_files(self, paths: list[str], users: list[str] | None = None) -> str:
+        """把几份本机文件放进这一单的「外协」：先挑给哪几位看（缺省这一单上一次给过的那几位），再在后台登记（不解析）+ 上云 +
+        单据类型记成外协资料 + 发给他们。`users` 给了就不问（用例与网页版那条路）。返回此刻那一句。"""
+        from bll.store import outsource_tab
+
+        why = self._outsource_gate()
+        if why:
+            self._hint.setText(why)
+            return why
+        paths = [str(p) for p in (paths or []) if str(p).strip()]
+        if not paths:
+            said = "没有要放进去的文件。"
+            self._hint.setText(said)
+            return said
+        oid = int(self._final_order_id())
+        customer = self._order_customer.get(oid, "") or self.current_customer()
+
+        def go(people: list) -> str:
+            # 本公司一个外协人员都没有：照样放进来（谁都看不见），结果后面说一句
+            chosen = users if users is not None else (self._ask_outsourcers(people, self._outsource_last) if people else [])
+            if chosen is None:
+                self._hint.setText(outsource_tab.NOT_PUT_SAID)
+                return outsource_tab.NOT_PUT_SAID
+            names = "、".join(self._outsource_names(chosen, people))
+            return self._outsource_job(
+                oid, lambda conn, report: outsource_tab.put_files(conn, paths, oid, customer, chosen, report,
+                                                                  said_people=names),
+                outsource_tab.PUT_LABEL, busy=outsource_tab.putting_said(len(paths)),
+                tail="" if (people or users is not None) else outsource_tab.NO_OUTSOURCERS)
+
+        if users is not None:
+            return go(list(self._outsourcers or []))
+        return self._with_outsourcers(go)
+
+    @staticmethod
+    def _outsource_names(users, people) -> list[str]:
+        from bll.auth.outsource_admin import labels_of
+
+        return labels_of(list(users or ()), list(people or ()))
+
+    def share_outsource(self, rows: list[dict], users: list[str] | None = None) -> str:
+        """「给哪几位看」：选中的这几份整份换成挑的那几位（先勾着的是它们都发给了的人；一个都不勾 = 收回）。"""
+        from bll.store import outsource_tab
+
+        why = self._outsource_gate()
+        if why:
+            self._hint.setText(why)
+            return why
+        ids = [int(r["id"]) for r in rows or () if isinstance(r, dict) and r.get("id") is not None]
+        if not ids:
+            self._hint.setText(outsource_tab.NO_FILES_PICKED)
+            return outsource_tab.NO_FILES_PICKED
+        oid = int(self._final_order_id())
+        common = None
+        for r in rows or ():
+            got = set(r.get("shared_to") or ())
+            common = got if common is None else (common & got)
+
+        def go(people: list) -> str:
+            if users is None and not people:            # 没人可挑：什么都不改（挑了一张空名单就是把发出去的都收回）
+                self._hint.setText(outsource_tab.NO_OUTSOURCERS)
+                return outsource_tab.NO_OUTSOURCERS
+            chosen = users if users is not None else self._ask_outsourcers(people, sorted(common or ()))
+            if chosen is None:
+                return ""
+            names = "、".join(self._outsource_names(chosen, people))
+            return self._outsource_job(oid, lambda conn, _report: outsource_tab.share(
+                conn, oid, ids, chosen, said_people=names), outsource_tab.SHARE_LABEL,
+                busy=outsource_tab.SHARING_SAID)
+
+        if users is not None:
+            return go(list(self._outsourcers or []))
+        return self._with_outsourcers(go)
+
+    def move_into_outsource(self, rows: list[dict], users: list[str] | None = None) -> str:
+        """「移到 ▸ 外协」：「文件」页签里的几份挪进「外协」（已制合同不挪），挑给哪几位看（缺省上一次给过的那几位）。"""
+        from bll.store import outsource_tab
+
+        why = self._outsource_gate()
+        if why:
+            self._hint.setText(why)
+            return why
+        ids = [int(r["id"]) for r in rows or () if isinstance(r, dict) and r.get("id") is not None]
+        if not ids:
+            self._hint.setText(outsource_tab.NO_FILES_PICKED)
+            return outsource_tab.NO_FILES_PICKED
+        oid = int(self._final_order_id())
+
+        def go(people: list) -> str:
+            chosen = users if users is not None else (self._ask_outsourcers(people, self._outsource_last) if people else [])
+            if chosen is None:
+                return ""
+            names = "、".join(self._outsource_names(chosen, people))
+            return self._outsource_job(oid, lambda conn, _report: outsource_tab.move_in(
+                conn, oid, ids, chosen, said_people=names), outsource_tab.TAB_NAME,
+                busy=outsource_tab.MOVING_SAID,
+                tail="" if (people or users is not None) else outsource_tab.NO_OUTSOURCERS)
+
+        if users is not None:
+            return go(list(self._outsourcers or []))
+        return self._with_outsourcers(go)
+
+    def move_out_of_outsource(self, rows: list[dict]) -> str:
+        """「移出外协」：收回外协可见；外协资料改回未分类（回到「文件」页签）。"""
+        from bll.store import outsource_tab
+
+        why = self._outsource_gate()
+        if why:
+            self._hint.setText(why)
+            return why
+        ids = [int(r["id"]) for r in rows or () if isinstance(r, dict) and r.get("id") is not None]
+        if not ids:
+            self._hint.setText(outsource_tab.NO_FILES_PICKED)
+            return outsource_tab.NO_FILES_PICKED
+        oid = int(self._final_order_id())
+        return self._outsource_job(oid, lambda conn, _report: outsource_tab.move_out(conn, oid, ids),
+                                   outsource_tab.REMOVE_LABEL, busy=outsource_tab.MOVING_SAID)
 
     def _final_menu_extra(self, menu, rows: list[dict]) -> None:
         """「已制合同」页签那张表的右键：「发送到」（整理 / 两个核对框 / 明言AI）、「移到」（另一个文件夹 / 文件 = 改回未分类）、
@@ -1391,6 +1809,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 items.append((folder_text.MOVE_FINAL, lambda: self.mark_final_contracts(rows)))
             elif here == "final":
                 items.append((folder_text.MOVE_FILES, lambda: self.unmark_final_contracts(rows)))
+        # 外协（2026-12-07 第 8 条）：「文件」页签里的挪进「外协」、「外协」页签里的移出（回到「文件」）；要「外发给外协」
+        if self._feat.ok("orders.outsource") and self._can_share_out():
+            if here == "files" and self._folder_key is not None:
+                items.append((folder_text.MOVE_OUTSOURCE, lambda: self.move_into_outsource(rows)))
+            elif here == "outsource":
+                items.append((folder_text.MOVE_FILES, lambda: self.move_out_of_outsource(rows)))
         if not items:
             return
         sub = menu.addMenu(folder_text.MOVE_TO)
@@ -2078,6 +2502,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         bad_filter = ""
         folder_data = None
         final_rows: list = []
+        outsource_rows: list = []
+        outsource_last: list = []
         try:
             filters, order_rows, sheet_counts = self._load_folder_layer(conn)
             # 文件夹那一单被筛掉了（或别处删了）：退回列表，并说一声——停在一个列表里已经
@@ -2107,6 +2533,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 「已制合同」页签（2026-10-19）：只在某一单的文件夹里才有东西列
             final_rows = (customer_overview.final_contract_rows(conn, self._folder_key)
                           if isinstance(self._folder_key, int) else [])
+            # 「外协」页签（2026-12-07）：同上，只在某一单的文件夹里
+            outsource_rows, outsource_last = self._outsource_rows(conn, self._folder_key)
         except ValueError as exc:
             # 日期格式不对等人为错误：说人话，不动列表（铁律 6）。某一单的文件夹不叠检索栏的条件
             # （见文件头），开着它就照样把这一单列出来——原先整个 return，进 B 的文件夹时屏幕上还是
@@ -2140,6 +2568,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText("；".join(said))
         self._fill_files(overview)
         self._fill_final(final_rows)
+        self._fill_outsource(outsource_rows, outsource_last)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
@@ -2272,6 +2701,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             load.synced = self._resync_files(conn, opened)
             load.counts, load.logs = self._order_panel_data(conn, oid)
             load.final = customer_overview.final_contract_rows(conn, oid)
+            load.outsource, load.outsource_last = self._outsource_rows(conn, oid)
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页列文件夹那一单时读库出错")
             load.failed = _READ_FAILED
@@ -2342,6 +2772,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText("；".join(load.synced))
         self._fill_files(load.overview)
         self._fill_final(load.final)
+        self._fill_outsource(load.outsource, load.outsource_last)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
@@ -2398,6 +2829,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_table.setRowCount(0)
         self._log_note.setText("")
         self._clear_final()
+        self._clear_outsource()
 
     def _begin_folder_loading(self, oid: int, *, disable: bool) -> None:
         self._folder_loading = oid
@@ -2438,10 +2870,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 skip_kinds=self._folder_skip_kinds())
             counts, logs = self._panel_data(conn, self._order_rows, None)
             final = customer_overview.final_contract_rows(conn, self._folder_key)
+            outsource = self._outsource_rows(conn, self._folder_key)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页（检索栏写错时）列文件夹那一单读库出错")
             return _READ_FAILED
-        return overview, counts, logs, final
+        return overview, counts, logs, final, outsource
 
     def _on_bad_filter(self, bad: str, folder_data) -> None:
         """检索栏写错（日期格式……）之后：说人话；列表不动；文件与概况只摆**现在这一层**的——
@@ -2452,12 +2885,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._pending_notice = bad
         self._bar.clear()
         if isinstance(folder_data, tuple):
-            overview, counts, logs, final = folder_data
+            overview, counts, logs, final, (outsource, outsource_last) = folder_data
             self._overview = overview
             self._fill_summary(overview, self._order_rows, self._sheet_counts, counts)
             self._fill_log(logs)
             self._fill_files(overview)
             self._fill_final(final)
+            self._fill_outsource(outsource, outsource_last)
         elif folder_data == _READ_FAILED:
             self._db_down(_READ_FAILED)
         else:
@@ -5035,6 +5469,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._crumb_root.setCursor(Qt.CursorShape.PointingHandCursor if inside
                                    else Qt.CursorShape.ArrowCursor)
         self._views.setCurrentIndex(1 if inside else 0)
+        # 返利明细跟着开着的那一单走（换了单扔掉眼前那一张、等进这个页签再读，`activity/rebate_tab.py`）
+        self._rebate_tab.set_order(key if isinstance(key, int) else None)
         if isinstance(key, int):
             row = self._row_of(self._order_rows, key) or {}
             title, _missing = card_text.folder_title(row)
@@ -5115,7 +5551,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     # ================================================================ 区块（AI 与测试问「现在在哪」）
 
     def current_section(self) -> str:
-        """`"orders"`（订单文件夹列表）/ `"files"` / `"summary"` / `"log"` / `"inbox"`（文件夹或范围视图里的页签）。"""
+        """`"orders"`（订单文件夹列表）/ `"files"` / `"summary"` / `"log"` / `"inbox"` / `"final"` / `"outsource"` /
+        `"rebate"`（文件夹或范围视图里的页签）。"""
         if self._folder_key is None:
             return "orders"
         n = self._folder_tabs.currentIndex()
@@ -5132,6 +5569,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return f"资源页没有「{key}」这一块，可选：{'、'.join(self.section_titles())}"
         if section in _ORDER_ONLY_TABS and self._feat.off(f"orders.{section}"):
             return self._feat.said(f"orders.{section}")       # 硬走到（AI 切页签）：只说这一句
+        if section == "rebate":
+            from bll import rebate_form
+
+            if not rebate_form.price_ok():
+                return rebate_form.NO_PRICE_SAID
         if section == "orders":
             if self._folder_key is not None:
                 self.leave_folder()

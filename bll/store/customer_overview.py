@@ -95,8 +95,12 @@ _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
 #: 一处都不列（资源页、收件箱、Ctrl+K、底栏）；`_files_where` 连「带上产物」「明说排除哪几种」时也照样排除它。
 #: 加了它之后 `order_file_marks` 一句 SQL 带 5×(190+6)=980 个参数，还在老 SQLite 的 999 以内。
 KB_ORIGINAL_KIND = "kb_original"
+#: 外协资料（2026-12-07 用户第 8 条，见 `bll/store/outsource_tab.py`）：直接放进订单文件夹「外协」页签的文件——发给外协看的图纸、
+#: 外协单这些。同已制合同那样不是客户给的资料：审单、核对、收件箱、Ctrl+K 都不碰，也不在「文件」页签里列（`FOLDER_SKIP_KINDS`）。
+#: 加了它之后 `order_file_marks` 一句 SQL 带 5×(190+7)=985 个参数，还在老 SQLite 的 999 以内。
+OUTSOURCE_FILE_KIND = "outsource_file"
 _NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted", "contract_final",
-                           KB_ORIGINAL_KIND)
+                           KB_ORIGINAL_KIND, OUTSOURCE_FILE_KIND)
 
 #: 已制合同的单据类型码（2026-10-19 用户：「专门设计一个放已经制好的合同的地方」）。放进去的那一刻收件箱卡片写
 #: 「完单」（`bll/inbox/service.LEVEL_DONE`）；每天后台拿它和按现有规则转出来的那一份逐格对照、总结规则
@@ -105,7 +109,7 @@ FINAL_CONTRACT_KIND = "contract_final"
 
 #: 文件夹「文件」页签列什么（2026-11-21 用户：「存进云文件夹」之后要在文件夹里看得到这份文件）：本系统出的产物照列
 #: （整理页转出来的、台账、图纸文字清单），只把已制合同留给专门那一页签——它不进「文件」页签是 2026-10-19 的口径，没动。
-FOLDER_SKIP_KINDS = (FINAL_CONTRACT_KIND,)
+FOLDER_SKIP_KINDS = (FINAL_CONTRACT_KIND, OUTSOURCE_FILE_KIND)
 
 #: 核对页「从这一单的文件里选」那扇窗不列的：只有导出文书与台账（它 2026-09-11 立的口径「不含导出产物与台账」，
 #: f460897 的 SQL 也只排除这两样）。转格式产物与图纸文字清单照列——是人从客户单据转出来、存进本单的，
@@ -126,6 +130,8 @@ DOC_KIND_ZH = {
     "converted": "转格式产物",
     # 已制合同（2026-10-19）：员工开好的成品合同，放在订单文件夹「已制合同」页签里；见 FINAL_CONTRACT_KIND
     "contract_final": "已制合同",
+    # 外协资料（2026-12-07）：直接放进订单文件夹「外协」页签的文件；见 OUTSOURCE_FILE_KIND
+    "outsource_file": "外协资料",
     # 客户加工标准（2026-10-25）：客户自带的技术要求 / 验收标准，收件箱逐条对国标（`bll/inbox/standards`）
     "customer_standard": "客户加工标准",
     # 知识库原件（2026-11-08，见 KB_ORIGINAL_KIND）：只登记在这里给更改记录、确认卡这类按码翻中文的地方用——
@@ -1031,6 +1037,23 @@ def final_contract_rows(conn: sqlite3.Connection, order_id: int) -> list[dict]:
     label = _order_label_text(hit["order_no"], hit["project_name"]) if hit is not None else ""
     table = preview_table()
     return [_shape_file(r, label, table) for r in rows]
+
+
+def rows_by_ids(conn: sqlite3.Connection, order_id: int, ids) -> list[dict]:
+    """这一单文件夹里按编号点名的几份（「外协」页签用，2026-12-07，`bll/store/outsource_tab.py`）：照给的先后，
+    形状同「文件」页签（`_shape_file`）；库里没有的编号不出现。"""
+    want = [int(i) for i in ids or () if i is not None]
+    if not want:
+        return []
+    got: dict[int, dict] = {}
+    for start in range(0, len(want), _LABEL_CHUNK):
+        part = want[start:start + _LABEL_CHUNK]
+        for r in conn.execute(f"SELECT {_FILE_COLS} FROM files WHERE id IN ({','.join('?' * len(part))})", part):
+            got[int(r["id"])] = dict(r)
+    hit = conn.execute("SELECT order_no, project_name FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    label = _order_label_text(hit["order_no"], hit["project_name"]) if hit is not None else ""
+    table = preview_table()
+    return [_shape_file(got[i], label, table) for i in want if i in got]
 
 
 def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:

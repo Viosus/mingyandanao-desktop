@@ -224,6 +224,8 @@ _MUST_KEEP = [
     "pyside6/plugins/imageformats/qtiff.dll",
     "cv2/cv2.pyd",                                  # 自动描线（用户拍板留着）
     "libssl-3.dll", "libcrypto-3.dll",              # Python 自己的 OpenSSL
+    # 打印（2026-12-07「返利明细」那张表）：Qt6 的 Windows 打印后端就在这个库里（没有 printsupport 插件目录）
+    "pyside6/qt6printsupport.dll",
 ]
 
 

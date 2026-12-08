@@ -81,7 +81,9 @@ def _kinds(db_path, name: str) -> list[tuple]:
 def test_the_folder_has_a_final_contract_tab_that_hides_in_scope_view(monkeypatch, tmp_path) -> None:
     page, oid, _db = _page(monkeypatch, tmp_path)
     try:
-        assert page.section_titles()[-1] == "已制合同"
+        # 已制合同排在审单详情后面（2026-12-07 起后面还有「外协」「返利明细」两个页签）
+        titles = page.section_titles()
+        assert titles[titles.index("审单详情") + 1:] == ["已制合同", "外协", "返利明细"]
         assert "没有当前单" in page.show_section("final") and "已制合同没打开" in page.show_section("已制合同")
         assert "已打开" in page.enter_folder(oid)
         assert _final_tab_visible(page)

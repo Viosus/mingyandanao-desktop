@@ -328,7 +328,7 @@ def test_a_background_rebuild_does_not_pop_but_saving_asks(page) -> None:
     assert len(page.asked) == 1 + 1
     conn = db.connect()
     try:
-        assert conn.execute("SELECT COUNT(*) FROM files WHERE doc_kind = 'converted'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM files WHERE doc_kind IN ('converted', 'outsource_file')").fetchone()[0] == 0
     finally:
         conn.close()
     # 确认了：接着存进本单
@@ -338,7 +338,8 @@ def test_a_background_rebuild_does_not_pop_but_saving_asks(page) -> None:
     _app.processEvents()
     conn = db.connect()
     try:
-        rows = conn.execute("SELECT src_path FROM files WHERE doc_kind = 'converted'").fetchall()
+        # 2026-12-07 起外协单存进这一单的「外协」页签（单据类型外协资料）
+        rows = conn.execute("SELECT src_path FROM files WHERE doc_kind = 'outsource_file'").fetchall()
     finally:
         conn.close()
     assert len(rows) == 1 and "某某玻璃科技有限公司外协单" in str(rows[0][0])

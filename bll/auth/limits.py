@@ -103,6 +103,11 @@ def is_outsourcer(ident=None) -> bool:
     return has(SHARED_ONLY, ident)
 
 
+def username_of(ident=None) -> str:
+    """这个人的登录账号（单机 / 没登录是空串）。外协人员按它认「发给自己的」那几份（`bll/store/outsource_tab`）。"""
+    return str(getattr(_identity(ident), "username", "") or "")
+
+
 def read_only(ident=None) -> bool:
     """这个人在公司库里动不了东西（新建 / 导入 / 删 / 改 / 外发都不行）：目前只有外协人员。"""
     return is_outsourcer(ident)

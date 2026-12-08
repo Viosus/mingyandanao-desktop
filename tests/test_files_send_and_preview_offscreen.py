@@ -27,8 +27,11 @@ _app = QApplication.instance() or QApplication([])
 
 
 def _sub(menu, name):
-    act = next((a for a in menu.actions() if a.text() == name), None)
-    return act.menu() if act is not None else None
+    """按标题在菜单的子对象里找子菜单。别从临时的 QAction 上取 `a.menu()`：PySide2 上那个 QAction 的包装一丢，
+    交回来的子菜单包装跟着失效（「already deleted」，Win7 那套实测；子菜单本身好好地挂在菜单底下）。"""
+    from PySide6.QtWidgets import QMenu
+
+    return next((m for m in menu.findChildren(QMenu) if m.title() == name), None)
 
 
 def _texts(menu) -> list[str]:
@@ -67,7 +70,7 @@ def test_moving_files_to_another_folder_binds_them_and_logs_it(monkeypatch, tmp_
     page.enter_folder(a)
     menu = QMenu()
     page._files_menu_extra(menu, [{"id": fid, "name": "冠鲁料单.xls"}])    # noqa: SLF001
-    assert _texts(_sub(menu, "移到")) == ["另一个文件夹…", "已制合同"]
+    assert _texts(_sub(menu, "移到")) == ["另一个文件夹…", "已制合同", "外协"]     # 外协 2026-12-07 加
     asked = []
 
     def ask(orders):

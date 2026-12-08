@@ -20,7 +20,7 @@
      地址：#/orders（列表）、?folder=<订单编号>（文件夹）、?scope=1（所有文件）；别处点名一单带 order_id（同电脑版 apply_params）。
      数与字全是服务端照电脑版同一份判据给的（customer_overview / card_text / folder_text）。 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, errorText } from '../api'
 import CardGrid from '../components/CardGrid.vue'
@@ -29,6 +29,8 @@ import DetailsTable from '../components/DetailsTable.vue'
 import DocPreview from '../components/DocPreview.vue'
 import FilePreview from '../components/FilePreview.vue'
 import InboxTab from '../components/inbox/InboxTab.vue'
+import OutsourceTab from '../components/OutsourceTab.vue'
+import RebateTab from '../components/RebateTab.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
 import { beijingToday } from '../clock'
@@ -74,6 +76,8 @@ interface OrdersList extends OrdersPayload {
 }
 interface FolderMore extends FolderPayload {
   opened?: string
+  /** 这个人能不能往「外协」里放、给外协看（2026-12-07：岗位那把钥匙 + 「外发给外协」能力，服务端判） */
+  can_share_out?: boolean
 }
 
 const list = ref<OrdersList | null>(null)
@@ -89,6 +93,8 @@ const result = ref('')
 const bad = ref(false)
 const tab = ref('files')
 const previewing = ref<FileRowJson | null>(null)
+/** 「外协」页签那个组件（停在那一签上拖进来 / 粘进来、「移到 ▸ 外协」交给它） */
+const outsourceTab = ref<InstanceType<typeof OutsourceTab> | null>(null)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 let listSeq = 0
 let folderSeq = 0
@@ -196,6 +202,8 @@ async function loadFolder(id: number) {
     fileSel.keep()
     finalSel.keep()
     logSel.clear()
+    // 眼前这一签这个人没有（外协人员只有「外协」一签；岗位用不了的不摆）：落到他有的第一签
+    if (got.tabs?.length && !got.tabs.some((t) => t.key === tab.value)) tab.value = got.tabs[0].key
     if (announceFor === id) {
       announceFor = null
       if (got.opened) say(got.opened)
@@ -313,7 +321,7 @@ watch(() => route.query, (q) => {
   if (Number.isInteger(oid) && oid > 0) {
     if (focus === 'export' && folderId.value !== oid) quietFor = oid       // 接着出单据那一句由它自己说
     void router.replace({ name: 'orders', query: { folder: String(oid) } })
-    if (['files', 'summary', 'log', 'inbox', 'final'].includes(focus)) tab.value = focus
+    if (['files', 'summary', 'log', 'inbox', 'final', 'outsource', 'rebate'].includes(focus)) tab.value = focus
     // 报价页「报价完成，回去出X」跳回来：接着出当初点的那一种（同电脑版 apply_params 的 focus=export）
     if (focus === 'export') void exportDocOf(oid, q.doc === 'contract' ? 'contract' : 'order', say)
     return
@@ -323,7 +331,7 @@ watch(() => route.query, (q) => {
     void router.replace({ name: 'orders' })
     void refresh()
   }
-  if (['files', 'summary', 'log', 'inbox', 'final'].includes(focus)) tab.value = focus
+  if (['files', 'summary', 'log', 'inbox', 'final', 'outsource', 'rebate'].includes(focus)) tab.value = focus
   if (focus === 'filter') {
     state.collapsed = false     // 首页「筛选」：检索栏只在资源页这一处（同电脑版）
     void router.replace({ name: 'orders' })
@@ -719,9 +727,11 @@ function onDragLeave(ev: DragEvent) {
   }
 }
 
-/** 拖进来 / 粘进来落到哪：已制合同那一签（orders.final）或导入（orders.import）；岗位用不了的一概不收（2026-11-02） */
-function dropLands(): 'final' | 'import' | '' {
+/** 拖进来 / 粘进来落到哪：已制合同那一签（orders.final）、外协那一签（能外发的人，2026-12-07）或导入（orders.import）；
+ *  岗位用不了的一概不收（2026-11-02） */
+function dropLands(): 'final' | 'outsource' | 'import' | '' {
   if (folderId.value !== null && tab.value === 'final') return can('orders.final') ? 'final' : ''
+  if (folderId.value !== null && tab.value === 'outsource') return folder.value?.can_share_out ? 'outsource' : ''
   return can('orders.import') ? 'import' : ''
 }
 
@@ -736,6 +746,7 @@ async function onDrop(ev: DragEvent) {
   const { files } = filesIn(ev.dataTransfer)
   if (!files.length) return
   if (lands === 'final') await runFinal(files)
+  else if (lands === 'outsource') await outsourceTab.value?.putFiles(files)
   else await runImport(files, key)
 }
 
@@ -749,6 +760,7 @@ function onPaste(ev: ClipboardEvent) {
   if (!files.length || pastedImage) return
   ev.preventDefault()
   if (lands === 'final') void runFinal(files)
+  else if (lands === 'outsource') void outsourceTab.value?.putFiles(files)
   else void runImport(files)
 }
 
@@ -852,6 +864,10 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     if (inFinal) move.push({ key: 'unfinal', label: zh.name.moveFiles, disabled: !ids.length })
     else if (folderId.value !== null) move.push({ key: 'final', label: zh.name.moveFinal, disabled: !ids.length })
   }
+  // 「移到 ▸ 外协」（2026-12-07，同电脑版 move_into_outsource）：挪进外协、挑给哪几位看；能外发的人才摆
+  if (!inFinal && folderId.value !== null && folder.value?.can_share_out) {
+    move.push({ key: 'outsource', label: zh.name.moveOutsource, disabled: !ids.length })
+  }
   if (move.length) items.push({ key: 'moveto', label: zh.name.moveTo, disabled: !ids.length, children: move })
   // 问 AI（第 4 期，同电脑版两张表的右键）：问句由服务端照电脑版拼
   if (isBuilt('chat') && can('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
@@ -862,12 +878,24 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'kind') void changeKind(ids)
     else if (key === 'final') void markFinal(ids, true)
     else if (key === 'unfinal') void markFinal(ids, false)
+    else if (key === 'outsource') void moveIntoOutsource(ids)
     else if (key === 'move') void moveToFolder(ids)
     else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
     else if (key === 'format') sendToFormat(ids)
     else if (key === 'tochat') void giveFilesToChat(libraryOf(ids))
     else if (key === 'ask') void askAi({ kind: inFinal ? 'final' : 'files', ids })
   })
+}
+
+/** 「移到 ▸ 外协」：换到「外协」页签，交给那个组件挑人、挪进去（它刚露出来时先等它把名单读好） */
+async function moveIntoOutsource(ids: number[]) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  tab.value = 'outsource'
+  await nextTick()
+  await outsourceTab.value?.moveIn(ids)
 }
 
 /** 「移到 ▸ 另一个文件夹…」（同电脑版 move_files_to_folder，2026-12-07）：全部看得见的单里挑一单（不照检索栏筛），挂过去；
@@ -1228,6 +1256,13 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
                           @clear="finalSel.clear()" @open="(id: number) => openFile(fileById(id))"
                           @menu="(ev, id) => fileMenu(ev, id)" />
           </div>
+        </template>
+        <template v-else-if="tab === 'outsource' && folderId !== null">
+          <OutsourceTab ref="outsourceTab" :order-id="folderId" @said="(t: string, b: boolean) => say(t, b)"
+                        @changed="refresh" @open="(f: FileRowJson) => openFile(f)" @download="(f: FileRowJson) => download(f)" />
+        </template>
+        <template v-else-if="tab === 'rebate' && folderId !== null">
+          <RebateTab :order-id="folderId" @said="(t: string, b: boolean) => say(t, b)" />
         </template>
       </div>
     </template>

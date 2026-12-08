@@ -38,14 +38,18 @@ MOVE_TO = "移到"
 MOVE_OTHER_FOLDER = "另一个文件夹…"
 MOVE_FINAL = "已制合同"
 MOVE_FILES = "文件"
+#: 「移到」里的「外协」（2026-12-07 第 8 条）：挪进这一单的「外协」页签、挑给哪几位外协看
+MOVE_OUTSOURCE = "外协"
 MOVE_TITLE = "移到哪一个文件夹"
 MOVE_CONFIRM = "移到这一单"
 MOVED_NOWHERE = "就在这个文件夹里，没有移。"
 #: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱；final = 已制合同；这两个只按一单看）
-FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
+FOLDER_TABS = ("files", "summary", "log", "inbox", "final", "outsource", "rebate")
 #: 六个区块的名字（列表层叫「订单文件夹」）
 SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
-                  "inbox": "审单详情", "final": "已制合同"}
+                  "inbox": "审单详情", "final": "已制合同",
+                  # 2026-12-07 用户第 8、6 条：已制合同旁边两个页签（`bll/store/outsource_tab.py` / `bll/rebate_form.py`）
+                  "outsource": "外协", "rebate": "返利明细"}
 
 
 #: 资源页「更多」的项（键, 名字）；None = 分隔线。报价与交付 2026-09-24 收进资源页，入口在这里；

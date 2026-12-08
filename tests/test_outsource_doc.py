@@ -464,7 +464,8 @@ def test_saving_names_the_file_after_the_outsourcer(conn, jx_company, tmp_path, 
     name = f"{clock.now().strftime('%y%m%d')}某某玻璃科技有限公司外协单.xlsx"
     assert name in said
     row = conn.execute("SELECT doc_kind, order_id FROM files WHERE src_path LIKE ?", (f"%{name}",)).fetchone()
-    assert row is not None and row[0] == "converted" and row[1] == oid
+    # 2026-12-07 起外协单存进这一单的「外协」页签（单据类型外协资料），不再登记成转格式产物
+    assert row is not None and row[0] == "outsource_file" and row[1] == oid
 
 
 def test_blank_guarded_formulas_are_evaluated() -> None:

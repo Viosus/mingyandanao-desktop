@@ -1268,14 +1268,23 @@ def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layo
         from bll import errtext
 
         return False, SAVE_FAILED.format(why=errtext.said(exc))
-    kwargs = {"order_id": int(order_id), "doc_kind": "converted"}
+    # 外协单存进这一单的「外协」页签（2026-12-07 用户第 8 条：单据类型外协资料，不在「文件」页签里列，
+    # 由人在那个页签上挑给哪几位外协看）；别的版式照旧登记成转格式产物
+    outsource = str(layout or "") == OUTSOURCE
+    if outsource:
+        from bll.store.customer_overview import OUTSOURCE_FILE_KIND
+
+        kind = OUTSOURCE_FILE_KIND
+    else:
+        kind = "converted"
+    kwargs = {"order_id": int(order_id), "doc_kind": kind}
     if progress is not None:
         kwargs["progress"] = progress
     fid = stores.register_export(conn, dest, **kwargs)
     if fid is None:
         return False, SAVE_FAILED.format(why="登记这份文件时出错了。")
     where = "并上云" if _in_cloud(conn, dest) else "（还没上云）"
-    said = f"已存进本单{where}：{dest.name}。"
+    said = f"已存进{'这一单的外协' if outsource else '本单'}{where}：{dest.name}。"
     pic = Path(str(extra or ""))
     if extra and pic.is_file():
         try:

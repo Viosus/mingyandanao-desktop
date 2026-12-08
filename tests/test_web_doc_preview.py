@@ -299,7 +299,9 @@ def test_the_outsource_sheet_is_confirmed_before_it_is_saved(app, monkeypatch):
         from bll.inbox import doc_preview as dp
 
         stored = dp.load_edits(conn, oid, form_key=od.FORM_KEY)
-        files = conn.execute("SELECT src_path FROM files WHERE order_id = ? AND doc_kind = 'converted'", (oid,)).fetchall()
+        # 2026-12-07 起外协单存进这一单的「外协」页签（单据类型外协资料），不再登记成转格式产物
+        files = conn.execute("SELECT src_path FROM files WHERE order_id = ? AND doc_kind = 'outsource_file'",
+                             (oid,)).fetchall()
     finally:
         conn.close()
     assert stored["picks"] == {"on": ["r:W-2#0"], "off": ["r:W-1#0"]} and stored["prices"] == {"10mm超白钢化": "150"}

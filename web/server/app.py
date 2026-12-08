@@ -226,6 +226,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import release_notes as release_notes_router
 
     app.include_router(release_notes_router.router, prefix="/api")
+    # 2026-12-07：资源页文件夹「外协」「返利明细」两个页签（`bll/store/outsource_tab.py`、`bll/rebate_form.py`）
+    from web.server.routers import folder_tabs
+
+    app.include_router(folder_tabs.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

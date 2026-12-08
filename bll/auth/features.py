@@ -74,6 +74,8 @@ PAGES: tuple[Page, ...] = (
         ("orders.inbox", "审单详情"),
         ("orders.preview", "合同预览"),
         ("orders.final", "已制合同"),
+        ("orders.outsource", "外协"),
+        ("orders.rebate", "返利明细"),
         ("orders.cloud", "同步到云端"),
     )),
     # 「AI审单」（2026-11-08 用户「AI审单没有一个单独的界面，也没有在侧边栏里显而易见……随便放进去几个文件也应该能审」）：

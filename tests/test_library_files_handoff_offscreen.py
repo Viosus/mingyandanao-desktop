@@ -268,8 +268,8 @@ def test_resources_page_does_not_take_its_own_library_drags() -> None:
 
 
 def _submenu(menu, name):
-    act = next(a for a in menu.actions() if a.text() == name)
-    return act.menu()
+    # 按标题找子菜单（PySide2 上从临时 QAction 取 `a.menu()` 会失效，见 test_files_send_and_preview_offscreen._sub）
+    return next(m for m in menu.findChildren(QMenu) if m.title() == name)
 
 
 def test_the_file_menu_sends_files_to_organize_and_check() -> None:
