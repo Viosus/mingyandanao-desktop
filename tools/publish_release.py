@@ -823,6 +823,35 @@ def _passes_publish_gate(variant: "Variant | None" = None, allow_dirty: "bool | 
     return True
 
 
+_NOTES_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def release_notes_check(version: str) -> tuple[bool, str, str]:
+    """更新公告（2026-12-07 用户：「每一次发版都必须在标题栏右上角发布更新公告」）：这一版在 `config/prompt_release_notes.md`
+    里有一节、日期写好了（不是「待发」）、至少一条。回 (过没过, 不过的原因, 这一节的纯文字——更新清单 notes 的缺省)。"""
+    from bll import release_notes
+
+    sec = release_notes.section_for(version)
+    if sec is None:
+        return False, (f"更新公告（config/prompt_release_notes.md）里没有 {version} 这一节："
+                       "每次发版都要先在最上面写这一版的公告"), ""
+    if not _NOTES_DATE_RE.fullmatch(sec.date or ""):
+        return False, (f"更新公告里 {version} 那一节的日期写的是「{sec.date or '空'}」："
+                       "发版那一笔改成北京时间 YYYY-MM-DD"), ""
+    if not sec.lines:
+        return False, f"更新公告里 {version} 那一节一条都没写", ""
+    return True, "", release_notes.as_text([sec])
+
+
+def _passes_notes_gate(version: str) -> tuple[bool, str]:
+    """更新公告闸门：回 (过没过, 这一节的纯文字)。不过就把原因打出来；`--allow-dirty` 放不过这一条（用户要求每次发版都写）。"""
+    ok, why, text = release_notes_check(version)
+    if not ok:
+        print(f"[发布] 这个版本不能发：{why}。")
+        print("[发布] 已停下，什么都没上传。")
+    return ok, text
+
+
 def _passes_eval_gate(allow_stale: bool = False) -> bool:
     """评测闸门（2026-11-08，`tools/eval_gate.py`）：转格式那一层改过之后得拿有人工真值的几份单据真跑过一遍才许发。
     不过就把理由打出来；`--allow-stale-eval` 是逃生口——放行，但追加进 publish.log（用过这件事不许无痕）。"""
@@ -867,7 +896,7 @@ def build_parser():
                    help="跳过评测闸门（tools/eval_gate.py：转格式那一层改过之后要重跑 measure_doc_fill）；用过会记进 publish.log")
     p.add_argument("--prune", action="store_true", help="发完顺手清掉这个变体在服务器上多余的旧包")
     p.add_argument("--notes", default="",
-                   help="写进更新清单 notes 的一句话（应用内更新提示给人看的；缺省留空）")
+                   help="写进更新清单 notes 的话（缺省取 config/prompt_release_notes.md 里这一版那一节）")
     return p
 
 
@@ -914,6 +943,11 @@ def main(argv: "list[str] | None" = None) -> int:
     # 那种情况下拦一道只会吵人）。
     if args.dry_run:
         return _dry_run(web, setup, variant, notes=args.notes)
+    # 更新公告（2026-12-07）：这一版没写公告就不发；更新清单的 notes 缺省取这一节
+    notes_ok, notes_text = _passes_notes_gate(VERSION)
+    if not notes_ok:
+        return 1
+    notes = args.notes or notes_text
     if not _passes_publish_gate(variant, allow_dirty=args.allow_dirty):
         return 1
     # 评测闸门（2026-11-08）：转格式那一层改过之后得真跑过有人工真值的几份单据；`--allow-stale-eval` 放得过、会留痕
@@ -941,7 +975,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     # 签名并用程序里的公钥反验（还在本机，一个字节都没传）。验不过就停，理由见 signed_update_doc。
     payload = build_update_manifest(VERSION, variant, setup.name, setup.stat().st_size, sha, now,
-                                    notes=args.notes)
+                                    notes=notes)
     update_doc, why = signed_update_doc(payload, key_pem)
     if update_doc is None:
         print(f"[发布] 这个版本不能发：{why}")
@@ -987,6 +1021,10 @@ def _dry_run(web: dict, setup: Path, variant: Variant, notes: str = "") -> int:
         print("[发布]   评测闸门：不通过（真发时会停，--allow-stale-eval 放得过）——")
         for line in eval_reasons:
             print(f"[发布]     - {line}")
+    # 更新公告（2026-12-07）：只说，返回码照旧由上面那道闸门定（真发那一步才拦）；notes 缺省取这一节
+    notes_ok, notes_why, notes_text = release_notes_check(VERSION)
+    print("[发布]   更新公告：" + ("这一版有一节" if notes_ok else f"不通过（真发时会停）——{notes_why}"))
+    notes = notes or notes_text
 
     payload = build_update_manifest(VERSION, variant, setup.name, setup.stat().st_size, sha,
                                     clock.now(), notes=notes)

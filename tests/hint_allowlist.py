@@ -129,12 +129,22 @@ TOUR_COPY = ("config/prompt_tour.md",
              "引导打扰」——「下一步」的记号只许在这一份文件里")
 
 
+#: 更新公告的正文只在这一份文件里（标题栏「公告」与网页版底栏「公告」读的都是它，`bll/release_notes.py`）
+RELEASE_NOTES = ("config/prompt_release_notes.md",
+                 "2026-12-07 用户原话：「每一次发版都必须在标题栏右上角发布更新公告，公告的更新要写进配置文件」"
+                 "——说这一版改了什么的话只许在这一份文件里")
+
+
 def _names(names: str, why: str) -> dict[str, str]:
     return {n: why for n in names.split()}
 
 
 #: objectName（或 `class` 属性）→ 为什么这种标签可以长、可以带标点。
 DATA_LABELS: dict[str, str] = {}
+DATA_LABELS.update(_names(
+    "releaseNotesText",
+    "2026-12-07 用户点名要的更新公告：正文框装的是 config/prompt_release_notes.md 里这几版的公告（数据），"
+    "标题栏「公告」点开、更新后第一次打开弹一次（bll/release_notes.py）"))
 DATA_LABELS.update(_names(
     "tourText tourStep",
     "2026-10-11 用户点名要的新手引导：标签装的是 config/prompt_tour.md 里的文案（tourText）与第几步"

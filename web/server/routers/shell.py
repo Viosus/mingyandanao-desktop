@@ -153,7 +153,21 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "hidden": hidden_keys(ident),
         "role": fx_role_name(ident),
         "first_page": fx_first_page(ident),
+        # 更新公告（2026-12-07，`routers/release_notes.py`）：底栏「公告」那颗的名字、摆哪几节、这个人有没有没看过的
+        "release_notes": _release_notes(),
     }
+
+
+def _release_notes() -> dict:
+    try:
+        from web.server.routers.release_notes import notes_payload
+
+        return notes_payload()
+    except Exception:  # noqa: BLE001 - 公告读不出不拦外壳，键照摆、一节都没有
+        from bll import release_notes
+
+        return {"button": release_notes.BUTTON_NAME, "title": release_notes.DIALOG_TITLE,
+                "close": release_notes.CLOSE_NAME, "empty": release_notes.EMPTY_SAID, "sections": [], "unseen": False}
 
 
 def _into_folder_words(ident) -> dict:

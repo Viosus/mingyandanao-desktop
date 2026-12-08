@@ -54,7 +54,7 @@ import re
 from dataclasses import dataclass, field
 
 from bll.erp_api import catalog, new_layer
-from bll.erp_api.match import GAS
+from bll.erp_api.match import is_gas
 from bll.erp_api.session import ErpError
 
 log = logging.getLogger(__name__)
@@ -66,7 +66,6 @@ TEMPLATE_TRIES = 5
 LAYER_MODEL_PATH = "/app/model/BaseItemDtl.js"
 ZK_TYPES = ("单腔", "双腔", "三腔")
 VIRTUAL = "虚拟"
-_GAS = GAS                                       # 中空层：判据只在 `match.GAS`（认胶深管不管这个产品也用它）
 _FILM = re.compile(r"PVB|SGP|EVA|胶片", re.I)
 _HJ = re.compile(r"胶深\s*(\d+(?:\.\d+)?)\s*mm", re.I)
 _LETTERS = "ABCDEFGHIJ"
@@ -111,7 +110,7 @@ def split_layers(name: str) -> list[str] | None:
 
 
 def kind_of(part: str) -> str:
-    if _GAS.match(part):
+    if is_gas(part):
         return "中空"
     if _FILM.search(part):
         return "夹层"

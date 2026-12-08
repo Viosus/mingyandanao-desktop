@@ -441,6 +441,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.onboarding import seen as _seen
 
     _seen.AUTO = False
+    # 更新公告（2026-12-07）：自检 / 截图不弹、不挂红点、不写 ui.yaml
+    from bll import release_notes as _release_notes
+
+    _release_notes.AUTO = False
     # 收件齐了后台先转合同草稿（2026-10-21）：自检 / 截图不排、不问模型
     from bll.formats import contract_draft as _contract_draft
 
@@ -651,6 +655,16 @@ def main() -> None:
             migrate_ui_config()
         except Exception:  # noqa: BLE001 - 迁不动就按老样子起，不拦启动
             pass
+        # 更新公告从哪一版起记（2026-12-07，`bll/release_notes.py`）：升级上来的机器这一版的公告弹一次，新装的不弹。
+        # **排在新手引导那一下之前**：那一下会给全新机器写 ui.yaml，排在后面的话全新机器就像用过的机器
+        try:
+            from bll.release_notes import mark_machine
+
+            said = mark_machine()
+            if said:
+                print(f"[release_notes] {said}", file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - 记不下只是公告多弹或少弹一次，不拦启动
+            pass
         # 老机器升级那一次把老用户标成「新手引导全看过」、新机器写一段空的（2026-10-11，`bll/onboarding/seen.py`）。
         # 同上，只在真正启动这条路上；它自己永不抛，回的那一句只进 stderr
         try:
@@ -726,6 +740,8 @@ def main() -> None:
         window.say_storage_moved()
         # 第一次用的人：首页摆出来之后再认一圈门（2026-10-11 新手引导；看过的人这一句什么都不做）
         QTimer.singleShot(400, window._tour_ctl.start_if_first_run)  # noqa: SLF001
+        # 更新之后第一次打开：弹一次这一版的公告（2026-12-07；看过的、新装的、引导正在冒的这一句什么都不做，红点照挂）
+        QTimer.singleShot(1500, window.show_release_notes_if_new)
 
     QTimer.singleShot(0, _first_enter)
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面

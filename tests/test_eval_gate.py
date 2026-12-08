@@ -117,6 +117,8 @@ def test_publish_main_asks_the_eval_gate_after_the_build_gate(monkeypatch, tmp_p
     monkeypatch.setattr(bll.config, "load_paths_config",
                         lambda: {"web_release": {"ssh_target": "root@example", "remote_dir": "/srv/erpf"}})
     monkeypatch.setattr(pr, "_passes_publish_gate", lambda *a, **k: True)
+    # 更新公告那一道（2026-12-07）排在前面，这条用例验的是评测闸门：放行它
+    monkeypatch.setattr(pr, "_passes_notes_gate", lambda *a, **k: (True, ""))
     monkeypatch.setattr(eval_gate, "check", lambda *a, **k: (False, ["没有评测记录"]))
     uploaded: list = []
     monkeypatch.setattr(pr, "load_signing_key", lambda cfg: (uploaded.append("key"), (b"k", ""))[1])

@@ -197,8 +197,8 @@ def _layers(config: str) -> tuple[int, int, int]:
     if not parts or any(not p for p in parts):
         return 0, 0, 0
     films = sum(1 for p in parts if sf._is_film(p))
-    gaps = sum(1 for p in parts if sf._GAP_LAYER_RE.match(p)) + len(sf._cavity_like(parts))
-    panes = sum(1 for p in parts if sf._GLASS_HEAD_RE.match(p) and not sf._is_film(p) and not sf._GAP_LAYER_RE.match(p))
+    gaps = sum(1 for p in parts if sf._is_spacer(p)) + len(sf._cavity_like(parts))
+    panes = sum(1 for p in parts if sf._GLASS_HEAD_RE.match(p) and not sf._is_film(p) and not sf._is_spacer(p))
     return panes, films, gaps
 
 
@@ -228,7 +228,7 @@ def _thickness_tag(config: str) -> str:
     for p in sf._split_top(sf.layer_text(str(config or ""))):
         p = sf._norm_config(p).strip()
         g = sf._GLASS_HEAD_RE.match(p)
-        if g and not sf._is_film(p) and not sf._GAP_LAYER_RE.match(p):
+        if g and not sf._is_film(p) and not sf._is_spacer(p):
             out.append(g.group(2))
     return "+".join(out)
 

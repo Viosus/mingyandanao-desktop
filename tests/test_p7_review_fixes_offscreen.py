@@ -78,7 +78,7 @@ def test_the_window_still_starts_with_an_infinite_offset() -> None:
 def test_the_panel_settings_survive_infinite_values() -> None:
     from ui.widgets.eye_dock import PANEL_DEFAULT, _panel_setting
 
-    for name in ("width", "height", "min_box_height", "half_min_width"):
+    for name in ("width", "height", "min_box_height", "min_box_rows", "half_min_width"):
         assert _panel_setting({name: float("inf")}, name) == PANEL_DEFAULT[name]
 
 

@@ -33,7 +33,7 @@ def _table(crossed=(), *, head="玻璃编号|配置|宽度|高度|总面积|数�
 
 
 def _items(skip=(), *, config="15mm(Low-E)钢化+12Ar+19mm钢化+12Ar+19mm钢化", price=700):
-    return [{"glass_no": f"{no}；粘附框", "height_mm": h, "width_mm": w, "qty": q, "product_config": config,
+    return [{"glass_no": f"{no}/粘附框", "height_mm": h, "width_mm": w, "qty": q, "product_config": config,
              "unit_price": price} for no, w, h, _a, q in ROWS if no not in skip]
 
 
@@ -73,7 +73,7 @@ def test_lines_are_matched_by_their_number_when_the_rest_differs() -> None:
 def test_a_row_the_model_dropped_comes_back_from_the_table() -> None:
     obj = {"items": _items(skip=("S8-19-B02",))}
     said = row_guard.restore_rows(obj, _content(_table()))
-    assert [it["glass_no"] for it in obj["items"]][:3] == ["S8-19-B01；粘附框", "S8-19-B02；粘附框", "S8-19-B03；粘附框"]
+    assert [it["glass_no"] for it in obj["items"]][:3] == ["S8-19-B01/粘附框", "S8-19-B02/粘附框", "S8-19-B03/粘附框"]
     back = obj["items"][1]
     assert (back["height_mm"], back["width_mm"], back["qty"]) == (4263, 1727, 11), "宽高照表头摆"
     assert back["product_config"] == obj["items"][0]["product_config"], "配置照紧挨着它的那一行（已改写过的写法）"
@@ -137,7 +137,7 @@ def _fill_json(text: str) -> str:
     for line in text.splitlines():
         cells = line.split("|")
         if len(cells) >= 6 and cells[0].startswith("S8-19-B") and "划掉" not in line:
-            items.append({"glass_no": cells[0] + "；粘附框", "product_config": cells[1], "width_mm": cells[2],
+            items.append({"glass_no": cells[0] + "/粘附框", "product_config": cells[1], "width_mm": cells[2],
                           "height_mm": cells[3], "qty": cells[5], "unit_price": 700})
     return json.dumps({"customer": "山东友玻节能玻璃有限公司", "requirements": "精磨四边。", "items": items,
                        "extras": [], "texts": []}, ensure_ascii=False)

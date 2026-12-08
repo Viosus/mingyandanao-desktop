@@ -222,6 +222,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import quote_bridge
 
     app.include_router(quote_bridge.router, prefix="/api")
+    # 2026-12-07：更新公告（底栏「公告」，正文同电脑版 config/prompt_release_notes.md；`/api/shell` 交摆哪几节、有没有没看过的）
+    from web.server.routers import release_notes as release_notes_router
+
+    app.include_router(release_notes_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

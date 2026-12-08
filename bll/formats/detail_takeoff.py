@@ -14,7 +14,7 @@
   ARC_DIMENSION（弧长标注）没配上半径标注、半径是按它自带的圆心量出来的那种（`DetailPiece.radius_from_center`）图上没印，写「R」+ 数，
   备注里带上读图那一层那句「半径是按弧长标注的圆心量出来的，图上没印」（2026-11-09 第二轮复核口径 4）。
   编号表上数量那一格空着、写的不是数的那一片照读、数量那一格空着（`qty` 是 None，读图那一层第二轮复核口径 3），备注里带上那一句。
-  弯玻璃的宽是外面那一面的弧长（员工表头写的就是「宽（弧长）」）；异形照员工的写法接在编号后面「；异形」。
+  弯玻璃的宽是外面那一面的弧长（员工表头写的就是「宽（弧长）」）；异形接在编号后面「/异形」（员工那份写「；异形」，2026-12-07 用户拍板编号记号一律用「/」）。
 - **配置**：图上写着的配置在节点图里（「12钢化Low-e+12Ar+12钢化+12Ar+12钢化（双中空全超白玻璃)」「8钢化+1.52Pvb+8钢化（夹层镀膜玻璃）」），
   哪一片用哪一套两条认法（`_assign`）：**厚度**——每一片剖面上标着玻璃总厚（1103：中空那套 60、夹层 18；弯玻璃再加内外两面的半径差），
   图上每一套配置各层厚度加起来，对得上**恰好一套**的就是它（12+12+12+12+12=60、8+1.52+8=17.52≈18）；**同一排**——画图人把配置写在
@@ -61,6 +61,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from bll import errtext
+from bll.formats.glass_no_marks import base_of as base_no
+from bll.formats.glass_no_marks import tidy as tidy_no
 from bll.numfmt import fmt_num
 
 log = logging.getLogger(__name__)
@@ -370,7 +372,8 @@ def plan_sheet(path: Path, read, name: str = "", params: dict | None = None) -> 
             radius_text = ""
         else:
             if d.shape == "异形":
-                no = f"{no}；异形"
+                # 2026-12-07 起编号后面的记号一律用「/」（`glass_no_marks`）
+                no = tidy_no(no, add=["异形"])
             notes.extend(d.flags)
             # 宽、高、半径是图上印出来的那个数（`detail_frames` 已经按每条标注自己的精度读好），原样写，不再取一位小数
             width, height, radius = d.width, d.height, d.radius
@@ -423,7 +426,7 @@ def total_note(body: list[Row], areas: list, s_arcs: int, *, qty_ok: bool, area_
     """合计那一行的备注：哪几片缺什么、合计哪一格因此没写；S 弧几片排在下面、不算在合计里。没有要说的回空串。
     `areas` 与 `body` 一一对上（`_row_area` 的结果）。"""
     bits: list[str] = []
-    lacking = [f"{r.no.split('；')[0]} " + (f"缺{_lacks(r)}" if _lacks(r) else "算不出面积")
+    lacking = [f"{base_no(r.no)} " +(f"缺{_lacks(r)}" if _lacks(r) else "算不出面积")
                for r, a in zip(body, areas) if a is None or r.qty is None]
     if lacking:
         blank = "合计数量与面积都没写" if not qty_ok else ("合计面积没写" if not area_ok else "")

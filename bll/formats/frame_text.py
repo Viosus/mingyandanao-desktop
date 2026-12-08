@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 from bll.dwg.frame_strips import FRAME_WORD_RE, norm_label
 from bll.formats import price_fill
+from bll.formats.glass_no_marks import base_of as _no_base
 
 #: 副框行的名字：原文怎么叫就怎么叫（「付框」是错字，写成「副框」）
 _NAME_RE = re.compile(r"粘?(?:附框|副框|付框)")
@@ -351,8 +352,8 @@ def _has_label(norm_line: str, label: str) -> bool:
 
 
 def glass_base(no: str) -> str:
-    """编号一格里的编号本身（「S8-19-B01；粘附框」→「S8-19-B01」）。"""
-    return re.split(r"[；;\n]", str(no or ""))[0].strip()
+    """编号一格里的编号本身（「S8-19-B01/粘附框」「S8-19-B01；粘附框」→「S8-19-B01」，判据在 `glass_no_marks`）。"""
+    return _no_base(str(no or ""))
 
 
 def drawing_edges(pieces: list[dict], hints: FrameHints) -> tuple[dict[int, str] | None, list[str]]:

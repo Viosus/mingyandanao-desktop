@@ -495,6 +495,25 @@ class CheckDropBox(QFrame):
         col.addWidget(edit)
         self._notes = edit
 
+    def rows_room(self, n: int) -> int:
+        """摆得下 n 份文件（名字一行、读出了什么一行）这个框至少多高，不含「临时信息」那一截（见 `notes_room`）。
+
+        照眼前的字号现量（2026-12-07 用户：「明言小眼睛的小整理界面现在在文件框里默认显示两个文件，看起来不方便，
+        要改到起码能显示四个文件」）：标题、状态那两行、框的边距，加上清单里每一行——两行字、行的上下边距、
+        清单每一项的内边距与那道底线（check.qss 的 `#checkDropList::item`，QSS 的 padding 不随字号缩放，
+        所以那 3px 不过 `T.px`）。行再矮也不比那枚叉矮。"""
+        for w in (self, self._title, self._state, self._list):
+            w.ensurePolished()
+        line = self._list.fontMetrics().lineSpacing()
+        row = max(line * 2 + T.px(1), T.px(28)) + T.px(3) * 2 + 3 * 2 + 1
+        lay = self.layout()
+        chrome = self._title.sizeHint().height() + self._state.fontMetrics().lineSpacing() * 2
+        chrome += self._list.frameWidth() * 2
+        if lay is not None:
+            margins = lay.contentsMargins()
+            chrome += margins.top() + margins.bottom() + max(0, lay.spacing()) * 2
+        return chrome + max(1, int(n)) * row
+
     def notes_room(self) -> int:
         """名字 + 小文本框一共占多高（没开就是 0）。眼睛的整理小窗给这个框压下限时要加上它
         ——不加的话小文本框把文件清单挤成一条缝（2026-10-05 实测 8px）。"""

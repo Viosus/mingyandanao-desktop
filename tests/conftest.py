@@ -177,6 +177,10 @@ def pytest_configure(config):
     from bll.onboarding import seen as _seen
 
     _seen.AUTO = False
+    # 更新公告（2026-12-07，`bll/release_notes.py`）：测试全程不弹、不挂红点、不写 ui.yaml；要测它的用例自己打开
+    from bll import release_notes as _release_notes
+
+    _release_notes.AUTO = False
     # 应用内自动更新（2026-10-11）：测试全程不起检查定时器、不去下载服务器（没注 MockTransport 的请求一律拒）
     from bll.update import client as _upd_client, service as _upd_service
 

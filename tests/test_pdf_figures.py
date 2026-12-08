@@ -440,8 +440,8 @@ def test_rows_without_sizes_get_the_drawing_sizes_and_the_shape_marks():
     out = FormResult()
     _apply_drawing_features(out, obj, _fake_content(figs))
     b1, n1, z9 = obj["items"]
-    assert (b1["glass_no"], b1["height_mm"], b1["width_mm"]) == ("B-1；异形", 6890, 1283)
-    assert (n1["glass_no"], n1["height_mm"], n1["width_mm"]) == ("N-1；矩形", 5070, 1430)
+    assert (b1["glass_no"], b1["height_mm"], b1["width_mm"]) == ("B-1/异形", 6890, 1283)
+    assert (n1["glass_no"], n1["height_mm"], n1["width_mm"]) == ("N-1/矩形", 5070, 1430)
     assert z9 == {"glass_no": "Z-9", "qty": 1}
     assert any("按图纸上的标注填的" in s for s in out.flags)
 
@@ -459,8 +459,8 @@ def test_no_shape_marks_when_nothing_is_odd_shaped():
 def test_shape_marks_go_before_fly_edge_and_frame():
     from bll.formats.ai_form import tidy_glass_no
 
-    assert tidy_glass_no("B-1；飞边；异形") == "B-1；异形；飞边"
-    assert tidy_glass_no("B-1；粘附框；矩形", frame=True) == "B-1；矩形；粘附框"
+    assert tidy_glass_no("B-1；飞边；异形") == "B-1/异形/飞边"
+    assert tidy_glass_no("B-1；粘附框；矩形", frame=True) == "B-1/矩形/粘附框"
 
 
 def test_dxf_outlines_with_a_big_arc_are_odd_shaped():

@@ -258,9 +258,9 @@ def test_the_bend_radius_goes_under_the_glass_number_and_the_arc_length_fills_an
     out = FormResult()
     _apply_drawing_features(out, obj, _content([bent, detail, flat]))
     w1, g1, p1 = obj["items"]
-    assert w1["glass_no"] == "W-1；异形\nR1000" and w1["width_mm"] == 1570.8 and w1["height_mm"] == 2400
-    assert g1["glass_no"] == "玻璃-01；矩形\nR1578.0"
-    assert p1["glass_no"] == "P-1；矩形"
+    assert w1["glass_no"] == "W-1/异形\nR1000" and w1["width_mm"] == 1570.8 and w1["height_mm"] == 2400
+    assert g1["glass_no"] == "玻璃-01/矩形\nR1578.0"
+    assert p1["glass_no"] == "P-1/矩形"
     assert any("弯钢半径照图纸写在编号下面" in s for s in out.flags)
     assert any("外面那一面的弧长" in s and "W-1 1570.8" in s for s in out.flags)
 
@@ -291,24 +291,24 @@ def test_an_edge_radius_under_the_number_of_a_flat_pane_is_not_a_bend_radius():
                      {"glass_no": "没在图上\nR3340"}]}
     dropped = _drop_edge_radius(obj, content)
     assert [it["glass_no"] for it in obj["items"]] == [
-        "YX-04；异形", "YX-01", "B-1\n见图三", "W-1\nR1000", "P-1\nR3340", "YX-04\nR1500", "D-1\nR2000", "没在图上\nR3340"]
+        "YX-04/异形", "YX-01", "B-1\n见图三", "W-1\nR1000", "P-1\nR3340", "YX-04\nR1500", "D-1\nR2000", "没在图上\nR3340"]
     assert dropped == ["YX-04 R3340", "YX-01 R=600", "B-1 R3670mm"]
     assert _drop_edge_radius({"items": [{"glass_no": "YX-04\nR3340"}]}, _content([])) == []      # 没有图纸
 
 
 def test_fly_edge_after_the_number_needs_the_source_to_mention_it():
-    """2026-11-17 真跑：现画的异形图上一个「飞边」都没写，模型给三片异形玻璃的编号各接了「；飞边」。
+    """2026-11-17 真跑：现画的异形图上一个「飞边」都没写，模型给三片异形玻璃的编号各接了「飞边」。
     原文、每一份的字、原件的表格里都没提过飞边 → 拿掉并说一句；提过（哪怕只在表格的一格里）→ 不动；没有原文可查 → 不动。"""
     from bll.formats.ai_form import FormResult, _drop_unsaid_fly
     from bll.formats.content import Content
 
     def rows():
-        return {"items": [{"glass_no": "YX-01；异形；飞边"}, {"glass_no": "YX-05；异形；飞边\nR1000"},
-                          {"glass_no": "YX-06；矩形"}, {"glass_no": "飞边-01"}]}
+        return {"items": [{"glass_no": "YX-01/异形/飞边"}, {"glass_no": "YX-05/异形/飞边\nR1000"},
+                          {"glass_no": "YX-06/矩形"}, {"glass_no": "飞边-01"}]}
 
     obj, out = rows(), FormResult()
     _drop_unsaid_fly(out, obj, Content(text="玻璃编号 | 数量 | 宽 | 高\nYX-01 | 2 | 1200 | 1200\n8mm超白钢化，自提"))
-    assert [it["glass_no"] for it in obj["items"]] == ["YX-01；异形", "YX-05；异形\nR1000", "YX-06；矩形", "飞边-01"]
+    assert [it["glass_no"] for it in obj["items"]] == ["YX-01/异形", "YX-05/异形\nR1000", "YX-06/矩形", "飞边-01"]
     assert out.flags == ["原件里没有提到飞边，2 行编号后面的「飞边」没有印。"]
 
     for content in (Content(text="YX-01 玻璃带飞边，飞边涂黑"),                                    # 原文提过

@@ -173,6 +173,11 @@ def _evidence_of_use() -> list:
     return found
 
 
+def used_before() -> bool:
+    """这台机器用过没有（同 `mark_existing_machine` 那一份判据；更新公告 `bll/release_notes.mark_machine` 也问它）。"""
+    return bool(_evidence_of_use())
+
+
 def _credential_user() -> str:
     try:
         from bll.auth.service import read_credential

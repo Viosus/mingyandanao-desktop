@@ -104,7 +104,7 @@ def test_two_pieces_under_one_number_are_matched_by_size():
     obj = {"items": [{"glass_no": "FX-40", "qty": 2, "height_mm": 3332, "width_mm": 926},
                      {"glass_no": "FX-40", "qty": 2, "height_mm": 3334, "width_mm": 439}]}
     _apply_drawing_features(FormResult(), obj, _content(figs))
-    assert [r["glass_no"] for r in obj["items"]] == ["FX-40；异形", "FX-40；矩形"]
+    assert [r["glass_no"] for r in obj["items"]] == ["FX-40/异形", "FX-40/矩形"]
 
 
 def test_shape_marks_only_count_the_pieces_of_this_order():

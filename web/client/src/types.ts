@@ -74,6 +74,17 @@ export interface Shell {
   hidden: string[]
   role: string
   first_page: string
+  /** 更新公告（2026-12-07，底栏「公告」）：键与窗上的名字、摆哪几节（最新在前）、这个人有没有没看过的 */
+  release_notes?: ReleaseNotes
+}
+
+export interface ReleaseNotes {
+  button: string
+  title: string
+  close: string
+  empty: string
+  sections: { heading: string; lines: string[] }[]
+  unseen: boolean
 }
 
 /** 底栏那枚环旁边那一句的样子（服务端交，电脑版 bll/widgets/progress_text 同一份） */

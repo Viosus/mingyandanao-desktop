@@ -197,11 +197,11 @@ def test_detail_takeoff_writes_the_employee_table(tmp_path, monkeypatch):
     assert cfg("立面玻璃1") == INS                                 # 剖面厚度 60 = 12+12+12+12+12
     assert cfg("栏杆玻璃28") == "8弯钢化+1.52Pvb+8弯钢化（夹层镀膜玻璃）"     # 18 ≈ 17.52，弯的写「弯钢化」
     assert rows["栏杆玻璃28"][2:6] == ["R1400", 1878.4, 1000, None]       # 矩形只填高1
-    assert cfg("栏杆玻璃11；异形") == LAM
+    assert cfg("栏杆玻璃11/异形") == LAM
     # 高照图上印的数（2026-11-09 复核 takeoff-1）：这份合成图的标注样式是缺省的那一种，印「1142.91」，不再取一位小数；
     # 两条竖边从左到右各一格，最大的那个就是原先那一个高
-    assert rows["栏杆玻璃11；异形"][4:6] == [1141.19, 1142.91]
-    assert "1141.2" in (rows["栏杆玻璃11；异形"][8] or "")
+    assert rows["栏杆玻璃11/异形"][4:6] == [1141.19, 1142.91]
+    assert "1141.2" in (rows["栏杆玻璃11/异形"][8] or "")
     assert cfg("栏杆-05").endswith("S弧")
     assert rows["栏杆-05"][2:6] == [None, None, None, None]
     assert "弧长728" in rows["栏杆-05"][8] and "高 1315" in rows["栏杆-05"][8]
@@ -210,8 +210,8 @@ def test_detail_takeoff_writes_the_employee_table(tmp_path, monkeypatch):
     cached = openpyxl.load_workbook(out, data_only=True).worksheets[0]
     vals = {cached.cell(r, 2).value: cached.cell(r, 8).value for r in range(2, cached.max_row + 1)}
     assert vals["立面玻璃1"] == pytest.approx(3031 * 3592 / 1e6)
-    odd = rows["栏杆玻璃11；异形"]
-    assert vals["栏杆玻璃11；异形"] == pytest.approx(max(odd[3] * max(odd[4:6]) / 1e6, 0.5) * odd[6])
+    odd = rows["栏杆玻璃11/异形"]
+    assert vals["栏杆玻璃11/异形"] == pytest.approx(max(odd[3] * max(odd[4:6]) / 1e6, 0.5) * odd[6])
     total_row = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value == "合计")
     assert ws.cell(total_row, 7).value.startswith("=SUM(G2:")
     # S 弧照员工的样子排在合计下面、不算在合计里（2026-11-09 复核 takeoff-4）

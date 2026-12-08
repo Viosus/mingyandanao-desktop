@@ -107,6 +107,10 @@ class TourController(QObject):
 
     # ------------------------------------------------------------ 入口（壳层调）
 
+    def busy(self) -> bool:
+        """气泡正冒着（认门那一圈或某一页的几步）：启动时的更新公告这时不弹（2026-12-07，红点照挂）。"""
+        return self._kind is not None
+
     def start_if_first_run(self) -> None:
         """真正启动那条路首页进门之后调（`main._first_enter`，400 毫秒后）；设置页「重新看一遍」经 `restart` 也到这里。
         该认门就认门；不该（看过了、AUTO 关着、窗口没露面）就接着冒排着的那一页的引导。"""

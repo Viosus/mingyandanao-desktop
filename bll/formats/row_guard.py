@@ -28,13 +28,14 @@ import copy
 import re
 import unicodedata
 
+from bll.formats.glass_no_marks import base_of as _no_base
+
 #: 抄字时写的「划掉」那一类记号（「1727（划掉）」「（这一行被划掉）」「（已删）」）
 DELETE_MARK_RE = re.compile(r"[（(][^（）()]{0,12}(?:划掉|划去|划线|删掉|删除|已删|涂掉|作废)[^（）()]{0,12}[)）]")
 #: 表格里的合计 / 小计行
 _TOTAL_RE = re.compile(r"合计|小计|总计|共计")
 _PIPE_RE = re.compile(r"[|｜]")
 _PAREN_RE = re.compile(r"[（(][^（）()]*[)）]")
-_NO_SPLIT_RE = re.compile(r"\s*[；;]\s*")
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 #: 表头最多在前几行里找（同 `piece_table._SCAN_ROWS`）
 _HEADER_ROWS = 12
@@ -51,8 +52,9 @@ def _compact(text) -> str:
 
 
 def norm_no(no) -> str:
-    """比编号用的写法：「S8-19-B01；粘附框」「S8-19-B01\\nR1500」→「S8-19-B01」，去空白、大写。"""
-    base = _NO_SPLIT_RE.split(_nfkc(no).partition("\n")[0])[0]
+    """比编号用的写法：「S8-19-B01/粘附框」「S8-19-B01；粘附框」「S8-19-B01\\nR1500」→「S8-19-B01」，去空白、大写。
+    编号后面的记号只认 `glass_no_marks` 那张名单（2026-12-07 起记号用「/」，编号本身带的斜杠不拆）。"""
+    base = _no_base(_nfkc(no))
     return _PAREN_RE.sub("", re.sub(r"\s+", "", base)).upper()
 
 
@@ -188,7 +190,6 @@ def _num_or_none(value):
 def restore_rows(obj: dict, content, skip=None) -> list[str]:
     """填表交回的 `obj["items"]` 里缺的原件逐片行照原件补回（就地改，文件头第 3 道）。回要说的那几句。
     `skip`：客户说不做的那几块（`cancelled_pieces.Cancel`），对得上的不补、也不另说（认出来的那一步已经说过）。"""
-    from bll.formats.ai_form import _ROW_FLY_RE, _ROW_FRAME_RE, tidy_glass_no
     from bll.formats.cancelled_pieces import cancel_said, matches
     from bll.formats.frame_text import plain_grids, plain_text_lines
 
@@ -226,7 +227,7 @@ def restore_rows(obj: dict, content, skip=None) -> list[str]:
     said: list[str] = []
     order = [r["no"] for r in src]
     for row in restored:
-        item = _restored_item(row, src, items, have, _ROW_FRAME_RE, _ROW_FLY_RE, tidy_glass_no)
+        item = _restored_item(row, src, items, have)
         at = _insert_at(row["no"], order, have)
         items.insert(at, item)
         have.insert(at, row["no"])
@@ -239,7 +240,7 @@ def restore_rows(obj: dict, content, skip=None) -> list[str]:
     return said
 
 
-def _restored_item(row: dict, src: list[dict], items: list, have: list[str], frame_re, fly_re, tidy) -> dict:
+def _restored_item(row: dict, src: list[dict], items: list, have: list[str]) -> dict:
     """照原件那一行做一片。配置：表里紧挨着它、配置一样（表上没有配置那一列就不比）、已经填进来的那一行写成什么就写什么
     （填表时配置可能已经改写过，照原件抄会另成一组）；单价：表上有就取，没有就照同一种配置那几行都一样的单价。"""
     k = src.index(row)
@@ -257,10 +258,13 @@ def _restored_item(row: dict, src: list[dict], items: list, have: list[str], fra
                   if isinstance(it, dict) and str(it.get("product_config") or "") == config}
         prices.discard(None)
         price = prices.pop() if len(prices) == 1 else None
-    no = row["raw_no"]
-    if any(fly_re.search(c) for c in row["cells"]) and "飞边" not in no:
-        no = f"{no}；飞边"
-    return {"product_config": config, "glass_no": tidy(no, frame=any(frame_re.search(c) for c in row["cells"])),
+    # 那一行别的格子里写着的记号（异形、孔、门夹、飞边、副框）照规矩接在编号后面「/异形/2孔」（2026-12-07，`glass_no_marks`）
+    from bll.formats.glass_no_marks import marks_from_text, tidy
+
+    marks = marks_from_text(" ".join(row["cells"]))
+    frame = "粘附框" in marks
+    no = tidy(row["raw_no"], add=[m for m in marks if m != "粘附框"], frame=frame)
+    return {"product_config": config, "glass_no": no,
             "height_mm": row["h"], "width_mm": row["w"], "qty": row["q"],
             "area_m2": None, "unit_price": price, "amount": None}
 

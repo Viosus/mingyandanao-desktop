@@ -350,10 +350,13 @@ def _scalar(key: str, value):
 
 
 def _norm_no(no) -> str:
+    """按编号对行用的那一截：去掉编号后面的记号（「/异形/3孔」「；飞边」，`glass_no_marks.base_of`，编号本身带的斜杠照留）、
+    第二行起（弯钢半径）不算。"""
     from bll.dwg.features import norm_no
+    from bll.formats.glass_no_marks import base_of
 
     text = _plain(no)
-    return norm_no(text.split("/")[0].split("\n")[0]) if text else ""
+    return norm_no(base_of(text)) if text else ""
 
 
 def _rows(obj) -> list[tuple[int, dict]]:

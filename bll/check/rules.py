@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from bll.config import load_remark_slots
+from bll.formats.glass_no_marks import base_of as _no_base
 from bll.numfmt import fmt_num
 from bll.parsers.format_sheet import box_of
 from bll.remarks.split import split_remark_block
@@ -243,8 +244,10 @@ _GLASS_NO_DECOR_RE = re.compile(r"[·，、,；;\s].*$")
 
 def norm_glass_no(text: str) -> str:
     """玻璃编号（=任务单"楼层编号"）剥掉修饰后缀。**关联匹配的唯一口径**——
-    料单、任务单、跨框比对、库里的关联查询（`bll/store/stores.py`）都用这一个。"""
-    return _GLASS_NO_DECOR_RE.sub("", (text or "").strip())
+    料单、任务单、跨框比对、库里的关联查询（`bll/store/stores.py`）都用这一个。
+    2026-12-07：先去掉「/异形/3孔2夹/图4/飞边/粘附框」这类记号（`glass_no_marks`：只认名单上的，编号本身带的斜杠不拆），
+    再剥修饰后缀。"""
+    return _GLASS_NO_DECOR_RE.sub("", _no_base((text or "").strip()))
 
 
 def _material_glass_nos(ctx: CheckContext) -> set[str]:

@@ -334,7 +334,9 @@ def test_detail_takeoff_is_named_after_the_library_file_and_registered(tmp_path,
     assert wb.sheetnames == ["武清1F加工图", "说明"], "工作表名用库里的名字，不是缓存里的哈希"
     info = [str(c.value) for row in wb["说明"].iter_rows() for c in row if c.value]
     assert "武清1F加工图.dwg" in info[1] and not any("9f8e7d6c" in x for x in info)
-    nos = {str(c.value).split("；")[0] for c in wb.worksheets[0]["B"][1:] if c.value}
+    from bll.formats.glass_no_marks import base_of
+
+    nos = {base_of(str(c.value)) for c in wb.worksheets[0]["B"][1:] if c.value}   # 2026-12-07 起记号接「/」
     assert {"立面玻璃1", "栏杆玻璃28", "栏杆玻璃11"} <= nos
     assert not _alias_leftovers(), "按库里名字起名的替身用完就删"
 

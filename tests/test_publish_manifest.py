@@ -78,6 +78,8 @@ def _ready(monkeypatch, tmp_path, cfg: dict, variant: str = "win10") -> Path:
     monkeypatch.setattr(pr, "check_build_is_publishable", lambda *_a, **_k: (True, []))
     # 评测闸门（2026-11-08）不是这几条用例验的东西，真的 fail-closed 行为锁在 tests/test_eval_gate.py
     monkeypatch.setattr(pr, "_passes_eval_gate", lambda *_a, **_k: True)
+    # 更新公告那一道（2026-12-07）也不是这几条用例验的东西，真的 fail-closed 行为锁在 tests/test_release_notes.py
+    monkeypatch.setattr(pr, "_passes_notes_gate", lambda *_a, **_k: (True, ""))
     monkeypatch.setattr(pr, "_page_for_all_variants", _throw)
     monkeypatch.setattr(pr.sys, "argv", ["publish_release.py"])
     return setup

@@ -10,7 +10,7 @@
 2. 镀膜是几银，只认原配置那一串自己写着的（`sheet_facts._drop_unsaid_silver`）；
 3. 项目名称照文件名抄来的尾巴去掉、整个只是一个类别词的清掉（`form_check._check_project`）；
 4. 一行比这种玻璃最高一档还长（报价里没有它这一档）：单价空着问人，模型填的哪一档都不采用（`ai_form._fill_tier_prices`）；
-5. 截图抄出来的表同一行写着飞边的，编号接「；飞边」（`ai_form._mark_rows_from_grids`）。
+5. 截图抄出来的表同一行写着飞边的，编号接「/飞边」（`ai_form._mark_rows_from_grids`；2026-12-07 起记号一律用「/」）。
 （表头一格里写着「宽*高」的由程序摆正那一样在 `tests/test_size_orient.py`。）
 """
 
@@ -162,12 +162,12 @@ def test_a_price_written_row_by_row_elsewhere_is_not_touched() -> None:
 
 def test_the_fly_edge_mark_is_taken_from_a_transcribed_table_row() -> None:
     """比对组组7 的下料单是截图，抄成字是「DBL-03|9262|3230|1|29.92|右侧竖向单边飞边加涂黑（精磨边）|…」。原先只有程序读出来的表
-    （Excel）才认，截图的全靠模型接「；飞边」，12 遍里 2 遍没接。"""
+    （Excel）才认，截图的全靠模型接「飞边」，12 遍里 2 遍没接。"""
     text = ("编号|宽|高|数量|面积|备注\nDBL-01|10402|3230|1|33.60|\nDBL-03|9262|3230|1|29.92|右侧竖向单边飞边加涂黑（精磨边）|80.56\n"
             "DBL-04|4050|3230|1|13.08|左侧竖向单边飞边加涂黑\nDBL-05|4050|3230|1|13.08|无飞边\n右侧竖向单边飞边加涂黑（精磨边）")
-    obj = {"items": [{"glass_no": n} for n in ("DBL-01", "DBL-03", "DBL-04；飞边", "DBL-05", "DBL-06\nR1500")]}
+    obj = {"items": [{"glass_no": n} for n in ("DBL-01", "DBL-03", "DBL-04/飞边", "DBL-05", "DBL-06\nR1500")]}
     ai_form._mark_rows_from_grids(obj, types.SimpleNamespace(text=text, grids=[]))  # noqa: SLF001
-    assert [r["glass_no"] for r in obj["items"]] == ["DBL-01", "DBL-03；飞边", "DBL-04；飞边", "DBL-05", "DBL-06\nR1500"]
+    assert [r["glass_no"] for r in obj["items"]] == ["DBL-01", "DBL-03/飞边", "DBL-04/飞边", "DBL-05", "DBL-06\nR1500"]
 
 
 def test_the_frame_mark_is_not_taken_from_transcribed_text() -> None:

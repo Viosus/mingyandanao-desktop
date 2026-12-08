@@ -164,3 +164,8 @@ docs/手画图组/
 /scripts/
 docs/修改1.txt
 docs/claude/窗口通报_*.md
+# 2026-12-07：返利审批表的例子里有真客户（docs/返利审批表/）；中融的模型 key 与云存储密钥（docs/accesskey和apikey/）；
+#   车间草稿本拿来对照的真实生产任务单与客户图纸（docs/车间/）——都不进 git，谁 git add -A 都不许把它们带进去
+docs/返利审批表/
+docs/accesskey和apikey/
+docs/车间/

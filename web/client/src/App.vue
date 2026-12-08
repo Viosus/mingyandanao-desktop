@@ -264,6 +264,7 @@ function onPick(hit: SearchHit) {
           </aside>
         </div>
         <FooterBar :tick="tick" :ai-name="aiName" :ai-open="aiShown || currentKey === 'chat'"
+                   :notes="session.shell?.release_notes"
                    @alarm="go('settings', { focus: 'account' })" @toggle-ai="toggleAi" />
       </div>
       <QuickSwitcher :open="switcherOpen" @close="switcherOpen = false" @pick="onPick" />

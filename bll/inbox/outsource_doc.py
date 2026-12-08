@@ -53,6 +53,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from bll.exports_outsource_xls import EXTRA_PARTS, MAX_EXTRAS, TITLE, extra_key
+from bll.formats.glass_no_marks import kind_of
 
 #: 表单草稿里这一份的键（这一种版式在合同预览里的键是 `doc_preview.OUTSOURCE`）
 FORM_KEY = "doc-preview-outsource"
@@ -91,8 +92,7 @@ _HEAD_KEYS = ("outsourcer", "outsource_process", "order_date", "delivery_date")
 _SIZE_TOL = 1.0
 
 #: 编号那一格里不是编号的记号：形状、飞边、副框、弯钢半径、孔与门夹、图号（合同的编号带着这些，审单读到的多半不带）
-_DECOR_WORDS = {"异形", "矩形", "飞边", "粘附框", "副框", "附框"}
-_DECOR_RE = re.compile(r"^(?:r=?\d+(?:\.\d+)?|\d+孔(?:\d+夹)?|\d+夹|图\d+)$")
+#: 哪几截算记号只认 `glass_no_marks.kind_of` 那张名单（2026-12-07，同整理与核对一份；原先这里另抄了一份、图号只认「图 + 数字」）
 _NO_SPLIT_RE = re.compile(r"[；;/／，,\s]+")
 
 
@@ -105,7 +105,7 @@ def no_tokens(text) -> set[str]:
     out = set()
     for part in _NO_SPLIT_RE.split(unicodedata.normalize("NFKC", str(text or ""))):
         tok = _norm(part)
-        if tok and tok not in _DECOR_WORDS and not _DECOR_RE.match(tok):
+        if tok and kind_of(part) is None:
             out.add(tok)
     return out
 

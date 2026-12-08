@@ -991,6 +991,53 @@ def test_the_file_list_inside_a_borrowed_box_is_actually_visible(tmp_path) -> No
     assert last.bottom() <= lst.height(), "最后一行落在可视区外面"
 
 
+@pytest.mark.parametrize("scale", [1.0, 1.15, 1.3])
+def test_four_files_fit_in_the_format_box_without_scrolling(tmp_path, scale) -> None:
+    """2026-12-07 用户：「明言小眼睛的小整理界面现在在文件框里默认显示两个文件，看起来不方便，
+    要改到起码能显示四个文件」。三档字号下放四份，清单里四行都在可视区里、不用在框里滚。"""
+    from bll.widgets import theme
+    from ui.styles.loader import reload_app_styles
+
+    theme.set_font_scale(scale)
+    reload_app_styles(_app)
+    win = _win()
+    page = win._pages["format"]                              # noqa: SLF001
+    page._exec_dialogs = False                               # noqa: SLF001
+    win._dock.open_for("format", win._eye)                   # noqa: SLF001
+    files = []
+    for i in range(4):
+        f = tmp_path / f"料单{i}.csv"
+        f.write_text("编号,宽,高\nBL-1,100,200\n", encoding="utf-8-sig")
+        files.append(str(f))
+    page.open_paths(files)
+    for _ in range(4):
+        _app.processEvents()
+
+    lst = page._src_box_w._list                              # noqa: SLF001
+    assert lst.count() == 4
+    last = lst.visualItemRect(lst.item(3))
+    assert last.bottom() <= lst.viewport().height(), (
+        f"字号 {scale}：第四份落在可视区外面（清单高 {lst.viewport().height()}，第四行下沿 {last.bottom()}）")
+    win._dock.close_dock()                                   # noqa: SLF001
+
+
+def test_the_box_rows_setting_is_clamped() -> None:
+    from ui.widgets.eye_dock import _BOX_ROWS_RANGE, PANEL_DEFAULT
+
+    assert _BOX_ROWS_RANGE[0] >= 3, "铁律 13：少于三行等于没压"
+    assert _BOX_ROWS_RANGE[0] <= PANEL_DEFAULT["min_box_rows"] <= _BOX_ROWS_RANGE[1]
+
+
+def test_the_old_fixed_floor_was_too_short_for_four_files() -> None:
+    """钉住改法确实有用：原先只压 `min_box_height`（150），四份文件要的高度比它高。"""
+    from bll.widgets import theme as T
+    from ui.widgets.eye_dock import PANEL_DEFAULT
+
+    win = _win()
+    box = win._pages["format"]._src_box_w                     # noqa: SLF001
+    assert box.rows_room(4) > T.px(PANEL_DEFAULT["min_box_height"])
+
+
 def test_the_panel_config_matches_the_code_default() -> None:
     """`eye.panel` 那一段的每一格都是限值，要在 config 里；代码层必须有同样一份缺省。
 
@@ -1004,7 +1051,7 @@ def test_the_panel_config_matches_the_code_default() -> None:
 
     text = (ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8")
     got = ((yaml.safe_load(text) or {}).get("eye") or {}).get("panel") or {}
-    assert "min_box_height" in got
+    assert "min_box_height" in got and "min_box_rows" in got
     assert got == PANEL_DEFAULT
 
 

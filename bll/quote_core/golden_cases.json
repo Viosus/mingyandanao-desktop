@@ -1,5 +1,5 @@
 {
-  "core_version": "5",
+  "core_version": "6",
   "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
   "cases": [
     {

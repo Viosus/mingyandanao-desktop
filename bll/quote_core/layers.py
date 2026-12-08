@@ -97,9 +97,38 @@ def describe_fingerprint(config: str) -> str:
     return f"厚度序列 {seq_text}；特征 {feat_text}"
 
 
+# ---------------------------------------------------------------- 一段是不是中空层（2026-12-07）
+
+#: 开头是厚度、后面紧跟 A / Ar（「12A」「16Ar」「9ar」「12 mm A」）
+_SPACER_HEAD_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米)?\s*(?:Ar|AR|aR|ar|A|a)(?![A-Za-z])")
+#: 这一段里写着间隔条或气体（括号外面的字）：「9mm铝条氩气」「12mm暖边」「16中空层」
+_SPACER_WORD_RE = re.compile(r"铝条|铝隔条|隔条|间隔条|暖边|铝框|中空层|氩气|氪气|空气|充气|惰性气")
+#: 「9mm中空」：厚度后面接「中空」（「中空玻璃」是整块玻璃的品种，不是一层）
+_CAVITY_WORD_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米)?\s*中空(?!玻璃)")
+#: 胶片那一段不是中空层
+_FILM_WORD_RE = re.compile(r"PVB|SGP|EVA|胶片", re.IGNORECASE)
+_PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
+
+
+def is_spacer_segment(seg: str) -> bool:
+    """配置按「+」切开之后的一段是不是中空层（2026-12-07 用户：「9mm的铝条氩气被识别成了单片玻璃，要知道不是所有带mm的
+    都是玻璃」）。**判据只此一份**：报价拆层（`parse_layers`）、整理写产品名称（`sheet_facts`）、加工要求的叫法
+    （`req_assemble`）、审单读配置（`glass_spec`）、录 ERP 认产品的层（`erp_api.match` / `new_product`）都调它。
+
+    认：开头是厚度、紧跟 A / Ar；或括号外面写着间隔条与气体的字样（铝条、铝隔条、隔条、间隔条、暖边、铝框、中空层、氩气、
+    氪气、空气、充气）；或「厚度 + 中空」（「9mm中空」，「中空玻璃」不算）。胶片那一段（PVB / SGP / EVA / 胶片）不算。
+    写在括号里的「（充氩气）」常挂在最后一片玻璃后面说整块玻璃，括号里的字不当这一段是中空层。各家自己的代号
+    （旗滨的「12Er」）由术语库先展开，这里不认。"""
+    text = str(seg or "")
+    if not text.strip() or _FILM_WORD_RE.search(text):
+        return False
+    if _SPACER_HEAD_RE.match(text) or _CAVITY_WORD_RE.match(text):
+        return True
+    return bool(_SPACER_WORD_RE.search(_PAREN_RE.sub("", text)))
+
+
 # ---------------------------------------------------------------- 拆层（原 cost_model）
 
-_SPACER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:mm)?\s*(?:Ar|A|a)(?![a-z])")
 _FILM_RE = re.compile(r"PVB|SGP", re.IGNORECASE)
 _LOWE_RE = re.compile(r"low-?e|镀膜", re.IGNORECASE)
 
@@ -244,7 +273,7 @@ def parse_layers(config: str) -> Layers:
             said = next((o for o in ("进口", "国产") if o in seg), "")
             out.films.append(Film(thick, kind, origin, seg, origin_said=said))
             continue
-        if _SPACER_RE.match(seg):
+        if is_spacer_segment(seg):
             gas, warm = spacer_extras(seg)
             out.spacers.append(Spacer(thick, seg, gas=gas, warm=warm, kind=kind_of_spacer(seg),
                                       origin=_warm_origin(seg) or next((o for o in ("进口", "国产") if o in seg), "")))

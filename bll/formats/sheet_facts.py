@@ -46,7 +46,14 @@ import unicodedata as _ud
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.formats.glass_no_marks import marks_from_text as gnm_marks
+from bll.formats.glass_no_marks import tidy as gnm_tidy
 from bll.numfmt import fmt_num
+from bll.quote_core.layers import is_spacer_segment
+
+#: 这一段是不是中空层（「16A」「12Ar」「9mm铝条氩气」「12mm暖边」「9mm中空」）：判据只在 `quote_core.layers.is_spacer_segment`
+#: （2026-12-07，原先这里两份正则各认一半，「9mm铝条氩气」在数几片几腔、算膜面时被当成一片玻璃）
+_is_spacer = is_spacer_segment
 
 #: 合同上「价档 + 附加计费」与合计之间允许的差（元）。只容浮点尾差，不容四舍五入的差
 _MONEY_EPS = 0.005
@@ -300,6 +307,13 @@ def _row_of(line) -> dict:
     if radius is not None and no and not _R_LINE_RE.search(no):
         # 半径列有数的那一片：半径写在编号下一行「R1500」（2026-10-19 用户拍板 4A，同规则「弯钢玻璃的半径写在编号下面」）
         no = f"{no}\n{_r_text(radius)}"
+    # 备注 / 加工要求那一格写着的异形、孔、门夹、飞边、副框接在编号后面「/异形/3孔」（2026-12-07 用户：「编号中要加异形、
+    # 打孔等信息，用/放在编号后面」——程序读的料单原先不看备注，这几片一个记号都没有；判据在 `glass_no_marks`）
+    marks = gnm_marks(getattr(line, "remark", "") or "")
+    framed = _frame_marked(getattr(line, "frame_drawing_no", "")) or "粘附框" in marks
+    marks = [m for m in marks if m != "粘附框"]          # 粘附框由 `_frame` 交给填表那一步接（同料单副框那一列）
+    if marks and no:
+        no = gnm_tidy(no, add=marks)
     return {
         "product_config": repair_config_typos(str(line.product_config or "").strip()),
         "glass_no": no,
@@ -311,8 +325,11 @@ def _row_of(line) -> dict:
         "amount": getattr(line, "amount", None),                # 只取原件写着的
         #: 半径列有数 = 弯玻璃（给模型看配置时挂 `CURVED_MARK`，改写时每片许写「弯」；见 `apply_config_names`）
         "curved": radius is not None,
-        #: 料单「副框加工图编号」那一列有图号 = 这一片带副框（2026-10-26，`ai_form._ensure_frame_extras` 按它算副框米数）
-        "_frame": _frame_marked(getattr(line, "frame_drawing_no", "")),
+        #: 料单「副框加工图编号」那一列有图号 = 这一片带副框（2026-10-26，`ai_form._ensure_frame_extras` 按它算副框米数）；
+        #: 备注里写着副框的也算（2026-12-07）
+        "_frame": framed,
+        #: 料单「加工图号」那一列（2026-12-07，录 ERP 时写进图号那一格；不接进编号——员工合同的编号里没有料单的加工图号）
+        "_drawing_no": str(getattr(line, "drawing_no", "") or "").strip(),
     }
 
 
@@ -667,7 +684,7 @@ def _strip_name_extras(piece: str, spell=None) -> str:
     `spell`（2026-12-05 术语库，`bll/terms/library.Library.spell_coats`）：这一片里**术语库认得的**膜系号先写成它是
     哪一种镀膜（「8XETN0080-T钢化」→「8单银Low-E钢化」），不认得的照旧拿掉、只写「Low-E」。整段都是代号的那一片照旧不动。"""
     # 厚度后面直接接着膜系号的（「8QDE11-58(T)半钢弯钢」）也是一片玻璃：只要以数字开头
-    if not _re.match(r"\s*\d", piece) or _is_film(_norm_config(piece)) or _SPACER_PART_RE.search(piece):
+    if not _re.match(r"\s*\d", piece) or _is_film(_norm_config(piece)) or _is_spacer(piece):
         return piece
     if _opaque_code(piece):
         return piece
@@ -834,7 +851,7 @@ def _film_said(layer: str, context: str) -> bool:
 
 
 def _is_pane(layer: str) -> bool:
-    return bool(layer.strip()) and not _is_film(layer) and not _SPACER_PART_RE.search(layer)
+    return bool(layer.strip()) and not _is_film(layer) and not _is_spacer(layer)
 
 
 def _added_films(s_layers: list[str], d_layers: list[str], context: str) -> list[int] | None:
@@ -1104,7 +1121,6 @@ _ALL_COLOR_RE = _re.compile(r"\s*[(（]?\s*全\s*(超白|白玻|普白|白)\s*[)
 #: 数字后面不许还是数字（`(?![\d.])`）：原先「12L0W-E」（字母 O 敲成了 0）认不出 Low-E，正则退一位、把「1」当厚度、
 #: 「2L0W-E」当剩下的，印成「1mm2L0W-E」（2026-10-27 比对组组8）
 _GLASS_HEAD_RE = _re.compile(r"^(\s*)(\d+(?:\.\d+)?)(?![\d.])\s*(mm|MM|㎜|毫米|厘)?(?=$|[^A-Za-z]|[Ll][Oo0][Ww])")
-_SPACER_PART_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])|暖边|铝条|间隔条|铝框")
 _GLASS_COLOR_RE = _re.compile(r"超白|白玻|普白|浮法白|茶|灰|蓝|绿|欧|金|黑|C(?![A-Za-z])")
 #: 原件（配置或说明）明说是普白的：本厂缺省的玻璃颜色（「超白」）不补——补了就和原件对着干，不是查缺补漏
 _PLAIN_GLASS_SAID_RE = _re.compile(r"普白|白玻|浮法白|普通白")
@@ -1264,10 +1280,6 @@ def orient_by_faces(config: str, faces) -> tuple[str, bool]:
     return joined, True
 
 
-#: 中空层（「16A」「12Ar」，前面没有别的字）
-_GAP_LAYER_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])")
-
-
 def lowe_face(config: str) -> int | None:
     """产品名称里只有一片镀膜（Low-E）时，膜朝中空层的那一面从室外数是第几面（每片玻璃两个面，产品名称从室外往室内写）。
     算不出（没有镀膜、几片都镀膜、镀膜那一片两边都是 / 都不是中空层、认不出哪几层是玻璃）回 None。
@@ -1280,7 +1292,7 @@ def lowe_face(config: str) -> int | None:
         return None
     kinds = []
     for part in parts:
-        if _GAP_LAYER_RE.match(part):
+        if _is_spacer(part):
             kinds.append("gap")
         elif _is_film(part):
             kinds.append("film")
@@ -1378,7 +1390,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         # 「12+12AR+12超白钢化中空玻璃」：末尾品种字样前面那一片只写了颜色和钢化程度、别的玻璃一片都没写颜色的，
         # 那个颜色说的是整块玻璃（2026-11-01 比对组组10，员工合同「12mm超白钢化+12Ar(结）+12mm超白钢化」），写进每一片
         lm = _COLOR_ONLY_TAIL_RE.match(parts[-1])
-        others = [p for p in parts[:-1] if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _SPACER_PART_RE.search(p)]
+        others = [p for p in parts[:-1] if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _is_spacer(p)]
         if lm and others and not any(_GLASS_COLOR_RE.search(p[_GLASS_HEAD_RE.match(p).end():]) for p in others):
             all_color = lm.group(1)
     if not all_color and len(parts) > 1:
@@ -1386,7 +1398,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         # 写在最后一片后面的「双超白」「全超白」说的是每一片的颜色（行业通用的写法：双 = 两片都是，全 = 每一片都是），
         # 写进每一片、最后那一片后面不留；跟着它的钢化程度照「品种字样」那样写进每一片（夹胶两片一片写了、另一片照写）
         sm = _SPREAD_COLOR_RE.search(parts[-1])
-        glass_n = sum(1 for p in parts if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _SPACER_PART_RE.search(p))
+        glass_n = sum(1 for p in parts if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _is_spacer(p))
         if sm and _GLASS_HEAD_RE.match(parts[-1]) and glass_n >= 2 and (sm.group(1) == "全" or glass_n == 2):
             all_color = "超白" if sm.group(2) == "超白" else "白玻"
             tail_temper = sm.group(3) or ""
@@ -1420,7 +1432,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
             kinds.append("other")         # 「10*2」这种用「*」「×」连着写的一整串：程序认不出哪一片，不动
         elif _is_film(p):
             kinds.append("film")
-        elif _SPACER_PART_RE.search(p):
+        elif _is_spacer(p):
             kinds.append("spacer")
         elif _GLASS_HEAD_RE.match(p):
             kinds.append("glass")
@@ -1506,7 +1518,7 @@ def unreadable_layers(config: str) -> list[str]:
 
 def has_gap_layer(config: str) -> bool:
     """产品名称里有一层是中空层（「16A」「12Ar」「16A黑铝(结)」）。只看片与片之间切开的那几层，「8A级」这种不算。"""
-    return any(_GAP_LAYER_RE.match(_norm_config(p)) for p in _split_top(layer_text(str(config or ""))))
+    return any(_is_spacer(_norm_config(p)) for p in _split_top(layer_text(str(config or ""))))
 
 
 #: 三玻两腔、四玻三腔这类叫法（片数 → 字）
@@ -1533,7 +1545,7 @@ def _cavity_like(parts: list[str]) -> set[int]:
     known_gap, unknown = [], []
     for i in range(1, len(parts), 2):
         p = parts[i]
-        if _GAP_LAYER_RE.match(p) or _SPACER_PART_RE.search(p):
+        if _is_spacer(p):
             known_gap.append(i)
         elif _GLASS_HEAD_RE.match(p) or _is_film(p) or _OTHER_SEP_RE.search(p):
             # 两片中间那一层写得像一片玻璃（「6+0.76+6+12A+6」里只写了胶片厚度的「0.76」）、像胶片、几片连写：
@@ -1557,7 +1569,7 @@ def split_panes(config: str) -> tuple[list[str], list[int]] | None:
     for i, part in enumerate(parts):
         if not part:
             return None
-        if i in cavities or _is_film(part) or _GAP_LAYER_RE.match(part) or _SPACER_PART_RE.search(part):
+        if i in cavities or _is_film(part) or _is_spacer(part):
             continue
         if not _GLASS_HEAD_RE.match(part):
             return None
@@ -1589,7 +1601,7 @@ def structure_label(config: str) -> str:
     parts = [_norm_config(p).strip() for p in _split_top(layer_text(str(config or "")))]
     if not parts or any(not p for p in parts):
         return ""
-    gaps = sum(1 for p in parts if _GAP_LAYER_RE.match(p)) + len(_cavity_like(parts))
+    gaps = sum(1 for p in parts if _is_spacer(p)) + len(_cavity_like(parts))
     films = sum(1 for p in parts if _is_film(p))
     panes = glass_layers(config)
     if panes is None or films or len(panes) < 3 or gaps != len(panes) - 1:

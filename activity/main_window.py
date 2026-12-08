@@ -761,6 +761,14 @@ class MainWindow(QMainWindow):
 
         self._update_ctl = UpdateController(self)
         self._pending_update = None
+        # 更新键左边那颗「公告」（2026-12-07 用户：每一次发版都在标题栏右上角发布更新公告）：一直摆着，
+        # 这一版的公告这个人没看过就挂红点（`bll/release_notes.py`）。先放它、再放更新键：后放的离窗口键近
+        from ui.widgets.notice_button import NoticeButton
+
+        self._notice_btn = NoticeButton()
+        self._notice_btn.clicked.connect(lambda: self.show_release_notes())
+        self._title_bar.add_right(self._notice_btn)
+        self._sync_notice()
         # 标题栏右边、三颗窗口键左边那颗「更新到 X」（2026-11-26）：有新版本就一直摆着，没有就藏着
         self._title_bar.add_right(self._update_ctl.button)
         # 必须在眼睛建好之后挂（见上面对话页那一段）
@@ -2605,6 +2613,49 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ 身份与底栏
 
+    # ---------------------------------------------------------------- 更新公告（2026-12-07）
+
+    def _sync_notice(self) -> None:
+        """标题栏「公告」的红点：这一版的公告这个人还没看过就挂上（`bll/release_notes.unseen`；AUTO 关着恒不挂）。"""
+        btn = getattr(self, "_notice_btn", None)
+        if btn is None:
+            return
+        try:
+            from bll import release_notes
+            from bll.onboarding.seen import current_user
+
+            btn.set_unread(bool(release_notes.unseen(current_user())))
+        except Exception as exc:  # noqa: BLE001 - 红点判不出不该拦住界面
+            print(f"[release_notes] 判不出看过没有：{exc!r}", file=__import__("sys").stderr, flush=True)
+
+    def show_release_notes(self, *, auto: bool = False) -> bool:
+        """开公告窗。`auto`（启动时那一下）：这个人没看过的一节都没有、新手引导正在冒、窗口没露面就不开。
+        关窗就记这个人看过这一版（`release_notes.mark_seen`），红点跟着拿掉。回开没开。"""
+        from bll import release_notes
+        from bll.onboarding.seen import current_user
+        from ui.widgets.release_notes_dialog import ReleaseNotesDialog
+
+        user = current_user()
+        fresh = release_notes.unseen(user)
+        if auto:
+            tour = getattr(self, "_tour_ctl", None)
+            if not fresh or self.isHidden() or (tour is not None and tour.busy()):
+                return False
+        dlg = ReleaseNotesDialog(release_notes.shown_sections(), parent=self)
+        if self._exec_dialogs:
+            dlg.exec()
+        release_notes.mark_seen(user)
+        dlg.deleteLater()
+        self._sync_notice()
+        return True
+
+    def show_release_notes_if_new(self) -> None:
+        """真正启动那条路首页摆出来之后调（`main._first_enter`）：升级之后第一次打开弹一次。"""
+        try:
+            self.show_release_notes(auto=True)
+        except Exception as exc:  # noqa: BLE001 - 公告弹不出来不拦启动，红点照挂
+            print(f"[release_notes] 弹不出公告：{exc!r}", file=__import__("sys").stderr, flush=True)
+
     def refresh_identity(self) -> None:
         """侧栏头像块刷一次。设置页登录/登出之后调它，免得人要重启才看得到变化。"""
         try:
@@ -2624,6 +2675,8 @@ class MainWindow(QMainWindow):
         tour = getattr(self, "_tour_ctl", None)
         if tour is not None:
             tour.on_identity_changed()
+        # 更新公告看过没有也按账号记（2026-12-07）：换了人红点重算
+        self._sync_notice()
         # 车间的定时同步记着「这个账号不是排单的人」（2026-12-02）：换了人重新判
         shop = getattr(self, "_shop_board", None)
         if shop is not None:

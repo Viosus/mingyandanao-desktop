@@ -422,6 +422,7 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/check/report_text.py", "bll/check/rules.py", "bll/check/table_read.py", "bll/files_open.py",
     "bll/forms.py", "bll/readout.py", "bll/sources/importer.py", "bll/todos/local_store.py",
     "bll/archive.py",                                   # 2026-11-18 压缩包：解开了几份、为什么解不开
+    "bll/release_notes.py",                             # 2026-12-07 更新公告：键与窗上的名字、「没有公告。」
     "bll/workflow/pipeline.py", "bll/workflow/stages.py",
     # 2026-10-25 老格式（.doc / RTF / 网页表格 / Excel 2003 XML）：note 进整理页提示条与核对框
     "bll/parsers/doc_io.py", "bll/parsers/rtf_io.py", "bll/parsers/html_table.py", "bll/parsers/xml_sheet.py",

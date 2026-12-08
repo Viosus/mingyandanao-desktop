@@ -130,6 +130,8 @@ def _record_web(monkeypatch, publish_release) -> list:
                         lambda payload, pem: ({"payload": payload, "sig": "stub", "key_id": "stub"}, ""))
     # 评测闸门（2026-11-08）在这几条用例里也不是被验的东西：真的 fail-closed 行为锁在 tests/test_eval_gate.py
     monkeypatch.setattr(publish_release, "_passes_eval_gate", lambda *a, **k: True)
+    # 更新公告那一道（2026-12-07）在这几条用例里也不是被验的东西：真的 fail-closed 行为锁在 tests/test_release_notes.py
+    monkeypatch.setattr(publish_release, "_passes_notes_gate", lambda *a, **k: (True, ""))
     return calls
 
 

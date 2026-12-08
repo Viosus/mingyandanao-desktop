@@ -21,11 +21,18 @@ import hashlib
 import re
 import unicodedata
 
+from bll.quote_core.layers import is_spacer_segment
+
 MAP_PREFIX = "erp-map"
 _SPACE = re.compile(r"\s+")
-#: 中空层（「12A」「16Ar…」「12空气」）：产品里有这一层，合同上的胶深才是产品的事（`new_product` 认层也用它）
-GAS = re.compile(r"^\d+(?:\.\d+)?\s*(?:A|Ar|AR|ar|空气|氩气)")
 _GLUE_TAIL = re.compile(r"-(\d+(?:\.\d+)?)$")
+
+
+def is_gas(leaf) -> bool:
+    """产品的这一层是不是中空层（「12A」「16Ar…」「12空气」「9mm铝条氩气」「12mm暖边」）：产品里有这一层，合同上的胶深才是
+    产品的事（`new_product` 认层也用它）。判据只在 `quote_core.layers.is_spacer_segment`（2026-12-07，原先这里一份正则只认
+    「数字 + A / Ar / 空气 / 氩气」，「9mm铝条氩气」被当成一片玻璃）。"""
+    return is_spacer_segment(str(leaf or ""))
 
 
 def glue_of(item_no) -> str:
@@ -36,7 +43,7 @@ def glue_of(item_no) -> str:
 
 def glue_applies(name, glue) -> bool:
     """合同上的胶深管不管这个产品：写了胶深、产品里有中空层。"""
-    return bool(str(glue or "").strip()) and any(GAS.match(leaf) for leaf in leaves(name))
+    return bool(str(glue or "").strip()) and any(is_gas(leaf) for leaf in leaves(name))
 
 
 def product_scope(name, glue) -> str:

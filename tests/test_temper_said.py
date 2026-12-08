@@ -107,9 +107,9 @@ def test_two_products_that_differ_only_in_temper_are_two_products() -> None:
 
 def _built(config: str = DRAWN, source: str = SOURCE, **more):
     obj = {"customer": "某某建筑装饰工程有限公司", "requirements": "精磨四边。",
-           "items": [{"product_config": config, "glass_no": "B-1；异形", "height_mm": 6890, "width_mm": 1283, "qty": 1,
+           "items": [{"product_config": config, "glass_no": "B-1/异形", "height_mm": 6890, "width_mm": 1283, "qty": 1,
                       "unit_price": None},
-                     {"product_config": config, "glass_no": "B-4；矩形", "height_mm": 2771, "width_mm": 1350, "qty": 1,
+                     {"product_config": config, "glass_no": "B-4/矩形", "height_mm": 2771, "width_mm": 1350, "qty": 1,
                       "unit_price": 570}]}
     kwargs = dict(layout_key="contract_flat", blank_keys=[], needs_pickup=False, source_text=source, **more)
     out = FormResult()

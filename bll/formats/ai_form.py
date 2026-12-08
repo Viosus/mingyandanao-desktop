@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
 from bll.formats.ai_convert import is_placeholder, needs_transcribe, num_in_text, transcribe_first
+from bll.formats import glass_no_marks as gnm
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
@@ -1811,7 +1812,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
-    # 原件一个「飞边」都没提过，编号后面的「；飞边」不印（2026-11-17 真跑照出来的）
+    # 原件一个「飞边」都没提过，编号后面的「/飞边」不印（2026-11-17 真跑照出来的；2026-12-07 起记号一律用「/」）
     _drop_unsaid_fly(out, obj, content)
     from bll.formats import frame_text
 
@@ -2151,7 +2152,7 @@ def _drawing_configs(obj, content) -> list[str]:
     changed: list[str] = []
     for raw in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
         no = _s(raw.get("glass_no"))
-        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        key = norm_no(gnm.base_of(no)) if no else ""
         got = by_no.get(key) or set()
         if len(got) != 1:
             continue
@@ -2195,12 +2196,13 @@ def _drop_edge_radius(obj, content) -> list[str]:
 
     dropped: list[str] = []
     for raw in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
-        no = str(raw.get("glass_no") or "")
-        lines = no.split("\n")
-        tokens = [t for t in _NO_SPLIT_RE.split(lines[0]) if t]
-        key = norm_no(tokens[0].split("/")[0]) if tokens else ""
+        # 第一行末尾的「/R3340」先挪到下一行（`glass_no_marks.tidy`），再一行一行看
+        no = gnm.tidy(str(raw.get("glass_no") or ""))
+        base = gnm.base_of(no)
+        key = norm_no(base) if base else ""
         if not key or key not in by_no:
             continue
+        lines = no.split("\n")
         gone: list[str] = []
 
         def keep(piece: str) -> bool:
@@ -2210,11 +2212,10 @@ def _drop_edge_radius(obj, content) -> list[str]:
                 return False
             return True
 
-        head = "；".join(t for t in tokens[:1] + [t for t in tokens[1:] if keep(t)])
         tail = [ln for ln in lines[1:] if keep(ln)]
         if gone:
-            raw["glass_no"] = "\n".join([head] + tail)
-            dropped.append(f"{tokens[0]} {'、'.join(gone)}")
+            raw["glass_no"] = "\n".join([lines[0]] + tail)
+            dropped.append(f"{base} {'、'.join(gone)}")
     return dropped
 
 
@@ -2230,7 +2231,7 @@ def _group_drawing_rows(obj: dict, drawing_nos: set) -> None:
     keys = []
     for raw in items:
         no = _s(raw.get("glass_no"))
-        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        key = norm_no(gnm.base_of(no)) if no else ""
         if not key or key not in drawing_nos:
             return
         kind = _config_kind(_s(raw.get("product_config"))) or ("", _s(raw.get("product_config")))
@@ -2312,13 +2313,13 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     tagged = 0
     holes = clamps = 0
     qty_unknown = False
-    # 有一片是异形，每一片都标上形状（员工合同「B-1；异形」「N-1；矩形」，2026-10-28 比对组组9）；一片异形都没有就都不标
+    # 有一片是异形，每一片都标上形状（员工合同「B-1；异形」「N-1；矩形」，2026-10-28 比对组组9；2026-12-07 起写「B-1/异形」）；一片异形都没有就都不标
     # （电动门那单全是矩形带门夹，员工编号里没写「矩形」）。**只看这一单对上了的那几片**：图上别的片（示例、别的单的）
     # 是异形不算（2026-10-28 组8 那张副框粘接图上画着三片示例）
     shaped: list = []
     for raw in items:
         no = _s(raw.get("glass_no"))
-        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        key = norm_no(gnm.base_of(no)) if no else ""
         h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
         f = pick(key, h, w)
         if f is None:
@@ -2369,14 +2370,15 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
                 raw["area_m2"] = None
                 raw["amount"] = None
                 resized.append(f"{no} 按图纸 {_fmt(nh)}×{_fmt(nw)}（料单写 {_fmt(h)}×{_fmt(w)}）")
-        if no and "孔" not in no and "夹" not in no:
-            bits = [no]
+        if no and not gnm.has(no, "holes"):
+            # 孔夹个数与图号接在编号后面（「py-7A/3孔2夹/图4」，2026-12-07 起和形状、飞边一样都用「/」，见 `glass_no_marks`）
+            bits = []
             if f.feature_tag:
                 bits.append(f.feature_tag)
-            if f.drawing_no and f"图{f.drawing_no}" not in no:
+            if f.drawing_no and not gnm.has(no, f"图{f.drawing_no}"):
                 bits.append(f"图{f.drawing_no}")
-            if len(bits) > 1:
-                raw["glass_no"] = "/".join(bits)
+            if bits:
+                raw["glass_no"] = gnm.tidy(no, add=bits)
                 tagged += 1
         r_line = _figure_radius(f)
         cur = str(raw.get("glass_no") or "").strip()
@@ -2388,9 +2390,7 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             shaped.append((raw, shape))
     if any(shape == "异形" for _raw, shape in shaped):
         for raw, shape in shaped:
-            first, nl, tail = _s(raw.get("glass_no")).partition("\n")
-            if shape not in _NO_SPLIT_RE.split(first):
-                raw["glass_no"] = tidy_glass_no(first + "；" + shape + nl + tail)
+            raw["glass_no"] = gnm.tidy(_s(raw.get("glass_no")), add=[shape])
     missing = []
     counted_missing = False
     for f in figs:
@@ -3219,7 +3219,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
     out.flags.extend(s for s in unify_autofill(items) if s not in out.flags)
     if _has_requirements_block(layout_key):
-        # 编号后面的「；飞边」「；粘附框」照规则 26 的先后，带副框的那几片（料单副框那一列有图号）接上「；粘附框」（2026-10-27）
+        # 编号后面的记号照「形状、孔夹、图号、飞边、粘附框」排、一律用「/」（2026-12-07），带副框的那几片（料单副框那一列有图号）接上「/粘附框」（2026-10-27）
         for it in items:
             it["glass_no"] = tidy_glass_no(it["glass_no"], frame=bool(it.get("_frame")))
     extras = []
@@ -3485,93 +3485,84 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
         it["product_config"] = cache[cur]
 
 
-#: 编号后面接的两样记号（规则 26）：「飞边」在前、「粘附框」在后（2026-10-27 比对组组8 员工写「B-BL-19；飞边；粘附框」，
-#: 用户拍板「接在后面」，取代哈尔滨华腾那单员工「粘附框；BL-02」写在前面的样子）。写成「副框」「附框」「粘副框」的同一样
-_NO_MARKS = {"飞边": "飞边", "粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框",
-             "异形": "异形", "异型": "异形", "矩形": "矩形"}
-_NO_SPLIT_RE = re.compile(r"\s*[；;]\s*")
-
-
 def tidy_glass_no(no: str, frame: bool = False) -> str:
-    """编号一格里的「飞边」「粘附框」照规则 26 的先后接在编号后面（`frame`：这一片带副框——料单副框那一列有图号——
-    原件没在编号里写也接上「；粘附框」）。编号下一行的半径（「R1500」）留在最后。没有这两样的原样回。"""
-    text = str(no or "")
-    first, nl, tail = text.partition("\n")
-    tokens = [t for t in _NO_SPLIT_RE.split(first) if t]
-    marks = {_NO_MARKS[t] for t in tokens if t in _NO_MARKS}
-    base = [t for t in tokens if t not in _NO_MARKS]
-    if frame:
-        marks.add("粘附框")
-    if not marks or not base:
-        return text
-    ordered = base + [m for m in ("异形", "矩形", "飞边", "粘附框") if m in marks]
-    return "；".join(ordered) + nl + tail
-
-
-#: 料单那一行里说这一片带副框 / 带飞边（「副框粘接加工图三」「玻璃带飞边」）；前面带否定的（「无副框」「不带飞边」）不算
-_ROW_FRAME_RE = re.compile(r"(?<![无不没免])(?:粘)?[副附]框")
-_ROW_FLY_RE = re.compile(r"(?<![无不没免])(?:带)?飞边")
+    """编号一格照规矩重拼：「编号/形状/孔夹/图号/飞边/粘附框」（2026-12-07 用户拍板全部用「/」，判据在 `glass_no_marks`）。
+    `frame`：这一片带副框（料单副框那一列有图号），原件没在编号里写也接上「粘附框」。编号下一行的半径（「R1500」）留在最后；
+    一样记号都没有的原样回。"""
+    return gnm.tidy(no, frame=frame)
 
 
 def _mark_rows_from_grids(obj, content) -> None:
-    """逐片行（模型交回的）对着原件里的表格认（就地改 `obj`）：同一行里有一格正是这一片的编号、另一格写着副框粘接的，
-    这一片记成带副框（`_frame`，编号接「；粘附框」、算副框米数用）；写着飞边的，编号接「；飞边」（规则 26）。
-    2026-10-27 比对组组8：料单「加工图」那一列每一片都写「副框粘接加工图三 / 七」、三片备注「玻璃带飞边」，模型接上了飞边、
-    没接粘附框。表格里一格一格是原件原样，不靠模型抄；编号对不上的行不管。
-    **截图里的表也认飞边**（2026-11-24 翻存档）：比对组组7 的下料单是截图，抄成字之后是一行行「DBL-03|9262|3230|1|29.92|右侧竖向
-    单边飞边加涂黑（精磨边）|…」——不在 `content.grids` 里，原先只能靠模型接「；飞边」，12 遍里 2 遍没接。抄出来的「|」行同样拆成格子认；
-    只认飞边（副框那一样不从抄出来的字里认：图纸清单的图名也常带「副框」两个字）。"""
+    """逐片行（模型交回的）对着原件里的表格认（就地改 `obj`）：同一行里有一格正是这一片的编号，这一行别的格子里写着的记号
+    由程序接在编号后面（`glass_no_marks.marks_from_text`：异形、几个孔、几个门夹、飞边），写着副框粘接的记成带副框
+    （`_frame`，填表那一步接「/粘附框」、算副框米数用）。表格里一格一格是原件原样，不靠模型抄；编号对不上的行不管。
+
+    - 2026-10-27 比对组组8：料单「加工图」那一列每一片都写「副框粘接加工图三 / 七」、三片备注「玻璃带飞边」，模型接上了飞边、没接粘附框。
+    - **截图里的表也认**（2026-11-24 翻存档）：比对组组7 的下料单是截图，抄成字之后是一行行「DBL-03|9262|3230|1|29.92|右侧竖向
+      单边飞边加涂黑（精磨边）|…」——不在 `content.grids` 里，原先只能靠模型接「飞边」，12 遍里 2 遍没接。抄出来的「|」行同样拆成格子认；
+      副框那一样不从抄出来的字里认（图纸清单的图名也常带「副框」两个字）。
+    - 2026-12-07 用户：「编号中要加异形、打孔等信息，用/放在编号后面」——原先这里只认飞边与副框，异形、孔、门夹全靠模型，
+      而那一条规则在整理里失守了。编号里已经写了孔数的不再接第二份。"""
     if not isinstance(obj, dict):
         return
     items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     by_no: dict[str, list[dict]] = {}
     for it in items:
-        base = _NO_SPLIT_RE.split(str(it.get("glass_no") or "").partition("\n")[0])[0]
+        base = gnm.base_of(str(it.get("glass_no") or ""))
         key = re.sub(r"\s+", "", base).upper()
         if key:
             by_no.setdefault(key, []).append(it)
     if not by_no:
         return
+
+    def size_fits(it: dict, nums: list[float]) -> bool:
+        """同一个编号下有几种尺寸时（比对组组3 的 FX-40：带缺口的 926×3332 与 3334×439），这一行的数里得有这一片的高和宽，
+        不然把带缺口那一片的「异形」接到了另一片上。这一片没写尺寸、这一行没有数的不比。"""
+        h, w = _num(it.get("height_mm")), _num(it.get("width_mm"))
+        if h is None or w is None or not nums:
+            return True
+        return any(abs(n - h) <= 1 for n in nums) and any(abs(n - w) <= 1 for n in nums)
+
+    def apply(cells: list[str], *, frame_ok: bool) -> None:
+        hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
+        if not hit:
+            return
+        marks = gnm.marks_from_text(" ".join(cells))
+        frame = "粘附框" in marks
+        marks = [m for m in marks if m != "粘附框"]
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", " ".join(cells))]
+        for it in hit:
+            if not size_fits(it, nums):
+                continue
+            if frame and frame_ok:
+                it["_frame"] = True
+            no = str(it.get("glass_no") or "")
+            add = [m for m in marks if not gnm.has(no, m)]
+            if gnm.has(no, "holes"):
+                add = [m for m in add if (gnm.kind_of(m) or ("", ""))[0] != "holes"]
+            if add:
+                it["glass_no"] = gnm.tidy(no, add=add)
+
     for grid in getattr(content, "grids", None) or []:
         rows = grid[1] if isinstance(grid, tuple) and len(grid) == 2 else grid
         for row in rows if isinstance(rows, list) else []:
-            cells = [str(c or "") for c in row] if isinstance(row, (list, tuple)) else []
-            hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
-            if not hit:
-                continue
-            frame = any(_ROW_FRAME_RE.search(c) for c in cells)
-            fly = any(_ROW_FLY_RE.search(c) for c in cells)
-            for it in hit:
-                if frame:
-                    it["_frame"] = True
-                no = str(it.get("glass_no") or "")
-                if fly and "飞边" not in no:
-                    first, nl, tail = no.partition("\n")
-                    it["glass_no"] = f"{first}；飞边{nl}{tail}"
+            if isinstance(row, (list, tuple)):
+                apply([str(c or "") for c in row], frame_ok=True)
     for line in str(getattr(content, "text", "") or "").splitlines():
-        if line.count("|") < 2 or "飞边" not in line:
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
-        if not hit or not any(_ROW_FLY_RE.search(c) for c in cells):
-            continue
-        for it in hit:
-            no = str(it.get("glass_no") or "")
-            if "飞边" not in no:
-                first, nl, tail = no.partition("\n")
-                it["glass_no"] = f"{first}；飞边{nl}{tail}"
+        if line.count("|") >= 2:
+            apply([c.strip() for c in line.split("|")], frame_ok=False)
 
 
 def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:
-    """编号后面的「；飞边」原件里得提过飞边（就地改 `obj`）。2026-11-17 真跑：一张现画的异形图，原件一个「飞边」都没写，
-    模型照规则里编号的写法给三片异形玻璃各接了「；飞边」。交给模型的原文（各份文件的字、临时信息、抄出来的字）、并起来之前
+    """编号后面的「/飞边」原件里得提过飞边（就地改 `obj`）。2026-11-17 真跑：一张现画的异形图，原件一个「飞边」都没写，
+    模型照规则里编号的写法给三片异形玻璃各接了「；飞边」（当时的写法）。交给模型的原文（各份文件的字、临时信息、抄出来的字）、并起来之前
     每一份的字、原件的表格里一个「飞边」都没有，就把编号里的拿掉、说一句。只管「提没提过」这一道——提过了，接在哪一片上
     照旧由模型与 `_mark_rows_from_grids` 定；没有原文可查的（整份扫描 PDF 直发、正文空着）不动。"""
     if not isinstance(obj, dict):
         return
     marked = []
     for it in obj.get("items") or []:
-        if isinstance(it, dict) and "飞边" in _NO_SPLIT_RE.split(str(it.get("glass_no") or "").partition("\n")[0]):
+        if isinstance(it, dict) and gnm.has(str(it.get("glass_no") or ""), "飞边"):
             marked.append(it)
     if not marked:
         return
@@ -3587,8 +3578,7 @@ def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:
     if any("飞边" in s for s in seen):
         return
     for it in marked:
-        first, nl, tail = str(it.get("glass_no") or "").partition("\n")
-        it["glass_no"] = "；".join(t for t in _NO_SPLIT_RE.split(first) if t and t != "飞边") + nl + tail
+        it["glass_no"] = gnm.tidy(str(it.get("glass_no") or ""), drop={"飞边"})
     note = f"原件里没有提到飞边，{len(marked)} 行编号后面的「飞边」没有印。"
     if note not in out.flags:
         out.flags.append(note)
@@ -3973,7 +3963,7 @@ def _config_asks(items: list[dict], raw_configs: list[str]) -> tuple[list, dict]
             continue
         rows = [i for i, it in enumerate(items) if str(it.get("product_config") or "").strip() == printed]
         key = f"{CONFIG_ASK}{len(asks)}"
-        first = re.split(r"[；;\n]", str(items[rows[0]].get("glass_no") or ""))[0].strip()
+        first = gnm.base_of(items[rows[0]].get("glass_no"))
         label = f"产品名称（{first}）" if first else f"产品名称（第 {rows[0] + 1} 行）"
         asks.append((key, label, [printed]))
         sources[key] = sorted({_s(raw_configs[i]) for i in rows if i < len(raw_configs) and _s(raw_configs[i])})
@@ -4037,7 +4027,7 @@ def _temper_asks(out: FormResult, conflicts: list, items: list[dict], raw_config
         if not srcs or any(s in asked for s in srcs):
             continue
         key = f"{CONFIG_ASK}{len(asks)}"
-        first = re.split(r"[；;\n]", str(items[rows[0]].get("glass_no") or ""))[0].strip()
+        first = gnm.base_of(items[rows[0]].get("glass_no"))
         label = f"产品名称（{first}）" if first else f"产品名称（第 {rows[0] + 1} 行）"
         asks.append((key, label, list(dict.fromkeys(turned(c) for c in choices))))
         sources[key] = srcs

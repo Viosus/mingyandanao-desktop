@@ -123,8 +123,12 @@ from ui.widgets.window_corners import round_corners, square_corners
 #: 不给代码层缺省就是「浮层在老机器上开出来是个 0×0 的点」而且一句话不说
 #: （这个坑本仓踩过六次，最近一次是格式页的 excel_layouts）。
 #: `half_ratio` / `half_min_width`（2026-09-25）：半屏那一种占屏幕宽的几成、最窄多宽。
-PANEL_DEFAULT = {"width": 400, "height": 600, "min_box_height": 150,
+PANEL_DEFAULT = {"width": 400, "height": 600, "min_box_height": 150, "min_box_rows": 4,
                  "half_ratio": 0.5, "half_min_width": 420}
+
+#: 放文件的框至少摆得下几份文件（`eye.panel.min_box_rows`）的上下限：少于 3 行等于没压（铁律 13），
+#: 写得太大小窗一开整屏都是空框
+_BOX_ROWS_RANGE = (3, 20)
 
 #: 半屏占几成的上下限（写歪了的夹进来：太窄没法读，太宽就把整块屏都盖了）
 _HALF_RATIO_RANGE = (0.3, 0.9)
@@ -576,6 +580,29 @@ class EyeDock(QFrame):
         except (TypeError, ValueError, OverflowError):   # yaml 的 .inf 读出来是无穷大
             return T.px(PANEL_DEFAULT["min_box_height"])
 
+    def _box_rows(self) -> int:
+        """放文件的框至少摆得下几份文件（`eye.panel.min_box_rows`，缺省 4，夹在 3～20）。"""
+        try:
+            rows = int(self._panel().get("min_box_rows", PANEL_DEFAULT["min_box_rows"]))
+        except (TypeError, ValueError, OverflowError):
+            rows = PANEL_DEFAULT["min_box_rows"]
+        lo, hi = _BOX_ROWS_RANGE
+        return max(lo, min(hi, rows))
+
+    def _box_floor(self, widget: QWidget, *, notes: bool = True) -> int:
+        """一个放文件的框在小窗里压多高（2026-12-07）：照眼前字号摆得下 `_box_rows()` 份文件，
+        老的 `min_box_height` 当保底；整理那个框底下长着「临时信息」，再加上它那一截（`notes`）。
+        不是放文件的框（「转出来的文件」那一栏）只有 `min_box_height`。字号在小窗开着时换了，下一次开窗重量。"""
+        floor = self._box_min_h()
+        rows = getattr(widget, "rows_room", None)
+        if callable(rows):
+            try:
+                floor = max(floor, int(rows(self._box_rows())))
+            except (TypeError, ValueError, RuntimeError):
+                pass
+        room = getattr(widget, "notes_room", None) if notes else None
+        return floor + (int(room()) if callable(room) else 0)
+
     def _half_ratio(self) -> float:
         value = self._panel().get("half_ratio", PANEL_DEFAULT["half_ratio"])
         return value if isinstance(value, float) else float(PANEL_DEFAULT["half_ratio"])
@@ -805,9 +832,9 @@ class EyeDock(QFrame):
         # 框里那张文件清单就是 0 高（见 `_borrow` 的 min_height 那段）
         # 「要转的文件」框底下长着「临时信息」小文本框（2026-10-05）：下限加上它占的那一截，
         # 文件清单分到的高度才与原先一样（不加的话清单被挤成 8px，同下限那条要治的病）
+        # 2026-12-07 起「要转的文件」框照字号摆得下四份文件（`_box_floor`），原先 150 像素只露两份
         for i, widget in enumerate(body):
-            room = getattr(widget, "notes_room", None)
-            floor = self._box_min_h() + (int(room()) if callable(room) else 0)
+            floor = self._box_floor(widget)
             self._borrow(widget, self._body_col,
                          stretch=(3, 0, 2)[i] if i < 3 else 0,
                          min_height=floor if i in (0, 2) else 0)
@@ -884,7 +911,7 @@ class EyeDock(QFrame):
         icol.setSpacing(T.px(8))
         self._box_col = icol
         for box in boxes:
-            self._borrow(box, icol, stretch=1, min_height=self._box_min_h())
+            self._borrow(box, icol, stretch=1, min_height=self._box_floor(box, notes=False))
             self._wire_box(box)
         keys = QHBoxLayout()
         keys.setSpacing(T.px(6))
@@ -991,7 +1018,9 @@ class EyeDock(QFrame):
             # 框自己的菜单里「去掉这个框」（`remove_box`），那时浮层这份计数不会跟着减，
             # 下一个新框就会插到「核对 / 增加核对框」那一排底下去
             # （2026-09-23 对抗式复核实跑逮到）。
-            self._borrow(box, self._box_col, index=self._after_last_box(box))
+            # 同第一批框一样压下限（原先新加的框没压，一放文件清单就塌成 0 高）
+            self._borrow(box, self._box_col, index=self._after_last_box(box),
+                         min_height=self._box_floor(box, notes=False))
         except RuntimeError as exc:
             self._say(f"新框加出来了，但没能摆进这个小页面：{errtext.said(exc)}")
             return
