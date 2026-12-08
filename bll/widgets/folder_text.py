@@ -110,7 +110,7 @@ def order_summary_lines(order: dict, counts: dict) -> list[str]:
     status = str(order.get("status") or "")
     source = str(order.get("source") or "")
     return [
-        f"订单号：{order.get('order_no') or '未提供'}",
+        f"订单号：{card_text.order_no_text(order, '未提供')}",
         f"客户：{order.get('customer') or '未提供'}",
         f"项目：{order.get('project_name') or '未提供'}",
         f"状态：{card_text.status_zh(status) or '未提供'}",
@@ -194,7 +194,7 @@ def scope_meta(where: str) -> str:
 def folder_meta(row: dict) -> str:
     """文件夹那一行：客户 · 订单号 · 状态（缺了写「客户：未提供」「订单号：未提供」）。"""
     bits = [str(row.get("customer") or "").strip() or "客户：未提供",
-            str(row.get("order_no") or "").strip() or "订单号：未提供"]
+            card_text.order_no_text(row, "订单号：未提供")]
     status = card_text.status_zh(str(row.get("status") or ""))
     if status:
         bits.append(status)

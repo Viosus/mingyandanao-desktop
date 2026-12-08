@@ -292,6 +292,7 @@ def mark_done(conn: sqlite3.Connection, order_id, order_no: str, erp: dict | Non
 
 def note_tasks(conn: sqlite3.Connection, order_id, tasks: list) -> None:
     """ERP 审到生效之后生成的生产任务单（JX….1、JX….2，`approve.tasks_of`）记进这一单录完的那一份（`erp.tasks`）。
+    分几单录的（2026-12-07 第 2 条）每一单审到生效各交一批：按任务单号并进去（同一个号后来的替掉先前的），不盖掉别的单的。
     状态不动；这一单没有待录入单、还没录完就不记。"""
     from bll.forms import save_draft
 
@@ -299,34 +300,56 @@ def note_tasks(conn: sqlite3.Connection, order_id, tasks: list) -> None:
     if not values or values.get("status") != "done":
         return
     erp = dict(values.get("erp") or {})
-    erp["tasks"] = [dict(t) for t in tasks or [] if isinstance(t, dict)]
+    merged = {_s(t.get("djno")): dict(t) for t in erp.get("tasks") or [] if isinstance(t, dict)}
+    merged.update({_s(t.get("djno")): dict(t) for t in tasks or [] if isinstance(t, dict)})
+    erp["tasks"] = list(merged.values())
     values["erp"] = erp
     save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
 
 
-def note_approval(conn: sqlite3.Connection, order_id, approval: dict) -> None:
+def note_approval(conn: sqlite3.Connection, order_id, approval: dict, *, djno: str = "") -> None:
     """审核那一步走到哪儿记进录完的那一份（`erp.approved` / `erp.placed`，2026-12-04 复核）：没审完（ERP 拦了、有提醒人没点
     「照样审核」、出错）的，下次点「录进 ERP」问要不要接着审——原先录完就记 done，审核没成之后哪儿都审不了，逐片要加的工序
-    （记在 `erp.routes`）也就丢了。这一单没录完不记。"""
+    （记在 `erp.routes`）也就丢了。分几单录的（`erp.parts`）记在 `djno` 那一张上，最外层的 `approved` 是几张都审到了没有。
+    这一单没录完不记。"""
     from bll.forms import save_draft
 
     values = load(conn, order_id)
     if not values or values.get("status") != "done" or not isinstance(approval, dict):
         return
     erp = dict(values.get("erp") or {})
-    erp["approved"] = bool(approval.get("done"))
-    erp["placed"] = str(approval.get("placed") or "")
+    parts = [dict(p) for p in erp.get("parts") or [] if isinstance(p, dict)]
+    no = _s(djno)
+    hit = next((p for p in parts if _s(p.get("djno")) == no), None) if no else None
+    if hit is not None:
+        hit["approved"] = bool(approval.get("done"))
+        hit["placed"] = str(approval.get("placed") or "")
+        erp["parts"] = parts
+        erp["approved"] = all(p.get("approved") is True for p in parts)
+        erp["placed"] = _s(parts[0].get("placed"))
+    else:
+        erp["approved"] = bool(approval.get("done"))
+        erp["placed"] = str(approval.get("placed") or "")
     values["erp"] = erp
     save_draft(conn, FORM_KEY, values, order_id=int(order_id), title=_title(values))
 
 
 def approval_pending(values: dict | None) -> dict:
-    """录完了、审核没走完的那一份的 `erp` 段（{djno, routes, approve_until, placed…}）；不是这种回 {}。
+    """录完了、审核没走完的那一份的 `erp` 段（{djno, routes, approve_until, placed…}），`pending` 是还没审完的那几张 JX 号
+    （分几单录的照先后：审过一张起，没审到的都算；`djno` 是其中第一张）；不是这种回 {}。
     老的（2026-12-04 之前录完的，没记过审没审完）不算。"""
     values = values or {}
     erp = values.get("erp") if isinstance(values.get("erp"), dict) else {}
-    if values.get("status") == "done" and erp.get("approved") is False and str(erp.get("djno") or "").strip():
-        return dict(erp)
+    if values.get("status") != "done":
+        return {}
+    parts = [p for p in erp.get("parts") or [] if isinstance(p, dict) and _s(p.get("djno"))]
+    if parts:
+        if not any("approved" in p for p in parts):
+            return {}
+        pending = [_s(p["djno"]) for p in parts if p.get("approved") is not True]
+        return {**erp, "pending": pending, "djno": pending[0]} if pending else {}
+    if erp.get("approved") is False and str(erp.get("djno") or "").strip():
+        return {**erp, "pending": [str(erp["djno"]).strip()]}
     return {}
 
 

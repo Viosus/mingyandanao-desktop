@@ -933,10 +933,14 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
         if probe:
             return why + "\n" + _list_orders(conn, probe)
         return why
+    from bll.store.order_ops import extra_order_nos
+
     oid = int(order["id"])
     counts = order_summary(conn, oid)
+    # 一份合同分几单录进 ERP 的文件夹多记的几个号（2026-12-07 第 2 条）：都是这一单的，按哪个号查都落到这儿
+    extra = extra_order_nos(conn, oid)
     lines = [
-        f"订单号：{order_no_text(order)}",
+        f"订单号：{order_no_text(order)}" + (f"（这个文件夹另记的订单号：{'、'.join(extra)}）" if extra else ""),
         f"订单 id：{oid}",
         f"客户：{order.get('customer') or '未提供'}",
         f"项目：{order.get('project_name') or '未提供'}",

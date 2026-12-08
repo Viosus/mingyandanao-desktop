@@ -124,7 +124,9 @@ class ErpPushFlow:
                 # 录进去了、审核没走完（ERP 拦了、有提醒没点「照样审核」、出错）：问要不要接着审（2026-12-04 复核）
                 return {"approve": pending}, "", True
             if saved.get("status") == "done":
-                return None, erp_text.already_pushed(str(saved.get("order_no") or "")), False
+                parts = [str(p.get("djno") or "") for p in (saved.get("erp") or {}).get("parts") or []
+                         if isinstance(p, dict) and p.get("djno")]
+                return None, erp_text.already_pushed("、".join(parts) or str(saved.get("order_no") or "")), False
             has_no = order_no_of(conn, order_id)
             if has_no:
                 return None, erp_text.has_order_no(has_no), False
@@ -146,7 +148,7 @@ class ErpPushFlow:
             except erp_session.ErpError as exc:
                 session.close()
                 return None, f"没有录进 ERP：{exc.said}", False
-            plan.resume_djno = str((saved.get("erp_state") or {}).get("djno") or "")
+            plan.resume_djno = "、".join(order_push.resume_numbers(saved.get("erp_state")))
             return (session, plan), "", True
 
         def done(payload, said, ok):
@@ -193,15 +195,16 @@ class ErpPushFlow:
     # ---- 3 ----
     @staticmethod
     def _half_entered(conn, order_id) -> str:
-        """没录成的那一下之后，ERP 里是不是已经留着一张没录完的单：是就回它的单号（表头建好之后的那几步才算；
-        只取了号、表头建没建上说不准的不算）。读不出回空串。"""
+        """没录成的那一下之后，ERP 里是不是已经留着没录完的单：是就回单号（表头建好之后的那几步才算；只取了号、表头建没建上
+        说不准的不算；分几单录的几张都说，`order_push.half_entered`）。读不出回空串。"""
         from bll import erp_entry
+        from bll.erp_api import order_push
 
         try:
             state = (erp_entry.load(conn, order_id) or {}).get("erp_state") or {}
         except Exception:  # noqa: BLE001 - 这一句只是多说一个事实，读不出就不说
             return ""
-        return str(state.get("djno") or "") if state.get("step") in ("lines", "verified") else ""
+        return "、".join(order_push.half_entered(state))
 
     def go(self, plan) -> None:
         from bll import erp_entry
@@ -254,8 +257,8 @@ class ErpPushFlow:
                 notify()
             approval = result.get("approval") if isinstance(result, dict) else None
             if approval and approval.get("warnings"):
-                self._ask_approve(result["djno"], approval["warnings"], plan.settings, plan.approve_until,
-                                  routes=result.get("routes"), order_id=order_id)
+                self._ask_approve(approval.get("waiting") or [result["djno"]], approval["warnings"], plan.settings,
+                                  plan.approve_until, routes=result.get("routes"), order_id=order_id)
 
         upload_tasks.run_task(self.page, job, label="正在录进 ERP", on_done=done, transfer=False)
 
@@ -267,13 +270,13 @@ class ErpPushFlow:
         from bll.widgets import erp_text
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        djno = str(erp.get("djno") or "")
+        djnos = [str(n) for n in erp.get("pending") or [] if n] or [str(erp.get("djno") or "")]
         settings = order_settings()
         until = str(erp.get("approve_until") or settings.get("approve_until") or "T")
-        dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE, erp_text.resume_approve_question(djno),
-                            confirm_text=erp_text.APPROVE_RESUME)
+        dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE,
+                            erp_text.resume_approve_question("、".join(djnos)), confirm_text=erp_text.APPROVE_RESUME)
         self.last_approve = dlg
-        self._approve_args = (djno, settings, until, dict(erp.get("routes") or {}), order_id, False)
+        self._approve_args = (djnos, settings, until, dict(erp.get("routes") or {}), order_id, False)
         if not getattr(self.page, "_exec_dialogs", True):
             return
         if int(dlg.exec()) != 1:
@@ -281,14 +284,16 @@ class ErpPushFlow:
             return
         self.approve_go()
 
-    def _ask_approve(self, djno: str, warnings: list, settings: dict, until: str, *, routes=None, order_id=None) -> None:
+    def _ask_approve(self, djnos, warnings: list, settings: dict, until: str, *, routes=None, order_id=None) -> None:
+        """有提醒没审的那几张（`djnos`，分几单录的可能几张）问一次「照样审核」，点了几张一起照样审。"""
         from bll.widgets import erp_text
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE, erp_text.approve_body(djno, warnings),
-                            confirm_text=erp_text.APPROVE_ANYWAY)
+        djnos = [djnos] if isinstance(djnos, str) else [str(n) for n in djnos or [] if n]
+        dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE,
+                            erp_text.approve_body("、".join(djnos), warnings), confirm_text=erp_text.APPROVE_ANYWAY)
         self.last_approve = dlg
-        self._approve_args = (djno, settings, until, routes or {}, order_id, True)
+        self._approve_args = (djnos, settings, until, routes or {}, order_id, True)
         if not getattr(self.page, "_exec_dialogs", True):
             return
         if int(dlg.exec()) != 1:
@@ -303,27 +308,26 @@ class ErpPushFlow:
         args, self._approve_args = self._approve_args, None
         if not args:
             return
-        djno, settings, until, routes, order_id, accept = (tuple(args) + (None, True))[:6]
+        djnos, settings, until, routes, order_id, accept = (tuple(args) + (None, True))[:6]
+        djnos = [djnos] if isinstance(djnos, str) else list(djnos or [])
         from activity import upload_tasks
 
         def job(conn, report):
-            from bll import erp_entry
-
+            # 审到了没有记进这一单（没审完下次再问「接着审核」）、ERP 生成的任务单号（JX….1…）也记上：`approve_entry` 做
             try:
                 with erp_session.open_session() as session:
-                    got = order_push.approve_only(session, djno, settings, until=until, accept_warnings=bool(accept),
-                                                  progress=lambda text: report(0, -1, text), routes=routes)
+                    got = order_push.approve_entry(conn if order_id is not None else None, order_id, session, settings,
+                                                   djnos=djnos, until=until, routes=routes, accept_warnings=bool(accept),
+                                                   progress=lambda text: report(0, -1, text))
             except erp_session.ErpError as exc:
                 return {}, f"没有审核：{exc.said}", False
-            if order_id is not None and conn is not None:
-                erp_entry.note_approval(conn, order_id, got)            # 审到了没有（没审完下次再问「接着审核」）
-                if got.get("tasks"):
-                    erp_entry.note_tasks(conn, order_id, got["tasks"])     # ERP 生成的任务单号（JX….1…）记进这一单
-            return got, f"{djno}：{got.get('said') or ''}", bool(got.get("done"))
+            said = got.get("said") or ""
+            return got, said if len(djnos) > 1 else f"{djnos[0] if djnos else ''}：{said}", bool(got.get("done"))
 
         def done(got, said, _ok):
             self.say(said)
             if isinstance(got, dict) and got.get("warnings") and not accept:
-                self._ask_approve(djno, got["warnings"], settings, until, routes=routes, order_id=order_id)
+                self._ask_approve(got.get("waiting") or djnos, got["warnings"], settings, until, routes=routes,
+                                  order_id=order_id)
 
         upload_tasks.run_task(self.page, job, label="正在审核", on_done=done, transfer=False)

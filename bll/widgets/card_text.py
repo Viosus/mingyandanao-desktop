@@ -258,6 +258,13 @@ class CardItem:
 
 # ---------------------------------------------------------------- 表格格子（与卡片共用）
 
+def order_no_text(o: dict, missing: str = "") -> str:
+    """一单的订单号那一格：订单号，一份合同分几单录进 ERP 的接上这个文件夹多记的几个号（`order_nos_extra`，
+    `customer_overview._orders` 带上；2026-12-07 第 2 条）。一个号都没有回 `missing`。"""
+    nos = [str(o.get("order_no") or "").strip(), *(str(n).strip() for n in o.get("order_nos_extra") or [])]
+    return "、".join(n for n in dict.fromkeys(nos) if n) or missing
+
+
 def order_values(o: dict) -> tuple:
     """订单表一行的七格（订单号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 / 交货日期）。
     **与资源页 `_fill_orders` 写进表格的逐格相同**，测试钉着。
@@ -271,7 +278,7 @@ def order_values(o: dict) -> tuple:
     status = str(o.get("status") or "")
     source = str(o.get("source") or "")
     values = (
-        o.get("order_no") or "未提供",
+        order_no_text(o, "未提供"),
         o.get("customer") or "未提供",
         o.get("project_name") or "",
         status_zh(status),
@@ -502,9 +509,8 @@ def folder_footer(o: dict, sort_key: str = DEFAULT_SORT, today=None) -> str:
 
 def _folder_lines(o: dict) -> tuple:
     customer = str(o.get("customer") or "").strip()
-    order_no = str(o.get("order_no") or "").strip()
     second = customer or "客户：未提供"
-    third = order_no or "订单号：未提供"
+    third = order_no_text(o, "订单号：未提供")
     return (second, third)
 
 
@@ -515,7 +521,7 @@ def _folder_tooltip(o: dict) -> str:
     parts = [
         f"项目名称：{str(o.get('project_name') or '').strip() or '未提供'}",
         f"客户：{str(o.get('customer') or '').strip() or '未提供'}",
-        f"订单号：{str(o.get('order_no') or '').strip() or '未提供'}",
+        f"订单号：{order_no_text(o, '未提供')}",
         f"状态：{status_zh(status) or '未提供'}",
         f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
         f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",

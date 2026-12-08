@@ -39,6 +39,9 @@
 - 「工艺流程」那张表（2026-12-07 第 7 条，照 ERP「工艺流程」窗那一排勾选框）：每种产品一行、ERP 工序字典全部工序一列，勾着 = 要做；
   勾 / 不勾交给 `order_push.set_step`，加工要求那一格跟着重摆；不能新勾上的（中空、夹层，字典里没有先后的）那一格灰着，
   点它不响、原因不写（铁律 12）。审核时照勾的在 ERP 里加上、去掉（`approve.edit_processes`）。
+- 一份合同分几单录（2026-12-07 第 2 条）：明细与附加计费各多一列「第几单」（能填，缺省 1），明细上面三颗键「按加工单分」
+  「按产品分」「合成一单」（`order_push.split_lines`；没有加工单的单子不摆第一颗、只有一单时不摆最后一颗）；明细加工费跟着各行走，
+  那一格摆它数到的几单、不能改。录的时候一单一单录（`order_push.execute_split`），第一单的 JX 号当订单号，其余挂在这个文件夹上。
 """
 
 from __future__ import annotations
@@ -300,7 +303,21 @@ class ErpPushDialog(QDialog):
         keep_rows(self._new)                            # 起码看得见三行（铁律 13）
         v.addWidget(self._new, 1)
 
-        v.addWidget(QLabel(_et.FIELD_LINES))
+        lines_head = QHBoxLayout()
+        lines_head.setContentsMargins(0, 0, 0, 0)
+        lines_head.addWidget(QLabel(_et.FIELD_LINES))
+        lines_head.addStretch(1)
+        from bll.erp_api import order_push as _op
+
+        self._split_btns: dict = {}
+        for mode, name in zip(_op.SPLIT_MODES, _et.SPLIT_BUTTONS):
+            btn = QPushButton(name)
+            btn.setObjectName(f"erpPushSplit_{mode}")
+            set_btn_role(btn, "ghost")
+            btn.clicked.connect(lambda _c=False, m=mode: self.split(m))
+            lines_head.addWidget(btn)
+            self._split_btns[mode] = btn
+        v.addLayout(lines_head)
         self._lines = QTableWidget(0, len(_et.LINE_COLUMNS))
         self._lines.setObjectName("erpPushLines")
         self._lines.setHorizontalHeaderLabels(list(_et.LINE_COLUMNS))
@@ -654,12 +671,17 @@ class ErpPushDialog(QDialog):
                 self._fees.setItem(r, c, cell)
             box = QComboBox()
             box.setObjectName("erpPushFeePick")
-            box.setAccessibleName(_et.FEE_COLUMNS[4])
+            box.setAccessibleName(_et.FEE_COLUMNS[_et.FEE_PICK_COL])
             for target, label in fee.options:
                 box.addItem(label, target)
             box.setCurrentIndex(box.findData(fee.pick()) if fee.target else -1)
             box.activated.connect(lambda i, row=r, b=box: self._on_fee(row, b.itemData(i)))
-            put_cell_widget(self._fees, r, 4, box)
+            put_cell_widget(self._fees, r, _et.FEE_PICK_COL, box)
+            # 录进第几单：手填附加费能填；明细加工费跟着各行走，摆它数到的那几单（数据），不能改
+            line_fee = fee.target.startswith("line:")
+            part_text = ("、".join(str(n) for n in order_push.fee_parts(self._plan, fee)) if line_fee
+                         else str(order_push.part_of(fee.part)))
+            self._fees.setItem(r, _et.FEE_PART_COL, _item(part_text, editable=not line_fee))
         self._fees.resizeColumnsToContents()
         fit_rows(self._fees)
 
@@ -713,9 +735,11 @@ class ErpPushDialog(QDialog):
 
         for r, line in enumerate(plan.lines):
             cells = (str(r + 1), line["product"], "", _et.num(line["price"]), line["glass_no"], _et.num(line["width"]),
-                     _et.num(line["height"]), _et.num(line["qty"]), "", order_push.line_drawing(line))
+                     _et.num(line["height"]), _et.num(line["qty"]), "", order_push.line_drawing(line),
+                     str(order_push.part_of(line.get("part"))))
             for c, text in enumerate(cells):
-                cell = _item(text, editable=c == _et.LINE_PRICE_COL and order_push.price_editable(line))
+                cell = _item(text, editable=(c == _et.LINE_PRICE_COL and order_push.price_editable(line))
+                             or c == _et.LINE_PART_COL)
                 if c == _et.LINE_PRICE_COL:
                     item_data_tip(cell, _et.price_tip(line))
                 elif c == _et.LINE_DRAWING_COL:
@@ -743,6 +767,10 @@ class ErpPushDialog(QDialog):
                     self._lines.setItem(r, cline, _item(_et.UNMATCHED))
         self._lines.resizeColumnsToContents()
         fit_rows(self._lines)
+        # 三颗分单的键：没有加工单（照单据格式读出来的才有）不摆「按加工单分」，只有一单不摆「合成一单」
+        self._split_btns["sheet"].setVisible(len({ln.get("group") or "" for ln in plan.lines} - {""}) > 1)
+        self._split_btns["product"].setVisible(len(plan.lines) > 1)
+        self._split_btns["one"].setVisible(len(order_push.parts(plan)) > 1)
 
     def _product_box(self, row: int, line: dict) -> QComboBox:
         """第 row 行的「ERP 产品」下拉（2026-11-24 每一行都是下拉）：对上的那一个、候选、「新建产品」；能打字搜 ERP 全部产品。"""
@@ -1233,12 +1261,16 @@ class ErpPushDialog(QDialog):
 
     def _on_line_cell(self, cell: QTableWidgetItem) -> None:
         """明细单价那一格人填了（2026-12-07 第 5 条）：交给 `order_push.set_price`（同一张加工单同一种玻璃一起换），
-        没填上的原因写在窗底下；排到下一轮重摆（在这一格自己的信号里重摆整张表会把正在提交的编辑弄丢）。"""
+        没填上的原因写在窗底下；排到下一轮重摆（在这一格自己的信号里重摆整张表会把正在提交的编辑弄丢）。
+        「第几单」那一格交给 `order_push.set_part`（第 2 条）。"""
         from bll.erp_api import order_push
 
-        if self._filling or cell.column() != _et.LINE_PRICE_COL:
+        if self._filling or cell.column() not in (_et.LINE_PRICE_COL, _et.LINE_PART_COL):
             return
-        why = order_push.set_price(self._plan, cell.row(), cell.text())
+        if cell.column() == _et.LINE_PART_COL:
+            why = order_push.set_part(self._plan, cell.row(), cell.text())
+        else:
+            why = order_push.set_price(self._plan, cell.row(), cell.text())
         self._status.setText(why)
         QTimer.singleShot(0, self._fill)
 
@@ -1246,11 +1278,23 @@ class ErpPushDialog(QDialog):
         """附加计费数量那一格人填了（2026-12-07 第 5 条：合同上「调弧费 200元/个」没写几个）。"""
         from bll.erp_api import order_push
 
-        if self._filling or cell.column() != _et.FEE_QTY_COL:
+        if self._filling or cell.column() not in (_et.FEE_QTY_COL, _et.FEE_PART_COL):
             return
-        why = order_push.set_fee_qty(self._plan, cell.row(), cell.text())
+        if cell.column() == _et.FEE_PART_COL:
+            why = order_push.set_fee_part(self._plan, cell.row(), cell.text())
+        else:
+            why = order_push.set_fee_qty(self._plan, cell.row(), cell.text())
         self._status.setText(why)
         QTimer.singleShot(0, self._fill)
+
+    def split(self, mode: str) -> str:
+        """点「按加工单分 / 按产品分 / 合成一单」（`order_push.split_lines`）：结果写在窗底下、重摆。"""
+        from bll.erp_api import order_push
+
+        said = order_push.split_lines(self._plan, mode)
+        self._fill()
+        self._status.setText(said)
+        return said
 
     # ---- 点 ----
     def try_accept(self) -> bool:

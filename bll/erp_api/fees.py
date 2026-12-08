@@ -63,6 +63,8 @@ class FeeLine:
     why_not_line: str = ""                           # 名字像明细加工费、却分不到各行的原因（窗里不摆，回给结果）
     #: 数量是人在录单窗里填的（合同上只写了「200元/个」没写几个，2026-12-07 第 5 条；`order_push.set_fee_qty`）
     qty_by_hand: bool = False
+    #: 一份合同分几单录时这一项录进第几单（2026-12-07 第 2 条，从 1 数；明细加工费跟着各行走，不看它）
+    part: int = 1
 
     def label(self) -> str:
         return dict(self.options).get(self.pick(), "")
@@ -134,7 +136,7 @@ def plan_fees(extras: list, lines: list, settings: dict, options: dict) -> list[
             continue
         fee = FeeLine(name=_s(raw.get("name")), qty=parse_num(raw.get("qty")), unit=_s(raw.get("unit")),
                       price=parse_num(raw.get("unit_price")), amount=parse_num(raw.get("amount")),
-                      qty_by_hand=bool(raw.get("qty_by_hand")))
+                      qty_by_hand=bool(raw.get("qty_by_hand")), part=_part(raw.get("part")))
         want = core(fee.name)
         for key in sorted(line_fees, key=len, reverse=True):
             spec = line_fees[key] if isinstance(line_fees[key], dict) else {}
@@ -169,6 +171,14 @@ def plan_fees(extras: list, lines: list, settings: dict, options: dict) -> list[
         fee.options.append((SKIP, "不录进 ERP"))
         out.append(fee)
     return out
+
+
+def _part(value) -> int:
+    try:
+        got = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 1
+    return got if got >= 1 else 1
 
 
 def qty_price(fee) -> tuple:

@@ -259,7 +259,8 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
 
     - 客户文本**精确**等于某客户的标准名 / 简称 / 别名，或等于单据里出现过的客户名
       → 展开成精确名单；否则按包含匹配（LIKE）。
-    - 订单号文本 → `order_no LIKE %文本%` 命中的 order_id 集合（可能是空集 = 一个不中）。
+    - 订单号文本 → `order_no LIKE %文本%` 命中的 order_id 集合（可能是空集 = 一个不中），一份合同分几单录进 ERP 的文件夹
+      多记的那几个号也认（2026-12-07 第 2 条，`order_ops.add_order_no`）。
       文本先折过（`order_ops.normalize_order_no`：去空白、大写、带分单序的 `JX…​.1` 只留订单号）。
     """
     for key, zh in (("date_from", "制单日期从"), ("date_to", "制单日期到")):
@@ -280,12 +281,15 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     order_ids: tuple[int, ...] | None = None
     if order_no:
         from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：别的状态的单不进这一组
-        from bll.store.order_ops import normalize_order_no
+        from bll.store.order_ops import EXTRA_NO_PREFIX, normalize_order_no
 
         wanted = normalize_order_no(order_no)
+        # 一个文件夹多记的几个 JX 号（2026-12-07 第 2 条，`order_ops.add_order_no`）按任何一个都找得到
         order_ids = tuple(int(r[0]) for r in conn.execute(
-            "SELECT id FROM orders WHERE order_no LIKE ?" + limits.order_clause()
-            + " ORDER BY id", (f"%{wanted}%",)))
+            "SELECT id FROM orders WHERE (order_no LIKE ? OR id IN (SELECT order_id FROM form_drafts"
+            " WHERE SUBSTR(form_key, 1, 9) = ? AND form_key LIKE ? AND order_id IS NOT NULL))"
+            + limits.order_clause() + " ORDER BY id",
+            (f"%{wanted}%", EXTRA_NO_PREFIX, f"{EXTRA_NO_PREFIX}%{wanted}%")))
 
     return LedgerFilter(
         customer=customer, customer_names=names, order_no=order_no, order_ids=order_ids,

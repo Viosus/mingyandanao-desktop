@@ -502,11 +502,18 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             conds.append(f"{_ORDER_DATE_EXPR} {op} ?")
             params.append(v)
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
-    rows = conn.execute(
+    rows = [dict(r) for r in conn.execute(
         "SELECT id, order_no, customer, project_name, status, order_date,"
         f" delivery_date, created_at, updated_at, source FROM orders{where}"
-        " ORDER BY updated_at DESC, id DESC", params)
-    return [dict(r) for r in rows]
+        " ORDER BY updated_at DESC, id DESC", params)]
+    # 一份合同分几单录进 ERP 的文件夹多记的几个 JX 号（2026-12-07 第 2 条）：卡片、表格、概况都摆（`card_text.order_no_text`）
+    from bll.store.order_ops import extra_nos_by_order
+
+    extras = extra_nos_by_order(conn, [r["id"] for r in rows]) if rows else {}
+    for r in rows:
+        if extras.get(int(r["id"])):
+            r["order_nos_extra"] = extras[int(r["id"])]
+    return rows
 
 
 #: 一份文件除了自己的 files.order_id，还会经「由它解析出来的单据」挂到某一单上——这四处

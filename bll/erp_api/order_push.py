@@ -192,6 +192,7 @@ class Plan:
                 out.append(why)
         if not self.lines:
             out.append("没有明细")
+        out.extend(part_problems(self))
         if not self.delivery_date:
             out.append("没有交货日期")
         out.extend(erp_fees.problems(self.fees))
@@ -297,7 +298,9 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
                            # 单价的出处（单子上写的空着；「合同」「约定价」「人填」）与单子、合同对不上时两边的说法、
                            # 照单据格式读的那一份是哪一张加工单、客户图号（2026-12-07 第 4、5 条）
                            "price_from": _s(row.get("price_from")), "price_note": _s(row.get("price_note")),
-                           "group": _s(row.get("sheet")), "drawing_no": _s(row.get("drawing_no"))})
+                           "group": _s(row.get("sheet")), "drawing_no": _s(row.get("drawing_no")),
+                           # 一份合同分几单录时这一行录进第几单（2026-12-07 第 2 条，从 1 数；窗里改，记回待录入单）
+                           "part": part_of(row.get("part"))})
     plan.processes = erp_processes.plan_needs(content_requirements(plan), [ln["product"] for ln in plan.lines], settings)
     erp_processes.apply_variants(plan)
     _plan_new_products(session, plan, products)
@@ -1234,7 +1237,8 @@ def refresh_steps(session, plan: Plan, *, first: bool = False) -> None:
 
 def carry_requirements(draft: dict, saved: dict | None) -> dict:
     """上一次在窗里改过的加工要求、表头几格接着用：存着的那份待录入单（没录完）记着的「合同上原来那几行」正是这一次合同上
-    读出来的那几行，就带上上次的那一份（加工要求与人改过的表头 `header_manual`）；合同换过就不带。回一份新的，不改传进来的。"""
+    读出来的那几行，就带上上次的那一份（加工要求与人改过的表头 `header_manual`、「工艺流程」勾的、分过的单）；合同换过就不带。
+    回一份新的，不改传进来的。"""
     if not isinstance(draft, dict) or not isinstance(saved, dict) or not isinstance(saved.get("requirements_source"), list):
         return draft
     source = requirement_lines(saved["requirements_source"])
@@ -1251,6 +1255,16 @@ def carry_requirements(draft: dict, saved: dict | None) -> dict:
     if isinstance(picks, dict) and picks and "step_picks" not in draft:
         out["step_picks"] = {k: {"on": list(v.get("on") or []), "off": list(v.get("off") or [])}
                              for k, v in picks.items() if isinstance(v, dict)}
+    # 分过的单（2026-12-07 第 2 条）：明细逐行对得上（编号、产品、宽高数量一样）才照上次分，附加计费按名称、单价、金额认
+    for key, cols in (("items", ("glass_no", "product_config", "width_mm", "height_mm", "qty")),
+                      ("contract_extras", ("name", "unit_price", "amount"))):
+        old = [r for r in saved.get(key) or [] if isinstance(r, dict)]
+        new = draft.get(key) or []
+        rows = [r for r in new if isinstance(r, dict)]
+        if not old or len(old) != len(rows) or all(part_of(r.get("part")) == 1 for r in old)                 or any(tuple(_s(a.get(c)) for c in cols) != tuple(_s(b.get(c)) for c in cols) for a, b in zip(old, rows)):
+            continue
+        took = iter(old)
+        out[key] = [dict(r, part=part_of(next(took).get("part"))) if isinstance(r, dict) else r for r in new]
     return out if out != draft else draft
 
 
@@ -1428,12 +1442,14 @@ def _check_stop(should_stop) -> None:
         raise ErpError("已停下来了。", code="stopped")
 
 
-def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, progress=None, should_stop=None) -> dict:
+def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, progress=None, should_stop=None,
+            prepared: bool = False) -> dict:
     """录进 ERP 并回读核对。返回 {"djno", "djid", "header", "lines", …}；没成抛 ErpError。
     `header_kept`：接着录上一次那一张时，ERP 表头里没跟着这一次改的几样（现在只有「加工要求」）。
 
     `state`：上一次记下的 {"djno", "djid"}（接着录同一张）；`on_state(dict)`：每到一步把要记的交给调用方存；
-    `progress(一句)`：给底栏；`should_stop()`：人按了停止。"""
+    `progress(一句)`：给底栏；`should_stop()`：人按了停止。`prepared`：新建的客户、项目、产品、字典、销售合同已经备好
+    （分几单录时 `execute_split` 先备一次，每一单不再备）。"""
     problems = plan.problems()
     if problems:
         raise ErpError("没有录：" + "；".join(problems) + "。", code="plan")
@@ -1459,11 +1475,12 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         if on_state is not None:
             on_state(dict(state))
 
-    _ensure_dicts(session, plan, state, keep, say, should_stop)
-    _ensure_customer(session, plan, state, keep, say, should_stop)
-    _ensure_project(session, plan, state, keep, say, should_stop)
-    _ensure_products(session, plan, state, keep, say, should_stop)
-    _ensure_contract(session, plan, state, keep, say, should_stop)
+    if not prepared:
+        _ensure_dicts(session, plan, state, keep, say, should_stop)
+        _ensure_customer(session, plan, state, keep, say, should_stop)
+        _ensure_project(session, plan, state, keep, say, should_stop)
+        _ensure_products(session, plan, state, keep, say, should_stop)
+        _ensure_contract(session, plan, state, keep, say, should_stop)
     if head is not None and plan.contract is not None and _s(head.get("TransNo")) not in ("", plan.contract.djno):
         raise ErpError(f"ERP 里的 {state['djno']} 已经挂着销售合同 {head.get('TransNo')}，没有改挂。", code="refused")
     # 接着录上一次那一张：表头不重交（改已有订单的表头没在真 ERP 上验过）。客户、项目两次之间换了：照旧的表头录就是把明细录进
@@ -1604,6 +1621,219 @@ def _ours(head: dict, state: dict) -> bool:
     if want:
         return int(head.get("DJID") or 0) == want
     return bool(_s(state.get("ctno"))) and _s(head.get("CTNo")) == _s(state.get("ctno"))
+
+
+# ---- 一份合同分几单录（2026-12-07 第 2 条，用户：「一份合同要能分几单录进 ERP」；拍板「一个文件夹记几个 JX 号，
+# 第一个当订单号，其余挂在这个文件夹上，按任何一个号都搜得到」）----
+#: 录单窗那三颗键：按加工单分、按产品分、合成一单
+SPLIT_MODES = ("sheet", "product", "one")
+#: 记账里每一单自己的那几格；别的（新建的客户、项目、产品、字典、销售合同）几单共用、只备一次
+_PART_KEYS = ("djno", "djid", "step", "ctno", "fees", "routes", "reissued")
+
+
+def part_of(value) -> int:
+    """「第几单」那一格认成数（从 1 数；认不出、小于 1 的当第 1 单）。"""
+    try:
+        got = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 1
+    return got if got >= 1 else 1
+
+
+def parts(plan: Plan) -> list[int]:
+    """这一份要录成几单（各行写着的第几单，从小到大）；没有明细回 [1]。"""
+    return sorted({part_of(ln.get("part")) for ln in plan.lines}) or [1]
+
+
+def part_problems(plan: Plan) -> list[str]:
+    """分单之后不录的理由：手填附加费录进的那一单没有明细（明细加工费跟着各行走，不看它）。"""
+    have = set(parts(plan))
+    return [f"附加计费「{fee.name}」录进第 {part_of(fee.part)} 单，那一单没有明细" for fee in plan.fees
+            if fee.target.startswith("fee:") and part_of(fee.part) not in have]
+
+
+def _fee_extras(plan: Plan) -> list:
+    """待录入单里与 `plan.fees` 一一对应的那几项附加计费（`fees.plan_fees` 照先后、跳过空的那几项）。"""
+    return [e for e in plan.draft.get("contract_extras") or []
+            if isinstance(e, dict) and (_s(e.get("name")) or _s(e.get("amount")))]
+
+
+def _save_parts(plan: Plan) -> None:
+    """各行、各项附加费录进第几单记回待录入单（存待录入单时跟着存，没录完再开窗接着用）。"""
+    for line, row in zip(plan.lines, _dict_items(plan)):
+        row["part"] = part_of(line.get("part"))
+    for fee, raw in zip(plan.fees, _fee_extras(plan)):
+        raw["part"] = part_of(fee.part)
+
+
+def set_part(plan: Plan, index: int, value) -> str:
+    """明细第 index 行（从 0 数）录进第几单。不是 1 到明细行数的整数回一句原因（不改）。"""
+    if not 0 <= index < len(plan.lines):
+        return ""
+    text = _s(value)
+    if not text.isdigit() or not 1 <= int(text) <= len(plan.lines):
+        return f"第几单要写 1 到 {len(plan.lines)} 的整数。"
+    plan.lines[index]["part"] = int(text)
+    _save_parts(plan)
+    return ""
+
+
+def set_fee_part(plan: Plan, index: int, value) -> str:
+    """附加计费第 index 行（从 0 数）录进第几单（只管手填附加费；明细加工费跟着各行走）。"""
+    if not 0 <= index < len(plan.fees):
+        return ""
+    text = _s(value)
+    if not text.isdigit() or int(text) < 1:
+        return "第几单要写 1 起的整数。"
+    plan.fees[index].part = int(text)
+    _save_parts(plan)
+    return ""
+
+
+def split_lines(plan: Plan, mode: str) -> str:
+    """一键分：sheet = 按加工单（大公司的生产加工单一张一单，`group`），product = 按产品（对上的 ERP 产品，没对上的按合同上的
+    产品名），one = 合成一单。手填附加费都落第 1 单（要挪人在表里改）。返回一句结果。"""
+    keys: list = []
+    for line in plan.lines:
+        if mode == "sheet":
+            key = _s(line.get("group"))
+        elif mode == "product":
+            item = line.get("item")
+            key = f"i{item.get('ItemID')}" if isinstance(item, dict) and item.get("ItemID") is not None \
+                else "p" + match.norm(line.get("product"))
+        else:
+            key = ""
+        if key not in keys:
+            keys.append(key)
+        line["part"] = keys.index(key) + 1
+    for fee in plan.fees:
+        fee.part = 1
+    _save_parts(plan)
+    n = len(parts(plan))
+    return "合成一单。" if n == 1 else f"分成 {n} 单。"
+
+
+def fee_parts(plan: Plan, fee) -> list[int]:
+    """明细加工费数到的那几行录进的几单（跟着各行走；窗里「第几单」那一格摆它）。"""
+    return sorted({part_of(plan.lines[i].get("part")) for i in fee.counts if 0 <= i < len(plan.lines)})
+
+
+def sub_plan(plan: Plan, part: int) -> Plan:
+    """第 part 单那一份：只有这一单的明细（下标重排）、明细加工费只数这几行、手填附加费只有录进这一单的；
+    销售合同挂法、工序跟着下标重排。客户、项目、新建的产品、销售合同在拆之前已经备好（`execute_split`）。"""
+    import copy
+    import dataclasses
+
+    keep = [i for i, ln in enumerate(plan.lines) if part_of(ln.get("part")) == part]
+    back = {old: new for new, old in enumerate(keep)}
+    sub = copy.copy(plan)
+    sub.lines = [plan.lines[i] for i in keep]
+    fees = []
+    for fee in plan.fees:
+        if fee.target.startswith("line:"):
+            counts = {back[i]: c for i, c in fee.counts.items() if i in back}
+            if counts:
+                fees.append(dataclasses.replace(fee, counts=counts))
+        elif part_of(fee.part) == part:
+            fees.append(fee)
+    sub.fees = fees
+    if plan.contract is not None:
+        con = plan.contract
+        sub.contract = dataclasses.replace(
+            con, links={back[i]: v for i, v in con.links.items() if i in back},
+            missing=[back[i] for i in con.missing if i in back],
+            ambiguous={back[i]: v for i, v in con.ambiguous.items() if i in back},
+            aligned={back[i]: v for i, v in con.aligned.items() if i in back})
+    for name in ("step_routes", "base_routes", "layer_routes"):
+        setattr(sub, name, {back[i]: r for i, r in getattr(plan, name).items() if i in back})
+    sub.draft = dict(plan.draft)
+    sub.draft["items"] = [r for i, r in enumerate(_dict_items(plan)) if i in back]
+    return sub
+
+
+def _split_state(state: dict | None) -> tuple[dict, dict]:
+    """记账拆成 (几单共用的, {第几单: 那一单自己的})。老的只有一单的记账（JX 号在最外层）当第 1 单。"""
+    shared = dict(state or {})
+    per = {str(k): dict(v) for k, v in (shared.pop("parts", None) or {}).items() if isinstance(v, dict)}
+    if shared.get("djno") and "1" not in per:
+        per["1"] = {k: shared[k] for k in _PART_KEYS if k in shared}
+    for k in _PART_KEYS:
+        shared.pop(k, None)
+    return shared, per
+
+
+def resume_numbers(state: dict | None) -> list[str]:
+    """记账里已经拿到的 JX 号（几单照先后），录单窗「ERP 单号」那一格摆。"""
+    _shared, per = _split_state(state)
+    return [_s(per[k].get("djno")) for k in sorted(per, key=part_of) if _s(per[k].get("djno"))]
+
+
+def half_entered(state: dict | None) -> list[str]:
+    """没录成的那一下之后 ERP 里留着的没录完的单（表头建好之后那几步的才算）。"""
+    _shared, per = _split_state(state)
+    return [_s(v.get("djno")) for k, v in sorted(per.items(), key=lambda kv: part_of(kv[0]))
+            if v.get("step") in ("lines", "verified") and _s(v.get("djno"))]
+
+
+def execute_split(session, plan: Plan, *, state: dict | None = None, on_state=None, progress=None,
+                  should_stop=None) -> list[dict]:
+    """录进 ERP：先把几单共用的客户、项目、新建的产品、字典、销售合同备好（一份合同一张销售合同），再一单一单录
+    （各自取号、建表头、录明细、挂同一张销售合同、录附加费、回读）。返回每一单的结果（第几单的先后，`part` 是第几单）。
+    记账：几单共用的那几格在最外层，每一单自己的在 `parts`（{第几单: {djno, djid, step…}}），断了再录各认各的 JX 号接着录；
+    上一次分的单这一次没有了（合成一单、少分了），那几张 JX 号记进第一单结果的 `parts_left`（不动它们）。"""
+    problems = plan.problems()
+    if problems:
+        raise ErpError("没有录：" + "；".join(problems) + "。", code="plan")
+
+    def say(text: str) -> None:
+        if progress is not None:
+            progress(text)
+
+    shared, per = _split_state(state)
+    plist = parts(plan)
+
+    def publish() -> None:
+        if on_state is None:
+            return
+        out = dict(shared)
+        if per:                       # 最外层照旧是第一单的 JX 号（插件侧栏、老版本只认这一格）
+            out.update(per[min(per, key=part_of)])
+        if len(per) > 1 or len(plist) > 1:
+            out["parts"] = dict(per)
+        on_state(out)
+
+    def keep(**more) -> None:
+        shared.update(more)
+        publish()
+
+    _ensure_dicts(session, plan, shared, keep, say, should_stop)
+    _ensure_customer(session, plan, shared, keep, say, should_stop)
+    _ensure_project(session, plan, shared, keep, say, should_stop)
+    _ensure_products(session, plan, shared, keep, say, should_stop)
+    _ensure_contract(session, plan, shared, keep, say, should_stop)
+    results = []
+    for n in plist:
+        _check_stop(should_stop)
+
+        def save(st, n=n) -> None:
+            per[str(n)] = {k: v for k, v in st.items() if k in _PART_KEYS}
+            publish()
+
+        if len(plist) > 1:
+            say(f"正在录第 {n} 单（共 {len(plist)} 单）")
+        got = execute(session, sub_plan(plan, n) if len(plist) > 1 else plan, state=per.get(str(n)) or {},
+                      on_state=save, progress=progress, should_stop=should_stop, prepared=True)
+        got.update({"part": n, "contract_new": bool(shared.get("contract_new")),
+                    "project_new": _s(shared.get("project_new")),
+                    "customer_new": _s(shared.get("customer_new")),
+                    "customer_new_name": _s(shared.get("customer_new_name")),
+                    "products_new": list(shared.get("products_new") or []),
+                    "dicts_new": list(shared.get("dicts_new") or []),
+                    "contract_left": _s(shared.get("contract_left"))})
+        results.append(got)
+    results[0]["parts_left"] = [_s(v.get("djno")) for k, v in sorted(per.items(), key=lambda kv: part_of(kv[0]))
+                                if part_of(k) not in plist and _s(v.get("djno"))]
+    return results
 
 
 def merge_routes(*parts: dict) -> dict:
@@ -1909,28 +2139,57 @@ def rebates_of(plan: Plan) -> list[dict]:
     return out
 
 
+#: 录完记进待录入单的 ERP 表头那几格合计（每一单的、几单加起来的）
+_SUM_KEYS = ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")
+
+
+def _sum_of(values) -> float | None:
+    got = [_num(v) for v in values]
+    return None if not got or any(v is None for v in got) else round(sum(float(v) for v in got), 4)
+
+
 def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should_stop=None,
                    approve: bool = True) -> tuple[dict, str]:
     """录这一单的待录入单（`bll/erp_entry`）：接着上一次记下的 JX 号录、每一步记账、回读对上之后写回订单号，再审到
-    `plan.approve_until`（`approve=False` 不审）。返回 (结果, 一句给人看的话)；结果里 `approval` 是审核那一步交回的
-    （有提醒没审时 `approval["warnings"]` 不空，人点「照样审核」再调 `approve_only`）。
+    `plan.approve_until`（`approve=False` 不审）。分了几单的（2026-12-07 第 2 条）一单一单录、一单一单审：第一单的 JX 号写进
+    订单号，其余挂在这个文件夹上（`order_ops.add_order_no`，按任何一个号都搜得到）。
+    返回 (结果, 一句给人看的话)；结果是第一单的，`parts` 是每一单的，`approval` 是审核那一步合起来交回的（`approve_entry`：
+    有提醒没审时 `warnings` 不空、`waiting` 是那几张 JX 号，人点「照样审核」再调 `approve_entry`）。
     没成抛 ErpError（录到一半的号照样记在待录入单里，下次接着录）。"""
     from bll import erp_entry
+    from bll.store import order_ops
 
     state = (erp_entry.load(conn, order_id) or {}).get("erp_state") or {}
-    result = execute(session, plan, state=state, progress=progress, should_stop=should_stop,
-                     on_state=lambda st: erp_entry.set_erp_state(conn, order_id, st))
-    head = result.get("header") or {}
-    erp = {"djno": result["djno"], "djid": result["djid"], "lines": result["lines"], "contract": result["contract"],
-           **{k: head.get(k) for k in ("SumNum", "SumMJ", "ZJSMJ", "ZTaxAmt")},
+    results = execute_split(session, plan, state=state, progress=progress, should_stop=should_stop,
+                            on_state=lambda st: erp_entry.set_erp_state(conn, order_id, st))
+    result = results[0]
+    multi = len(results) > 1
+    heads = [r.get("header") or {} for r in results]
+    erp = {"djno": result["djno"], "djid": result["djid"], "lines": sum(r["lines"] for r in results),
+           "contract": result["contract"], **{k: _sum_of(h.get(k) for h in heads) for k in _SUM_KEYS},
            # 审核这一步没走完时下次接着审要用（2026-12-04 复核：原先审核出错之后哪儿都审不了，逐片加的工序也丢了）
            "routes": dict(result.get("routes") or {}), "approve_until": plan.approve_until,
            # 新建销售合同那一窗里人填的返利平方单价（2026-12-07）：「返利明细」页签那张返利审批表照它带（`bll/rebate_form.py`）
            "rebates": rebates_of(plan) if result.get("contract_new") else []}
+    if multi:
+        erp["parts"] = [{"part": r["part"], "djno": r["djno"], "djid": r["djid"], "lines": r["lines"],
+                         "routes": dict(r.get("routes") or {}),
+                         **{k: (r.get("header") or {}).get(k) for k in _SUM_KEYS}} for r in results]
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
-    said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
-    if result.get("reissued"):
-        said = f"上一次录的 {result['reissued']} 在 ERP 里已经不在了（这个号现在是别的单），这次另录成 {result['djno']}，{result['lines']} 行"
+    if multi:
+        said = f"已录进 ERP，分成 {len(results)} 单：" + "、".join(f"{r['djno']}（{r['lines']} 行）" for r in results)
+        lost = [r["djno"] for r in results[1:]
+                if not order_ops.add_order_no(conn, order_id, r["djno"], note="明言大脑直连 ERP 录入（一份合同分几单）")]
+        kept = [r["djno"] for r in results[1:] if r["djno"] not in lost]
+        if kept:
+            back += f"{'、'.join(kept)} 也记在这一单上。"
+        if lost:
+            back += f"{'、'.join(lost)} 没记上这一单：这个号在别的单上。"
+    else:
+        said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
+    for r in results:
+        if r.get("reissued"):
+            said += f"，上一次录的 {r['reissued']} 在 ERP 里已经不在了（这个号现在是别的单），这次另录成 {r['djno']}"
     if result.get("customer_new"):
         said += f"，新建了客户「{result['customer_new_name'] or result['customer_new']}」"
         if _s(plan.draft.get("customer")):
@@ -1948,28 +2207,70 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     left = result.get("contract_left")
     if left and left != result["contract"]:
         said += f"上一次新建的销售合同 {left} 和这一单对不上了，没有动它。"
+    if result.get("parts_left"):
+        said += f"上一次分单录的 {'、'.join(result['parts_left'])} 这次没有用上，留在 ERP 里没有动。"
     left = erp_fees.skipped(plan.fees)
     if left:
         said += f"附加计费没录进 ERP：{'、'.join(left)}。"
     left = erp_processes.skipped(plan.processes)
     if left:
         said += f"工序没录进 ERP：{'、'.join(left)}。"
-    if result.get("header_kept"):
-        said += f"{result['djno']} 的表头是上一次建的，这次改的{'、'.join(result['header_kept'])}没有写进 ERP。"
-    ours, theirs = _money(plan.draft.get("total_amount")), _money(head.get("ZTaxAmt"))
+    for r in results:
+        if r.get("header_kept"):
+            said += f"{r['djno']} 的表头是上一次建的，这次改的{'、'.join(r['header_kept'])}没有写进 ERP。"
+    ours, theirs = _money(plan.draft.get("total_amount")), _money(erp.get("ZTaxAmt"))
     if ours is not None and theirs is not None and abs(ours - theirs) > 0.005:
-        said += f"ERP 算的金额 {fmt_num(theirs)} 元，合同上 {fmt_num(ours)} 元。"
+        said += f"ERP 算的金额{'（几单加起来）' if multi else ''} {fmt_num(theirs)} 元，合同上 {fmt_num(ours)} 元。"
     said += back
+    result = dict(result, parts=[{k: r.get(k) for k in ("part", "djno", "djid", "lines", "routes")} for r in results])
     if approve:
-        approval = approve_only(session, result["djno"], plan.settings, until=plan.approve_until,
-                                progress=progress, should_stop=should_stop, routes=result.get("routes"))
+        approval = approve_entry(conn, order_id, session, plan.settings, djnos=[r["djno"] for r in results],
+                                 until=plan.approve_until, routes=result.get("routes"), progress=progress,
+                                 should_stop=should_stop)
         result["approval"] = approval
-        erp_entry.note_approval(conn, order_id, approval)
         if approval.get("said"):
             said += approval["said"]
-        if approval.get("tasks"):
-            erp_entry.note_tasks(conn, order_id, approval["tasks"])
     return result, said
+
+
+def approve_entry(conn, order_id, session, settings: dict, *, djnos, until: str | None = None,
+                  routes: dict | None = None, accept_warnings: bool = False, progress=None, should_stop=None) -> dict:
+    """审核这一单录进 ERP 的那几张（`djnos`，分几单录的照先后一张一张审，2026-12-07 第 2 条）：每一张照记下的逐片工序
+    （待录入单 `erp.parts` 里那一张的 `routes`；只有一张时用 `routes`）审到 `until`；`accept_warnings`：有提醒也照样审
+    （人点了「照样审核」）。每一张审到哪儿记进待录入单（`erp_entry.note_approval` / `note_tasks`；`order_id` 是 None 不记）。
+    返回合起来的 {"done": 都审到了, "placed", "warnings": [提醒…], "waiting": [有提醒没审的 JX 号], "said", "tasks"}；
+    只有一张时就是 `approve_only` 交回的（多一格 `waiting`）。"""
+    from bll import erp_entry
+
+    numbers = [_s(n) for n in djnos or [] if _s(n)]
+    parts_routes: dict = {}
+    if conn is not None and order_id is not None:
+        erp = (erp_entry.load(conn, order_id) or {}).get("erp") or {}
+        parts_routes = {_s(p.get("djno")): dict(p.get("routes") or {}) for p in erp.get("parts") or []
+                        if isinstance(p, dict)}
+    multi = len(numbers) > 1
+    out = {"done": True, "placed": "", "warnings": [], "waiting": [], "said": "", "tasks": []}
+    for no in numbers:
+        _check_stop(should_stop)
+        if multi and progress is not None:
+            progress(f"正在审核 {no}")
+        got = approve_only(session, no, settings, until=until, accept_warnings=accept_warnings, progress=progress,
+                           should_stop=should_stop, routes=parts_routes.get(no, routes if not multi else None))
+        if conn is not None and order_id is not None:
+            erp_entry.note_approval(conn, order_id, got, djno=no)
+            if got.get("tasks"):
+                erp_entry.note_tasks(conn, order_id, got["tasks"])
+        if not multi:
+            return {**got, "waiting": [no] if got.get("warnings") and not got.get("done") else []}
+        out["done"] = out["done"] and bool(got.get("done"))
+        out["placed"] = _s(got.get("placed"))
+        out["tasks"] += [t for t in got.get("tasks") or [] if isinstance(t, dict)]
+        if got.get("warnings") and not got.get("done"):
+            out["waiting"].append(no)
+            out["warnings"] += [f"{no}：{w}" for w in got["warnings"]]
+        if got.get("said"):
+            out["said"] += f"{no}：{got['said']}"
+    return out
 
 
 def approve_only(session, djno: str, settings: dict, *, until: str | None = None, accept_warnings: bool = False,

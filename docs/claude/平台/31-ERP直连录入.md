@@ -499,6 +499,34 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   照 ERP「转合同」写那张的（那张没写就留这一单自己的，原先会被清成空）。
 - 测试 `tests/test_erp_customer_info_1208.py`；假 ERP 的 SellOrder 模型多 `ProjectArea` / `CNo`、地区表多河北一支。
 
+## 五之十二、2026-12-08：一份合同分几单录（第 2 条）
+
+用户：「一份合同要能分几单录进 ERP」；拍板「一个文件夹记几个 JX 号，第一个当订单号，其余挂在这个文件夹上，按任何一个号都搜得到」。
+判据都在 `bll/erp_api/order_push.py` 末尾那一节与 `bll/store/order_ops.py`：
+- **第几单**记在每一行明细（`line["part"]`，存回 `draft["items"][i]["part"]`）与每一项附加计费（`FeeLine.part`，存回 `contract_extras[i]["part"]`；
+  对得上的那几项照 `fees.plan_fees` 跳过空项的口径数，`order_push._fee_extras`），缺省 1。窗里两张表最后一列能填（`set_part` / `set_fee_part`，
+  明细只收 1 到行数的整数）；明细上面三颗键 `split_lines`（sheet = 照单据格式读出来的加工单 `group`，product = 对上的 ERP 产品、没对上的按合同产品名，
+  one = 合成一单；手填附加费都回第 1 单）。明细加工费（`line:` 开头）跟着各行走（`sub_plan` 按下标重排 `counts`），那一格摆 `fee_parts`、不能改；
+  手填附加费录进的那一单没有明细就不录（`part_problems`，进 `Plan.problems()`）。没录完再开窗，明细逐行对得上（编号、产品、宽高数量）才照上次分（`carry_requirements`）。
+- **录**：`execute_split` 先用整份 plan 把新建的字典、客户、项目、产品、销售合同备好（一份合同一张销售合同），再每一单 `execute(sub_plan(plan, n), prepared=True)`
+  ——`prepared` 让 `execute` 不再备那五样；`sub_plan` 只换明细、附加计费、销售合同挂法（links / missing / ambiguous / aligned 按下标重排）、三份工序表。
+  表头每一单一样（加工要求也是整份合同那一份）。
+- **记账**（`erp_entry.erp_state`）：几单共用的那几格在最外层，每一单自己的（`_PART_KEYS`：djno / djid / step / ctno / fees / routes / reissued）在 `parts`
+  （{"1": …, "2": …}）；**最外层照旧是第一单的那几格**（插件侧栏、老版本只认最外层的 `djno`），只有一单时没有 `parts`、和原来一字不差。
+  老的只有一单的记账当第 1 单（`_split_state`）；分过又合成一单，多出来那几张记进第一单结果的 `parts_left`、结果里说「留在 ERP 里没有动」。
+  录单窗「ERP 单号」摆 `resume_numbers`，没录成那句「ERP 里的 X 没录完」用 `half_entered`（几张都说）。
+- **写回**（`push_for_order`）：`mark_done` 写第一单的号（`erp.parts` 记每一单的号、行数、逐片工序、表头合计；最外层合计是几单加起来的），
+  其余 `order_ops.add_order_no`（`form_drafts`，`form_key = "order-jx:<号>"`，零 DDL；号已在别的单上不记、照实说；变更日志 `set_order_no`）。
+  `find_order` 认它们（`_extra_holder`，车间 `sync._order_id`、导入任务单 `adopt_order`、明言AI 都经它），检索栏「订单号」（`order_filter.resolve_filters`）、
+  Ctrl+K（`search/quick._orders`）按任何一个都找得到；列文件夹时一次带上（`customer_overview._orders` → `order_nos_extra`，`order_ops.extra_nos_by_order`），
+  卡片、表格、订单概况、文件夹那一行用 `card_text.order_no_text` 摆全；明言AI `get_order` 多一句「这个文件夹另记的订单号」。删文件夹时 form_drafts 跟着删。
+- **审核**（`approve_entry`，录完与「照样审核」「接着审核」三处都走它）：一张一张审，每一张的逐片工序取 `erp.parts` 里那一张的；有提醒没审的几张合起来问一次
+  「照样审核」（`waiting`）；每一张审到哪儿记在 `erp.parts[i].approved` / `placed`（`erp_entry.note_approval(djno=)`），最外层 `approved` = 几张都审到了；
+  `approval_pending` 审过一张起、没审到的都算（`pending`）；ERP 生成的任务单按号并进 `erp.tasks`（`note_tasks` 不再整份换）。
+- **没做的**：ERP 插件服务 `directOrder` / `fillOrderNo` 还只认 `orders.order_no`（插件侧栏打开第二单的 JX 找不到这个文件夹），改在 `D:\ERP拓展`、部署要用户点头；
+  网页版没有直连 ERP（录单在电脑版），检索与卡片两端同一份 bll、自动有；**没在真 ERP 上分过单**（批末用测试客户验）。
+- 测试 `tests/test_erp_split_1208.py`。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；

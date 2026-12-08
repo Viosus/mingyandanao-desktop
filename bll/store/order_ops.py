@@ -26,6 +26,10 @@ material_lists / contracts / chat_messages 的 order_id。
   别的单已经占着这个号、或那一格写着纸面合同号 / S 单据号的不动。等每一台都升上来，这两条就只剩历史意义。
 - **JX 号只核形态、不再要求库里先有**（原先 `external_order_exists` 要求本库里先有带这个号的任务单）：
   若依弃用之后没处可查，而订单号从此要人照 ERP 里看到的填。一号一单由库层唯一索引 `idx_orders_orderno_uniq` 兜住。
+- **一个文件夹几个 JX 号**（2026-12-07 第 2 条，拍板「一个文件夹记几个 JX 号：第一个当订单号，其余挂在这个文件夹上，按任何一个号
+  都搜得到」）：一份合同分几单录进 ERP 时，第一单的号照旧写 `orders.order_no`，其余的记在 `form_drafts`（`form_key = "order-jx:<号>"`，
+  零 DDL，`add_order_no`；一个号只许在一单上，查重同 `find_order`）。`find_order` / `find_visible_order` 也认它们（车间、导入、明言AI 都经它），
+  检索栏「订单号」按任何一个都找得到（`order_filter.resolve_filters`），订单概况列全（`extra_order_nos`）。
 
 其余
 ----
@@ -198,18 +202,82 @@ def order_said_of(conn: sqlite3.Connection, order_id) -> str:
 
 # ---------------------------------------------------------------- 新建 / 查询
 
+#: 一个文件夹多出来的几个 JX 号在 `form_drafts` 里的键（见文件头「一个文件夹几个 JX 号」）
+EXTRA_NO_PREFIX = "order-jx:"
+
+
 def find_order(conn: sqlite3.Connection, order_no: str) -> dict | None:
     """按订单号精确找一单（折过再比）。不看账号的查看限制——查重用它。
 
-    `order_no` 上没有这个号时，再认过渡期老客户端写在老列里的那一单（`_legacy_holder`，见文件头「过渡期的两个例外」）：
-    交回的那一行 `order_no` 还是空的，要不要把号填给它由调用方定（`adopt_order` / `fill_order_no` 会填）。"""
+    `order_no` 上没有这个号时，再认这个文件夹多记的几个号（`add_order_no`），再认过渡期老客户端写在老列里的那一单
+    （`_legacy_holder`，见文件头「过渡期的两个例外」）：交回的那一行 `order_no` 还是空的，要不要把号填给它由调用方定
+    （`adopt_order` / `fill_order_no` 会填）。"""
     no = normalize_order_no(order_no)
     if not no:
         return None
     row = conn.execute("SELECT * FROM orders WHERE order_no = ? ORDER BY id LIMIT 1", (no,)).fetchone()
     if row is not None:
         return dict(row)
+    extra = _extra_holder(conn, no)
+    if extra is not None:
+        return extra
     return _legacy_holder(conn, no) if is_order_no(no) else None
+
+
+def _extra_holder(conn: sqlite3.Connection, no: str) -> dict | None:
+    """记着这个号（多记的那几个）的那一单；没有回 None。"""
+    hit = conn.execute("SELECT order_id FROM form_drafts WHERE form_key = ? AND order_id IS NOT NULL"
+                       " ORDER BY id LIMIT 1", (EXTRA_NO_PREFIX + no,)).fetchone()
+    if hit is None:
+        return None
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (int(hit["order_id"]),)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def extra_order_nos(conn: sqlite3.Connection, order_id) -> list[str]:
+    """这个文件夹多记的几个 JX 号（不含 `orders.order_no` 那一个），记的先后。"""
+    if order_id is None:
+        return []
+    rows = conn.execute("SELECT form_key FROM form_drafts WHERE order_id = ? AND SUBSTR(form_key, 1, 9) = ?"
+                        " ORDER BY id", (int(order_id), EXTRA_NO_PREFIX)).fetchall()
+    return [str(r["form_key"])[len(EXTRA_NO_PREFIX):] for r in rows]
+
+
+def extra_nos_by_order(conn: sqlite3.Connection, ids) -> dict:
+    """几单各自多记的 JX 号：{订单 id: [号…]}（列文件夹时一次带上，一条 IN 查询一块 900 个，Win7 那套 SQLite 上限 999）。"""
+    wanted = sorted({int(i) for i in ids or [] if i is not None})
+    out: dict = {}
+    for at in range(0, len(wanted), 900):
+        chunk = wanted[at:at + 900]
+        rows = conn.execute(
+            f"SELECT order_id, form_key FROM form_drafts WHERE order_id IN ({','.join('?' * len(chunk))})"
+            " AND SUBSTR(form_key, 1, 9) = ? ORDER BY id", (*chunk, EXTRA_NO_PREFIX)).fetchall()
+        for r in rows:
+            out.setdefault(int(r["order_id"]), []).append(str(r["form_key"])[len(EXTRA_NO_PREFIX):])
+    return out
+
+
+def add_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str = "") -> str:
+    """给这个文件夹多记一个 JX 号（一份合同分几单录进 ERP，第二单起的号）。提交。返回记上的号；形态不对、已经在别的单上了
+    回空串（调用方照实说）；已经是这一单的号回那个号。这一单还没有订单号时照 `fill_order_no` 填订单号。改动进变更日志。"""
+    from bll.forms import save_draft
+    from bll.store import changelog
+
+    no = normalize_order_no(no)
+    if not is_order_no(no):
+        return ""
+    hit = find_order(conn, no)
+    if hit is not None:
+        return no if int(hit["id"]) == int(order_id) else ""
+    if not order_no_of(conn, order_id):
+        got = fill_order_no(conn, order_id, no, note=note)
+        conn.commit()
+        return got
+    changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
+                     order_id=int(order_id), field="订单号", old="", new=no,
+                     note=note or "一份合同分几单录进 ERP，这个文件夹多记的号", commit=False)
+    save_draft(conn, EXTRA_NO_PREFIX + no, {"order_no": no}, order_id=int(order_id), title=no)   # 连同变更日志一起提交
+    return no
 
 
 def _legacy_holder(conn: sqlite3.Connection, no: str) -> dict | None:

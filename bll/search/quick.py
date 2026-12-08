@@ -89,14 +89,19 @@ def _like(text: str) -> str:
 def _orders(conn, text: str, n: int) -> list[Hit]:
     from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：别的状态的单不列
 
-    from bll.store.order_ops import normalize_order_no
+    from bll.store.order_ops import EXTRA_NO_PREFIX, normalize_order_no
 
-    # 订单号先折过（大写、`JX…​.1` 只留订单号，2026-10-23 只用订单号）；项目、客户照原文找
+    # 订单号先折过（大写、`JX…​.1` 只留订单号，2026-10-23 只用订单号）；项目、客户照原文找。
+    # 一份合同分几单录进 ERP 的文件夹多记的几个号也认（2026-12-07 第 2 条：按任何一个号都搜得到）
+    wanted = normalize_order_no(text)
     rows = conn.execute(
         "SELECT id, order_no, customer, project_name, order_date FROM orders"
-        " WHERE (order_no LIKE ? OR project_name LIKE ? OR customer LIKE ?)"
+        " WHERE (order_no LIKE ? OR project_name LIKE ? OR customer LIKE ?"
+        " OR id IN (SELECT order_id FROM form_drafts WHERE SUBSTR(form_key, 1, 9) = ? AND form_key LIKE ?"
+        " AND order_id IS NOT NULL))"
         + limits.order_clause() + " ORDER BY updated_at DESC, id DESC LIMIT ?",
-        (_like(normalize_order_no(text)), _like(text), _like(text), int(n))).fetchall()
+        (_like(wanted), _like(text), _like(text), EXTRA_NO_PREFIX, EXTRA_NO_PREFIX + _like(wanted),
+         int(n))).fetchall()
     out = []
     for r in rows:
         no = str(r["order_no"] or "")
