@@ -127,20 +127,37 @@ def _items(session, djno: str) -> list[dict]:
     return [i for i in (got.get("items") or []) if isinstance(i, dict)]
 
 
-def add_processes(session, djno: str, routes: dict) -> None:
-    """工艺确认之前，给要加工序的那几片加上。`routes`：{明细 ID: [[工序, 排在哪道后面, 第几片]…]}——打孔那几样来自
+#: `routes` 里记「人在录单窗『工艺流程』表里勾掉的、ERP 产品自带的工序」那一格的键：{明细 ID: [工序…]}（2026-12-07 第 7 条；
+#: 明细 ID 是数，撞不上。老版本照旧把它当一条认不出的明细、什么都不做）
+DROP_KEY = "drop"
+
+
+def split_routes(routes) -> tuple[dict, dict]:
+    """(要加的 {明细 ID: [[工序, 排在哪道后面, 第几片]…]}, 要去掉的 {明细 ID: [工序…]})。"""
+    routes = routes or {}
+    adds = {str(k): v for k, v in routes.items() if k != DROP_KEY and isinstance(v, list)}
+    raw = routes.get(DROP_KEY) if isinstance(routes.get(DROP_KEY), dict) else {}
+    drops = {str(k): [_s(w) for w in v if _s(w)] for k, v in raw.items() if isinstance(v, list)}
+    return adds, {k: v for k, v in drops.items() if v}
+
+
+def edit_processes(session, djno: str, routes: dict) -> None:
+    """工艺确认之前，照录单窗定的改那几片的工艺流程：加上要加的、去掉人勾掉的（`split_routes`）。要加的：打孔那几样来自
     `fees.routes`（每一片都加，老的记账里只有前两格），彩釉、均质这类来自 `processes.routes`（第几片从 0 数，None = 每一片；
-    「排在哪道后面」空着 = 照 ERP 工序字典的先后插）。
-    工艺确认表（`/SellOrder/SOWip`，尺寸确认之后才有那几片，每片带 SoID = 明细 ID、ItemTag = 层号）里那一片没有这道工序才加；
-    第几片按这一行 ERP 产品各层里玻璃那几层的先后认（`processes.glass_tags`）。先过 ERP 自己的工序先后核对
-    （`/BaseItem/VerifyWipSort`），再 `/SellOrder/SopWipsEdit` {fids, djno, wip}，回读核对。排不进去（工序里没有「排在哪道后面」
-    那一道、ERP 工序字典里没有这道工序）、认不出是第几片、ERP 说先后不对，都停下抛 ErpError（不替人排）。
-    2026-11-18 在测试单上加过打孔（磨边后面）、回读两片都对、删掉。"""
+    「排在哪道后面」空着 = 照 ERP 工序字典的先后插），人在「工艺流程」表里新勾上的同样每一片都加。要去掉的：ERP 产品自带、
+    人勾掉的那几道（2026-12-07 第 7 条，用户拍板「在 ERP 里也去掉，ERP 不让去就停下说原因」）。
+    工艺确认表（`/SellOrder/SOWip`，尺寸确认之后才有那几片，每片带 SoID = 明细 ID、ItemTag = 层号）里那一片没有这道工序才加、
+    有才去；第几片按这一行 ERP 产品各层里玻璃那几层的先后认（`processes.glass_tags`）。先过 ERP 自己的工序先后核对
+    （`/BaseItem/VerifyWipSort`），再 `/SellOrder/SopWipsEdit` {fids, djno, wip}（ERP「工艺流程」窗「保存」交的就是这三样，
+    wip 是这几片改完之后的整串，2026-12-08 读的 ERP 前端 `saveWip`），回读核对。排不进去（工序里没有「排在哪道后面」
+    那一道、ERP 工序字典里没有这道工序）、认不出是第几片、去掉之后一道都不剩、ERP 说先后不对、ERP 不让改，都停下抛 ErpError（不替人排）。
+    2026-11-18 在测试单上加过打孔（磨边后面）、回读两片都对、删掉；去掉那一路没在真 ERP 上走过。"""
     from bll.erp_api import processes
 
+    adds, drops = split_routes(routes)
     got = _raw(session, "/SellOrder/SOWip", {"djno": djno, "source": "sellorderedit"})
     pieces = [r for r in (got.get("records") or []) if isinstance(r, dict)]
-    entries = {sid: [(list(e) + [None])[:3] for e in es] for sid, es in (routes or {}).items()}
+    entries = {sid: [(list(e) + [None])[:3] for e in es] for sid, es in adds.items()}
     by_pane = any(e[2] is not None for es in entries.values() for e in es)
     by_order = any(not e[1] for es in entries.values() for e in es)
     item_of = {_s(r.get("ID")): r.get("ItemID")
@@ -148,13 +165,22 @@ def add_processes(session, djno: str, routes: dict) -> None:
     tags: dict = {}
     order = processes.wip_order(session) if by_order else {}
     groups: dict = {}
+    dropped: dict = {}
     for piece in pieces:
         sid = _s(piece.get("SoID"))
-        adds = entries.get(sid) or []
+        wanted = entries.get(sid) or []
         wips = [w for w in _s(piece.get("Wip")).split(",") if w]
         changed = False
         row_no = _s(piece.get("SoLine")) or "?"
-        for wip, after, panes in adds:
+        gone = [w for w in drops.get(sid) or [] if w in wips]
+        if gone:
+            wips = [w for w in wips if w not in gone]
+            if not wips:
+                raise ErpError(f"第 {row_no} 行的工序全勾掉了，没有工艺确认。", code="refused")
+            changed = True
+        for wip, after, panes in wanted:
+            if wip in (drops.get(sid) or []):
+                continue
             if wip in wips:
                 continue
             if panes is not None:
@@ -177,7 +203,9 @@ def add_processes(session, djno: str, routes: dict) -> None:
                 raise ErpError(f"第 {row_no} 行{why}，「{wip}」排不进去，没有工艺确认。", code="refused")
             wips, changed = new, True
         if changed:
-            groups.setdefault(",".join(wips), []).append(piece)
+            key = ",".join(wips)
+            groups.setdefault(key, []).append(piece)
+            dropped.setdefault(key, []).extend(w for w in gone if w not in dropped.get(key, []))
     for wip, group in groups.items():
         ok = _raw(session, "/BaseItem/VerifyWipSort", {"Wips": wip, "Xtype": "SopWipsEdit"})
         if not ok.get("success"):
@@ -186,7 +214,11 @@ def add_processes(session, djno: str, routes: dict) -> None:
         done = _raw(session, "/SellOrder/SopWipsEdit", {"fids": ",".join(_s(p.get("FID")) for p in group),
                                                         "djno": djno, "wip": wip})
         if not done.get("success"):
-            raise ErpError("改工艺流程没成：" + (plain(done.get("error")) or "ERP 没说原因"), code="refused")
+            why = plain(done.get("error")) or "ERP 没说原因"
+            gone = dropped.get(wip) or []
+            if gone:
+                raise ErpError(f"ERP 不让去掉「{'、'.join(gone)}」：{why}，没有工艺确认。", code="refused")
+            raise ErpError("改工艺流程没成：" + why, code="refused")
     if groups:
         back = _raw(session, "/SellOrder/SOWip", {"djno": djno, "source": "sellorderedit"})
         now = {_s(r.get("FID")): _s(r.get("Wip")) for r in (back.get("records") or []) if isinstance(r, dict)}
@@ -227,7 +259,7 @@ def approve(session, djno: str, *, until: str = "T", item_title: str = "按流�
     if _s(head(session, djno).get("GyQR")) != "T":
         if routes:
             say("正在改工艺流程")
-            add_processes(session, djno, routes)
+            edit_processes(session, djno, routes)
         say("正在工艺确认")
         got = _raw(session, "/SellOrder/SopWipPass", {"djno": djno, "type": "pass"})
         if not got.get("success"):

@@ -29,6 +29,15 @@ ERP 的「编辑加工要求」就是表头 `QltyMem` 那一格的多行框（`&
 照新的几行重推包装方式 / 运输方式 / 送货地址、工序（彩釉、均质做在哪几片）、胶深（同名产品按胶深挑、照胶深拼的「新建」草稿）。
 录的时候 `header_payload` 交的就是改过的这几行。**接着录同一张时表头不重交**（改一张已有订单的表头没在真 ERP 上验过）：
 ERP 里那张的加工要求和这次要录的不一样，结果里照实说一句（`header_kept`），不悄悄当成录上了。
+
+工艺流程能在窗里勾（2026-12-07 第 7 条，用户：「需要把 ERP 的工艺流程打勾界面直接搬进录单窗里」）
+-----------------------------------------------------------------------------------------
+ERP 的「工艺流程」窗是一排勾选框（`/BaseItem/ProDict` 的 BaseWip 全部工序），挑几片、勾上要做的、保存（`SopWipsEdit`）。
+录单窗里照它摆一张表（`flow_table`）：每种产品一行、ERP 工序字典全部工序一列，缺省勾着这一种产品原本要做的（ERP 产品各层的
+工艺流程 + 打孔开夹、彩釉均质这几样要逐片加的）。人勾的记在 `draft["step_picks"]`（{归一的产品名: {on: [新勾上的], off: [勾掉的]}}，
+`set_step`），工序（`step_routes`）跟着改，加工要求照勾上的补齐（勾掉的只拿掉光写着工序名的那一行，`steps.drop_bare`）；
+审核时工艺确认之前新勾上的每一片加上、ERP 产品自带而勾掉的去掉（`erp_routes` → `approve.edit_processes`），ERP 不让去就停下说原因
+（用户拍板，取代原先「只加不删」）。中空、夹层那几道是产品结构定的、字典里没有先后的排不进去，这两种不能新勾上（`steps.lock_reason`）。
 """
 
 from __future__ import annotations
@@ -132,6 +141,11 @@ class Plan:
     step_routes: dict = field(default_factory=dict, repr=False)
     #: ERP 工序字典的先后 {工序: FLine}（`processes.wip_order`；读不出是空的）
     wip_order: dict = field(default_factory=dict, repr=False)
+    #: ERP 工序字典全部工序名（「工艺流程」那张勾选表的列，照字典的先后；读不出是空的，表的列就用这一单各行的工序）
+    wip_names: list = field(default_factory=list, repr=False)
+    #: 每一行人勾之前的工序（ERP 产品各层的 + 审核时要逐片加的）与 ERP 产品自己的（只有各层那一份）：{第几行: [工序…]}；不存
+    base_routes: dict = field(default_factory=dict, repr=False)
+    layer_routes: dict = field(default_factory=dict, repr=False)
     #: 读过的 ERP 产品各层 {ItemID: [层…]}（同一个产品只读一次；不存）
     layer_cache: dict = field(default_factory=dict, repr=False)
     #: 加工要求框里的字是人改过的（改过之后产品换了只插新冒出来的工序名，不整份重排）
@@ -1110,23 +1124,28 @@ def refresh_steps(session, plan: Plan, *, first: bool = False) -> None:
     改过就只把新冒出来的工序名插到该在的位置、原来的字不动。产品换了、工序做在哪几片改了、附加计费改了都调它。
 
     `first`：开窗前那一次——接着上一次改过的那一份（`carry_requirements` 带来的）时，和程序排的不一样才算人改过。"""
-    if session is not None and not plan.wip_order:
+    if session is not None and not plan.wip_names:
         try:
-            plan.wip_order = erp_processes.wip_order(session)
+            plan.wip_order, plan.wip_names = erp_processes.wip_dict(session)
         except ErpError as exc:
             if exc.code == "stopped":
                 raise
-            plan.wip_order = {}
+            plan.wip_order, plan.wip_names = {}, []
     ids = {i: i + 1 for i in range(len(plan.lines))}
     extra = merge_routes(erp_fees.routes(plan.fees, ids, plan.settings),
                          erp_processes.routes(plan.processes, plan.lines, ids))
+    picks = step_picks(plan)
     routes: dict = {}
+    bases: dict = {}
+    layers: dict = {}
     for i, line in enumerate(plan.lines):
         rows = _layer_rows(session, plan, line)
         base = erp_steps.layer_route(rows) if rows else []
         if base:
-            routes[i] = erp_steps.with_extras(base, extra.get(str(i + 1), []), plan.wip_order)
-    plan.step_routes = routes
+            layers[i] = base
+            bases[i] = erp_steps.with_extras(base, extra.get(str(i + 1), []), plan.wip_order)
+            routes[i] = erp_steps.picked_route(bases[i], picks.get(match.norm(line["product"])), plan.wip_order)
+    plan.step_routes, plan.base_routes, plan.layer_routes = routes, bases, layers
     current = requirement_lines(plan.draft.get("requirements"))
     default = requirements_default(plan)
     if first:
@@ -1135,6 +1154,9 @@ def refresh_steps(session, plan: Plan, *, first: bool = False) -> None:
         plan.draft["requirements"] = default
     else:
         products = {i: ln["product"] for i, ln in enumerate(plan.lines)}
+        doing = {w for r in routes.values() for w in r}
+        removed = {w for p in picks.values() for w in p.get("off") or [] if w not in doing}
+        current = erp_steps.drop_bare(current, removed)
         plan.draft["requirements"] = erp_steps.insert_missing(current, routes, products, plan.wip_order)
 
 
@@ -1153,6 +1175,10 @@ def carry_requirements(draft: dict, saved: dict | None) -> dict:
     manual = saved.get("header_manual")
     if isinstance(manual, dict) and manual:
         out["header_manual"] = dict(manual)
+    picks = saved.get("step_picks")
+    if isinstance(picks, dict) and picks and "step_picks" not in draft:
+        out["step_picks"] = {k: {"on": list(v.get("on") or []), "off": list(v.get("off") or [])}
+                             for k, v in picks.items() if isinstance(v, dict)}
     return out if out != draft else draft
 
 
@@ -1426,8 +1452,8 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
         erp_fees.clear(session, djno)
         erp_fees.enter(session, djno, plan.fees, line_ids)
         keep(fees=True)
-    keep(routes=merge_routes(erp_fees.routes(plan.fees, line_ids, plan.settings),
-                             erp_processes.routes(plan.processes, plan.lines, line_ids)))
+    keep(routes=erp_routes(plan, merge_routes(erp_fees.routes(plan.fees, line_ids, plan.settings),
+                                              erp_processes.routes(plan.processes, plan.lines, line_ids)), line_ids))
 
     say("正在回读核对")
     got = verify(plan, _lines(session, djno)) + erp_fees.verify(session, djno, plan.fees)
@@ -1487,13 +1513,141 @@ def _ours(head: dict, state: dict) -> bool:
 
 
 def merge_routes(*parts: dict) -> dict:
-    """几处算出来的要改的工艺流程并成一份（{明细 ID: [[工序, 排在哪道后面, 第几片]…]}，同一条不重复）。"""
+    """几处算出来的要改的工艺流程并成一份（{明细 ID: [[工序, 排在哪道后面, 第几片]…]}，同一条不重复；
+    勾掉的那一格 `approve.DROP_KEY` 照 {明细 ID: [工序…]} 并）。"""
+    from bll.erp_api.approve import DROP_KEY
+
     out: dict = {}
     for part in parts:
         for sid, entries in (part or {}).items():
+            if sid == DROP_KEY:
+                drops = out.setdefault(DROP_KEY, {})
+                for key, wips in (entries or {}).items():
+                    for wip in wips or []:
+                        if wip not in drops.setdefault(str(key), []):
+                            drops[str(key)].append(wip)
+                continue
             for entry in entries:
                 if entry not in out.setdefault(str(sid), []):
                     out[str(sid)].append(entry)
+    return out
+
+
+# ---- 工艺流程勾选表（2026-12-07 第 7 条，见文件头）----
+@dataclass
+class FlowRow:
+    """「工艺流程」表的一行：一种产品。"""
+    key: str              # 归一的产品名（人勾的记在这一格下）
+    product: str          # 摆出来的产品名
+    rows: list            # 这一种产品在明细里是哪几行（下标）
+    base: list            # 人勾之前要做的（几行并起来）
+    route: list           # 现在要做的（几行并起来）
+
+
+def step_picks(plan: Plan) -> dict:
+    """人在「工艺流程」表里勾的：{归一的产品名: {"on": [新勾上的], "off": [勾掉的]}}（`draft["step_picks"]`；坏的格子当没有）。"""
+    raw = plan.draft.get("step_picks")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in raw.items():
+        if isinstance(value, dict):
+            on = [_s(w) for w in value.get("on") or [] if _s(w)]
+            off = [_s(w) for w in value.get("off") or [] if _s(w)]
+            if on or off:
+                out[_s(key)] = {"on": on, "off": off}
+    return out
+
+
+def flow_table(plan: Plan) -> tuple[list[str], list[FlowRow]]:
+    """「工艺流程」那张勾选表（纯函数）：(列：工序名, 行：每种产品一行)。列 = ERP 工序字典全部工序（读不出用这一单各行的工序），
+    这一单产品上有、字典里没有的接在后面；工序一道都没读出来（产品没对上、ERP 读不出）的产品不摆。"""
+    groups: dict = {}
+    for i, line in enumerate(plan.lines):
+        if i not in plan.base_routes:
+            continue
+        key = match.norm(line["product"])
+        row = groups.get(key)
+        if row is None:
+            row = groups[key] = FlowRow(key, line["product"], [], [], [])
+        row.rows.append(i)
+        for w in plan.base_routes[i]:
+            if w not in row.base:
+                row.base.append(w)
+        for w in plan.step_routes.get(i) or []:
+            if w not in row.route:
+                row.route.append(w)
+    names = list(plan.wip_names) or erp_steps.merge_routes([r.base + r.route for r in groups.values()], plan.wip_order)
+    extra = [w for r in groups.values() for w in r.base + r.route if w not in names]
+    return names + list(dict.fromkeys(extra)), list(groups.values())
+
+
+def step_cell(plan: Plan, row: FlowRow, wip: str) -> tuple[bool, str]:
+    """表里一格：(勾着没有, 不能改的原因；能改是 "")。这一种产品原本就做的能勾掉、能勾回；原本不做的照 `steps.lock_reason`。"""
+    if wip in row.base:
+        return wip in row.route, ""
+    return wip in row.route, erp_steps.lock_reason(wip, plan.wip_order)
+
+
+def set_step(plan: Plan, key: str, wip: str, on: bool) -> str:
+    """「工艺流程」表里勾 / 不勾一道工序（`key` 是那一行的归一产品名）。不让改回一句原因；改了重算工序与加工要求、回 ""。"""
+    row = next((r for r in flow_table(plan)[1] if r.key == key), None)
+    if row is None:
+        return "这一种产品没有读出工序。"
+    checked, why = step_cell(plan, row, wip)
+    if checked == bool(on):
+        return ""
+    if why:
+        return why + "。"
+    picks = step_picks(plan)
+    mine = picks.get(key) or {"on": [], "off": []}
+    in_base = wip in row.base
+    if on:
+        mine["off"] = [w for w in mine["off"] if w != wip]
+        if not in_base and wip not in mine["on"]:
+            mine["on"].append(wip)
+    else:
+        mine["on"] = [w for w in mine["on"] if w != wip]
+        if in_base and wip not in mine["off"]:
+            mine["off"].append(wip)
+    if mine["on"] or mine["off"]:
+        picks[key] = mine
+    else:
+        picks.pop(key, None)
+    if picks:
+        plan.draft["step_picks"] = picks
+    else:
+        plan.draft.pop("step_picks", None)
+    refresh_steps(None, plan)
+    return ""
+
+
+def erp_routes(plan: Plan, adds: dict, line_ids: dict) -> dict:
+    """审核时要改的工艺流程（`approve.edit_processes` 认的那份）：附加计费、彩釉均质这几样要加的（`adds`）去掉人勾掉的、
+    补上新勾上的（每一片都加）；ERP 产品自带而人勾掉的记在 `approve.DROP_KEY` 下（{明细 ID: [工序…]}）。`line_ids`：{第几行: 明细 ID}。"""
+    from bll.erp_api.approve import DROP_KEY
+
+    picks = step_picks(plan)
+    out = {k: [list(e) for e in v] for k, v in (adds or {}).items() if k != DROP_KEY}
+    drops: dict = {}
+    for i, line in enumerate(plan.lines):
+        sid = line_ids.get(i)
+        mine = picks.get(match.norm(line["product"]))
+        if sid is None or not mine:
+            continue
+        key, off = str(sid), set(mine["off"])
+        if off and key in out:
+            out[key] = [e for e in out[key] if _s(e[0] if e else "") not in off]
+            if not out[key]:
+                out.pop(key)
+        for wip in mine["on"]:
+            if not any(_s(e[0] if e else "") == wip for e in out.get(key, [])):
+                out.setdefault(key, []).append([wip, "", None])
+        own = [w for w in plan.layer_routes.get(i) or [] if w in off]
+        if own:
+            drops[key] = own
+    if drops:
+        out[DROP_KEY] = drops
     return out
 
 

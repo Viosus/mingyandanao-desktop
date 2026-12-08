@@ -36,6 +36,9 @@
 - 明细几列照 ERP 订单明细表：订序、合同上的产品、产品名称（ERP 产品下拉）、单价、楼层编号、宽(弧长)、高、数量、销售合同行。
 - 「新建产品」点了先开「新建产品」那一窗（`erp_new_product_dialog`，2026-12-02 拍板「逐层从 ERP 半成品里挑」）：一层一行，找得到的预选、
   找不到的人挑，点「新建这个产品」才算；取消、拼不成下拉退回原来那一个。
+- 「工艺流程」那张表（2026-12-07 第 7 条，照 ERP「工艺流程」窗那一排勾选框）：每种产品一行、ERP 工序字典全部工序一列，勾着 = 要做；
+  勾 / 不勾交给 `order_push.set_step`，加工要求那一格跟着重摆；不能新勾上的（中空、夹层，字典里没有先后的）那一格灰着，
+  点它不响、原因不写（铁律 12）。审核时照勾的在 ERP 里加上、去掉（`approve.edit_processes`）。
 """
 
 from __future__ import annotations
@@ -316,6 +319,20 @@ class ErpPushDialog(QDialog):
         keep_rows(self._procs)
         v.addWidget(self._procs, 1)
 
+        # 工艺流程（2026-12-07 第 7 条）：照 ERP「工艺流程」窗那一排勾选框，每种产品一行、ERP 工序字典全部工序一列
+        self._flow_title = QLabel(_et.FIELD_FLOW)
+        self._flow_title.setObjectName("erpPushFlowTitle")
+        v.addWidget(self._flow_title)
+        self._flow = QTableWidget(0, 1)
+        self._flow.setObjectName("erpPushFlow")
+        self._flow.verticalHeader().setVisible(False)
+        self._flow.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._flow.itemChanged.connect(self._on_flow_cell)
+        keep_rows(self._flow)
+        v.addWidget(self._flow, 1)
+        self._flow_keys: list = []
+        self._flow_names: list = []
+
         self._status = QLabel("")
         self._status.setObjectName("erpPushStatus")
         self._status.setWordWrap(True)
@@ -526,8 +543,59 @@ class ErpPushDialog(QDialog):
             self._fill_lines()
             self._fill_fees()
             self._fill_processes()
+            self._fill_flow()
         finally:
             self._filling = False
+
+    def _fill_flow(self) -> None:
+        """「工艺流程」那张勾选表照 `order_push.flow_table` 摆：勾着 = 这一种产品要做；不能改的那一格灰着（原因只在点它时说）。"""
+        from bll.erp_api import order_push
+
+        names, rows = order_push.flow_table(self._plan)
+        self._flow_title.setVisible(bool(rows))
+        self._flow.setVisible(bool(rows))
+        was = self._flow.blockSignals(True)
+        try:
+            self._flow.clear()
+            self._flow.setColumnCount(1 + len(names))
+            self._flow.setHorizontalHeaderLabels([_et.FLOW_PRODUCT, *names])
+            self._flow.setRowCount(len(rows))
+            self._flow_keys = [r.key for r in rows]
+            self._flow_names = list(names)
+            for r, row in enumerate(rows):
+                head = _item(row.product)
+                item_data_tip(head, row.product)
+                self._flow.setItem(r, 0, head)
+                for c, wip in enumerate(names, 1):
+                    checked, why = order_push.step_cell(self._plan, row, wip)
+                    cell = QTableWidgetItem("")
+                    flags = Qt.ItemFlag.ItemIsSelectable
+                    if not why:
+                        flags |= Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                    cell.setFlags(flags)
+                    cell.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                    self._flow.setItem(r, c, cell)
+        finally:
+            self._flow.blockSignals(was)
+        self._flow.resizeColumnsToContents()
+        fit_rows(self._flow)
+
+    def _on_flow_cell(self, cell: QTableWidgetItem) -> None:
+        """勾 / 不勾一道工序：交给 `order_push.set_step`，加工要求那一格跟着重摆；排到下一轮重摆这张表（在这一格自己的
+        信号里重摆整张表会把正在点的那一下弄丢）。"""
+        from bll.erp_api import order_push
+
+        if self._filling or cell.column() == 0:
+            return
+        r, c = cell.row(), cell.column()
+        if r >= len(self._flow_keys) or c - 1 >= len(self._flow_names):
+            return
+        self._flush_requirements()
+        why = order_push.set_step(self._plan, self._flow_keys[r], self._flow_names[c - 1],
+                                  cell.checkState() == Qt.CheckState.Checked)
+        self._status.setText(why)
+        self._put_requirements(self._plan.draft.get("requirements"))
+        QTimer.singleShot(0, self._fill_flow)
 
     def _fill_processes(self) -> None:
         needs = self._plan.processes
@@ -747,6 +815,7 @@ class ErpPushDialog(QDialog):
         except ErpError as exc:
             self._status.setText(exc.said)
         self._put_requirements(self._plan.draft.get("requirements"))
+        self._fill_flow()
 
     def _on_header(self, key: str, value) -> None:
         """表头一格改了（业务员、联系人、联系电话、包装方式、运输方式、订单日期、交货日期、送货地址）。"""

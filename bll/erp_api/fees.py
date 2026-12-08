@@ -296,7 +296,7 @@ def verify(session, djno: str, fees: list) -> list[str]:
 
 def routes(fees: list, line_ids: dict, settings: dict) -> dict:
     """录成明细加工费的那几样，本厂资料 `line_fees` 里写了 `wip` / `after` 的：{明细 ID（字）: [[工序, 排在哪道后面]…]}。
-    审核时工艺确认之前改上（`approve.add_processes`）。"""
+    审核时工艺确认之前改上（`approve.edit_processes`）。"""
     specs = {_s(v.get("code")): v for v in (settings.get("line_fees") or {}).values() if isinstance(v, dict)}
     out: dict = {}
     for fee in fees:

@@ -269,5 +269,51 @@ def insert_missing(lines, line_routes: dict, products: dict | None = None, order
     return out
 
 
-__all__ = ["KEYWORDS", "KNOWN_STEPS", "arrange", "bare_step", "classify", "content_lines", "insert_missing",
-           "known_steps", "layer_route", "merge_routes", "vocabulary", "with_extras"]
+# ---- 工艺流程打勾（2026-12-07 第 7 条）----
+#: 这两组的工序不能新勾上：中空、夹层是产品结构定的（ERP「工艺流程」窗存的时候自己也拦：产品结构里没有中空 / 夹层，
+#: 工序里就不许有中空 / 夹层；2026-12-08 读的 ERP 前端 `saveWip`）。产品自带的照样能勾掉
+LOCKED_GROUPS = ("中空", "夹层")
+
+
+def lock_reason(wip: str, order: dict) -> str:
+    """这道工序为什么不能新勾上（这一种产品原本没有它）；能勾上回 ""。"""
+    group = FLOW_TO_GROUP.get(wip) or ALIASES.get(wip) or ""
+    if group in LOCKED_GROUPS or any(g in wip for g in LOCKED_GROUPS):
+        return f"「{wip}」是产品结构定的，这一种产品不能新加"
+    if wip not in (order or {}):
+        return f"「{wip}」在 ERP 工序字典里没有先后，排不进去"
+    return ""
+
+
+def picked_route(base: list[str], picks: dict | None, order: dict) -> list[str]:
+    """一行的工艺流程照人在「工艺流程」表里勾的改：`off` 里的拿掉，`on` 里的照 ERP 字典的先后插（插不进去的不加）。"""
+    picks = picks or {}
+    off = {_s(w) for w in picks.get("off") or []}
+    out = [w for w in base if w not in off]
+    from bll.erp_api.processes import insert_wip
+
+    for wip in picks.get("on") or []:
+        wip = _s(wip)
+        if not wip or wip in out or wip in off:
+            continue
+        got = insert_wip(out, wip, "", order or {})
+        if got is not None:
+            out = got
+    return out
+
+
+def drop_bare(lines, removed) -> list[str]:
+    """勾掉的那几道：只写了这道工序名的那几行（可带「（叫法）」）拿掉；写了别的字的行一个字不动。"""
+    removed = {_s(w) for w in removed or [] if _s(w)}
+    out = []
+    for line in lines or []:
+        m = _BARE_RE.match(_s(line).rstrip(_ENDS))
+        if m and m.group(1) in removed:
+            continue
+        out.append(line)
+    return out
+
+
+__all__ = ["KEYWORDS", "KNOWN_STEPS", "LOCKED_GROUPS", "arrange", "bare_step", "classify", "content_lines", "drop_bare",
+           "insert_missing", "known_steps", "layer_route", "lock_reason", "merge_routes", "picked_route", "vocabulary",
+           "with_extras"]

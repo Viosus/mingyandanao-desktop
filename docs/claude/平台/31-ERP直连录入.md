@@ -448,6 +448,40 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   现在照旧是没对上、人挑或新建）；信义扫描件照原样排成 Excel 再走这条路；一份合同分几单录（第 2 条）。
 - 测试 `tests/test_erp_big_company_1207.py`（合成工作簿 + 真样本，没有就跳过）。
 
+## 五之十一、2026-12-08：ERP 只读探查（批五）与「工艺流程」勾选表（第 7 条）
+
+用户 2026-12-08「erp 接口可以读探」，给了一位营运的 ERP 账号（口令只经环境变量交给那一次进程，不落盘）。两趟全是 GET（读工序字典的
+`/BaseItem/ProDict` 照 ERP 前端用 POST，那是读），只打印字段名与计数，结果在开发机 `build/erp_probe/1208/`（gitignore）。读到的：
+- **客户档案** `/Customer/List?Placed=T` 一次交回全部 1890 家（不理 limit）、113 格：联系人 `Linkman`（1822 家有）、电话 `FTel`（1832）、
+  `Fax`（139，ERP 订单窗口把它接在 FTel 后面当手机）、`Addr`（13）、省 `FProvince`（全有）、市 `FCITY`（1447）、区县 `FREGION`（35）、
+  物流区域 `FSort`（1889）、销售区域 `SalesArea`（588）、税号 `TaxRegNo`、开户行 `Bank` / 账号 `BankAccNo`、业务员 `BPName`。
+  联系人子表 `/Customer/Line?type=3`、工地 `type=1` 在抽的几家上都是空的（锦绣前程不用）；项目 `type=5` 有 `LinkMan` / `LinkTel` / `DlyRoad` / `DlyAddr1`。
+- **ERP 订单窗口自己怎么带**（`/app/view/sellorder/Edit.js`）：挑了客户 → 联系人 = `Linkman`、联系电话 = `FTel`-`Fax`（系统设置 `SoCTLinkTel=1` 时只 FTel）、
+  送货地址 = 客户档案里系统设置指定的那一格、项目地区 `ProjectArea` = `FProvince` + `FCITY`（`SoProjectAreaLoad` 缺省开）；挑了项目 →
+  联系人 / 电话照项目的 `LinkMan` / `LinkTel`，送货地址照「工地 / 工厂」取项目的 `DlyAddr1` / `DlyAddr`。真单 33 张 `ProjectArea` 全有、六到九个字。
+- **项目地区**的挑法：`/FreightTpl/CityList`（省一级 34 条）与 `/Province/ListByParent?parent=<名字>`（中国 → 34 个省 → 河北省 11 个市 → 沧州市 16 个区县），
+  值是名字连起来（「河北省沧州市青县」）。
+- **明细**：楼层编号是 `Item`；「图纸号」`DrawingNo` 绑着 ERP 的图纸文件（没传图纸时那一格标红），**客户图号不写它**；加工要求 `WorkCnt`
+  （任务单上「加工要求」那一列，「图号：XXX」从前就写在这里）、客户订单号 `CTDJNo`；`QuickEditLine` 照列名逐格改（ERP 前端 `quickSave` 交的就是列名）。
+- **工艺流程窗**（`sellorder.Wip`）：一排勾选框 = `ProDict` 的 BaseWip 全部 25 道（防火、来料、外协…先后是 0，切割 10 …终止工序 600），
+  挑几片、勾、保存 = `SopWipsEdit` {fids, djno, wip 整串}；ERP 前端自己拦「产品结构里没有中空 / 夹层却勾了中空 / 夹层」，
+  `VerifyWipSort` 说先后不对时界面上问「是否继续保存」。去掉产品自带的工序前端不拦，服务端拦不拦没验。
+- **销售合同**：一张能挂好多张订单（「有的一张挂十几张订单」），一份合同分几单录就是几张 JX 都 `loadsale` 挂同一张 S。
+
+**「工艺流程」勾选表**（用户：「需要把 ERP 的工艺流程打勾界面直接搬进录单窗里」；拍板「勾掉产品自带的在 ERP 里也去掉，不让去就停下说原因」）：
+- 窗最下面一张表（`erpPushFlow`）：每种产品一行（按归一的产品名并）、ERP 工序字典全部工序一列（`processes.wip_dict`；读不出用这一单各行的工序），
+  缺省勾着这一种产品原本要做的（`Plan.base_routes`：ERP 产品各层 + 打孔开夹、彩釉均质这几样要逐片加的）。判据都在 `order_push`：
+  `flow_table` / `step_cell` / `set_step` / `step_picks` / `erp_routes`；人勾的记 `draft["step_picks"]`（{归一的产品名: {on, off}}），
+  `carry_requirements` 合同没换时带过来。
+- 工序（`step_routes`）= `steps.picked_route(base, picks)`；加工要求照它排：程序排的整份重排，人改过的只插新勾的工序名、拿掉勾掉的那一行**光是工序名**的
+  （`steps.drop_bare`）——合同上写了话的那一行一个字不动。
+- 不能新勾上的（`steps.lock_reason`）：中空、夹层那几道（产品结构定的）、字典里没有先后的（排不进去）；那几格灰着、点了不响。
+- 审核（`approve.edit_processes`，原 `add_processes`）：routes 里多一格 `approve.DROP_KEY`（{明细 ID: [工序…]}，ERP 产品自带而人勾掉的），
+  每一片先去掉、再加上要加的（新勾上的每一片都加），`VerifyWipSort` → `SopWipsEdit` → 回读；ERP 不让改时
+  「ERP 不让去掉「X」：原因，没有工艺确认。」；去掉之后一道都不剩也停。老版本拿到带 `drop` 的 routes 照旧什么都不做（明细 ID 是数，撞不上）。
+  **去掉那一路没在真 ERP 上走过**（要员工在场拿测试单试一次）。
+- 测试 `tests/test_erp_flow_picks_1208.py`（假 ERP 的 `wip_drop_error` 模拟 ERP 不让去）。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；

@@ -402,6 +402,8 @@ class FakeErp:
         self.base_wip = "切割,磨边,钢化,中空,包装"
         self.bad_wip_sort = ""
         self.wip_edits: list = []
+        # ERP 不让从工艺流程里去掉工序时回的那句（测「不让去就停下说原因」，2026-12-07 第 7 条）；空 = 让
+        self.wip_drop_error = ""
         self.extra_products: list = []           # kind 01 里多摆的产品（例：GLAZED_PRODUCT）
         # 产品：中空那几个（composites 开着才有）、各层；新建的照真 ERP 建出来就启用；
         # 层里 int 格交成 1.0 时照真 ERP 回错，而产品那一行照样存下（11-18 真 ERP 上见过建到一半）
@@ -1038,6 +1040,12 @@ class FakeErp:
             return self._json({"success": True, "records": out})
         if path == "/SellOrder/SopWipsEdit":
             form = self._form(request)
+            if self.wip_drop_error:
+                wanted = set(form.get("wip", "").split(","))
+                for fid in form.get("fids", "").split(","):
+                    for key, old in self.wips.items():
+                        if f"{key[1]}{key[2]}" == fid and key[0] == form["djno"] and set(old.split(",")) - wanted:
+                            return self._json({"success": False, "error": self.wip_drop_error})
             self.wip_edits.append(dict(form))
             for fid in form.get("fids", "").split(","):
                 for key in list(self.wips):

@@ -10,7 +10,7 @@
 1. **挑产品**（`apply_variants`）：这一种玻璃要做的那几片，照 ERP 的写法把工序字样插进层名（本厂资料 `erp.processes` 的 `name` / `at`：
    彩釉写在钢化前、均质写在钢化后），ERP 里**逐字有**这个产品就用它——和员工挑的是同一个；没有就照合同上那个名字对。
    人挑过的、记住的、要新建的那几行不动。
-2. **改工艺流程**（`routes` → `approve.add_processes`）：审核时尺寸确认之后、工艺确认之前，那几片的工艺流程里还没有这一道的，
+2. **改工艺流程**（`routes` → `approve.edit_processes`）：审核时尺寸确认之后、工艺确认之前，那几片的工艺流程里还没有这一道的，
    按 ERP 工序字典的先后插进去（`/BaseItem/ProDict` 的 BaseWip.FLine，各产品类别同一份：切割 10 < 磨边 28 < 打孔 80 < 彩釉 100 <
    钢化 160 < 均质 170 < 外协镀膜 175 < 夹层 201 < 中空 300 < 包装 400；字典里先后是 0 的几道外协要在本厂资料写 `after`）。
    产品自带的不重复加；**产品自带的哪一道都不删**。
@@ -319,19 +319,29 @@ def glass_tags(session, item_id) -> list[str]:
     return [_s(r.get("ItemTag")) for r in rows if _s(r.get("LayType")) == "玻璃"]
 
 
-def wip_order(session) -> dict:
-    """ERP 工序字典里每一道工序的先后（{工序名: FLine}；先后是 0 的不算）。"""
+def wip_dict(session) -> tuple[dict, list[str]]:
+    """ERP 工序字典：({工序名: FLine}（先后是 0 的不算）, 全部工序名）。全部工序名照 ERP「工艺流程」窗那一排勾选框的先后
+    （字典交回的先后；2026-12-08 读真 ERP：防火、来料、外协夹胶…先后是 0 的几道排在前头，切割 10 …终止工序 600）。"""
     got = session.post_form("/BaseItem/ProDict", {"KindNo": ""}) or {}
-    out = {}
+    order: dict = {}
+    names: list[str] = []
     for w in got.get("BaseWip") or []:
-        name, line = _s(w.get("WipName")), w.get("FLine")
+        name = _s(w.get("WipName"))
+        if not name or name in names:
+            continue
+        names.append(name)
         try:
-            line = float(line)
+            line = float(w.get("FLine"))
         except (TypeError, ValueError):
             continue
-        if name and line > 0:
-            out[name] = line
-    return out
+        if line > 0:
+            order[name] = line
+    return order, names
+
+
+def wip_order(session) -> dict:
+    """ERP 工序字典里每一道工序的先后（{工序名: FLine}；先后是 0 的不算）。"""
+    return wip_dict(session)[0]
 
 
 def insert_wip(wips: list[str], wip: str, after: str, order: dict) -> list[str] | None:
