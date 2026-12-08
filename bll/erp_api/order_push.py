@@ -108,9 +108,15 @@ class Plan:
     pack_type: str = ""         # 对成的 ERP 包装方式；有那一行却对不上、又没配「见任务单」那一项时空着
     fh_type: str = ""
     dly_addr: str = ""
-    #: 联系人、联系电话（ERP 订单表头 LinkMan / Linktel；合同上、审单详情「联系人电话」里来的，窗里能改；2026-12-02）
+    #: 联系人、联系电话（ERP 订单表头 LinkMan / Linktel；合同上、审单详情「联系人电话」里来的，窗里能改；2026-12-02）。
+    #: 都没写时照 ERP 订单窗口自己带的那样：先项目的、再客户档案的（2026-12-07 第 1 条，`contact_options`）
     link_man: str = ""
     link_tel: str = ""
+    #: 项目地区（ERP 订单表头 `ProjectArea`，名字连起来「河北省沧州市青县」）：缺省照 ERP 订单窗口自己带的那样 = 客户档案的省 + 市，
+    #: 新客户照窗里挑的省市区县；人在窗里挑过的不盖（2026-12-07 第 3 条）
+    project_area: str = ""
+    #: ERP 订单表头「编号」（`CNo`）：客户合同号 / 客户订单号（2026-12-07 第 4 条）；挂了写着合同号的销售合同时 ERP 自己写那张的
+    cno: str = ""
     #: ERP 包装方式 / 运输方式能挑的（ERP 数据字典 sdPackType / sdTranType，同 ERP 订单窗口那两格的下拉；读不出是空的）
     pack_options: list = field(default_factory=list, repr=False)
     fh_options: list = field(default_factory=list, repr=False)
@@ -273,6 +279,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     plan.all_customers = list(customers)
     if plan.customer is not None:
         _fill_projects(session, plan, conn)
+        _keep_customer(conn, plan.customer)
     _derive(plan)
     glue = new_product.glue_depth(content_requirements(plan))
     plan.catalog, plan.glue = products, glue
@@ -873,7 +880,8 @@ def pack_parts(requirements) -> tuple[str, str]:
 
 
 #: 表头里人在窗里能改的几格（2026-12-02）
-HEADER_KEYS = ("salesman", "order_date", "delivery_date", "pack_type", "fh_type", "dly_addr", "link_man", "link_tel")
+HEADER_KEYS = ("salesman", "order_date", "delivery_date", "pack_type", "fh_type", "dly_addr", "link_man", "link_tel",
+               "project_area", "cno")
 
 
 def _fh_of(text: str, fh: dict) -> str:
@@ -932,6 +940,12 @@ def _derive(plan: Plan) -> None:
     place = _SHIP_TO.search(tail)
     plan.dly_addr = place.group(1).strip() if place else _s(draft.get("delivery_address"))
     plan.link_man, plan.link_tel = _s(draft.get("customer_rep")), _s(draft.get("customer_tel"))
+    if not plan.link_man and not plan.link_tel:
+        options = contact_options(plan)
+        if options:
+            plan.link_man, plan.link_tel = options[0]
+    plan.project_area = default_project_area(plan)
+    plan.cno = _s(draft.get("customer_contract_no")) or _s(draft.get("customer_order_no"))
     for key, value in plan.manual.items():
         if key == "salesman":
             plan.salesman, plan.salesman_from = value, ("窗里改的" if value else "")
@@ -940,8 +954,51 @@ def _derive(plan: Plan) -> None:
         elif key == "pack_type":
             plan.pack_type = value
             plan.pack_text = plan.pack_text or value
-        elif key in ("fh_type", "dly_addr", "link_man", "link_tel"):
+        elif key in ("fh_type", "dly_addr", "link_man", "link_tel", "project_area", "cno"):
             setattr(plan, key, value)
+
+
+def _phone(*parts) -> str:
+    """几个号码接成一格（ERP 订单窗口：联系电话 = FTel-Fax，头尾的「-」去掉）；0、1、-、无 这种占位的不当真。"""
+    got = [p for p in (_s(x) for x in parts) if p and p not in ("0", "1", "-", "无")]
+    return "-".join(got).strip("-")
+
+
+def contact_options(plan: Plan) -> list[tuple[str, str]]:
+    """这一家能挑的联系人 [(姓名, 电话)…]（2026-12-07 第 1 条，照 ERP 订单窗口：挑了项目先照项目的、再客户档案的；
+    别的项目写着的联系人接在后面）。同名同号的只留一个；姓名、电话都空的不要。"""
+    out: list[tuple[str, str]] = []
+
+    def add(name, tel) -> None:
+        item = (_s(name), _s(tel))
+        if (item[0] or item[1]) and item not in out:
+            out.append(item)
+
+    if plan.project:
+        add(plan.project.get("LinkMan"), _phone(plan.project.get("LinkTel")))
+    customer = plan.customer or {}
+    add(customer.get("Linkman"), _phone(customer.get("FTel"), customer.get("Fax")))
+    for project in plan.all_projects or []:
+        add(project.get("LinkMan"), _phone(project.get("LinkTel")))
+    return out
+
+
+def default_project_area(plan: Plan) -> str:
+    """项目地区的缺省（ERP 订单窗口挑了客户就写「省 + 市」，系统设置 SoProjectAreaLoad 缺省开；2026-12-08 读的 ERP 前端）：
+    客户档案的 FProvince + FCITY；新客户照窗里填的省、市、区县。"""
+    if plan.customer is not None:
+        return _s(plan.customer.get("FProvince")) + _s(plan.customer.get("FCITY"))
+    if plan.new_customer is not None:
+        new = plan.new_customer
+        return _s(new.province) + _s(new.city) + _s(getattr(new, "district", ""))
+    return ""
+
+
+def choose_contact(plan: Plan, name: str, tel: str) -> None:
+    """人在联系人下拉里挑了一个（ERP 档案上的）：联系人、联系电话一起换上、记下（之后不再被推出来的盖掉）。"""
+    plan.manual["link_man"], plan.manual["link_tel"] = _s(name), _s(tel)
+    plan.draft["header_manual"] = dict(plan.manual)
+    _derive(plan)
 
 
 def set_header(plan: Plan, key: str, value) -> None:
@@ -953,6 +1010,20 @@ def set_header(plan: Plan, key: str, value) -> None:
     plan.manual[key] = _date(text) if key in ("order_date", "delivery_date") else text
     plan.draft["header_manual"] = dict(plan.manual)
     _derive(plan)
+
+
+def _keep_customer(conn, customer: dict) -> None:
+    """挑中的 ERP 客户顺手补进本机客户资料（只补空格，`customer_sync`；2026-12-07 第 1 条）。写不进去不拦录单（只进日志）。"""
+    if conn is None or not customer:
+        return
+    from bll.erp_api import customer_sync
+
+    try:
+        customer_sync.sync(conn, [customer], said_name=_s(customer.get("CTName")))
+    except Exception as exc:  # noqa: BLE001 - 本机客户资料补不上不影响录单
+        import logging
+
+        logging.getLogger(__name__).warning("ERP 客户资料没补进本机：%s", exc)
 
 
 def _fill_projects(session, plan: Plan, conn) -> None:
@@ -970,6 +1041,7 @@ def choose_customer(session, plan: Plan, customer: dict, *, conn=None) -> None:
     if conn is not None and _s(plan.draft.get("customer")):
         match.remember(conn, "c", plan.draft["customer"], customer["CTNo"], customer.get("CTName", ""))
     _fill_projects(session, plan, conn)
+    _keep_customer(conn, customer)
     _derive(plan)
     _prepare_contract(session, plan)
 
@@ -1311,18 +1383,35 @@ def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> 
         rec["PackType"] = plan.pack_type
     if plan.dly_addr:
         rec["DlyAddr"] = plan.dly_addr
-    # 联系人、联系电话（ERP 订单窗口那两格）：ERP 这一版的字段表里有才交
-    for key, value in (("LinkMan", plan.link_man), ("Linktel", plan.link_tel)):
+    # 联系人、联系电话、项目地区、编号（ERP 订单窗口那几格）：ERP 这一版的字段表里有才交
+    for key, value in (("LinkMan", plan.link_man), ("Linktel", plan.link_tel), ("ProjectArea", plan.project_area),
+                       ("CNo", plan.cno)):
         if value and key in rec:
             rec[key] = value
     if plan.contract is not None:                 # 挂销售合同：表头同 ERP「转合同」带过来的那几格
         head = plan.contract.head
         rec["TransNo"] = plan.contract.djno
-        if "CNo" in rec or _s(head.get("InsNo")):
+        if _s(head.get("InsNo")):                 # 同 ERP「转合同」：编号写那张合同的合同号；那张没写就留这一单自己的
             rec["CNo"] = _s(head.get("InsNo"))
         if _s(head.get("ProjectCode")):
             rec["ProjectCode"], rec["ProjectName"] = _s(head["ProjectCode"]), _s(head.get("ProjectName"))
     return rec
+
+
+#: 客户图号写进 ERP 明细「加工要求」（`WorkCnt`）时前面那几个字（2026-12-07 第 4 条：ERP 打的生产任务单「加工要求」那一列
+#: 从前就这么写「图号：XXX」；「图纸号」`DrawingNo` 绑着 ERP 的图纸文件、没传图纸时那一格标红，不写它——2026-12-08 读的 ERP 前端）
+DRAWING_PREFIX = "图号："
+
+
+def line_drawing(line: dict) -> str:
+    """这一行客户给的图号：单子上图号那一列的；没有取编号后面的「/图N」（`glass_no_marks`，写成「N」）。"""
+    got = _s(line.get("drawing_no"))
+    if got:
+        return got
+    from bll.formats import glass_no_marks
+
+    mark = next((v for k, v in glass_no_marks.split(line.get("glass_no"))[1] if k == "drawing"), "")
+    return re.sub(r"^图\s*", "", mark)
 
 
 def _existing(session, djno: str) -> dict | None:
@@ -1427,6 +1516,11 @@ def execute(session, plan: Plan, *, state: dict | None = None, on_state=None, pr
             edits.append((row.get("ID"), "Item", ln["glass_no"]))
         if ln["price"] is not None:
             edits.append((row.get("ID"), "Price", fmt_num(ln["price"])))
+        drawing = line_drawing(ln)
+        if drawing and DRAWING_PREFIX + drawing not in _s(row.get("WorkCnt")):
+            have = _s(row.get("WorkCnt"))
+            edits.append((row.get("ID"), "WorkCnt", f"{have}；{DRAWING_PREFIX}{drawing}" if have
+                          else DRAWING_PREFIX + drawing))
     for n, (fid, column, value) in enumerate(edits, 1):
         _check_stop(should_stop)
         if n % 20 == 1:
@@ -1780,6 +1874,9 @@ def verify(plan: Plan, rows: list[dict]) -> list[str]:
                 out.append(f"第 {i} 行{label}合同上是 {want}，ERP 里是 {row.get(key)}")
         if ln["glass_no"] and _s(row.get("Item")) != ln["glass_no"]:
             out.append(f"第 {i} 行楼层编号合同上是「{ln['glass_no']}」，ERP 里是「{_s(row.get('Item'))}」")
+        drawing = line_drawing(ln)
+        if drawing and DRAWING_PREFIX + drawing not in _s(row.get("WorkCnt")):
+            out.append(f"第 {i} 行图号「{drawing}」没写进 ERP 的加工要求")
         if ln["item"] is not None and _s(row.get("ItemID")) != _s(ln["item"]["ItemID"]):
             out.append(f"第 {i} 行产品不是「{ln['item'].get('ItemName')}」")
         lid = plan.contract.links.get(i - 1) if plan.contract is not None else None

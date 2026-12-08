@@ -90,6 +90,12 @@ MODEL_JS = """Ext.define('XZ.model.SellOrder', {
     }, {
         name: 'Linktel',
         type: 'string'
+    }, {
+        name: 'ProjectArea',
+        type: 'string'
+    }, {
+        name: 'CNo',
+        type: 'string'
     }],
     identityField: 'DJID',
     proxy: {
@@ -812,11 +818,14 @@ class FakeErp:
         if path == "/BaseInfo/Parent":
             return self._json(BASEINFO_SORTS)
         if path == "/Province/ListByParent":
-            if params.get("parent") == "0":
+            # 上一级按编号或名字都认（2026-12-08 读真 ERP：parent=中国 交回 34 个省级）；市、区县只造河北一支
+            parent = params.get("parent")
+            if parent == "0":
                 return self._json([{"Code": "01", "Names": "中国"}, {"Code": "02", "Names": "英国"}])
-            if params.get("parent") == "01":
+            if parent in ("01", "中国"):
                 return self._json([{"Code": f"01{i:02d}", "Names": n} for i, n in enumerate(CN_PROVINCES)])
-            return self._json([])
+            kids = {"河北省": ["沧州市", "石家庄市"], "沧州市": ["新华区", "青县", "沧县"], "石家庄市": ["长安区"]}.get(parent, [])
+            return self._json([{"Code": f"{i:02d}", "Names": n} for i, n in enumerate(kids)])
         return None
 
     # ---- 产品 ----

@@ -29,6 +29,12 @@ FIELD_PACK = "包装方式"
 FIELD_FH = "运输方式"
 FIELD_DELIVERY = "交货日期"
 FIELD_DLY_ADDR = "送货地址"
+#: 项目地区（ERP 订单表头 ProjectArea）、编号（CNo：客户合同号 / 订单号；2026-12-07 第 3、4 条，名字照 ERP 订单窗口）
+FIELD_PROJECT_AREA = "项目地区"
+FIELD_CNO = "编号"
+#: 挑项目地区那一窗的三格与确定键
+REGION_LEVELS = ("省", "市", "区县")
+REGION_OK = "确定"
 FIELD_NEEDINV = "是否开票"
 FIELD_CATEGORY = "统计分类"
 FIELD_CONTRACT = "销售合同"
@@ -54,8 +60,8 @@ NEW_CUSTOMER_KEY = "__new_customer__"
 #: 明细那一列产品下拉里「新建」那一项的数据
 NEW_PRODUCT_KEY = "__new_product__"
 FIELD_NEW_CUSTOMER = "新建客户"
-NEW_CUSTOMER_FIELDS = {"name": "名称", "fcat": "统计分类", "province": "省份", "city": "城市", "region": "地区",
-                       "salesman": "业务员", "contract": "合同户", "linkman": "联系人", "tel": "电话"}
+NEW_CUSTOMER_FIELDS = {"name": "名称", "fcat": "统计分类", "province": "省份", "city": "城市", "district": "区县",
+                       "region": "物流区域", "salesman": "业务员", "contract": "合同户", "linkman": "联系人", "tel": "电话"}
 NEW_CONTRACT = "新建一张"
 UNMATCHED = "未对上"
 NOT_GIVEN = "未提供"
@@ -106,6 +112,8 @@ ACCOUNT_USER = "ERP 账号"
 ACCOUNT_PASS = "ERP 密码"
 ACCOUNT_SAVE = "保存 ERP 账号"
 ACCOUNT_FORGET = "删掉 ERP 账号"
+#: 设置页「账号」那组：ERP 客户档案整份补进本机客户资料（2026-12-07 第 1 条，`bll/erp_api/customer_sync.py`）
+CUSTOMER_SYNC = "从 ERP 同步客户资料"
 ACCOUNT_SAVED = "已存好 ERP 账号 {user}，登上了 ERP。"
 ACCOUNT_SAVED_UNCHECKED = "已存好 ERP 账号 {user}。没登上 ERP：{why}"
 ACCOUNT_FORGOTTEN = "ERP 账号已删掉。"

@@ -692,6 +692,20 @@ def erp_new_layer_case(fmt):
     return label, run
 
 
+def erp_region_case(fmt):
+    """「录进 ERP」窗里点「项目地区」开出来的那一窗（2026-12-08，`ui/widgets/erp_region_dialog.py`，QDialog，真 exec 得到）：
+    省、市、区县三格照地区表摆。静态地区表，不连 ERP。返回 (说明, 可调对象)。"""
+    label = "整理页 录进 ERP（项目地区）"
+
+    def run() -> None:
+        from ui.widgets.erp_region_dialog import ErpRegionDialog
+
+        tree = {"中国": ["河北省", "山东省"], "河北省": ["沧州市"], "沧州市": ["青县", "沧县"]}
+        ErpRegionDialog(lambda name: tree.get(name, []), ("河北省", "沧州市", ""), parent=fmt.dialog_parent()).exec()
+
+    return label, run
+
+
 def erp_scan_review_case(fmt):
     """扫描件录进 ERP 之前的「核对明细」（2026-11-21，`ui/widgets/erp_scan_review_dialog.py`，QDialog，真 exec 得到）。
     喂一份静态的待录入单（两片、一行附加计费、有一格对不上），关掉按取消算。返回 (说明, 可调对象)。"""
@@ -1143,6 +1157,8 @@ def main() -> int:
         cases.append(erp_new_product_case(fmt))
         # 「新建这一层」那一窗（2026-12-04，QDialog）。见 `erp_new_layer_case`
         cases.append(erp_new_layer_case(fmt))
+        # 「项目地区」那一窗（2026-12-08，QDialog）。见 `erp_region_case`
+        cases.append(erp_region_case(fmt))
         # 扫描件录进 ERP 之前的「核对明细」（2026-11-21，QDialog）。见 `erp_scan_review_case`
         cases.append(erp_scan_review_case(fmt))
 

@@ -226,8 +226,24 @@ class ErpPushDialog(QDialog):
         self._project.activated.connect(self._on_project)
         self._salesman = self._header_combo("erpPushSalesman", _et.FIELD_SALESMAN, "salesman",
                                             [n for n, _i in plan.salesmen])
-        self._link_man = self._header_edit("erpPushLinkMan", _et.FIELD_LINK_MAN, "link_man")
+        # 联系人：能写，也能从这一家在 ERP 里的联系人里挑（项目的、客户档案的；2026-12-07 第 1 条），挑了电话跟着换
+        self._link_man = QComboBox()
+        self._link_man.setObjectName("erpPushLinkMan")
+        self._link_man.setAccessibleName(_et.FIELD_LINK_MAN)
+        self._link_man.setEditable(True)
+        self._link_man.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        bare_placeholder(self._link_man.lineEdit(), _et.FIELD_LINK_MAN)
+        self._link_man.activated.connect(self._on_contact)
+        self._link_man.lineEdit().editingFinished.connect(
+            lambda: self._on_header("link_man", self._link_man.lineEdit().text()))
         self._link_tel = self._header_edit("erpPushLinkTel", _et.FIELD_LINK_TEL, "link_tel")
+        # 项目地区（照 ERP 的地区表挑，`erp_region_dialog`）、编号（客户合同号 / 订单号，能改；2026-12-07 第 3、4 条）
+        self._area = QPushButton()
+        self._area.setObjectName("erpPushProjectArea")
+        self._area.setAccessibleName(_et.FIELD_PROJECT_AREA)
+        set_btn_role(self._area, "outline")
+        self._area.clicked.connect(self.pick_area)
+        self._cno = self._header_edit("erpPushCno", _et.FIELD_CNO, "cno")
         self._pack = self._header_combo("erpPushPack", _et.FIELD_PACK, "pack_type", plan.pack_options or list(
             dict.fromkeys(str(v) for v in (plan.settings.get("pack_types") or {}).values() if str(v).strip())),
             new_key="pack")
@@ -254,8 +270,8 @@ class ErpPushDialog(QDialog):
             self._approve.addItem(name, value)
         self._approve.activated.connect(self._on_approve)
         pairs = [(_et.FIELD_DJNO, self._djno), (_et.FIELD_ORDER_DATE, self._order_date),
-                 (_et.FIELD_SO_TYPE, self._so_type), (_et.FIELD_CUSTOMER, self._customer),
-                 (_et.FIELD_PROJECT, self._project), (_et.FIELD_SALESMAN, self._salesman),
+                 (_et.FIELD_SO_TYPE, self._so_type), (_et.FIELD_CNO, self._cno), (_et.FIELD_CUSTOMER, self._customer),
+                 (_et.FIELD_PROJECT, self._project), (_et.FIELD_PROJECT_AREA, self._area), (_et.FIELD_SALESMAN, self._salesman),
                  (_et.FIELD_LINK_MAN, self._link_man), (_et.FIELD_LINK_TEL, self._link_tel),
                  (_et.FIELD_PACK, self._pack), (_et.FIELD_FH, self._fh),
                  (_et.FIELD_DELIVERY, self._delivery), (_et.FIELD_DLY_ADDR, self._dly_addr),
@@ -438,8 +454,10 @@ class ErpPushDialog(QDialog):
         self._order_date.setText(plan.order_date or "")
         self._so_type.setText(str(defaults.get("SoTypeName") or "") or _et.NOT_GIVEN)
         self._put_combo(self._salesman, plan.salesman)
-        self._link_man.setText(plan.link_man or "")
+        self._put_contacts()
         self._link_tel.setText(plan.link_tel or "")
+        self._area.setText(plan.project_area or _et.NOT_GIVEN)
+        self._cno.setText(plan.cno or "")
         entries = getattr(plan, "new_entries", None) or {}
         self._put_combo(self._pack, plan.pack_type, new=bool(plan.pack_type) and entries.get("pack") == plan.pack_type)
         self._put_combo(self._fh, plan.fh_type, new=bool(plan.fh_type) and entries.get("tran") == plan.fh_type)
@@ -459,11 +477,11 @@ class ErpPushDialog(QDialog):
         grid = QFormLayout(self._new_cust)
         grid.setSpacing(6)
         self._nc: dict = {}
-        for key in ("name", "fcat", "province", "city", "region", "salesman", "contract", "linkman", "tel"):
+        for key in ("name", "fcat", "province", "city", "district", "region", "salesman", "contract", "linkman", "tel"):
             if key == "contract":
                 w = QCheckBox(names[key])
                 w.toggled.connect(self._on_new_customer_field)
-            elif key in ("fcat", "province", "region", "salesman"):
+            elif key in ("fcat", "province", "city", "district", "region", "salesman"):
                 w = QComboBox()
                 w.activated.connect(self._on_new_customer_field)
             else:
@@ -695,7 +713,7 @@ class ErpPushDialog(QDialog):
 
         for r, line in enumerate(plan.lines):
             cells = (str(r + 1), line["product"], "", _et.num(line["price"]), line["glass_no"], _et.num(line["width"]),
-                     _et.num(line["height"]), _et.num(line["qty"]), "", line.get("drawing_no") or "")
+                     _et.num(line["height"]), _et.num(line["qty"]), "", order_push.line_drawing(line))
             for c, text in enumerate(cells):
                 cell = _item(text, editable=c == _et.LINE_PRICE_COL and order_push.price_editable(line))
                 if c == _et.LINE_PRICE_COL:
@@ -941,7 +959,8 @@ class ErpPushDialog(QDialog):
         """把 `NewCustomer` 摆进那一块（下拉里没有的值也摆上，人一眼看得到填的是什么）。"""
         opts = self._options or {"fcats": [], "regions": [], "provinces": [], "salesmen": []}
         lists = {"fcat": opts["fcats"], "province": opts["provinces"], "region": opts["regions"],
-                 "salesman": [n for n, _i in opts["salesmen"]]}
+                 "salesman": [n for n, _i in opts["salesmen"]],
+                 "city": self._region_kids(new.province), "district": self._region_kids(new.city)}
         self._filling = True
         try:
             for key, values in lists.items():
@@ -953,7 +972,7 @@ class ErpPushDialog(QDialog):
                 if current and box.findData(current) < 0:
                     box.addItem(current, current)
                 box.setCurrentIndex(box.findData(current) if current else -1)
-            for key in ("name", "city", "linkman", "tel"):
+            for key in ("name", "linkman", "tel"):
                 self._nc[key].setText(str(getattr(new, key) or ""))
             self._nc["contract"].setChecked(bool(new.contract))
         finally:
@@ -967,10 +986,14 @@ class ErpPushDialog(QDialog):
         if self._filling or plan.new_customer is None or plan.customer is not None:
             return
         old = plan.new_customer
-        pick = {k: (self._nc[k].currentData() or "") for k in ("fcat", "province", "region", "salesman")}
+        pick = {k: (self._nc[k].currentData() or "") for k in ("fcat", "province", "city", "district", "region", "salesman")}
+        if pick["province"] != old.province:            # 省换了：市、区县照新省重挑
+            pick["city"] = pick["district"] = ""
+        elif pick["city"] != old.city:
+            pick["district"] = ""
         new = masterdata.NewCustomer(
             name=self._nc["name"].text().strip(), fcat=pick["fcat"], province=pick["province"],
-            city=self._nc["city"].text().strip(), region=pick["region"], salesman=pick["salesman"],
+            city=pick["city"], district=pick["district"], region=pick["region"], salesman=pick["salesman"],
             salesman_id=dict((self._options or {}).get("salesmen") or []).get(pick["salesman"], ""),
             contract=self._nc["contract"].isChecked(), linkman=self._nc["linkman"].text().strip(),
             tel=self._nc["tel"].text().strip(), project=old.project)
@@ -981,9 +1004,79 @@ class ErpPushDialog(QDialog):
             except Exception:                                      # noqa: BLE001 - 取不到就不替人改地区
                 known = []
             new.region = masterdata.region_of(new.province, known) or new.region
+        if (new.province, new.city, new.district) != (old.province, old.city, old.district) \
+                or new.region != old.region:
             self._put_new_customer(new)
         order_push.choose_new_customer(plan, new)
         self._fill()
+
+    def _region_kids(self, parent: str) -> list:
+        """地区表里上一级下面的那几个（新客户那一块的市、区县）；读不出回 []、原因写在窗底下。"""
+        from bll.erp_api import regions
+        from bll.erp_api.session import ErpError
+
+        if not str(parent or "").strip() or self._session is None:
+            return []
+        try:
+            with self._waiting():
+                return regions.children(self._session, parent)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            return []
+
+    def _put_contacts(self) -> None:
+        """联系人下拉：这一家在 ERP 里的联系人（`order_push.contact_options`），框里写着现在的联系人。"""
+        from bll.erp_api import order_push
+
+        box = self._link_man
+        box.blockSignals(True)
+        try:
+            box.clear()
+            for name, tel in order_push.contact_options(self._plan):
+                box.addItem("　".join(x for x in (name, tel) if x), (name, tel))
+            box.setCurrentIndex(-1)
+            box.lineEdit().setText(self._plan.link_man or "")
+        finally:
+            box.blockSignals(False)
+
+    def _on_contact(self, index: int) -> None:
+        """联系人下拉里挑了一个：联系人、电话一起换上（`order_push.choose_contact`）。"""
+        from bll.erp_api import order_push
+
+        data = self._link_man.itemData(index)
+        if self._filling or not isinstance(data, tuple):
+            return
+        order_push.choose_contact(self._plan, data[0], data[1])
+        self._fill_header()
+
+    def pick_area(self) -> bool:
+        """「项目地区」那一格点了：开挑地区的小窗（照 ERP 的地区表），确定了交给 `order_push.set_header`。取消回 False。"""
+        from bll.erp_api import order_push, regions
+        from bll.erp_api.session import ErpError
+
+        if self._session is None:
+            return False
+        try:
+            with self._waiting():
+                start = regions.split(self._plan.project_area, self._session)
+        except ErpError as exc:
+            self._status.setText(exc.said)
+            start = ("", "", "")
+        from ui.widgets.erp_region_dialog import ErpRegionDialog
+
+        dlg = ErpRegionDialog(lambda name: regions.children(self._session, name), start, parent=self)
+        try:
+            if not self.exec_region(dlg) or not dlg.value():
+                return False
+            order_push.set_header(self._plan, "project_area", dlg.value())
+        finally:
+            dlg.deleteLater()
+        self._fill_header()
+        return True
+
+    def exec_region(self, dlg) -> bool:
+        """开挑地区的小窗（测试打桩换掉这一个）。"""
+        return dlg.exec() == QDialog.DialogCode.Accepted
 
     def _on_project(self, index: int) -> None:
         from bll.erp_api import order_push

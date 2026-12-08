@@ -4685,6 +4685,12 @@
   （`processes.wip_dict`），判据只在 `order_push.flow_table` / `step_cell` / `set_step` / `erp_routes`，人勾的记 `draft["step_picks"]`；② 加工要求只拿掉
   **光写着工序名**的那一行（`steps.drop_bare`），写了话的不动；③ 中空、夹层、字典里没有先后的不能新勾上（`steps.lock_reason`）；④ 审核 `approve.edit_processes`
   （原 `add_processes`）认 routes 里的 `approve.DROP_KEY`，ERP 不让改照原话停在工艺确认之前；去掉那一路没在真 ERP 上走过。测试 `tests/test_erp_flow_picks_1208.py`。
+- **读全 ERP 客户信息、项目地区、图号与编号（2026-12-08，用户第 1、3、4 条）**。31 号五之十一末段。**别退回去的**：① 合同与审单详情都没写联系人时照
+  ERP 订单窗口自己带的那样（项目的在前、客户档案 Linkman / FTel-Fax 在后，`order_push.contact_options`），窗里是能写的下拉；② ERP 客户补进本机客户资料只在
+  `bll/erp_api/customer_sync.py`（口径同插件与「导入客户资料表」：编号 → 名称 → 别名，只补空格，别的编号不动，只改 profile 不动 `updated_at`），设置页
+  「从 ERP 同步客户资料」与录单窗挑中的那一家两处调；③ 项目地区缺省 = 客户档案省 + 市，挑走 `bll/erp_api/regions.py`（按名字一级一级读）；新客户城市、区县只许从
+  地区表挑，「地区」那一格改名「物流区域」（就是 FSort）；④ 客户图号写进明细 `WorkCnt`「图号：XXX」（**不写 `DrawingNo`**：绑着 ERP 的图纸文件、没图纸标红），
+  客户合同号写表头「编号」`CNo` 与新建合同 `InsNo`。测试 `tests/test_erp_customer_info_1208.py`。
 
 - **规则不让人填阶段 / 级别 / 客户 / 命中词；「我自己」的规则不用审核；首页第四张卡换成「新建订单文件夹」（2026-10-08）**。
   用户：「“你还可以”板块里面，把添加知识库的快捷功能变成“新建订单文件夹”功能。转换规则里不要让用户自己填写阶段和级别，

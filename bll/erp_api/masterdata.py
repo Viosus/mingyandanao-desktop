@@ -18,7 +18,8 @@ ProjectName，`/Project/Add` 收 JSON（`XZ.model.Project` 全字段），编号
 **一个名字只建一个**：建项目之前按名字逐字查这个客户名下有没有；建客户之前整份重取客户清单、名称或简称归一后相等就用它
 （ERP 按名称查不到，只能整份取，约 3 MB）——中途断了再录、两个人前后点，都不会在 ERP 里多出同名的；建完回读查得到才算建成。
 
-**新客户那几格**（`NewCustomer`）：名称、统计分类（FCat）、省份、城市、地区（FSort）、业务员、合同户、联系人、电话。
+**新客户那几格**（`NewCustomer`）：名称、统计分类（FCat）、省份、城市、区县（FREGION）、物流区域（FSort）、业务员、合同户、联系人、电话。
+省、市、区县都只许从 ERP 的地区表里挑（`regions.py`，2026-12-07 第 3 条；原先城市是手打的、区县不写）。
 统计分类、地区、省份、业务员必填（锦绣前程近两周新建的客户每家都有这几格）；值由人在窗里挑，程序只预填：
 省市从名字开头的城市 / 省份照 ERP 已有客户档案里写过的猜（`guess_place`），地区照同省客户最多的那个（`region_of`）——
 都是这家 ERP 自己的数据，代码里不写地区表。档案其余几格（国家、币种、开票、结算方式、最小面积…）取本厂资料
@@ -77,7 +78,8 @@ class NewCustomer:
     fcat: str = ""
     province: str = ""
     city: str = ""
-    region: str = ""
+    region: str = ""            # 物流区域（ERP 档案 FSort，数据字典 sdCTWL）
+    district: str = ""          # 区县（ERP 档案 FREGION，地区表「市」下面那一级；2026-12-07 第 3 条）
     salesman: str = ""
     salesman_id: str = ""
     contract: bool = False
@@ -91,7 +93,7 @@ class NewCustomer:
     def problems(self) -> list[str]:
         """不建的理由（一条一句，不带句号）。"""
         missing = [label for label, value in (("名称", self.name), ("统计分类", self.fcat), ("省份", self.province),
-                                              ("地区", self.region), ("业务员", self.salesman)) if not _s(value)]
+                                              ("物流区域", self.region), ("业务员", self.salesman)) if not _s(value)]
         return [f"新建客户没填{'、'.join(missing)}"] if missing else []
 
 
@@ -102,11 +104,10 @@ def customer_options(session) -> dict:
         rows = catalog.records(session.get_json("/DataDict/List", {"dicttype": dicttype}))
         return [_s(r.get("Name")) for r in rows if _s(r.get("Name")) and _s(r.get("Placed") or "T") == "T"]
 
-    countries = catalog.records(session.get_json("/Province/ListByParent", {"parent": "0"}))
-    china = next((_s(r.get("Code")) for r in countries if _s(r.get("Names")) == "中国"), "")
-    provinces = ([_s(r.get("Names")) for r in catalog.records(session.get_json("/Province/ListByParent", {"parent": china}))
-                  if _s(r.get("Names"))] if china else [])
-    return {"fcats": names("sdCTFL"), "regions": names("sdCTWL"), "provinces": provinces, "salesmen": salesmen(session)}
+    from bll.erp_api import regions
+
+    return {"fcats": names("sdCTFL"), "regions": names("sdCTWL"), "provinces": regions.provinces(session),
+            "salesmen": salesmen(session)}
 
 
 def salesmen(session) -> list[tuple[str, str]]:
@@ -199,7 +200,7 @@ def create_customer(session, new: NewCustomer, settings: dict) -> tuple[dict, bo
     body.update(defaults)
     body.update({
         "Id": 0, "CTNo": ct_no, "CTName": name, "CTFName": name, "PrimaryNo": ct_no, "PrimaryName": name,
-        "FCat": _s(new.fcat), "FProvince": _s(new.province), "FCITY": _s(new.city), "FREGION": "",
+        "FCat": _s(new.fcat), "FProvince": _s(new.province), "FCITY": _s(new.city), "FREGION": _s(new.district),
         "FSort": _s(new.region), "BPID": _s(new.salesman_id), "BPName": _s(new.salesman),
         "IsHT": "T" if new.contract else "F", "Linkman": _s(new.linkman), "FTel": _s(new.tel), "Placed": "F",
         "OPID": _s(issued.get("usercode")), "OPName": _s(issued.get("username")),

@@ -702,7 +702,11 @@ class SettingsActivity(PageActivity):
         self._erp_forget_btn = QPushButton(erp_text.ACCOUNT_FORGET)
         set_btn_role(self._erp_forget_btn, "ghost")
         self._erp_forget_btn.clicked.connect(self._do_erp_forget)
-        for w in (self._erp_user, self._erp_pass, self._erp_save_btn, self._erp_forget_btn):
+        # ERP 客户档案整份补进本机客户资料（2026-12-07 第 1 条；只补空格，`bll/erp_api/customer_sync.py`）
+        self._erp_sync_btn = QPushButton(erp_text.CUSTOMER_SYNC)
+        set_btn_role(self._erp_sync_btn, "outline")
+        self._erp_sync_btn.clicked.connect(self._do_erp_customer_sync)
+        for w in (self._erp_user, self._erp_pass, self._erp_save_btn, self._erp_forget_btn, self._erp_sync_btn):
             erp_row.addWidget(w)
         erp_row.addStretch()
         grid.addWidget(self._erp_box, 92, 0, 1, 2)
@@ -720,7 +724,7 @@ class SettingsActivity(PageActivity):
         """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
         所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
         names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn", "_passwd_btn"),
-                 "erp": ("_erp_save_btn", "_erp_forget_btn"),
+                 "erp": ("_erp_save_btn", "_erp_forget_btn", "_erp_sync_btn"),
                  "storage": ("_storage_btn",)}.get(key, ())
         return [b for b in (getattr(self, n, None) for n in names) if b is not None]
 
@@ -875,6 +879,40 @@ class SettingsActivity(PageActivity):
             _fill_grid(self._account_grid, self._account_rows(), skip_after=89)
 
         if not self._run_job("erp", job, label="正在登 ERP", writes=False, on_done=done):
+            self._erp_hint.setText("上一次还没做完。")
+        return self._erp_hint.text()
+
+    def _do_erp_customer_sync(self) -> str:
+        """「从 ERP 同步客户资料」：后台用这台电脑上存的 ERP 账号取回 ERP 客户档案整份、补进本机客户资料（只补空格）。"""
+        if not self._erp_host():
+            self._erp_hint.setText("本厂资料里没有 ERP 地址。")
+            return self._erp_hint.text()
+
+        def job():
+            from bll.erp_api import customer_sync
+            from bll.erp_api.session import ErpError, open_session
+            from bll.store import db
+
+            try:
+                with open_session() as session:
+                    records = customer_sync.fetch_all(session)
+            except ErpError as exc:
+                return f"没同步：{exc.said.rstrip('。')}。"
+            try:
+                conn = db.connect()
+            except OSError as exc:                  # 连不上库（DbUnavailable 是 OSError）
+                return f"没同步：{errtext.said(exc)}"
+            try:
+                return customer_sync.sync(conn, records)["said"]
+            except Exception as exc:  # noqa: BLE001 - 库那边的错说人话（铁律 6）
+                return f"没同步完：{errtext.said(exc)}"
+            finally:
+                conn.close()
+
+        def done(result, failed: bool) -> None:
+            self._erp_hint.setText(str(result) if not failed and result else "没同步：ERP 那一步出错了。")
+
+        if not self._run_job("erp", job, label="正在同步 ERP 客户资料", writes=True, on_done=done):
             self._erp_hint.setText("上一次还没做完。")
         return self._erp_hint.text()
 

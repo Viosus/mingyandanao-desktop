@@ -482,6 +482,23 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
   **去掉那一路没在真 ERP 上走过**（要员工在场拿测试单试一次）。
 - 测试 `tests/test_erp_flow_picks_1208.py`（假 ERP 的 `wip_drop_error` 模拟 ERP 不让去）。
 
+**读全客户信息、项目地区、图号与编号（第 1、3、4 条）**：
+- **联系人**（`order_push.contact_options` / `choose_contact`）：合同与审单详情都没写联系人、电话时照 ERP 订单窗口自己带的那样——项目的
+  LinkMan / LinkTel 在前、客户档案的 Linkman / FTel-Fax 在后（`_phone`：占位的 0、1、-、无 不当真）；窗里联系人是能写的下拉，挑一个电话跟着换。
+  客户清单缓存多了这几格（`catalog.CUSTOMER_KEYS`，缓存少格子的整份重取一次），项目多 `LinkMan` / `LinkTel`（`catalog.PROJECT_KEYS`）。
+- **补进本机客户资料**（`bll/erp_api/customer_sync.py`，口径照插件 `lib/erp_customers.js` 与「导入客户资料表」）：按 ERP 编号 → 名称（NFKC）→
+  简称 / 别名（只对上一家）认，只补空格，同名档案记着别的编号的不动（`other_no`），只改了 `profile_json` 不动 `updated_at`。设置页「账号」那组
+  「从 ERP 同步客户资料」整份同步（后台 `_run_job("erp")`），`make_plan` / `choose_customer` 挑中的那一家顺手补（`_keep_customer`，补不上只进日志）。
+  缩写、别称「可能是同一家」的人工认定只在插件侧栏里有，这里对不上就新建。
+- **项目地区**（`Plan.project_area`，表头 `ProjectArea`）：缺省 = 客户档案 FProvince + FCITY（新客户 = 窗里挑的省市区县），窗里点它开
+  `ui/widgets/erp_region_dialog.py` 三级挑（`bll/erp_api/regions.py`，`/Province/ListByParent` 按名字一级一级读、进程里记着）；新建的销售合同同写。
+  新客户那一块城市、区县改成下拉（`masterdata.NewCustomer.district` → FREGION；原先城市手打、区县不写），「地区」改名「物流区域」（它就是 FSort）。
+- **图号**（`order_push.line_drawing` / `DRAWING_PREFIX`）：单子上图号那一列的，没有取编号后面的「/图N」（写成「N」），录明细时 `QuickEditLine`
+  改 `WorkCnt` 接「图号：XXX」（原有的接在后面），回读核对；明细最后一列摆它。
+- **编号**（`Plan.cno`，表头 `CNo`）：`customer_contract_no` 或 `customer_order_no`，窗里能改；新建销售合同的 `InsNo` 同写；挂了写着合同号的已有合同时
+  照 ERP「转合同」写那张的（那张没写就留这一单自己的，原先会被清成空）。
+- 测试 `tests/test_erp_customer_info_1208.py`；假 ERP 的 SellOrder 模型多 `ProjectArea` / `CNo`、地区表多河北一支。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；

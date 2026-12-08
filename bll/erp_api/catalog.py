@@ -21,8 +21,15 @@ _SAFE = re.compile(r"[^\w.\-]")
 #: 后几格（产品类别、计价面积系数、加工天数、中空类型、打印名称）给新建产品照着样板填（new_product.plan_product）
 PRODUCT_KEYS = ("ItemID", "ItemNo", "ItemName", "KindName", "FKind", "PMJRate", "JGDays", "ZKType", "ItemFName")
 #: 统计分类（FCat）、档案上的业务员（BPName）、是不是合同户（IsHT）表头要用（order_push._derive）；
-#: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）
-CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort", "IsCountAR", "Placed")
+#: 省、市、地区（FProvince / FCITY / FSort）给新建客户时猜省市、照同省的客户填地区（masterdata.guess_place）；
+#: 联系人、电话、手机、地址、区县、税号、开户行与账号、客户等级、邮箱、销售区域、备注（2026-12-07 第 1 条）：录单窗合同上没写联系人时
+#: 照 ERP 订单窗口自己带的那样带（`order_push.contact_options`），挑中的客户顺手补进本机客户资料（`customer_sync`）。
+#: 2026-12-08 读真 ERP：`/Customer/List` 113 格，联系人 Linkman 1822 家有、FTel 1832、Fax（手机）139、Addr 13、FREGION 35
+CUSTOMER_KEYS = ("CTNo", "CTName", "CTFName", "FCat", "BPName", "IsHT", "FProvince", "FCITY", "FSort", "IsCountAR", "Placed",
+                 "Linkman", "FTel", "Fax", "Addr", "DetailedAddr", "FREGION", "TaxRegNo", "Bank", "BankAccNo", "FKind",
+                 "EMail", "SalesArea", "FMemo")
+#: 项目里联系人、电话（ERP 订单窗口挑了项目就照项目的带，`/Project/List` 2026-12-08 读真 ERP：1216 个项目 562 个写了联系人）
+PROJECT_KEYS = ("ProjectCode", "ProjectName", "LinkMan", "LinkTel")
 
 
 def _cache_path(host: str, name: str):
@@ -94,7 +101,7 @@ def products(session, *, refresh: bool = False, max_hours: float = 24) -> list[d
 
 
 def customers(session, *, refresh: bool = False, max_hours: float = 24) -> list[dict]:
-    """ERP 客户档案 [{CTNo, CTName, CTFName, FCat, BPName, IsHT}]（整份）。"""
+    """ERP 客户档案（`CUSTOMER_KEYS` 那几格，整份）。"""
     if not refresh:
         cached = _load_cache(session.host, "customers.json", max_hours)
         if cached is not None and all(k in (cached[0] if cached else {}) for k in CUSTOMER_KEYS):
@@ -157,7 +164,7 @@ def customer_by_no(session, ct_no: str) -> dict | None:
 
 
 def projects(session, ct_no: str) -> list[dict]:
-    """这个客户名下的项目 [{ProjectCode, ProjectName}]（启用的）。"""
+    """这个客户名下的项目 [{ProjectCode, ProjectName, LinkMan, LinkTel}]（启用的）。"""
     out = []
     rows = session.get_json("/Project/List", {"ctno": str(ct_no or "").strip(), "page": 1, "start": 0, "limit": 500})
     for row in records(rows):
@@ -165,5 +172,5 @@ def projects(session, ct_no: str) -> list[dict]:
             continue
         code = str(row.get("ProjectCode") or "").strip()
         if code:
-            out.append({"ProjectCode": code, "ProjectName": str(row.get("ProjectName") or "").strip()})
+            out.append({k: str(row.get(k) or "").strip() for k in PROJECT_KEYS})
     return out

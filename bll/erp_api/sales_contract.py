@@ -328,6 +328,11 @@ def header_payload(plan, issued: dict, fields: dict, extra_keys: dict, defaults:
         rec["Deposit"] = float(deposit)
     if "Needinv" in rec:
         rec["Needinv"] = _s(rec["Needinv"])
+    # 合同号（ERP 销售合同的 InsNo，挂上它的订单「编号」照它写）：客户合同号 / 订单号（2026-12-07 第 4 条）；项目地区同订单
+    if "InsNo" in rec and _s(getattr(plan, "cno", "")):
+        rec["InsNo"] = _s(plan.cno)
+    if "ProjectArea" in rec and _s(getattr(plan, "project_area", "")):
+        rec["ProjectArea"] = _s(plan.project_area)
     return rec
 
 

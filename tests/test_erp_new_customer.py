@@ -105,7 +105,7 @@ def test_an_existing_customer_with_the_same_name_is_used_and_left_alone():
 
 
 def test_a_new_customer_needs_its_key_fields_and_the_factory_defaults():
-    assert _new_customer(fcat="", region="").problems() == ["新建客户没填统计分类、地区"]
+    assert _new_customer(fcat="", region="").problems() == ["新建客户没填统计分类、物流区域"]
     fake = FakeErp()
     no_defaults = {"erp": {k: v for k, v in PROF["erp"].items() if k != "customer_defaults"}}
     with _session(fake) as s:
@@ -194,7 +194,10 @@ def test_the_window_offers_a_new_customer_and_fills_its_fields_from_erp_records(
             dlg._on_customer(names.index(erp_text.new_customer("沧州李某")))
             assert dlg._new_cust.isVisibleTo(dlg) and plan.new_customer is not None
             nc = dlg._nc
-            assert nc["province"].currentText() == "河北省" and nc["city"].text() == "沧州市"
+            # 省、市、区县只许从 ERP 的地区表里挑（2026-12-07 第 3 条）：市照省摆、区县照市摆，区县人挑
+            assert nc["province"].currentText() == "河北省" and nc["city"].currentText() == "沧州市"
+            assert [nc["district"].itemText(i) for i in range(nc["district"].count())] == ["新华区", "青县", "沧县"]
+            assert nc["district"].currentIndex() == -1
             assert nc["region"].currentText() == "京津冀地区" and nc["salesman"].currentText() == "邱某"
             assert nc["linkman"].text() == "李某" and nc["tel"].text() == "138"
             assert nc["fcat"].currentIndex() == -1                          # 统计分类人挑，不猜
@@ -203,9 +206,13 @@ def test_the_window_offers_a_new_customer_and_fills_its_fields_from_erp_records(
             nc["fcat"].setCurrentIndex(nc["fcat"].findData("散户"))
             dlg._on_new_customer_field()
             assert plan.new_customer.fcat == "散户"
+            nc["district"].setCurrentIndex(nc["district"].findData("青县"))
+            dlg._on_new_customer_field()
+            assert plan.new_customer.district == "青县" and plan.project_area == "河北省沧州市青县"
             nc["province"].setCurrentIndex(nc["province"].findData("山东省"))
             dlg._on_new_customer_field()
             assert plan.new_customer.region == "华东地区" and nc["region"].currentText() == "华东地区"
+            assert (plan.new_customer.city, plan.new_customer.district) == ("", "")     # 省换了：市、区县重挑
             assert dlg._customer.currentText() == erp_text.new_customer("沧州李某")
         finally:
             dlg.deleteLater()
