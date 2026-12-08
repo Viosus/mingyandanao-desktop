@@ -389,17 +389,38 @@ def _rows_text(rows: list[int], cap: int = 8) -> str:
     return f"第 {shown} 等 {len(rows)} 行" if len(rows) > cap else f"第 {shown} 行"
 
 
+def with_headers(grids):
+    """几张表 → [(表名, 格子)]，自己认不出表头、列数又和上一张认得出的表一样的那一张，前面接上上一张的表头
+    （扫描件第 2 页起不再印表头，信义外协单 7 页就这样，2026-12-08 真跑；核对框 `box_content.split_grids` 同一个办法）。
+    「一样」比表头几格或上一张最宽一行几格（明细行末尾常多一格）。"""
+    out: list[tuple[str, list]] = []
+    last_head: list[list[str]] = []
+    widths: set[int] = set()
+    for t in grids or []:
+        sheet, grid = (t[0], t[1]) if isinstance(t, (tuple, list)) and len(t) >= 2 else ("", t)
+        rows = [["" if c is None else str(c).strip() for c in row] for row in grid or []]
+        widest = max((len(r) for r in rows), default=0)
+        head = find_header(rows)
+        if head is not None:
+            top, span, _cols = head
+            last_head = rows[top:top + span]
+            widths = {max(len(r) for r in last_head), widest}
+        elif last_head and rows and widest in widths:
+            grid = last_head + rows
+        out.append((str(sheet or ""), grid))
+    return out
+
+
 def items_from_grids(grids, *, name: str, key_prefix: str = "G", source_kind: str = "sheet",
                      status: str = FROM_TEXT) -> tuple[list[QuoteItem], list[str]]:
-    """几张表（[(表名, 格子)] 或 `read_grids` 那种四元组）→ 条目。每张各认各的表头。
+    """几张表（[(表名, 格子)] 或 `read_grids` 那种四元组）→ 条目。每张各认各的表头，接不上的页照 `with_headers`。
 
     同一份文件里几张工作表逐行一样（旗滨、南玻那种平铺版 + 分箱版，同一批货的两种写法）只算一份。"""
     items: list[QuoteItem] = []
     problems: list[str] = []
     seen: list[tuple] = []
-    for t in grids or []:
-        sheet, grid = (t[0], t[1]) if isinstance(t, (tuple, list)) and len(t) >= 2 else ("", t)
-        got, said = items_from_grid(grid, name=name, sheet=str(sheet or ""), key_prefix=key_prefix,
+    for sheet, grid in with_headers(grids):
+        got, said = items_from_grid(grid, name=name, sheet=sheet, key_prefix=key_prefix,
                                     start_no=len(items), source_kind=source_kind, status=status)
         if not got:
             continue

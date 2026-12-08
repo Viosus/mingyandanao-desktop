@@ -249,6 +249,8 @@ def split_grids(grids, *, source: str):
     **同一张表的下一页**（2026-11-09 武清员工尺寸表打成的 PDF，第 2 页那 26 行没有表头）：紧跟在一张认出了逐片明细的表后面、
     列数与它的表头一样、自己又认不出表头的那一张，接着用上一张的表头读（上一页最后那一组的「产品名称：…」也接着管）；
     这样读出来一行宽高都没有的不算（只是恰好一样宽的另一张表），照旧当普通表格。原先这一页落进普通表格，70 片只读出 44 片。
+    「一样宽」比的是上一张表里最宽的那一行，不只是表头（2026-12-08 信义 7 页外协单：表头抄成 10 格、明细行末尾多一格「BT11A」
+    是 11 格，后几页 11 格接不上，328 片只读出第 1 页 43 片；同一份文件另一遍表头抄成 11 格就全接上了）。
     """
     from bll.check.table_read import _from_grid  # noqa: PLC2701 - 同仓，表头认法只此一份
     from schemas.order import MaterialList
@@ -256,13 +258,14 @@ def split_grids(grids, *, source: str):
     sheets = []
     partial = 0
     tables = []
-    prev = None          # 上一张读成逐片明细的表：(表头, 表尾那一组的配置)；中间隔了别的表就作废
+    prev = None          # 上一张读成逐片明细的表：(表头, 表尾那一组的配置, 那张表最宽一行几格)；中间隔了别的表就作废
     for name, grid in usable_grids(grids):
         head = _header_of(grid)
         sheet = None
+        widest = max(len(r) for r in grid)
         if head is not None:
             sheet, short, group = _read_pieces(grid, sheet=name, head=head)
-        elif prev is not None and max(len(r) for r in grid) == prev[0][3]:
+        elif prev is not None and widest in (prev[0][3], prev[2]):
             _start, no_col, cols, width = prev[0]
             sheet, short, group = _read_pieces(grid, sheet=name, head=(0, no_col, cols, width), group=prev[1])
             if sheet is not None and not any(ln.width_mm is not None and ln.height_mm is not None
@@ -272,7 +275,7 @@ def split_grids(grids, *, source: str):
         if sheet is not None:
             sheets.append(sheet)
             partial += short
-            prev = (head, group)
+            prev = (head, group, max(widest, prev[2] if prev is not None and head is prev[0] else 0))
             continue
         prev = None
         table = _from_grid(grid, source=source, sheet_name=name)

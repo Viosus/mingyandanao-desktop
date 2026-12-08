@@ -74,6 +74,70 @@ def _item(key: str, *, no="", config="", w=None, h=None, qty=None, remark="", ar
                      source=src, status=st)
 
 
+def _size_key(it: QuoteItem) -> tuple:
+    """(编号, 短边, 长边)：宽高两个方向都认。"""
+    import re
+
+    w = int(round(float(it.width_mm))) if it.width_mm is not None else None
+    h = int(round(float(it.height_mm))) if it.height_mm is not None else None
+    sides = sorted(v for v in (w, h) if v is not None)
+    return (re.sub(r"\s+", "", it.glass_no or "").upper(), *sides)
+
+
+def _fill_configs(items: list[QuoteItem], box, *, name: str, key_prefix: str, status: str) -> int:
+    """料单行没有配置的，照同一张表按表头再读一遍补上（2026-12-08 真跑撞到）。
+
+    核对框认表只把「配置 / 玻璃配置」那一列当配置（`piece_table._map_header_cell` 故意收得紧，核对页照它比），
+    扫描的下单资料写在「产品名称」那一列、信义外协单拆成「种类 + 厚度」两列，读出来的行一格配置都没有、报价算不出。
+    这里拿同一份文件的表交给 `grid_items` 认一遍，**同一张表**（表名一样）里编号与宽高（两个方向都认）对得上的才补：
+    料单那边与表这边这个编号尺寸的行数一样，按先后一行对一行（信义外协单同一个编号同一个尺寸常有两行——一樘中空的两片，
+    一片带膜系号一片不带）；行数不一样、配置又不止一种的不补（不猜）。拼出来的配置照它标「程序推」。回补了几行。"""
+    from bll.quote.grid_items import items_from_grid, with_headers
+
+    table: dict[tuple, list[QuoteItem]] = {}
+    for f in box.files:
+        for sheet, grid in with_headers(list(getattr(f, "grids", None) or [])):
+            got, _said = items_from_grid(grid, name=name, sheet=sheet, key_prefix=f"{key_prefix}c", status=status)
+            for g in got:
+                if g.config and g.width_mm is not None and g.height_mm is not None:
+                    table.setdefault((sheet, *_size_key(g)), []).append(g)
+    if not table:
+        return 0
+    lacking: dict[tuple, list[QuoteItem]] = {}
+    for it, sheet in _lacking_with_sheet(items, box):
+        lacking.setdefault((sheet, *_size_key(it)), []).append(it)
+    filled = 0
+    for key, mine in lacking.items():
+        theirs = table.get(key) or []
+        if not theirs:
+            continue
+        if len(theirs) == len(mine):
+            pairs = list(zip(mine, theirs))
+        elif len({g.config for g in theirs}) == 1:
+            pairs = [(it, theirs[0]) for it in mine]
+        else:
+            continue
+        for it, g in pairs:
+            it.config = g.config
+            it.status["config"] = g.status.get("config", status)
+            filled += 1
+    return filled
+
+
+def _lacking_with_sheet(items: list[QuoteItem], box):
+    """料单行按读出的先后对回它在哪一张表（`items_from_box` 一行一条、先后与 `box.material_lists` 一样）。"""
+    k = 0
+    for ml in box.material_lists or []:
+        for sheet in ml.sheets:
+            for _ln in sheet.lines:
+                if k >= len(items):
+                    return
+                it = items[k]
+                k += 1
+                if not it.config and it.width_mm is not None and it.height_mm is not None:
+                    yield it, str(sheet.sheet_name or "")
+
+
 def items_from_box(box, *, name: str, key_prefix: str = "B") -> tuple[list[QuoteItem], list[str]]:
     """`read_box` 读出来的一个框 → (条目, 要人看的那几句)。几样来源各算各的：料单行（含合同逐片）先，没有才用任务单行，
     都没有才用合同价档；图纸上的玻璃另算（调用方按编号并）。"""
@@ -108,6 +172,8 @@ def items_from_box(box, *, name: str, key_prefix: str = "B") -> tuple[list[Quote
                     it.piece_area_m2 = given
                     it.status["area"] = status
                 add(it)
+    if items:
+        _fill_configs(items, box, name=name, key_prefix=key_prefix, status=status)
     if not items:
         for ts in box.task_sheets or []:
             for ln in ts.lines:

@@ -222,6 +222,58 @@ def test_rows_transcribed_off_a_scan_are_marked_and_need_a_look(monkeypatch, tmp
     assert items[0].status["width"] == "图片" and service.needs_look(items[0])
 
 
+def test_rows_without_a_config_take_it_from_the_same_table_by_its_header():
+    """2026-12-08 真跑：扫描的下单资料把配置写在「产品名称」那一列、信义外协单拆成「种类 + 厚度」，核对框认表不认这两种，
+    读出来的行一格配置都没有。照同一张表按表头再认一遍补上；拼出来的标「程序推」，编号尺寸对不上、几种配置的不补。"""
+    from bll.check import from_files
+    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+    box = from_files.Box()
+    box.files.append(from_files.BoxFile(path="下单资料.pdf", fmt="pdf_scan", doc_kind="material_list", read=True,
+                                        by_model=True, grids=[
+        ("抄出的表", [["序号", "产品名称", "编号", "宽度", "高度", "数量"],
+                     ["1", "15超白钢+18Ar暖边(结)+15超白钢", "C001", "6451", "1782", "2"]]),
+        ("抄出的表 2", [["序号", "种类", "厚度", "宽", "高", "数量", "编号"],
+                       ["1", "钢化", "15Y0(CH)GM", "2765", "5640", "1", "6#-XB09"],
+                       ["2", "钢化", "12", "900", "800", "1", "Z1"],
+                       ["3", "钢化", "15", "900", "800", "1", "Z1"]]),
+        ("抄出的表 3", [["4", "钢化", "15Y0(CH)GM", "2565", "5640", "1", "6#-XB11"]]),   # 第 2 页起不印表头
+    ]))
+    box.material_lists.append(MaterialList(sheets=[
+        MaterialSheet(sheet_name="抄出的表", lines=[
+            MaterialLine(seq=1, glass_no="C001", width_mm=6451, height_mm=1782, qty=2),
+            MaterialLine(seq=2, glass_no="Q9", width_mm=500, height_mm=500, qty=1)]),
+        MaterialSheet(sheet_name="抄出的表 2", lines=[
+            MaterialLine(seq=1, glass_no="6#-XB09", width_mm=2765, height_mm=5640, qty=1),
+            MaterialLine(seq=2, glass_no="Z1", width_mm=900, height_mm=800, qty=1)]),
+        MaterialSheet(sheet_name="抄出的表 3", lines=[
+            MaterialLine(seq=1, glass_no="6#-XB11", width_mm=5640, height_mm=2565, qty=1)])]))
+    items, _problems = box_items.items_from_box(box, name="下单资料.pdf")
+    got = {i.glass_no: (i.config, i.status.get("config")) for i in items}
+    assert got["C001"] == ("15超白钢+18Ar暖边(结)+15超白钢", "扫描件")
+    assert got["6#-XB09"] == ("15Y0(CH)GM钢化", "程序推")
+    assert got["Z1"] == ("", None)          # 表上同编号同尺寸两行、两种配置，料单只有一行：不猜
+    assert got["Q9"] == ("", None)          # 表上没有这一行
+    assert got["6#-XB11"] == ("15Y0(CH)GM钢化", "程序推")   # 接着用上一页的表头；宽高反着写也认
+
+
 def test_the_new_provenances_all_need_a_look():
     for status in ("扫描件", "图片", "审单", "整理"):
         assert status in service.NEEDS_LOOK
+
+
+def test_a_next_page_with_one_more_trailing_column_still_takes_the_header():
+    """2026-12-08 真跑信义 7 页外协单：表头抄成 10 格、明细行末尾多一格（「BT11A」）是 11 格，第 2 页起没有表头。
+    原先只比表头几格，后几页接不上，328 片只读出第 1 页 43 片。核对框与报价的通用表格都比上一张最宽的那一行。"""
+    from bll.check import box_content
+    from bll.quote.grid_items import items_from_grids
+
+    head = ["序号", "种类", "厚度", "宽", "高", "数量", "面积", "编号", "图号", "箱号"]
+    page1 = [head, ["1", "钢化", "15", "2765", "5640", "1", "15.59", "6#-XB09", "BJG12", "T-001", "BT11A"]]
+    page2 = [["23", "钢化", "15", "2065", "5530", "2", "22.84", "6#-XB20", "BJG12", "T-023", "BT11A"],
+             ["24", "钢化", "15", "2065", "5530", "2", "22.84", "6#-XB20", "BJG12", "T-024", "BT11A"]]
+    grids = [("抄出的表1", page1), ("抄出的表2", page2)]
+    ml, _tables, _said = box_content.split_grids(grids, source="信义.pdf")
+    assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["6#-XB09", "6#-XB20", "6#-XB20"]
+    items, _ = items_from_grids(grids, name="信义.pdf", status="扫描件")
+    assert sum(i.qty for i in items) == 5
