@@ -123,8 +123,6 @@ def choices(conn, v, order_no: str, *, should_stop=None, progress=None) -> dict:
     try:
         out = sync.OrderSync(order_no=order_no)
         run = sync._Run(conn, should_stop=should_stop, progress=progress)  # noqa: SLF001 - 同一个包里共用那一轮的取件与索引
-        indexes = sync._order_drawings(run, out, sync._order_id(conn, order_no))  # noqa: SLF001
-        pins = store.load_pins(conn, order_no)
         tasks = []
         for sheet in store.list_sheets(conn, order_no=order_no):
             if sheet.state == model.GONE or not sheet.cur_rev:
@@ -132,18 +130,25 @@ def choices(conn, v, order_no: str, *, should_stop=None, progress=None) -> dict:
             src = store.manifest_of(conn, sheet.id).get("src")
             if isinstance(src, dict):
                 tasks.append(model.ShopTask.from_dict(src))
-        matches = match.match_order(tasks, list(indexes.values()), pins, conf=run.conf) if tasks else {}
+        head = tasks[0] if tasks else model.ShopTask()
+        indexes, borrowed = sync._project_drawings(run, out, sync._order_id(conn, order_no),  # noqa: SLF001
+                                                   customer=head.customer, project=head.project)
+        pins = store.load_pins(conn, order_no)
+        matches = (match.match_order(tasks, list(indexes.values()), pins, conf=run.conf, borrowed=borrowed)
+                   if tasks else {})
         unused = {index.page_key(page.page_no) for index, page in match.unused_pages(list(indexes.values()), matches)}
     except sync.Stopped:
         return {"ok": False, "said": text.SYNC_STOPPED.format(order_no=order_no), "pages": [], "notes": [], "pins": {}}
     except store.ShopUnavailable as exc:
         return {"ok": False, "said": str(exc), "pages": [], "notes": [], "pins": {}}
     pages = []
-    for fid in sorted(indexes):
+    for fid in sorted(indexes, key=lambda f: (f in borrowed, f)):     # 本单的在前
         index = indexes[fid]
         for page in index.pages:
             key = index.page_key(page.page_no)
-            pages.append({"key": key, "file_id": int(fid), "file": index.name, "page": int(page.page_no),
-                          "title": str(page.title or ""), "unused": key in unused})
+            name = (text.FROM_ORDER.format(name=index.name, order_no=borrowed[fid]) if fid in borrowed
+                    else index.name)
+            pages.append({"key": key, "file_id": int(fid), "file": name, "page": int(page.page_no),
+                          "title": str(page.title or ""), "unused": key in unused and fid not in borrowed})
     return {"ok": True, "said": "" if pages else text.PINS_NO_DRAWINGS.format(order_no=order_no), "pages": pages,
             "notes": list(out.notes), "pins": pins}

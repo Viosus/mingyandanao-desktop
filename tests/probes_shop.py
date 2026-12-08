@@ -45,7 +45,12 @@ def view_pos(canvas, key, x_pt: float, y_pt: float):
     from PySide6.QtCore import QPointF
 
     item = canvas._page_items[key]                                       # noqa: SLF001
-    return canvas.mapFromScene(QPointF(item.pos().x() + x_pt, item.pos().y() + y_pt))
+    return canvas.mapFromScene(item.mapToScene(QPointF(x_pt, y_pt)))      # 转过的页也对
+
+
+def page_turns(canvas, key) -> int:
+    """这一页转了几个 90°（0～3，只是看的样子）。"""
+    return int(canvas._turns.get(str(key or ""), 0)) % 4                # noqa: SLF001
 
 
 def page_point(canvas, pos) -> tuple:
@@ -55,8 +60,8 @@ def page_point(canvas, pos) -> tuple:
 
     scene = canvas.mapToScene(QPoint(int(pos.x()), int(pos.y())))
     for page in canvas._pages:                                           # noqa: SLF001
-        origin = canvas._page_items[page["key"]].pos()                   # noqa: SLF001
-        x, y = scene.x() - origin.x(), scene.y() - origin.y()
+        local = canvas._page_items[page["key"]].mapFromScene(scene)      # noqa: SLF001
+        x, y = local.x(), local.y()
         if 0 <= x <= page["w"] and 0 <= y <= page["h"]:
             return page["key"], x, y
     return None, 0.0, 0.0

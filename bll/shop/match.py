@@ -15,6 +15,11 @@
 | 3' | 扫描件 / 照片样的图纸：图签上认出来的图号（`scan_refs`，2026-12-07）整词相等 | scan | pending |
 | 4 | 读不出的、都不中 | — | 留给人工 |
 
+**同一个项目的另几单的图纸也拿来对**（2026-12-07 用户：「一个项目可以挂多个订单。一个文件属于一个项目」——
+金晶四张订单共用一份 56 页的图纸，图只放在其中一单的文件夹里）：`borrowed`（文件编号 → 那一单的订单号）里的图纸页
+照上表照样对，但除了排单的人指定的，**一律 pending**、也不进「整单全给」——别的订单的图对上了这一单，要排单的人看过才给。
+哪几单算一个项目由 `sync._project_orders` 定。
+
 另：排单的人点了「这一单的图纸全给每张任务单」（`pins["all"]`）时，这一单每张可用的图纸页都挂到每张任务单上
 （how = all，不 pending）；他核过的页（`pins["checked"][任务单号]`）不再 pending。`pins` 的结构见 `store.load_pins`。
 
@@ -60,6 +65,8 @@ class Link:
     title: str = ""
     how: str = ""
     pending: bool = False
+    #: 这一页是同一个项目里另一单的图纸：那一单的订单号（本单的是空串）
+    from_order: str = ""
 
 
 @dataclass
@@ -175,7 +182,7 @@ def _keys(value) -> list:
     return out
 
 
-def _match_task(task, book: _Book, pins: dict) -> TaskMatch:
+def _match_task(task, book: _Book, pins: dict, borrowed: dict) -> TaskMatch:
     no = model.clean_no(task.task_no)
     out = TaskMatch(task_no=str(task.task_no))
     row_keys = [str(r.row_key) for r in task.rows if str(r.row_key or "")]
@@ -186,8 +193,13 @@ def _match_task(task, book: _Book, pins: dict) -> TaskMatch:
 
     hits: dict = {}     # 页键 -> [how, pending]，照第一次命中的先后
 
+    def lent(key: str) -> str:
+        return str(borrowed.get(book.pages[key][0].file_id) or "")
+
     def add(key: str, how: str) -> None:
         pending = how not in mf.AUTO_RELEASE          # 给不给工人只看是怎么对上的（判定表）
+        if how != mf.HOW_PIN and lent(key):          # 同项目另一单的图：要排单的人看过
+            pending = True
         got = hits.get(key)
         if got is None:
             hits[key] = [how, pending]
@@ -236,22 +248,24 @@ def _match_task(task, book: _Book, pins: dict) -> TaskMatch:
 
     if pins.get("all"):
         for key in book.pages:
-            add(key, mf.HOW_ALL)
+            if not lent(key):
+                add(key, mf.HOW_ALL)
     for key in _keys(_by_task(pins.get("checked")).get(no)):
         if key in hits:
             hits[key][1] = False
     for key, (how, pending) in hits.items():
         index, page = book.pages[key]
         out.links.append(Link(page_key=key, file_id=index.file_id, file_sha=index.sha, page_no=page.page_no,
-                              title=page.title, how=how, pending=bool(pending)))
+                              title=page.title, how=how, pending=bool(pending), from_order=lent(key)))
     return out
 
 
-def match_order(tasks, indexes, pins, *, conf=None) -> dict:
+def match_order(tasks, indexes, pins, *, conf=None, borrowed=None) -> dict:
     """这一单的图纸对到各张任务单：{任务单号: TaskMatch}。
 
     `tasks`：这一单的各张 `ShopTask`（行键已经算好）；`indexes`：这一单各份图纸的 `DrawingIndex`（读不出的那几份
-    自己不算）；`pins`：`store.load_pins` 那一份（None 当空的）；`conf`：`config.settings()` 那一份，不给现读。
+    自己不算）；`pins`：`store.load_pins` 那一份（None 当空的）；`conf`：`config.settings()` 那一份，不给现读；
+    `borrowed`：同一个项目另几单的图纸 {文件编号: 订单号}（这几份要排在 `indexes` 后面，同一份内容本单先占）。
     """
     if conf is None:
         from bll.shop.config import settings
@@ -259,7 +273,8 @@ def match_order(tasks, indexes, pins, *, conf=None) -> dict:
         conf = settings()
     pins = pins if isinstance(pins, dict) else {}
     book = _Book(indexes, int(conf["match"]["pdf_token_max_pages"]))
-    return {str(task.task_no): _match_task(task, book, pins) for task in tasks or ()}
+    borrowed = {int(k): str(v) for k, v in (borrowed or {}).items() if v}
+    return {str(task.task_no): _match_task(task, book, pins, borrowed) for task in tasks or ()}
 
 
 def unused_pages(indexes, matches) -> list:

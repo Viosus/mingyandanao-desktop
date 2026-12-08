@@ -326,6 +326,42 @@ def test_all_gives_every_usable_page_to_every_task() -> None:
     assert mf.HOW_ALL in mf.AUTO_RELEASE
 
 
+# ---------------------------------------------------------------- 同一个项目另几单的图纸（2026-12-07）
+
+def test_drawings_borrowed_from_another_order_of_the_project_always_wait_for_the_planner() -> None:
+    """用户：「一个项目可以挂多个订单。一个文件属于一个项目」——金晶四张订单共用一份图纸，图只放在一单的文件夹里。
+    借来的图照样对，对上了也只给排单的人看；排单的人指定的、核过的才给。"""
+    own = _index(7, "a", [_page(1, "BLJG-201")])
+    lent = _index(20, "b", [_page(1, "G05-050"), _page(2, "G05-051"), _page(3, glass=["BL-09"], title="立面图")])
+    task = _task("JX261205009.1", ("BL-01", "图号：BLJG-201"), ("BL-02", "图号：G05-050"), ("BL-09", ""))
+    borrowed = {20: "JX261205012"}
+    m = match.match_order([task], [own, lent], {}, conf=CONF, borrowed=borrowed)["JX261205009.1"]
+    got = _links(m)
+    assert (got[own.page_key(1)].how, got[own.page_key(1)].pending, got[own.page_key(1)].from_order) ==         (mf.HOW_REF, False, "")
+    assert (got[lent.page_key(1)].how, got[lent.page_key(1)].pending, got[lent.page_key(1)].from_order) ==         (mf.HOW_REF, True, "JX261205012"), "图号唯一对上也要等核过：是别的订单文件夹里的图"
+    assert got[lent.page_key(3)].pending and got[lent.page_key(3)].how == mf.HOW_GLASS
+    assert lent.page_key(2) not in got, "只挂对上的那几页，不是整份都给"
+
+    checked = match.match_order([task], [own, lent], {"checked": {"JX261205009.1": [lent.page_key(1)]}},
+                                conf=CONF, borrowed=borrowed)["JX261205009.1"]
+    assert not _links(checked)[lent.page_key(1)].pending
+    pinned = match.match_order([task], [own, lent], {"sheets": {"JX261205009.1": [lent.page_key(2)]}},
+                               conf=CONF, borrowed=borrowed)["JX261205009.1"]
+    assert (_links(pinned)[lent.page_key(2)].how, _links(pinned)[lent.page_key(2)].pending) == (mf.HOW_PIN, False)
+
+
+def test_all_for_this_order_does_not_hand_out_borrowed_drawings_and_own_copies_win() -> None:
+    own = _index(7, "a", [_page(1, "BLJG-201")])
+    lent = _index(20, "b", [_page(1, "G05-050")])
+    same_as_own = _index(21, "a", [_page(1, "BLJG-201")])        # 同一份内容在别的订单里也登记了一份：算本单的
+    task = _task("JX261205009.1", ("BL-01", "图号：BLJG-201"))
+    got = match.match_order([task], [own, lent, same_as_own], {"all": True}, conf=CONF,
+                            borrowed={20: "JX261205012", 21: "JX261205012"})["JX261205009.1"]
+    links = _links(got)
+    assert set(links) == {own.page_key(1)}, "整单全给只给本单文件夹里的图"
+    assert (links[own.page_key(1)].file_id, links[own.page_key(1)].from_order, links[own.page_key(1)].pending) ==         (7, "", False)
+
+
 # ---------------------------------------------------------------- 几张任务单、没用上的页
 
 def test_one_page_used_by_two_tasks_carries_the_same_key() -> None:

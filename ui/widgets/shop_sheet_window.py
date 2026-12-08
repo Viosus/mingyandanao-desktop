@@ -12,7 +12,8 @@
 ----
 - 最上面一行数据：任务单号、客户、项目、状态、同步时间；撤回了 / 走完流程了 / ERP 里撤了 / 任务单改过时，
   这一行后面用警示色写那一句（`bll/shop/text.py`），前三种与「版本换了还没重取」时画布锁上。
-- 工具条：勾、笔、橡皮（三选一，再点一下亮着的那颗就回到拖动平移）、撤销、放大、缩小、适应宽度；
+- 工具条：勾、笔、橡皮（三选一，再点一下亮着的那颗就回到拖动平移）、撤销、放大、缩小、适应宽度、转页
+  （眼前这一页顺时针转 90°，只转看的样子，见 `shop_canvas` 文件头）；
   笔亮着时多出三档线宽与墨色（图层色 + `viewer_text.PEN_COLORS` 那六种，颜色片是画出来的）。
 - 页签：任务单各页与每张图纸页。点页签滚到那一页，滚到另一页页签跟着走；点一行「图」那一格跳到对上的图纸页。
 - 左边图层面板：每道工序一行——显不显、层名（色块是画的）、写不写这一层（单选；不可写的灰着）。
@@ -61,6 +62,7 @@ UNDO_NAME = "撤销"
 ZOOM_IN_NAME = "放大"
 ZOOM_OUT_NAME = "缩小"
 FIT_NAME = "适应宽度"
+ROTATE_NAME = "转页"
 #: 三档线宽的名字，与 `ink.PEN_WIDTHS` 一一对应
 WIDTH_NAMES = ("细", "中", "粗")
 #: 墨色里排第一的那一枚：跟着当前图层的颜色
@@ -282,6 +284,9 @@ class ShopSheetWindow(QDialog):
         fit = IconButton("fit-width", label=FIT_NAME)
         fit.clicked.connect(self._canvas.fit_width)
         bar.addWidget(fit)
+        rotate = IconButton("rotate-right", label=ROTATE_NAME)
+        rotate.clicked.connect(self._rotate_page)
+        bar.addWidget(rotate)
 
         self._pen_tools = QWidget(self)
         pen_row = QHBoxLayout(self._pen_tools)
@@ -655,6 +660,9 @@ class ShopSheetWindow(QDialog):
 
     def _on_eraser_tool(self) -> None:
         self._pick_tool(shop_canvas.TOOL_ERASER)
+
+    def _rotate_page(self) -> None:
+        self._canvas.rotate_page()
 
     def _zoom_in(self) -> None:
         self._canvas.zoom_by(_ZOOM_STEP)

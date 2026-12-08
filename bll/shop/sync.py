@@ -20,6 +20,8 @@
   单机没配云存储不算传不上去：清单照写、记 `cloud: false`，之后配好了云存储，下一次同步整版重出重传。
 - **图纸页出不成不拦任务单**：那一页不进清单、交回一句原因；任务单页照出。
 - 只有图纸对应变了（排单的人指定了图、点了「核过」）而内容没变时，任务单页不重排，沿用上一版的页与几何。
+- **一个项目可以挂几单，一份图纸属于整个项目**（2026-12-07 用户）：同一个项目（`_project_orders`：客户、项目名称都一样）
+  另几单文件夹里的图纸也拿来对（`_project_drawings`），对上的照旧只挂对上的那几页；借来的一律等排单的人核过（`match`）。
 - 两台排单的电脑同时出同一版：`add_rev` 只让一台写进去，另一台当成没有变化。
 - 已导入的任务单 PDF 建起来的单（`order_uid` 是 `local:…`），后来由 ERP 读到同一个任务单号时接到 ERP 的订单内码上
   （`store.rekey_sheet`）：勾与手写接着用。ERP 同步从不把 `local:` 的单判成撤了。
@@ -330,6 +332,81 @@ def _order_drawings(run: _Run, out: OrderSync, order_id) -> dict:
     return indexes
 
 
+def _key_of(value) -> str:
+    """客户、项目名称比的时候：折全角、去空白、不分大小写。"""
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(value or "")).split()).casefold()
+
+
+def _day_of(value):
+    from datetime import date
+
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def _project_orders(conn, order_id, conf, *, customer: str = "", project: str = "") -> list:
+    """同一个项目的另几单：[(订单编号, 订单号)]，登记日期离这一单近的先。
+
+    一个项目 = 客户与项目名称都一样（`_key_of` 比），两格都不空；订单表上没写的那一格拿任务单上的（`customer` /
+    `project`）。只看登记日期离这一单不超过 `match.project_days` 天的（0 = 不限），最多 `match.project_max_orders` 单。
+    读不出就当没有别的订单。"""
+    limit = int(conf["match"].get("project_max_orders") or 0)
+    if order_id is None or limit <= 0:
+        return []
+    try:
+        me = conn.execute("SELECT customer, project_name, created_at FROM orders WHERE id = ?",
+                          (int(order_id),)).fetchone()
+    except Exception as exc:  # noqa: BLE001 - 订单表读不出就只看本单
+        _LOG.warning("车间：读不出订单 %s：%s: %s", order_id, type(exc).__name__, exc)
+        return []
+    if me is None:
+        return []
+    me = dict(me)
+    cust = str(me.get("customer") or "").strip() or str(customer or "").strip()
+    proj = _key_of(me.get("project_name")) or _key_of(project)
+    if not cust or not proj:
+        return []
+    try:
+        rows = conn.execute("SELECT id, order_no, project_name, created_at FROM orders WHERE customer = ? AND id <> ?",
+                            (cust, int(order_id))).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("车间：列不出客户 %s 的订单：%s: %s", cust, type(exc).__name__, exc)
+        return []
+    days = int(conf["match"].get("project_days") or 0)
+    mine = _day_of(me.get("created_at"))
+    picked = []
+    for row in rows:
+        row = dict(row)
+        if _key_of(row.get("project_name")) != proj:
+            continue
+        theirs = _day_of(row.get("created_at"))
+        gap = abs((theirs - mine).days) if theirs is not None and mine is not None else 0
+        if days and gap > days:
+            continue
+        picked.append((gap, int(row["id"]), str(row.get("order_no") or "")))
+    picked.sort()
+    return [(oid, no) for _gap, oid, no in picked[:limit]]
+
+
+def _project_drawings(run: _Run, out: OrderSync, order_id, *, customer: str = "", project: str = "") -> tuple:
+    """这一单的图纸，外加同一个项目另几单的：({文件编号: DrawingIndex}, {借来的文件编号: 那一单的订单号})。
+    本单的排在前面（同一份内容本单先占）；另几单取不回来的那几份不记原因（不是这一单的事）。"""
+    indexes = _order_drawings(run, out, order_id)
+    borrowed: dict = {}
+    for oid, order_no in _project_orders(run.conn, order_id, run.conf, customer=customer, project=project):
+        run.check()
+        quiet = OrderSync(order_no=order_no)
+        for fid, index in _order_drawings(run, quiet, oid).items():
+            if fid not in indexes:
+                indexes[fid] = index
+                borrowed[fid] = order_no or f"#{oid}"
+    return indexes, borrowed
+
+
 def _scan_refs(run: _Run, out: OrderSync, tasks, indexes: dict) -> None:
     """扫描件 / 照片样的图纸：行上的图号在图框图号与 PDF 文字里都没对上时，认这几份图纸图签上的图号（`scan_refs`，
     2026-12-07）。认出来的挂在页上（`DrawingPage.scan_ref`），`match` 照判定表 3' 对、恒等排单的人核过。"""
@@ -488,6 +565,8 @@ def _publish(run: _Run, out: OrderSync, sheet, task, tm, indexes: dict) -> str:
                              "px": list(page.get("px") or []), "title": str(link.title or ""),
                              "file_id": int(link.file_id), "page": int(link.page_no), "how": str(link.how),
                              "pending": bool(link.pending)})
+            if link.from_order:
+                drawings[-1]["from_order"] = str(link.from_order)
             if page.get("fresh"):
                 fresh_shas.append(page["sha"])
     have = {d["key"] for d in drawings}
@@ -565,10 +644,11 @@ def _apply(run: _Run, out: OrderSync, tasks, *, judge_gone: bool) -> None:
     if tasks:
         from bll.shop import match
 
-        indexes = _order_drawings(run, out, order_id)
+        indexes, borrowed = _project_drawings(run, out, order_id, customer=tasks[0].customer,
+                                              project=tasks[0].project)
         _scan_refs(run, out, tasks, indexes)
         pins = store.load_pins(run.conn, order_no)
-        matches = match.match_order(tasks, list(indexes.values()), pins, conf=run.conf) or {}
+        matches = match.match_order(tasks, list(indexes.values()), pins, conf=run.conf, borrowed=borrowed) or {}
     live = set()
     for task in tasks:
         run.check()

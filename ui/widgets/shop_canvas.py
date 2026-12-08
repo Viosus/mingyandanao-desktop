@@ -20,6 +20,10 @@
   勾 / 笔 / 橡皮一条操作都不产生（那时拖动就是平移）。
 - **页图按需读**：一张页图几兆到几十兆位图，只给视口附近的几页读进来，离远了就放掉（`_IMAGE_KEEP`）。
 - 图形项一律存进字典（页键 / cid →  项），不从场景里回取：Win7 那套 PySide2 上从临时对象取子对象会失效。
+- **转页只转看的样子**（2026-12-07 用户：「查看窗加一颗「转页」」——扫描图纸常是横着扫进来的）：`rotate_page` 给一页
+  的矩形项加 90° 的倍数的旋转，页图、勾、笔迹都是它的子项跟着转；页里的坐标一个不变，存的操作照旧是原页的点。
+  视口坐标换页里的点一律 `mapFromScene`，页的「看上去」的宽高与左上角记在 `_page_origin` / `_vis_size`，
+  别再拿 `item.pos()` / `rect()` 当看上去的位置。转了几下按页键记在这一扇窗里（换一张任务单不忘，关窗就没了）。
 
 工具
 ----
@@ -201,6 +205,8 @@ class ShopCanvas(QGraphicsView):
         self._pix_items: dict = {}         # 页键 → 贴在页上的页图项（只有读进来的那几页）
         self._image_paths: dict = {}       # 页图的 sha → 本机路径
         self._bad_images: set = set()      # 读不出来的 sha（不再每次滚动都读一遍）
+        self._turns: dict = {}             # 页键 → 转了几个 90°（只是看的样子；换一张任务单不忘）
+        self._page_origin: dict = {}       # 页键 → 这一页看上去的左上角（场景坐标）
 
         # ---- 行与图层
         self._rows: dict = {}              # 行键 → 清单里那一行
@@ -312,6 +318,7 @@ class ShopCanvas(QGraphicsView):
             pen.setCosmetic(True)
             item.setPen(pen)
             item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape, True)
+            item.setRotation(90.0 * (self._turns.get(key, 0) % 4))
             self._scene.addItem(item)
             self._page_items[key] = item
         self._layout_pages()
@@ -681,10 +688,10 @@ class ShopCanvas(QGraphicsView):
         if band is None:
             return
         page_key, rect = band
-        pos = self._page_items[page_key].pos()
+        center = self._page_items[page_key].mapToScene(rect.center())
         self._jumping = True
         try:
-            self.centerOn(pos.x() + rect.center().x(), pos.y() + rect.center().y())
+            self.centerOn(center.x(), center.y())
         finally:
             self._jumping = False
         self._emit_page()
@@ -814,13 +821,51 @@ class ShopCanvas(QGraphicsView):
 
     # ================================================================ 排版与页图
 
+    def _vis_size(self, page: dict) -> tuple:
+        """这一页看上去的 (宽, 高)：转了单数个 90° 时宽高对调。"""
+        if self._turns.get(page["key"], 0) % 2:
+            return page["h"], page["w"]
+        return page["w"], page["h"]
+
     def _layout_pages(self) -> None:
-        widest = max([p["w"] for p in self._pages] or [0.0])
+        sizes = [self._vis_size(p) for p in self._pages]
+        widest = max([w for w, _ in sizes] or [0.0])
         y = 0.0
-        for page in self._pages:
-            self._page_items[page["key"]].setPos((widest - page["w"]) / 2.0, y)
-            y += page["h"] + _PAGE_GAP
+        self._page_origin = {}
+        for page, (vis_w, vis_h) in zip(self._pages, sizes):
+            item = self._page_items[page["key"]]
+            item.setPos(0.0, 0.0)
+            box = item.mapToParent(item.rect()).boundingRect()
+            left = (widest - vis_w) / 2.0
+            item.setPos(left - box.left(), y - box.top())
+            self._page_origin[page["key"]] = QPointF(left, y)
+            y += vis_h + _PAGE_GAP
         self._scene.setSceneRect(QRectF(0.0, 0.0, widest, max(0.0, y - _PAGE_GAP)))
+
+    def rotate_page(self, key=None) -> str:
+        """把一页（不给就是眼前这一页）顺时针转 90°，只转看的样子；停回这一页。交回转的是哪一页（没有页回空串）。"""
+        key = str(key or self.current_page() or "")
+        if key not in self._page_items:
+            return ""
+        turns = (self._turns.get(key, 0) + 1) % 4
+        if turns:
+            self._turns[key] = turns
+        else:
+            self._turns.pop(key, None)
+        self._page_items[key].setRotation(90.0 * turns)
+        self._layout_pages()
+        self._sync_light()
+        self._sync_changed()
+        self._fit_page = key
+        if self._fit:
+            self._apply_fit((key, 0.0))
+        else:
+            self._restore_top((key, 0.0))
+        if key != self._last_page:
+            self._last_page = key
+            self.page_changed.emit(key)
+        self._image_timer.start()
+        return key
 
     def _near_pages(self) -> list:
         """视口里看得见的页，外加前后各一页（页键，照先后）。"""
@@ -904,7 +949,7 @@ class ShopCanvas(QGraphicsView):
             return
         if anchor is None:
             anchor = self._top_anchor()
-        width = item.rect().width()
+        width = self._vis_size(self._pages[self._page_index[self._fit_page]])[0]
         size = self.maximumViewportSize()
         view_w, view_h = max(1, size.width()), max(1, size.height())
         scale = (view_w - 2) / width
@@ -972,7 +1017,7 @@ class ShopCanvas(QGraphicsView):
         y = self.mapToScene(QPoint(0, 0)).y()
         key, offset = self._pages[0]["key"], 0.0
         for page in self._pages:
-            top = self._page_items[page["key"]].pos().y()
+            top = self._origin(page["key"]).y()
             if top <= y:
                 key, offset = page["key"], y - top
         return key, offset
@@ -982,16 +1027,17 @@ class ShopCanvas(QGraphicsView):
         if not self._pages:
             return
         key, offset = anchor if anchor is not None else ("", 0.0)
-        item = self._page_items.get(key)
-        if item is None:
-            item, offset = self._page_items[self._pages[0]["key"]], 0.0
-        offset = min(max(0.0, float(offset)), item.rect().height())
-        lane = self._page_items.get(self._fit_page) if self._fit else None
-        lane = lane if lane is not None else item
+        if key not in self._page_items:
+            key, offset = self._pages[0]["key"], 0.0
+        page = self._pages[self._page_index[key]]
+        offset = min(max(0.0, float(offset)), self._vis_size(page)[1])
+        lane = self._fit_page if self._fit and self._fit_page in self._page_items else key
+        lane_w = self._vis_size(self._pages[self._page_index[lane]])[0]
         view_h = self.viewport().height() / max(1e-9, self._zoom)
         self._jumping = True
         try:
-            self.centerOn(lane.pos().x() + lane.rect().width() / 2.0, item.pos().y() + offset + view_h / 2.0)
+            self.centerOn(self._origin(lane).x() + lane_w / 2.0,
+                          self._origin(key).y() + offset + view_h / 2.0)
         finally:
             self._jumping = False
 
@@ -1042,9 +1088,8 @@ class ShopCanvas(QGraphicsView):
         live = self._live
         if live is None:
             return
-        origin = self._page_items[live["key"]].pos()
-        scene = self._to_scene(pos)
-        point = (scene.x() - origin.x(), scene.y() - origin.y())
+        local = self._page_items[live["key"]].mapFromScene(self._to_scene(pos))
+        point = (local.x(), local.y())
         if point == live["points"][-1]:
             return
         live["points"].append(point)
@@ -1136,11 +1181,15 @@ class ShopCanvas(QGraphicsView):
         """视口坐标落在哪一页上：(页键, 页里的点)；不在任何一页上回 (None, None)。"""
         scene = self._to_scene(pos)
         for page in self._pages:
-            origin = self._page_items[page["key"]].pos()
-            x, y = scene.x() - origin.x(), scene.y() - origin.y()
-            if 0.0 <= x <= page["w"] and 0.0 <= y <= page["h"]:
-                return page["key"], QPointF(x, y)
+            local = self._page_items[page["key"]].mapFromScene(scene)
+            if 0.0 <= local.x() <= page["w"] and 0.0 <= local.y() <= page["h"]:
+                return page["key"], local
         return None, None
+
+    def _origin(self, key: str) -> QPointF:
+        """这一页看上去的左上角（场景坐标）。"""
+        origin = self._page_origin.get(key)
+        return origin if origin is not None else self._page_items[key].pos()
 
     def _row_under(self, page_key: str, local):
         for row in self._rows_on.get(self._page_index.get(page_key, -1), ()):

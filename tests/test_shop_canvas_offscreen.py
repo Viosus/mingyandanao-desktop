@@ -1078,6 +1078,60 @@ def test_tabs_and_canvas_follow_each_other_and_the_drawing_cell_jumps_to_its_pag
         _settle_events()
 
 
+def test_turning_a_page_turns_only_the_view_and_marks_keep_their_page_points() -> None:
+    """2026-12-07 用户：查看窗加一颗「转页」——扫描图纸横着扫进来的。只转看的样子，存的操作照旧是原页的点。"""
+    canvas = _canvas(tool=shop_canvas.TOOL_PEN)
+    try:
+        got = _collect(canvas.ops_made)
+        target = [(120.0, 110.0), (180.0, 150.0), (260.0, 120.0)]
+        _drag(canvas, [_at(canvas, SHEET, x, y) for x, y in target])
+        before = got[-1][0]["pts"]
+
+        canvas.show_page(DRAWING)
+        assert canvas.rotate_page() == DRAWING and ps.page_turns(canvas, DRAWING) == 1
+        drawing = ps.page_item(canvas, DRAWING)
+        box = drawing.mapToParent(drawing.rect()).boundingRect()
+        assert abs(box.width() - 842.0) < 1e-6 and abs(box.height() - 1191.0) < 1e-6, "横着的图转成竖着的"
+        assert canvas.current_page() == DRAWING, "转完停在这一页"
+        sheet = ps.page_item(canvas, SHEET)
+        assert box.top() > sheet.mapToParent(sheet.rect()).boundingRect().bottom(), "页照旧一页接一页往下排"
+
+        canvas.rotate_page(SHEET)                                # 任务单页也能转：勾、笔落回原页的同一个点
+        _drag(canvas, [_at(canvas, SHEET, x, y) for x, y in target])
+        after = got[-1][0]["pts"]
+        assert len(after) == len(before) and all(abs(x - y) <= 12 for x, y in zip(before, after)), (before, after)
+        assert after[0] == before[0] or abs(after[0] - before[0]) <= 12
+
+        canvas.set_tool(shop_canvas.TOOL_TICK)
+        _click(canvas, _at(canvas, SHEET, 700, 117))              # 第 1 行
+        assert (got[-1][0]["op"], got[-1][0]["row"]) == ("tick", "row1")
+
+        canvas.set_pages(_pages())                                # 换一版清单：转过的样子留着
+        assert ps.page_turns(canvas, SHEET) == 1 and ps.page_turns(canvas, DRAWING) == 1
+        for _ in range(3):
+            canvas.rotate_page(DRAWING)
+        assert ps.page_turns(canvas, DRAWING) == 0 and ps.page_item(canvas, DRAWING).rotation() == 0.0
+    finally:
+        canvas.close()
+        _settle_events()
+
+
+def test_the_window_has_a_turn_page_button_that_turns_the_page_in_view() -> None:
+    window = _window(_opened())
+    try:
+        canvas = ps.canvas_of(window)
+        ps.pick_tab(window, 1)
+        buttons = [w for w in window.findChildren(QWidget) if w.accessibleName() == "转页"]
+        assert len(buttons) == 1
+        buttons[0].click()
+        _app.processEvents()
+        assert ps.page_turns(canvas, DRAWING) == 1 and ps.page_turns(canvas, SHEET) == 0
+        assert ps.current_tab(window) == 1
+    finally:
+        window.close()
+        _settle_events()
+
+
 def test_closing_the_window_says_so_once() -> None:
     window = _window(_opened())
     closed = _collect(window.closed)
@@ -1112,7 +1166,7 @@ def test_every_word_in_the_window_is_a_name_or_data_and_nothing_is_a_pictograph(
             tip = w.toolTip()
             assert not tip or tip == w.accessibleName() or w.property("tipKind") == "data", (type(w).__name__, tip)
         names = {w.accessibleName() for w in widgets if w.accessibleName()}
-        for name in ("勾", "笔", "橡皮", "撤销", "放大", "缩小", "适应宽度", "细", "中", "粗", "图层色", "显示", "写这一层"):
+        for name in ("勾", "笔", "橡皮", "撤销", "放大", "缩小", "适应宽度", "转页", "细", "中", "粗", "图层色", "显示", "写这一层"):
             assert name in names, name
 
         found = _visible_texts(window)

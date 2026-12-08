@@ -397,6 +397,40 @@ def test_one_number_on_several_drawings_waits_for_the_planner(conn, erp, tmp_pat
     assert sync.rematch_order(conn, ORDER).said == text.PINS_SAME.format(order_no=ORDER)
 
 
+def test_drawings_in_another_order_of_the_same_project_are_used_and_wait_for_the_planner(
+        conn, erp, tmp_path, monkeypatch) -> None:
+    """2026-12-07 用户：「一个项目可以挂多个订单。一个文件属于一个项目」。图放在同一个项目另一单的文件夹里，
+    这一单同步时照样对上、只挂对上的那几页，借来的等排单的人核过；客户一样、项目不一样的，登记日期离得太远的不借。"""
+    from bll.store import order_ops
+
+    other = "JX260801005"
+    lend_id, fid, keys, _drawn = _order_with_drawing(
+        conn, tmp_path, monkeypatch, pages_of=(("G05-050", "外视图"), ("G05-051", "外视图")))
+    conn.execute("UPDATE orders SET order_no = ?, project_name = ? WHERE id = ?", (other, "某项目", lend_id))
+    my_id, _ = order_ops.create_order(conn, customer="某客户", project_name="某 项目", order_no=ORDER)
+    stranger, _ = order_ops.create_order(conn, customer="某客户", project_name="另一个项目", order_no="JX260801006")
+    conn.commit()
+    conf = sync.shop_config.settings({})
+    assert [no for _oid, no in sync._project_orders(conn, my_id, conf)] == [other], "折了空白之后项目名一样才算"  # noqa: SLF001
+    assert sync._project_orders(conn, stranger, conf) == []                                                  # noqa: SLF001
+
+    erp.put(_task(1, req="图号：G05-050"))
+    out = sync.sync_order(conn, ORDER, session=object())
+    assert out.new == [f"{ORDER}.1"]
+    manifest = store.manifest_of(conn, _one(conn).id)
+    (page,) = manifest["drawings"]
+    assert (page["key"], page["how"], page["pending"], page["file_id"], page["from_order"]) ==         (keys[0], mf.HOW_REF, True, fid, other)
+    assert mf.for_viewer(manifest, planner=False)["drawings"] == [], "别的订单的图：排单的人核过才给工人"
+
+    conn.execute("UPDATE orders SET created_at = ? WHERE id = ?", ("2020-01-01 08:00:00", lend_id))
+    conn.commit()
+    assert sync._project_orders(conn, my_id, conf) == [], "登记日期离得超过 match.project_days 天的不算"  # noqa: SLF001
+    unlimited = sync.shop_config.settings({"match": {"project_days": 0}})
+    assert sync._project_orders(conn, my_id, unlimited) == [(lend_id, other)]  # noqa: SLF001
+    assert sync._project_orders(conn, my_id, sync.shop_config.settings(  # noqa: SLF001
+        {"match": {"project_days": 0, "project_max_orders": 0}})) == []
+
+
 def test_a_task_sheet_pdf_in_the_folder_is_never_matched_as_a_drawing(conn) -> None:
     rows = [{"id": 1, "src_path": "a/生产任务单.pdf", "doc_kind": "task_sheet", "kind": "pdf"},
             {"id": 2, "src_path": "a/图.DWG", "doc_kind": "unknown", "kind": "other"},

@@ -117,6 +117,8 @@ DRAWING_GIVEN = "给"
 #: 指定图纸窗里那一页现在哪张任务单都没用上（数据）
 DRAWING_UNUSED = "没对上"
 DRAWING_PAGE = "{file} 第 {page} 页"
+#: 同一个项目另一单文件夹里的图纸：名字后面带上那一单的订单号（数据）
+FROM_ORDER = "{name}（订单 {order_no}）"
 WHOLE_SHEET = "整张任务单"
 ROW_LINE = "{seq} {glass_no} {w}×{h}"
 CREW_SAME = "名单没有改动。"

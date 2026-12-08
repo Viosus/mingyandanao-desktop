@@ -618,8 +618,11 @@ class ShopActivity(PageActivity):
         self._dwg_rows = []
         for page in [p for p in (manifest.get("drawings") or []) if isinstance(p, dict)]:
             how = str(page.get("how") or "")
+            title = str(page.get("title") or "").strip() or text.NOT_GIVEN
+            if page.get("from_order"):
+                title = text.FROM_ORDER.format(name=title, order_no=page["from_order"])
             self._dwg_rows.append({
-                "key": str(page.get("key") or ""), "title": str(page.get("title") or "").strip() or text.NOT_GIVEN,
+                "key": str(page.get("key") or ""), "title": title,
                 "how": mf.HOW_ZH.get(how, how or text.NOT_GIVEN), "pending": bool(page.get("pending")),
                 "give": text.DRAWING_PENDING if page.get("pending") else text.DRAWING_GIVEN})
         self._fill_table(self._dwg_table, [(r["title"], r["how"], r["give"]) for r in self._dwg_rows])
