@@ -316,3 +316,18 @@ def test_new_folder_prefill_from_what_the_conversion_printed(app, tmp_path):
     assert none == {"values": {"customer": "", "delivery_date": ""}}
     assert one == {"values": {"customer": "网页预填客户", "delivery_date": "2026-09-30"}}
     assert both == {"values": {"customer": "", "delivery_date": "2026-09-30"}}
+
+
+def test_send_to_folder_stores_only_the_named_products(app, tmp_path):
+    """「发送到 ▸ 云文件夹」（2026-12-07 第 9 条）：`products` 给了就只存那几份转出来的（框里的照 `sources` 交几份存几份）。"""
+    oid = _seed_order()
+    client, h = _logged_in(app)
+    with client:
+        keep = _inject_product(app, client, h, _xlsx(tmp_path / "要存的.xlsx", [["编号", "宽"], ["A", 1]]))
+        _inject_product(app, client, h, _xlsx(tmp_path / "不存的.xlsx", [["编号", "宽"], ["B", 2]]))
+        out = _save_all(app, client, h, sources=[], order_id=oid, products=[keep.id])
+        assert out["ok"], out
+        assert _files_of(oid) == ["要存的.xlsx"]
+        nothing = client.post("/api/format/save_all", json={"sources": [], "order_id": oid, "products": []},
+                              headers=h).json()
+    assert nothing.get("ok") is False and "job_id" not in nothing

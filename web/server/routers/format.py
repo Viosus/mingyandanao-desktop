@@ -1290,6 +1290,8 @@ class SaveAllBody(BaseModel):
     order_id: int | None = None
     #: 新建一单再存（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
     new_order: dict[str, str] | None = None
+    #: 「发送到 ▸ 云文件夹…」（2026-12-07）：只带「转出来的文件」里这几份（编号）；None = 「存进文件夹」存全部
+    products: list[str] | None = None
 
 
 def _keep_unsynced(conn, paths: list[str]) -> None:
@@ -1323,6 +1325,9 @@ def save_all(body: SaveAllBody, request: Request, user: WebUser = Depends(curren
         return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
     order_id = None if body.new_order is not None else int(body.order_id)
     prods = sess.products_to_store(order_id)
+    if body.products is not None:
+        want = {str(x) for x in body.products}
+        prods = [p for p in prods if str(p.id) in want]
     if not entries and not prods:
         return {"said": ft.SAVE_NOTHING, "ok": False}
     if body.new_order is not None:

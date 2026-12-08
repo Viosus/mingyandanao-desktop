@@ -1827,17 +1827,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         self.offer_files(paths)
 
-    def on_library_files_dropped(self, rows: list[dict]) -> None:
+    def on_library_files_dropped(self, rows: list[dict]) -> int:
         """资源页的文件拖进对话（2026-10-07）：它们本来就在库里、有编号，**不再登记一遍**，
         直接记成本会话里「刚放进来的文件」（同拖进一份本机文件、按「让 AI 读」之后那一步），
-        下一轮发给对话服务当缺省（`context_files`）。"""
+        下一轮发给对话服务当缺省（`context_files`）。返回记进去了几份（「发送到 ▸ 明言AI」说结果用）。"""
         if rows and not self._files_allowed():
             self._say_files_refused()            # 岗位放不了文件（2026-11-02）：一份都不记
-            return
+            return 0
         if self._session_id is None:
             self._add(NoticeLine("还没有打开的对话，文件没有放进来。", "warn"))
             self._scroll_to_bottom()
-            return
+            return 0
         files = self._files_of(self._session_id)
         seq = self._session_sends.get(self._session_id, 0)
         names = []
@@ -1855,6 +1855,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._drop_empty_hint()
             self._add(NoticeLine("已放进对话：" + "、".join(names)))
             self._scroll_to_bottom()
+        return len(names)
 
     def paste_files(self, rows: list[dict], paths: list[str]) -> str:
         """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：库里的文件记成这一回的文件，

@@ -547,9 +547,11 @@ def test_file_cards_open_with_preview_and_share_the_selection(monkeypatch, tmp_p
     card = model.item(model.row_of_key(ids["f_own"]))
     page._file_grid.open_requested.emit(card)                      # noqa: SLF001
     assert [int(r["id"]) for r in seen] == [ids["f_own"]]
-    # 卡片菜单第一项就是「预览」
+    # 卡片菜单不摆「预览」与复制那几项（2026-12-07 第 9 条：双击就是预览、Ctrl+C 照旧复制），第一项是「用电脑程序打开」
     menu = page._file_grid_menu.build_menu(page._file_grid.card_rect(ids["f_own"]).center())  # noqa: SLF001
-    assert menu.actions()[0].text() == "预览"
+    texts = [a.text() for a in menu.actions() if a.text()]
+    assert texts[0] == "用电脑程序打开" and "预览" not in texts
+    assert not any(t.startswith("复制") for t in texts)
     # 在表里选、切成卡片还是那一份（同资源管理器）；反过来也一样
     page.set_view_mode("rows", remember=False)
     r = next(i for i, f in enumerate(page._files) if int(f["id"]) == ids["f_sheet"])  # noqa: SLF001

@@ -278,7 +278,7 @@ def test_the_shared_file_menu_has_save_as_for_one_and_for_several(tmp_path, pick
         one = menu.build_menu(table.visualItemRect(table.item(0, 0)).center())
         names = [a.text() for a in one.actions()]
         act = next(a for a in one.actions() if a.text() == "另存为…")
-        assert act.isEnabled() and names.index("另存为…") == names.index("打开所属文件") + 1
+        assert act.isEnabled() and names.index("另存为…") == names.index("用电脑程序打开") + 1   # 文件表叫这个（12-07）
         pick["file"] = str(tmp_path / "存" / "合同.xlsx")
         act.trigger()
         assert (tmp_path / "存" / "合同.xlsx").read_bytes() == b"11"

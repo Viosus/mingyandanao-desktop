@@ -201,9 +201,10 @@ def test_orders_menus_drop_the_items_the_role_lacks(as_user, temp_db):
     assert "看这一单的文件" in texts
     page.enter_folder(1)
     ftexts = _texts(page._files_menu.build_menu(QPoint(-10, -10), only=[0]))   # noqa: SLF001
-    for gone in ("改单据类型…", "放进已制合同", "放进整理", "放进核对框 1", "放进核对框 2", "从列表中删除", "问 AI"):
+    # 2026-12-07 第 9 条：「放进…」收进「发送到 / 移到」两个子菜单；岗位一样都用不了时两个子菜单都不摆
+    for gone in ("改单据类型…", "发送到", "移到", "从列表中删除", "问 AI"):
         assert gone not in ftexts, gone
-    assert "复制文件" in ftexts
+    assert "复制文件" not in ftexts, "复制那几项从右键拿掉了（Ctrl+C 照旧）"
 
 
 def test_orders_menus_keep_everything_for_a_full_role(as_user, temp_db):
@@ -214,8 +215,12 @@ def test_orders_menus_keep_everything_for_a_full_role(as_user, temp_db):
         assert kept in texts, kept
     page.enter_folder(1)
     ftexts = _texts(page._files_menu.build_menu(QPoint(-10, -10), only=[0]))   # noqa: SLF001
-    for kept in ("改单据类型…", "放进已制合同", "放进整理", "放进核对框 1", "放进核对框 2", "从列表中删除", "问 AI"):
+    built = page._files_menu.build_menu(QPoint(-10, -10), only=[0])          # noqa: SLF001
+    for kept in ("改单据类型…", "发送到", "移到", "从列表中删除", "问 AI"):
         assert kept in ftexts, kept
+    subs = {a.text(): _texts(a.menu()) for a in built.actions() if a.menu() is not None}
+    assert subs["发送到"] == ["整理", "核对框 1", "核对框 2", "明言AI"]
+    assert subs["移到"] == ["另一个文件夹…", "已制合同"]
 
 
 def test_orders_doors_follow_identity_changes(as_user, temp_db):

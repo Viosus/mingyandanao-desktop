@@ -315,21 +315,37 @@ def save_as(parent, items, *, say: Optional[Callable[[str], Any]] = None) -> str
     return said
 
 
-def popup(widget, global_pos, items, *, say: Optional[Callable[[str], Any]] = None, extra=()) -> None:
+def add_entries(menu, entries) -> None:
+    """往菜单里加几项 [(名字, 点不点得动, 点了做什么)]；「点了做什么」是一串同样的几项时摆成子菜单
+    （整理页文件框的「发送到」，2026-12-07 第 9 条）。名字是空串的一项是分隔线。"""
+    for name, enabled, run in entries or ():
+        if not name:
+            menu.addSeparator()
+            continue
+        if isinstance(run, (list, tuple)):
+            sub = menu.addMenu(str(name))
+            add_entries(sub, run)
+            sub.setEnabled(bool(enabled) and bool(run))
+            continue
+        more = menu.addAction(str(name))
+        more.setEnabled(bool(enabled))
+        more.triggered.connect(lambda _c=False, fn=run: fn())
+
+
+def popup(widget, global_pos, items, *, say: Optional[Callable[[str], Any]] = None, extra=(), before=()) -> None:
     """「另存为…」的右键菜单（文件框里的一行、对话里的文件卡片、附件）。没有可存的就灰着。
-    `extra`：接在后面的几项 [(名字, 点不点得动, 点了做什么)]（文件框的「粘贴」，2026-11-24）。"""
+    `before`：摆在「另存为…」前面的几项（文件框的「预览」「发送到」，2026-12-07）；`extra`：接在后面的几项
+    （文件框的「拿掉」「粘贴」，2026-11-24）。每一项都是 (名字, 点不点得动, 点了做什么)，写法见 `add_entries`。"""
     from PySide6.QtWidgets import QMenu
 
     items = [it for it in (items or []) if isinstance(it, SaveItem)]
     menu = QMenu(widget)
     menu.setObjectName("saveAsMenu")
+    add_entries(menu, before)
     act = menu.addAction(ACTION if len(items) <= 1 else f"{ACTION}（{len(items)} 份）")
     act.setEnabled(any(it.usable() for it in items))
     act.triggered.connect(lambda _c=False: save_as(widget, items, say=say))
-    for name, enabled, run in extra or ():
-        more = menu.addAction(str(name))
-        more.setEnabled(bool(enabled))
-        more.triggered.connect(lambda _c=False, fn=run: fn())
+    add_entries(menu, extra)
     if not getattr(widget, "exec_menus", True):      # 离屏用例：建出来不 exec，记下给用例看
         widget.last_menu = menu
         return

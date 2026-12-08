@@ -755,7 +755,7 @@ def test_edit_and_rename_sit_under_the_products_and_in_the_row_menu(page, tmp_pa
     menu.anchor_row = page._product_rows[0]                                # noqa: SLF001
     page._product_menu_extra(menu, [page._product_rows[0]])                # noqa: SLF001
     texts = [a.text() for a in menu.actions() if a.text()]
-    assert texts[:4] == ["修改", "改名", "从列表里拿掉", "对照"]
+    assert texts[:6] == ["预览", "发送到", "修改", "改名", "从列表里拿掉", "对照"]   # 预览、发送到 2026-12-07 第 9 条
     made.unlink()
     assert page.edit_product() == "「说明.txt」已经不在了。"
 

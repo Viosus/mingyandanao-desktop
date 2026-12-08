@@ -155,6 +155,18 @@ export const zh = {
     putFinal: '放入已制合同',
     markFinal: '放进已制合同',
     unmarkFinal: '移出已制合同',
+    /** 文件右键两个子菜单（2026-12-07 第 9 条，同电脑版 folder_text.SEND_TO / SEND_TARGETS / MOVE_*） */
+    sendTo: '发送到',
+    sendTargetFormat: '整理',
+    sendTargetCheck: (n: number) => `核对框 ${n}`,
+    sendTargetChat: '明言AI',
+    /** 整理页框里 / 转出来的文件「发送到」里那一项（同电脑版 format_text.SEND_FOLDER） */
+    sendTargetFolder: '云文件夹',
+    moveTo: '移到',
+    moveOtherFolder: '另一个文件夹',
+    moveFinal: '已制合同',
+    moveFiles: '文件',
+    moveFolderTitle: '移到哪一个文件夹',
     project: '项目',
     orderDate: '下单日期',
     deliveryDate: '交货日期',
@@ -468,6 +480,8 @@ export const zh = {
     copiedFileN: (n: number, shown: string) => `已复制 ${n} 份文件：${shown}`,
     noOrderSelected: '没有选中订单。',
     noFileSelected: '没有选中文件。',
+    /** 「移到 ▸ 另一个文件夹…」挑的就是开着的这一单（同电脑版 folder_text.MOVED_NOWHERE） */
+    movedNowhere: '就在这个文件夹里，没有移。',
     noCustomerName: '这一单没有客户名。',
     noFilesChosen: '没有选择文件。',
     noNewOrder: '没有新建订单。',

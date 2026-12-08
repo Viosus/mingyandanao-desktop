@@ -1940,8 +1940,9 @@ class CheckActivity(PageActivity):
         """按级别过滤并定位。返回中文人话——AI 跳转后这句会回灌给模型。
 
         `files` + `box`（2026-10-07）：资源页文件右键「放进核对框 1 / 2」交过来的库里的文件，放进第 `box` 个框
-        （框不够就补到那么多个）。"""
-        if params.get("files"):
+        （框不够就补到那么多个）。`paths` + `names`（2026-12-07 第 9 条）：整理页框里的本机文件「发送到 ▸ 核对框 N」，
+        原样放进那个框（`names` 是路径 → 原名，云端取回的缓存本机叫哈希名）。两样一起给时都放进去。"""
+        if params.get("files") or params.get("paths"):
             try:
                 n = int(params.get("box") or 1)
             except (TypeError, ValueError):
@@ -1949,8 +1950,17 @@ class CheckActivity(PageActivity):
             n = max(1, min(n, 8))
             while len(self._boxes) < n:
                 self.add_box(quiet=True)
-            said = self.take_library_files(self._boxes[n - 1], params.get("files"))
-            return f"已打开核对页，{said}"
+            box = self._boxes[n - 1]
+            saids = []
+            local = [str(p) for p in params.get("paths") or () if p]
+            if local:
+                names = params.get("names") if isinstance(params.get("names"), dict) else None
+                _added, said = box.add_paths(local, names=names)
+                self._hint.setText(said)
+                saids.append(said)
+            if params.get("files"):
+                saids.append(self.take_library_files(box, params.get("files")))
+            return "已打开核对页，" + "".join(s for s in saids if s)
         severity = str(params.get("severity") or "").strip()
         if severity and severity not in _SEVERITY_ZH:
             # 认不出的级别不静默忽略，也不猜（铁律 3）

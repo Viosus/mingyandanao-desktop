@@ -639,6 +639,8 @@ class _TakeoffWorker(QThread):
 class FormatActivity(PageDragFeedback, PageActivity):
     page_key = "format"
     page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
+    #: 文件右键「发送到 ▸ 明言AI」交给谁（2026-12-07 第 9 条）：壳层注入 `MainWindow.give_files_to_ai`
+    ai_files_handler = None
 
     def _build(self) -> None:
         #: 别的入口点名交过来的那一单（首页「导出合同」「图纸信息提取」先挑云文件夹再直接进这一页，
@@ -1404,7 +1406,125 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._src_box.paste_failed.connect(lambda why: self._hint.setText(why))
         # 右键框里一份文件「另存为…」那一句结果（2026-10-26）
         self._src_box.notice.connect(lambda said: self._hint.setText(said))
+        # 右键一行「预览」「发送到」、双击一行在应用里预览（2026-12-07 第 9 条：「整理需要有文件预览」）
+        self._src_box.preview_handler = self._preview_file
+        self._src_box.send_handler = self._send_entries
         return self._src_box
+
+    # ---- 预览、发送到（2026-12-07 第 9 条：文件在应用里来回转） ----
+
+    def _preview_file(self, path: str, name: str = "") -> str:
+        """在应用里预览一份本机文件（`activity/file_preview`：PDF / 图片照原样、Excel 只读表格、Word 与文字看字，
+        CAD 与认不出的交给电脑上的程序）。返回中文一句话（也写进提示条）。"""
+        from activity.file_preview import show_preview
+
+        said = show_preview(self.dialog_parent(), str(path), name=name or Path(str(path)).name,
+                            exec_=self._exec_dialogs)
+        if said:
+            self._hint.setText(said)
+        return said
+
+    def _send_entries(self, paths, *, products: bool = False) -> list:
+        """「发送到」那几项：核对框 1 / 核对框 2、明言AI、云文件夹…（写法同 `activity.save_as.add_entries`）。
+        岗位用不了核对 / 明言AI 的那一项根本不摆；「云文件夹…」要用得了「存进文件夹」那一套（同「存进文件夹」那颗键）。
+        `products=True`：打在「转出来的文件」上（存进云文件夹时当转出来的单据登记，不当框里的原件导入）。"""
+        from bll.auth import features
+        from bll.widgets import folder_text
+
+        paths = [str(p) for p in paths or () if p]
+        names = dict(folder_text.SEND_TARGETS)
+        out: list = []
+        if features.allowed("check"):
+            out.append((names["check1"], bool(paths), lambda: self.send_to_check(paths, 1)))
+            out.append((names["check2"], bool(paths), lambda: self.send_to_check(paths, 2)))
+        if features.allowed("chat"):
+            out.append((names["chat"], bool(paths), lambda: self.send_to_ai(paths)))
+        out.append((_ft.SEND_FOLDER, bool(paths) and not self._packing,
+                    lambda: self.send_to_folder(paths, products=products)))
+        return out
+
+    def _send_name(self, path: str) -> str:
+        """这一份交出去时叫什么：框里的照框里摆的原名（云端取回的缓存本机叫哈希名），别的照文件名。"""
+        if any(self._pkey(p) == self._pkey(path) for p in self._src_box.paths()):
+            return self._src_box.display_name(path)
+        return Path(path).name
+
+    def send_to_check(self, paths, box: int = 1) -> str:
+        """「发送到 ▸ 核对框 N」：这几份原样放进核对页第 N 个框（本机文件，核对页按它自己的规矩自动核）。"""
+        paths = [str(p) for p in paths or () if p and Path(str(p)).is_file()]
+        if not paths:
+            said = "文件不在了，没有放进核对框。"
+            self._hint.setText(said)
+            return said
+        said = self.go("check", {"paths": paths, "names": {p: self._send_name(p) for p in paths}, "box": int(box)})
+        return said or _ft.sent_to(f"核对框 {int(box)}", len(paths))
+
+    def send_to_ai(self, paths) -> str:
+        """「发送到 ▸ 明言AI」：库里有编号的按编号交（不再登记一遍），本机文件交给对话出卡片。打开 AI 栏归壳层。"""
+        rows, local = [], []
+        for p in paths or ():
+            fid = self._file_id_of(str(p))
+            if fid is not None:
+                rows.append({"id": int(fid), "name": self._send_name(str(p))})
+            elif Path(str(p)).is_file():
+                local.append(str(p))
+        handler = self.ai_files_handler
+        if not callable(handler):
+            said = "这里打不开明言AI，没有交过去。"
+            self._hint.setText(said)
+            return said
+        if not rows and not local:
+            said = "文件不在了，没有交给明言AI。"
+            self._hint.setText(said)
+            return said
+        said = str(handler(rows, local) or "")
+        if said:
+            self._hint.setText(said)
+        return said
+
+    def send_to_folder(self, paths, *, products: bool = False) -> str:
+        """「发送到 ▸ 云文件夹…」：挑一单，只把这几份存进去（页面上别的文件不动）。框里的照「存进文件夹」那一套导入 /
+        归过来，转出来的按各自的单据类型登记并上云（`to_folder.put_all_into_folder`）。返回中文一句话。"""
+        if self._packing:
+            said = _ft.SAVE_BUSY
+            self._hint.setText(said)
+            return said
+        want = {self._pkey(str(p)) for p in paths or () if p}
+        if not want:
+            said = _ft.SAVE_NOTHING
+            self._hint.setText(said)
+            return said
+        self._folder_prefill = {}
+
+        def store(*, order_id: int | None = None, new_order: dict | None = None) -> str:
+            return self._store_these(want, products=products, order_id=order_id, new_order=new_order)
+
+        return self._list_folders(store, how="existing")
+
+    def _store_these(self, want: set, *, products: bool, order_id=None, new_order=None) -> str:
+        from bll.formats.to_folder import Made
+
+        if products:
+            files = []
+            made = [Made(path=str(r.get("src_path")), doc_kind=str(r.get("doc_kind") or "export"),
+                         name=Path(str(r.get("src_path"))).name, was=list(r.get("was") or ()))
+                    for r in self._product_rows if self._pkey(str(r.get("src_path") or "")) in want]
+        else:
+            files = [f for f in self._box_files() if self._pkey(f.path) in want]
+            made = []
+        if not files and not made:
+            said = _ft.SAVE_NOTHING
+            self._hint.setText(said)
+            return said
+        sheets = {k: v for k, v in dict(self._src_box.sheet_picks()).items() if self._pkey(k) in want}
+
+        def work(conn, report):
+            from bll.formats import to_folder
+
+            fn = to_folder.put_all_into_folder
+            return fn(conn, files, made, order_id=order_id, new_order=new_order, sheets=sheets, progress=report)
+
+        return self._run_into_folder(work, label=_ft.SAVE_VERB, started=_ft.save_started(len(files) + len(made)))
 
     # ---- 「临时信息」：框底下那个小文本框（2026-10-05） ----
     #
@@ -4730,12 +4850,21 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         row = getattr(menu, "anchor_row", None) or (rows[0] if len(rows) == 1 else None)
         menu.addSeparator()
+        picked = [r for r in (rows or []) if isinstance(r, dict)] or ([row] if row else [])
+        # 预览打在鼠标下那一份上、「发送到」打在选中的那几份上（2026-12-07 第 9 条）；双击照旧是「修改」
+        path = str(row.get("src_path") or "") if isinstance(row, dict) else ""
+        act = menu.addAction(_ft.PRODUCT_PREVIEW, lambda p=path: self._preview_file(p))
+        act.setEnabled(bool(path))
+        from activity.save_as import add_entries
+        from bll.widgets import folder_text
+
+        sends = [str(r.get("src_path")) for r in picked if r.get("src_path")]
+        add_entries(menu, [(folder_text.SEND_TO, bool(sends), self._send_entries(sends, products=True))])
         # 修改 / 改名打在鼠标下那一份上；「从列表里拿掉」打在选中的那几份上（2026-11-23）
         act = menu.addAction(_ft.PRODUCT_EDIT, lambda r=row: self.edit_product(r))
         act.setEnabled(bool(row and row.get("src_path")))
         act = menu.addAction(_ft.PRODUCT_RENAME, lambda r=row: self.rename_product(r))
         act.setEnabled(bool(row and row.get("src_path")))
-        picked = [r for r in (rows or []) if isinstance(r, dict)] or ([row] if row else [])
         act = menu.addAction(_ft.PRODUCT_DROP, lambda rs=picked: self.drop_products(rs))
         act.setEnabled(bool(picked))
         act = menu.addAction("对照", lambda r=row: self._compare_product(r))

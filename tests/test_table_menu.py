@@ -494,7 +494,7 @@ def test_card_and_row_menus_offer_the_same_items(kind: str) -> None:
     if kind == "order":
         assert "按库里这一单出合同…" in texts
     else:
-        assert "打开所属文件" in texts, "文件卡片与文件表一样有「打开所属文件」"
+        assert "用电脑程序打开" in texts, "文件卡片与文件表一样有「用电脑程序打开」（2026-12-07 起文件那一类叫这个）"
 
     # 多选：叫法跟着张数 / 行数走，其余照旧一样
     table.selectAll()

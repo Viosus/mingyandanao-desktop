@@ -648,6 +648,9 @@ class MainWindow(QMainWindow):
             page.progress_done = self._clear_progress_if_idle
             # 表格右键的「问 AI」（用户反馈第 7 条）：填进输入框，不自动发送
             page.ask_ai.connect(self._ask_ai)
+            # 壳层 → 资源页 / 整理页：文件右键「发送到 ▸ 明言AI」（2026-12-07 第 9 条）交给右半边的对话
+            if hasattr(page, "ai_files_handler"):
+                page.ai_files_handler = self.give_files_to_ai
             # 壳层 → 知识库页：「引导录入」在明言AI 里开一个「知识库引导」对话（2026-11-22）
             if hasattr(page, "guide_starter"):
                 page.guide_starter = self.start_kb_guide
@@ -1914,6 +1917,25 @@ class MainWindow(QMainWindow):
         if said:
             self._footer.notice(said)
         return said
+
+    def give_files_to_ai(self, rows=(), paths=()) -> str:
+        """各页文件右键「发送到 ▸ 明言AI」（2026-12-07 第 9 条：文件在应用里来回转）：右半边明言AI 打开，
+        库里的文件（{id, name}）记成这一回放进来的文件、不再登记；本机文件出卡片让人定（同拖进对话）。
+        不替人发话。返回中文一句话。"""
+        why = _chat_hidden_said()
+        if why:                                  # 岗位用不了明言AI（2026-11-02）
+            return why + "。"
+        files = [dict(r) for r in rows or () if isinstance(r, dict)]
+        local = [str(p) for p in paths or () if p and not isinstance(p, dict)]
+        if not files and not local:
+            return "没有交给明言AI 的文件。"
+        self._bring_forward()
+        self.open_ai_panel(focus=False)
+        put = self._chat.on_library_files_dropped(files) if files else 0
+        if local:
+            self._chat.offer_files(local)
+        n = int(put or 0) + len(local)
+        return f"已把 {n} 份文件交给明言AI。" if n else "文件没有交给明言AI。"
 
     def expand_to_ai(self, text: str, paths=()) -> str:
         """首页会话框右上角「展开」：去明言AI 页接着写（话与附件带过去，不发）。

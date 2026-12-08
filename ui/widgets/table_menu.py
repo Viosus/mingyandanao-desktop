@@ -57,6 +57,9 @@ _NO_FILE_KINDS = ("order", "change_log", "account",      # account：设置页�
 
 #: `on_open` 那一项的叫法：订单（文件夹）是「打开」，文件是「预览」
 _OPEN_LABELS = {"order": "打开", "file": "预览"}
+#: 打开这一行所属的那份文件（核对发现、任务单、料单行……）；文件表那一行本身就是文件时叫「用电脑程序打开」（2026-12-07）
+OPEN_OWNER = "打开所属文件"
+OPEN_ITSELF = "用电脑程序打开"
 
 
 class _TableAdapter:
@@ -237,7 +240,8 @@ class RowMenu(QObject):
                  on_open: Callable[[object], str] | None = None,
                  open_label: str | None = None,
                  copy_mime: Callable[[list[dict]], object] | None = None,
-                 delete_feature: str | None = None) -> None:
+                 delete_feature: str | None = None,
+                 copy_items: bool = True) -> None:
         super().__init__(table)
         self._table = table
         self._view = _CardAdapter(table) if isinstance(table, CardGridView) else _TableAdapter(table)
@@ -257,6 +261,9 @@ class RowMenu(QObject):
         #: 复制时连「库里的文件」一起放进剪贴板（资源页文件列表给，2026-10-13，`ui/widgets/paste_files`）：
         #: `copy_mime(行列表)` 回一份 QMimeData（只带那个格式），这里再把原来那段文字放进去
         self._copy_mime = copy_mime
+        #: 右键菜单里摆不摆「复制文件 / 复制这一格 / 复制整行」（2026-12-07 用户第 9 条：「复制功能以及预览不重要，重要的是
+        #: 能在应用里来回转、随意存」——资源页文件夹里那几张文件表不摆）。Ctrl+C 照旧能复制，不归这一格管
+        self._copy_items = bool(copy_items)
 
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.customContextMenuRequested.connect(self._show)
@@ -379,22 +386,23 @@ class RowMenu(QObject):
         menu.anchor_row = self._row_getter(anchor_n) if anchor_n is not None else None
         if self._on_open is not None:
             self._add_open_action(menu, index, sel_rows)
-        # 复制两项放最前：订单号 / 客户名 / 日期……随手复制到微信、ERP 里去
-        if self._copy_mime is not None:
-            # 文件列表多一项「复制文件」：粘进整理 / 核对 / 明言AI 的是这几份文件（2026-10-13）
-            act_files = menu.addAction(f"复制文件（{len(rows)} 份）" if len(rows) > 1 else "复制文件",
-                                       lambda: self.copy_files(rows))
-            act_files.setEnabled(bool(rows))
-        cell = view.text_at(index, pos) if index.isValid() else ""
-        shown = cell if len(cell) <= 24 else cell[:24] + "…"
-        act_copy = menu.addAction(f"复制「{shown}」" if cell else "复制这一格",
-                                  lambda: self.copy_text(cell))
-        act_copy.setEnabled(bool(cell))
-        act_copy_row = menu.addAction(
-            view.copy_all_label(len(sel_rows)),
-            lambda: self.copy_text(view.joined(sel_rows), view.copy_all_what(len(sel_rows))))
-        act_copy_row.setEnabled(bool(sel_rows))
-        menu.addSeparator()
+        # 复制两项放最前：订单号 / 客户名 / 日期……随手复制到微信、ERP 里去（`copy_items=False` 的表不摆，Ctrl+C 照旧）
+        if self._copy_items:
+            if self._copy_mime is not None:
+                # 文件列表多一项「复制文件」：粘进整理 / 核对 / 明言AI 的是这几份文件（2026-10-13）
+                act_files = menu.addAction(f"复制文件（{len(rows)} 份）" if len(rows) > 1 else "复制文件",
+                                           lambda: self.copy_files(rows))
+                act_files.setEnabled(bool(rows))
+            cell = view.text_at(index, pos) if index.isValid() else ""
+            shown = cell if len(cell) <= 24 else cell[:24] + "…"
+            act_copy = menu.addAction(f"复制「{shown}」" if cell else "复制这一格",
+                                      lambda: self.copy_text(cell))
+            act_copy.setEnabled(bool(cell))
+            act_copy_row = menu.addAction(
+                view.copy_all_label(len(sel_rows)),
+                lambda: self.copy_text(view.joined(sel_rows), view.copy_all_what(len(sel_rows))))
+            act_copy_row.setEnabled(bool(sel_rows))
+            menu.addSeparator()
         self._add_file_actions(menu, rows)
         menu.addSeparator()
 
@@ -483,8 +491,10 @@ class RowMenu(QObject):
 
         ok = (ref is not None and ref.ok) or lazy_row is not None
         # 只剩「打开所属文件」：原先还有一项按 files.archive_path 在本机找目录并打开的，
-        # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有
-        act = menu.addAction("打开所属文件", lambda: self._open(ref, "file", lazy_row))
+        # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有。
+        # 文件表那一行本身就是文件，叫「用电脑程序打开」（2026-12-07 第 9 条：右键要一眼看得懂）
+        act = menu.addAction(OPEN_ITSELF if self._kind == "file" else OPEN_OWNER,
+                             lambda: self._open(ref, "file", lazy_row))
         act.setEnabled(ok)
         # 「另存为…」（文件头第 7 条）：一份时与「打开所属文件」同一个判据；文件列表多选了几份时一起存
         save_items = self._save_items(rows, ref if ok else None, lazy_row)

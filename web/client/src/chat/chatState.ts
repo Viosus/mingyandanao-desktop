@@ -564,6 +564,28 @@ export async function offerProducts(rows: { src: string; name: string }[]): Prom
   await cardsFor(tokens)
 }
 
+/** 资源页 / 整理页文件右键「发送到 ▸ 明言AI」（2026-12-07 第 9 条，同电脑版 MainWindow.give_files_to_ai）：
+ *  右边 AI 栏打开，库里的文件记成这一回放进来的文件；不替人发话 */
+export async function giveFilesToChat(rows: { id: number; name: string }[]): Promise<void> {
+  if (!rows.length) return
+  chat.panelOpen = true
+  await enterChat()
+  await addLibraryFiles(rows)
+}
+
+/** 整理页框里 / 转出来的文件「发送到 ▸ 明言AI」（2026-12-07）：库里的（lib-）按编号记进这个对话，暂存的（staged-）
+ *  另挂一份出卡片（同拖过来的「转出来的文件」）；右边 AI 栏打开，不替人发话 */
+export async function giveSourcesToChat(rows: { src: string; name: string }[]): Promise<void> {
+  if (!rows.length) return
+  chat.panelOpen = true
+  await enterChat()
+  const lib = rows.filter((r) => r.src.startsWith('lib-'))
+    .map((r) => ({ id: Number(r.src.slice('lib-'.length)), name: r.name })).filter((r) => Number.isFinite(r.id))
+  const staged = rows.filter((r) => r.src.startsWith('staged-'))
+  if (lib.length) await addLibraryFiles(lib)
+  if (staged.length) await offerProducts(staged)
+}
+
 /** 资源页拖过来的库里的文件：本来就登记着，直接记进这个对话 */
 export async function addLibraryFiles(rows: { id: number; name: string }[]): Promise<void> {
   if (!rows.length) return

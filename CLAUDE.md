@@ -4617,6 +4617,17 @@
   右键是「下载（N 份）」，Backspace 也算拿掉；AI审单那个框原先拿不掉文件，现在拿掉之后剩下的照这一组重新审、读过的不再读）；没在真浏览器里点过。
   会议记录的「补充资料」是每份一颗「打开」的卡片、没有可批量做的事，没改。测试 `tests/test_multi_select_lists_1128.py`、
   `tests/test_check_drop_box_rows_offscreen.py`「多选」那一节。
+- **文件在应用里来回转：右键「发送到 / 移到」，整理页框里能预览（2026-12-07 用户：「右键文件夹里的文件，复制和预览这种功能不重要，
+  重要的是能在应用里面来回转、自由存储，这一点在整理里更要清楚；整理需要有文件预览」）**。代码地图 `docs/claude/阶段/01-接单.md`「文件」页签、
+  `docs/claude/阶段/02-格式.md` 七之十。**别退回去的**：① 资源页三张文件表 `install_row_menu(copy_items=False)`、不传 `on_open`：
+  右键没有「预览」与复制（双击 / 回车照旧预览、Ctrl+C 照旧复制），文件那一类的打开叫「用电脑程序打开」（`table_menu.OPEN_ITSELF`，
+  别的表照旧「打开所属文件」）；② 「放进…」收进两个子菜单——「发送到」（整理 / 核对框 1 / 2 / 明言AI，`folder_text.SEND_TARGETS`）、
+  「移到」（另一个文件夹… / 已制合同 / 文件）；明言AI 那一项交给壳层注入的 `ai_files_handler`（`MainWindow.give_files_to_ai`，不替人发话），
+  「另一个文件夹」挑的是全部看得见的单（不照检索栏筛过的那一层），挑到这一单自己不动；③ 文件框只开两个口子 `CheckDropBox.preview_handler` /
+  `send_handler`，给了的框（整理页）右键多「预览」「发送到」、双击就是预览，核对页的框没给、照旧；预览看内容不看后缀
+  （`activity/file_preview` + `bll/widgets/preview_kind`：Excel 只读表格、Word 与文字看字、CAD 交给 CAD）；「云文件夹…」只存选中的那几份；
+  ④ 核对页 `apply_params` 认 `paths`（本机文件原样进框，原名跟着）。网页版同一套（整理页 `POST format/save_all` 多 `products`）。
+  测试 `tests/test_files_send_and_preview_offscreen.py`、`tests/test_file_preview_offscreen.py`。
 
 - **规则不让人填阶段 / 级别 / 客户 / 命中词；「我自己」的规则不用审核；首页第四张卡换成「新建订单文件夹」（2026-10-08）**。
   用户：「“你还可以”板块里面，把添加知识库的快捷功能变成“新建订单文件夹”功能。转换规则里不要让用户自己填写阶段和级别，

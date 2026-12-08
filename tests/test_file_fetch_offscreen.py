@@ -332,7 +332,8 @@ def test_right_click_on_file_and_task_rows_opens_no_connection_but_stays_enabled
                       ("task_sheet", {"id": 8, "task_no": "JX1.1"})):
         table, menu = _menu_table(kind, row, [])
         built = menu.build_menu(QPoint(1, 1), only=[0])
-        act = _action(built, "打开所属文件")
+        # 文件表那一行本身就是文件，叫「用电脑程序打开」（2026-12-07 第 9 条）；别的表照旧「打开所属文件」
+        act = _action(built, "用电脑程序打开" if kind == "file" else "打开所属文件")
         assert act is not None and act.isEnabled(), kind
         if kind == "file":
             assert _action(built, "用 CAD 打开") is not None, "CAD 那一项只看文件名后缀，不取件"

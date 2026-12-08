@@ -104,8 +104,9 @@ def test_the_file_menu_has_copy_files_and_the_folder_menu_does_not() -> None:
     table.selectRow(0)
     menu = page._files_menu.build_menu(table.visualItemRect(table.item(0, 0)).center())  # noqa: SLF001
     acts = {a.text(): a for a in menu.actions() if a.text()}
-    assert "复制文件" in acts and acts["复制文件"].isEnabled()
-    acts["复制文件"].trigger()
+    # 2026-12-07 第 9 条：复制那几项从资源页文件的右键拿掉了，Ctrl+C 照旧连文件一起复制
+    assert "复制文件" not in acts
+    page._files_menu.copy_selection()                                  # noqa: SLF001
     assert library_rows(QApplication.clipboard().mimeData()) == [{"id": 3, "name": "合同.pdf"}]
     assert page._file_grid_menu._copy_mime is not None                # noqa: SLF001
     # 文件夹那张表复制的是文字，不是文件

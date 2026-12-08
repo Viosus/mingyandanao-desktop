@@ -110,9 +110,17 @@ export const checkState = reactive({
 })
 
 /** 资源页右键「放进核对框 N」交过来、还没收的那几份 */
-export const checkHandoff = reactive({ box: 0, files: [] as { id: number; name: string }[] })
+export const checkHandoff = reactive({ box: 0, files: [] as { id: number; name: string }[],
+  sources: [] as { src: string; name: string }[] })
 
 export function handToCheck(box: number, files: { id: number; name: string }[]): void {
   checkHandoff.box = box
   checkHandoff.files = files.slice()
+}
+
+/** 整理页框里 / 转出来的文件「发送到 ▸ 核对框 N」（2026-12-07）：来源原样交（lib- / staged-，同一个人的暂存），
+ *  核对页一进门就收进那个框 */
+export function handSourcesToCheck(box: number, sources: { src: string; name: string }[]): void {
+  checkHandoff.box = box
+  checkHandoff.sources = sources.slice()
 }

@@ -50,13 +50,13 @@ import { zh } from '../locale/zh-CN'
 import { can, session } from '../session'
 import { refreshBadges } from '../shell/badges'
 import { filesIn, pickFiles } from '../uploads'
-import { copyLibraryFiles, fillCopy, type LibraryFile } from '../libraryClipboard'
+import { fillCopy, type LibraryFile } from '../libraryClipboard'
 import type {
   CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
 import { handToCheck } from './checkState'
 import { handToFormat } from './formatState'
-import { askAi } from '../chat/chatState'
+import { askAi, giveFilesToChat } from '../chat/chatState'
 import { isBuilt } from './registry'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
 
@@ -788,11 +788,6 @@ function copiedFilesSaid(rows: LibraryFile[]): string {
   return names.length > 1 ? zh.result.copiedFileN(names.length, shown) : zh.result.copiedFile(shown)
 }
 
-function copyFiles(ids: number[]) {
-  const rows = libraryOf(ids)
-  if (rows.length && copyLibraryFiles(rows, fileCopyText(ids))) say(copiedFilesSaid(rows))
-}
-
 /** Ctrl+C（同电脑版 table_menu.copy_selection）：文件那一块选中了文件 = 连文件一起复制（粘进输入框是那段字，粘进整理 / 核对 /
  *  明言AI 是那几份文件）；订单文件夹选中了几张 = 复制它们的信息。光标在输入框里、或页面上选着一段字时不管（浏览器照常复制字） */
 function onCopy(ev: ClipboardEvent) {
@@ -829,58 +824,73 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   if (id !== null) sel.ensure(id)
   const ids = [...sel.selected.value]
   const anchor = fileById(id ?? (ids.length === 1 ? ids[0] : null))
-  const [copyLabel, copyWhat] = copyLabels(ids.length, !inFinal && state.fileView === 'cards')
-  const cell = cellTextAt(ev)
+  // 2026-12-07 第 9 条（用户「复制和预览这种功能不重要，重要的是能在应用里面来回转、自由存储」）：不摆「预览」与复制那几项
+  // （双击就是预览、Ctrl+C 照旧复制），「放进…」收进「发送到」「移到」两个子菜单（同电脑版 orders_activity 那一份）
   const items: MenuEntry[] = [
-    { key: 'preview', label: zh.name.preview, disabled: !anchor || anchor.preview === 'download' },
     { key: 'download', label: zh.name.download, disabled: !anchor },
-    { key: 'sep1', label: '', divider: true },
-    // 「复制文件」放最前（同电脑版：粘进整理 / 核对 / 明言AI 的是这几份文件）
-    { key: 'copyfiles', label: ids.length > 1 ? zh.data.copyFileN(ids.length) : zh.name.copyFile, disabled: !ids.length },
-    copyCellEntry(cell),
-    { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !(inFinal ? folder.value?.final.length : part.value?.files.length) },
   ]
-  // 岗位用不了的项不摆（2026-11-02，session.can）：删除（orders.delete）、改单据类型 / 归到订单（orders.edit）、已制合同（orders.final）、
-  // 问 AI（chat）、放进整理 / 核对框（那两页）
+  // 岗位用不了的项不摆（2026-11-02，session.can）：删除（orders.delete）、改单据类型 / 移到（orders.edit）、已制合同（orders.final）、
+  // 问 AI（chat）、发送到那几页
   if (can('orders.delete')) {
     items.push({ key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
       danger: true, disabled: !ids.length })
   }
   items.push({ key: 'sep3', label: '', divider: true })
-  // 同电脑版：「文件」页签右键改单据类型、放进已制合同；「已制合同」页签右键移出已制合同
-  if (inFinal) {
-    if (can('orders.final')) items.push({ key: 'unfinal', label: zh.name.unmarkFinal, disabled: !ids.length })
-  } else {
-    if (can('orders.edit')) items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
-    if (folderId.value !== null && can('orders.final')) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
+  if (!inFinal && can('orders.edit')) items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
+  const send: MenuEntry[] = []
+  if (isBuilt('format') && can('format')) send.push({ key: 'format', label: zh.name.sendTargetFormat, disabled: !ids.length })
+  if (isBuilt('check') && can('check')) {
+    for (const n of [1, 2]) send.push({ key: `check${n}`, label: zh.name.sendTargetCheck(n), disabled: !ids.length })
   }
+  if (isBuilt('chat') && can('chat')) send.push({ key: 'tochat', label: zh.name.sendTargetChat, disabled: !ids.length })
+  if (send.length) items.push({ key: 'send', label: zh.name.sendTo, disabled: !ids.length, children: send })
+  const move: MenuEntry[] = []
+  if (can('orders.edit')) move.push({ key: 'move', label: zh.name.moveOtherFolder, disabled: !ids.length })
+  if (can('orders.final')) {
+    if (inFinal) move.push({ key: 'unfinal', label: zh.name.moveFiles, disabled: !ids.length })
+    else if (folderId.value !== null) move.push({ key: 'final', label: zh.name.moveFinal, disabled: !ids.length })
+  }
+  if (move.length) items.push({ key: 'moveto', label: zh.name.moveTo, disabled: !ids.length, children: move })
   // 问 AI（第 4 期，同电脑版两张表的右键）：问句由服务端照电脑版拼
   if (isBuilt('chat') && can('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
-  // 放进核对框 1 / 2（同电脑版两张表的右键；「放进整理」随整理那一期）
-  const toFormat = isBuilt('format') && can('format')
-  const toCheck = isBuilt('check') && can('check')
-  if (toFormat || toCheck) items.push({ key: 'sep4', label: '', divider: true })
-  if (toFormat) items.push({ key: 'format', label: zh.name.sendToFormat, disabled: !ids.length })
-  if (toCheck) {
-    for (const n of [1, 2]) items.push({ key: `check${n}`, label: zh.name.sendToCheck(n), disabled: !ids.length })
-  }
   openMenu(ev, items, (key) => {
-    if (key === 'preview' && anchor) openFile(anchor)
-    else if (key === 'download' && anchor) void download(anchor)
-    else if (key === 'copyfiles') copyFiles(ids)
-    else if (key === 'copycell') void copyCell(cell).then((s) => say(s))
-    else if (key === 'copy') void copyText(fileCopyText(ids), copyWhat).then((s) => say(s))
+    if (key === 'download' && anchor) void download(anchor)
     else if (key === 'all') sel.selectAll()
     else if (key === 'delete') void removeFiles(ids)
     else if (key === 'kind') void changeKind(ids)
     else if (key === 'final') void markFinal(ids, true)
     else if (key === 'unfinal') void markFinal(ids, false)
+    else if (key === 'move') void moveToFolder(ids)
     else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
     else if (key === 'format') sendToFormat(ids)
+    else if (key === 'tochat') void giveFilesToChat(libraryOf(ids))
     else if (key === 'ask') void askAi({ kind: inFinal ? 'final' : 'files', ids })
   })
+}
+
+/** 「移到 ▸ 另一个文件夹…」（同电脑版 move_files_to_folder，2026-12-07）：全部看得见的单里挑一单（不照检索栏筛），挂过去；
+ *  挑的就是开着的这一单时不动、说一句 */
+async function moveToFolder(ids: number[]) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  const p = await orderPicker('')
+  if ('text' in p) {
+    say(p.text, true)
+    return
+  }
+  const options = p.orders.map((o) => ({ key: String(o.id), label: o.label }))
+  const v = await askChoice({ title: zh.name.moveFolderTitle, prompt: '', options,
+    value: folderId.value !== null ? String(folderId.value) : undefined })
+  if (v === null || v === '') return
+  if (folderId.value !== null && Number(v) === folderId.value) {
+    say(zh.result.movedNowhere)
+    return
+  }
+  await settle(await bindFiles(ids, Number(v)))
 }
 
 /** 更改记录的右键（同电脑版 install_row_menu(kind="change_log")：没有「打开」、没有所属文件）：复制「X」/ 复制整行、全选、问 AI。

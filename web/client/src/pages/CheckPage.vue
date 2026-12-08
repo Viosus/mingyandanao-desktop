@@ -1107,11 +1107,13 @@ async function loadContext() {
 }
 
 function takeHandoff() {
-  if (!checkHandoff.files.length) return
+  if (!checkHandoff.files.length && !checkHandoff.sources.length) return
   const box = Math.max(1, Math.min(checkHandoff.box || 1, meta.value?.max_boxes ?? 8)) - 1
   const files = checkHandoff.files.slice()
+  const sources = checkHandoff.sources.slice()
   checkHandoff.files = []
-  addSources(box, files.map((f) => ({ src: `lib-${f.id}`, name: f.name })))
+  checkHandoff.sources = []
+  addSources(box, [...sources, ...files.map((f) => ({ src: `lib-${f.id}`, name: f.name }))])
 }
 
 async function applyRoute() {
@@ -1123,7 +1125,7 @@ async function applyRoute() {
 }
 
 watch(() => route.fullPath, () => { if (route.name === 'check') void applyRoute() })
-watch(() => checkHandoff.files.length, (n) => { if (n && meta.value) takeHandoff() })
+watch(() => checkHandoff.files.length + checkHandoff.sources.length, (n) => { if (n && meta.value) takeHandoff() })
 
 onMounted(async () => {
   window.addEventListener('paste', onPaste)

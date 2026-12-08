@@ -35,7 +35,8 @@ import OutsourceConfirmDialog, { type OutsourceAnswer, type OutsourceChoice } fr
 import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
 import ReviewDialog from '../components/format/ReviewDialog.vue'
 import RulesDialog, { type RulesPayload } from '../components/format/RulesDialog.vue'
-import { askAi } from '../chat/chatState'
+import { askAi, giveSourcesToChat } from '../chat/chatState'
+import { handSourcesToCheck } from './checkState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { useFileSelection } from '../composables/fileSelection'
 import { askChoice, askConfirm, askForm, askText } from '../dialogs'
@@ -164,6 +165,8 @@ const scaleNote = ref('')
 /** 「存进文件夹」（2026-11-23 起只有这一颗）：挑文件夹那一扇开着没有、上一趟还在跑没有 */
 const folderPick = ref(false)
 const packing = ref(false)
+/** 「发送到 ▸ 云文件夹…」（2026-12-07）：这一趟只存这几份（框里的来源 / 转出来的编号）；null = 「存进文件夹」存全部 */
+const sendOnly = ref<{ sources: string[]; products: string[] } | null>(null)
 
 let pollTimer = 0
 let syncSeq = 0
@@ -564,14 +567,60 @@ function fileMenu(ev: MouseEvent, s: FmtSource) {
   const keys = fileSel.picks(SRC_BOX)
   const rows = fs.sources.filter((x) => keys.includes(x.src))
   const n = rows.length
-  openMenu(ev, [
+  // 2026-12-07 第 9 条（同电脑版 CheckDropBox 的 preview_handler / send_handler）：「预览」只一份时点得动；「发送到」那几项
+  const items: MenuEntry[] = [
+    { key: 'preview', label: zh.name.preview, disabled: n !== 1 },
+  ]
+  const send = sendEntries(rows.map((x) => ({ src: x.src, name: x.name })))
+  if (send.length) items.push({ key: 'send', label: zh.name.sendTo, disabled: !n, children: send })
+  items.push(
     { key: 'download', label: n > 1 ? zh.name.downloadN(n) : zh.name.download },
     { key: 'sep', label: '', divider: true },
     { key: 'remove', label: n > 1 ? zh.name.takeOutN(n) : zh.name.takeOut },
-  ], (key) => {
-    if (key === 'download') void downloadSources(rows)
+  )
+  openMenu(ev, items, (key) => {
+    if (key === 'preview' && n === 1) previewSource(rows[0])
+    else if (key === 'download') void downloadSources(rows)
     else if (key === 'remove') removeSources(rows.map((x) => x.src))
+    else runSend(key, rows.map((x) => ({ src: x.src, name: x.name })), false)
   })
+}
+
+// ---- 预览、发送到（2026-12-07 第 9 条：「整理需要有文件预览」「文件在应用里来回转」，同电脑版 format_activity） ----
+
+/** 框里一份在页面上预览（同「转出来的文件」那一份：PDF / 图片 / 表格 / 文字在应用里看，别的下载） */
+function previewSource(s: { src: string; name: string }) {
+  const kind = previewOf(s.name)
+  if (kind === 'download') {
+    void downloadSources([s as FmtSource])
+    return
+  }
+  preview.value = { file: { id: 0, file_name: s.name, preview: kind }, src: s.src }
+}
+
+/** 「发送到」那几项：核对框 1 / 2、明言AI、云文件夹…（岗位用不了的那一项不摆） */
+function sendEntries(rows: { src: string; name: string }[]): MenuEntry[] {
+  const out: MenuEntry[] = []
+  if (isBuilt('check') && can('check')) {
+    for (const n of [1, 2]) out.push({ key: `send-check${n}`, label: zh.name.sendTargetCheck(n), disabled: !rows.length })
+  }
+  if (isBuilt('chat') && can('chat')) out.push({ key: 'send-chat', label: zh.name.sendTargetChat, disabled: !rows.length })
+  out.push({ key: 'send-folder', label: zh.name.sendTargetFolder, disabled: !rows.length || packing.value })
+  return out
+}
+
+/** 点了「发送到」里的一项。`products`：打在「转出来的文件」上（存进云文件夹时只带这几份转出来的、不带框里的） */
+function runSend(key: string, rows: { src: string; name: string }[], products: boolean, ids: string[] = []) {
+  if (!rows.length) return
+  if (key === 'send-check1' || key === 'send-check2') {
+    handSourcesToCheck(key === 'send-check1' ? 1 : 2, rows)
+    void router.push({ name: 'check' })
+  } else if (key === 'send-chat') {
+    void giveSourcesToChat(rows)
+  } else if (key === 'send-folder') {
+    sendOnly.value = products ? { sources: [], products: ids } : { sources: rows.map((r) => r.src), products: [] }
+    folderPick.value = true
+  }
 }
 
 function onFileDragEnd() {
@@ -1200,10 +1249,16 @@ function productMenu(ev: MouseEvent, id: string | null) {
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep1', label: '', divider: true },
     { key: 'preview', label: zh.name.preview, disabled: !p },
+  ]
+  // 「发送到」打在选中的那几份上（2026-12-07 第 9 条，同电脑版 `_product_menu_extra`）
+  const chosen = products.value.filter((x) => ids.includes(x.id))
+  const send = sendEntries(chosen.map((x) => ({ src: x.src, name: x.name })))
+  if (send.length) items.push({ key: 'send', label: zh.name.sendTo, disabled: !chosen.length, children: send })
+  items.push(
     { key: 'download', label: zh.name.download, disabled: !p },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !products.value.length },
-  ]
+  )
   if (askable()) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   items.push({ key: 'sep4', label: '', divider: true })
   if (canEditProduct(p)) items.push({ key: 'edit', label: names.value.product_edit || '' })
@@ -1232,6 +1287,10 @@ function productMenu(ev: MouseEvent, id: string | null) {
     }
     if (key === 'drop') {
       void dropProducts(ids)
+      return
+    }
+    if (key.startsWith('send-')) {
+      runSend(key, chosen.map((x) => ({ src: x.src, name: x.name })), true, chosen.map((x) => x.id))
       return
     }
     if (!p) return
@@ -1429,6 +1488,7 @@ async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'ski
   folderPick.value = false
   const cancelled = meta.value?.said.save_cancelled || ''
   if (!got) {
+    sendOnly.value = null
     say(said || cancelled)
     return
   }
@@ -1443,9 +1503,13 @@ async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'ski
 /** 挑定了那一单（或新建那几格）：页面上的全部文件在后台存进去 */
 async function submitFolder(target: Record<string, unknown>) {
   packing.value = true
+  // 「发送到 ▸ 云文件夹…」那一趟只带那几份（框里的按来源筛、转出来的按编号交给服务端筛）；用过就清
+  const only = sendOnly.value
+  sendOnly.value = null
+  const sources = only ? body().sources.filter((s) => only.sources.includes(s.src)) : body().sources
   try {
     const started = await api<{ said: string; ok?: boolean; job_id?: string }>('format/save_all',
-      { method: 'POST', body: { sources: body().sources, ...target } })
+      { method: 'POST', body: { sources, ...(only ? { products: only.products } : {}), ...target } })
     say(started.said, started.ok === false)
     if (!started.job_id) {
       packing.value = false
@@ -1598,7 +1662,7 @@ onBeforeUnmount(() => {
               :aria-selected="fileSel.isPicked(SRC_BOX, s.src)"
               :class="{ moving: !!moving?.includes(s.src), on: fileSel.isPicked(SRC_BOX, s.src) }"
               @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd"
-              @click="(ev: MouseEvent) => fileSel.click(SRC_BOX, s.src, ev)"
+              @click="(ev: MouseEvent) => fileSel.click(SRC_BOX, s.src, ev)" @dblclick="previewSource(s)"
               @contextmenu.prevent.stop="(ev: MouseEvent) => fileMenu(ev, s)">
             <div class="file-main">
               <span class="file-name" :title="s.zh ? `${s.name}　${s.zh}` : s.name" data-kind="data">{{ s.name }}</span>

@@ -79,6 +79,11 @@ Ctrl+A 全选、Delete 拿掉选中的、Esc 不选（选中着几份时 Esc 先
 选中的几份一起走（mime 里本应用那一条一行一份，`discard_zones.box_file_paths`），对方回 Move 一起拿掉。
 一次拿掉几份 `changed` 只发一次（`_remove_paths`），页面只重跑一遍。选中的记在框里（`_chosen`，与 `_paths` 同一个写法），
 行重建（读完、拿掉一份）时照旧选着，文件离开框就从选中里去掉。行上那枚叉照旧只拿掉它自己那一份。
+
+**预览、发送到（2026-12-07 用户「整理需要有文件预览」「文件在应用里来回转」）**：框只开两个口子——`preview_handler(路径, 原名)`
+与 `send_handler(路径列表)`（交回几项 (名字, 点不点得动, 点了做什么)，写法同 `activity.save_as.add_entries`）。给了的框（整理页）
+右键一行在「另存为…」前面多「预览」（只一份时点得动）与「发送到 ▸ …」，双击一行就是预览（`_FileRow.opened`）；没给的框（核对页）
+右键与双击照旧。预览在哪儿看、发送到哪儿都是页面的事。
 """
 
 from __future__ import annotations
@@ -179,6 +184,8 @@ class _FileRow(QFrame):
     picked = Signal(str, bool, bool)
     #: 右键这一行：(路径, 全局坐标)
     menu_requested = Signal(str, QPoint)
+    #: 双击这一行（2026-12-07 第 9 条：整理页框里的文件双击在应用里预览）
+    opened = Signal(str)
 
     def __init__(self, path: str, name: str, note: str, parent: QWidget | None = None,
                  picker: QWidget | None = None) -> None:
@@ -279,6 +286,16 @@ class _FileRow(QFrame):
         self.menu_requested.emit(self.path, event.globalPos())
         event.accept()
 
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        """双击：先照常选中（第一下松手时已经选了），再交给框（`opened`）。不调基类——它会再走一遍按下。"""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = None
+            self._dragged = False
+            event.accept()
+            self.opened.emit(self.path)
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._press is None:
             super().mouseMoveEvent(event)
@@ -312,6 +329,9 @@ class _FileRow(QFrame):
 PASTE = "粘贴"
 #: 右键一行「拿掉」：拿掉菜单管的那几份（2026-11-28，选中几份时管几份）
 REMOVE = "拿掉"
+#: 右键一行「预览」「发送到」（2026-12-07 第 9 条，只有给了 `preview_handler` / `send_handler` 的框才有）
+PREVIEW = "预览"
+SEND_TO = "发送到"
 
 
 class CheckDropBox(QFrame):
@@ -396,6 +416,12 @@ class CheckDropBox(QFrame):
         #: `handler(行列表, 本机路径, 图片或 None) -> 一句结果`。框只读剪贴板（判法在 `ui/widgets/paste_files`），
         #: 放进哪儿、库里的文件怎么取回是页面的事；没设就没有「粘贴」（右键照旧）
         self.paste_handler = None
+        #: 预览框里的一份交给谁（2026-12-07 第 9 条：「整理需要有文件预览」）：`handler(路径, 原名) -> 一句结果`。
+        #: 给了，右键一行多「预览」、双击一行就是它；没给（核对页的框）右键与双击照旧
+        self.preview_handler = None
+        #: 右键一行「发送到」那几项交给谁（同上）：`handler(路径列表) -> [(名字, 点不点得动, 点了做什么)]`，
+        #: 写法同 `activity.save_as.add_entries`；交回空列表就不摆「发送到」
+        self.send_handler = None
         #: 这个框收不收截图（「当版式的空白表」只收 xlsx，不收）
         self.takes_images = True
         #: 「临时信息」那个小文本框与它的名字（没开就是 None，见 `_build_notes`）。
@@ -715,6 +741,7 @@ class CheckDropBox(QFrame):
             row.drag_started.connect(self._start_drag)
             row.picked.connect(self._on_row_picked)
             row.menu_requested.connect(self._on_row_menu)
+            row.opened.connect(self._on_row_opened)
             self._list.setItemWidget(item, row)
         # 两份不同目录下的同名文件在清单上长得一模一样（复核实跑）：名字撞了的那几行，悬停带上路径
         rows = self.rows()
@@ -1053,7 +1080,29 @@ class CheckDropBox(QFrame):
         items = [SaveItem(name=self.display_name(p), path=p) for p in targets]
         if pos is None:
             pos = self.mapToGlobal(self.rect().center())
-        popup(self, pos, items, say=self.notice.emit, extra=self._remove_actions(targets) + self._paste_actions())
+        popup(self, pos, items, say=self.notice.emit, before=self._front_actions(targets),
+              extra=self._remove_actions(targets) + self._paste_actions())
+
+    def _front_actions(self, targets: list[str]) -> list:
+        """右键一行摆在「另存为…」前面的几项（2026-12-07 第 9 条）：「预览」（只一份时点得动）、「发送到 ▸ …」。
+        页面没给 `preview_handler` / `send_handler` 的框（核对页）一项都不多。"""
+        out: list = []
+        if callable(self.preview_handler):
+            one = targets[0] if len(targets) == 1 else ""
+            out.append((PREVIEW, bool(one), lambda p=one: self._on_row_opened(p)))
+        if callable(self.send_handler) and targets:
+            entries = list(self.send_handler(list(targets)) or ())
+            if entries:
+                out.append((SEND_TO, True, entries))
+        return out
+
+    def _on_row_opened(self, path: str) -> None:
+        """双击一行 / 右键「预览」：交给页面在应用里预览（`preview_handler`），那一句结果经 `notice` 交给页面。"""
+        if not path or not callable(self.preview_handler):
+            return
+        said = self.preview_handler(path, self.display_name(path))
+        if said:
+            self.notice.emit(str(said))
 
     def _on_row_menu(self, path: str, pos: QPoint) -> None:
         """右键一行：它不在选中的那几份里就先只选它（同资源管理器），再弹菜单。"""

@@ -29,6 +29,18 @@ SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
                 ("inbox", "按收件状态"))
 #: 两种看法
 VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
+#: 文件右键的两个子菜单（2026-12-07 用户第 9 条：「复制功能以及预览不重要，重要的是能在应用里来回转、随意存」）。
+#: 「发送到」把这几份交给别的功能（键 → 名字；check1 / check2 = 核对框 1 / 2），「移到」挪到别的地方。电脑版资源页与网页版同一份名字
+SEND_TO = "发送到"
+SEND_TARGETS = (("format", "整理"), ("check1", "核对框 1"), ("check2", "核对框 2"), ("chat", "明言AI"))
+MOVE_TO = "移到"
+#: 「移到」里的几处：另一个文件夹（挑一单）、已制合同、文件（= 移出已制合同，改回未分类）
+MOVE_OTHER_FOLDER = "另一个文件夹…"
+MOVE_FINAL = "已制合同"
+MOVE_FILES = "文件"
+MOVE_TITLE = "移到哪一个文件夹"
+MOVE_CONFIRM = "移到这一单"
+MOVED_NOWHERE = "就在这个文件夹里，没有移。"
 #: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱；final = 已制合同；这两个只按一单看）
 FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
 #: 六个区块的名字（列表层叫「订单文件夹」）

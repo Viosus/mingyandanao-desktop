@@ -531,6 +531,22 @@ def save_started(count: int) -> str:
     return f"正在把 {int(count)} 份文件存进文件夹……"
 
 
+# ---------------------------------------------------------------- 框里的文件、转出来的文件：预览、发送到（2026-12-07 第 9 条）
+#
+# 用户：「重要的是能在应用里面来回转、自由存储，这一点在整理里更要清楚；整理需要有文件预览」。右键一行多「预览」与
+# 「发送到 ▸ 核对框 1 / 核对框 2 / 明言AI / 云文件夹…」；框里的一行双击就是预览（转出来的那一行双击照旧是「修改」）。
+# 核对框、明言AI 的名字同资源页那一份（`folder_text.SEND_TARGETS`）。
+
+#: 「发送到」里那一项：挑一个云文件夹，只把这几份存进去（不带页面上别的文件）
+SEND_FOLDER = "云文件夹…"
+#: 「转出来的文件」右键那一项（框里那一行的「预览」名字在 `ui/widgets/check_drop_box.PREVIEW`，同一个字）
+PRODUCT_PREVIEW = "预览"
+
+
+def sent_to(what: str, count: int) -> str:
+    return f"已把 {int(count)} 份文件交给{what}。"
+
+
 def products_put(*, stored: int, updated: int, already: int, where: str, failed, elsewhere) -> str:
     """「存进文件夹」里转出来的那一半：新存进去几份、改过的换成新的几份、本来就在的几份、没存进去的、早先存进了别的单的。"""
     parts = []

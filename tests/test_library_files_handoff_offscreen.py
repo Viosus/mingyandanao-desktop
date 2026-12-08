@@ -267,23 +267,37 @@ def test_resources_page_does_not_take_its_own_library_drags() -> None:
     assert not ev.isAccepted(), "落回资源页不是再导入一遍"
 
 
+def _submenu(menu, name):
+    act = next(a for a in menu.actions() if a.text() == name)
+    return act.menu()
+
+
 def test_the_file_menu_sends_files_to_organize_and_check() -> None:
+    """2026-12-07 第 9 条：平铺的「放进整理 / 放进核对框」收进「发送到」子菜单，外加明言AI；「移到」另一个子菜单。"""
     page = _orders_page()
     jumps = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
+    given = []
+    page.ai_files_handler = lambda rows, paths: (given.append((rows, paths)), "已把 1 份文件交给明言AI。")[1]
     rows = [{"id": 3, "name": "合同.pdf", "doc_kind": "contract"}]
     menu = QMenu()
     page._files_menu_extra(menu, rows)                                # noqa: SLF001
-    acts = {a.text(): a for a in menu.actions() if a.text()}
-    assert {"放进整理", "放进核对框 1", "放进核对框 2"} <= set(acts)
-    acts["放进整理"].trigger()
-    acts["放进核对框 2"].trigger()
+    top = [a.text() for a in menu.actions() if a.text()]
+    assert "发送到" in top and "移到" in top
+    assert not {"预览", "复制所选行", "放进整理"} & set(top)
+    acts = {a.text(): a for a in _submenu(menu, "发送到").actions()}
+    assert list(acts) == ["整理", "核对框 1", "核对框 2", "明言AI"]
+    acts["整理"].trigger()
+    acts["核对框 2"].trigger()
     assert jumps == [("format", {"files": [{"id": 3, "name": "合同.pdf"}]}),
                      ("check", {"files": [{"id": 3, "name": "合同.pdf"}], "box": 2})]
+    acts["明言AI"].trigger()
+    assert given == [([{"id": 3, "name": "合同.pdf"}], [])]
+    assert [a.text() for a in _submenu(menu, "移到").actions()][0] == "另一个文件夹…"
 
     bare = QMenu()
     page._files_menu_extra(bare, [{"name": "没编号"}])                # noqa: SLF001
-    assert not next(a for a in bare.actions() if a.text() == "放进整理").isEnabled()
+    assert not next(a for a in _submenu(bare, "发送到").actions() if a.text() == "整理").isEnabled()
 
 
 def test_file_cards_and_rows_can_be_dragged_out() -> None:

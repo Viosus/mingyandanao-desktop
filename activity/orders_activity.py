@@ -444,6 +444,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     #: 导入资料之后收件箱对那一单核出缺重要项 / 有冲突，程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：
     #: 壳层接去记成待办。只对这一页刚导过的那几单提（`_agent_watch`），后台扫全库的那一轮不提
     proposals_ready = Signal(list)
+    #: 文件右键「发送到 ▸ 明言AI」交给谁（2026-12-07 第 9 条）：壳层注入 `MainWindow.give_files_to_ai`；
+    #: 单独建页面的用例里没有壳层，那一项照样摆、点了说一句「这里打不开明言AI」
+    ai_files_handler = None
 
     # ================================================================ 搭界面
 
@@ -1161,9 +1164,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._final_table, kind="file", label="已制合同",
             row_getter=lambda i: self._final_files[i] if 0 <= i < len(self._final_files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
-            on_result=self._hint_later, on_open=self._preview_target,
+            on_result=self._hint_later,
             extra=self._final_menu_extra, copy_mime=self._library_mime_of,
-            delete_feature="orders.delete")
+            delete_feature="orders.delete", copy_items=False)
         self._final_menu.ask_ai.connect(self.ask_ai)
         self._final_table.set_drag_source(
             lambda rows: self._library_mime_of([f for f in (self._final_at(r) for r in rows) if f]))
@@ -1190,10 +1193,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return [int(f["id"]) for f in self._selected_final_files() if f.get("id") is not None]
 
     def _final_menu_extra(self, menu, rows: list[dict]) -> None:
-        """「已制合同」页签那张表的右键：移出（改回未分类）、放进整理 / 两个核对框（拿成品合同去比）。
-        这个岗位用不了的那几项根本不摆（整理 / 核对按那两页的钥匙，2026-11-02）。"""
-        if self._feat.ok("orders.final"):
-            menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
+        """「已制合同」页签那张表的右键：「发送到」（整理 / 两个核对框 / 明言AI）、「移到」（另一个文件夹 / 文件 = 改回未分类）、
+        「录进 ERP」。这个岗位用不了的那几项根本不摆（2026-11-02）。"""
         # 录进 ERP（2026-11-18，`bll/erp_api`）：本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆；一次录一份
         if self._erp_push_usable():
             from bll.widgets import erp_text
@@ -1201,6 +1202,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             act = menu.addAction(erp_text.PUSH_MENU, lambda: self._erp_push_final(rows))
             act.setEnabled(len(self._library_rows(rows)) == 1)
         self._add_send_actions(menu, rows)
+        self._add_move_actions(menu, rows, here="final")
 
     @staticmethod
     def _erp_push_usable() -> bool:
@@ -1353,21 +1355,127 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return fetch_then(self, {"id": lib[0]["id"]}, ready, say=self._hint.setText, name=name, prepare=prepare)
 
     def _add_send_actions(self, menu, rows: list[dict]) -> None:
-        """文件右键里「放进整理 / 放进核对框 1 / 2」那三项：整理那一项要用得了整理页、核对那两项要用得了核对页。"""
-        targets = [("放进整理", "format", None)] if self._feat.ok("format") else []
-        if self._feat.ok("check"):
-            targets += [("放进核对框 1", "check", 1), ("放进核对框 2", "check", 2)]
+        """文件右键「发送到」子菜单（2026-12-07 用户第 9 条：「重要的是能在应用里来回转」）：整理 / 核对框 1 / 核对框 2 /
+        明言AI（名字在 `folder_text.SEND_TARGETS`，网页版同一份）。整理要用得了整理页、核对要用得了核对页、明言AI 要用得了
+        明言AI，用不了的那一项根本不摆；一份都没有库里编号的灰着（铁律 12 不说为什么）。"""
+        from bll.auth import features
+
+        usable_page = {"format": self._feat.ok("format"), "check1": self._feat.ok("check"),
+                       "check2": self._feat.ok("check"), "chat": features.allowed("chat")}
+        targets = [(key, name) for key, name in folder_text.SEND_TARGETS if usable_page.get(key)]
         if not targets:
             return
         menu.addSeparator()
+        sub = menu.addMenu(folder_text.SEND_TO)
         usable = bool(self._library_rows(rows))
 
-        def sender(page: str, box: int | None):
-            return lambda: self.send_files_to(page, rows, box=box)
+        def sender(key: str):
+            if key == "chat":
+                return lambda: self.send_files_to_ai(rows)
+            if key == "format":
+                return lambda: self.send_files_to("format", rows)
+            return lambda: self.send_files_to("check", rows, box=int(key[-1]))
 
-        for text, page, box in targets:
-            act = menu.addAction(text, sender(page, box))
-            act.setEnabled(usable)          # 没有库里编号的行交不出去：灰着（铁律 12 不说为什么）
+        for key, name in targets:
+            act = sub.addAction(name, sender(key))
+            act.setEnabled(usable)
+
+    def _add_move_actions(self, menu, rows: list[dict], *, here: str) -> None:
+        """文件右键「移到」子菜单（2026-12-07 第 9 条）：另一个文件夹（挑一单）、「文件」页签里的挪进已制合同、「已制合同」页签里的
+        挪回文件（改回未分类）。`here` = 这张表在哪个页签（files / final）。用不了的那一项根本不摆。"""
+        items = []
+        if self._feat.ok("orders.edit"):
+            items.append((folder_text.MOVE_OTHER_FOLDER, lambda: self.move_files_to_folder(rows)))
+        if self._feat.ok("orders.final"):
+            if here == "files" and self._folder_key is not None:
+                items.append((folder_text.MOVE_FINAL, lambda: self.mark_final_contracts(rows)))
+            elif here == "final":
+                items.append((folder_text.MOVE_FILES, lambda: self.unmark_final_contracts(rows)))
+        if not items:
+            return
+        sub = menu.addMenu(folder_text.MOVE_TO)
+        picked = [r for r in rows or () if isinstance(r, dict) and r.get("id") is not None]
+        for name, fn in items:
+            act = sub.addAction(name, fn)
+            act.setEnabled(bool(picked))
+
+    def move_files_to_folder(self, rows) -> str:
+        """「移到 ▸ 另一个文件夹…」：挑一单（带搜索的那扇窗，当前这一单先高亮），把这几份连同它们解析出来的东西挂过去
+        （`order_ops.bind_files`，记更改记录）。返回中文一句话。"""
+        ids = [int(r["id"]) for r in rows or () if isinstance(r, dict) and r.get("id") is not None]
+        if not ids:
+            said = "没有选中文件。"
+            self._hint.setText(said)
+            return said
+        if self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
+        from activity import upload_tasks
+
+        def job(conn, _report):
+            from bll.store import order_ops
+
+            # 全部看得见的单（不照检索栏筛过的那一层列表：人可能是搜着进来的，列表里只剩几单）
+            return order_ops.orders_for_selector(conn, []), "", True
+
+        outcome: list[str] = []
+
+        def on_done(orders, said, ok):
+            if not ok:
+                outcome.append(self._say_now(folder_text.orders_unavailable(str(said or "").strip())))
+                return
+            target = self._ask_move_target(list(orders or ()))
+            if target is None:
+                return
+            if target == self._folder_key:
+                outcome.append(self._say_now(folder_text.MOVED_NOWHERE))
+                return
+            outcome.append(self.bind_files_to(target, ids))
+
+        upload_tasks.run_task(self, job, label="正在列订单文件夹", on_done=on_done, transfer=False, ask_on_quit=False)
+        return outcome[0] if outcome else ""
+
+    def _say_now(self, said: str) -> str:
+        self._hint.setText(said)
+        return said
+
+    def _ask_move_target(self, orders: list) -> int | None:
+        """「移到另一个文件夹」挑哪一单（当前这一单先高亮）。取消 / 离屏用例回 None。"""
+        orders = [o for o in orders or () if isinstance(o, dict) and _as_id(o.get("id")) is not None]
+        if not orders:
+            self._hint.setText("库里没有订单。")
+            return None
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog(orders, self.dialog_parent(), title=folder_text.MOVE_TITLE,
+                                confirm_text=folder_text.MOVE_CONFIRM, current_id=self._folder_key)
+        try:
+            if not dlg.exec():
+                return None
+            return _as_id((dlg.chosen() or {}).get("id"))
+        finally:
+            dlg.deleteLater()
+
+    def send_files_to_ai(self, rows) -> str:
+        """「发送到 ▸ 明言AI」：这几份交给右半边的明言AI（库里有编号，不再登记一遍），记成这一回放进来的文件。
+        开 AI 栏那一步归壳层（`ai_files_handler`，主窗口注入）。返回中文一句话。"""
+        picked = self._library_rows(rows)
+        if not picked:
+            said = "选中的文件没有库里的编号，没有交给明言AI。"
+            self._hint.setText(said)
+            return said
+        handler = getattr(self, "ai_files_handler", None)
+        if not callable(handler):
+            said = "这里打不开明言AI，没有交过去。"
+            self._hint.setText(said)
+            return said
+        said = str(handler(picked, []) or "")
+        if said:
+            self._hint.setText(said)
+        return said
 
     def _fill_final(self, rows: list[dict]) -> None:
         """「已制合同」页签那张表（四列）与它旁边那句数（「共 N 份」/「没有已制合同」）。"""
@@ -1673,9 +1781,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._file_grid_menu = install_card_menu(
             self._file_grid, kind="file", label="文件",
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
-            on_result=self._hint_later, on_open=self._preview_target,
+            on_result=self._hint_later,
             extra=self._files_menu_extra, copy_mime=self._library_mime_of,
-            delete_feature="orders.delete")
+            delete_feature="orders.delete", copy_items=False)
         self._file_grid_menu.ask_ai.connect(self.ask_ai)
         # 按住选中的文件卡片拖出去 = 把库里这几份交给整理 / 核对 / 明言AI（2026-10-07，见 `_library_mime_of`）
         self._file_grid.set_drag_source(
@@ -1696,9 +1804,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._files_table, kind="file", label="文件",
             row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
-            on_result=self._hint_later, on_open=self._preview_target,
+            on_result=self._hint_later,
             extra=self._files_menu_extra, copy_mime=self._library_mime_of,
-            delete_feature="orders.delete")
+            delete_feature="orders.delete", copy_items=False)
         self._files_menu.ask_ai.connect(self.ask_ai)
         self._files_table.set_drag_source(
             lambda rows: self._library_mime_of([f for f in (self._file_at(r) for r in rows) if f]))
@@ -5761,13 +5869,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return make_library_mime(self._library_rows(rows))
 
     def _files_menu_extra(self, menu, rows: list[dict]) -> None:
-        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、放进已制合同，外加放进整理 / 两个核对框。
-        这个岗位用不了的那几项根本不摆（2026-11-02）。"""
+        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、「发送到」（整理 / 两个核对框 / 明言AI）、
+        「移到」（另一个文件夹 / 已制合同）。这个岗位用不了的那几项根本不摆（2026-11-02）。
+        2026-12-07 第 9 条起不摆「预览」与复制那几项（双击 / 回车照旧预览、Ctrl+C 照旧复制）。"""
         if self._feat.ok("orders.edit"):
             menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
-        if self._feat.ok("orders.final"):
-            menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
         self._add_send_actions(menu, rows)
+        self._add_move_actions(menu, rows, here="files")
 
     def send_files_to(self, page: str, rows, *, box: int | None = None) -> str:
         """把这几份文件交给整理页（`page="format"`）或核对页的第 `box` 个框（`page="check"`）。
