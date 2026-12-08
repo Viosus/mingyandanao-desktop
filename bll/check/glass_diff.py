@@ -83,7 +83,7 @@ def differences(a, b) -> list[str] | None:
         out.append(f"胶片 {len(a.films)} 层对 {len(b.films)} 层")
     else:
         for i, (fa, fb) in enumerate(zip(a.films, b.films), start=1):
-            if abs(float(fa.thickness_mm or 0) - float(fb.thickness_mm or 0)) > 0.01:
+            if fa.thickness_mm is not None and fb.thickness_mm is not None                     and abs(float(fa.thickness_mm) - float(fb.thickness_mm)) > 0.01:
                 out.append(f"第 {i} 层胶片厚度 {_mm(fa.thickness_mm)} 对 {_mm(fb.thickness_mm)}")
             if fa.kind and fb.kind and fa.kind != fb.kind:
                 out.append(f"第 {i} 层胶片 {fa.kind} 对 {fb.kind}")
@@ -91,7 +91,7 @@ def differences(a, b) -> list[str] | None:
         out.append(f"中空层 {len(a.spacers)} 个对 {len(b.spacers)} 个")
     else:
         for i, (sa, sb) in enumerate(zip(a.spacers, b.spacers), start=1):
-            if abs(float(sa.mm or 0) - float(sb.mm or 0)) > 0.01:
+            if sa.mm is not None and sb.mm is not None and abs(float(sa.mm) - float(sb.mm)) > 0.01:
                 out.append(f"第 {i} 个中空层 {_mm(sa.mm)} 对 {_mm(sb.mm)}")
             elif bool(sa.argon) != bool(sb.argon):
                 out.append(f"第 {i} 个中空层 {'充氩' if sa.argon else '没写充氩'} 对 {'充氩' if sb.argon else '没写充氩'}")

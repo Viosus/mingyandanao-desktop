@@ -745,8 +745,8 @@ def _spec_sig(spec) -> tuple | None:
     if spec.unreadable or not spec.panes:
         return None
     return (tuple(round(p.thickness_mm, 2) for p in spec.panes),
-            tuple(round(f.thickness_mm, 2) for f in spec.films),
-            tuple(round(s.mm, 2) for s in spec.spacers))
+            tuple(None if f.thickness_mm is None else round(f.thickness_mm, 2) for f in spec.films),
+            tuple(None if s.mm is None else round(s.mm, 2) for s in spec.spacers))
 
 
 def _same_pieces(rows, specs: dict) -> list[list]:
@@ -866,6 +866,8 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=(), tempe
         name = str(p.name or "")
         if name not in specs:
             specs[name] = capability.glass_spec.read(name)
+    # 不是玻璃的那几行（铝单板、副框、木箱…，2026-12-08）不进工艺审核
+    rows = [p for p in rows if not specs[str(p.name or "")].not_glass]
     dims = _dims(rows)
     needs: list = []
     counts = {OK: 0, OUTSOURCE: 0, UNKNOWN: 0, CONFIRM: 0}

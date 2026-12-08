@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from bll.quote_core.layers import (  # noqa: F401  （转引原来的名字）
     FEATURE_WORDS,
-    THICKNESS_RE as _THICKNESS_RE,
     describe_fingerprint,
     feature_words,
     fingerprint,

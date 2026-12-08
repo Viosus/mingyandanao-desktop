@@ -294,12 +294,14 @@ def weight_kg(spec: glass_spec.GlassSpec, long_: float, short: float, plant: dic
     return long_ * short / 1e6 * sum(float(p.thickness_mm) for p in spec.panes) * per
 
 
-def total_mm(spec: glass_spec.GlassSpec, *, spacers: bool = True) -> float:
-    """成品公称总厚：各片玻璃 + 胶片（+ 空气层）。"""
-    out = sum(float(p.thickness_mm) for p in spec.panes) + sum(float(f.thickness_mm) for f in spec.films)
+def total_mm(spec: glass_spec.GlassSpec, *, spacers: bool = True) -> float | None:
+    """成品公称总厚：各片玻璃 + 胶片（+ 空气层）。有一层没写厚度（「15+pvb+15」）回 None：总厚不知道，不拿少算的数去比。"""
+    layers = [p.thickness_mm for p in spec.panes] + [f.thickness_mm for f in spec.films]
     if spacers:
-        out += sum(float(s.mm) for s in spec.spacers)
-    return out
+        layers += [s.mm for s in spec.spacers]
+    if any(v is None for v in layers):
+        return None
+    return sum(float(v) for v in layers)
 
 
 def _weight(line: _Line, plant: dict, eq_key: str | None, kg: float) -> None:
@@ -343,7 +345,7 @@ def _ccc(line: _Line, plant: dict, spec: glass_spec.GlassSpec, long_, short, mar
     least = _section_num(plant, "ccc", "laminated_min_total_mm")
     if spec.films and not spec.spacers and least is not None:
         total = total_mm(spec, spacers=False)
-        if total < least:
+        if total is not None and total < least:
             line.mark(CONFIRM, f"3C：夹层总厚 {_fmt(total)}mm 小于证书下限 {_fmt(least)}mm")
 
 
@@ -451,7 +453,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         if not spec.spacers:            # 夹胶中空不知道哪几片夹在一起：夹胶这一段的厚度与重量不查
             most = _opt(plant, "laminating", "max_total_mm")
             total = total_mm(spec, spacers=False)
-            if most is not None and total > most:
+            if most is not None and total is not None and total > most:
                 line.mark(OUTSOURCE, f"夹胶线：成品总厚 {_fmt(total)}mm 超过最厚 {_fmt(most)}mm")
             if long_ is not None:
                 _weight(line, plant, "laminating", weight_kg(spec, long_, short, plant))
@@ -471,7 +473,7 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         stack = int(_num(inter.get("max_stack")) or 4)
         for f in spec.films:
             sheets = inter.get("sgp_mm" if f.kind == "SGP" else "pvb_mm") or []
-            if sheets and not _stackable(f.thickness_mm, [float(s) for s in sheets], stack):
+            if sheets and f.thickness_mm is not None and not _stackable(f.thickness_mm, [float(s) for s in sheets], stack):
                 line.mark(CONFIRM, f"{f.kind} {_fmt(f.thickness_mm)}mm 叠不出来")
 
     if spec.spacers:
@@ -480,6 +482,8 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         widths = [float(x) for x in (insulating.get("spacer_mm") or []) if _num(x) is not None]
         spacer_max = _num(insulating.get("spacer_max_mm"))    # 「中空层厚度小于 30」这种只给上限的写法（2026-10-19）
         for s in spec.spacers:
+            if s.mm is None:
+                continue                # 中空层没写多宽：不比
             if spacer_max is not None and float(s.mm) > spacer_max:
                 line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 超过 {_fmt(spacer_max)}mm")
             elif widths and float(s.mm) not in widths:
@@ -491,8 +495,9 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
         if bent:
             _switch(line, plant, "insulating_line", "bent_ok", "弯玻璃中空")
         most = _opt(plant, "insulating_line", "unit_max_mm")
-        if most is not None and total_mm(spec) > most:
-            line.mark(OUTSOURCE, f"中空生产线：成品总厚 {_fmt(total_mm(spec))}mm 超过最厚 {_fmt(most)}mm")
+        unit = total_mm(spec)
+        if most is not None and unit is not None and unit > most:
+            line.mark(OUTSOURCE, f"中空生产线：成品总厚 {_fmt(unit)}mm 超过最厚 {_fmt(most)}mm")
         if long_ is not None:
             _weight(line, plant, "insulating_line", weight_kg(spec, long_, short, plant))
 
@@ -544,7 +549,13 @@ STATUS_ZH = {OK: "能做", OUTSOURCE: "外协", UNKNOWN: "判断不了", CONFIRM
 
 def judge(lines: list[dict], plant: dict, *, shape: bool = False, drill: bool = False,
           coat_after_temper: bool = False) -> Verdict:
-    """一单的结论。`lines` = 料单逐行（没有料单就是空表）。"""
+    """一单的结论。`lines` = 料单逐行（没有料单就是空表）。不是玻璃的那几行（铝单板、副框…）不判（2026-12-08）。"""
+    specs: dict[str, glass_spec.GlassSpec] = {}
+    for ln in lines:
+        config = str(ln.get("product_config") or "").strip()
+        if config not in specs:
+            specs[config] = glass_spec.read(config)
+    lines = [ln for ln in lines if not specs[str(ln.get("product_config") or "").strip()].not_glass]
     v = Verdict(total=len(lines))
     if not lines:
         v.status = "none"
@@ -553,10 +564,9 @@ def judge(lines: list[dict], plant: dict, *, shape: bool = False, drill: bool = 
     buckets: dict[tuple, GroupVerdict] = {}
     counts = {OK: 0, OUTSOURCE: 0, UNKNOWN: 0, CONFIRM: 0}
     needs: list[Param] = []
-    specs: dict[str, glass_spec.GlassSpec] = {}
     for ln in lines:
         config = str(ln.get("product_config") or "").strip()
-        spec = specs.get(config) or specs.setdefault(config, glass_spec.read(config))
+        spec = specs[config]
         res = judge_line(spec, ln.get("width_mm"), ln.get("height_mm"), plant, shape=shape, drill=drill,
                          coat_after_temper=coat_after_temper)
         counts[res.status] += 1

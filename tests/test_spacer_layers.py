@@ -3,7 +3,7 @@
 用户原话：「9mm的铝条氩气被识别成了单片玻璃，要知道不是所有带mm的都是玻璃」。原先几处各写一份：
 报价拆层（`quote_core.layers.parse_layers`）、加工要求的叫法（`req_assemble.kind_label`）、数几片几腔与膜面
 （`sheet_facts.structure_label` / `lowe_face` / `has_gap_layer`）、录 ERP 认层（`erp_api.match`）只认「数字 + A / Ar」，
-带铝条、暖边、氩气字样的都当成一片玻璃。现在都调 `quote_core.layers.is_spacer_segment`。
+带铝条、暖边、氩气字样的都当成一片玻璃。现在都调 `quote_core.glass_name.is_spacer_segment`（2026-12-08 起切层、认层只经统一拆层器，见 tests/test_glass_name.py）。
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from bll.erp_api import match as erp_match
 from bll.erp_api.new_product import kind_of
 from bll.formats import req_assemble
 from bll.formats import sheet_facts as sf
-from bll.quote_core.layers import is_spacer_segment, parse_layers
+from bll.quote_core.glass_name import is_spacer_segment
+from bll.quote_core.layers import parse_layers
 
 SPACERS = ["9mm铝条氩气", "9A", "9Ar", "9ar", "12mm暖边", "12Ar暖边(结)", "16A黑铝(结)", "9mm中空", "12mm铝隔条",
            "12空气", "12 mm A"]

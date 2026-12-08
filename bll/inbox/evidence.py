@@ -613,6 +613,8 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
     ——那多半根本不是玻璃配置（「钢化玻璃」「付款方式」这种名字），记成没收齐会让「加工」恒算缺。"""
     out: list[Evidence] = []
     spec = glass_spec.read(config)
+    if spec.not_glass:
+        return out                  # 不是玻璃的那几行（铝单板、副框、木箱…，2026-12-08）：不拿它问加工、钢化
     if spec.unreadable:
         if unreadable_partial:
             # 读不出的那几行：加工、夹层、中空、钢化都没着落（占位：不和人答的比冲突，2026-10-21）
@@ -655,14 +657,16 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
         if faces:
             out.append(Evidence("coating", "、".join(faces), aspect="surface", **base))
     if spec.spacers:
-        widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
+        widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" if s.mm is not None
+                         else ("没写宽度（充氩）" if s.argon else "没写宽度") for s in spec.spacers)
         out.append(Evidence("spacer", widths, aspect="width", **base))
         if all(s.argon for s in spec.spacers):
             out.append(Evidence("gas", "氩气", **base))
         elif any(s.argon for s in spec.spacers):
             out.append(Evidence("gas", "一腔充氩一腔不充", off_option=True, **base))
     if spec.films:
-        thick = _joined(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
+        thick = _joined(glass_spec.fmt_mm(f.thickness_mm) if f.thickness_mm is not None else "没写厚度"
+                        for f in spec.films)
         out.append(Evidence("film_thickness", thick, **base))
         kinds = sorted({f.kind for f in spec.films if f.kind})
         origins = {f.origin for f in spec.films}

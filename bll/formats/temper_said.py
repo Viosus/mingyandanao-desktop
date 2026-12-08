@@ -272,8 +272,8 @@ def _layer_sig(text: str):
     if spec.unreadable or not spec.panes:
         return None
     return (tuple(round(p.thickness_mm, 2) for p in spec.panes),
-            tuple(round(f.thickness_mm, 2) for f in spec.films),
-            tuple(round(s.mm, 2) for s in spec.spacers))
+            tuple(None if f.thickness_mm is None else round(f.thickness_mm, 2) for f in spec.films),
+            tuple(None if s.mm is None else round(s.mm, 2) for s in spec.spacers))
 
 
 def _same_num(a, b) -> bool:

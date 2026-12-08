@@ -4,6 +4,11 @@
 那两个模块改成转引这里——报价算法要整包带到销售服务端，读配置的判据只能有这一份。
 口径与踩坑留档仍在那两个文件头（2026-08-28 指纹、2026-09-08 成本模型），这里不重抄。
 
+2026-12-08（CLAUDE.md 铁律 14）：切层、认层、读每一片改由 `glass_name` 做（审单、转合同、工艺审核、录 ERP 同一份），
+这里只把它换成成本模型要的样子（`parse_layers`）与厚度指纹（`thickness_sequence`）。原先这里自己按「+」切、要求每段厚度打头，
+`6＋12A＋6` `6-12A-6` `6/12A/6` 读成一片 6mm 白玻、一个毛病不报，`（全超白）` 按白玻算、`L0W-E` 不加镀膜费、`12ar` 多算一片、
+`3mm铝单板` 按 3mm 白玻算价——都是读法各写一份留下的（`tools/parser_probe.py`）。
+
 纯标准库。
 """
 
@@ -13,11 +18,10 @@ import re
 from dataclasses import dataclass, field
 
 from .brands import kind_of_spacer
+from .glass_name import parse
 
 # ---------------------------------------------------------------- 指纹（原 config_match）
 
-#: 厚度：层串接文法里每层开头的数字（mm 可省）。1.9PVB 这种小数也要认。
-THICKNESS_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:mm)?")
 
 #: 特征词：厚度序列相同时用来区分的实质差别（只放改变产品本身的词）。
 FEATURE_WORDS = (
@@ -36,11 +40,12 @@ _INTERLAYER_RE = re.compile(r"PVB|SGP|胶片", re.IGNORECASE)
 
 
 def thickness_sequence(config: str) -> tuple[float, ...]:
-    """配置里的厚度序列（括号里的修饰先剔掉）。读不出返回空元组（不猜）。"""
-    text = str(config or "")
-    text = re.sub(r"[（(][^）)]*[）)]", "", text)
-    text = re.sub(r"[【\[][^】\]]*[】\]]", "", text)
-    return tuple(float(m.group(1)) for m in THICKNESS_RE.finditer(text))
+    """配置里一层一层的厚度（玻璃、胶片、中空层，照先后；`glass_name` 读）。有一层读不出、或不是玻璃，返回空元组（不猜）。"""
+    name = parse(config)
+    if name.not_glass or name.unknown or not name.panes:
+        return ()
+    seq = [x.thickness for x in name.layers if x.kind in ("pane", "film", "spacer")]
+    return tuple(seq) if all(v is not None for v in seq) else ()
 
 
 def feature_words(config: str) -> frozenset[str]:
@@ -97,40 +102,8 @@ def describe_fingerprint(config: str) -> str:
     return f"厚度序列 {seq_text}；特征 {feat_text}"
 
 
-# ---------------------------------------------------------------- 一段是不是中空层（2026-12-07）
-
-#: 开头是厚度、后面紧跟 A / Ar（「12A」「16Ar」「9ar」「12 mm A」）
-_SPACER_HEAD_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米)?\s*(?:Ar|AR|aR|ar|A|a)(?![A-Za-z])")
-#: 这一段里写着间隔条或气体（括号外面的字）：「9mm铝条氩气」「12mm暖边」「16中空层」
-_SPACER_WORD_RE = re.compile(r"铝条|铝隔条|隔条|间隔条|暖边|铝框|中空层|氩气|氪气|空气|充气|惰性气")
-#: 「9mm中空」：厚度后面接「中空」（「中空玻璃」是整块玻璃的品种，不是一层）
-_CAVITY_WORD_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米)?\s*中空(?!玻璃)")
-#: 胶片那一段不是中空层
-_FILM_WORD_RE = re.compile(r"PVB|SGP|EVA|胶片", re.IGNORECASE)
-_PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
-
-
-def is_spacer_segment(seg: str) -> bool:
-    """配置按「+」切开之后的一段是不是中空层（2026-12-07 用户：「9mm的铝条氩气被识别成了单片玻璃，要知道不是所有带mm的
-    都是玻璃」）。**判据只此一份**：报价拆层（`parse_layers`）、整理写产品名称（`sheet_facts`）、加工要求的叫法
-    （`req_assemble`）、审单读配置（`glass_spec`）、录 ERP 认产品的层（`erp_api.match` / `new_product`）都调它。
-
-    认：开头是厚度、紧跟 A / Ar；或括号外面写着间隔条与气体的字样（铝条、铝隔条、隔条、间隔条、暖边、铝框、中空层、氩气、
-    氪气、空气、充气）；或「厚度 + 中空」（「9mm中空」，「中空玻璃」不算）。胶片那一段（PVB / SGP / EVA / 胶片）不算。
-    写在括号里的「（充氩气）」常挂在最后一片玻璃后面说整块玻璃，括号里的字不当这一段是中空层。各家自己的代号
-    （旗滨的「12Er」）由术语库先展开，这里不认。"""
-    text = str(seg or "")
-    if not text.strip() or _FILM_WORD_RE.search(text):
-        return False
-    if _SPACER_HEAD_RE.match(text) or _CAVITY_WORD_RE.match(text):
-        return True
-    return bool(_SPACER_WORD_RE.search(_PAREN_RE.sub("", text)))
-
-
 # ---------------------------------------------------------------- 拆层（原 cost_model）
 
-_FILM_RE = re.compile(r"PVB|SGP", re.IGNORECASE)
-_LOWE_RE = re.compile(r"low-?e|镀膜", re.IGNORECASE)
 
 
 @dataclass
@@ -186,8 +159,6 @@ class Layers:
 
 #: 充氩气、暖边、半弯钢这几样的认法（2026-12-02）
 _GAS_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm)?\s*Ar|氩", re.IGNORECASE)
-_SUPPLIED_HEAD_RE = re.compile(r"^\s*(?:带料|来料)(?:加工)?\s*[:：]?\s*")
-_SEMI_RE = re.compile(r"半钢|半弯")
 
 
 def spacer_extras(text: str) -> tuple[str, str]:
@@ -241,79 +212,51 @@ def apply_words(layers: Layers, text: str) -> None:
         layers.supplied = True
 
 
-def _leading_thickness(seg: str) -> float | None:
-    m = THICKNESS_RE.search(seg)
-    if not m:
-        return None
-    head = seg[: m.start()].strip(" （(【[")
-    return float(m.group(1)) if head == "" else None
-
-
 def parse_layers(config: str) -> Layers:
-    """把配置拆成玻璃层 / 胶片层 / 间隔层。读不出的写进 problems，不猜。"""
+    """把配置拆成玻璃层 / 胶片层 / 间隔层（`glass_name.parse` 读，这里只换成成本模型的样子）。读不全的写进 problems，不猜。"""
     out = Layers()
     text = str(config or "").strip()
     if not text:
         out.problems.append("料单这一行没写玻璃配置")
         return out
-
-    whole = text
-    # 「带料15超白钢化」「来料加工：…」：开头那几个字不是层，拿掉再拆（是不是来料由 `apply_words` 照整条认，2026-12-02）
-    text = _SUPPLIED_HEAD_RE.sub("", text)
-    segs = [s.strip() for s in re.split(r"\s*\+\s*", text) if s.strip()]
-    for seg in segs:
-        thick = _leading_thickness(seg)
-        if thick is None:
-            if re.search(r"\d", seg):
-                out.problems.append(f"读不出「{seg}」这一段的厚度")
-            continue
-        if _FILM_RE.search(seg):
-            kind = "SGP" if "SGP" in seg.upper() else "PVB"
-            origin = "进口" if "进口" in seg else "国产"
-            said = next((o for o in ("进口", "国产") if o in seg), "")
-            out.films.append(Film(thick, kind, origin, seg, origin_said=said))
-            continue
-        if is_spacer_segment(seg):
-            gas, warm = spacer_extras(seg)
-            out.spacers.append(Spacer(thick, seg, gas=gas, warm=warm, kind=kind_of_spacer(seg),
-                                      origin=_warm_origin(seg) or next((o for o in ("进口", "国产") if o in seg), "")))
-            continue
-        pane = Pane(thick, raw_text=seg)
-        pane.glass = "超白" if "超白" in seg else "白玻"
-        pane.glass_said = bool(re.search(r"超白|白玻|普白|普通白|浮法", seg))
-        if "双银" in seg:
-            pane.coat = "双银"
-        elif "单银" in seg:
-            pane.coat = "单银"
-        elif _LOWE_RE.search(seg):
-            pane.coat = "?"
-        pane.homogenized = "均质" in seg
-        pane.fire = "防火" in seg
-        if "反弯" in seg:
-            pane.bend = "反弯"
-        elif "正弯" in seg or "弯钢" in seg:
-            pane.bend = "正弯"
-        if "彩釉" in seg:
-            out.problems.append(f"「{seg}」是彩釉玻璃，彩釉费与网版费按实际另议，成本模型不算")
-        if _SEMI_RE.search(seg):
-            # 「半弯钢」（半钢化的弯钢）2026-12-02 前只认连写的「半钢」，被静默当成全钢化弯钢算了价（信义报价单第 4 行）
-            out.problems.append(f"「{seg}」是半钢化，价格表只有钢化单片价，成本模型不算")
-        out.panes.append(pane)
-
+    name = parse(text)
+    for x in name.layers:
+        if x.kind == "pane":
+            pane = Pane(float(x.thickness), raw_text=x.raw)
+            pane.glass = "超白" if x.color == "超白" else "白玻"
+            pane.glass_said = x.color in ("超白", "白玻")
+            pane.coat = x.coat if x.coat in ("单银", "双银") else ("?" if x.coat else "")
+            pane.homogenized, pane.fire, pane.bend = x.soak, x.fire, x.bend
+            if x.glaze:
+                out.problems.append(f"「{x.raw}」是彩釉玻璃，彩釉费与网版费按实际另议，成本模型不算")
+            if x.temper == "半钢化":
+                out.problems.append(f"「{x.raw}」是半钢化，价格表只有钢化单片价，成本模型不算")
+            out.panes.append(pane)
+        elif x.kind == "film":
+            if x.thickness is None:
+                out.problems.append(f"「{x.raw}」这一层胶片没写厚度")
+            elif x.film not in ("PVB", "SGP"):
+                out.problems.append(f"「{x.raw}」是胶片，没写是 PVB 还是 SGP" if not x.film
+                                    else f"「{x.raw}」是 {x.film} 胶片，成本模型不算")
+            else:
+                out.films.append(Film(float(x.thickness), x.film, "进口" if x.origin == "进口" else "国产", x.raw,
+                                      origin_said=x.origin))
+        elif x.kind == "spacer":
+            if x.thickness is None:
+                out.problems.append(f"读不出「{x.raw}」这一段的厚度")
+                continue
+            gas, warm = spacer_extras(x.raw)
+            out.spacers.append(Spacer(float(x.thickness), x.raw, gas=gas or x.gas, warm=warm, kind=kind_of_spacer(x.raw),
+                                      origin=_warm_origin(x.raw) or x.origin))
+        elif x.kind == "unknown":
+            out.problems.append(f"读不出「{x.raw}」这一段的厚度")
+        elif x.kind == "other":
+            out.problems.append(f"「{x.raw}」不是玻璃（{x.material}），成本模型不算")
     if not out.panes:
-        out.problems.append("这条配置里读不出任何一片玻璃")
+        if not name.not_glass:
+            out.problems.append("这条配置里读不出任何一片玻璃")
         return out
-
-    body = out.panes[:-1]
-    for word, attr in (("均质", "homogenized"), ("防火", "fire")):
-        if word in whole and not any(getattr(p, attr) for p in body):
-            for p in out.panes:
-                setattr(p, attr, True)
-    if ("反弯" in whole or "正弯" in whole or "弯钢" in whole) and not any(p.bend for p in body):
-        direction = "反弯" if "反弯" in whole else "正弯"
-        for p in out.panes:
-            p.bend = direction
-    apply_words(out, whole)
+    apply_words(out, text)
     for p in out.panes:
         if p.coat == "?":
             out.problems.append(f"「{p.raw_text}」写了 Low-E/镀膜但没写单银还是双银，镀膜费差一档")

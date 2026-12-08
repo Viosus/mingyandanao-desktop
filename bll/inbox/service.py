@@ -891,7 +891,10 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 24 = 2026-12-07 逐片选钢化（用户第 12 条，`temper_pick`）：一种玻璃里几片钢化不一样的（「全钢+半钢」「不钢化+全钢」）
 #: 不再按最长包含认成一种（`checklist._combo_norm`）——带这种配置的单「钢化」那一项与跟着问的马克、均质判出来不一样，
 #: 加一让列着的单升级那天零模型整批重算一遍
-LOGIC_VERSION = 24
+#: 25 = 2026-12-08 读产品名称只经统一拆层器（`bll/quote_core/glass_name`，CLAUDE.md 铁律 14）：层间「＋」「-」、`超白12mm钢化`、
+#: 开头的「中空玻璃：」、`PVB1.52`、`12ar` / `12mm氩气`、`（全超白）`、`L0W-E` 读得出了；不是玻璃的那几行（铝单板、副框…）
+#: 不再问加工、钢化，也不进工艺审核
+LOGIC_VERSION = 25
 
 
 def knowledge_version(pages) -> str:

@@ -3822,15 +3822,14 @@ _HOLE_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?(?:打孔|开孔|钻孔|
 def _laminate_films(items: list[dict]) -> list[str] | None:
     """逐片明细里的胶片，写成夹层那一行的样子（「PVB透明胶片」）。几种胶片照出现的先后、写一次。
     有一层胶片认不出种类（只写了「瓷白」、只写了「胶片」「夹胶」）就回 None——那一行交给模型照规则写，程序不猜。"""
-    from bll.formats.sheet_facts import _is_film, _norm_config, _split_top, layer_text
+    from bll.quote_core.glass_name import layers_of, segment_kind
 
     out: list[str] = []
     for it in items:
         cfg = str(it.get("product_config") or "").strip()
         if not cfg:
             continue
-        parts = _split_top(layer_text(cfg))
-        films = [p for p in parts if _is_film(_norm_config(p).strip())]
+        films = [p for p in layers_of(cfg) if segment_kind(p) == "film"]
         if not films and _LAMINATE_SAID_RE.search(cfg):
             return None
         for p in films:
@@ -3909,14 +3908,14 @@ def _hole_line(requirements: str, counts) -> str:
 def _drop_laminate_line(requirements: str, items: list[dict], source_text: str) -> str:
     """这一单一片夹胶玻璃都没有，「夹层：」那一行拿掉（2026-11-02 比对组组10 真跑一遍：四种中空玻璃，模型照规则 38 写了一行
     「夹层：PVB透明胶片；」）。判据确定：每一行都有产品名称、哪一种都没有胶片 / 夹胶的字样，原文里也一个都没有（只写了胶片颜色的
-    「瓷白」那一层也算胶片，`sheet_facts._is_film`）。有一样说不准的（有一行没读出产品名称）一个字不动。"""
-    from bll.formats.sheet_facts import _is_film, _norm_config, _split_top, layer_text
+    「瓷白」那一层也算胶片，`glass_name`）。有一样说不准的（有一行没读出产品名称）一个字不动。"""
+    from bll.quote_core.glass_name import parse as parse_name
 
     configs = [str(it.get("product_config") or "").strip() for it in items]
     if not configs or not all(configs) or _LAMINATE_SAID_RE.search(str(source_text or "")):
         return str(requirements or "")
     for cfg in configs:
-        if _LAMINATE_SAID_RE.search(cfg) or any(_is_film(_norm_config(p).strip()) for p in _split_top(layer_text(cfg))):
+        if _LAMINATE_SAID_RE.search(cfg) or parse_name(cfg).films:
             return str(requirements or "")
     lines = str(requirements or "").splitlines()
     kept = [ln for ln in lines if not _LAMINATE_LINE_RE.match(ln)]

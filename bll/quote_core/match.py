@@ -13,19 +13,16 @@ import datetime as _dt
 import json
 import re
 
+from .glass_name import parse as parse_name
 from .layers import describe_fingerprint, match_by_fingerprint
 
-_THICKNESS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:厚|mm)")
 _HOLE_RE = re.compile(r"(?:打孔|钻孔|开孔)[^0-9]{0,6}(\d+)\s*(?:个|孔)?")
 
 
 def thickness_of(config: str) -> float | None:
-    """从配置文法里读厚度。读不出返回 None（不猜）。"""
-    m = _THICKNESS_RE.search(config)
-    if m:
-        return float(m.group(1))
-    m = re.match(r"\s*(\d+(?:\.\d+)?)", config)
-    return float(m.group(1)) if m else None
+    """配置里第一片玻璃的厚度（`glass_name` 读）。读不出返回 None（不猜）。"""
+    panes = parse_name(config).panes
+    return panes[0].thickness if panes else None
 
 
 def piece_area(line: dict) -> float | None:

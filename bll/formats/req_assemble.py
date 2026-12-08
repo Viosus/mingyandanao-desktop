@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import re
 
+from bll.quote_core import glass_name as gn
+
 #: 加工要求里能并成一行的那几道工序（行首「工序：」）。膜系那一行「膜系X，膜面…；」不带冒号，按一字不差去重就够了
 MERGE_HEADS = ("钢化", "彩釉", "均质", "夹层", "中空")
 _HEAD_RE = re.compile(r"^(" + "|".join(MERGE_HEADS) + r")\s*[：:]\s*(.*)$")
@@ -190,47 +192,22 @@ def _renumber(lines: list[str]) -> list[str]:
 # ---------------------------------------------------------------- 是哪一种玻璃
 
 def _layers(config: str) -> tuple[int, int, int]:
-    """(玻璃几片, 胶片几层, 中空层几层)；认不出回 (0, 0, 0)。"""
-    from bll.formats import sheet_facts as sf
-
-    parts = [sf._norm_config(p).strip() for p in sf._split_top(sf.layer_text(str(config or "")))]
-    if not parts or any(not p for p in parts):
+    """(玻璃几片, 胶片几层, 中空层几层)；不是玻璃回 (0, 0, 0)（`glass_name` 读）。"""
+    name = gn.parse(config)
+    if name.not_glass:
         return 0, 0, 0
-    films = sum(1 for p in parts if sf._is_film(p))
-    gaps = sum(1 for p in parts if sf._is_spacer(p)) + len(sf._cavity_like(parts))
-    panes = sum(1 for p in parts if sf._GLASS_HEAD_RE.match(p) and not sf._is_film(p) and not sf._is_spacer(p))
-    return panes, films, gaps
+    return len(name.panes), len(name.films), name.gap_count
 
 
 def kind_label(config: str) -> str:
     """一种玻璃叫什么（只看产品名称里几片、几层胶片、几个中空层）：夹层中空玻璃 / 三玻两腔中空玻璃 / 中空玻璃 /
-    夹胶玻璃 / 单片玻璃；认不出回空串。"""
-    from bll.formats.sheet_facts import structure_label
-
-    panes, films, gaps = _layers(config)
-    if not panes:
-        return ""
-    if gaps and films:
-        return "夹层中空玻璃"
-    if gaps:
-        label = structure_label(config)
-        return f"{label}中空玻璃" if label else "中空玻璃"
-    if films:
-        return "夹胶玻璃"
-    return "单片玻璃"
+    夹胶玻璃 / 单片玻璃；认不出回空串（`glass_name.kind_label`）。"""
+    return gn.kind_label(gn.parse(config))
 
 
 def _thickness_tag(config: str) -> str:
     """几片玻璃的厚度连起来（「15+15」）：两种玻璃叫法撞了时用来分开。"""
-    from bll.formats import sheet_facts as sf
-
-    out = []
-    for p in sf._split_top(sf.layer_text(str(config or ""))):
-        p = sf._norm_config(p).strip()
-        g = sf._GLASS_HEAD_RE.match(p)
-        if g and not sf._is_film(p) and not sf._is_spacer(p):
-            out.append(g.group(2))
-    return "+".join(out)
+    return "+".join(x.thick_text for x in gn.parse(config).panes)
 
 
 def labels_for(configs: list[str]) -> dict[str, str]:
