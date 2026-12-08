@@ -157,6 +157,22 @@ def test_a_group_keeps_a_limited_number_and_the_wrong_ones_stay(tmp_path, monkey
     assert len(kept) == 2 and cr.KNOWN_BAD in wants, "让位的是判成对的老盘，不对的那一盘留着"
 
 
+def test_kept_tapes_do_not_take_a_slot(tmp_path, monkeypatch) -> None:
+    """写了「留着」的手改盘不占一组的名额：名额满了让位的不该是真跑录音（2026-12-08）。"""
+    lib = tmp_path / "lib"
+    for i in range(3):
+        hand = lib / "g9" / f"2026-12-08-210{i}-hand0{i}"
+        hand.mkdir(parents=True)
+        (hand / "meta.json").write_text(json.dumps({"组": "g9", "回放该是": cr.MUST_PASS, "留着": "手改"},
+                                                  ensure_ascii=False), encoding="utf-8")
+        (hand / "tape.json").write_text(json.dumps(_tape(f"手{i}"), ensure_ascii=False), encoding="utf-8")
+    run = _run_dir(tmp_path / "run", {"第1遍": _tape("对一"), "第2遍": _tape("对二")})
+    monkeypatch.setattr(cr, "_replay_in_child", lambda t, w: _result(cf.OK, sigs={0: t.name}))
+    cr.keep(run, ["g9"], library=lib, limit=2)
+    names = [t.name for t in cr.tapes("g9", lib)]
+    assert len(names) == 5 and sum(n.startswith("2026-12-08-210") for n in names) == 3
+
+
 def test_a_tape_whose_inputs_changed_is_not_replayed(tmp_path, monkeypatch) -> None:
     import run_compare_groups as rcg
 

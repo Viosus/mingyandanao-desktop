@@ -12,7 +12,7 @@
 公司库里的规则后来怎么改都不影响这一盘）。
 
 - 收（`keep`）：从一轮真跑的结果里把每一组**没见过的答法**收进来（同一组里回答一字不差的只留一盘），连答得不对、
-  程序没兜住的那几盘也收——那正是以后要修的；每组最多留 `KEEP_PER_GROUP` 盘（判成不对的优先留）。
+  程序没兜住的那几盘也收——那正是以后要修的；每组最多留 `KEEP_PER_GROUP` 盘真跑录音（判成不对的优先留；写了「留着」的手改盘不占名额）。
 - 放（`replay`）：照那一盘的开关搭沙箱、装上回答、照整理页那条路转一遍、读硬数据、对着这一组**现在的标准**判。
   对不上盘（程序多问了一次模型、问的地方改了名）不拿别的回答顶，记在 `misses` 里——那一盘要重录（真跑一遍）。
 - 每一盘该是什么结果记在它的 `meta.json`「回放该是」里：`对` = 必须对着标准全对；`已知` = 这一盘的答法程序兜不住
@@ -214,8 +214,10 @@ def keep(run_dir: Path, keys: list[str], *, library: Path | None = None, limit: 
             (dst / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
             have[sig] = dst
             said.append(f"{key}：收了 {name}（{'、'.join(verdicts)}）")
-        # 太多了：判成对的、老的先让位（不对的那几盘是要修的，留着；meta 里写了「留着」的——照一次真出过的毛病手改出来的那几盘——不让位）
-        mine = tapes(key, lib)
+        # 太多了：判成对的、老的先让位（不对的那几盘是要修的，留着；meta 里写了「留着」的——照一次真出过的毛病手改出来的那几盘——不让位）。
+        # 写了「留着」的也不占名额（2026-12-08 铁律 14 第 5 条每道闸补一盘之后，几组的手改盘就超过了名额，收新的真跑录音时让位的
+        # 会是真跑盘——真跑盘才是「模型这一回真这么答」的证据）
+        mine = [t for t in tapes(key, lib) if not _read(t / "meta.json").get("留着")]
         extra = len(mine) - max(1, limit)
         if extra > 0:
             passing = [t for t in mine if str(_read(t / "meta.json").get("回放该是")) == MUST_PASS
