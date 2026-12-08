@@ -128,6 +128,13 @@ def _same_order(shown, oid) -> bool:
     return oid is not None and shown is not None and int(getattr(shown, "order_id", -1)) == int(oid)
 
 
+def heard_of(shown, key: str) -> list:
+    """页签上这一行此刻文件与订单资料上写着的几种值（`ItemResult.heard`）：人在这一行上填的答案把它记进那一格
+    （`answers` 的 `seen`），这几种说法从此不和他的答案比冲突（2026-12-07）。"""
+    row = next((r for r in (getattr(shown, "items", None) or []) if r.spec.key == key), None)
+    return list(getattr(row, "heard", ()) or ()) if row is not None else []
+
+
 def _waived_said(label: str, half: bool, missed, after, key: str, *, head: str = "已标", tail: str = "") -> str:
     if missed is not None:
         # 照重算之后的结论说（2026-10-04 复核：原先无条件写「已标…不算缺」，这一项却照旧算缺）
@@ -163,7 +170,7 @@ def write(oid, shown, key: str, action: str, value: str = "", *, label: str | No
         return Outcome(f"「{label}」没记下：{errtext.said(exc)}")
     try:
         if action == "fill":
-            answers.fill(conn, oid, key, value, label=label)
+            answers.fill(conn, oid, key, value, label=label, seen=heard_of(shown, key))
         elif action == "confirm":
             answers.confirm(conn, oid, key, value, label=label)
         elif action == "waive":
@@ -205,7 +212,7 @@ def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: C
     except OSError as exc:
         return Outcome(f"「{first}」没记下：{errtext.said(exc)}")
     try:
-        answers.fill_many(conn, oid, picks, labels=labels)
+        answers.fill_many(conn, oid, picks, labels=labels, seen={key: heard_of(shown, key) for key in picks})
         res, change = evaluate_now(oid, conn)
     except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
         _log.exception("收件箱补答写库出错")

@@ -330,6 +330,9 @@ QPushButton[btnRole="toggle"][toggleActive="true"] {
 QComboBox#inboxChoiceCombo {
     min-height: 26px;
     padding: 1px 8px;
+    /* 弹开的列表一律摆在下拉下面、全部选项都露着（2026-12-07）。Fusion 缺省把「摆着的那一项」盖在下拉上，
+     * 下拉上什么都没摆时列表被挤成一行带滚动箭头（「粘附框」只露出「否」、「是」藏在上面） */
+    combobox-popup: 0;
 }
 
 /* 没收到、下拉上什么都没摆：那句「未提供」是提示灰，别像选上了一个选项（_ChoiceCell 挂的 unset 属性） */

@@ -150,6 +150,9 @@ class ItemResult:
     waiting_rules: tuple = ()          # ((编号, 标题, 等的是哪一项), …) 条件还定不下来、没用上的
     excusable: bool = False            # 现在能不能标「这一单不算缺」（算缺、判得、依赖数没超限）
     rule_notes: tuple = ()             # 悬停里的几行：按哪条规则、理由、在等什么（都是数据）
+    # 文件与订单资料上写着的几种值（归一后，人工那一条不算；`_resolve_one` 写）。人在页签上填一格时把这一份记进那一格
+    # （`answers` 的 `seen`）：人看着这几种说法定下的，这几种从此不和他比冲突（2026-12-07）
+    heard: tuple = ()
 
     @property
     def effective_required(self) -> bool:
@@ -487,19 +490,34 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
     used = strong + rules if (strong or rules) else fallback
     norms = {id(e): evidence_norm(spec, e, synonyms, negations) for e in used}
     values = tuple(dict.fromkeys(v for v in (norms[id(e)] for e in used if not e.partial) if v))
+    heard = tuple(dict.fromkeys(norms[id(e)] for e in used if e.kind != MANUAL and not e.blank and norms[id(e)]))
 
     def show(evs_: list[Evidence]) -> str:
         return _display(spec, evs_, synonyms, negations)
 
+    def result(*args) -> ItemResult:
+        out = ItemResult(*args)
+        out.heard = heard
+        return out
+
     if gate:
         # 不问的项也把手上的证据留着给人看，但不算缺、不算冲突
-        return ItemResult(spec, gate, show(used), used, why, values)
+        return result(spec, gate, show(used), used, why, values)
     if not used:
         return ItemResult(spec, MISSING, "", [], "", ())
+    manual = [e for e in used if e.kind == MANUAL]
     if len(used) > 1 and _conflicts(spec, used, norms):
-        return ItemResult(spec, CONFLICT, show(used), used, "", values)
-    if any(e.kind == MANUAL for e in used):
-        return ItemResult(spec, MANUAL, show([e for e in used if e.kind == MANUAL]), used, "", values)
+        # 人看着文件上的几种说法定下的（那一格记着 `seen`）：那几种不再和他比冲突，他的答案作数——图纸上画着附框、
+        # 实际不粘，人选「否」原先照旧是有冲突、下拉上什么都不摆，看着像没选上（2026-12-07）。他填了之后才出来的
+        # 新说法（`seen` 里没有的）照旧和他比，对不上还是有冲突（「人工填的最可信但不盖原文」管的是这一种）
+        seen = {str(v) for v in (answer.get("seen") or ()) if str(v)} if manual else set()
+        fresh = [e for e in used if e.kind == MANUAL or norms[id(e)] not in seen]
+        if seen and not (len(fresh) > 1 and _conflicts(spec, fresh, norms)):
+            mine = tuple(dict.fromkeys(norms[id(e)] for e in manual if norms[id(e)]))
+            return result(spec, MANUAL, show(manual), used, "", mine)
+        return result(spec, CONFLICT, show(used), used, "", values)
+    if manual:
+        return result(spec, MANUAL, show(manual), used, "", values)
     if strong:
         whole = [e for e in strong if not e.partial]
         loose: list[Evidence] = []
@@ -523,14 +541,14 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
                 notes.append(e.partial)
         if loose:
             shown = show([e for e in used if not (e.partial and id(e) in covered and not e.needs)])
-            return ItemResult(spec, PARTIAL, shown, used, "；".join(dict.fromkeys(notes)), values)
+            return result(spec, PARTIAL, shown, used, "；".join(dict.fromkeys(notes)), values)
         # 半截的都被盖住了：只写完整的，外加「缺的侧面都补上了」的那几条（它们带着自己那一格的值）
         shown = show([e for e in used if not e.partial or e.needs])
-        return ItemResult(spec, RECEIVED, shown, used, "", values)
+        return result(spec, RECEIVED, shown, used, "", values)
     shown = show(used)
     if mode == "confirm" and _same_shown(str(answer.get("value") or ""), shown):
-        return ItemResult(spec, CONFIRMED, shown, used, _answer_source(answer), values)
-    return ItemResult(spec, INFERRED, shown, used, "", values)
+        return result(spec, CONFIRMED, shown, used, _answer_source(answer), values)
+    return result(spec, INFERRED, shown, used, "", values)
 
 
 def _covered(partial: Evidence, whole: list[Evidence]) -> bool:

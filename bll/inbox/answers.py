@@ -5,7 +5,10 @@
 
     {"mode": "fill" | "confirm" | "waive" | "ask", "value": "…", "by": "账号@机器", "at": "2026-09-28 10:30"}
 
-- fill：人填的答案（没收到 / 有冲突时打电话问到了）。最可信，但与原文对不上时照样判冲突，不盖掉原文。
+- fill：人填的答案（没收到 / 有冲突时打电话问到了）。最可信，但与原文对不上时照样判冲突，不盖掉原文——
+  **人填的那一刻文件上已经写着的几种说法除外**（2026-12-07）：页签上填一格时把那一行文件与订单资料上写着的几种值
+  （`ItemResult.heard`）记进 `seen`，那几种从此不和人的答案比冲突（图纸上画着附框、实际不粘，人选「否」就是「否」）；
+  他填了之后才出来的新说法照旧比。没有 `seen` 的老格子照旧判冲突，再选一次就记上了。老客户端不认 `seen`，照旧判冲突。
 - confirm：人点了确认的推断值。推断值后来变了（又来了一份文件），确认就不再作数，回到「可推断」。
 - waive（`waive()`）：**这一单不算缺**。`value` 空着，`why` 是理由（可以空着），`rule` 是从收件箱交上去的那条
   收件规则的编号（「以后都不算缺」又勾了「这一单也先不算缺」时才有，`rule_fates` 照它说那条规则后来怎样了）。
@@ -122,8 +125,8 @@ def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None,
     return current
 
 
-def _fill_cell(value: str, detail: str = "") -> dict | None:
-    """填写那一格；值为空回 None（= 撤回）。"""
+def _fill_cell(value: str, detail: str = "", seen=()) -> dict | None:
+    """填写那一格；值为空回 None（= 撤回）。`seen`：填的那一刻文件上写着的几种值（归一后），见文件头 fill 那一条。"""
     text = str(value or "").strip()
     if not text:
         return None
@@ -131,22 +134,28 @@ def _fill_cell(value: str, detail: str = "") -> dict | None:
     extra = str(detail or "").strip()
     if extra:
         cell["detail"] = extra
+    heard = [str(v) for v in dict.fromkeys(seen or ()) if str(v)]
+    if heard:
+        cell["seen"] = heard
     return cell
 
 
 def fill(conn: sqlite3.Connection, order_id: int, key: str, value: str, *,
-         label: str = "", actor: str = "", detail: str = "") -> dict:
-    """人工填一格。值为空 = 撤回这一格。`detail`：选项后面那一句具体的（2026-10-21）。"""
-    cell = _fill_cell(value, detail)
+         label: str = "", actor: str = "", detail: str = "", seen=()) -> dict:
+    """人工填一格。值为空 = 撤回这一格。`detail`：选项后面那一句具体的（2026-10-21）。
+    `seen`：页签上这一行此刻文件上写着的几种值（`ItemResult.heard`，2026-12-07）。"""
+    cell = _fill_cell(value, detail, seen)
     if cell is None:
         return clear(conn, order_id, key, label=label, actor=actor)
     return _write(conn, order_id, key, cell, label=label, actor=actor)
 
 
 def fill_many(conn: sqlite3.Connection, order_id: int, picks: dict, *, labels: dict | None = None,
-              actor: str = "") -> dict:
+              actor: str = "", seen: dict | None = None) -> dict:
     """一次填几项（2026-10-21：页签上点「是」那扇小窗）。`picks` = {项的键: (值, 具体)}，值为空的那一格不动
-    （小窗里空着的就是没填，不是撤回）。读一次、合这几格、写一次；每一格各记一笔更改记录（同 `_write`）。"""
+    （小窗里空着的就是没填，不是撤回）。读一次、合这几格、写一次；每一格各记一笔更改记录（同 `_write`）。
+    `seen` = {项的键: 那一行此刻文件上写着的几种值}（同 `fill`）。"""
+    seen = seen or {}
     from bll import clock
     from bll.forms import save_draft
     from bll.store import changelog
@@ -160,7 +169,7 @@ def fill_many(conn: sqlite3.Connection, order_id: int, picks: dict, *, labels: d
             detail = pick[1] if len(pick) > 1 else ""
         else:
             value, detail = pick, ""
-        cell = _fill_cell(value, detail)
+        cell = _fill_cell(value, detail, seen.get(str(key)) or ())
         if cell is not None:
             cells[str(key)] = cell
     if not cells:
