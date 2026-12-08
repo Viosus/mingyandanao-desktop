@@ -48,7 +48,10 @@ CODE_ENV = "GATE_AUDIT_CODE"
 if os.environ.get(CODE_ENV):
     sys.path.insert(0, os.environ[CODE_ENV])
 
-OUT = ROOT / "build" / "gate_audit"
+#: 输出目录：缺省 `build/gate_audit/`；两个会话同时跑各设一个 `GATE_AUDIT_OUT`（相对路径照仓库根算），不然 raw、work、code
+#: 互相盖（2026-12-08 claude-25 量 12-07 的名册、claude-db 量批六那几道）。子进程继承这个环境变量，落在同一处
+OUT_ENV = "GATE_AUDIT_OUT"
+OUT = (ROOT / os.environ[OUT_ENV]) if os.environ.get(OUT_ENV) else ROOT / "build" / "gate_audit"
 RAW = OUT / "raw"
 WORK = OUT / "work"
 CODE = OUT / "code"
@@ -70,6 +73,10 @@ def _zero(*_a, **_k):
 
 def _false(*_a, **_k):
     return False
+
+
+def _true(*_a, **_k):
+    return True
 
 
 def _empty_str(*_a, **_k):
@@ -222,6 +229,26 @@ GATES: list[dict] = [
          noop=("arg", "text"), acted=("ret0_vs", "text")),
     dict(key="merge_lines", name="加工要求·同一样不写两遍", kind="改", target="bll.formats.req_assemble:merge_lines",
          noop=("special", "merge_lines"), acted=("ret0_vs", "lines")),
+    # ---- 批六（2026-12-08，用户对第 16 条拍板「照着推荐做吧」：程序接管了的规则写死进程序；铁律 14 第 5 条补进名册）
+    dict(key="back_to_factory", name="原文写「回厂」：提货方式代办运输、包装写送至客户工厂", kind="改",
+         target="bll.formats.form_check:says_back_to_factory", noop=_false, acted=("ret",)),
+    dict(key="clean_insulating", name="加工要求·中空那一行不写丁基胶 / 打胶要求 / 结构胶牌子", kind="清",
+         target="bll.formats.ai_form:_clean_insulating", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
+    dict(key="face_default_ok", name="几种镀膜玻璃算出来的膜面不一样：本厂缺省膜面不补", kind="拒",
+         target="bll.formats.ai_form:_face_default_ok", noop=_true, acted=("ret_false",)),
+    dict(key="insulating_from_source", name="加工要求·原件写了的胶深 / U 槽 / 粘附框由客户提供补进中空那一行", kind="补",
+         target="bll.formats.ai_form:_insulating_from_source", noop=("arg", "requirements"),
+         acted=("ret0_vs", "requirements")),
+    dict(key="film_glass_line", name="加工要求·膜玻由客户出的写「膜玻客户提供」", kind="补",
+         target="bll.formats.ai_form:_film_glass_line", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
+    dict(key="own_mark_line", name="加工要求·客户自带标只写「打客户自带标」", kind="改",
+         target="bll.formats.ai_form:_own_mark_line", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
+    dict(key="trim_project_name", name="项目名称去掉照文件名抄来的尾巴（日期、尾巴词；批六加的「第N批」连同后面的部位）", kind="清",
+         target="bll.formats.form_check:trim_project_name", noop=("arg", "text"), acted=("ret0_vs", "text")),
+    dict(key="together_to", name="包装那一行·和前面的订单一起送", kind="改",
+         target="bll.formats.wording_pass:_together_to", noop=_false, acted=("ret",)),
+    dict(key="pane_order", name="产品名称一片里的字序（厚度 颜色 镀膜 弯 钢化 均质）", kind="改",
+         target="bll.formats.sheet_facts:pane_order", noop=("arg", "layer"), acted=("ret0_vs", "layer")),
 ]
 
 #: 回放库里根本没走到、或写在函数里面拆不出来的几步：报告里照列，不当结论
@@ -387,6 +414,9 @@ def _counter(gate: dict, orig, tally: dict):
                 units = int(acted)
             elif kind == "ret_attr":
                 acted = bool(getattr(ret, spec[1], False))
+                units = int(acted)
+            elif kind == "ret_false":
+                acted = ret is False
                 units = int(acted)
             elif kind == "ret_attr_vs":
                 acted = (_snap(getattr(ret, spec[1], None)) != _snap(bound.get(spec[2]))
