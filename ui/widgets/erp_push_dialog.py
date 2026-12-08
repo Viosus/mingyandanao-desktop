@@ -39,6 +39,8 @@
 - 「工艺流程」那张表（2026-12-07 第 7 条，照 ERP「工艺流程」窗那一排勾选框）：每种产品一行、ERP 工序字典全部工序一列，勾着 = 要做；
   勾 / 不勾交给 `order_push.set_step`，加工要求那一格跟着重摆；不能新勾上的（中空、夹层，字典里没有先后的）那一格灰着，
   点它不响、原因不写（铁律 12）。审核时照勾的在 ERP 里加上、去掉（`approve.edit_processes`）。
+- 旗滨这种大厂自己的产品结构代号（2026-12-08）：「合同上的产品」照单子摆代号，悬停是照它的写法规则写成的 ERP 产品名
+  （`order_push.make_plan` 里 `terms.erp_name` 写的，对 ERP 产品、新建产品都用那个名字）。
 - 一份合同分几单录（2026-12-07 第 2 条）：明细与附加计费各多一列「第几单」（能填，缺省 1），明细上面三颗键「按加工单分」
   「按产品分」「合成一单」（`order_push.split_lines`；没有加工单的单子不摆第一颗、只有一单时不摆最后一颗）；明细加工费跟着各行走，
   那一格摆它数到的几单、不能改。录的时候一单一单录（`order_push.execute_split`），第一单的 JX 号当订单号，其余挂在这个文件夹上。
@@ -734,7 +736,9 @@ class ErpPushDialog(QDialog):
         from bll.erp_api import order_push
 
         for r, line in enumerate(plan.lines):
-            cells = (str(r + 1), line["product"], "", _et.num(line["price"]), line["glass_no"], _et.num(line["width"]),
+            # 合同上的产品：单子上写的（旗滨那种产品结构代号照原样摆，写成的 ERP 产品名在悬停里，`terms.erp_name`）
+            cells = (str(r + 1), line.get("code") or line["product"], "", _et.num(line["price"]), line["glass_no"],
+                     _et.num(line["width"]),
                      _et.num(line["height"]), _et.num(line["qty"]), "", order_push.line_drawing(line),
                      str(order_push.part_of(line.get("part"))))
             for c, text in enumerate(cells):
@@ -742,6 +746,8 @@ class ErpPushDialog(QDialog):
                              or c == _et.LINE_PART_COL)
                 if c == _et.LINE_PRICE_COL:
                     item_data_tip(cell, _et.price_tip(line))
+                elif c == 1 and line.get("code"):
+                    item_data_tip(cell, line["product"])
                 elif c == _et.LINE_DRAWING_COL:
                     item_data_tip(cell, text)                   # 图号常很长、列窄时截短，悬停是全文
                 self._lines.setItem(r, c, cell)

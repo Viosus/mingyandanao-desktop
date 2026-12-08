@@ -284,12 +284,22 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     _derive(plan)
     glue = new_product.glue_depth(content_requirements(plan))
     plan.catalog, plan.glue = products, glue
+    # 上游大厂自己的产品结构代号（旗滨「10(C)WM(KNG178W)#2+12E(国结)+…-YK》18.0」，2026-12-08）：单据认得出是那家的，
+    # 照那家的写法规则写成 ERP 产品名再去对（`terms.erp_name`），代号里的胶深是这一行自己的；原来的代号留在 `code`
+    from bll.terms import library as terms
+
+    context = " ".join(_s(draft.get(k)) for k in ("format_title", "customer", "source_file"))
     for row in draft.get("items") or []:
         if not isinstance(row, dict):
             continue
-        hit = match.match_product(row.get("product_config"), products, conn=conn, glue_depth=glue)
+        raw = _s(row.get("product_config"))
+        alias = terms.erp_name(raw, context) if raw else None
+        product = alias.name if alias is not None else raw
+        own_glue = alias.glue if alias is not None else ""
+        hit = match.match_product(product, products, conn=conn, glue_depth=own_glue or glue)
         qty = _num(row.get("qty"))
-        plan.lines.append({"glass_no": _s(row.get("glass_no")), "product": _s(row.get("product_config")),
+        plan.lines.append({"glass_no": _s(row.get("glass_no")), "product": product,
+                           "code": raw if alias is not None else "", "glue": own_glue,
                            "item": hit["item"], "candidates": hit["candidates"], "how": hit["how"],
                            "width": _num(row.get("width_mm")), "height": _num(row.get("height_mm")),
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
@@ -358,12 +368,17 @@ def _salesmen(session) -> list:
         return []
 
 
+def line_glue(plan: Plan, line: dict) -> str:
+    """这一行的胶深：产品代号里写着的（旗滨「…-YK》18.0」，2026-12-08）优先，不然是合同加工要求里写的那一个（`plan.glue`）。"""
+    return _s(line.get("glue")) or plan.glue
+
+
 def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
     """没对上的产品，各照 ERP 现成的产品拼一个「新建」草稿（只读 ERP；拼不成的理由留在草稿里，`problems()` 说出来）。"""
     names = []
     for line in plan.lines:
         key = match.norm(line["product"])
-        same = any(match.same_product(c, line["product"], plan.glue) for c in line["candidates"])
+        same = any(match.same_product(c, line["product"], line_glue(plan, line)) for c in line["candidates"])
         if line["item"] is None and key and key not in names and not same:     # ERP 里已经有同名（同胶深）的：人在候选里挑，不另建
             names.append(key)
     if not names:
@@ -371,8 +386,9 @@ def _plan_new_products(session, plan: Plan, products: list[dict]) -> None:
     hj = _hj(session, plan)
     dicts = None                                    # 读过的 ERP 字典：同一个产品类别的几份草稿接着用（拼缺的那一层要它）
     for key in names[:MAX_NEW_PRODUCTS]:
-        name = next(ln["product"] for ln in plan.lines if match.norm(ln["product"]) == key)
-        draft = plan.product_drafts[key] = _draft_for(session, plan, name, products, hj, dicts=dicts)
+        line = next(ln for ln in plan.lines if match.norm(ln["product"]) == key)
+        draft = plan.product_drafts[key] = _draft_for(session, plan, line["product"], products, hj, dicts=dicts,
+                                                      glue=line_glue(plan, line))
         dicts = draft.dicts or dicts
 
 
@@ -386,11 +402,15 @@ def _hj(session, plan: Plan) -> list | None:
 
 
 def _draft_for(session, plan: Plan, name: str, products: list[dict], hj, picks: dict | None = None,
-               dicts=None, dead: dict | None = None) -> "new_product.ProductDraft":
+               dicts=None, dead: dict | None = None, glue: str = "") -> "new_product.ProductDraft":
     """照 ERP 现成的产品拼一份「新建」草稿；读 ERP 没成也交回一份（理由在 `problems` 里）。按了停止照抛。
-    `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）；`dead`：上一份记下的读不到的层名（接着不摆）。"""
+    `picks`：人在「新建产品」那一窗里逐层挑的 {层号: ERP 层名}（2026-12-02）；`dead`：上一份记下的读不到的层名（接着不摆）；
+    `glue`：这一行自己的胶深（产品代号里写着的，`line_glue`），和合同加工要求里的不一样时照它拼。"""
+    requirements = content_requirements(plan)
+    if glue and glue != plan.glue:
+        requirements = [f"胶深{glue}mm", *requirements]     # `new_product.glue_depth` 认第一个
     try:
-        return new_product.plan_product(session, name, products, requirements=content_requirements(plan),
+        return new_product.plan_product(session, name, products, requirements=requirements,
                                         hj_values=hj, picks=picks, dicts=dicts, dead=dead)
     except ErpError as exc:
         if exc.code == "stopped":
@@ -407,7 +427,7 @@ def may_create_product(plan: Plan, index: int) -> bool:
     if not match.product_key(line["product"]) or is_new_item(line["item"]):
         return False
     # 同名同胶深的（中空产品认名字 + 胶深，2026-12-04 用户「胶深也需要能新建啊」）已经有了就在候选里挑，没有就能新建
-    return not any(match.same_product(p, line["product"], plan.glue) and _s(p.get("Placed") or "T") != "F"
+    return not any(match.same_product(p, line["product"], line_glue(plan, line)) and _s(p.get("Placed") or "T") != "F"
                    for p in plan.catalog)
 
 
@@ -425,7 +445,7 @@ def plan_new_product(session, plan: Plan, index: int, picks: dict | None = None,
     if session is not None and (draft is None or force or (picks is not None and draft.picks != wanted)):
         draft = _draft_for(session, plan, name, plan.catalog, _hj(session, plan), picks=wanted,
                            dicts=draft.dicts if draft is not None else None,
-                           dead=draft.dead if draft is not None else None)
+                           dead=draft.dead if draft is not None else None, glue=line_glue(plan, plan.lines[index]))
         plan.product_drafts[key] = draft
     return draft if draft is not None else new_product.ProductDraft(name=name, problems=["读不了 ERP"])
 
@@ -1084,16 +1104,17 @@ def choose_new_project(plan: Plan, name: str) -> None:
 
 
 def choose_product(plan: Plan, index: int, item: dict, *, conn=None) -> None:
-    """人给第 index 行（从 0 数）挑了 ERP 产品：同名的几行一起换上、记下。"""
+    """人给第 index 行（从 0 数）挑了 ERP 产品：同名（胶深也一样）的几行一起换上、记下。"""
     name = plan.lines[index]["product"]
+    glue = line_glue(plan, plan.lines[index])
     for line in plan.lines:
-        if match.norm(line["product"]) == match.norm(name):
+        if match.norm(line["product"]) == match.norm(name) and line_glue(plan, line) == glue:
             line["item"], line["candidates"], line["how"] = item, [], "chosen"
             line.pop("plain", None)
             line.pop("variant", None)
     if conn is not None and name:
         match.remember(conn, "p", name, item["ItemID"], item.get("ItemName", ""),
-                       scope=match.product_scope(name, plan.glue))     # 中空产品按胶深分开记
+                       scope=match.product_scope(name, glue))     # 中空产品按胶深分开记
     refresh_contract(plan)
 
 
@@ -2129,7 +2150,8 @@ def rebates_of(plan: Plan) -> list[dict]:
         rebate = _s(getattr(row, "rebate", ""))
         if not rebate:
             continue
-        names = [_s(plan.lines[i].get("product")) for i in (row.rows or ()) if 0 <= i < len(plan.lines)] or [_s(row.product)]
+        names = [_s(plan.lines[i].get("code") or plan.lines[i].get("product")) for i in (row.rows or ())
+                 if 0 <= i < len(plan.lines)] or [_s(row.product)]
         for name in dict.fromkeys(n for n in names if n):
             key = (name, row.price)
             if key in seen:

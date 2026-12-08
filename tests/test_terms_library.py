@@ -41,7 +41,9 @@ def _row(rid, dict_type, variant, standard, status="confirmed"):
 def test_the_shipped_file_loads_and_has_both_layers() -> None:
     lib = _lib()
     assert len(lib.terms) > 100
-    assert [s.name for s in lib.scopes.values()] == ["信义"]
+    # 旗滨只带产品结构代号的写法规则（录进 ERP 用，2026-12-08），一条术语都没有
+    assert [s.name for s in lib.scopes.values()] == ["旗滨", "信义"]
+    assert lib.scopes["旗滨"].structure == "qibin" and not any(t.scope == "旗滨" for t in lib.terms)
     kinds = {t.kind for t in lib.terms if not t.scope}
     assert {"钢化程度", "玻璃颜色", "镀膜", "胶片"} <= kinds
     assert all(t.source == terms.SHIPPED for t in lib.terms)

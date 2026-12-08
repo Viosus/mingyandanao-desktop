@@ -41,6 +41,8 @@
   没有命中一个字不发，提示词逐字节不变。
 - 审单：`expand_config` 之后再交给 `glass_spec.read`（膜系号认成几银、代号认成颜色）。
 - 整理：`config_words` / `spell_coats` 交给 `sheet_facts.canonical_config`（产品名称里的代号由程序写成全称）。
+- 录进 ERP：`erp_name`——上游大厂自己的产品结构代号（旗滨「10(C)WM(KNG178W)#2+12E(国结)+…」）照那家的写法规则
+  （`structure.py`，模板里那一家的 `structure`）写成 ERP 那边的产品名再去对（`order_push.make_plan`，2026-12-08）。
 
 口径（别改松）
 --------------
@@ -189,6 +191,8 @@ class Scope:
     name: str
     when: tuple = ()
     basis: str = ""
+    #: 这家产品结构代号的写法规则（`bll/terms/structure.GRAMMARS` 的键；空 = 没有，2026-12-08）
+    structure: str = ""
 
     def matches(self, folded: str) -> bool:
         return bool(folded) and any(
@@ -252,7 +256,8 @@ def from_template(data) -> tuple[list[Term], dict[str, Scope]]:
         if not name:
             continue
         scopes[fold(name)] = Scope(name=name, when=_rules(block.get("when")),
-                                   basis=str(block.get("basis") or "").strip())
+                                   basis=str(block.get("basis") or "").strip(),
+                                   structure=str(block.get("structure") or "").strip())
         for entry in block.get("terms") or ():
             terms += _entry_terms(entry, scope=name)
     return terms, scopes
@@ -416,6 +421,18 @@ class Library:
         不认得的照旧只写「Low-E」。没有认得的号原样交回。"""
         usable = [t for t in self._usable(context, piece) if self._is_coat(t)]
         return _replace_tokens(str(piece or ""), usable, unwrap=True) if usable else str(piece or "")
+
+    def erp_name(self, config: str, context: str = ""):
+        """上游大厂自己的产品结构代号写成 ERP 产品名（`structure.Expanded`：名字、胶深、产品特征）：原文（`context`）认得出是
+        那家的（`active`）、那家有写法规则（`structure`）、整串都读得懂才写；不然回 None（照原样去对，对不上摆候选）。"""
+        from bll.terms import structure
+
+        for key in sorted(self.active(context)):
+            grammar = structure.GRAMMARS.get(getattr(self.scopes.get(key), "structure", "") or "")
+            got = grammar(config) if grammar is not None else None
+            if got is not None:
+                return got
+        return None
 
     def expand_config(self, config: str, context: str = "") -> str:
         """一串玻璃配置里认得出的代号写成标准写法，交给各功能原来的读法去读（审单、核对）。
@@ -662,6 +679,15 @@ def note_for(text: str) -> str:
         return ""
 
 
+def erp_name(config: str, context: str = ""):
+    """上游大厂的产品结构代号写成 ERP 产品名（`Library.erp_name`；只读本机，不连库；出错回 None）。"""
+    try:
+        return library().erp_name(config, context)
+    except Exception as exc:  # noqa: BLE001 - 写不成就照原样去对，绝不能拦住录 ERP
+        print(f"[terms] 产品结构代号没写成 ERP 产品名：{exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
 def expand_config(config: str, context: str = "") -> str:
     """一串玻璃配置里认得出的代号写成标准写法（只读本机，不连库；出错原样交回）。"""
     try:
@@ -674,4 +700,4 @@ def expand_config(config: str, context: str = "") -> str:
 __all__ = ["SAME", "IS_A", "TOKEN", "AFTER_THICKNESS", "SHIPPED", "COMPANY", "IS_A_TYPE", "IS_A_KIND", "THICK_MARK",
            "Term", "Scope", "Library", "norm", "fold", "code_like", "encode_variant", "decode_variant",
            "from_template", "term_of_row", "company_rows", "listing", "refresh", "library", "vocabulary",
-           "VOCAB_MISSED", "note_for", "expand_config"]
+           "VOCAB_MISSED", "note_for", "expand_config", "erp_name"]

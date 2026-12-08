@@ -63,9 +63,11 @@ def _is_pdf(path: str) -> bool:
 
 def _scan_as_doc(path: str, shown: str, *, should_stop=None):
     """PDF 读不出字、或读不出逐片明细：照原样排版那条路认字（扫描页交给视觉模型、有文字层的页零模型）、排成一份临时 Excel，
-    再按 Excel 读成合同。
+    再按 Excel 读成合同；合同读法读不出逐片的，再照知识库「单据格式」读那份临时 Excel（`_format_draft`，2026-12-08：信义的
+    外协产品加工单是扫描件）。
 
-    回 (doc, 为什么没认成, 这份 PDF 是不是扫描件)。认成了话是空串；没认成 doc 是 None，话由调用方决定（没话 = 照原来那句说）。
+    回 (doc, 为什么没认成, 这份 PDF 是不是扫描件, 照单据格式读的那一份)。认成了话是空串；没认成 doc 是 None，话由调用方决定
+    （没话 = 照原来那句说）。第四格是 `_format_draft` 交回的（None = 没照单据格式读 / 认不上任何一页）。
     **认不全就不录**（2026-11-21 复核 deepseek 那一笔改的）：页数超过上限、哪一页扫描件没认成字，一律回原因——
     别的页读出来的几片照录进 ERP，就是一张少了玻璃的订单，而且没有人知道。视觉模型能不能用不在开头判：有文字层的 PDF
     （只是读法认不出格式）走这一条不调模型，原先在没配视觉模型的机器上把原因说成了「视觉模型没有配置」。
@@ -81,11 +83,11 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None):
             params["max_pages"] = _SCAN_PAGES
         pages, total, fail, stopped = pdf_excel.read_pdf(path, params, should_stop=should_stop)
         if stopped:
-            return None, "已停下，没有录进 ERP。", False
+            return None, "已停下，没有录进 ERP。", False, None
         if fail:
-            return None, fail, False
+            return None, fail, False, None
         if not pages:
-            return None, "这份 PDF 一页都没有。", False
+            return None, "这份 PDF 一页都没有。", False, None
         # 认过的扫描页 `vision` 写着模型名，没认成的还整页贴图（`picture_why == "scan"`）——两样都没有 = 有文字层
         unread = [i for i, g in enumerate(pages, start=1)
                   if getattr(g, "picture", b"") and getattr(g, "picture_why", "") == "scan"]
@@ -95,19 +97,20 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None):
         except (TypeError, ValueError):
             total = 0
         if total > len(pages):
-            return None, f"「{shown}」有 {total} 页，只读了前 {len(pages)} 页，没有录进 ERP。", is_scan
+            return None, f"「{shown}」有 {total} 页，只读了前 {len(pages)} 页，没有录进 ERP。", is_scan, None
         if unread:
             why = next((str(getattr(pages[i - 1], "vision_note", "") or "") for i in unread
                         if str(getattr(pages[i - 1], "vision_note", "") or "")), "")
             nums = "、".join(str(i) for i in unread)
             tail = f"：{why.rstrip('。')}" if why else ""
-            return None, f"「{shown}」第 {nums} 页是扫描件，没认出字{tail}，没有录进 ERP。", True
+            return None, f"「{shown}」第 {nums} 页是扫描件，没认出字{tail}，没有录进 ERP。", True, None
         wb, _stats = pdf_excel.build_workbook(pages, params)
         tmpdir = Path(tempfile.mkdtemp(prefix="erpf_scan_"))
         try:
             out = tmpdir / f"{Path(path).stem}_认字.xlsx"
             wb.save(str(out))
             doc = read_contract(str(out), shown)
+            fmt = _format_draft(out, shown) if not doc.pieces else None
         finally:
             # 读法里那份 xlrd 工作簿攥着 zip 句柄（互相引用，等垃圾回收才关）：不先收掉，Windows 上那个临时目录删不掉、
             # 每录一份扫描件就在临时目录里留一份（2026-11-21 跑用例时在仓库根上攒了一排 erpf_scan_*）
@@ -117,8 +120,8 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None):
             shutil.rmtree(tmpdir, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001 - 认字这条路过不去：照原来那句说
         print(f"[from_contract] 扫描件认字失败 {shown}: {exc!r}", file=sys.stderr, flush=True)
-        return None, "", False
-    return doc, "", is_scan
+        return None, "", False, None
+    return doc, "", is_scan, fmt
 
 
 def _rows_text(rows: list[int]) -> str:
@@ -234,10 +237,16 @@ def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | N
             return got
     if not doc.ok or not doc.pieces:
         if is_pdf:
-            # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）
-            got, said, is_scan = _scan_as_doc(str(path), shown, should_stop=should_stop)
+            # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）；
+            # 合同读法读不出、照「单据格式」认得出的（信义的外协产品加工单是扫描件，2026-12-08）照那一页读
+            got, said, is_scan, fmt = _scan_as_doc(str(path), shown, should_stop=should_stop)
             if said:
                 return None, said
+            if fmt is not None:
+                fdraft, fsaid = fmt
+                if fdraft is not None and is_scan:
+                    fdraft["scanned"] = True             # 数是视觉模型认的：录之前人逐行核对（同上面那一条）
+                return fdraft, fsaid
             if got is not None:
                 doc, scanned = got, bool(is_scan)
         if not doc.ok:
