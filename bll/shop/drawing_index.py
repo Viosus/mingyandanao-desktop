@@ -91,6 +91,8 @@ class DrawingPage:
     glass_nos: list = field(default_factory=list)     # 这一页上程序读出的玻璃编号（norm_glass_no 之后）
     glass_refs: dict = field(default_factory=dict)    # 玻璃编号 -> 它的加工图号（refs.norm，几张用「/」接；没有的不进）
     tokens: list = field(default_factory=list)        # PDF 页：文字里像图号的整词（大写、去空白），给「图纸上找到」那条用
+    #: 图片 / 扫描页：图签上认出来的图号（`scan_refs.attach` 每次同步现挂，**不进这份缓存**——它另有一份按页记的缓存）
+    scan_ref: str = ""
 
     def to_dict(self) -> dict:
         return {"page_no": self.page_no, "title": self.title, "ref": self.ref, "name": self.name,

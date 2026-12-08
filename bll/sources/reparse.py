@@ -165,11 +165,14 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
             what += "（" + "；".join(parsed.warnings) + "）"
         kind = "material_xls"
     else:
-        from bll.parsers.pdf_task_sheet import parse_task_sheets
+        from bll.parsers.pdf_task_sheet import SEMI_SAID, finished_only, parse_task_sheets
 
-        sheets = [ts for ts in parse_task_sheets(path)
+        finished, semi = finished_only(parse_task_sheets(path))   # 半成品单片明细不当成品任务单存
+        sheets = [ts for ts in finished
                   if getattr(ts, "lines", None) or str(getattr(ts, "task_no", "") or "").strip()]
         if not sheets:
+            if semi:
+                return ParseOutcome("fail", f"「{name}」是{SEMI_SAID}，没有入库。")
             return ParseOutcome("fail", f"「{name}」里没读出生产任务单，没有入库。")
         adopted: set[int] = set()
         adopt = target is None and _adopt_enabled()

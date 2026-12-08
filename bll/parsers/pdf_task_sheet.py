@@ -35,12 +35,32 @@
 日期（2026-10-04 第五波 W21）：制单 / 交货日期认法只认 `bll/dates.parse` 一份——原先这里的正则不许
 空格，厂里自己那种「2026 年 08月 14日」原样存进库（不是 ISO，与合同比抬头时会报假的对不上）。
 年份只认四位；**认不出照旧按原文如实保留**（不编）。
+
+ERP 新的两种打印版式（2026-12-07，`docs/车间/` 里王德石当天打的 19 份；原先这两种一行都读不出）
+------------------------------------------------------------------------------------------
+- 「任务单尺寸合并」= 成品那一张（同 ERP 直读读的 `/SellOrder/TaskLine`）：列序
+  宽（弧长）|高|数量|面积|楼层编号|周长|流程卡|加工要求|备注，**没有订序**；「任务单单片明细表」= 半成品 A片 / B片
+  各一页（标题「生产任务单（半成品 A片)」、号写成 JX261123009.1`A），楼层编号挪到流程卡后面。
+- 列位不再写死：表头带里没有「订序」时，**照表头每个字的中心落在哪两条竖线之间定列**（只认穿过表头带的竖线，
+  备注块那条短竖线不算），角色照表头的字认（`_ROLE_WORDS`）。**有「订序」的老版式照旧走 `_COL_BOUNDS`**，逐字不变。
+- 没有订序：一行算明细 = 宽高里有一个是数、数量是整数；`seq` 留空。「备注」列接在加工要求后面（task_lines 不加列）；
+  楼层编号、加工要求、备注三格同行词距大的补一个空格（「西邻3 C2阳光房西」原样）。
+- 抬头多一个「内勤制单」（营运开单的人，不是业务员）：另存 `clerk`，**不进 `salesman`**——资源页检索栏的「业务员」
+  下拉读的是 task_sheets.salesman，塞进去就把营运当成业务员列出来；原先它被吞进「项目名称」里。
+- 合计行与备注正文的左边界照这一页的竖线取（尺寸合并那份备注正文从 40.5 起，老的 41.5 会切掉每行第一个字）。
+- **单片页认出来、记 `semi_piece`（A / B…），号去掉「`A」**；它不是成品那张任务单：同一张单的尺寸合并与单片明细表一起导进来，
+  `from_pdf` 按同号挑最新那份，单片那份就会顶掉成品那张（行数翻倍、宽高是单片的）。存库、核对框、重解析一律用
+  `finished_only` 先筛掉（2026-12-07 用户拍板：单片这一轮不进车间草稿本）。
+- **跨页的那一行 ERP 打两遍**：上一页末尾整行（带流程卡、图号），下一页开头再印一遍宽高编号、没有流程卡（真单 JX261205009.1
+  第 1 / 2 页的 G05-036）。`parse_task_sheets` 把下一页开头那一行去掉（同一张单、同一片别、编号宽高数量一样、没有流程卡、
+  没有订序才算）——不去的话这一片算两次，数量对不上合计。老版式的行都有订序，碰不到这一条。
 """
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from dataclasses import dataclass
 from pathlib import Path
 
 import pdfplumber
@@ -52,20 +72,56 @@ from schemas.order import TaskLine, TaskSheet
 # ---- 版式几何口径（ReportServer 模板固定值，依据页面竖向框线实测） -------------------
 # 明细表列分界 x（pt）：订序|楼层编号|宽|高|数量|面积|周长|加工要求|流程卡
 _COL_BOUNDS = (13.5, 52.5, 147.8, 193.5, 238.5, 278.2, 329.2, 380.2, 489.8, 578.2)
-_COL_SEQ, _COL_GLASS, _COL_W, _COL_H, _COL_QTY, _COL_AREA, _COL_PERIM, _COL_REQ, _COL_FLOW = range(9)
 _REMARK_BODY_X = 41.5        # 备注正文左边界（竖框线 41.2；正文起 42.75，竖排标签末字 x0=34.5）
 _TABLE_RIGHT_X = 578.2       # 表右框线
 _LINE_TOL = 2.5              # 同一视觉行 top 聚类容差（同行两半实测差 ≤1.5pt）
 
 _COLONS = "：:"
 _TASK_NO_RE = re.compile(r"JX\d{9}\.\d+")
+#: 单片明细表的号后面接「`A」「`B」（ERP 打印时用反引号接片别）
+_TASK_NO_PIECE_RE = re.compile(r"(JX\d{9}\.\d+)[`'‘’´]([A-Za-z])")
+_SEMI_TITLE_RE = re.compile(r"半成品")
 _PAGE_NO_RE = re.compile(r"第\d+/\d+页")
 _VERT_LABEL_CHARS = set("加工要求备注")
 
 _HEADER_LABELS = (
-    "客户名称", "项目名称", "业务员", "制单日期", "交货日期", "包装方式",
+    "客户名称", "项目名称", "业务员", "内勤制单", "制单日期", "交货日期", "包装方式",
     "质量等级", "产品名称", "工艺流程", "送货地址",
 )
+
+#: 单片页不当成品任务单存时，导入 / 核对框 / 重解析说的那一句
+SEMI_SAID = "半成品单片明细（A片 / B片），没有当成品任务单存"
+
+# 列的角色（新版式照表头的字认；老版式的 `_COL_BOUNDS` 顺序就是 _LEGACY_ROLES）
+_SEQ, _GLASS, _W, _H, _QTY, _AREA, _PERIM, _REQ, _FLOW, _NOTE = (
+    "seq", "glass", "w", "h", "qty", "area", "perim", "req", "flow", "note")
+_LEGACY_ROLES = (_SEQ, _GLASS, _W, _H, _QTY, _AREA, _PERIM, _REQ, _FLOW)
+#: 表头的字 → 角色（按开头认；「宽（弧长）」认作宽）
+_ROLE_WORDS = (("订序", _SEQ), ("楼层", _GLASS), ("宽", _W), ("高", _H), ("数量", _QTY), ("面积", _AREA),
+               ("周长", _PERIM), ("加工", _REQ), ("流程", _FLOW), ("备注", _NOTE))
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """一页明细表的列位：`bounds` 是列分界（升序），第 i 列在 bounds[i]～bounds[i+1] 之间、角色是 `roles[i]`
+    （空串 = 这一列不认）。`total_x`：「合计」两个字落在它左边才算合计行；`remark_x`：备注正文的左边界。"""
+
+    bounds: tuple
+    roles: tuple
+    total_x: float
+    remark_x: float
+    right_x: float
+    legacy: bool = False
+
+    def column(self, x0: float):
+        idx = bisect_right(self.bounds, x0 + 1.0) - 1
+        if 0 <= idx < len(self.bounds) - 1:
+            return self.roles[idx] or None
+        return None
+
+
+_LEGACY = _Layout(bounds=_COL_BOUNDS, roles=_LEGACY_ROLES, total_x=_COL_BOUNDS[2],   # 「合计」落在宽那一列之前
+                  remark_x=_REMARK_BODY_X, right_x=_TABLE_RIGHT_X, legacy=True)
 
 
 # ---- 基础小件 ------------------------------------------------------------------------
@@ -167,47 +223,114 @@ def _band_index(boundaries: list[float], center_y: float) -> int:
     return bisect_right(boundaries, center_y) - 1
 
 
-def _split_columns(words: list[dict]) -> dict[int, list[dict]]:
-    """明细带内的词按固定 x 边带分列（x0 容差 +1pt；出界的忽略）。"""
-    cells: dict[int, list[dict]] = {}
+def _split_columns(words: list[dict], layout: _Layout = _LEGACY) -> dict[str, list[dict]]:
+    """明细带内的词按列位分列（x0 容差 +1pt；出界的、不认的列忽略），键是列的角色。"""
+    cells: dict[str, list[dict]] = {}
     for w in words:
-        idx = bisect_right(_COL_BOUNDS, w["x0"] + 1.0) - 1
-        if 0 <= idx < len(_COL_BOUNDS) - 1:
-            cells.setdefault(idx, []).append(w)
+        role = layout.column(w["x0"])
+        if role is not None:
+            cells.setdefault(role, []).append(w)
     return cells
 
 
-def _detail_line(cells: dict[int, list[dict]]) -> TaskLine | None:
-    """明细行：订序列为纯数字才算；面积/周长按 qty 归一到每片（契约口径 ㎡/片、m/片）。"""
-    seq_text = _join_cell(cells.get(_COL_SEQ, []))
-    if not re.fullmatch(r"\d+", seq_text):
-        return None
-    qty = _to_int(_join_cell(cells.get(_COL_QTY, [])))
-    area = _to_float(_join_cell(cells.get(_COL_AREA, [])))
-    perim = _to_float(_join_cell(cells.get(_COL_PERIM, [])))
+def _detail_line(cells: dict[str, list[dict]], layout: _Layout = _LEGACY) -> TaskLine | None:
+    """明细行：老版式订序列为纯数字才算；新版式（没有订序）宽高里有一个是数、数量是整数才算。
+    面积/周长按 qty 归一到每片（契约口径 ㎡/片、m/片）。"""
+    seq_text = _join_cell(cells.get(_SEQ, []))
+    qty = _to_int(_join_cell(cells.get(_QTY, [])))
+    width = _to_float(_join_cell(cells.get(_W, [])))
+    height = _to_float(_join_cell(cells.get(_H, [])))
+    if layout.legacy or _SEQ in layout.roles:
+        if not re.fullmatch(r"\d+", seq_text):
+            return None
+        seq = int(seq_text)
+    else:
+        if qty is None or (width is None and height is None):
+            return None
+        seq = None
+    area = _to_float(_join_cell(cells.get(_AREA, [])))
+    perim = _to_float(_join_cell(cells.get(_PERIM, [])))
     if qty is not None and qty > 1:
         if area is not None:
             area = round(area / qty, 2)
         if perim is not None:
             perim = round(perim / qty, 2)
+    spaced = not layout.legacy   # 新版式：楼层编号里本来就有空格（「西邻3 C2阳光房西」）
+    req = _join_cell(cells.get(_REQ, []), gap_space=True)
+    note = _join_cell(cells.get(_NOTE, []), gap_space=True)
     return TaskLine(
-        seq=int(seq_text),
-        glass_no=_join_cell(cells.get(_COL_GLASS, [])),
-        width_mm=_to_float(_join_cell(cells.get(_COL_W, []))),
-        height_mm=_to_float(_join_cell(cells.get(_COL_H, []))),
+        seq=seq,
+        glass_no=_join_cell(cells.get(_GLASS, []), gap_space=spaced),
+        width_mm=width,
+        height_mm=height,
         qty=qty,
         area_m2=area,
         perimeter_m=perim,
-        process_req=_join_cell(cells.get(_COL_REQ, []), gap_space=True),
-        flow_card=_join_cell(cells.get(_COL_FLOW, [])),
+        process_req=" ".join(t for t in (req, note) if t),
+        flow_card=_join_cell(cells.get(_FLOW, [])),
     )
 
 
-def _remark_lines(chars: list[dict], y0: float, y1: float) -> list[str]:
-    """备注带正文逐行取出（chars 级、x0≥_REMARK_BODY_X，剔竖排标签），保持行序。"""
+def _verticals(page, y0: float, y1: float) -> list[float]:
+    """穿过 y0～y1 这一带的竖线的 x（升序、1.5pt 内去重）。细高的 rect 一并算。"""
+    xs: list[float] = []
+    for ln in page.lines:
+        if abs(ln["x0"] - ln["x1"]) <= 1.0 and ln["top"] <= y0 + 1.0 and ln["bottom"] >= y1 - 1.0:
+            xs.append((ln["x0"] + ln["x1"]) / 2)
+    for rc in page.rects:
+        if rc["x1"] - rc["x0"] <= 1.5 and rc["top"] <= y0 + 1.0 and rc["bottom"] >= y1 - 1.0:
+            xs.append((rc["x0"] + rc["x1"]) / 2)
+    xs.sort()
+    merged: list[float] = []
+    for x in xs:
+        if not merged or x - merged[-1] > 1.5:
+            merged.append(x)
+    return merged
+
+
+def _role_of(text: str) -> str:
+    text = (text or "").strip()
+    for word, role in _ROLE_WORDS:
+        if text.startswith(word):
+            return role
+    return ""
+
+
+def _derived_layout(page, header_words: list[dict], y0: float, y1: float) -> _Layout | None:
+    """没有订序的新版式：照表头每个字的中心落在哪两条竖线之间定列。宽 / 高 / 数量三列认不全就交回 None。"""
+    bounds = _verticals(page, y0, y1)
+    if len(bounds) < 4:
+        return None
+    roles = [""] * (len(bounds) - 1)
+    for w in header_words:
+        role = _role_of(w["text"])
+        if not role:
+            continue
+        idx = bisect_right(bounds, (w["x0"] + w["x1"]) / 2) - 1
+        if 0 <= idx < len(roles) and not roles[idx]:
+            roles[idx] = role
+    if not {_W, _H, _QTY} <= set(roles):
+        return None
+    # 备注块那条短竖线（只在表下面、不穿过表头）：正文从它右边起
+    left_short = [ln["x0"] for ln in page.lines
+                  if abs(ln["x0"] - ln["x1"]) <= 1.0 and ln["top"] > y1 and bounds[0] + 5 < ln["x0"] < bounds[1] - 1.0]
+    remark_x = (max(left_short) + 0.3) if left_short else _REMARK_BODY_X
+    # 「合计」两个字印在第一列里（尺寸合并那份第一列是宽）
+    return _Layout(bounds=tuple(bounds), roles=tuple(roles), total_x=bounds[1],
+                   remark_x=remark_x, right_x=bounds[-1])
+
+
+def finished_only(sheets) -> tuple[list, int]:
+    """去掉单片页（`semi_piece` 不空）：交回 (成品那几页, 去掉了几页)。存库、核对框、重解析都先过它。"""
+    kept = [s for s in sheets if not str(getattr(s, "semi_piece", "") or "")]
+    return kept, len(list(sheets)) - len(kept)
+
+
+def _remark_lines(chars: list[dict], y0: float, y1: float, layout: _Layout = _LEGACY) -> list[str]:
+    """备注带正文逐行取出（chars 级、x0≥备注正文左边界，剔竖排标签），保持行序。"""
     sel = [
         c for c in chars
-        if _REMARK_BODY_X <= c["x0"] < _TABLE_RIGHT_X
+        if layout.remark_x <= c["x0"] < layout.right_x
         and y0 <= (c["top"] + c["bottom"]) / 2 < y1
     ]
     lines: list[tuple[float, list[dict]]] = []
@@ -239,19 +362,38 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
         idx = _band_index(boundaries, (w["top"] + w["bottom"]) / 2)
         band_words.setdefault(idx, []).append(w)
 
-    # 任务单号：全页正则扫（顶带右上）
+    # 任务单号：全页正则扫（顶带右上）；单片明细表的号接「`A」，号照取、片别记下
+    title_words: set[int] = set()
     for w in words:
         m = _TASK_NO_RE.fullmatch(w["text"])
-        if m:
-            sheet.task_no = m.group(0)
+        piece = _TASK_NO_PIECE_RE.fullmatch(w["text"])
+        if m or piece:
+            sheet.task_no = (m or piece).group(1 if piece else 0)
+            if piece:
+                sheet.semi_piece = piece.group(2).upper()
+            title_words.add(id(w))
             break
+    # 标题「生产任务单（半成品 A片)」被拆成两个词：带「生产任务单」的那个与同一行的「A片)」都是标题，不进抬头字段
+    for w in words:
+        if "生产任务单" not in w["text"]:
+            continue
+        title_words.add(id(w))
+        piece_words = [v for v in words if abs(v["top"] - w["top"]) <= _LINE_TOL
+                       and re.fullmatch(r"[A-Za-z]片[)）]?", v["text"])]
+        title_words.update(id(v) for v in piece_words)
+        if _SEMI_TITLE_RE.search(w["text"]) and not sheet.semi_piece:
+            sheet.semi_piece = piece_words[0]["text"][0].upper() if piece_words else "?"
 
-    # 表头带定位（含「订序」与「流程卡」的带）
+    # 表头带定位：老版式含「订序」与「流程卡」；新版式（ERP 尺寸合并 / 单片明细表）没有订序，认「流程卡」+「宽」
     header_band = None
+    legacy = True
     for idx in sorted(band_words):
         text = "".join(w["text"] for w in band_words[idx])
-        if "订序" in text and "流程卡" in text:
+        if "流程卡" in text and "订序" in text:
             header_band = idx
+            break
+        if "流程卡" in text and any(w["text"].startswith("宽") for w in band_words[idx]):
+            header_band, legacy = idx, False
             break
 
     # 单头字段：表头带之前的各带做「标签：值」提取（顶带先剔抬头/标题/单号词）
@@ -260,7 +402,8 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
     for idx in head_range:
         ws = [
             w for w in band_words[idx]
-            if "生产任务单" not in w["text"]
+            if id(w) not in title_words
+            and "生产任务单" not in w["text"]
             and "玻璃有限责任公司" not in w["text"]
             and not _TASK_NO_RE.fullmatch(w["text"])
         ]
@@ -271,6 +414,7 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
     sheet.customer = fields.get("客户名称", "")
     sheet.project_name = fields.get("项目名称", "")
     sheet.salesman = fields.get("业务员", "")
+    sheet.clerk = fields.get("内勤制单", "")
     sheet.order_date = _iso_date(fields.get("制单日期", ""))
     sheet.delivery_date = _iso_date(fields.get("交货日期", ""))
     sheet.packaging = fields.get("包装方式", "")
@@ -291,11 +435,19 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
     if header_band is None:
         return sheet  # 版式异常：如实只留单头
 
+    layout = _LEGACY
+    if not legacy:
+        hy0 = boundaries[header_band]
+        hy1 = boundaries[header_band + 1] if header_band + 1 < len(boundaries) else float(page.height)
+        layout = _derived_layout(page, band_words[header_band], hy0, hy1)
+        if layout is None:
+            return sheet  # 表头认不全（宽 / 高 / 数量少了一列）：如实只留单头
+
     # 竖排「加工要求/备注」标签字的纵向位置（备注带识别用）
     vlabel_centers = [
         (c["top"] + c["bottom"]) / 2
         for c in chars
-        if c["x0"] < _REMARK_BODY_X and c["text"] in _VERT_LABEL_CHARS
+        if c["x0"] < layout.remark_x and c["text"] in _VERT_LABEL_CHARS
     ]
 
     remark_line_texts: list[str] = []
@@ -308,11 +460,11 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
         y0, y1 = boundaries[idx], boundaries[idx + 1] if idx + 1 < len(boundaries) else float(page.height)
         text_join = "".join(w["text"] for w in ws)
 
-        if any(w["text"].strip() == "合计" and w["x0"] < _COL_BOUNDS[_COL_W] for w in ws):
-            cells = _split_columns(ws)
-            sheet.total_qty = _to_int(_join_cell(cells.get(_COL_QTY, [])))
-            sheet.total_area_m2 = _to_float(_join_cell(cells.get(_COL_AREA, [])))
-            sheet.total_perimeter_m = _to_float(_join_cell(cells.get(_COL_PERIM, [])))
+        if any(w["text"].strip() == "合计" and w["x0"] < layout.total_x for w in ws):
+            cells = _split_columns([w for w in ws if w["text"].strip() != "合计"], layout)
+            sheet.total_qty = _to_int(_join_cell(cells.get(_QTY, [])))
+            sheet.total_area_m2 = _to_float(_join_cell(cells.get(_AREA, [])))
+            sheet.total_perimeter_m = _to_float(_join_cell(cells.get(_PERIM, [])))
             saw_totals = True
             continue
         if any(_find_label(w["text"], ("送货地址",)) for w in ws):
@@ -325,9 +477,9 @@ def parse_task_sheet_page(page, page_no: int) -> TaskSheet:
             saw_addr_or_footer = True
             continue
         if any(y0 <= cy < y1 for cy in vlabel_centers) or (saw_totals and not saw_addr_or_footer):
-            remark_line_texts.extend(_remark_lines(chars, y0, y1))
+            remark_line_texts.extend(_remark_lines(chars, y0, y1, layout))
             continue
-        line = _detail_line(_split_columns(ws))
+        line = _detail_line(_split_columns(ws, layout), layout)
         if line is not None:
             sheet.lines.append(line)
 
@@ -346,4 +498,20 @@ def parse_task_sheets(path: str | Path) -> list[TaskSheet]:
             sheets.append(sheet)
             if hasattr(page, "flush_cache"):
                 page.flush_cache()  # 380 页不清缓存会吃满内存
+    _drop_straddled_rows(sheets)
     return sheets
+
+
+def _drop_straddled_rows(sheets: list[TaskSheet]) -> None:
+    """跨页的那一行 ERP 在下一页开头再印一遍（没有流程卡、没有订序）：去掉下一页的那一份（见文件头）。"""
+    for prev, cur in zip(sheets, sheets[1:]):
+        if not prev.lines or not cur.lines or not prev.task_no:
+            continue
+        if (cur.task_no, cur.semi_piece) != (prev.task_no, prev.semi_piece):
+            continue
+        last, first = prev.lines[-1], cur.lines[0]
+        if first.seq is not None or first.flow_card or not last.flow_card:
+            continue
+        if (first.glass_no, first.width_mm, first.height_mm, first.qty) == (
+                last.glass_no, last.width_mm, last.height_mm, last.qty):
+            del cur.lines[0]

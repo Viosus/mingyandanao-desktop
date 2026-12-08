@@ -40,8 +40,9 @@ HOW_REF_MANY = "ref-many"       # 同上，但对上好几张
 HOW_GLASS = "glass"             # 楼层编号 = 图上玻璃编号
 HOW_PDF = "pdf"                 # PDF 图纸上按页找到的
 HOW_ALL = "all"                 # 排单的人点了「这一单的图纸全给每张任务单」
+HOW_SCAN = "scan"               # 扫描件 / 照片样的图纸：图签上认出来的图号对上（`scan_refs`，恒等排单的人核过）
 HOW_ZH = {HOW_PIN: "排单的人指定", HOW_REF: "图号对上", HOW_REF_MANY: "图号对上几张", HOW_GLASS: "编号对上",
-          HOW_PDF: "图纸上找到", HOW_ALL: "整单的图纸"}
+          HOW_PDF: "图纸上找到", HOW_ALL: "整单的图纸", HOW_SCAN: "图签上认出"}
 #: 不用排单的人点过就给工人的那几种
 AUTO_RELEASE = (HOW_PIN, HOW_REF, HOW_ALL)
 

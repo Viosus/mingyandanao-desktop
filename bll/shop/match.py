@@ -12,7 +12,8 @@
 | 1' | 同上但对上好几张 | ref-many | 全列出，`pending=True`（等排单的人点过） |
 | 2 | 楼层编号 = 图上玻璃编号：它的加工图号对上的图框；没有加工图号就给它所在的那张小图 | glass | pending |
 | 3 | PDF 图纸：某一页的文字里整词出现这个图号（同一份 PDF 里超过 `match.pdf_token_max_pages` 页都有的不算，多半是目录） | pdf | pending |
-| 4 | 图片、读不出的、都不中 | — | 留给人工 |
+| 3' | 扫描件 / 照片样的图纸：图签上认出来的图号（`scan_refs`，2026-12-07）整词相等 | scan | pending |
+| 4 | 读不出的、都不中 | — | 留给人工 |
 
 另：排单的人点了「这一单的图纸全给每张任务单」（`pins["all"]`）时，这一单每张可用的图纸页都挂到每张任务单上
 （how = all，不 pending）；他核过的页（`pins["checked"][任务单号]`）不再 pending。`pins` 的结构见 `store.load_pins`。
@@ -41,10 +42,11 @@ from dataclasses import dataclass, field
 
 from bll.shop import manifest as mf
 from bll.shop import model, refs
-from bll.shop.drawing_index import KIND_PDF
+from bll.shop.drawing_index import KIND_IMAGE, KIND_PDF
 
 #: 判定表的先后（同一页被几条规则命中，how 取最靠前的）
-_RANK = {mf.HOW_PIN: 0, mf.HOW_REF: 1, mf.HOW_REF_MANY: 2, mf.HOW_GLASS: 3, mf.HOW_PDF: 4, mf.HOW_ALL: 5}
+_RANK = {mf.HOW_PIN: 0, mf.HOW_REF: 1, mf.HOW_REF_MANY: 2, mf.HOW_GLASS: 3, mf.HOW_PDF: 4, mf.HOW_SCAN: 5,
+         mf.HOW_ALL: 6}
 
 
 @dataclass
@@ -86,6 +88,7 @@ class _Book:
         self.pages: dict = {}       # 页键 -> (索引, 页)，照文件与页的先后
         self.by_ref: dict = {}      # 图框图号 -> [页键]
         self.by_token: dict = {}    # PDF 页上的词 -> [页键]
+        self.by_scan: dict = {}     # 图片 / 扫描页图签上认出的图号 -> [页键]
         self.glass: dict = {}       # 玻璃编号 -> [(它的加工图号（可能几张，「/」接；没有是空串）, [它所在的页键])]，一份图纸一条
         seen_sha = set()
         for index in indexes or ():
@@ -112,6 +115,8 @@ class _Book:
             for g, r in (page.glass_refs or {}).items():
                 if glass_key(g) and r:
                     glass_ref.setdefault(glass_key(g), str(r))
+            if index.kind == KIND_IMAGE and getattr(page, "scan_ref", ""):
+                self.by_scan.setdefault(refs.norm(page.scan_ref), []).append(key)
             if index.kind == KIND_PDF:
                 for token in page.tokens:
                     if key not in token_pages.setdefault(str(token), []):
@@ -136,6 +141,10 @@ class _Book:
     def pdf_pages(self, ref) -> list:
         """文字里整词出现这个图号的 PDF 页。"""
         return self._first(self.by_token, ref)
+
+    def scan_pages(self, ref) -> list:
+        """图签上认出的图号整词相等的图片 / 扫描页。"""
+        return self._first(self.by_scan, ref)
 
     def by_glass(self, glass) -> list:
         """这个楼层编号经图上的玻璃编号对上的页：它的加工图号对上的图框；没有加工图号就是它所在的那几页。"""
@@ -215,7 +224,11 @@ def _match_task(task, book: _Book, pins: dict) -> TaskMatch:
             found = book.pdf_pages(ref)
             for key in found:
                 add(key, mf.HOW_PDF)
-            mine.extend(found)
+            scanned = book.scan_pages(ref)
+            for key in scanned:
+                add(key, mf.HOW_SCAN)
+            mine.extend(found + scanned)
+            found = found + scanned
             if ref in loose and not found and refs.norm(ref) not in out.unmatched_refs:
                 out.unmatched_refs.append(refs.norm(ref))
         if str(row.row_key or ""):

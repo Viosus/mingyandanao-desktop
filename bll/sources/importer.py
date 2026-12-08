@@ -679,9 +679,15 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
                         order_id, source_id, *, customer: str = "",
                         progress=None) -> ImportResult:
-    from bll.parsers.pdf_task_sheet import parse_task_sheets
+    from bll.parsers.pdf_task_sheet import SEMI_SAID, finished_only, parse_task_sheets
 
-    parsed = parse_task_sheets(src)
+    # 半成品单片明细（A片 / B片）不当成品任务单存（2026-12-07，见 pdf_task_sheet 文件头）
+    parsed, semi = finished_only(parse_task_sheets(src))
+    if semi and not parsed:
+        res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
+                             asked_to_parse=False, customer=customer, progress=progress)
+        res.message = f"{src.name}：这份是{SEMI_SAID}，已只登记档案。"
+        return res
     # **既没有任务单号、也没有一行明细的页不存**（2026-10-04 W09，复核后收窄）：解析器每页出一张，
     # 原先抬头认出来就存，于是一份价目表 PDF 一次存出 32 张 0 行的空壳任务单（32 页一个任务单号
     # 都没有）。**带任务单号的页一张都不丢**，哪怕没有明细：真实多页任务单的「加工要求 / 备注」
@@ -730,6 +736,8 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     if adopted:
         adopt_note = f"按订单号归到 {len(adopted)} 单（新建 {created} 单）。"
     empty_note = f"另有 {dropped} 页没有订单号也没有明细，没有存。" if dropped else ""
+    if semi:
+        empty_note += f"另有 {semi} 页是{SEMI_SAID}。"
     return ImportResult(
         True, fid,
         f"{src.name}：已入库生产任务单 {len(sheets)} 张。{empty_note}{adopt_note}{fill_note}{remarks_note}",

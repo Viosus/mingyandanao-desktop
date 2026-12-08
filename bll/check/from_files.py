@@ -883,7 +883,13 @@ def _read_pdf_text(box: Box, path: Path, fmt: str, got=None) -> None:
         _read_drawing(box, path, fmt)
         return
 
-    sheets = parse_task_sheets(src)
+    from bll.parsers.pdf_task_sheet import finished_only
+
+    sheets, semi = finished_only(parse_task_sheets(src))
+    if semi and not sheets:
+        # 半成品单片明细（A片 / B片）：宽高是单片的、几片各一页，拿去和料单逐片比全是假差异；只读文字参与图号比对
+        _read_document_pdf(box, path, src, fmt, lead="半成品单片明细（A片 / B片），不当任务单用；")
+        return
     n = sum(len(t.lines) for t in sheets)
     if sheets and n:
         for s in sheets:

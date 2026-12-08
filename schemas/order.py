@@ -145,6 +145,8 @@ class TaskSheet(BaseModel):
     delivery_address: str = ""
     rack_person: str = ""                 # 分架人
     printer: str = ""                     # 打印人
+    clerk: str = ""                       # 内勤制单（ERP 2026-12 新版式；营运开单的人，不是业务员；不落库）
+    semi_piece: str = ""                  # 单片明细表的片别 A / B（半成品页；空 = 成品那张）。不落库，存库前筛掉
     lines: list[TaskLine] = Field(default_factory=list)
     total_qty: int | None = None
     total_area_m2: float | None = None

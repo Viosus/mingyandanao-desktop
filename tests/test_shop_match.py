@@ -7,7 +7,8 @@
 | 1' | 对上好几张 | ref-many | 全列出、pending |
 | 2 | 楼层编号 = 图上玻璃编号：它的加工图号对上的图框；没有加工图号给它所在的小图 | glass | pending |
 | 3 | PDF 页的文字里整词出现这个图号（太多页都有的不算） | pdf | pending |
-| 4 | 图片、读不出的、都不中 | 留给人工 |
+| 3' | 扫描页 / 图片图签上认出的图号整词相等（2026-12-07，`scan_refs`） | scan | pending |
+| 4 | 读不出的、都不中（图片页上没认出图号的也是） | 留给人工 |
 另：`all` = 这一单的图纸全给每张任务单；`checked` = 核过的页不再 pending。
 
 `match_order` 是纯函数：索引是手搭的 `DrawingIndex`，不读一份图。
@@ -206,6 +207,49 @@ def test_pictures_and_unread_files_are_left_to_the_planner() -> None:
     m = matches["JX260801004.1"]
     assert m.links == [] and m.unmatched_refs == ["BLJG-201"]
     assert [(i.file_id, p.page_no) for i, p in match.unused_pages([picture, broken], matches)] == [(11, 1)]
+
+
+# ---------------------------------------------------------------- 第 3' 条：扫描页图签上认出的图号（2026-12-07）
+
+def _scanned(file_id: int, sha: str, refs_by_page: dict) -> dx.DrawingIndex:
+    pages = []
+    for n, ref in refs_by_page.items():
+        page = _page(n)
+        page.scan_ref = ref
+        pages.append(page)
+    return _index(file_id, sha, pages, kind=dx.KIND_IMAGE, name="图纸外视图.pdf")
+
+
+def test_a_ref_read_off_a_scanned_title_block_meets_its_page_but_waits() -> None:
+    """金晶那一单：每行写「图号：G05-050」，图纸是 56 页整页图片；图签上认出来的图号整词相等才对，恒等排单的人核过。"""
+    scan = _scanned(20, "c", {1: "G05-017", 2: "G05-049", 3: ""})
+    task = _task("JX261205011.1", ("G05-017/2缺", "图号：G05-017"), ("G05-0490", "图号：G05-0490"))
+    m = _run([task], [scan])["JX261205011.1"]
+    link = _links(m)[scan.page_key(1)]
+    assert m.rows[task.rows[0].row_key] == [scan.page_key(1)]
+    assert (link.how, link.pending) == (mf.HOW_SCAN, True)
+    assert mf.HOW_SCAN not in mf.AUTO_RELEASE and mf.HOW_ZH[mf.HOW_SCAN] == "图签上认出"
+    assert m.rows[task.rows[1].row_key] == [], "G05-0490 不对上 G05-049：整词相等，不做子串"
+    assert m.unmatched_refs == ["G05-0490"]
+    checked = _run([task], [scan], {"checked": {"JX261205011.1": [scan.page_key(1)]}})["JX261205011.1"]
+    assert not _links(checked)[scan.page_key(1)].pending, "核过一下就给工人"
+
+
+def test_a_ref_read_off_two_scanned_pages_lists_both() -> None:
+    scan = _scanned(20, "c", {1: "G05-017", 2: "g05-017"})
+    task = _task("JX261205011.1", ("G05-017/2缺", "图号：G05-017"))
+    m = _run([task], [scan])["JX261205011.1"]
+    assert m.rows[task.rows[0].row_key] == [scan.page_key(1), scan.page_key(2)]
+    assert all(link.pending for link in m.links)
+
+
+def test_a_frame_match_outranks_a_scanned_read_of_the_same_ref() -> None:
+    frames = _index(7, "a", [_page(1, "G05-017")])
+    scan = _scanned(20, "c", {1: "G05-017"})
+    task = _task("JX261205011.1", ("G05-017/2缺", "图号：G05-017"))
+    m = _run([task], [frames, scan])["JX261205011.1"]
+    assert m.rows[task.rows[0].row_key] == [frames.page_key(1), scan.page_key(1)]
+    assert _links(m)[frames.page_key(1)].how == mf.HOW_REF
 
 
 # ---------------------------------------------------------------- 第 0 条：排单的人指定

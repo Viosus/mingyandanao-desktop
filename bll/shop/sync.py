@@ -330,6 +330,21 @@ def _order_drawings(run: _Run, out: OrderSync, order_id) -> dict:
     return indexes
 
 
+def _scan_refs(run: _Run, out: OrderSync, tasks, indexes: dict) -> None:
+    """扫描件 / 照片样的图纸：行上的图号在图框图号与 PDF 文字里都没对上时，认这几份图纸图签上的图号（`scan_refs`，
+    2026-12-07）。认出来的挂在页上（`DrawingPage.scan_ref`），`match` 照判定表 3' 对、恒等排单的人核过。"""
+    from bll.shop import scan_refs
+    from bll.shop.drawing_index import KIND_IMAGE
+
+    images = [i for i in indexes.values() if i.kind == KIND_IMAGE]
+    if not images or not scan_refs.wanted_refs(tasks, indexes.values()):
+        return
+    paths = {i.file_id: run.path_of(i.file_id)[0] for i in images}
+    for name, why in scan_refs.attach(images, paths, conf=run.conf, should_stop=run.should_stop, progress=run.say):
+        out.notes.append(text.SCAN_NOT_READ.format(name=name, why=why))
+    run.check()
+
+
 def _remember(key: tuple, index) -> None:
     if len(_INDEX_MEMO) >= _INDEX_MEMO_MAX:
         _INDEX_MEMO.clear()
@@ -551,6 +566,7 @@ def _apply(run: _Run, out: OrderSync, tasks, *, judge_gone: bool) -> None:
         from bll.shop import match
 
         indexes = _order_drawings(run, out, order_id)
+        _scan_refs(run, out, tasks, indexes)
         pins = store.load_pins(run.conn, order_no)
         matches = match.match_order(tasks, list(indexes.values()), pins, conf=run.conf) or {}
     live = set()
