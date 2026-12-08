@@ -9,7 +9,8 @@
 - 形状：异形（异型）、矩形、圆形、圆D=3250；
 - 孔与门夹：3孔2夹、3孔、2夹（孔夹个数由程序数，见 `ai_form._apply_drawing_features`）；
 - 图号：图4、图BL-Z101；
-- 飞边；粘附框（粘副框、副框、附框都写成粘附框）。
+- 飞边；粘附框（粘副框、副框、附框都写成粘附框；以「副框」「附框」打头的一截，如模型把料单「加工图」那一格
+  「副框粘接加工图三」抄进了编号，也写成粘附框——2026-12-08 真跑比对组组8）。
 
 **拆的时候只从末尾往前拆名单上的记号**：编号本身带斜杠的（报价单「位置」列「GS-03/MQ4-04」，规则「编号怎么认」原样抄）
 不许拆开。老的「；」写法照认，拼回去一律「/」。写在第一行末尾的「R3340」挪到下一行（半径不是记号，规矩写在下一行）。
@@ -34,6 +35,8 @@ _HOLES_RE = re.compile(r"^\d+\s*孔(?:\s*\d+\s*夹)?$|^\d+\s*夹$")
 _HOLE_WORDS = {"打孔": "打孔", "钻孔": "打孔", "开孔": "打孔", "门夹": "门夹", "开夹": "门夹"}
 _DRAWING_RE = re.compile(r"^图\s*[0-9A-Za-z][0-9A-Za-z\-_.]*$")
 _FRAMES = {"粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框"}
+#: 以「副框」「附框」打头的一截（「副框粘接加工图三」「附框见图七」）：说的是这一片粘副框，写成粘附框
+_FRAME_NOTE_RE = re.compile(r"^粘?[副附]框[^/／；;\n]{0,14}$")
 _RADIUS_RE = re.compile(r"^R\s*[=＝]?\s*(\d+(?:\.\d+)?)\s*(?:mm)?$", re.IGNORECASE)
 #: 第一行末尾用空格或括号接着的半径（「Z2-FF-OC-GL01-040 R3256」「GS-05（R=1500）」）：三位数起（「R1」「R2」多半是版次）
 _TRAILING_RADIUS_RE = re.compile(r"(?:\s+|\s*[(（]\s*)R\s*[=＝]?\s*(\d{3,}(?:\.\d+)?)\s*(?:mm)?\s*[)）]?\s*$", re.IGNORECASE)
@@ -66,6 +69,8 @@ def kind_of(token: str) -> tuple[str, str] | None:
         return "fly", "飞边"
     if t in _FRAMES:
         return "frame", _FRAMES[t]
+    if _FRAME_NOTE_RE.match(t):
+        return "frame", "粘附框"
     m = _RADIUS_RE.match(t)
     if m:
         return "radius", radius_text(m.group(1))

@@ -579,8 +579,12 @@ def _pieces(human: ContractDoc, machine: ContractDoc, conf: dict, names: tuple[s
     a_name, b_name = names
     area_tol = _tol(conf, "area_tol", 0.001)
     money_tol = _tol(conf, "money_tol", 0.1)
-    a = [p.no_head for p in human.pieces]
-    b = [p.no_head for p in machine.pieces]
+    # 编号照同一套记号写法比（2026-12-08 真跑比对组组8）：2026-12-07 起程序写「N-BL-06/粘附框」、员工合同上是「N-BL-06；粘附框」，
+    # 记号一样只是隔法不同，不算编号对不上——不然每一单都报十几条，每日合同分析与规则学习会照着提「改回『；』」的规则
+    from bll.formats.glass_no_marks import tidy as _tidy_no
+
+    a = [_tidy_no(p.no_head) for p in human.pieces]
+    b = [_tidy_no(p.no_head) for p in machine.pieces]
     gaps = human.formula_gaps or machine.formula_gaps
     matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
     same, differs, renamed, only_h, only_m = 0, [], [], [], []

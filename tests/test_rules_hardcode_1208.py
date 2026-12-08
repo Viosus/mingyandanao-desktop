@@ -208,6 +208,84 @@ def test_radius_written_in_the_source_table_is_added_by_the_program():
     assert [it["glass_no"] for it in obj["items"]] == ["GS-05\nR1500", "GS-06", "GS-07\nR3256"]
 
 
+def test_an_arc_edge_radius_in_a_drawing_list_is_not_a_bend_radius():
+    """2026-12-08 真跑比对组组9：图纸清单里拱形平板玻璃那一行写着弧边「R3616」，被接到了编号下面。这一行没说「弯」，
+    又不是「半径」那一列——不接（平板玻璃弧边的半径不是弯钢半径，2026-11-17）。"""
+    from types import SimpleNamespace
+
+    from bll.formats.ai_form import _mark_rows_from_grids
+
+    obj = {"items": [{"glass_no": "B-1/异形", "height_mm": "3616", "width_mm": "1400"}]}
+    grid = ("图纸清单", [["玻璃编号", "宽", "高", "数量", "形状", "标注"], ["B-1", "1400", "3616", "1", "拱形", "R3616，弧长 1410"]])
+    _mark_rows_from_grids(obj, SimpleNamespace(grids=[grid], text=""))
+    assert obj["items"][0]["glass_no"] == "B-1/异形"
+
+
+# ---------------------------------------------------------------- 2026-12-08 真跑照出来的三处（规则改短之前就该守住）
+
+def test_a_frame_drawing_name_copied_into_the_number_is_the_frame_mark():
+    """比对组组8：模型把料单「加工图」那一格「副框粘接加工图三」抄进了编号——说的是这一片粘副框。"""
+    from bll.formats import glass_no_marks as g
+
+    assert g.tidy("N-BL-06/副框粘接加工图三") == "N-BL-06/粘附框"
+    assert g.tidy("B-BL-19/副框粘接加工图七/飞边") == "B-BL-19/飞边/粘附框"
+    assert g.base_of("N-BL-06；副框粘接加工图三") == "N-BL-06"
+    assert g.tidy("副框粘接加工图三") == "副框粘接加工图三"                    # 整格就这一截：不是记号，不动
+    assert g.tidy("GS-03/MQ4-04") == "GS-03/MQ4-04"                            # 编号里的斜杠照旧不拆
+
+
+def test_a_word_split_across_two_lines_still_counts_as_said():
+    """比对组组7：截图抄出来是「单边飞\\n边加涂黑」，原先判成原件没提飞边，把对的「/飞边」拿掉了。"""
+    from bll.formats.ai_form import FormResult, _drop_unsaid_fly
+    from bll.formats.content import Content
+
+    obj = {"items": [{"glass_no": "DBL-03/飞边"}, {"glass_no": "DBL-01"}]}
+    out = FormResult()
+    _drop_unsaid_fly(out, obj, Content(text="DBL-03|3230|9262|1|右侧竖向单边飞\n边加涂黑（精磨\n边）"))
+    assert [it["glass_no"] for it in obj["items"]] == ["DBL-03/飞边", "DBL-01"]
+    assert not out.flags
+    _drop_unsaid_fly(out, obj, Content(text="DBL-03|3230|9262|1|精磨四边"))
+    assert obj["items"][0]["glass_no"] == "DBL-03" and out.flags                 # 真没提过照旧拿掉
+
+
+def test_regroup_finds_marked_rows_by_the_number_itself():
+    """比对组组4：模型照规则把「异形」写进了编号（「A-02/异形」），原先拿整格去原文里找、一行带记号的都认不出，
+    重新分组那一步没跑。按编号本身找，模型交回的编号少了记号也认。"""
+    import json
+
+    from bll.formats.mark_regroup import apply, marked_rows
+    from tests.test_mark_regroup import QUOTE, SOURCE, _items
+
+    items = _items()
+    for it in items[:3]:
+        it["glass_no"] += "/异形"
+    assert marked_rows(items, SOURCE, "三角") == {1}
+    reply = json.loads(json.dumps({"quote": QUOTE, "rows": [
+        {"no": 1, "glass_no": "A-01", "product_config": "10mm超白钢化"},
+        {"no": 2, "glass_no": "A-02/异形", "product_config": "15mm超白钢化"},
+        {"no": 3, "glass_no": "A-03；异形", "product_config": "10mm超白钢化"},
+        {"no": 4, "glass_no": "B-01", "product_config": "10mm超白钢化"}]}, ensure_ascii=False))
+    names = {"15mm超白钢化": "15mm超白钢化", "10mm超白钢化": "10mm超白钢化"}
+    merged, why, _no_price, _quote = apply({"items": items}, reply, {1}, names, source_text=SOURCE)
+    assert merged is not None, why
+    assert [it["glass_no"] for it in merged["items"]][:2] == ["A-01/异形", "A-03/异形"]   # 编号照原样，不照模型交回的
+
+
+def test_comparing_with_the_staff_contract_ignores_how_the_marks_are_separated():
+    """员工合同写「N-BL-06；粘附框」、程序 2026-12-07 起写「N-BL-06/粘附框」：记号一样，不算编号对不上
+    （不然每日合同分析与规则学习会照着提「改回『；』」）。记号不一样的照旧报。"""
+    from bll.rules.contract_diff import ContractDoc, Piece, _pieces
+
+    def doc(*nos):
+        return ContractDoc(path="", name="", ok=True,
+                           pieces=[Piece("6mm超白钢化", no, 1000.0, 2000.0, 1.0, 2.0, None, None) for no in nos])
+
+    out = _pieces(doc("N-BL-06；粘附框", "B-BL-19；飞边；粘附框", "DBL-01"),
+                  doc("N-BL-06/粘附框", "B-BL-19/飞边/粘附框", "DBL-01/飞边"), {}, ("人工", "明言大脑"), 20)
+    assert out["对得上的片数"] == 2
+    assert out["编号对不上（按先后成对摆）"] == [{"人工": "DBL-01", "明言大脑": "DBL-01/飞边"}]
+
+
 # ---------------------------------------------------------------- 规则 64：生产加工单由程序直接摆成最终表
 
 import pytest  # noqa: E402

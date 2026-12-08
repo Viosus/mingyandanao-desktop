@@ -1812,6 +1812,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
+        # 表格里接上的半径正是图上这一片平板玻璃一条弧边的半径的，照样拿掉（2026-12-08：上面那一步也会接半径）
+        _drop_edge_radius(obj, content)
     # 原件一个「飞边」都没提过，编号后面的「/飞边」不印（2026-11-17 真跑照出来的；2026-12-07 起记号一律用「/」）
     _drop_unsaid_fly(out, obj, content)
     from bll.formats import frame_text
@@ -3615,15 +3617,18 @@ def _radius_col(cells: list[str], col: int | None) -> int | None:
 
 
 def _row_radius(cells: list[str], col: int | None) -> str:
-    """原件表格一行里写着的弯钢半径（只认一个数；几个不一样的不认）：半径那一列的数，或哪一格里写着「R=3256」「R3256」。"""
+    """原件表格一行里写着的弯钢半径（只认一个数；几个不一样的不认）：半径那一列的数，或哪一格里写着「R=3256」「R3256」——
+    后一种要这一行写着「弯」（正弯、弯钢…）才算：2026-12-08 真跑比对组组9，图纸清单里拱形平板玻璃那一行写着弧边「R3616」，
+    被当成弯钢半径接到了编号下面（平板玻璃弧边的半径不是弯钢半径，2026-11-17 那一条）。"""
     found: set[str] = set()
     if col is not None and col < len(cells):
         m = _RADIUS_COL_VALUE_RE.fullmatch(str(cells[col] or "").strip())
         if m:
             found.add(m.group(1))
-    for c in cells:
-        for m in _RADIUS_IN_CELL_RE.finditer(str(c or "")):
-            found.add(m.group(1) or m.group(2))
+    if any("弯" in str(c or "") for c in cells):
+        for c in cells:
+            for m in _RADIUS_IN_CELL_RE.finditer(str(c or "")):
+                found.add(m.group(1) or m.group(2))
     return found.pop() if len(found) == 1 else ""
 
 
@@ -3649,7 +3654,8 @@ def _drop_unsaid_fly(out: "FormResult", obj, content) -> None:
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, (list, tuple)):
                 seen.extend(str(c or "") for c in row)
-    if any("飞边" in s for s in seen):
+    # 抄出来的字常把一个词断在两行里（2026-12-08 真跑比对组组7：截图上「飞」「边」分在两行），去掉空白再找
+    if any("飞边" in re.sub(r"\s+", "", s) for s in seen):
         return
     for it in marked:
         it["glass_no"] = gnm.tidy(str(it.get("glass_no") or ""), drop={"飞边"})

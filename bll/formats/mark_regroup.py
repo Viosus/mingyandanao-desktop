@@ -32,6 +32,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable
 
+from bll.formats import glass_no_marks as gnm
+
 #: 记号的说法 → 认它时看的那个字（「实心三角」「三角形」都认「三角」，「圆圈」「圈圈」都认「圈」）
 _MARK_CORES = (("三角形", "三角"), ("三角", "三角"), ("圆圈", "圈"), ("圈圈", "圈"), ("圈", "圈"),
                ("五角星", "星"), ("星号", "星"), ("星星", "星"), ("星", "星"), ("叉叉", "叉"), ("叉", "叉"),
@@ -139,7 +141,9 @@ def marked_rows(items: list, text: str, core: str) -> set[int] | None:
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             return None
-        no = str(item.get("glass_no") or "").strip()
+        # 按编号本身找（2026-12-08 真跑：规则让模型把「异形」「飞边」这类记号写进编号之后，「B-XY-01/异形」在原文里一处都找不到，
+        # 一行带记号的都没认出来，重新分组那一步就没跑——四行 15 厘之外的二十五行全印成了 15 厘）
+        no = gnm.base_of(str(item.get("glass_no") or "")).strip()
         if not _no_ok(no):
             return None
         if any(_carries(v, core) for v in item.values() if isinstance(v, str)):
@@ -304,7 +308,7 @@ def apply(obj: dict, reply: dict | None, marked: set[int], names: dict[str, str]
     guard = set(protected or ())
     picked: list[str] = []
     for i, (item, row) in enumerate(zip(items, rows)):
-        if not isinstance(row, dict) or _fold(row.get("glass_no")) != _fold(item.get("glass_no")):
+        if not isinstance(row, dict) or _fold(gnm.base_of(row.get("glass_no"))) != _fold(gnm.base_of(item.get("glass_no"))):
             return None, f"第 {i + 1} 行的编号对不上", [], {}
         name = names.get(_fold(row.get("product_config")))
         if name is None:
