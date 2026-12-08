@@ -40,6 +40,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -185,7 +186,10 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
         return doc
     doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
     doc.requirements, doc.numbered = _requirements(contract.requirements_text)
-    best = None
+    # 每一张写着逐片尺寸的工作表都算（2026-12-07 用户第 10 条：多工作表的单据要读全；原先只留行数最多的那一张）：
+    # 后一张每一行（编号 + 高 + 宽 + 数量）前面都见过的是同一批货的另一种写法（合同那张逐片列了、明细又列一遍），不再算
+    taken: list = []
+    seen_rows: Counter = Counter()
     for i in range(book.nsheets):
         try:
             table = find_piece_table(book.sheet_by_index(i))
@@ -194,20 +198,29 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
         if table is None or not table.rows:
             continue
         sized = [r for r in table.rows if r.height_mm is not None or r.width_mm is not None]
-        if sized and (best is None or len(sized) > len(best[1])):
-            best = (table, sized)
-    if best is not None:
-        table, rows = best
+        if not sized:
+            continue
+        sig = Counter((_fold(r.glass_no), r.height_mm, r.width_mm, r.qty) for r in sized)
+        if seen_rows and not (sig - seen_rows):
+            continue
+        seen_rows += sig
+        taken.append((table, sized))
+    if taken:
         doc.pieces = [Piece(product=r.product_config, glass_no=r.glass_no, height=r.height_mm, width=r.width_mm,
-                            qty=r.qty, area=r.total_area_m2, unit_price=r.unit_price, amount=r.amount) for r in rows]
-        doc.totals = {"合计数量": table.total_qty, "合计面积": table.total_area_m2,
-                      "合计金额": table.total_amount}
+                            qty=r.qty, area=r.total_area_m2, unit_price=r.unit_price, amount=r.amount)
+                      for _table, rows in taken for r in rows]
+        # 几张表的合计相加；有一张没写那一格就整格不给（不拿一张的合计当全部）
+        doc.totals = {"合计数量": _sum_all(t.total_qty for t, _r in taken),
+                      "合计面积": _sum_all(t.total_area_m2 for t, _r in taken),
+                      "合计金额": _sum_all(t.total_amount for t, _r in taken)}
     else:
         doc.totals = {"合计数量": None, "合计面积": contract.total_area_m2, "合计金额": contract.total_amount}
         doc.notes.append(f"「{doc.name}」里没读出逐片明细（只有按价档写的表体，或者表体是空的）。")
-    if contract.total_area_m2 is not None:
+    # 合同表上写着的合计为准；逐片取自好几张工作表、几张的合计加得出来时，第一张的合计只管它自己那一张，不拿它顶（2026-12-07）
+    summed = len(taken) > 1
+    if contract.total_area_m2 is not None and not (summed and doc.totals.get("合计面积") is not None):
         doc.totals["合计面积"] = contract.total_area_m2
-    if contract.total_amount is not None:
+    if contract.total_amount is not None and not (summed and doc.totals.get("合计金额") is not None):
         doc.totals["合计金额"] = contract.total_amount
     doc.totals["预付定金"] = contract.deposit
     doc.totals["应结算货款"] = contract.balance_due
@@ -220,7 +233,12 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     doc.extras = [{"name": str(e.name or "").strip(), "qty": e.qty, "unit": str(e.unit or ""),
                    "unit_price": e.unit_price, "amount": e.amount} for e in contract.extra_rows if str(e.name or "").strip()]
     seen = {_extra_key(e["name"]) for e in doc.extras}
-    doc.extras += [e for e in _extras_from_cells(_grid_of(doc.path)) if _extra_key(e["name"]) not in seen]
+    # 附加计费每一张表都看（合同那张没写、写在明细那张的也收，2026-12-07）；同一个名目只收一次
+    for grid in _grids_of(doc.path):
+        for e in _extras_from_cells(grid):
+            if _extra_key(e["name"]) not in seen:
+                seen.add(_extra_key(e["name"]))
+                doc.extras.append(e)
     if _formula_gaps(doc.path):
         doc.formula_gaps = True
         doc.notes.append(f"「{doc.name}」里有公式格没存算好的值，面积、金额、合计这几格一边空着的没比。")
@@ -233,6 +251,15 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
                                               if str(x or "").strip()))
     doc.ok = True
     return doc
+
+
+def _sum_all(values) -> float | None:
+    """几张表的同一格相加；有一张是 None 就回 None（缺一张的合计不当全部）。"""
+    got = list(values)
+    if not got or any(v is None for v in got):
+        return None
+    total = sum(float(v) for v in got)
+    return round(total, 6)
 
 
 # ---------------------------------------------------------------- 按格子位置补读（照原样排版抄出来的那种表）

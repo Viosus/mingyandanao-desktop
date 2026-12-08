@@ -18,7 +18,12 @@
 - **明细行**：表头行往下，编号或尺寸有一样读得出就是一行；整行空着的跳过；有字而编号、尺寸都读不出（或者编号那一格
   写的是「合计」「小计」、又没有尺寸），这张表到头。
 - **同一批货的两张工作表只算一张**：后一张工作表每一行的「编号 + 宽 + 高 + 数量」前面都见过，就不再算
-  （南玻那份工作簿第二张工作表是同一张加工单的平铺版）。
+  （南玻那份工作簿第二张工作表是同一张加工单的平铺版）；**它有、前面那几行空着的格（单价、金额、图号……）照编号 + 宽 + 高 + 数量
+  补进前面那几行**（2026-12-07 旗滨：十六张加工单没有价，最后那张「汇总」逐行写着单价、总价）。
+- **没有表头的工作表接着上一张的表读**（2026-12-07 用户第 10 条：多工作表的单据要读全）：上一张工作表读出了逐片明细、这一张
+  从头到尾找不到表头，就照上一张最后那张加工单的表头接着读（那一张的产品名称、项目名称也接着管）；读出来没有一行写全了宽高的不算。
+- **编号那一格写的是一个标签（以冒号结尾，「批准人：」）、又没有尺寸的一行是表尾的落款**，这张表到头（旗滨的落款行
+  「制单人：…批准人：…」那一格正好落在「标签」那一列）。
 
 口径
 ----
@@ -79,6 +84,8 @@ class Block:
     #: 与 `lines` 一一对应：这一行在工作表里的行号（从 0 数）、尺寸那一格的原话（跳回原件、摆出处用）
     rows: list = field(default_factory=list)
     quotes: list = field(default_factory=list)
+    #: 这张表的表头：键 → 列号（下一张没有表头的工作表接着用它读）
+    cols: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -248,7 +255,8 @@ def _row_line(sheet, r: int, cols: dict, fields: dict, box_above: str = ""):
     `box_above`：同一张加工单里上一行的箱号——这一行箱号那一格空着就用它（文件头口径 5）。"""
     no = _text(sheet, r, cols["glass_no"]).strip()
     width, height, quote = _size(sheet, r, cols)
-    if width is None and height is None and (not no or fold(no).rstrip(":：").startswith(_TOTAL_WORDS)):
+    if width is None and height is None and (not no or no.endswith(("：", ":"))
+                                             or fold(no).rstrip(":：").startswith(_TOTAL_WORDS)):
         return None
     qty = _num(sheet, r, cols["qty"]) if "qty" in cols else None
     radius, radius_said = _radius(sheet, r, cols)
@@ -267,12 +275,58 @@ def _row_line(sheet, r: int, cols: dict, fields: dict, box_above: str = ""):
         drawing_no=_text(sheet, r, cols["drawing_no"]).strip() if "drawing_no" in cols else "",
         remark="；".join(x for x in remark if x),
         radius_mm=radius,
+        unit_price=_num(sheet, r, cols["unit_price"]) if "unit_price" in cols else None,
+        amount=_num(sheet, r, cols["amount"]) if "amount" in cols else None,
     )
     return line, quote
 
 
-def read_sheet(sheet, fmt: Format) -> list[Block]:
-    """一张工作表里照这一页读法读得出的每一张加工单。"""
+def _read_rows(sheet, r: int, fmt: Format, block: Block, box: str = "") -> int:
+    """从第 r 行起把逐片的行读进 `block`（照 `block.cols`），读到下一个表头、或一行编号尺寸都读不出为止。回停在哪一行。
+    `box`：上一行的箱号（空着的一行往下带）。"""
+    cols = block.cols
+    while r < sheet.nrows:
+        if _row_blank(sheet, r):
+            r += 1
+            continue
+        if _header_cols(sheet, r, fmt) is not None:
+            break
+        got = _row_line(sheet, r, cols, block.fields, box)
+        if got is None:
+            break
+        line, quote = got
+        box = box_of(line.remark)
+        # 平铺的那种表：需方、项目名称这几格是表头上的一列，取这张表第一行写着的
+        for key in BLOCK_KEYS:
+            if key in cols and not block.fields.get(key):
+                value = _text(sheet, r, cols[key]).strip()
+                if value:
+                    block.fields[key] = value
+        block.lines.append(line)
+        block.rows.append(r)
+        block.quotes.append(quote)
+        r += 1
+    return r
+
+
+def _has_header(sheet, fmt: Format) -> bool:
+    return any(_header_cols(sheet, r, fmt) is not None for r in range(sheet.nrows))
+
+
+def read_sheet(sheet, fmt: Format, *, carry: Block | None = None) -> list[Block]:
+    """一张工作表里照这一页读法读得出的每一张加工单。
+
+    `carry`：上一张工作表最后那张加工单。这一张从头到尾找不到表头，就照它的表头接着读（产品名称、项目名称也接着管）；
+    读出来没有一行写全了宽高的不算（只是恰好对得上列的另一张表）。"""
+    if carry is not None and carry.cols and not _has_header(sheet, fmt):
+        # 编号那一列得在这一张表里（右边几列空着的，Excel 存的时候本来就不算进列数，越界的格读成空）
+        if sheet.ncols <= carry.cols.get("glass_no", 0):
+            return []
+        block = Block(sheet=sheet.name, header_row=-1, fields=dict(carry.fields), cols=dict(carry.cols))
+        _read_rows(sheet, 0, fmt, block, box_of(carry.lines[-1].remark) if carry.lines else "")
+        if any(ln.width_mm is not None and ln.height_mm is not None for ln in block.lines):
+            return [block]
+        return []
     known = _all_labels(fmt)
     blocks: list[Block] = []
     seen: dict = {}
@@ -283,38 +337,42 @@ def read_sheet(sheet, fmt: Format) -> list[Block]:
             _collect_fields(sheet, r, fmt, seen, known)
             r += 1
             continue
-        block = Block(sheet=sheet.name, header_row=r, fields=_resolve(fmt, seen))
-        box = ""                    # 这一张加工单里上一行的箱号（空着的一行往下带）
-        r += 1
-        while r < sheet.nrows:
-            if _row_blank(sheet, r):
-                r += 1
-                continue
-            if _header_cols(sheet, r, fmt) is not None:
-                break
-            got = _row_line(sheet, r, cols, block.fields, box)
-            if got is None:
-                break
-            line, quote = got
-            box = box_of(line.remark)
-            # 平铺的那种表：需方、项目名称这几格是表头上的一列，取这张表第一行写着的
-            for key in BLOCK_KEYS:
-                if key in cols and not block.fields.get(key):
-                    value = _text(sheet, r, cols[key]).strip()
-                    if value:
-                        block.fields[key] = value
-            block.lines.append(line)
-            block.rows.append(r)
-            block.quotes.append(quote)
-            r += 1
+        block = Block(sheet=sheet.name, header_row=r, fields=_resolve(fmt, seen), cols=cols)
+        r = _read_rows(sheet, r + 1, fmt, block)
         if block.lines:
             blocks.append(block)
         seen = {}                   # 下一张加工单的那一段从头攒
     return blocks
 
 
+def _key(ln) -> tuple:
+    return fold(ln.glass_no), ln.width_mm, ln.height_mm, ln.qty
+
+
 def _signature(lines) -> Counter:
-    return Counter((fold(ln.glass_no), ln.width_mm, ln.height_mm, ln.qty) for ln in lines)
+    return Counter(_key(ln) for ln in lines)
+
+
+#: 同一批货的另一张工作表补进前面那几行的格（前面那一行空着才补）
+_FILL_FIELDS = ("unit_price", "amount", "drawing_no", "total_area_m2", "radius_mm", "product_config")
+
+
+def _fill_from(blocks: list, lines: list) -> None:
+    """同一批货的另一张工作表（`lines`）有、前面已经算过的那几行（`blocks`）空着的格，照编号 + 宽 + 高 + 数量补上；
+    同一个键有几行的照先后一一对上。前面写了的一格不动。"""
+    earlier: dict = {}
+    for b in blocks:
+        for ln in b.lines:
+            earlier.setdefault(_key(ln), []).append(ln)
+    for ln in lines:
+        bucket = earlier.get(_key(ln))
+        if not bucket:
+            continue
+        target = bucket.pop(0)
+        for name in _FILL_FIELDS:
+            mine, theirs = getattr(target, name), getattr(ln, name)
+            if (mine is None or mine == "") and theirs not in (None, ""):
+                setattr(target, name, theirs)
 
 
 def read_book(book, path=None, formats=None) -> FormatRead:
@@ -331,15 +389,19 @@ def read_book(book, path=None, formats=None) -> FormatRead:
             continue
         out = FormatRead(fmt=fmt)
         counted: Counter = Counter()
+        last: Block | None = None          # 上一张工作表最后那张加工单（下一张没有表头时接着它读）
         for sheet in book.sheets():
             if path is not None and not keep(path, sheet.name):
                 continue
-            blocks = read_sheet(sheet, fmt)
+            blocks = read_sheet(sheet, fmt, carry=last)
             lines = [ln for b in blocks for ln in b.lines]
             if not lines:
+                last = None
                 continue
+            last = blocks[-1]
             sig = _signature(lines)
             if counted and not (sig - counted):
+                _fill_from(out.blocks, lines)
                 out.notes.append(f"「{sheet.name}」和前面的工作表是同一批货，只算一份。")
                 continue
             counted += sig

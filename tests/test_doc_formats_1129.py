@@ -154,12 +154,12 @@ def test_shipped_format_pages_load_and_read_cleanly():
     path = next(p for p, _src in sources.knowledge_files() if p.name == "prompt_knowledge_formats.md")
     pages, bad = pagefile.parse(path.read_text(encoding="utf-8-sig"), source="shipped", file_label="formats")
     assert not bad
-    assert {p.slug for p in pages} == {"fmt-csg-work-order", "fmt-xinyi-outsource-order"}
+    assert {p.slug for p in pages} == {"fmt-csg-work-order", "fmt-xinyi-outsource-order", "fmt-qibin-work-order"}
     for p in pages:
         assert is_doc_format(p) and p.status == "confirmed" and not p.owner and int(p.priority) == 3
         assert doc_formats.problems(p.body) == []
     loaded = {f.title for f in doc_formats.from_pages(pages)}
-    assert loaded == {"南玻：生产加工单", "信义：外协产品加工单"}
+    assert loaded == {"南玻：生产加工单", "信义：外协产品加工单", "旗滨：生产加工单"}   # 旗滨 2026-12-07
 
 
 def test_load_reads_the_shipped_pages_without_a_database():

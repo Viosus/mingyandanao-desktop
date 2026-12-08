@@ -330,6 +330,33 @@ def _truncated_note(n_rows: int, n_cols: int, max_rows: int, max_cols: int) -> s
     return ("；".join(bits) + "。") if bits else ""
 
 
+def join_sheets(grids) -> list[tuple[list[str], list[list[str]]]]:
+    """几张工作表接成几张表（2026-12-07 用户第 10 条：多工作表的单据要读全）：后一张的第一行（表头）与前一张的表头逐格一样，
+    就接在前一张后面（重复的表头去掉）；不一样的另起一张。`grids` 是 [(工作表名, 格子)]，回 [(工作表名们, 格子)]，照原先后。
+
+    只认「表头逐格一样」这一种：一张表跨了几张工作表、每一张都抄了一遍表头，是整理时最常见的样子；
+    没有表头的那几张认不准是不是同一张表（核对框那边的认法在 `box_content.split_grids`，按逐片明细的表头认）。"""
+    out: list[tuple[list[str], list[list[str]]]] = []
+    for name, grid in grids or ():
+        rows = [list(r) for r in grid or ()]
+        if out and rows and out[-1][1] and _same_head(rows[0], out[-1][1][0]):
+            out[-1][0].append(str(name))
+            out[-1][1].extend(rows[1:])
+            continue
+        out.append(([str(name)], rows))
+    return out
+
+
+def _same_head(a, b) -> bool:
+    left = [str(x or "").strip() for x in a]
+    right = [str(x or "").strip() for x in b]
+    while left and not left[-1]:
+        left.pop()
+    while right and not right[-1]:
+        right.pop()
+    return bool(left) and left == right and sum(1 for x in left if x) >= 2
+
+
 def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
                 max_cols: int = MAX_COLS, fmt: str = "") -> list[GenericTable]:
     """读一份表格文件里的所有工作表。**不抛**：读不出就回一张带 note 的空表。

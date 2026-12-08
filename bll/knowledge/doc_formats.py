@@ -68,6 +68,9 @@ FIELDS = {
     "箱号": "box_no",
     "弯钢半径": "radius",
     "备注": "remark",
+    # 2026-12-07 旗滨「汇总」那张表上逐行写着单价、总价（用户第 10 条：多工作表的单据要读全）
+    "单价": "unit_price",
+    "金额": "amount",
     "需方": "customer",
     "项目名称": "project",
     "客户单号": "order_ref",
@@ -76,7 +79,7 @@ FIELDS = {
 }
 #: 每行各读各的那几条（得是表头上的一列才算数；「产品名称」两可：是列就逐行读，不是就整张单用表头上面那一格）
 ROW_KEYS = ("glass_no", "width_height", "height_width", "width", "height", "qty", "area", "config", "drawing_no",
-            "box_no", "radius", "remark")
+            "box_no", "radius", "remark", "unit_price", "amount")
 #: 整张加工单一个值的那几条（表头上面那一段里「标签在左、值在右」）
 BLOCK_KEYS = ("config", "customer", "project", "order_ref", "order_date", "delivery_date")
 #: 认法里一个词至少几个字（一个字的词哪份单据里都有，等于没写）

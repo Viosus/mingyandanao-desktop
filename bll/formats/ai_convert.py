@@ -974,16 +974,19 @@ def to_table(content: Content, *, cfg: dict | None = None,
     pinned = layout.columns if (layout is not None and layout.ok) else []
 
     if content.kind in ("sheet", "csv") and content.grids and not pinned:
-        # 本来就是表：直接摆（第一张表的第一行当表头），不叫模型、零 token、不可能编
-        name, grid = content.grids[0]
+        # 本来就是表：直接摆（第一张表的第一行当表头），不叫模型、零 token、不可能编。
+        # 后面几张表头逐格一样的接在一起摆（一张表跨了几张工作表，2026-12-07 用户第 10 条）
+        from bll.check.table_read import join_sheets
+
+        joined = join_sheets(content.grids)
+        names, grid = joined[0]
         headers = [c or f"列{i + 1}" for i, c in enumerate(grid[0])] if grid else []
         _fit(out, headers, [list(r) for r in grid[1:]], max_rows, max_cols)
         out.method = "直接摆表"
         out.needs_review = False
         out.ok = bool(out.headers)
-        out.note = (f"工作表「{name}」"
-                    + (f"；另有 {len(content.grids) - 1} 张工作表没有一起摆"
-                       if len(content.grids) > 1 else ""))
+        out.note = ("工作表" + "".join(f"「{n}」" for n in names)
+                    + (f"；另有 {len(joined) - 1} 张工作表没有一起摆" if len(joined) > 1 else ""))
         return out
 
     if content.text.strip() and needs_transcribe(content):

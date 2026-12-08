@@ -210,6 +210,7 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 - `from_contract.looks_like_contract` / `not_contract_said` 与 `_scan_as_doc(judge=)` 删了。借来的读法
   （`contract_diff.read_contract`）读得出的哪一种单据都照读：加工承揽合同、《订单》、对账单、外协单、料单；
   文字版 PDF 没过 `is_contract_pdf` 的照旧排成 Excel 再读，读出来不再认抬头。
+  **2026-12-07 起 Excel 里每一张写着逐片尺寸的工作表都读**（原先只留行数最多的那一张；只重复前面几张的那一张不再算、附加计费哪一张上都收），见 [15-解析器与单据版式.md](15-解析器与单据版式.md)「客户料单 XLS」末段。
 - 录不录只看 `from_contract.content_problems(doc)`（一条一句、不带句号）：没读出需方 / 没读出逐片明细 /
   「第 3、5 行没写单价」（行号从 1 数，超过 10 行写「等 N 行」；产品名称、宽、高、数量、单价逐列查）。
   有一条就不录，那一句是 `content_said`：「「X」缺：没读出需方；第 3 行没写单价，没有录进 ERP。」编号空着不算缺。

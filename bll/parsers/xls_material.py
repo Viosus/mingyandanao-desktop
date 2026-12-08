@@ -236,11 +236,17 @@ def _size_cols(texts: dict[int, str]) -> dict[str, int]:
     return out
 
 
-def _parse_sheet(sheet: xlrd.sheet.Sheet, path: str = "") -> tuple[MaterialSheet, bool] | None:
+def _parse_sheet(sheet: xlrd.sheet.Sheet, path: str = "", *,
+                 cols_from: dict[str, int] | None = None) -> tuple[MaterialSheet, bool] | None:
     """解析单个工作表，返回 (MaterialSheet, 表头是否含单价列)；非料单表返回 None。
 
-    `path`：表头里没有「单价」时，拿这份文件里的公式认一认有没有一列是单价（`_price_by_formula`）；不给就不认。"""
-    found = _find_header(sheet)
+    `path`：表头里没有「单价」时，拿这份文件里的公式认一认有没有一列是单价（`_price_by_formula`）；不给就不认。
+    `cols_from`（2026-12-07 用户第 10 条：多工作表的单据要读全）：这一张没有自己的表头、接着上一张读——照上一张表头的列，
+    从第一行读起（`parse_material_list` 判这是不是接着的那一张）。"""
+    if cols_from is not None:
+        found = (0, dict(cols_from), 0)
+    else:
+        found = _find_header(sheet)
     if found is None:
         return None
     header_row, cols, first_row = found
@@ -341,17 +347,33 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     #: 这一次收进来的没写宽高的行：id(料单行) → 它是不是排在「合计」下面（2026-11-09 复核 sheets-8：两条提醒只排除这几行，
     #: 不按「宽高面积都空」判——客户料单里宽高面积全是没缓存值的公式那几行也是全空，原先提醒被一起关掉了）
     unsized: dict[int, bool] = {}
+    #: 上一张按客户料单读出来的表的表头（列）：下一张没有自己的表头时接着它读（2026-12-07，见 `_continued`）
+    prev_cols: dict[str, int] | None = None
+    #: 一张表接着几张工作表写的那几串（对账「合计」用：合计写在最后一张上时管的是整串）
+    chains: list[list[MaterialSheet]] = []
     for sheet in book.sheets():
         if not keep(path, sheet.name):
             continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
-        parsed = _parse_sheet(sheet, str(path))
+        found = _find_header(sheet)
+        parsed = _parse_sheet(sheet, str(path)) if found is not None else None
+        continued = False
+        if parsed is not None:
+            prev_cols = dict(found[1])
+        elif prev_cols is not None:
+            parsed = _continued(sheet, prev_cols)
+            continued = parsed is not None
         if parsed is None:
+            prev_cols = None
             parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None,   # 厂里自己开的订单版式，见下
                                         all_fees=all_fees)
         if parsed is None:
             continue
         ms, sheet_has_price = parsed
         result.sheets.append(ms)
+        if continued and chains:
+            chains[-1].append(ms)
+        else:
+            chains.append([ms])
         if sheet_has_price:
             result.has_price = True
         if not result.project_name and ms.project_name:
@@ -366,14 +388,36 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
         got = format_sheet.read_book(book, path)
         if got.blocks:
             result.sheets = got.sheets()
+            chains = []                 # 换成了照单据格式读的那几张：对账照一张一张来
             result.project_name = result.project_name or got.first("project")
+            # 逐行读出了单价就是带价版（旗滨「汇总」那一列补进来的，2026-12-07）
+            result.has_price = result.has_price or any(ln.unit_price is not None for ln in got.lines)
             result.warnings.extend(got.notes)
 
     warn = _uncached_formula_warning(path, result, unsized)
     if warn:
         result.warnings.append(warn)
-    result.warnings.extend(_total_mismatch_warnings(result, unsized))
+    result.warnings.extend(_total_mismatch_warnings(result, unsized, chains or None))
     return result
+
+
+def _continued(sheet: xlrd.sheet.Sheet, cols: dict[str, int]) -> tuple[MaterialSheet, bool] | None:
+    """上一张工作表的料单接到这一张（2026-12-07 用户第 10 条）：这一张自己找不到表头、又不像厂里的逐片表体，
+    照上一张表头的列从第一行读；读出来没有一行写全了宽高的不算（只是恰好对得上列的另一张表）。"""
+    from bll.parsers.piece_table import find_piece_table
+
+    if not cols or sheet.ncols <= max(cols.get("glass_no", 0), cols.get("seq", 0)):
+        return None
+    try:
+        if find_piece_table(sheet) is not None:
+            return None
+    except Exception:  # noqa: BLE001 - 认不出就照接着读的路试
+        pass
+    # 不再按公式认单价列（那一步要看表头那一行哪一列空着，接着读的这一张第一行是明细）：上一张认出的单价列已经在 cols 里
+    parsed = _parse_sheet(sheet, "", cols_from=cols)
+    if parsed is None or not any(ln.width_mm is not None and ln.height_mm is not None for ln in parsed[0].lines):
+        return None
+    return parsed
 
 
 def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
@@ -454,7 +498,8 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
     return ms, table.has_price
 
 
-def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None = None) -> list[str]:
+def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None = None,
+                             chains: list[list[MaterialSheet]] | None = None) -> list[str]:
     """逐行面积/数量合不上表内「合计」时如实提醒——静默丢行的最后一道岗。
 
     2026-09-07 踩到：`26.8.19北京米兰之窗…xls` 有一行的尺寸格是**文本**而不是数字，
@@ -464,20 +509,30 @@ def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None =
     `unsized`（`parse_material_list(with_unsized=True)` 收进来的宽高没写全、或排在合计下面的行，id → 排没排在「合计」下面）：
     排在合计下面的（合计不管它们）与没写面积的不拿来对账；合计上面写了面积的照算（2026-11-09 复核 sheets-8：
     只排除这几行，不再按「宽高面积都空」判）。缺省没有这种行，判法与改动之前逐字一样。
+
+    `chains`（2026-12-07）：一张表接着几张工作表写的那几串（`parse_material_list` 认的）。一串里只有最后一张写着「合计」的，
+    那个合计管整串，拿整串的行对；别的照旧一张一张对。不给 = 一张一串（与改动之前一样）。
     """
     unsized = unsized or {}
     out: list[str] = []
-    for s in ml.sheets:
-        if s.total_area_m2 is None:
+    for chain in chains or [[s] for s in ml.sheets]:
+        held = [s for s in chain if s.total_area_m2 is not None]
+        if not held:
             continue
-        lines = [ln for ln in s.lines
-                 if not (id(ln) in unsized and (unsized[id(ln)] or ln.total_area_m2 is None))]
-        got = [ln.total_area_m2 for ln in lines if ln.total_area_m2 is not None]
-        if len(got) != len(lines) or not got:
-            continue
-        if abs(sum(got) - s.total_area_m2) > 0.01:
-            out.append(f"「{s.sheet_name}」逐行面积合计 {sum(got):.4f} ㎡，"
-                       f"与表内「合计」{s.total_area_m2:.4f} ㎡ 对不上。")   # 2026-10-15「请人工核对…」删了
+        if len(chain) > 1 and len(held) == 1 and held[0] is chain[-1]:
+            groups = [(chain, chain[-1])]
+        else:
+            groups = [([s], s) for s in held]
+        for sheets, holder in groups:
+            lines = [ln for s in sheets for ln in s.lines
+                     if not (id(ln) in unsized and (unsized[id(ln)] or ln.total_area_m2 is None))]
+            got = [ln.total_area_m2 for ln in lines if ln.total_area_m2 is not None]
+            if len(got) != len(lines) or not got:
+                continue
+            if abs(sum(got) - holder.total_area_m2) > 0.01:
+                names = "".join(f"「{s.sheet_name}」" for s in sheets)
+                out.append(f"{names}逐行面积合计 {sum(got):.4f} ㎡，"
+                           f"与表内「合计」{holder.total_area_m2:.4f} ㎡ 对不上。")   # 2026-10-15「请人工核对…」删了
     return out
 
 
