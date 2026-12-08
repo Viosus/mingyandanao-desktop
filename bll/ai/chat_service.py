@@ -819,18 +819,25 @@ class ChatService:
         mode = work_modes.normalize_key(mode)
         if mode == "maintenance":
             _require_maintenance_configured()
+        from bll.ai import chat_owner
+
         conn = self._connect()
         try:
             cur = conn.execute(
                 "INSERT INTO chat_sessions(title, mode) VALUES(?,?)",
                 (title or "新对话", mode))
-            conn.commit()
             sid = int(cur.lastrowid)
+            # 记在建它的那个人名下（2026-12-08，`chat_owner`）：与建对话同一个事务，记不下来对话也不建
+            chat_owner.claim(conn, sid)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         finally:
             conn.close()
-        from bll.ai import chat_owner
-
-        chat_owner.claim(sid)          # 网页版：记在建它的那个人名下（电脑版什么都不做）
         return sid
 
     def set_session_mode(self, session_id: int, mode: str) -> str:
@@ -845,6 +852,8 @@ class ChatService:
             _require_maintenance_configured()
         conn = self._connect()
         try:
+            if not _mine(conn, session_id):
+                raise ValueError(NOT_YOURS)
             conn.execute("UPDATE chat_sessions SET mode = ? WHERE id = ?", (mode, int(session_id)))
             conn.commit()
         finally:
@@ -884,7 +893,7 @@ class ChatService:
         conn = self._connect()
         try:
             row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
-                               (session_id,)).fetchone()
+                               (session_id,)).fetchone() if _mine(conn, session_id) else None
             return str(row["mode"] or "normal") if row else "normal"
         finally:
             conn.close()
@@ -892,6 +901,8 @@ class ChatService:
     def rename_session(self, session_id: int, title: str) -> None:
         conn = self._connect()
         try:
+            if not _mine(conn, session_id):
+                return                    # 不是这个人的对话：不改（调用方只接 OSError，起名不许拦住发送）
             conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?",
                          (title.strip()[:40] or "新对话", session_id))
             conn.commit()
@@ -915,7 +926,7 @@ class ChatService:
         """一个会话的全部轮次，**带 tool_calls_json**——对话页按它把工具条重新摆出来。"""
         conn = self._connect()
         try:
-            return _history(conn, session_id)
+            return _history(conn, session_id) if _mine(conn, session_id) else []
         finally:
             conn.close()
 
@@ -923,6 +934,8 @@ class ChatService:
         """一个会话有几条记录（删对话前那扇确认窗要摆这个数；不必把整段记录拉回来）。"""
         conn = self._connect()
         try:
+            if not _mine(conn, session_id):
+                return 0
             row = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?",
                                (session_id,)).fetchone()
             return int(row[0]) if row else 0
@@ -946,6 +959,9 @@ class ChatService:
         conn = self._connect()
         try:
             sessions = _sessions(conn)
+            # 只认我自己的对话（2026-12-08）：点名的那个不是我的（换了人登录、别人的编号）就当没点名
+            if select_id is not None and not any(s["id"] == select_id for s in sessions):
+                select_id = None
             target = select_id if select_id is not None else (sessions[0]["id"] if sessions else None)
             modes, modes_why = work_modes.available(conn)
             out = {"sessions": sessions, "target": target, "history": [], "mode": "normal",
@@ -995,6 +1011,10 @@ class ChatService:
             # 历史（只要喂给模型的那几十条的 role 与 content）、会话模式、当前阶段、规则与知识页：
             # 这一轮的那条连接一次读完，读完回滚（见文件头「一轮一条连接」）
             with self._borrow() as conn:
+                # 只往我自己的对话里答（2026-12-08，`chat_owner`）：换了人登录、别人的编号，一个字都不发给模型
+                if not _mine(conn, session_id):
+                    on_event("error", NOT_YOURS)
+                    return None
                 history = _model_history(conn, session_id)
                 row = conn.execute("SELECT mode, title FROM chat_sessions WHERE id = ?",
                                    (session_id,)).fetchone()
@@ -1679,9 +1699,9 @@ def delete_session_rows(conn, session_id: int) -> str:
     返回中文人话。`chat_turns.session_id` 上没有外键级联，只删 `chat_sessions` 会留下读不到的孤儿轮次。"""
     from bll.ai import chat_owner
 
-    # 网页版（2026-10-27）：别人的对话当不在（电脑版 `allows` 恒真）
+    # 别人的对话当不在（2026-12-08 起电脑版、网页版同一份；单机模式 `allows` 恒真）
     row = (conn.execute("SELECT title FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
-           if chat_owner.allows(session_id) else None)
+           if chat_owner.allows(session_id, conn) else None)
     if row is None:
         return "这个对话已经不在了。"
     n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?", (session_id,)).fetchone()[0]
@@ -1691,10 +1711,10 @@ def delete_session_rows(conn, session_id: int) -> str:
         conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
         agent_tasks.forget(conn, session_id)      # 这个对话的任务（2026-11-08）一起删
+        chat_owner.forget(conn, session_id)       # 主人那一行（2026-12-08）一起删
     from bll.ai import session_files
 
     session_files.forget(session_id)       # 本机记的「这个对话里放过哪些文件」一起丢
-    chat_owner.forget(session_id)
     title = str(row["title"] or "新对话")
     return f"已删除对话「{title}」，连同 {n} 条对话记录。"
 
@@ -1719,14 +1739,21 @@ def _write_turn(conn, session_id: int, role: str, content: str, trace_json: str)
 
 
 def _sessions(conn) -> list[dict]:
-    """对话列表（新的在前）。网页版只列这个人建的（`chat_owner`，电脑版照旧列全部）。"""
+    """对话列表（新的在前）：只列我自己的（2026-12-08 起电脑版、网页版同一份，`chat_owner`；单机模式列全部）。"""
     from bll.ai import chat_owner
 
-    rows = conn.execute(
-        "SELECT id, title, mode, updated_at FROM chat_sessions"
-        " ORDER BY updated_at DESC, id DESC"
-    ).fetchall()
-    return chat_owner.filter_rows([dict(r) for r in rows])
+    return chat_owner.my_sessions(conn)
+
+
+#: 对话不是这个人的（换了人登录、点了别人的编号）时那一句：同删掉了一样，不说是谁的
+NOT_YOURS = "这个对话不在了。"
+
+
+def _mine(conn, session_id) -> bool:
+    """这个对话是不是现在这个人的（`chat_owner.allows`，单机模式恒真）。"""
+    from bll.ai import chat_owner
+
+    return chat_owner.allows(session_id, conn)
 
 
 def _history(conn, session_id: int) -> list[dict]:

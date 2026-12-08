@@ -84,3 +84,10 @@ customer_match:
   junk_words: [测试, 样品, 备片, 样例, 示例, test, 待定, 未知, 临时]
   # 地名表在代码里（bll/store/cn_places.py：省、地级市与几十个县级市）；厂里常来往的县、镇写在这里补上
   extra_places: []
+
+# 本机手写待办按账号分文件（2026-12-08，bll/todos/local_store.py 文件头「按账号分文件」）。升级之前那份整台电脑共用的
+# todos.json 谁都不带上，只给「明之言的人」第一次在这台电脑上登录时接过去（用户拍板「让只有明之言的人可以看到」）。
+# 下面两样任一对上就算：账号所在的公司标识、账号名的开头。代码里有同一份缺省（local_store.LEGACY_DEFAULTS）。
+todos_legacy:
+  server_ids: [mzy]
+  account_prefixes: [mzy]

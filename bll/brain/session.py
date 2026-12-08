@@ -65,6 +65,22 @@ def current_session() -> Tuple[str, str, str]:
     return token, username, ""
 
 
+def signed_out() -> bool:
+    """这台电脑上明说登出了（凭证里已经没有令牌：设置页「登出」把凭证文件删了，2026-12-08）。
+
+    与「令牌过期 / 离线太久」分开：那种凭证还在，多半还是同一个人，页面上的数据照旧留着（P8a C1）；
+    登出了就是换人，会话记录页把上一个人的录音清掉。读凭证出错按没登出算（不替人清东西）。
+    网页版绑了请求上下文时凭证是那个人的，恒不算登出。"""
+    try:
+        from bll.auth import service
+
+        cred = service.read_credential() or {}
+    except Exception as exc:  # noqa: BLE001
+        _log(f"读凭证出错：{type(exc).__name__}: {exc}")
+        return False
+    return not str(cred.get("token") or "").strip()
+
+
 def fingerprint_of(token: str, username: str) -> str:
     """sha256(令牌 + 账号名) 取前 12 位：账号或会话换了，这个就变。"""
     raw = (str(token or "") + str(username or "")).encode("utf-8")

@@ -2,7 +2,7 @@
 `bll/ai/work_modes`、`bll/widgets/chat_text`、`bll/ai/session_files`），服务端那一层在 `web/server/chat.py`。
 
 - `GET  /api/chat/meta`：问候、示例问题、先摆几条记录、工作模式与「创建工作模式」那扇窗要的几样；
-- `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（网页上建的那些，`bll/ai/chat_owner`）、开新对话；
+- `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（主人是他的那些，`bll/ai/chat_owner`，电脑版建的也算）、开新对话；
 - `POST /api/chat/kb-guide`：开一个「知识库引导」对话、交回替人发的头一句（2026-11-22）；
 - `POST /api/chat/kb-maintain`：开一个「知识库维护」对话，不替人发话（2026-11-24）；
 - `POST /api/chat/price-maintain`：开一个「价目表维护」对话，不替人发话（2026-12-06）；
@@ -196,7 +196,7 @@ def sessions(request: Request, user: WebUser = Depends(current_user)) -> dict:
 
     uc = _uc(request, user)
     with open_conn() as conn:
-        rows = _sessions(conn)                 # 网页版只列这个人建的（`chat_owner`）
+        rows = _sessions(conn)                 # 只列这个人的（`chat_owner`）
         modes, why = work_modes.available(conn)
     names = _names(modes)
     for sid in list(uc.running):

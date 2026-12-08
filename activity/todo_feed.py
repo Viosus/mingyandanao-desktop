@@ -186,6 +186,11 @@ class TodoFeed(QObject):
             return True
         self._remote = []
         self._remote_note = ""
+        # 本机那份也是按账号分的（2026-12-08，`local_store` 的「按账号分文件」）：上一个人的手写待办不留在内存里，
+        # 下次用到时按现在这个人的那一份重读
+        self._manual = []
+        self._manual_loaded = False
+        self._store_note = ""
         self._said = ""
         self._last_ok = None
         self._last_fail = None

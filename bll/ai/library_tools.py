@@ -574,7 +574,7 @@ def chat_session_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
 
 def brief_chat_session_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
     """确认卡上那一句：删的是哪几个对话（名字、编号、里面几条记录）。眼前这个对话 handler 不删，列一行「不会删」；
-    网页版别人的对话不摆名字（`chat_owner.allows`，电脑版恒真），和库里没有的一样写没查到。"""
+    别人的对话不摆名字（`chat_owner.allows`，2026-12-08 起电脑版、网页版同一份；单机模式恒真），和库里没有的一样写没查到。"""
     from bll.ai import chat_owner
 
     ids = int_list(args.get("session_ids") if args.get("session_ids") is not None else args.get("session_id"))
@@ -582,7 +582,7 @@ def brief_chat_session_delete(conn: sqlite3.Connection, args: dict, ctx=None) ->
         return Brief("删除对话（没给是哪几个）。", unit="个")
     current = int(getattr(ctx, "session_id", 0) or 0)
     rest = [i for i in ids if i != current]
-    mine = [i for i in rest if chat_owner.allows(i)]
+    mine = chat_owner.filter_ids(conn, rest)
     titles: dict[int, str] = {}
     counts: dict[int, int] = {}
     if mine:
@@ -618,7 +618,7 @@ def sessions_list(conn: sqlite3.Connection, args: dict) -> str:
     if keyword:
         where.append("title LIKE ?")
         params.append(f"%{keyword}%")
-    mine = chat_owner.visible_ids()                     # 网页版只列这个人的（电脑版是 None，照旧列全部）
+    mine = chat_owner.visible_ids(conn)                 # 只列这个人的（2026-12-08 起两端同一份；单机模式是 None，列全部）
     if mine is not None:
         if not mine:
             return "没有对得上的对话。"

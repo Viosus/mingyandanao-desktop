@@ -6,6 +6,10 @@
 
 读不出、写不进都不抛：最坏是同一条多弹一次 / 少弹一次，提醒不许把待办本身拖垮。写一律原子（先写临时文件再换名）。
 `prune` 时只留眼前清单里还有的键，文件不会越攒越大。
+
+2026-12-08 起按账号分（同 `local_store` 的「按账号分文件」）：`<data_root>/cache/todo_notified/<公司_账号_短哈希>.json`，
+没登录 `…/未登录.json`，单机模式照旧 `<data_root>/cache/todo_notified.json`。原先整台电脑一份，`prune` 按这一个人的清单剪，
+会把另一个人弹过的记录剪掉、让他的提醒再弹一遍。老的那一份不接（只是「弹过没有」，最坏多弹一次）。
 """
 from __future__ import annotations
 
@@ -22,14 +26,20 @@ def _log(msg: str) -> None:
     print(f"[todos.notified] {msg}", file=sys.stderr, flush=True)
 
 
+#: 按账号分的那一层目录（2026-12-08）
+DIR_NAME = "todo_notified"
+
+
 def path() -> Path:
     """文件在哪。判据只此一处（测试夹具打这里）。"""
     from bll.config import data_root
     from bll.context import current, user_dir
+    from bll.todos.local_store import account_file
 
     if current() is not None:
         return user_dir(FILE_NAME)
-    return data_root() / "cache" / FILE_NAME
+    cache = data_root() / "cache"
+    return account_file(cache / DIR_NAME, cache / FILE_NAME)
 
 
 def load() -> Dict[str, str]:
@@ -51,9 +61,11 @@ def _save(items: Dict[str, str]) -> None:
     try:
         p = path()
         if not p.parent.is_dir():
-            if not p.parent.parent.is_dir():
+            from bll.config import data_root
+
+            if not data_root().is_dir():
                 return                       # 数据盘目录本身不在：不替它建（2026-09-11 那条事故）
-            p.parent.mkdir(exist_ok=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"version": 1, "items": items}, ensure_ascii=False), encoding="utf-8")
         os.replace(str(tmp), str(p))

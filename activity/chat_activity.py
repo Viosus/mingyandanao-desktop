@@ -254,6 +254,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._file_roles: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
+        #: 这一页的对话是按谁列的（`chat_owner.scope_key()`，2026-12-08 对话按人分）；None = 还没列过
+        self._owner_key: str | None = None
+        #: 换了人时上一个人的那一轮还在答：等它停下再清（`_on_worker_finished`）
+        self._owner_switch_pending = False
         #: 本轮调过的工具名（右侧功能栏显示）
         self._turn_tools: list = []
         self.setAcceptDrops(True)        # 文件可以直接拖进对话
@@ -745,6 +749,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._init_service()
 
     def _init_service(self) -> None:
+        from bll.ai import chat_owner
+
+        # 记下这一页的对话是按谁列的（2026-12-08）：之后换了人（`on_identity_changed`）就清掉重列
+        self._owner_key = chat_owner.scope_key()
         try:
             # 工具的中文名交给对话服务：「依据」表的「说明」页照工具条那一份写（bll 不许 import ui，铁律 9）
             self._service = ChatService(tool_names=ToolStrip._NAME_ZH)   # noqa: SLF001
@@ -2024,9 +2032,51 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._tools_btn.setChecked(shown)
 
     def on_identity_changed(self) -> None:
-        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：看不看得见 AI 规则、岗位用得了哪几样可能变了。"""
+        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：看不看得见 AI 规则、岗位用得了哪几样可能变了；
+        换了人（含登出）就把上一个人的对话从这一页上清掉、按现在这个人重列（`_sync_owner`）。"""
         self._sync_rule_entries()
         self._apply_features()
+        self._sync_owner()
+
+    def _sync_owner(self) -> None:
+        """对话按人分（2026-12-08 用户：「ai会话历史……没有做到用户之间隔离，需要马上做」，`bll/ai/chat_owner`）。
+
+        设置页每次露面都会转调一次，所以先比「这一页是按谁列的」：一样就什么都不做。换了人（登录了另一个账号、登出了）：
+        - 上一个人的那一轮还在答：请它停（停下之前分片照旧往上一个人的对话里写，库里那份是他的），停下了再清；
+        - 别的时候当场清：消息区、对话列表、输入框、挂起的确认卡、这一页记着的文件名单全清掉；服务也扔掉，
+          这一页露着就按现在这个人当场重列，没露着等下一次露面再列（不在登录那一刻替人建空对话）。"""
+        from bll.ai import chat_owner
+
+        if self._owner_key is None:
+            return                              # 这一页还没列过对话：露面时（`_init_service`）按现在这个人列
+        key = chat_owner.scope_key()
+        if key == self._owner_key:
+            return
+        self._owner_key = key
+        if self._worker is not None:
+            self._owner_switch_pending = True
+            self._resume_request = None
+            self._stop()
+            return
+        self._switch_owner()
+
+    def _switch_owner(self) -> None:
+        """清掉上一个人留在这一页上的一切（见 `_sync_owner`）。"""
+        self._session_id = None
+        self._suspended = None
+        self._resume_request = None
+        self._last_confirm_card = None
+        self._current_block = None
+        for book in (self._session_files, self._session_sends, self._card_session, self._imports_in_flight,
+                     self._held_send, self._file_roles, self._form_cards):
+            book.clear()
+        self._clear_messages()
+        self._session_list.clear()
+        self._input.clear()
+        self._hint.setText("")
+        self._service = None
+        if self.isVisible():
+            self._init_service()
 
     # ---- 按岗位开门关门（2026-11-02，`bll/auth/features`） ----
 
@@ -2726,6 +2776,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._release_stop_hook(worker)
         if self._current_block is not None:
             self._current_block.set_streaming(False)
+
+        if self._owner_switch_pending:
+            # 答的时候换了人（2026-12-08，`_sync_owner`）：这一轮停下了，上一个人的东西这时才清；挂起的确认、
+            # 等着接着答的那一下都不要
+            self._owner_switch_pending = False
+            self._resume_request = None
+            self._suspended = None
+            self._set_busy(False)
+            self._switch_owner()
+            return
 
         pending = self._resume_request
         self._resume_request = None

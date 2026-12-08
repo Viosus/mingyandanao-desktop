@@ -2,8 +2,8 @@
 """网页版明言AI（2026-10-27 网页版第 4 期）。模型一律是脚本化的假实现（monkeypatch `chat_service.chat`），零联网。
 
 钉的是：
-- 对话按人分（`bll/ai/chat_owner`）：网页上张三建的对话李四看不见、删不掉，AI 的「列对话 / 删对话」也只认自己的；没绑上下文
-  （电脑版）照旧列全部；
+- 对话按人分（`bll/ai/chat_owner`，2026-12-08 起主人记在公司库、两端同一份）：网页上张三建的对话李四看不见、删不掉，
+  AI 的「列对话 / 删对话」也只认自己的；单机模式（用例里没绑上下文的电脑版）不筛；
 - 一轮是一件后台任务，事件转成 `chat`（分片、工具条、确认卡、跳页、文件、done），不撞任务器自己的 done / error；
 - 确认卡（铁律 2）：写操作挂起、卡片只摆数据那几行与参数原值，点了确认才执行；卡片作废照实说；
 - 界面动作在同一件任务里接着答（「已转到「X」页。」回给模型），浏览器收到 navigate；
@@ -112,7 +112,7 @@ def test_meta_carries_the_desktop_words(app):
     assert got["maintenance_ready"] is False
 
 
-def test_sessions_are_per_person_and_desktop_still_lists_all(app):
+def test_sessions_are_per_person_on_both_ends(app):
     from bll.ai.chat_service import _sessions
     from bll.store import db
 
@@ -127,9 +127,10 @@ def test_sessions_are_per_person_and_desktop_still_lists_all(app):
         assert b.get(f"/api/chat/sessions/{sa}").status_code == 404
         assert b.delete(f"/api/chat/sessions/{sa}", headers=hb).status_code == 404
         assert b.post(f"/api/chat/sessions/{sa}/turns", json={"text": "你好"}, headers=hb).status_code == 404
-    conn = db.connect()                              # 没绑上下文（电脑版）：两个都列
+    conn = db.connect()
     try:
-        assert {r["id"] for r in _sessions(conn)} >= {sa, sb}
+        # 没绑上下文 = 电脑版；这一套用例开着账号系统、电脑版这边没登录：谁的都不是（2026-12-08 起电脑版同样按主人筛）
+        assert {r["id"] for r in _sessions(conn)} & {sa, sb} == set()
     finally:
         conn.close()
 
@@ -145,7 +146,9 @@ def test_ai_tools_only_see_and_delete_your_own_sessions(app):
     with a, b:
         sa = _new_session(a, ha)
         sb = _new_session(b, hb)
-    ctx_b = context.RequestContext(identity=SimpleNamespace(username="czls", server_id="jxqc"))
+    from bll.auth.service import Identity
+
+    ctx_b = context.RequestContext(identity=Identity(username="czls", membership="pro", via="cloud", server_id="jxqc"))
     conn = db.connect()
     try:
         with context.bind(ctx_b):
@@ -155,11 +158,12 @@ def test_ai_tools_only_see_and_delete_your_own_sessions(app):
             assert "没有会删掉的" in brief.said, "别人的对话不摆名字、不说会删"
             assert list(brief.lines) == [f"没查到，不会动：编号 {sa}"]
             assert delete_session_rows(conn, sa) == "这个对话已经不在了。"
-            assert chat_owner.allows(sb) and not chat_owner.allows(sa)
+            assert chat_owner.allows(sb, conn) and not chat_owner.allows(sa, conn)
         assert conn.execute("SELECT COUNT(*) FROM chat_sessions WHERE id = ?", (sa,)).fetchone()[0] == 1
+        # 没绑上下文 = 电脑版，这一套用例开着账号系统、电脑版没登录：一个都不是他的（单机模式才不筛，见 test_user_isolation_1208）
+        assert chat_owner.visible_ids(conn) == set() and not chat_owner.allows(sa, conn)
     finally:
         conn.close()
-    assert chat_owner.visible_ids() is None and chat_owner.allows(sa)   # 没绑：不筛
 
 
 def test_a_plain_turn_streams_and_saves_and_names_the_session(app, monkeypatch):

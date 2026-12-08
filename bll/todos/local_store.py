@@ -24,6 +24,18 @@
 
 路径判据只在 `path()` 一处，测试的 autouse 夹具（`tests/conftest.py::_isolate_todos_file`）就是
 把它指到临时目录——本仓已经出过五次「测试写进真数据盘」。
+
+按账号分文件（2026-12-08）
+------------------------
+用户：「现在ai会话历史、录音记录、待办事项没有做到用户之间隔离，需要马上做」。原先整台电脑一份 `todos.json`：
+换个账号登录，上一个人没传上去的待办就摆在新账号的清单里、还被当成新账号的待办传上服务器。现在：
+- **单机模式**（没开账号系统，一台机器一个人）照旧 `<data_root>/todos.json`；
+- **没登录**：`<data_root>/todos/未登录.json`；
+- **登录了**：`<data_root>/todos/<公司_账号_短哈希>.json`（目录名同网页版 `bll.context.user_slug`）。
+升级之前那份整台电脑共用的 `todos.json`（开了账号系统的电脑上）用户拍板「让只有明之言的人可以看到，以后新待办就各人管各人的」：
+谁都不带上它，只有**明之言的人**（`app.yaml` 的 `todos_legacy`：公司是这几家、或账号名以这几个开头）第一次在这台电脑上
+登录时接过去——并进他自己那一份（之后照常传上他的服务器清单），原来那份删掉。`<data_root>/todos/` 这一层目录由这里建，
+数据盘根本身不在照旧不建。
 """
 from __future__ import annotations
 
@@ -53,16 +65,127 @@ def _log(msg: str) -> None:
     print(f"[todos.local_store] {msg}", file=sys.stderr, flush=True)
 
 
+#: 按账号分的那一层目录（`<data_root>/todos/`）与没登录时那一份的名字（2026-12-08）
+DIR_NAME = "todos"
+GUEST_NAME = "未登录.json"
+#: 升级之前那份整台电脑共用的文件只给这几家 / 这几种账号接过去（`app.yaml` 的 `todos_legacy`，代码层同缺省）
+LEGACY_DEFAULTS = {"server_ids": ["mzy"], "account_prefixes": ["mzy"]}
+#: 这一次运行里查过「要不要接过老文件」的账号（一个进程一个账号只查一次）
+_legacy_checked: set = set()
+
+
+def account() -> tuple[str, str, str]:
+    """(哪一种, 账号, 公司)：哪一种 = standalone（单机模式）/ guest（没登录）/ user（登录了）。判不出按没登录算。"""
+    try:
+        from bll.auth.service import current_identity
+
+        ident = current_identity()
+    except Exception:  # noqa: BLE001 - 账号模块自己出错：按没登录算，不把别人的待办摆出来
+        return "guest", "", ""
+    if getattr(ident, "via", "") == "standalone":
+        return "standalone", "", ""
+    name = str(getattr(ident, "username", "") or "").strip()
+    if not getattr(ident, "authenticated", False) or not name:
+        return "guest", "", ""
+    return "user", name, str(getattr(ident, "server_id", "") or "").strip()
+
+
+def account_file(base: Path, standalone: Path) -> Path:
+    """这个账号在 `base` 这一层目录里的那一份（单机模式交回 `standalone`）。`notified.py` 同用这一份判据。"""
+    kind, name, sid = account()
+    if kind == "standalone":
+        return standalone
+    if kind == "guest":
+        return base / GUEST_NAME
+    from bll.context import user_slug
+
+    return base / f"{user_slug(sid, name)}.json"
+
+
+def legacy_viewer(name: str, server_id: str) -> bool:
+    """这个账号算不算「明之言的人」（升级之前那份共用待办只给他们接，见文件头）。"""
+    try:
+        from bll.config import load_app_config
+
+        cfg = (load_app_config() or {}).get("todos_legacy")
+    except Exception:  # noqa: BLE001
+        cfg = None
+    cfg = cfg if isinstance(cfg, dict) else {}
+    sids = cfg.get("server_ids", LEGACY_DEFAULTS["server_ids"])
+    heads = cfg.get("account_prefixes", LEGACY_DEFAULTS["account_prefixes"])
+    sids = [str(x).strip().lower() for x in (sids if isinstance(sids, list) else []) if str(x or "").strip()]
+    heads = [str(x).strip().lower() for x in (heads if isinstance(heads, list) else []) if str(x or "").strip()]
+    low = str(name or "").strip().lower()
+    return (str(server_id or "").strip().lower() in sids) or any(low.startswith(h) for h in heads)
+
+
 def path() -> Path:
     """文件在哪。**判据只此一处**（测试夹具打这里）。
 
-    网页版（2026-10-26，`bll/context.py`）绑了请求上下文时按人存：`<data_root>/web/users/<人>/todos.json`。"""
+    网页版（2026-10-26，`bll/context.py`）绑了请求上下文时按人存：`<data_root>/web/users/<人>/todos.json`。
+    电脑版 2026-12-08 起按账号分（见文件头「按账号分文件」）。"""
     from bll.config import data_root
     from bll.context import current, user_dir
 
     if current() is not None:
         return user_dir(FILE_NAME)
-    return data_root() / FILE_NAME
+    return desktop_path(data_root())
+
+
+def desktop_path(root: Path) -> Path:
+    """电脑版在数据盘根 `root` 底下用哪一份（见文件头「按账号分文件」）；明之言的人第一次来顺手接过老文件。"""
+    p = account_file(root / DIR_NAME, root / FILE_NAME)
+    if p.parent.name == DIR_NAME:
+        _take_legacy(root, p)
+    return p
+
+
+def _take_legacy(root: Path, mine: Path) -> None:
+    """明之言的人第一次在这台电脑上登录：把升级之前那份共用的 `todos.json` 并进他自己那一份、删掉原来那份。
+    别人登录、没登录一律不碰它。并不进去（读不出、写不进）就留着原样、下次再试。"""
+    kind, name, sid = account()
+    if kind != "user" or (sid, name) in _legacy_checked:
+        return
+    _legacy_checked.add((sid, name))
+    legacy = root / FILE_NAME
+    if not legacy.is_file() or not legacy_viewer(name, sid):
+        return
+    global _last_note
+    old = _read(legacy)
+    note = _last_note
+    if note:                                    # 读不出（已挪成 .bak）或有认不出的条目：说一句、照样接得住的接
+        _log(f"接老待办：{note}")
+    if old:
+        items = _read(mine) if mine.exists() else []
+        have = {t.key for t in items}
+        items.extend(t for t in old if t.key not in have)
+        if not _ensure_dir(mine):
+            _legacy_checked.discard((sid, name))
+            return
+        if _write(mine, items):
+            _legacy_checked.discard((sid, name))   # 没写进去：老文件留着，下次再接
+            return
+    try:
+        legacy.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _log(f"老待办文件删不掉：{type(exc).__name__}: {exc}")
+    _last_note = ""
+
+
+def _ensure_dir(p: Path) -> bool:
+    """按账号分的那一层目录不在就建（数据盘根本身不在不建）。返回目录在不在。"""
+    if p.parent.is_dir():
+        return True
+    if not p.parent.parent.is_dir():
+        return False
+    try:
+        p.parent.mkdir(exist_ok=True)
+    except OSError as exc:
+        _log(f"建不了 {p.parent}：{type(exc).__name__}: {exc}")
+        return False
+    return True
 
 
 def last_note() -> str:
@@ -199,6 +322,8 @@ def _write(p: Path, items: List[TodoItem]) -> str:
         # 2026-09-28 铁律 12：只说没写进去、为什么、后果；「把那个文件挪走或删掉…」是下一步，删
         return (f"手写待办文件读不出来又没能另存（{p}），为了不把它盖掉，这次没写进去，"
                 "重启后会丢。")
+    if p.parent.name == DIR_NAME:
+        _ensure_dir(p)                           # 按账号分的那一层（2026-12-08）由这里建，数据盘根不在不建
     if not p.parent.is_dir():
         _log(f"目录不在：{p.parent}")
         return f"数据盘目录不存在（{p.parent}），手写待办存不进去，重启后会丢。"

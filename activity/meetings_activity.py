@@ -541,6 +541,13 @@ def _kind_parts(v: Any) -> Tuple[str, bool]:
     return _s(_get(v, "kind")), _get(v, "inferred") is True
 
 
+def _signed_out() -> bool:
+    """这台电脑上明说登出了没有（`bll.brain.session.signed_out`，2026-12-08）。"""
+    from bll.brain.session import signed_out
+
+    return signed_out()
+
+
 def _settings():
     from bll.brain.settings import load_settings
 
@@ -1043,7 +1050,10 @@ class MeetingsActivity(PageActivity):
             return "same"
         old_user = self._user
         self._fp = fp
-        if old_user and user and user != old_user:
+        # 在这台电脑上明说登出了（凭证删了，2026-12-08 用户「录音记录没有做到用户之间隔离」）也算换了人：上一个人的录音
+        # 列表、详情一样清掉，不留给接着坐到这台电脑前的人看。令牌过期这类失效照旧留着（C1：多半还是同一个人）
+        signed_out = bool(old_user) and not user and _signed_out()
+        if old_user and (signed_out or (user and user != old_user)):
             # 先登出、再登另一个账号（复核 #209）：登录失效期间回来的上传 / 重新生成结果是上一个账号的，
             # `_reset_data` 会把它们一并清掉——先摘出来，换完再记在「上一个账号（名字）」头上说
             carried = self._results_to_carry(old_user) if self._identity_lost else None
@@ -1054,7 +1064,10 @@ class MeetingsActivity(PageActivity):
             self._upload_after_switch()
             if carried is not None:
                 self._say_carried(*carried)
-            return "switched"
+            if not signed_out:
+                return "switched"
+            # 登出了：上一个人的清掉之后照「没身份」那一路说原因、停轮询（下面那段），不重取——没有会话也取不到；
+            # 谁再登录进来都走「back」按他的账号取（`_user` 已经是空的）
         if why:
             self._no_identity = why
             self._identity_lost = True

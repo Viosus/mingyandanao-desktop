@@ -127,10 +127,12 @@ def _settle_threads():
 @pytest.fixture
 def session(monkeypatch):
     """本机会话：`state["v"] = (令牌, 账号名, 为什么没有)`，改它就是「换账号 / 身份失效 / 重新登录」。"""
-    state = {"v": ("tok-A", "sales01", "")}
+    state = {"v": ("tok-A", "sales01", ""), "signed_out": False}
     import bll.brain.session as session_mod
 
     monkeypatch.setattr(session_mod, "current_session", lambda: state["v"])
+    # 「这台电脑上明说登出了」（2026-12-08）：缺省没有；`state["signed_out"] = True` 就是点了登出
+    monkeypatch.setattr(session_mod, "signed_out", lambda: bool(state.get("signed_out")))
     return state
 
 
@@ -1259,6 +1261,26 @@ def test_identity_loss_keeps_the_data_and_says_why(session) -> None:
     assert page.items() and pb.current_view(page) == "detail"
     assert "离线太久了" not in pb.detail_state(page).message()
     assert "离线太久了" not in pb.list_state(page).message()
+
+
+def test_signing_out_clears_the_previous_persons_recordings(session) -> None:
+    """2026-12-08 用户「录音记录没有做到用户之间隔离」：在这台电脑上点了登出，上一个人的列表、开着的那一场都清掉，
+    不留给接着坐到这台电脑前的人看（令牌过期那种照旧留着，见上一条）；另一个人登录进来按他的账号取。"""
+    page, fake = _loaded()
+    _open(page, 11)
+    assert page.items()
+    session["v"] = ("", "", "还没登录公司账号。")
+    session["signed_out"] = True
+    page.on_identity_changed()
+    assert pb.wait_idle(page, 5000)
+    assert page.items() == [] and detail_widget(page).meeting() is None
+    assert pb.current_view(page) != "detail"
+    session["v"] = ("tok-C", "sales02", "")
+    session["signed_out"] = False
+    n = fake.names().count("list_meetings")
+    page.on_identity_changed()
+    assert pb.wait_idle(page, 5000)
+    assert fake.names().count("list_meetings") == n + 1
 
 
 def test_a_stale_list_read_does_not_bring_back_a_deleted_meeting() -> None:
