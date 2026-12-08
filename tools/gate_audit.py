@@ -103,6 +103,28 @@ def _no_set_pair(*_a, **_k):
 #: 在哪儿（模块:名字）、关掉时换成什么（`noop`：可调用；或 ("arg", 参数名) = 原样交回那个参数；("arg_tuple", 参数名, 第二格)；
 #: ("special", 名字)）、怎么算「动了」（("ret",) 返回值非空 / ("ret0_vs", 参数名) 返回值或其第一格 ≠ 那个参数 /
 #: ("mut", [参数名…]) 那几个参数前后不一样 / ("cleared",) 返回的 `.cleared` / ("ret_attr", 属性) …）、备注
+#: 回放里从没触发、也没补出回放的闸：登记在这里，写明为什么、用户怎么定的（CLAUDE.md 铁律 14 第 5 条，2026-12-08 用户逐组拍板）。
+#: 报告里「一次都没动过」那一句只点没登记的；新出现一道没登记的，要么补一盘回放，要么交用户定、登进来。
+UNPROVEN: dict[str, str] = {
+    # 量法量不出、闸本身管的是真出过的事——留着（用户 2026-12-08）
+    "check_walkin": "只在确认窗里问一句、不改值，硬数据与加工要求都不变，这个量法量不出；比对组里也没有「地区+姓名」的需方",
+    "lead_delivery": "给别的厂用的本厂缺省；锦绣前程本厂资料配的 0 天（10-16 拍板），这台回放用的是它的资料，恒不动",
+    "ensure_ccc": "能对的只有组11，那一单另一种玻璃写着不打钢化标，效果隔不出来",
+    "drop_laminate_line": "只会整行拿掉，量法只数对上员工那份的行；草稿盘（build/gate_audit_tapes/drafts/g10）里员工没有的行 2 → 1",
+    "drop_edge_radius": "11-17 真出过；补的草稿盘里它动了，但关掉后写法整理那一步问法变了、回放判「放不了」，要真跑才量得了",
+    # 没有真出过的错、也补不出——用户 2026-12-08 拍板留着，真撞上了再说
+    "check_identity": "10-23 起合同号那一半不查了；需方 / 项目名称照抄空白原版上印的字，留档里没有真出过的错",
+    "clean_insulating": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
+    "film_glass_line": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
+    "face_default_ok": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
+    # 比对组里没有这种原件——用户 2026-12-08 拍板加组真跑补回放（组5 烟台国晶、电动门那一单）
+    "unify_autofill": "待补：要原件里有拖出来、逐行加一的配置（组5）",
+    "money_in_plain": "待补：要原件里写「4万」这种定金（组5）",
+    "deposit_in_source": "待补：要原件里只有一处写着定金（组5）",
+    "deposit_asks": "待补：要原件里写着两个不一样的定金",
+    "hole_line": "待补：要图纸上数得出孔与门夹（电动门那一单）",
+}
+
 GATES: list[dict] = [
     # ---- 落地前核对（form_check）
     dict(key="verify", name="落地前逐格核对（整个）", kind="清", target="bll.formats.form_check:verify",
@@ -802,7 +824,9 @@ def write_report(result: dict, raws: list[dict], seconds: float) -> Path:
                     f"{x.get('哪儿')}的{x.get('项')}" for x in p["problems"][:3]) + "）")
     top = sorted(((len(_distinct(r["帮了"], hk0)), k) for k, r in per0.items() if r["帮了"]), reverse=True)[:8]
     blocked = sorted(((len(r["放不了"]), k) for k, r in per0.items() if r["放不了"]), reverse=True)
-    silent = [k for k, r in per0.items() if r["盘数"] and r["动了几次"] == 0]
+    silent_all = [k for k, r in per0.items() if r["盘数"] and r["动了几次"] == 0]
+    silent = [k for k in silent_all if k not in UNPROVEN]
+    listed = [k for k in silent_all if k in UNPROVEN]
     lines += ["## 结论", "",
               f"- **误伤：硬数据 {harm_total} 格，加工要求 {req_harm_total} 行。** 关掉任何一道闸，没有一格因此变对、没有一行加工要求因此对上员工那份。",
               f"- 但这个 0 有一半是结构性的：基线（闸门全开）放出来的 {sum(len(((r.get('变体') or {}).get('基线') or {}).get('产物') or []) for r in raws)} "
@@ -812,8 +836,10 @@ def write_report(result: dict, raws: list[dict], seconds: float) -> Path:
               "- 放不了（关掉后写法整理那一步的问法变了，回放只能拿老回答顶，要真跑）：" +
               ("、".join(f"{gates[k]['name']}（{n} 盘）" for n, k in blocked) or "无") +
               "——产品名称那几道恰好都在这里，用户说的「产品名称换个顺序就读不懂」这一路回放量不到。",
-              f"- 回放库里一次都没动过的闸（{len(silent)} 道）：" + "、".join(gates[k]["name"] for k in silent) +
-              "。它们在这 13 组上从没触发，帮不帮、伤不伤在这里看不出来。", ""]
+              f"- 回放库里一次都没动过、也没登记原因的闸（{len(silent)} 道）：" + ("、".join(gates[k]["name"] for k in silent) or "无") +
+              "。照铁律 14 第 5 条：补一盘回放，或者交用户定、登进 `UNPROVEN`。",
+              f"- 一次都没动过、已登记原因的（{len(listed)} 道）：" +
+              ("；".join(f"{gates[k]['name']}——{UNPROVEN[k]}" for k in listed) or "无") + "。", ""]
     lines += ["## 每道闸一行", "",
               "| 闸门 | 类别 | 动了几次（几盘） | 硬数据 帮 / 伤（格） | 两边都不对 | 加工要求对上员工的行 开 → 关 | 员工没有的行 开 → 关 | "
               "加工要求 帮 / 伤（行） | 放不了几盘 | 没变化几盘 |",
