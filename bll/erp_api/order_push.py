@@ -194,6 +194,13 @@ class Plan:
                 blank.setdefault(missing, []).append(i)
         for missing, idx in blank.items():
             out.append(f"{row_text(idx)}没写{'、'.join(missing)}")
+        # 单价（2026-12-07 第 5 条）：单子上没写、合同与约定价也补不上的，或单子与合同对不上的，人在录单窗里填了才放行
+        differ = [i for i, line in enumerate(self.lines) if line.get("price") is None and line.get("price_note")]
+        noprice = [i for i, line in enumerate(self.lines) if line.get("price") is None and not line.get("price_note")]
+        if differ:
+            out.append(f"{row_text(differ)}的单价单子和合同对不上，要人填")
+        if noprice:
+            out.append(f"{row_text(noprice)}没写单价")
         return out
 
     def contract_problems(self) -> list[str]:
@@ -265,7 +272,11 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
                            "width": _num(row.get("width_mm")), "height": _num(row.get("height_mm")),
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
                            "price": _num(row.get("unit_price")), "area": _num(row.get("area_m2")),
-                           "amount": _num(row.get("amount"))})
+                           "amount": _num(row.get("amount")),
+                           # 单价的出处（单子上写的空着；「合同」「约定价」「人填」）与单子、合同对不上时两边的说法、
+                           # 照单据格式读的那一份是哪一张加工单、客户图号（2026-12-07 第 4、5 条）
+                           "price_from": _s(row.get("price_from")), "price_note": _s(row.get("price_note")),
+                           "group": _s(row.get("sheet")), "drawing_no": _s(row.get("drawing_no"))})
     plan.processes = erp_processes.plan_needs(content_requirements(plan), [ln["product"] for ln in plan.lines], settings)
     erp_processes.apply_variants(plan)
     _plan_new_products(session, plan, products)
@@ -757,6 +768,73 @@ def set_new_contract_line(plan: Plan, row: int, *, commission=None, rebate=None)
         target.commission = _s(commission)
     if rebate is not None:
         target.rebate = _s(rebate)
+
+
+#: 人在录单窗里能填单价的那几行：单子上没写（空着）、照约定价 / 合同补的、人填过的（单子上写着的不改，同铁律 2）
+PRICE_EDITABLE_FROM = ("", "约定价", "合同", "人填")
+
+
+def price_editable(line: dict) -> bool:
+    """第几行的单价录单窗里能不能填（2026-12-07 第 5 条）：空着的、单子和合同对不上的、照约定价 / 合同补的、人填过的。"""
+    if line.get("price") is None or line.get("price_note"):
+        return True
+    return bool(line.get("price_from")) and line.get("price_from") in PRICE_EDITABLE_FROM
+
+
+def _dict_items(plan: Plan) -> list:
+    """待录入单里与 `plan.lines` 一一对应的那几行（`make_plan` 照先后、跳过不是字典的）。"""
+    return [r for r in plan.draft.get("items") or [] if isinstance(r, dict)]
+
+
+def set_price(plan: Plan, index: int, value) -> str:
+    """人在录单窗里给第 index 行（从 0 数）填单价（2026-12-07 第 5 条，用户拍板「先按照约定价，填不出的人来」）。
+    同一张加工单（照单据格式读的那一份记着）里产品一样、原来的单价也一样（或都空着、都对不上）的几行一起换——
+    大厂的单子同一种玻璃不同加工单单价常常不一样，不跨加工单换。回空串 = 填上了，否则一句为什么没填（不改）。
+    改过的写回待录入单（存的时候跟着存），销售合同那几行跟着重算。"""
+    if not 0 <= index < len(plan.lines) or not price_editable(plan.lines[index]):
+        return "这一行的单价是单子上写的，不在这儿改"
+    price = _num(value)
+    if price is None or price <= 0:
+        return "单价要是大于 0 的数"
+    base = plan.lines[index]
+    key = (match.norm(base["product"]), base.get("group") or "", base.get("price"), bool(base.get("price_note")))
+    items = _dict_items(plan)
+    for i, line in enumerate(plan.lines):
+        if (match.norm(line["product"]), line.get("group") or "", line.get("price"), bool(line.get("price_note"))) != key:
+            continue
+        if not price_editable(line):
+            continue
+        line["price"], line["price_from"], line["price_note"] = float(price), "人填", ""
+        if i < len(items):
+            items[i]["unit_price"] = fmt_num(price)
+            items[i]["price_from"] = "人填"
+            items[i].pop("price_note", None)
+    refresh_contract(plan)
+    return ""
+
+
+def fee_qty_editable(fee) -> bool:
+    """这一行附加计费的数量录单窗里能不能填：合同上写了单价、没写几个的（「调弧费 200元/个」），或人填过的。"""
+    return (fee.qty is None and fee.price is not None) or bool(getattr(fee, "qty_by_hand", False))
+
+
+def set_fee_qty(plan: Plan, index: int, value) -> str:
+    """人在录单窗里给第 index 行附加计费（从 0 数）填数量（2026-12-07 第 5 条：委托加工合同上「调弧费 200元/个」没写几个）。
+    只给 `fee_qty_editable` 的那几行填；写回待录入单的附加计费（同名、数量空着或人填过的那一条）。回空串 = 填上了。"""
+    if not 0 <= index < len(plan.fees) or not fee_qty_editable(plan.fees[index]):
+        return "这一行的数量是合同上写的，不在这儿改"
+    qty = _num(value)
+    if qty is None or qty <= 0:
+        return "数量要是大于 0 的数"
+    fee = plan.fees[index]
+    fee.qty, fee.qty_by_hand = float(qty), True
+    for extra in plan.draft.get("contract_extras") or []:
+        if isinstance(extra, dict) and _s(extra.get("name")) == fee.name \
+                and (not _s(extra.get("qty")) or extra.get("qty_by_hand")):
+            extra["qty"] = fmt_num(qty)
+            extra["qty_by_hand"] = True
+            break
+    return ""
 
 
 _PACK_TOKEN = re.compile(r"^(?:(?:双面|单面|室内面|室外面)?贴膜(?:（[^）]*）)?|珍珠棉|铁架|裸片|裸包|.{1,12}包装)$")

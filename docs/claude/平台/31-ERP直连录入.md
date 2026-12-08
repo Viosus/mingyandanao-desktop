@@ -420,6 +420,34 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
 - 测试 `tests/test_erp_new_product_layers_1204b.py`、`tests/test_min_rows.py`；原先拿「15mm超白钢化」当「ERP 里没有的层」的几条用例换成「茶色」
   （假 ERP 的字典里没有，拼不回原样）。**没在真 ERP 上验过**：要用一个 ERP 账号只读看一下那几个带「12mm白玻钢化镀膜」的产品存的层叫什么。
 
+## 五之十、2026-12-08：大厂的生产加工单直入 ERP（第 5 条，不连 ERP 的那一半）
+
+用户 2026-12-07 第 5 条：「从南玻信义等大公司来的合同……旗滨的单子要能直入 ERP」；拍板「单子上写了价照单子；没写的照这家客户的约定价；
+还填不出的在录单窗里人填」。旗滨那一单（`docs/大公司/旗滨/`，不进 git）：十六张加工单 + 「汇总」的工作簿、一份 Word 委托加工合同、一份加工要求 txt。
+原先合同读法（`contract_diff.read_contract`）在工作簿上读出 0 片，`draft_from_file` 一句「没读出逐片明细」就停。
+
+- **照「单据格式」读**（`from_contract._format_draft`）：合同读法读不出逐片、又不是 PDF 时，照知识库那一页读（`format_sheet.read_file`）；
+  需方、项目、下单 / 交货日期、客户单号取表头上面那一段，逐片带图号（`drawing_no`）与它是哪一张加工单（`sheet`），单价取自汇总，
+  各张加工单的「订单说明」拆成一行一条、去重当加工要求。待录入单记 `read_by = "format"`（`FORMAT_READ`）。
+- **读法多两样**（18 号六之二十末）：「标签右边第N格」（旗滨发单的公司写在「订单编号」后面第二格、没有标签）与「加工要求」一条；
+  随程序发的旗滨页写 `需方：订单编号右边第2格`、`加工要求：订单说明`，南玻页写 `加工要求：订单说明`。
+- **单价不在读的那一步拦了**（`content_problems`，取代 2026-11-24「需方 + 逐片 + 单价」里的单价那一半）：先后是单子 → 同一单的委托加工合同
+  （只补空着的、对不上清空问人）→ 这家客户的约定价（`from_contract.agreed_prices`：`engine.load_tables` 挑价目表、`match_price_item` 对基价那一行，
+  成本模型不算约定价；和合同对不上的那几行不补）→ 录单窗人填。`Plan.problems` 多两条「第 N 行没写单价」「第 N 行的单价单子和合同对不上，要人填」。
+- **委托加工合同核单价**（`bll/erp_api/client_contract.py`，`enrich` 里只对 `FORMAT_READ` 的待录入单做）：这一单「已制合同」里除了要录的那一份，
+  甲方与需方是同一家的那份合同（`read_content` 读得出字与表的）；按加工单一组、产品一样、面积加起来对得上合同那一行（差 0.01 平米或千分之一）
+  而且恰好一行，才核：单子空着照合同填（出处「合同」），不一样的清空、两边说法记 `price_note`；合同号进 `customer_contract_no`；
+  「N元/个」没写数量的记成附加计费（数量空着），合计之后的几行（「去料膜玻」）不录。真样本十六张加工单逐张对上（`tally` 全 checked）。
+- **审单详情的加工要求原句压过订单说明**（计划拍板）：`enrich` 对 `FORMAT_READ` 的待录入单 `order_values.evaluate` 一次，`result.requirements` 有就换掉。
+- **录单窗**：明细单价那一格在 `order_push.price_editable` 的几行里能填（空着、对不上、出处是约定价 / 合同 / 人填；单子上写着的不给改），
+  `order_push.set_price` 同一张加工单（`group`）同一种玻璃、原来单价一样的几行一起换、不跨加工单，写回待录入单、销售合同那几行重算；
+  附加计费数量那一格在 `fee_qty_editable`（写了单价没写几个、或人填过的）里能填，`set_fee_qty` 写回附加计费、记 `qty_by_hand`。
+  明细最后一列「图号」（`erp_text.LINE_DRAWING_COL`）。单价那一格的悬停是出处或两边的说法（数据）。
+- **还没做的、要 ERP 的**：图号、客户合同号写进 ERP 哪一格（只读探查 `/SellOrder/Line` 有没有 `WorkCnt`、表头有没有客户合同号）；
+  旗滨的产品代号进术语库（`10(C)WM(KNG178W)#2+12E(国结)+10(C)W-YK》18.0` 展开成本厂写法去对 ERP 产品——没有 ERP 产品清单验不了对法，
+  现在照旧是没对上、人挑或新建）；信义扫描件照原样排成 Excel 再走这条路；一份合同分几单录（第 2 条）。
+- 测试 `tests/test_erp_big_company_1207.py`（合成工作簿 + 真样本，没有就跳过）。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；

@@ -61,6 +61,8 @@ class FeeLine:
     #: 人挑了「新建」：录之前先在 ERP 其他费用里加 target 那个名字
     create: bool = False
     why_not_line: str = ""                           # 名字像明细加工费、却分不到各行的原因（窗里不摆，回给结果）
+    #: 数量是人在录单窗里填的（合同上只写了「200元/个」没写几个，2026-12-07 第 5 条；`order_push.set_fee_qty`）
+    qty_by_hand: bool = False
 
     def label(self) -> str:
         return dict(self.options).get(self.pick(), "")
@@ -131,7 +133,8 @@ def plan_fees(extras: list, lines: list, settings: dict, options: dict) -> list[
         if not isinstance(raw, dict) or not (_s(raw.get("name")) or _s(raw.get("amount"))):
             continue
         fee = FeeLine(name=_s(raw.get("name")), qty=parse_num(raw.get("qty")), unit=_s(raw.get("unit")),
-                      price=parse_num(raw.get("unit_price")), amount=parse_num(raw.get("amount")))
+                      price=parse_num(raw.get("unit_price")), amount=parse_num(raw.get("amount")),
+                      qty_by_hand=bool(raw.get("qty_by_hand")))
         want = core(fee.name)
         for key in sorted(line_fees, key=len, reverse=True):
             spec = line_fees[key] if isinstance(line_fees[key], dict) else {}

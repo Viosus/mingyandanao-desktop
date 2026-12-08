@@ -57,11 +57,16 @@ NEW_CONTRACT = "新建一张"
 UNMATCHED = "未对上"
 NOT_GIVEN = "未提供"
 
-#: 明细几列照 ERP 订单明细表的先后（订序、产品名称、单价、楼层编号、宽(弧长)、高、数量），合同上的产品摆在 ERP 产品名称前面
-LINE_COLUMNS = ("订序", "合同上的产品", "产品名称", "单价", "楼层编号", "宽(弧长)", "高", "数量", "销售合同行")
-#: 明细里 ERP 产品那一列与销售合同行那一列（下标）
+#: 明细几列照 ERP 订单明细表的先后（订序、产品名称、单价、楼层编号、宽(弧长)、高、数量），合同上的产品摆在 ERP 产品名称前面；
+#: 最后一列客户图号（2026-12-07 第 4 条：大厂单子逐片写着图号，照单据格式读出来的摆在这儿）
+LINE_COLUMNS = ("订序", "合同上的产品", "产品名称", "单价", "楼层编号", "宽(弧长)", "高", "数量", "销售合同行", "图号")
+#: 明细里 ERP 产品那一列、单价那一列、销售合同行那一列、图号那一列（下标）
 LINE_PRODUCT_COL = 2
+LINE_PRICE_COL = 3
 LINE_CONTRACT_COL = 8
+LINE_DRAWING_COL = 9
+#: 附加计费那张表里数量那一列（下标；合同上写了单价没写几个的那几行人填，2026-12-07 第 5 条）
+FEE_QTY_COL = 1
 #: 「新建产品」那一窗（2026-12-02 用户拍板「逐层从 ERP 半成品里挑」）
 NEW_PRODUCT_TITLE = "新建产品"
 NEW_PRODUCT_OK = "新建这个产品"
@@ -135,6 +140,13 @@ def has_order_no(order_no: str) -> str:
 def num(value) -> str:
     """表里的数：给人看的写法，没有写「未提供」。"""
     return NOT_GIVEN if value in (None, "") else str(fmt_num(value))
+
+
+def price_tip(line: dict) -> str:
+    """明细单价那一格的数据悬停（2026-12-07 第 5 条）：单子和合同对不上时两边的说法；照约定价 / 合同补的、人填的写出处。
+    单子上写着的不摆（空串）。"""
+    note = str((line or {}).get("price_note") or "").strip()
+    return note or str((line or {}).get("price_from") or "").strip()
 
 
 def new_customer(name: str = "") -> str:

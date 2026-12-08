@@ -180,30 +180,40 @@ def _all_labels(fmt: Format) -> set:
 
 
 def _collect_fields(sheet, r: int, fmt: Format, seen: dict, known: set) -> None:
-    """表头上面那一段的一行：标签对得上读法里哪一条的叫法，右边第一格有字、又不是另一个标签的就是它的值。"""
+    """表头上面那一段的一行：标签对得上读法里哪一条的叫法，右边有字、又不是另一个标签的那几格依次是它的值
+    （`seen[标签]` 是一串：第 1 格、第 2 格……；读法写「右边第N格」的取第 N 个，见 `_resolve`）。碰到下一个标签就停。"""
     wanted = {label for key in BLOCK_KEYS for label in fmt.of(key)}
+    want_n = max([n for (key, _label), n in fmt.nth.items() if key in BLOCK_KEYS] + [1])
     for c in range(sheet.ncols):
         raw = _text(sheet, r, c)
         name = label_key(raw)
         if not name or name not in wanted or name in seen:
             continue
+        values: list[str] = []
         for c2 in range(c + 1, sheet.ncols):
             value = _text(sheet, r, c2).strip()
             if not value or label_key(value) == name:
                 continue                          # 空格子，或合并格里重复写的同一个标签
+            if values and value == values[-1]:
+                continue                          # 合并格：打开时一片格子都写着同一个值，只算一格
             if label_key(value) in known or value.endswith(("：", ":")):
                 break                             # 右边紧跟的是另一个标签：这一格没填
-            seen[name] = value
-            break
+            values.append(value)
+            if len(values) >= want_n:
+                break
+        if values:
+            seen[name] = values
 
 
 def _resolve(fmt: Format, seen: dict) -> dict:
-    """标签 → 值 收成 键 → 值：一条读法写了几种叫法的，按先后取第一个有值的。"""
+    """标签 → 值 收成 键 → 值：一条读法写了几种叫法的，按先后取第一个有值的；写了「右边第N格」的取那一格。"""
     out: dict = {}
     for key in BLOCK_KEYS:
         for label in fmt.of(key):
-            if seen.get(label):
-                out[key] = seen[label]
+            values = seen.get(label) or []
+            n = fmt.nth_of(key, label)
+            if len(values) >= n and values[n - 1]:
+                out[key] = values[n - 1]
                 break
     return out
 

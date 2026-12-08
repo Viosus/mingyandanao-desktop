@@ -22,6 +22,11 @@
 `content_problems`：读出了需方，读出了逐片明细，每一行都有产品名称、宽、高、数量、单价；缺哪一样就说缺哪一样、不录。
 编号空着不算缺（ERP 楼层编号可空）。外协单写的是「外协厂家」不是需方，会被「没读出需方」拦下——那是内容不全，不是格式。
 扫描件「认不全就不录」（页数超限、哪一页没认成字）照旧：那是读没读全，不是判格式。
+
+**大厂自己的生产加工单**（2026-12-07 用户第 5 条「旗滨的单子要能直入 ERP」，拍板「单子上写了价照单子；没写的照这家客户的约定价；
+还填不出的在录单窗里人填」）：合同读法读不出逐片的工作簿，照知识库「单据格式」读（`_format_draft`，`read_by = FORMAT_READ`）；
+单价从此不在 `content_problems` 里拦，`enrich` 先拿同一单的委托加工合同核（`client_contract`）、再照约定价补（`agreed_prices`），
+还空着的由录单窗那一条（`order_push.Plan.problems`）拦着、人填了才放行。代码地图 31 号五之十。
 """
 
 from __future__ import annotations
@@ -124,7 +129,10 @@ def _rows_text(rows: list[int]) -> str:
 
 def content_problems(doc) -> list[str]:
     """内容全不全（2026-11-24 用户拍板「需方 + 逐片 + 单价」）：缺的一条一句（不带句号）；空 = 能录。
-    行号从 1 数（同 `order_push.Plan.problems` 的说法）；编号空着不算缺。"""
+    行号从 1 数（同 `order_push.Plan.problems` 的说法）；编号空着不算缺。
+
+    **单价 2026-12-07 起不在这儿拦**（第 5 条，用户拍板「先按照约定价，填不出的人来」）：单子上没写的照这家客户的约定价补
+    （`enrich`），还补不上的在录单窗里人填——`order_push.Plan.problems` 那一条「第 N 行没写单价」拦着，人填了才放行。"""
     out: list[str] = []
     if not _s((getattr(doc, "head", None) or {}).get("customer")):
         out.append("没读出需方")
@@ -132,13 +140,75 @@ def content_problems(doc) -> list[str]:
     if not pieces:
         out.append("没读出逐片明细")
         return out
-    for label, attr in (("产品名称", "product"), ("宽", "width"), ("高", "height"), ("数量", "qty"),
-                        ("单价", "unit_price")):
+    for label, attr in (("产品名称", "product"), ("宽", "width"), ("高", "height"), ("数量", "qty")):
         rows = [i for i, p in enumerate(pieces, start=1) if getattr(p, attr, None) in (None, "")
                 or (attr == "product" and not _s(getattr(p, attr, None)))]
         if rows:
             out.append(f"{_rows_text(rows)}没写{label}")
     return out
+
+
+#: 照知识库「单据格式」读出来的待录入单记的那一笔（`draft["read_by"]`）：`enrich` 认它——审单详情读到的加工要求原句压过单子上的
+#: 订单说明，同一单「已制合同」里的委托加工合同（Word / PDF）拿来核单价、补合同号与附加计费（`client_contract`）
+FORMAT_READ = "format"
+
+
+def _format_requirements(blocks) -> list[str]:
+    """几张加工单的「订单说明」拆成一行一条、去掉一字不差的重复（照先后）：录进 ERP 时加工要求的底子，录单窗里能改。"""
+    out: list[str] = []
+    for block in blocks:
+        for line in re.split(r"\r?\n", str((getattr(block, "fields", None) or {}).get("requirements") or "")):
+            text = line.strip()
+            if text and text not in out:
+                out.append(text)
+    return out
+
+
+def _format_draft(path, shown: str):
+    """合同读法读不出逐片的工作簿，照知识库「单据格式」读（2026-12-07 第 5 条：大厂自己的生产加工单直入 ERP——旗滨那份
+    工作簿十六张加工单 + 汇总，`bll/parsers/format_sheet`）。认不上任何一页回 None（照旧走原来那句「没读出逐片明细」）；
+    认上了回 (待录入单, "") 或 (None, 缺什么那一句)。一个数不编：单子上那一格读出什么写什么，单价空着的交给 `enrich`。"""
+    from types import SimpleNamespace
+
+    from bll import dates
+    from bll.parsers import format_sheet
+
+    fr = format_sheet.read_file(path)
+    if not fr.blocks:
+        return None
+    items: list[dict] = []
+    pieces: list = []
+    for block in fr.blocks:
+        for ln in block.lines:
+            area = ln.total_area_m2
+            if area is None and ln.piece_area_m2 is not None and ln.qty:
+                area = float(ln.piece_area_m2) * float(ln.qty)
+            no = _s(ln.glass_no).splitlines()[0].strip() if _s(ln.glass_no) else ""
+            items.append({"glass_no": no, "product_config": _s(ln.product_config), "width_mm": _n(ln.width_mm),
+                          "height_mm": _n(ln.height_mm), "qty": _n(ln.qty), "area_m2": _n(area),
+                          "unit_price": _n(ln.unit_price), "amount": _n(ln.amount),
+                          "drawing_no": _s(ln.drawing_no), "sheet": block.sheet})
+            pieces.append(SimpleNamespace(product=ln.product_config, width=ln.width_mm, height=ln.height_mm,
+                                          qty=ln.qty))
+    head = {"customer": fr.first("customer")}
+    missing = content_problems(SimpleNamespace(head=head, pieces=pieces))
+    if missing:
+        return None, content_said(shown, missing)
+
+    def day(key: str) -> str:
+        raw = fr.first(key)
+        return dates.iso(dates.parse(raw)) or raw
+
+    draft = {
+        "status": "pending", "layout": "contract", "source_file": shown, "read_by": FORMAT_READ,
+        "format_title": fr.fmt.title if fr.fmt is not None else "",
+        "customer": _s(head["customer"]), "customer_no": "", "project_name": fr.first("project"), "salesman": "",
+        "order_date": day("order_date"), "delivery_date": day("delivery_date"), "delivery_mode": "",
+        "requirements": _format_requirements(fr.blocks), "items": items, "contract_extras": [],
+        "customer_order_no": fr.first("order_ref"),
+        "total_qty": "", "total_area": "", "total_amount": "", "deposit": "", "balance": "",
+    }
+    return draft, ""
 
 
 def content_said(shown: str, missing: list[str]) -> str:
@@ -157,6 +227,11 @@ def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | N
     doc = read_contract(path, shown)
     scanned = False
     is_pdf = _is_pdf(str(path))
+    if not doc.pieces and not is_pdf:
+        # 大厂自己的生产加工单（旗滨、南玻）合同读法读不出逐片：照知识库「单据格式」读（2026-12-07 第 5 条）
+        got = _format_draft(path, shown)
+        if got is not None:
+            return got
     if not doc.ok or not doc.pieces:
         if is_pdf:
             # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）
@@ -229,15 +304,31 @@ def enrich(conn, order_id, draft: dict, *, values: dict | None = None) -> dict:
     """合同上没写的几格用这一单的审单详情与本机客户资料补上（回一份新的，不改传进来的）：
     业务员、交货日期、送货地址、包装、提货方式 ← 审单详情（`bll/inbox/order_values`：人填的 > 有着落的）；
     联系人、电话 ← 审单详情「联系人电话」（新建客户那一块预填）；ERP 客户编号 ← 本机客户资料（插件从 ERP 同步来的编号）。
-    补了哪几格记在 `from_inbox`（录单窗那一格的出处）。合同上写了的一格不动（已制合同是人核过的那一份）。读不出不抛。"""
+    补了哪几格记在 `from_inbox`（录单窗那一格的出处）。合同上写了的一格不动（已制合同是人核过的那一份）。读不出不抛。
+
+    照「单据格式」读出来的大厂生产加工单（`read_by == FORMAT_READ`，2026-12-07 第 5 条）另有三样：
+    同一单「已制合同」里那份委托加工合同核单价、补合同号与附加计费（`client_contract`）；审单详情读到的加工要求原句压过单子上的
+    订单说明（计划拍板「审单详情读到的 txt 那几句压过它」）；单价还空着的照这家客户的约定价补（`agreed_prices`，所有待录入单都走）。"""
     out = dict(draft or {})
+    result = None
     if values is None:
-        from bll.inbox.order_values import order_values
+        from bll.inbox.order_values import evaluate, order_values
 
         try:
-            values = order_values(conn, order_id)
+            if out.get("read_by") == FORMAT_READ and conn is not None and order_id is not None:
+                result = evaluate(conn, order_id)
+            values = order_values(conn, order_id, result=result)
         except Exception:  # noqa: BLE001 - 补不上照旧
             values = {}
+    if out.get("read_by") == FORMAT_READ and conn is not None:
+        out = _with_client_contract(conn, order_id, out)
+        quotes = list(dict.fromkeys(_s(q) for q in (getattr(result, "requirements", None) or []) if _s(q)))
+        if quotes:
+            out["requirements"] = quotes
+            out.setdefault("from_inbox", [])
+            out["from_inbox"] = [*out["from_inbox"], "requirements"]
+    if conn is not None:
+        out = agreed_prices(conn, out)
     filled = list(out.get("from_inbox") or [])
     for key, inbox_key in _FROM_INBOX:
         got = values.get(inbox_key)
@@ -265,4 +356,75 @@ def enrich(conn, order_id, draft: dict, *, values: dict | None = None) -> dict:
             out["customer_no"] = number
     if filled:
         out["from_inbox"] = filled
+    return out
+
+
+def _with_client_contract(conn, order_id, draft: dict) -> dict:
+    """这一单「已制合同」里除了要录的这一份之外，甲方与需方是同一家的委托加工合同：拿它核单价、补合同号与附加计费
+    （`client_contract.apply`；核了几组记在 `client_contract`）。没有、读不出、甲方不对照旧。"""
+    from bll import erp_entry
+    from bll.ai.tools import name_of
+    from bll.erp_api import client_contract
+    from bll.store import blobs
+
+    source = _s(draft.get("source_file"))
+    try:
+        ids = erp_entry.final_contract_ids(conn, order_id)
+    except Exception:  # noqa: BLE001 - 列不出就不核
+        return draft
+    for fid in ids:
+        row = conn.execute("SELECT * FROM files WHERE id = ?", (fid,)).fetchone()
+        if row is None:
+            continue
+        name = name_of(dict(row))
+        if source and name == source:
+            continue
+        try:
+            path, _note = blobs.materialize(conn, dict(row))
+        except Exception:  # noqa: BLE001 - 取不回来就不核这一份
+            continue
+        cc = client_contract.read(path) if path else None
+        if cc is None or not client_contract.same_party(cc, draft.get("customer")):
+            continue
+        out, tally = client_contract.apply(draft, cc)
+        out["client_contract"] = {"file": name, **tally}
+        return out
+    return draft
+
+
+def agreed_prices(conn, draft: dict) -> dict:
+    """单价还空着的那几行照这家客户的约定价补（2026-12-07 第 5 条，用户拍板「先按照约定价，填不出的人来」）：
+    价目表照报价那一套挑（`pricing.engine.pick_price_book`：这家客户自己的表优先，其次「其余客户」那张），每一行照
+    `match_price_item` 对基价那一行（成本模型自动算的不算约定价、不用）。补上的记出处「约定价」，录单窗里摆出来、能改；
+    对不上的照旧空着，录单窗里人填。回一份新的待录入单；读不出照旧。"""
+    items = [dict(r) if isinstance(r, dict) else r for r in draft.get("items") or []]
+    blank = [i for i, r in enumerate(items) if isinstance(r, dict) and not _s(r.get("unit_price"))
+             and not _s(r.get("price_note"))]
+    if not blank:
+        return draft
+    try:
+        from bll.pricing import engine
+
+        row = conn.execute("SELECT id FROM customers WHERE name = ?", (_s(draft.get("customer")),)).fetchone()
+        tables = engine.load_tables(conn, customer_id=int(row["id"]) if row else None)
+    except Exception:  # noqa: BLE001 - 价目表读不出：照旧空着，人填
+        return draft
+    if not tables.items:
+        return draft
+    from bll.numfmt import parse_num
+
+    changed = False
+    for i in blank:
+        it = items[i]
+        line = {"product_config": _s(it.get("product_config")), "width_mm": parse_num(it.get("width_mm")),
+                "height_mm": parse_num(it.get("height_mm")), "qty": parse_num(it.get("qty"))}
+        hit, _why = engine.match_price_item(tables.items, line)
+        if hit is not None and hit.get("unit_price") is not None:
+            it["unit_price"] = _n(hit["unit_price"])
+            it["price_from"] = "约定价"
+            changed = True
+    if not changed:
+        return draft
+    out = dict(draft)
+    out["items"] = items
     return out

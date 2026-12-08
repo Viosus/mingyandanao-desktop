@@ -286,7 +286,9 @@ class ErpPushDialog(QDialog):
         self._lines.setObjectName("erpPushLines")
         self._lines.setHorizontalHeaderLabels(list(_et.LINE_COLUMNS))
         self._lines.verticalHeader().setVisible(False)
-        self._lines.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # 单价那一格在单子上没写、和合同对不上、照约定价补的几行里能填（2026-12-07 第 5 条）；别的格子不给改（`_item` 的旗）
+        self._lines.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+        self._lines.itemChanged.connect(self._on_line_cell)
         keep_rows(self._lines)
         v.addWidget(self._lines, 2)
 
@@ -297,7 +299,9 @@ class ErpPushDialog(QDialog):
         self._fees.setObjectName("erpPushFees")
         self._fees.setHorizontalHeaderLabels(list(_et.FEE_COLUMNS))
         self._fees.verticalHeader().setVisible(False)
-        self._fees.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # 合同上写了单价没写几个的那几行（「调弧费 200元/个」）数量那一格能填（2026-12-07 第 5 条）
+        self._fees.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
+        self._fees.itemChanged.connect(self._on_fee_cell)
         keep_rows(self._fees)
         v.addWidget(self._fees, 1)
 
@@ -551,10 +555,17 @@ class ErpPushDialog(QDialog):
         self._fees_title.setVisible(bool(fees))
         self._fees.setVisible(bool(fees))
         self._fees.setRowCount(len(fees))
+        from bll.erp_api import order_push
+
         for r, fee in enumerate(fees):
-            for c, text in enumerate((fee.name, _et.num(fee.qty) + (fee.unit if fee.qty is not None else ""),
-                                      _et.num(fee.price), _et.num(fee.amount))):
-                self._fees.setItem(r, c, _item(text))
+            fill_qty = order_push.fee_qty_editable(fee)
+            qty_text = (_et.num(fee.qty) if fill_qty
+                        else _et.num(fee.qty) + (fee.unit if fee.qty is not None else ""))
+            for c, text in enumerate((fee.name, qty_text, _et.num(fee.price), _et.num(fee.amount))):
+                cell = _item(text, editable=fill_qty and c == _et.FEE_QTY_COL)
+                if fill_qty and c == _et.FEE_QTY_COL:
+                    item_data_tip(cell, fee.unit)
+                self._fees.setItem(r, c, cell)
             box = QComboBox()
             box.setObjectName("erpPushFeePick")
             box.setAccessibleName(_et.FEE_COLUMNS[4])
@@ -612,11 +623,18 @@ class ErpPushDialog(QDialog):
         self._lines.setRowCount(len(plan.lines))
         by_lid = {c["LID"]: c for c in (plan.contract.lines if plan.contract is not None else [])}
         cline = _et.LINE_CONTRACT_COL
+        from bll.erp_api import order_push
+
         for r, line in enumerate(plan.lines):
             cells = (str(r + 1), line["product"], "", _et.num(line["price"]), line["glass_no"], _et.num(line["width"]),
-                     _et.num(line["height"]), _et.num(line["qty"]), "")
+                     _et.num(line["height"]), _et.num(line["qty"]), "", line.get("drawing_no") or "")
             for c, text in enumerate(cells):
-                self._lines.setItem(r, c, _item(text))
+                cell = _item(text, editable=c == _et.LINE_PRICE_COL and order_push.price_editable(line))
+                if c == _et.LINE_PRICE_COL:
+                    item_data_tip(cell, _et.price_tip(line))
+                elif c == _et.LINE_DRAWING_COL:
+                    item_data_tip(cell, text)                   # 图号常很长、列窄时截短，悬停是全文
+                self._lines.setItem(r, c, cell)
             put_cell_widget(self._lines, r, _et.LINE_PRODUCT_COL, self._product_box(r, line))
             self._lines.removeCellWidget(r, cline)      # 上一次摆的挑合同行的下拉（挑过之后这一格换成字）
             if plan.contract_mode == "existing" and plan.contract is not None:
@@ -1050,6 +1068,27 @@ class ErpPushDialog(QDialog):
             return
         key = "commission" if cell.column() == _et.NEW_CONTRACT_EDITABLE[0] else "rebate"
         order_push.set_new_contract_line(self._plan, cell.row(), **{key: cell.text()})
+
+    def _on_line_cell(self, cell: QTableWidgetItem) -> None:
+        """明细单价那一格人填了（2026-12-07 第 5 条）：交给 `order_push.set_price`（同一张加工单同一种玻璃一起换），
+        没填上的原因写在窗底下；排到下一轮重摆（在这一格自己的信号里重摆整张表会把正在提交的编辑弄丢）。"""
+        from bll.erp_api import order_push
+
+        if self._filling or cell.column() != _et.LINE_PRICE_COL:
+            return
+        why = order_push.set_price(self._plan, cell.row(), cell.text())
+        self._status.setText(why)
+        QTimer.singleShot(0, self._fill)
+
+    def _on_fee_cell(self, cell: QTableWidgetItem) -> None:
+        """附加计费数量那一格人填了（2026-12-07 第 5 条：合同上「调弧费 200元/个」没写几个）。"""
+        from bll.erp_api import order_push
+
+        if self._filling or cell.column() != _et.FEE_QTY_COL:
+            return
+        why = order_push.set_fee_qty(self._plan, cell.row(), cell.text())
+        self._status.setText(why)
+        QTimer.singleShot(0, self._fill)
 
     # ---- 点 ----
     def try_accept(self) -> bool:

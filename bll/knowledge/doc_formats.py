@@ -27,6 +27,9 @@
 - 「认这种单据」：分号隔开的几组**都要**在单据里出现，一组里顿号隔开的几个词出现**任一个**就算（「南玻」和「生产加工单」都在）。
 - 别的每一条的值是单据上那一格的名字（表头的字，或者「公司名称：」这种左边的标签），顿号隔开几个 = 按先后找、先找到的算。
   是表头上的一列就每行各读各的；不是列、而是表头上面那一段里「标签在左、值在右」的一格，就整张加工单用同一个值。
+- 表头上面那一段的值没有自己的标签、挨在别的标签后面第几格的，写「标签右边第N格」（2026-12-08 旗滨：发单的那家公司
+  写在「订单编号：| M2611… | 天津某某有限公司」第二格，没有标签，写「需方：订单编号右边第2格」）。数的是那个标签右边
+  有字的格（空格子不算），碰到下一个标签就停；只有表头上面那一段的几条（`BLOCK_KEYS`）能这么写。
 - 能写哪几条只此一份（`FIELDS`）：类型目录由开发者写，厂里的人只填值（铁律 1，同程序执行的规则）。
 
 口径（别改松）
@@ -76,20 +79,27 @@ FIELDS = {
     "客户单号": "order_ref",
     "下单日期": "order_date",
     "交货日期": "delivery_date",
+    # 2026-12-08 旗滨 / 南玻表头上面那一段的「订单说明」：这一张加工单的加工与质量要求（录进 ERP 时当加工要求的底子）
+    "加工要求": "requirements",
 }
 #: 每行各读各的那几条（得是表头上的一列才算数；「产品名称」两可：是列就逐行读，不是就整张单用表头上面那一格）
 ROW_KEYS = ("glass_no", "width_height", "height_width", "width", "height", "qty", "area", "config", "drawing_no",
             "box_no", "radius", "remark", "unit_price", "amount")
 #: 整张加工单一个值的那几条（表头上面那一段里「标签在左、值在右」）
-BLOCK_KEYS = ("config", "customer", "project", "order_ref", "order_date", "delivery_date")
+BLOCK_KEYS = ("config", "customer", "project", "order_ref", "order_date", "delivery_date", "requirements")
 #: 认法里一个词至少几个字（一个字的词哪份单据里都有，等于没写）
 MIN_WORD = 2
+#: 「标签右边第N格」最多数到第几格（再远多半是数错了，不如说清楚）
+MAX_NTH = 9
 
 _LINE_RE = re.compile(r"^\s*(?:[-*•·]\s*)?([^：:]{1,12}?)\s*[：:]\s*(.*?)\s*$")
 _HEAD_RE = re.compile(r"^\s*(?:[-*•·#]\s*)*(读法|说明)\s*[：:]?\s*$")
 _TIMES_RE = re.compile(r"[xX*＊]")
 _GROUP_SPLIT = re.compile(r"[；;]")
 _WORD_SPLIT = re.compile(r"[、,，]")
+#: 「订单编号右边第2格」：标签 + 第几格（第二格、第 2 格都认）
+_NTH_RE = re.compile(r"^(.+?)\s*右边\s*第\s*([0-9]+|[一二三四五六七八九])\s*格$")
+_CN_DIGITS = "一二三四五六七八九"
 
 
 def fold(text) -> str:
@@ -119,9 +129,15 @@ class Format:
     notes: str = ""
     #: 这一页的正文原样（带给模型的就是它）
     body: str = ""
+    #: 「标签右边第N格」那几条：(键, 标签) → N（≥ 2；没写就是第 1 格）
+    nth: dict = field(default_factory=dict)
 
     def of(self, key: str) -> tuple:
         return tuple(self.labels.get(key) or ())
+
+    def nth_of(self, key: str, label: str) -> int:
+        """这一条读法里这个标签取右边第几格（没写是 1）。"""
+        return int(self.nth.get((key, label)) or 1)
 
     @property
     def reads_rows(self) -> bool:
@@ -155,6 +171,17 @@ def _split(body: str) -> tuple[list[str], list[str], bool]:
     return reading, rest, found
 
 
+def _label_and_nth(word: str) -> tuple[str, int]:
+    """读法里一个标签词 → (归一的标签, 右边第几格)。「订单编号右边第2格」→ ("订单编号", 2)；没写第几格是 1。"""
+    text = unicodedata.normalize("NFKC", str(word or "")).strip()
+    m = _NTH_RE.match(text)
+    if not m:
+        return label_key(text), 1
+    raw = m.group(2)
+    nth = int(raw) if raw.isdigit() else _CN_DIGITS.index(raw) + 1
+    return label_key(m.group(1)), max(1, nth)
+
+
 def parse(body: str, *, title: str = "", page_id: str = "") -> tuple[Format, list[str]]:
     """正文 → (格式, 要说给人听的问题)。问题非空 = 这一页的读法不能用（`problems` 给保存那道闸、`load` 跳过它）。"""
     reading, rest, found = _split(body)
@@ -186,11 +213,25 @@ def parse(body: str, *, title: str = "", page_id: str = "") -> tuple[Format, lis
                 groups.append(words)
             fmt.match = tuple(groups)
             continue
-        names = tuple(dict.fromkeys(k for k in (label_key(x) for x in _WORD_SPLIT.split(value)) if k))
+        names: list[str] = []
+        for word in _WORD_SPLIT.split(value):
+            label, nth = _label_and_nth(word)
+            if not label:
+                continue
+            if nth > 1:
+                if key not in BLOCK_KEYS:
+                    bad.append(f"读法里「{name}」是表里的一列，不能写「右边第几格」")
+                    continue
+                if nth > MAX_NTH:
+                    bad.append(f"读法里「{name}」写的是右边第 {nth} 格，最多数到第 {MAX_NTH} 格")
+                    continue
+                fmt.nth[(key, label)] = nth
+            if label not in names:
+                names.append(label)
         if not names:
             bad.append(f"读法里「{name}」后面没写是单据上的哪一格")
             continue
-        labels[key] = names
+        labels[key] = tuple(names)
     fmt.labels = labels
     if not fmt.match:
         bad.append("读法里没写「认这种单据」")

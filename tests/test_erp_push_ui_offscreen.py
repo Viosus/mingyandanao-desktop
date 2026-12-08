@@ -662,14 +662,15 @@ def test_content_problems_name_each_missing_column():
         return SimpleNamespace(**base)
 
     doc = SimpleNamespace(head={"customer": "嘉林"}, pieces=[piece(), piece(unit_price=None), piece(product=" ", qty=None)])
-    assert content_problems(doc) == ["第 3 行没写产品名称", "第 3 行没写数量", "第 2 行没写单价"]
+    # 单价 2026-12-07 起不在这儿拦（第 5 条：照约定价补、录单窗里人填，`order_push.Plan.problems` 那一条拦着）
+    assert content_problems(doc) == ["第 3 行没写产品名称", "第 3 行没写数量"]
     assert content_problems(SimpleNamespace(head={}, pieces=[piece()])) == ["没读出需方"]
-    many = SimpleNamespace(head={"customer": "嘉林"}, pieces=[piece(unit_price=None) for _ in range(12)])
-    assert content_problems(many) == ["第 1、2、3、4、5、6、7、8、9、10 等 12 行没写单价"]
+    many = SimpleNamespace(head={"customer": "嘉林"}, pieces=[piece(width=None) for _ in range(12)])
+    assert content_problems(many) == ["第 1、2、3、4、5、6、7、8、9、10 等 12 行没写宽"]
 
 
 def test_a_document_without_a_customer_or_price_says_what_is_missing(tmp_path, monkeypatch):
-    """读得出逐片、却没读出需方 / 单价：说缺什么、不录（2026-11-24「需方 + 逐片 + 单价」）。"""
+    """读得出逐片、却没读出需方：说缺什么、不录（2026-11-24「需方 + 逐片 + 单价」；单价 2026-12-07 起交给约定价与录单窗）。"""
     from types import SimpleNamespace
 
     from bll.erp_api import from_contract
@@ -683,7 +684,7 @@ def test_a_document_without_a_customer_or_price_says_what_is_missing(tmp_path, m
     src.write_bytes(b"PK")
     draft, why = from_contract.draft_from_file(src, "甲方乙方合同.xlsx")
     assert draft is None
-    assert why == "「甲方乙方合同.xlsx」缺：没读出需方；第 1 行没写单价，没有录进 ERP。"
+    assert why == "「甲方乙方合同.xlsx」缺：没读出需方，没有录进 ERP。"
 
 
 def test_a_scan_that_reads_as_another_document_is_still_recorded(tmp_path, monkeypatch):
