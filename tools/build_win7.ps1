@@ -91,6 +91,11 @@ if ($SyncOnly) {
     try {
         $listed = & git -C $repo -c core.quotepath=false ls-files --others --ignored --exclude-standard --directory
     } finally { [Console]::OutputEncoding = $prevEnc }
+    # 测试与自检留在仓库根上的临时目录（这台机器从仓库里起的 Python 只能往仓库里写，tmp 都落在这儿）
+    # 一个一个写进 /XD 会把命令行撑过 32767 个字：2026-12-08 根上堆了八百多个，robocopy 根本没起来，
+    # 脚本却照样说「已同步」，三关与测试跑的全是上一次的源码。这几种名字收成一条通配（只在仓库根上有，
+    # 别处叫这个名字的只在 build\ 里，那儿本来就不带）。
+    $residue = @('erpf-selftest-*','erpf_pytest_session_*','pytest-of-*','measure-doc-fill-*','tmp*')
     $xdIgnored = @(); $xfIgnored = @(); $relIgnored = @()
     foreach ($line in @($listed)) {
         if (-not $line) { continue }
@@ -98,10 +103,16 @@ if ($SyncOnly) {
         $leaf = Split-Path $rel -Leaf
         if ($keepIgnored -contains ($rel -split '\\')[0] -or $leaf -eq '__pycache__' -or $leaf -like '*.pyc') { continue }
         $relIgnored += $rel
-        if ($line.EndsWith('/')) { $xdIgnored += (Join-Path $repo $rel) } else { $xfIgnored += (Join-Path $repo $rel) }
+        if ($line.EndsWith('/')) {
+            $isResidue = $false
+            if ($rel -notmatch '\\') { foreach ($pat in $residue) { if ($rel -like $pat) { $isResidue = $true; break } } }
+            if (-not $isResidue) { $xdIgnored += (Join-Path $repo $rel) }
+        } else { $xfIgnored += (Join-Path $repo $rel) }
     }
-    & robocopy $repo $src /MIR /XD $exclude $cfgSrc $xdIgnored /XF "*.pyc" $xfIgnored /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
+    # 起不来（命令行太长、找不到程序）时 $LASTEXITCODE 不会变，还是上一个程序留下的 0：先垫一个 99
+    $global:LASTEXITCODE = 99
+    & robocopy $repo $src /MIR /XD $exclude $cfgSrc $residue $xdIgnored /XF "*.pyc" $xfIgnored /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE（99 = 没起来，多半是命令行太长）" }
     foreach ($rel in $relIgnored) {
         $stale = Join-Path $src $rel
         if (Test-Path -LiteralPath $stale) {
@@ -194,8 +205,9 @@ if ($LASTEXITCODE -ne 0) { throw "发布前检查没过，退出码 $LASTEXITCOD
 
 if (-not $OutDist) { $OutDist = Join-Path $repo "dist\ERPF-win7" }
 Write-Host "[win7] 把产物取回 $OutDist（给 ISCC 用）"
+$global:LASTEXITCODE = 99
 & robocopy $dist $OutDist /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "取回产物失败，退出码 $LASTEXITCODE" }
+if ($LASTEXITCODE -ge 8) { throw "取回产物失败，退出码 $LASTEXITCODE（99 = 没起来）" }
 
 Write-Host "[win7] 完成。下一步：ISCC installer\erpf_win7.iss；发布另跑 publish_release.py --win7（先 --dry-run）。"
 # robocopy 成功时返回 1~7（1 = 有文件被复制），脚本若就此结束，这个 1 会成为脚本自己的
