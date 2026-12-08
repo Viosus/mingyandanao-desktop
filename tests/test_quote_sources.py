@@ -4,7 +4,7 @@
 - Excel 料单按导入那一套读（`xls_material.parse_material_list`），每一格出处「原件」，键带按文件名算的前缀；
 - 图纸和料单写着同一个编号的并成一行：宽高数量配置取料单，孔取图纸（出处「图纸」）——同一片玻璃不算两遍钱；
 - 图纸上编号在料单里找不到的单列一行、说一句；
-- 两份逐行一样的 Excel 只算一份；PDF / 图片这类不读、说一句「报不了价」；
+- 两份逐行一样的 Excel 只算一份；认不出是什么的文件说一句「报不了价」（PDF、图片 2026-12-07 起也读，`test_quote_read_more.py`）；
 - 每一格都写在原件上的条目一建就勾上，图纸上读的要人勾；没全确认存不下；
 - 换条目时本单改过的数、已确认的勾只留内容没变的那几条。
 """
@@ -90,15 +90,20 @@ def test_a_drawing_and_its_material_list_merge_by_glass_number(tmp_path):
     assert service.needs_look(one) and not service.needs_look(by["BL-102"])
 
 
-def test_two_identical_sheets_count_once_and_other_files_are_not_read(tmp_path):
+def test_two_identical_sheets_count_once_and_unknown_files_say_why(tmp_path):
+    """两份逐行一样的 Excel 只算一份；一份坏掉的 PDF（2026-12-07 起 PDF 也读）读不出东西照说原因；
+    认不出是什么的文件说「报不了价」。"""
     a = _sheet(tmp_path / "带价.xlsx", ROWS)
     b = _sheet(tmp_path / "分单.xlsx", ROWS)
     pdf = tmp_path / "合同.pdf"
     pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
-    items, problems = items_from_sources([str(a), str(b), str(pdf)])
+    junk = tmp_path / "东西.bin"
+    junk.write_bytes(bytes(range(256)) * 4)
+    items, problems = items_from_sources([str(a), str(b), str(pdf), str(junk)])
     assert len(items) == 2
     assert "「分单.xlsx」与「带价.xlsx」逐行一样，只算一份。" in problems
-    assert f"「合同.pdf」{UNSUPPORTED}。" in problems
+    assert any(p.startswith("「合同.pdf」里没读出逐片明细") for p in problems), problems
+    assert f"「东西.bin」{UNSUPPORTED}。" in problems
 
 
 def test_spec_text_and_display_names(tmp_path):

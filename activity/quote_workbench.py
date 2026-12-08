@@ -6,7 +6,11 @@
 三个框并排（4:3:4，同整理页 `format_activity._build_convert_tab`）：
 - **要报价的文件**：`CheckDropBox`（与整理页同一个控件）收图纸（DWG / DXF）、Excel 料单、文本文件，也收资源页拖来的
   库里的文件（按编号在后台取回）；框底下「规格」小框写几行规格。**没有「确认」键**：框里的东西一变就读一遍、算一遍
-  （文件当场，规格停笔 0.8 秒）。读法只在 `bll/quote/inputs.items_from_sources`（零模型，铁律 1）。
+  （文件当场，规格停笔 0.8 秒）。读法只在 `bll/quote/inputs.items_from_sources`（2026-12-07 起 PDF、图片、扫描件、
+  CSV 也读，扫描件与图片先拿审单读过的、没有才抄字，抄出来的那几条要人勾；读到一半框里又变了就停）。
+  框下面一颗「从订单文件夹报价」（2026-12-07，`bll/quote/from_folder.py`）：挑一单、后台读它文件夹里审单与整理功能读出来的、
+  库里的料单、文件与图纸，读完开一份（这一单存过报价文件就是它的新一版）；这样开的那一份在框下面写一行「订单文件夹：…（取自…）」。
+  带着一单进门而这一单没存过报价文件时也走这一条。
 - **条目**：客户一格（改了重算：价目表按客户挑）、利润系数一格（2026-12-04：本厂缺省先填着，改了重算）、「品牌」一行
   （这一单用到的流动价格表那几类现在用哪家，「品牌…」开 `ui/widgets/quote_brand_dialog.py` 一类一个下拉；条目右键
   「这一条的品牌与系数…」单换某一条），每一条一个勾、头上「N/M 已确认」、底下「全部确认」。
@@ -73,6 +77,8 @@ class QuoteWorkbench(QFrame):
     changed = Signal()
     #: 读文件时转圈（报价页那一行的圈）
     busy = Signal(bool)
+    #: 按订单文件夹读完、开好了一份（报价页重摆回程那颗键：带着一单进门时读文件夹在后台，读完才有这一单的报价）
+    opened = Signal()
 
     def __init__(self, host) -> None:
         super().__init__()
@@ -97,8 +103,14 @@ class QuoteWorkbench(QFrame):
     # ================================================================ 搭
 
     def _build_source_box(self) -> QWidget:
+        """「要报价的文件」框 + 下面一行（按订单文件夹报价时：哪一单、条目取自哪儿）+「从订单文件夹报价」（2026-12-07）。"""
         from ui.widgets.check_drop_box import CheckDropBox
 
+        col = QWidget()
+        col.setObjectName("quoteSourceColumn")
+        v = QVBoxLayout(col)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
         self._box = CheckDropBox("要报价的文件", notes="规格")
         self._box.setMinimumWidth(T.px(210))
         mark_anchor(self._box, "source")            # 新手引导的锚（config/prompt_tour.md `page:pricing`）
@@ -109,7 +121,18 @@ class QuoteWorkbench(QFrame):
         self._box.clicked.connect(self._show_box_menu)
         self._box.paste_failed.connect(self.said.emit)
         self._box.notice.connect(self.said.emit)    # 右键一份文件「另存为…」的结果（2026-10-26）
-        return self._box
+        v.addWidget(self._box, 1)
+        # 按订单文件夹报价时这一行写哪一单、条目取自哪儿（数据，一行、放不下省略，全文在悬停）；别的时候藏着
+        self._folder_line = NoteLine("")
+        self._folder_line.setObjectName("quoteFolderLine")
+        self._folder_line.hide()
+        v.addWidget(self._folder_line)
+        self._folder_btn = QPushButton(qt.FROM_FOLDER)
+        self._folder_btn.setObjectName("quoteFromFolderBtn")
+        set_btn_role(self._folder_btn, "outline")
+        self._folder_btn.clicked.connect(lambda _=False: self.quote_folder())
+        v.addWidget(self._folder_btn)
+        return col
 
     def _build_items_box(self) -> QWidget:
         box = QWidget()
@@ -331,12 +354,127 @@ class QuoteWorkbench(QFrame):
         return qt.NEW_SAID
 
     def open_order(self, conn, order_id: int) -> None:
-        """带着一单进门：这一单有报价文件就开最近那一份，没有就照它的料单建一份（先不存）。"""
+        """带着一单进门：这一单有报价文件就开最近那一份；没有就读这一单的文件夹建一份（先不存，后台读，
+        2026-12-07 起：库里的料单之外，审单读到的尺寸、整理功能填的合同、文件夹里的文件都用上，`bll/quote/from_folder.py`）。"""
+        from bll.quote import store
+
+        try:
+            has_doc = store.find_doc_for_order(conn, int(order_id)) is not None
+        except Exception:  # noqa: BLE001 - 判不出就当没有，照文件夹读
+            has_doc = False
+        if not has_doc:
+            # 先用手上这条连接快读一次（整理功能填过的、库里的料单、合同价档；不取件、不算审单）：有就当场开，
+            # 进门照旧一条连接、不等；没有才在后台读审单记录与文件夹里的文件（2026-10-04「进门只开一条库连接」那条照守）
+            from bll.quote.from_folder import read_order_folder
+
+            quick = read_order_folder(conn, int(order_id), fetch=False, audit=False)
+            if quick.items:
+                self._before_set_doc()
+                why = self._s.open_folder(conn, quick)
+                self._after_set_doc()
+                if why or quick.problems:
+                    self.said.emit(why or qt.problems_said(quick.problems))
+                return
+            self.quote_folder(int(order_id))
+            return
         self._before_set_doc()
         why = self._s.open_order(conn, int(order_id))
         self._after_set_doc()
         if why:
             self.said.emit(why)
+
+    # ================================================================ 从订单文件夹报价（2026-12-07）
+
+    def pick_order_folder(self) -> int | None:
+        """挑一个订单文件夹（资源页开着的那一单先高亮）。回那一单的编号；取消 / 列不出回 None（原因已经说过）。
+        离屏 / 测试不弹窗：有当前单就当挑了它。"""
+        from bll.store import db, order_ops
+
+        ctx = {}
+        try:
+            ctx = self._host.order_context() or {}
+        except Exception:  # noqa: BLE001
+            ctx = {}
+        try:
+            current = int(ctx["order_id"]) if ctx.get("order_id") is not None else None
+        except (TypeError, ValueError):
+            current = None
+        if not getattr(self._host, "_exec_dialogs", True):
+            return current
+        try:
+            conn = db.connect()
+            try:
+                orders = order_ops.orders_for_selector(conn, [])
+            finally:
+                conn.close()
+        except OSError as exc:
+            self.said.emit(qt.FOLDER_LIST_FAILED.format(why=errtext.said(exc)))
+            return None
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog(orders, self._host.dialog_parent(), title=qt.FOLDER_PICK_TITLE,
+                                confirm_text=qt.FOLDER_PICK_CONFIRM, current_id=current)
+        if not dlg.exec():
+            return None
+        chosen = dlg.chosen() or {}
+        try:
+            return int(chosen["id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def quote_folder(self, order_id: int | None = None) -> str:
+        """「从订单文件夹报价」：挑一单（不给就弹挑单窗），后台读它的文件夹（审单、整理功能读出来的，库里的料单，
+        文件夹里的文件与图纸，`from_folder.read_order_folder`），读完开一份：这一单存过报价文件就是它的新一版，没有就另起一份。
+        返回一句话（开跑了说「正在读」，挑单取消回空串）。"""
+        from activity import upload_tasks
+
+        oid = order_id if order_id is not None else self.pick_order_folder()
+        if oid is None:
+            return ""
+        same_order = self.doc is not None and self.doc.order_id is not None and int(self.doc.order_id) == int(oid)
+        if (order_id is None and self._s.needs_new_ask() and not same_order
+                and getattr(self._host, "_exec_dialogs", True)):
+            # 眼前这一份改过没存、换的又不是同一单：同「新报价」先问一句（同一单是它的新一版，内容没变的条目改过的数照留）
+            if int(self._new_confirm().exec()) != 1:
+                return ""
+        self._read_gen += 1                     # 框里在读的那一趟作废
+        self._read_timer.stop()
+        gen = self._read_gen
+        self.busy.emit(True)
+
+        def job(conn, _report):
+            from bll.quote.from_folder import read_order_folder
+
+            return read_order_folder(conn, int(oid), should_stop=lambda: gen != self._read_gen), "", True
+
+        def done(result, why, ok):
+            if gen != self._read_gen:
+                return                          # 又换了一单 / 框里放了东西：这一趟作废
+            self.busy.emit(False)
+            if not ok or result is None:
+                self.said.emit(why or qt.NOT_READ)
+                return
+            self._open_folder_read(result)
+
+        upload_tasks.run_task(self._host, job, label=qt.FOLDER_READING, on_done=done, transfer=False,
+                              ask_on_quit=False)
+        return qt.FOLDER_READING + "……"
+
+    def _open_folder_read(self, read) -> None:
+        conn = self._connect()
+        if conn is None:
+            return
+        try:
+            self._before_set_doc()
+            why = self._s.open_folder(conn, read)
+        finally:
+            conn.close()
+        if why:
+            self.said.emit(why)
+            return
+        self._after_set_doc()
+        self.opened.emit()
+        self.said.emit(qt.read_said(len(read.items), read.problems))
 
     def open_doc(self, conn, doc_id: int) -> None:
         """打开一份存过的报价文件。规格放回「规格」小框，文件在这台电脑上的放回框里（不重读，条目照存下来的摆）。"""
@@ -437,16 +575,18 @@ class QuoteWorkbench(QFrame):
             box.show_reading()
         self.busy.emit(True)
 
-        def job(_conn, _report):
+        def job(conn, _report):
             from bll.formats import sheet_pick
             from bll.pricing import engine
             from bll.quote.inputs import items_from_sources
 
             prefer = engine.load_quote_params().rounding == "area_first"
             counts: dict = {}
+            # conn：扫描件、图片先查审单读过没有（不花模型）；框里又变了就停（扫描件抄字一份几十秒）
             with sheet_pick.only(picks):
                 items, problems = items_from_sources(paths, text, names=names, prefer_given_area=prefer,
-                                                     counts=counts)
+                                                     counts=counts, conn=conn,
+                                                     should_stop=lambda: gen != self._read_gen)
             return (items, problems, counts), "", True
 
         def done(result, why, ok):
@@ -514,7 +654,8 @@ class QuoteWorkbench(QFrame):
 
         # 压缩包也列着（2026-11-24，后缀名单只在 `bll/archive.SUFFIXES`）
         paths, _ = QFileDialog.getOpenFileNames(self._host.dialog_parent(), "从电脑上选", "",
-                                                pick_filter("图纸与料单", ("dwg", "dxf", "xls", "xlsx", "doc", "docx", "txt")))
+                                                pick_filter("图纸与料单", ("dwg", "dxf", "xls", "xlsx", "csv", "doc", "docx",
+                                                                       "pdf", "png", "jpg", "jpeg", "txt")))
         if paths:
             self.said.emit(self.new_from_paths(paths))
 
@@ -550,6 +691,16 @@ class QuoteWorkbench(QFrame):
         self._title.setText(doc.title)
         self._render()
 
+    def _sync_folder_line(self) -> None:
+        used = self._s.folder_used
+        doc = self.doc
+        if doc is None or not used:
+            self._folder_line.setText("")
+            self._folder_line.hide()
+            return
+        self._folder_line.setText(qt.folder_line(doc.title, used))
+        self._folder_line.show()
+
     def _connect(self):
         from bll.store import db
 
@@ -561,6 +712,7 @@ class QuoteWorkbench(QFrame):
 
     def _render(self) -> None:
         doc, c = self.doc, self.computed
+        self._sync_folder_line()
         if doc is None or c is None:
             self._total.setText("")
             self._tree.set_view({})

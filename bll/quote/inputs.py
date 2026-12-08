@@ -892,8 +892,18 @@ def items_from_word(path, *, name: str = "") -> tuple[list[QuoteItem], list[str]
 
 # ---------------------------------------------------------------- 几份来源并成一份（2026-10-22）
 
-#: 认不得时那一句（只说原因，铁律 12）
-UNSUPPORTED = "报不了价：只认图纸（DWG / DXF）、Excel 料单、Word 表格和规格文字"
+#: 认不得时那一句（只说原因，铁律 12）。2026-12-07 起 PDF、图片、扫描件、CSV、网页表格都读，剩下的只有
+#: PowerPoint、压缩包没解开的、认不出是什么的文件
+UNSUPPORTED = "报不了价：这种文件里读不出玻璃明细"
+#: 扫描件、图片这一次没读（明说不叫模型的那条路：按订单文件夹报价时审单没读过这一份）
+NOT_READ_VISUAL = "是扫描件或图片，审单还没读过，这一次没有读"
+
+#: `sniff` 的档 → 报价怎么读
+_KIND_OF = {"drawing": "drawing", "sheet": "sheet", "text": "text", "docx": "word", "doc": "word",
+            "csv": "grid", "xls_html": "grid", "xml_sheet": "grid", "rtf": "rtf",
+            "pdf_text": "pdf", "pdf_vector": "pdf", "pdf_scan": "visual", "pdf_scan_marked": "visual",
+            "image": "visual"}
+_GRID_FMT = {"csv": "csv", "xls_html": "html", "xml_sheet": "xmlss"}
 
 
 def _read_text_file(p: Path) -> str:
@@ -917,23 +927,109 @@ def _rows_signature(items: list[QuoteItem]) -> tuple:
     return tuple(sorted((i.glass_no, str(i.width_mm), str(i.height_mm), str(i.qty), i.config) for i in items))
 
 
-def items_from_sources(paths, text: str = "", *, names: dict | None = None, prefer_given_area: bool = False,
-                       counts: dict | None = None) -> tuple[list[QuoteItem], list[str]]:
-    """「要报价的文件」框里那几份 + 「规格」那几行 → (条目, 要人看的那几句)。零模型、不抛。
+def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, allow_model: bool = True,
+              should_stop=None) -> tuple[list[QuoteItem], list[QuoteItem], list[str]]:
+    """一份文件 → (料单 / 规格那一类条目, 图纸上读出的条目, 要人看的那几句)。读法按 `sniff` 的档，读不出就往下退：
 
-    - 每份按**内容**判是什么（`sniff`）：图纸走 `items_from_drawing`，Excel 走 `items_from_sheet`，Word 走 `items_from_word`
-      （2026-12-02，表格按表头读），文本文件当规格读；别的（PDF、图片、PowerPoint）不读，说一句 `UNSUPPORTED`
-      （要模型认字的不在这里，铁律 1）。
+    1. 原来那几样：图纸 `items_from_drawing`、Excel `items_from_sheet`、Word `items_from_word`、文本 `parse_pasted`；
+    2. 核对框那一套（`box_items.items_from_read_box`，`bll/check/from_files.read_box`）：合同 PDF 的逐片 / 价档、生产任务单 PDF、
+       打成 PDF 的料单、Word 的表、矢量图纸 PDF 上的玻璃、合同 Excel 的价档；扫描件与图片在这一步抄字（要模型）；
+    3. 通用表格（`grid_items`）：表头料单解析器不认的 Excel、CSV、网页表格，Word / PDF 上划出来的表；
+    4. 整段文字当规格读（`parse_pasted`）：Word、PDF 上一行一行写着的「1200×1800 6+12A+6 20片」，只收尺寸、片数都读出的那几行。
+    扫描件、图片先看审单读过没有（`box_items.items_from_inbox_cache`，不花模型）；`allow_model=False` 时审单没读过就不读，
+    PDF 也不走第 2 步（PDF 里夹着的扫描页那一步会抄字）。"""
+    from bll.quote import box_items, grid_items
+
+    kind = _KIND_OF.get(got.kind, "")
+    if not kind:
+        return [], [], [f"「{shown}」{UNSUPPORTED}。"]
+    if kind == "text":
+        try:
+            items, said = parse_pasted(_read_text_file(p))
+        except OSError as exc:
+            return [], [], [f"「{shown}」读不出来：{exc.strerror or exc}"]
+        return items, [], [f"「{shown}」{s}" for s in said]
+    if kind == "drawing":
+        items, said = items_from_drawing(p)
+        return [], items, said
+    if kind == "visual":
+        items, said = box_items.items_from_inbox_cache(conn, p, shown)
+        if items:
+            return items, [], said
+        if not allow_model:
+            return [], [], [f"「{shown}」{NOT_READ_VISUAL}。"]
+        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop)
+        return items, [], said
+    said: list[str] = []
+    items: list[QuoteItem] = []
+    if kind == "sheet":
+        items, said = items_from_sheet(p, prefer_given_area=prefer_given_area)
+    elif kind == "word":
+        items, said = items_from_word(p, name=shown)
+    if items:
+        return items, [], said
+    first_said = list(said)
+    # 2. 核对框那一套
+    if kind in ("sheet", "word", "pdf") and (allow_model or kind == "sheet"):
+        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop)
+        if items:
+            if any(i.source is not None and i.source.kind == "drawing" for i in items):
+                return [], items, said
+            return items, [], said
+    # 3. 通用表格
+    grids: list = []
+    text = ""
+    if kind in ("sheet", "grid"):
+        from bll.check.table_read import read_grids
+
+        grids = read_grids(str(p), fmt=_GRID_FMT.get(got.kind, ""))
+    else:
+        try:
+            from bll.formats import content as content_mod
+
+            c = content_mod.read_content(p, known=got, automatic=True)
+        except Exception as exc:  # noqa: BLE001 - read_content 说好不抛；真抛了只说人话
+            from bll import errtext
+
+            log.exception("报价读内容失败：%s", p)
+            return [], [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
+        if c.ok:
+            grids, text = list(c.grids or []), str(c.text or "")
+    items, said = grid_items.items_from_grids(grids, name=shown)
+    if items:
+        return items, [], said
+    # 4. 整段文字当规格（只收读得全的那几行：尺寸、片数都有的才算一条，别的段落不当规格）
+    if text.strip() and kind in ("word", "pdf", "rtf"):
+        got_items, _said = parse_pasted(text)
+        full = [i for i in got_items if i.width_mm is not None and i.height_mm is not None and i.qty]
+        if full:
+            for n, it in enumerate(full, start=1):
+                it.key = f"T{n}"
+                it.source = Source("paste", f"{shown}#T{n}", f"「{shown}」里写着的第 {n} 条")
+            return full, [], []
+    head = next((x for x in first_said if "没读出" in x or "没认出" in x), "")
+    return [], [], [head or f"「{shown}」里没读出逐片明细。"]
+
+
+def items_from_sources(paths, text: str = "", *, names: dict | None = None, prefer_given_area: bool = False,
+                       counts: dict | None = None, conn=None, allow_model: bool = True,
+                       should_stop=None) -> tuple[list[QuoteItem], list[str]]:
+    """「要报价的文件」框里那几份 + 「规格」那几行 → (条目, 要人看的那几句)。不抛。
+
+    - 每份按**内容**判是什么（`sniff`），读法与往下退的先后见 `_read_one`（2026-12-07 用户「报价功能里面有大量条目读不出来」：
+      PDF、图片、扫描件、CSV、网页表格原先一律「报不了价」，料单解析器不认的表头读不出）。
+      要模型的只有扫描件、图片抄字那一步（审单读过的先拿审单的，不花模型）；抄出来的条目出处写「扫描件」/「图片」，要人勾。
+      `conn`：拿来查审单读过没有（不给就不查）；`allow_model=False`：审单没读过的扫描件、图片不读（按订单文件夹报价那条路）；
+      `should_stop`：读到一半停下（框里又变了）。
     - 键：规格那几行是 `P<行号>`；每份文件的键前面接一个按文件名算的前缀，几份之间不撞。
     - 两份 Excel 逐行一样（同一批货的两种写法，带价版与分单版）只算一份，说一句。
-    - **图纸和料单 / 规格写着同一个编号的并成一行**（`dwg.features.norm_no` 归一后相等）：宽高数量配置取料单 / 规格，
+    - **图纸和料单 / 规格写着同一个编号的并成一行**（`merge_drawings`）：宽高数量配置取料单 / 规格，
       孔、缺口、门夹料单那一行没写才取图纸的（出处「图纸」）；不并的话同一片玻璃算两遍钱。
       图纸上编号在料单里找不到的，单列一行并说一句（可能就是料单漏了，也可能是两边编号写法不一样，人来看）。
     `names`：路径 → 给人看的名字（云端取回的文件本机叫哈希名）。
     `counts`：给一个 dict 就往里填「路径 → 这一份读出了几条」（并进料单的图纸条目也算它读出的；框里那一份旁边摆这个数）。
     并进料单的那几片，图纸那一句里「没读出尺寸 / 数量 / 配置」那半截删掉（料单上写着），别的原因照留。
     """
-    from bll.dwg.features import norm_no
     from bll.formats.sniff import sniff
 
     from bll import archive
@@ -964,53 +1060,55 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         paths = [f for f in exp.files if f not in exp.failed]
 
     for raw in paths or ():
+        if should_stop is not None and should_stop():
+            break
         p = Path(str(raw))
         shown = str(names.get(str(raw)) or p.name)
         got = sniff(p)
-        kind = {"drawing": "drawing", "sheet": "sheet", "text": "text",
-                "docx": "word", "doc": "word"}.get(got.kind, "")   # Word 表格 2026-12-02 起收
-        if not kind:
-            problems.append(f"「{shown}」{UNSUPPORTED}。")
-            continue
-        pre = source_prefix(shown)
-        if kind == "text":
-            try:
-                got_items, said = parse_pasted(_read_text_file(p))
-            except OSError as exc:
-                problems.append(f"「{shown}」读不出来：{exc.strerror or exc}")
-                continue
-            said = [f"「{shown}」{s}" for s in said]
-        elif kind == "sheet":
-            got_items, said = items_from_sheet(p, prefer_given_area=prefer_given_area)
+        got_items, got_drawings, said = _read_one(p, shown, got, prefer_given_area=prefer_given_area, conn=conn,
+                                                  allow_model=allow_model, should_stop=should_stop)
+        if got_items and _KIND_OF.get(got.kind) in ("sheet", "grid"):
             sig = _rows_signature(got_items)
-            twin = next((n for s, n in seen_sheets if s == sig), "") if got_items else ""
+            twin = next((n for s, n in seen_sheets if s == sig), "")
             if twin:
                 problems.append(f"「{shown}」与「{twin}」逐行一样，只算一份。")
                 continue
             seen_sheets.append((sig, shown))
-        elif kind == "word":
-            got_items, said = items_from_word(p, name=shown)
-        else:
-            got_items, said = items_from_drawing(p)
-        for it in got_items:
+        pre = source_prefix(shown)
+        for it in got_items + got_drawings:
             it.key = pre + it.key
             if it.source is not None and shown != p.name:
                 it.source = Source(it.source.kind, it.source.ref, it.source.label.replace(p.name, shown))
         problems.extend(s.replace(p.name, shown) for s in said)
-        (drawings if kind == "drawing" else primary).extend(got_items)
+        primary.extend(got_items)
+        drawings.extend(got_drawings)
         if counts is not None:
-            counts[str(raw)] = len(got_items)
+            n = len(got_items) + len(got_drawings)
+            counts[str(raw)] = n
             if str(raw) in member_of:
                 top_key = member_of[str(raw)]
-                counts[top_key] = counts.get(top_key, 0) + len(got_items)
+                counts[top_key] = counts.get(top_key, 0) + n
 
     if str(text or "").strip():
         got_items, said = parse_pasted(text)
         primary.extend(got_items)
         problems.extend(f"规格：{s}" for s in said)
 
-    if not drawings or not primary:
-        return primary + drawings, problems
+    return primary + merge_drawings(primary, drawings, problems), problems
+
+
+def merge_drawings(primary: list[QuoteItem], drawings: list[QuoteItem], problems: list[str], *,
+                   keep_alone: bool = True) -> list[QuoteItem]:
+    """图纸上读出的条目并进料单 / 规格那几行（同一个编号的：孔、缺口、门夹、孔径、形状、弯弧半径料单没写才取图纸的）。
+    回**要另外列上的**那几条图纸条目（料单里找不到编号的；`keep_alone=False` 时一条不列、只说个数——按订单文件夹报价时，
+    文件夹里的立面图常常画着整栋楼，料单那一批以外的玻璃不该算进这一单）。没有料单那一类条目时图纸上的全列上。
+    就地改 `primary`、往 `problems` 里写话。"""
+    from bll.dwg.features import norm_no
+
+    if not drawings:
+        return []
+    if not primary:
+        return list(drawings)
 
     by_no: dict[str, list[QuoteItem]] = {}
     for it in primary:
@@ -1044,10 +1142,14 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
             it.status = status
     if merged:
         problems.append(f"图纸上 {merged} 个编号和料单对上了，孔、门夹并进料单那几行。")
-    if alone:
+    if alone and keep_alone:
         problems.append(f"图纸上 {len(alone)} 个编号在料单里找不到，单列了：" + "、".join(
             d.glass_no or "没写编号" for d in alone[:5]) + ("……" if len(alone) > 5 else "") + "。")
-    return primary + alone, problems
+    elif alone:
+        problems.append(f"图纸上另有 {len(alone)} 个编号料单里没有，没算进来：" + "、".join(
+            d.glass_no or "没写编号" for d in alone[:5]) + ("……" if len(alone) > 5 else "") + "。")
+        return []
+    return alone
 
 
 def _drop_missing_said(problems: list[str], d: QuoteItem) -> None:

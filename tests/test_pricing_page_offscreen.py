@@ -222,7 +222,8 @@ def test_a_drawing_needs_ticking_before_it_can_be_saved(db, tmp_path):
     assert wb._title.text() == "门窗"                       # noqa: SLF001
 
 
-def test_other_files_are_not_read_and_say_why(db, tmp_path):
+def test_files_that_read_nothing_say_why(db, tmp_path):
+    """2026-12-07 起图片、PDF 也读（扫描件与图片抄字）；一张坏掉的图片读不出东西，那一句说读不出的原因，不出价。"""
     page = _page()
     page.refresh()
     wb = page._workbench                                   # noqa: SLF001
@@ -231,7 +232,7 @@ def test_other_files_are_not_read_and_say_why(db, tmp_path):
     wb.new_from_paths([str(img)])
     _settle(wb)
     assert wb.doc is None and wb._total.text() == ""       # noqa: SLF001
-    assert page._hint.text() == "「照片.png」报不了价：只认图纸（DWG / DXF）、Excel 料单、Word 表格和规格文字。"   # noqa: SLF001
+    assert page._hint.text().startswith("「照片.png」里没读出逐片明细"), page._hint.text()   # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 在明细上改

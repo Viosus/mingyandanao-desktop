@@ -97,8 +97,9 @@ def test_word_files_go_through_the_quote_page_sources(tmp_path):
     assert not any(UNSUPPORTED in x for x in problems)
 
 
-def test_the_unsupported_sentence_names_word_tables():
-    assert UNSUPPORTED == "报不了价：只认图纸（DWG / DXF）、Excel 料单、Word 表格和规格文字"
+def test_the_unsupported_sentence_only_says_why():
+    """2026-12-07 起 PDF、图片、扫描件、CSV 都读，「报不了价」只剩认不出是什么的那几种，句子只说原因（铁律 12）。"""
+    assert UNSUPPORTED == "报不了价：这种文件里读不出玻璃明细"
 
 
 # ---------------------------------------------------------------- 从原文读加工费那几样

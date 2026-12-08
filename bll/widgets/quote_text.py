@@ -243,6 +243,21 @@ def read_entries(paths, names: dict, counts: dict, problems) -> list[tuple[str, 
     return out
 
 
+#: 「从订单文件夹报价」（2026-12-07，`bll/quote/from_folder.py`）：键上的名字、挑单窗的标题与确认键、
+#: 后台那一趟的名字、一条都没读出来那一句（结果）
+FROM_FOLDER = "从订单文件夹报价"
+FOLDER_PICK_TITLE = "挑一个订单文件夹报价"
+FOLDER_PICK_CONFIRM = "报价"
+FOLDER_READING = "正在读订单文件夹"
+FOLDER_EMPTY = "这一单的文件夹里没读出逐片明细。"
+FOLDER_LIST_FAILED = "订单文件夹列不出来：{why}"
+
+
+def folder_line(title: str, used: str) -> str:
+    """按订单文件夹报价时「要报价的文件」下面那一行（数据）：哪一单、条目取自哪儿。"""
+    return f"订单文件夹：{title}" + (f"（取自{used}）" if used else "")
+
+
 def problems_said(problems, limit: int = 3) -> str:
     problems = list(problems or [])
     return "；".join(problems[:limit]) + ("……" if len(problems) > limit else "")

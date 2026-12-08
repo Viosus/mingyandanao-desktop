@@ -50,6 +50,8 @@ class QuoteSession:
         self.last: dict = {}
         self.kb_pages: list = []
         self.kb_why = ""
+        #: 这一份是按订单文件夹读出来的：条目取自哪儿（`from_folder.FolderRead.used`，数据；报价页「要报价的文件」下面那一行）
+        self.folder_used = ""
 
     # ================================================================ 看
 
@@ -124,6 +126,7 @@ class QuoteSession:
         self.dirty = False
         self.last = {}
         self.kb_pages, self.kb_why = [], ""
+        self.folder_used = ""
 
     def compute(self, conn, *, reload_tables: bool) -> None:
         if self.doc is None:
@@ -172,9 +175,38 @@ class QuoteSession:
         self.doc = doc
         self.dirty = doc.id is None
         self.from_box = from_box
+        self.folder_used = ""
         self.tables = None
         self.compute(conn, reload_tables=True)
         self.load_side(conn)
+
+    def open_folder(self, conn, read) -> str:
+        """按订单文件夹读出来的条目（`bll/quote/from_folder.read_order_folder` 的结果）开一份（2026-12-07）。回空串或原因。
+
+        这一单存过报价文件：开最近那一份、**只换条目**（`service.replace_items`：名称、客户、整单项、让价照留，内容没变的那几条
+        改过的数与勾照留），存下来是它的新一版——按文件夹重新报一次价就是这一单报价的新版本，不另起一份；
+        没存过：另起一份挂着这一单（先不存）。条目一条都没读出来时眼前这一份不动、回原因。"""
+        if not read.items:
+            return read.said or qt.FOLDER_EMPTY
+        doc = None
+        try:
+            doc_id = store.find_doc_for_order(conn, int(read.order_id))
+            doc = store.get_doc(conn, doc_id) if doc_id is not None else None
+        except QuoteStoreUnavailable as exc:
+            _log(f"这一单的报价文件读不出 {read.order_id}: {exc}")
+            doc = None
+        if doc is None:
+            doc = service.new_from_items(read.items, source="order", title=read.title, customer=read.customer,
+                                         order_id=int(read.order_id))
+        else:
+            service.replace_items(doc, read.items)
+            doc.source_files, doc.source_text, doc.source_path = [], "", ""
+            if not str(doc.customer or "").strip():
+                doc.customer = read.customer
+        self.set_doc(conn, doc, from_box=False)
+        self.dirty = True
+        self.folder_used = read.used
+        return ""
 
     def open_order(self, conn, order_id: int) -> str:
         """带着一单进门：这一单有报价文件就开最近那一份，没有就照它的料单建一份（先不存）。回空串或原因。"""
@@ -230,6 +262,7 @@ class QuoteSession:
             service.replace_items(self.doc, items)
         self.dirty = True
         self.from_box = True
+        self.folder_used = ""
         self.doc.source_text = text
         self.doc.source_files = [{"path": p, "name": str(names.get(p) or Path(str(p)).name)} for p in paths]
         self.doc.source_path = paths[0] if paths else ""

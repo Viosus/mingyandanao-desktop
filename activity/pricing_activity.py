@@ -124,6 +124,8 @@ class PricingActivity(PageActivity):
         self._workbench = QuoteWorkbench(self)
         self._workbench.said.connect(self._say)
         self._workbench.changed.connect(self._on_quote_changed)
+        # 带着一单进门、读文件夹在后台（2026-12-07）：读完才有这一单的报价，回程那颗键跟着重摆
+        self._workbench.opened.connect(self._show_return_hint)
         return self._workbench
 
     def _build_files(self) -> QWidget:

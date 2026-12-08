@@ -260,8 +260,9 @@ def confirm_item(doc: QuoteDoc, key: str, yes: bool = True) -> None:
     doc.confirmed = [i.key for i in doc.items if i.key in have]
 
 
-#: 要人看过才算数的出处：图纸上程序数的、程序推的（`QuoteItem.status` 里的值）
-NEEDS_LOOK = ("图纸", "程序推")
+#: 要人看过才算数的出处：图纸上程序数的、程序推的（`QuoteItem.status` 里的值）。2026-12-07 多四样：
+#: 扫描件 / 图片上抄出来的（`box_items`）、审单读到的、整理功能填的（按订单文件夹报价，`from_folder`）——都不是原件上一个字一个字照抄的
+NEEDS_LOOK = ("图纸", "程序推", "扫描件", "图片", "审单", "整理")
 
 
 def needs_look(item: QuoteItem) -> bool:
