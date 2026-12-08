@@ -209,3 +209,142 @@ def conflict_of(printed: str, source: str, *, siblings=()) -> Conflict | None:
     return Conflict(printed=printed, choices=tuple(choices), said=tuple(diff),
                     by_drawing=bool(drawn_diff and not drawn_agrees) or any(
                         s.drawn and not _differs(s.tempers, mine) for s in said))
+
+
+# ---------------------------------------------------------------- 审单详情逐片选的钢化（2026-12-07 用户第 12 条）
+
+#: 产品名称里那一片末尾的括号（「10mm超白镀膜(N9/TB)」）：补钢化程度时补在它前面
+_TRAIL_PAREN_RE = re.compile(r"(?:\s*[（(][^（）()]*[)）])+\s*$")
+
+
+def _token_for(want: str, cur: str) -> str | None:
+    """收件箱的四种说法 → 产品名称里那一片的钢化写法。弯钢：原来写着半钢的写「弯半钢化」，别的写「弯钢化」；
+    不钢化：去掉钢化程度。认不出的说法回 None。"""
+    if want == "全钢":
+        return "钢化"
+    if want == "半钢":
+        return "半钢化"
+    if want == "弯钢":
+        return "弯半钢化" if "半" in cur else "弯钢化"
+    if want == "不钢化":
+        return ""
+    return None
+
+
+def retemper(printed: str, wants) -> str | None:
+    """`printed`（程序写好的产品名称）里每一片的钢化程度换成 `wants`（收件箱的说法：全钢 / 半钢 / 弯钢 / 不钢化；
+    空串 = 这一片不动；比片数短的后面几片不动）。只换钢化那几个字（原来没写的补在那一片末尾、括号前面），别的字一个不动。
+    认不出是哪几片、说法认不出、`wants` 比片数还多回 None。`retempered`（钢化 / 半钢化两种，确认窗那一问用）不动。"""
+    from bll.formats.sheet_facts import _TEMPER_TOKEN_RE, split_panes
+
+    got = split_panes(printed)
+    if got is None:
+        return None
+    raw, panes = got
+    raw = list(raw)
+    wants = [str(w or "") for w in (wants or ())]
+    if "+".join(raw) != printed or len(wants) > len(panes):
+        return None
+    wants += [""] * (len(panes) - len(wants))
+    for k, i in enumerate(panes):
+        want = wants[k]
+        if not want:
+            continue
+        part = raw[i]
+        m = _TEMPER_TOKEN_RE.search(part)
+        cur = m.group(0) if m else ""
+        token = _token_for(want, cur)
+        if token is None:
+            return None
+        if m:
+            raw[i] = part[:m.start()] + token + part[m.end():]
+        elif token:
+            tail = _TRAIL_PAREN_RE.search(part)
+            raw[i] = part[:tail.start()] + token + part[tail.start():] if tail else part + token
+    return "+".join(raw)
+
+
+def _layer_sig(text: str):
+    """一种配置的层次（每片玻璃、每层胶片、每个中空层的厚度）；读不出回 None（同 `process_review._spec_sig`）。"""
+    from bll.inbox import glass_spec
+
+    spec = glass_spec.read(text)
+    if spec.unreadable or not spec.panes:
+        return None
+    return (tuple(round(p.thickness_mm, 2) for p in spec.panes),
+            tuple(round(f.thickness_mm, 2) for f in spec.films),
+            tuple(round(s.mm, 2) for s in spec.spacers))
+
+
+def _same_num(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 0.01
+    except (TypeError, ValueError):
+        return False
+
+
+def _size_hit(it: dict, w: str, h: str) -> bool:
+    """这一行的宽高与那一行写的对得上（先后反了也算：确认窗与照表头摆正都可能对调过）。"""
+    iw, ih = it.get("width_mm"), it.get("height_mm")
+    if iw in (None, "") or ih in (None, ""):
+        return False
+    return (_same_num(iw, w) and _same_num(ih, h)) or (_same_num(iw, h) and _same_num(ih, w))
+
+
+def apply_picks(items: list[dict], notes_text: str) -> tuple[set, list[str]]:
+    """临时信息里「钢化逐片选：」那一段（审单详情逐片选的，`temper_pick.notes_lines`）→ 每一行产品名称里各片的钢化程度
+    （就地改 `items` 的 `product_config`）。先认行（编号，带了尺寸再对尺寸；只写尺寸的那一行这一单里恰好一行对得上才认），
+    再认这一种配置（层次一样的；两种写法层次一样、选的又不一样的认不准，不改）。
+    回（改过 / 对上了的行号, 要说的话）：对上了却改不了的那几行点名。没有那一段回 (set(), [])。"""
+    from bll.formats import glass_no_marks as gnm
+    from bll.inbox import temper_pick
+    from bll.inbox.checklist import norm_text
+
+    picks = temper_pick.parse_notes(notes_text)
+    if not picks:
+        return set(), []
+    by_sig: dict = {}
+    for config, labels in picks.groups:
+        sig = _layer_sig(config)
+        if sig is None:
+            continue
+        if sig in by_sig and by_sig[sig] != labels:
+            by_sig[sig] = None
+        else:
+            by_sig.setdefault(sig, labels)
+    wanted: dict[int, list] = {}
+    for no, w, h, labels in picks.rows:
+        if no:
+            hits = [i for i, it in enumerate(items)
+                    if norm_text(gnm.base_of(it.get("glass_no"))) == norm_text(no)
+                    and (not (w and h) or _size_hit(it, w, h))]
+        else:
+            hits = [i for i, it in enumerate(items) if w and h and _size_hit(it, w, h)]
+            hits = hits if len(hits) == 1 else []
+        for i in hits:
+            wanted.setdefault(i, labels)
+    touched: set = set()
+    missed: list[str] = []
+    sigs: dict = {}
+    for i, it in enumerate(items):
+        printed = str(it.get("product_config") or "").strip()
+        if not printed:
+            continue
+        labels = wanted.get(i)
+        if labels is None:
+            if printed not in sigs:
+                sigs[printed] = _layer_sig(printed)
+            labels = by_sig.get(sigs[printed]) if sigs[printed] is not None else None
+        if not labels:
+            continue
+        new = retemper(printed, labels)
+        if new is None:
+            missed.append(gnm.base_of(it.get("glass_no")) or f"第 {i + 1} 行")
+            continue
+        it["product_config"] = new
+        touched.add(i)
+    flags = []
+    if missed:
+        names = "、".join(dict.fromkeys(missed[:5])) + ("等" if len(missed) > 5 else "")
+        flags.append(f"这几行的钢化程度没能照审单详情逐片选的改：{names}")
+    return touched, flags

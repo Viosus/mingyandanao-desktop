@@ -272,10 +272,46 @@ def match_option(spec: ItemSpec, raw: str, synonyms: dict, negations: dict | Non
     return best[1]
 
 
+def option_parts(spec: ItemSpec, value) -> tuple:
+    """一格值是几个选项拼的（「全钢+半钢」：一种玻璃里几片钢化程度不一样，2026-12-07）就拆成那几个选项；
+    不是就回 (值,)，空回 ()。判条件（`_condition`）、下拉摆不摆一个选项（`view.choice_values`）都按拆开的看。"""
+    v = str(value or "")
+    if spec.kind == "choice" and "+" in v:
+        parts = tuple(p for p in v.split("+") if p)
+        if len(parts) > 1 and all(p in spec.options for p in parts):
+            return parts
+    return (v,) if v else ()
+
+
+def _combo_norm(spec: ItemSpec, raw, synonyms: dict, negations: dict | None) -> str:
+    """multi 单选题里「全钢+半钢」这种（`evidence.config_evidence` 把一种玻璃各片的钢化程度用「+」接起来）：每一截都归得上
+    问卷选项的，按选项的先后收成「全钢+半钢」；只有一种就是那一种。原先整格交给 `match_option`，按最长包含认成第一个
+    （「全钢+半钢」→ 全钢、「不钢化+全钢」→ 不钢化），几片不一样的钢化在页签上只剩一种（2026-12-07 用户第 12 条）。
+    有一截归不上（「钢化+均质」「6mm钢化+12A」）回空串，照原先整格认。"""
+    if not spec.multi:
+        return ""
+    text = str(raw or "")
+    if "+" not in text and "＋" not in text:
+        return ""
+    parts = [p.strip() for p in re.split(r"[+＋]", text) if p.strip()]
+    if len(parts) < 2:
+        return ""
+    got = set()
+    for p in parts:
+        opt = match_option(spec, p, synonyms, negations)
+        if not opt:
+            return ""
+        got.add(opt)
+    return "+".join(o for o in spec.options if o in got)
+
+
 def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict, negations: dict | None = None) -> str:
     if ev.norm:
         return ev.norm
     if spec.kind == "choice":
+        combo = _combo_norm(spec, ev.value, synonyms, negations)
+        if combo:
+            return combo
         opt = match_option(spec, ev.value, synonyms, negations)
         if opt:
             return opt
@@ -328,6 +364,12 @@ def _disagree(spec: ItemSpec, a: str, b: str, *, loose: bool = False) -> bool:
         same = _same_invoice(a, b)
         if same is not None:
             return not same
+    if spec.kind == "choice" and ("+" in a or "+" in b):
+        # 一种玻璃几片钢化不一样（「全钢+半钢」）对整单写的「全钢」：一边是另一边的一部分不算冲突（2026-12-07；
+        # 原先两边都被认成「全钢」，同样不算冲突）
+        pa, pb = set(option_parts(spec, a)), set(option_parts(spec, b))
+        if pa and pb and (len(pa) > 1 or len(pb) > 1) and (pa <= pb or pb <= pa):
+            return False
     a, b = norm_text(a), norm_text(b)       # 选项名是原样（「国产SGP」），比之前两边都归一
     if a == b:
         return False
@@ -377,8 +419,8 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
         if not text:
             continue
         norm = evidence_norm(spec, ev, synonyms or {}, negations)
-        if spec.kind == "choice" and norm in spec.options:
-            text = norm                     # 单选题写问卷上的选项名，原文碎词进出处与原文片段
+        if spec.kind == "choice" and (norm in spec.options or len(option_parts(spec, norm)) > 1):
+            text = norm                     # 单选题写问卷上的选项名（几片不一样的写「全钢+半钢」），原文碎词进出处与原文片段
         detail = str(ev.detail or "").strip()
         if detail:
             text = f"{text}：{detail}"      # 「其他：手工打标」（2026-10-21）；归一、比冲突只看选项
@@ -489,7 +531,9 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
     fallback = [e for e in evs if e.kind == INFERRED and e.fallback]
     used = strong + rules if (strong or rules) else fallback
     norms = {id(e): evidence_norm(spec, e, synonyms, negations) for e in used}
-    values = tuple(dict.fromkeys(v for v in (norms[id(e)] for e in used if not e.partial) if v))
+    # 取值按拆开的选项记（「全钢+半钢」→ 全钢、半钢）：给别的项判条件用，判条件只认问卷上的选项（2026-12-07）
+    values = tuple(dict.fromkeys(p for v in (norms[id(e)] for e in used if not e.partial) if v
+                                 for p in option_parts(spec, v)))
     heard = tuple(dict.fromkeys(norms[id(e)] for e in used if e.kind != MANUAL and not e.blank and norms[id(e)]))
 
     def show(evs_: list[Evidence]) -> str:
@@ -513,7 +557,7 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
         seen = {str(v) for v in (answer.get("seen") or ()) if str(v)} if manual else set()
         fresh = [e for e in used if e.kind == MANUAL or norms[id(e)] not in seen]
         if seen and not (len(fresh) > 1 and _conflicts(spec, fresh, norms)):
-            mine = tuple(dict.fromkeys(norms[id(e)] for e in manual if norms[id(e)]))
+            mine = tuple(dict.fromkeys(p for e in manual if norms[id(e)] for p in option_parts(spec, norms[id(e)])))
             return result(spec, MANUAL, show(manual), used, "", mine)
         return result(spec, CONFLICT, show(used), used, "", values)
     if manual:

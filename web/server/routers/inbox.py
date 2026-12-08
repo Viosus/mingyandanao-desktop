@@ -100,6 +100,11 @@ class LevelsBody(BaseModel):
     reason: str = ""
 
 
+class TemperBody(BaseModel):
+    groups: dict = {}
+    pieces: dict = {}
+
+
 def _hub(request: Request):
     hub = getattr(request.app.state.brain, "inbox", None)
     if hub is None:
@@ -253,6 +258,26 @@ def inbox_answers(oid: int, body: ManyBody, request: Request, user: WebUser = De
     hub = _hub(request)
     _check_visible(oid)
     return _apply(hub, oid, actions.fill_many(oid, _shown(hub, oid), picks))
+
+
+@router.get("/inbox/{oid}/temper")
+def inbox_temper(oid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「钢化」那一行旁边「逐片…」那扇窗要的数据（2026-12-07 用户第 12 条，`temper_pick.dialog_data`，电脑版同一份）。"""
+    from bll.inbox import temper_pick
+
+    hub = _hub(request)
+    _check_visible(oid)
+    return temper_pick.dialog_data(getattr(_shown(hub, oid), "temper", None))
+
+
+@router.post("/inbox/{oid}/temper", dependencies=WRITABLE)
+def inbox_temper_save(oid: int, body: TemperBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「逐片…」那扇窗保存的：{组键: [每一片]}、{行键: [每一片]}（`actions.save_temper`，只认窗里摆着的键）。"""
+    from bll.inbox import actions
+
+    hub = _hub(request)
+    _check_visible(oid)
+    return _apply(hub, oid, actions.save_temper(oid, _shown(hub, oid), dict(body.groups or {}), dict(body.pieces or {})))
 
 
 @router.post("/inbox/{oid}/choose", dependencies=WRITABLE)

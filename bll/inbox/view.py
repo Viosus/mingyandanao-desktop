@@ -310,7 +310,8 @@ def choose_plan(result, key: str, option: str) -> dict | None:
 
 #: 菜单项的键 → 名字（只摆名字，铁律 12）
 MENU_ZH = {"fill": "填写…", "confirm": "确认", "clear": "撤回", "excuse": "不算缺…", "unexcuse": "撤回不算缺",
-           "ask": "这一单还是要问", "unask": "撤回要问", "rules": "看规则", "open": "打开出处文件"}
+           "ask": "这一单还是要问", "unask": "撤回要问", "rules": "看规则", "open": "打开出处文件",
+           "temper": "逐片…"}
 
 
 def menu_keys(d: dict) -> list:
@@ -340,6 +341,8 @@ def menu_keys(d: dict) -> list:
         keys.append("unask")
     if d.get("rule_ref"):
         keys.append("rules")
+    if d.get("temper_pick"):
+        keys.append("temper")           # 「钢化」那一行：逐片、逐层选（2026-12-07，`temper_pickable`）
     if d.get("file_id"):
         keys.append("open")
     return keys
@@ -609,8 +612,24 @@ def ask_about(rows, *, order: str = "") -> str:
 
 # ---------------------------------------------------------------- 网页版：一份结论整份交给浏览器
 
-def _row_json(res, pieces, *, read_only: bool = False) -> dict:
+def temper_pickable(result, res) -> bool:
+    """这一行旁边摆不摆「逐片…」（2026-12-07 用户第 12 条，`temper_pick`）：是「钢化」那一行、这一单至少有一种读得出几片
+    玻璃的配置、不是只读的（散件审单）。电脑版那棵树与网页版 payload 同一个判据。"""
+    from bll.inbox import temper_pick
+
+    if res.spec.key != temper_pick.ITEM_KEY or bool(getattr(result, "loose", False)):
+        return False
+    return temper_pick.pickable(result)
+
+
+#: 「钢化」那一行旁边那颗键的名字（打开逐片选的那扇窗）
+TEMPER_PICK_NAME = MENU_ZH["temper"]
+
+
+def _row_json(res, pieces, *, read_only: bool = False, temper_pick: bool = False) -> dict:
     d = row_data(res, read_only=read_only)
+    if temper_pick and not read_only:
+        d["temper_pick"] = True
     item = {
         "key": res.spec.key, "label": row_label(res), "name": res.spec.label, "value": row_value(res),
         "where": row_where(res), "tooltip": tooltip(res), "status": res.status,
@@ -628,6 +647,8 @@ def _row_json(res, pieces, *, read_only: bool = False) -> dict:
         name = option_name(picked[0]) if picked else ""
         item["choice"] = {"picked": picked[0] if picked else "", "missing": res.status == "missing",
                           "rest": cell_rest(choice_shown(res), name)}
+    if temper_pick and not read_only:
+        item["temper_pick"] = TEMPER_PICK_NAME
     subs = piece_rows(res.spec.key, pieces)
     if subs:
         item["fold_key"] = piece_fold_key(res)
@@ -721,7 +742,8 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
     for name, rows in result.groups():
         groups.append({"title": f"{name}（{len(rows)}）", "key": name, "open": not result.folded(name), "kind": "items",
                        "problem": group_problem(name), "lead": "", "subs": [],
-                       "items": [_row_json(r, pieces, read_only=read_only) for r in rows], "rows": []})
+                       "items": [_row_json(r, pieces, read_only=read_only, temper_pick=temper_pickable(result, r))
+                                 for r in rows], "rows": []})
     notes = list(result.notes) + ([ai_said] if ai_said else [])
     if notes:
         groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],

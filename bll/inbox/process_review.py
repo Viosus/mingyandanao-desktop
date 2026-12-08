@@ -834,9 +834,10 @@ def _best_name(group, specs: dict) -> str:
     return group[0].name or ""
 
 
-def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Review | None:
+def review(data, items, pieces, record: dict | None, cap=None, *, said=(), tempers=None) -> Review | None:
     """这一单逐片的结论。没有逐片尺寸回 None（没得判）。`record` = `stored` 的那一份参数表；`cap` = 按产品判的那一段
-    （`capability.Verdict`）。
+    （`capability.Verdict`）。`tempers` = 审单里逐片、逐层选的钢化（`temper_pick.State`，2026-12-07）：判每一片之前照人定的
+    换掉各片的钢化程度（人一样都没定过就照资料判）。
 
     2026-10-20 用户报两单错审之后改的两处：
     - 几份文件里写的同一片只判一次、只摆一行（`_same_pieces`），拿读得出的、写得最全的那条配置判；
@@ -873,6 +874,10 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
         p = group[0]
         name = _best_name(group, specs)
         spec = specs[name] if name in specs else capability.glass_spec.read(name)
+        if tempers is not None:
+            from bll.inbox import temper_pick
+
+            spec = temper_pick.apply_to_spec(spec, temper_pick.labels_for(tempers, group))
         radius = radius_of(*[f"{q.no} {q.text} {q.name}" for q in group])
         line = capability.judge_line(spec, p.width, p.height, plant, shape=shape, drill=drill,
                                      coat_after_temper=coat_after, fine_edge=fine_edge, mark=mark, holes=holes,

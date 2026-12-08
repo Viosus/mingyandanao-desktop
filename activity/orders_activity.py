@@ -2142,6 +2142,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.say_confirmed.connect(self._inbox_say_commit)
         # 直接勾（2026-10-21）：「是」那扇小窗里填的几项一次记下
         panel.answers_requested.connect(self._inbox_fill_many)
+        # 逐片、逐层选钢化（2026-12-07 用户第 12 条）：「逐片…」那扇窗保存的一次记下（`actions.save_temper`）
+        panel.temper_requested.connect(self._inbox_save_temper)
         # 合同草稿那一行 2026-11-21 并进了「文件」页签下面的合同预览（用户：「并进预览、删掉那一行」）
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
@@ -5120,6 +5122,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return
         labels = {key: self._inbox_label(key) for key in picks}
         self._inbox_apply(self._actions().fill_many(oid, self._inbox_panel.result(), picks, labels=labels))
+
+    def _inbox_save_temper(self, groups, pieces) -> None:
+        """「逐片…」那扇窗保存的（2026-12-07）：{组键: [每一片]}、{行键: [每一片]} 一次写下（`actions.save_temper`），
+        当场零模型重算这一单。页签摆的不是这一单就不写。"""
+        oid = self._current_inbox_oid()
+        if oid is None:
+            return
+        self._inbox_apply(self._actions().save_temper(oid, self._inbox_panel.result(), dict(groups or {}),
+                                                     dict(pieces or {})))
 
     def _inbox_confirm(self, key: str, shown: str) -> None:
         self._inbox_write(key, "confirm", shown)

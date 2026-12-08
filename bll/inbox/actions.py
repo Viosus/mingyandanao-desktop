@@ -227,6 +227,39 @@ def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: C
     return Outcome("已记下" + "；".join(f"「{said(k)}」" for k in picks), ok=True, result=res, change=change)
 
 
+def save_temper(oid, shown, groups: dict | None, pieces: dict | None, *, connect: Callable | None = None) -> Outcome:
+    """审单里逐片、逐层选的钢化（2026-12-07 用户第 12 条，`bll/inbox/temper_pick`）：窗里摆着的那几条一次存下，
+    当场零模型重算这一单。`groups` / `pieces` = {键: [每一片的选择]}，只认窗里摆着的键（`temper_pick.clean_submit`）。
+    页签摆的不是这一单就不写（同 `write`）。"""
+    from bll.inbox import temper_pick
+
+    label = f"{label_of(shown, temper_pick.ITEM_KEY)}（逐片）"
+    if not _same_order(shown, oid):
+        return Outcome(f"「{label}」没记下：页签上摆的不是这一单", stale_view=True)
+    data = temper_pick.dialog_data(getattr(shown, "temper", None))
+    groups, pieces = temper_pick.clean_submit(data, groups, pieces)
+    if not groups and not pieces:
+        return Outcome(f"「{label}」没有改动")
+    try:
+        conn = (connect or _connect)()
+    except OSError as exc:
+        return Outcome(f"「{label}」没记下：{errtext.said(exc)}")
+    try:
+        _saved, changed = temper_pick.save(conn, oid, groups, pieces, labels=temper_pick.labels_from_dialog(data),
+                                           seen=temper_pick.heard_now(shown))
+        if not changed:
+            return Outcome(f"「{label}」没有改动")
+        res, change = evaluate_now(oid, conn)
+    except ValueError as exc:
+        return Outcome(f"「{label}」没记下：{exc}")
+    except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
+        _log.exception("收件箱逐片选钢化写库出错")
+        return Outcome(f"「{label}」没记下：写库出错了")
+    finally:
+        conn.close()
+    return Outcome(f"已记下「{label}」：改了 {changed} 条", ok=True, result=res, change=change)
+
+
 # ---------------------------------------------------------------- 「不算缺」小窗与收件规则（2026-10-04）
 #
 # 用户拍板：「是否无关紧要用户也需要判断」——一项没收到要不要紧由人当场判。只这一单：存进这一单那一格（waive）；

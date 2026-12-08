@@ -138,6 +138,9 @@ class InboxResult:
     #: 世界上没有的玻璃规格（2026-11-17，`bll/inbox/glass_exists.Finding`）：一种产品一条（21mm 的单片玻璃、PVB 1.0mm、
     #: 中空层 35mm）。和工艺审核（这家厂能不能做）是两件事：这里只看这种玻璃世上有没有，有产品名就判、零模型。没有是空表
     nonexistent: list = field(default_factory=list)
+    #: 审单里逐片、逐层选的钢化（2026-12-07 用户第 12 条，`bll/inbox/temper_pick.State`）：分组、存着的选择、每一片最后算哪一种。
+    #: 「钢化」那一项、工艺审核、临时信息里那一段都照它；页签上「逐片…」那扇窗摆的就是它（`temper_pick.dialog_data`）
+    temper: object | None = None
 
     @property
     def loose(self) -> bool:
@@ -516,10 +519,21 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     found, day_notes = gather()
     # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
     ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
+    # 审单里逐片、逐层选的钢化（2026-12-07，`temper_pick`）：单行 > 组 > 一起选 > 资料；「钢化」那一项的证据在判之前换掉
+    from bll.inbox import temper_pick
+
+    picks = data.temper_picks if data.temper_picks is not None else temper_pick.load(conn, order_id)
+    result.temper = temper_pick.prepare(result.products, picks, ans)
+
+    temper_spec = next((sp for sp in specs if sp.key == temper_pick.ITEM_KEY), None)
 
     def resolve() -> list:
-        items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
+        got, answered = temper_pick.rewrite(found, ans, result.temper, spec=temper_spec,
+                                            synonyms=settings.get("synonyms") or {},
+                                            negations=settings.get("negations") or {})
+        items = checklist.resolve(specs, got, answered, settings.get("synonyms") or {},
                                   settings.get("negations") or {})
+        temper_pick.mark_manual(items, result.temper)
         # 认出的客户名对客户档案（2026-10-25）：简写 / 还没有档案记在 `customer_link`，散户写法那一行改成「可推断」要人确认
         from bll.inbox import customer_link
 
@@ -535,6 +549,9 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         found, day_notes = gather()
         result.items = resolve()
     result.notes.extend(day_notes)
+    stale = temper_pick.stale_said(result.temper)
+    if stale:
+        result.notes.append(stale)
     try:
         result.notes.extend(_relax(conn, data, result.items, specs, ans, settings, rules, names))
     except Exception:  # noqa: BLE001 - 收件规则是旁路：套不上就照清单原样判，说一句，别让整份结论出不来
@@ -585,7 +602,7 @@ def _review_rows(conn, data, result: InboxResult, settings: dict, *, looked: tup
     try:
         record = looked[0] if looked is not None else process_review.stored(conn)
         result.review = process_review.review(data, result.items, result.products, record, result.capability,
-                                              said=result.requirements)
+                                              said=result.requirements, tempers=result.temper)
         if result.review is None:
             # 有产品、没有一行带尺寸（只有合同价档、只有产品名）：照实说没有逐片尺寸，别让这一组整个不见（2026-10-20）
             result.review = process_review.Review(summary=process_review.NO_ROWS)
@@ -627,6 +644,12 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
     result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products,
                                                             names=names, sizes=sizes, fixed_set=result.loose)
     result.capability_ok = bool(record and record.get("ok"))
+
+
+def _temper_form_key() -> str:
+    from bll.inbox.temper_pick import FORM_KEY
+
+    return FORM_KEY
 
 
 def _products(data, fact_rows: list) -> list:
@@ -780,9 +803,10 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
         for r in conn.execute(f"SELECT order_id, id, sha256 FROM files WHERE order_id IN ({holes}) AND doc_kind = ?",
                               chunk + [customer_overview.FINAL_CONTRACT_KIND]):
             put(r["order_id"], "F", r["id"], r["sha256"])
+        # 逐片选的钢化（2026-12-07，`temper_pick`）也算一截：没选过的单没有这一行，指纹与原先逐字节相同
         for r in conn.execute(f"SELECT order_id, form_key, updated_at FROM form_drafts"
-                              f" WHERE form_key IN (?, ?, ?) AND order_id IN ({holes})",
-                              [answers_mod.FORM_KEY, "order", "contract"] + chunk):
+                              f" WHERE form_key IN (?, ?, ?, ?) AND order_id IN ({holes})",
+                              [answers_mod.FORM_KEY, "order", "contract", _temper_form_key()] + chunk):
             put(r["order_id"], "d", r["form_key"], r["updated_at"])
         for r in conn.execute(f"SELECT order_id, id, file_id, customer, order_date, requirements_text,"
                               f" price_rows_json FROM contracts WHERE order_id IN ({holes})", chunk):
@@ -864,7 +888,10 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 认得出是哪家写法的基片代号认成颜色）——带这些代号的单「膜系」「钢化」那几项判出来不一样，加一让列着的单
 #: 升级那天零模型整批重算一遍。读后记录不重读（`READER_REV` 不动）：提示词多的那一段术语对照只管以后新读的文件。
 #: 厂里之后在归一词典里加的词条不进指纹：已经核对过的单要等资料变了、或人点「重新核对」才照新词条算
-LOGIC_VERSION = 23
+#: 24 = 2026-12-07 逐片选钢化（用户第 12 条，`temper_pick`）：一种玻璃里几片钢化不一样的（「全钢+半钢」「不钢化+全钢」）
+#: 不再按最长包含认成一种（`checklist._combo_norm`）——带这种配置的单「钢化」那一项与跟着问的马克、均质判出来不一样，
+#: 加一让列着的单升级那天零模型整批重算一遍
+LOGIC_VERSION = 24
 
 
 def knowledge_version(pages) -> str:

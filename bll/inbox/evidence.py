@@ -125,6 +125,9 @@ class OrderData:
     #: 那一刻的文件 id 与人工答案键、补充了几次。跟三种草稿同一条查询读进来；None = 没跟着 `load` 读（自己造的 OrderData），
     #: `status_sync.sync` 就自己查一趟；读了没有是 {}
     status_base: dict | None = None
+    #: 审单里逐片、逐层选的钢化（`form_drafts` 里 form_key="inbox-temper" 那一行，`bll/inbox/temper_pick`，2026-12-07）：
+    #: 跟三种草稿同一条查询读进来；None = 没跟着 `load` 读（自己造的 OrderData），`service.evaluate` 就自己查一趟
+    temper_picks: dict | None = None
 
     def file_name(self, file_id) -> str:
         for f in self.files:
@@ -238,11 +241,13 @@ class CustomerNames:
 
 #: 一单要读的三种表单草稿（下单信息那一组在 order / contract，人工答案在 inbox）
 def _draft_keys() -> tuple:
-    """三种草稿 + 订单状态的基线（第四个，2026-10-24；`_apply_drafts` 按下标取人工答案那一个，所以只许往后加）。"""
+    """三种草稿 + 订单状态的基线（第四个，2026-10-24）+ 逐片选的钢化（第五个，2026-12-07）；`_apply_drafts` 按下标取，
+    所以只许往后加。"""
     from bll.inbox.answers import FORM_KEY
     from bll.inbox.status_sync import FORM_KEY as STATUS_FORM_KEY
+    from bll.inbox.temper_pick import FORM_KEY as TEMPER_FORM_KEY
 
-    return ("order", "contract", FORM_KEY, STATUS_FORM_KEY)
+    return ("order", "contract", FORM_KEY, STATUS_FORM_KEY, TEMPER_FORM_KEY)
 
 
 def _drafts(conn: sqlite3.Connection, oid: int) -> dict:
@@ -327,6 +332,9 @@ def _apply_drafts(data: OrderData, got: dict) -> None:
     data.answers = {str(k): v for k, v in (got.get(keys[2]) or {}).items() if isinstance(v, dict)}
     base = got.get(keys[3])
     data.status_base = dict(base) if isinstance(base, dict) else {}
+    from bll.inbox import temper_pick
+
+    data.temper_picks = temper_pick.normalize(got.get(keys[4]))
 
 
 def refresh_drafts(conn: sqlite3.Connection, data: OrderData) -> bool:
@@ -338,9 +346,9 @@ def refresh_drafts(conn: sqlite3.Connection, data: OrderData) -> bool:
         got = _drafts(conn, int(data.order.get("id")))
     except Exception:  # noqa: BLE001 - 读不出：手上那份照用
         return False
-    before = (dict(data.drafts), data.answers)
+    before = (dict(data.drafts), data.answers, data.temper_picks)
     _apply_drafts(data, got)
-    return (dict(data.drafts), data.answers) != before
+    return (dict(data.drafts), data.answers, data.temper_picks) != before
 
 
 # ---------------------------------------------------------------- 收证据

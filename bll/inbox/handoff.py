@@ -110,7 +110,9 @@ def item_value(res, settings: dict | None = None) -> str:
     shown: dict[str, list] = {}               # 键 → [写法, 归一值, 侧面, [配置…]]
     for e in kept:
         norm = checklist.evidence_norm(spec, e, synonyms, negations)
-        if spec.kind == "choice" and norm in spec.options:
+        if spec.kind == "choice" and len(checklist.option_parts(spec, norm)) > 1:
+            text = norm                     # 一种玻璃几片钢化不一样：「全钢+半钢」（2026-12-07）
+        elif spec.kind == "choice" and norm in spec.options:
             text = _OPTION_NOTE_RE.sub("", norm).strip() or norm
         else:
             text = _clean(e.value)
@@ -147,10 +149,18 @@ def notes_block(result, settings: dict | None = None) -> str:
     if result is None:
         return ""
     lines: list[str] = []
+    # 审单里逐片、逐层选过钢化的（2026-12-07，`temper_pick.notes_lines`）：写那一段（每一种配置每一片、单独改过的每一行），
+    # 笼统的「钢化：…」那一行不写——整理与合同预览填表时程序照那一段改产品名称（`temper_said.apply_picks`）
+    from bll.inbox import temper_pick
+
+    temper_lines = temper_pick.notes_lines(getattr(result, "temper", None))
     for res in getattr(result, "items", None) or []:
+        if temper_lines and res.spec.key == temper_pick.ITEM_KEY:
+            continue
         value = item_value(res, settings)
         if value:
             lines.append(f"{res.spec.label}：{value}")
+    lines.extend(temper_lines)
     # 客户加工要求与内控标准不同的那几条（2026-11-08，`internal_std.handoff_lines`）：用户「标注出与内控标准不同处」
     from bll.inbox import internal_std, standards
 

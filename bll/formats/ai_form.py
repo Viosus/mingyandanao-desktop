@@ -3295,11 +3295,18 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
         # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
         _canonical_items(out, items, source_text, program_rules)
+        # 审单详情里逐片、逐层选的钢化（2026-12-07 用户第 12 条）：临时信息里「钢化逐片选：」那一段照改每一行产品名称里
+        # 各片的钢化程度（`temper_said.apply_picks`，那一段由 `inbox/handoff` 写）；照它改过的行，下面「两处说法不一样」那一问不问
+        from bll.formats.temper_said import apply_picks
+
+        picked_rows, picked_flags = apply_picks(items, notes_text or source_text)
+        out.flags.extend(f for f in picked_flags if f not in out.flags)
         # 同一种玻璃，原文两处对钢化程度的说法不一样（图纸写 HS 半钢化、聊天写钢化）：先照图纸印、确认窗里问一句
         # （2026-11-24 用户拍板「不一样就问」，比对组组9；`temper_said`）。排在按膜面倒之前——比的是原件写的先后
         # 几份委外单分开出时不看：原文里另一处写的多半是另一份委外单的玻璃（比对组组2：一份平钢、一份半钢，同一串数）
         temper_conflicts = ([] if scoped else
-                            _temper_conflicts(out, items, raw_configs, source_text, obj.get(_CONFIG_ANSWERED)))
+                            _temper_conflicts(out, items, raw_configs, source_text, obj.get(_CONFIG_ANSWERED),
+                                              skip_rows=picked_rows))
         # 产品名称从室外往室内写：膜面写明了从室外数第几面、原件把镀膜片排反了的整串倒过来（2026-10-27 比对组组8，
         # 用户拍板「程序按膜面倒」，`sheet_facts.orient_by_faces`）
         _orient_items(out, items, data["requirements"])
@@ -3971,7 +3978,7 @@ def _config_asks(items: list[dict], raw_configs: list[str]) -> tuple[list, dict]
 
 
 def _temper_conflicts(out: FormResult, items: list[dict], raw_configs: list[str], source_text: str,
-                      answered=None) -> list:
+                      answered=None, skip_rows=()) -> list:
     """同一种玻璃，原文里两处对钢化程度的说法不一样（`temper_said.conflict_of`；2026-11-24 用户拍板「不一样就问」）：
     **先照图纸印**——印出来的不是照图纸的、而图纸说了另一种，这几行换成图纸那一种（只换「钢化 / 半钢化」几个字）；
     两处都不是图纸的照已经印的。回 [(行号…, 几种写法)] 交给 `_temper_asks` 在确认窗里问。
@@ -3989,6 +3996,8 @@ def _temper_conflicts(out: FormResult, items: list[dict], raw_configs: list[str]
         rows = [i for i, it in enumerate(items) if str(it.get("product_config") or "").strip() == printed]
         if any(i < len(raw_configs) and _s(raw_configs[i]) in settled for i in rows):
             continue
+        if any(i in skip_rows for i in rows):
+            continue            # 审单详情里人逐片选过钢化的那几行（2026-12-07，`temper_said.apply_picks`）
         hit = conflict_of(printed, source_text, siblings=[n for n in names if n != printed])
         if hit is None:
             continue

@@ -52,6 +52,7 @@ from ui.widgets.note_line import NoteLine
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.date_field import DateField, looks_like_date
 from ui.widgets.line_icons import IconButton
+from ui.widgets.temper_pick_dialog import TemperPickDialog
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
@@ -443,6 +444,8 @@ class InboxPanel(QWidget):
     say_confirmed = Signal(object)           # 人点了「存」：`plain.Draft`
     # 直接勾（2026-10-21）：「是」那扇小窗点了保存 / 选了一个要带具体的选项——{项的键: (值, 具体)} 一次记下
     answers_requested = Signal(object)
+    # 逐片、逐层选钢化（2026-12-07 用户第 12 条，`bll/inbox/temper_pick`）：「逐片…」那扇窗点了保存——（每一组, 每一行）的选择
+    temper_requested = Signal(object, object)
     # 合同草稿那一行（2026-10-21）2026-11-21 并进了「文件」页签下面的合同预览（用户：「并进预览、删掉那一行」）
     # 草稿那一行原先有「录进 ERP」（2026-11-18）；2026-11-20 起只录「已制合同」里的合同，那颗键拿掉了
 
@@ -460,6 +463,8 @@ class InboxPanel(QWidget):
         self.excuse_context = None
         #: 测试缝（同 `answer_hook`）：`exec_dialogs=False` 时「是」那扇小窗交给它替人填、点保存
         self.pick_hook = None
+        #: 测试缝（同 `answer_hook`）：`exec_dialogs=False` 时「逐片…」那扇窗交给它替人选、点保存
+        self.temper_hook = None
         #: 「值」那一格摆的键：项的键 → `_ChoiceCell`（重摆时整份换掉）
         self._cells: dict = {}
         col = QVBoxLayout(self)
@@ -768,7 +773,12 @@ class InboxPanel(QWidget):
         self._product_rows(it, res.spec.key, pieces, expanded or {})
         if _inline(res) and not self._read_only:
             self._choice_cell(it, res, tip)
-        it.setData(0, _ROLE, _view.row_data(res, read_only=self._read_only))
+        d = _view.row_data(res, read_only=self._read_only)
+        if not self._read_only and _view.temper_pickable(self._result, res):
+            # 「钢化」那一行：一起选的下拉旁边「逐片…」（2026-12-07）；已收到的那一行没有下拉，键单独摆在「值」那一格
+            d["temper_pick"] = True
+            self._temper_button(it, res, tip)
+        it.setData(0, _ROLE, d)
 
     def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
         """「值」那一格摆下拉（2026-10-21 键，2026-10-22 改下拉）。那一行原来的字留在 `text(1)` 里、字色透明
@@ -782,6 +792,53 @@ class InboxPanel(QWidget):
         it.setForeground(1, QBrush(QColor(0, 0, 0, 0)))
         self._tree.setItemWidget(it, 1, cell)
         self._cells[res.spec.key] = cell
+
+    def _temper_button(self, it: QTreeWidgetItem, res, tip: str) -> None:
+        """「逐片…」那颗键：有下拉就接在下拉后面，没有（已收到、不用问）就和那一行的值摆在一格里。"""
+        btn = QPushButton(_view.TEMPER_PICK_NAME)
+        btn.setObjectName("inboxTemperPick")
+        set_btn_role(btn, "outline")
+        btn.clicked.connect(self.pick_temper)
+        cell = self._cells.get(res.spec.key)
+        if cell is not None:
+            cell.layout().insertWidget(1, btn)
+        else:
+            holder = QWidget()
+            holder.setObjectName("inboxChoiceCell")
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, T.px(2), 0, T.px(2))
+            row.setSpacing(T.px(6))
+            value = QLabel(_view.row_value(res))
+            value.setObjectName("inboxChoiceValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            value.setMinimumWidth(0)
+            data_tip(value, tip)
+            row.addWidget(value, stretch=1)
+            row.addWidget(btn)
+            it.setForeground(1, QBrush(QColor(0, 0, 0, 0)))
+            self._tree.setItemWidget(it, 1, holder)
+        wire_button_cursors(btn)
+
+    def pick_temper(self) -> str:
+        """「逐片…」：打开逐片选钢化那扇窗（`TemperPickDialog`，数据 `temper_pick.dialog_data`），保存了就把选择发出去
+        （`temper_requested`，资源页写库、当场重算）。返回 save / 空串（取消了、这一单没有能逐片选的配置）。"""
+        from bll.inbox import temper_pick
+
+        data = temper_pick.dialog_data(getattr(self._result, "temper", None))
+        if not data["groups"]:
+            return ""
+        dlg = TemperPickDialog(self, data)
+        if self.exec_dialogs:
+            dlg.exec()
+        elif self.temper_hook is not None:
+            self.temper_hook(dlg)
+        picks = dlg.picks() if dlg.action == "save" else None
+        dlg.deleteLater()
+        if picks is None:
+            return ""
+        self.temper_requested.emit(*picks)
+        return "save"
 
     def _on_pick(self, cell: "_ChoiceCell", key: str, option: str) -> None:
         """下拉里选了一个：交给 `choose`。记下了页签会当场重摆（`_cells` 换了一份）；还是这一格就是没记下
@@ -1117,6 +1174,7 @@ class InboxPanel(QWidget):
             "unask": lambda: self.unask_requested.emit(key),
             "rules": lambda: self.rules_requested.emit(str(d["rule_ref"])),
             "open": lambda: self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or "")),
+            "temper": self.pick_temper,
         }
         for k in keys:
             menu.addAction(_view.MENU_ZH[k], actions[k])

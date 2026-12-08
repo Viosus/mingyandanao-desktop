@@ -1420,6 +1420,20 @@ def main() -> int:
         InboxItemsDialog(None, **demo_kwargs()).exec()
     cases.append(("资源页 AI收件箱 检查项窗", _inbox_items))
 
+    def _inbox_temper() -> None:
+        # 「钢化」那一行「逐片…」那扇窗（2026-12-07，逐片、逐层选钢化）：两种配置、一组展开到每一行
+        from bll.inbox import temper_pick
+        from bll.inbox.products import Piece
+        from ui.widgets.temper_pick_dialog import TemperPickDialog
+
+        pieces = [Piece(name="6mm钢化+12A+6mm钢化", no=f"BL-{i}", width="1200", height=str(800 + i), row=True)
+                  for i in range(1, 4)] + [Piece(name="8mm白玻+12A+8mm白玻", no="BL-9", width="600", height="400",
+                                                 row=True)]
+        dlg = TemperPickDialog(None, temper_pick.dialog_data(temper_pick.prepare(pieces, {}, {})))
+        dlg._tree.expandItem(dlg._tree.topLevelItem(0))  # noqa: SLF001
+        dlg.exec()
+    cases.append(("资源页 AI收件箱 逐片选钢化", _inbox_temper))
+
     def _inbox_item_edit() -> None:
         # 检查项窗里新加一项的那一扇（QDialog）：关掉 = 不存
         from ui.widgets.inbox_items_dialog import InboxItemEditDialog

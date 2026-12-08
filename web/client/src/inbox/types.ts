@@ -49,6 +49,41 @@ export interface InboxItem {
   pieces?: InboxPiece[]
   /** 展开的那几行（产品明细、尺寸）收放按什么记（同电脑版那棵树重摆时记收放的键） */
   fold_key?: string
+  /** 「钢化」那一行旁边那颗键的名字（逐片、逐层选钢化，2026-12-07，`view.temper_pickable`）；没有就不摆 */
+  temper_pick?: string
+}
+
+/** 逐片选钢化那扇窗里的一行玻璃（`temper_pick.dialog_data`） */
+export interface TemperRow {
+  key: string
+  label: string
+  text: string
+  qty: string
+  source: string
+  picks: string[]
+}
+
+/** 逐片选钢化那扇窗里的一组（同一种配置） */
+export interface TemperGroup {
+  key: string
+  config: string
+  text: string
+  lines: number
+  readable: boolean
+  layers: { name: string; doc: string }[]
+  picks: string[]
+  level: string[]
+  rows: TemperRow[]
+  more: number
+}
+
+/** 逐片选钢化那扇窗要的数据与窗上的字（`GET inbox/<单>/temper`） */
+export interface TemperDialogData {
+  options: string[]
+  all: string
+  groups: TemperGroup[]
+  stale: number
+  texts: Record<string, string>
 }
 
 /** 工艺审核、工厂能不能做、客户标准对国标、说明那几组里的一行 */

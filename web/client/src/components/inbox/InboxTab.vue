@@ -28,6 +28,7 @@ import type {
 import { foldOpen, setFold } from '../../inbox/folds'
 import { postAndWait } from '../../inbox/run'
 import InboxItemsDialog from './InboxItemsDialog.vue'
+import TemperPickDialog from './TemperPickDialog.vue'
 
 const props = defineProps<{ orderId: number }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
@@ -38,6 +39,8 @@ const bad = ref(false)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string } | null>(null)
 const itemsOpen = ref(false)
+/** 「钢化」那一行旁边「逐片…」那扇窗（2026-12-07，逐片、逐层选钢化） */
+const temperOpen = ref(false)
 let seq = 0
 let poll: number | null = null
 
@@ -274,6 +277,7 @@ function onItemPick(item: InboxItem, key: string) {
   else if (key === 'ask') void post('answer', { key: item.key, action: 'ask' })
   else if (key === 'unask') void post('answer', { key: item.key, action: 'unask' })
   else if (key === 'rules') openRules(item.rule_ref)
+  else if (key === 'temper') temperOpen.value = true
   else if (key === 'open') void locate(item.file_id, item.quote)
 }
 
@@ -450,6 +454,9 @@ function itemsChanged() {
                             @change="(v: unknown) => choose(item, v)" />
                   <span v-if="item.choice?.rest" class="rest">{{ item.choice.rest }}</span>
                   <span v-if="!item.choice" :class="{ missing: !item.value }">{{ item.value || zh.data.notProvided }}</span>
+                  <a-button v-if="item.temper_pick" size="small" class="temper-pick" @click.stop="temperOpen = true">
+                    {{ item.temper_pick }}
+                  </a-button>
                 </td>
                 <td class="where">{{ item.where }}</td>
               </tr>
@@ -593,6 +600,7 @@ function itemsChanged() {
     </a-modal>
 
     <InboxItemsDialog :open="itemsOpen" @close="itemsOpen = false" @changed="itemsChanged" />
+    <TemperPickDialog :open="temperOpen" :order-id="orderId" @close="temperOpen = false" @saved="take" />
   </div>
 </template>
 
@@ -738,6 +746,10 @@ tr.data.important td,
 .rest {
   margin-left: 6px;
   color: var(--text-secondary);
+}
+
+.temper-pick {
+  margin-left: 6px;
 }
 
 .where {
