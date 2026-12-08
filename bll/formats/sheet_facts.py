@@ -794,6 +794,27 @@ def _partner_temper(layers: list[str], i: int) -> str:
     return ""
 
 
+_PANE_GLASS_WORD_RE = _re.compile(r"(?<!中空)(?<!夹胶)(?<!夹层)玻璃\s*$")
+_SPACER_SPELL_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:MM|㎜|毫米)?\s*(?:AR|A)?(?![A-Z])")
+_ARGON_WORD_RE = _re.compile(r"充?氩气?")
+
+
+def _same_spelling(text: str) -> str:
+    """`_config_safe` 比之前：每一层末尾的「玻璃」二字去掉（品种字样「中空玻璃」「夹胶玻璃」不动，那几样另有认法）；中空层照
+    `glass_name` 读出的厚度与气体写成「15A」「15AR」（后面的暖边、铝条、(结) 照留）。两边都过一遍，只为比，不改要印的。"""
+    out = []
+    for layer in _SEP_RE.split(str(text or "")):
+        if gn.segment_kind(layer) == "spacer":
+            x = gn.read_spacer(layer)
+            if x.thickness is not None:
+                rest = _ARGON_WORD_RE.sub("", _SPACER_SPELL_RE.sub("", layer, count=1))
+                layer = f"{x.thick_text}{'AR' if x.gas else 'A'}{rest}"
+        elif gn.segment_kind(layer) == "pane":
+            layer = _PANE_GLASS_WORD_RE.sub("", layer)
+        out.append(layer)
+    return "+".join(out)
+
+
 def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, original: str = "") -> str:
     """模型照本厂规则改写的配置名**会不会切错玻璃**。回「哪里不对」，空 = 收。
 
@@ -849,6 +870,10 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
             s = s.replace(code, "")
     if "无银" in ctx and "超级节能膜" in s:
         s = s.replace("超级节能膜", "无银LOW-E")
+    # 写法不同、结构一样的两处先照统一拆层器写成同一种样子再比（2026-12-08，`tools/parser_probe.py` 量出这道闸误拒 13%）：
+    # 每一片末尾的「玻璃」二字（「19mm超白钢化玻璃」，原先最后一片的「钢化玻璃」被当成品种字样整个去掉、判成改了钢化程度）、
+    # 中空层的氩气写成字（「15A充氩」「15mm氩气」写成「15Ar」，原先判成改了字母）
+    s, d = _same_spelling(s), _same_spelling(d)
     s, d = _PRODUCT_SUFFIX_RE.sub("", s), _PRODUCT_SUFFIX_RE.sub("", d)
     lam_words = any(w in s for w in ("夹胶", "夹层", "胶片"))
     both_color = ""

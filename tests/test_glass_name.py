@@ -94,6 +94,25 @@ def test_writing_the_name_reads_the_same_way() -> None:
     assert out == "6mm超白钢化+12A+6mm超白钢化"
 
 
+@pytest.mark.parametrize("src,dst", [
+    ("19mm超白钢化玻璃+15A+19mm超白钢化玻璃", "19mm超白钢化+15A+19mm超白钢化"),
+    ("19mm超白钢化+15A充氩+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),
+    ("19mm超白钢化+15mm氩气+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),
+])
+def test_the_config_gate_takes_the_same_glass_written_another_way(src, dst) -> None:
+    """模型把原件改写成本厂写法时那道闸（`sheet_facts._config_safe`）：写法不同、结构一样的收（原先判成改了钢化程度 / 改了字母）。"""
+    assert sf._config_safe(src, dst, src) == ""
+
+
+@pytest.mark.parametrize("src,dst", [
+    ("19mm超白钢化+15A+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),      # 没写充氩，不许添
+    ("19mm超白钢化+15A+19mm超白钢化", "19mm超白半钢化+15A+19mm超白钢化"),     # 钢化程度
+    ("19mm超白钢化+15A+19mm超白钢化", "19mm超白钢化+12A+19mm超白钢化"),       # 数字
+])
+def test_the_config_gate_still_refuses_another_glass(src, dst) -> None:
+    assert sf._config_safe(src, dst, src) != ""
+
+
 # ---------------------------------------------------------------- 2. 不是玻璃
 
 NOT_GLASS = ["3mm铝单板", "4mm铝塑板", "20mm蜂窝铝板", "6063铝合金副框", "1.4mm不锈钢板", "2mm镀锌钢板", "20mm石材",
