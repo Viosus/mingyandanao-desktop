@@ -38,6 +38,9 @@
 （`contract_diff`，「；」与「/」不算不一样）；第三次真跑又照出表格里接半径那一步把图纸清单里拱形平板玻璃的弧边「R3616」
 接到了编号下面，改成随手写的「R数」要这一行写着「弯」才算、接完再按图上的弧边拿掉一遍（`ai_form._row_radius` / `_drop_edge_radius`）。
 
+**2026-12-08 已写**（用户「可以」）：73 → ver:180，新加 87（jx-face-default-one，ver:181）、88（jx-face-default-many，ver:182），当场确认；
+26 等等审的 ver:177 定了再跑一次（再跑时 73、87、88 会显示成「跳过」：眼前生效的已经不是照着写的那一版 / 已经有了）。
+
 **缺省只读**：连公司库、逐条打印要做什么，一个字不写。`--apply` 才写，而且要这台电脑上登录着有「审核确认」的公司账号
 （`store.confirm_now` 的闸门；没有就只交成待确认，照实说）。
 
@@ -98,7 +101,7 @@ def _by() -> str:
     from bll.auth import service
 
     who = service.shown_name() or "未登录"
-    return f"开发机（{who}账号）：程序接管了的规则删掉或只留一句（2026-12-08 批六）"
+    return f"开发机（{who}账号）：程序写死进程序之后规则跟着改（2026-12-08 批六）"
 
 
 def plan(conn) -> list[tuple[str, str, str, bool]]:
