@@ -14,6 +14,8 @@
 - 收（`keep`）：从一轮真跑的结果里把每一组**没见过的答法**收进来（同一组里回答一字不差的只留一盘），连答得不对、
   程序没兜住的那几盘也收——那正是以后要修的；每组最多留 `KEEP_PER_GROUP` 盘真跑录音（判成不对的优先留；写了「留着」的手改盘不占名额）。
 - 放（`replay`）：照那一盘的开关搭沙箱、装上回答、照整理页那条路转一遍、读硬数据、对着这一组**现在的标准**判。
+  **北京时间停在这一盘录的那一刻**（`meta.json` 的「时间」；2026-12-09 加）：订货时间填开单当天、交货时间照工期往后数，
+  硬数据的指纹里有它们——不冻住，「已知」那几盘录完第二天就「变了个样」（打 1.30.0 时组9 一盘手改盘就这么红的）。
   对不上盘（程序多问了一次模型、问的地方改了名）不拿别的回答顶，记在 `misses` 里——那一盘要重录（真跑一遍）。
 - 每一盘该是什么结果记在它的 `meta.json`「回放该是」里：`对` = 必须对着标准全对；`已知` = 这一盘的答法程序兜不住
   （模型把数抄错了这类），回放出来的硬数据要么和收进来时一样、要么已经全对（那就改成 `对`）——悄悄变成第三种样子就是红。
@@ -88,6 +90,19 @@ def inputs_changed(meta: dict) -> list[str]:
     return out
 
 
+def recorded_at(meta: dict):
+    """这一盘录的时刻（北京时间，带时区）；`meta.json` 的「时间」是 `clock.now_str()` 写的，读不出交回 None（照现在的钟放）。"""
+    from datetime import datetime
+
+    from bll import clock
+
+    text = str(meta.get("时间") or "").strip()
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=clock.FACTORY_TZ)
+    except ValueError:
+        return None
+
+
 def replay(tape_dir: Path, work: Path, *, patch=setattr, expect: list | None = None) -> dict:
     """把一盘放一遍。`work`：一个空目录（沙箱与转出来的单据都落这里）。`patch(对象, 名字, 值)`：测试交 `monkeypatch.setattr`。
     `expect`：这一组现在的标准（不给就照组清单旁边那一份）。回
@@ -115,6 +130,11 @@ def replay(tape_dir: Path, work: Path, *, patch=setattr, expect: list | None = N
     mdf.set_up_sandbox(sandbox, company=company if company.is_file() else None, snapshot=snap if snap.is_file() else None,
                        llm=dict(meta.get("模型配置") or {}), formats=mdf.formats_for(**switches), patch=patch)
     patch(tempfile, "tempdir", str(work))        # 读文件时的临时文件也落在这一盘自己的目录里
+    recorded = recorded_at(meta)
+    if recorded is not None:                     # 钟停在录的那一刻（见文件头「放」那一条）
+        from bll import clock
+
+        patch(clock, "now", lambda: recorded)
     # 进程里记着的几样先清掉（上一盘留下的「这个模型没开通」「这份文件解析过了」不许带到这一盘）
     from bll.ai import llm_client
     from bll.formats import parsex, twice

@@ -50,6 +50,26 @@ def test_a_recorded_run_still_turns_into_the_right_document(tape_dir, tmp_path, 
     assert not problems, "\n".join(problems + ["—— 这一盘放的时候说的最后几句："] + result.get("log", [])[-12:])
 
 
+def test_replay_stops_the_clock_at_the_moment_the_tape_was_recorded(tmp_path, monkeypatch) -> None:
+    """2026-12-09 打 1.30.0 时组9 一盘 12-08 手改的「已知」盘第二天就红了：硬数据的指纹里有开单当天的订货时间。
+    放一盘时北京时间要停在 `meta.json`「时间」那一刻（读不出就照现在的钟）。不要回放库：转那一步换成只看一眼钟。"""
+    from bll import clock
+
+    recorded = cr.recorded_at({"时间": "2026-12-08 21:35:00"})
+    assert recorded.isoformat() == "2026-12-08T21:35:00+08:00"
+    assert cr.recorded_at({"时间": "昨天"}) is None and cr.recorded_at({}) is None
+
+    tape = tmp_path / "g0" / "盘"
+    tape.mkdir(parents=True)
+    (tape / "meta.json").write_text(json.dumps({"组": "g0", "时间": "2026-12-08 21:35:00", "spec": {"inputs": []}},
+                                               ensure_ascii=False), encoding="utf-8")
+    (tape / "tape.json").write_text(json.dumps({"问模型": []}), encoding="utf-8")
+    seen: list[str] = []
+    monkeypatch.setattr(cr.rcg, "convert", lambda spec, work, say: seen.append(clock.today_str()) or [])
+    cr.replay(tape, tmp_path / "work", patch=monkeypatch.setattr, expect=[])
+    assert seen == ["2026-12-08"]
+
+
 # ---------------------------------------------------------------- 站不站得住
 
 def _result(*verdicts, sigs=None, **kw) -> dict:
