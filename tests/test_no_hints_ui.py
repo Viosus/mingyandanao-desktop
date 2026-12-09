@@ -507,8 +507,6 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/quote_sheet.py", "bll/exports_quote_sheet.py",
     # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
     "bll/update/service.py", "bll/update/client.py",
-    # ERP 助手扩展由电脑版代为更新（2026-10-27）：换成了 / 没装成那一句进底栏，关于页那一格
-    "bll/update/erp_extension.py",
     # 侧栏「ERP」（2026-10-15）：打开成没成那一句进底栏
     "bll/erp_web.py",
     # 资源页订单概况、更改记录、文件那一句（2026-10-26 从资源页挪进 bll，网页版资源页同一份）

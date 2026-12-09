@@ -255,7 +255,7 @@ def test_format_targets_and_buttons_follow_their_keys(win, as_user):
     assert ft.PRODUCTS_INTO_ORDER in [a.text() for a in fmt.build_folder_menu().actions()]
     menu = QMenu()
     fmt._product_menu_extra(menu, [])                                               # noqa: SLF001
-    assert "录入 ERP…" in [a.text() for a in menu.actions()]
+    assert "录入 ERP…" not in [a.text() for a in menu.actions()]    # 2026-12-09 随 ERP 助手插件删了，谁都没有
 
 
 # ---------------------------------------------------------------- 知识库

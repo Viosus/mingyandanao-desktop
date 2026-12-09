@@ -18,7 +18,7 @@
 - 转出来的文件：预览 / 下载走 `preview/src/<来源>/content`（没登记进库的挂在暂存号上 `staged-<号>`，登记进库的读库里那一份
   `lib-<编号>`）；`POST format/products/{id}/edit`（「修改」：交回库里的编号，浏览器进 Excel 编辑页）、
   `POST format/products/{id}/rename`（「改名」）、`POST format/products/drop`（「从列表里拿掉」）——2026-11-23，同电脑版；
-  `POST format/products/{id}/erp`：录入 ERP（先回显原值，点了才存）；`GET format/compare`、`GET format/compare/side`：对照；
+  `GET format/compare`、`GET format/compare/side`：对照（原先还有 `POST format/products/{id}/erp` 给 ERP 助手插件存待录入单，12-09 删了）；
 - `POST format/template`：「其他」那张空白表；`GET format/order_files`：从这一单的文件里选（含云端，产物也列）；
 - `POST format/rules`：「转换规则」小窗摆哪一类、列哪几条；
 - `GET format/folders?mode=existing|new` + `POST format/save_all`：「存进文件夹」（2026-11-23 起整理页只有这一颗；原 11-02
@@ -128,7 +128,7 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
             "rename_title": ft.RENAME_TITLE, "rename_field": ft.RENAME_FIELD,
             "order_files_title": ft.ORDER_FILES_TITLE, "order_files_ok": ft.ORDER_FILES_OK,
             "review_title": ft.REVIEW_TITLE, "review_ok": ft.REVIEW_OK,
-            "drawings_pdf_title": ft.DRAWINGS_PDF_TITLE, "erp_title": ft.ERP_TITLE, "erp_confirm": ft.ERP_CONFIRM,
+            "drawings_pdf_title": ft.DRAWINGS_PDF_TITLE,
             "compare_original": ft.COMPARE_ORIGINAL, "compare_product": ft.COMPARE_PRODUCT,
         },
         "product_columns": list(ft.PRODUCT_COLUMNS),
@@ -140,10 +140,7 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
         "queue_menu": [{"key": k, "label": label} for k, label in ft.QUEUE_MENU],
-        # 「录入 ERP」那一项：岗位用不了（`format.erp_entry`）、本厂资料有 ERP 地址（程序直连 ERP 录的厂，2026-11-20 起
-        # 只录这一单「已制合同」里的合同，在电脑版资源页录）就不摆
-        "product_menu": [{"key": k, "label": label} for k, label in ft.PRODUCT_MENU
-                         if k != "erp" or (fx.allowed("format.erp_entry", ident) and not _erp_direct())],
+        "product_menu": [{"key": k, "label": label} for k, label in ft.PRODUCT_MENU],
         "drawings_pdf_choices": [{"value": v, "label": label} for v, label in ft.DRAWINGS_PDF_CHOICES],
         "rules_window": {"columns": list(rules_window.SCOPE_COLUMNS),
                          "tabs": [{"key": k, "label": label} for k, label in rules_window.OWNER_TABS]},
@@ -166,7 +163,7 @@ def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "said": {
             "no_current": ft.NO_CURRENT, "cancelled": ft.CANCELLED, "rotation_cancelled": ft.ROTATION_CANCELLED,
             "finding_scale": ft.FINDING_SCALE, "stopping": ft.STOPPING, "stopping_keep": ft.STOPPING_KEEP,
-            "template_gone": ft.TEMPLATE_GONE, "erp_skipped": ft.ERP_SKIPPED,
+            "template_gone": ft.TEMPLATE_GONE,
             "review_cancelled": ft.review_cancelled("转"), "review_cancelled_save": ft.review_cancelled("存"),
             "save_cancelled": ft.SAVE_CANCELLED, "save_nothing": ft.SAVE_NOTHING,
             "pick_one_product": ft.PICK_ONE_PRODUCT,
@@ -1468,53 +1465,6 @@ def drop_products(body: ProductIdsBody, request: Request, user: WebUser = Depend
     for prod in gone:
         staging.drop(user, prod.id)
     return {"said": ft.product_dropped([p.name for p in gone]), "products": sess.products_payload()}
-
-
-class ErpBody(BaseModel):
-    order_id: int | None = None
-    confirm: bool = False
-
-
-def _erp_direct() -> bool:
-    """本厂资料有 ERP 地址（程序直连 ERP 录的厂）：整理页不存待录入单（2026-11-20：只录「已制合同」里的合同）。"""
-    from bll.erp_web import configured_url
-
-    try:
-        return bool(configured_url())
-    except Exception:  # noqa: BLE001 - 本厂资料读不出：照老的「录入 ERP」
-        return False
-
-
-@router.post("/format/products/{pid}/erp", dependencies=[Depends(require_feature("format.erp_entry"))])
-def product_erp(pid: str, body: ErpBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「录入 ERP…」：先把那几格原值回显（铁律 2），点了「存为待录入单」才存（`bll/erp_entry`）。
-    本厂资料有 ERP 地址的厂不存（只录「已制合同」里的合同，2026-11-20）。"""
-    from bll import erp_entry, errtext
-    from bll.widgets import erp_text
-    from bll.widgets import format_text as ft
-
-    if _erp_direct():
-        return {"said": erp_text.NOT_FINAL_ENTRY}
-    sess = session_of(request.app.state.brain, user)
-    prod = sess.product(pid)
-    erp = (prod.erp if prod is not None else None) or {}
-    if not erp or not isinstance(erp.get("data"), dict):
-        return {"said": ft.ERP_NOT_LAYOUT}
-    if body.order_id is None:
-        return {"said": ft.ERP_NO_ORDER}
-    with open_conn() as conn:
-        _visible_order(conn, int(body.order_id))
-        customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer"))
-        draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
-                                          source_file=prod.name, customer_no=customer_no, values=erp.get("values"))
-        if not body.confirm:
-            return {"ask": "confirm", "title": ft.ERP_TITLE, "body": "\n".join(erp_entry.summary_lines(draft)),
-                    "confirm": ft.ERP_CONFIRM}
-        try:
-            _did, said = erp_entry.save(conn, int(body.order_id), draft)
-        except (ValueError, OSError) as exc:
-            said = f"没有存待录入单：{errtext.said(exc)}"
-    return {"said": said}
 
 
 @router.get("/format/compare")

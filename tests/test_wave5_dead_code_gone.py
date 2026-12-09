@@ -41,6 +41,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 #: (模块, 类名或空串, 名字)
 GONE = (
+    # 2026-12-09 ERP 助手插件弃用：整理页给插件存待录入单那一路、Edge 带扩展启动、关于页那一行
+    ("activity.format_activity", "FormatActivity", "push_product_to_erp"),
+    ("activity.format_activity", "FormatActivity", "_erp_entry_for"),
+    ("bll.erp_entry", "", "draft_from_form"),
+    ("bll.erp_entry", "", "summary_lines"),
+    ("bll.erp_entry", "", "layout_ok"),
+    ("bll.erp_web", "", "managed_extension"),
+    ("activity.about_activity", "AboutPanel", "_erp_extension_text"),
     # 从 v0.1.0 起就没人调的模型抽槽位
     ("bll.remarks.slots", "", "extract_slots_llm"),
     # 写下之后一次都没用过的图标圆底
@@ -213,6 +221,9 @@ GONE_MODULES = (
     # 2026-11-05 待办三端互通：会后待办改由 `GET /api/todos` 一次取全部（`bll/todos/server_todos`），
     # 逐家客户翻复盘那一份（最多 30 家、没关联客户的备忘取不到）删了
     "bll.todos.meeting_todos",
+    # 2026-12-09 ERP 助手插件弃用（12-08 全部电脑卸载）：电脑版代为更新浏览器扩展那一路与它的发版工具
+    "bll.update.erp_extension",
+    "tools.publish_erp_extension",
 )
 GONE_FILES = (
     "bll/knowledge/migrate_rules.py",
@@ -231,6 +242,10 @@ GONE_FILES = (
     "bll/erp_link/sync.py",
     "tests/test_erp_link.py",
     "bll/todos/meeting_todos.py",
+    "bll/update/erp_extension.py",
+    "tools/publish_erp_extension.py",
+    "tests/test_erp_extension_update.py",
+    "tests/test_erp_extension_update_offscreen.py",
 )
 
 

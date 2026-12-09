@@ -22,7 +22,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -100,11 +99,6 @@ class AboutPanel(QWidget):
             # 服务器上的版本与上一次查的时间（2026-10-11 自动更新）：只是一行数据，查在头像菜单「检查更新」
             ("最新版本", self._latest_version_text()),
         ]
-        # 电脑版代为更新的 ERP 助手扩展（2026-10-27）：装了哪一版、在哪个文件夹——浏览器里「加载解压缩的扩展」选的就是它。
-        # 本厂没用 ERP 就不摆这一行
-        ext = self._erp_extension_text()
-        if ext:
-            rows.append(("ERP 助手扩展", ext))
         rows.append(("出品", f"{VENDOR_NAME}公司"))
         self._fill("app", rows)
         # 「数据口径」那一框 2026-09-28 铁律 12 删了（见文件头）
@@ -134,16 +128,6 @@ class AboutPanel(QWidget):
         if not when:
             return "未检查"
         return f"{latest}（{when} 查）" if latest else f"没查到（{when} 查）"
-
-    @staticmethod
-    def _erp_extension_text() -> str:
-        try:
-            from bll.update import erp_extension
-
-            return erp_extension.status()
-        except Exception as exc:  # noqa: BLE001 - 读不出就不摆这一行，关于页照开
-            print(f"[about] 读 ERP 助手扩展失败：{exc!r}", file=sys.stderr, flush=True)
-            return ""
 
     @staticmethod
     def _cad_rows() -> list[tuple[str, str]]:

@@ -136,8 +136,6 @@ NO_ERP_URL = "本厂资料里没有 ERP 地址，没有录进 ERP。"
 FILES_NOT_READ = "这一单的文件还没读出来，没有录进 ERP。"
 NO_FINAL = "这一单的「已制合同」里还没有合同，没有录进 ERP。"
 NOT_FINAL = "这份文件不在这一单的「已制合同」里，没有录进 ERP。"
-#: 直连 ERP 的厂（本厂资料有 ERP 地址）在整理页 / 网页版存待录入单：只认已制合同，转出来的那一份不存
-NOT_FINAL_ENTRY = "这一份不在这一单的「已制合同」里，没有存待录入单。"
 
 
 def final_label(name: str) -> str:

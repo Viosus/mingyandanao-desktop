@@ -16,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+from tests import erp_drafts  # noqa: E402
 from bll import erp_entry  # noqa: E402
 from bll.erp_api import order_push  # noqa: E402
 from bll.erp_api.session import ErpError, ErpSession  # noqa: E402
@@ -130,7 +131,7 @@ def test_parts_are_carried_only_while_every_line_is_the_same():
 # ---------------------------------------------------------------- 录进 ERP
 
 def _push(conn, oid, fake: FakeErp, parts=(1, 2, 2)):
-    erp_entry.save(conn, oid, erp_entry.draft_from_form(_draft(), layout_key="contract"))
+    erp_entry.save(conn, oid, erp_drafts.draft_from_form(_draft(), layout_key="contract"))
     with _session(fake) as s:
         plan = order_push.make_plan(s, erp_entry.load(conn, oid), prof=PROF)
         for i, p in enumerate(parts):
@@ -207,7 +208,7 @@ def test_merging_back_says_which_earlier_numbers_were_left_in_erp():
 def test_approval_runs_part_by_part_and_pending_parts_are_remembered():
     conn = db.connect(":memory:")
     oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
-    erp_entry.save(conn, oid, erp_entry.draft_from_form(_draft(), layout_key="contract"))
+    erp_entry.save(conn, oid, erp_drafts.draft_from_form(_draft(), layout_key="contract"))
     erp_entry.mark_done(conn, oid, "JX261118001", {"djno": "JX261118001", "parts": [
         {"part": 1, "djno": "JX261118001", "routes": {}}, {"part": 2, "djno": "JX261118002", "routes": {}}]})
     assert erp_entry.approval_pending(erp_entry.load(conn, oid)) == {}          # 还没审过：不算没审完

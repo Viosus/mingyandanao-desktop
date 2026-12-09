@@ -5408,7 +5408,13 @@
   测试 `tests/test_compare_group7_contract.py` 末段。
 - **ERP 助手插件（浏览器扩展 + 插件服务）2026-12-08 起已在全部电脑上卸载弃用**（用户原话「插件现在已经在全部的电脑上卸载弃用了，写进配置文件。」）。
   新功能不再跟插件那一侧（不改 `D:\ERP拓展`、不部署 8790 / 8791、不再发扩展更新包）；录进 ERP 走电脑版直连（`bll/erp_api/`）。下面几条插件的留档只剩历史意义；
-  电脑版里给插件用的几处（扩展代为更新 `bll/update/erp_extension.py`、侧栏「ERP」键带 `--load-extension`、存待录入单给侧栏录）还在代码里，删不删等用户定。
+  **2026-12-09 用户「插件相关的代码可以删除了」，电脑版里给插件用的几处删了**：扩展代为更新（`bll/update/erp_extension.py`、
+  `activity/update_controller._ExtWorker`、`tools/publish_erp_extension.py`、关于页「ERP 助手扩展」那一行）、侧栏「ERP」起 Edge 时的
+  `--load-extension`、整理页给插件存待录入单那一路（「转出来的文件」下面那颗「录入 ERP」、右键「录入 ERP…」、网页版
+  `POST format/products/{id}/erp`；`erp_entry.draft_from_form / summary_lines / layout_ok` 跟着删，`draft_from_form` 挪进 `tests/erp_drafts.py`
+  给 ERP 直连录入的用例造草稿）。**留着的**：功能键 `format.erp_entry`（它也管资源页直连录 ERP 那颗键）、`bll/erp_entry` 存待录入单与记进度
+  （直连录 ERP、订单助手读它）、读历史数据的几处（`folder_people` 认插件记的 actor、`blobs` / `oss` 认插件写的文件行与对象键、
+  `customers` 的 `lkd_xlsx` 来源名、`oss.example.yaml` 的 `fetch_hosts`）。删掉的名字登在 `tests/test_wave5_dead_code_gone.py`。
 - **ERP 助手插件改成明之言账号登录、资料挂 JX、电脑版出待录入单给它录进 ERP（2026-10-23～24 用户：「我在d盘中放了ERP拓展的源代码。
   评估一下现在该如何改进此应用，并且把所有的erp连接信息写成md文件放进docs里。最后评估可不可以用ai直接把合同录入erp」；
   「录进erp的时候其实没有单据，erp自己会出一个jx号。插件的资料挂在JX」）**。源码在 `D:\ERP拓展`（不是 git；与服务器部署的一版逐文件比过，

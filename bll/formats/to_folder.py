@@ -67,7 +67,7 @@ PREFILL_KEYS = ("customer", "delivery_date")
 
 
 def _prefill_value(key: str, form: dict) -> str:
-    """一份转出来的单据上这一格写的什么：先看 `data` 再看 `values`（同 `erp_entry.draft_from_form`）；交货日期换成 YYYY-MM-DD，认不出回空。"""
+    """一份转出来的单据上这一格写的什么：先看 `data` 再看 `values`；交货日期换成 YYYY-MM-DD，认不出回空。"""
     raw = ""
     for part in ("data", "values"):
         got = form.get(part) if isinstance(form, dict) else None

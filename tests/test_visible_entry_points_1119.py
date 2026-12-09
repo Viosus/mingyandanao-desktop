@@ -336,74 +336,10 @@ def test_into_this_order_without_one_says_so(format_page, tmp_path) -> None:
     assert page._save_to_current() == "没有当前单，没有存进文件夹。"   # noqa: SLF001
 
 
-def _erp_row(name: str = "合同.xlsx") -> dict:
-    return {"src_path": rf"D:\x\{name}", "erp": {"layout": "contract", "data": {"customer": "甲", "items": []},
-                                                 "values": {}}}
-
-
-def test_the_format_erp_button_shows_only_for_factories_without_direct_erp(format_page, monkeypatch) -> None:
-    """2026-11-20：直连 ERP 的厂只录「已制合同」里的合同（在资源页录），整理页那颗键不摆；没配 ERP 地址的厂照旧
-    「录入 ERP」（存待录入单给 ERP 助手扩展）。"""
-    page = format_page
-    _erp_on(monkeypatch, True)
-    page._sync_erp_btn()                                      # noqa: SLF001
-    assert page._erp_btn.isHidden()                           # noqa: SLF001
-    _erp_on(monkeypatch, False)
-    page._sync_erp_btn()                                      # noqa: SLF001
-    assert not page._erp_btn.isHidden() and page._erp_btn.text() == ft.ERP_ENTRY_BUTTON   # noqa: SLF001
-    assert page._erp_btn.isEnabled(), "主色键不灰（灰着看不出来），点了说一句"            # noqa: SLF001
-
-
-def test_the_format_erp_button_hides_for_a_role_without_erp(format_page, monkeypatch) -> None:
-    from bll.auth import features
-
-    _erp_on(monkeypatch, False)
-    real = features.allowed
-    monkeypatch.setattr(features, "allowed", lambda key, *a, **k: False if key == "format.erp_entry" else real(key, *a, **k))
-    format_page._sync_erp_btn()                               # noqa: SLF001
-    assert format_page._erp_btn.isHidden()                    # noqa: SLF001
-
-
-def test_the_format_erp_button_with_nothing_to_save(format_page, monkeypatch) -> None:
-    _erp_on(monkeypatch, False)
-    assert format_page.push_product_to_erp() == ft.ERP_NOTHING
-
-
-def test_the_format_page_does_not_push_for_a_direct_erp_factory(format_page, monkeypatch) -> None:
-    page = format_page
-    _erp_on(monkeypatch)
-    page._product_rows.insert(0, _erp_row())                            # noqa: SLF001
-    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: pytest.fail("不录，不问"))
-    assert page.push_product_to_erp() == erp_text.NOT_FINAL_ENTRY
-    assert not hasattr(page, "_erp_push_for") and not hasattr(page, "erp_flow"), "整理页不再直连 ERP 录"
-
-
-def test_the_format_erp_button_without_an_erp_address_saves_a_pending_entry(format_page, monkeypatch) -> None:
-    page = format_page
-    _erp_on(monkeypatch, False)
-    page._product_rows.insert(0, {"src_path": r"D:\x\说明.txt"})         # noqa: SLF001 - 不是按版式填出来的
-    page._product_rows.insert(0, _erp_row())                            # noqa: SLF001
-    saved = []
-    monkeypatch.setattr(page, "_erp_entry_for", lambda row: saved.append(row))
-    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: pytest.fail("只有一份不问"))
-    page.push_product_to_erp()
-    assert len(saved) == 1 and saved[0]["src_path"].endswith("合同.xlsx")
-
-
-def test_the_format_erp_button_asks_when_several_can_be_saved(format_page, monkeypatch) -> None:
-    page = format_page
-    _erp_on(monkeypatch, False)
-    page._product_rows.insert(0, _erp_row("旧合同.xlsx"))               # noqa: SLF001
-    page._product_rows.insert(0, _erp_row("新合同.xlsx"))               # noqa: SLF001
-    asked = []
-    saved = []
-    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: asked.append(rows) or rows[1])
-    monkeypatch.setattr(page, "_erp_entry_for", lambda row: saved.append(row))
-    page.push_product_to_erp()
-    assert [Path(r["src_path"]).name for r in asked[0]] == ["新合同.xlsx", "旧合同.xlsx"]
-    assert saved[0]["src_path"].endswith("旧合同.xlsx")
-    monkeypatch.setattr(page, "_ask_erp_row", lambda rows: None)
-    assert page.push_product_to_erp() == ft.ERP_NOT_PICKED
+def test_the_format_page_has_no_erp_button_any_more(format_page) -> None:
+    """整理页「录入 ERP」那颗键（2026-11-19，给 ERP 助手插件存待录入单）随插件弃用 2026-12-09 删了：
+    录进 ERP 只在资源页录这一单「已制合同」里的合同。"""
+    assert not hasattr(format_page, "_erp_btn") and not hasattr(format_page, "push_product_to_erp")
 
 
 def test_the_folder_menu_is_in_the_selftest_menu_gate() -> None:

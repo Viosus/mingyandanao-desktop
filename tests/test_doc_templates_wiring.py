@@ -79,14 +79,12 @@ def test_assembly_picks_family_rules_for_a_new_format_and_own_rules_only_for_it(
 
 
 def test_family_checks_elsewhere(formats):
-    from bll import erp_entry
     from bll.formats import ai_form
     from bll.rules import program
 
     assert ai_form._has_requirements_block(NEW) and ai_form._contract_min_area("order") == 0.0  # noqa: SLF001
     assert ai_form._doc_zh(NEW) == "别家订单"  # noqa: SLF001
     assert program.has_requirements(NEW) and not program.has_requirements("statement")
-    assert erp_entry.layout_ok(NEW) and not erp_entry.layout_ok("statement")
 
 
 # ---------------------------------------------------------------- 版式清单：换名字、停用的拿掉、新建的接在后面

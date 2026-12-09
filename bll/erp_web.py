@@ -21,8 +21,7 @@
   用户名密码、里面有空格）一律不打开——它会被原样拼进一条命令行。
 - 起 Edge 用参数表、不经过 shell，环境剥掉我们自己的 `QT_*` / `_PYI_*`（`bll/update/launcher.child_env`）。
   Edge 窗口是独立进程，我们的程序关了它照开着。
-- **ERP 助手扩展跟着带上**（2026-10-27）：电脑版代为更新的扩展装在数据盘 `erp_extension/`（`bll/update/erp_extension`），
-  装了就 `--load-extension` 那个文件夹——这份档案是我们建的，没人会去它的扩展管理页手动加载。
+- 原先还用 `--load-extension` 带上电脑版代为更新的 ERP 助手扩展（2026-10-27）；插件 2026-12-08 起全部电脑卸载弃用，12-09 删了。
 
 测试与自检不起外部程序：`LAUNCH_ENABLED`（tests/conftest.py 会话级、`main._isolate_db_for_selftest` 都关）；
 要看命令的用例自己打开它并换掉 `_popen` / `_startfile`。
@@ -163,28 +162,10 @@ def profile_dir(account: str) -> Path:
     return data_path(PROFILE_DIR, name)
 
 
-def edge_command(edge: str, url: str, profile: Path, extension: Path | None = None) -> list[str]:
-    """起 Edge app 窗口的参数表（不经过 shell，地址已经过 `check_url`）。
-
-    `extension`（2026-10-27）：电脑版代为更新的 ERP 助手扩展所在的文件夹（`bll/update/erp_extension`）。这份 Edge 档案
-    是我们自己建的，人不会去它的扩展管理页里加载扩展，所以用 `--load-extension` 带上（2026-10-26 无头 Edge 156 实测还认）；
-    扩展之后的更新由它自己从这个文件夹换上。没装就不带。"""
-    cmd = [edge, f"--app={url}", f"--user-data-dir={profile}",
-           "--no-first-run", "--no-default-browser-check"]
-    if extension is not None:
-        cmd.append(f"--load-extension={extension}")
-    return cmd
-
-
-def managed_extension() -> Path | None:
-    """电脑版装好的 ERP 助手扩展文件夹；没装（数据盘上没有能读的 manifest.json）回 None。"""
-    try:
-        from bll.update import erp_extension
-
-        return erp_extension.folder() if erp_extension.installed_version() else None
-    except Exception as exc:  # noqa: BLE001 - 读不出就不带扩展，ERP 照开
-        print(f"[erp_web] 读 ERP 助手扩展失败：{exc!r}", file=sys.stderr, flush=True)
-        return None
+def edge_command(edge: str, url: str, profile: Path) -> list[str]:
+    """起 Edge app 窗口的参数表（不经过 shell，地址已经过 `check_url`）。"""
+    return [edge, f"--app={url}", f"--user-data-dir={profile}",
+            "--no-first-run", "--no-default-browser-check"]
 
 
 def _popen(cmd: list[str]) -> None:
@@ -223,7 +204,7 @@ def open_erp(prof: dict | None = None) -> tuple[bool, str]:
         except OSError as exc:            # 建不出来交给 Edge 自己建；它也建不出来会自己说
             print(f"[erp_web] 建 Edge 档案目录失败：{exc!r}", file=sys.stderr, flush=True)
         try:
-            _popen(edge_command(edge, url, profile, managed_extension()))
+            _popen(edge_command(edge, url, profile))
             return True, "已打开 ERP。"
         except OSError as exc:
             print(f"[erp_web] 起 Edge 失败：{exc!r}", file=sys.stderr, flush=True)

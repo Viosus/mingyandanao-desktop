@@ -300,7 +300,7 @@ def test_doc_plan_waits_for_answers_then_lands(app, monkeypatch, tmp_path):
                            headers=h).json()
     assert done["said"].startswith("已出合同"), done
     assert landed == {"order_date": "2026-10-27"}
-    assert any(p["erp"] is False for p in done["products"])
+    assert done["products"] and all("erp" not in p for p in done["products"])   # 「录入 ERP…」12-09 随插件删了
 
 
 def test_scale_is_two_steps_and_echoes_on_the_button(app, monkeypatch):

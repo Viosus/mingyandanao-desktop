@@ -1880,15 +1880,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _apply_features(self) -> None:
         """用不了的根本不摆：第一个框只列 `format.<目标>` 能用的；`format.rules` → 「转换规则」不摆；
-        `format.save_material` → 「存为本单料单」、「存进文件夹」里的「存进本单」不摆；`format.erp_entry` → 右键没有「录入 ERP…」
-        （`_product_menu_extra`）。建页跑一次、换账号再跑；目标换了就把第二个框与确认键重算一遍。"""
+        `format.save_material` → 「存为本单料单」、「存进文件夹」里的「存进本单」不摆。
+        （原先 `format.erp_entry` 还管右键「录入 ERP…」——给 ERP 助手插件存待录入单，插件 2026-12-08 弃用、12-09 删了。）
+        建页跑一次、换账号再跑；目标换了就把第二个框与确认键重算一遍。"""
         from bll.auth import features
 
         before = self._current_target()
         self._fill_targets()
         self._save_allowed = features.allowed("format.save_material")   # 「存进文件夹」点开时按它摆不摆「存进本单」
         self._sync_rule_entries()
-        self._sync_erp_btn()                     # 「录进 ERP」那颗键：岗位用不了不摆、名字跟着本厂资料（2026-11-19）
         if getattr(self, "_choices_ready", False) and (before != self._current_target() or not self._save_allowed):
             self._on_target_changed()
 
@@ -2731,101 +2731,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._folder_btn.setObjectName("formatSaveToFolder")
         set_btn_role(self._folder_btn, "outline")    # 同原先中间那颗「放进云文件夹」；主色的灰着看不出来（存的那一趟它灰着）
         self._folder_btn.clicked.connect(lambda _=False: self.show_folder_menu())
-        # 「录入 ERP」（2026-11-19 用户：「依然没有一个显目的按钮让使用者把合同录入erp」——原先只在「转出来的文件」右键里）：
-        # 主色键，摆在「存进文件夹」下面，把选中的那一份存为待录入单（ERP 助手扩展那边录）；没选中时只有一份能存就是它、
-        # 几份就先问存哪一份（`push_product_to_erp`）。**不灰**：主色键灰着和亮着看不出差别（base.qss 没有 primary 的 :disabled），
-        # 点了没反应最糟——右栏里一份能存的都没有时点了说一句结果。岗位用不了「录入 ERP」不摆（`_apply_features`）。
-        # **本厂资料有 ERP 地址（程序直连 ERP 录）的厂不摆**（2026-11-20：只录这一单「已制合同」里的合同，在资源页录）
-        self._erp_btn = QPushButton(_ft.ERP_ENTRY_BUTTON)
-        self._erp_btn.setObjectName("formatErpBtn")
-        set_btn_role(self._erp_btn, "primary")
-        self._erp_btn.clicked.connect(lambda _=False: self.push_product_to_erp())
-        # 两颗各占一行、摞着（不并排）：这一栏最窄时并排两颗带样式的键会把整页的最小宽度顶过工作区下限
-        # （离屏量过：并排 699，摞着回到改之前的 634 以内）；「存进文件夹」整行宽，也更显眼
+        # 原先下面还摞着一颗「录入 ERP」（2026-11-19，给 ERP 助手插件存待录入单）；插件 2026-12-08 弃用、12-09 删了
         bv.addWidget(self._folder_btn)
-        bv.addWidget(self._erp_btn)
-        self._sync_erp_btn()
         return box
-
-    # ---- 「录进 ERP」那颗键（2026-11-19） ----
-
-    @staticmethod
-    def _erp_row_usable(row) -> bool:
-        """这一行是不是按合同 / 订单版式填出来的、能收成待录入单（同右键那一项亮不亮的判据）。"""
-        from bll import erp_entry
-
-        erp = row.get("erp") if isinstance(row, dict) else None
-        return bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))
-
-    @staticmethod
-    def _erp_direct() -> bool:
-        """本厂资料有 ERP 地址（程序直连 ERP 录）。这样的厂整理页不录、不存待录入单（2026-11-20：只录「已制合同」里的合同）。"""
-        from bll.erp_web import configured_url
-
-        try:
-            return bool(configured_url())
-        except Exception:  # noqa: BLE001 - 本厂资料读不出：照老的「录入 ERP」摆（真存时 `_erp_entry_for` 再判一次）
-            return False
-
-    def _sync_erp_btn(self) -> None:
-        """那颗键摆不摆：岗位用得了「录入 ERP」、本厂资料没有 ERP 地址才摆（有地址的厂在资源页「已制合同」里录）。
-        建页、换账号、右栏多一份时各摆一次（上一趟转换之后本厂资料可能刷新过）。不灰（见建键那一段）。"""
-        btn = getattr(self, "_erp_btn", None)
-        if btn is None:
-            return
-        from bll.auth import features
-
-        try:
-            allowed = features.allowed("format.erp_entry")
-        except Exception:  # noqa: BLE001 - 判不出来就照旧摆着（真走到时那道闸再说一句）
-            allowed = True
-        try:
-            btn.setVisible(allowed and not self._erp_direct())
-        except RuntimeError:
-            pass                                 # 页面已经没了（关主窗口时）
-
-    def push_product_to_erp(self) -> str:
-        """「录入 ERP」那颗键：选中的那一份（选了几份只认能存的那一份；能存的不止一份时先问存哪一份）；
-        一份都没选中时右栏里能存的只有一份就是它，几份就先问存哪一份；挑定了走右键那一项同一条路（`_erp_entry_for`，
-        存待录入单）。本厂资料有 ERP 地址的厂不存（只录「已制合同」里的合同，2026-11-20）。返回中文一句话（也写进提示条）。"""
-        from bll.auth import features
-        from bll.widgets import erp_text
-
-        if not features.allowed("format.erp_entry"):
-            said = features.hidden_said("format.erp_entry") + "。"
-            self._hint.setText(said)
-            return said
-        if self._erp_direct():
-            said = erp_text.NOT_FINAL_ENTRY
-            self._hint.setText(said)
-            return said
-        rows = self._product_rows
-        picked_paths = {str(p) for p in self._products.selected_paths()}
-        picked = [r for r in rows if str(r.get("src_path")) in picked_paths and self._erp_row_usable(r)]
-        pool = picked or [r for r in rows if self._erp_row_usable(r)]
-        if not pool:
-            said = _ft.ERP_NOTHING
-            self._hint.setText(said)
-            return said
-        row = pool[0] if len(pool) == 1 else self._ask_erp_row(pool)
-        if row is None:
-            said = _ft.ERP_NOT_PICKED
-            self._hint.setText(said)
-            return said
-        self._erp_entry_for(row)
-        return self._hint.text()
-
-    def _ask_erp_row(self, rows: list):
-        """几份都能存：问存哪一份（文件名，最新的在上面）。取消 / 离屏用例回 None。"""
-        if not self._exec_dialogs:
-            return None
-        from ui.widgets.brain.choice_dialog import ChoiceDialog
-
-        options = [(i, Path(str(r.get("src_path") or "")).name) for i, r in enumerate(rows)]
-        got = ChoiceDialog.choose(self.dialog_parent(), _ft.ERP_PICK_TITLE, options)
-        if got is None or got is ChoiceDialog.CLEAR:
-            return None
-        return rows[int(got)]
 
     def build_folder_menu(self):
         """「存进文件夹」那三项：存进本单（当前单；没有当前单时灰着，不说为什么）/ 存进已有文件夹（挑一单）/
@@ -3696,7 +3604,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._products.setItem(row, col, _Item(text))
         self._products.set_row_path(row, str(path))
         self._refresh_product_cells()
-        self._sync_erp_btn()                     # 「录进 ERP」那颗键的名字跟着本厂资料（转之前可能刷新过配置）
         self._products.scrollToTop()
         # 2026-09-25 起第一份转出来时在提示条后面接过一句「已列进那一栏，可以直接拖出去」；
         # 2026-09-28 铁律 12 删了（那是用法说明）。提示条上留的是调用方刚写的这一次转换的结果。
@@ -4820,14 +4727,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._open_compare(job.sources, [(p, Path(p).name) for p in job.products], job.notes, job.name)
 
     def _product_menu_extra(self, menu, rows) -> None:
-        """「转出来的文件」右键多两项：「对照」（左边原件、右边这一份）、「录入 ERP…」（2026-10-24，只给按
-        合同 / 订单版式填出来的那几份：把填好的值存成这一单的待录入单，插件那边列出来录进 ERP）。
-        本厂资料有 ERP 地址（程序直连 ERP 录）的厂没有「录入 ERP…」：2026-11-20 起只录这一单「已制合同」里的合同
-        （资源页那边录），整理页转出来的那一份不录（原先这里是「录进 ERP…」直连录，2026-11-18）。"""
-        from bll import erp_entry
-
-        from bll.auth import features
-
+        """「转出来的文件」右键：预览、发送到、修改、改名、拿掉、「对照」（左边原件、右边这一份）、存成本厂格式。
+        原先还有「录入 ERP…」（2026-10-24，给 ERP 助手插件存待录入单）；插件 2026-12-08 弃用、12-09 删了。
+        录进 ERP 只在资源页录这一单「已制合同」里的合同（2026-11-20）。"""
         row = getattr(menu, "anchor_row", None) or (rows[0] if len(rows) == 1 else None)
         menu.addSeparator()
         picked = [r for r in (rows or []) if isinstance(r, dict)] or ([row] if row else [])
@@ -4853,12 +4755,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 「其他」那张空白表存成本厂的出单格式（2026-12-03）：去设置页「出单格式」那一组标记、交一版
             act = menu.addAction(_tx_doc.SAVE_AS_FORMAT, lambda r=row: self.save_blank_as_format(r))
             act.setEnabled(bool(isinstance(row, dict) and row.get("blank")))
-        if not features.allowed("format.erp_entry") or self._erp_direct():
-            return                                  # 岗位用不了「录入 ERP」（2026-11-02）/ 直连 ERP 的厂：那一项根本不摆
-        erp = (row or {}).get("erp") if isinstance(row, dict) else None
-        usable = bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))
-        act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
-        act.setEnabled(usable)
 
     @staticmethod
     def _can_save_format() -> bool:
@@ -4877,7 +4773,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _erp_of(plan):
-        """落好的那一份是按哪种版式、真印出去什么（给右键「录入 ERP…」）；不是厂里版式填出来的回 None。
+        """落好的那一份是按哪种版式、真印出去什么（「存进文件夹」新建文件夹时预填客户与交期用，`to_folder.new_folder_prefill`）；
+        不是厂里版式填出来的回 None。
         读 `render_plan` 挂回来的 `final_data / final_values`（人在缺漏确认窗里补过的），没有才退回填表那一刻的 `form.data`。"""
         form = getattr(plan, "form", None)
         data = getattr(plan, "final_data", None)
@@ -4890,56 +4787,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return None
         return {"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data),
                 "values": dict(values) if isinstance(values, dict) else {}}
-
-    def _erp_entry_for(self, row) -> None:
-        """「录入 ERP…」：把这一份填好的值存成当前单的待录入单（`bll/erp_entry`）。写操作：先弹确认窗把那几格
-        原值回显（铁律 2），点了才存；没有当前单不存、说原因。离屏（`_exec_dialogs=False`）只建窗、不存。"""
-        from bll.auth import features
-
-        if not features.allowed("format.erp_entry"):    # 那一项已经不摆了（2026-11-02）；代码硬调到这里也照实说一句
-            self._hint.setText(features.hidden_said("format.erp_entry") + "。")
-            return
-        from bll import erp_entry
-        from bll.widgets import erp_text
-        from ui.widgets.confirm_dialog import ConfirmDialog
-
-        if self._erp_direct():                          # 直连 ERP 的厂只录「已制合同」里的合同（2026-11-20）
-            self._hint.setText(erp_text.NOT_FINAL_ENTRY)
-            return
-
-        erp = (row or {}).get("erp") if isinstance(row, dict) else None
-        if not erp or not isinstance(erp.get("data"), dict):
-            self._hint.setText("这一份不是按合同 / 订单版式填出来的，没有存待录入单。")
-            return
-        oid = self.order_context().get("order_id")
-        if oid is None:
-            self._hint.setText("没有当前单，没有存待录入单。")
-            return
-        conn, why = self._db_or_why()
-        try:
-            customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer")) if conn is not None else ""
-            draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
-                                              source_file=Path(str(row.get("src_path") or "")).name,
-                                              customer_no=customer_no, values=erp.get("values"))
-            dlg = ConfirmDialog(self.dialog_parent(), "录入 ERP",
-                                "\n".join(erp_entry.summary_lines(draft)), confirm_text="存为待录入单")
-            self.last_erp_entry = dlg
-            if not self._exec_dialogs:
-                return
-            if int(dlg.exec()) != 1:
-                self._hint.setText("没有存待录入单。")
-                return
-            if conn is None:
-                self._hint.setText(f"没有存待录入单：{why}")
-                return
-            try:
-                _did, said = erp_entry.save(conn, oid, draft)
-            except (ValueError, OSError) as exc:
-                said = f"没有存待录入单：{errtext.said(exc)}"
-            self._hint.setText(said)
-        finally:
-            if conn is not None:
-                conn.close()
 
     # 「录进 ERP」直连录（2026-11-18）原先也在这里（`_erp_push_for`）；2026-11-20 起只录「已制合同」里的合同，
     # 在资源页录（`orders_activity._erp_push_final`），这一页不再开 `ErpPushFlow`

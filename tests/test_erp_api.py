@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
+from tests import erp_drafts  # noqa: E402
 from bll import erp_entry  # noqa: E402
 from bll.erp_api import account, catalog, match, order_push, session as erp_session  # noqa: E402
 from bll.erp_api.session import ErpError, ErpSession  # noqa: E402
@@ -289,7 +290,7 @@ def test_an_approved_order_is_left_alone():
 def test_push_for_order_records_progress_and_writes_the_number_back():
     conn = db.connect(":memory:")
     oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
-    erp_entry.save(conn, oid, erp_entry.draft_from_form(DRAFT, layout_key="contract"))
+    erp_entry.save(conn, oid, erp_drafts.draft_from_form(DRAFT, layout_key="contract"))
     fake = FakeErp()
     with _session(fake) as s:
         plan = order_push.make_plan(s, erp_entry.load(conn, oid), prof=PROF)
@@ -304,7 +305,7 @@ def test_push_for_order_records_progress_and_writes_the_number_back():
 def test_push_says_both_amounts_when_erp_and_contract_differ():
     conn = db.connect(":memory:")
     oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
-    erp_entry.save(conn, oid, erp_entry.draft_from_form(dict(DRAFT, total_amount="9999"), layout_key="contract"))
+    erp_entry.save(conn, oid, erp_drafts.draft_from_form(dict(DRAFT, total_amount="9999"), layout_key="contract"))
     with _session(FakeErp()) as s:
         plan = order_push.make_plan(s, erp_entry.load(conn, oid), prof=PROF)
         _result, said = order_push.push_for_order(conn, oid, s, plan)
@@ -481,7 +482,7 @@ def test_a_resumed_order_says_when_its_erp_header_keeps_the_earlier_requirements
     """接着录上一次那一张时表头不重交（改已有订单的表头没在真 ERP 上验过）：两次之间改过加工要求，结果里照实说。"""
     conn = db.connect(":memory:")
     oid, _ = order_ops.create_order(conn, customer="嘉林建设集团有限公司", project_name="尊御府")
-    erp_entry.save(conn, oid, erp_entry.draft_from_form(DRAFT, layout_key="contract"))
+    erp_entry.save(conn, oid, erp_drafts.draft_from_form(DRAFT, layout_key="contract"))
     fake = FakeErp()
     fake.wrong_length_on_line = 2
     with _session(fake) as s:

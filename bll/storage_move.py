@@ -382,8 +382,6 @@ def execute(the_plan: Plan, *, progress: Optional[Callable[[int, int, str], None
         tail = f"原来那一份（{source}）没删。"
         if skipped:
             tail += f"有 {len(skipped)} 份运行记录、浏览器档案这类文件没拷过去。"
-        if (source / "erp_extension").is_dir():
-            tail += "浏览器里手动装过的 ERP 助手扩展还指着原来的文件夹。"
     note = f"存储位置换成了「{target}」。" + tail
     try:
         data_location.write(target, moved_from=source if the_plan.mode == COPY else None, by=by, note=note)

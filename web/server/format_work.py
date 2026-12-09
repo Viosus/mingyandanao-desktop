@@ -90,14 +90,10 @@ class Product:
         return f"lib-{int(self.file_id)}" if self.file_id else f"staged-{self.id}"
 
     def public(self) -> dict:
-        from bll import erp_entry
-
-        erp = self.erp or {}
         return {"id": self.id, "src": self.src(), "name": self.name, "label": self.label,
                 "time": self.time, "job": self.job,
                 # 能不能在 Excel 编辑页改（同电脑版「修改」：只有 .xlsx 进应用里的 Excel 页）
-                "xlsx": self.name.lower().endswith(".xlsx"),
-                "erp": bool(erp and erp_entry.layout_ok(erp.get("layout")) and isinstance(erp.get("data"), dict))}
+                "xlsx": self.name.lower().endswith(".xlsx")}
 
 
 class FormatSession:

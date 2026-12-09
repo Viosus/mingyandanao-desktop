@@ -1,16 +1,17 @@
-"""待录入单：整理页转出合同 / 订单之后，把填好的那一份存成「等人录进 ERP」的一条（2026-10-24）。
+"""待录入单：一单要录进 ERP 的那一份值，以及程序直连 ERP 录到哪一步（2026-10-24 起，2026-12-09 改）。
 
-用户拍板（2026-10-24，问过，别再问）：录入 ERP **从电脑版转出合同后发起**；插件那一侧**先只填、人在 ERP 里点保存**；
-录完 ERP 自己出的 JX 号由插件写回这一单的 `orders.order_no`。录进 ERP 时手上没有单据、没有 JX 号——
-所以这一条存的是**转出来的那份单据里的值**（客户、项目、日期、加工要求、逐片），不是 ERP 的号。
+由来：2026-10-24 起整理页转出合同 / 订单之后能存成「等人录进 ERP」的一条，由 ERP 助手插件（浏览器扩展）录；
+2026-11-17 起电脑版直连 ERP 录（`bll/erp_api/`），2026-11-20 起只录这一单「已制合同」里的合同。**ERP 助手插件
+2026-12-08 起全部电脑卸载弃用**，12-09 整理页给插件存待录入单那一路（右键 / 那颗「录入 ERP」）删了；现在这一条
+只由资源页「录进 ERP」读已制合同时存（`activity/erp_push_flow.py`、`bll/erp_api/from_contract.py`）、直连录的时候记进度。
+录进 ERP 时手上没有 JX 号——存的是**单据里的值**（客户、项目、日期、加工要求、逐片），不是 ERP 的号。
 
 存在哪
 ------
 `form_drafts(form_key = "erp-entry", order_id)`——同 `bll/forms.py` 的草稿表，零 DDL（共库上 `erpf_app` 没有建表权）。
 一单一条（同一单再存一次就换掉原来那一份）。`values_json` 里：
 
-    status      pending（待录入）/ filled（开始录了：老扩展「填过表头」，1.4.0 起「开始自动录」，2026-11-17 起也是
-                程序直连 ERP 录到一半）/ done（录完、JX 已写回）
+    status      pending（待录入）/ filled（程序直连 ERP 录到一半；2026-12-08 之前也是插件「开始录了」）/ done（录完、JX 已写回）
     erp_state   程序直连 ERP 录到哪一步（{djno, djid, step}，`bll/erp_api/order_push`）：JX 号一拿到就记，接着录同一张
     layout      contract / contract_flat / order（哪一种单据转出来的）
     customer / customer_no / project_name / salesman / order_date / delivery_date / delivery_mode
@@ -20,23 +21,17 @@
     total_qty / total_area / total_amount / deposit / balance  合计与定金余款（单据上印的那几个数）
     source_file 转出来的那份文件名；saved_by / saved_at；开始录 entering_by / entering_at；录完之后 order_no / done_by / done_at / erp
 
-读的另一头是插件的云端服务 `D:\\ERP拓展\\erp-assistant-cloud-server\\lib\\erp_entries.js`（列 pending / filled、
-录完写回订单号——查重、镜像 `contract_no`、记更改记录，与 `bll/store/order_ops.fill_order_no` 同一口径，
-那边用 SQL 写了一遍）。**两边的键名要一样**，改这里的键名要一起改那边。
+（原先读的另一头还有插件的云端服务 `erp-assistant-cloud-server/lib/erp_entries.js`，插件弃用之后没人读了；
+服务器上 8791 那个实例还在跑，键名照旧别乱改，免得哪天有人重开插件读坏。）
 
 口径
 ----
-- **一个数都不编**（铁律 3）：值全部原样取自填好的 `FormResult.data`，缺的就空着；`customer_no` 只从本机
-  「客户资料」（`customers.customer_no`，ERP 客户编号）按客户名查，查不到空着。
-- **存之前要人确认**（铁律 2）：这是写操作，整理页弹 `ConfirmDialog` 把这几格原值回显（`summary_lines`），点了才存。
+- **一个数都不编**（铁律 3）：值全部原样取自读出来的已制合同（`bll/erp_api/from_contract.py`），缺的就空着；
+  `customer_no` 只从本机「客户资料」（`customers.customer_no`，ERP 客户编号）按客户名查（`customer_no_for`），查不到空着。
+- **存之前要人确认**（铁律 2）：资源页「录进 ERP」那一窗就是确认（窗里摆着要录的每一格）。
 - 存了只说结果（铁律 12）：「已存为待录入单：…」；没有当前单就不存、说原因。
 - 纯 bll、零 Qt（铁律 9）。
 
-2026-11-02 自动制单（扩展 1.4.0 的 `erp.order.*`，用户拍板「扩展点保存、录完自动写回 JX」）：
-- 存的是**人在缺漏确认窗里补过之后**、真印到单据上的那一份（`any_export.render_plan` 挂回 `plan.final_data / final_values`），
-  原先存的是补值之前的 `form.data`，人补的客户、日期、加工要求都不在里面；
-- 业务员取单据上「业务经理」那一格（`values["salesman"]`），提货方式取 `values["delivery_mode"]`；
-- 数字一律 `numfmt.fmt_num`（`1200.0` 写成 `1200`）——插件那边照字填进 ERP，带「.0」会被 ERP 当成另一个数；
 - **这一单已经有订单号就不存**：有号 = ERP 里已经有这一单，再录就是两张。
 """
 
@@ -46,120 +41,12 @@ import json
 import sqlite3
 
 from bll import clock
-from bll.numfmt import fmt_num
 
-#: `form_drafts.form_key`；插件那边 `lib/erp_entries.js` 的 `FORM_KEY` 要逐字相同
+#: `form_drafts.form_key`（同已弃用的插件服务 `lib/erp_entries.js` 那一份）
 FORM_KEY = "erp-entry"
-#: 哪几种单据转出来的能存成待录入单（订货明细、对账单上没有表头那几格）
-LAYOUTS = ("contract", "contract_flat", "order")
-
-
-def layout_ok(layout) -> bool:
-    """这一种单据转出来的能不能存成待录入单：`LAYOUTS` 那几种，外加本厂换过 / 新建、照合同或订单填的出单格式
-    （2026-12-03，表头那几格与逐片同一种样子）。"""
-    key = str(layout or "")
-    if key in LAYOUTS:
-        return True
-    from bll.knowledge.model import family
-
-    return family(key) in ("contract", "order")
 STATUS_ZH = {"pending": "待录入", "filled": "正在录 ERP", "done": "已录入"}
-#: 逐片一行里带过去的键（与 `FormResult.data["items"]` 同名）；插件 `iframe-web/app.js` 的 `LINE_ZH` 认的就是这几个
-ITEM_KEYS = ("glass_no", "product_config", "width_mm", "height_mm", "qty", "area_m2", "unit_price", "amount")
-#: 其中是数的那几格（写成给人看的数：去浮点噪声、不拖「.0」）
-_ITEM_NUMBERS = frozenset({"width_mm", "height_mm", "qty", "area_m2", "unit_price", "amount"})
-_HEAD_KEYS = ("customer", "project_name", "salesman", "order_date", "delivery_date")
-#: 附加计费一行里带过去的键（与 `FormResult.data["contract_extras"]` 同名）
-EXTRA_KEYS = ("name", "qty", "unit", "unit_price", "amount")
-_EXTRA_NUMBERS = frozenset({"qty", "unit_price", "amount"})
-#: 合计与定金余款（单据上印的那几个数）
-TOTAL_KEYS = ("total_qty", "total_area", "total_amount", "deposit", "balance")
-
-
 def _s(value) -> str:
     return str(value).strip() if value is not None else ""
-
-
-def _n(value) -> str:
-    """一个数照给人看的写法（`fmt_num`）：1200.0 → 1200、None → 空串；读不成数的原样（去首尾空白）。"""
-    return _s(fmt_num(value)) if value is not None else ""
-
-
-def _lines(value) -> list[str]:
-    if isinstance(value, (list, tuple)):
-        return [x for x in (_s(v) for v in value) if x]
-    return [x for x in (_s(v) for v in _s(value).splitlines()) if x]
-
-
-def draft_from_form(data: dict, *, layout_key: str, source_file: str = "", customer_no: str = "",
-                    salesman: str = "", values: dict | None = None) -> dict:
-    """把填好的单据（`data` 表体与合计、`values` 模板上那几格）收成一份待录入单（纯函数）。值原样取、缺的空着，一个数不补。
-    `customer_no` / `salesman` 是调用方另查来的（客户资料 / 本机登录人）；`data` 里有同名格时 `data` 的优先，
-    业务员先看单据上「业务经理」那一格（`values["salesman"]`）。数字写成给人看的样子（`fmt_num`）。"""
-    data = dict(data or {})
-    values = dict(values or {})
-    draft: dict = {"status": "pending", "layout": _s(layout_key), "source_file": _s(source_file)}
-    for key in _HEAD_KEYS:
-        draft[key] = _s(data.get(key)) or (_s(values.get(key)) if key != "salesman" else "")
-    if not draft["salesman"]:
-        draft["salesman"] = _s(values.get("salesman")) or _s(salesman)
-    draft["delivery_mode"] = _s(values.get("delivery_mode"))
-    draft["customer_no"] = _s(data.get("customer_no")) or _s(customer_no)
-    for key in ("customer_rep", "customer_tel"):        # 需方代表人、电话：ERP 里新建客户时预填（2026-11-18）
-        value = _s(data.get(key)) or _s(values.get(key))
-        if value:
-            draft[key] = value
-    draft["requirements"] = _lines(data.get("requirements") or values.get("requirements"))
-    items = []
-    for row in data.get("items") or []:
-        if not isinstance(row, dict):
-            continue
-        item = {key: (_n(row.get(key)) if key in _ITEM_NUMBERS else _s(row.get(key))) for key in ITEM_KEYS}
-        if any(item.values()):
-            items.append(item)
-    draft["items"] = items
-    extras = []
-    for row in data.get("contract_extras") or []:
-        if not isinstance(row, dict):
-            continue
-        extra = {key: (_n(row.get(key)) if key in _EXTRA_NUMBERS else _s(row.get(key))) for key in EXTRA_KEYS}
-        if any(extra.values()):
-            extras.append(extra)
-    draft["contract_extras"] = extras
-    for key in TOTAL_KEYS:
-        draft[key] = _n(data.get(key))
-    return draft
-
-
-def summary_lines(draft: dict) -> list[str]:
-    """确认窗里回显的那几行（铁律 2：参数原值回显）。缺的写「未提供」，逐片只摆前三行与总行数。"""
-    draft = dict(draft or {})
-
-    def cell(key: str) -> str:
-        return _s(draft.get(key)) or "未提供"
-
-    lines = [f"客户：{cell('customer')}", f"客户编号：{cell('customer_no')}", f"项目：{cell('project_name')}",
-             f"订货：{cell('order_date')}", f"交货：{cell('delivery_date')}"]
-    items = [r for r in (draft.get("items") or []) if isinstance(r, dict)]
-    lines.append(f"明细：{len(items)} 行")
-    for row in items[:3]:
-        size = "×".join(x for x in (_s(row.get("width_mm")), _s(row.get("height_mm"))) if x)
-        bits = [x for x in (_s(row.get("glass_no")), _s(row.get("product_config")), size,
-                            f"{_s(row.get('qty'))} 片" if _s(row.get("qty")) else "") if x]
-        lines.append("　" + "　".join(bits))
-    if len(items) > 3:
-        lines.append(f"　…还有 {len(items) - 3} 行")
-    total = [x for x in (f"{_s(draft.get('total_qty'))} 片" if _s(draft.get("total_qty")) else "",
-                         f"{_s(draft.get('total_area'))} ㎡" if _s(draft.get("total_area")) else "",
-                         f"{_s(draft.get('total_amount'))} 元" if _s(draft.get("total_amount")) else "") if x]
-    if total:
-        lines.append("合计：" + "　".join(total))
-    extras = [r for r in (draft.get("contract_extras") or []) if isinstance(r, dict)]
-    if extras:
-        lines.append(f"附加计费：{len(extras)} 行")
-    reqs = _lines(draft.get("requirements"))
-    lines.append(f"加工要求：{len(reqs)} 条")
-    return lines
 
 
 def customer_no_for(conn: sqlite3.Connection, customer: str) -> str:
@@ -258,8 +145,8 @@ def _title(values: dict) -> str:
 
 def set_erp_state(conn: sqlite3.Connection, order_id, state: dict) -> None:
     """程序直连 ERP 录到哪一步了（2026-11-17，`bll/erp_api/order_push`）：JX 号一拿到就记进 `erp_state`
-    （{djno, djid, step}），中途断了再录是接着录同一张。状态记成 filled（插件那边就是「已开始录进 ERP」，
-    侧栏不会再拿它去录第二张——插件认不出的状态一律当 pending 摆，所以不新造状态）。"""
+    （{djno, djid, step}），中途断了再录是接着录同一张。状态记成 filled（2026-12-08 之前插件侧栏也认这个状态，
+    不新造状态）。"""
     from bll.forms import save_draft
 
     values = load(conn, order_id)
@@ -364,7 +251,7 @@ def status_of(conn: sqlite3.Connection, order_id) -> str:
 
 
 def list_entries(conn: sqlite3.Connection, statuses=("pending", "filled")) -> list[dict]:
-    """库里的待录入单（给对话工具 / 自检看；插件那边自己读同一张表）。坏 JSON 的当 pending 摆出来。"""
+    """库里的待录入单（给对话工具 / 自检看）。坏 JSON 的当 pending 摆出来。"""
     rows = conn.execute("SELECT id, order_id, title, values_json, updated_at FROM form_drafts WHERE form_key = ?"
                         " ORDER BY updated_at DESC, id DESC", (FORM_KEY,)).fetchall()
     out = []

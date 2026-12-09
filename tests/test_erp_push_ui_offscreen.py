@@ -20,6 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+from tests import erp_drafts  # noqa: E402
 from bll import erp_entry  # noqa: E402
 from bll.erp_api import session as erp_session  # noqa: E402
 from bll.store import db, order_ops  # noqa: E402
@@ -74,7 +75,7 @@ def _row():
 
 
 def _draft(data=None, salesman="翟某"):
-    return erp_entry.draft_from_form(data or DATA, layout_key="contract", values={"salesman": salesman})
+    return erp_drafts.draft_from_form(data or DATA, layout_key="contract", values={"salesman": salesman})
 
 
 def _order():
@@ -120,10 +121,7 @@ def test_the_format_page_offers_no_erp_item_when_the_factory_records_straight_in
     page._product_menu_extra(menu, [menu.anchor_row])                         # noqa: SLF001
     texts = [a.text() for a in menu.actions()]
     assert "对照" in texts and "录进 ERP…" not in texts and "录入 ERP…" not in texts
-    page._erp_entry_for(_row())                                               # noqa: SLF001 - 代码硬调也不存
-    from bll.widgets import erp_text
-
-    assert page._hint.text() == erp_text.NOT_FINAL_ENTRY                     # noqa: SLF001
+    assert not hasattr(page, "_erp_entry_for"), "给 ERP 助手插件存待录入单那一路 2026-12-09 删了"
     assert fake.calls == []
 
 
@@ -300,7 +298,7 @@ def test_a_second_save_keeps_the_erp_number_already_taken(fake):
     oid = _order()
     conn = db.connect()
     try:
-        draft = erp_entry.draft_from_form(DATA, layout_key="contract")
+        draft = erp_drafts.draft_from_form(DATA, layout_key="contract")
         erp_entry.save(conn, oid, draft)
         erp_entry.set_erp_state(conn, oid, {"djno": "JX261118101", "djid": 14101, "step": "lines"})
         erp_entry.save(conn, oid, draft)                                      # 再点一次「录进 ERP」又存一次
@@ -586,7 +584,7 @@ def test_the_ai_action_opens_the_push_window_for_that_order(fake, tmp_path, monk
     oid = _order()
     conn = db.connect()
     try:
-        erp_entry.save(conn, oid, erp_entry.draft_from_form(DATA, layout_key="contract"))
+        erp_entry.save(conn, oid, erp_drafts.draft_from_form(DATA, layout_key="contract"))
     finally:
         conn.close()
     page = OrdersActivity()

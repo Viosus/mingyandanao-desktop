@@ -5,7 +5,7 @@
      - 中「确认转换」（按图上的比例回显过一次就写「按 1:5 转换」）、在转的那一条的「停止」、「转成什么格式」六选一、下面那个框（没得选就整个藏起来，
        名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、常驻的「转换规则」。
      - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
-       （时间 / 格式 / 文件名，双击：Excel 进 Excel 编辑页改、别的预览或下载；右键 下载 / 修改 / 改名 / 从列表里拿掉 / 对照 / 录入 ERP…）、
+       （时间 / 格式 / 文件名，双击：Excel 进 Excel 编辑页改、别的预览或下载；右键 下载 / 修改 / 改名 / 从列表里拿掉 / 对照）、
        下面「修改」「改名」两颗（打在选中的那一份上，只有一份不用选）与一颗「存进文件夹」（2026-11-23，同电脑版：原先中间
        「放进云文件夹」与这里的「存进云文件夹」并成这一颗）：存的是页面上此刻的全部——框里的文件加转出来的每一份，点了弹三项——
        存进本单（没有当前单灰着）/ 存进已有文件夹（挑一单）/ 新建文件夹（填几格）；存成了那一单钉成这一页的当前单。
@@ -39,7 +39,7 @@ import { askAi, giveSourcesToChat } from '../chat/chatState'
 import { handSourcesToCheck } from './checkState'
 import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { useFileSelection } from '../composables/fileSelection'
-import { askChoice, askConfirm, askForm, askText } from '../dialogs'
+import { askChoice, askForm, askText } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
 import { LIBRARY_MIME, libraryFilesIn } from '../libraryClipboard'
@@ -111,7 +111,7 @@ interface QueueJob {
 }
 
 interface Product {
-  id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean
+  id: string; src: string; name: string; label: string; time: string; job: number | null
   /** 是不是 .xlsx（能在 Excel 编辑页改，2026-11-23） */
   xlsx?: boolean
   /** 2026-11-14：完整时间（悬停）、折掉几份共同开头的名字（那一格摆它）、是不是最新那一批（加粗）；`name` 照旧是真文件名 */
@@ -1237,7 +1237,7 @@ function productRowsText(ids: string[]): string {
 
 /** 「转出来的文件」右键，照电脑版 `install_row_menu(kind="file", label="转出来的文件")` 那一套：
  *  复制「X」/ 复制整行 · 预览 / 下载（电脑版是「打开所属文件 / 另存为…」）· 全选 · 问 AI · 修改 / 改名 / 从列表里拿掉（2026-11-23）·
- *  对照 / 录入 ERP… */
+ *  对照（原先还有「录入 ERP…」给 ERP 助手插件存待录入单，插件 2026-12-08 弃用、12-09 删了） */
 function productMenu(ev: MouseEvent, id: string | null) {
   const p = id ? products.value.find((x) => x.id === id) || null : null
   if (p && !picked.value.includes(p.id)) picked.value = [p.id]
@@ -1265,7 +1265,7 @@ function productMenu(ev: MouseEvent, id: string | null) {
   items.push({ key: 'rename', label: names.value.product_rename || '', disabled: !p },
     { key: 'drop', label: names.value.product_drop || '', disabled: !ids.length })
   for (const m of meta.value?.product_menu ?? []) {
-    items.push({ key: m.key, label: m.label, disabled: !p || (m.key === 'erp' && !p.erp) })
+    items.push({ key: m.key, label: m.label, disabled: !p })
   }
   openMenu(ev, items, (key) => {
     if (key === 'copycell') {
@@ -1299,7 +1299,6 @@ function productMenu(ev: MouseEvent, id: string | null) {
     else if (key === 'preview') openProduct(p.id)
     else if (key === 'download') void downloadProduct(p)
     else if (key === 'compare') void openCompare({ product: p.id })
-    else if (key === 'erp') void erpEntry(p)
   })
 }
 
@@ -1365,27 +1364,6 @@ async function dropProducts(ids: string[]) {
     if (got.products) products.value = got.products
     picked.value = picked.value.filter((x) => products.value.some((q) => q.id === x))
     say(got.said)
-  } catch (err) {
-    say(errorText(err), true)
-  }
-}
-
-async function erpEntry(p: Product) {
-  try {
-    const got = await api<{ said?: string; ask?: string; title?: string; body?: string; confirm?: string }>(
-      `format/products/${p.id}/erp`, { method: 'POST', body: { order_id: ctx.value.order_id } })
-    if (got.ask !== 'confirm') {
-      say(got.said || '')
-      return
-    }
-    const yes = await askConfirm({ title: got.title || '', body: got.body || '', ok: got.confirm || '' })
-    if (!yes) {
-      say(meta.value?.said.erp_skipped || '')
-      return
-    }
-    const done = await api<{ said: string }>(`format/products/${p.id}/erp`,
-      { method: 'POST', body: { order_id: ctx.value.order_id, confirm: true } })
-    say(done.said)
   } catch (err) {
     say(errorText(err), true)
   }
