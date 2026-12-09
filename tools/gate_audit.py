@@ -114,9 +114,8 @@ UNPROVEN: dict[str, str] = {
     "drop_edge_radius": "11-17 真出过；补的草稿盘里它动了，但关掉后写法整理那一步问法变了、回放判「放不了」，要真跑才量得了",
     # 没有真出过的错、也补不出——用户 2026-12-08 拍板留着，真撞上了再说
     "check_identity": "10-23 起合同号那一半不查了；需方 / 项目名称照抄空白原版上印的字，留档里没有真出过的错",
-    "clean_insulating": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
-    "film_glass_line": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
-    "face_default_ok": "批六（12-08）写死；连规则删短之后的三次真跑都没触发",
+    "face_default_ok": "批六（12-08）写死；连规则删短之后的三次真跑都没触发。12-09 用户拍板留着、挪进程序规则 87 / 88 的条件（不再单占一步）："
+                       "两种玻璃膜面不一样的单子，删了会照本厂缺省补错",
     # 比对组里没有这种原件——用户 2026-12-08 拍板加组真跑补回放（组5 烟台国晶 12-08 加进比对组 g5，`deposit_in_source` 真跑就补上了）
     "unify_autofill": "g5 两盘真跑录音里它都动了，但关掉后 18 行拖出来的配置原样进写法整理那一步的问法、回放判「放不了」，要关着它真跑才量得了",
     "money_in_plain": "g5 模型交回的是「4万定金」（`cn_money` 认不出整句）、定金由 deposit_in_source 照原文填；照 10-19 的错样手改成「4万」它会动，"
@@ -254,15 +253,11 @@ GATES: list[dict] = [
     # ---- 批六（2026-12-08，用户对第 16 条拍板「照着推荐做吧」：程序接管了的规则写死进程序；铁律 14 第 5 条补进名册）
     dict(key="back_to_factory", name="原文写「回厂」：提货方式代办运输、包装写送至客户工厂", kind="改",
          target="bll.formats.form_check:says_back_to_factory", noop=_false, acted=("ret",)),
-    dict(key="clean_insulating", name="加工要求·中空那一行不写丁基胶 / 打胶要求 / 结构胶牌子", kind="清",
-         target="bll.formats.ai_form:_clean_insulating", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
     dict(key="face_default_ok", name="几种镀膜玻璃算出来的膜面不一样：本厂缺省膜面不补", kind="拒",
-         target="bll.formats.ai_form:_face_default_ok", noop=_true, acted=("ret_false",)),
+         target="bll.rules.program:_faces_agree", noop=_true, acted=("ret_false",)),
     dict(key="insulating_from_source", name="加工要求·原件写了的胶深 / U 槽 / 粘附框由客户提供补进中空那一行", kind="补",
          target="bll.formats.ai_form:_insulating_from_source", noop=("arg", "requirements"),
          acted=("ret0_vs", "requirements")),
-    dict(key="film_glass_line", name="加工要求·膜玻由客户出的写「膜玻客户提供」", kind="补",
-         target="bll.formats.ai_form:_film_glass_line", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
     dict(key="own_mark_line", name="加工要求·客户自带标只写「打客户自带标」", kind="改",
          target="bll.formats.ai_form:_own_mark_line", noop=("arg", "requirements"), acted=("ret0_vs", "requirements")),
     dict(key="trim_project_name", name="项目名称去掉照文件名抄来的尾巴（日期、尾巴词；批六加的「第N批」连同后面的部位）", kind="清",

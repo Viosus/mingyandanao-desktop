@@ -93,9 +93,6 @@ MODEL_JS = """Ext.define('XZ.model.SellOrder', {
     }, {
         name: 'ProjectArea',
         type: 'string'
-    }, {
-        name: 'CNo',
-        type: 'string'
     }],
     identityField: 'DJID',
     proxy: {

@@ -1418,11 +1418,14 @@ def header_payload(plan: Plan, issued: dict, fields: dict, extra_keys: dict) -> 
         rec["PackType"] = plan.pack_type
     if plan.dly_addr:
         rec["DlyAddr"] = plan.dly_addr
-    # 联系人、联系电话、项目地区、编号（ERP 订单窗口那几格）：ERP 这一版的字段表里有才交
-    for key, value in (("LinkMan", plan.link_man), ("Linktel", plan.link_tel), ("ProjectArea", plan.project_area),
-                       ("CNo", plan.cno)):
+    # 联系人、联系电话、项目地区（ERP 订单窗口那几格）：ERP 这一版的字段表里有才交
+    for key, value in (("LinkMan", plan.link_man), ("Linktel", plan.link_tel), ("ProjectArea", plan.project_area)):
         if value and key in rec:
             rec[key] = value
+    # 「编号」（CNo）是订单窗口上的一格，**不在订单模型的字段表里**：ERP 自己的窗口保存时把表单的值整份 set 进记录再交
+    # （`rec.set(form.getValues())`），CNo 跟着交上去。只照字段表交就一直丢了（2026-12-09 真 ERP 测试单：录成之后表头「编号」是空的）
+    if plan.cno:
+        rec["CNo"] = plan.cno
     if plan.contract is not None:                 # 挂销售合同：表头同 ERP「转合同」带过来的那几格
         head = plan.contract.head
         rec["TransNo"] = plan.contract.djno

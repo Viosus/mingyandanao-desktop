@@ -433,8 +433,10 @@ def _plain_eligible(line: str, groups) -> list[str]:
     """不并的那一行哪几种玻璃会有（叫法）：膜系、膜面那一行只有镀了膜的才有，别的每一种都可能有。
     2026-11-14 武清：四种玻璃里两种中空 Low-E 各写了一句一模一样的「膜系Low-e，膜面在室外看第二面」，原先因为不是四种都写了就各自
     前面接叫法——两种都叫「三玻两腔中空玻璃」、连厚度也一样，叫法退成整串产品名称，印出来一行两串产品名称。"""
+    from bll.rules.program import is_coating_line
+
     body, _no = _strip_no(line)
-    if body.strip().startswith(("膜系", "膜面")):
+    if is_coating_line(body):
         from bll.formats.sheet_facts import _COATING_TOKEN_RE  # noqa: PLC2701 - 同仓，判据只此一份
 
         return [lab for cfg, lab, _ls in groups if _COATING_TOKEN_RE.search(str(cfg or ""))]

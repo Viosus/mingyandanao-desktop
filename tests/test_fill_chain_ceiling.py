@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AI_FORM = ROOT / "bll" / "formats" / "ai_form.py"
 
 #: 2026-12-08 数的（铁律 14 立的那天）：两个函数各自直接调的步骤个数。只许往下改。
-CEILING = {"fill_doc_form": 76, "_build": 57}
+#: 2026-12-09 `_build` 57 → 54：批六那几道里回放证明不了的两道删了（丁基胶 / 结构胶牌子、「膜玻客户提供」），膜面那道挪进程序规则的条件
+CEILING = {"fill_doc_form": 76, "_build": 54}
 
 #: 标准库与第三方的模块名不算步骤
 _NOT_STEPS = {"json", "copy", "re", "math", "os", "sys", "typing", "dataclasses", "logging", "decimal", "itertools",

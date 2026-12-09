@@ -4734,7 +4734,8 @@
   地区树、明细 `WorkCnt` / `CTDJNo`、工艺流程窗的 `SopWipsEdit`、一张销售合同能挂好多张订单）。**别退回去的**：① 表 = 每种产品一行、ERP 工序字典全部工序一列
   （`processes.wip_dict`），判据只在 `order_push.flow_table` / `step_cell` / `set_step` / `erp_routes`，人勾的记 `draft["step_picks"]`；② 加工要求只拿掉
   **光写着工序名**的那一行（`steps.drop_bare`），写了话的不动；③ 中空、夹层、字典里没有先后的不能新勾上（`steps.lock_reason`）；④ 审核 `approve.edit_processes`
-  （原 `add_processes`）认 routes 里的 `approve.DROP_KEY`，ERP 不让改照原话停在工艺确认之前；去掉那一路没在真 ERP 上走过。测试 `tests/test_erp_flow_picks_1208.py`。
+  （原 `add_processes`）认 routes 里的 `approve.DROP_KEY`，ERP 不让改照原话停在工艺确认之前；去掉那一路 2026-12-09 在真 ERP 测试单上走过（磨边勾掉、`SopWipsEdit` 回读对、
+  工艺确认成，31 号五之十四）。测试 `tests/test_erp_flow_picks_1208.py`。
 - **读全 ERP 客户信息、项目地区、图号与编号（2026-12-08，用户第 1、3、4 条）**。31 号五之十一末段。**别退回去的**：① 合同与审单详情都没写联系人时照
   ERP 订单窗口自己带的那样（项目的在前、客户档案 Linkman / FTel-Fax 在后，`order_push.contact_options`），窗里是能写的下拉；② ERP 客户补进本机客户资料只在
   `bll/erp_api/customer_sync.py`（口径同插件与「导入客户资料表」：编号 → 名称 → 别名，只补空格，别的编号不动，只改 profile 不动 `updated_at`），设置页
@@ -4747,7 +4748,9 @@
   ③ 记账最外层照旧是第一单的那几格（插件侧栏与老版本只认它），每一单自己的在 `erp_state.parts`，只有一单时没有 `parts`、和原来一字不差；
   ④ 多出来的号存 `form_drafts`（`form_key = "order-jx:<号>"`，零 DDL，`order_ops.add_order_no`），`find_order` 认它们——**新加一处按订单号找单的地方走
   `find_order`，别自己 `WHERE order_no = ?`**；检索栏、Ctrl+K、卡片 / 表格 / 概况（`card_text.order_no_text`）都列全；⑤ 审核一张一张审（`approve_entry`），
-  有提醒的几张合起来问一次，审到哪儿记在 `erp.parts`。插件服务那边还只认 `orders.order_no`（要部署，待用户点头）；没在真 ERP 上分过单。
+  有提醒的几张合起来问一次，审到哪儿记在 `erp.parts`。插件服务那边还只认 `orders.order_no`（要部署，待用户点头）。2026-12-09 真 ERP 测试单分过两单（JX261209008 / 009）、
+  图号写进明细「图号：…」、新客户省市区县三级回读都对，核完退回删掉；**照出表头「编号」（CNo）一直没写上**——CNo 不在 ERP 订单模型的字段表里，
+  ERP 自己的窗口是把表单值整份 set 进记录再交的，`header_payload` 改成有值就交，假 ERP 原先在模型里写着 CNo 才一直绿（31 号五之十四）。
   测试 `tests/test_erp_split_1208.py`。
 - **旗滨的产品代号写成 ERP 产品名再去对；信义扫描件照「单据格式」读（2026-12-08，第 5 条后一半）**。31 号五之十三。**别退回去的**：
   ① 写法规则只在 `bll/terms/structure.py`（照旗滨《ERP系统产品结构编码规则》，写成的样子照锦绣前程 ERP 现成产品名——只读查过 3422 个），
@@ -8117,6 +8120,12 @@
   `fmt-delivery-mode` 那一句里的送货说法要和 `form_check` 的提货闸门同一份词。
   **公司库 2026-12-08 写了**（用户「可以」，张浩雨 czzhy 的登录，当场确认）：73 → ver:180，新加程序规则 87、88（ver:181 / 182）。
   26 没换：底下挂着等审的 ver:177（写「；」，与 12-07 拍板相反），要先定它；34、74 的 ver:179 / 176 与 40 的 ver:117 另外定。
+  **2026-12-09 用户「可以照你的建议改。规则26的那个可以驳回，其他都ok。」**（25 号四之二十二末尾）：程序删了回放证明不了的 `_clean_insulating` /
+  `_film_glass_line` 与第二遍 `_drop_edge_radius`，「膜面不一样就不补」挪进程序规则 `lowe_one` / `lowe_many` 的条件（`program._faces_agree`），
+  `_build` 57 → 54 步；公司库 `tools/rules_pending_20261209.py`：ver:177 驳回、26 换「/」那一版（ver:183），34（工程名末尾的「玻璃」不写，取代 11-01）
+  → ver:184、74（牌子在双银前面的那一行不写「膜系」）→ ver:185，**正文照等审那一版、版式照生效那一版**（每日合同分析交的只写了 contract）。
+  74 那一版之前先把「这一行是不是膜系那一行」收成一份 `program.is_coating_line`（原先五处各按「膜系」开头认）。组10 标准的项目名称跟着改、
+  组10 改之前录的 7 盘标「已知」。40 的 ver:117 照旧没动。
   比对组留底规则快照照公司库刷了一份（113 页，老的留 `docs/比对组/测试用本厂资料/pages.json.20261125.bak`）。测试 `tests/test_rules_hardcode_1208.py`。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）

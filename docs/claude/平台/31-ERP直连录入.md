@@ -545,6 +545,24 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
 - **没验的**：旗滨这一单没在真 ERP 上录过（写成的名字是照 ERP 产品清单的写法定的，`KNG178W` 那种膜 ERP 里没有现成产品、要新建）；信义扫描件这条路没用真视觉模型跑过。
 - 测试 `tests/test_erp_qibin_codes_1208.py`。
 
+## 五之十四、2026-12-09：批五收尾，真 ERP 上录了一张测试单再删掉
+
+用户：「测试单你有账号可以直接录的。」账号 2026017（一位营运），口令只经环境变量交给那一个进程；明言大脑那一头是临时沙箱（SQLite），
+本厂资料用锦绣前程那份。脚本在会话 scratchpad，没进仓库。
+
+- **一份合同分两单**：测试客户「样品」/ 项目「王勇样品」，两行各一单，订单类型照 11-19 那次用「内部试制」（编码 002）、不挂销售合同（测试时把
+  `contract_required` 关了）。录成 JX261209008、JX261209009，各 1 行，回读核对过。
+- **图号**：两行的加工要求（`WorkCnt`）分别是「图号：TU-01」（图号那一列）与「图号：2」（编号后面的「/图2」）。
+- **勾掉产品自带的工序**（五之十一「去掉那一路没在真 ERP 上走过」）：6mm 那行在「工艺流程」表里勾掉磨边，尺寸确认之后 `edit_processes`
+  交 `SopWipsEdit`，回读那一片「切割,磨边,钢化」→「切割,钢化」，接着工艺确认成功。**没审核**（内部试制一审就生效、会生成生产任务单）。
+- **收尾**：退回工艺确认（`/SellOrder/SopWipPass` type unpass）→ 退回尺寸确认（`/SellOrder/SizeQR` placed F）→ `/SellOrder/DelLine` →
+  `/SellOrder/Delete`（交表头那一行的 JSON）；回读两张都没了，生产任务单 0 张。
+- **新客户三级地区**：建「明言测试客户20261209」（散户、京津冀地区、河北省 / 沧州市 / 青县）→ 第一个项目 → 启用，回读 FProvince / FCITY / FREGION / FSort
+  都对、Placed T；收尾停用 → `/Project/Delete` → `/Customer/Delete`，回读没了（客户编号 01926、项目 004304 都已删）。
+- **照出来、当场修了的一处**：表头「编号」（客户合同号，`CNo`）录成之后是空的——`CNo` 是 ERP 订单窗口上的一格、**不在订单模型的字段表里**，
+  ERP 自己的窗口保存时 `rec.set(form.getValues())` 把它带上去，我们原先只交字段表里有的格子。现在有值就交（`header_payload`）；
+  测试用的假 ERP（`tests/erp_fake.py`）原先在模型里写了 `CNo`、所以一直是绿的，照真 ERP 的样子拿掉了。修过之后没在真 ERP 上再录一次。
+
 ## 六、测试
 
 `.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；

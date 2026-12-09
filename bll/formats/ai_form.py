@@ -1812,8 +1812,6 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
-        # 表格里接上的半径正是图上这一片平板玻璃一条弧边的半径的，照样拿掉（2026-12-08：上面那一步也会接半径）
-        _drop_edge_radius(obj, content)
     # 原件一个「飞边」都没提过，编号后面的「/飞边」不印（2026-11-17 真跑照出来的；2026-12-07 起记号一律用「/」）
     _drop_unsaid_fly(out, obj, content)
     from bll.formats import frame_text
@@ -3331,8 +3329,6 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if _has_requirements_block(layout_key):
         # 中空那一行里的中空层宽度拿掉（「15Ar铝条」→「铝条」，2026-11-02），跑在程序规则之前：剩下的「铝条」由本厂写法补
         data["requirements"] = _strip_gap_widths(data["requirements"])
-        # 中空那一行里丁基胶、打胶要求不写，结构胶只写颜色（牌子、型号拿掉；没写颜色的留「结构胶」由本厂写法补）——2026-12-08 规则 76 写死
-        data["requirements"] = _clean_insulating(data["requirements"], source_text)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -3340,10 +3336,6 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         from bll.rules import program
 
         pre_asked = {str(getattr(a, "name", "") or "").strip() for a in extra_asks}
-        if not _face_default_ok(items):
-            # 几种镀膜玻璃按产品名称算出来的膜面不一样（一种第二面、一种第四面）：本厂缺省那一句（「在室外看第二面」）
-            # 对其中一种是错的，这一次不补（2026-12-08）
-            pre_asked.add("膜面")
         rules = [r for r in (program_rules or [])
                  if not (r[1] == "when_missing" and isinstance(r[2], dict)
                          and str(r[2].get("name") or "").strip() in pre_asked)]
@@ -3364,10 +3356,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if _struct_mark_items(items, data["requirements"]):
             # 配置名那道闸先前把模型写的「(结)」当原件没有的去掉了、在说明里记过一句，现在照中空那一行写回去了：那一句不再是真的
             out.flags = _unflag_struct(out.flags)
-        # 2026-12-08 照用户拍板写死的三样（原是本厂规则 74 / 75 / 76 交给模型的几句，模型常漏）：
-        # 原件写了的胶深、U 槽、粘附框由客户提供补进中空那一行；膜玻由客户出的写「膜玻客户提供」；客户自带标只写「打客户自带标」
+        # 2026-12-08 照用户拍板写死的两样（原是本厂规则 75 / 76 交给模型的几句，模型常漏）：
+        # 原件写了的胶深、U 槽、粘附框由客户提供补进中空那一行；客户自带标只写「打客户自带标」
         data["requirements"] = _insulating_from_source(out, data["requirements"], items, source_text)
-        data["requirements"] = _film_glass_line(out, data["requirements"], source_text)
         data["requirements"] = _own_mark_line(out, data["requirements"], source_text)
         # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）；
         # 有夹胶的照产品名称写（2026-11-14 用户拍板写死，`_laminate_line`）
@@ -3723,12 +3714,12 @@ def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, sourc
 def _add_face_line(out: FormResult, text: str, face: int) -> str:
     """加工要求里补「膜面在室外看第〈几〉面」（`_lowe_face_line`）：有「膜系…」那一行就接在它后面（「膜系〈号〉，膜面在室外看第二面；」），
     没有就另起一行，排在「项目名称」之后、别的行之前。原有的行一个字不改。"""
-    from bll.rules.program import merge_face
+    from bll.rules.program import is_coating_line, merge_face
 
     said = f"膜面在室外看第{_CN_FACE[face]}面"
     lines = text.split("\n") if text else []
     for k, line in enumerate(lines):
-        if line.strip().startswith("膜系"):
+        if is_coating_line(line) and not line.strip().startswith("膜面"):
             lines[k] = merge_face(line, said)
             break
     else:
@@ -3962,49 +3953,6 @@ _ARGON_SAID_RE = re.compile(r"氩|充气|\d\s*(?:Ar|AR|ar)(?![A-Za-z])")
 _ARGON_ITEM_RE = re.compile(r"^(?:充氩气|充氩|充气|氩气)$")
 
 
-#: 中空那一行里不写的几样（规则 76：丁基胶、打胶要求不写）：丁基胶、打胶 / 注胶 / 涂胶要求、胶面胶线怎么样
-_INSULATING_NOISE_RE = re.compile(r"丁基|打胶|注胶|涂胶|胶面|胶线")
-#: 中空那一行里结构胶那一格（不是胶深）
-_GLUE_ITEM_RE = re.compile(r"结构胶|硅酮|密封胶")
-#: 结构胶的颜色（规则 76：结构胶写颜色）
-_GLUE_COLOR_RE = re.compile(r"(银灰|黑|灰|白)色?|透明")
-
-
-def _glue_color(text: str) -> str:
-    m = _GLUE_COLOR_RE.search(str(text or ""))
-    if not m:
-        return ""
-    return "透明" if m.group(0) == "透明" else f"{m.group(1)}色"
-
-
-def _clean_insulating(requirements: str, source_text: str = "") -> str:
-    """中空那一行里程序拿掉的（2026-12-08 规则 76 写死，原是「丁基胶、打胶要求、品牌不写」那半句）：丁基胶、打胶要求整格拿掉；
-    结构胶那一格只写颜色——「道康宁995黑色结构胶」写「黑色结构胶」；那一格没写颜色的照原件里写的颜色写，原件也没写的留一个
-    「结构胶」，交给本厂「原件没写结构胶」那条程序规则换成本厂写法（`program._bare_placeholder`）。跑在程序规则之前。
-    没有「中空：」那一行的一个字不动。"""
-    from bll.rules.program import _INSULATING_LINE, _SAID_HOW, _join_insulating, _split_insulating
-
-    lines = str(requirements or "").splitlines()
-    at = next((i for i, ln in enumerate(lines) if _INSULATING_LINE.match(ln)), -1)
-    if at < 0:
-        return str(requirements or "")
-    head, parts, rest = _split_insulating(lines[at])
-    said = _SAID_HOW["结构胶"].search(str(source_text or ""))
-    src_color = _glue_color(said.group(0)) if said else ""
-    out: list[str] = []
-    for part in parts:
-        if _INSULATING_NOISE_RE.search(part) and not _GLUE_ITEM_RE.search(part):
-            continue
-        if _GLUE_ITEM_RE.search(part) and "胶深" not in part:
-            part = f"{_glue_color(part) or src_color}结构胶"
-        if part not in out:
-            out.append(part)
-    if out == parts:
-        return str(requirements or "")
-    lines[at] = _join_insulating(head, out, rest)
-    return "\n".join(lines)
-
-
 def _said_plainly(rx: re.Pattern, text: str) -> bool:
     """原文里 `rx` 有一处不带否定（匹配到的那一截与紧挨在它前面的两个字里没有「不 / 无 / 免 / 没 / 非」）。"""
     t = str(text or "")
@@ -4071,45 +4019,6 @@ def _insulating_from_source(out: FormResult, requirements: str, items: list[dict
     return "\n".join(lines)
 
 
-#: 原件说膜玻（镀膜片）由客户自己出：「膜玻我司提供」（下单资料是客户出的，「我司」指客户，2026-10-13 ALA 一单）、「膜玻客供」、
-#: 「客户自带膜玻」。「膜玻我司不提供」「膜玻由贵司提供」不算
-_FILM_GLASS_BY_CUSTOMER_RE = re.compile(
-    r"(?:膜玻|镀膜(?:玻璃|片|原片))[^，,。；;\n]{0,8}?(?:由)?(?:我司|我方|我们|客户|甲方)(?:自己)?(?:提供|自带|供应|出)"
-    r"|(?:膜玻|镀膜(?:玻璃|片|原片))[^，,。；;\n]{0,8}?(?:客供|甲供|自带)"
-    r"|(?:我司|我方|客户|甲方)(?:提供|自带)[^，,。；;\n]{0,6}?(?:膜玻|镀膜(?:玻璃|片))")
-_FILM_GLASS_WRITTEN_RE = re.compile(r"膜玻[^；;，,。\n]{0,6}?提供")
-
-
-def _film_glass_line(out: FormResult, requirements: str, source_text: str) -> str:
-    """原件说膜玻由客户自己出的，加工要求写「膜玻客户提供」（2026-12-08 规则 74 写死）：模型照抄成「膜玻我司提供」的换掉，
-    漏写的接在「膜系…」那一行后面（「膜系QDE11-58(T)，膜面在室外看第四面；膜玻客户提供；」），没有膜系那一行另起一行排在开头。
-    原件没这么说的一个字不动（原件没提谁提供而模型写了的，写法整理那一步拿掉）。"""
-    text = str(requirements or "")
-    if not _said_plainly(_FILM_GLASS_BY_CUSTOMER_RE, re.sub(r"\s+", "", str(source_text or ""))):
-        return text
-    said = "膜玻客户提供"
-    if said in text:
-        return text
-    lines = text.split("\n") if text else []
-    for k, line in enumerate(lines):
-        m = _FILM_GLASS_WRITTEN_RE.search(line)
-        if m:
-            lines[k] = line[:m.start()] + said + line[m.end():]
-            out.flags.append(f"「{m.group(0)}」写成「{said}」：原件是客户出的单子，「我司」指客户。")
-            return "\n".join(lines)
-    for k, line in enumerate(lines):
-        if line.strip().startswith("膜系"):
-            lines[k] = line.rstrip().rstrip("；;。.，, ") + f"；{said}；"
-            break
-    else:
-        head = 0
-        while head < len(lines) and lines[head].strip().startswith(("项目名称", "膜面")):
-            head += 1
-        lines.insert(head, f"{said}；")
-    out.flags.append(f"加工要求写了「{said}」：原件说膜玻由客户自己出。")
-    return "\n".join(lines)
-
-
 #: 原件说的是客户自己的标（「打客户自带标」「印客户商标」「正标反标」「LOGO」）；「客户标签」「标识」不是
 _OWN_MARK_SAID_RE = re.compile(
     r"(?:客户[^，,。；;\n]{0,4}|自带|商|正|反)标(?!签|识|记|准|注)|(?:蒙砂)?(?:油)?印[^，,。；;\n]{0,4}标(?!签|识|记|准|注)"
@@ -4148,17 +4057,6 @@ def _own_mark_line(out: FormResult, requirements: str, source_text: str) -> str:
 
     out.flags.append(f"补了一行「钢化：{mark}；」：原件说的是客户自己的标。")
     return insert_line("\n".join(lines), "钢化", mark)
-
-
-def _face_default_ok(items: list[dict]) -> bool:
-    """膜面的本厂缺省能不能补：镀了膜的几种产品按产品名称算出来的膜面（`sheet_facts.lowe_face`）不止一种时不补——缺省那一句
-    对其中一种是错的。算不出来的不算（照本厂缺省补）。"""
-    from bll.formats.sheet_facts import _COATING_TOKEN_RE, lowe_face  # noqa: PLC2701 - 同仓，判据只此一份
-
-    faces = {lowe_face(c) for c in (str(it.get("product_config") or "") for it in items)
-             if _COATING_TOKEN_RE.search(c)}
-    faces.discard(None)
-    return len(faces) <= 1
 
 
 def _tidy_insulating(requirements: str, items: list[dict], source_text: str = "") -> str:

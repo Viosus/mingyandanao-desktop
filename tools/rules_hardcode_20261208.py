@@ -6,7 +6,8 @@
 - 项目名称去掉「第N批」连同后面的立面、部位（`form_check.trim_project_name`）；
 - 「回厂」= 代办运输、包装那一行写「送至客户工厂」，和之前的订单一起送写「与前面订单一起送至〈地点〉」；
 - 膜玻由客户出写「膜玻客户提供」；客户自带标只写「打客户自带标」；中空那一行照原件补胶深、U 槽、粘附框由客户提供，
-  丁基胶、打胶要求、结构胶的牌子拿掉（`ai_form._film_glass_line` / `_own_mark_line` / `_insulating_from_source` / `_clean_insulating`）；
+  丁基胶、打胶要求、结构胶的牌子拿掉（`ai_form._film_glass_line` / `_own_mark_line` / `_insulating_from_source` / `_clean_insulating`；
+  其中 `_film_glass_line` 与 `_clean_insulating` 回放证明不了，2026-12-09 用户拍板删了，见 `rules_pending_20261209.py`）；
 - 膜面原件没写时的本厂缺省：两条程序规则（下面新加的，单层 Low-E「在室外看第二面」、多层「在每个单片的外视第2面」），
   程序照员工的写法接在「膜系」那一行后面（`program.face_line`）；
 - 生产加工单整理成订货明细：认得出是哪家的单据就由程序照最终表的列名直接摆（`final_sheet.program_rows`）；

@@ -348,6 +348,20 @@ def _lowe_layers(item: dict) -> int:
     return text.count("\x00")
 
 
+def _faces_agree(items) -> bool:
+    """镀了膜的几种产品按产品名称算出来的膜面（`sheet_facts.lowe_face`）只有一种（或一种都算不出）。不止一种时「只有单层 / 多层
+    Low-E」这两个条件不算成立：膜面的本厂缺省那一句（「在室外看第二面」）对其中一种是错的，不补（2026-12-08 批六；12-09 用户拍板
+    从 `ai_form._build` 里单占的一步挪进这两个条件，膜面那两条程序规则 87 / 88 用的就是它们）。"""
+    try:
+        from bll.formats.sheet_facts import _COATING_TOKEN_RE, lowe_face  # noqa: PLC0415, PLC2701 - 同仓，判据只此一份
+    except Exception:  # noqa: BLE001
+        return True
+    faces = {lowe_face(c) for c in (str(it.get("product_config") or "") for it in items or [] if isinstance(it, dict))
+             if _COATING_TOKEN_RE.search(c)}
+    faces.discard(None)
+    return len(faces) <= 1
+
+
 def condition_met(params: dict, items, *texts) -> bool:
     """条件成不成立（只看程序读得出的东西：玻璃配置、每片的宽高；`mentions` 看 `texts`——加工要求与原文）。"""
     when = str(params.get("when") or "always")
@@ -372,7 +386,8 @@ def condition_met(params: dict, items, *texts) -> bool:
     if when in ("lowe_one", "lowe_many"):
         layers = [_lowe_layers(it) for it in items or [] if isinstance(it, dict)]
         many = any(n >= 2 for n in layers)
-        return many if when == "lowe_many" else (not many and any(n == 1 for n in layers))
+        hit = many if when == "lowe_many" else (not many and any(n == 1 for n in layers))
+        return hit and _faces_agree(items)
     if when == "small_piece":
         n = int(params.get("n") or 0)
         for it in items or []:
@@ -409,6 +424,23 @@ def _negated(name: str, *texts) -> bool:
 HEAD_NAMES = ("项目名称", "膜系", "膜面")
 
 
+#: 一行开头那一截里写着镀膜的种类（Low-E / 几银 / 镀膜）——「〈品牌〉双银〈数〉，膜面…」这种不带「膜系」二字的膜系行
+_COATING_HEAD_RE = re.compile(r"[Ll][Oo0][Ww]\s*-?\s*[Ee]|[单双三无]银|镀膜")
+
+
+def is_coating_line(line: str) -> bool:
+    """加工要求里这一行是不是膜系（膜面）那一行。**判据只此一处**：补膜面、补开头几行、按工序排、几种玻璃各写各的都问它。
+    「膜系…」「膜面…」开头的算；另外底单把镀膜片的牌子写在双银前面时那一行不写「膜系」二字（2026-12-09 用户确认规则 74 的那一版：
+    「〈品牌〉双银〈数〉，膜面在室外看第四面；」）——开头那一截（第一个逗号、分号之前）写着镀膜种类、不是别的工序开头、不说原片的也算。"""
+    s = _NUMBERED.sub("", str(line or "").strip())
+    if s.startswith(("膜系", "膜面")):
+        return True
+    if _rank(s) is not None:
+        return False                    # 「钢化：…Low-E…」「中空：…」这种是别的工序那一行
+    first = re.split(r"[，,；;。]", s, maxsplit=1)[0]
+    return len(first) <= 30 and "原片" not in first and bool(_COATING_HEAD_RE.search(first))
+
+
 def merge_face(line: str, said: str) -> str:
     """「膜系…」那一行接上膜面那半句（`said` = 「膜面在室外看第二面」）：员工写「膜系安彩单银80，膜面在室外看第二面；」，
     这一行后面已经接着「；膜玻客户提供；」的，膜面插在膜系那半句后面（2026-10-13 ALA 员工合同
@@ -428,7 +460,7 @@ def face_line(requirements: str, value: str) -> str:
     said = said if said.startswith("膜面") else f"膜面{said}"
     lines = str(requirements or "").splitlines()
     for k, line in enumerate(lines):
-        if _NUMBERED.sub("", line).strip().startswith("膜系"):
+        if is_coating_line(line) and not line.strip().startswith("膜面"):
             lines[k] = merge_face(line, said)
             return "\n".join(lines)
     head = 0
@@ -464,7 +496,7 @@ def insert_line(requirements: str, name: str, value: str, *, bare: bool = False)
         lines.insert(last_i + 1, f"{no}、{line_text(name, value, bare)}")
         return "\n".join(lines)
     head = 0
-    while head < len(lines) and lines[head].strip().startswith(("项目名称", "膜系", "膜面")):
+    while head < len(lines) and (lines[head].strip().startswith("项目名称") or is_coating_line(lines[head])):
         head += 1
     at = head
     rank = _rank(str(name).strip())
@@ -497,6 +529,8 @@ def _line_rank(line: str) -> int | None:
     got = _rank(s)
     if got is not None:
         return got
+    if is_coating_line(s):
+        return _ORDER.index("膜系")      # 不带「膜系」二字的膜系行（`is_coating_line`）
     if "磨" in s and len(s) <= 20:
         return _ORDER.index("磨边")
     if "原片" in s and len(s) <= 20:

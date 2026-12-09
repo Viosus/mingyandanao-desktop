@@ -87,25 +87,19 @@ def test_face_goes_before_the_film_glass_half_of_the_line():
     assert merge_face("膜系安彩单银80；", "膜面在室外看第二面") == "膜系安彩单银80，膜面在室外看第二面；"
 
 
-def test_build_skips_the_face_default_when_products_face_differently():
-    from bll.formats.ai_form import _face_default_ok
+def test_face_default_rules_do_not_fire_when_products_face_differently():
+    """膜面算出来不止一种时「只有单层 / 多层 Low-E」不算成立（2026-12-09 从 `_build` 单占的一步挪进条件，程序规则 87 / 88 用它）。"""
+    from bll.rules.program import _faces_agree, apply, condition_met
 
     two = [{"product_config": "6mm超白Low-E钢化+12A+6mm超白钢化"},           # 第二面
            {"product_config": "6mm超白钢化+12A+6mm超白Low-E钢化"}]            # 第三面
-    assert not _face_default_ok(two)
-    assert _face_default_ok(two[:1]) and _face_default_ok([{"product_config": "6mm超白Low-E钢化"}])
-
-
-def test_film_glass_supplied_by_the_customer_is_written_as_such():
-    from bll.formats.ai_form import FormResult, _film_glass_line
-
-    out = FormResult()
-    got = _film_glass_line(out, "膜系QDE11-58(T)，膜面在室外看第四面；\n精磨四边。", "膜玻我司提供，镀膜在外视第4面")
-    assert got.splitlines()[0] == "膜系QDE11-58(T)，膜面在室外看第四面；膜玻客户提供；"
-    got = _film_glass_line(FormResult(), "膜系X；膜玻我司提供；", "膜玻我司提供")
-    assert got == "膜系X；膜玻客户提供；"
-    for src in ("膜玻我司不提供", "膜玻用安彩双银80", "镀膜玻璃由贵司提供"):
-        assert _film_glass_line(FormResult(), "膜系X；", src) == "膜系X；", src
+    assert not _faces_agree(two)
+    assert _faces_agree(two[:1]) and _faces_agree([{"product_config": "6mm超白Low-E钢化"}])
+    one = {"name": "膜面", "detect": ["膜面", "外视", "室外看"], "value": "在室外看第二面", "mode": "fill", "when": "lowe_one"}
+    assert not condition_met(one, two) and condition_met(one, two[:1])
+    rules = [(87, "when_missing", one)]
+    assert "第二面" not in apply(rules, "精磨四边。", "", two, "contract").requirements
+    assert "在室外看第二面" in apply(rules, "精磨四边。", "", two[:1], "contract").requirements
 
 
 # ---------------------------------------------------------------- 规则 75：客户自带标只写「打客户自带标」
@@ -127,13 +121,27 @@ def test_own_mark_keeps_only_the_bend_and_the_short_phrase():
 INS = [{"product_config": "6mm超白钢化+12Ar+6mm超白钢化"}]
 
 
-def test_insulating_line_drops_butyl_and_glue_brands():
-    from bll.formats.ai_form import _clean_insulating
+def test_a_coating_line_without_the_word_is_still_the_coating_line():
+    """规则 74 那一版（2026-12-09 用户确认）：底单把镀膜片的牌子写在双银前面的，那一行不写「膜系」二字。补膜面、按工序排、
+    开头几行都认它是膜系那一行（`program.is_coating_line`，判据只此一处）。"""
+    from bll.rules.program import face_line, insert_line, is_coating_line, sort_by_process
 
-    got = _clean_insulating("中空：暖边条，道康宁995黑色结构胶，丁基胶，打胶饱满，充氩气；", "")
-    assert got == "中空：暖边条，黑色结构胶，充氩气；"
-    assert _clean_insulating("中空：双组分硅酮结构胶；", "") == "中空：结构胶；"          # 交给本厂写法补
-    assert _clean_insulating("中空：双组分硅酮结构胶；", "灰色结构胶") == "中空：灰色结构胶；"
+    for line in ("膜系QDE11-58(T)；", "安彩双银80，膜面在室外看第四面；", "1、南玻单银Low-E；", "膜面在室外看第二面；"):
+        assert is_coating_line(line), line
+    for line in ("钢化：打CCC标+代码；", "中空：折弯铝条，黑色结构胶；", "信义原片；精磨四边。", "无银Low-e原片；", "成品质量符合国标。"):
+        assert not is_coating_line(line), line
+    assert face_line("项目名称：X；\n安彩双银80；\n精磨四边。", "在室外看第二面") == \
+        "项目名称：X；\n安彩双银80，膜面在室外看第二面；\n精磨四边。"
+    assert sort_by_process(["精磨四边。", "钢化：打CCC标+代码；", "安彩双银80，膜面在室外看第四面；"])[0].startswith("安彩双银80")
+    assert insert_line("安彩双银80；\n精磨四边。", "膜面", "在室外看第二面").splitlines()[0] == "安彩双银80；"
+
+
+def test_steps_the_replays_never_proved_are_gone():
+    """丁基胶 / 结构胶牌子那道、「膜玻客户提供」那道：回放与三次真跑里一次都没动过，2026-12-09 用户拍板删掉（规则 76 / 74 照旧交代模型）。"""
+    from bll.formats import ai_form
+
+    for name in ("_clean_insulating", "_film_glass_line", "_face_default_ok"):
+        assert not hasattr(ai_form, name), name
 
 
 def test_insulating_line_gets_depth_u_slot_and_frame_from_the_source():
