@@ -53,7 +53,9 @@
 - 手机端那台的订单号前缀、合同供方 / 收款、合同条款都是占位：中融的资料到了，company.yaml 放好之后供方与收款会从它取；订单号格式与条款改 `/opt/sales-zr/server/config/sales_config.yaml`。
 - plant.yaml：可以不放，设备参数上线后在明言AI「填设备参数」里问卷记。
 - 网页版要对中融的人开放时：`brain_web_map.conf` 加一行 `zr 8662;`、`brain-web@.service` 的 port.env 那一行加上 zr（`tests/test_web_unit_isolation.py` 对着 map 核），仓库里那两份一起改。
-- 绘图标准（`docs/绘图标准-中融玻璃/标准.json`）进中融公司库、AI 规则初版、出单格式标记：等中融的资料与账号。
+- 绘图标准（`docs/绘图标准-中融玻璃/标准.json`）**北京 2026-12-09 21:02 已进中融公司库**（`zr_erpf`，规则 `drawing-standard` 第 1 版、当场生效，
+  用 `zrtest` 在开发机沙箱数据盘根里登录后走 `bll/dwg/draw/company.save`，同设置页「绘图标准」→「从文件导入」→「保存」；会话已注销、沙箱已删）。
+- AI 规则初版、出单格式标记：等中融的资料与账号。
 - 正式账号按人员名单发（`manage_accounts add ... --server zr`）；**中融正式上线后停用 `zrtest`**（`disable -u zrtest`）。
 - 全部做完之后删掉 `docs/accesskey和apikey/` 里的明文（服务器上已有，RDS 高权限口令另记在管理员那里）。
 

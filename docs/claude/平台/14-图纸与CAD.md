@@ -1104,6 +1104,8 @@ Claude Code 看不了 CAD，所以先有这一个：DWG / DXF → PNG（可裁�
 - 没做的：喇叭孔的沉头剖面示意、卡槽的放大剖面、圆弧玻璃的立体示意；五金开口自己改的尺寸（`Hardware.over`）、弯的那一面朝哪边（`Bend.convex`）、
   另出哪几张视图（`Views`）确认窗里没有行；只出 DXF，不顺手出 DWG；一次一张图、扫描件只读一页。
 - 窄片 + 大字高时链上的字仍可能挤（已有隔一个翻一侧的处理）；真标注允许员工在 CAD 里接着挪。
+- 第一家的标准北京 2026-12-09 21:02 进了它自己的公司库（规则 `drawing-standard` 第 1 版、当场生效；内容指纹与本机那份 `标准.json` 相同），
+  它那边的「自动制图」与整理页「手画图转绘」从此有标准可用；别的厂照旧没有、那两处不认图也不摆。
 
 测试：`tests/test_draw_engine.py`（标准、几何五金、解参数、标注、写 DXF 与自检、弯钢圆弧、放大图；夹具 `tests/draw_fixtures.py` 与中性标准
 `tests/fixtures/drawing_standard_neutral.json`，数值故意不同于任何一家）、`test_sketch_read.py`、`test_redraw_review.py`、`test_redraw_offscreen.py`、
