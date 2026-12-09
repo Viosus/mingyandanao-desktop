@@ -424,10 +424,6 @@ def _negated(name: str, *texts) -> bool:
 HEAD_NAMES = ("项目名称", "膜系", "膜面")
 
 
-#: 一行开头那一截里写着镀膜的种类（Low-E / 几银 / 镀膜）——「〈品牌〉双银〈数〉，膜面…」这种不带「膜系」二字的膜系行
-_COATING_HEAD_RE = re.compile(r"[Ll][Oo0][Ww]\s*-?\s*[Ee]|[单双三无]银|镀膜")
-
-
 def is_coating_line(line: str) -> bool:
     """加工要求里这一行是不是膜系（膜面）那一行。**判据只此一处**：补膜面、补开头几行、按工序排、几种玻璃各写各的都问它。
     「膜系…」「膜面…」开头的算；另外底单把镀膜片的牌子写在双银前面时那一行不写「膜系」二字（2026-12-09 用户确认规则 74 的那一版：
@@ -438,7 +434,12 @@ def is_coating_line(line: str) -> bool:
     if _rank(s) is not None:
         return False                    # 「钢化：…Low-E…」「中空：…」这种是别的工序那一行
     first = re.split(r"[，,；;。]", s, maxsplit=1)[0]
-    return len(first) <= 30 and "原片" not in first and bool(_COATING_HEAD_RE.search(first))
+    if len(first) > 30 or "原片" in first:
+        return False
+    # 镀膜种类照统一拆层器读（铁律 14 第 2 条：读产品名称只经 `glass_name`）
+    from bll.quote_core.glass_name import read_pane
+
+    return bool(read_pane(first).coat)
 
 
 def merge_face(line: str, said: str) -> str:
