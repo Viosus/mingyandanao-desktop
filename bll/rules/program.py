@@ -613,10 +613,39 @@ _SAID_HOW = {"结构胶": re.compile(r"(?:(?:黑|灰|白|银灰)色|透明)[^，
                                  r"|(?:结构胶|硅酮|密封胶)[^，,。；;\n]{0,3}?(?:(?:黑|灰|白)色|透明)")}
 
 
+_LABELED_LINE_RE = re.compile(r"\s*([^：:，,。；;\n]{1,12})[：:](.*)")
+
+
+def _insulating_written(params: dict, requirements: str) -> bool:
+    """中空那几样（铝条、结构胶）加工要求里写没写，只认写在该写的地方：「中空：」那一行里的一格、开头名字就是它的一行
+    （「结构胶：灰色结构胶；」「结构胶灰色」），或者一行里说了这一样是哪一种（`_SAID_HOW`：「用灰色结构胶」）。
+    写在别的行的整句里不算——那多半是图纸技术要求原样抄进来的（「硅酮耐候密封胶涂黑，余同」说的是外面打的耐候胶，
+    「外侧注双组分硅酮结构胶」说的是粘附框用的胶）。2026-12-09 武清加工图一遍：模型把前一句抄进了加工要求，程序规则当成写了
+    结构胶、没补「黑色结构胶」，中空层少了「(结)」，员工那份写着；另一遍没抄那一句就补上了（同一份原件两遍两个样）。
+    判「写没写」只在这一处，不在下游再补一道。"""
+    words = [str(w).strip().upper() for w in params.get("detect") or [] if str(w).strip()]
+    name = str(params.get("name") or "").strip()
+    how = _SAID_HOW.get(name)
+    for line in str(requirements or "").splitlines():
+        text = line.strip().upper()
+        if (name and text.startswith(name.upper())) or (how is not None and how.search(line)):
+            return True
+        m = _LABELED_LINE_RE.match(text)
+        if not m:
+            continue
+        head, rest = m.group(1).strip(), m.group(2)
+        if head == "中空":
+            if any(w in rest for w in words):
+                return True
+        elif any(w in head for w in words):
+            return True
+    return False
+
+
 def _bare_in_source(name: str, params: dict, requirements: str, source_text: str) -> bool:
     """这一样加工要求里没写、原件提到了却没说写法（`_SAID_HOW`）：照没写处理、按本厂写法补。"""
     how = _SAID_HOW.get(str(name or "").strip())
-    if how is None or _present(params, requirements):
+    if how is None or _insulating_written(params, requirements):
         return False
     return not how.search(str(source_text or ""))
 
@@ -676,7 +705,9 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
                 continue
         # `even_if_present`（2026-10-19 比对组组5，用户拍板「出现异形才提示」）：问人的那一种原件写了磨边也照问——
         # 条件（提到「异形」）成立时这一道工序的写法要人定，原件那一句只当预填的参考。1.0.0 不认这个参数，照旧只在没写时问
-        if (_present(params, out.requirements, source_text) and params.get("even_if_present") is not True
+        written = (_insulating_written(params, out.requirements) or _present(params, source_text)) if insulating \
+            else _present(params, out.requirements, source_text)
+        if (written and params.get("even_if_present") is not True
                 and not (insulating and _bare_in_source(name, params, out.requirements, source_text))):
             continue
         if _negated(params.get("name"), out.requirements, source_text):
