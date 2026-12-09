@@ -839,6 +839,27 @@ def test_production_code_never_imports_qttest() -> None:
     assert hits == [], f"生产代码 import 了 QtTest：{hits}"
 
 
+def test_every_qt_module_used_in_production_has_a_win7_hook() -> None:
+    """生产代码用到的每个 PySide6 子模块，Win7 那份都要有一个盖掉内置 hook 的空 hook（2026-12-09 打 1.30.0 撞到）：
+    12-07 返利明细的打印加了垫片 `QtPrintSupport.py` 没配 hook，内置的 `hook-PySide6.QtPrintSupport` 把垫片当 DLL 读，
+    `PEFormatError: DOS Header magic not found`，整个 Win7 构建失败。同 QtTest 那一次（上一条），这一回按名字逐个查。"""
+    import re
+
+    pat = re.compile(r"^\s*(?:from\s+PySide6\.(\w+)\s+import|import\s+PySide6\.(\w+))", re.M)
+    used: set[str] = set()
+    files = [ROOT / "main.py"] + [p for top in ("activity", "bll", "ui") for p in (ROOT / top).rglob("*.py")]
+    for path in files:
+        for m in pat.finditer(path.read_text(encoding="utf-8")):
+            used.add(m.group(1) or m.group(2))
+    assert used, "一个 PySide6 子模块都没找到，正则坏了"
+    hooks = ROOT / "packaging" / "win7" / "hooks"
+    shims = ROOT / "packaging" / "win7" / "PySide6"
+    missing = sorted(mod for mod in used if not (hooks / f"hook-PySide6.{mod}.py").is_file())
+    assert missing == [], f"这几个 Qt 模块 Win7 那份没有空 hook（packaging/win7/hooks）：{missing}"
+    no_shim = sorted(mod for mod in used if not (shims / f"{mod}.py").is_file())
+    assert no_shim == [], f"这几个 Qt 模块 Win7 垫片里没有（packaging/win7/PySide6）：{no_shim}"
+
+
 # ---------------------------------------------------------------- Win7 那份跟着 Win10 那份走（2026-12-02）
 # 2026-11-08 到 12-02 之间 Win7 包停过一阵（当时拍板「不再更新」），ERPF.spec 那期间加的三步——随包的 7-Zip、
 # 打包时剥说明文字、应用图标——Win7 那份都落下了；用户改回「还是要根据 win7 进行更新」之后补齐。
