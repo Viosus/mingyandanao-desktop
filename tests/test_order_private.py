@@ -131,6 +131,10 @@ def test_a_private_folder_is_only_seen_by_its_owner_not_even_admin(lib, as_user)
         assert limits.visible_order_ids(conn, ids.values()) == set(ids.values()) - {ids["mine"]}
         shown = {f["id"] for f in co._files(conn, LedgerFilter(), [], 100)}
         assert files["mine"] not in shown and files["mate"] in shown
+        # 没归档的照样列得出来（NULL 那一格：只要有一份别人的不公开文件夹，原先整个列不出）
+        assert files["loose"] in shown
+        assert {r["id"] for r in conn.execute(
+            f"SELECT f.id FROM files f WHERE {limits.files_where('f')}").fetchall()} == set(files.values()) - {files["mine"]}
         assert co.hidden_file_ids(conn, files.values()) == {files["mine"]}
         assert stores.order_stats_text(conn).startswith("订单 4 个")
     # 单机：库是这台机器自己的，不拼

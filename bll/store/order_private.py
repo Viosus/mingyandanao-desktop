@@ -96,7 +96,9 @@ def files_sql(me, alias: str = "", *, prefix: str = "", refs=()) -> str:
     `refs` = 五路并集里另外四路（`customer_overview._FILE_REFS`：(表, 列)），由调用方交（这里不 import 它，免得绕圈）。"""
     col = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
     hidden = others_sub(me, prefix=prefix)
-    in_hidden = [f"{col('order_id')} IN ({hidden})"] + [
+    # 第一格要先判 IS NOT NULL：没归档的文件 order_id 是 NULL，`NULL IN (...)` 是 NULL、`NOT (NULL OR …)` 还是 NULL——
+    # 只要库里有一份别人的不公开文件夹，没归档的文件就整个列不出来（2026-12-09 手机服务端用例撞到）
+    in_hidden = [f"({col('order_id')} IS NOT NULL AND {col('order_id')} IN ({hidden}))"] + [
         f"{col('id')} IN (SELECT {c} FROM {prefix}{table} WHERE {c} IS NOT NULL AND order_id IN ({hidden}))"
         for table, c in refs]
     in_seen = [f"({col('order_id')} IS NOT NULL AND {col('order_id')} NOT IN ({hidden}))"] + [
