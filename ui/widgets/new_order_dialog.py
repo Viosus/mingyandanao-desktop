@@ -6,6 +6,9 @@
 调用方能预填客户与交货日期（`customer=` / `delivery_date=`，2026-11-23 起整理页把转格式时填过的那两格带过来，
 `bll/formats/to_folder.new_folder_prefill`）；交货日期只收 YYYY-MM-DD，别的写法当没给（那一格是只读点选的，写不进一句约定）。
 
+2026-12-08 多一格「不公开」勾选框（`bll/store/order_private.py`：只有自己看得见、管理员也看不到）：只给登录了公司账号的人摆
+（`allow_private` 不给 = 照 `limits.private_applies()`），缺省不勾；`values()` 多一格 `private`（bool，键同 `create_order` 的形参）。
+
 零业务逻辑：建单走调用方（`order_ops.create_order`，订单号的形态、查重、只看收集完全的账号不能建都在它里面），
 这里只让人填几格，`values()` 交回去。**客户空着时「新建」灰着**（灰着不说为什么，铁律 12）——一单要归到某个客户名下，
 填完点下去再被 `create_order` 说「客户名不能为空」只是多走一趟。
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLineEdit,
+    QCheckBox,
     QPushButton,
     QWidget,
 )
@@ -43,7 +47,8 @@ class NewOrderDialog(QDialog):
     """客户 / 订单号 / 项目 / 下单日期 / 交货日期 + 「取消」「新建」。`values()` 交回五格（键同 `create_order` 的形参）。"""
 
     def __init__(self, parent: QWidget | None = None, *, title: str = "新建订单", confirm_text: str = "新建",
-                 customers=None, customer: str = "", delivery_date: str = "") -> None:
+                 customers=None, customer: str = "", delivery_date: str = "",
+                 allow_private: bool | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("newOrderDialog")
         self.setWindowTitle(title)
@@ -71,6 +76,21 @@ class NewOrderDialog(QDialog):
             edit.setObjectName(f"newOrder_{key}")
             edit.setAccessibleName(label)
             form.addRow(label, edit)
+        if allow_private is None:
+            try:
+                from bll.auth import limits
+
+                allow_private = limits.private_applies()
+            except Exception:  # noqa: BLE001 - 判不出是谁：不摆（单机没有「自己」可言）
+                allow_private = False
+        from bll.widgets import folder_text as _fo
+
+        self._private = QCheckBox(_fo.PRIVATE_CHECK)
+        self._private.setObjectName("newOrderPrivate")
+        self._private.setChecked(False)
+        self._private.setVisible(bool(allow_private))
+        if allow_private:
+            form.addRow("", self._private)
 
         row = QHBoxLayout()
         row.addStretch()
@@ -102,5 +122,7 @@ class NewOrderDialog(QDialog):
         self.accept()
 
     def values(self) -> dict:
-        """五格（去掉首尾空白）：customer / order_no / project_name / order_date / delivery_date。"""
-        return {key: edit.text().strip() for key, edit in self._edits.items()}
+        """五格（去掉首尾空白）：customer / order_no / project_name / order_date / delivery_date，外加 private（勾没勾「不公开」）。"""
+        out: dict = {key: edit.text().strip() for key, edit in self._edits.items()}
+        out["private"] = (not self._private.isHidden()) and self._private.isChecked()
+        return out

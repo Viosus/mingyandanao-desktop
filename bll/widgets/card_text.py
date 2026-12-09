@@ -503,8 +503,16 @@ def folder_footer(o: dict, sort_key: str = DEFAULT_SORT, today=None) -> str:
         if st is None:
             continue
         text = short_date(value, today) if col == "order_date" else short_datetime(value, today)
-        return f"{text} {verb}"
-    return "日期未提供"
+        return f"{text} {verb}{_private_tail(o)}"
+    return f"日期未提供{_private_tail(o)}"
+
+
+#: 不公开的文件夹（2026-12-08，`bll/store/order_private.py`）在卡片页脚、悬停、文件夹那一行上的那个标记
+PRIVATE_MARK = "不公开"
+
+
+def _private_tail(o: dict) -> str:
+    return f" · {PRIVATE_MARK}" if str(o.get("private_owner") or "").strip() else ""
 
 
 def _folder_lines(o: dict) -> tuple:
@@ -526,6 +534,8 @@ def _folder_tooltip(o: dict) -> str:
         f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
         f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",
     ]
+    if str(o.get("private_owner") or "").strip():
+        parts.append(f"可见：{PRIVATE_MARK}")
     return "\n".join(parts)
 
 

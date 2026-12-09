@@ -1289,7 +1289,7 @@ class SaveAllBody(BaseModel):
     #: 存进已有的那一单（「存进本单」就是当前单）
     order_id: int | None = None
     #: 新建一单再存（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
-    new_order: dict[str, str] | None = None
+    new_order: dict[str, str | bool] | None = None
     #: 「发送到 ▸ 云文件夹…」（2026-12-07）：只带「转出来的文件」里这几份（编号）；None = 「存进文件夹」存全部
     products: list[str] | None = None
 

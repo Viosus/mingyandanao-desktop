@@ -190,8 +190,8 @@ def file_rows(conn: sqlite3.Connection, file_ids, *, username: str = "",
         if got:
             dropped[reason] = got
     elsewhere = {int(r["id"]): set(where[int(r["id"])]) for r in kept if where.get(int(r["id"]))}
-    if elsewhere and limits.restricted():
-        # 他看不见的那几单的编号不往外报（一份文件可能同时挂在他看得见与看不见的单上）
+    if elsewhere and limits.filtering():
+        # 他看不见的那几单的编号不往外报（一份文件可能同时挂在他看得见与看不见的单上；别人不公开的文件夹也算，2026-12-08）
         seen = limits.visible_order_ids(conn, {o for oids in elsewhere.values() for o in oids})
         elsewhere = {fid: {o for o in oids if o in seen} for fid, oids in elsewhere.items()}
     return kept, dropped, elsewhere

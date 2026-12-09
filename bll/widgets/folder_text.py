@@ -38,6 +38,12 @@ MOVE_TO = "移到"
 MOVE_OTHER_FOLDER = "另一个文件夹…"
 MOVE_FINAL = "已制合同"
 MOVE_FILES = "文件"
+#: 订单文件夹「不公开」（2026-12-08，`bll/store/order_private.py`）：新建那一扇里的勾选框、文件夹那一行改它的两颗键的名字、
+#: 卡片与表格上那个标记。电脑版、网页版同一份（手机照抄这几个字）
+PRIVATE_CHECK = "不公开"
+SET_PRIVATE = "改成不公开"
+SET_PUBLIC = "改成公开"
+PRIVATE_MARK = "不公开"
 #: 「移到」里的「外协」（2026-12-07 第 8 条）：挪进这一单的「外协」页签、挑给哪几位外协看
 MOVE_OUTSOURCE = "外协"
 MOVE_TITLE = "移到哪一个文件夹"
@@ -198,6 +204,8 @@ def folder_meta(row: dict) -> str:
     status = card_text.status_zh(str(row.get("status") or ""))
     if status:
         bits.append(status)
+    if str(row.get("private_owner") or "").strip():        # 不公开的文件夹（2026-12-08）
+        bits.append(PRIVATE_MARK)
     return " · ".join(bits)
 
 

@@ -153,10 +153,14 @@ def record(conn: sqlite3.Connection, *, action: str, entity_kind: str,
 
 def list_changes(conn: sqlite3.Connection, *, order_id: int | None = None,
                  order_ids: list[int] | tuple[int, ...] | None = None,
-                 limit: int = 300) -> list[dict]:
-    """按单号（或单号集合）取变更，倒序。都不给 = 全库最近 N 条。"""
+                 limit: int = 300, hidden_orders: str = "") -> list[dict]:
+    """按单号（或单号集合）取变更，倒序。都不给 = 全库最近 N 条。
+    `hidden_orders`：这几单的记录不列（一个编号子查询，`limits.private_hidden_sub` 交的「别人不公开的文件夹」，2026-12-08）；
+    没挂单的记录照列。"""
     conds: list[str] = []
     params: list = []
+    if hidden_orders:
+        conds.append(f"(order_id IS NULL OR order_id NOT IN ({hidden_orders}))")
     if order_id is not None:
         conds.append("order_id = ?")
         params.append(int(order_id))

@@ -80,8 +80,12 @@ function options(all: string[] | undefined, typed: string) {
     </template>
     <template v-else-if="cur?.kind === 'form'">
       <label v-for="(f, i) in cur.ask.fields" :key="f.key" class="field">
-        <span class="label">{{ f.label }}</span>
-        <a-date-picker v-if="f.date" :value="form[f.key] || undefined" class="wide" value-format="YYYY-MM-DD"
+        <span class="label">{{ f.check ? '' : f.label }}</span>
+        <a-checkbox v-if="f.check" :checked="form[f.key] === '1'" :aria-label="f.label"
+                    @change="(e: { target: { checked: boolean } }) => (form[f.key] = e.target.checked ? '1' : '')">
+          {{ f.label }}
+        </a-checkbox>
+        <a-date-picker v-else-if="f.date" :value="form[f.key] || undefined" class="wide" value-format="YYYY-MM-DD"
                        :placeholder="f.label" :aria-label="f.label" @change="(v: unknown) => (form[f.key] = typeof v === 'string' ? v : '')" />
         <a-auto-complete v-else-if="f.options" v-model:value="form[f.key]" class="wide" :autofocus="i === 0"
                          :options="options(f.options, form[f.key])" :aria-label="f.label" />

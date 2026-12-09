@@ -551,7 +551,8 @@ def test_cards_do_not_name_a_file_the_person_cannot_see(conn, library, monkeypat
     assert tools.file_name(conn, fid) == "company.pdf"
     counting = _Counting(conn)
     assert tools.file_name(counting, library["biz"]) == "散件.xls"
-    assert len(counting.sql) == 1, counting.sql
+    # 2026-12-08 起登录了公司账号的人多一句：那份文件是不是只挂在别人不公开的文件夹里（`order_private.files_sql`）
+    assert len(counting.sql) == 2 and "order-private" in counting.sql[1], counting.sql
 
 
 def test_write_tools_answer_a_hidden_file_by_reason_and_leave_it_alone(conn, library, monkeypatch):

@@ -951,6 +951,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._complete_btn.clicked.connect(self._mark_complete)
         self._complete_btn.setEnabled(False)
         row.addWidget(self._complete_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 「改成不公开 / 改成公开」（2026-12-08 用户：「订单文件夹创建以后可以选择不公开，只有自己可见，可以随时调整成公开」，
+        # `bll/store/order_private.py`）：只给能改的人摆——公开的单只有建的人、不公开的单只有主人；别人根本看不到这一颗
+        self._private_btn = QPushButton(folder_text.SET_PRIVATE)
+        self._private_btn.setObjectName("orderPrivateBtn")
+        set_btn_role(self._private_btn, "ghost")
+        self._private_btn.clicked.connect(lambda _=False: self.toggle_private())
+        self._private_btn.hide()
+        row.addWidget(self._private_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
         # 自动打开『从这一单的文件里选』功能」。出哪一种单据的选择在格式页
         # （订单 / 加工承揽合同（附明细 / 不附）/ 订货明细 / 对账单两种列位），这里不再分一次。
@@ -2085,6 +2093,48 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._status_subject = _as_id((order or {}).get("id")) if order else None
         btn.setEnabled(self._status_subject is not None and card_text.canonical_status(code) != "complete")
 
+    def _sync_private_btn(self, order: dict | None, counts) -> None:
+        """「改成不公开 / 改成公开」那一颗（2026-12-08）：在一单的文件夹里、这个人能改的时候才摆，字照这一单现在公开不公开写。"""
+        btn = getattr(self, "_private_btn", None)
+        if btn is None:
+            return
+        privacy = (counts or {}).get("privacy") if isinstance(counts, dict) else None
+        oid = _as_id((order or {}).get("id")) if order else None
+        #: 这颗键改的是哪一单、改成什么（不另猜：就是概况摆的这一单）
+        self._private_subject = (oid, not bool(privacy.get("private"))) if oid is not None and privacy else None
+        show = bool(self._private_subject) and bool(privacy.get("can_toggle"))
+        if show:
+            btn.setText(folder_text.SET_PUBLIC if privacy.get("private") else folder_text.SET_PRIVATE)
+        btn.setVisible(show)
+
+    def toggle_private(self) -> str:
+        """文件夹那一行「改成不公开 / 改成公开」：改眼前这一单（判据在 `order_private.set_private`）。返回中文结果（也写进提示条）。"""
+        from bll.auth import limits
+        from bll.store import db, order_private
+
+        subject = getattr(self, "_private_subject", None)
+        if not subject:
+            said = "没有打开哪一单的文件夹。"
+            self._hint.setText(said)
+            return said
+        oid, to_private = subject
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，没有改成：{errtext.said(exc)}"
+            self._hint.setText(said)
+            return said
+        try:
+            said = order_private.set_private(conn, oid, to_private, limits.username_of())
+        except ValueError as exc:
+            said = errtext.said(exc)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        self.notify_stage_changed()          # 首页那份文件夹列表跟着重列（卡片上的「不公开」）
+        return said
+
     def _mark_complete(self) -> None:
         """人按了「信息收集完全」：改当前单（判据在 `order_ops.set_status`，顺手记基线）。"""
         oid = getattr(self, "_status_subject", None)
@@ -3105,15 +3155,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             ids = [int(o["id"]) for o in order_rows if o.get("id") is not None]
             logs = changelog.list_changes(conn, order_ids=ids)
         else:
-            logs = changelog.list_changes(conn)
+            # 别人不公开的文件夹（2026-12-08）那几单的记录不列，别的照列全库
+            logs = changelog.list_changes(conn, hidden_orders=limits.private_hidden_sub())
         return counts, logs
 
     @staticmethod
     def _order_panel_data(conn, oid: int) -> tuple:
-        """某一单的 `(概况计数, 更改记录)`。不碰控件：进文件夹那一趟在后台线程上调同一个。"""
-        from bll.store import changelog, customer_overview
+        """某一单的 `(概况计数, 更改记录)`。不碰控件：进文件夹那一趟在后台线程上调同一个。
+        计数里多一格 `privacy`（2026-12-08，`order_private.state`）：文件夹那一行「改成不公开 / 改成公开」摆不摆、写哪个。"""
+        from bll.auth import limits
+        from bll.store import changelog, customer_overview, order_private
 
-        return customer_overview.order_summary(conn, oid), changelog.list_changes(conn, order_id=oid)
+        counts = dict(customer_overview.order_summary(conn, oid))
+        counts["privacy"] = order_private.state(conn, oid, limits.username_of())
+        return counts, changelog.list_changes(conn, order_id=oid)
 
     def _update_stats_text(self) -> None:
         """页眉那行：库里统计 + **当前单是谁**（点进去的文件夹，或检索栏锁着的那一单）。
@@ -3267,6 +3322,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._summary_title.setText(folder_text.scope_summary_title(name))
         self._summary.setText("\n".join(lines))
         self._sync_status_widgets(order or None)
+        self._sync_private_btn(order if isinstance(self._folder_key, int) else None, counts)
 
     def _fill_log(self, rows: list[dict]) -> None:
         self._log_rows = [dict(r) for r in rows]
@@ -3994,7 +4050,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def create_order_no(self, *, customer: str = "", order_no: str = "",
                         project_name: str = "", order_date: str = "",
-                        delivery_date: str = "") -> str:
+                        delivery_date: str = "", private: bool = False) -> str:
         """新建一单（订单号可以空着），建成了就进它的文件夹。返回中文结果（也写进提示条）。customer 空 = 当前客户。
 
         2026-10-23 之前建完把号填进检索栏（填进去的完整号 = 锁定成当前单）；只用订单号之后号可以是空的、填不进去，
@@ -4013,7 +4069,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             oid, _no = create_order(conn, customer=customer, project_name=project_name,
                                     order_date=order_date, delivery_date=delivery_date,
-                                    order_no=order_no)
+                                    order_no=order_no, private=bool(private))
         except ValueError as exc:
             said = errtext.said(exc)
             self._hint.setText(said)
@@ -5430,10 +5486,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             from bll.auth import limits
 
             # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：库里有、只是他看不见——照实说，别说成「找不到」
-            if limits.restricted() and conn.execute(
+            if limits.filtering() and conn.execute(
                     "SELECT 1 FROM orders WHERE id = ?", (int(oid),)).fetchone() is not None:
                 self._restore_boxes(boxes, before)
-                return False, limits.hidden_said() + "。"
+                return False, limits.hidden_said_for(conn, oid) + "。"
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页定位一单时读库出错")
             self._restore_boxes(boxes, before)

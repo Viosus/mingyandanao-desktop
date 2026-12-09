@@ -202,8 +202,12 @@ def choices(user: WebUser = Depends(current_user)) -> dict:
             no = str(o.get("order_no") or "").strip()
             if no and no not in numbers:
                 numbers.append(no)
+        from bll.auth import limits
+
         return {"grades": grade_choices(conn), "salesmen": salesman_choices(conn),
-                "customers": customer_overview.customer_choices(conn), "order_numbers": numbers}
+                "customers": customer_overview.customer_choices(conn), "order_numbers": numbers,
+                # 「新建订单」那一扇摆不摆「不公开」（2026-12-08：登录了公司账号的人才有，同电脑版）
+                "can_private": limits.private_applies(user.ctx.identity)}
 
 
 @router.get("/resources/orders", dependencies=ORDERS_PAGE)
@@ -335,6 +339,11 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
             logs = changelog.list_changes(conn, order_id=int(oid))
             final = customer_overview.final_contract_rows(conn, int(oid))
             shown_count = -1
+        # 「改成不公开 / 改成公开」那一颗（2026-12-08，`order_private.state`）：能改的人才摆，字照现在公开不公开
+        from bll.store import order_private
+
+        privacy = ({} if outsourcer else
+                   order_private.state(conn, int(oid), limits.username_of(ident)))
     where = folder_text.where_text(order_no=str(row.get("order_no") or ""), in_folder=True)
     files, cards = _files_json(overview.get("files"), row)
     final_rows, _ = _files_json(final, row)
@@ -371,6 +380,7 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "tabs": _folder_tabs(ident),
         # 能不能往「外协」里放、给外协看（2026-12-07）：岗位那把钥匙 + 「外发给外协」能力（闸门在 bll，这里只为摆不摆那几项）
         "can_share_out": (not outsourcer) and fx.allowed("orders.outsource", ident) and _can_share_out(),
+        "privacy": {"private": bool(privacy.get("private")), "can_toggle": bool(privacy.get("can_toggle"))},
     }
 
 
@@ -392,7 +402,7 @@ def scope(customer: str = "", order_no: str = "", project_name: str = "", salesm
         if not filters.is_empty() or limits.restricted():
             logs = changelog.list_changes(conn, order_ids=[int(o["id"]) for o in order_rows if o.get("id") is not None])
         else:
-            logs = changelog.list_changes(conn)
+            logs = changelog.list_changes(conn, hidden_orders=limits.private_hidden_sub())
         customer_name = _customer_name(conn, filters)
     where = folder_text.where_text(customer=customer_name, describe=filters.describe())
     files, cards = _files_json(overview.get("files"))

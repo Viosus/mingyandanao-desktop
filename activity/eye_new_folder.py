@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QStringListModel, Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QCompleter,
     QFormLayout,
     QHBoxLayout,
@@ -113,6 +114,13 @@ class NewFolderPanel(QWidget):
             edit.setObjectName(name)
             edit.setAccessibleName(label)
             form.addRow(label, edit)
+        # 「不公开」（2026-12-08，`bll/store/order_private.py`）：只给登录了公司账号的人摆（露面时 `_sync_create_btn` 对一遍）
+        from bll.widgets import folder_text as _fo
+
+        self._private = QCheckBox(_fo.PRIVATE_CHECK)
+        self._private.setObjectName("newFolderPrivate")
+        self._private.hide()
+        form.addRow("", self._private)
         col.addLayout(form)
 
         keys = QHBoxLayout()
@@ -162,6 +170,7 @@ class NewFolderPanel(QWidget):
         for edit in (self._customer, self._order_no, self._project, self._delivery):
             edit.clear()
         self._order_date.setText(clock.today_str())
+        self._private.setChecked(False)
 
     def _on_box_changed(self) -> None:
         """框里的文件变了：照实摆出来（几份、哪几份）。这一页不读文件，只在建单之后导入。"""
@@ -229,6 +238,7 @@ class NewFolderPanel(QWidget):
         from bll.auth import limits
 
         self._create_btn.setEnabled(not self._busy and not limits.confirmed_only())
+        self._private.setVisible(limits.private_applies())
 
     def showEvent(self, event) -> None:  # noqa: N802
         self._sync_create_btn()          # 登录换人之后再露面要对一遍
@@ -244,6 +254,7 @@ class NewFolderPanel(QWidget):
         project = self._project.text().strip()
         order_date = self._order_date.text().strip()
         delivery = self._delivery.text().strip()
+        private = (not self._private.isHidden()) and self._private.isChecked()
         paths = self._box.paths()
         sheets = self._box.sheet_picks()          # 框里每份 Excel 勾了哪几张表（2026-10-21）
 
@@ -255,7 +266,7 @@ class NewFolderPanel(QWidget):
             try:
                 oid, no = create_order(conn, customer=customer, order_no=order_no,
                                        project_name=project, order_date=order_date,
-                                       delivery_date=delivery)
+                                       delivery_date=delivery, private=private)
             except ValueError as exc:
                 return None, errtext.said(exc), False
             said = f"已新建一单（订单号「{no}」）。" if no else "已新建一单（订单号未提供）。"

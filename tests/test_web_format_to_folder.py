@@ -96,7 +96,11 @@ def test_the_folder_picker_modes_existing_and_new(app):
     assert existing["skip"] == "" and "new" not in existing
     assert [r["id"] for r in existing["rows"]] == [oid] and existing["current"] == oid
     assert new["rows"] == [] and new["new"]["title"] == ft.NEW_FOLDER_TITLE and new["new"]["ok"] == ft.NEW_FOLDER_CREATE
-    assert [f["label"] for f in new["new"]["fields"]] == [label for _k, label in ft.NEW_FOLDER_FIELDS]
+    # 2026-12-08 起登录了公司账号的人多一格「不公开」勾选框（`order_private.py`）
+    from bll.widgets import folder_text as _fo
+
+    assert [f["label"] for f in new["new"]["fields"]] == [label for _k, label in ft.NEW_FOLDER_FIELDS] + [_fo.PRIVATE_CHECK]
+    assert new["new"]["fields"][-1].get("check") is True
     assert [f["key"] for f in new["new"]["fields"] if f["date"]] == ["order_date", "delivery_date"]
     # 不带 mode 的那一种（首页「导出合同」）照旧
     assert plain["skip"] == ft.FOLDER_SKIP and "new" not in plain

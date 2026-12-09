@@ -28,7 +28,7 @@ interface Folders {
     ok: string
     customers: string[]
     today: string
-    fields: { key: string; label: string; date: boolean }[]
+    fields: { key: string; label: string; date: boolean; check?: boolean }[]
   }
 }
 

@@ -40,6 +40,8 @@ export interface FormField {
   options?: string[]
   /** 这一格空着「确定」灰着、回车不交（同电脑版新建订单那一扇：客户没填「新建」灰着） */
   required?: boolean
+  /** 勾选框（2026-12-08 新建文件夹那一扇的「不公开」）：勾上这一格的值是 "1"，没勾是 "" */
+  check?: boolean
 }
 
 export interface FormAsk {

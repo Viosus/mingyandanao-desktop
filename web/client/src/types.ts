@@ -310,6 +310,8 @@ export interface ResourceChoices {
   salesmen: string[]
   customers: string[]
   order_numbers: string[]
+  /** 「新建订单」那一扇摆不摆「不公开」（2026-12-08：登录了公司账号的人才有） */
+  can_private?: boolean
 }
 
 export interface NarrowPlan {

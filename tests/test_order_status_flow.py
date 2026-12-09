@@ -307,7 +307,8 @@ def test_visible_sql_matches_every_marked_code(conn, monkeypatch) -> None:
     monkeypatch.setattr(limits, "_identity", lambda ident_=None: ident_ if ident_ is not None else limited)
     assert limits.visible_order_ids(conn, ids.values()) == want
     assert {c for c in codes if limits.order_visible(c)} == set(MARKED)
-    assert limits.order_clause() == f" AND {sql}"
+    # 2026-12-08 起登录了公司账号的人多一截「不是别人不公开的文件夹」（`order_private.py`）
+    assert limits.order_clause().startswith(f" AND {sql} AND ") and "order-private" in limits.order_clause()
     assert limits.LIMIT_LABELS[limits.CONFIRMED_ONLY] == "只看标过信息收集完全的订单文件夹"
     assert limits.hidden_tail() == "不在你能看的范围里（只看标过信息收集完全的订单文件夹）"
 

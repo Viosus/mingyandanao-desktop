@@ -19,10 +19,16 @@ def new_folder_form(conn=None) -> dict:
     from bll.store import customer_overview
     from bll.widgets import format_text as ft
 
+    from bll.auth import limits
+    from bll.widgets import folder_text
+
     customers = [str(c) for c in customer_overview.customer_choices(conn)] if conn is not None else []
+    fields = [{"key": k, "label": label, "date": k.endswith("_date")} for k, label in ft.NEW_FOLDER_FIELDS]
+    # 「不公开」（2026-12-08，`bll/store/order_private.py`）：登录了公司账号的人才摆（同电脑版 `NewOrderDialog`），勾上交 "1"
+    if limits.private_applies():
+        fields.append({"key": "private", "label": folder_text.PRIVATE_CHECK, "date": False, "check": True})
     return {"title": ft.NEW_FOLDER_TITLE, "ok": ft.NEW_FOLDER_CREATE, "customers": customers,
-            "today": clock.today_str(),
-            "fields": [{"key": k, "label": label, "date": k.endswith("_date")} for k, label in ft.NEW_FOLDER_FIELDS]}
+            "today": clock.today_str(), "fields": fields}
 
 
 def payload(*, what: str = "", current: int | None = None, pack: bool = False, can_new: bool = True,

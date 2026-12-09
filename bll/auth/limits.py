@@ -48,6 +48,18 @@ SQL 那一截（`visible_sql`）
   这两项**只管看**（用户拍板）：转格式照样按规则转、明言AI 回答照样用公司知识；看不到的那一样他也维护不了
   （`bll/auth/caps.has` 照这里收掉对应的维护权限）。判据 `can_view_kb` / `can_view_rules`。
 - 账号服务那一半：`D:\\GlassApp\\server\\scopes.py`、`limits.py`（版本闸门：有这几样的账号要 1.11.0 及以上的电脑版 / 网页版）。
+
+2026-12-08 订单文件夹「不公开」（`bll/store/order_private.py`）
+-------------------------------------------------------------
+不是账号上设的限制、是**文件夹上**的：建的人把它设成不公开，就只有他自己看得见（管理员也看不到）。所以登录了公司账号的
+**每一个人**（外协人员除外，他走 `file_shares`）拼订单 SQL 时都多一截「不是别人的不公开文件夹」（`private_applies`）——
+`orders_where` 从此对每个登录了的人都不是空串。两个问法分开：
+- `restricted()`：**账号上**有没有少给的（只看收集完全 / 文件夹范围 / 外协）。只有「散件谁登记的谁审」（`bll/inbox/loose.py`）、
+  「范围视图下更改记录列不列全库」这类按账号限制分支的地方问它；
+- `filtering()`：列出来的订单文件夹是不是全库的一个子集（账号限制 **或** 别人的不公开文件夹）。问「这一单看不看得见」
+  （`can_see`）、「找不到时说不在范围里还是说没有」（`order_ops.missing_order_said`）这类地方问它。
+文件：只有「不公开」这一样的人（没有账号限制）照 `order_private.files_sql`——没归到任何文件夹的照样看得见，只**只**挂在别人
+不公开文件夹上的看不见；有账号限制的人照旧五路并集挂在看得见的单上（看得见的单已经去掉了别人不公开的）。
 """
 
 from __future__ import annotations
@@ -130,6 +142,14 @@ def files_where(alias: str = "", ident=None, *, prefix: str = "") -> str:
         from bll.store import file_shares
 
         return file_shares.files_sql(str(getattr(ident, "username", "") or ""), col("id"), prefix=prefix)
+    if not restricted(ident):
+        if not private_applies(ident):
+            return ""
+        # 只有「别人不公开的文件夹」这一样看不见（2026-12-08）：没归档的照样看得见，只只挂在那几单上的看不见
+        from bll.store import order_private
+        from bll.store.customer_overview import _FILE_REFS
+
+        return order_private.files_sql(username_of(ident), alias, prefix=prefix, refs=_FILE_REFS)
     cond = orders_where("", ident, prefix=prefix)
     if not cond:
         return ""
@@ -208,9 +228,34 @@ def scope_others(ident=None) -> list[tuple[str, str]] | None:
 
 
 def restricted(ident=None) -> bool:
-    """订单文件夹有没有看不见的（只看收集完全、有范围、或是外协人员）。拼 SQL 前先问它，没有就一个字都不拼。"""
+    """**账号上**有没有少给的订单文件夹（只看收集完全、有范围、或是外协人员）。别人不公开的文件夹不算在这里（`filtering`）。"""
     ident = _identity(ident)
     return confirmed_only(ident) or scope_people(ident) is not None or is_outsourcer(ident)
+
+
+def private_applies(ident=None) -> bool:
+    """这个人看不看得见别人不公开的文件夹那一截要不要拼（2026-12-08，`order_private.py`）：登录了公司账号的人都要拼
+    （管理员也拼——用户拍板「只有自己」）；单机 / 没登录不拼（单机的库是这台机器自己的）；外协人员不拼（他只看发给自己的）。"""
+    ident = _identity(ident)
+    if ident is None or ident.via != "cloud" or not ident.authenticated:
+        return False
+    return not is_outsourcer(ident)
+
+
+def filtering(ident=None) -> bool:
+    """列出来的订单文件夹是不是全库的一个子集：账号上有少给的，或者要去掉别人不公开的。拼 SQL 前先问它，没有就一个字都不拼。"""
+    ident = _identity(ident)
+    return restricted(ident) or private_applies(ident)
+
+
+def private_hidden_sub(ident=None, *, prefix: str = "") -> str:
+    """「别人不公开的那几单」编号子查询（不拼的人回空串）：给只想剔掉这几单、别的照列的地方用（更改记录列全库那一路）。"""
+    ident = _identity(ident)
+    if not private_applies(ident):
+        return ""
+    from bll.store import order_private
+
+    return order_private.others_sub(username_of(ident), prefix=prefix)
 
 
 def orders_where(alias: str = "", ident=None, *, prefix: str = "") -> str:
@@ -233,6 +278,10 @@ def orders_where(alias: str = "", ident=None, *, prefix: str = "") -> str:
         from bll.store import folder_people
 
         parts.append(folder_people.visible_sql(folder_people.expand_entries(entries), col("id"), prefix=prefix))
+    if private_applies(ident):
+        from bll.store import order_private
+
+        parts.append(order_private.hidden_sql(username_of(ident), col("id"), prefix=prefix))
     return " AND ".join(parts)
 
 
@@ -275,7 +324,7 @@ def order_visible(status, ident=None) -> bool:
 def can_see(conn, order, ident=None) -> bool:
     """一单他看不看得见：`order` 是那一单的行（要有 id；带着 status 就先按状态判，省一次查库）。"""
     ident = _identity(ident)
-    if not restricted(ident):
+    if not filtering(ident):
         return True
     if order is None:
         return False
@@ -321,6 +370,8 @@ def scope_said(ident=None) -> str:
 
 #: 外协人员碰到不是发给他的那一单 / 那份文件时括号里那一句
 OUTSOURCER_SAID = "只看发给自己的文件"
+#: 碰到别人不公开的文件夹时括号里那一句（2026-12-08）
+PRIVATE_SAID = "建的人没有公开"
 
 
 def hidden_tail(ident=None) -> str:
@@ -339,3 +390,23 @@ def hidden_tail(ident=None) -> str:
 
 def hidden_said(ident=None) -> str:
     return "这一单" + hidden_tail(ident)
+
+
+def hidden_tail_for(conn, order_id, ident=None) -> str:
+    """同 `hidden_tail`，只是知道是哪一单（2026-12-08）：那一单是别人不公开的文件夹、而这个人账号上又没有别的少给的，
+    括号里照实说「建的人没有公开」。不知道是哪一单的地方照旧用 `hidden_tail`（那一单可能根本不在，不许说成没公开）。"""
+    ident = _identity(ident)
+    if not restricted(ident) and private_applies(ident) and order_id is not None:
+        try:
+            from bll.store import order_private
+
+            owner = order_private.owner_of(conn, order_id)
+        except Exception:  # noqa: BLE001 - 判不出就照旧那一句
+            owner = ""
+        if owner and owner.lower() != username_of(ident).strip().lower():
+            return f"不在你能看的范围里（{PRIVATE_SAID}）"
+    return hidden_tail(ident)
+
+
+def hidden_said_for(conn, order_id, ident=None) -> str:
+    return "这一单" + hidden_tail_for(conn, order_id, ident)

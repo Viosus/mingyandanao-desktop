@@ -278,7 +278,7 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
     from bll.auth import limits
 
     seen = (" AND material_list_id IN (SELECT id FROM material_lists WHERE 1 = 1"
-            + limits.order_id_clause("order_id") + ")") if limits.restricted() else ""
+            + limits.order_id_clause("order_id") + ")") if limits.filtering() else ""
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
     if not keyword:

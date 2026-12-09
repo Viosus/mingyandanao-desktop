@@ -102,6 +102,8 @@ export const setDocKind = (ids: number[], kind: string) => post('resources/files
 export const bindFiles = (ids: number[], orderId: number | null) => post('resources/files/bind', { ids, order_id: orderId })
 export const setStatus = (ids: number[], status: string) => post('resources/orders/status', { ids, status })
 export const setOrderNo = (id: number, orderNo: string) => post(`resources/orders/${id}/order_no`, { order_no: orderNo })
+/** 「改成不公开 / 改成公开」（2026-12-08，服务端 `order_private.set_private` 判谁能改） */
+export const setPrivate = (id: number, yes: boolean) => post(`resources/orders/${id}/private`, { private: yes })
 
 export interface NewOrderFields {
   customer: string
@@ -109,6 +111,8 @@ export interface NewOrderFields {
   project_name: string
   order_date: string
   delivery_date: string
+  /** 建成「不公开」（2026-12-08） */
+  private?: boolean
 }
 
 export const createOrder = (fields: NewOrderFields) =>

@@ -80,7 +80,11 @@ def test_the_existing_picker_has_no_third_key_and_new_only_has_the_form(app):
     assert existing["skip"] == "" and "new" not in existing
     assert [r["id"] for r in existing["rows"]] == [oid]
     assert new["rows"] == [] and new["new"]["title"] == ft.NEW_FOLDER_TITLE
-    assert [f["label"] for f in new["new"]["fields"]] == [label for _k, label in ft.NEW_FOLDER_FIELDS]
+    # 2026-12-08 起登录了公司账号的人多一格「不公开」勾选框（`order_private.py`）
+    from bll.widgets import folder_text as _fo
+
+    assert [f["label"] for f in new["new"]["fields"]] == [label for _k, label in ft.NEW_FOLDER_FIELDS] + [_fo.PRIVATE_CHECK]
+    assert new["new"]["fields"][-1].get("check") is True
 
 
 def test_local_and_library_files_go_into_the_picked_folder(app, tmp_path):

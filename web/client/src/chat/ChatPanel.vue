@@ -417,7 +417,7 @@ async function onProductFolder(key: string, item: ProductItem) {
   }
   if (key !== 'new') return
   let data: { why?: string; new?: { title: string; ok: string; customers: string[]; today: string;
-    fields: { key: string; label: string; date: boolean }[] } }
+    fields: { key: string; label: string; date: boolean; check?: boolean }[] } }
   try {
     data = await api('chat/files/folders?mode=new')
   } catch (err) {
@@ -431,7 +431,7 @@ async function onProductFolder(key: string, item: ProductItem) {
   }
   const values = await askForm({
     title: nf.title, ok: nf.ok,
-    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
+    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date, check: f.check,
       options: f.key === 'customer' ? nf.customers : undefined })),
     values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
   })

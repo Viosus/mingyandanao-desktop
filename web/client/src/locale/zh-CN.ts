@@ -139,6 +139,10 @@ export const zh = {
     more: '更多',
     orderActions: '这一单的操作',
     markComplete: '信息收集完全',
+    // 订单文件夹「不公开」（2026-12-08，电脑版 `folder_text.PRIVATE_CHECK / SET_PRIVATE / SET_PUBLIC` 同几个字）
+    privateFolder: '不公开',
+    setPrivate: '改成不公开',
+    setPublic: '改成公开',
     exportOrderContract: '导出订单/合同',
     sendToFormat: '放进整理',
     quote: '报价',

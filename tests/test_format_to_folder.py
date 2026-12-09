@@ -504,7 +504,8 @@ def test_the_new_order_dialog_needs_a_customer() -> None:
         dlg._customer.setText("山东冠鲁")                           # noqa: SLF001
         assert dlg._ok.isEnabled()                                  # noqa: SLF001
         assert dlg.values() == {"customer": "山东冠鲁", "order_no": "", "project_name": "",
-                                "order_date": clock.today_str(), "delivery_date": ""}
+                                "order_date": clock.today_str(), "delivery_date": "",
+                                "private": False}          # 2026-12-08「不公开」，缺省不勾
         names = [dlg._edits[k].accessibleName() for k in dlg._edits]   # noqa: SLF001
         assert names == ["客户", "订单号", "项目", "下单日期", "交货日期"]
     finally:

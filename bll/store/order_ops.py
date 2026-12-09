@@ -354,15 +354,17 @@ def missing_order_said(conn: sqlite3.Connection, text: str, tail: str = "") -> s
     text = (text or "").strip()
     from bll.auth import limits
 
-    if limits.restricted() and find_order(conn, text) is not None:
-        return f"订单号「{text}」那一单{limits.hidden_tail()}{tail}"
+    hit = find_order(conn, text) if limits.filtering() else None
+    if hit is not None:
+        return f"订单号「{text}」那一单{limits.hidden_tail_for(conn, hit.get('id'))}{tail}"
     return f"没有找到订单号「{text}」{tail}"
 
 
 def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str = "",
                  order_date: str = "", delivery_date: str = "",
-                 order_no: str = "") -> tuple[int, str]:
+                 order_no: str = "", private: bool = False) -> tuple[int, str]:
     """新建一单。`order_no` 可以不给（ERP 里还没开单）：空着，界面写「未提供」。返回 (order_id, 订单号)。
+    `private`（2026-12-08，`order_private.py`）：建成「不公开」，只有自己看得见；没登录公司账号抛 ValueError，一单都不建。
 
     参数不合规抛 ValueError（中文原因）；同号已存在也抛，绝不静默复用。
     只看标过「信息收集完全」的文件夹的账号不能新建（2026-10-20，`bll/auth/limits.py`：新单是草稿，他自己看不见）——
@@ -373,6 +375,11 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     limits.ensure_can_write()          # 外协人员动不了（2026-11-02）
     if limits.confirmed_only():
         raise ValueError(limits.NEW_FOLDER_SAID + "。")
+    from bll.store import order_private
+
+    me = limits.username_of() if private else ""
+    if private and not (limits.private_applies() and order_private.valid_user(me)):
+        raise ValueError(order_private.NOT_LOGGED_IN_SAID + "。")
     customer = (customer or "").strip()
     if not customer:
         raise ValueError("客户名不能为空：一单要归到某个客户名下。")
@@ -418,6 +425,8 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     # 没给号时不写「订单号」那一格：原先把显示用的「未提供」当值记进去，更改记录读成「（空） 改成 未提供」（放行审）
     changelog.record(conn, action="create_order", entity_kind="order", entity_id=oid, order_id=oid,
                      field="订单号" if order_no else "", new=order_no, note=f"客户「{customer}」", commit=False)
+    if private:
+        order_private.mark_new(conn, oid, me)
     conn.commit()
     return oid, order_no
 

@@ -212,6 +212,13 @@ def _present_ids(conn, ids: list[int]) -> set[int]:
     return found
 
 
+def _truthy(value) -> bool:
+    """新建那几格里「不公开」那一格：电脑版交 bool，网页版交 "1" / ""（几格表的值都是字）。"""
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _target(conn, *, order_id: int | None, new_order: dict | None):
     """放进哪一单：`new_order` 给了就新建（`create_order`），否则认 `order_id`（库里要真有、这个账号要看得见）。
     成了交回 (那一单的行, 开头那一句「已新建一单…」或空串, 是不是新建的)；不成交回一个 ok=False 的 `Packed`（原因在 said）。"""
@@ -229,7 +236,8 @@ def _target(conn, *, order_id: int | None, new_order: dict | None):
                                    order_no=str(got.get("order_no") or ""),
                                    project_name=str(got.get("project_name") or ""),
                                    order_date=str(got.get("order_date") or ""),
-                                   delivery_date=str(got.get("delivery_date") or ""))
+                                   delivery_date=str(got.get("delivery_date") or ""),
+                                   private=_truthy(got.get("private")))     # 2026-12-08「不公开」
         except ValueError as exc:
             return Packed(False, ft.to_folder_not_created(errtext.said(exc)))
         created = True

@@ -305,6 +305,8 @@ class CreateBody(BaseModel):
     project_name: str = ""
     order_date: str = ""
     delivery_date: str = ""
+    #: 建成「不公开」（2026-12-08，`bll/store/order_private.py`）：只有自己看得见
+    private: bool = False
 
 
 @router.post("/resources/orders", dependencies=_needs("orders.new"))
@@ -316,7 +318,8 @@ def create_order(body: CreateBody, user: WebUser = Depends(current_user)) -> dic
     with open_conn() as conn:
         try:
             oid, no = _create(conn, customer=str(body.customer or "").strip(), project_name=body.project_name,
-                              order_date=body.order_date, delivery_date=body.delivery_date, order_no=body.order_no)
+                              order_date=body.order_date, delivery_date=body.delivery_date, order_no=body.order_no,
+                              private=bool(body.private))
         except ValueError as exc:
             raise _bad(exc) from exc
         opened = folder_text.folder_opened(str(no or ""), order_said_of(conn, int(oid)), 0)
@@ -336,6 +339,26 @@ def set_order_no(oid: int, body: OrderNoBody, user: WebUser = Depends(current_us
         _visible_order(conn, oid)
         try:
             said = _set(conn, int(oid), str(body.order_no or "").strip())
+        except ValueError as exc:
+            raise _bad(exc) from exc
+    return {"result": said}
+
+
+class PrivateBody(BaseModel):
+    private: bool
+
+
+@router.post("/resources/orders/{oid}/private", dependencies=WRITABLE)
+def set_private(oid: int, body: PrivateBody, user: WebUser = Depends(current_user)) -> dict:
+    """「改成不公开 / 改成公开」（2026-12-08）：判据在 `order_private.set_private`（公开的只有建的人能改成不公开、
+    不公开的只有主人能改回公开；改不成 400 照实说原因）。别人不公开的那一单他本来就看不见（`_visible_order` 404）。"""
+    from bll.auth import limits
+    from bll.store import order_private
+
+    with open_conn() as conn:
+        _visible_order(conn, oid)
+        try:
+            said = order_private.set_private(conn, int(oid), bool(body.private), limits.username_of(user.ctx.identity))
         except ValueError as exc:
             raise _bad(exc) from exc
     return {"result": said}
@@ -380,7 +403,7 @@ class IntoFolderBody(BaseModel):
     #: 放进已有的那一单
     order_id: int | None = None
     #: 新建一单再放（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
-    new_order: dict[str, str] | None = None
+    new_order: dict[str, str | bool] | None = None
 
 
 def _can_new_folder(ident) -> bool:

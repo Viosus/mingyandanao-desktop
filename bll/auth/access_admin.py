@@ -612,8 +612,13 @@ def roles_note(n: int) -> str:
 def folder_rows(conn) -> dict:
     """文件夹那一段的每一行与更改记录里出现过的人：{"rows": [{id, order_no, customer, project_name, auto, manual}], "seen": [...]}。
     交回 dict（不是三格元组）：电脑版 `upload_tasks` 把恰好三格的元组当成（结果, 那一句, 标志）拆开。"""
+    from bll.auth import limits
+
+    # 别人不公开的文件夹（2026-12-08，`order_private.py`）管理员也看不到——这一页一样不列
+    where = limits.orders_where()
     rows = [dict(r) for r in conn.execute(
-        "SELECT id, order_no, customer, project_name FROM orders ORDER BY updated_at DESC, id DESC")]
+        "SELECT id, order_no, customer, project_name FROM orders"
+        + (f" WHERE {where}" if where else "") + " ORDER BY updated_at DESC, id DESC")]
     people = folder_people.order_people(conn, [r["id"] for r in rows]) if rows else {}
     for r in rows:
         auto, manual = people.get(int(r["id"]), ([], []))

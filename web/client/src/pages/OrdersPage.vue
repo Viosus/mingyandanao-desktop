@@ -39,6 +39,7 @@ import { copyTextOf, orderMenu, type OrderMenuExtra, type OrderMenuHost } from '
 import { makeOrderWrites } from '../composables/orderWrites'
 import {
   bindFiles, createOrder, deleteNow, deleteQuestion, docKinds, importFiles, orderPicker, putFinalContracts, setDocKind,
+  setPrivate,
   type ActionResult, type NewOrderFields,
 } from '../composables/resourceActions'
 import { useSelection } from '../composables/selection'
@@ -78,6 +79,8 @@ interface FolderMore extends FolderPayload {
   opened?: string
   /** 这个人能不能往「外协」里放、给外协看（2026-12-07：岗位那把钥匙 + 「外发给外协」能力，服务端判） */
   can_share_out?: boolean
+  /** 这一单公开不公开、这个人能不能改（2026-12-08，服务端 `order_private.state`） */
+  privacy?: { private: boolean; can_toggle: boolean }
 }
 
 const list = ref<OrdersList | null>(null)
@@ -568,18 +571,21 @@ async function newOrder() {
       { key: 'project_name', label: zh.name.project },
       { key: 'order_date', label: zh.name.orderDate, date: true },
       { key: 'delivery_date', label: zh.name.deliveryDate, date: true },
+      // 「不公开」（2026-12-08）：只有自己看得见；登录了公司账号的人才摆（同电脑版 NewOrderDialog）
+      ...(choices.value.can_private ? [{ key: 'private', label: zh.name.privateFolder, check: true }] : []),
     ],
     // 客户预填：开着的那一单的客户，否则检索栏里的客户（同电脑版）；下单日期今天（北京时间）
     values: {
       customer: folder.value?.order.customer || state.filters.customer || '', order_no: '', project_name: '',
-      order_date: beijingToday(), delivery_date: '',
+      order_date: beijingToday(), delivery_date: '', private: '',
     },
   })
   if (!values) {
     say(zh.result.noNewOrder)
     return
   }
-  const r = await createOrder(values as unknown as NewOrderFields)
+  const { private: hidden, ...rest } = values
+  const r = await createOrder({ ...(rest as unknown as NewOrderFields), private: hidden === '1' })
   if (r.bad || !r.orderId) {
     say(r.text, true)
     return
@@ -660,6 +666,18 @@ const canComplete = computed(() => !!folder.value && folder.value.order.status !
 
 function markComplete() {
   if (folderId.value !== null) void writes.status([folderId.value], 'complete')
+}
+
+/** 「改成不公开 / 改成公开」（2026-12-08）：只给能改的人摆（建的人 / 主人，服务端判）；改完重列 */
+async function togglePrivate() {
+  const p = folder.value?.privacy
+  if (folderId.value === null || !p) return
+  const r = await setPrivate(folderId.value, !p.private)
+  if (!r.bad) {
+    void refreshBadges()
+    await refresh()
+  }
+  say(r.text, r.bad)
 }
 
 /** 文件夹那一行的「报价」：到报价页给这一单报价（同电脑版 quote_current_order） */
@@ -1159,6 +1177,9 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
         <a-button v-if="folderId !== null && can('orders.edit')" class="complete pill" shape="round" :disabled="!canComplete"
                   @click="markComplete">
           {{ zh.name.markComplete }}
+        </a-button>
+        <a-button v-if="folderId !== null && folder?.privacy?.can_toggle" class="private-toggle" @click="togglePrivate">
+          {{ folder?.privacy?.private ? zh.name.setPublic : zh.name.setPrivate }}
         </a-button>
         <a-button v-if="folderId !== null && isBuilt('format') && can('orders.export') && can('format')" type="primary"
                   class="complete" @click="exportViaFormat">

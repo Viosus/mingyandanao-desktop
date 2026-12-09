@@ -215,7 +215,7 @@ async function onIntoPick(key: string) {
   }
   const values = await askForm({
     title: nf.title, ok: nf.ok,
-    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
+    fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date, check: f.check,
       options: f.key === 'customer' ? nf.customers : undefined })),
     values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
   })

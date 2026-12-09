@@ -502,10 +502,20 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             conds.append(f"{_ORDER_DATE_EXPR} {op} ?")
             params.append(v)
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
+    # 不公开的文件夹（2026-12-08，`order_private.py`）：同一句里带出主人（列得出来的只会是自己的那几单），卡片、表格、
+    # 文件夹那一行标「不公开」。标量子查询、不多一次往返（进文件夹的往返预算，`tests/test_folder_entry_budget.py`）；
+    # 那个键是常量（`order_private.FORM_KEY`），不走参数（这句已经排好了参数列表）
+    from bll.store.order_private import FORM_KEY as _PRIVATE_KEY
+
     rows = [dict(r) for r in conn.execute(
         "SELECT id, order_no, customer, project_name, status, order_date,"
-        f" delivery_date, created_at, updated_at, source FROM orders{where}"
+        " delivery_date, created_at, updated_at, source,"
+        f" (SELECT title FROM form_drafts WHERE form_key = '{_PRIVATE_KEY}' AND order_id = orders.id) AS private_owner"
+        f" FROM orders{where}"
         " ORDER BY updated_at DESC, id DESC", params)]
+    for r in rows:
+        if not str(r.get("private_owner") or "").strip():
+            r.pop("private_owner", None)
     # 一份合同分几单录进 ERP 的文件夹多记的几个 JX 号（2026-12-07 第 2 条）：卡片、表格、概况都摆（`card_text.order_no_text`）
     from bll.store.order_ops import extra_nos_by_order
 
@@ -537,7 +547,7 @@ def visible_files_cond(alias: str = "") -> tuple[str, list]:
     `FROM files` 的查询）。看得见的那一截是 `limits.orders_where` 的常量（不带参数），参数列表恒为空、留着是为调用方的形状不变。"""
     from bll.auth import limits
 
-    if not limits.restricted():
+    if not limits.filtering():
         return "", []
     # 判据只在 `limits.files_where` 一处（2026-11-02 起外协人员只看发给自己的那几份，别的有限制的人照五路并集）
     return limits.files_where(alias), []
@@ -958,7 +968,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     # 照另外四路写；另外四路够着的单也只写他看得见的——「所属订单」那一格不许冒出他看不见的合同号
     from bll.auth import limits
 
-    limited = limits.restricted()
+    limited = limits.filtering()      # 2026-12-08 起也去掉别人不公开的文件夹（`order_private.py`）
     shown = (limits.visible_order_ids(conn, [r["order_id"] for r in rows if r.get("order_id") is not None])
              if limited else None)
 
