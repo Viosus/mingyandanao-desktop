@@ -534,6 +534,12 @@ def _isolate_db_for_selftest() -> str:
     from bll.rules import contract_learn as _contract_learn
 
     _contract_learn.AUTO = False
+    # 订单助手（2026-12-09）：自检 / 截图不自动打开 AI 栏、不问模型要推荐
+    from bll.order_assist import advise as _assist_advise
+    from bll.order_assist import settings as _assist_settings
+
+    _assist_settings.AUTO = False
+    _assist_advise.ENABLED = False
     # 车间草稿本的同步（2026-12-02）：自检 / 截图不起定时器、不连 ERP、不往公司库写任务单
     from activity import shop_board as _shop_board
 

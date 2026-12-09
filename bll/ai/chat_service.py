@@ -1077,7 +1077,9 @@ class ChatService:
         messages.append({"role": "system", "content": now_note()})
         if knowledge is not None and knowledge.text:
             messages.append({"role": "system", "content": knowledge.text})
-        open_groups = self._groups_to_carry(session_id, mode, work.groups)
+        # 订单助手卡正摆着（2026-12-09，环境快照里有 `order_assist`）：「订单与出单」那一组这一轮就开着——他说「照推荐来」
+        # 就要用 inbox_answer。按界面状态开、不按关键词（2026-10-06「程序不按关键词预选」管的是猜他要干什么）
+        open_groups = self._groups_to_carry(session_id, mode, tuple(work.groups) + _assist_groups(env))
         carried = _guides_note(open_groups)
         if carried:
             messages.append({"role": "system", "content": carried})
@@ -1893,6 +1895,17 @@ def _model_history(conn, session_id: int) -> list[dict]:
         (session_id,),
     ).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def _assist_groups(env) -> tuple:
+    """环境快照里订单助手卡正摆着要办的事时，这一轮要开着的组（`orders`）；没有回空。永不抛。"""
+    try:
+        got = (env or {}).get("order_assist") if isinstance(env, dict) else None
+    except Exception:  # noqa: BLE001
+        return ()
+    if isinstance(got, dict) and (got.get("items") or got.get("next")):
+        return ("orders",)
+    return ()
 
 
 def _env_note(env) -> str:

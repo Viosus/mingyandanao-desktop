@@ -40,6 +40,9 @@ class Snapshot:
     #: 只有名字与编号、不带价——数要模型自己调工具拿）
     pricing_tab: str = ""
     pricing_item: str = ""
+    #: 订单助手卡上此刻摆着的（2026-12-09，`bll/order_assist/card.env_payload`）：阶段、还要办的几项与核过的推荐、
+    #: 合同预览空着哪几格、下一步。他说「照推荐来」「下一步」指的是它
+    order_assist: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw) -> "Snapshot":
@@ -50,11 +53,12 @@ class Snapshot:
                    order=dict(order), inbox=str(raw.get("inbox") or ""), format_files=files,
                    format_notes=bool(raw.get("format_notes")),
                    knowledge_tab=str(raw.get("knowledge_tab") or ""), knowledge_item=str(raw.get("knowledge_item") or ""),
-                   pricing_tab=str(raw.get("pricing_tab") or ""), pricing_item=str(raw.get("pricing_item") or ""))
+                   pricing_tab=str(raw.get("pricing_tab") or ""), pricing_item=str(raw.get("pricing_item") or ""),
+                   order_assist=dict(raw["order_assist"]) if isinstance(raw.get("order_assist"), dict) else {})
 
     def empty(self) -> bool:
         return not (self.page_title or self.order.get("order_id") is not None or self.format_files
-                    or self.knowledge_tab or self.pricing_tab)
+                    or self.knowledge_tab or self.pricing_tab or self.order_assist)
 
 
 def enabled() -> bool:
@@ -83,6 +87,35 @@ def order_line(order: dict) -> str:
     return f"{who} · 订单号{order_no_text(order)}（order_id {int(order['order_id'])}）"
 
 
+#: 订单助手那一段最多点名几项
+ASSIST_ITEMS_MAX = 20
+
+
+def assist_lines(assist: dict) -> list[str]:
+    """订单助手卡上此刻摆着的（给模型看的几行）；没有回空表。"""
+    a = assist if isinstance(assist, dict) else {}
+    rows = [r for r in (a.get("items") or []) if isinstance(r, dict)]
+    nxt = [str(x) for x in (a.get("next") or []) if str(x or "").strip()]
+    if not rows and not nxt and not a.get("state"):
+        return []
+    out = ["订单助手卡上此刻摆着这一单还要办的（程序照审单详情算的，推荐的值已由程序核过、还没写进去）："]
+    if a.get("state"):
+        out.append("  这一单现在：" + " ".join(str(a["state"]).split())[:200])
+    for r in rows[:ASSIST_ITEMS_MAX]:
+        rec = str(r.get("recommended") or "")
+        bit = f"  [{r.get('key')}] {r.get('label')}（{r.get('group')}；现在：{r.get('value') or '未提供'}）"
+        if rec:
+            bit += f"，推荐：{rec}" + (f"（{r.get('why')}）" if r.get("why") else "")
+        out.append(bit)
+    for g in (a.get("glass") or [])[:6]:
+        out.append(f"  世上没有的玻璃：{g}")
+    if nxt:
+        out.append("  下一步能做的：" + "、".join(nxt))
+    out.append("  他说「照推荐来」= 用 inbox_answer 把上面标了推荐的那几项照推荐的值填进去（只填他点到的，没说就是全部）；"
+               "「下一步」= 上面那几样；放进已制合同、录进 ERP 只在他明说时发起。")
+    return out
+
+
 def note(snap) -> str:
     """那一条 system 的正文；一样都没有回空串。"""
     s = snap if isinstance(snap, Snapshot) else Snapshot.from_dict(snap)
@@ -96,6 +129,7 @@ def note(snap) -> str:
         lines.append("资源页打开着的订单文件夹（当前单）：" + line + "。")
         if s.inbox:
             lines.append("这一单的审单详情：" + " ".join(s.inbox.split())[:400] + "。")
+        lines += assist_lines(s.order_assist)
     elif s.page:
         lines.append("资源页没有打开哪一单的文件夹，眼下没有当前单。")
     if s.knowledge_tab:

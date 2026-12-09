@@ -33,7 +33,7 @@ ALLOWED = {
     "ordersHint": "结果", "settingsHint": "结果", "pricingHint": "结果", "excelHint": "结果", "deliverHint": "结果",
     "dictRulesHint": "结果", "dictPagesHint": "结果", "dictNormalizeHint": "结果", "todosHint": "结果", "docHint": "结果",
     "dictEditorNote": "结果（编辑小窗里没存成的原因）", "kbSortSaid": "结果", "ruleConflictResult": "结果",
-    "accountHint": "结果", "erpAccountHint": "结果", "provisionHint": "结果", "fillModeHint": "结果",
+    "accountHint": "结果", "erpAccountHint": "结果", "provisionHint": "结果", "fillModeHint": "结果", "assistModeHint": "结果",
     "accessState": "结果（不是管理员 / 读名单没成的原因）", "accessPeopleHint": "结果", "accessRolesHint": "结果",
     "accessFolderHint": "结果", "outsourceState": "结果", "auditNote": "结果",
     "shopHint": "结果（车间页状态行；车间用不了时那一句原因）", "shopCrewSaid": "结果（车间名单保存之后一人一句）",

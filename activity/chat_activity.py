@@ -171,6 +171,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     #: 明言AI 改了价目表（`bll/ai/price_tools.PRICE_WRITE_TOOLS` 里的一样做成了，2026-12-06）：
     #: 壳层接去让报价页左边那张表重读、眼前那份报价按新价重算
     prices_changed = Signal()
+    #: 明言AI 补了审单详情（`bll/ai/assist_tools.ASSIST_WRITE_TOOLS` 里的一样做成了，2026-12-09 订单助手）：
+    #: 壳层让资源页把打开着的那一单重算一遍、订单助手卡跟着换
+    order_changed = Signal()
     #: 自动核对报出错误、程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：壳层接去记成待办
     proposals_ready = Signal(list)
 
@@ -710,6 +713,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._send_btn.clicked.connect(self._send)
         action_row.addWidget(self._send_btn)
         cv.addLayout(action_row)
+        # 订单助手卡（2026-12-09，`ui/widgets/order_assist_card.py`）：摆在输入框上面，绑资源页打开着的那个文件夹；
+        # 摆什么、点了做什么都在壳层的控制器那一侧（`activity/order_assist_controller.py`），这一页只给它一个位置
+        from ui.widgets.order_assist_card import OrderAssistCard
+
+        self.order_card = OrderAssistCard()
+        hv.addWidget(self.order_card)
         hv.addWidget(self._composer)
 
         # 输入框下面那一行只写动作的结果（打不开库、开不了新对话这类），平时是空的。
@@ -1484,6 +1493,19 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return self._refuse("对话框里还有你没发的半句，这一句没发出去。")
         return ""
 
+    def assist_idle(self) -> bool:
+        """订单助手这一下能不能自动把 AI 栏打开（2026-12-09 拍板「不打断」）：没在回答、没在等文件传完、
+        框里没有没发的字、没有等人点的确认卡。只看、不写提示、不挪光标（`refusal_reason` 会写那两样）。"""
+        if self._worker is not None or self._session_id in self._held_send:
+            return False
+        if self._input.toPlainText().strip():
+            return False
+        return getattr(self, "_last_confirm_card", None) is None
+
+    def show_hint(self, said: str) -> None:
+        """底下那一行写一句结果（2026-12-09 订单助手：卡上点了一下的结果）。只写结果与原因（铁律 12）。"""
+        self._hint.setText(str(said or ""))
+
     def _refuse(self, why: str) -> str:
         self._hint.setText(why)
         return why
@@ -1699,6 +1721,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self.todos_changed.emit()
         if finished and name in self._price_write_tools():
             self.prices_changed.emit()
+        if finished and name in self._assist_write_tools():
+            self.order_changed.emit()
         if name == "chat_session_delete" and finished:
             # AI 删了几个对话（2026-10-14）：右边那张对话历史跟着重列，别摆着已经没了的对话；
             # 内存里记的别的对话的文件名单放掉（本机那份已经随删对话丢了，用到时再读）
@@ -1728,6 +1752,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 不重列：不报这一声，AI 建的单、改的号在首页上要等到 `stale_after_s` 才看得见）
             if finished:
                 self.notify_stage_changed()
+
+    @staticmethod
+    def _assist_write_tools() -> tuple:
+        """会改审单详情的那几个工具（`bll/ai/assist_tools.ASSIST_WRITE_TOOLS`）。取不到按没有算。"""
+        try:
+            from bll.ai.assist_tools import ASSIST_WRITE_TOOLS
+
+            return tuple(ASSIST_WRITE_TOOLS)
+        except Exception:  # noqa: BLE001
+            return ()
 
     @staticmethod
     def _price_write_tools() -> tuple:

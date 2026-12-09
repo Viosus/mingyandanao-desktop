@@ -454,6 +454,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     #: 导入资料之后收件箱对那一单核出缺重要项 / 有冲突，程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：
     #: 壳层接去记成待办。只对这一页刚导过的那几单提（`_agent_watch`），后台扫全库的那一轮不提
     proposals_ready = Signal(list)
+    #: 订单助手（2026-12-09，`bll/order_assist`）：打开着的那个文件夹此刻的样子变了（进了文件夹、审单详情重算了、
+    #: 合同预览拼好了 / 在填、放进了已制合同）；出了文件夹发 -1。壳层的控制器照它重拼卡片
+    folder_state_changed = Signal(int)
     #: 文件右键「发送到 ▸ 明言AI」交给谁（2026-12-07 第 9 条）：壳层注入 `MainWindow.give_files_to_ai`；
     #: 单独建页面的用例里没有壳层，那一项照样摆、点了说一句「这里打不开明言AI」
     ai_files_handler = None
@@ -2003,6 +2006,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("final"))
         self._inbox.recheck(oid)
         self.notify_stage_changed()
+        self.folder_state_changed.emit(int(oid))     # 订单助手：已制合同里多了一份（2026-12-09）
 
     def mark_final_contracts(self, rows: list[dict]) -> str:
         """「文件」页签里选中的几份改成已制合同（右键「放进已制合同」）：只改单据类型，文件本身不动。"""
@@ -4284,6 +4288,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_schedule()                   # 出了文件夹：还在拼的那一份回来也不摆
         self._sync_crumbs()
         self.back_state_changed.emit()
+        self.folder_state_changed.emit(-1)         # 订单助手卡收起（2026-12-09）
 
     def _sync_order_selection(self) -> None:
         """把当前单（检索栏锁着的那一单 / 开着的那个文件夹）画成选中。没有当前单就**不动**选中：
@@ -4509,6 +4514,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 这个岗位用不了收件箱就不排（草稿摆在那个页签上，2026-11-02）
         if self._inbox.enabled:
             self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
+        self.folder_state_changed.emit(int(oid))     # 订单助手（2026-12-09）：进了文件夹、结论出来了
 
     @staticmethod
     def _inbox_evaluate_in(conn, oid):
@@ -4617,6 +4623,194 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid == self._current_inbox_oid():
             self._show_inbox()
             self._preview_schedule()               # 收件结论变了：预览照新的那一份重拼（指纹没变不重拼）
+            self.folder_state_changed.emit(int(oid))     # 订单助手卡跟着换（2026-12-09）
+
+    # ================================================================ 订单助手（2026-12-09，`bll/order_assist`）
+    #
+    # 卡片摆在明言AI 里（`ui/widgets/order_assist_card.py`），摆什么、什么时候自动打开由壳层的控制器管
+    # （`activity/order_assist_controller.py`）；这一页只交「这个文件夹此刻的样子」（不连库，缓存里现成的），
+    # 卡上点的那几下全转给这一页现成的那几条路（审单详情的补答小窗、「不算缺」小窗、预览「填写」、录进 ERP）。
+
+    def last_said(self) -> str:
+        """这一页提示条上此刻那一句（订单助手把卡上点了一下的结果也写进明言AI 底下那一行）。"""
+        return self._hint.text()
+
+    def assist_folder(self) -> int | None:
+        """订单助手卡绑的那一单：此刻打开着的文件夹；没打开回 None。"""
+        return self._folder_key if isinstance(self._folder_key, int) else None
+
+    def assist_facts(self, oid):
+        """(这一单审单详情的结论, `stage.FolderFacts`)；不是此刻打开着的那一单回 (None, None)。不连库。"""
+        from bll.auth.service import can_see_price
+        from bll.order_assist import card as assist_card
+        from bll.order_assist.stage import FolderFacts
+
+        if oid is None or oid != self.assist_folder():
+            return None, None
+        res = self._inbox.result(oid) if self._inbox.enabled else None
+        row = self._row_of(self._order_rows, oid) or self._row_of(self._order_rows_all, oid) or {}
+        try:
+            priced = bool(can_see_price()) and self._feat.ok("orders.preview")
+        except Exception:  # noqa: BLE001 - 判不出看价权限按没有（同看价闸门）
+            priced = False
+        pv = self._preview_last
+        pv = pv if (pv is not None and getattr(pv, "order_id", None) == oid and getattr(pv, "ok", False)) else None
+        layout = str(getattr(pv, "layout", "") or "") if pv is not None else ""
+        from bll.inbox import doc_preview, stored_docs
+
+        contract_pv = (pv is not None and not stored_docs.is_stored(layout) and layout != doc_preview.OUTSOURCE
+                       and bool(getattr(pv, "filled", False)) and bool(getattr(pv, "priced", False)))
+        st = self._drafts.state(oid, layout=layout or doc_preview.DEFAULT_LAYOUT) or {}
+        facts = FolderFacts(order_id=int(oid), status=str(row.get("status") or ""),
+                            order_no=str(row.get("order_no") or self._order_contract.get(oid, "") or "").strip(),
+                            priced=priced, draft="ready" if contract_pv else str(st.get("status") or ""),
+                            draft_why=str(st.get("why") or ""),
+                            preview_blanks=tuple(assist_card.blank_names(pv)) if contract_pv else (),
+                            preview_ready=contract_pv, erp_usable=self._erp_push_usable())
+        return res, facts
+
+    def assist_pick(self, oid, key: str, value: str) -> str:
+        """卡上点了某一项的某个值：同审单详情「值」那一格的下拉（`items.plan_choice` → 当场记下 / 弹那扇小窗）。"""
+        from bll.order_assist import items as assist_items
+
+        if oid != self._current_inbox_oid():
+            return ""
+        res = self._inbox_panel.result()
+        plan = assist_items.plan_choice(res, key, value)
+        if plan is None:
+            return ""
+        if plan["do"] == "dialog":
+            return self._inbox_panel.choose(key, plan["choices"][0])
+        if plan["do"] == "confirm":
+            self._inbox_confirm(key, plan["value"])
+            return "confirm"
+        from bll.inbox import view
+
+        row = next((r for r in (res.items if res is not None else []) if r.spec.key == key), None)
+        head, sep, detail = str(plan["value"]).partition("：")
+        option = None
+        if row is not None and row.spec.kind == "choice" and sep and detail.strip():
+            option = next((o for o in row.spec.options
+                           if assist_items.norm(view.option_name(o)) == assist_items.norm(head)), None)
+        if option is not None:
+            self._inbox_fill_many({key: (option, detail.strip())})       # 「其他：倒棱」：选项 + 具体那一句
+        else:
+            self._inbox_fill(key, plan["value"])
+        return "fill"
+
+    def assist_answer(self, oid, key: str) -> str:
+        """卡上「填写…」：弹审单详情同一扇补答小窗。"""
+        return self._inbox_panel.answer(key) if oid == self._current_inbox_oid() else ""
+
+    def assist_excuse(self, oid, key: str) -> str:
+        """卡上「不算缺…」：弹审单详情同一扇「不算缺」小窗。"""
+        return self._inbox_panel.excuse(key) if oid == self._current_inbox_oid() else ""
+
+    def assist_followup(self) -> str:
+        """卡上「复制追问」：同审单详情那颗（`view.followup`）。"""
+        from PySide6.QtWidgets import QApplication
+
+        from bll.inbox import view
+
+        oid = self._current_inbox_oid()
+        text, said = view.followup(self._inbox.result(oid) if oid is not None else None)
+        if text:
+            QApplication.clipboard().setText(text)
+        self._hint.setText(said)
+        return said
+
+    def assist_mark_complete(self) -> str:
+        """卡上「信息收集完全」：同文件夹那一行那颗。"""
+        oid = self.assist_folder()
+        if oid is None:
+            return ""
+        return self.set_order_status([oid], "complete")
+
+    def assist_fill_contract(self) -> str:
+        """卡上「填写合同 / 重新填写」：合同预览换到合同那一种（摆的不是能填的那几种时），再点它的「填写」。"""
+        from bll.inbox import doc_preview, stored_docs
+
+        if not self._preview_allowed():
+            return ""
+        layout = self._preview_layout
+        if stored_docs.is_stored(layout) or layout == doc_preview.OUTSOURCE or layout not in doc_preview.LAYOUTS:
+            self._on_preview_layout(doc_preview.DEFAULT_LAYOUT)
+        return self._preview_fill()
+
+    def assist_finalize(self, *, ask: bool = True) -> str:
+        """卡上「放进已制合同」（2026-12-09 拍板「助手填好、人点了才放」）：眼前这一份合同预览存进本单、改成已制合同
+        （`bll/order_assist/finalize`），成了接着走「录进 ERP」那条路（ERP 能用、这一单还没订单号时）。
+        `ask`：先问一句（卡上那颗键）；明言AI 发起的已经过了确认卡，不再问。"""
+        from activity import upload_tasks
+        from bll.inbox import doc_preview, stored_docs
+        from bll.order_assist import text as TX
+
+        oid = self.assist_folder()
+        pv = self._preview_last
+        if oid is None:
+            return self._no_current("没有放进已制合同")
+        if (pv is None or not getattr(pv, "ok", False) or not getattr(pv, "priced", False)
+                or stored_docs.is_stored(getattr(pv, "layout", "")) or getattr(pv, "layout", "") == doc_preview.OUTSOURCE):
+            said = TX.NO_PREVIEW
+            self._hint.setText(said)
+            return said
+        if getattr(pv, "order_id", None) != oid:
+            said = TX.NOT_THIS_ORDER
+            self._hint.setText(said)
+            return said
+        titles = dict(doc_preview.order_layout_titles())
+        no = self._order_contract.get(oid, "") or f"单{oid}"
+        name = f"{no}_{titles.get(pv.layout, pv.layout)}"
+        if ask and not self._confirm(TX.TO_FINAL, TX.FINAL_ASK.format(name=name), TX.TO_FINAL):
+            return ""
+        path = str(pv.path)
+        layout = str(pv.layout or "")
+        bubbles = str(getattr(pv, "bubbles", "") or "")
+
+        def job(conn, report):
+            from bll.order_assist import finalize
+
+            return finalize.finalize_preview(conn, oid, path, name=name, layout=layout, extra=bubbles,
+                                             progress=lambda sent, total: report(sent, total, Path(path).name))
+
+        outcome: list = []
+
+        def on_done(ok, said, got):
+            outcome.append(said)
+            try:
+                self._after_final_import(oid, said)
+            except RuntimeError:
+                return
+            if ok is True and isinstance(got, dict) and got.get("id") is not None:
+                self._preview_auto = False
+                self._assist_push_after_final(oid, got)
+
+        upload_tasks.run_task(self, job, label="正在放进已制合同", on_done=on_done)
+        if outcome:
+            return outcome[0]
+        said = doc_preview.SAVE_STARTED
+        self._hint.setText(said)
+        return said
+
+    def _assist_push_after_final(self, oid: int, got: dict) -> None:
+        """放进已制合同之后接着录 ERP（拍板「确定一切完成之后直接帮助用户录入erp」）：ERP 能用、这一单还没订单号才走；
+        读 ERP、弹「录进 ERP」那一窗都在 `_erp_push_final` 那条路上（人挑、点了才录）。"""
+        if not self._erp_push_usable() or self.assist_folder() != oid:
+            return
+        row = self._row_of(self._order_rows, oid) or self._row_of(self._order_rows_all, oid) or {}
+        if str(row.get("order_no") or self._order_contract.get(oid, "") or "").strip():
+            return
+        self._erp_push_final([{"id": int(got["id"]), "name": str(got.get("name") or "")}])
+
+    def assist_push_erp(self) -> str:
+        """卡上「录进 ERP」：同文件夹那一行那颗。"""
+        return self.push_folder_to_erp()
+
+    def on_order_changed_outside(self) -> None:
+        """明言AI 补了审单详情（2026-12-09，`inbox_answer`）：打开着的那一单当场零模型重算，页签、卡片跟着换。"""
+        oid = self.assist_folder()
+        if oid is not None:
+            self._inbox_evaluate_now(oid)
 
     def inbox_text(self, order_id) -> str:
         """这一单审单详情那一句（收件箱调度缓存里那一份 `InboxResult.summary()`，零查询）；没算过回空串。
@@ -4887,6 +5081,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         self._preview_view.set_layouts(self._preview_titles(res), self._preview_layout)
                         self._preview_view.show_preview(pv)
                         self._preview_last = pv
+                        self.folder_state_changed.emit(int(oid))     # 订单助手：合同预览拼好了（2026-12-09）
                         # 「自动报价」那一格（2026-11-24）：看得到价、岗位用得了报价、合同 / 订单 / 对账单才摆
                         self._preview_view.set_auto_quote(
                             bool(getattr(pv, "auto_quote", False)),
@@ -5097,6 +5292,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         正在排这一件的那一下（`_fill_check` 里、或一趟拼还没回来）不当场再拼一遍：记下来，那一趟回来接着拼。"""
         if not self._preview_allowed() or oid != self._folder_key:
             return
+        self.folder_state_changed.emit(int(oid))     # 订单助手：合同在填 / 填好了 / 没填成（2026-12-09）
         if self._fill_checking or self._preview_running:
             self._preview_again = True
             return
@@ -6902,6 +7098,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 said.append("没有录进 ERP：点名的那一单没打开")
             else:
                 said.append(self.erp_push_order(order_id, params.get("file_id")))
+        elif focus in ("fill_preview", "finalize"):
+            # 订单助手（2026-12-09）：明言AI 让整理功能填合同预览 / 把合同预览放进已制合同（后者已过确认卡，这里不再问）
+            if order_missing or order_id is None or self._folder_key != order_id:
+                said.append(("没有填合同：" if focus == "fill_preview" else "没有放进已制合同：") + "点名的那一单没打开")
+            elif focus == "fill_preview":
+                said.append(self.assist_fill_contract() or "正在填合同")
+            else:
+                said.append(self.assist_finalize(ask=False))
         elif focus == "customer":
             said.append(self.customer_profile_dialog())
         elif focus == "scope":

@@ -92,6 +92,8 @@ PAGES: tuple[Page, ...] = (
         ("chat.tools", "常用工具栏"),
         ("chat.memory", "用户记忆"),
         ("chat.web", "联网查"),
+        # 2026-12-09 订单助手：进订单文件夹时自动打开 AI 栏摆这一单的助手卡（门：`activity/order_assist_controller.py`）
+        ("chat.assist", "订单助手"),
     )),
     Page("format", "整理", (
         ("format.xlsx", "转 Excel"),

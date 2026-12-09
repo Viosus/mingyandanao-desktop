@@ -758,6 +758,11 @@ class MainWindow(QMainWindow):
         from activity.tour_controller import TourController
 
         self._tour_ctl = TourController(self)
+        # 订单助手（2026-12-09）：进订单文件夹时明言AI 自动出来查缺补漏 → 出合同 → 已制合同 → 录进 ERP。
+        # 什么时候开、卡上摆什么、点了做什么全在 OrderAssistController，这里只留一行
+        from activity.order_assist_controller import OrderAssistController
+
+        self._assist_ctl = OrderAssistController(self)
         # 应用内自动更新（2026-10-11）：查、问、下载、装全在 UpdateController；装的命令留在 `_pending_update` 上，
         # 由 main._run_event_loop 在循环停了、线程都等完之后取走去起安装器（`take_pending_update`）
         from activity.update_controller import UpdateController
@@ -1045,6 +1050,10 @@ class MainWindow(QMainWindow):
         # 2026-09-28 起这一条在标题栏里、明言AI 占满工作区时也看得见：那时明言AI 是开着的，
         # 开关要按着（点它 = 收起、回到底下那一页），不然一颗显示「没开」的键按下去反而把明言AI 收掉
         self._content_header.set_chat_open(self.is_chat_open())
+        # 订单助手（2026-12-09）：AI 栏开了就灭红点、该问推荐就问
+        assist = getattr(self, "_assist_ctl", None)
+        if assist is not None:
+            assist.on_chat_visibility()
         # 明言AI 页占满时「返回」= 把底下那一页露出来（go_back 的第一条），没有历史也回得去；
         # 当前页有里面那一层可回（文件夹里、编辑区里、详情里）时也亮——那一下由页面自己接（`_on_back`）
         # 分屏时副格是活动格：历史只管主格（`_on_back`），这时候亮不亮只看副格那一页自己有没有里面那一层
@@ -1440,6 +1449,15 @@ class MainWindow(QMainWindow):
                 out["format_notes"] = bool(fmt.notes_present())
             except Exception:  # noqa: BLE001
                 pass
+        assist = getattr(self, "_assist_ctl", None)
+        if assist is not None:
+            # 订单助手卡上此刻摆着的（2026-12-09）：还要办的几项与核过的推荐、下一步
+            try:
+                got = assist.env()
+            except Exception:  # noqa: BLE001
+                got = {}
+            if got:
+                out["order_assist"] = got
         return out
 
     def _on_proposals(self, made) -> None:

@@ -105,6 +105,10 @@ class ContentHeader(QFrame):
         """开没开由按下态说；名字（悬停与读屏名）一直是「明言AI」。"""
         self._chat_btn.setChecked(bool(open_))
 
+    def set_chat_dot(self, on: bool) -> None:
+        """明言AI 键上挂不挂红点（2026-12-09 订单助手：这一单有事要办、AI 栏没打开时挂；点开就灭）。"""
+        self._chat_btn.set_dot(on)
+
     def set_chat_allowed(self, allowed: bool) -> None:
         """这个岗位用不用得了明言AI（2026-11-02，`bll/auth/features`）：用不了就根本不摆这颗键（不是灰着）。"""
         self._chat_btn.setVisible(bool(allowed))

@@ -128,6 +128,15 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
                 return ("", {}, f"文件编号「{raw_file}」不是一个数")
         return ("orders", params, "")
 
+    if action in ("contract_fill", "contract_finalize"):
+        # 订单助手（2026-12-09）：进那一单的文件夹，让整理功能填合同预览 / 把合同预览放进已制合同（后者已过确认卡）
+        raw_id = args.get("order_id")
+        try:
+            oid = int(raw_id)
+        except (TypeError, ValueError):
+            return ("", {}, f"订单编号「{raw_id if raw_id not in (None, '') else '未提供'}」不是一个数")
+        return ("orders", {"order_id": oid, "focus": "fill_preview" if action == "contract_fill" else "finalize"}, "")
+
     if action == "open_form":
         form = str(args.get("form") or "contract").strip()
         if form not in KNOWN_FORMS:

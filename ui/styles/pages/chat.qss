@@ -527,3 +527,35 @@ QPushButton#fileDropPages:hover {
     color: @{text.secondary};
     font-size: 14px;
 }
+
+/* 订单助手卡（2026-12-09，`ui/widgets/order_assist_card.py`）：消息列与输入框之间，一块卡片底；
+   组名加粗，「重要」那几项名字用出错色（同审单详情标红）。阶段条与红点是画出来的 */
+#pageRoot[pageKey="chat"] #orderAssistCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="chat"] #assistScroll,
+#pageRoot[pageKey="chat"] #assistBody {
+    background: transparent;
+}
+
+#pageRoot[pageKey="chat"] #assistHead {
+    color: @{text.primary};
+    font-weight: bold;
+}
+
+#pageRoot[pageKey="chat"] #assistGroup {
+    color: @{text.secondary};
+    font-weight: bold;
+    padding-top: 2px;
+}
+
+#pageRoot[pageKey="chat"] #assistOpening {
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="chat"] #assistItem[important="true"] #assistItemHead {
+    color: @{state.error};
+}

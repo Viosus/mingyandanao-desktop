@@ -7797,6 +7797,25 @@
   真显示器上照旧没看过。
   测试 `tests/test_agent_tasks.py`、`test_agent_env.py`、`test_agent_proposals.py`、`test_agent_proposals_offscreen.py`、`test_eval_gate.py`；
   Win7 那套 3.8 + PySide2 上 Qt 名字扫描与这几份新用例跑过。
+- **订单助手：进订单文件夹时明言AI 自己出来，查缺补漏 → 定疑惑项 → 出合同 → 已制合同 → 录进 ERP（2026-12-09 用户：「现在每一个功能
+  虽然可以被明言助手调用，但是明言助手从不主动帮用户解决问题，理想情况是在订单文件夹里明言助手会自动弹出帮助用户查缺补漏、确定一些疑惑项、
+  给用户一些推荐选项、在确定一切完成之后直接帮助用户录入erp。」）**。拍板四条（问过，别再问）：**自动打开右边 AI 栏**（每人每单每天最多一次；
+  正在回答、输入框里有没发的字、有确认卡等着点时不打断、只在标题栏「明言AI」键挂红点；设置页「模型」那一组「订单助手」能关）；
+  **每次弹出先问模型**写推荐与理由（程序核过才摆、人点了才写）；**已制合同由助手填好、人点了才放**（AI 填了、人一格没改的不进每日合同分析的样本）；
+  **电脑版先做**（网页版账本「待做」）。**取代 2026-11-08 agent 层那条与 `bll/agent/proposals.py` 文件头「明言AI 从不自己开口」**——订单文件夹里的
+  助手卡是例外，别的事件照旧只落成待办。代码地图 `docs/claude/平台/24-AI收件箱.md` 末节、`10-AI对话与工具.md` 八之十一。**别退回去的**：
+  ① 判据全在 `bll/order_assist/`（阶段 `stage`、卡上的项 `items`、客户以往的值 `history`、模型与程序核 `advise`、放进已制合同 `finalize`），
+  问题判法、选项、能不能不算缺一律用 `bll/inbox/view` 现成的，别另写一份；资源页 `assist_facts` 不连库；
+  ② **推荐要程序核过才摆**：单选只许清单选项、填空的值要逐字在材料里（各份文件的说法、证据原句、这家客户以前几单的值）、有冲突的只许挑各份文件说过的、
+  理由与开场一句里的数要在材料里、不提 AI；核不过那一项只摆选项。按项缓存在 `facts_store`（`assist-<库>-<单>`，公司共享），同样的资料谁再打开都不再问；
+  ③ 卡上的键是人的动作（走 `view.choose_plan` → `actions.write`，不过确认卡）；AI 写走新工具 `inbox_answer`（填空着的、确认推断的直接做，改人答过的、
+  清掉、这一单不算缺弹卡），`contract_fill` / `contract_finalize`（后者恒弹卡）；卡上的字不说 AI 怎么干的活（「推荐」两个字 + 理由，不写「AI 推荐」）；
+  ④ 放进已制合同记来历 `form_drafts(form_key="final-origin")`，`contract_learn.candidates` 跳过 `by == assist` 且 `edits == 0` 的；外协单不收；
+  放进去之后 ERP 能用、没订单号就接着弹「录进 ERP」那一窗（客户、产品、合同、审到几级照旧人挑，2026-11-20「只录已制合同」不松）；
+  ⑤ 测试与自检 `order_assist.settings.AUTO = False`、`advise.ENABLED = False`（conftest 会话级、`main._isolate_db_for_selftest`）。
+  ⑥ 同日用户「一不小心关掉了助手界面，再打开之前的历史还在不在」：收起 AI 栏而这一单还有事要办就挂红点；再打开、出文件夹再进、关掉程序再开，对话、卡片、推荐（不重问模型）、卡上点过的值都在（`tests/test_order_assist_reopen_offscreen.py`）。
+  功能目录多 `chat.assist`「订单助手」；`ai_routing.yaml` 的 `agent.order_assist` 写明关了才关。**没用真模型跑过推荐那一步、没在真显示器上看过卡片**（离屏）。
+  测试 `tests/test_order_assist_bll.py`、`tests/test_assist_tools.py`、`tests/test_order_assist_offscreen.py`。
 - **读文件补五个洞；千问读不成时交给 ParseX 兜底（2026-11-08 用户：「你去锦绣前程的oss里面挑10份。正好也看看现在我们的文件读写
   有什么问题。」→「能否在qwen不力的时候让parseX协助工作？」→「其他你放心干吧」）**。拿锦绣前程桶里 10 份真文件对照（只读），查出的病
   全在我们自己的读法里，修在 `bll/formats/content.py` 一处（整理页、对话、核对框、知识库导入、收件箱共用），明细表在

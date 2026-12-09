@@ -1334,10 +1334,54 @@ class SettingsActivity(PageActivity):
         cl.addWidget(clear_btn)
         grid.addWidget(cache_row, 95, 1)
 
+        # 订单助手（2026-12-09 拍板「设置里能关」）：进订单文件夹、这一单有事要办时自动打开右边 AI 栏，还是只挂红点。
+        # 存 ui.yaml 的 `order_assist.auto_open`（这台电脑），`bll/order_assist/settings.auto_open` 每次现读
+        from bll.order_assist import text as assist_text
+
+        grid.addWidget(_label(assist_text.CARD_NAME), 96, 0)
+        self._assist_box = QComboBox()
+        self._assist_box.setObjectName("settingsOrderAssist")
+        self._assist_box.setAccessibleName(assist_text.CARD_NAME)
+        self._assist_box.addItem("自动打开", True)
+        self._assist_box.addItem("不自动打开", False)
+        self._assist_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._assist_box.installEventFilter(self._wheel_guard)
+        self._load_assist_mode()
+        self._assist_box.currentIndexChanged.connect(self._on_assist_mode)
+        grid.addWidget(self._assist_box, 96, 1)
+        self._assist_hint = QLabel("")
+        self._assist_hint.setObjectName("assistModeHint")
+        self._assist_hint.setProperty("class", "infoText")
+        self._assist_hint.setWordWrap(True)
+        grid.addWidget(self._assist_hint, 97, 0, 1, 2)
+
         # 原先这里还有一行「综合管理系统」+「同步综合管理系统」键（2026-09-05 共库：只读若依的表、写本库镜像）。
         # 2026-10-14 用户「若依相关的都可以删了」（若依 2026-10-09 起弃用）：连同 `_do_sync_crm` 与
         # `bll/erp_link` 整个删了。库里已经镜像进来的客户、订单、跟进记录照常显示，一列都没动。
         return page
+
+    def _load_assist_mode(self) -> None:
+        """「订单助手」那一格照 ui.yaml 摆（摆的时候不存）。"""
+        from bll.order_assist import settings as assist_settings
+
+        self._assist_box.blockSignals(True)
+        try:
+            _select_by_data(self._assist_box, bool(assist_settings.auto_open()))
+        finally:
+            self._assist_box.blockSignals(False)
+
+    def _on_assist_mode(self) -> str:
+        """换了「订单助手」那一格：存进这台电脑的 ui.yaml，下一次进文件夹就照它。返回那一句结果。"""
+        from bll.order_assist import settings as assist_settings
+
+        try:
+            assist_settings.save_auto_open(bool(self._assist_box.currentData()))
+        except OSError as exc:
+            said = f"订单助手的设置存不下来：{errtext.said(exc)}"
+        else:
+            said = ""
+        self._assist_hint.setText(said)
+        return said
 
     def _load_fill_mode(self) -> None:
         """「合同预览」那一格照 ui.yaml 摆（摆的时候不存）。"""
@@ -1506,6 +1550,7 @@ class SettingsActivity(PageActivity):
         rows = llm_rows() + [("公司数据库", db_line()), ("云存储", oss_status)]
         values = _fill_grid(self._model_grid, rows, skip_after=89)
         self._load_fill_mode()
+        self._load_assist_mode()
         self._oss_status = oss_status
         self._oss_value = values[[k for k, _v in rows].index("云存储")]
         self._count_model_numbers()

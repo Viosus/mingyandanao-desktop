@@ -240,6 +240,14 @@ def candidates(conn, *, cfg: dict | None = None, now: datetime | None = None) ->
         + limits.order_clause("o")
         + " ORDER BY f.id DESC", (FINAL_CONTRACT_KIND, since)).fetchall()
     done = analyzed_human_ids(conn)
+    # 订单助手放进来、人在预览上一格没改过的那几份（2026-12-09，`bll/order_assist/finalize`）：就是整理功能自己填的，
+    # 当「人工的标准答案」会把 AI 的错锁成对的——不当样本。人改过格子的照收
+    try:
+        from bll.order_assist.finalize import unedited_assist_ids
+
+        done = set(done) | unedited_assist_ids(conn, {r["oid"] for r in rows})
+    except Exception:  # noqa: BLE001 - 读不出来源就照旧
+        pass
     mine = _read_state().get(_db_key()) or {}
     local_done = {int(x) for x in (mine.get("done") or []) if str(x).isdigit()}
     out: list[Candidate] = []

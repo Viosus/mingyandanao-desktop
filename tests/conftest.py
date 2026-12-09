@@ -212,6 +212,12 @@ def pytest_configure(config):
     from bll.inbox import doc_preview as _doc_preview
 
     _doc_preview.AUTO = False
+    # 订单助手（2026-12-09）：测试全程不自动打开 AI 栏、不问模型要推荐（要测的用例自己打开 `settings.AUTO` / `advise.ENABLED`）
+    from bll.order_assist import advise as _assist_advise
+    from bll.order_assist import settings as _assist_settings
+
+    _assist_settings.AUTO = False
+    _assist_advise.ENABLED = False
     # 待办到点提醒（2026-10-12）：测试全程不起计时器、不弹提醒小窗（要测的用例自己打开 `todo_reminder.AUTO`）
     from activity import todo_reminder as _todo_reminder
 

@@ -1235,11 +1235,12 @@ def _eval_one(expr: str, value_of, depth: int):
 # ================================================================ 存进本单
 
 def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layout: str = "",
-                    extra: str = "") -> tuple[bool, str]:
+                    extra: str = "", out: dict | None = None) -> tuple[bool, str]:
     """把现在这一份预览存成这一单的一份文件（落导出目录、登记 `converted`、上云；同收件箱合同草稿「存进本单」）。
     回 (成没成, 那一句结果)。`layout` 给了、「AI 规矩」里有管这一种单据的「文件起名」规则（2026-11-14，`bll/naming.py`）
     就照它起名（客户、项目、订单号取这一单的）；没有照原来的名字（`name` + 时间）。
-    `extra`：整理功能填的那一份旁边的编号对照图（2026-11-21），跟着拷过去、一起登记。"""
+    `extra`：整理功能填的那一份旁边的编号对照图（2026-11-21），跟着拷过去、一起登记。
+    `out`：给了就把登记成的文件编号与文件名写进去（`file_id` / `name`，2026-12-09 订单助手「放进已制合同」要它）。"""
     import shutil
 
     from bll import clock, naming
@@ -1283,6 +1284,9 @@ def save_into_order(conn, order_id: int, path, *, name: str, progress=None, layo
     fid = stores.register_export(conn, dest, **kwargs)
     if fid is None:
         return False, SAVE_FAILED.format(why="登记这份文件时出错了。")
+    if out is not None:
+        out["file_id"] = int(fid)
+        out["name"] = dest.name
     where = "并上云" if _in_cloud(conn, dest) else "（还没上云）"
     said = f"已存进{'这一单的外协' if outsource else '本单'}{where}：{dest.name}。"
     pic = Path(str(extra or ""))

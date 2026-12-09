@@ -35,6 +35,7 @@ from bll import clock
 # 读任意文件 / 转格式 / 核对三条的 handler 在隔壁（2026-09-20）：本文件已经一千多行，
 # 而那三条各自要拖进格式页与核对页的一大摞模块。**它不在模块层 import 本文件**
 # （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
+from bll.ai import assist_tools as _assist_tools
 from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
 from bll.ai import core_briefs as _core_briefs
@@ -1922,6 +1923,20 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "file_id": {"type": "integer", "description": "要录的那份已制合同的文件编号（这一单只有一份时可不给）"}},
                 ["order_id"]),
              _ui_only, True, surface="ui", ui_action="erp_push"),
+    # 订单助手（2026-12-09，`bll/order_assist`）：让整理功能填合同预览（同预览上「填写」，只产一份草稿、不登记，不弹卡）；
+    # 放进已制合同（同卡上那颗键，存进本单并改成已制合同——写操作，恒弹卡）
+    ToolSpec("contract_fill",
+             "让整理功能照这一单的原件把合同预览填出来（同资源页那一单文件夹里合同预览上的「填写」）：只产一份草稿，"
+             "不登记、不放进已制合同；填好后人在预览上看、补空格。资料还缺的时候也能填，缺的格空着",
+             _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"}},
+                ["order_id"]),
+             _ui_only, True, surface="ui", ui_action="contract_fill", brief=_assist_tools.brief_contract_fill),
+    ToolSpec("contract_finalize",
+             "把这一单眼前那一份合同预览存进本单并放进「已制合同」（同订单助手卡上的「放进已制合同」）。"
+             "只在用户明说要放时发起；放进去之后才能录进 ERP。写操作，需用户确认",
+             _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"}},
+                ["order_id"]),
+             _ui_only, False, surface="ui", ui_action="contract_finalize", brief=_assist_tools.brief_contract_finalize),
     ToolSpec("open_form",
              "在会话里打开一张可填写的表单（目前只有 contract 加工承揽合同）。"
              "表单会按库里的订单与报价预填，带不出来的字段留空并说明原因，用户填完"
@@ -2049,6 +2064,21 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "零模型、只读，与资源页文件夹里「审单详情」页签同一份判法",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _biz_tools.inbox_status, True),
+    ToolSpec("inbox_answer",
+             "替用户补一单审单详情里的几项（同资源页「审单详情」页签上的补答）：answers 一项一条——key 是 inbox_status 里那一项的键"
+             "（也认名字），action 是 fill（填写，给 value；单选只许选清单上的选项，「其他」写成「其他：具体那一句」）/ "
+             "confirm（确认推断的那个值）/ waive（这一单不算缺，value 写理由）/ clear（撤回人答过的）。"
+             "**值只照用户说的或资料里写的填，不许编**；用户说「照推荐来」就照订单助手卡上标了推荐的那几个值填。"
+             "填空着的、确认推断的直接做；改人答过的、撤回、这一单不算缺会弹确认卡片",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
+                 "answers": {"type": "array", "items": {"type": "object", "properties": {
+                     "key": {"type": "string", "description": "哪一项（inbox_status 里的键或名字）"},
+                     "action": {"type": "string", "description": "fill / confirm / waive / clear，缺省 fill"},
+                     "value": {"type": "string", "description": "填的值；不算缺时写理由"},
+                     "detail": {"type": "string", "description": "选了「其他」之类要写具体那一句时写在这里"}},
+                     "required": ["key"]}}}, ["answers"]),
+             _assist_tools.inbox_answer, False, precheck=_assist_tools.precheck_inbox_answer,
+             asks=_assist_tools.asks_inbox_answer, brief=_assist_tools.brief_inbox_answer),
     ToolSpec("quote_preview",
              "按报价页的算法算一单的报价（逐行配置、面积、单价、金额，算不出的写原因，再给合计），不存。要看价权限。只读",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
@@ -2507,10 +2537,12 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                "file_parse", "file_delete", "file_set_kind")),
     "orders": ("订单与出单",
                "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
-               "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论",
+               "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论、补审单详情的几项、让整理功能填合同预览、"
+               "把合同预览放进已制合同",
                ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
                 "order_export_readiness", "open_order", "open_form", "erp_push",
-                "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
+                "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status",
+                "inbox_answer", "contract_fill", "contract_finalize")),
     "pricing": ("报价与价目表",
                 "算一单的报价（只算 / 存成一版）、照一段规格试算（散单），可选材料品牌与利润系数；"
                 "价目表四块的搜、看、改：约定价（给客户的单价与另加的费用，要看价权限）加改删，流动价格、加工费、本厂参数"

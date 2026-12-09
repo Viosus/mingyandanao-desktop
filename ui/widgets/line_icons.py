@@ -481,6 +481,14 @@ class IconButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("iconButton")
         name_tip(self, label or tooltip)
+        self._dot = False
+
+    def set_dot(self, on: bool) -> None:
+        """右上角挂不挂一个小红点（2026-12-09 订单助手：这一单有事要办而 AI 栏没打开）。画出来的界面元素，不是字。"""
+        on = bool(on)
+        if on != self._dot:
+            self._dot = on
+            self.update()
 
     def set_icon_name(self, name: str) -> None:
         self._name = name
@@ -533,6 +541,11 @@ class IconButton(QPushButton):
                 painter.setPen(pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(r, radius, radius)
+            if getattr(self, "_dot", False):
+                d = float(max(T.px(7), 6))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(token_color("state.error"))
+                painter.drawEllipse(QRectF(self.width() - d - 2.0, 2.0, d, d))
         finally:
             painter.end()
 

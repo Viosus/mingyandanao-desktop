@@ -576,6 +576,9 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/ai/core_briefs.py",            # 登记在 tools.py 的九个写工具的那一句（新建订单、改客户资料、改表格…）
     # 2026-12-06 价目表维护：六个工具的结果句、确认卡上那一句，流动价格表按名字改时每一步读成的一句与做不了的原因
     "bll/ai/price_tools.py", "bll/pricing/brand_ops.py",
+    # 2026-12-09 订单助手：卡上的名字与结果句、卡上那几项与「要核一下的」几行、放进已制合同的结果、三个工具的结果句与卡上那一句
+    "bll/order_assist/text.py", "bll/order_assist/card.py", "bll/order_assist/items.py",
+    "bll/order_assist/finalize.py", "bll/ai/assist_tools.py",
 )
 
 
