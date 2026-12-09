@@ -245,7 +245,7 @@ class CardListModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             return item.tooltip or None
         if role == Qt.ItemDataRole.AccessibleTextRole:
-            return "，".join(x for x in (item.title, *item.lines, item.footer, item.status) if x)
+            return "，".join(x for x in (item.title, *item.lines, item.footer, item.status, item.action) if x)
         return None
 
     def flags(self, index):
@@ -461,6 +461,7 @@ class CardDelegate(QStyledItemDelegate):
                bool(state & QStyle.StateFlag.State_MouseOver),
                bool(state & QStyle.StateFlag.State_HasFocus),
                self._view.drop_row() == row, self._view.more_hover_row() == row,
+               self._view.action_hover_row() == row,
                _theme.current_mode(), _theme.font_scale(), self._view.font().key(), round(ratio, 3))
         try:
             pm = self._pixmaps.get(key)
@@ -540,6 +541,12 @@ class CardDelegate(QStyledItemDelegate):
         bottom = rect.bottom() - T.px(8)
         return QRect(right - w + 1, bottom - h + 1, w, h)
 
+    def action_rect(self, item, card_rect: QRect) -> QRect:
+        """文件卡片右上角那颗能点的键（「自动制图」，2026-12-09）；这张卡片没有就是空的 QRect。画与点同一份位置。"""
+        if not isinstance(item, CardItem) or item.kind != "file" or not item.action:
+            return QRect()
+        return self._geometry(item, QRect(card_rect)).corner
+
     def _geometry(self, item: CardItem, rect: QRect, fonts: dict | None = None) -> _Geometry:
         fonts = fonts or self._fonts()
         geo = _Geometry()
@@ -554,7 +561,15 @@ class CardDelegate(QStyledItemDelegate):
         geo.more = self.more_rect(rect)
         foot_right = geo.more.left() - T.px(6)
         corner = item.corner
-        if corner:
+        if corner and item.kind == "file":
+            # 文件卡片右上角那颗能点的键（2026-12-09「自动制图」）：在卡片里面、贴着右上角，按钮那么高
+            cfm = self._metrics("badge")
+            ch = max(T.px(24), cfm.height() + T.px(8))
+            cw = max(ch, cfm.horizontalAdvance(corner) + T.px(18))
+            cw = min(cw, max(T.px(48), int(rect.width() * 0.5)))
+            geo.corner = QRect(rect.right() - T.px(8) - cw + 1, rect.top() + T.px(8), cw, ch)
+            geo.corner_text = corner
+        elif corner:
             # 文件夹右上角挂角标（2026-11-08 用户「『缺？项』没有实装到云文件夹的图标上」）：压在卡片主体的上沿
             # （上面那一截在耳朵那一行里），最多占卡片宽的 45%；页脚不再摆状态片，日期占满
             cfm = self._metrics("badge")
@@ -764,8 +779,12 @@ class CardDelegate(QStyledItemDelegate):
 
         if geo.corner_text and not geo.corner.isNull():
             # 最后画：压在卡片描边上面
-            self._paint_corner(painter, geo.corner, geo.corner_text, item.status_level, fonts["badge"],
-                               self._metrics("badge"))
+            if item.kind == "file":
+                self._paint_action(painter, geo.corner, geo.corner_text,
+                                   self._view.action_hover_row() == index.row(), fonts["badge"], self._metrics("badge"))
+            else:
+                self._paint_corner(painter, geo.corner, geo.corner_text, item.status_level, fonts["badge"],
+                                   self._metrics("badge"))
 
     #: 状态片的级别 → (字的颜色, 底色, 底色透明度)：2026-10-27 挪进 `bll/widgets/card_text.INBOX_COLORS`
     #: （网页版同一份），这里转引
@@ -814,6 +833,23 @@ class CardDelegate(QStyledItemDelegate):
                                                       max(1, rect.width() - T.px(8))))
 
     @staticmethod
+    def _paint_action(painter: QPainter, rect: QRect, text: str, hot: bool, font, fm=None) -> None:
+        """文件卡片右上角那颗能点的键（2026-12-09「自动制图」）：主色实心的胶囊底 + 反白的字（同主按钮的配法），
+        指针停在上面时底色浅一档。是画出来的键，字就是它的名字（铁律 5、12）。颜色每次现取，换主题跟着变。"""
+        radius = rect.height() / 2.0
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        fill = QColor(_color("accent.primary"))
+        if hot:
+            fill = fill.lighter(115)
+        painter.fillPath(path, fill)
+        painter.setFont(font)
+        painter.setPen(_color("text.inverse"))
+        fm = fm if fm is not None else QFontMetrics(font)
+        painter.drawText(rect, _CENTER, fm.elidedText(text, Qt.TextElideMode.ElideRight,
+                                                      max(1, rect.width() - T.px(10))))
+
+    @staticmethod
     def _paint_more(painter: QPainter, rect: QRect, hot: bool) -> None:
         """「···」：三个实心小圆点（画出来的界面元素，不是文字）。"""
         if hot:
@@ -845,6 +881,8 @@ class CardGridView(QListView):
     """
 
     open_requested = Signal(object)
+    #: 点了文件卡片右上角那颗键（2026-12-09「自动制图」）：交那一张卡片
+    action_requested = Signal(object)
 
     def __init__(self, parent=None, *, kind: str = "folder") -> None:
         super().__init__(parent)
@@ -857,6 +895,7 @@ class CardGridView(QListView):
         self._empty_text = ""
         self._drop_row = -1
         self._more_hover = -1
+        self._action_hover = -1         # 指针停在哪张卡片右上角那颗键上（-1 = 没有）
         self._blank_press = False
         self._focus_entering = False
         self._pending_scroll = None     # (QPersistentModelIndex, 滚动方式)：排到它再滚（文件头第 7 条）
@@ -1094,8 +1133,9 @@ class CardGridView(QListView):
         self._drop_card_cache()
         self._pending_scroll = None
         self._drop_row = -1
-        if self._more_hover >= 0:
+        if self._more_hover >= 0 or self._action_hover >= 0:
             self._more_hover = -1
+            self._action_hover = -1
             self.viewport().unsetCursor()
 
     # ---- 空态与拖放高亮 ----
@@ -1131,6 +1171,10 @@ class CardGridView(QListView):
     def more_hover_row(self) -> int:
         """指针正停在哪张卡片的「···」上（-1 = 没有）。"""
         return self._more_hover
+
+    def action_hover_row(self) -> int:
+        """指针正停在哪张卡片右上角那颗键上（-1 = 没有）。"""
+        return self._action_hover
 
     # ---- 键盘 ----
 
@@ -1300,6 +1344,16 @@ class CardGridView(QListView):
             return
         self._blank_press = False
         if event.button() == Qt.MouseButton.LeftButton:
+            act = self.itemDelegate().action_rect(item, self.visualRect(index))
+            if not act.isNull() and act.contains(pos):
+                # 点在右上角那颗键上：选中这一张、交出去，不当成「点卡片」（不拉框、不起拖）
+                sm = self.selectionModel()
+                if sm is not None:
+                    sm.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                event.accept()
+                self.action_requested.emit(item)
+                return
             more = self.itemDelegate().more_rect(self.visualRect(index))
             if more.contains(pos):
                 sm = self.selectionModel()
@@ -1348,24 +1402,32 @@ class CardGridView(QListView):
         if self.itemDelegate().more_rect(self.visualRect(index)).contains(pos):
             event.accept()                 # 在「···」上连点两下不算「打开」
             return
+        if self.itemDelegate().action_rect(item, self.visualRect(index)).contains(pos):
+            event.accept()                 # 在右上角那颗键上连点两下也不算「打开」
+            return
         super().mouseDoubleClickEvent(event)
         self.open_requested.emit(item)
 
     def _track_more(self, pos) -> None:
-        row = -1
+        """指针停在哪张卡片的「···」上、哪张卡片右上角那颗键上：换了才重画那几张、换光标。"""
+        row, act = -1, -1
         if pos is not None:
             index = self.indexAt(pos)
             if index.isValid() and self._is_card_row(index.row()):
-                if self.itemDelegate().more_rect(self.visualRect(index)).contains(pos):
+                rect = self.visualRect(index)
+                if self.itemDelegate().more_rect(rect).contains(pos):
                     row = index.row()
-        if row == self._more_hover:
+                elif self.itemDelegate().action_rect(index.data(ROLE_ITEM), rect).contains(pos):
+                    act = index.row()
+        if row == self._more_hover and act == self._action_hover:
             return
-        old, self._more_hover = self._more_hover, row
+        changed = {self._more_hover, row, self._action_hover, act} - {-1}
+        self._more_hover, self._action_hover = row, act
         model = self.card_model()
-        for n in (old, row):
-            if n >= 0 and model is not None:
+        for n in changed:
+            if model is not None:
                 self.viewport().update(self.visualRect(model.index(n, 0)))
-        if row >= 0:
+        if row >= 0 or act >= 0:
             self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.viewport().unsetCursor()

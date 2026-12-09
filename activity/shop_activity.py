@@ -760,9 +760,8 @@ class ShopActivity(PageActivity):
         """「车间名单」：后台读名单与工序名单，开窗；窗里点保存再在后台逐个存，结果一句一句摆回窗里。"""
         def job(conn) -> dict:
             try:
-                crew = [{"username": m.username, "name": m.name, "role": m.role, "steps": list(m.steps),
-                         "active": m.active} for m in store.crew(conn)]
-                return {"crew": crew, "steps": store.known_steps(conn)}
+                board = service.crew_board(conn)      # 权限管理「车间」那一段同一份（2026-12-09）
+                return {"crew": board["rows"], "steps": board["steps"]}
             except store.ShopUnavailable as exc:
                 return {"error": errtext.said(exc)}
 
@@ -790,22 +789,7 @@ class ShopActivity(PageActivity):
             return
 
         def job(conn) -> dict:
-            v, why = viewer_of(conn)
-            if v is None:
-                return {"lines": [why], "saved": []}
-            lines, saved = [], []
-            try:
-                known = store.known_steps(conn)
-                for c in changes:
-                    ok, said = access.set_member(conn, v, c["username"], name=c.get("name"), role=c.get("role"),
-                                                 steps=c.get("steps"), active=c.get("active"),
-                                                 known_steps=known if c.get("steps") is not None else None)
-                    lines.append(str(said or ""))
-                    if ok:
-                        saved.append(c["username"])
-            except store.ShopUnavailable as exc:
-                lines.append(errtext.said(exc))
-            return {"lines": lines, "saved": saved}
+            return service.save_crew(conn, changes)   # 权限管理「车间」那一段同一份（2026-12-09）
 
         def done(payload, said: str) -> None:
             try:

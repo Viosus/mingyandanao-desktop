@@ -566,28 +566,8 @@ class _DocPlanWorker(QThread):
         self.done.emit(plan, why)
 
 
-class _RedrawPlanWorker(QThread):
-    """手画图转绘的前一半（2026-12-02，`bll/formats/redraw.plan_redraw`）：取这家公司的绘图标准、让视觉模型把草图
-    读成参数（框空着就是一张空表）。**不落文件**——确认窗只能在 GUI 线程上弹，人确认了主线程才出图。"""
-
-    done = Signal(object, str)      # (RedrawPlan, 没做成时的那一句)
-    progress = Signal(str)
-
-    def __init__(self, src: str, name: str, parent=None) -> None:
-        super().__init__(parent)
-        self._src = src
-        self._name = name
-        self._stop = False
-
-    def request_stop(self) -> None:
-        self._stop = True
-
-    def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
-        from bll.formats.redraw import plan_redraw
-
-        plan = plan_redraw(self._src or None, name=self._name, should_stop=lambda: self._stop,
-                           progress=self.progress.emit)
-        self.done.emit(plan, "" if plan.ok else plan.note)
+#: 手画图转绘的前一半（读草图，不落文件）：资源页「自动制图」同用这一个（2026-12-09 挪进 `activity/redraw_folder`）
+from activity.redraw_folder import RedrawPlanWorker as _RedrawPlanWorker  # noqa: E402
 
 
 class _SheetIndexWorker(QThread):

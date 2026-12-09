@@ -64,7 +64,11 @@ NO_CHANGE = "没有改动。"
 NO_MEMBERS = "这家公司里没有能设的人。"
 
 #: 页头三段、文件夹那一段的筛子、挑人小窗的两个选项与标题（电脑版 activity/access_activity 与网页版同一份，2026-11-02）
-SEGMENTS = (("people", "人员"), ("roles", "岗位"), ("folders", "文件夹"))
+SEGMENTS = (("people", "人员"), ("roles", "岗位"), ("folders", "文件夹"), ("shop", "车间"))
+#: 「车间」那一段（2026-12-09 用户：「现在的车间功能没有进入到权限管理系统里供管理员发放」）：谁是排单的人、谁做哪几道工序、
+#: 谁停用——数据是公司库里的车间名单（`bll/shop/service.crew_board` / `save_crew`，车间页「车间名单」窗同一份）；
+#: 岗位能不能用车间照旧在「岗位」那一段勾。改了没存、退出时说的那一句
+SHOP_UNSAVED = "权限管理里车间名单改了还没保存"
 #: 岗位那一段的字：没岗位那一格、几颗键、小窗标题、那几句结果
 ROLE_NONE = "没有岗位"
 ROLE_COLUMNS = ("岗位", "能用的功能", "人数")
@@ -507,6 +511,21 @@ def role_text(m: Member) -> str:
     if m.fixed:
         return SCOPE_ALL
     return m.role[1] if m.role else ROLE_NONE
+
+
+def shop_people(members, roles=()) -> list[dict]:
+    """「车间」那一段摆哪几个本公司账号（2026-12-09）：外协人员不摆（外协账号用不了车间，`bll/shop/access.viewer`）；
+    管理员恒是排单的人（`admin`）。一人一个 dict：username、name、admin、post（岗位那一格的字，同人员那一段）。
+    交给 `bll/shop/service.crew_rows` 和车间名单合在一起。"""
+    outsourcer = {int(r.id) for r in roles or () if getattr(r, "outsourcer", False)}
+    out = []
+    for m in members or ():
+        if not getattr(m, "username", ""):
+            continue
+        if m.role_id is not None and m.role_id in outsourcer:
+            continue
+        out.append({"username": m.username, "name": m.name, "admin": bool(m.fixed), "post": role_text(m)})
+    return out
 
 
 def set_role(m: Member, role: Role | None) -> None:

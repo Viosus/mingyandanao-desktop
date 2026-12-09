@@ -91,7 +91,7 @@ def test_people_rows_switches_and_scope_text():
         got = admin.get("/api/access").json()
     assert got["member_columns"] == list(access_admin.member_columns())
     assert got["switch_keys"] == [k for k, _zh in access_admin.switch_columns()]
-    assert [s["label"] for s in got["segments"]] == ["人员", "岗位", "文件夹"]
+    assert [s["label"] for s in got["segments"]] == ["人员", "岗位", "文件夹", "车间"]
     boss = _member(got, "czadm")
     assert boss["fixed"] and boss["scope_text"] == "全部"
     # 管理员：三个「看 / 只看」开关里只有「只看收集完全」不勾，维护权限（`caps.CAPS`，几项由 bll 说了算）恒全有
@@ -368,3 +368,41 @@ def test_register_refusal_comes_back_with_the_reason_and_no_state():
                          headers={"X-CSRF-Token": csrf}).json()
     assert got == {"ok": False, "said": "账号 czzs 已经有人用了", "password": "", "state": None}
     assert fake.users["czzs"].password == "pw", "重了的账号一个字都不动"
+
+
+# ---------------------------------------------------------------- 车间（2026-12-09，同电脑版第四段）
+
+def test_the_shop_segment_lists_accounts_and_saves_only_what_changed():
+    from bll.shop import store
+    from bll.store import db
+
+    app, _fake = _app()
+    conn = db.connect()
+    try:
+        store.save_steps(conn, ["切割", "钢化"])
+        store.crew_set(conn, "temper", name="钢化工", steps=["钢化"], by="czadm")
+        conn.commit()
+    finally:
+        conn.close()
+    admin, csrf = _client(app, "czadm", "pw9")
+    plain, csrf2 = _client(app)
+    with admin, plain:
+        got = admin.get("/api/access").json()
+        assert got["shop_columns"] == ["账号", "姓名", "岗位", "排单", "停用"]
+        rows = {r["username"]: r for r in got["shop"]["rows"]}
+        assert {"temper", "czadm", "czzs"} <= set(rows)
+        assert rows["temper"]["listed"] and rows["temper"]["steps"] == ["钢化"]
+        assert rows["czadm"]["admin"] and not rows["czzs"]["listed"]
+        assert got["shop"]["steps"] == ["切割", "钢化"] and got["shop_note"].endswith("个排单的人。")
+        r = admin.post("/api/access/shop", headers={"X-CSRF-Token": csrf},
+                       json={"changes": [{"username": "czzs", "name": "张三", "role": "planner", "steps": ["切割"]}]})
+        assert r.status_code == 200, r.text
+        assert r.json()["shop_note"] == "张三：排单，切割。"
+        assert plain.post("/api/access/shop", headers={"X-CSRF-Token": csrf2},
+                          json={"changes": [{"username": "czzs", "steps": []}]}).status_code == 403
+    conn = db.connect()
+    try:
+        crew = {m.username: m for m in store.crew(conn)}
+    finally:
+        conn.close()
+    assert set(crew) == {"temper", "czzs"} and crew["czzs"].role == store.ROLE_PLANNER and crew["czzs"].steps == ["切割"]

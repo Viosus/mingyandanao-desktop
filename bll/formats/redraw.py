@@ -73,10 +73,14 @@ def plan_redraw(src: str | Path | None = None, *, name: str = "", should_stop=No
     return RedrawPlan(spec=got.spec, std=std, image=data, name=shown, note=got.said, flags=list(got.flags))
 
 
+#: 产物名里接在来源名字后面的那一截：订单文件夹认「这份草图画过没有」就按它（`redraw_detect.drawn_ids`，2026-12-09）
+DRAWN_MARK = "_转绘_"
+
+
 def file_stem(name: str) -> str:
     """产物的文件名（不带后缀）：来源的名字 + 「转绘」+ 时间；空白起步的就叫「手画图转绘」。"""
     base = Path(name).stem if name else ""
-    return f"{base}_转绘_{clock.stamp()}" if base else f"{NAME}_{clock.stamp()}"
+    return f"{base}{DRAWN_MARK}{clock.stamp()}" if base else f"{NAME}_{clock.stamp()}"
 
 
 def render_redraw(plan: RedrawPlan, spec, *, conn: sqlite3.Connection | None = None,

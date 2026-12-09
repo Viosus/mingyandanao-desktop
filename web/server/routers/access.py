@@ -27,6 +27,12 @@
 - 「重置密码」：`POST /api/access/reset-password` `{username, confirm}`——不带 `confirm` 先交回那一问（`access_admin.RESET_ASK`，
   问题 + 对象名），带了才转给账号服务（`access_admin.reset_password`：重置成统一的初始密码、那个人所有会话下线）；
   管理员那几行不发请求、照 `RESET_ADMIN` 说。
+
+车间（2026-12-09，电脑版 activity/access_activity 第四段同一份，用户：「现在的车间功能没有进入到权限管理系统里供管理员发放」）：
+`GET /api/access` 多 `shop`（公司库里的车间名单合上本公司账号，`bll/shop/service.crew_board` + `access_admin.shop_people`：外协不摆、
+管理员恒是排单的人）、`shop_columns`、`shop_texts`、`shop_note`；表没建 / 库断了 `shop` 是 null、`shop_note` 是那一句原因。
+`POST /api/access/shop` `{changes: [{username, name, role, steps, active}]}`（没改的那一格 null）逐个存（`service.save_crew`，
+谁是排单的人只有管理员能改，判据在 `bll/shop/access.set_member`），结果一人一句写进 `shop_note`。
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from web.server.db import bad_request, forbidden, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 
 router = APIRouter()
 
@@ -153,12 +159,47 @@ def _folders() -> tuple[dict | None, str]:
         conn.close()
 
 
-def _state(request: Request, *, people_said: str = "", folders_said: str = "", roles_said: str = "") -> dict:
+def _shop(members, roles) -> tuple[dict | None, str]:
+    """(车间那一段, 读不出来时那一句)：公司库里的车间名单合上本公司账号（外协不摆，管理员恒是排单的人）。"""
+    from bll.auth import access_admin
+    from bll.errtext import said
+    from bll.shop import service, store
+    from bll.store import db
+
+    try:
+        conn = db.connect()
+    except OSError as exc:
+        return None, said(exc)
+    try:
+        return service.crew_board(conn, access_admin.shop_people(members or [], roles or [])), ""
+    except store.ShopUnavailable as exc:
+        return None, said(exc)
+    finally:
+        conn.close()
+
+
+def _shop_texts() -> dict:
+    from bll.shop import text as shop_text
+
+    return {"steps": shop_text.CREW_STEPS_CAPTION, "save": shop_text.CREW_SAVE, "same": shop_text.CREW_SAME}
+
+
+def _shop_columns() -> list[str]:
+    from bll.shop import text as shop_text
+
+    return [shop_text.CREW_COL_USER, shop_text.CREW_COL_NAME, shop_text.CREW_COL_POST,
+            shop_text.CREW_COL_PLANNER, shop_text.CREW_COL_STOPPED]
+
+
+def _state(request: Request, *, people_said: str = "", folders_said: str = "", roles_said: str = "",
+           shop_said: str = "") -> dict:
     from bll.auth import access_admin, features
+    from bll.shop import service
 
     members, why = access_admin.list_members(**_glass_args(request))
     roles, roles_why = _roles(request)
     data, folders_why = _folders()
+    shop, shop_why = _shop(members, roles)
     rows = (data or {}).get("rows") or []
     seen = (data or {}).get("seen") or []
     listed = members or []
@@ -199,6 +240,11 @@ def _state(request: Request, *, people_said: str = "", folders_said: str = "", r
         "register": _register_texts(),
         # 人员那一段「等级」下拉的两个选项（2026-11-26，`access_admin.MEMBERSHIP_CHOICES`）
         "memberships": [{"key": k, "label": zh} for k, zh in access_admin.MEMBERSHIP_CHOICES],
+        # 车间那一段（2026-12-09）：名单的每一行（username / name / role / steps / active / listed / admin / post）与能挑的工序
+        "shop": shop,
+        "shop_columns": _shop_columns(),
+        "shop_texts": _shop_texts(),
+        "shop_note": shop_said or (shop_why if shop is None else service.crew_note(shop.get("rows") or [])),
     }
 
 
@@ -379,6 +425,31 @@ def role_delete(role_id: int, request: Request, user: WebUser = Depends(current_
 class AssignBody(BaseModel):
     ids: list[int] = Field(default_factory=list)
     people: list[str] = Field(default_factory=list)
+
+
+class CrewChange(BaseModel):
+    username: str = ""
+    #: 没改的那一格是 null
+    name: str | None = None
+    role: str | None = None
+    steps: list[str] | None = None
+    active: bool | None = None
+
+
+class ShopBody(BaseModel):
+    changes: list[CrewChange] = Field(default_factory=list)
+
+
+@router.post("/access/shop", dependencies=[*WRITABLE])
+def access_shop(body: ShopBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「车间」那一段的「保存」：改过的那几个人逐个存（`service.save_crew`），结果一人一句写进 `shop_note`，存完整页重读。"""
+    from bll.shop import service
+
+    _require_admin()
+    changes = [c.model_dump() for c in body.changes if c.username.strip()]
+    with open_conn() as conn:
+        result = service.save_crew(conn, changes)
+    return _state(request, shop_said="\n".join(str(x) for x in result.get("lines") or [] if str(x)))
 
 
 @router.post("/access/assign")

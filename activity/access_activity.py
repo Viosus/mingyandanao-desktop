@@ -123,6 +123,9 @@ class AccessActivity(PageActivity):
         self._last_dialog = None
         self._filling = False
         self._tree_filling = False
+        self._shop_crew: list = []        # 公司库里的车间名单（`service.crew_board` 的 rows，还没合上本公司账号）
+        self._shop_steps: list = []       # 能挑的工序
+        self._shop_ok = False             # 车间名单读回来了没有（表没建 / 库断了：编辑区灰着，原因写在那一行）
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.px(24), T.px(20), T.px(24), T.px(20))
@@ -154,6 +157,7 @@ class AccessActivity(PageActivity):
         self._stack.addWidget(self._build_people(access_admin))
         self._stack.addWidget(self._build_roles(access_admin))
         self._stack.addWidget(self._build_folders(access_admin))
+        self._stack.addWidget(self._build_shop())
         layout.addWidget(self._stack, 1)
         wire_button_cursors(self)
         self._sync_buttons()
@@ -377,6 +381,95 @@ class AccessActivity(PageActivity):
         col.addWidget(self._folder_hint)
         return panel
 
+    # ---------------------------------------------------------------- 车间（2026-12-09）
+
+    def _build_shop(self) -> QWidget:
+        """「车间」那一段：谁是排单的人、谁做哪几道工序、谁停用（公司库里的车间名单，车间页「车间名单」窗同一个编辑区）。
+        本公司的账号都摆（外协不摆），名单里还没有的改了才登记进去；管理员恒是排单的人。"""
+        from ui.widgets.shop_crew_dialog import ShopCrewEditor
+
+        panel = QWidget()
+        col = QVBoxLayout(panel)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(T.px(8))
+        self._shop_hint = NoteLine("")
+        self._shop_hint.setObjectName("accessShopHint")      # 几个账号、几个在名单里 / 读不出来的原因（数据与结果）
+        col.addWidget(self._shop_hint)
+        self._shop_editor = ShopCrewEditor((), (), admin=True, show_post=True)
+        self._shop_editor.save_requested.connect(self.save_shop)
+        self._shop_editor.ask_ai.connect(self.ask_ai)
+        col.addWidget(self._shop_editor, 1)
+        return panel
+
+    def _load_shop(self) -> None:
+        from bll.errtext import said
+        from bll.shop import service, store
+
+        def job(conn) -> dict:
+            try:
+                return dict(service.crew_board(conn), ok=True)
+            except store.ShopUnavailable as exc:
+                return {"ok": False, "why": said(exc)}
+
+        self._shop_hint.setText("正在读取…")
+        if not self._run_db("shop", job, label="正在读车间名单", on_done=self._on_shop):
+            self._shop_hint.setText("上一次还没做完。")
+
+    def _on_shop(self, payload, said: str) -> None:
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            self._shop_crew, self._shop_steps, self._shop_ok = [], [], False
+            self._shop_editor.set_rows([], [])
+            self._shop_editor.setEnabled(False)
+            why = payload.get("why") if isinstance(payload, dict) else ""
+            self._shop_hint.setText(str(why or said or ""))
+            return
+        self._shop_crew = list(payload.get("rows") or [])
+        self._shop_steps = list(payload.get("steps") or [])
+        self._shop_ok = True
+        self._fill_shop(force=True)
+
+    def _fill_shop(self, *, force: bool = False) -> None:
+        """车间名单合上本公司账号再摆（名单与账号各自读回来，谁后到谁重摆）。手上改了还没存的不冲掉（`force` 是名单刚读回来）。"""
+        from bll.auth import access_admin
+        from bll.shop import service
+
+        if not self._shop_ok:
+            return
+        if self._shop_editor.dirty() and not force:
+            return
+        rows = service.crew_rows(self._shop_crew, access_admin.shop_people(self._members, self._roles))
+        self._shop_editor.setEnabled(True)
+        self._shop_editor.set_rows(rows, self._shop_steps)
+        self._shop_hint.setText(service.crew_note(rows))
+
+    def save_shop(self, changes=None) -> str:
+        """「车间」那一段的「保存」：改过的那几个人在后台逐个存（`service.save_crew`，谁是排单的人只有管理员能改），
+        结果一人一句摆在编辑区底下。返回中文一句话。"""
+        from bll.shop import service, text
+
+        if not is_admin():
+            return NOT_ADMIN
+        changes = self._shop_editor.changes() if changes is None else list(changes)
+        if not changes:
+            self._shop_editor.show_results([text.CREW_SAME])
+            return text.CREW_SAME
+
+        def job(conn) -> dict:
+            return service.save_crew(conn, changes)
+
+        def done(payload, said: str) -> None:
+            payload = payload if isinstance(payload, dict) else {}
+            self._shop_editor.show_results(payload.get("lines") or [said], payload.get("saved") or [])
+            saved = set(payload.get("saved") or [])
+            if saved:
+                rows = {r["username"]: r for r in self._shop_editor.rows()}
+                kept = [r for r in self._shop_crew if r.get("username") not in saved]
+                self._shop_crew = kept + [dict(rows[u], listed=True) for u in sorted(saved) if u in rows]
+
+        if not self._run_db("shop_save", job, label="正在存车间名单", on_done=done):
+            return "上一次还没做完。"
+        return "正在存车间名单。"
+
     # ---------------------------------------------------------------- 进门 / 刷新
 
     def on_enter(self, params: dict | None = None) -> str:
@@ -399,6 +492,10 @@ class AccessActivity(PageActivity):
         self._fill_roles()
         self._load_role_editor(None)
         self._fill_folders()
+        self._shop_crew, self._shop_steps, self._shop_ok = [], [], False
+        self._shop_editor.set_rows([], [])
+        self._shop_editor.say("")
+        self._shop_hint.setText("")
         self._state.setText("" if is_admin() else NOT_ADMIN)
 
     def refresh(self) -> None:
@@ -409,6 +506,7 @@ class AccessActivity(PageActivity):
         self._load_members()
         self._load_roles()
         self._load_folders()
+        self._load_shop()
 
     def _on_segment(self, key: str) -> None:
         keys = [k for k, _zh in SEGMENTS]
@@ -525,6 +623,7 @@ class AccessActivity(PageActivity):
         self._rebuild_people()
         self._fill_people()
         self._fill_folders()
+        self._fill_shop()
         if not members:
             self._people_hint.setText(said or access_admin.NO_MEMBERS)
             return
@@ -843,6 +942,8 @@ class AccessActivity(PageActivity):
             parts.append(f"权限管理里有 {n} 个人的权限改了还没保存")
         if self._role_dirty():
             parts.append(access_admin.ROLE_UNSAVED)
+        if self._shop_editor.dirty():
+            parts.append(access_admin.SHOP_UNSAVED)
         return "；".join(parts)
 
     # ---------------------------------------------------------------- 岗位：读
@@ -872,6 +973,7 @@ class AccessActivity(PageActivity):
             self._fill_roles()
             self._load_role_editor(None)
             self._fill_people()
+            self._fill_shop()
             return
         self._roles, self._roles_ok = list(roles), True
         if select_id is None and self._role_editing is not None:
@@ -881,6 +983,7 @@ class AccessActivity(PageActivity):
         self._fill_roles()
         self._load_role_editor(keep)
         self._fill_people()
+        self._fill_shop()
         self._roles_hint.setText(said or access_admin.roles_note(len(self._roles)))
 
     def _fill_roles(self) -> None:
@@ -1270,6 +1373,9 @@ class AccessActivity(PageActivity):
                         (getattr(self, "_role_tree", None), roles_ready and editing)):
             if btn is not None:
                 btn.setEnabled(bool(on))
+        editor = getattr(self, "_shop_editor", None)
+        if editor is not None:
+            editor.set_busy(not admin or "shop_save" in self._jobs or "shop" in self._jobs)
 
 
 def _page_state(on: bool, subs_on: int, subs: int) -> Qt.CheckState:

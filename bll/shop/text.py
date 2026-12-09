@@ -76,6 +76,17 @@ CREW_SAVED = "{name}：{said}。"
 CREW_NO_STEPS = "没有工序"
 CREW_STOPPED = "已停用"
 CREW_PLANNER = "排单"
+#: 车间名单那张表的列名（车间页「车间名单」窗与权限管理「车间」那一段同一份，网页版也照它摆；2026-12-09）
+CREW_COL_USER = "账号"
+CREW_COL_NAME = "姓名"
+CREW_COL_POST = "岗位"
+CREW_COL_PLANNER = "排单"
+CREW_COL_STOPPED = "停用"
+CREW_STEPS_CAPTION = "工序"
+CREW_ADD = "加一个账号"
+CREW_SAVE = "保存"
+#: 权限管理「车间」那一段读回来几个人（数据）
+CREW_NOTE = "{n} 个账号，{listed} 个在车间名单里，{planners} 个排单的人。"
 
 # ---- 勾与手写 ----
 MARK_DUP = "这一条已经记过了。"

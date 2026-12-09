@@ -158,6 +158,7 @@ from activity.contract_drafts import DraftBoard
 from activity.feature_gates import PageFeatures
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
+from activity.redraw_folder import RedrawFolder
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.note_line import NoteLine
 from ui.widgets.arrow_marks import paint_chevron
@@ -237,7 +238,7 @@ _SORT_CHOICES = folder_text.SORT_CHOICES
 #: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 报价页「价目表」/ 整理 / 核对）
 _FEATURE_KEYS = ("orders.new", "orders.import", "orders.export", "orders.edit", "orders.delete",
                  "orders.excel", "orders.deliver", "orders.inbox", "orders.preview", "orders.final", "orders.cloud",
-                 "orders.outsource", "orders.rebate",
+                 "orders.outsource", "orders.rebate", "orders.redraw",
                  "pricing", "pricing.prices", "format", "check")
 _VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
@@ -520,6 +521,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 打开文件夹 / 换预览版式 / 收件齐了 / 人点「填写」时排。建窗口时不跑、不碰库
         self._drafts = DraftBoard(self)
         self._drafts.changed.connect(self._on_draft_changed)
+        #: 「自动制图」（2026-12-09，`activity/redraw_folder`）：文件夹里认出的手画图，卡片右上角冒键，点了画成 DXF 存进这个文件夹。
+        #: 这家公司没配绘图标准、岗位用不了时什么都不做；建窗口时不跑、不碰库
+        self._redraw = RedrawFolder(self, say=self._hint_later)
+        self._redraw.changed.connect(self._on_redraw_changed)
         #: 订单 id → 上一次看到的这一单原件编号（变了 = 加了新文件 / 拿掉了一份：停下在填的那一件、照新的重填）
         self._fill_seen: dict = {}
         #: 已经替哪几件 (订单, 版式, 原件) 自动排过（没填成也不再自己排，免得一拼一排来回打转；人点「填写」不受限）
@@ -2254,6 +2259,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._file_grid = CardGridView(kind="file")
         self._file_grid.setObjectName("fileGrid")
         self._file_grid.open_requested.connect(self._preview_target)
+        self._file_grid.action_requested.connect(self._on_file_action)     # 卡片右上角「自动制图」（2026-12-09）
         self._file_grid_menu = install_card_menu(
             self._file_grid, kind="file", label="文件",
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
@@ -3821,7 +3827,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         item_data_tip(item, history_cloud(f))     # 数据，不是说明（网页版同一份）
                     table.setItem(r, c, item)
             table.fit_columns()
-            self._file_grid.set_items(card_text.file_cards(files))
+            self._file_grid.set_items(card_text.file_cards(files, actions=self._redraw.actions(self._folder_key)))
             self._select_files(keep)
         finally:
             self._syncing_files = False
@@ -3829,6 +3835,39 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._files_note.setText(note)
         self._file_grid.set_empty_text("" if files else note)
         self._preview_schedule()
+        # 「自动制图」：这一单的文件里认过的读回来、没认过的排进后台（不在某一单的文件夹里 = 停下）
+        self._redraw.on_files(self._folder_key if isinstance(self._folder_key, int) else None, files)
+
+    def _on_redraw_changed(self, oid) -> None:
+        """这一单卡片上的「自动制图」变了（认出了一份 / 画完了一份）：只换文件卡片那几张，选中照留。"""
+        if not isinstance(self._folder_key, int) or _as_id(oid) != self._folder_key:
+            return
+        keep = set(self._selected_file_ids())
+        self._syncing_files = True
+        try:
+            if self._file_grid.set_items(card_text.file_cards(self._files,
+                                                              actions=self._redraw.actions(self._folder_key))):
+                self._select_files(keep)
+        finally:
+            self._syncing_files = False
+
+    def _on_file_action(self, item) -> None:
+        if isinstance(getattr(item, "row", None), dict) and getattr(item, "action", ""):
+            self.auto_draw(item.row)
+
+    def auto_draw(self, row) -> str:
+        """「自动制图」：照这家公司的绘图标准把这份手画图画成 DXF，人在确认窗里核过才画，画好了存进这个文件夹。
+        返回中文一句话（这个岗位用不了：只说那一句）。"""
+        if self._feat.off("orders.redraw"):
+            said = self._feat.said("orders.redraw")
+            self._hint.setText(said)
+            return said
+        return self._redraw.start(row)
+
+    @property
+    def redraw_folder(self) -> RedrawFolder:
+        """「自动制图」的调度（主窗口关窗时请它停、等它停）。"""
+        return self._redraw
 
     def _shown_file(self, f: dict) -> dict:
         """摆出来之前的两处口径（只改显示用的那一份，不动库）：
@@ -6383,6 +6422,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         2026-12-07 第 9 条起不摆「预览」与复制那几项（双击 / 回车照旧预览、Ctrl+C 照旧复制）。"""
         if self._feat.ok("orders.edit"):
             menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
+        if len(rows) == 1 and self._feat.ok("orders.redraw") and self._redraw.is_sketch(rows[0]):
+            from bll.formats.redraw_detect import ACTION
+
+            menu.addAction(ACTION, lambda: self.auto_draw(rows[0]))      # 同卡片右上角那颗键（2026-12-09）
         self._add_send_actions(menu, rows)
         self._add_move_actions(menu, rows, here="files")
 

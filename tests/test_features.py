@@ -230,7 +230,7 @@ def test_members_parse_their_role():
     assert n.role is None and n.features is None and access_admin.role_text(n) == access_admin.ROLE_NONE
     assert access_admin.role_text(_members()[0]) == access_admin.SCOPE_ALL
     assert "岗位" in access_admin.member_columns() and access_admin.member_columns()[3] == "岗位"
-    assert [k for k, _zh in access_admin.SEGMENTS] == ["people", "roles", "folders"]
+    assert [k for k, _zh in access_admin.SEGMENTS] == ["people", "roles", "folders", "shop"]   # 车间 2026-12-09
 
 
 def test_changing_a_role_is_a_change_and_is_sent(monkeypatch):

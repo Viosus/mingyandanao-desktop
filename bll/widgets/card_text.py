@@ -243,6 +243,9 @@ class CardItem:
     row: object = field(default=None, compare=False)
     status: str = ""
     status_level: str = ""
+    #: 文件卡片右上角那颗能点的键的名字（2026-12-09「自动制图」：文件夹里认出的手画图，`bll/formats/redraw_detect`）；
+    #: 空 = 不摆。参与比较：键冒出来 / 收回去，那一张卡片要重画
+    action: str = ""
 
     @property
     def is_card(self) -> bool:
@@ -251,9 +254,11 @@ class CardItem:
 
     @property
     def corner(self) -> str:
-        """文件夹右上角那枚角标的字（文件头第 8 条，由 `status` 现算，不另存一格：卡片相等与否照旧只看状态片那一句）。
-        只有文件夹卡片有。"""
-        return inbox_badge(self.status, self.status_level) if self.kind == "folder" else ""
+        """右上角那一块的字：文件夹是 AI 收件箱角标（文件头第 8 条，由 `status` 现算，不另存一格：卡片相等与否照旧只看
+        状态片那一句）；文件是那颗能点的键（`action`）。"""
+        if self.kind == "folder":
+            return inbox_badge(self.status, self.status_level)
+        return self.action if self.kind == "file" else ""
 
 
 # ---------------------------------------------------------------- 表格格子（与卡片共用）
@@ -695,7 +700,7 @@ def _file_id(f: dict):
         return None
 
 
-def file_card(f: dict, *, today=None) -> CardItem:
+def file_card(f: dict, *, today=None, action: str = "") -> CardItem:
     name = str(f.get("file_name") or "").strip()
     missing = not name or name == "未提供"
     return CardItem(
@@ -709,12 +714,14 @@ def file_card(f: dict, *, today=None) -> CardItem:
         tooltip=_file_tooltip(f),
         copy_values=file_values(f),
         row=f,
+        action=action,
     )
 
 
-def file_cards(files, *, today=None) -> list:
+def file_cards(files, *, today=None, actions: dict | None = None) -> list:
     """文件夹里的文件卡片：按页脚写的那个时间新的在前，每换一个月插一行组头；
-    一个时间都认不出的排最后，归在「日期未提供」下面。"""
+    一个时间都认不出的排最后，归在「日期未提供」下面。`actions`：{文件编号: 右上角那颗键的名字}（2026-12-09 「自动制图」）。"""
+    actions = actions or {}
     dated, undated = [], []
     for f in files or []:
         at, _verb = _file_stamp(f)
@@ -733,5 +740,5 @@ def file_cards(files, *, today=None) -> list:
         if month != last:
             out.append(header_card(month, today))
             last = month
-        out.append(file_card(f, today=today))
+        out.append(file_card(f, today=today, action=str(actions.get(_file_id(f)) or "")))
     return out

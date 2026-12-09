@@ -102,8 +102,6 @@ GRANDFATHERED = {
     "ui/widgets/quote_dialogs.py::self._body",
     "ui/widgets/quote_dialogs.py::self._list",
     "ui/widgets/redraw_dialog.py::self._tree",
-    "ui/widgets/shop_crew_dialog.py::self._step_list",
-    "ui/widgets/shop_crew_dialog.py::self._table",
     "ui/widgets/shop_pin_dialog.py::self._page_list",
     "ui/widgets/shop_pin_dialog.py::self._targets",
     "ui/widgets/template_mark_dialog.py::self._cols",

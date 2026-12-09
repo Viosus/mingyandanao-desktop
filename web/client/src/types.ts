@@ -535,4 +535,21 @@ export interface AccessState {
   role_note: string
   /** 人员那一段「等级」下拉的两个选项（2026-11-26，access_admin.MEMBERSHIP_CHOICES） */
   memberships?: { key: string; label: string }[]
+  /** 车间那一段（2026-12-09，bll/shop/service.crew_board）：名单读不出 null，原因在 shop_note */
+  shop?: { rows: CrewRow[]; steps: string[] } | null
+  shop_columns?: string[]
+  shop_texts?: Record<string, string>
+  shop_note?: string
+}
+
+/** 车间名单的一行（2026-12-09）：role = worker / planner；listed = 名单里有没有（没有的没改不存）；admin = 管理员恒是排单的人 */
+export interface CrewRow {
+  username: string
+  name: string
+  role: string
+  steps: string[]
+  active: boolean
+  listed: boolean
+  admin: boolean
+  post: string
 }

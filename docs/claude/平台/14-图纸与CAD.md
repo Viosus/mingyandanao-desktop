@@ -1110,6 +1110,25 @@ Claude Code 看不了 CAD，所以先有这一个：DWG / DXF → PNG（可裁�
 `test_drawing_standard_rule.py`、`test_drawing_standard_form.py`、`test_drawing_standard_panel_offscreen.py`；两扇窗（确认窗、标准的历史窗）在
 `tools/win7_dialog_sweep.py` 里。
 
+## 五之五、订单文件夹里的「自动制图」（2026-12-09）
+
+用户：「现在的ai画图功能根本没有使用的入口，预想的是在订单文件夹里自动识别出需要画的图然后在文件的右上角冒出“自动制图”按键，
+用户点击以后就可以自动制图保存进文件夹。」画图那一条照旧是上面五之四（读 → 确认窗 → 画、自检），这里只多一个入口：
+
+| 层 | 文件 | 做什么 |
+|---|---|---|
+| bll | `bll/formats/redraw_detect.py` | 认图：`candidate`（零模型：图片与 PDF，合同 / 任务单 / 客户资料表 / 本系统产物不看，要有 sha256）→ `check_file`（取件、sniff：有文字层、矢量图纸直接算「不是」；扫描页与图片交 `_ask` 问视觉模型只答 `{"sketch": bool}`，提示词 `config/prompt_redraw_detect.md`）；答案按内容指纹存 `facts_store`（键 `redraw-<sha>`，`CHECK_VERSION`），模型这一次没认成不存；`drawn_ids`（文件夹里有「草图名_转绘_时间.dxf」= 画过了，按名字认、不另存，`redraw.DRAWN_MARK`）；`marks` / `pending`；`save_into_folder`（`register_export(doc_kind="converted", order_id=)`，上云） |
+| 界面 | `activity/redraw_folder.py` | `RedrawFolder`：资源页 `_fill_files` 交 `on_files(oid, files)`，一条最低优先级线程先读认过的、再认没认过的（新的在前、最多 `redraw.detect_max_files`），认出一份发 `changed`、页面只换文件卡片；点了 `start`：`_DrawWorker` 取件 + `plan_redraw` → 确认窗（`ui/widgets/redraw_dialog`，页面 `_exec_dialogs=False` 时不弹、参数核过才画）→ `render_redraw` → `run_task` 存进这一单 → 页面刷新。`RedrawPlanWorker` 从整理页挪到这里，两处同用 |
+| 卡片 | `bll/widgets/card_text.CardItem.action`、`ui/widgets/card_grid.py` | 文件卡片右上角那颗键：`corner` 对文件就是 `action`；`action_rect` 画与点同一份位置，主色胶囊 + `text.inverse`，悬停浅一档、指针变手；点它发 `action_requested`、不算「打开」、不起拖；双击它也不算打开 |
+| 资源页 | `activity/orders_activity.py` | `auto_draw(row)`（岗位用不了只说 `hidden_said`）、`_on_redraw_changed`、文件右键「自动制图」（只摆认成手画图的，画过的照样摆、可以再画一张）；主窗口关窗时 `redraw_folder.shutdown()` |
+
+**别退回去的**：① 认图只是「摆不摆这颗键」，数照旧只由人在确认窗里核过才落地（铁律 1～3），确认窗不省；
+② 三样都满足才认：这家公司配了绘图标准（`company.active`）、岗位能用 `orders.redraw`（功能目录资源页下面，门就是这颗键与右键那一项）、
+`dwg.yaml` `redraw.detect` 开着（`detect` / `detect_max_files` / `detect_edge` 三格，`sketch_read.DEFAULTS` 同值）——锦绣前程没配标准，
+一张都不认、一次模型都不问；③ 产物登记成 `converted`（「文件」页签里看得到，审单、核对不当客户单据读），别登记成 `export`（那会把交付阶段判成做完）；
+④ 认过的存公司库（同一份文件哪台电脑都只问一次），本进程里模型没认成的那几份不再问。网页版没有这颗键（没有确认窗），29 号账本记待做。
+测试 `tests/test_redraw_folder.py`（模型打桩、临时 SQLite：筛、记、不问、卡片点键、整条存进文件夹、没标准 / 没权限不冒）。
+
 ## 六、已知的另一个 bug（2026-10-04 W09 已修）
 
 原先：一份**图纸 PDF** 导进来会被 `parsers/registry.detect_format` 判成 `pdf_text` → 丢给任务单解析器

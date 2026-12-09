@@ -697,3 +697,110 @@ def test_settings_shows_the_own_scope_and_no_assign_box(as_user):
             rows[a.widget().text()] = b.widget().text() if hasattr(b.widget(), "text") else ""
     assert rows.get("能看到的文件夹") == "和自己、营运甲相关的"
     assert not hasattr(page, "_caps_box")
+
+
+# ---------------------------------------------------------------- 车间（2026-12-09）
+# 用户：「现在的车间功能没有进入到权限管理系统里供管理员发放」——谁是排单的人、谁做哪几道工序、谁停用，管理员在这一段定；
+# 数据是公司库里的车间名单（`bll/shop/service.crew_board` / `save_crew`，车间页「车间名单」窗同一份）。
+
+def _seed_crew(path):
+    from bll.shop import store
+    from bll.store import db as db_mod
+
+    conn = db_mod.connect(path)
+    try:
+        store.save_steps(conn, ["切割", "磨边", "钢化", "中空"])
+        store.crew_set(conn, "temper", name="钢化工", steps=["钢化"], by="boss")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _crew_now(path) -> dict:
+    from bll.shop import store
+    from bll.store import db as db_mod
+
+    conn = db_mod.connect(path)
+    try:
+        return {m.username: m for m in store.crew(conn)}
+    finally:
+        conn.close()
+
+
+def _shop_rows(page) -> dict:
+    return {r["username"]: r for r in page._shop_editor.rows()}            # noqa: SLF001
+
+
+def test_the_shop_segment_lists_the_crew_and_every_company_account_but_outsourcers(as_user, temp_db, server):
+    as_user(ADMIN)
+    server["members"].append(Member("wx", "外协丁", "普通", False, (), (), None, role=(3, "外协人员")))
+    _seed_crew(temp_db)
+    page = _page()
+    page.on_enter({"focus": "shop"})
+    assert ("shop", "车间") in access_admin.SEGMENTS
+    assert page._stack.currentIndex() == [k for k, _ in access_admin.SEGMENTS].index("shop")   # noqa: SLF001
+    rows = _shop_rows(page)
+    assert set(rows) == {"temper", "boss", "ops", "sales"}, "外协人员不摆；名单里的人与本公司账号都摆"
+    assert rows["temper"]["listed"] and rows["temper"]["steps"] == ["钢化"]
+    assert not rows["ops"]["listed"] and rows["ops"]["post"] == "营运" and rows["boss"]["admin"]
+    table = page._shop_editor._table                                         # noqa: SLF001
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert headers == ["账号", "姓名", "岗位", "排单", "停用"]
+    boss = [r for r in range(table.rowCount()) if table.item(r, 0).text() == "boss"][0]
+    planner = table.item(boss, 3)
+    assert planner.checkState() == Qt.CheckState.Checked, "管理员恒是排单的人"
+    assert not (planner.flags() & Qt.ItemFlag.ItemIsEnabled), "管理员那一格改不了"
+    assert page._shop_hint.text() == "4 个账号，1 个在车间名单里，1 个排单的人。"   # noqa: SLF001
+    assert page.unsaved_reason() == ""
+
+
+def test_the_admin_names_a_planner_and_gives_steps_and_only_changed_people_are_saved(as_user, temp_db, server):
+    from bll.shop import store
+
+    as_user(ADMIN)
+    _seed_crew(temp_db)
+    page = _page()
+    page.on_enter({"focus": "shop"})
+    ed = page._shop_editor                                                  # noqa: SLF001
+    table = ed._table                                                       # noqa: SLF001
+    ops = [r for r in range(table.rowCount()) if table.item(r, 0).text() == "ops"][0]
+    table.item(ops, 3).setCheckState(Qt.CheckState.Checked)                 # 排单
+    table.setCurrentCell(ops, 0)
+    steps = ed._step_list                                                   # noqa: SLF001
+    for k in range(steps.count()):
+        if steps.item(k).text() == "切割":
+            steps.item(k).setCheckState(Qt.CheckState.Checked)
+    assert page.unsaved_reason() == access_admin.SHOP_UNSAVED
+    assert [c["username"] for c in ed.changes()] == ["ops"]
+    assert ed.changes()[0]["name"] == "营运甲", "名单里还没有的人第一次存要带上名字"
+    page.save_shop()
+    crew = _crew_now(temp_db)
+    assert set(crew) == {"temper", "ops"}, "没改的本公司账号不写进名单"
+    assert crew["ops"].role == store.ROLE_PLANNER and crew["ops"].steps == ["切割"] and crew["ops"].name == "营运甲"
+    assert "营运甲：排单，切割。" in ed._said.text()                         # noqa: SLF001
+    assert page.unsaved_reason() == "" and ed.changes() == []
+    assert page.save_shop() == "名单没有改动。"
+
+
+def test_the_shop_segment_says_why_when_the_tables_are_missing(as_user, temp_db, server, monkeypatch):
+    from bll.shop import service, store
+
+    def missing(conn, people=()):
+        raise store.ShopUnavailable("公司库里还没有车间那四张表。")
+
+    monkeypatch.setattr(service, "crew_board", missing)
+    as_user(ADMIN)
+    page = _page()
+    page.on_enter({"focus": "shop"})
+    assert page._shop_hint.text() == "公司库里还没有车间那四张表。"           # noqa: SLF001
+    assert not page._shop_editor.isEnabled() and page._shop_editor.rows() == []   # noqa: SLF001
+
+
+def test_a_non_admin_sees_no_crew(as_user, temp_db, server):
+    as_user(SALES)
+    _seed_crew(temp_db)
+    page = _page()
+    page.on_enter({"focus": "shop"})
+    assert page._shop_editor.rows() == [] and page._shop_hint.text() == ""   # noqa: SLF001
+    assert page.save_shop([{"username": "temper", "steps": ["切割"]}]) == access_admin.NOT_ADMIN
+    assert _crew_now(temp_db)["temper"].steps == ["钢化"]

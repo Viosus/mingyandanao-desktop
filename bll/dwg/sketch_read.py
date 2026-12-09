@@ -100,6 +100,10 @@ DEFAULTS: dict = {
     "chain_tol": 0.5,
     # 抄录表最多收多少条
     "max_seen": 400,
+    # 订单文件夹里自动认出要画的手画图（`bll/formats/redraw_detect.py`，2026-12-09）：开不开、一次最多新认几份、交给模型的图多大
+    "detect": True,
+    "detect_max_files": 20,
+    "detect_edge": 1024,
 }
 
 PROMPT_FILE = "prompt_sketch_read.md"

@@ -216,6 +216,89 @@ def move(conn, v, sheet_id, delta: int) -> tuple:
         return False, str(exc)
 
 
+# ---------------------------------------------------------------- 车间名单（2026-12-09）
+# 车间页「车间名单」窗与侧栏「权限管理」的「车间」那一段同一份：读、合、存都在这里，判据照旧在 `access.set_member`。
+
+def _get(m, key: str, default=None):
+    return m.get(key, default) if isinstance(m, dict) else getattr(m, key, default)
+
+
+def crew_rows(crew, people=()) -> list[dict]:
+    """车间名单摆出来的那几行：名单里的人照账号排，后面接 `people` 里名单上还没有的本公司账号。
+
+    `crew`：`store.crew(conn)` 那一份（`Member` 或同样几格的 dict）；`people`：权限管理交来的本公司账号，一人一个 dict
+    （username、name、admin、post——岗位那一格的字）。一行：username、name、role、steps、active、listed（名单里有没有这一行：
+    没有的没改就不存）、admin（管理员恒是排单的人，排单那一格不给改）、post。"""
+    by_user = {}
+    for p in people or ():
+        user = str(_get(p, "username", "") or "").strip()
+        if user:
+            by_user[user] = p
+    rows, seen = [], set()
+    for m in crew or ():
+        user = str(_get(m, "username", "") or "").strip()
+        if not user or user in seen:
+            continue
+        seen.add(user)
+        p = by_user.get(user) or {}
+        role = str(_get(m, "role", store.ROLE_WORKER) or store.ROLE_WORKER)
+        rows.append({"username": user, "name": str(_get(m, "name", "") or "") or str(_get(p, "name", "") or ""),
+                     "role": role if role in store.ROLES else store.ROLE_WORKER,
+                     "steps": [str(s) for s in (_get(m, "steps", ()) or ()) if str(s)],
+                     "active": bool(_get(m, "active", True)), "listed": True,
+                     "admin": bool(_get(p, "admin", False)), "post": str(_get(p, "post", "") or "")})
+    for user, p in by_user.items():
+        if user in seen:
+            continue
+        rows.append({"username": user, "name": str(_get(p, "name", "") or ""), "role": store.ROLE_WORKER,
+                     "steps": [], "active": True, "listed": False,
+                     "admin": bool(_get(p, "admin", False)), "post": str(_get(p, "post", "") or "")})
+    return rows
+
+
+def crew_board(conn, people=()) -> dict:
+    """车间名单那一份：`{"rows": crew_rows(...), "steps": 能挑的工序}`。表没建、库断了抛 `store.ShopUnavailable`。"""
+    return {"rows": crew_rows(store.crew(conn), people), "steps": store.known_steps(conn)}
+
+
+def crew_note(rows) -> str:
+    """读回来几个人（数据）：几个账号、几个在名单里、几个排单的人（管理员算排单的人）。"""
+    rows = list(rows or ())
+    listed = sum(1 for r in rows if r.get("listed"))
+    planners = sum(1 for r in rows if r.get("admin") or (r.get("listed") and r.get("role") == store.ROLE_PLANNER))
+    return text.CREW_NOTE.format(n=len(rows), listed=listed, planners=planners)
+
+
+def save_crew(conn, changes, ident=None) -> dict:
+    """存车间名单里改过的那几个人：`changes` 一人一个 dict（username，外加改过的 name / role / steps / active，没改的是 None）。
+    交回 `{"lines": 一人一句, "saved": 存成了的账号}`。权限照 `access.set_member`（谁是排单的人只有管理员能改）。永不抛。"""
+    changes = [c for c in (changes or ()) if isinstance(c, dict) and str(c.get("username") or "").strip()]
+    if not changes:
+        return {"lines": [text.CREW_SAME], "saved": []}
+    from bll.errtext import said
+
+    try:
+        v = access.viewer(conn, ident)
+    except store.ShopUnavailable as exc:
+        return {"lines": [said(exc)], "saved": []}
+    if not v.ok:
+        return {"lines": [v.why], "saved": []}
+    lines, saved = [], []
+    try:
+        known = store.known_steps(conn)
+        for c in changes:
+            steps = c.get("steps")
+            ok, line = access.set_member(conn, v, str(c["username"]).strip(), name=c.get("name"), role=c.get("role"),
+                                         steps=steps, active=c.get("active"),
+                                         known_steps=known if steps is not None else None)
+            lines.append(str(line or ""))
+            if ok:
+                saved.append(str(c["username"]).strip())
+    except store.ShopUnavailable as exc:
+        lines.append(said(exc))
+    return {"lines": lines, "saved": saved}
+
+
 def set_only(conn, v, sheet_id, usernames) -> tuple:
     """这张单只给某几个账号看（空 = 回到按工序分）。只认车间名单里有的账号。"""
     try:

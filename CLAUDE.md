@@ -7366,6 +7366,18 @@
   前置工具 `tools/cad_look.py`（DWG / DXF → PNG + 文字摘要，输出只落 `build/cad_look/`）：Claude Code 看不了 CAD，模板是用它逐张看、逐条量出来的。
   测试 `tests/test_draw_engine.py`、`test_sketch_read.py`、`test_redraw_review.py`、`test_redraw_offscreen.py`、`test_drawing_standard_rule.py`、
   `test_drawing_standard_form.py`、`test_drawing_standard_panel_offscreen.py`。
+- **手画图转绘有了入口：订单文件夹里自动认出手画图，卡片右上角冒「自动制图」；车间名单进了权限管理（2026-12-09 用户：「现在的车间功能
+  没有进入到权限管理系统里供管理员发放。以及现在的ai画图功能根本没有使用的入口，预想的是在订单文件夹里自动识别出需要画的图然后在文件的
+  右上角冒出“自动制图”按键，用户点击以后就可以自动制图保存进文件夹。」）**。代码地图 14 号五之五、32 号五之一。**别退回去的**：
+  ① 认图（`bll/formats/redraw_detect.py`）只决定摆不摆键：零模型先筛（图片与扫描 PDF；合同、任务单、客户资料表、本系统产物不看；
+  有文字层的 PDF 不问模型），视觉模型只答是不是，按内容指纹存公司库（`facts_store` 键 `redraw-<sha>`，同一份哪台电脑都只问一次）；
+  **点了照旧走「手画图转绘」确认窗，人核过才画**（铁律 1～3，没省）；画好的 DXF 登记成这一单的 `converted`（别登 `export`），
+  文件夹里有「草图名_转绘_时间.dxf」的不再冒键（`redraw.DRAWN_MARK`，按名字认）；② 三样都满足才认：配了绘图标准、岗位有
+  `orders.redraw`（功能目录新键，门是那颗键与右键那一项）、`dwg.yaml` `redraw.detect` 开着——**锦绣前程没配标准，一次模型都不问**；
+  ③ 车间名单（谁排单、谁做哪几道工序、谁停用）在权限管理第四段「车间」也能管，和车间页「车间名单」窗同一个编辑区
+  （`ShopCrewEditor`）、同一份读写（`bll/shop/service.crew_board` / `save_crew`），本公司账号都列着、外协岗位不摆、管理员恒是排单的人；
+  网页版同一段（`POST /api/access/shop`），「自动制图」网页版没有（没有确认窗，29 号账本待做）。
+  测试 `tests/test_redraw_folder.py`、`tests/test_access_page_offscreen.py` 末四条、`tests/test_web_access_page.py` 末条。
 - **真跑测试一律按锦绣前程的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）**。样本、比对组、人工真值
   全是锦绣前程的单据；11-15 公司分家之后开发机登录到哪一家，数据盘上的 `company.yaml` 与规则快照就是哪一家的，沙箱真跑原先照它复制。
   现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 数据盘上那一份

@@ -16,6 +16,9 @@
      - 等级与重置密码（2026-11-26，同电脑版）：「等级」那一格对不是管理员的人是下拉（普通 / 高级，服务端交 memberships），改了同别的格
        「保存」才发；「重置密码」照选中的那一个人，先问服务端交的那一句（问题 + 对象名）、点了才把他的密码重置成统一的初始密码，
        结果行写那一句。管理员那几行灰着。
+     - 车间（2026-12-09，同电脑版第四段）：公司库里的车间名单合上本公司账号（外协不摆）——账号 / 姓名 / 岗位 / 排单 / 停用，右边是
+       当前那一行的工序（勾哪几道就是他那几道）；管理员恒是排单的人、那一格勾着灰着；名单里还没有的人改了才登记进去。「保存」只发改过的
+       那几个人、改过的那几格（POST access/shop，判据在服务端 bll/shop/service.save_crew），结果一人一句写在下面。
      表头、段名、筛子、挑人小窗的两个选项与标题、岗位那一段的字、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -33,7 +36,7 @@ import { askConfirm } from '../dialogs'
 import { useSelection } from '../composables/selection'
 import { zh } from '../locale/zh-CN'
 import { can, session } from '../session'
-import type { AccessMember, AccessRole, AccessState, MenuEntry } from '../types'
+import type { AccessMember, AccessRole, AccessState, CrewRow, MenuEntry } from '../types'
 import { isBuilt } from './registry'
 
 /** 一个人在页上的样子：那六格、「能看到的文件夹」、岗位（null = 没岗位）与等级的码（2026-11-26） */
@@ -48,6 +51,7 @@ const busy = ref(false)
 const peopleSaid = ref('')
 const folderSaid = ref('')
 const roleSaid = ref('')
+const shopSaid = ref('')
 const edits = ref<Record<string, Edit>>({})
 const loaded = ref<Record<string, Edit>>({})
 const currentUser = ref('')
@@ -80,6 +84,7 @@ function apply(s: AccessState) {
   peopleSaid.value = s.people_note
   folderSaid.value = s.folder_note
   roleSaid.value = s.role_note
+  applyCrew(s)
   if (!(s.members ?? []).some((m) => m.username === currentUser.value)) currentUser.value = ''
   folderSel.keep()
   peopleSel.keep()
@@ -95,6 +100,7 @@ async function call(path: string, body?: unknown, method = 'POST') {
     if (!state.value) error.value = errorText(err)
     else if (segment.value === 'folders') folderSaid.value = errorText(err)
     else if (segment.value === 'roles') roleSaid.value = errorText(err)
+    else if (segment.value === 'shop') shopSaid.value = errorText(err)
     else peopleSaid.value = errorText(err)
   } finally {
     busy.value = false
@@ -444,6 +450,90 @@ function onPicked(allOn: boolean, keys: string[]) {
   void call('access/assign', { ids: [...folderSel.selected.value], people: keys })
 }
 
+// ---------------------------------------------------------------- 车间（2026-12-09）
+
+/** 名单的每一行此刻在页上的样子、读进来那一刻的样子（比出改过的那几格） */
+const crewEdits = ref<Record<string, CrewRow>>({})
+const crewBase = ref<Record<string, CrewRow>>({})
+const crewCurrent = ref('')
+const crewRows = computed<CrewRow[]>(() => state.value?.shop?.rows ?? [])
+const crewSteps = computed<string[]>(() => state.value?.shop?.steps ?? [])
+const crewSel = useSelection<string>(() => crewRows.value.map((r) => r.username))
+
+function copyCrew(r: CrewRow): CrewRow {
+  return { ...r, steps: [...r.steps] }
+}
+
+function applyCrew(s: AccessState) {
+  const rows = s.shop?.rows ?? []
+  crewEdits.value = Object.fromEntries(rows.map((r) => [r.username, copyCrew(r)]))
+  crewBase.value = Object.fromEntries(rows.map((r) => [r.username, copyCrew(r)]))
+  shopSaid.value = s.shop_note ?? ''
+  if (!rows.some((r) => r.username === crewCurrent.value)) crewCurrent.value = rows[0]?.username ?? ''
+  crewSel.keep()
+}
+
+function crewOn(r: CrewRow): boolean {
+  return crewSel.selected.value.length ? crewSel.isSelected(r.username) : r.username === crewCurrent.value
+}
+
+function pickCrew(r: CrewRow, ev: MouseEvent) {
+  crewSel.click(r.username, ev)
+  crewCurrent.value = r.username
+}
+
+function setCrew(r: CrewRow, patch: Partial<CrewRow>) {
+  const e = crewEdits.value[r.username]
+  if (!e) return
+  crewEdits.value = { ...crewEdits.value, [r.username]: { ...e, ...patch } }
+}
+
+function setPlanner(r: CrewRow, on: boolean) {
+  if (!r.admin) setCrew(r, { role: on ? 'planner' : 'worker' })
+}
+
+function setStep(step: string, on: boolean) {
+  const e = crewEdits.value[crewCurrent.value]
+  if (!e) return
+  const now = new Set(e.steps)
+  if (on) now.add(step)
+  else now.delete(step)
+  // 照能挑的工序的先后存（同电脑版那张清单）
+  const known = crewSteps.value.filter((x) => now.has(x))
+  const extra = e.steps.filter((x) => !crewSteps.value.includes(x) && now.has(x))
+  setCrew(e, { steps: [...known, ...extra] })
+}
+
+const crewStepsOf = computed<string[]>(() => crewEdits.value[crewCurrent.value]?.steps ?? [])
+
+/** 改过的人：每项只带改过的那几格（没改的 null）；名单里还没有的人改了才交，交的时候带上名字（同电脑版 ShopCrewEditor.changes） */
+function crewChanges(): { username: string; name: string | null; role: string | null; steps: string[] | null; active: boolean | null }[] {
+  const out = []
+  for (const r of crewRows.value) {
+    const e = crewEdits.value[r.username]
+    const b = crewBase.value[r.username]
+    if (!e || !b) continue
+    const got = { username: r.username, name: null as string | null, role: null as string | null,
+      steps: null as string[] | null, active: null as boolean | null }
+    if (!r.admin && e.role !== b.role) got.role = e.role
+    if (JSON.stringify(e.steps) !== JSON.stringify(b.steps)) got.steps = [...e.steps]
+    if (e.active !== b.active) got.active = e.active
+    if (got.role === null && got.steps === null && got.active === null) continue
+    if (!b.listed) got.name = e.name
+    out.push(got)
+  }
+  return out
+}
+
+function saveCrew() {
+  const changes = crewChanges()
+  if (!changes.length) {
+    shopSaid.value = state.value?.shop_texts?.same ?? ''
+    return
+  }
+  void call('access/shop', { changes })
+}
+
 // ---------------------------------------------------------------- 右键（同电脑版三张表的 install_row_menu）
 // 三张表都是：复制「X」、复制整行、全选、问 AI（只填进明言AI 的输入框）。右键点在没选中的那一行上先选它；点在空白处选中照旧
 
@@ -457,6 +547,7 @@ function askable(): boolean {
 function tell(text: string) {
   if (segment.value === 'folders') folderSaid.value = text
   else if (segment.value === 'roles') roleSaid.value = text
+  else if (segment.value === 'shop') shopSaid.value = text
   else peopleSaid.value = text
 }
 
@@ -528,10 +619,26 @@ function folderMenu(ev: MouseEvent, id: number | null) {
   })
 }
 
+function crewRowText(r: CrewRow): string {
+  return [r.username, r.name, r.post, '', ''].join('\t')
+}
+
+function crewMenu(ev: MouseEvent, r: CrewRow) {
+  crewSel.ensure(r.username)
+  crewCurrent.value = r.username
+  const picked = () => crewRows.value.filter((x) => crewSel.isSelected(x.username))
+  showMenu(ev, {
+    picked: picked().length, total: crewRows.value.length,
+    rowsText: () => picked().map(crewRowText).join('\n'),
+    selectAll: () => crewSel.selectAll(),
+    ask: () => void askAi({ kind: 'accounts', rows: picked().map((x) => ({ name: x.name || x.username })) }),
+  })
+}
+
 // ---------------------------------------------------------------- 离开前问一句
 
 function beforeUnload(ev: BeforeUnloadEvent) {
-  if (dirtyCount.value) {
+  if (dirtyCount.value || crewChanges().length) {
     ev.preventDefault()
     ev.returnValue = ''
   }
@@ -646,6 +753,46 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
                     @pick="(id: number, ev: MouseEvent) => folderSel.click(id, ev)" @open="(id: number) => { folderSel.ensure(id); assignPeople() }"
                     @menu="folderMenu" @clear="folderSel.clear()" />
       <div class="result-line" role="status" data-kind="data">{{ folderSaid }}</div>
+    </template>
+
+    <template v-else-if="state && segment === 'shop'">
+      <div class="keys">
+        <span class="gap" />
+        <a-button type="primary" :disabled="busy || !state.shop" @click="saveCrew">{{ state.shop_texts?.save }}</a-button>
+      </div>
+      <div class="shop-body">
+        <div class="table-wrap">
+          <table class="people">
+            <thead>
+              <tr><th v-for="c in state.shop_columns ?? []" :key="c">{{ c }}</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in crewRows" :key="r.username" class="row" :class="{ on: crewOn(r) }"
+                  @click="pickCrew(r, $event)" @contextmenu.prevent="crewMenu($event, r)">
+                <td data-kind="data">{{ r.username }}</td>
+                <td data-kind="data">{{ r.name }}</td>
+                <td data-kind="data">{{ r.post }}</td>
+                <td class="switch">
+                  <a-checkbox :checked="r.admin || crewEdits[r.username]?.role === 'planner'" :disabled="r.admin"
+                              :aria-label="(state.shop_columns ?? [])[3]"
+                              @change="(e: any) => setPlanner(r, e.target.checked)" />
+                </td>
+                <td class="switch">
+                  <a-checkbox :checked="crewEdits[r.username]?.active === false"
+                              :aria-label="(state.shop_columns ?? [])[4]"
+                              @change="(e: any) => setCrew(r, { active: !e.target.checked })" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <section v-if="crewCurrent" class="crew-steps panel">
+          <div class="tree-title">{{ state.shop_texts?.steps }}</div>
+          <a-checkbox v-for="s in crewSteps" :key="s" :checked="crewStepsOf.includes(s)"
+                      @change="(e: any) => setStep(s, e.target.checked)">{{ s }}</a-checkbox>
+        </section>
+      </div>
+      <div class="result-line" role="status" data-kind="data">{{ shopSaid }}</div>
     </template>
 
     <PeoplePickerDialog :open="picker.open" :title="picker.title" :people="people" :picked="picker.picked"
@@ -802,6 +949,24 @@ td {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow: auto;
+}
+
+/* 车间那一段：左表右工序（2026-12-09） */
+.shop-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+
+.crew-steps {
+  width: 260px;
+  flex: none;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   overflow: auto;
 }
 

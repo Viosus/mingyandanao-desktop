@@ -74,6 +74,8 @@ PAGES: tuple[Page, ...] = (
         ("orders.inbox", "审单详情"),
         ("orders.preview", "合同预览"),
         ("orders.final", "已制合同"),
+        # 2026-12-09 订单文件夹里认出的手画图，卡片右上角那颗「自动制图」与右键那一项（门：`activity/redraw_folder.py`）
+        ("orders.redraw", "自动制图"),
         ("orders.outsource", "外协"),
         ("orders.rebate", "返利明细"),
         ("orders.cloud", "同步到云端"),
