@@ -68,7 +68,7 @@ def test_a_scope_is_on_only_when_the_document_is_that_companys() -> None:
 
 def test_xinyi_g_is_tempered_only_on_its_own_and_only_on_xinyi_documents() -> None:
     """2026-12-06 用户：信义外协单上「(CH)」暂定超白，G 是钢化（「一般G都是钢化，Y都是异形，起码旗滨是这样」）。
-    只认单独一个 G：「GM」里的 M 没人说过意思，整段不动；「Y0」没认作异形（每一行都有，等用户定）。"""
+    只认单独一个 G：「GM」里的 M 没人说过意思，整段不动；「Y0」没认作异形（每一行都有；12-09 用户：「先不算异形」）。"""
     lib = _lib()
     doc = "信义 外协产品加工单\n厚度 15Y0(CH)G_J\n厚度 15Y0(CH)GM(XD68118-00-T)_J\n图号 BJG12"
     assert lib.expand_config("15Y0(CH)G_J", doc) == "15Y0(超白)钢化_J"
