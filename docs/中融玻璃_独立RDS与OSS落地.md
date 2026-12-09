@@ -57,6 +57,10 @@
   用 `zrtest` 在开发机沙箱数据盘根里登录后走 `bll/dwg/draw/company.save`，同设置页「绘图标准」→「从文件导入」→「保存」；会话已注销、沙箱已删）。
 - AI 规则初版、出单格式标记：等中融的资料与账号。
 - 正式账号按人员名单发（`manage_accounts add ... --server zr`）；**中融正式上线后停用 `zrtest`**（`disable -u zrtest`）。
+  **2026-12-09 北京 20:53 先发了五个**（用户「给中融创一个管理员账号和4个高级账号」，没给名单）：`zradmin`（管理）、`zr01`～`zr04`（高级），
+  `-c 佛山市中融昊特玻璃有限公司 --server zr`，准入清单都只有 zr；密码当场交给用户，这里与服务器上都不留（先是脚本生成的 10 位随机密码；同日 21:00 用户「密码都改成zr@****的格式」，
+  `resetpw --password` 改成「zr@ + 4 位随机数字」、每个号不一样，改前备份 `accounts-20261209-210031-before-zr-pw.db`）。
+  姓名是占位（「中融管理员」「中融用户1～4」），拿到人员名单后 `set -u <账号> --name <姓名>`。改前备份 `/opt/glassauth/backup/accounts-20261209-205302-before-zr-accounts.db`。
 - 全部做完之后删掉 `docs/accesskey和apikey/` 里的明文（服务器上已有，RDS 高权限口令另记在管理员那里）。
 
 ## 4. 回退
