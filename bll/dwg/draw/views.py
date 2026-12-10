@@ -62,7 +62,8 @@ def arrange(model: Model, std: Std) -> Sheet:
 
         word = std.s("notes.arc_len")
         cuts = [(0.0, bend.a, "")] if bend.a > 0 else []
-        cuts.append((bend.a, bend.a + bend.arc_len, f"{word}{shown_number(bend.arc_len)}" if word else ""))
+        shown = shown_number(round(bend.arc_len, bend.arc_decimals))
+        cuts.append((bend.a, bend.a + bend.arc_len, f"{word}{shown}" if word else ""))
         if bend.b > 0:
             cuts.append((bend.a + bend.arc_len, bend.unfolded, ""))
         spans, overall = tuple(cuts), "h"

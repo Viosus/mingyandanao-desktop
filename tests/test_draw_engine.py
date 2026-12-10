@@ -420,7 +420,7 @@ def test_door_clamps_get_one_enlarged_bubble_with_true_numbers():
             for x in back.blocks[e.dxf.geometry]:
                 if x.dxftype() in ("MTEXT", "TEXT"):
                     shown[x.text if x.dxftype() == "MTEXT" else x.dxf.text] += 1
-    assert shown["107"] == 1 and shown["R70"] == 1 and shown["D18"] == 1 and shown["50"] == 1
+    assert shown["107.4"] == 1 and shown["R70"] == 1 and shown["D18"] == 1 and shown["50"] == 1
     # 主视图上不再标门夹自己的数；引线两条指到两个门夹；圈下面写着标准里的那个词
     assert not any(round(d.value) in (70, 18) for d in built.sheet.views[0].annot.dims)
     texts = [e.dxf.text for e in back.modelspace() if e.dxftype() == "TEXT"]

@@ -50,6 +50,7 @@ class Dim:
     overall: bool = False
     flip: bool = False             # 字写到尺寸线的另一侧（挤的时候隔一个翻一个）
     text_at: float = 0.5           # 字写在尺寸线的几分之几处（两条对角线各偏一头，免得在交叉点上叠着）
+    decimals: int | None = None    # 显示几位（None = 几位就写几位；算出来的量按输入的位数给，2026-12-10）
 
     @property
     def measured(self) -> float:

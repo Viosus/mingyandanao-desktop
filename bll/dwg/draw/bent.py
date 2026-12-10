@@ -222,7 +222,8 @@ def draw_section(doc, msp, geom: BendGeom, std: Std, top_left: Pt, extra_dims: l
         mid = ((k["b1"][0] + k["b2"][0]) / 2.0, (k["b1"][1] + k["b2"][1]) / 2.0)
         dims.append(Dim("aligned", k["b1"], k["b2"], g.add(mid, g.mul(out_n, first)), value=geom.b, h=h))
     arc = outer[1] if geom.a > 0 else outer[0]
-    dims.append(Dim("arc", arc.a, arc.b, value=geom.arc_len, h=h, seg=arc))
+    dims.append(Dim("arc", arc.a, arc.b, value=geom.arc_len, h=h, seg=arc,
+                    text=emit.shown_number(round(geom.arc_len, geom.arc_decimals))))
     mid_pt = arc.mid()
     # 半径的引线落在弧的后半段（拱高标在正中，两样错开），朝圆心那一侧引出去
     a_start = g.angle_deg(g.sub(arc.a, k["c"]))

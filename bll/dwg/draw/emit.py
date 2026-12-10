@@ -40,6 +40,14 @@ def shown_number(v: float) -> str:
     return s or "0"
 
 
+def written_decimals(v: float) -> int:
+    """这个数本身写成几位（整数 0 位、1788.7 一位）。给「算出来的量按输入的位数显示」用（2026-12-10）。"""
+    if float(v).is_integer():
+        return 0
+    s = f"{float(v):.8f}".rstrip("0")
+    return len(s.split(".")[1]) if "." in s else 0
+
+
 # ---------------------------------------------------------------- 文档与样式
 
 def new_document(std: Std):
@@ -228,6 +236,8 @@ def add_dim(doc, layout, dim: Dim, std: Std, off: Pt = (0.0, 0.0)) -> None:
         return
     style = dimstyle(doc, std, dim.h)
     override: dict = {}
+    if dim.decimals is not None:
+        override["dimdec"] = int(dim.decimals)
     if abs(dim.scale - 1.0) > 1e-9:
         override["dimlfac"] = 1.0 / dim.scale
     text = dim.text or "<>"
