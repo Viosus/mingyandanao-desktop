@@ -213,12 +213,14 @@ def _away(center: Pt, p: Pt) -> Pt:
 
 
 def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: bool = True,
-         overall: bool | str = True, spans=()) -> Annot:
+         overall: bool | str = True, spans=(), outline_dec: int | None = None) -> Annot:
     """一片的全部标注。`details`：五金另画放大图（门夹的尺寸只标在放大图里）。
     `holes=False`：不标孔位与孔径（成品图：孔在主视图里标过了）。
     `overall=False`：不标外接框的总宽总高——按四条边长与对角线给的四边形，外接框是程序算出来的数、
     人没写过，边长加对角线已经把它定死了。`overall="h"`：只标总高（圆弧玻璃的展开图：总宽是程序加出来的，不标）。
-    `spans`：顶上另排一道链 [(从哪儿, 到哪儿, 覆盖字)]——圆弧玻璃展开图上「直段 | 弧长 N | 直段」那一道。"""
+    `spans`：顶上另排一道链 [(从哪儿, 到哪儿, 覆盖字)]——圆弧玻璃展开图上「直段 | 弧长 N | 直段」那一道。
+    `outline_dec`：外形那几个数写成几位——异形每条边的长、四边形第二条对角线都是照顶点算出来的，
+    按输入的位数显示（图上写几位就几位，2026-12-10）。"""
     out = Annot()
     dims = out.dims
     box = pane.box
@@ -258,10 +260,14 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
             if d < 0.05:
                 continue
             u = g.unit(g.sub(r.b, r.a))
-            # 2026-12-10（用户报「数字重叠」）：同一个孔的两条基准，字往不同距离摆，别互相压着
+            # 2026-12-10（用户报「数字重叠」）：同一个孔的两条基准，字往不同距离摆（3 个斜划 / 8 个斜划）；
+            # 字比这一段长得多就降一档字高（挤，`dim.h_min`），别压着旁边的字
             reach = std.n("dim.tick") * (3.0 if k == 0 else 8.0)
             base = g.add(r.b, g.mul(g.left(u), reach))
-            dims.append(Dim("aligned", r.a, r.b, base, value=d, h=_fit_height([d], std)))
+            hh = _fit_height([d], std)
+            if _text_w(d, hh) > d * 1.6:
+                hh = min(hh, std.n("dim.h_min"))
+            dims.append(Dim("aligned", r.a, r.b, base, value=d, h=hh))
 
     # ---- 2. 边上的链 / 异形每条边
     for i in range(n):
@@ -287,7 +293,8 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         off = std.n("dim.first_offset")
         for p, q in zip(pts, pts[1:]):
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
-            dims.append(Dim("aligned", p, q, g.add(mid, g.mul(outward, off)), value=g.dist(p, q), h=h))
+            dims.append(Dim("aligned", p, q, g.add(mid, g.mul(outward, off)), value=g.dist(p, q), h=h,
+                            decimals=outline_dec))
         # 2026-12-10（用户报「数字重叠」）：这条对齐标注的字伸到外接框外哪一侧，就占住那一侧的第一道，
         # 后面的链 / 总尺寸跟着往外排，别和它的字叠着
         base_mid = g.add(((e.a[0] + e.b[0]) / 2.0, (e.a[1] + e.b[1]) / 2.0), g.mul(outward, off))
@@ -408,9 +415,11 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
 
     # ---- 6. 对角线（四边形）与总尺寸
     if not rect and n == 4 and std.get("dim.diagonals", True) and not _all_square(pane):
-        for a, b in ((pane.verts[0], pane.verts[2]), (pane.verts[1], pane.verts[3])):
+        for k, (a, b) in enumerate(((pane.verts[0], pane.verts[2]), (pane.verts[1], pane.verts[3]))):
+            # 第一条（左下→右上）照给的数画；第二条是照另外几条边算出来的，按输入的位数显示（2026-12-10）
             dims.append(Dim("aligned", a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), value=g.dist(a, b),
-                            h=std.n("dim.h_detail"), on_line=True, text_at=0.3))
+                            h=std.n("dim.h_detail"), on_line=True, text_at=0.3 if k == 0 else 0.7,
+                            decimals=None if k == 0 else outline_dec))
     lim = std.n("dim.overall_min_offset")
     w_side = "top" if std.s("dim.overall_w") == "top" else "bottom"
     h_side = "right" if std.s("dim.overall_h") == "right" else "left"

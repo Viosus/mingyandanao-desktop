@@ -417,6 +417,30 @@ def test_outward_drawing_uses_its_own_standard_and_names_the_file(tmp_path, with
         page.deleteLater()
 
 
+def test_confirming_redraw_works_even_when_the_option_was_never_touched(tmp_path, with_standard, monkeypatch):
+    """2026-12-10 实机撞出来的修：人改了「转成什么格式」、没动过第二个框（`_option_wanted` 从没被写过）就点
+    「确认转换」，出口只认眼下选着的那一条（`_current_option`），不再崩 AttributeError。"""
+    import ui.widgets.redraw_dialog as dialog_mod
+    from bll import exports
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path)
+    monkeypatch.setattr(dialog_mod, "RedrawDialog", _FakeDialog)
+    _FakeDialog.answer, _FakeDialog.accept, _FakeDialog.seen = fx.spec("四角孔"), True, []
+    page = _page([_png(tmp_path)], option=planner.REDRAW)
+    try:
+        assert page._current_option() == planner.REDRAW                     # noqa: SLF001
+        del page._option_wanted                                             # noqa: SLF001 - 真用户那一路从没写过它
+        page._exec_dialogs = True                                           # noqa: SLF001
+        page._on_confirm()                                                  # noqa: SLF001
+        wait_workers(page, 30000)
+        QCoreApplication.processEvents()
+        assert len(_FakeDialog.seen) == 1 and _FakeDialog.seen[0]["title"] == "对内绘图"
+        rows = page._product_rows                                           # noqa: SLF001
+        assert len(rows) == 1 and Path(rows[0]["src_path"]).name.startswith("草图_转绘_")
+    finally:
+        page.deleteLater()
+
+
 def test_cancelling_the_window_writes_nothing(tmp_path, with_standard, monkeypatch):
     import ui.widgets.redraw_dialog as dialog_mod
     from bll import exports

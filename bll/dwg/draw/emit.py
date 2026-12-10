@@ -7,9 +7,8 @@
   把落在轮廓顶点上的虚线读成一圈闭合不上的轮廓。
 - **标注是真的 DIMENSION**（CAD 里能接着改），样式自己建：斜划用 `OBLIQUE`（细线；`ARCHTICK` 是 4.5 宽的粗线，
   和「标记线细」相反）；`render()` 不写组码 42，逐条补 `actual_measurement`（本仓读图只认 42）；
-  样式里 `dimdec=8, dimzin=8, dimdsep='.'`——几位就写几位、尾零去掉（2026-12-10 用户：
-  「图纸上有几位就精确到几位」，原先 `dimdec=0` 会把 1788.7 印成 1789）；且**不写 dimrnd**
-  （写了 ezdxf 会照它取整）。
+  样式里 `dimdec=0, dimzin=8, dimdsep='.'`（图上全整数，2026-12-10 中融拍板「不用精确到小数点后」）且
+  **不写 dimrnd**（写了 0.0 ezdxf 就直接取整，.5 显示不出来），恰为 .5 的那一条用实体覆盖 `dimdec=1`。
 - φ / R 引线：ezdxf 自带的直径 / 半径渲染与标准不符，所以渲染之后把几何块清空、照标准自己画
   （穿过圆心的斜线、圆外出头、水平落线、圆周上的斜划）。
 - 新文档的 `$INSUNITS` 缺省是 6（米）：这里写成 4（毫米）；`$LWDISPLAY=1` 让屏幕上看得出粗细。
@@ -32,12 +31,17 @@ DIM_PREFIX = "BZ-"
 
 
 def shown_number(v: float) -> str:
-    """图上的数怎么写：几位就写几位（2026-12-10 用户「图纸上有几位就精确到几位」，不取整），尾零去掉。"""
+    """图上的数怎么写：取整；恰好是 .5 的显示一位（299.5）。"""
     v = float(v)
-    if v != v or v in (float("inf"), float("-inf")):
-        return "0"
-    s = f"{v:.8f}".rstrip("0").rstrip(".")
-    return s or "0"
+    r = round(v * 2.0) / 2.0
+    if abs(v - r) < 1e-6 and abs(r - round(r)) > 1e-6:
+        return f"{r:.1f}"
+    return str(int(math.floor(v + 0.5)))
+
+
+def _is_half(v: float) -> bool:
+    r = round(float(v) * 2.0) / 2.0
+    return abs(float(v) - r) < 1e-6 and abs(r - round(r)) > 1e-6
 
 
 def written_decimals(v: float) -> int:
@@ -87,7 +91,7 @@ def dimstyle(doc, std: Std, h: float) -> str:
         "dimtxt": float(h), "dimasz": std.n("dim.tick") * k, "dimexo": std.n("dim.ext_offset") * k,
         "dimexe": std.n("dim.ext_beyond") * k, "dimgap": std.n("dim.text_gap") * k, "dimtad": 1, "dimtih": 0, "dimtoh": 0,
         "dimclrt": int(std.n("dim.text_color")), "dimclrd": row["color"], "dimclre": row["color"],
-        "dimlwd": row["lineweight"], "dimlwe": row["lineweight"], "dimdec": 8, "dimzin": 8, "dimdsep": ord("."),
+        "dimlwd": row["lineweight"], "dimlwe": row["lineweight"], "dimdec": 0, "dimzin": 8, "dimdsep": ord("."),
         "dimtxsty": TEXT_STYLE, "dimarcsym": 2, "dimlfac": 1.0, "dimscale": 1.0,
     })
     style.set_arrows(blk="OBLIQUE", blk1="OBLIQUE", blk2="OBLIQUE")
@@ -238,6 +242,8 @@ def add_dim(doc, layout, dim: Dim, std: Std, off: Pt = (0.0, 0.0)) -> None:
     override: dict = {}
     if dim.decimals is not None:
         override["dimdec"] = int(dim.decimals)
+    if _is_half(dim.value):
+        override["dimdec"] = 1
     if abs(dim.scale - 1.0) > 1e-9:
         override["dimlfac"] = 1.0 / dim.scale
     text = dim.text or "<>"

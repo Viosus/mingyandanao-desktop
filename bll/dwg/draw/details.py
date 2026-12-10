@@ -129,7 +129,8 @@ def draw(doc, msp, sheet, std: Std, model) -> None:
         p = {key: float(v) for key, v in m.params.items()}
         extent = hw.clamp_total(p) if m.kind == "door_clamp" else p["opening"]
         k = _scale(extent, view.pane, h)
-        segs, holes, dims, box = (_clamp if m.kind == "door_clamp" else _butterfly)(p, k, h, std)
+        dec = max((emit.written_decimals(v) for v in p.values()), default=0)
+        segs, holes, dims, box = (_clamp if m.kind == "door_clamp" else _butterfly)(p, k, h, std, dec)
         cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
         radius = math.hypot(box[2] - box[0], box[3] - box[1]) / 2.0 + h
         made.append((preset, mods, segs, holes, dims, (cx, cy), radius, k))

@@ -223,9 +223,9 @@ def test_same_spec_plans_the_same_dims_twice():
     assert _dims("门夹地锁") == _dims("门夹地锁")
 
 
-def test_shown_number_keeps_all_decimals_of_the_source():
-    # 2026-12-10 用户：「图纸上有几位就精确到几位」（原先取整：299.74 印成 300）
-    assert [emit.shown_number(v) for v in (1360, 299.5, 299.74, 91.75, 0.5)] == ["1360", "299.5", "299.74", "91.75", "0.5"]
+def test_half_millimetres_show_one_decimal_and_everything_else_is_whole():
+    # 2026-12-10 中融拍板「不用精确到小数点后」：全整数，只保留恰为 .5 的一位的旧口径
+    assert [emit.shown_number(v) for v in (1360, 299.5, 299.74, 91.75, 0.5)] == ["1360", "299.5", "300", "92", "0.5"]
 
 
 def test_crowded_chain_flips_alternate_texts_instead_of_stacking_them():
@@ -420,7 +420,7 @@ def test_door_clamps_get_one_enlarged_bubble_with_true_numbers():
             for x in back.blocks[e.dxf.geometry]:
                 if x.dxftype() in ("MTEXT", "TEXT"):
                     shown[x.text if x.dxftype() == "MTEXT" else x.dxf.text] += 1
-    assert shown["107.4"] == 1 and shown["R70"] == 1 and shown["D18"] == 1 and shown["50"] == 1
+    assert shown["107"] == 1 and shown["R70"] == 1 and shown["D18"] == 1 and shown["50"] == 1
     # 主视图上不再标门夹自己的数；引线两条指到两个门夹；圈下面写着标准里的那个词
     assert not any(round(d.value) in (70, 18) for d in built.sheet.views[0].annot.dims)
     texts = [e.dxf.text for e in back.modelspace() if e.dxftype() == "TEXT"]

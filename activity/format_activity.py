@@ -4851,7 +4851,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         两种都要人在确认窗里定了才出图（`_render_redraw`）。排进队走「读 → 等人确认 → 落文件」那条路。"""
         if getattr(self, "_closing", False):
             return
-        which = "out" if self._option_wanted == _planner.REDRAW_OUT else "in"
+        which = "out" if self._current_option() == _planner.REDRAW_OUT else "in"
         name_zh = _planner.REDRAW_OUT_NAME if which == "out" else _planner.REDRAW_NAME
         src = self._source_path
         if src:
