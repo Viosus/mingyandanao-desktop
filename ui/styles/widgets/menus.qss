@@ -1,0 +1,113 @@
+/* 原生弹层与标签页：QMenu / QToolTip / QTabWidget
+ *
+ * 这三族是第 14 条对比度问题的重灾区——Qt 默认给它们浅色，
+ * 深色主题下不显式写就是「近白字画在近白底上」（实测 1.03:1）。
+ * QPalette 已经兜住了不掉进系统色（见 ui/styles/palette.py），
+ * 这里负责贴合工控风的具体质感：方角、细边线、紧凑内距。
+ */
+
+/* ── 右键菜单（每个输入框都会有；也是「更多」菜单的载体） ── */
+
+QMenu {
+    background-color: @{menu.bg};
+    color: @{menu.text};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+    padding: 4px 0;
+}
+
+QMenu::item {
+    background: transparent;
+    color: @{menu.text};
+    padding: 6px 24px 6px 16px;
+    min-width: 120px;
+}
+
+QMenu::item:selected {
+    background-color: @{menu.sel};
+    color: @{text.primary};
+}
+
+QMenu::item:disabled {
+    color: @{text.hint};
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: @{border.subtle};
+    margin: 4px 8px;
+}
+
+QMenu::indicator {
+    width: 14px;
+    height: 14px;
+    margin-left: 6px;
+}
+
+/* ── 工具提示（Qt 默认淡黄底，深色下最扎眼） ── */
+
+QToolTip {
+    background-color: @{tooltip.bg};
+    color: @{tooltip.text};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+
+/* ── 标签页（词典页的「话术库/归一词典」就是它） ── */
+
+QTabWidget::pane {
+    background-color: @{tab.paneBg};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+    top: -1px;                      /* 与选中标签接缝对齐 */
+}
+
+QTabBar::tab {
+    background-color: @{tab.bg};
+    color: @{tab.text};
+    border: 1px solid @{border.main};
+    border-bottom: none;
+    border-top-left-radius: 3px;
+    border-top-right-radius: 3px;
+    padding: 7px 18px;
+    margin-right: 2px;
+    min-width: 72px;
+}
+
+QTabBar::tab:selected {
+    background-color: @{tab.selBg};
+    color: @{tab.selText};
+    font-weight: 600;
+    border-bottom: 2px solid @{accent.primary};
+}
+
+QTabBar::tab:hover:!selected {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+}
+
+QTabBar::tab:disabled {
+    color: @{text.hint};
+}
+
+/* ── 分隔条（图纸页/记录页的 QSplitter） ── */
+
+QSplitter::handle {
+    /* 分隔条要看得见（用户反馈第 5 条的另一半）：原来用 border.subtle，
+     * 和两侧底色几乎一个色，看着像两栏糊在一起、也不知道能拖。 */
+    background-color: @{bg.strip};
+}
+
+QSplitter::handle:horizontal {
+    width: 4px;
+}
+
+QSplitter::handle:vertical {
+    height: 4px;
+}
+
+QSplitter::handle:hover {
+    /* 原先取的是四维度键 accent.chat（值一直 = accent.primary）；2026-10-04 键删了，直接取这一支 */
+    background-color: @{accent.primary};
+}

@@ -1,0 +1,561 @@
+/* 对话页：Claude 式文档流 × 工控深色（强调色 @{accent.primary}，全应用同一支）
+ *
+ * 版式口径：内容区居中限宽 760px；助手消息无背景、文字直接落在页面上；
+ * 用户消息是带强调色左边线的浅块；工具调用弱化成一行可展开的条。
+ * 留白按 Claude 的节奏放大——消息之间 18px，块内行距 1.7，长文才读得下去。
+ * 强调色 2026-09-15 由青蓝转暖橙（用户「整体配色从蓝色改到橙色」）。
+ */
+
+/* ── 右边那一列（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」，见 chat_activity._build_right_column） ──
+   对话历史在上、功能栏在下，两样叠在同一列里；都藏着时整列不占位（chat_activity._sync_right_col）。
+   分栏那条竖线画在列上，两样子件自己不再画左右边线。
+   2026-09-15 / 09-23 那条最左边缘的悬浮触发带（#sidebarEdge）与浮出的「对话历史」按钮
+   （#sessionsFloatBtn）随之退役，规则一并删了。 */
+
+#pageRoot[pageKey="chat"] #chatRightColumn {
+    background-color: @{bg.rail};
+    border-left: 1px solid @{border.subtle};
+}
+
+/* ── 对话历史（右边那一列的上半） ── */
+
+#pageRoot[pageKey="chat"] #sessionPanel {
+    /* 对话历史用 bg.rail——与消息流刻意不同色
+     * （用户反馈第 5 条：每一栏之间底色不要一样）。 */
+    background-color: @{bg.rail};
+    border: none;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QLabel[class="panelCaption"] {
+    color: @{text.faint};
+    font-size: 13px;
+    letter-spacing: 1px;
+    padding: 2px 4px;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget {
+    background: transparent;
+    border: none;
+    font-size: 15px;
+    outline: none;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget::item {
+    padding: 9px 10px;
+    border: none;
+    border-radius: 6px;
+    color: @{text.hint};
+    margin-bottom: 2px;
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget::item:hover {
+    background-color: @{bg.card};
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="chat"] #sessionPanel QListWidget::item:selected {
+    background-color: @{bg.active};
+    color: @{text.primary};
+    border-left: 2px solid @{accent.primary};
+}
+
+/* ── 消息流容器 ── */
+
+#pageRoot[pageKey="chat"] #messageScroll {
+    background-color: @{bg.chat};
+    border: none;
+}
+
+/* ── 发言者标签 ── */
+
+#userBlock QLabel[class="roleLabel"],
+#assistantBlock QLabel[class="roleLabel"] {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    padding: 0;
+}
+
+QLabel[class="roleLabel"][role="user"] {
+    color: @{text.hint};
+}
+
+QLabel[class="roleLabel"][role="assistant"] {
+    color: @{accent.primary};
+}
+
+/* ── 用户消息：浅块 + 青左线 ── */
+
+#userBlock {
+    background-color: @{bg.hover};
+    border: none;
+    border-left: 2px solid @{accent.primary|darken:40};
+    border-radius: 8px;
+}
+
+/* ── 助手消息：无背景，文档流本体 ── */
+
+#assistantBlock {
+    background: transparent;
+    border: none;
+}
+
+QLabel[class="messageBody"] {
+    color: @{text.primary};
+    font-size: 16px;
+    line-height: 170%;
+}
+
+#userBlock QLabel[class="messageBody"] {
+    color: @{text.secondary};
+}
+
+/* ── 工具调用条：默认折叠，弱化处理 ── */
+
+#toolStrip {
+    background-color: @{bg.app};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+}
+
+#toolStrip QLabel[class="toolTitle"] {
+    color: @{text.hint};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#toolStrip QLabel[class="toolStatus"] {
+    color: @{text.faint};
+    font-size: 13px;
+}
+
+#toolStrip QLabel[class="toolStatus"][state="done"] {
+    color: @{text.secondary};
+}
+
+#toolStrip QPushButton[class="toolToggle"] {
+    background: transparent;
+    border: none;
+    color: @{accent.primary};
+    font-size: 13px;
+    padding: 1px 4px;
+    min-height: 18px;
+}
+
+#toolStrip QPushButton[class="toolToggle"]:hover {
+    color: @{accent.primary|lighten:15};
+    text-decoration: underline;
+}
+
+#toolStrip QLabel[class="toolCaption"] {
+    color: @{text.faint};
+    font-size: 13px;
+}
+
+#toolStrip QLabel[class="toolBody"] {
+    color: @{text.hint};
+    font-size: 14px;
+    font-family: "Consolas", "Microsoft YaHei", monospace;
+    line-height: 150%;
+}
+
+/* 没弹卡、直接做了的写操作：结果那一句摆在名字下面（2026-11-05） */
+#toolStrip QLabel[class="toolSummary"] {
+    color: @{text.secondary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
+/* 「要做的事」那一句（2026-12-06 说人话）：写操作的工具条上摆在名字下面，还在跑也看得见 */
+#toolStrip QLabel[class="toolSaid"] {
+    color: @{text.primary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
+/* ── 逐项「中文名  值」、逐件那几行、那几颗平键（确认卡与工具条共用，2026-12-06） ── */
+
+#briefBlock QLabel[class="briefRowName"] {
+    color: @{text.hint};
+    font-size: 14px;
+}
+
+#briefBlock QLabel[class="briefRowValue"] {
+    color: @{text.primary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
+#briefBlock QLabel[class="briefLines"] {
+    color: @{text.secondary};
+    font-size: 14px;
+    line-height: 155%;
+}
+
+#briefBlock QPushButton[class="briefToggle"] {
+    background: transparent;
+    border: none;
+    color: @{accent.primary};
+    font-size: 13px;
+    padding: 1px 0;
+    min-height: 18px;
+    text-align: left;
+}
+
+#briefBlock QPushButton[class="briefToggle"]:hover {
+    color: @{accent.primary|lighten:15};
+    text-decoration: underline;
+}
+
+/* ── 确认卡：全应用最重的警示，不许被划过去 ── */
+
+#confirmCard {
+    background-color: @{bg.app|lighten:8};
+    border: 1px solid @{accent.primary|darken:45};
+    border-left: 3px solid @{accent.primary};
+    border-radius: 8px;
+}
+
+#confirmCard QLabel[class="confirmTitle"] {
+    color: @{accent.primary};
+    font-size: 15px;
+    font-weight: 700;
+}
+
+#confirmCard QLabel[class="confirmDesc"] {
+    color: @{text.secondary};
+    font-size: 15px;
+    line-height: 160%;
+}
+
+/* 「要做的事」那一句（2026-12-06）：卡上最要紧的一行，正文色、比别的行大一号 */
+#confirmCard QLabel[class="confirmSaid"] {
+    color: @{text.primary};
+    font-size: 16px;
+    line-height: 160%;
+}
+
+#confirmCard QLabel[class="confirmCaption"] {
+    color: @{text.hint};
+    font-size: 13px;
+}
+
+#confirmCard QLabel[class="confirmArgs"] {
+    color: @{text.secondary};
+    font-size: 14px;
+    font-family: "Consolas", "Microsoft YaHei", monospace;
+    background-color: @{bg.app|lighten:4};
+    border: 1px solid @{accent.primary|darken:60};
+    border-radius: 6px;
+    padding: 8px 10px;
+    line-height: 155%;
+}
+
+#confirmCard QLabel[class="confirmState"] {
+    color: @{text.hint};
+    font-size: 14px;
+}
+
+/* 几项合成一张卡时每一项的名字（勾选框，2026-11-05） */
+#confirmCard QCheckBox[class="confirmItem"] {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 600;
+    spacing: 6px;
+}
+
+/* ── 流内轻提示 ── */
+
+#noticeLine {
+    color: @{text.hint};
+    font-size: 14px;
+    padding: 2px 0;
+}
+
+/* 2026-10-04 修：这一块原先少了「;}」，把下面 warn 那条一起吞掉，Qt 两条都丢，出错与警示
+   一直是 text.hint 灰。warn 也不能写成「#noticeLine[...] QLabel」——NoticeLine 自己就是 QLabel，
+   后代选择器永远命中不了。tests/test_qss_guards.py 锁着。 */
+#noticeLine[kind="error"] {
+    color: @{state.error};
+}
+
+#noticeLine[kind="warn"] {
+    color: @{state.warn};
+}
+
+/* ── 空会话引导（2026-09-24 照得到2：一句大字问候，正文色、不加粗、不上强调色——
+   强调色只给可点的东西；示例问题是可点的 chip，样式见 base.qss 的 #suggestChip） ── */
+
+#emptyHint QLabel[class="emptyTitle"] {
+    color: @{text.primary};
+    font-size: 24px;
+    font-weight: normal;
+    padding-bottom: 6px;
+}
+
+/* 示例问题按下去往里凹一格（2026-09-26 用户「按键会往里凹」）：基态 padding 6px 12px 写在
+   base.qss 的 #suggestChip 里，这里上 +1、下 -1，总高不变——同 buttons.qss 那五种角色的写法，
+   **改了 base 那份 padding 这里要跟着改**，否则按下去会跳。 */
+QPushButton#suggestChip:pressed {
+    padding: 7px 12px 5px 12px;
+}
+
+/* ── 输入区：底部固定，聚焦亮青边 ── */
+
+#pageRoot[pageKey="chat"] #composer {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="chat"] #composer[focused="true"] {
+    border: 1px solid @{accent.primary};
+}
+
+/* 常用工具栏（2026-11-01）：输入框上面那一条，缺省藏着；每一样一颗「图标 + 名字」。
+   按下去往里凹一格（同 #suggestChip：上 +1、下 -1，总高不变）——改了基态 padding 这里要跟着改 */
+#pageRoot[pageKey="chat"] #chatToolsBar {
+    background: transparent;
+    padding: 6px 8px 0px 8px;
+}
+
+QPushButton#chatToolChip {
+    background-color: @{bg.chip};
+    color: @{text.primary};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 15px;
+}
+
+QPushButton#chatToolChip:hover {
+    background-color: @{bg.hover};
+    border-color: @{accent.primary};
+}
+
+QPushButton#chatToolChip:pressed {
+    background-color: @{accent.soft};
+    padding: 5px 10px 3px 10px;
+}
+
+#pageRoot[pageKey="chat"] #chatInput {
+    background: transparent;
+    border: none;
+    color: @{text.primary};
+    font-size: 16px;
+    padding: 8px 10px 2px 10px;
+    line-height: 160%;
+}
+
+#pageRoot[pageKey="chat"] #chatHint {
+    color: @{text.faint};
+    font-size: 13px;
+}
+
+#pageRoot[pageKey="chat"] #busyHint {
+    color: @{accent.primary};
+    font-size: 14px;
+}
+
+/* ── 拖进来的文件卡片 ──
+   用对话页的青色，**不用确认卡片的橙色**：橙色是「AI 发起的写操作」专用，
+   文件是用户自己拖进来的，套上橙色属于误用。 */
+
+#fileDropCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.primary};
+    border-radius: 8px;
+}
+
+#fileDropCard #fileDropName {
+    color: @{text.primary};
+    font-size: 16px;
+    font-weight: 600;
+}
+
+#fileDropCard #fileDropInfo {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+#fileDropCard #fileDropPath {
+    color: @{text.faint};
+    font-size: 13px;
+}
+
+/* PDF 选了哪几页（2026-10-24）：同整理页文件框里那一枚小胶囊（check.qss 的 #checkDropPages） */
+QPushButton#fileDropPages {
+    min-height: 0px;
+    padding: 2px 10px;
+    font-size: 14px;
+    color: @{text.secondary};
+    background-color: @{bg.card};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+}
+
+QPushButton#fileDropPages:hover {
+    color: @{accent.primary};
+    border-color: @{accent.primary};
+}
+
+/* ── 会话里的可填写表单（用户反馈第 4 条）──
+   用对话页的青色，不用确认卡的橙色：这是人在填表，不是 AI 发起的写操作。 */
+
+#formCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.primary};
+    border-radius: 8px;
+}
+
+#formCard #formTitle {
+    color: @{text.primary};
+    font-size: 17px;
+    font-weight: 600;
+}
+
+#formCard #formGroupName {
+    color: @{accent.primary};
+    font-size: 14px;
+    font-weight: 600;
+    padding-top: 6px;
+}
+
+#formCard #formFieldLabel {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+#formCard #formFieldLabel[required="true"] {
+    color: @{text.primary};
+    font-weight: 600;
+}
+
+#formCard #formFieldHint {
+    color: @{text.faint};
+    font-size: 13px;
+}
+
+/* 带不出来的字段：提示用橙色，提醒人这里要手填 */
+#formCard #formFieldHint[missing="true"] {
+    color: @{state.warn};
+}
+
+#formCard #formDraftLine {
+    color: @{text.hint};
+    font-size: 14px;
+}
+
+/* 提交自检没过时的说明——必填缺了要显眼 */
+#formCard #formProblem {
+    background-color: @{bg.input};
+    border-left: 3px solid @{state.warn};
+    border-radius: 6px;
+    color: @{text.secondary};
+    font-size: 14px;
+    padding: 8px 10px;
+}
+
+/* 「建议填」的缺项 / 生成结果：只是给人看一眼，不是拦路，用中性色不用告警橙
+   （2026-09-08 用户：硬约束只有产品本身的参数）*/
+#formCard #formProblem[missing="false"] {
+    border-left: 3px solid @{accent.primary};
+}
+
+/* ── 「从文件读出来的信息」核对面板（2026-09-08 用户第 2 条）──
+   默认收起；展开后逐项摆解析器读到的原值，没读出来的用告警色点出来。 */
+
+#formCard #readoutPanel {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-radius: 6px;
+}
+
+#formCard #readoutPanel #readoutCaption {
+    color: @{accent.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#formCard #readoutPanel #readoutFile {
+    color: @{text.primary};
+    font-size: 14px;
+    font-weight: 600;
+    padding-top: 4px;
+}
+
+/* 没解析的文件：文件名本身就该看出来是灰的 */
+#formCard #readoutPanel #readoutFile[parsed="false"] {
+    color: @{text.faint};
+}
+
+/* 为什么没读（扫描件/图纸/认不出的格式）——这是用户最想知道的那句话 */
+#formCard #readoutPanel #readoutReason {
+    color: @{state.warn};
+    font-size: 13px;
+}
+
+#formCard #readoutPanel #readoutRow {
+    color: @{text.secondary};
+    font-size: 13px;
+}
+
+/* 「未读出」的行：不藏起来，标出来 */
+#formCard #readoutPanel #readoutRow[blank="true"] {
+    color: @{text.faint};
+}
+
+/* ── 功能栏（用户反馈第 6 条）──
+   2026-09-26 起是右边那一列的下半（对话历史在它上面），显隐听输入框那排的「功能栏」键，
+   见 chat_side_panel.py 的口径。与上面的对话历史之间隔一条横线；分栏的竖线画在列上。 */
+
+#chatSidePanel {
+    background-color: @{bg.panel};
+    border: none;
+    border-top: 1px solid @{border.main};
+}
+
+#chatSidePanel #sidePanelCaption {
+    color: @{accent.primary};
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#chatSidePanel #sidePanelNote {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+/* 订单助手卡（2026-12-09，`ui/widgets/order_assist_card.py`）：消息列与输入框之间，一块卡片底；
+   组名加粗，「重要」那几项名字用出错色（同审单详情标红）。阶段条与红点是画出来的 */
+#pageRoot[pageKey="chat"] #orderAssistCard {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="chat"] #assistScroll,
+#pageRoot[pageKey="chat"] #assistBody {
+    background: transparent;
+}
+
+#pageRoot[pageKey="chat"] #assistHead {
+    color: @{text.primary};
+    font-weight: bold;
+}
+
+#pageRoot[pageKey="chat"] #assistGroup {
+    color: @{text.secondary};
+    font-weight: bold;
+    padding-top: 2px;
+}
+
+#pageRoot[pageKey="chat"] #assistOpening {
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="chat"] #assistItem[important="true"] #assistItemHead {
+    color: @{state.error};
+}

@@ -1,0 +1,19 @@
+# 明言大脑网页版服务端依赖（2026-10-26 网页版第 0 期；服务器 Ubuntu 22.04 / Python 3.10，venv：/opt/brain-web/app/.venv）
+# = requirements.txt 去掉 PySide6 与 pytest（服务端不跑界面、不跑测试）+ 下面三样。
+# 版本照开发机 2026-10-26 装上的那一版钉住（fastapi 0.162 / starlette 1.10 / uvicorn 0.54 / python-multipart 0.0.32）。
+pydantic
+PyYAML
+httpx
+openpyxl
+xlrd==1.2.0
+pdfplumber
+python-docx
+reportlab
+ezdxf
+pypdfium2
+PyMySQL
+opencv-python-headless
+cryptography
+fastapi==0.162.0
+uvicorn==0.54.0
+python-multipart==0.0.32

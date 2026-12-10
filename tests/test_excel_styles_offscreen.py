@@ -1,0 +1,172 @@
+"""应用内 Excel 页要像桌面 Excel（2026-09-07 用户反馈 2）+ 能用电脑程序打开（反馈 1）。
+
+锁：read_sheet 提取底色 / 字色 / 粗体 / 对齐 / 合并格 / 列宽 / 行高；页面按此画（底色、粗体、跨列、列宽）；
+拿不到的格式（主题色）不编；Excel 页有「用电脑程序打开」按钮且走 files_open.open_file。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+
+def _make_book(path: Path) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "料单"
+    ws["A1"] = "标题"
+    ws["A1"].fill = PatternFill(fill_type="solid", fgColor="FFFF0000")
+    ws["A1"].font = Font(bold=True, color="FFFFFFFF", size=14)
+    ws.merge_cells("A1:B1")
+    ws["A2"] = "编号"
+    ws["B2"] = 2.88
+    ws["B2"].alignment = Alignment(horizontal="right")
+    ws["C3"] = "斜体"
+    ws["C3"].font = Font(italic=True)
+    ws.column_dimensions["A"].width = 30
+    ws.row_dimensions[1].height = 30
+    wb.save(str(path))
+
+
+def test_read_sheet_extracts_styles(tmp_path):
+    from bll.excel.session import read_sheet
+
+    f = tmp_path / "样式.xlsx"
+    _make_book(f)
+    data, said = read_sheet(f)
+    assert data is not None, said
+    st = data["styles"]
+    assert st[(0, 0)]["bg"] == "#FF0000" and st[(0, 0)]["bold"] and st[(0, 0)]["fg"] == "#FFFFFF"
+    assert st[(0, 0)]["size"] == 14
+    assert st[(1, 1)]["align"] == "right"
+    assert st[(2, 2)]["italic"]
+    assert (0, 0, 1, 2) in data["merges"]
+    assert data["col_widths"][0] == 30.0
+    assert data["row_heights"][0] == 30.0
+    # 没有格式的格子不出现在 styles 里，不编
+    assert (1, 0) not in st
+
+
+def test_excel_page_paints_styles_and_has_external_open(tmp_path, monkeypatch):
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "样式.xlsx"
+    _make_book(f)
+    page = ExcelActivity()
+    page.open_path(str(f))
+    t = page._table  # noqa: SLF001
+    a1 = t.item(0, 0)
+    assert a1.background().color().name().lower() == "#ff0000"
+    assert a1.font().bold() and a1.font().pointSize() == 14
+    assert t.columnSpan(0, 0) == 2                       # A1:B1 合并
+    assert t.columnWidth(0) > t.columnWidth(2)           # A 列 30 字符宽
+    assert t.rowHeight(0) > t.rowHeight(1)
+    assert not t.alternatingRowColors()                  # 有格式时不叠隔行底色
+    b2 = t.item(1, 1)
+    assert int(b2.textAlignment()) & 0x2                 # AlignRight
+
+    texts = [b.text() for b in page.findChildren(QPushButton)]
+    assert "用电脑程序打开" in texts
+    opened: list[str] = []
+    monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)) or (True, f"已用电脑上的程序打开 {Path(p).name}")))
+    said = page.open_external()
+    assert "已用电脑上的程序打开" in said and opened == [str(f)]
+
+
+def test_plain_sheet_keeps_alternating_rows(tmp_path):
+    from openpyxl import Workbook
+
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "素.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = 1
+    wb.save(str(f))
+    page = ExcelActivity()
+    page.open_path(str(f))
+    assert page._table.alternatingRowColors()  # noqa: SLF001
+    assert "还没打开" not in page.open_external.__doc__
+
+
+def test_open_file_falls_back_to_shell_execute(tmp_path, monkeypatch):
+    """os.startfile 报错时退回 ShellExecute（反馈 1：个别机器 .xls 关联报错）。"""
+    import bll.files_open as fo
+
+    f = tmp_path / "x.xls"
+    f.write_bytes(b"x")
+
+    def boom(_p):
+        raise OSError("no association")
+
+    monkeypatch.setattr(fo.os, "startfile", boom, raising=False)
+    monkeypatch.setattr(fo, "_shell_execute", lambda p: (True, ""))
+    ok, said = fo.open_file(f)
+    assert ok and "已用电脑上的程序打开" in said
+    monkeypatch.setattr(fo, "_shell_execute", lambda p: (False, "没有程序与这个扩展名关联"))
+    ok, said = fo.open_file(f)
+    # 2026-09-15 起不再指人去「打开所在订单文件夹」（那颗按钮删了）；2026-09-28 铁律 12 起
+    # 连「可以到「文件」页签点「预览」…」这条下一步也删了——只说打不开与原因
+    assert not ok and "没有程序与这个扩展名关联" in said and "打不开" in said
+    assert "打开所在订单文件夹" not in said and "点「" not in said
+
+
+def _long_book(path: Path, n: int) -> None:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    for i in range(1, n + 1):
+        ws.cell(row=i, column=1, value=f"行{i}")
+    wb.save(str(path))
+
+
+def test_jump_past_preview_says_it_cannot_and_stops_there(tmp_path):
+    """跳不过去就如实说跳不过去，一句话说完就停（2026-09-28 铁律 12：结果不带下一步）。
+
+    P9 审计（2026-09-25）那条「叫人点的必须是这一页上真有的那颗按钮」随之退场——
+    原先后面接的「请点「用电脑程序打开」」整句删了，这里锁它不再回来，也不许「静默停在别处」（铁律 3）。
+    """
+    from activity.excel_activity import ExcelActivity
+
+    f = tmp_path / "长表.xlsx"
+    _long_book(f, 510)              # 超过内置表格的显示上限（read_sheet 缺省 500 行）
+    page = ExcelActivity()
+    page.open_path(str(f), focus=(505, 1))
+    said = page._hint.text()  # noqa: SLF001
+    assert "跳不过去" in said and "505" in said
+    assert "点「" not in said and "请" not in said, said
+
+
+def test_the_excel_page_points_at_no_button_in_what_it_says():
+    """整页扫一遍：Excel 页会上屏的话里一句「点「X」」都没有（2026-09-28 铁律 12）。
+
+    原先这条锁的是「点名的键必须真有」（点名一颗不存在的键 = 死路）；现在连点名都不点了。
+    只扫非 docstring 的字符串常量（注释与文件头留档不算上屏）。"""
+    import ast
+
+    tree = ast.parse((ROOT / "activity" / "excel_activity.py").read_text(encoding="utf-8"))
+    docstrings = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(getattr(body[0], "value", None), ast.Constant):
+            docstrings.add(id(body[0].value))
+    offenders = [n.value for n in ast.walk(tree)
+                 if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                 and id(n) not in docstrings
+                 and any(m in n.value for m in ("点「", "请点", "可以到", "也可以"))]
+    assert not offenders, offenders

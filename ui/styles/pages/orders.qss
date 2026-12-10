@@ -1,0 +1,58 @@
+/* 资源页（原接单页，2026-09-24 明言大脑电脑版改版）：面包屑、列表头、数目角标。
+ * 卡片本身是 ui/widgets/card_grid.py 用 QPainter 画的，颜色画的那一刻现取主题，不在这里。
+ * 颜色只写主题令牌，不写裸色值（tests/test_theme_tokens.py 扫）。 */
+
+/* 面包屑的根「资源」：在列表层它就是页标题（同 QLabel.pageTitle 的字号字重），
+ * 进了文件夹它变成可点的灰字，点它回列表。 */
+#pageRoot[pageKey="orders"] QPushButton#crumbRoot {
+    background-color: transparent;
+    border: none;
+    padding: 0px 2px;
+    min-height: 0px;
+    font-size: 20px;
+    font-weight: 700;
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="orders"] QPushButton#crumbRoot[linkable="true"] {
+    color: @{text.hint};
+}
+
+#pageRoot[pageKey="orders"] QPushButton#crumbRoot[linkable="true"]:hover {
+    color: @{accent.primary};
+}
+
+/* 面包屑的末端：这一单的项目名（缺了写「项目名：未提供」，不拿合同号顶上） */
+#pageRoot[pageKey="orders"] QLabel#crumbTitle {
+    font-size: 20px;
+    font-weight: 700;
+    color: @{text.primary};
+}
+
+/* 列表头「订单文件夹」：得到笔记列表那一行的写法，比页标题小一档 */
+#pageRoot[pageKey="orders"] QLabel#listTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: @{text.primary};
+}
+
+/* 数目角标：只在真列过的时候露出来（列不出时写 0 就是在说「没有」） */
+#pageRoot[pageKey="orders"] QLabel#countBadge {
+    background-color: @{bg.badge};
+    color: @{text.secondary};
+    border-radius: 8px;
+    padding: 0px 7px;
+    font-size: 14px;
+}
+
+/* 文件夹那一行的「导出订单/合同」（2026-10-26 起；原先这身给的是「信息收集完全」，2026-10-24 用户要它「更醒目」）：
+ * 比旁边的 ghost 键高一档、字大一号。颜色照 base.qss 的 primary 角色，这里只放大。
+ * 「信息收集完全」改成两头半圆的描边键，是画出来的（`ui/widgets/pill_button.py`），不走这里。
+ * 「录进 ERP」（2026-11-19 用户要一颗「显目的按钮」）同这一身，紧挨着它 */
+#pageRoot[pageKey="orders"] QPushButton#orderExportBtn,
+#pageRoot[pageKey="orders"] QPushButton#orderErpBtn {
+    min-height: 36px;
+    padding: 0px 22px;
+    font-size: 15px;
+    font-weight: 600;
+}

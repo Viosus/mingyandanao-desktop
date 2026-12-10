@@ -1,0 +1,88 @@
+/* 「客户」「会话记录」两页共用的小控件（ui/widgets/brain/，2026-09-25 改版 P8a）。
+ * 只用主题 token（表在 bll/widgets/theme.py），不写裸色值；圆角照全仓口径：面板与卡片 8px、小徽章 6px。
+ * 两页各自的样式写在 pages/customers.qss、pages/meetings.qss，别往这里塞。 */
+
+/* ── 加载状态条（StatePanel）：一个视图只用它一个说「正在取 / 没取回来 / 要先登录 / 空的」 ── */
+#brainStatePanel {
+    background-color: @{bg.card};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#brainStatePanel[tone="warn"] {
+    border-left: 3px solid @{state.warn};
+}
+
+#brainStatePanel #brainStateText {
+    color: @{text.secondary};
+    font-size: 15px;
+}
+
+/* ── 状态小徽章（StatusChip）：颜色按 tone 属性给；done 故意不用退休了的绿 ── */
+QLabel#brainStatusChip {
+    background-color: @{bg.chip};
+    color: @{text.secondary};
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 14px;
+}
+
+QLabel#brainStatusChip[tone="accent"] {
+    background-color: @{accent.soft};
+    color: @{accent.primary};
+    font-weight: 600;
+}
+
+QLabel#brainStatusChip[tone="warn"] {
+    color: @{state.warn};
+}
+
+QLabel#brainStatusChip[tone="error"] {
+    color: @{state.error};
+}
+
+QLabel#brainStatusChip[tone="done"] {
+    color: @{text.primary};
+}
+
+/* ── 单选小窗（ChoiceDialog）与挑客户小窗（CustomerPickDialog） ── */
+QDialog#brainChoiceDialog,
+QDialog#brainCustomerPick {
+    background-color: @{bg.panel};
+}
+
+QLabel#brainChoiceTitle {
+    color: @{text.primary};
+    font-size: 17px;
+    font-weight: 600;
+}
+
+QLabel#brainChoiceNote {
+    color: @{text.hint};
+    font-size: 15px;
+}
+
+QListWidget#brainChoiceList,
+QListWidget#brainCustomerList {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+    outline: none;
+}
+
+QListWidget#brainChoiceList::item,
+QListWidget#brainCustomerList::item {
+    color: @{text.primary};
+    padding: 8px 10px;
+}
+
+QListWidget#brainChoiceList::item:hover,
+QListWidget#brainCustomerList::item:hover {
+    background-color: @{bg.hover};
+}
+
+QListWidget#brainChoiceList::item:selected,
+QListWidget#brainCustomerList::item:selected {
+    background-color: @{accent.soft};
+    color: @{accent.primary};
+}

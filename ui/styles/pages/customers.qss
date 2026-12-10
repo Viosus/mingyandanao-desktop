@@ -1,0 +1,170 @@
+/* 「客户」页（activity/customers_activity.py，页面 key = customers）的样式，2026-09-25 改版 P8a。
+ * 选择器一律挂在 #pageRoot[pageKey="customers"] 下，不污染别的页。
+ * 列表那一层的卡片是 ui/widgets/card_grid.py 用 QPainter 画的（颜色画的那一刻现取主题），不在这里；
+ * 这里只管标题行、编辑区的几组表单、历史记录与「上次这家」（ui/widgets/brain/customer_editor.py、
+ * recap_view.py）。两页共用的小控件（状态条、选项 chip、状态徽章）的样式在 widgets/brain.qss。
+ * 只用主题 token（表在 bll/widgets/theme.py），不写裸色值；圆角照全仓口径：卡片 8px、角标与小块 6px。 */
+
+/* ── 列表那一层 ── */
+
+/* 「客户 12」那种计数角标（同首页「订单文件夹」旁那枚）：只在真列出来过的时候露出来 */
+#pageRoot[pageKey="customers"] QLabel#customersCount {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 4px;
+    padding: 0px 6px;
+    font-size: 14px;
+}
+
+/* 搜索框：得到那种浅灰底、淡描边 */
+#pageRoot[pageKey="customers"] QLineEdit#customersSearch {
+    background-color: @{bg.search};
+    border: 1px solid @{border.search};
+    border-radius: 6px;
+    padding: 3px 8px;
+    min-height: 28px;
+}
+
+#pageRoot[pageKey="customers"] QLineEdit#customersSearch:focus {
+    border: 1px solid @{accent.primary};
+}
+
+/* ── 编辑区 ── */
+
+/* 选项 chip（客户类型 / 企业性质 / 决策角色 / 主联系人）：本页上给一个圆角，跟卡片、按钮一个口径 */
+#pageRoot[pageKey="customers"] QPushButton[btnRole="toggle"] {
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="customers"] QLabel#customerDetailTitle {
+    font-size: 20px;
+    font-weight: 700;
+    color: @{text.primary};
+}
+
+/* 表单外面那一层滚动区：不铺底，底色跟页面走 */
+#pageRoot[pageKey="customers"] QScrollArea#customerScroll,
+#pageRoot[pageKey="customers"] QWidget#customerScrollBody {
+    background-color: transparent;
+    border: none;
+}
+
+/* 一组（基本信息 / 开票与账期 / 联系人 / 历史记录 / 上次这家）：得到那样的白底圆角、一圈淡描边 */
+#pageRoot[pageKey="customers"] QFrame#customerGroup {
+    background-color: @{bg.card};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#pageRoot[pageKey="customers"] QLabel#customerGroupTitle {
+    font-size: 17px;
+    font-weight: 600;
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="customers"] QLabel#customerFieldLabel {
+    font-size: 14px;
+    color: @{text.secondary};
+}
+
+/* 小字说明（最近联系、没有联系人、只列了最近 N 场……） */
+#pageRoot[pageKey="customers"] QLabel#customerHint {
+    font-size: 14px;
+    color: @{text.hint};
+}
+
+/* 一位联系人：不描边，用浅一档的底块从卡片里分出来（同手机端 surfaceAlt 那一块） */
+#pageRoot[pageKey="customers"] QFrame#contactRow {
+    background-color: @{bg.chip};
+    border: none;
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="customers"] QLabel#contactTitle {
+    font-size: 15px;
+    font-weight: 600;
+    color: @{text.secondary};
+}
+
+/* 联系人那一块的「删除」：一个字的链接样子，红字（不是实心危险键——真删要点「保存」才算） */
+#pageRoot[pageKey="customers"] QPushButton#contactDelete {
+    background-color: transparent;
+    border: none;
+    color: @{state.error};
+    padding: 0px 6px;
+    min-height: 0px;
+    font-size: 15px;
+}
+
+#pageRoot[pageKey="customers"] QPushButton#contactDelete:hover {
+    text-decoration: underline;
+}
+
+#pageRoot[pageKey="customers"] QPushButton#contactDelete:pressed {
+    color: @{text.primary};
+}
+
+/* 电话查重那一句（这个号码已是「X」的联系人 Y） */
+#pageRoot[pageKey="customers"] QLabel#contactPhoneNote {
+    font-size: 14px;
+    color: @{state.warn};
+}
+
+/* ── 历史记录：左边一条细线把各场串起来（同手机端时间线），点一行去那一场 ── */
+#pageRoot[pageKey="customers"] QFrame#historyRow {
+    background-color: transparent;
+    border: none;
+    border-left: 2px solid @{accent.soft};
+    border-radius: 0px;
+}
+
+#pageRoot[pageKey="customers"] QFrame#historyRow[clickable="true"]:hover {
+    background-color: @{bg.hover};
+    border-left: 2px solid @{accent.primary};
+}
+
+#pageRoot[pageKey="customers"] QFrame#historyRow:focus {
+    border-left: 2px solid @{accent.primary};
+}
+
+#pageRoot[pageKey="customers"] QLabel#historyTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="customers"] QLabel#historyLine {
+    font-size: 15px;
+    color: @{text.secondary};
+}
+
+/* ── 上次这家：五段小标题 + 一条一行（正文、元信息、非原话免责） ── */
+#pageRoot[pageKey="customers"] QLabel#recapSectionTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="customers"] QFrame#recapItem {
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="customers"] QFrame#recapItem[clickable="true"]:hover {
+    background-color: @{bg.hover};
+}
+
+#pageRoot[pageKey="customers"] QFrame#recapItem:focus {
+    background-color: @{bg.hover};
+}
+
+#pageRoot[pageKey="customers"] QLabel#recapText {
+    font-size: 15px;
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="customers"] QLabel#recapMeta {
+    font-size: 14px;
+    color: @{text.hint};
+}

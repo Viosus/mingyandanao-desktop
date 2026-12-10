@@ -1,0 +1,171 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+# Win7 版的 Python 3.8 环境（怎么建见 tools/build_win7.ps1）
+.venv38/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+dist_installer/
+
+# 真配置不进 git（模板 *.example.yaml 进）
+# 用通配符兜底：新增配置类型时不必记得来加一行——llm.yaml 里有 API Key、
+# auth.yaml 里有账号服务的 cloud_secret，漏一个就是密钥进版本库。
+config/*.yaml
+!config/*.example.yaml
+
+# 运维脚本的真实配置（含发信授权码；模板 mail_config.example.json 进 git）
+scripts/mail_config.json
+
+# 发版签名私钥（2026-10-11 应用内自动更新）：只在发版机 <data_root>/config/erpf_release_key.pem，这里兜底拦住误放进仓库的那一份
+*.pem
+config/*.pem
+
+# 运行数据（正式数据在仓库外 data_root；这里兜底防误提交）
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 样例材料（真实客户单据，不入库；执行金标准测试需本机存在 samples/）
+samples/
+
+# docs/ 下误放的真实客户原件（2026-09-06 提交前拦下；模板化后的占位版在 templates/ 里，那份进库）
+docs/8-11兴耀飞.xls
+docs/Copy of 客户资料.xlsx
+docs/合同模板02.28.xls
+docs/大合同模版.docx
+docs/下单信息表.docx
+# 2026-09-14 用户又放进来的空白原版（samples/ 里也有一份）：加工承揽合同、订单、合同+明细。
+# 由它们生成的纯占位符版在 templates/ 里，那几份进 git。
+docs/合同.xls
+docs/订单.xls
+docs/合同+明细.xls
+
+# 真实人员名单（2026-09-15 发号时发现它没被挡住）。CLAUDE.md 第 4 节早写着「只在这台机器上、
+# 不进 git」，但只是写在文档里、没有一条规则拦着——发号那天差一个 `git add -A` 就进库了。
+# 真实姓名与账号名按仓库口径不提交；别的机器拉仓库看不到这张图是**有意的**。
+docs/销售人员名单-锦绣前程.png
+
+# docs/ 里的客户原件（真实客户料单 / 客户资料清单 / 客户方合同与下单表原稿，不入库；
+# 2026-09-06 提交前发现漏在 samples/ 之外）。templates/ 下由它生成的纯占位符版合同才进 git。
+docs/8-11兴耀飞.xls
+docs/Copy of 客户资料.xlsx
+docs/合同模板02.28.xls
+docs/大合同模版.docx
+# 新版大合同原版（2026-11-01，填到一半的草稿，带着一单真实客户的名称、地址与金额）；templates/大合同.docx 由它生成
+docs/1锦绣前程合同玻璃.docx
+docs/下单信息表.docx
+docs/玻璃深加工厂标准加工工艺.docx
+# 某一家厂自己的工艺文件（标准加工工艺表 + 各工序作业指导书，2026-09-29），只在开发机上当依据
+docs/锦绣前程加工工艺/
+# ALA 一单的下单资料、员工开的合同、明言大脑转出来的合同（2026-10-16 审规则用的真实客户单据）
+docs/下单资料-ALA*.pdf
+docs/*ALA项目*.xls
+docs/*ALA项目*.xlsx
+# 2026-10-16 比对组：三组真实客户原件 + 员工开的合同 + 明言大脑转出的合同（校准 AI 规矩用）
+docs/比对组/
+# 2026-11-28 图纸组：客户发来的真图纸（DWG / 转好的 DXF）+ 员工照它开的合同料单 + 每张图一份标准（读图回归网，同比对组口径）
+docs/图纸组/
+# 2026-10-21 收件箱改版用的三份：下单信息表（新）、必查表、一张带真实客户名的收件箱截图
+docs/ai收件箱/
+# 2026-10-19：docs/ 下躺着一份真实客户的门面玻璃图纸（PRADA 万象城那一单）没被挡住，谁 `git add -A` 都会把它提进去。
+# docs/ 里本来就没有一份该进库的图纸，整类挡掉
+docs/*.dwg
+docs/*.dxf
+# 2026-10-26：国标原文（GB/T 15763.2-2025 钢化玻璃，Word 版）。推荐性国标有版权，不进库（导进各厂公司库的「行业通识」）
+docs/20260824150703_7710.docx
+# 2026-11-08：锦绣前程自己的《（青县）内控质量标准》（导进它的公司库、标成「内控标准」），某一家厂的内部文件不进库
+docs/*内控*
+
+# IDE
+.idea/
+.vscode/
+
+# Claude Code 本机授权记录（每台机器自己的，不进库）
+.claude/settings.json
+.claude/settings.local.json
+
+# 2026-09-18 在仓库根上发现的又一处真实客户单据（下单资料-青岛沐鑫家居、
+# 26.9.18青岛锦绣前程-青岛沐鑫家居、以及照它出的加工承揽合同）。同 samples/ 一个口径：
+# **真实客户单据不进 git**。它当时既没被追踪、也没被忽略，`git status` 里是 `??`
+# ——那天有三个会话同时在这个工作区里干活，谁顺手 `git add -A` 都会把客户数据提进去，
+# 而这种事一旦提交就再也擦不干净。挡住它，别等下一次。
+规则用/
+
+# Win7 安装包随包带的 LibreDWG 读图通道（2026-10-22）：二进制与源码包由 tools/fetch_libredwg.py 按钉死的 sha256 取回，
+# 不进 git；README、两份许可证全文、测试图纸 probe.dwg 进 git
+packaging/win7/libredwg/*
+!packaging/win7/libredwg/README.txt
+!packaging/win7/libredwg/COPYING
+!packaging/win7/libredwg/COPYING.LIB
+!packaging/win7/libredwg/probe.dwg
+
+# 2026-10-23：数据库与 OSS 的连接信息（含管理员口令、AccessKey），只放本机、绝不入库
+docs/连接信息_*.md
+# 2026-10-27：一张记着各账号口令的截图，同上只放本机、绝不入库
+docs/所有账号密码.png
+# 2026-11-03：又来了一张（账号密码补充1.png）；以后名字里带「账号密码」的截图、文档一律不入库
+docs/*账号密码*
+
+# 网页版（2026-10-26）：前端依赖与打包产物不进 git（dist/ 上面已经忽略）
+web/client/node_modules/
+node_modules/
+
+# 2026-11-15：开发机的沙箱只让原生 Python 写主工作树，%TEMP% 写不进，tempfile 退到当前目录，
+# 测试与自检的临时目录于是落在仓库根上（只是残留，随时可删）
+/erpf-selftest-*/
+/erpf_pytest_session_*/
+/tmp*/
+/pytest-of-*/
+# 同上：tempfile 退到当前目录时留下的空临时文件（tmp + 八位随机字）。不挡的话发版那道「树是干净的」闸门会被它绊住
+/tmp????????
+# 量法（tools/measure_doc_fill.py）的沙箱与现造文件的临时目录，同上
+/measure-doc-fill-*/
+/measure_doc_fill_*/
+# 各会话落在仓库根上的草稿与一次性核对目录（只是残留）
+/scratchpad/
+/_idxcheck/
+
+# 2026-11-17：docs 下的真实报价单（供应商报价）与专利申请稿，不进 git
+docs/报价文件/
+docs/DFI269036-*.docx
+# 明言决策用户手册（截图右上角有现场名称；官网用的是抹过的图，原件不进 git）
+docs/明言决策V1.0用户手册.pdf
+# 安装包与网页版随带的 7-Zip（2026-11-18，解 rar / 7z）：二进制、源码包、下载缓存由 tools/fetch_7zip.py 按钉死的 sha256 取回，
+# 不进 git；README 进 git
+packaging/7zip/*
+!packaging/7zip/README.txt
+
+# 2026-11-22：外协单的空白原版与厂里填好的十几份（外协厂家的名字、价格、对方的合同与收款户头）——模板化后的占位版在 templates/外协单.xlsx，那份进库
+docs/外协单.xls
+docs/外协单/
+
+# 2026-11-26：阿里云 ICP 备案需求单——填好之后有法定代表人与网站负责人的身份证号、手机号，不进库
+docs/企业备案模板*.xlsx
+docs/*备案*.xlsx
+
+# 2026-11-29：大公司来的真实单据样本（南玻的生产加工单、信义的外协产品加工单：项目名、单号、制单人都在上面），
+# 照着写「单据格式」知识页用，不进库
+docs/大公司/
+
+# 2026-12-02：一家厂的绘图标准（24 份 DXF 模板与照它定的标准文件）——只属于那一家，写进它自己的公司库，不进 git、不随包；
+# 手画草图样本（草图 + 员工画好的 CAD）同样是真实单据
+docs/绘图标准-*/
+docs/手画图组/
+
+# 2026-11-27 正式版清查（用户「系统性的检查有什么文件不适合在正式版里出现的，要么不上传，要么直接删掉」）：
+# 下面几样与明言大脑电脑版无关、或是一次性的便条，从仓库里拿掉、本机文件留着不删：
+#   scripts/ ——检测数据抓取（rclone 传 OSS）、发日志邮件的运维脚本，是硬件那条线的，这个软件不用、没人引用；
+#   docs/修改1.txt ——早期一份零散的修改便条；
+#   docs/claude/窗口通报_*.md ——别的会话发来的一次性通报（带员工姓名与账号）。
+/scripts/
+docs/修改1.txt
+docs/claude/窗口通报_*.md
+# 2026-12-07：返利审批表的例子里有真客户（docs/返利审批表/）；中融的模型 key 与云存储密钥（docs/accesskey和apikey/）；
+#   车间草稿本拿来对照的真实生产任务单与客户图纸（docs/车间/）——都不进 git，谁 git add -A 都不许把它们带进去
+docs/返利审批表/
+docs/accesskey和apikey/
+docs/车间/

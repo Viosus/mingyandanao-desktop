@@ -1,0 +1,237 @@
+# 工厂加工能力（2026-09-28）：AI 收件箱判「这一单工厂能做还是要外协」用。
+#
+# 来源：《玻璃深加工厂标准加工工艺》（一份通用的工艺标准模板）。文档里写明了的规矩照填；
+# 设备的最大 / 最小尺寸文档里是空白，一律写 TODO(plant)——每家厂的设备不一样，不编数（铁律 3）。
+# 每家厂自己的那份按公司下发（2026-09-29）：用公司账号登录时随本厂资料一起取回，落到数据盘
+# <data_root>/config/plant.yaml（服务器上放在各家的私有目录里）；没用公司账号的厂照这份模板在数据盘上
+# 写一份。数据盘那份改哪项写哪项，没写的照这份模板。
+# 2026-10-15 起收件箱判「工厂能不能做」看的是公司知识库（工艺审核把知识页读成这张表的形状，骨架就是这份模板）；
+# 2026-11-15 起明言AI 的「填设备参数」模式照这张表一项一项问内勤，答案记进公司知识「本厂设备参数（问卷记下的）」那一页。
+#
+# 设备参数的写法：
+#   value   值；TODO(plant) = 还没填（判到它就说「判断不了：××还没填」，不当成能做也不当成不能做）；
+#           不限 = 填过了、这台设备不单独限这一项（比如表上只给了长边、宽由切割 / 磨边 / 钢化管着）
+#   label   名字
+#   unit    单位（mm / 张 / kg / ㎡ / 空 = 是否）
+#   ask     明言AI 在「填设备参数」里问内勤的那句话
+#   batch   1 = 第一批就问（三台热端设备、Low-E、3C 证书这些绝大多数单子都会撞上的）；不写 = 第二批，单子用到了再问
+# 尺寸按「长边 / 短边」比：一片玻璃宽高里长的那条比 max_long / min_long，短的那条比 max_short / min_short。
+#
+# 2026-11-15 加的格（用户拍板：估计值就是值，照常判；软上限每台设备都有）：
+# - confirm_long / confirm_short：超过这个数、没超过最大值的判「要确认」（跟车间商量），每台带尺寸的设备都有；没填不算判断不了
+# - 厚度、薄玻璃、镀膜玻璃、半钢化、Low-E 几银、高压釜、成品最厚、单片最重、3C 证书范围这些「次要」的格：**没填就不查**
+#   （不判判断不了，免得没填一格整单都卡住），填了才比；问卷照样会问到它们
+# - 超出本厂 3C 证书范围的判「要确认」，不判外协（用户：3C 是国家通用标准，外协的厂也要看）
+
+# ---- 原片
+raw_glass:
+  # 原片厚度（mm）。22、25 不常见但有使用。不在这张表里的厚度判「要确认」，不判外协。
+  thicknesses_mm: [3, 4, 6, 8, 10, 12, 15, 19, 22, 25]
+  # 写了 Low-E 没写几银时按这个（文档原话：括号中没有写，默认单银 low-e）
+  lowe_default_coat: 单银
+  # 原片品牌（文档：需要定期维护知识库）
+  brands: TODO(plant)
+
+# ---- 镀膜
+coating:
+  # 没有自有镀膜设备：镀膜玻璃一律用离线镀膜原片
+  own_line: false
+  # 要先钢化后镀膜的，除特殊说明外都作为外协加工（文档原话）
+  temper_after_coat_outsource: true
+  # 加工要求里出现这些词就算「先钢化后镀膜」
+  temper_after_coat_words: [先钢后镀, 先钢化后镀膜, 钢化后镀膜, 钢化后再镀膜, 钢后镀膜]
+
+# ---- 中间层
+interlayer:
+  # PVB 单张厚度（mm），可以几张叠加
+  pvb_mm: [0.38, 0.76, 1.14]
+  # SGP 单张厚度（mm），可以几张叠加
+  sgp_mm: [0.76, 0.89, 1.14, 1.52, 2.28, 3.04]
+  # 叠加最多几张（算「这个总厚度能不能叠出来」用）
+  max_stack: 4
+
+insulating:
+  # 中空层厚度（mm）
+  spacer_mm: [9, 12, 15, 16, 18, 20]
+  # 间隔条种类
+  spacer_types: [普通铝框, 超级间隔条, 4SG, TPS]
+
+# ---- 搬运（2026-11-15）
+handling:
+  # 单片（成品一片，夹胶、中空按整片算）最重多少公斤：上片台、吊具、翻片架里最弱的那一样。没填不查
+  max_weight_kg: TODO(plant)
+  # 算重量用：钠钙玻璃每平方米每毫米厚约 2.5 公斤（胶片、空气层不算重量）
+  kg_per_m2_mm: 2.5
+
+# ---- 3C 证书范围（2026-11-15，CNCA-C13-01:2026 附件 1：普通钢化按公称厚度 t≤6、6<t≤12、t>12 划单元，
+# 范围按最大展开面积等批准；夹层按最小总公称厚度）。超出范围的片判「要确认」——不能打 3C 标，商定不打还是外协由人定。
+# 订单写了「不打任何钢化标」「打客户自带标」时不查。没填不查。
+ccc:
+  # 有没有 3C 证书（能 / 不能）。没有而订单要打 3C 标的判「要确认」
+  has_cert: TODO(plant)
+  tempered_t6_max_area_m2: TODO(plant)
+  tempered_t12_max_area_m2: TODO(plant)
+  tempered_over12_max_area_m2: TODO(plant)
+  laminated_min_total_mm: TODO(plant)
+
+# ---- 设备（工序 → 设备）。present：有没有这台设备（TODO(plant) = 还没填）
+equipment:
+  cutting:
+    name: 自动切割机
+    present: true
+    params:
+      max_long: {value: TODO(plant), label: 版面最大长边, unit: mm, ask: 自动切割机最大能切多长的板（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 版面最大短边, unit: mm, ask: 自动切割机最大能切多宽的板（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 自动切割机切多长以上的板要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 自动切割机切多宽以上的板要先跟车间打招呼（短边，毫米）？}
+      thickness_min: {value: 3, label: 最薄, unit: mm, ask: 自动切割机最薄能切几毫米的玻璃？}
+      thickness_max: {value: 22, label: 最厚, unit: mm, ask: 自动切割机最厚能切几毫米的玻璃？}
+  edging:
+    name: 双边磨连线
+    present: true
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 双边磨连线最大能磨多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 双边磨连线最大能磨多宽的玻璃（短边，毫米）？}
+      min_long: {value: TODO(plant), label: 最小长边, unit: mm, ask: 双边磨连线最小能磨多长的玻璃（长边，毫米）？}
+      min_short: {value: TODO(plant), label: 最小短边, unit: mm, ask: 双边磨连线最小能磨多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 磨边磨多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 磨边磨多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+      four_edge_fine: {value: TODO(plant), label: 能四边精磨, unit: "", ask: 双边磨连线能不能四边精磨（能 / 不能）？}
+  cnc:
+    name: CNC 加工中心
+    present: true
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: CNC 加工中心最大能加工多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: CNC 加工中心最大能加工多宽的玻璃（短边，毫米）？}
+      min_long: {value: TODO(plant), label: 最小长边, unit: mm, ask: CNC 加工中心最小能加工多长的玻璃（长边，毫米）？}
+      min_short: {value: TODO(plant), label: 最小短边, unit: mm, ask: CNC 加工中心最小能加工多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: CNC 加工多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: CNC 加工多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+  waterjet:
+    name: 水刀
+    present: true
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 水刀最大能切多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 水刀最大能切多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 水刀切多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 水刀切多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+  drilling:
+    name: 钻孔
+    present: true
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 钻孔机最大能放多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 钻孔机最大能放多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 钻孔放多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 钻孔放多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+      # 最小孔径（原先问的是最大孔径；真实工厂填这张表时把它划改成了最小直径——钻头有最细的一号，这一格才卡单子）
+      hole_min: {value: TODO(plant), label: 最小孔径, unit: mm, ask: 钻孔机最小能钻多大的孔（直径，毫米）？}
+  screen_print:
+    name: 丝网印刷
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 丝网印刷最大能印多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 丝网印刷最大能印多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 丝网印刷印多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 丝网印刷印多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+  digital_print:
+    name: 数码打印
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 数码打印最大能打多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 数码打印最大能打多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 数码打印打多长以上的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 数码打印打多宽以上的玻璃要先跟车间打招呼（短边，毫米）？}
+  temper_flat:
+    name: 平钢化炉
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, batch: 1, ask: 平钢化炉最长能进多长的玻璃（长边，毫米或米都行；记不清的话，说说厂里做过最长的一片钢化有多长）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, batch: 1, ask: 平钢化炉最宽能进多宽的玻璃（短边）？}
+      min_long: {value: TODO(plant), label: 最小长边, unit: mm, batch: 1, ask: 平钢化炉最小能钢化多长的玻璃（长边，毫米）？}
+      min_short: {value: TODO(plant), label: 最小短边, unit: mm, batch: 1, ask: 平钢化炉最小能钢化多宽的玻璃（短边，毫米）？}
+      # 超过这个长度、没超过最大长边的判「要确认」（2026-10-19：厂里设备表 22000、作业指导书 18000 对不上，知识页写「超过 18000 要跟车间确认」）
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, batch: 1, ask: 平钢化炉超过多长的玻璃能进炉、但要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, batch: 1, ask: 平钢化炉超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+      thickness_min: {value: TODO(plant), label: 全钢化最薄, unit: mm, batch: 1, ask: 平钢化炉最薄能钢化几毫米的玻璃？}
+      thickness_max: {value: TODO(plant), label: 全钢化最厚, unit: mm, batch: 1, ask: 平钢化炉最厚能钢化几毫米的玻璃？}
+      # 薄玻璃做不到满炉那么大（规格书常写：4mm 只到 2000×1000）。三格都填了才查
+      thin_below_mm: {value: TODO(plant), label: 几毫米及以下算薄玻璃, unit: mm, batch: 1, ask: 几毫米及以下的薄玻璃做不到满炉那么大？}
+      thin_max_long: {value: TODO(plant), label: 薄玻璃最大长边, unit: mm, batch: 1, ask: 这种薄玻璃最长能钢化多长（毫米）？}
+      thin_max_short: {value: TODO(plant), label: 薄玻璃最大短边, unit: mm, batch: 1, ask: 这种薄玻璃最宽能钢化多宽（毫米）？}
+      hs_ok: {value: TODO(plant), label: 能做半钢化, unit: "", batch: 1, ask: 平钢化炉能不能做半钢化（能 / 不能）？}
+      lowe_single: {value: TODO(plant), label: 能钢化单银 Low-E, unit: "", batch: 1, ask: 钢化炉能不能钢化单银 Low-E（能 / 不能）？}
+      lowe_double: {value: TODO(plant), label: 能钢化双银 Low-E, unit: "", batch: 1, ask: 钢化炉能不能钢化双银 Low-E（能 / 不能）？}
+      lowe_triple: {value: TODO(plant), label: 能钢化三银 Low-E, unit: "", batch: 1, ask: 钢化炉能不能钢化三银 Low-E（能 / 不能）？}
+      coated_max_long: {value: TODO(plant), label: 镀膜玻璃最大长边, unit: mm, batch: 1, ask: 镀膜玻璃能不能钢化到和白玻一样大？做不到的话最长多长（毫米；一样大就说不限）？}
+      coated_max_short: {value: TODO(plant), label: 镀膜玻璃最大短边, unit: mm, batch: 1, ask: 镀膜玻璃最宽能钢化多宽（毫米；一样大就说不限）？}
+  temper_bent:
+    name: 弯钢化炉
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 弯钢化炉最大能进多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 弯钢化炉最大能进多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 弯钢化炉超过多长的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 弯钢化炉超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+      radius_min: {value: TODO(plant), label: 最小半径, unit: mm, ask: 弯钢化炉最小能弯多大的半径（毫米）？}
+      radius_max: {value: TODO(plant), label: 最大半径, unit: mm, ask: 弯钢化炉最大能弯多大的半径（毫米；再大就当平板做）？}
+      thickness_min: {value: TODO(plant), label: 最薄, unit: mm, ask: 弯钢化炉最薄能弯几毫米的玻璃？}
+      thickness_max: {value: TODO(plant), label: 最厚, unit: mm, ask: 弯钢化炉最厚能弯几毫米的玻璃？}
+      lowe_ok: {value: TODO(plant), label: 能加工 Low-E, unit: "", ask: 弯钢化炉能不能加工 Low-E 玻璃（能 / 不能）？}
+  temper_multi_bent:
+    name: 多曲弯钢化炉
+    present: TODO(plant)
+    params: {}
+  hot_bend:
+    name: 热弯炉
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 热弯炉最大能进多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 热弯炉最大能进多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 热弯炉超过多长的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 热弯炉超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+  heat_soak:
+    name: 均质炉（热浸炉）
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, ask: 均质炉最大能进多长的玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 均质炉最大能进多宽的玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, ask: 均质炉超过多长的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, ask: 均质炉超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+      thickness_min: {value: TODO(plant), label: 最薄, unit: mm, ask: 均质炉最薄能做几毫米的玻璃？}
+      thickness_max: {value: TODO(plant), label: 最厚, unit: mm, ask: 均质炉最厚能做几毫米的玻璃？}
+  laminating:
+    name: 夹胶线
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 合片最大长边, unit: mm, batch: 1, ask: 夹胶线合片最大能做多长（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 合片最大短边, unit: mm, batch: 1, ask: 夹胶线合片最大能做多宽（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, batch: 1, ask: 夹胶超过多长的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, batch: 1, ask: 夹胶超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+      autoclave_long: {value: TODO(plant), label: 高压釜最大长度, unit: mm, batch: 1, ask: 高压釜最长能放多长的玻璃（毫米）？}
+      autoclave_short: {value: TODO(plant), label: 高压釜最大宽度, unit: mm, batch: 1, ask: 高压釜最宽能放多宽的玻璃（毫米）？}
+      max_plies: {value: TODO(plant), label: 最多合几片, unit: 片, batch: 1, ask: 夹胶线最多能合几片玻璃？}
+      max_total_mm: {value: TODO(plant), label: 夹胶成品最厚, unit: mm, batch: 1, ask: 夹胶成品最厚能做多厚（几片玻璃加胶片一共多少毫米；没限制就说不限）？}
+      max_weight_kg: {value: TODO(plant), label: 夹胶整片最重, unit: kg, batch: 1, ask: 一片夹胶最重能做多重（公斤或吨）？}
+      sgp_ok: {value: TODO(plant), label: 能用 SGP, unit: "", batch: 1, ask: 夹胶线能不能用 SGP 胶片（能 / 不能）？}
+      bent_ok: {value: TODO(plant), label: 弯玻璃能夹胶, unit: "", ask: 弯玻璃能不能合成夹胶（能 / 不能）？}
+  insulating_line:
+    name: 中空生产线
+    present: TODO(plant)
+    params:
+      max_long: {value: TODO(plant), label: 最大长边, unit: mm, batch: 1, ask: 中空线最大能做多长的中空玻璃（长边，毫米）？}
+      max_short: {value: TODO(plant), label: 最大短边, unit: mm, batch: 1, ask: 中空线最大能做多宽的中空玻璃（短边，毫米）？}
+      min_long: {value: TODO(plant), label: 最小长边, unit: mm, batch: 1, ask: 中空线最小能做多长的中空玻璃（长边，毫米）？}
+      min_short: {value: TODO(plant), label: 最小短边, unit: mm, batch: 1, ask: 中空线最小能做多宽的中空玻璃（短边，毫米）？}
+      confirm_long: {value: TODO(plant), label: 长边超过多少要跟车间确认, unit: mm, batch: 1, ask: 中空超过多长的玻璃要先跟车间打招呼（长边，毫米）？}
+      confirm_short: {value: TODO(plant), label: 短边超过多少要跟车间确认, unit: mm, batch: 1, ask: 中空超过多宽的玻璃要先跟车间打招呼（短边，毫米）？}
+      unit_max_mm: {value: TODO(plant), label: 中空成品最厚, unit: mm, batch: 1, ask: 中空线最厚能做多厚的成品（几片玻璃加中间空气层一共多少毫米，比如 6+12A+6+12A+6 是 42 毫米；没限制就说不限）？}
+      max_weight_kg: {value: TODO(plant), label: 中空整片最重, unit: kg, batch: 1, ask: 一片中空最重能做多重（公斤或吨；说不上来的话，说说做过最大最厚的一片是什么规格）？}
+      three_pane: {value: TODO(plant), label: 能做三玻两腔, unit: "", batch: 1, ask: 中空线能不能做三玻两腔（能 / 不能）？}
+      argon: {value: TODO(plant), label: 能充氩气, unit: "", batch: 1, ask: 中空线能不能充氩气（能 / 不能）？}
+      bent_ok: {value: TODO(plant), label: 弯玻璃能做中空, unit: "", ask: 弯玻璃能不能合成中空（能 / 不能）？}
+  packing:
+    name: 包装
+    present: true
+    params:
+      wooden_case: {value: TODO(plant), label: 能做木箱, unit: "", ask: 能不能提供木箱包装（能 / 不能）？}
+      a_frame: {value: TODO(plant), label: 能用 A 字架运输, unit: "", ask: 能不能用 A 字架运输（能 / 不能）？}

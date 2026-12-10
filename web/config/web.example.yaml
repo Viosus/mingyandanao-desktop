@@ -1,0 +1,63 @@
+# 明言大脑网页版服务端参数（2026-10-26 网页版第 0 期）
+# 真配置放在每家厂进程的数据盘根下：<data_root>/web/web.yaml（只写要改的那几格，其余照这份）。
+# 代码层同样一份缺省（web/server/settings.py 的 DEFAULTS，tests/test_web_server.py 钉着两份相等）。
+
+session:
+  # 会话 cookie 的名字（真名后面再接 _<公司>，两家厂的会话不串）
+  cookie_name: brain_web
+  # 多久没动静就算登出（小时）
+  idle_hours: 12
+  # 登录之后最长留多久（天；不超过账号服务会话的 30 天）
+  absolute_days: 30
+  # 只在 https 上发 cookie（本机开发用 http 时改成 false）
+  secure_cookie: true
+
+auth:
+  # 账号服务地址；留空 = 用本厂 auth.yaml 的 base_url。服务器上要写本机回环地址（同一台机器上的账号服务）：
+  # 经 nginx 转一道，nginx 会把这一端转交的浏览器地址换成本机地址，账号服务按地址锁登录时所有人挤一个计数
+  base_url: ""
+  # 等账号服务回话最多几秒
+  timeout_s: 8
+  # 多久向账号服务换一次新令牌（分钟）：管理员改了权限，最迟这么久之后生效
+  refresh_minutes: 60
+  # 同一个地址同一个账号在这么多秒里最多试几次登录
+  login_window_s: 300
+  login_max_attempts: 10
+
+jobs:
+  # 重活（转格式、读图纸、核对）同时跑几件；轻活（取件、读文件）几件
+  heavy_workers: 2
+  light_workers: 4
+  # 做完的任务留多久（分钟）再从内存里清掉
+  keep_finished_minutes: 120
+  # 进度推送多久没新东西就发一次心跳（秒）
+  heartbeat_s: 15
+
+uploads:
+  # 一次上传最大多少 MB（nginx 那边也要放到这么大）
+  max_mb: 200
+  # 交上来却一直没人用的文件放多久（小时）再扫掉；用过、没上成云的那几份不扫（库里那一行指着它，以后补传要用）
+  keep_hours: 24
+
+frontend:
+  # 前端打包产物目录；留空 = 仓库里的 web/client/dist
+  dist: ""
+
+backup:
+  # 每天把服务器上按人存的那几样（外观、手写待办、对话名单、新手引导看过没有）备份到本厂私有桶
+  # （systemd 定时器 brain-web-backup@<公司>.timer 跑 python -m web.server.backup）；会话表不备份
+  enabled: true
+  # 桶里留几天的
+  keep_days: 14
+  # 打出来的包超过这么大（MB）就不传、在 backup.log 里说原因（不截断）
+  max_mb: 200
+
+inbox:
+  # AI 收件箱的后台核对（第 7 期，web/server/inbox.py）：列订单时比指纹、只重算变了的，进文件夹时补读这一单还没读过的文件。
+  # 关掉之后卡片上的状态片只在有人进那一单的文件夹时才算（当场零模型），文件不再交给模型读
+  auto: true
+
+bridge:
+  # 本机的手机服务端（明言大脑·销售版）调的那几条（web/server/routers/mobile_bridge.py，2026-11-08）：手机上的审单详情叫这一份
+  # 收件箱读文件、看「正在读」、排合同草稿。只认本机直连 + 这个人验得过的令牌，nginx 转进来的一律 403；关掉就 404
+  enabled: true

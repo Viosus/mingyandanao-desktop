@@ -1,0 +1,65 @@
+# 明言大脑网页版：一家厂一个进程（2026-10-26 网页版第 0 期）。%i = 公司标识（jxqc / mzy，= glassauth 的 server_id）。
+#   systemctl enable --now brain-web@jxqc brain-web@mzy
+# 端口写在 /opt/brain-web/data/%i/web/port.env（BRAIN_WEB_PORT=8660 / 8661），nginx 那份 map 对上（nginx_brain_web_map.conf）。
+# 对外只有一个网址 /brain/（2026-11-08）：各家都以 --root-path /brain 起，nginx 按 cookie brain_company 挑进程；
+# 别家的端口这个进程看数据盘根旁边那几家的 port.env 认出来（web/server/peers.py），登录时把会话交给那一家。
+#
+# 读本厂私有配置：/opt/erpf/private/<公司>/*.yaml 是 640 root:www-data、目录 750——本服务的用户在 www-data 组里才读得到；
+# <data_root>/config/ 下的 auth/db/oss/company/plant.yaml 是指过去的符号链接（DEPLOY.md 第 3 步），llm.yaml 指自己那家的 <公司>/llm.yaml（2026-11-15 起按公司；锦绣前程那份是指回共用 llm.yaml 的链接，所以下面照旧挂共用那份）。
+#
+# 【不得加 --workers】会话里的长任务（转格式、核对）、对话挂起等确认卡的状态都在进程内存里，多 worker 会静默串掉
+# （同销售端 sales.service 那条理由）。要扩容另说。
+[Unit]
+Description=Mingyan brain web (%i)
+After=network.target glassauth.service
+Wants=glassauth.service
+
+[Service]
+Type=simple
+User=brain-web
+Group=brain-web
+SupplementaryGroups=www-data
+WorkingDirectory=/opt/brain-web/app
+Environment=ERPF_WEB_COMPANY=%i
+Environment=ERPF_WEB_DATA_ROOT=/opt/brain-web/data/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+EnvironmentFile=/opt/brain-web/data/%i/web/port.env
+# --proxy-headers：nginx 反代过来的请求都来自 127.0.0.1，登录限速要按真实来源地址算（X-Forwarded-For）
+# --timeout-graceful-shutdown：停的时候先让在跑的任务收尾（缺省无限等，systemd 到点 SIGKILL 会把任务砍在半路）
+ExecStart=/opt/brain-web/app/.venv/bin/python -m uvicorn web.server.main:app --host 127.0.0.1 --port ${BRAIN_WEB_PORT} --root-path /brain --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 120
+TimeoutStopSec=180
+# 内存与优先级（2026-11-01 装机当天加）：那台 ECS 只有 1.6 GB，同机跑着账号服务、ERP 插件、销售端与下载页，
+# 装机时一件大活把整台机器拖到 ssh 与 https 都连不上。超过 MemoryHigh 先压着回收，到 MemoryMax 只杀这一个进程
+# （Restart=always 3 秒后重起，在跑的那件任务没了），别的服务不受牵连；内存紧时内核先杀这个（OOMScoreAdjust）。
+# 两家各一个进程，两份上限加起来要给同机别的服务留出地方。
+# 2026-12-04 那台 ECS 升到 15 GB、4 核之后放宽：原先 700M 时读一张二十几 MB 的 DWG（LibreDWG 转出来再读，实测峰值约 1.4 GB）
+# 整个进程被杀（12-02 明之言那一家 oom-kill 过），大图纸画成 PDF 一件近 2 GB 也做不成。两家各 4G，加起来给别的服务留 7 GB。
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=1G
+OOMScoreAdjust=500
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+# 两家的进程是同一个系统用户（2026-11-09 安全评估 B9）：原先锦绣前程那个进程读得到明之言测试版的库口令、云存储密钥，
+# 也写得进它的数据目录，反过来一样。现在：
+# - 整个文件系统只读，只有自己这一家的数据盘根能写（strict；原先是 full，/opt 下谁的数据目录都能写）；
+# - 私有配置目录换成一层空的，只把自己这一家那个目录与共用的 llm.yaml 挂回来（数据盘根 config/ 下那几个符号链接指的就是它们）；
+# - 各家的数据盘根也换成一层空的，只挂回自己这一家的，外加每一家的 web/port.env（登录时按别家的端口交会话，web/server/peers.py）。
+#   别家的 sessions.sqlite 里是登录令牌原文，读得到就能冒充那家的人、再去取那家的私有配置（11-09 复核查出，第一版只挡了写）。
+#   **加一家厂：在下面 port.env 那一行末尾加上它的**（`-` 开头：那个文件不在就跳过；tests/test_web_one_address.py 对着 nginx 那份 map 核）。
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TemporaryFileSystem=/opt/erpf/private:ro /opt/brain-web/data:ro
+BindReadOnlyPaths=/opt/erpf/private/%i /opt/erpf/private/llm.yaml
+BindPaths=/opt/brain-web/data/%i
+BindReadOnlyPaths=-/opt/brain-web/data/jxqc/web/port.env -/opt/brain-web/data/mzy/web/port.env
+ReadWritePaths=/opt/brain-web/data/%i
+
+[Install]
+WantedBy=multi-user.target

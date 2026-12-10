@@ -1,0 +1,206 @@
+# 行业术语库（随程序发的那一份）：同物异名、缩写、代号 → 标准写法。
+#
+# 2026-12-05 用户：「现在归一词典根本没有在用，考虑将其做成一个行业通用的术语对应库」。
+# 读它的是 bll/terms/library.py；每家厂自己的写法照旧在「知识库 · 归一词典」里加（存公司库），
+# 同一个词公司库里写了的以公司的为准。这一份只由程序读，**不是给现场改的配置**：发版时更新，
+# 装机那天抄出去的副本程序不读（读的永远是这一份模板）。
+#
+# 只写两样东西：
+#   general  每一家玻璃深加工厂都一样的叫法（国标与行业里通行的说法）。
+#   scopes   上游大厂自己的代号（发给哪家加工厂都是同一套）。**只写那家公司的资料上自己对照得出来的**
+#            （同一张表上代号与含义并排印着），对照不出来的不写、不猜。
+#            一家厂自己的膜系号、自己客户的写法不放这里，放它自己的公司库。
+#
+# 每一条的格子（一条 = 一个标准写法和认作它的几种写法）：
+#   kind             类别（界面上「类型」那一列）
+#   standard         标准写法
+#   same             这几个词和它是同一个意思
+#   kinds            这几个词是它的一种（上下位：「单银Low-E」是「Low-E」的一种），核对时算「一边笼统一边具体」
+#   codes            字母数字的代号，和它是同一个意思；前后不挨着字母数字才认（「(CH)」认，「ACH1」不认）
+#   kind_codes       代号是它的一种（膜系号 → 单银Low-E）
+#   after_thickness  紧跟在厚度数字后面才认的代号（「6CH」里的 CH）
+#   tails            代号后面可带可不带的尾巴（「XETN0187」与「XETN0187-T」是同一个号）
+#   identify         true = 这几个代号只有这家有，原文里出现了就认作这家的写法
+#   tell             true = 原文里出现时把这一条摆给模型看（代号的意思模型自己猜不准）
+# scopes 里每一家另有：
+#   name   哪家的写法
+#   when   原文认得出是这家单据的认法：分号隔开的几组都要出现、一组里顿号隔开的任一个出现就算
+#          （写法同「单据格式」页的「认这种单据」）
+#   basis  依据的是哪份资料
+#   structure  这家产品结构代号的写法规则（程序里的键，bll/terms/structure.py）：录进 ERP 时把这家的代号写成 ERP 产品名再去对
+
+version: 1
+
+general:
+  # ---- 钢化程度
+  - kind: 钢化程度
+    standard: 钢化
+    same: [全钢化, 全钢, 钢化玻璃]
+    codes: [TP, FT]
+    kinds: [弯钢化]
+  - kind: 钢化程度
+    standard: 半钢化
+    same: [半钢, 半钢化玻璃, 热增强]
+    codes: [HS]
+    kinds: [弯半钢化]
+  - kind: 钢化程度
+    standard: 弯钢化
+    same: [弯钢, 弯钢化玻璃]
+  - kind: 钢化程度
+    standard: 弯半钢化
+    same: [半弯钢化, 半钢弯钢, 弯半钢, 半弯钢]
+  - kind: 钢化程度
+    standard: 不钢化
+    same: [不钢, 非钢化, 免钢化]
+
+  # ---- 玻璃颜色（原片）
+  - kind: 玻璃颜色
+    standard: 超白
+    same: [超白玻, 超白玻璃, 低铁玻璃]
+  - kind: 玻璃颜色
+    standard: 白玻
+    same: [普白, 普通白玻, 普通白, 浮法白]
+
+  # ---- 镀膜
+  - kind: 镀膜
+    standard: 镀膜玻璃
+    same: [镀膜]
+    kinds: [Low-E, 阳光控制镀膜]
+  - kind: 镀膜
+    standard: Low-E
+    same: [LOW-E, LOWE, Low E, L0W-E, 低辐射, 低辐射镀膜, Low-E玻璃, 低辐射镀膜玻璃]
+    kinds: [单银Low-E, 双银Low-E, 三银Low-E]
+  - kind: 镀膜
+    standard: 单银Low-E
+    same: [单银, 单银低辐射]
+  - kind: 镀膜
+    standard: 双银Low-E
+    same: [双银, 双银低辐射]
+  - kind: 镀膜
+    standard: 三银Low-E
+    same: [三银, 三银低辐射]
+  - kind: 镀膜
+    standard: 阳光控制镀膜
+    same: [热反射镀膜, 热反射, 阳光膜, 阳光控制镀膜玻璃, 热反射镀膜玻璃]
+
+  # ---- 夹层与胶片
+  - kind: 夹层
+    standard: 夹层
+    same: [夹胶, 夹层玻璃, 夹胶玻璃]
+  - kind: 胶片
+    standard: 胶片
+    same: [中间层, 中间膜]
+    kinds: [PVB, SGP, EVA]
+  - kind: 胶片
+    standard: PVB
+    same: [PVB胶片, PVB中间膜]
+  - kind: 胶片
+    standard: SGP
+    same: [SGP胶片, 离子性中间膜, 离子性中间层]
+  - kind: 胶片
+    standard: EVA
+    same: [EVA胶片]
+
+  # ---- 中空：气体、间隔条、密封
+  - kind: 中空
+    standard: 中空
+    same: [中空玻璃]
+  - kind: 气体
+    standard: 氩气
+    same: [充氩气, 充氩, 冲氩气, 氩]
+    codes: [Ar]
+  - kind: 间隔条
+    standard: 间隔条
+    kinds: [铝条, 暖边条, 不锈钢间隔条]
+  - kind: 间隔条
+    standard: 铝条
+    same: [铝间隔条, 铝隔条, 铝框]
+  - kind: 间隔条
+    standard: 暖边条
+    same: [暖边, 暖边间隔条]
+  - kind: 密封胶
+    standard: 结构胶
+    same: [硅酮结构胶, 结构密封胶]
+
+  # ---- 工序
+  - kind: 工序
+    standard: 磨边
+    kinds: [精磨边, 粗磨边]
+  - kind: 工序
+    standard: 精磨边
+    same: [精磨]
+    kinds: [精磨四边]
+  - kind: 工序
+    standard: 粗磨边
+    same: [粗磨]
+  - kind: 工序
+    standard: 均质
+    same: [均质处理, 热浸处理, 热浸]
+  - kind: 工序
+    standard: 打孔
+    same: [开孔, 钻孔]
+  - kind: 工序
+    standard: 粘附框
+    same: [粘副框, 附框, 副框, 付框]
+
+  # ---- 钢化标
+  - kind: 钢化标
+    standard: 打CCC标
+    same: [CCC标, 3C标, 打3C标, 印3C标, 印CCC标]
+
+scopes:
+  # 旗滨：生产加工单「产品名称」是它自己 ERP 的产品结构代号（2026-12-08，录进 ERP 用；代号的意思交给模型看的那一份在
+  # 知识库「单据格式」旗滨那一页）。只写写法规则，不写膜代号——它的膜代号（KNG…）几银没有一张表对照得出来。
+  - name: 旗滨
+    when: ["旗滨"]
+    structure: qibin
+    basis: 旗滨《ERP系统产品结构编码规则》：基片表达式（厚度、颜色、强化、表面处理）、夹层「/」、中空「+」与代码清单
+
+  - name: 信义
+    when: ["信义；外协产品加工单"]
+    basis: 信义浮法镀膜线主推膜系热工参数表（2021-08）：产品结构一栏的代号与基片种类、类型并排印着
+    terms:
+      # 外协产品加工单上「(CH)」照参数表认作超白——暂定（2026-12-06 用户：「信义外协单上CH暂定超白」）
+      - kind: 玻璃颜色
+        standard: 超白
+        codes: [CH]
+        after_thickness: [CH]
+        tell: true
+      # 外协产品加工单上「(CH)」后面那个 G 是钢化（2026-12-06 用户：「一般G都是钢化，Y都是异形，起码旗滨是这样」；
+      # 这几份单据「种类」那一列也写着钢化）。只认单独一个 G：「GM」里的 M 没人说过意思，整段不动。
+      # 「Y0」不是单独一个 Y、而且每一行都有，没认作异形（2026-12-09 用户：「先不算异形」）。
+      - kind: 钢化程度
+        standard: 钢化
+        codes: [G]
+        tell: true
+      - kind: 玻璃颜色
+        standard: 白玻
+        after_thickness: [C]
+      - kind: 玻璃颜色
+        standard: 绿玻
+        after_thickness: [GF]
+      - kind: 膜系号
+        standard: 阳光控制镀膜
+        tails: ["-T"]
+        identify: true
+        tell: true
+        kind_codes: [XSTY0130, XSTY0140, XSTY0150, XSTY0165, XSTB0148,
+                     XSTY0030, XSTY0040, XSTY0050, XSTY0065, XSTB0048]
+      - kind: 膜系号
+        standard: 单银Low-E
+        tails: ["-T"]
+        identify: true
+        tell: true
+        kind_codes: [XETN0187, XETN0180, XETB0170, XESS0170, XETB0160, XETG0160, XETG0150, XETB0150,
+                     XETG0141, XETS0245,
+                     XETN0087, XETN0080, XETB0070, XESS0070, XETB0060, XETG0060, XETG0050, XETB0050,
+                     XETG0041]
+      - kind: 膜系号
+        standard: 双银Low-E
+        tails: ["-T"]
+        identify: true
+        tell: true
+        kind_codes: [XDTN0180, XDTB0170, XDTN0170, XDTB0159, XDTS0160, XDTB0150, XDTS0150, XDTG0148,
+                     XD54173-01, XD54175-01,
+                     XDTN0080, XDTB0070, XDTN0070, XDTB0059, XDTS0060, XDTB0050, XDTS0050, XDTG0048,
+                     XD54173-00, XD54175-00]

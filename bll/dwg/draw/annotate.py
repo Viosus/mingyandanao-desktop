@@ -1,0 +1,479 @@
+"""自动标注：一片玻璃该标哪几条尺寸、每条摆在哪（2026-12-02，手画图转绘）。确定性，同一份参数两次排出来一模一样。
+
+规则（照模板归纳，旋钮在绘图标准的 `dim` / `leader` / `arc` 段）
+------------------------------------------------------------
+1. **一道一道往外排**：外接框的上下左右各有若干道，第一道离轮廓 `first_offset`，往外每道加 `row_gap`；
+   **总尺寸在最外道**，那一侧有细部尺寸时离轮廓不小于 `overall_min_offset`。
+2. **边上的链**：一条边上有开口 / 五金，就沿这条边排一条首尾相接的链（端点、每个口的两头）——加起来正好是这条边长；
+   角上的开口往两条邻边各贡献一个站点。圆角不进链（尺寸量到理论角点，圆角另引 R）。
+3. **孔**：同一排的孔排一条横链（左边 → 各孔心 → 右边），挂在离这一排近的那一侧；同一列的排一条竖链。
+   `hole_spacing: inside` 时孔与孔之间的那几段画在片内、贴着这一排孔，孔到边的两段照旧在片外。
+   每种孔径只引一个 φ。
+4. **异形**：每条直边一条对齐标注；弧边标弧长再引 R；四边形另标两条对角线（`diagonals`），尺寸线就压在对角线上；
+   孔对斜边的垂距照基准原样标（垂足 → 孔心）。
+5. 一条链里最短的那一段装不下字，整条链降一档字高，最小到 `h_min`。
+
+这里只排，不画：交回 `Dim`（坐标是这一片自己的局部坐标），由 `emit` 写成真的标注实体。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from bll.dwg.draw import geometry as g
+from bll.dwg.draw.geometry import Pt, Seg
+from bll.dwg.draw.resolve import PaneModel
+from bll.dwg.draw.standard import Std
+
+#: 数字的宽大约是字高的几倍（估宽用：各台机器装的字体不一样，照字体量出来的结果就不一样）
+DIGIT_W = 0.75
+#: φ / R 引线从圆周（弧上那一点）往外走多长才拐成落线：字高的几倍（`emit` 画引线用的是同一个数）
+LEADER_REACH = 2.2
+
+
+@dataclass
+class Dim:
+    """一条标注。`kind`：lin 线性（`angle` 0 横量 / 90 竖量）/ aligned 对齐 / radius / diameter / arc 弧长。"""
+
+    kind: str
+    a: Pt = (0.0, 0.0)
+    b: Pt = (0.0, 0.0)
+    base: Pt = (0.0, 0.0)          # lin / aligned：尺寸线经过的点
+    angle: float = 0.0
+    value: float = 0.0             # 真值（写进组码 42）
+    h: float = 130.0
+    text: str = ""                 # 覆盖字；空 = 显示量出来的数
+    seg: Seg | None = None         # arc：被标的那段弧
+    lead: float = 60.0             # radius / diameter：引线朝哪个角度出去
+    scale: float = 1.0             # 画在放大图里的：图上长度 = 真值 × scale
+    on_line: bool = False          # 尺寸线压在被标的线上（对角线）
+    overall: bool = False
+    flip: bool = False             # 字写到尺寸线的另一侧（挤的时候隔一个翻一个）
+    text_at: float = 0.5           # 字写在尺寸线的几分之几处（两条对角线各偏一头，免得在交叉点上叠着）
+
+    @property
+    def measured(self) -> float:
+        """写进组码 42 的数：长度是图上的长度（真值 × scale）；角度（`angular`，`value` 是度）按 DXF 的规矩是弧度。"""
+        import math
+
+        return math.radians(self.value) if self.kind == "angular" else self.value * self.scale
+
+
+@dataclass
+class Annot:
+    dims: list[Dim] = field(default_factory=list)
+    margin: dict = field(default_factory=dict)      # 标注往四边各伸出去多远（给排版留空用）
+
+
+class _Tiers:
+    """外接框四边各排到了第几道。"""
+
+    def __init__(self, box, std: Std):
+        self.box = box
+        self.first = std.n("dim.first_offset")
+        self.gap = std.n("dim.row_gap")
+        self.count = {"bottom": 0, "top": 0, "left": 0, "right": 0}
+        self.reach = {"bottom": 0.0, "top": 0.0, "left": 0.0, "right": 0.0}
+        self.seen: set = set()
+        self.extra = {"bottom": 0.0, "top": 0.0, "left": 0.0, "right": 0.0}     # 翻到外侧的字多占的那一截
+
+    def take(self, side: str, h: float, at_least: float = 0.0) -> float:
+        """要这一侧的下一道，交回尺寸线的坐标（上下两侧是 y，左右两侧是 x）。"""
+        off = max(self.first + self.count[side] * self.gap + self.extra[side], at_least)
+        self.count[side] += 1
+        self.reach[side] = max(self.reach[side], off + h * 1.4)
+        x0, y0, x1, y1 = self.box
+        return {"bottom": y0 - off, "top": y1 + off, "left": x0 - off, "right": x1 + off}[side]
+
+
+def _heights(std: Std) -> list[float]:
+    top, low = std.n("dim.h_detail"), std.n("dim.h_min")
+    steps = [top] + [v for v in (120.0, 100.0, 80.0, 60.0) if low < v < top] + [low]
+    return sorted(set(steps), reverse=True)
+
+
+def _clash(vals, h: float) -> list[bool]:
+    """每一段的字会不会压到邻段的字：短的那一段的字往两边伸出去，伸出去的那一截比邻段字旁边空着的还多就是压了。"""
+    spill = [max(0.0, (_text_w(v, h) - v) / 2.0) for v in vals]       # 字往每一边伸出去多少
+    room = [max(0.0, (v - _text_w(v, h)) / 2.0) for v in vals]        # 字两边各空着多少
+    out = [False] * len(vals)
+    for i in range(len(vals) - 1):
+        if spill[i] > room[i + 1] + 1e-9 or spill[i + 1] > room[i] + 1e-9:
+            out[i] = out[i] or spill[i] > 0
+            out[i + 1] = out[i + 1] or spill[i + 1] > 0
+    return out
+
+
+def _fit_height(values, std: Std) -> float:
+    """这条链用多大的字：字互相压才降——先原样，压了就降一档（再压的由 `_chain` 隔一个翻到尺寸线另一侧）。
+    单独一段短的不降：字比那一段宽、伸出界线一点，模板上本来就是这么标的（117 用的也是大字）。"""
+    vals = [v for v in values if v > 0]
+    steps = _heights(std)
+    if not any(_clash(vals, steps[0])):
+        return steps[0]
+    return steps[min(1, len(steps) - 1)]
+
+
+def _text_w(value: float, h: float) -> float:
+    from bll.dwg.draw.emit import shown_number
+
+    return len(shown_number(value)) * DIGIT_W * h
+
+
+def _chain(out: list[Dim], side: str, pts: list[Pt], tiers: _Tiers, std: Std, *, inner_at: float | None = None,
+           inner_h: float | None = None) -> None:
+    """沿一侧排一条链。`pts` 是被标的点（已按这一侧的走向排好）。
+    `inner_at` 给了：中间那几段（不挨着两头的）画在片内这个坐标上，两头的两段照旧在片外。"""
+    horizontal = side in ("bottom", "top")
+    axis = 0 if horizontal else 1
+    pairs = [(p, q) for p, q in zip(pts, pts[1:]) if abs(q[axis] - p[axis]) > 0.05]
+    if not pairs:
+        return
+    sig = (axis, tuple(round(p[axis], 2) for p in pts))
+    if sig in tiers.seen:           # 同样的一串站点已经排过一条（两排孔的横向位置一样）：不重复标
+        return
+    tiers.seen.add(sig)
+    values = [abs(q[axis] - p[axis]) for p, q in pairs]
+    h = _fit_height(values, std)
+    line = tiers.take(side, h)
+    clash = _clash(values, h) if inner_at is None else [False] * len(values)
+    flipped = False
+    for k, (p, q) in enumerate(pairs):
+        middle = inner_at is not None and 0 < k < len(pairs) - 1
+        at = inner_at if middle else line
+        mid = (p[axis] + q[axis]) / 2.0
+        base = (mid, at) if horizontal else (at, mid)
+        flipped = clash[k] and not flipped          # 压着的隔一个翻到另一侧
+        out.append(Dim("lin", p, q, base, 0.0 if horizontal else 90.0, values[k],
+                       inner_h if middle and inner_h else h, flip=flipped))
+    if any(d.flip for d in out[-len(pairs):]):
+        tiers.extra[side] += h * 1.2                # 翻到外侧的字多占一截：后面几道跟着往外让
+        tiers.reach[side] += h * 1.2
+
+
+def _side_of_edge(pane: PaneModel, i: int) -> str | None:
+    """这条直边贴着外接框的哪一侧（不贴着回 None）。"""
+    e = pane.base[i]
+    if e.is_arc:
+        return None
+    x0, y0, x1, y1 = pane.box
+    (ax, ay), (bx, by) = e.a, e.b
+    if abs(ay - by) < 1e-4:
+        if abs(ay - y0) < 1e-4:
+            return "bottom"
+        if abs(ay - y1) < 1e-4:
+            return "top"
+    if abs(ax - bx) < 1e-4:
+        if abs(ax - x0) < 1e-4:
+            return "left"
+        if abs(ax - x1) < 1e-4:
+            return "right"
+    return None
+
+
+def _edge_stations(pane: PaneModel, i: int, details: bool) -> list[Pt]:
+    """第 i 条边上要标的站点（不含两个端点），沿边的先后。"""
+    n = len(pane.base)
+    e = pane.base[i]
+    u = g.unit(g.sub(e.b, e.a))
+    length = g.dist(e.a, e.b)
+    ts: list[float] = []
+    for m in pane.mods:
+        if m.where == "edge" and m.index == i:
+            ts += [m.t0, m.t1]
+        elif m.where == "corner" and m.kind in ("notch", "chamfer", "floor_lock") or \
+                (m.where == "corner" and m.kind == "door_clamp" and not details):
+            if m.index == i:                       # 这个角是这条边的起点：出边上占的那一截
+                ts.append(g.dist(m.b, e.a))
+            elif m.index == (i + 1) % n:           # 这个角是这条边的终点：入边上占的那一截
+                ts.append(length - g.dist(m.a, e.b))
+    ts = sorted({round(t, 4) for t in ts if 0.05 < t < length - 0.05})
+    return [g.add(e.a, g.mul(u, t)) for t in ts]
+
+
+def _ordered(side: str, pts: list[Pt]) -> list[Pt]:
+    return sorted(pts, key=lambda p: p[0] if side in ("bottom", "top") else p[1])
+
+
+def _rows(holes, axis: int) -> list[list]:
+    """按某个坐标把孔分成排（同一排的坐标差不超过半毫米）。"""
+    rows: list[list] = []
+    for h in sorted(holes, key=lambda h: h.center[axis]):
+        if rows and abs(rows[-1][0].center[axis] - h.center[axis]) <= 0.5:
+            rows[-1].append(h)
+        else:
+            rows.append([h])
+    return rows
+
+
+def _away(center: Pt, p: Pt) -> Pt:
+    v = g.unit(g.sub(p, center))
+    return v if g.norm(v) > 0 else (0.7071, 0.7071)
+
+
+def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: bool = True,
+         overall: bool | str = True, spans=()) -> Annot:
+    """一片的全部标注。`details`：五金另画放大图（门夹的尺寸只标在放大图里）。
+    `holes=False`：不标孔位与孔径（成品图：孔在主视图里标过了）。
+    `overall=False`：不标外接框的总宽总高——按四条边长与对角线给的四边形，外接框是程序算出来的数、
+    人没写过，边长加对角线已经把它定死了。`overall="h"`：只标总高（圆弧玻璃的展开图：总宽是程序加出来的，不标）。
+    `spans`：顶上另排一道链 [(从哪儿, 到哪儿, 覆盖字)]——圆弧玻璃展开图上「直段 | 弧长 N | 直段」那一道。"""
+    out = Annot()
+    dims = out.dims
+    box = pane.box
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    tiers = _Tiers(box, std)
+    n = len(pane.base)
+    h_all = std.n("dim.h_overall")
+    inside = std.s("dim.hole_spacing") == "inside"
+    own = [h for h in pane.holes if h.own]
+    lead_holes = own if holes else []
+
+    # ---- 1. 孔：两条基准都横平竖直的排链；对斜边定位的照基准原样标（垂足 → 孔心）
+    def _square(h) -> bool:
+        return all(abs(r.a[0] - r.b[0]) < 1e-6 or abs(r.a[1] - r.b[1]) < 1e-6 for r in h.refs)
+
+    chained = [h for h in own if holes and (rect or _square(h))]
+    for row in _rows(chained, 1):
+        y = row[0].center[1]
+        side = "bottom" if (y - y0) <= (y1 - y) else "top"
+        edge_y = y0 if side == "bottom" else y1
+        pts = [(x0, edge_y)] + _ordered(side, [h.center for h in row]) + [(x1, edge_y)]
+        inner = (y + (1 if side == "bottom" else -1) * std.n("dim.first_offset")) if inside else None
+        _chain(dims, side, pts, tiers, std, inner_at=inner)
+    for col in _rows(chained, 0):
+        x = col[0].center[0]
+        side = "left" if (x - x0) <= (x1 - x) else "right"
+        edge_x = x0 if side == "left" else x1
+        pts = [(edge_x, y0)] + _ordered(side, [h.center for h in col]) + [(edge_x, y1)]
+        inner = (x + (1 if side == "left" else -1) * std.n("dim.first_offset")) if inside else None
+        _chain(dims, side, pts, tiers, std, inner_at=inner)
+    for h in own:
+        if not holes or h in chained:
+            continue
+        for k, r in enumerate(h.refs):
+            d = g.dist(r.a, r.b)
+            if d < 0.05:
+                continue
+            u = g.unit(g.sub(r.b, r.a))
+            # 2026-12-10（用户报「数字重叠」）：同一个孔的两条基准，字往不同距离摆，别互相压着
+            reach = std.n("dim.tick") * (3.0 if k == 0 else 8.0)
+            base = g.add(r.b, g.mul(g.left(u), reach))
+            dims.append(Dim("aligned", r.a, r.b, base, value=d, h=_fit_height([d], std)))
+
+    # ---- 2. 边上的链 / 异形每条边
+    for i in range(n):
+        e = pane.base[i]
+        side = _side_of_edge(pane, i)
+        stations = [] if e.is_arc else _edge_stations(pane, i, details)
+        if e.is_arc:
+            dims.append(Dim("arc", e.a, e.b, value=e.length(), h=std.n("dim.h_detail"), seg=e))
+            mid = e.mid()
+            dims.append(Dim("radius", e.center, mid, value=e.r, h=std.n("dim.h_detail"),
+                            lead=g.angle_deg(_away((cx, cy), mid))))
+            continue
+        if side is not None:
+            if stations or not rect:               # 异形：贴着外接框的直边也各标一条
+                _chain(dims, side, _ordered(side, [e.a] + stations + [e.b]), tiers, std)
+            continue
+        # 斜边：对齐标注，尺寸线在片外
+        u = g.unit(g.sub(e.b, e.a))
+        outward = g.mul(g.left(u), -1.0)
+        pts = [e.a] + stations + [e.b]
+        values = [g.dist(p, q) for p, q in zip(pts, pts[1:])]
+        h = _fit_height(values, std)
+        off = std.n("dim.first_offset")
+        for p, q in zip(pts, pts[1:]):
+            mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
+            dims.append(Dim("aligned", p, q, g.add(mid, g.mul(outward, off)), value=g.dist(p, q), h=h))
+        # 2026-12-10（用户报「数字重叠」）：这条对齐标注的字伸到外接框外哪一侧，就占住那一侧的第一道，
+        # 后面的链 / 总尺寸跟着往外排，别和它的字叠着
+        base_mid = g.add(((e.a[0] + e.b[0]) / 2.0, (e.a[1] + e.b[1]) / 2.0), g.mul(outward, off))
+        if base_mid[1] < y0:
+            tiers.take("bottom", h)
+        elif base_mid[1] > y1:
+            tiers.take("top", h)
+        elif base_mid[0] < x0:
+            tiers.take("left", h)
+        elif base_mid[0] > x1:
+            tiers.take("right", h)
+
+    # ---- 3. 开口的深、圆角与弧形口的 R
+    small = _heights(std)[min(1, len(_heights(std)) - 1)]
+    for m in pane.mods:
+        if m.where == "edge" and m.kind in ("notch", "arc_notch") and m.frame is not None:
+            # 深：量在口的起点那一侧（R 的引线朝另一侧出去，两样不打架）
+            d = m.params.get("d", 0.0)
+            w = m.t1 - m.t0
+            at = w / 2.0 if m.kind == "arc_notch" else 0.0
+            p0, p1 = m.frame.pt(at, 0.0), m.frame.pt(at, d)
+            hh = _fit_height([d], std)
+            base = m.frame.pt(-std.n("dim.first_offset") * 0.45, d / 2.0)
+            if abs(m.frame.v[0]) > 1e-6 and abs(m.frame.v[1]) > 1e-6:
+                dims.append(Dim("aligned", p0, p1, base, value=d, h=hh))
+            else:
+                dims.append(Dim("lin", p0, p1, base, 90.0 if abs(m.frame.v[1]) > abs(m.frame.v[0]) else 0.0, d, hh))
+        if not (m.kind in ("fillet", "notch", "arc_notch", "floor_lock") or (m.kind == "door_clamp" and not details)):
+            continue
+        seen_r: set = set()
+        for s in (x for x in m.path if x.is_arc):
+            key = round(s.r, 3)
+            if key in seen_r and m.kind != "fillet":
+                continue
+            seen_r.add(key)
+            mid = s.mid()
+            if m.kind == "fillet":
+                way = _away((cx, cy), mid)                 # 外角的圆角：朝片外斜着引出去
+            elif m.where == "edge" and m.frame is not None:
+                way = g.unit(g.add(g.mul(m.frame.u, 0.5), g.mul(m.frame.v, 0.866)))   # 边上的口：朝片内、偏向口的终点一侧
+            else:
+                way = g.unit(g.sub((cx, cy), mid))         # 角上的口：朝片内
+            dims.append(Dim("radius", s.center, mid, value=s.r, h=small, lead=g.angle_deg(way)))
+
+    # ---- 4. 孔径：每种只引一个——挑一个孔、一个角度，引线尽量不压别的尺寸线
+    groups: dict = {}
+    for h in lead_holes:
+        if h.shape != "rect":
+            groups.setdefault((round(h.dia, 3), round(h.dia_big, 3)), []).append(h)
+    for (_dia, _big), same in groups.items():
+        first = same[0]
+        text = ""
+        if first.shape == "countersunk":
+            from bll.dwg.draw.emit import shown_number
+
+            pre = std.s("leader.dia_prefix")
+            text = f"{pre}{shown_number(first.dia_big)}/{pre}{shown_number(first.dia)}"
+        hh = std.n("dim.h_detail")
+        r = max(first.dia, first.dia_big) / 2.0
+        label_w = (len(text) if text else 4) * DIGIT_W * hh
+        busy = _dim_segments(dims)
+        taken = _leader_tips(dims, std)             # 已经引出去的半径 / 直径的字落在哪儿
+        best = None
+        for h in same:
+            toward = g.unit(g.sub((cx, cy), h.center))
+            order = [60.0, 120.0, 300.0, 240.0]
+            if toward[0] < 0:
+                order = [120.0, 60.0, 240.0, 300.0]
+            if toward[1] < 0:
+                order = [360.0 - a for a in order]
+            for rank, lead in enumerate(order):
+                e = g.polar((0.0, 0.0), 1.0, lead)
+                tail = g.sub(h.center, g.mul(e, r + std.n("leader.out")))
+                elbow = g.add(h.center, g.mul(e, r + LEADER_REACH * hh))
+                sign = 1.0 if e[0] >= 0 else -1.0
+                tip = (elbow[0] + sign * (std.n("leader.landing") + label_w), elbow[1] + hh * 0.6)
+                hits = sum(1 for a, b in busy if _crosses(tail, elbow, a, b) or _crosses(elbow, tip, a, b))
+                # 字落在另一条引线的字旁边（三个字高以内）：算压着——两条引线的字叠在一起谁也看不清
+                hits += sum(2 for q in taken if g.dist(q, tip) < 3.0 * hh + label_w)
+                outside = 0 if (x0 <= elbow[0] <= x1 and y0 <= elbow[1] <= y1) else 1
+                score = (hits, outside, rank)
+                if best is None or score < best[0]:
+                    best = (score, h, lead)
+        _score, h, lead = best
+        dims.append(Dim("diameter", h.center, g.polar(h.center, r, lead), value=max(h.dia, h.dia_big), h=hh,
+                        lead=lead, text=text))
+    for h in lead_holes:
+        if h.shape != "rect":
+            continue
+        # 方孔：孔自己的宽高标在孔边上
+        c = h.center
+        hh = _fit_height([h.w, h.h], std)
+        off = std.n("dim.tick") * 4.0
+        dims.append(Dim("lin", (c[0] - h.w / 2, c[1] + h.h / 2), (c[0] + h.w / 2, c[1] + h.h / 2),
+                        (c[0], c[1] + h.h / 2 + off), 0.0, h.w, hh))
+        dims.append(Dim("lin", (c[0] + h.w / 2, c[1] - h.h / 2), (c[0] + h.w / 2, c[1] + h.h / 2),
+                        (c[0] + h.w / 2 + off, c[1]), 90.0, h.h, hh))
+
+    # ---- 5. 彩釉带、大小片的缩进
+    if pane.frit:
+        (fx0, fy0), (fx1, _a), (_b, fy1), _c = pane.frit
+        _chain(dims, "top", [(x0, y1), (fx0, y1), (fx1, y1), (x1, y1)], tiers, std)
+        _chain(dims, "right", [(x1, y0), (x1, fy0), (x1, fy1), (x1, y1)], tiers, std)
+    for key, v in sorted(pane.step.items()):
+        if key in ("L", "R"):
+            xa, xb = (x0, x0 + v) if key == "L" else (x1 - v, x1)
+            _chain(dims, "top", [(xa, y1), (xb, y1)], tiers, std)
+        else:
+            ya, yb = (y0, y0 + v) if key == "B" else (y1 - v, y1)
+            _chain(dims, "right", [(x1, ya), (x1, yb)], tiers, std)
+
+    if spans:
+        pts = [(x0 + spans[0][0], y1)] + [(x0 + b, y1) for _a, b, _t in spans]
+        before = len(dims)
+        _chain(dims, "top", pts, tiers, std)
+        for d, (_a, _b, text) in zip(dims[before:], spans):
+            d.text = text or ""
+
+    # ---- 6. 对角线（四边形）与总尺寸
+    if not rect and n == 4 and std.get("dim.diagonals", True) and not _all_square(pane):
+        for a, b in ((pane.verts[0], pane.verts[2]), (pane.verts[1], pane.verts[3])):
+            dims.append(Dim("aligned", a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), value=g.dist(a, b),
+                            h=std.n("dim.h_detail"), on_line=True, text_at=0.3))
+    lim = std.n("dim.overall_min_offset")
+    w_side = "top" if std.s("dim.overall_w") == "top" else "bottom"
+    h_side = "right" if std.s("dim.overall_h") == "right" else "left"
+    if not overall:
+        out.margin = dict(tiers.reach)
+        return out
+    if overall != "h" and not _has_dim_of(dims, x1 - x0, 0.0):   # 已经有一条量的正是总宽（异形贴着框的那条边）就不再标
+        yy = tiers.take(w_side, h_all, lim if tiers.count[w_side] else 0.0)
+        edge_y = y0 if w_side == "bottom" else y1
+        dims.append(Dim("lin", (x0, edge_y), (x1, edge_y), (cx, yy), 0.0, x1 - x0, h_all, overall=True))
+    if not _has_dim_of(dims, y1 - y0, 90.0):
+        xx = tiers.take(h_side, h_all, lim if tiers.count[h_side] else 0.0)
+        edge_x = x0 if h_side == "left" else x1
+        dims.append(Dim("lin", (edge_x, y0), (edge_x, y1), (xx, cy), 90.0, y1 - y0, h_all, overall=True))
+
+    out.margin = dict(tiers.reach)
+    return out
+
+
+def _all_square(pane: PaneModel) -> bool:
+    """四条边是不是都横平竖直（这样的四边形量对角线没有用）。"""
+    return all((not e.is_arc) and (abs(e.a[0] - e.b[0]) < 1e-6 or abs(e.a[1] - e.b[1]) < 1e-6) for e in pane.base)
+
+
+def _dim_segments(dims) -> list[tuple[Pt, Pt]]:
+    """已经排好的线性标注占着的线段（尺寸线与两条界线），给引线避让用。"""
+    out: list[tuple[Pt, Pt]] = []
+    for d in dims:
+        if d.kind != "lin":
+            continue
+        if d.angle == 0.0:
+            y = d.base[1]
+            out += [((d.a[0], y), (d.b[0], y)), (d.a, (d.a[0], y)), (d.b, (d.b[0], y))]
+        else:
+            x = d.base[0]
+            out += [((x, d.a[1]), (x, d.b[1])), (d.a, (x, d.a[1])), (d.b, (x, d.b[1]))]
+    return out
+
+
+def _leader_tips(dims, std: Std) -> list[Pt]:
+    """已经排好的半径 / 直径引线，字大致落在哪一点（引线拐弯处再过去一截）。"""
+    out: list[Pt] = []
+    for d in dims:
+        if d.kind not in ("radius", "diameter"):
+            continue
+        e = g.polar((0.0, 0.0), 1.0, d.lead)
+        start = d.b if d.kind == "radius" else g.add(d.a, g.mul(e, d.value * d.scale / 2.0))
+        elbow = g.add(start, g.mul(e, LEADER_REACH * d.h))
+        sign = 1.0 if e[0] >= 0 else -1.0
+        out.append((elbow[0] + sign * (std.n("leader.landing") + 2.0 * DIGIT_W * d.h), elbow[1] + d.h * 0.6))
+    return out
+
+
+def _crosses(p1: Pt, p2: Pt, p3: Pt, p4: Pt) -> bool:
+    """两条线段相不相交（端点挨着不算）。"""
+    d1, d2 = g.sub(p2, p1), g.sub(p4, p3)
+    den = g.cross(d1, d2)
+    if abs(den) < 1e-9:
+        return False
+    t = g.cross(g.sub(p3, p1), d2) / den
+    u = g.cross(g.sub(p3, p1), d1) / den
+    return 1e-6 < t < 1 - 1e-6 and 1e-6 < u < 1 - 1e-6
+
+
+def _has_dim_of(dims, value: float, angle: float) -> bool:
+    """有没有一条横量（0）/ 竖量（90）的标注，量出来正是这个数。"""
+    return any(d.kind == "lin" and abs(d.angle - angle) < 1e-6 and abs(d.value - value) < 0.05 for d in dims)

@@ -1,0 +1,34 @@
+# 明言大脑网页版：每天备份一次服务器上按人存的那几样（2026-10-27 网页版第 8 期）。%i = 公司标识（jxqc / mzy）。
+#   systemctl enable --now brain-web-backup@jxqc.timer brain-web-backup@mzy.timer
+# 跑的是 web/server/backup.py：打包 <data_root>/web/users（不含交上来还没用的、Excel 工作副本、核对框的硬链接）与 web.yaml，
+# 传到本厂私有桶 erpf/web-backup/<公司>/<日期>.tgz，留 backup.keep_days 天。会话表（登录令牌）不备份。
+# 结果一行记进 <data_root>/web/backup.log；没传成退出码 1（systemctl status 看得到）。
+[Unit]
+Description=Mingyan brain web backup (%i)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=brain-web
+Group=brain-web
+SupplementaryGroups=www-data
+WorkingDirectory=/opt/brain-web/app
+Environment=ERPF_WEB_COMPANY=%i
+Environment=ERPF_WEB_DATA_ROOT=/opt/brain-web/data/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+ExecStart=/opt/brain-web/app/.venv/bin/python -m web.server.backup
+# 夜里跑，压低优先级、封住内存（2026-11-01：同机还有账号服务与 ERP 插件，见 brain-web@.service）
+MemoryMax=400M
+Nice=19
+IOSchedulingClass=idle
+NoNewPrivileges=true
+# 与 brain-web@.service 同样隔开（2026-11-09 安全评估）：只看得见自己这一家的数据盘根与私有配置、只写得进自己的数据盘根。
+# 原先它读得到每一家的 /opt/erpf/private：进程被攻破的那一家把自己的 web/users 换成指过去的符号链接，夜里就把别家的口令打包传走
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TemporaryFileSystem=/opt/erpf/private:ro /opt/brain-web/data:ro
+BindReadOnlyPaths=/opt/erpf/private/%i /opt/erpf/private/llm.yaml
+BindPaths=/opt/brain-web/data/%i
+ReadWritePaths=/opt/brain-web/data/%i

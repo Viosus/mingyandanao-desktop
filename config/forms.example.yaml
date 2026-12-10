@@ -1,0 +1,335 @@
+# 会话 / 工作区里可填写表单的字段定义（用户反馈第 4 条）。
+#
+# 为什么放 config：合同格式各厂各客户不同，改字段不该改代码。改完即时生效。
+#
+# 每个字段：
+#   key       存进草稿与生成模板时用的键（合同模板里的 {{键}} 就是它）
+#   label     界面上的中文标签
+#   hint      原先给用户的提示（第 4 条）。2026-09-28 铁律 12 起不上屏、2026-10-04 起程序也不读，
+#             留着只给维护模板的人看这一格原本想问什么；改它不会有任何效果
+#   kind      text 单行 | multiline 多行 | number 数字 | date 日期 | readonly 只读
+#             | choice 从 options 里选（也可以自己敲别的）
+#   options   kind=choice 时的选项列表
+#   required  必填。缺了不许提交（提交前会逐项检查并如实列出缺哪些）
+#   source    自动预填的来源，见下方说明；填不出就留空并显示「未提供」，**绝不编数**
+#
+# source 取值（都是从库里已有数据取，取不到就空着）：
+#   order.order_no / order.customer / order.project_name /
+#   order.order_date / order.delivery_date / order.requirements（合同→料单表尾→任务单备注）
+#   contract.supplier / contract.pickup_method / contract.deposit / contract.balance_due /
+#   contract.total_area_m2 / contract.total_amount / contract.terms_text
+#                                                这一单**合同上读出来的原值**（2026-09-08）。
+#                                                提货方式与条款原文 contracts 表没有列，
+#                                                从 files.parsed_json 的读数快照里取，
+#                                                见 bll/readout.contract_values。
+#   customer.contact / customer.tel / customer.address / customer.tax_no /
+#   customer.bank / customer.bank_account                客户资料（接单页「客户资料」里录的）
+#   quote.total_area_m2 / quote.total_amount             最新一版报价
+#   company.<键>                                         我方固定信息，见 company.yaml
+#   （不写 source = 纯手填）
+
+# 「导出订单」出的文书 = 客户的《工程玻璃定作加工合同》原版（2026-09-05 用户第 3 条：
+# 「出的订单就是要和大合同的格式一模一样，合同上没有的东西也要问，但是不是强制性的回答」）。
+# 前几组是合同上有的项；最后一组「下单信息」是合同上没有的（取自 docs/下单信息表.docx），
+# 全部选填，答了的附成合同后面一页「下单信息表」。产品表、合计、大写由系统按料单明细与报价填。
+contract:
+  title: 工程玻璃定作加工合同
+  # 加工承揽合同上「提货方式」打的钩 → 本表单「交货方式」的哪一项（2026-09-08）。
+  # 为什么要有这张表：合同上写的是「自提（√）」「代办运输（√）」，而合同模板里只有
+  # 方式1（甲方自提）/ 方式2（乙方送货）两条，得二选一删掉另一条。
+  # **认不出的写法一律不预填**，留空让人自己选——bll/exports_contract 那边同样只认
+  # 下面 options 里的三个词，认不得就两条都留着并如实报缺项，绝不替人猜运输责任归谁。
+  # 厂里遇到新写法就往这里加一行，改完即生效（铁律 4：词表禁硬编码）。
+  delivery_mode_from_contract:
+    自提: 甲方自提
+    甲方自提: 甲方自提
+    工厂装柜: 工厂装柜
+    装柜: 工厂装柜
+    送货: 乙方送货
+    乙方送货: 乙方送货
+    代办运输: 乙方送货
+  # 生成 docx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
+  template: 工程玻璃定作加工合同.docx
+  # 加工承揽合同（Excel 逐片明细）版的模板，查找顺序同上。
+  # 两种版式都由 docs/ 里的原版单据生成，条款一字不动：
+  #   大合同     docs/大合同模版.docx    → tools/make_contract_template.py
+  #   加工承揽   docs/合同模板02.28.xls  → tools/make_contract_xls_template.py
+  xls_template: 加工承揽合同.xlsx
+  # 《合同+明细》那种形式的第二张表（docs/合同+明细.xls 的「明细」页）。
+  # 合同那张写「产品名称 + 具体尺寸见明细 + 汇总」，逐片尺寸挂这一张；两张表出成**一个工作簿**。
+  detail_template: 明细.xlsx
+  # 表单「明细表」那一格没明确选过时，逐片行数少于这个数就**不另起明细表**，
+  # 合同里直接逐片列（2026-09-18 用户拍板「少于 N 行就不附」）——一两片玻璃另起一张表，
+  # 合同正面反而看不见尺寸。填 0 = 永远附。接单页那条路表单有缺省值「附」，不受这一格影响。
+  min_detail_rows: 2
+  # 加工承揽合同最右边那栏「加工要求」里，除了这一单的加工要求原文，还印哪些下单信息、
+  # 按什么顺序（键取自下面「下单信息」那一组，标签也用它们自己的 label，改一处两处都变）。
+  # 真实签回的合同上那一栏写的就是「精磨四边 / 钢化打3C标 / 铁架裸片运至…」这类加工口径，
+  # 正是 docs/下单信息表.docx 问的那些项。
+  # **rebate（是否有返利）故意不在这张表里**：那是商务价格条款不是加工要求，
+  # 印在要发给客户签章的合同上不合适；它仍然进 Word 版后面的「下单信息表」附件页。
+  order_sheet_in_requirements:
+    [shape, edge, cnc, temper, mark, mark_position, pvb, spacer, gas, fly_edge, packaging]
+  groups:
+    - name: 出哪种合同
+      fields:
+        - key: doc_format
+          label: 合同版式
+          kind: choice
+          options: ["两份都出", "加工承揽合同（Excel，逐片明细）", "大合同（Word，按配置汇总）"]
+          default: 两份都出
+          hint: 加工承揽合同 = 厂里天天开出去、要客户「签字盖章回传」的那一份，一行一片玻璃；
+                大合同 = 客户那份《工程玻璃定作加工合同》，按产品配置汇总、带完整条款。
+                两份的数字来自同一份取数，不会对不上。
+                注意：「订单」是另一种单据，在资源页那一单的卡片或那一行上右键点「按库里这一单出订单…」，不在这张表里。
+        - key: detail_sheet
+          label: 明细表
+          kind: choice
+          options: ["附（合同写汇总、明细挂逐片）", "不附（合同里直接逐片列）"]
+          default: 附（合同写汇总、明细挂逐片）
+          hint: 「合同+明细」是厂里比较常见的形式：加工承揽合同那张按产品写汇总
+                （编号列写「具体尺寸见明细」），逐片尺寸挂在同一个工作簿的第二张「明细」上，
+                每个产品末尾还有一行小计。片数少的时候可以选「不附」，合同里直接把每片列出来。
+                只对加工承揽合同（Excel）有效；大合同（Word）本来就是按配置汇总的。
+                这一格没明确选过、逐片行数又少于 contract.min_detail_rows 时自动不附。
+                这一单只有合同价档、没有料单逐片明细时，没有明细可挂，会自动只出合同一张并说明。
+
+    - name: 合同双方与项目
+      fields:
+        - key: customer
+          label: 定作方（甲方）
+          kind: text
+          advise: true
+          source: order.customer
+          hint: 客户公司全称，要与营业执照一致——写简称将来对账容易扯皮。
+        - key: project_name
+          label: 项目名称
+          kind: text
+          advise: true
+          source: order.project_name
+          hint: 合同第一段「现就____的玻璃产品」里的那个名字，写全称。
+        # 合同上「合同编号」那一格印这一单的订单号（2026-10-23 只用订单号）：程序填、只读，没有订单号就空着。
+        # 这三行写成什么程序都照「订单号 / 只读 / order.order_no」摆（bll/forms.py 的 _ORDER_NO_FIELD）
+        - key: contract_no
+          label: 订单号
+          kind: readonly
+          source: order.order_no
+        - key: sign_date
+          label: 签订日期
+          kind: date
+          advise: true
+          source: order.order_date
+          hint: 合同封面「20  年  月  日」。实际签字那天，不是录入那天。
+
+    - name: 交货
+      fields:
+        - key: delivery_mode
+          label: 交货方式
+          kind: choice
+          options: ["甲方自提", "乙方送货", "工厂装柜"]
+          source: contract.pickup_method
+          hint: 合同第二条二选一：甲方自提（含工厂装柜）或乙方送货；选了之后另一条会从合同里删掉。
+                加工承揽合同上打钩的「提货方式」会**按原词**带出来（如「自提」），
+                请对着上面三项确认一下再生成——原词不替你改成哪一项，那是解释不是读数。
+        - key: delivery_address
+          label: 送货地址
+          kind: multiline
+          hint: 选「乙方送货」时填，写到能让司机找到的程度（含收货联系人与电话）。
+        - key: delivery_date
+          label: 交期
+          kind: text
+          advise: true
+          source: order.delivery_date
+          hint: 合同第三条「交期」。可填日期（2026-09-30）也可填约定（「定金到账后 15 个工作日」）。
+
+    - name: 付款
+      fields:
+        - key: deposit_days
+          label: 定金付款期限（天）
+          kind: number
+          hint: 「甲方应在本合同签定后 __ 天内支付定金」。不收定金就都留空，别填 0。
+        - key: deposit_wan
+          label: 定金金额（万元）
+          kind: number
+          source: contract.deposit
+          hint: 填万元；填成元（如 19000）系统会自动换算成 1.9 万元。
+                加工承揽合同上的「预付定金」会带出来（单位是元，会自动换算）；
+                合同上写 0 的按「不收定金」处理，这里留空而不是填 0。
+        - key: payment_terms
+          label: 付款方式
+          kind: multiline
+          hint: 如「合同签订后付 30% 定金，发货前付清余款」。合同里紧接着是「货款支付方式采用电汇」的固定条款。
+
+    - name: 签字人
+      fields:
+        - key: order_signer
+          label: 订单签字人（甲方）
+          kind: text
+          hint: 合同第五条「由____签字的书面订单作为下单依据」，写甲方指定的人名。
+        - key: acceptor
+          label: 验收人员（甲方）
+          kind: text
+          hint: 合同第六条「由甲方指定人员____在产品运到后当日验收」。
+
+    - name: 甲方落款信息
+      fields:
+        - key: customer_rep
+          label: 甲方代表人
+          kind: text
+          source: customer.contact
+          hint: 落款「代表人（签章）」。从客户资料的联系人带出，可改。
+        - key: customer_address
+          label: 甲方地址
+          kind: text
+          source: customer.address
+          hint: 从客户资料带出；没有就去资源页「客户资料」里录一次，以后每张合同都能带。
+        - key: customer_bank
+          label: 甲方开户银行
+          kind: text
+          source: customer.bank
+          hint: 从客户资料带出。
+        - key: customer_bank_account
+          label: 甲方账号
+          kind: text
+          source: customer.bank_account
+          hint: 从客户资料带出。
+        - key: customer_tel
+          label: 甲方电话
+          kind: text
+          source: customer.tel
+          hint: 从客户资料带出（有手机用手机，否则座机）。
+        - key: customer_tax_no
+          label: 甲方税号
+          kind: text
+          source: customer.tax_no
+          hint: 从客户资料带出。加工承揽合同的需方落款有这一行；大合同落款上没有，填了也不影响。
+
+    - name: 下单信息（合同上没有的项，选填；答了的印进「加工要求」栏与「下单信息表」附件页）
+      fields: &order_sheet_fields
+        - key: rebate
+          label: 是否有返利
+          kind: choice
+          options: ["否", "是（需提供价格）"]
+          hint: 下单信息表第一项。
+        - key: shape
+          label: 形状
+          kind: choice
+          options: ["矩形", "异形"]
+          hint: 异形要附图纸说明。
+        - key: edge
+          label: 磨边
+          kind: choice
+          options: ["精磨", "粗磨"]
+          hint: 其他写法直接敲。
+        - key: cnc
+          label: 钻铣/加工中心
+          kind: choice
+          options: ["否", "是（需提供图纸）"]
+          hint: 有孔、有缺口就是「是」。
+        - key: temper
+          label: 钢化
+          kind: choice
+          options: ["全钢", "半钢", "不钢"]
+          hint: 与产品配置里的钢化要求一致。
+        - key: mark
+          label: 马克
+          kind: choice
+          options: ["我司3C+代码", "不打钢化标", "其他（需提供图片）"]
+          hint: 3C 标怎么打。
+        - key: mark_position
+          label: 马克位置
+          kind: text
+          hint: 如「短边中间」；没要求就空着。
+        - key: pvb
+          label: 胶片类型
+          kind: choice
+          options: ["国产PVB", "进口PVB", "国产SGP", "进口SGP"]
+          hint: 夹胶玻璃才填，其他留空。
+        - key: spacer
+          label: 中空铝条
+          kind: choice
+          options: ["本色铝条", "黑色铝条", "国产暖边条", "进口暖边条"]
+          hint: 中空玻璃才填，其他留空。
+        - key: gas
+          label: 充气
+          kind: choice
+          options: ["否", "氩气"]
+          hint: 中空玻璃才填；其他气体直接敲。
+        - key: fly_edge
+          label: 飞边
+          kind: choice
+          options: ["否", "是（需提供图纸）"]
+          hint: 下单信息表原项。
+        - key: packaging
+          label: 包装
+          kind: choice
+          options: ["铁架、裸片", "标准木箱", "防雨膜+标准木箱", "防雨膜+全封闭木箱", "斜架",
+                    "斜架+标准木箱", "双面贴膜", "双面贴膜+标准木箱", "垫珍珠棉", "垫瓦楞纸",
+                    "室内面贴膜", "室内面贴膜+标准木箱", "室外面贴膜", "室外面贴膜+标准木箱"]
+          hint: 会同时写进合同产品表下面的「包装方式」一格；特殊包装直接敲。
+        - key: requirements
+          label: 加工要求与备注
+          kind: multiline
+          source: order.requirements
+          hint: 从合同 / 料单表尾 / 任务单备注带出，可改。印在「下单信息表」附件页。
+        - key: order_note
+          label: 其他说明
+          kind: multiline
+          hint: 下单信息表里没列到的事。
+
+# ---------------------------------------------------------------------------
+# 订单（2026-09-14 用户「导出订单和导出合同是两回事，应该有两个键」）
+#
+# 版式 = 厂里那份订单的空白原版（抬头「<本厂名称>订单」）：
+# 表体一行一片（多一个「序号」列），表尾是「合计金额 / 预付订金 / 应付余额」与
+# 「业务经理 / 客户确认 / 制单人」，**没有合同条款**。渲染在 bll/exports_order_xls.py。
+#
+# 为什么字段比合同少这么多：订单是下给车间与客户确认的订货单，不是要双方盖章的合同，
+# 定金天数、付款方式、签字人、验收人、甲方落款那些**合同才有的项**这里一个都没有。
+# ---------------------------------------------------------------------------
+order:
+  title: 订单
+  # 生成 xlsx 用的模板：先找 <data_root>/templates/ 下的同名文件，再用安装包自带的 templates/
+  template: 订单.xlsx
+  groups:
+    - name: 客户与日期
+      fields:
+        - key: customer
+          label: 客户名称
+          kind: text
+          advise: true
+          source: order.customer
+          hint: 客户公司全称，印在订单抬头下面第一行。
+        - key: order_date
+          label: 订货日期
+          kind: date
+          advise: true
+          source: order.order_date
+          hint: 订单右上「订货日期」。
+        - key: delivery_date
+          label: 交货日期
+          kind: text
+          advise: true
+          source: order.delivery_date
+          hint: 订单右上「交货日期」。可填日期（2026-09-30）也可填约定（「定金到账后 15 个工作日」）。
+
+    - name: 金额与签字
+      fields:
+        - key: deposit_wan
+          label: 预付订金（万元）
+          kind: number
+          source: contract.deposit
+          hint: 填万元；填成元（如 5000）系统会自动按元处理。订单上印的是元。
+                合计金额与应付余额按明细自动算，算不出就空着，不写 0。
+        - key: salesman
+          label: 业务经理
+          kind: text
+          hint: 订单最下面一行的落款。从任务单上的业务员带出，可改。
+        - key: preparer
+          label: 制单人
+          kind: text
+          hint: 订单最下面一行的落款。不填就用 config/company.yaml 的 default_agent，
+                再取不到就用当前登录账号；都没有就空着，**不会留原版模板上那个人名**。
+
+    - name: 下单信息（选填；答了的印进订单右边的「加工要求」栏）
+      fields: *order_sheet_fields

@@ -1,0 +1,99 @@
+# 大模型配置模板：复制为 config/llm.yaml 后填 key（llm.yaml 不进 git）。
+#
+# ⚠ 数据口径（2026-08-26 用户拍板留档）：
+#   订单内容（含客户名、单价等商业信息）允许直接发送给下述国内大模型 API，
+#   仅发送当轮对话所需的最小数据；key 存本机配置文件，不入库不上传。
+#   此授权仅覆盖本项目（明之言ERPF系统），沿用 AnnotationApp 的上云留档惯例。
+#
+# ⚠ 财务数据扩项（2026-09-07 用户拍板「与订单数据同等对待」）：
+#   上述授权同样覆盖**销售侧财务**——客户回款、应收欠款、发票、CRM 合同额与销售订单金额，
+#   逐笔明细亦可随对话发出。数据来自共库里若依 CRM 的 6 张表，ERPF 侧只读不落库。
+#   **采购侧（tb_hrmprocure_*）不在授权内**，也没给读权限。
+#   （2026-10-14：若依弃用，读这几张表的 AI 工具与 bll/erp_link/finance.py 都删了；授权留档照旧。）
+#
+# ⚠ 向量化（2026-09-26 用户拍板「与订单数据同等对待」；2026-10-10 接上）：
+#   知识库里的参考资料（国标、作业指导书、厂里的制度文档）逐段，以及用户问的那一句，会发给
+#   阿里百炼 text-embedding-v4 算向量（bll/knowledge/vectors.py），走下面 text 段同一个 base_url 与 key 的
+#   /embeddings；算出来的向量只存本机 <data_root>/knowledge/vectors/。DeepSeek 没有这个接口。
+#
+# ⚠ 联网搜索（2026-10-12 用户「不要把它做成不能联网的agent」）：明言AI 的 web_search 工具由阿里百炼在模型服务
+#   那边搜（请求顶层 enable_search，bll/ai/web_tools.py），用户问的那句话经百炼脱敏改写后再检索——去向仍是
+#   上面那两家之一，不另接第三方搜索 API、不加新 key；缺省 max 4 元 / 千次（turbo 3 元）另计。DeepSeek 直连没有这个功能。
+#   开关与策略在 config/ai_routing.yaml 的 web_search 段（不在这份里：这份由服务器整份下发覆盖）。
+#
+# ⚠ kimi（2026-10-24 用户「正式换成kimi吧」）：转格式「跑两遍比一比」的第二遍（填表、看图抄字、合议的第二边）用阿里百炼上的
+#   kimi-k3（月之暗面的模型，经百炼调用）——走下面 text / vision 段同一个 base_url 与 key，只换模型名，去向仍是阿里百炼这一家，
+#   不另接月之暗面的 API、不加新 key。DeepSeek 直连没有它，那时两遍都用 qwen。
+#   10-24 晚曾换成 kimi/kimi-k3.1-pro-highspeed，10-25 对比后用户「回退到 k3，先不用 k3.1」（准确度持平、单次调用慢 30 倍）；
+#   `kimi/` 这一族要在百炼控制台单独开通，没开通回 400，程序会退备选。
+#   模型名在 config/formats.yaml 的 twice.second_model / second_model_fallback（不在这份里：这份由服务器整份下发覆盖）。
+#
+# ⚠ 文档解析服务（2026-11-08 用户：「这个数据暴露的风险需要记下来，以后有一刻需要告诉在意这件事的公司」）：千问读扫描件、
+#   图片、大 PDF 读不成时（抄得太短、这一次没成、大到整份交不了），把那份文件交给阿里百炼的 ParseX 抄成字
+#   （bll/formats/parsex.py）——走下面 text 段同一个主机与 key，去向仍是阿里百炼这一家，不加新服务商、不加新 key；
+#   DeepSeek 直连没有这个服务。**和别的调用不一样的一处**：交上去的文件解析完当场删，但它的解析结果与任务记录在阿里那边
+#   留 7 天（它的错误码文档写 30 天），这段时间里在这把 key 所属账号的百炼控制台「任务记录」里看得到。
+#   在意的公司在本厂资料 company.yaml 写 data_flows.parsex: false（按公司下发，管那家所有电脑与网页版）；只关一台在
+#   config/formats.yaml 的 parsex.enabled。去向与风险的全文在 docs/数据去向与风险.md。
+#
+# ⚠ 真跑测试用的 key 另放一份（2026-10-24 用户拍板：测试全部走另一个账号的 api key，这条要写进配置文件）：
+#   开发机上真打模型的量法、探针、模型对比（tools/measure_doc_fill.py --sandbox 等）一律读 <data_root>/config/llm.test.yaml
+#   ——形状与这份一样、放在同一个目录、同样不进 git 与安装包——不读这份下发的 llm.yaml：这把是生产在用的、所有公司共用，
+#   测试的花费与模型开通状态都不该记在它上面。没有 llm.test.yaml 时量法停下来说清，明说 --shared-key 才用下发的那把。
+#
+# ⚠ 密钥下发（2026-08-31 用户拍板「所有人下完了都同一个百炼和 deepseek」）：
+#   正式密钥集中存放在公司云服务器的私有目录（要登录 token 才取得到，具体位置见内部运维文档），
+#   装好的应用在 设置页「账号与权限」登录公司账号即自动取回本机 <data_root>/config/llm.yaml。
+#   客户端只认 DeepSeek / 阿里 dashscope 官方 https 地址（bll/auth/llm_provision.py，
+#   白名单写死有测试锁定）；本模板依旧不含任何真实 key，安装包里也没有。
+
+# ⚠ 2026-09-03 拍板：所有 API 统一走百炼，text/vision 都用 qwen3.8-max
+#   （原生多模态，一个模型一个 key 全包）。
+#   2026-09-16 用户拍板 vision 换 qwen3.8-flash：同一张 40 行料单，max 要 97 秒
+#   （看图 35 秒才吐第一个字），flash 42～50 秒、首字 4～7 秒，合成印刷表上两者 240 格全对；
+#   手写与真实照片没验过，识别结果恒 needs_review 的护栏不因换模型放宽。text 段不动。
+#   公司统一下发的那份同日已改（服务器上留有改前备份）。
+#   DeepSeek 仍在数据口径授权名单与
+#   域名白名单内，仅不再作为缺省——要换回去把 text 段改成
+#   provider: deepseek / base_url: https://api.deepseek.com / model: deepseek-chat。
+#   base_url 用经典域名；百炼新的 workspace 专属域名不在 llm_provision 白名单里，
+#   要迁移须先改白名单与测试。
+#
+# ⚠ 2026-11-17 用户拍板「把全端的 3.8 全面换成 4.0」：text 段换 qwen4-max；flash 那几处「质量过关就全面替换 4.0，
+#   不过关继续用 flash」——用测试 key 拿真样本比过（比对组 13 组、照原样排版 4 页扫描件、手写 / 截图料单识别、
+#   收件箱 7 份样本、订货明细 79 行、对话 12 问），qwen4-max 不比 qwen3.8-flash 差，vision 段也换 qwen4-max。
+#   百炼上只有 qwen4-max（没有 flash / plus）；比 3.8 慢一截（同一份回传合同 90 秒对 34 秒）。
+#   qwen4-max 带 json_object 时常交回顶层数组，程序对它不发 json_object（model_limits.yaml 的 protocol 段）。
+#   公司统一下发的那份同日已改（服务器上留有改前备份）。
+
+# mock: true 时全程不联网，返回固定演示样例（pytest / 离线演示用）
+mock: true
+
+# 文本模型（OpenAI 兼容 /chat/completions；阿里云百炼）
+text:
+  provider: dashscope
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  model: "qwen4-max"
+  api_key: "TODO(plant)"
+
+# 视觉模型（扫描件/图片抽取；识别结果恒 needs_review 的护栏与模型无关，不解除）
+# 2026-11-17 起与 text 段一样用 qwen4-max（见上面 ⚠ 块；2026-09-16～11-17 用的是 qwen3.8-flash）
+vision:
+  provider: dashscope
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  model: "qwen4-max"
+  api_key: "TODO(plant)"
+
+# 请求参数
+# timeout_s 的含义（2026-09-16 实测后写明）：流式调用（对话、格式页的料单识别）里它是
+# 「两段回传之间最长多少秒没有回音就放弃」，活再大也不会因为整体耗时长而超时；
+# 非流式调用里它就是整次请求的上限。料单识别原先是非流式，实测 40 行的表要 96 秒
+# （模型看图 35 秒 + 每行约 1.5 秒），真实料单 60～75 行必撞 120 秒，故已改成流式。
+# server_error_retries / server_error_wait_s（2026-10-16）：模型服务回 5xx（百炼「InternalError.Algo …
+# Please try again later」这类）时自动再试几次、每次先等几秒。次数 0～3、秒数 0～30，没写按 1 次 / 3 秒
+# （bll/ai/llm_client.SERVER_RETRY_DEFAULTS）。再试一次最长可能又等一整个 timeout_s，别配大。
+# 原先这里的 max_retries 从来没有代码读过，2026-10-16 换成上面这两格；下发的旧文件里还写着它也没关系。
+request:
+  timeout_s: 120
+  server_error_retries: 1
+  server_error_wait_s: 3

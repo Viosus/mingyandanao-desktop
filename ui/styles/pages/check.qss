@@ -1,0 +1,104 @@
+/* 核对页：核对框（ui/widgets/check_drop_box.py）。
+   纯文字，无图标无 emoji（铁律 5）；拖入时的高亮靠 dragOver 属性换色，不画图形。
+   强调色与全应用同一支橙（accent.primary，2026-09-15 起不再分维度）。
+   2026-09-28 铁律 12：空框只有名字和虚线框，原先空框里那句引导（#checkDropHint）的样式随之删了。 */
+
+#checkBoxArea {
+    background: transparent;
+}
+
+#checkDropBox {
+    background-color: @{bg.card};
+    border: 1px dashed @{border.ctrl};
+    border-radius: 8px;
+}
+
+/* 拖进来的反馈（2026-09-15 用户「起码让人知道是放进了哪个框」）：
+   原先只把 1px 虚线换成 1px 实线，两个框并排时几乎看不出是哪一个亮了。
+   现在 **2px 实线 + 换底 + 标题跟着变色**，三样一起动才认得出来。 */
+#checkDropBox[dragOver="true"] {
+    border: 2px solid @{accent.primary};
+    background-color: @{bg.active};
+}
+
+#checkDropBox[dragOver="true"] #checkDropTitle {
+    color: @{accent.primary};
+}
+
+#checkDropBox:hover {
+    border-color: @{accent.primary};
+}
+
+#checkDropTitle {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#checkDropState {
+    color: @{accent.primary};
+    font-size: 14px;
+}
+
+#checkDropList {
+    background: transparent;
+    border: none;
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+#checkDropList::item {
+    padding: 3px 0px;
+    border-bottom: 1px solid @{border.subtle};
+}
+
+/* 框里的每一份文件是一行控件（2026-09-27：鼠标放上去露出画出来的红叉、按住能往外拖）。
+   悬停换一块浅底，人才知道这一行是可以操作的；「读出了什么 / 为什么没读」那句用弱字。 */
+#checkDropRow {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+}
+
+#checkDropRow:hover {
+    background-color: @{bg.hover};
+}
+
+/* 选中的那几行（2026-11-28 用户「所有文件列表都需要可以多选」）：同表格选中行那一支底色，悬停不换回浅底 */
+#checkDropRow[chosen="true"],
+#checkDropRow[chosen="true"]:hover {
+    background-color: @{table.sel};
+}
+
+#checkDropRowNote {
+    color: @{text.faint};
+    font-size: 14px;
+}
+
+/* 整理页「要转的文件」框底下那个「临时信息」小文本框（2026-10-05，只有整理页开）：
+   名字用弱一档的字，框本身照全应用输入框的样子（base.qss），字小一号、不另配颜色。 */
+#checkDropNotesName {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+QPlainTextEdit#checkDropNotes {
+    font-size: 14px;
+}
+
+/* 文件名下面那一格（2026-10-21）：Excel 选工作表、PDF 选页。一枚小胶囊——字是选中的那几张 / 那几页（数据），
+   不占一整颗按钮那么高；悬停描主色边，人才知道点得开。 */
+QPushButton#checkDropSheets, QPushButton#checkDropPages {
+    min-height: 0px;
+    padding: 2px 10px;
+    font-size: 14px;
+    color: @{text.secondary};
+    background-color: @{bg.card};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+}
+
+QPushButton#checkDropSheets:hover, QPushButton#checkDropPages:hover {
+    color: @{accent.primary};
+    border-color: @{accent.primary};
+}

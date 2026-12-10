@@ -1,0 +1,817 @@
+/* 全局基础样式（壳层 + 通用组件，各页独有样式见 pages/*.qss）
+   2026-09-24 明言大脑电脑版改版：照抄得到大脑——浅色为缺省、强调色是得到紫、外壳是左侧边栏
+   + 白色面板（面板之间隔一条外壳灰的缝）。强调色仍只有一支 accent.primary（2026-09-15 立的纪律，
+   颜色 09-24 由橙换紫；tests/test_single_accent.py）。
+   所以本文件里**不再有 QWidget[themeKey=…] 的四族变体**：那套规则靠设置页改主题时的
+   整树重抛光才会翻色，翻出来的是当时窗口键的颜色，正是「颜色来回跳」的机制；
+   收成无前缀单条之后颜色才稳。绿族 token 在 QSS 里一律不许再引用（tests/test_orange_only.py）。 */
+
+QMainWindow {
+    background-color: @{bg.chrome};
+}
+
+QWidget {
+    color: @{text.primary};
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 16px;
+}
+
+/* 常态就留着 2px 透明描边：拖放高亮只换颜色不换粗细，页面内容才不会跳一下
+   （拖放反馈见 ui/widgets/drag_feedback.py）。 */
+#pageRoot {
+    background-color: @{bg.work};
+    border: 2px solid transparent;
+}
+
+#pageRoot[dragOver="true"] {
+    border: 2px solid @{accent.primary};
+}
+
+/* ── 底条：常态是壳层灰（同顶栏），**不是满宽色带**（2026-09-15 第二轮）。
+   原先常态铺 brand.accent #9A4A10，深褐橙压在深色界面上读作暗红——用户报「页底一直有
+   红色的数据库链接提示」，看到的就是这条常态色带，而 alarm 红底在他那台机器上从没亮过。
+   现在：常态灰底 + text.secondary；只有真报警（alarm="true"）才红底白字。 ── */
+#footerBar {
+    background-color: @{bg.chrome};
+    min-height: 32px;
+    max-height: 32px;
+    border: none;
+}
+
+#footerBar[alarm="true"] {
+    background-color: @{brand.alarmRed};
+    border-top-color: @{brand.alarmRed};
+}
+
+#footerBar #alarmStrip {
+    background-color: @{accent.primary};
+    border-radius: 3px;
+    min-width: 8px;
+    max-width: 8px;
+    min-height: 18px;
+    max-height: 18px;
+}
+
+#footerBar[alarm="true"] #alarmStrip {
+    background-color: @{text.onBrand};
+}
+
+#footerBar #alarmText,
+#footerBar #footerStats {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+#footerBar #footerClock {
+    color: @{text.hint};
+    font-size: 14px;
+    padding-left: 12px;
+}
+
+/* 上传进度那句短字（环形进度旁边，2026-09-27）：与统计那句同色同字号 */
+#footerBar #footerRingText {
+    color: @{text.secondary};
+    font-size: 14px;
+    padding-right: 12px;
+}
+
+#footerBar[alarm="true"] #alarmText,
+#footerBar[alarm="true"] #footerStats,
+#footerBar[alarm="true"] #footerRingText {
+    color: @{text.onBrand};
+}
+
+/* 连不上库时右边那句可点（去设置页登录）——字色提一档 + 下划线，让人知道它不是死文字 */
+#footerBar #footerStats[problem="true"] {
+    color: @{text.primary};
+    text-decoration: underline;
+}
+
+/* ── 面板 / 表格 ── */
+QFrame[zjRole="panel"] {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+}
+
+QFrame[zjRole="card"] {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 8px;
+}
+
+QFrame[zjRole="infoBox"] {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.ctrl};
+    border-left: 3px solid @{accent.primary};
+    border-radius: 6px;
+}
+
+QTableWidget[zjRole="table"] {
+    background-color: @{table.row};
+    /* 隔行色用 table.rowAlt（2026-10-12）：原先写 bg.panel，浅色主题下与 table.row 都是白，斑马行等于没有 */
+    alternate-background-color: @{table.rowAlt};
+    gridline-color: @{border.subtle};
+    border: none;
+    selection-background-color: @{table.sel};
+}
+
+QTableWidget[zjRole="table"] QTableCornerButton::section {
+    background-color: @{table.header};
+    border: none;
+}
+
+QTableWidget[zjRole="table"]::item {
+    padding: 7px 6px;
+    border-bottom: 1px solid @{border.subtle};
+}
+
+QTableWidget[zjRole="table"]::item:selected {
+    background-color: @{table.sel};
+}
+
+QHeaderView::section {
+    background-color: @{table.header};
+    color: @{text.secondary};
+    padding: 9px 8px;
+    border: none;
+    border-bottom: 1px solid @{border.main};
+    border-right: 1px solid @{border.subtle};
+    font-size: 15px;
+}
+
+/* ── 输入框 ── */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QTextEdit, QPlainTextEdit {
+    background-color: @{bg.input};
+    color: @{text.primary};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+    padding: 4px 10px;
+    min-height: 32px;
+}
+
+QComboBox::drop-down,
+QDateTimeEdit::drop-down {
+    background: transparent;
+    border: none;
+    width: 30px;
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+}
+
+QComboBox::down-arrow,
+QDateTimeEdit::down-arrow {
+    image: url("__ASSETS__/down_arrow.png");
+    width: 20px;
+    height: 20px;
+    margin-right: 8px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: @{bg.panel};
+    color: @{text.primary};
+    border: 1px solid @{border.ctrl};
+    selection-background-color: @{table.sel};
+    outline: none;
+}
+
+QLineEdit:focus,
+QComboBox:focus,
+QSpinBox:focus,
+QDoubleSpinBox:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus,
+QDateTimeEdit:focus { border: 1px solid @{accent.primary}; }
+
+/* 点选日期的月历小窗（ui/widgets/date_field.py，2026-10-12「日期都变成日历选择格式」） */
+#dateFieldPopup {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.ctrl};
+    border-radius: 8px;
+}
+
+#dateFieldPopup QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: @{bg.panel};
+}
+
+#dateFieldPopup QCalendarWidget QToolButton {
+    color: @{text.primary};
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-weight: 600;
+}
+
+#dateFieldPopup QCalendarWidget QToolButton:hover {
+    background-color: @{bg.hover};
+}
+
+#dateFieldPopup QCalendarWidget QAbstractItemView:enabled {
+    background-color: @{bg.panel};
+    color: @{text.primary};
+    selection-background-color: @{accent.primary};
+    selection-color: @{text.inverse};
+    outline: none;
+}
+
+#dateFieldPopup QCalendarWidget QAbstractItemView:disabled {
+    color: @{text.faint};
+}
+
+QLabel[class="fieldLabel"] {
+    color: @{text.secondary};
+    font-size: 15px;
+}
+
+QLabel[class="formSectionTitle"] {
+    font-size: 16px;
+    font-weight: 600;
+    color: @{text.primary};
+}
+
+/* 页标题用正文色不用强调色：强调色只给可点的、选中的、当前的东西，
+   静态标题也上橙就满屏都是橙，什么都不突出了。 */
+QLabel[class="pageTitle"] {
+    font-size: 20px;
+    font-weight: 700;
+    color: @{text.primary};
+}
+
+QLabel[class="infoText"] {
+    color: @{text.hint};
+    font-size: 15px;
+}
+
+/* 数据超过了配置的上限（2026-10-09：格式页「转换规则」小窗里规则段的字数超过 knowledge.yaml 的 rules.warn_chars）。
+ * 只换颜色，字还是那一句数据（铁律 12）。 */
+QLabel[class="warnText"] {
+    color: @{state.warn};
+    font-size: 15px;
+}
+
+/* 圆角 6px（2026-09-15 用户「按键要圆角」，原 2px 几乎看不出来）。
+ * 不走 token：_scale_px 只缩 font-size 与 min/max-height，radius 写死在这里最直白。
+ * 五种角色（primary / ghost / muted / outline / fail）的圆角必须一致，否则同一排按钮
+ * 看着像两套控件（tests/test_ui_feedback_offscreen.py 检的就是这五种）。 */
+QPushButton[btnRole="primary"] {
+    background-color: @{accent.primary};
+    color: @{text.inverse};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 20px;
+    font-weight: 600;
+    min-height: 32px;
+}
+
+QPushButton[btnRole="primary"]:hover { background-color: @{accent.primary|lighten:12}; }
+
+QPushButton[btnRole="ghost"] {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+    padding: 4px 16px;
+    min-height: 32px;
+}
+
+QPushButton[btnRole="ghost"]:hover {
+    background-color: @{bg.hover|lighten:8};
+    border-color: @{accent.primary};
+}
+
+QPushButton[btnRole="muted"] {
+    background-color: transparent;
+    color: @{text.secondary};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+    padding: 4px 16px;
+    min-height: 32px;
+}
+
+QPushButton[btnRole="muted"]:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+}
+
+QPushButton[btnRole="outline"] {
+    background-color: transparent;
+    color: @{accent.primary};
+    border: 1px solid @{accent.primary};
+    border-radius: 6px;
+    padding: 4px 16px;
+    min-height: 32px;
+}
+
+QPushButton[btnRole="outline"]:hover { background-color: @{bg.hover}; }
+
+/* 二选一：紧凑分段按钮 */
+QPushButton[btnRole="toggle"] {
+    background-color: @{bg.input};
+    color: @{text.secondary};
+    border: 1px solid @{border.ctrl};
+    padding: 3px 18px;
+    min-width: 60px;
+    min-height: 28px;
+    max-height: 30px;
+}
+
+/* 选中那一段：淡强调色底 + 强调色字（2026-09-24 改）。原先是正文色压在压暗的强调色上，
+ * 浅色主题下只有约 2.4:1——一直没人盯着，因为这一对不在对比度配对表里 */
+QPushButton[btnRole="toggle"][toggleActive="true"] {
+    color: @{accent.primary};
+    font-weight: 600;
+    border: 1px solid @{accent.primary};
+    background-color: @{accent.soft};
+}
+
+/* AI收件箱页签「值」那一格的下拉（2026-10-22，ui/widgets/inbox_panel.py 的 _ChoiceCell）：摆在树的一格里，
+ * 比表单里的输入框矮一截，一行行排下来不显得挤 */
+QComboBox#inboxChoiceCombo {
+    min-height: 26px;
+    padding: 1px 8px;
+    /* 弹开的列表一律摆在下拉下面、全部选项都露着（2026-12-07）。Fusion 缺省把「摆着的那一项」盖在下拉上，
+     * 下拉上什么都没摆时列表被挤成一行带滚动箭头（「粘附框」只露出「否」、「是」藏在上面） */
+    combobox-popup: 0;
+}
+
+/* 没收到、下拉上什么都没摆：那句「未提供」是提示灰，别像选上了一个选项（_ChoiceCell 挂的 unset 属性） */
+QComboBox#inboxChoiceCombo[unset="true"] {
+    color: @{text.hint};
+}
+
+QPushButton[btnRole="settingsNav"] {
+    background: transparent;
+    border: none;
+    border-left: 2px solid transparent;
+    color: @{text.secondary};
+    text-align: left;
+    padding: 9px 10px;
+    font-size: 15px;
+}
+
+/* 选中项：左侧 2px 强调色竖线 + 强调色字。不再手抄 rgba——那四行是「改了 token 也不跟着变」的老坑。
+ * 2026-10-04 改：原先写的是 [navActive="true"]，而 NavRail 标当前项用的是 setChecked，没有一处设过
+ * navActive，设置页与报价页的当前项与别的项画得一模一样。tests/test_qss_guards.py 拿像素锁着。 */
+QPushButton[btnRole="settingsNav"]:checked { border-left-color: @{accent.primary}; color: @{accent.primary}; }
+
+QPushButton[btnRole="fail"] {
+    background-color: @{state.errorBg};
+    color: @{text.onDanger};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 16px;
+    min-height: 32px;
+}
+
+QPushButton[btnRole="fail"]:hover { background-color: @{state.errorBg|lighten:10}; }
+
+QScrollArea {
+    background: transparent;
+    border: none;
+}
+
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+
+QStackedWidget {
+    background: transparent;
+}
+
+/* 滚动条（用户反馈第 10 条：滑条都太细了，上下和左右移动不方便）。
+ * 6px 的条在 1440 宽的窗口上只有约 0.4% 宽度，鼠标要瞄准才抓得住。
+ * 改成 14px 槽 + 10px 滑块（留 2px 内缩，看着不顶满；2026-10-12 第 2 条由 12 加到 14），并给槽一点底色
+ * ——原先槽是全透明的，滑块之外根本看不出"这里能拖"。
+ * 刻意**不改 `_scale_px`**：那会破 test_scale_px_only_touches_heights 那条
+ * 守卫测试，而加粗本身不需要跟字号缩放。 */
+QScrollBar:vertical {
+    background: @{table.rowAlt};
+    width: 14px;
+    margin: 0;
+    border-radius: 7px;
+}
+
+QScrollBar::handle:vertical {
+    background: @{scroll.handle};
+    border-radius: 4px;
+    min-height: 32px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: @{border.ctrl};
+}
+
+QScrollBar::handle:vertical:pressed {
+    background: @{text.hint};
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+
+QScrollBar:horizontal {
+    background: @{table.rowAlt};
+    height: 14px;
+    margin: 0;
+    border-radius: 7px;
+}
+
+QScrollBar::handle:horizontal {
+    background: @{scroll.handle};
+    border-radius: 4px;
+    min-width: 32px;
+    margin: 2px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: @{border.ctrl};
+}
+
+QScrollBar::handle:horizontal:pressed {
+    background: @{text.hint};
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
+}
+
+/* ── 提示条：刚做那一下的结果 + 「重试」这类动作键（2026-09-28 铁律 12 起闲着时不露面，
+      只为指路的跳转键不再摆） ── */
+
+#hintBar {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{accent.primary};
+    border-radius: 8px;
+}
+
+#hintBar[kind="warn"] {
+    border-left-color: @{state.warn};
+}
+
+#hintBar #hintBarText {
+    color: @{text.secondary};
+    font-size: 15px;
+}
+
+/* ── 眼睛助手、四颗圆钮、圆钮点开的小窗口（2026-09-25 P7：浮到桌面上）──
+ * 眼睛本身与围着它的四颗圆钮都是 QPainter 画的（ui/widgets/eye_paint.py、eye_bubbles.py，
+ * 颜色画时读 token），这里只管那几扇小窗的底。眼睛与圆钮都是**透明的小窗**：
+ * 窗口本身必须透明，不然四周留给软阴影的那一圈会是一块灰底。
+ * 圆钮原先是 QSS 画的文字胶囊（#eyeBubbleKey 那几条），2026-09-27 改成图标圆钮之后
+ * 整个由控件自己画，QSS 里一条规则都不剩——eye.* 那一族蓝在 QSS 里从此没有用处，
+ * 只在 eye_*.py 里取（tests/test_single_accent.py 锁着）。小窗口本身是普通面板（它装的是页面）。
+ * 眼睛的说话气泡（#eyeBubbleWin 那几条）2026-09-25 随「眼睛不说话」一起删了。
+ * 纯文字，不用图形记号（铁律 5）。 */
+
+#eyeAssistant,
+#eyeBubbleMenu {
+    background: transparent;
+}
+
+/* 小窗口：不透明（D5，半屏那么大一扇半透明窗在 Win7 上每重画一次都要推一整张分层位图）。
+ * 小窗那一种 10px 圆角——不是画出来的，是切出来的（window_corners.round_corners：Win11 请合成器切，
+ * 别处退回遮罩；2026-09-26 用户拍板只给无边框顶层窗切圆角）；这里的 border-radius 只是让 1 像素边
+ * 跟着角走。半屏那一种贴着屏幕右边、占满整高，是直角，只在左边留一道细线。 */
+#eyeDock {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 10px;
+}
+
+#eyeDock[dockMode="half"] {
+    border: none;
+    border-left: 1px solid @{border.subtle};
+    border-radius: 0px;
+}
+
+#eyeDock #eyeDockHead {
+    background: transparent;
+}
+
+#eyeDock #eyeDockTitle {
+    color: @{text.primary};
+    font-size: 16px;
+    font-weight: 600;
+}
+
+#eyeDock #eyeDockNote {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+#eyeDock #eyeDockBody,
+#eyeDock #eyeDockScroll {
+    background: transparent;
+    border: none;
+}
+
+/* ── 新手引导的气泡（ui/widgets/coach_mark.py，2026-10-11）──
+ * 2026-10-12 起底、1 像素边、圆角与伸出去的三角都由它自己画（窗形是切出来的：圆角本体 ∪ 三角），
+ * 原先 #coachMark 的底 / 边 / 圆角三条退休了；这里只剩文案与「N / M」的字。
+ * 里面一只画出来的小眼睛 + 一句文案 + 「N / M」+ 两颗键（键走 btnRole 那几条）。 */
+#coachMark #tourText {
+    color: @{text.primary};
+    font-size: 16px;
+}
+
+#coachMark #tourStep {
+    color: @{text.faint};
+    font-size: 14px;
+}
+
+/* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
+ * 用户反馈第 5 条要各栏底色不同。原先这一列是裸的 QVBoxLayout，既没容器也没底色，
+ * 和右边的内容区糊成一片。顶上那颗「收起」键 2026-09-25 按用户要求删了，
+ * 这一段只管底色与边框。 */
+#navRail {
+    background-color: @{bg.rail};
+    border: 1px solid @{border.subtle};
+    border-radius: 8px;
+}
+
+/* ── 分段页签（ui/widgets/segmented_tabs.py，2026-09-24 并页：知识库顶上那四段） ──
+ * 照侧栏的口径：一条浅灰底槽，亮着的那段是白底圆角胶囊 + 加粗（同 #navItem:checked），
+ * 不上强调色——强调色只给可点的主按钮，四段都可点、都上紫就什么都不突出了。
+ * 它不是五种 btnRole 之一，所以用 #segmentedTabs 这一段单独管。 */
+#segmentedTabs {
+    background-color: @{bg.chip};
+    border: 1px solid @{border.card};
+    border-radius: 8px;
+}
+
+#segmentedTabs QPushButton {
+    background-color: transparent;
+    color: @{text.secondary};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 14px;
+    min-height: 30px;
+    font-size: 15px;
+}
+
+#segmentedTabs QPushButton:hover {
+    background-color: @{bg.navHover};
+    color: @{text.primary};
+}
+
+#segmentedTabs QPushButton:pressed {
+    background-color: @{bg.active};
+}
+
+#segmentedTabs QPushButton:checked {
+    background-color: @{bg.navActive};
+    border-color: @{border.card};
+    color: @{text.primary};
+    font-weight: 600;
+}
+
+
+/* ── 确认小窗（ui/widgets/confirm_dialog.py，2026-09-24 起替掉三处 QMessageBox 确认框） ── */
+QDialog#confirmDialog {
+    background-color: @{bg.panel};
+}
+
+QLabel#confirmBody {
+    color: @{text.primary};
+    font-size: 16px;
+}
+/* ── 得到式外壳（2026-09-24 明言大脑电脑版改版，见 activity/main_window.py 文件头） ──
+   窗口底与侧栏是外壳灰，工作区与右半边 AI 栏是白色圆角面板，两块之间隔一条 8px 的缝（得到2）。 */
+#shellRoot,
+#contentColumn {
+    background-color: @{bg.chrome};
+}
+
+#workCell {
+    background-color: @{bg.work};
+    border: 1px solid @{border.subtle};
+    border-radius: 8px;
+}
+
+#chatCell {
+    background-color: @{bg.chat};
+    border: 1px solid @{border.subtle};
+    border-radius: 8px;
+}
+
+#pageWindow {
+    background-color: @{bg.work};
+}
+
+/* 自绘标题栏（ui/widgets/window_chrome.py，2026-09-28 真无边框）：外壳灰一条，三颗窗口键是画的、不走 QSS。
+   Win10 / Win7 不最大化时窗框层打 chromeBorder="on"，画 1px 窗边（Win11 由系统画圆角与细边）；
+   窗框同时给那一层留 1px 内边距，不然 QSS 的边被铺满的子控件盖住 */
+#titleBar {
+    background-color: @{bg.chrome};
+    border: none;
+}
+
+#shellRoot[chromeBorder="on"],
+#pageWindow[chromeBorder="on"] {
+    border: 1px solid @{border.main};
+}
+
+/* 左侧边栏（ui/widgets/sidebar.py）：选中那一项是白底圆角胶囊，分组小标题是灰色小字。
+   2026-09-27 起侧栏是盖在内容列上的浮层，根布局里坐着一个同色的 72px 空位（#sidebarSeat）占着它的地方 */
+#sidebar,
+#sidebarSeat {
+    background-color: @{bg.sidebar};
+    border: none;
+}
+
+/* 「明言大脑」词标与分组小标题 2026-10-12 起是画出来的（sidebar._Wordmark / _SectionCaption：
+   随展开动画淡入淡出），原先 QLabel#sidebarWordmark / QLabel#navSection 两条规则跟着退休 */
+
+QPushButton#navItem {
+    background-color: transparent;
+    color: @{text.primary};
+    border: none;
+    border-radius: 8px;
+    text-align: left;
+    padding: 0px 12px;
+    min-height: 48px;
+    font-size: 16px;
+}
+
+/* 窗口矮得放不下全部导航项时矮一档（ui/widgets/sidebar.py `_sync_compact`，2026-10-12） */
+QPushButton#navItem[compact="true"] {
+    min-height: 40px;
+}
+
+QPushButton#navItem:hover {
+    background-color: @{bg.navHover};
+}
+
+QPushButton#navItem:checked {
+    background-color: @{bg.navActive};
+    font-weight: 600;
+}
+
+QLabel#navBadge {
+    background-color: @{bg.badge};
+    color: @{text.hint};
+    border-radius: 8px;
+    padding: 0px 6px;
+    font-size: 13px;
+}
+
+QLabel#navBadge[tone="blocked"] {
+    color: @{state.error};
+}
+
+QLabel#navBadge[dot="true"] {
+    background-color: @{state.error};
+    border-radius: 4px;
+    padding: 0px;
+}
+
+/* 「待办」挂的到点条数（2026-10-12）：字用主色，图标轨上的点也是主色（红点留给「卡住了」） */
+QLabel#navBadge[tone="due"] {
+    color: @{accent.primary};
+}
+
+QLabel#navBadge[tone="due"][dot="true"] {
+    background-color: @{accent.primary};
+}
+
+/* 待办到点提醒的小窗（ui/widgets/todo_toast.py） */
+#todoToast {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.ctrl};
+    border-radius: 8px;
+}
+
+/* 内容区顶上那条细栏（ui/widgets/content_header.py） */
+#contentHeader {
+    background-color: transparent;
+}
+
+/* 明言AI 面板头（ui/widgets/ai_panel_header.py，照得到2） */
+#aiPanelHeader {
+    background-color: @{bg.chat};
+    border-bottom: 1px solid @{border.subtle};
+}
+
+QLabel#aiHeadTitle {
+    color: @{text.primary};
+    font-size: 17px;
+    font-weight: 600;
+}
+
+/* 名字右边那一小段：这个对话的工作模式（2026-10-16，bll/ai/work_modes.py）。普通对话时藏着 */
+QLabel#aiHeadMode {
+    color: @{accent.primary};
+    font-size: 15px;
+    font-weight: 600;
+    padding-left: 6px;
+}
+
+/* 面板头右边那三颗（objectName 仍是 aiHeadBtn）2026-09-26 起是 IconButton，自己画底与图标，
+   原来这里那套带字按钮的 padding / 底色规则对它不起作用，删了 */
+
+/* 空对话：一句问候 + 几颗可点的示例问题（得到2「Hi, 来和小步聊聊」） */
+QLabel#greeting {
+    color: @{text.primary};
+    font-size: 24px;
+}
+
+QPushButton#suggestChip {
+    background-color: @{bg.chip};
+    color: @{text.secondary};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 15px;
+    text-align: left;
+}
+
+QPushButton#suggestChip:hover {
+    background-color: @{bg.hover};
+    color: @{text.primary};
+    border-color: @{accent.primary};
+}
+
+/* 首页（activity/home_activity.py）：顶上的大会话框、「你还可以」、结果那一行 */
+#promptBox {
+    background-color: @{bg.input};
+    border: 1px solid @{border.main};
+    border-radius: 12px;
+}
+
+#promptBox[focused="true"] {
+    border-color: @{accent.primary};
+}
+
+QPlainTextEdit#promptInput {
+    background-color: transparent;
+    border: none;
+    font-size: 16px;
+}
+
+QLabel#homeSectionTitle {
+    color: @{text.hint};
+    font-size: 15px;
+}
+
+QLabel#homeNote {
+    color: @{text.secondary};
+    font-size: 15px;
+}
+
+#attachmentChip {
+    background-color: @{bg.chip};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+}
+
+/* 快速跳转（Ctrl+K，ui/widgets/quick_switcher.py）：不透明（Win7 没开合成时半透明的四角是黑的），
+ * 圆角是切出来的（window_corners.round_corners，2026-09-26），border-radius 只让 1 像素边跟着角走 */
+#quickSwitcher {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.main};
+    border-radius: 10px;
+}
+
+QLineEdit#switcherInput {
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid @{border.subtle};
+    font-size: 18px;
+    padding: 6px 2px;
+}
+
+QListWidget#switcherList {
+    background-color: transparent;
+    border: none;
+}
+
+QListWidget#switcherList::item {
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+
+QListWidget#switcherList::item:selected {
+    background-color: @{bg.active};
+    color: @{text.primary};
+}
+
+QLabel#switcherNote {
+    color: @{state.error};
+    font-size: 14px;
+}
+
+/* 挑单小窗（首页「导出合同」没有当前单时） */
+#orderPicker {
+    background-color: @{bg.panel};
+}

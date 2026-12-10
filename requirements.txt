@@ -1,0 +1,21 @@
+# 明言大脑电脑版 依赖（Python 3.14，venv：.venv）
+# 已于 2026-08-26 在 Python 3.14.6 全量验证可导入。
+PySide6
+pydantic
+PyYAML
+httpx
+openpyxl
+xlrd==1.2.0        # 老 .xls（OLE2+BIFF8，WPS 生成）；2.x 起砍掉了 xls 支持，必须 1.2.0
+pdfplumber         # PDF 文字层解析（MIT；不用 PyMuPDF，规避 AGPL）
+python-docx
+reportlab       # PDF 生成（2026-08-28 用户拍板引入；中文字体见 bll/formats/pdf_cn.py）
+ezdxf              # DXF 读写；DWG 经 ODA File Converter 转换（路径见 config/dwg.yaml）
+pypdfium2          # 矢量 PDF 取几何与文字（bll/dwg/pdf_*.py、bll/drawings.py）。
+                   # 不用 pdfplumber 干这件事：它逐字符给文字、旋转字的字号是错的，
+                   # 数对象 89 秒对 pdfium 的 0.12 秒。自带 pdfium.dll，PyInstaller 有现成 hook。
+PyMySQL            # 共库：连阿里云 RDS MySQL（纯 Python，无 DLL；bll/store/dbapi.py）2026-09-05
+opencv-python-headless   # 手画图自动描线转 DXF（bll/dwg/sketch_vector.py）；headless 版无 GUI 依赖。2026-09-08 用户选「效果优先」引入
+cryptography       # 更新清单的 Ed25519 签名 / 验签（bll/update/manifest.py、tools/publish_release.py，2026-10-11 应用内自动更新）。
+                   # 原先只是 pdfminer 的间接依赖，写明让 PyInstaller 一定收它。Win7 那套环境另钉 42.0.5（docs/发版与运维.md 2.1），别对齐。
+pytest
+pytest-xdist       # 全套测试并行跑（-n 8 --dist loadfile，2026-10-26）；应用不 import 它，不进安装包

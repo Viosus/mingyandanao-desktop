@@ -1,0 +1,57 @@
+/* 报价页（2026-10-22 起两段：报价 / 报价文件；「报价」那一段照整理页三个框，activity/quote_workbench.py）。
+   算不出价要显眼——那是要人去补参数的，不是可以忽略的。 */
+
+/* 「价格」那一框右上角的总报价：主色大号字（照用户画的报价界面） */
+#pageRoot[pageKey="pricing"] #quoteTotal {
+    color: @{accent.primary};
+    font-size: 24px;
+    font-weight: 700;
+}
+
+/* 算不出：不给数，写「算不出」，用警示色 */
+#pageRoot[pageKey="pricing"] #quoteTotal[tone="warn"] {
+    color: @{state.warn};
+    font-size: 18px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteTitle {
+    font-size: 17px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteConfirmCount {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+/* 上次报价：只是参考，灰字、左边一道主色线，跟本次的数分得开 */
+#pageRoot[pageKey="pricing"] #quoteLastPrice {
+    color: @{text.secondary};
+    font-size: 14px;
+    border-left: 3px solid @{accent.primary};
+    padding: 4px 8px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteWarnings,
+#pageRoot[pageKey="pricing"] #quoteFilesNote {
+    color: @{state.warn};
+    font-size: 14px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteItemList::item,
+#quoteKnowledgeDialog #quoteKnowledgeList::item {
+    padding: 6px 4px;
+    border-bottom: 1px solid @{border.main};
+}
+
+#pageRoot[pageKey="pricing"] #quoteItemList::item:selected,
+#quoteKnowledgeDialog #quoteKnowledgeList::item:selected {
+    background-color: @{bg.active};
+    color: @{text.primary};
+}
+
+/* 「相关知识」小窗：一页都没有时那一句（没有 / 读不出的原因） */
+#quoteKnowledgeDialog #quoteKnowledgeEmpty {
+    color: @{text.secondary};
+    font-size: 15px;
+    qproperty-alignment: AlignCenter;
+}

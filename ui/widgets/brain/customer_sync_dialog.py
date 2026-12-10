@@ -1,0 +1,397 @@
+# -*- coding: utf-8 -*-
+"""客户双端同步的清单窗（2026-10-03，`bll/brain/sync_customers.py` 的界面那一半）。
+
+用户拍板（见那个模块的文件头）：先读两边、算出清单给人看，人认过、勾过、选过、点了「同步」才写。
+这扇窗只管看和选，**一个字都不写**——写在客户页起的后台任务里（`apply_plan`）。
+
+五个页签（没有内容的页签藏起来）：
+- 「可能是同一家」：每一对一行（电脑端 / 手机端 / 依据 / 是不是同一家）。缺省「未定」——没定的那几家
+  两边都不动（不建到对面），下次接着问。**每认一对，别的四个页签按同一份快照重算一遍**
+  （`build_plan`，不联网），认成同一家的那一对的格子会出现在「补格子」「两边不一样」里。
+  这个页签的行**只增不减**：认过的那几对留在原处、选择看得见、改得回来；重算之后冒出来的新的一对接在后面
+  （复核：原先一对认成「是同一家」，同一家的别几对就灰掉、不再算「没定」，被挤出来的那一家缺省勾着建到了对面——
+  恰恰是用户说的「名字不完全一样的重复」）。同一家已经对上了别的，这一对仍然要人认：认「是」就是「这一家是
+  重复的那一份，不建过去」，那一格写着它已经对上了哪一家。重算之后已经不成问题、又没人认过的那几对灰掉。
+- 「只在手机端」「只在电脑端」：勾上的建到另一边；像测试数据的缺省不勾。不是管理员时
+  「只在电脑端」整个藏起来（销售只看得到自己名下的客户，往手机端建会多出别人名下早有的客户）。
+- 「补格子」：一边空、一边有的格子，以及没人碰过的镜像跟着源头改的格子；缺省都勾上。
+- 「两边不一样」：两边都填了、但不一样的格子（含同步之后一边被人清掉的），缺省「不动」；
+  「上次同步时」那一列是上次两边一致时的值，看得出是哪边改过。
+- 「补格子」「两边不一样」两页都摆着两边各叫什么、怎么对上的（复核：原先只摆电脑端的名字，按 ERP 编号或
+  老的对应关系对上的那一家到底是手机端哪一家，人看不到）。
+
+窗上的字只有名字与数据（铁律 12）：页签名带条数，表头是名字，下拉项是名字；
+最上面一行读到了多少（数据）、最下面一行照现在的勾选会写多少（数据），对象名登在 `DATA_LABELS`。
+服务器来的字上界面前一律过 `present.plain()`（客户页文件头第 10 条）。
+
+测试与 Win7 排查：`decide()` 替人选；`sync()` 替人点「同步」；
+`outcome()` 拿 (清单, 人的决定)。QDialog 不是 QMessageBox，Win7 模态那一关真 exec 得到
+（`tools/win7_dialog_sweep.py`）。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from bll.brain.present import plain
+from bll.brain.sync_customers import (
+    Candidate,
+    Choices,
+    MatchParams,
+    Snapshot,
+    SyncPlan,
+    build_plan,
+    column_limits,
+    load_params,
+)
+# 窗上的字、每一格摆什么、最上面与最下面那两行挪到 `bll/brain/sync_view.py`（2026-10-26 网页版第 2 期：
+# 网页版的清单窗摆同一份），这里转引——`m.TAB_*`、`m.brief`、`m.DECISIONS` 照旧取得到；改一句两边一起变
+from bll.brain.sync_view import (  # noqa: F401
+    CANCEL_TEXT,
+    DECISIONS,
+    HEAD_CANDIDATES as _HEAD_CANDIDATES,
+    HEAD_CHANGES as _HEAD_CHANGES,
+    HEAD_CONFLICTS as _HEAD_CONFLICTS,
+    HEAD_LOCAL_ONLY as _HEAD_LOCAL_ONLY,
+    HEAD_SERVER_ONLY as _HEAD_SERVER_ONLY,
+    PICKS,
+    SYNC_TEXT,
+    TAB_CANDIDATES,
+    TAB_CHANGES,
+    TAB_CONFLICTS,
+    TAB_LOCAL_ONLY,
+    TAB_SERVER_ONLY,
+    TITLE,
+    candidate_cells,
+    candidate_enabled,
+    change_cells,
+    conflict_cells,
+    head_text,
+    one_side_cells,
+    tab_counts,
+    tab_title,
+    totals_text,
+)
+from bll.widgets.theme import T
+from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.cell_widgets import fit_rows, put_cell_widget
+from ui.widgets.tips import item_data_tip
+
+_ROLE_KEY = Qt.ItemDataRole.UserRole + 7
+
+
+def _item(text: str, *, tip: str = "") -> QTableWidgetItem:
+    item = QTableWidgetItem(plain(text or ""))
+    item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+    if tip:
+        item_data_tip(item, plain(tip))
+    return item
+
+
+def _check_item(key: str, on: bool) -> QTableWidgetItem:
+    item = QTableWidgetItem("")
+    item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+    item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+    item.setData(_ROLE_KEY, key)
+    return item
+
+
+def _table(name: str, heads: Tuple[str, ...], stretch: Tuple[int, ...]) -> QTableWidget:
+    """一页的表：`stretch` 那几列（装客户资料、值的）分掉余下的宽度，别的列按内容收紧。"""
+    t = QTableWidget(0, len(heads))
+    t.setObjectName(name)
+    t.setHorizontalHeaderLabels(list(heads))
+    t.verticalHeader().setVisible(False)
+    t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    t.setWordWrap(True)
+    head = t.horizontalHeader()
+    head.setStretchLastSection(False)
+    for col in range(len(heads)):
+        head.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch if col in stretch
+                                  else QHeaderView.ResizeMode.ResizeToContents)
+    return t
+
+
+class CustomerSyncDialog(QDialog):
+    """双端同步的清单。`outcome()` → (清单, 人的决定)；只在人点了「同步」之后有意义。"""
+
+    def __init__(self, parent: Optional[QWidget], snapshot: Snapshot, *,
+                 params: Optional[MatchParams] = None,
+                 limits: Optional[Dict[str, int]] = None,
+                 plan: Optional[SyncPlan] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("customerSyncDialog")
+        self.setWindowTitle(TITLE)
+        self.setModal(True)
+        self.setMinimumSize(T.px(900), T.px(520))
+        self._snap = snapshot
+        self._params = params or load_params()          # 同一个对象：快照上的「像不像」按它记着，重算不重比
+        self._limits = column_limits() if limits is None else limits
+        #: 认成「是同一家」的几对，**按人认定的先后**（第二轮复核 N6：同一家被两行认了「是」时，先认的那一行
+        #: 对上、后认的那一行是重复的一份——与清单上那一格写的「已对上……」一致；原先按编号排，结果反了）
+        self._same: List[Tuple[int, int]] = []
+        self._not_same: Set[Tuple[int, int]] = set()
+        self._ticks: Dict[str, bool] = {}
+        self._picks: Dict[str, str] = {}
+        self._filling = False
+        # 页面在线程里已经算好的那一份就直接用（认「像不像」要两两比，别在界面线程上再算一遍）
+        self._plan: SyncPlan = plan if plan is not None else build_plan(
+            snapshot, params=self._params, limits=self._limits)
+        #: 「可能是同一家」那一页摆过的每一对（只增不减）与每一对的下拉
+        self._cand_rows: List[Candidate] = []
+        self._decide_boxes: Dict[Tuple[int, int], QComboBox] = {}
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.px(18), T.px(16), T.px(18), T.px(14))
+        v.setSpacing(T.px(10))
+
+        self._head = QLabel(self._head_text())
+        self._head.setObjectName("customerSyncHead")
+        self._head.setTextFormat(Qt.TextFormat.PlainText)
+        self._head.setWordWrap(True)
+        v.addWidget(self._head)
+
+        self._tabs = QTabWidget()
+        self._tabs.setObjectName("customerSyncTabs")
+        self._t_cand = _table("customerSyncCandidates", _HEAD_CANDIDATES, (0, 1))
+        self._t_server = _table("customerSyncServerOnly", _HEAD_SERVER_ONLY, (3,))
+        self._t_local = _table("customerSyncLocalOnly", _HEAD_LOCAL_ONLY, (2,))
+        self._t_changes = _table("customerSyncChanges", _HEAD_CHANGES, (6, 7))
+        self._t_conflicts = _table("customerSyncConflicts", _HEAD_CONFLICTS, (4, 5))
+        self._pages = ((self._t_cand, TAB_CANDIDATES), (self._t_server, TAB_SERVER_ONLY),
+                       (self._t_local, TAB_LOCAL_ONLY), (self._t_changes, TAB_CHANGES),
+                       (self._t_conflicts, TAB_CONFLICTS))
+        for table, name in self._pages:
+            self._tabs.addTab(table, name)
+        for table in (self._t_server, self._t_local, self._t_changes):
+            table.itemChanged.connect(self._on_item_changed)
+        v.addWidget(self._tabs, stretch=1)
+
+        self._totals = QLabel("")
+        self._totals.setObjectName("customerSyncTotals")
+        self._totals.setTextFormat(Qt.TextFormat.PlainText)
+        self._totals.setWordWrap(True)
+        v.addWidget(self._totals)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        self._cancel_btn = QPushButton(CANCEL_TEXT)
+        set_btn_role(self._cancel_btn, "muted")
+        self._cancel_btn.setAutoDefault(False)
+        self._cancel_btn.clicked.connect(self.reject)
+        row.addWidget(self._cancel_btn)
+        self._sync_btn = QPushButton(SYNC_TEXT)
+        set_btn_role(self._sync_btn, "primary")
+        self._sync_btn.setAutoDefault(False)
+        self._sync_btn.clicked.connect(self.accept)
+        row.addWidget(self._sync_btn)
+        v.addLayout(row)
+
+        self._refill()
+        wire_button_cursors(self)
+        first = next((i for i in range(self._tabs.count()) if self._tabs.isTabVisible(i)), 0)
+        self._tabs.setCurrentIndex(first)
+
+    # ------------------------------------------------------------------ 字
+
+    def _head_text(self) -> str:
+        return head_text(self._plan)
+
+    def _totals_text(self) -> str:
+        return totals_text(self._plan, self.choices())
+
+    # ------------------------------------------------------------------ 填
+
+    def _refresh_candidates(self) -> None:
+        """「可能是同一家」那一页：接上新冒出来的几对；每一对按现在的清单写清楚、该灰的灰掉。"""
+        t = self._t_cand
+        for cand in self._plan.candidates:
+            if cand.key in self._decide_boxes:
+                continue
+            r = t.rowCount()
+            t.insertRow(r)
+            box = QComboBox()
+            box.setObjectName("customerSyncDecide")
+            for value, text in DECISIONS:
+                box.addItem(text, value)
+            box.currentIndexChanged.connect(lambda _i, c=cand, b=box: self._on_decide(c.lid, c.sid, b))
+            put_cell_widget(t, r, 3, box)
+            self._cand_rows.append(cand)
+            self._decide_boxes[cand.key] = box
+        for r, cand in enumerate(self._cand_rows):
+            lt, st, why, in_plan = candidate_cells(self._plan, cand)
+            t.setItem(r, 0, _item(lt, tip=lt))
+            t.setItem(r, 1, _item(st, tip=st))
+            t.setItem(r, 2, _item(why))
+            self._decide_boxes[cand.key].setEnabled(
+                candidate_enabled(cand.key, in_plan, self._same, self._not_same))
+        fit_rows(t)              # 行高按字（折行）与下拉里高的那个、上下留空（`ui/widgets/cell_widgets.py`）
+
+    def _refill(self) -> None:
+        """按现在的清单把各页重摆（勾选与选择按 key 记着，重摆不丢）。"""
+        self._filling = True
+        try:
+            self._refresh_candidates()
+            self._fill_one_side(self._t_server, self._plan.server_only, local=False)
+            self._fill_one_side(self._t_local, self._plan.local_only, local=True)
+            self._fill_changes()
+            self._fill_conflicts()
+        finally:
+            self._filling = False
+        counts = tab_counts(self._plan, len(self._cand_rows))
+        for i, ((_table, name), n) in enumerate(zip(self._pages, counts)):
+            self._tabs.setTabText(i, tab_title(name, n))
+            self._tabs.setTabVisible(i, n > 0)
+        self._totals.setText(self._totals_text())
+
+    def _fill_one_side(self, t: QTableWidget, items: List[Any], *, local: bool) -> None:
+        t.setRowCount(len(items))
+        for r, o in enumerate(items):
+            t.setItem(r, 0, _check_item(o.key, self._ticks.get(o.key, o.default_on)))
+            name, second, third = one_side_cells(o, local=local)
+            # 资料那一格（电脑端：第 2 列；手机端：第 3 列）全文进悬停（数据）
+            info_col = 2 if local else 3
+            for col, text in ((1, name), (2, second), (3, third)):
+                t.setItem(r, col, _item(text, tip=text) if col == info_col else _item(text))
+
+    def _fill_changes(self) -> None:
+        t = self._t_changes
+        rows = [(p, c) for p in self._plan.pairs for c in p.changes]
+        t.setRowCount(len(rows))
+        for r, (pair, c) in enumerate(rows):
+            t.setItem(r, 0, _check_item(c.key, self._ticks.get(c.key, True)))
+            for col, text in enumerate(change_cells(pair, c), start=1):
+                t.setItem(r, col, _item(text, tip=text) if col >= 6 else _item(text))
+
+    def _fill_conflicts(self) -> None:
+        t = self._t_conflicts
+        rows = [(p, c) for p in self._plan.pairs for c in p.conflicts]
+        t.setRowCount(len(rows))
+        for r, (pair, cf) in enumerate(rows):
+            for col, text in enumerate(conflict_cells(pair, cf)):
+                t.setItem(r, col, _item(text, tip=text) if col in (4, 5) else _item(text))
+            box = QComboBox()
+            box.setObjectName("customerSyncPick")
+            for value, text in PICKS:
+                box.addItem(text, value)
+            want = self._picks.get(cf.key, "")
+            box.setCurrentIndex(max(0, [v for v, _t in PICKS].index(want)))
+            box.currentIndexChanged.connect(lambda _i, k=cf.key, b=box: self._on_pick(k, b))
+            put_cell_widget(t, r, 7, box)
+        fit_rows(t)
+
+    # ------------------------------------------------------------------ 人选
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._filling:
+            return
+        key = item.data(_ROLE_KEY)
+        if key:
+            self._ticks[str(key)] = item.checkState() == Qt.CheckState.Checked
+            self._totals.setText(self._totals_text())
+
+    def _on_pick(self, key: str, box: QComboBox) -> None:
+        if self._filling:
+            return
+        value = str(box.currentData() or "")
+        if value:
+            self._picks[key] = value
+        else:
+            self._picks.pop(key, None)
+        self._totals.setText(self._totals_text())
+
+    def _on_decide(self, lid: int, sid: int, box: QComboBox) -> None:
+        if self._filling:
+            return
+        value = str(box.currentData() or "")
+        key = (int(lid), int(sid))
+        if key in self._same:
+            self._same.remove(key)
+        self._not_same.discard(key)
+        if value == "same":
+            self._same.append(key)
+        elif value == "not_same":
+            self._not_same.add(key)
+        self._plan = build_plan(self._snap, same=self._same, not_same=self._not_same,
+                                params=self._params, limits=self._limits)
+        self._refill()
+
+    # ------------------------------------------------------------------ 查与替人点（测试、排查）
+
+    def plan(self) -> SyncPlan:
+        return self._plan
+
+    def choices(self) -> Choices:
+        return Choices(ticks=dict(self._ticks), picks=dict(self._picks), not_same=set(self._not_same),
+                       reviewed=True)
+
+    def outcome(self) -> Tuple[SyncPlan, Choices]:
+        """(清单, 人的决定)。点没点「同步」看 exec 的返回值（不是这里）。"""
+        return self._plan, self.choices()
+
+    def decide(self, lid: int, sid: int, value: str) -> None:
+        """替人认一对：`same` / `not_same` / 空串（未定）。"""
+        box = self.decide_box(lid, sid)
+        box.setCurrentIndex([v for v, _t in DECISIONS].index(value))
+
+    def decide_box(self, lid: int, sid: int) -> QComboBox:
+        box = self._decide_boxes.get((int(lid), int(sid)))
+        if box is None:
+            raise KeyError((lid, sid))
+        return box
+
+    def head_text(self) -> str:
+        return self._head.text()
+
+    def table(self, name: str) -> QTableWidget:
+        """按页签名取那一页的表（`TAB_*`）。"""
+        for t, tab in self._pages:
+            if tab == name:
+                return t
+        raise KeyError(name)
+
+    def sync(self) -> None:
+        """替人点「同步」。"""
+        self._sync_btn.click()
+
+
+def demo_snapshot() -> Snapshot:
+    """五个页签都有内容的一份示例快照（Win7 模态那一关与界面护栏建窗用；名字全是「示例」，不是哪一家厂的）。"""
+    from bll.brain.models import Customer
+
+    server = [
+        {"id": 1, "name": "示例幕墙", "address": "示例市", "contacts": [
+            {"id": 11, "name": "王总", "phone": "13800000000", "is_primary": True}]},
+        {"id": 2, "name": "示例门窗有限公司", "contacts": []},
+        {"id": 3, "name": "示例玻璃", "tax_no": "TAX-1", "contacts": []},
+        {"id": 4, "name": "手机端独有客户", "owner_username": "sales01", "contacts": []},
+    ]
+    local = [
+        {"id": 5, "name": "示例市示例幕墙工程有限公司"},
+        {"id": 6, "name": "示例门窗有限公司", "address": "示例路 1 号"},
+        {"id": 7, "name": "示例玻璃", "tax_no": "TAX-2"},
+        {"id": 8, "name": "电脑端独有客户"},
+    ]
+    for row in local:
+        row.setdefault("source", "")
+        row.setdefault("profile_json", "{}")
+        row.setdefault("updated_at", "2026-10-01 08:00:00")
+    return Snapshot(server=[Customer.from_api(c) for c in server], local=local, runner="admin01",
+                    admin=True)
