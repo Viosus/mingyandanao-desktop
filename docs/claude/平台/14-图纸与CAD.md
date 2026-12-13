@@ -1163,7 +1163,7 @@ Claude Code 看不了 CAD，所以先有这一个：DWG / DXF → PNG（可裁�
 四个顶点给四边 + 两条对角线（`quad`），更多顶点给外接框 + 逐个顶点，挨着两条短边（不到短边四分之一）、往里凹的那个顶点是**角上的缺口**
 （`Cutout(shape="vertex", on="Vk")`）；圈里的圆（含块里画的）是孔，同心两圈是喇叭孔沉头 → A / B 合片，B 片孔径取剖面上另写的那个直径
 （恰好一种才用）；孔位照员工写法：到最近的一条边、再到另一条不平行的边，都是垂距；编号、配置取最近的字。
-读出来的数只当参数，**数字照旧要人在确认窗里过一眼**；`redraw.cad_ready` 补标准给的朝向说明与「标」的角（不是合片才写）。
+读出来的数是图上的精确坐标与标注（不经模型），不标「待核」，但确认窗照旧弹、人看过点「出图」才画；`redraw.cad_ready` 补标准给的朝向说明与「标」的角（不是合片才写）。
 
 **画法照员工拆的图校的**（`bll/dwg/draw/`，都只在用到时才起作用，原有的图型一张没变）：
 - 孔的引线垂直于最近的那条边与最近的另一条不平行的边；孔距只沿上下边（平边）量；四边形的总高写在侧边更直的那一边（`annotate._upright_side`）；
@@ -1178,7 +1178,7 @@ Claude Code 看不了 CAD，所以先有这一个：DWG / DXF → PNG（可裁�
 换页不重读（`_own_specs`），「出图」要每一片都画得出（`specs()`）；整理页 `_render_redraw` / `_land_plan`、资源页 `redraw_folder` 按换行接起来的路径一份一份登记。
 
 **对着人工图核过**：`tests/test_redraw_cad_cases.py`（案例与那家标准不在的电脑上整份跳过）——6 片逐片比**图上显示的数**（放大图里的照 `dimlfac` 换回真值），
-一个不多一个不少；员工在 NC302 上把 1895 标了两遍，记在 `HUMAN_EXTRA`。合成图的测试 `tests/test_public_cad.py`。
+一个不多一个不少；员工在 NC302 上把 1895 标了两遍，记在 `HUMAN_EXTRA`。合成图的测试 `tests/test_public_cad.py`，几片在确认窗里各改各的 `test_redraw_offscreen.py::test_cad_pieces_keep_their_own_numbers_when_switching_and_all_come_back`。
 **要那家的公司库补一格**：剖面下那句字（`notes.countersink`）现在只在本机 `标准.json` 里，公司库那一份（规则 `drawing-standard`）还没有，要它出现在出的图上得交一版标准（要用户点头）。
 **没做的**：带弧的客户 CAD（弯玻璃、圆弧边）还不认、照旧走渲图读图；配置那几个字照原图的写法（「1、材料为:TP12+…」）没改写；网页版没有这条路。
 

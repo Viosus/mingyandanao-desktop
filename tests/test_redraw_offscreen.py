@@ -206,6 +206,33 @@ def test_a_multi_page_plan_lists_the_pages_and_rereads_on_switch(tmp_path, with_
         dlg.deleteLater()
 
 
+def test_cad_pieces_keep_their_own_numbers_when_switching_and_all_come_back(monkeypatch):
+    """客户 CAD 上直接读的几片（2026-12-12）：每一页带着自己那一片的参数，换页不重读、改过的留着，「出图」交回每一片。"""
+    from bll.dwg import sketch_read
+    from ui.widgets.redraw_dialog import RedrawDialog
+
+    monkeypatch.setattr(sketch_read, "read_sketch", lambda *a, **k: pytest.fail("CAD 读出来的片换页不该再读图"))
+    one, two = fx.spec("光板"), fx.spec("光板")
+    one.outline.width.v, two.outline.width.v = 1500, 2500
+    pages = [{"title": "BL-01", "png": b"", "spec": one}, {"title": "BL-02", "png": b"", "spec": two}]
+    out = fx.standard()
+    dlg = RedrawDialog(one, fx.standard(), pages=pages, std_out=out)
+    try:
+        assert dlg._std_preview is out                                        # noqa: SLF001 - 预览照公共格式那一份
+        dlg._edits["outline.height"].setText("1777")                          # noqa: SLF001
+        dlg._on_edit("outline.height", dlg._edits["outline.height"])          # noqa: SLF001
+        dlg._page_box.setCurrentIndex(1)                                      # noqa: SLF001
+        dlg._page_box.activated.emit(1)                                       # noqa: SLF001
+        assert dlg._edits["outline.width"].text() == "2500"                   # noqa: SLF001 - 第二片照它自己的
+        got = dlg.specs()
+        assert [t for t, _s in got] == ["BL-01", "BL-02"]
+        assert got[0][1].outline.height.v == 1777 and got[0][1].outline.width.v == 1500
+        assert got[1][1].outline.width.v == 2500
+        assert pages[0]["spec"].outline.height.v != 1777, "交进来的那一份不被窗里的改动改掉"
+    finally:
+        dlg.deleteLater()
+
+
 def test_rendering_writes_a_checked_dxf_named_after_the_source(tmp_path, with_standard):
     plan = redraw.RedrawPlan(spec=fx.spec("四角孔"), std=fx.standard(), name="客户草图.png")
     path, said = redraw.render_redraw(plan, plan.spec, out_path=tmp_path / "出图.dxf")
