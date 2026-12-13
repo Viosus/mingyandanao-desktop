@@ -236,9 +236,11 @@ def can_convert_pdf(pdf_path: str | Path, *, page_no: int = 1) -> tuple[bool, st
 
 
 def export_redraw_dxf(spec, std: dict | None, *, conn: sqlite3.Connection | None = None,
-                      out_path: str | Path | None = None, stem: str = "", info: dict | None = None) -> tuple[str, str]:
+                      out_path: str | Path | None = None, stem: str = "", info: dict | None = None,
+                      marks: list | None = None) -> tuple[str, str]:
     """对内 / 对外绘图（2026-12-02 手画图转绘，2026-12-10 分两份）：照确认过的参数与这家公司那一份绘图标准画一张 DXF
     （`bll/dwg/draw`，画完自检）。`info`：标准里带图框时标题栏里的图名、图号、日期。
+    `marks`：客户 CAD 上那一片的角点与孔心（人没改过参数时才给），画完再和它们对一遍（`verify.agrees`）。
 
     与另几条出口同一口径：返回 (路径, 中文说明)，不抛；没画成路径是空串、说明是原因（缺哪个数、哪里拼不成、
     自检哪里对不上）。"""
@@ -246,7 +248,7 @@ def export_redraw_dxf(spec, std: dict | None, *, conn: sqlite3.Connection | None
     from bll.exports import export_root, fresh_path
 
     out = Path(out_path) if out_path else fresh_path(export_root() / f"{stem or '对内绘图_' + _stamp()}.dxf")
-    path, said = draw.write(spec, std, out, info)
+    path, said = draw.write(spec, std, out, info, marks)
     if not path:
         return "", said
     _register(conn, path)

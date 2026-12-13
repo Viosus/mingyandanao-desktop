@@ -66,7 +66,8 @@ def _clamp(p: dict, k: float, h: float, std: Std, dec: int = 0) -> tuple[list[Se
     ]
     arc = next((s for s in f.path(path) if s.is_arc), None)
     if arc is not None:
-        dims.append(Dim("radius", arc.center, arc.mid(), value=p["radius"], h=h, lead=280.0, scale=k))
+        # 引线朝左下出去、字往左写：朝右下时 R 的字正撞上右边门夹的孔（2026-12-13 排版检查查出 R70 压着 D18）
+        dims.append(Dim("radius", arc.center, arc.mid(), value=p["radius"], h=h, lead=260.0, scale=k))
     for (c, dia), (hx, hy, _d) in zip(holes, hw.corner_holes("door_clamp", p)):
         dims.append(Dim("lin", f.pt(0, hy), c, (hx * k / 2, -depth * k - first * 2.1), 0.0, hx, h, scale=k))
         dims.append(Dim("lin", f.pt(hx, 0), c, ((along + stub) * k + first * 0.4, -hy * k / 2), 90.0, hy, h, scale=k))

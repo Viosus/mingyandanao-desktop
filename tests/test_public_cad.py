@@ -130,12 +130,46 @@ def test_concentric_circles_are_a_countersunk_hole_and_make_an_ab_pair():
     assert draw.build(spec, fx.standard()).ok
 
 
-def test_arcs_are_said_not_guessed():
+def test_an_arc_edge_is_read_with_its_radius_and_which_way_it_bulges():
+    """2026-12-13：带弧的圈也认（中融出图 skill 带的两份异形模板）。凸度 0.5 = 圆心角 4·atan(0.5)、弦 1000 → 半径 625；
+    逆时针走的圈上凸度为正 = 往外鼓。带弧的圈不要求挂标注。"""
+    import math
+
     doc, ms = _doc()
     _rect_with_dims(ms)
     ms.add_lwpolyline([(3000, 0, 0.5), (4000, 0, 0), (4000, 800, 0), (3000, 800, 0)], format="xyb", close=True)
     got = public_cad.read_doc(doc)
-    assert len(got.pieces) == 1 and any("带弧" in n for n in got.notes)
+    assert len(got.pieces) == 2 and not got.notes
+    arc_piece = next(p for p in got.pieces if p.spec.outline.arcs)
+    (arc,) = arc_piece.spec.outline.arcs
+    assert arc.edge == 1 and arc.bulge == "out"
+    assert arc.radius.v == pytest.approx(625.0, abs=0.01)
+    assert arc.arc_len.v == pytest.approx(625.0 * 4 * math.atan(0.5), abs=0.01)
+
+
+def test_a_template_like_curved_piece_reads_its_numbers_and_draws_clean():
+    """中融异形模板的样子：一条首尾点重合（不标闭合）的多段线，上下两条边是弧，标注全是炸开的块（没有 DIMENSION）。
+    读出四条边（弦）、两条对角线、两段弧；照中性标准画出来，自检过、排版检查零问题。"""
+    from bll.dwg import draw
+    from bll.dwg.draw import layout_check, verify
+    from bll.formats import redraw
+    from tests import draw_fixtures as fx
+
+    doc, ms = _doc()
+    pts = [(1771.06, 658.28, 0.0), (1984.13, 1985.98, 0.0284), (1000.13, 2011.12, 0.0),
+           (1005.28, 658.28, -0.0349), (1771.06, 658.28, 0.0)]
+    ms.add_lwpolyline(pts, format="xyb")
+    got = public_cad.read_doc(doc)
+    assert len(got.pieces) == 1, got.said
+    o = got.pieces[0].spec.outline
+    assert o.kind == "quad" and [round(s.v) for s in o.sides] == [766, 1345, 984, 1353]
+    assert sorted(a.bulge for a in o.arcs) == ["in", "out"]
+    std = fx.standard()
+    built = draw.build(redraw.cad_ready(got.pieces[0].spec, std), std)
+    assert built.ok, built.problems
+    out = draw.to_doc(built)
+    assert verify.check(out, built) == []
+    assert layout_check.problems(out) == []
 
 
 def test_a_broken_file_never_raises(tmp_path):

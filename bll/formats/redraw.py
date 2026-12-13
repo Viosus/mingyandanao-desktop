@@ -158,7 +158,7 @@ def _cad_plan(src, std: dict, *, which: str, name: str, title: str, should_stop=
         spec = cad_ready(piece.spec, std)
         label = piece.name or f"第 {k + 1} 片"
         pages.append({"title": label, "png": pngs[k] if k < len(pngs) else b"", "spec": spec,
-                      "config": piece.config, "notes": list(piece.notes)})
+                      "config": piece.config, "notes": list(piece.notes), "marks": list(piece.marks)})
     names = "、".join(p["title"] for p in pages)
     note = CAD_READ_SAID.format(n=len(pages), names=names)
     first = pages[0]
@@ -203,7 +203,7 @@ def sheet_info(plan: RedrawPlan, piece: str = "") -> dict:
 
 
 def render_redraw(plan: RedrawPlan, spec, *, conn: sqlite3.Connection | None = None,
-                  out_path: str | Path | None = None, piece: str = "") -> tuple[str, str]:
+                  out_path: str | Path | None = None, piece: str = "", marks: list | None = None) -> tuple[str, str]:
     """照确认过的参数出图。返回 (路径, 那一句)；没出成路径是空串、那一句是原因。永不抛。
     `piece`：客户 CAD 上的哪一片（产物名接在来源名后面）。手画图带着公共格式那一份标准时（`plan.std_out`），
     先出公共格式、再出内部格式，路径用换行接起来。"""
@@ -222,18 +222,31 @@ def render_redraw(plan: RedrawPlan, spec, *, conn: sqlite3.Connection | None = N
             paths.append(path)
         saids.append(said)
     path, said = export_redraw_dxf(spec, plan.std, conn=conn, out_path=out_path, stem=file_stem(base, which=which),
-                                   info=info)
+                                   info=info, marks=marks)
     if path:
         paths.append(path)
     saids.append(said)
     return "\n".join(paths), " ".join(s for s in saids if s)
 
 
+def _untouched_marks(plan: RedrawPlan, title: str, spec) -> list | None:
+    """这一片人没在确认窗里改过参数：交回客户图上它的角点与孔心（出图后拿来对，`verify.agrees`）；改过的不对——
+    人改的就是要和客户图不一样。"""
+    for page in getattr(plan, "pages", None) or []:
+        if page.get("title") == title and page.get("marks"):
+            try:
+                same = page["spec"].model_dump() == spec.model_dump()
+            except Exception:  # noqa: BLE001
+                same = False
+            return list(page["marks"]) if same else None
+    return None
+
+
 def render_pieces(plan: RedrawPlan, pieces: list, *, conn: sqlite3.Connection | None = None) -> tuple[str, str]:
     """客户 CAD 上读出的几片各出一张。`pieces` = [(这一片叫什么, 确认过的参数)]。返回 (换行接起来的路径, 那一句)。"""
     paths, bad = [], []
     for title, spec in pieces:
-        path, said = render_redraw(plan, spec, conn=conn, piece=title)
+        path, said = render_redraw(plan, spec, conn=conn, piece=title, marks=_untouched_marks(plan, title, spec))
         if path:
             paths += path.split("\n")
         else:

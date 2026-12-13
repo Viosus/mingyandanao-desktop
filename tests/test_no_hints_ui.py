@@ -567,6 +567,7 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/sketch_read.py", "bll/dwg/redraw_review.py", "bll/formats/redraw.py",
     "bll/dwg/draw/__init__.py", "bll/dwg/draw/resolve.py", "bll/dwg/draw/verify.py", "bll/dwg/draw/bent.py",
     "bll/dwg/draw/hardware.py", "bll/dwg/draw/standard.py", "bll/dwg/draw/standard_form.py", "bll/dwg/draw/company.py",
+    "bll/dwg/draw/layout_check.py",     # 2026-12-13 出图那一句后面接的排版毛病（「A」和「B」叠在一起）
     # 2026-12-06 确认卡与工具条上「要做的事」那一句与逐项「中文名：值」：句子、行名、工具的中文叫法、卡片上那几个字
     # 都由这几份出，印在确认卡与工具条上（`tools.py` 里是写给模型的工具描述，不在这份名单里）
     "bll/ai/tool_brief.py", "bll/ai/arg_labels.py", "bll/ai/tool_names.py", "bll/widgets/chat_text.py",

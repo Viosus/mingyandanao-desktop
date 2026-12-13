@@ -101,7 +101,7 @@ def _draw(built: Built, s: Std):
     return doc
 
 
-def write(spec: SketchSpec, std: dict | None, out_path, info: dict | None = None) -> tuple[str, str]:
+def write(spec: SketchSpec, std: dict | None, out_path, info: dict | None = None, marks: list | None = None) -> tuple[str, str]:
     """画一张图存成 DXF。返回 (路径, 那一句)；没画成路径是空串、那一句是原因。永不抛。
     `info`：标题栏里的图名、图号、日期（标准里开着图框时才用）。"""
     built = build(spec, std)
@@ -111,14 +111,30 @@ def write(spec: SketchSpec, std: dict | None, out_path, info: dict | None = None
         doc = to_doc(built, info)
         from bll.dwg.draw import verify
 
-        bad = verify.check(doc, built)
+        bad = verify.check(doc, built) + (verify.agrees(doc, built, marks) if marks else [])
         if bad:
             log.warning("draw：自检没过：%s", bad)
             return "", f"{MISMATCH_HEAD}：{'；'.join(bad[:3])}。"
         target = Path(str(out_path))
         target.parent.mkdir(parents=True, exist_ok=True)
         doc.saveas(str(target))
+        crowd = _crowded(doc, built)
     except Exception:  # noqa: BLE001 - 画图这一步自己出错：照实说没画成，细节进日志
         log.exception("draw：画图出错")
         return "", "这张图没画成。"
-    return str(target), "；".join(built.notes) + ("。" if built.notes else "")
+    said = "；".join(built.notes) + ("。" if built.notes else "")
+    if crowd:
+        said += "图上" + "；".join(crowd) + "。"
+    return str(target), said
+
+
+def _crowded(doc, built) -> list[str]:
+    """出图那一句里说的排版毛病：字叠字、字压孔（`layout_check`，不拦出图）。看不了就不说。"""
+    try:
+        from bll.dwg.draw import layout_check
+
+        frame_layer = Std(built.std).line("frame")["layer"]
+        return layout_check.problems(doc, skip_layers=[frame_layer], kinds=("overlap", "hole"))
+    except Exception:  # noqa: BLE001 - 排版检查自己出错不影响出图
+        log.exception("draw：排版检查出错")
+        return []

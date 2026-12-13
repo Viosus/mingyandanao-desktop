@@ -218,7 +218,7 @@ def _leader(doc, layout, dim: Dim, std: Std, off: Pt, attribs: dict) -> None:
     k = small(std, h)
     out, landing, gap = std.n("leader.out") * k, std.n("leader.landing") * k, std.n("dim.text_gap") * k
     tick = std.n("dim.tick") * k
-    reach = LEADER_REACH * h
+    reach = dim.reach * k if dim.reach else LEADER_REACH * h
     c = _at(dim.a, off)
     if dim.kind == "diameter":
         r = dim.value * dim.scale / 2.0
@@ -314,8 +314,9 @@ def add_dim(doc, layout, dim: Dim, std: Std, off: Pt = (0.0, 0.0)) -> None:
     elif dim.kind == "arc":
         seg: Seg = dim.seg
         a0, a1 = seg.dxf_angles()
+        reach = std.n("arc.offset") * small(std, dim.h)
         d = layout.add_arc_dim_cra(center=_at(seg.center, off), radius=seg.r, start_angle=a0, end_angle=a1,
-                                   distance=std.n("arc.offset") * small(std, dim.h), dimstyle=style, text=text,
+                                   distance=-reach if dim.flip else reach, dimstyle=style, text=text,
                                    override=override, dxfattribs=attribs)
     elif dim.kind == "angular":
         # 两条直边的夹角：`a` 是角的顶点，从 `angle` 度逆时针到 `lead` 度（弯钢剖面，`bent.draw_section`）

@@ -10,7 +10,9 @@
 --------------------------------------------------------------
 1. **一片玻璃 = 模型空间里一圈首尾相接的直线**（LINE / 多段线，图层不限），面积够大、圈上至少挂着两条标注
    （客户的加工图一片一片都标了尺寸；图框、表格那些圈没有挂标注）。套在另一圈里面的不算（那是孔或别的东西）。
-   带弧的圈这一版不认（说一句）。
+   **圈上可以有弧**（多段线的凸度、ARC，2026-12-13 照中融出图 skill 带的两份异形模板加的）：弧照它的半径与往外鼓 /
+   往里凹记成那条边的弧（`EdgeArc`，弧长另记一份只拿来核对）；带弧的圈不要求挂标注（图框、表格没有弧；中融那两份模板
+   的标注是炸开的块，没有一条 DIMENSION）。孔量位置只量到直边（量到弧的弦上不是员工的量法）。
 2. **摆正**：员工拆的图把最下面那条边摆平（客户图上 NC612 上边是平的、下边斜 3°，员工那张转过来让下边平）。
    最下面那条差不多平（30° 以内）的边转成水平，顶点从它左头起逆时针。
 3. **四个顶点**给四条边长加两条对角线（`quad`）；**更多顶点**给外接框与每个顶点（`points`）。
@@ -22,7 +24,7 @@
    找不到就不填（B 片照 A 片画）。
 6. **编号**：圈里或圈旁边最近的那条像编号的字（NC612 / 7P-BL02）；**配置**：最近的那条带「+」的字（8+1.52pvb+8）。
 
-做不到的说在 `notes` 里（带弧的边、圈数为零）。零 Qt、不读库、不联网。
+做不到的说在 `notes` 里（圈数为零、孔定不了位）。零 Qt、不读库、不联网。
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ class Piece:
     box: tuple
     config: str = ""
     notes: list = field(default_factory=list)
+    marks: list = field(default_factory=list)   # 客户图上的角点与孔心（这一片的局部坐标；顶点缺口那个阴角不算）
 
 
 @dataclass
@@ -92,39 +95,38 @@ def read_pieces(path, *, should_stop=None) -> Read:
 def read_doc(doc) -> Read:
     """一份已经打开的 ezdxf 文档 → 一片一片（测试直接喂内存里的文档）。"""
     ms = doc.modelspace()
-    segs, arcs = _segments(ms)
+    segs = _segments(ms)
     loops = _loops(segs)
     dims = _dims(ms)
     texts = _texts(ms)
     circles = _circles(ms)
     out = Read()
-    polys = []
-    for poly in loops:
+    found = []
+    for poly, bulges in loops:
         if abs(_area(poly)) < MIN_AREA:
             continue
         if _area(poly) < 0:
-            poly = poly[::-1]
-        polys.append(poly)
-    polys = [p for p in polys if not any(q is not p and _inside(_centroid(p), q) and abs(_area(q)) > abs(_area(p))
-                                         for q in polys)]
-    for poly in polys:
+            poly, bulges = _reversed(poly, bulges)
+        found.append((poly, bulges))
+    found = [(p, bs) for p, bs in found
+             if not any(q is not p and _inside(_centroid(p), q) and abs(_area(q)) > abs(_area(p)) for q, _b in found)]
+    for poly, bulges in found:
         hit = sum(1 for d in dims if _dim_on(d, poly))
-        if hit < MIN_DIMS:
+        if hit < MIN_DIMS and not any(bulges):
             continue
-        out.pieces.append(_piece(poly, dims, texts, circles))
-    if arcs:
-        out.notes.append(f"图上有 {arcs} 段带弧的线，带弧的玻璃这一版不认。")
+        out.pieces.append(_piece(poly, dims, texts, circles, bulges))
     out.pieces.sort(key=lambda p: (-round(p.box[3] / 50.0), p.box[0]))
     if not out.pieces:
-        out.said = "图上没认出一片玻璃（要一圈首尾相接的直线、圈上标了尺寸）。"
+        out.said = "图上没认出一片玻璃（要一圈首尾相接的线、圈上标了尺寸）。"
     return out
 
 
 # ---------------------------------------------------------------- 一片
 
-def _piece(poly: list, dims: list, texts: list, circles: list) -> Piece:
+def _piece(poly: list, dims: list, texts: list, circles: list, bulges: list | None = None) -> Piece:
     from bll.dwg.draw import geometry as g
 
+    bulges = list(bulges) if bulges else [0.0] * len(poly)
     x0, y0, x1, y1 = _bbox(poly)
     size = max(x1 - x0, y1 - y0)
     notes: list[str] = []
@@ -147,6 +149,7 @@ def _piece(poly: list, dims: list, texts: list, circles: list) -> Piece:
 
     ring = [turn(p) for p in poly]
     ring = ring[start:] + ring[:start]
+    bulges = bulges[start:] + bulges[:start]
     rx0, ry0, rx1, ry1 = _bbox(ring)
     ring = [(round(p[0] - rx0, 6), round(p[1] - ry0, 6)) for p in ring]
     w, h = rx1 - rx0, ry1 - ry0
@@ -176,11 +179,22 @@ def _piece(poly: list, dims: list, texts: list, circles: list) -> Piece:
             a, v, b = ring[i - 1], ring[i], ring[(i + 1) % m]
             concave = (v[0] - a[0]) * (b[1] - v[1]) - (v[1] - a[1]) * (b[0] - v[0]) < 0
             short = g.dist(a, v) < NOTCH_FRAC * min(w, h) and g.dist(v, b) < NOTCH_FRAC * min(w, h)
-            if concave and short:
+            straight = not bulges[i - 1] and not bulges[i]
+            if concave and short and straight:
                 cuts.append({"on": f"V{i + 1}", "shape": "vertex"})
         if cuts:
             raw["cutouts"] = cuts
-    edges = [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+    arcs = []
+    for i, bulge in enumerate(bulges):
+        if not bulge:
+            continue
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        r, length = _arc_of(a, b, bulge)
+        arcs.append({"edge": i + 1, "radius": _n(r), "bulge": "out" if bulge > 0 else "in", "arc_len": _n(length)})
+    if arcs:
+        raw["outline"]["arcs"] = arcs
+    # 孔只量到直边：弧边的弦不是员工量孔位的那条线
+    edges = [(ring[i], ring[(i + 1) % len(ring)]) if not bulges[i] else None for i in range(len(ring))]
     hole_rows = []
     for k, (c, radii) in enumerate(holes, start=1):
         at = _refs(c, edges)
@@ -201,7 +215,10 @@ def _piece(poly: list, dims: list, texts: list, circles: list) -> Piece:
         raw["pair"] = {"kind": "ab"}
     name = _nearest_text(texts, (x0, y0, x1, y1), size, _is_name)
     config = _nearest_text(texts, (x0, y0, x1, y1), size * 2.0, _is_config)
-    return Piece(name=name, spec=SketchSpec.model_validate(raw), box=(x0, y0, x1, y1), config=config, notes=notes)
+    notched = {int(c["on"][1:]) - 1 for c in raw.get("cutouts", []) if c.get("shape") == "vertex"}
+    marks = [p for i, p in enumerate(ring) if i not in notched] + [c for c, _r in holes]
+    return Piece(name=name, spec=SketchSpec.model_validate(raw), box=(x0, y0, x1, y1), config=config, notes=notes,
+                 marks=marks)
 
 
 def _n(v: float) -> dict:
@@ -211,7 +228,10 @@ def _n(v: float) -> dict:
 def _refs(c, edges) -> list | None:
     """孔心量到最近的一条边、再量到另一条不平行的边（垂距）。"""
     cand = []
-    for i, (a, b) in enumerate(edges):
+    for i, edge in enumerate(edges):
+        if edge is None:
+            continue
+        a, b = edge
         ux, uy = b[0] - a[0], b[1] - a[1]
         length = math.hypot(ux, uy)
         if length < 1e-9:
@@ -269,35 +289,57 @@ def _other_dia(dims, box, size, known: set) -> float | None:
 
 # ---------------------------------------------------------------- 读图上的东西
 
-def _segments(ms) -> tuple[list, int]:
-    segs, arcs = [], 0
+def _segments(ms) -> list:
+    """模型空间里的线：[(起点, 终点, 凸度)]。凸度 0 是直线；不是 0 的是从起点到终点的一段弧（DXF 多段线的凸度：
+    正的是逆时针那一段，等于 tan(圆心角 / 4)）。ARC 也换成同样的写法（ARC 总是从起角逆时针到止角）。"""
+    segs = []
     for e in ms:
         t = e.dxftype()
         if t == "LINE":
-            segs.append(((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)))
+            segs.append(((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y), 0.0))
+        elif t == "ARC":
+            c, r = e.dxf.center, float(e.dxf.radius)
+            a0, a1 = float(e.dxf.start_angle), float(e.dxf.end_angle)
+            sweep = (a1 - a0) % 360.0
+            if r <= 0 or sweep < 1e-6:
+                continue
+            pa = (c.x + r * math.cos(math.radians(a0)), c.y + r * math.sin(math.radians(a0)))
+            pb = (c.x + r * math.cos(math.radians(a1)), c.y + r * math.sin(math.radians(a1)))
+            segs.append((pa, pb, math.tan(math.radians(sweep) / 4.0)))
         elif t == "LWPOLYLINE":
             pts = list(e.get_points("xyb"))
             closed = bool(e.closed)
             for i in range(len(pts) - (0 if closed else 1)):
                 a, b = pts[i], pts[(i + 1) % len(pts)]
-                if abs(a[2]) > 1e-9:
-                    arcs += 1
-                    continue
-                segs.append(((a[0], a[1]), (b[0], b[1])))
+                segs.append(((a[0], a[1]), (b[0], b[1]), float(a[2]) if abs(a[2]) > 1e-9 else 0.0))
         elif t == "POLYLINE" and not e.is_3d_polyline and not e.is_polygon_mesh and not e.is_poly_face_mesh:
             vs = [v for v in e.vertices]
             closed = bool(e.is_closed)
             for i in range(len(vs) - (0 if closed else 1)):
                 a, b = vs[i], vs[(i + 1) % len(vs)]
-                if abs(a.dxf.get("bulge", 0.0) or 0.0) > 1e-9:
-                    arcs += 1
-                    continue
-                segs.append(((a.dxf.location.x, a.dxf.location.y), (b.dxf.location.x, b.dxf.location.y)))
-    return [s for s in segs if math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]) > 1e-6], arcs
+                bulge = float(a.dxf.get("bulge", 0.0) or 0.0)
+                segs.append(((a.dxf.location.x, a.dxf.location.y), (b.dxf.location.x, b.dxf.location.y),
+                             bulge if abs(bulge) > 1e-9 else 0.0))
+    return [s for s in segs if math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]) > 1e-6]
+
+
+def _arc_of(a, b, bulge: float) -> tuple[float, float]:
+    """一段弧的半径与弧长（凸度 = tan(圆心角 / 4)）。"""
+    chord = math.hypot(b[0] - a[0], b[1] - a[1])
+    theta = 4.0 * math.atan(abs(bulge))
+    r = chord / (2.0 * math.sin(theta / 2.0))
+    return r, r * theta
+
+
+def _reversed(poly: list, bulges: list) -> tuple[list, list]:
+    """一圈反过来走：顶点倒序，第 i 条边是原来第 n-2-i 条倒着走，凸度变号。"""
+    n = len(poly)
+    return poly[::-1], [-bulges[(n - 2 - i) % n] for i in range(n)]
 
 
 def _loops(segs: list) -> list:
-    """首尾相接、每个点正好接两条线的那几圈（顶点按走的先后，共线的点去掉）。"""
+    """首尾相接、每个点正好接两条线的那几圈：[(顶点, 每条边的凸度)]（顶点按走的先后，共线的点去掉；
+    第 i 条边从第 i 个顶点走到下一个，凸度照这个走向）。"""
     cells: dict = {}
     nodes: list = []
 
@@ -313,12 +355,14 @@ def _loops(segs: list) -> list:
         return len(nodes) - 1
 
     edges = []
+    bulge_of = []
     adj: dict = {}
-    for a, b in segs:
+    for a, b, bulge in segs:
         ia, ib = node(a), node(b)
         if ia == ib:
             continue
         edges.append((ia, ib))
+        bulge_of.append(bulge)
         adj.setdefault(ia, []).append(len(edges) - 1)
         adj.setdefault(ib, []).append(len(edges) - 1)
     seen: set = set()
@@ -339,6 +383,7 @@ def _loops(segs: list) -> list:
         if len(comp) < 3 or any(len(adj[v]) != 2 for v in verts):
             continue
         order = [edges[start][0], edges[start][1]]
+        bulges = [bulge_of[start]]
         used = {start}
         while len(used) < len(comp):
             tail = order[-1]
@@ -348,16 +393,22 @@ def _loops(segs: list) -> list:
             used.add(nxt)
             a, b = edges[nxt]
             order.append(b if a == tail else a)
+            bulges.append(bulge_of[nxt] if a == tail else -bulge_of[nxt])
         ring = [nodes[v] for v in order[:-1]]
-        out.append(_drop_collinear(ring))
-    return [r for r in out if len(r) >= 3]
+        out.append(_drop_collinear(ring, bulges[:len(ring)]))
+    return [r for r in out if len(r[0]) >= 3]
 
 
-def _drop_collinear(ring: list) -> list:
+def _drop_collinear(ring: list, bulges: list | None = None) -> tuple[list, list]:
+    """去掉直线中间的点（两头挨着弧的不去）。交回 (顶点, 凸度)。"""
+    bulges = list(bulges) if bulges is not None else [0.0] * len(ring)
     keep = []
     n = len(ring)
     for i in range(n):
         a, v, b = ring[i - 1], ring[i], ring[(i + 1) % n]
+        if bulges[i - 1] or bulges[i]:
+            keep.append(i)
+            continue
         ux, uy = v[0] - a[0], v[1] - a[1]
         wx, wy = b[0] - v[0], b[1] - v[1]
         la, lb = math.hypot(ux, uy), math.hypot(wx, wy)
@@ -365,8 +416,8 @@ def _drop_collinear(ring: list) -> list:
             continue
         if abs(ux * wy - uy * wx) / (la * lb) < math.sin(math.radians(0.3)) and ux * wx + uy * wy > 0:
             continue
-        keep.append(v)
-    return keep
+        keep.append(i)
+    return [ring[i] for i in keep], [bulges[i] for i in keep]
 
 
 def _dims(ms) -> list:

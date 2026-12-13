@@ -250,15 +250,25 @@ def draw_pane(doc, msp, view: Placed, std: Std, model: Model) -> None:
     marked = pane.key != "A" or len(model.panes) == 1       # 有 A / B 两片时只写在 B 片上
     if mark and corner in ("BL", "BR", "TL", "TR") and marked:
         h = std.n("text.mark_h")
-        mx, my = mark_at(pane, corner, h, len(mark))
+        from bll.dwg.draw.annotate import dim_lines
+
+        segs = [s for d in view.annot.dims for s in dim_lines(d, std)]
+        circles = [(x.center, shown_radius(x)) for x in pane.holes if x.shape != "rect"]
+        for x in pane.holes:
+            if x.shape == "rect":
+                c0, c1 = (x.center[0] - x.w / 2.0, x.center[1] - x.h / 2.0), (x.center[0] + x.w / 2.0, x.center[1] + x.h / 2.0)
+                segs += [(c0, (c1[0], c0[1])), ((c1[0], c0[1]), c1), (c1, (c0[0], c1[1])), ((c0[0], c1[1]), c0)]
+        mx, my = mark_at(pane, corner, h, len(mark), avoid_segs=segs, avoid_circles=circles)
         emit.add_text(msp, mark, (mx + off[0], my + off[1]), h, std, align="LEFT" if corner.endswith("L") else "RIGHT")
 
 
-def mark_at(pane: PaneModel, corner: str, h: float, chars: int = 1) -> Pt:
+def mark_at(pane: PaneModel, corner: str, h: float, chars: int = 1, *, avoid_segs=(), avoid_circles=()) -> Pt:
     """「标」的插入点（左对齐写左下 / 左上角的、右对齐写右边的）：贴着那个角的**真顶点**、往片内让开，字整个落在玻璃里。
 
     原先摆在外接框的角上：斜边的四边形、异形片那个角并不在外接框角上，字会写到玻璃外面或压在线上
-    （2026-12-12 照中融人工拆的图改：人工图上「标」在左下角顶点里面、离两条边各一截）。"""
+    （2026-12-12 照中融人工拆的图改：人工图上「标」在左下角顶点里面、离两条边各一截）。
+    `avoid_segs` / `avoid_circles`：标注的线与孔，「标」躲开它们——先顺着那条边往里挪，挪不开再往上（下）让一截
+    （2026-12-13 排版检查查出：角上有孔时「标」正压在孔上，片里的孔距链穿过「标」）。"""
     x0, y0, x1, y1 = pane.box
     cx = x0 if corner.endswith("L") else x1
     cy = y0 if corner.startswith("B") else y1
@@ -269,16 +279,28 @@ def mark_at(pane: PaneModel, corner: str, h: float, chars: int = 1) -> Pt:
     w = h * max(1, int(chars))
     poly = g.flatten(pane.ring) if pane.ring else [tuple(p) for p in verts]
     margin = h * 0.35
-    my = vy + sy * (_INSET + (0.0 if sy > 0 else h))
-    lo_y, hi_y = (my, my + h) if sy > 0 else (my, my + h)
-    for k in range(60):
-        mx = vx + sx * (_INSET + k * h * 0.25)
-        left = mx if sx > 0 else mx - w
-        box = [(left - margin, lo_y - margin), (left + w + margin, lo_y - margin),
-               (left + w + margin, hi_y + margin), (left - margin, hi_y + margin)]
-        if all(g.inside(p, poly) for p in box):
+    from bll.dwg.draw.layout_check import circle_hits_quad, seg_hits_quad
+
+    first = None
+    for j in range(12):
+        my = vy + sy * (_INSET + j * h * 0.6 + (0.0 if sy > 0 else h))
+        lo_y, hi_y = my, my + h
+        for k in range(60):
+            mx = vx + sx * (_INSET + k * h * 0.25)
+            left = mx if sx > 0 else mx - w
+            box = [(left - margin, lo_y - margin), (left + w + margin, lo_y - margin),
+                   (left + w + margin, hi_y + margin), (left - margin, hi_y + margin)]
+            if not all(g.inside(p, poly) for p in box):
+                continue
+            first = first or (mx, my)
+            if any(circle_hits_quad(c, r, box) for c, r in avoid_circles):
+                continue
+            if any(seg_hits_quad(p, q, box) for p, q in avoid_segs):
+                continue
             return mx, my
-    return vx + sx * _INSET, my
+    if first is not None:
+        return first
+    return vx + sx * _INSET, vy + sy * (_INSET + (0.0 if sy > 0 else h))
 
 
 def draw_notes(msp, sheet: Sheet, std: Std, model: Model) -> float:

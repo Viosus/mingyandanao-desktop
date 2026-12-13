@@ -76,7 +76,7 @@ BASELINE: dict = {
         "tick": 30.0, "ext_offset": 30.0, "ext_beyond": 30.0, "text_gap": 20.0, "text_color": 6,
         "h_overall": 160.0, "h_detail": 130.0, "h_min": 80.0,
         "first_offset": 220.0, "row_gap": 230.0, "overall_min_offset": 460.0,
-        "hole_spacing": "outside", "overall_w": "bottom", "overall_h": "left", "diagonals": True,
+        "hole_spacing": "outside", "hole_row_tol": 30.0, "overall_w": "bottom", "overall_h": "left", "diagonals": True,
         # 喇叭孔沉头的锥角（度）：剖面示意上那一段斜面多长照它算；0 = 不标那一段（2026-12-12）
         "countersink_angle": 90.0,
         # 尺寸起止符号（`ARROWS`）；`tick` 是它的大小（斜划长 / 箭头长）
@@ -169,6 +169,7 @@ FIELDS: tuple[Field, ...] = (
     Field("dim.row_gap", "每道间隔", "num", "尺寸标注", 1, 3000),
     Field("dim.overall_min_offset", "总尺寸至少离轮廓", "num", "尺寸标注", 1, 5000),
     Field("dim.hole_spacing", "孔距标在", "choice", "尺寸标注", choices=tuple(HOLE_SPACINGS.items())),
+    Field("dim.hole_row_tol", "同一排孔的高差", "num", "尺寸标注", 0, 500),
     Field("dim.overall_w", "总宽标在", "choice", "尺寸标注", choices=tuple(SIDES_W.items())),
     Field("dim.overall_h", "总高标在", "choice", "尺寸标注", choices=tuple(SIDES_H.items())),
     Field("dim.diagonals", "异形标对角线", "bool", "尺寸标注"),

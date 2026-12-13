@@ -7,6 +7,8 @@
 2. **边上的链**：一条边上有开口 / 五金，就沿这条边排一条首尾相接的链（端点、每个口的两头）——加起来正好是这条边长；
    角上的开口往两条邻边各贡献一个站点。圆角不进链（尺寸量到理论角点，圆角另引 R）。
 3. **孔**：同一排的孔排一条横链（左边 → 各孔心 → 右边），挂在离这一排近的那一侧；同一列的排一条竖链。
+   高差在 `hole_row_tol`（缺省 30）以内的算同一排（左右差同理算同一列）：拆成两排各标「边→孔→边」，孔距就没标出来
+   （2026-12-13 照中融的出图 skill：「两个 1368 而缺孔距 1250」是真出过的错）；左右差也在这个数以内的两个孔是一列、不并进一排。
    `hole_spacing: inside` 时孔与孔之间的那几段画在片内、贴着这一排孔，孔到边的两段照旧在片外。
    每种孔径只引一个 φ。
 4. **异形**：每条直边一条对齐标注；弧边标弧长再引 R；四边形另标两条对角线（`diagonals`）——尺寸线往右偏
@@ -53,6 +55,7 @@ class Dim:
     flip: bool = False             # 字写到尺寸线的另一侧（挤的时候隔一个翻一个）
     text_at: float = 0.5           # 字写在尺寸线的几分之几处（两条对角线各偏一头，免得在交叉点上叠着）
     decimals: int | None = None    # 显示几位（None = 几位就写几位；算出来的量按输入的位数给，2026-12-10）
+    reach: float | None = None     # radius / diameter：引线从圆周出去多长才拐（None = 字高的 `LEADER_REACH` 倍）
 
     @property
     def measured(self) -> float:
@@ -198,12 +201,18 @@ def _ordered(side: str, pts: list[Pt]) -> list[Pt]:
     return sorted(pts, key=lambda p: p[0] if side in ("bottom", "top") else p[1])
 
 
-def _rows(holes, axis: int) -> list[list]:
-    """按某个坐标把孔分成排（同一排的坐标差不超过半毫米）。"""
+def _rows(holes, axis: int, tol: float = 0.5) -> list[list]:
+    """按某个坐标把孔分成排：和这一排第一个孔的坐标差不超过 `tol` 的算同一排；另一个坐标也差不到 `tol`
+    （上下摞着的两个孔）不并进来——它们是一列，并进一排会排出一段零长的尺寸。"""
+    tol = max(0.5, float(tol))
+    other = 1 - axis
     rows: list[list] = []
-    for h in sorted(holes, key=lambda h: h.center[axis]):
-        if rows and abs(rows[-1][0].center[axis] - h.center[axis]) <= 0.5:
-            rows[-1].append(h)
+    for h in sorted(holes, key=lambda h: (h.center[axis], h.center[other])):
+        for row in rows:
+            if (abs(row[0].center[axis] - h.center[axis]) <= tol
+                    and all(abs(m.center[other] - h.center[other]) > tol for m in row)):
+                row.append(h)
+                break
         else:
             rows.append([h])
     return rows
@@ -243,15 +252,16 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         return all(abs(r.a[0] - r.b[0]) < 1e-6 or abs(r.a[1] - r.b[1]) < 1e-6 for r in h.refs)
 
     chained = [h for h in own if holes and (rect or _square(h))]
-    for row in _rows(chained, 1):
-        y = row[0].center[1]
+    row_tol = std.n("dim.hole_row_tol")
+    for row in _rows(chained, 1, row_tol):
+        y = sum(h.center[1] for h in row) / len(row)
         side = "bottom" if (y - y0) <= (y1 - y) else "top"
         edge_y = y0 if side == "bottom" else y1
         pts = [(x0, edge_y)] + _ordered(side, [h.center for h in row]) + [(x1, edge_y)]
         inner = (y + (1 if side == "bottom" else -1) * std.n("dim.first_offset")) if inside else None
         _chain(dims, side, pts, tiers, std, inner_at=inner)
-    for col in _rows(chained, 0):
-        x = col[0].center[0]
+    for col in _rows(chained, 0, row_tol):
+        x = sum(h.center[0] for h in col) / len(col)
         side = "left" if (x - x0) <= (x1 - x) else "right"
         edge_x = x0 if side == "left" else x1
         pts = [(edge_x, y0)] + _ordered(side, [h.center for h in col]) + [(edge_x, y1)]
@@ -308,10 +318,24 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         side = _side_of_edge(pane, i)
         stations = [] if e.is_arc else _edge_stations(pane, i, details)
         if e.is_arc:
-            dims.append(Dim("arc", e.a, e.b, value=e.length(), h=std.n("dim.h_detail"), seg=e))
+            # 弧长标在片外：往里凹的弧（圆心在片外）尺寸弧要往圆心那边让，不然落进片子里压着对角线
+            # （2026-12-13 照中融出图 skill 带的异形模板：766 / 1095 都在片外）
             mid = e.mid()
-            dims.append(Dim("radius", e.center, mid, value=e.r, h=std.n("dim.h_detail"),
-                            lead=g.angle_deg(_away((cx, cy), mid))))
+            chord_mid = ((e.a[0] + e.b[0]) / 2.0, (e.a[1] + e.b[1]) / 2.0)
+            inward = g.dot(g.sub(mid, chord_mid), g.sub((cx, cy), chord_mid)) > 0
+            dims.append(Dim("arc", e.a, e.b, value=e.length(), h=std.n("dim.h_detail"), seg=e, flip=inward))
+            # R 不引在弧正中（弧长的字在那儿，模板 R8661 / R5494 也都不在正中）：从靠一头的八成处试起，
+            # 挑第一个 R 字横着写出去不跨过弧两头与外接框那几条界线的地方
+            at, lead, reach = _radius_spot(e, (cx, cy), box, std)
+            dims.append(Dim("radius", e.center, at, value=e.r, h=std.n("dim.h_detail"), lead=lead, reach=reach))
+            # 弧长那一道朝着哪一侧，那一侧就算排了一道：外接框的总尺寸排到它外面（不然 766 与总宽 984 叠着）
+            out_dir = g.unit(g.sub(chord_mid, (cx, cy)))
+            facing, lean = max(((s, g.dot(out_dir, v)) for s, v in (("bottom", (0.0, -1.0)), ("top", (0.0, 1.0)),
+                                                                      ("left", (-1.0, 0.0)), ("right", (1.0, 0.0)))),
+                               key=lambda t: t[1])
+            if lean > 0.7:
+                tiers.count[facing] = max(tiers.count[facing], 1)
+                tiers.reach[facing] = max(tiers.reach[facing], std.n("arc.offset") + std.n("dim.h_detail") * 1.6)
             continue
         if side is not None:
             if stations or not rect:               # 异形：贴着外接框的直边也各标一条
@@ -343,6 +367,12 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         facing, lean = max(((s, g.dot(outward, v)) for s, v in sides), key=lambda t: t[1])
         if lean > 0.7:
             tiers.count[facing] = max(tiers.count[facing], 1)
+            # 字写在尺寸线的哪一侧，跟这一侧横平竖直的标注一样（总尺寸就在它外面一道）：差不多竖着的右边往上歪一点点，
+            # 照字正着读的规矩字会翻到线外面，正好撞上外面那道总高的字（2026-12-13 排版检查查出来的 NC302 两个 1785）
+            want_up = (0.0, 1.0) if facing in ("bottom", "top") else (-1.0, 0.0)
+            for d in dims[-(len(pts) - 1):]:
+                if g.dot(_reading_up(d.a, d.b), want_up) < 0:
+                    d.flip = True
 
     # ---- 3. 开口的深、圆角与弧形口的 R
     small = _heights(std)[min(1, len(_heights(std)) - 1)]
@@ -359,6 +389,10 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
                 dims.append(Dim("aligned", p0, p1, base, value=d, h=hh))
             else:
                 dims.append(Dim("lin", p0, p1, base, 90.0 if abs(m.frame.v[1]) > abs(m.frame.v[0]) else 0.0, d, hh))
+            # 口浅、字长：字居中会从口里伸出片外、压到边上那一道链的字（2026-12-13 排版检查查出 110 压着 320）——往片里挪
+            need = (_text_w(d, hh) / 2.0 + hh * 0.3) / d if d > 1e-6 else 0.5
+            if need > 0.5:
+                dims[-1].text_at = need
         if not (m.kind in ("fillet", "notch", "arc_notch", "floor_lock") or (m.kind == "door_clamp" and not details)):
             continue
         seen_r: set = set()
@@ -389,6 +423,7 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         label_w = (len(text) if text else 4) * DIGIT_W * hh
         busy = _dim_segments(dims)
         taken = _leader_tips(dims, std)             # 已经引出去的半径 / 直径的字落在哪儿
+        words = [bx for bx in (_text_box(x, std) for x in dims) if bx is not None]   # 已经排好的数
         best = None
         for h in same:
             toward = g.unit(g.sub((cx, cy), h.center))
@@ -406,6 +441,10 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
                 hits = sum(1 for a, b in busy if _crosses(tail, elbow, a, b) or _crosses(elbow, tip, a, b))
                 # 字落在另一条引线的字旁边（三个字高以内）：算压着——两条引线的字叠在一起谁也看不清
                 hits += sum(2 for q in taken if g.dist(q, tip) < 3.0 * hh + label_w)
+                # 字压着已经排好的数（边长、孔距）：也算压着（2026-12-13 排版检查查出 φ38 压在左边那条 900 上）
+                lx0 = elbow[0] + sign * std.n("leader.landing")
+                label = (min(lx0, lx0 + sign * label_w), elbow[1], max(lx0, lx0 + sign * label_w), elbow[1] + hh * 1.2)
+                hits += sum(2 for q in words if _overlap(label, q) > 0.0)
                 outside = 0 if (x0 <= elbow[0] <= x1 and y0 <= elbow[1] <= y1) else 1
                 score = (hits, outside, rank)
                 if best is None or score < best[0]:
@@ -449,12 +488,20 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
     quad = _quad_corners(pane) if not rect else None
     if quad and std.get("dim.diagonals", True) and not _all_square(pane):
         reach = std.n("dim.first_offset")
+        edges = []
+        for s in pane.base:
+            edges += [(s.a, s.mid()), (s.mid(), s.b)] if s.is_arc else [(s.a, s.b)]
+        diags = []
         for k, (a, b) in enumerate(((quad[0], quad[2]), (quad[1], quad[3]))):
             # 第一条（左下→右上）照给的数画；第二条是照另外几条边算出来的，按输入的位数显示（2026-12-10）
             d = Dim("aligned", a, b, g.add(a, g.mul(_right_normal(a, b), reach)), value=g.dist(a, b),
                     h=std.n("dim.h_detail"), text_at=0.38, decimals=None if k == 0 else outline_dec)
-            d.text_at = _clear_spot(d, dims, std)
+            d.text_at = _clear_spot(d, dims, std, edges)
             dims.append(d)
+            diags.append(d)
+        # 第二条排完再给第一条挑一次：第一条挑的时候还看不见第二条的线
+        for d in diags[:1]:
+            d.text_at = _clear_spot(d, [x for x in dims if x is not d], std, edges)
     lim = std.n("dim.overall_min_offset")
     w_side = "top" if std.s("dim.overall_w") == "top" else "bottom"
     h_side = "right" if std.s("dim.overall_h") == "right" else "left"
@@ -508,15 +555,92 @@ def _text_box(d: Dim, std: Std, text_at: float | None = None) -> tuple | None:
     return at[0] - hx, at[1] - hy, at[0] + hx, at[1] + hy
 
 
+#: R 引线挂在弧上的哪儿（弧上从起点走过几成）：先试的在前
+_RADIUS_SPOTS = (0.8, 0.2, 0.7, 0.3, 0.62, 0.38, 0.55, 0.45)
+
+
+#: R 引线比「背着片子中心」再偏几度（字横着往引线那一边写，偏一偏字就能回到弧的上方 / 下方）
+_RADIUS_TILTS = (0.0, -15.0, 15.0, -30.0, 30.0)
+
+
+def _radius_spot(e: Seg, center: Pt, box: tuple, std: Std) -> tuple[Pt, float, float]:
+    """弧边的 R 引在弧上哪一点、引线朝哪（度）：照 `emit._leader` 的画法估 R 字的位置（引线出去、落线、字横着写），
+    挑第一个字的范围不跨过弧两头、外接框两边那几条界线的（2026-12-13 排版检查查出 R5494 压在界线上）。都跨就用第一个。
+    引线往下走的（字在落线上面、朝着弧）拉长到字落在弧长那道尺寸弧外面（不然字压在那道弧上）；交回 (点, 引线角度, 引线长)。"""
+    from bll.dwg.draw.emit import shown_number
+
+    h = std.n("dim.h_detail")
+    width = len(f"{std.s('leader.radius_prefix')}{shown_number(e.r)}") * DIGIT_W * h
+    out = (std.n("leader.landing") + std.n("dim.text_gap"))
+    x0, y0, x1, y1 = box
+    ends = (e.a, e.b)
+    a0 = g.angle_deg(g.sub(e.a, e.center))
+    # 弧长的字大致在哪：弧正中、往片外让一道（引线不许从它中间穿过去）
+    mid = e.mid()
+    outward = g.unit(g.sub(mid, center))
+    arc_text = g.add(mid, g.mul(outward, std.n("arc.offset") + std.n("dim.text_gap") + h / 2.0))
+    half = len(shown_number(e.length())) * DIGIT_W * h / 2.0
+    from bll.dwg.draw.layout_check import seg_hits_quad
+
+    arc_box = [(arc_text[0] - half, arc_text[1] - h * 0.6), (arc_text[0] + half, arc_text[1] - h * 0.6),
+               (arc_text[0] + half, arc_text[1] + h * 0.6), (arc_text[0] - half, arc_text[1] + h * 0.6)]
+    if abs(outward[0]) > abs(outward[1]):          # 弧朝左右：字是竖着写的，框也竖过来
+        arc_box = [(arc_text[0] - h * 0.6, arc_text[1] - half), (arc_text[0] + h * 0.6, arc_text[1] - half),
+                   (arc_text[0] + h * 0.6, arc_text[1] + half), (arc_text[0] - h * 0.6, arc_text[1] + half)]
+    first = None
+    for tilt in _RADIUS_TILTS:
+        for t in _RADIUS_SPOTS:
+            at = g.polar(e.center, e.r, a0 + e.sweep() * t if e.ccw else a0 - e.sweep() * t)
+            lead = g.angle_deg(_away(center, at)) + tilt
+            way = g.polar((0.0, 0.0), 1.0, lead)
+            reach = LEADER_REACH * h
+            gap = std.n("dim.text_gap")
+            if way[1] < -0.3:          # 往下：字在落线上面，要落在弧长那道尺寸弧下面
+                reach = max(reach, (std.n("arc.offset") + gap * 2.0 + h * 1.3) / -way[1])
+            elif way[1] > 0.3:         # 往上：弧长的字写在尺寸弧外面（弧正中最高），R 的字要在它上面
+                rise = e.mid()[1] - at[1]
+                reach = max(reach, (rise + std.n("arc.offset") + gap * 2.0 + h * 1.3) / way[1])
+            elbow = g.add(at, g.mul(way, reach))
+            if seg_hits_quad(at, elbow, arc_box):
+                continue
+            sign = 1.0 if way[0] >= 0 else -1.0
+            start = elbow[0] + sign * out
+            lo, hi = sorted((start, start + sign * width))
+            first = first or (at, lead, reach)
+            if abs(way[1]) >= abs(way[0]):          # 朝上下出去：字横着跨的是竖着的界线
+                walls = [p[0] for p in ends] + [x0, x1]
+                if not any(lo - h * 0.2 < xw < hi + h * 0.2 for xw in walls):
+                    return at, lead, reach
+            else:                                    # 朝左右出去：字在落线上方，跨不过竖线，只要不压着横着的界线
+                ylo, yhi = elbow[1], elbow[1] + h * 1.2
+                walls = [p[1] for p in ends] + [y0, y1]
+                if not any(ylo - h * 0.2 < yw < yhi + h * 0.2 for yw in walls):
+                    return at, lead, reach
+    return first
+
+
+def _reading_up(a: Pt, b: Pt) -> Pt:
+    """一条对齐标注的字往哪边「上」（同 `_text_box` / `emit.add_dim`：字正着读，线的方向在 (90°, 270°] 里就倒过来）。"""
+    ang = g.angle_deg(g.unit(g.sub(b, a)))
+    if 90.0 + 1e-6 < ang <= 270.0 + 1e-6:
+        ang = g.angle_deg(g.unit(g.sub(a, b)))
+    return g.left(g.polar((0.0, 0.0), 1.0, ang))
+
+
 def _overlap(p: tuple, q: tuple) -> float:
     w = min(p[2], q[2]) - max(p[0], q[0])
     h = min(p[3], q[3]) - max(p[1], q[1])
     return w * h if w > 0 and h > 0 else 0.0
 
 
-def _clear_spot(d: Dim, dims: list, std: Std) -> float:
+def _clear_spot(d: Dim, dims: list, std: Std, edges=()) -> float:
     """对角线的数写在尺寸线几分之几处：挑一个不压着别的数（与半径 / 直径的引线字）的地方
-    （2026-12-12 中山项目：对角线 2178 的字原先正好压在孔距 1798 的字上）。都压着就挑压得最少的。"""
+    （2026-12-12 中山项目：对角线 2178 的字原先正好压在孔距 1798 的字上）；字不压别的数之外，再挑穿过它的线
+    （别的标注的线、玻璃的边 `edges`）最少的（2026-12-13 排版检查查出另一条对角线的尺寸线穿过 2178）。
+    都压着就挑压得最少的。"""
+    from bll.dwg.draw.layout_check import seg_hits_quad
+
+    lines = [s for x in dims for s in dim_lines(x, std)] + list(edges)
     pad = d.h * 0.2
     taken = [bx for bx in (_text_box(x, std) for x in dims) if bx is not None]
     for tip in _leader_tips(dims, std):
@@ -529,11 +653,40 @@ def _clear_spot(d: Dim, dims: list, std: Std) -> float:
             return d.text_at
         bx = (bx[0] - pad, bx[1] - pad, bx[2] + pad, bx[3] + pad)
         hit = sum(_overlap(bx, q) for q in taken)
-        if best is None or (hit, rank) < best[0]:
-            best = ((hit, rank), t)
-        if hit <= 0.0:
+        quad = _text_quad(d, std, t)
+        crossed = sum(1 for p, q in lines if quad is not None and seg_hits_quad(p, q, quad))
+        if best is None or (hit, crossed, rank) < best[0]:
+            best = ((hit, crossed, rank), t)
+        if hit <= 0.0 and crossed == 0:
             break
     return best[1]
+
+
+def _text_quad(d: Dim, std: Std, text_at: float) -> list | None:
+    """一条对齐 / 线性标注的数占的那一块（斜的就是斜的四边形，比字收一点）。"""
+    if d.kind not in ("lin", "aligned"):
+        return None
+    a, b = d.a, d.b
+    if d.kind == "lin":
+        ang = float(d.angle)
+    else:
+        ang = g.angle_deg(g.unit(g.sub(b, a)))
+        if 90.0 + 1e-6 < ang <= 270.0 + 1e-6:
+            a, b = b, a
+            ang = g.angle_deg(g.unit(g.sub(b, a)))
+    way = g.polar((0.0, 0.0), 1.0, ang)
+    up = g.left(way)
+    base = a if d.on_line else d.base
+    pa = g.add(base, g.mul(way, g.dot(g.sub(a, base), way)))
+    pb = g.add(base, g.mul(way, g.dot(g.sub(b, base), way)))
+    rise = std.n("dim.text_gap") + d.h / 2.0
+    at = g.add(g.add(pa, g.mul(g.sub(pb, pa), text_at)), g.mul(up, -rise if d.flip else rise))
+    from bll.dwg.draw.emit import shown_number
+
+    half_w = len(d.text or shown_number(d.value)) * DIGIT_W * d.h / 2.0 * 0.9
+    half_h = d.h / 2.0 * 0.8
+    return [g.add(g.add(at, g.mul(way, sx * half_w)), g.mul(up, sy * half_h))
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 def _upright_side(pane: PaneModel, default: str) -> str:
@@ -633,6 +786,24 @@ def _dim_segments(dims) -> list[tuple[Pt, Pt]]:
     return out
 
 
+def dim_lines(d: Dim, std: Std) -> list[tuple[Pt, Pt]]:
+    """一条标注大致画了哪几条线（这一片的局部坐标）：线性 / 对齐的界线与尺寸线、半径引线。排版时「标」躲开它们用。"""
+    if d.kind in ("lin", "aligned"):
+        if d.on_line:
+            return [(d.a, d.b)]
+        if d.kind == "lin":
+            way = g.polar((0.0, 0.0), 1.0, float(d.angle))
+        else:
+            way = g.unit(g.sub(d.b, d.a))
+        pa = g.add(d.base, g.mul(way, g.dot(g.sub(d.a, d.base), way)))
+        pb = g.add(d.base, g.mul(way, g.dot(g.sub(d.b, d.base), way)))
+        return [(d.a, pa), (d.b, pb), (pa, pb)]
+    if d.kind == "radius":
+        e = g.polar((0.0, 0.0), 1.0, d.lead)
+        return [(d.b, g.add(d.b, g.mul(e, d.reach or LEADER_REACH * d.h)))]
+    return []
+
+
 def _leader_tips(dims, std: Std) -> list[Pt]:
     """已经排好的半径 / 直径引线，字大致落在哪一点（引线拐弯处再过去一截）。"""
     out: list[Pt] = []
@@ -641,7 +812,7 @@ def _leader_tips(dims, std: Std) -> list[Pt]:
             continue
         e = g.polar((0.0, 0.0), 1.0, d.lead)
         start = d.b if d.kind == "radius" else g.add(d.a, g.mul(e, d.value * d.scale / 2.0))
-        elbow = g.add(start, g.mul(e, LEADER_REACH * d.h))
+        elbow = g.add(start, g.mul(e, d.reach or LEADER_REACH * d.h))
         sign = 1.0 if e[0] >= 0 else -1.0
         out.append((elbow[0] + sign * (std.n("leader.landing") + 2.0 * DIGIT_W * d.h), elbow[1] + d.h * 0.6))
     return out

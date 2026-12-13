@@ -10,6 +10,10 @@
    阴角会被数成门夹、挨着门夹弧的真孔会被吞（2026-12-02 实测），那两样在第 1 层按实体逐个对。
 
 `check` 交回人话的问题清单；空 = 过了。
+
+**和客户原图对一遍**（`agrees`，2026-12-13 照中融出图 skill「出图前全量复查」第 2 条）：客户 CAD 转来的那一片，
+人没在确认窗里改过的，画出来的图上每个角点、每个孔心要落在客户图上那一点 0.05 毫米以内——上面两层核的是「图和参数
+对得上」，参数自己读错了（顶点挑错、孔量错了边）那两层查不出来，这一层查得出。
 """
 
 from __future__ import annotations
@@ -49,6 +53,42 @@ def expected(built) -> dict:
     for d in getattr(sheet, "extra_dims", []) or []:
         dims[round(d.measured, 3)] += 1
     return {"circles": circles, "segs": segs, "dims": dims, "boxes": boxes}
+
+
+#: 和客户原图差多少以内算对上（毫米）
+AGREE_TOL = 0.05
+
+
+def agrees(doc, built, marks: list, tol: float = AGREE_TOL) -> list[str]:
+    """画出来的第一个视图上，玻璃那一层的线的端点与圆心，有没有落在客户图上的每一点（`marks`，这一片自己的局部坐标）
+    `tol` 以内。交回对不上的那几句；空 = 都对上了。"""
+    from bll.dwg.draw.standard import Std
+
+    sheet = getattr(built, "sheet", None)
+    if not marks or sheet is None or not sheet.views:
+        return []
+    off = sheet.views[0].off
+    glass = Std(built.std).line("glass")["layer"]
+    have: list = []
+    for e in doc.modelspace():
+        if str(e.dxf.get("layer", "")) != glass:
+            continue
+        kind = e.dxftype()
+        if kind == "LINE":
+            have += [(e.dxf.start[0], e.dxf.start[1]), (e.dxf.end[0], e.dxf.end[1])]
+        elif kind == "ARC":
+            have += [(p[0], p[1]) for p in (e.start_point, e.end_point)]
+        elif kind == "CIRCLE":
+            have.append((e.dxf.center[0], e.dxf.center[1]))
+        elif kind == "LWPOLYLINE":
+            have += [(p[0], p[1]) for p in e.get_points("xy")]
+    out = []
+    for k, (x, y) in enumerate(marks, start=1):
+        want = (x + off[0], y + off[1])
+        best = min((((p[0] - want[0]) ** 2 + (p[1] - want[1]) ** 2) ** 0.5 for p in have), default=float("inf"))
+        if best > tol:
+            out.append(f"第 {k} 个点和客户图差 {best:.2f} 毫米" if best < 1e6 else f"第 {k} 个点画出来找不到")
+    return out
 
 
 def check(doc, built) -> list[str]:
