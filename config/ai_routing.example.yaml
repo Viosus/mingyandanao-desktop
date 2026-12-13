@@ -74,6 +74,12 @@ heavy_tools:
   - price_lookup
   # 给联动调价台账加一版（2026-12-12）：照一份价格确认书摆出一版、核对价交给程序核，动的是这份合同以后的单价
   - price_adjust_add_version
+  # 项目文件夹（2026-12-13）：一个项目几十批、上千行，总览、改价影响与出对账结算都是长活
+  - project_overview
+  - project_batch_detail
+  - project_price_impact
+  - project_statement
+  - project_settlement_draft
 
 # 五、用户这句话里的关键词（子串匹配，出现一个就算命中）。
 #     加词请贴着「这件事要不要动脑子/会不会出错」来加，别把日常寒暄也拖进强模型。

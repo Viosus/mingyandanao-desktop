@@ -48,7 +48,7 @@ class NewOrderDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None, *, title: str = "新建订单", confirm_text: str = "新建",
                  customers=None, customer: str = "", delivery_date: str = "",
-                 allow_private: bool | None = None) -> None:
+                 allow_private: bool | None = None, project_name: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("newOrderDialog")
         self.setWindowTitle(title)
@@ -64,7 +64,7 @@ class NewOrderDialog(QDialog):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self._customer.setCompleter(completer)
         self._order_no = QLineEdit()
-        self._project = QLineEdit()
+        self._project = QLineEdit(str(project_name or ""))     # 项目时间线「新建批次」照项目预填（2026-12-13）
         self._order_date = DateField(labels["order_date"], text=clock.today_str())
         delivery = str(delivery_date or "").strip()
         self._delivery = DateField(labels["delivery_date"],

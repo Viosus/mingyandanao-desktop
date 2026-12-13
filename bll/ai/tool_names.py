@@ -94,6 +94,13 @@ TOOL_NAME_ZH = {
     # 订单包（2026-12-10；2026-12-12 规则挪进各厂自己的公司库，`bll/parsers/wl_settle.py`）
     "wl_classify_package": "给提料单分类", "wl_supplement_lookup": "补单反查原单",
     "wl_settlement_check": "查结算缺什么",
+    # 项目文件夹（2026-12-13，`bll/ai/project_tools.py`）
+    "project_list": "列项目", "project_overview": "看项目总览", "project_batches": "看项目批次",
+    "project_batch_detail": "看一批逐行", "project_new_specs": "看新规格", "project_supplement_lookup": "项目里查原单",
+    "project_price_impact": "试算改价影响", "project_statement": "出对账单", "project_supply_detail": "出供货明细",
+    "project_settlement_draft": "出结算审定单", "project_new_spec_draft": "出新规格草案", "project_create": "新建项目",
+    "project_set": "改项目", "project_link": "挂进项目", "project_unlink": "移出项目", "project_batch_set": "改一批",
+    "project_line_set": "改一批的行",
     "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
     "normalize_confirm": "确认归一词",
     "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",

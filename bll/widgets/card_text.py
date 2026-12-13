@@ -34,6 +34,11 @@
 8. **文件夹卡片右上角挂角标**（2026-11-08 用户「AI审单功能的『缺？项』没有实装到云文件夹的图标上」）：状态片不再摆在页脚，
    整句缩成几个字（`inbox_badge`：「缺 3 项」→「缺3」）挂在文件夹右上角，颜色照级别（`INBOX_COLORS`），整句留在悬停与读屏里。
    **三端同一张表**：电脑版画、网页版卡片 JSON 带 `corner`、手机服务端快照照用（手机 App 只画服务端给的字）。
+9. **项目卡片**（2026-12-13 用户「同项目的多阶段……卡片显示蓝边框，且有卡片虚影堆叠的效果，指针放上去以后会横向展开成一条时间线」）：
+   一份框架合同一张（`kind="project"`，键 `project:<项目键>`），资源页列表那一层检索栏空着时排在最前、前面一行组头「项目文件夹」，
+   后面那一截第一项不是组头时补一行「订单文件夹」（`with_projects`）。卡片上写项目名、需方、合同号、「N 批 · 最近 X」（N 只数看得见的那几批）；
+   **原始行 `row` 是 None**——订单的右键菜单、删除、出单据按 `row` 取订单那一行，项目卡片因此一样都不沾。首页那一网格不摆项目卡片
+   （`without_projects`，首页双击只认文件夹）。
 """
 
 from __future__ import annotations
@@ -609,6 +614,64 @@ def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None
         # 按收件状态排时，页脚的时间照下单日期那一条认（组内就是这么排的）
         out.append(folder_card(o, sort_key="order_date" if key == "inbox" else key, today=today, inbox=chip))
     return out
+
+
+# ---------------------------------------------------------------- 项目卡片（文件头第 9 条）
+
+PROJECT_KEY_HEAD = "project:"
+PROJECTS_HEADER = "项目文件夹"
+FOLDERS_HEADER = "订单文件夹"
+
+
+def project_card_key(key: str) -> str:
+    return f"{PROJECT_KEY_HEAD}{key}"
+
+
+def project_key_of(card_key) -> str:
+    """卡片的键是项目卡片的就交回项目键，别的交空串。"""
+    text = card_key if isinstance(card_key, str) else ""
+    return text[len(PROJECT_KEY_HEAD):] if text.startswith(PROJECT_KEY_HEAD) else ""
+
+
+def project_card(p: dict, steps=(), today=None) -> CardItem:
+    """一个项目的卡片。`p` 是 `bll/projects/store.strip_rows` 交的那一行；`steps` 是看得见的那几批
+    （`bll/projects/timeline.steps`，先后已排好）。"""
+    name = str(p.get("name") or "").strip()
+    customer = str(p.get("customer") or "").strip()
+    contract = str(p.get("contract_no") or "").strip()
+    steps = list(steps or ())
+    last = next((s for s in reversed(steps) if getattr(s, "when", None)), None)
+    first = next((s for s in steps if getattr(s, "when", None)), None)
+    footer = f"{len(steps)} 批"
+    if last is not None:
+        footer += f" · 最近 {short_date(last.when.isoformat(), today)}"
+    lines = (customer or "需方：未提供",) + ((f"合同号 {contract}",) if contract else ())
+    tip = [name or "项目名：未提供", f"需方 {customer or '未提供'}", f"合同号 {contract or '未提供'}",
+           f"{len(steps)} 批"]
+    if first is not None and last is not None:
+        tip.append(f"{first.when.isoformat()} 至 {last.when.isoformat()}")
+    return CardItem(kind="project", key=project_card_key(str(p.get("key") or "")),
+                    title=name or "项目名：未提供", title_missing=not name, lines=lines, footer=footer,
+                    tooltip="\n".join(tip), copy_values=(name, customer, contract), row=None)
+
+
+def with_projects(cards: list, projects: list) -> list:
+    """项目卡片摆在最前：组头「项目文件夹」+ 项目卡片；后面那一截第一项不是组头时补一行「订单文件夹」组头
+    （按订单号排时没有月份组头，不补的话订单文件夹接在项目卡片同一行后面）。没有项目原样交回。"""
+    projects = [c for c in projects or () if isinstance(c, CardItem) and c.kind == "project"]
+    if not projects:
+        return list(cards or ())
+    rest = list(cards or ())
+    out = [CardItem(kind="header", key="header:projects", title=PROJECTS_HEADER), *projects]
+    if rest and rest[0].kind != "header":
+        out.append(CardItem(kind="header", key="header:folders", title=FOLDERS_HEADER))
+    return out + rest
+
+
+def without_projects(cards: list) -> list:
+    """把 `with_projects` 加上的那几项拿掉（首页那一网格用）。"""
+    return [c for c in cards or () if c.kind != "project"
+            and c.key not in ("header:projects", "header:folders")]
 
 
 # ---------------------------------------------------------------- 文件卡片

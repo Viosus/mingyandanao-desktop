@@ -89,13 +89,23 @@ ACTION_ZH = {
     # 2026-12-02 车间草稿本（`bll/shop/store`）：改车间名单（字段 = 账号、改后 = 工序 / 排单 / 停用）。
     # 任务单的下发、撤回、完工挂在订单上，照旧记 update_order_field（字段 = 车间任务单 JX….n），老客户端翻得出中文
     "shop_crew_set": "改车间名单",
+    # 2026-12-13 项目文件夹（`bll/projects`）：一份框架合同下面挂几批订单文件夹。实体 project = 项目，
+    # project_batch = 挂进项目的一批（编号 = 那个订单文件夹）
+    "project_create": "新建项目",
+    "project_set": "改项目",
+    "project_link": "挂进项目",
+    "project_unlink": "移出项目",
+    "project_batch_set": "改批次",
+    "project_line_set": "改批次的行",
+    "project_statement": "出对账单",
 }
 
 # 2026-10-09 规则中心：AI 规则（含收件规则）的每一笔记在实体「规则」上，编号 = 规则中心的身份编号
 # （`bll/rules/store`）；老的几笔照旧是「知识库条目」，编号是当时 knowledge_pages 的行号
 ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "knowledge_page": "知识库条目", "rule": "规则",
              # 2026-12-02 车间草稿本：一张车间任务单（编号 = shop_sheets.id）、车间名单里的一个账号
-             "shop_sheet": "车间任务单", "shop_crew": "车间名单"}
+             "shop_sheet": "车间任务单", "shop_crew": "车间名单",
+             "project": "项目", "project_batch": "项目批次"}
 
 
 def actor_name() -> str:

@@ -74,6 +74,8 @@ PAGES: tuple[Page, ...] = (
         ("orders.inbox", "审单详情"),
         ("orders.preview", "合同预览"),
         ("orders.final", "已制合同"),
+        # 2026-12-13 项目文件夹：一份框架合同下面挂几批订单文件夹（门：明言AI「项目文件夹」那一组；资源页的项目卡片与项目页随界面那一步加）
+        ("orders.projects", "项目文件夹"),
         # 2026-12-09 订单文件夹里认出的手画图，卡片右上角那颗「自动制图」与右键那一项（门：`activity/redraw_folder.py`）
         ("orders.redraw", "自动制图"),
         ("orders.outsource", "外协"),
@@ -186,6 +188,8 @@ GROUP_FEATURES: dict[str, str] = {
     "plant": "kb",
     # 2026-11-22 知识库引导：往知识库里放资料（用不了知识库那一页的岗位，AI 也不替他放）
     "kb_guide": "kb",
+    # 2026-12-13 项目文件夹：一份框架合同下面挂几批订单文件夹（资源页用不了的岗位，AI 也不替他算项目）
+    "project": "orders.projects",
 }
 
 #: 常驻工具里按功能管的几个（没进组的）

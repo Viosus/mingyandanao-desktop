@@ -44,10 +44,17 @@ def _has_rules(conn) -> bool:
     return has_rules(conn)
 
 
+def _has_project(conn) -> bool:
+    from bll.projects.store import has_project
+
+    return has_project(conn)
+
+
 #: 数据键 → (看这个库里有没有的函数, 这一类叫什么)
 KEYS: Dict[str, Tuple[Callable, str]] = {
     "price_adjust": (_has_ledger, "联动调价台账"),
     "order_package": (_has_rules, "订单包规则"),
+    "project": (_has_project, "项目文件夹"),
 }
 
 #: 库的短名 → (查过的时刻；None = 上一次有一类没查成、下一轮再查, 有的那几类, 没查成过的那几类)

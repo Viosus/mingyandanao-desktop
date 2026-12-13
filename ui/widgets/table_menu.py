@@ -54,7 +54,8 @@ _NO_FILE_KINDS = ("order", "change_log", "account",      # account：设置页�
                   "quote_doc",                          # quote_doc：报价页「报价文件」那张表（2026-10-22）
                   "doc_preview",                        # doc_preview：资源页「文件」页签下面那张合同预览（2026-11-04）
                   "shop",                               # shop：车间页的任务单、工序进度、图纸对应三张表（2026-12-02）
-                  "rebate")                             # rebate：资源页文件夹「返利明细」那张返利审批表（2026-12-07）
+                  "rebate",                             # rebate：资源页文件夹「返利明细」那张返利审批表（2026-12-07）
+                  "project")                            # project：资源页项目那一层的几张表（2026-12-13）
 
 #: `on_open` 那一项的叫法：订单（文件夹）是「打开」，文件是「预览」
 _OPEN_LABELS = {"order": "打开", "file": "预览"}

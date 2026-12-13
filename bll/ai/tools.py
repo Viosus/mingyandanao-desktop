@@ -48,6 +48,7 @@ from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
 from bll.ai import plant_tools as _plant_tools
 from bll.ai import price_tools as _price_tools
+from bll.ai import project_tools as _project_tools
 from bll.ai import rule_learn_tools as _rule_learn_tools
 from bll.ai import web_tools as _web_tools
 from bll.check.focus import ASPECT_KEYS as _CHECK_ASPECTS
@@ -2230,6 +2231,129 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "按一单的文件名查在不在；看不出是原件还是复印件。只读",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _biz_tools.wl_settlement_check, True, needs_data="order_package"),
+    # ---- 项目文件夹（2026-12-13，`bll/projects`、handler 在 `bll/ai/project_tools.py`）：一份框架合同下面挂几批订单文件夹，
+    # 项目这一层串起来算（每批算价、合同累计、对账结算、改价影响、新规格、补单查原单）。数字全由程序照提料单与联动调价台账算；
+    # 带钱的过看价闸；只读与只产文件的直接做，改项目 / 改批次 / 改行 / 移出 / 挪项目 / 建项目弹卡。描述里不写哪一家、哪个项目
+    ToolSpec("project_list",
+             "列公司库里的项目文件夹（一份框架合同一个项目，下面挂一批批订单文件夹）：编号、名字、需方、合同号、挂了几批。只读",
+             _p({}), _project_tools.project_list, True),
+    ToolSpec("project_overview",
+             "一个项目的总览：挂了几批、累计面积、算进金额的累计与合同额（含补充协议）、超没超、保函要加多少、各规格累计对合同暂估量、"
+             "台账里没有的规格、待定事项（一条一条：哪一批、缺什么）。project 给项目编号或项目名，只有一个项目时不给。"
+             "金额要看价权限。只读",
+             _p({"project": _project_tools.PROJECT_PROP}), _project_tools.project_overview, True, needs_data="project"),
+    ToolSpec("project_batches",
+             "一个项目的批次表：一批一行——文件夹编号（order_id，改批次时用）、提料单编号、下单日期与它从哪来（包名 / 人填的 / 导入那天）、"
+             "计划到货、类别（常规 / 补单 / 送检）、几行几平方、取的是台账第几版的价、金额或收不收没定、待定几条。只读",
+             _p({"project": _project_tools.PROJECT_PROP}), _project_tools.project_batches, True, needs_data="project"),
+    ToolSpec("project_batch_detail",
+             "一批逐行：每一行的行键与玻璃编号、配置、片数、计费面积、对到台账哪个规格（程序对上 / 人定）、单价与版次、金额、"
+             "附加计费（卡槽、均质…）、缺什么；外加这一批的重发、并到别的批次、日期可疑这些说明。给 order_id，或 batch"
+             "（提料单编号、文件夹名的一截）。只读",
+             _p({"project": _project_tools.PROJECT_PROP, "order_id": {"type": "integer", "description": "文件夹编号"},
+                 "batch": {"type": "string", "description": "提料单编号或文件夹名的一截"}}),
+             _project_tools.project_batch_detail, True, needs_data="project"),
+    ToolSpec("project_new_specs",
+             "台账里没有的规格（按结构归成一组：几行、几片、多少平方、在哪几批）与要人挑规格的行（对上了台账里好几个）。"
+             "新规格要谈价时接着用 project_new_spec_draft 出价格确认书草案。只读",
+             _p({"project": _project_tools.PROJECT_PROP}), _project_tools.project_new_specs, True, needs_data="project"),
+    ToolSpec("project_supplement_lookup",
+             "补单按玻璃编号在整个项目里反查原单：这几块玻璃在哪几批（下单日期、类别、配置、片数、当时的单价与版次）。只读",
+             _p({"project": _project_tools.PROJECT_PROP,
+                 "glass_nos": {"type": "array", "items": {"type": "string"}, "description": "玻璃编号"}}, ["glass_nos"]),
+             _project_tools.project_supplement_lookup, True, needs_data="project"),
+    ToolSpec("project_price_impact",
+             "改价影响试算（不改台账）：联动调价台账多一版之后，项目里哪几批的单价变、每批差多少、合计差多少、哪几个月的对账单"
+             "出过要重出。给 version（一整版，写法同 price_adjust_add_version），或只给原片价 b_per_crate（元/重箱）与生效日期"
+             " effective_date 试一版按公式调的。原片价只照用户给的或价格确认书上的。要看价权限。只读",
+             _p({"project": _project_tools.PROJECT_PROP, "version": {"type": "object", "description": "试算的一整版（同 price_adjust_add_version 的参数）"},
+                 "b_per_crate": {"type": "number", "description": "原片价 B（元/重箱）"},
+                 "effective_date": {"type": "string", "description": "生效日期 YYYY-MM-DD"}}),
+             _project_tools.project_price_impact, True, needs_data="project"),
+    ToolSpec("project_statement",
+             "出一个项目某个月的对账单 xlsx：这个月记了发货的、收钱那几批的每一行（单价、金额、附加计费），放进对话里；"
+             "不收钱 / 收不收没定的那几批照实说没算进来。发货要先用 project_batch_set 记。要看价权限。只产一份文件，直接执行",
+             _p({"project": _project_tools.PROJECT_PROP, "month": {"type": "string", "description": "月份 YYYY-MM"}}, ["month"]),
+             _project_tools.project_statement, False, needs_ctx=True, asks=False,
+             brief=_project_tools.brief_project_file, needs_data="project"),
+    ToolSpec("project_supply_detail",
+             "出一个项目的供货明细表 xlsx（结算要附的那一份：每一行发了什么、哪天发、单价金额），给了 months 只出那几个月。"
+             "要看价权限。只产一份文件，直接执行",
+             _p({"project": _project_tools.PROJECT_PROP,
+                 "months": {"type": "array", "items": {"type": "string"}, "description": "月份 YYYY-MM，不给 = 全部"}}),
+             _project_tools.project_supply_detail, False, needs_ctx=True, asks=False,
+             brief=_project_tools.brief_project_file, needs_data="project"),
+    ToolSpec("project_settlement_draft",
+             "出一个项目的结算审定单草稿 xlsx：截到 until（含，不给 = 全部）发出去的、收钱那几批，按规格、单价、版次与附加计费归，"
+             "含税 / 不含税 / 税金。没记发货、收不收没定、算不出的照实列出来。要看价权限。只产一份文件，直接执行",
+             _p({"project": _project_tools.PROJECT_PROP, "until": {"type": "string", "description": "截到哪一天 YYYY-MM-DD"}}),
+             _project_tools.project_settlement_draft, False, needs_ctx=True, asks=False,
+             brief=_project_tools.brief_project_file, needs_data="project"),
+    ToolSpec("project_new_spec_draft",
+             "给台账里没有的规格出一份新增规格价格确认书草案 xlsx：每个新规格一行，单价只填用户给的（prices，spec 照"
+             " project_new_specs 交回的结构一串写），没给的空着。要看价权限。只产一份文件，直接执行",
+             _p({"project": _project_tools.PROJECT_PROP,
+                 "prices": {"type": "array", "items": {"type": "object", "properties": {
+                     "spec": {"type": "string", "description": "新规格（结构一串）"},
+                     "price": {"type": "number", "description": "单价（元/㎡）"}}}}}),
+             _project_tools.project_new_spec_draft, False, needs_ctx=True, asks=False,
+             brief=_project_tools.brief_project_file, needs_data="project"),
+    ToolSpec("project_create",
+             "新建一个项目文件夹（一份框架合同）：key 项目编号（小写字母数字）、name 项目名，合同上有的照合同填——需方、工程名称、"
+             "合同号、合同额、补充协议、税率、联动调价台账编号、各规格暂估量（键照台账的规格键）、附加计费（名字、单位、单价、数量从哪来："
+             "u_total U 槽个数 / area 面积 / area_mm 面积乘厚度 / pieces 片数，when 是备注里认的词）、认批次用的提料单编号前缀与项目名称写法、"
+             "下单后几天到货、账期几个月、保函百分比、备料算不算钱（合同没写就不填，等人定）。数只照合同或用户说的填。"
+             "要看价权限。写操作，需用户确认",
+             _p({**_project_tools.FIELD_PROPS, "key": {"type": "string", "description": "项目编号：小写字母、数字、_ . -"}},
+                ["key", "name"]),
+             _project_tools.project_create, False, brief=_project_tools.brief_project_create,
+             precheck=_project_tools.precheck_project_create),
+    ToolSpec("project_set",
+             "改一个项目文件夹的记录：只给要改的那几格（写法同 project_create）；暂估量与设置逐项改，补充协议、附加计费、"
+             "编号前缀、项目名称写法整串换。要看价权限。写操作，需用户确认",
+             _p({**_project_tools.FIELD_PROPS, "project": _project_tools.PROJECT_PROP}),
+             _project_tools.project_set, False, brief=_project_tools.brief_project_set,
+             precheck=_project_tools.precheck_project_set, needs_data="project"),
+    ToolSpec("project_link",
+             "把订单文件夹挂进项目（一包一个批次文件夹）：order_ids 是文件夹编号。新挂的直接做；已经挂在别的项目里的挪过来（弹确认卡）。"
+             "导入订单包时程序自己认得出的会自己挂。写操作",
+             _p({"project": _project_tools.PROJECT_PROP,
+                 "order_ids": {"type": "array", "items": {"type": "integer"}, "description": "文件夹编号"}}, ["order_ids"]),
+             _project_tools.project_link, False, asks=_project_tools.project_link_asks,
+             brief=_project_tools.brief_project_link, precheck=_project_tools.precheck_project_link),
+    ToolSpec("project_unlink",
+             "把订单文件夹移出项目（文件夹与里面的文件都还在，只是不再算进这个项目）。写操作，需用户确认",
+             _p({"order_ids": {"type": "array", "items": {"type": "integer"}, "description": "文件夹编号"}}, ["order_ids"]),
+             _project_tools.project_unlink, False, brief=_project_tools.brief_project_unlink, needs_data="project"),
+    ToolSpec("project_batch_set",
+             "按这一次的情况改一批：order_date 下单日期（人填的压过包名；给空串 = 退回照包名认）、category 类别（常规 / 补单 / 送检；"
+             "空串 = 照订单包规则认）、charge 补单送检收不收钱（收 / 不收；空串 = 待定）、bill_spare 这一批的备料算不算钱（null = 照项目）、"
+             "delivered_on 记一次发货（加 glass_nos 只记那几块，不给 = 剩下的全部）、separate 这几张提料单不是重发、单算。"
+             "只给要改的那几格。写操作，需用户确认",
+             _p({"order_id": {"type": "integer", "description": "文件夹编号"},
+                 "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"},
+                 "category": {"type": "string", "description": "常规 / 补单 / 送检"},
+                 "charge": {"type": "string", "description": "收 / 不收"},
+                 "bill_spare": {"type": "boolean", "description": "备料算不算钱"},
+                 "delivered_on": {"type": "string", "description": "发货日期 YYYY-MM-DD"},
+                 "glass_nos": {"type": "array", "items": {"type": "string"}, "description": "这次发了哪几块玻璃"},
+                 "note": {"type": "string", "description": "发货备注"},
+                 "separate": {"type": "array", "items": {"type": "string"}, "description": "单算的提料单编号"}},
+                ["order_id"]),
+             _project_tools.project_batch_set, False, brief=_project_tools.brief_project_batch_set,
+             precheck=_project_tools.precheck_project_batch_set, needs_data="project"),
+    ToolSpec("project_line_set",
+             "按这一次的情况改一批里几行的算法：glass_nos（或 all_lines 整批）挑行；spec 按台账哪个规格算（空串 = 照程序对）、"
+             "skip 这几行不算钱、extras 附加计费开关（{名字: true/false}，名字照项目里写的）。只给要改的。写操作，需用户确认",
+             _p({"order_id": {"type": "integer", "description": "文件夹编号"},
+                 "glass_nos": {"type": "array", "items": {"type": "string"}, "description": "玻璃编号或行键"},
+                 "all_lines": {"type": "boolean", "description": "整批每一行"},
+                 "spec": {"type": "string", "description": "台账里的规格键"},
+                 "skip": {"type": "boolean", "description": "不算钱"},
+                 "extras": {"type": "object", "description": "附加计费开关 {名字: true/false}"}},
+                ["order_id"]),
+             _project_tools.project_line_set, False, brief=_project_tools.brief_project_line_set,
+             precheck=_project_tools.precheck_project_line_set, needs_data="project"),
     ToolSpec("brand_table_edit",
              "改流动价格表（改价以外的）：加一类、改一类、删一类、加一个品牌、改「其他」里包含谁、把「其他」里的一家单列出来、"
              "把单列的一家并回「其他」、设缺省品牌、品牌改名、删一个品牌、上移下移。ops 一次交几处、照先后做；"
@@ -2707,6 +2831,15 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                  "看一家厂该往知识库里放哪几类资料、每一类现在有没有、放哪儿、有什么用，把文件或口述的内容放进对应的那一类、"
                  "记下厂里没有哪一类；用户问知识库该放什么、这份文件该放哪儿、知识库还缺什么时打开",
                  ("kb_guide_status", "kb_guide_put", "kb_guide_mark")),
+    # 2026-12-13：项目文件夹（`bll/ai/project_tools.py`）：一份框架合同下面挂几批订单文件夹，项目这一层串起来算
+    "project": ("项目文件夹",
+                "长期框架合同（一个项目下面一批批订单包）：批次表、每批按下单日期取联动调价的价、合同累计与超额、"
+                "月份对账单、供货明细、结算审定单、改价影响、台账里没有的规格、补单查原单，按每一次的情况改一批的下单日期、"
+                "类别、收不收钱、发货、几行按哪个规格算",
+                ("project_list", "project_overview", "project_batches", "project_batch_detail", "project_new_specs",
+                 "project_supplement_lookup", "project_price_impact", "project_statement", "project_supply_detail",
+                 "project_settlement_draft", "project_new_spec_draft", "project_create", "project_set",
+                 "project_link", "project_unlink", "project_batch_set", "project_line_set")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）

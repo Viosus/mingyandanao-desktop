@@ -354,9 +354,10 @@ def test_ai_tools_follow_the_role(as_user, tmp_path):
     got = _names()
     assert "check_files" not in got and "convert_file" not in got and "web_search" not in got
     assert "create_order" in got and "get_order" in got and "open_page" in got
-    # 「对话管理」「备注排版」两组不归任何功能管（`features.GROUP_FEATURES` 里没登记），照旧能开
-    assert _open_tools_enum() == ["orders", "chats", "remarks"]
-    assert _open_tools_enum(["check", "orders"]) == ["orders", "chats", "remarks"]
+    # 「对话管理」「备注排版」两组不归任何功能管（`features.GROUP_FEATURES` 里没登记），照旧能开；
+    # 「项目文件夹」跟着资源页的子功能 orders.projects 走（2026-12-13），这个岗位有 orders.*
+    assert _open_tools_enum() == ["orders", "chats", "remarks", "project"]
+    assert _open_tools_enum(["check", "orders"]) == ["orders", "chats", "remarks", "project"]
     assert "check_files" not in _names("normal", ["check", "orders"])
     assert work_modes.RULE_LEARN not in {m.key for m in work_modes.available(None)[0]}
     state = TurnState(session_id=1, messages=[])

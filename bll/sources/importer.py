@@ -225,7 +225,23 @@ def _import_each(conn, paths, *, customer, order_id, progress, lead: str = "") -
                  + "；".join(f"{why}（{k} 份）" for why, k in
                              sorted(why_counts.items(), key=lambda kv: -kv[1])))
     said = head + "。" + (lead + " " if lead else "") + " ".join(lines)
-    return results, said + elsewhere_note(conn, results, order_id), parsed_any
+    return results, said + elsewhere_note(conn, results, order_id) + _project_note(conn, results, order_id), parsed_any
+
+
+def _project_note(conn, results, order_id) -> str:
+    """导进来的那几单对得上恰好一个项目文件夹就挂上（2026-12-13，`bll/projects/link.after_import`：新挂直接做、
+    对上几个不猜照实说、没有项目一条语句都不多发）；回挂上 / 没挂上的那几句（空串 = 没有要说的）。永不抛。"""
+    try:
+        from bll.projects.link import after_import
+
+        oids = landed_orders(results) or ([int(order_id)] if order_id is not None else [])
+        said = [s for s in (after_import(conn, oid) for oid in oids) if s]
+    except Exception as exc:  # noqa: BLE001 - 挂不上项目不拦导入，原因进日志
+        import sys
+
+        print(f"[import] 认项目出错: {exc!r}", file=sys.stderr, flush=True)
+        return ""
+    return (" " + " ".join(said)) if said else ""
 
 
 def _size_of(path) -> int:
@@ -670,7 +686,9 @@ def _wl_snapshot(kind: str, parsed) -> dict:
         "dispatch": list(dict.fromkeys(ln.dispatch for ln in parsed.lines if ln.dispatch)) or None,
         "warnings": list(parsed.warnings) or None,
     }
-    return {"kind": kind, "fields": fields, "lines": lines}
+    # 技术要求逐条（2026-12-13 项目文件夹：「所有钢化玻璃需均质处理」这种整批的话只写在这里，算附加计费要看）。
+    # 同 lines 放在 fields 外面：面板只摆 fields，没登记中文名的键会原样摆出来
+    return {"kind": kind, "fields": fields, "lines": lines, "tech_notes": list(parsed.tech_notes or [])}
 
 
 #: 导入时只登记档案、但后台识别成料单草稿的那几档（2026-11-21，见 `_with_scan_draft`）

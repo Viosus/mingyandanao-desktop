@@ -32,7 +32,7 @@ class FolderFeed(QObject):
     """资源页订单文件夹的只读窗口（外加「换排序」「清筛选」两个动作）。
 
     - `changed`：卡片、筛选、当前单、库连不连得上，任何一样变了都发（单击卡片不算——单击什么都不变）；
-    - `model`：资源页那一份 `CardListModel`；
+    - `model`：资源页那一份 `CardListModel` 少了项目卡片的那一份（2026-12-13）；
     - `refresh(force=False)`：只列文件夹那一层（`OrdersActivity.refresh_folders`），不取文件与沟通记录；
       缺省该重列才重列（过期 / 库里的东西变了），`force=True` 一定列；2026-10-04 第四波（W13）起
       **在后台线程上列**，当场就回来，列完发 `changed`；
@@ -58,7 +58,9 @@ class FolderFeed(QObject):
 
     @property
     def model(self):
-        return self._page._folder_model            # noqa: SLF001 - 资源页交出来的就是这一份
+        # 资源页那一份少了项目卡片（2026-12-13：项目卡片与它悬停展开的时间线只在资源页，首页双击只认文件夹），
+        # 两份由资源页同时换（`_set_folder_cards`）
+        return self._page._home_folder_model       # noqa: SLF001 - 资源页交出来的就是这一份
 
     def refresh(self, force: bool = False) -> bool:
         """列文件夹那一层。缺省**该重列才重列**（`OrdersActivity.refresh_folders_if_stale`：从没列过、

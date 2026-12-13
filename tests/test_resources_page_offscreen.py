@@ -132,7 +132,8 @@ def test_building_the_page_touches_no_database(monkeypatch) -> None:
     assert page.folder_key() is None and page.current_section() == "orders"
     assert page._count_badge.isHidden(), "还没列过就摆一个数目，是在说「没有」"  # noqa: SLF001
     assert page.folder_feed() is page.folder_feed(), "交给首页的只能是同一份"
-    assert page.folder_feed().model is page._folder_model         # noqa: SLF001
+    # 首页那一份是资源页那一份少了项目卡片（2026-12-13），由资源页同时换
+    assert page.folder_feed().model is page._home_folder_model    # noqa: SLF001
     # 2026-09-28 起选中只是样子，不交给首页（首页的网格有自己的一份）
     assert not hasattr(page.folder_feed(), "selection")
     assert page._order_grid.selectionModel() is page._folder_selection  # noqa: SLF001

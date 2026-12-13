@@ -226,6 +226,10 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
     said = order_said(dict(row))
     counts = {}
     with conn:
+        # 挂在项目里的批次记录（form_key 带单号）随单删掉，不留一行指向空的（2026-12-13，bll/projects）
+        from bll.projects import store as project_store
+
+        project_store.forget_batch(conn, int(order_id))
         for table, zh in (("files", "文件"), ("task_sheets", "任务单"),
                           ("material_lists", "料单"), ("contracts", "合同"),
                           ("chat_messages", "沟通记录"), ("check_runs", "核对记录"),

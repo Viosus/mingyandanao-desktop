@@ -124,7 +124,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -158,6 +158,7 @@ from activity.contract_drafts import DraftBoard
 from activity.feature_gates import PageFeatures
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
+from activity.project_view import ProjectStrip, ProjectView
 from activity.redraw_folder import RedrawFolder
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.note_line import NoteLine
@@ -175,11 +176,15 @@ from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.min_rows import keep_rows
 from ui.widgets.pill_button import PillButton
+from ui.widgets.project_timeline import ProjectTimeline
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 from ui.widgets.wrap_row import WrapRow
 
 _log = logging.getLogger(__name__)
+
+#: 指针在项目卡片上停多久才展开时间线（毫秒，2026-12-13）——划过去的不展开
+TIMELINE_HOVER_MS = 350
 
 #: 订单主表（2026-09-07 用户：「订单界面没有罗列出所有的订单」——此前这页只画任务单，
 #: 共库后 340 个从 ERP 镜像来的订单没有任务单，整页看着是空的；改成订单为主、任务单为详情）
@@ -288,6 +293,9 @@ class _FolderLayer:
     stats_base: str = ""
     order_rows: list = field(default_factory=list)
     sheet_counts: dict = field(default_factory=dict)
+    #: 项目那一排（2026-12-13，`bll/projects/store.strip_rows`）与挂进项目的批次文件夹编号
+    projects: list = field(default_factory=list)
+    project_members: frozenset = frozenset()
 
 
 @dataclass
@@ -511,6 +519,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 选中是资源页自己的（2026-09-28 起选中只是样子，首页的网格另有一份）
         self._folder_model = CardListModel(self)
         self._folder_selection = QItemSelectionModel(self._folder_model, self)
+        #: 首页那一网格的模型（2026-12-13）：就是上面那一份少了项目卡片（`card_text.without_projects`）——首页双击只认文件夹，
+        #: 项目卡片与它悬停展开的时间线只在资源页。两份同时换（`_set_folder_cards` / `_replace_folder_card`）
+        self._home_folder_model = CardListModel(self)
         #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：建页算一次，换身份 `on_identity_changed`
         #: 再算；键、菜单项、页签照它摆 / 藏，硬调到只回那一句（`_apply_features`）
         self._feat = PageFeatures(*_FEATURE_KEYS)
@@ -726,6 +737,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 收件状态那一格筛之前的整份（2026-10-21）：收件状态不进 SQL（是后台一单一单算的、缓存在本机），
         #: 筛它只在页面上从这一份里挑；换排序、换收件状态、状态变了都从这一份重摆，不重查库
         self._order_rows_all: list[dict] = []
+        #: 挂进项目的批次文件夹编号（2026-12-13）：检索栏空着时不在订单卡片那一格里列，收进项目那一排
+        self._project_members: frozenset = frozenset()
+        #: 开着的项目（项目那一层）与从它双击进去的那个批次文件夹——返回时回到项目
+        self._project_key = ""
+        self._project_return = ""
+        self._project_gen = 0
         #: 收件状态变了要不要重摆（按收件状态排 / 筛着的时候）：攒一攒再摆，别一单一跳
         self._inbox_refill_timer = QTimer(self)
         self._inbox_refill_timer.setSingleShot(True)
@@ -740,6 +757,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._views = QStackedWidget()
         self._views.addWidget(self._build_list_page())
         self._views.addWidget(self._build_folder_page())
+        # 第三层：进一个项目（2026-12-13，`activity/project_view.py`）
+        self._project_view = ProjectView()
+        self._project_view.open_batch.connect(self._open_project_batch)
+        self._project_view.ask_ai.connect(self.ask_ai)
+        self._views.addWidget(self._project_view)
         layout.addWidget(self._views, stretch=1)
         #: 按筛选条件数出来的任务单张数（台账那句「共 N 张任务单」靠它）
         self._sheets_listed = 0
@@ -893,6 +915,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._ledger_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         notes.addWidget(self._ledger_note, stretch=1)
         col.addLayout(notes)
+        # 项目那一排（2026-12-13）：一个项目一颗键，点了进项目；没有项目整排藏着
+        self._project_strip = ProjectStrip()
+        self._project_strip.open_requested.connect(self.enter_project)
+        col.addWidget(self._project_strip)
 
         self._list_stack = QStackedWidget()
         # 卡片（大图标）：得到那样的圆角文件夹；单击只改选中的样子（什么都不接），双击 / 回车 = 进文件夹
@@ -903,6 +929,23 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._order_grid.setSelectionModel(self._folder_selection)
         self._order_grid.open_requested.connect(self._on_order_card_open)
         self._order_menu = self.install_folder_menu(self._order_grid, on_result=self._hint_later)
+        # 项目卡片悬停展开的时间线（2026-12-13，`ui/widgets/project_timeline.py`）：贴在网格视区上，停一小会儿才展开
+        self._projects: list[dict] = []
+        self._project_steps: dict = {}
+        self._timeline = ProjectTimeline(self._order_grid.viewport())
+        self._timeline.open_step.connect(self._open_timeline_step)
+        self._timeline.open_project.connect(self._open_timeline_project)
+        self._timeline.add_requested.connect(self._add_batch_from_timeline)
+        self._timeline.menu_requested.connect(self._timeline_menu)
+        self._timeline.closed.connect(self._order_grid.forget_hover)
+        self._timeline_row = -1
+        self._timeline_timer = QTimer(self)
+        self._timeline_timer.setSingleShot(True)
+        self._timeline_timer.setInterval(TIMELINE_HOVER_MS)
+        self._timeline_timer.timeout.connect(self._open_timeline)
+        self._order_grid.hovered.connect(self._on_grid_hover)
+        self._order_grid.verticalScrollBar().valueChanged.connect(lambda _v: self._close_timeline())
+        self._folder_model.modelReset.connect(self._close_timeline)
         self._list_stack.addWidget(self._order_grid)
 
         # 行（详细信息）：原来那张订单表，一格不改
@@ -2461,6 +2504,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from activity.file_fetch import supersede
 
         supersede(self)
+        self._close_timeline()
 
     @staticmethod
     def _apply_params_relists(params: dict) -> bool:
@@ -2534,6 +2578,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # （2026-10-04 卡顿与瘦身）；有条件时列表是筛过的，名册仍要全部订单，照原样另查
             layer.index = self._index_data(conn, layer.order_rows)
         layer.sheet_counts = dict(order_filter.task_sheet_counts(conn) or {})
+        try:
+            from bll.projects import store as project_store
+
+            layer.projects, layer.project_members = project_store.strip_rows(conn)
+        except Exception:  # noqa: BLE001 - 项目那一排读不出不拦订单列表，原文进日志
+            _log.exception("资源页读项目文件夹出错")
         return layer
 
     def _apply_layer_meta(self, layer: _FolderLayer) -> None:
@@ -2547,6 +2597,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._filters = layer.filters
         self._filters_src = layer.src
         self._stats_base = layer.stats_base
+        self._project_members = layer.project_members
+        self._projects = [dict(r) for r in layer.projects or ()]
+        self._project_strip.set_projects(self._projects)
+        self._sync_project_strip()
 
     def _list_filter(self, filters):
         """订单列表用的条件（2026-09-07）：单号框**精确**锁定了当前单时，列表不按单号缩成一行
@@ -2727,7 +2781,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 and not self._folders_dirty
                 and getattr(self, "_filters_src", None) == self._current_filters()
                 and not self._db_why and not self._filter_error
-                and self._row_listed(self._order_rows, oid))
+                and self._listed_here(oid))
+
+    def _listed_here(self, oid) -> bool:
+        """这一单此刻在列表里：摆着的那几张，外加挂进项目、收进项目那一排的（2026-12-13，只是不摆在订单那一格里）。"""
+        return self._row_listed(self._order_rows, oid) or (
+            _as_id(oid) in self._project_members and self._row_listed(self._order_rows_all, oid))
 
     # ---- 进文件夹那一趟挪到后台（2026-10-04 卡顿与瘦身 W13） ----
     #
@@ -3343,8 +3402,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         cur_row = _as_id(self._order_rows[cur_r].get("id")) if 0 <= cur_r < len(self._order_rows) else None
         self._order_rows_all = [dict(o) for o in orders]
         group = self._inbox_filter()
+        # 挂进项目的批次文件夹收进项目那一排（2026-12-13）：检索栏空着、没挑收件状态时不在这一格里列，有条件时照常列
+        tucked = self._project_members if (not group and getattr(filters, "is_empty", lambda: False)()) else ()
         shown = [o for o in self._order_rows_all
-                 if not group or card_text.inbox_group(self._inbox_level(_as_id(o.get("id")))) == group]
+                 if _as_id(o.get("id")) not in tucked
+                 and (not group or card_text.inbox_group(self._inbox_level(_as_id(o.get("id")))) == group)]
         self._order_rows = [dict(o) for o in card_text.sort_orders(shown, self._sort_key,
                                                                    level_of=self._inbox_level)]
         table = self._orders_table
@@ -3360,7 +3422,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         finally:
             table.blockSignals(False)
         cards = card_text.folder_cards(self._order_rows, sort_key=self._sort_key, inbox=self._inbox.chip)
-        if self._folder_model.set_items(cards):
+        if tucked or (not group and getattr(filters, "is_empty", lambda: False)()):
+            # 项目卡片（2026-12-13）：检索栏空着、没挑收件状态时摆在最前（同挂进项目的批次收起来的那个条件）
+            cards = card_text.with_projects(cards, self._project_cards())
+        if self._set_folder_cards(cards):
             self._select_order_cards(kept_cards, cur_card)
         self._orders_listed = True
         # 人选着的几张（只是样子）原样找回来；什么都没选着时才把当前单（检索栏锁着的那一单）画成选中
@@ -3682,6 +3747,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 act.setCheckable(True)
                 act.setChecked(current == {code})
             status_menu.setEnabled(bool(targets))
+        self._project_menu(menu, rows, run)
         # 2026-09-20：顶栏那两个键并成「导出订单/合同」跳格式页之后，**按库里这一单直接出单据**
         # 那条路（建号 → 没价转报价页 → 表单 → 确定性渲染，零模型）在界面上就没有入口了。
         # 它不是旧功能的残余：它读的是人核过的库内明细与报价，比「让模型再读一遍原件」确定
@@ -3694,6 +3760,40 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 act = menu.addAction(f"按库里这一单出{what}…",
                                      run(lambda k=key: self._export_row_doc(one, k)))
                 only_one(act)
+
+    def _project_menu(self, menu, rows: list[dict], run) -> None:
+        """订单菜单里的「项目文件夹」（2026-12-13）：挂进 / 挪到哪个项目、移出项目，作用在选中的那几单。
+        没有项目、岗位用不了项目文件夹、外协人员都不摆。判据与写都在 `bll/projects/link`。"""
+        from bll.auth import limits
+
+        projects = [dict(r) for r in self._projects]
+        targets = [_as_id(r.get("id")) for r in rows if _as_id(r.get("id")) is not None]
+        if not projects or not targets or not self._feat.ok("orders.projects") or limits.read_only():
+            return
+        sub = menu.addMenu(f"项目文件夹（{len(targets)} 单）" if len(targets) > 1 else "项目文件夹")
+        for r in projects:
+            sub.addAction(f"挂进「{r['name']}」", run(lambda k=r["key"]: self._link_rows_to_project(targets, k)))
+        sub.addSeparator()
+        act = sub.addAction("移出项目", run(lambda: self._link_rows_to_project(targets, "")))
+        act.setEnabled(any(t in self._project_members for t in targets))
+
+    def _link_rows_to_project(self, order_ids: list[int], key: str) -> str:
+        """把这几单挂进 `key`（已在别的项目里的挪过来）；`key` 空 = 移出项目。回中文结果，写进提示条。"""
+        from bll.projects import link
+        from bll.store import db
+
+        said: list[str] = []
+        conn = db.connect()
+        try:
+            for oid in order_ids:
+                said.append(link.move(conn, key, oid) if key else link.unlink(conn, oid))
+        finally:
+            conn.close()
+        self.mark_folders_dirty()
+        self.refresh()
+        text = "；".join(s.rstrip("。") for s in said if s) + "。"
+        self._hint.setText(text)
+        return text
 
     def install_folder_menu(self, view, *, on_result=None, from_elsewhere: bool = False):
         """给一张订单卡片网格装上**同一份**订单菜单（资源页自己那张、首页那张都走这里）。
@@ -3722,6 +3822,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return None
 
     def _open_order_target(self, target) -> str:
+        if isinstance(target, CardItem) and target.kind == "project":
+            return self.enter_project(card_text.project_key_of(target.key))      # 项目卡片右键「打开」（2026-12-13）
         oid = self._target_id(target)
         if oid is None:
             return "没有选中订单。"
@@ -3812,7 +3914,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return self.customer_profile_dialog(name)
 
     def _on_order_card_open(self, item) -> None:
-        if isinstance(item, CardItem) and item.kind == "folder" and item.key is not None:
+        if isinstance(item, CardItem) and item.kind == "project":
+            self.enter_project(card_text.project_key_of(item.key))
+        elif isinstance(item, CardItem) and item.kind == "folder" and item.key is not None:
             self.enter_folder(item.key)
 
     def _filter_by_order_row(self, row: int, *, by_customer: bool = False) -> str:
@@ -4394,6 +4498,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _set_list_view(self) -> None:
         """回到列表层（只换层，不查库；调用方负责刷新）。还在后台读的那个文件夹，读回来也不再摆（W13）。"""
+        self._close_timeline()
         self._folder_open_gen += 1
         self._folder_data_gen += 1
         if self._folder_loading is not None:
@@ -4519,6 +4624,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
             return self._no_current("文件夹没打开")
+        self._close_timeline()
         if isinstance(self._folder_key, int) and self._folder_key != oid:
             self._set_list_view()
         ok, note = self._ensure_visible(oid)
@@ -4553,6 +4659,254 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 而补答写进的是这一单）
         self._inbox_enter(oid)
         return said
+
+    # ================================================================ 项目文件夹（2026-12-13）
+    #
+    # 一份长期框架合同 = 一个项目，下面挂一批批订单文件夹（`bll/projects`，代码地图 36）。列表那一层订单卡片上面
+    # 一排项目键（`ProjectStrip`），点了进项目那一层（`_views` 第三页 `ProjectView`）；在项目里双击一批进它的文件夹，
+    # 返回回到项目（`_project_return`）。项目里的数全由 `bll/projects` 算，读在后台（只读，关窗不问）。
+
+    def _project_name(self, key: str) -> str:
+        """项目叫什么（面包屑、进项目那一句用）；没列到就照键写。"""
+        for r in self._projects:
+            if r.get("key") == key:
+                return str(r.get("name") or key)
+        return key
+
+    def _project_cards(self) -> list:
+        """项目卡片（列表那一层最前面那几张）与悬停时间线要的那几批（看得见的才算，`bll/projects/timeline`）。"""
+        from bll.projects import timeline
+
+        orders = {_as_id(o.get("id")): o for o in self._order_rows_all if _as_id(o.get("id")) is not None}
+        self._project_steps = {}
+        out = []
+        for r in self._projects:
+            steps = timeline.steps(r.get("members") or [], orders)
+            self._project_steps[str(r.get("key") or "")] = steps
+            out.append(card_text.project_card(r, steps))
+        return out
+
+    def _set_folder_cards(self, cards: list) -> bool:
+        """换资源页那一网格的卡片，首页那一份（少了项目卡片）跟着换。返回资源页那一份重置了没有。"""
+        changed = self._folder_model.set_items(cards)
+        self._home_folder_model.set_items(card_text.without_projects(cards))
+        return changed
+
+    def _replace_folder_card(self, oid, item) -> None:
+        """换掉一单的卡片（收件状态变了），两份模型各找各的行。"""
+        for model in (self._folder_model, self._home_folder_model):
+            n = model.row_of_key(oid)
+            if n >= 0:
+                model.replace_item(n, item)
+
+    def _sync_project_strip(self) -> None:
+        """项目那一排键只在「详细信息」里摆（2026-12-13 起卡片里项目是一张卡片），没有项目整排藏着。"""
+        self._project_strip.setVisible(bool(self._projects) and self._folder_view == "rows")
+
+    # ---- 悬停展开的时间线 ----
+
+    def _on_grid_hover(self, row: int) -> None:
+        model = self._folder_model
+        item = model.item(row) if row >= 0 else None
+        if isinstance(item, CardItem) and item.kind == "project":
+            if self._timeline.is_open() and self._timeline.key() == card_text.project_key_of(item.key):
+                return
+            self._timeline_row = row
+            self._timeline_timer.start()
+        else:
+            self._timeline_row = -1
+            self._timeline_timer.stop()
+
+    def _open_timeline(self) -> str:
+        """指针在项目卡片上停了一小会儿：从那一格横向展开时间线。只在列表那一层、卡片视图里展开。"""
+        grid = self._order_grid
+        row = self._timeline_row
+        item = self._folder_model.item(row) if row >= 0 else None
+        if not isinstance(item, CardItem) or item.kind != "project":
+            return ""
+        if self._views.currentIndex() != 0 or self._folder_view != "cards" or not grid.isVisible():
+            return ""
+        key = card_text.project_key_of(item.key)
+        rect = grid.visualRect(self._folder_model.index(row, 0))
+        if rect.isNull() or not grid.viewport().rect().intersects(rect):
+            return ""
+        from bll.projects import timeline
+
+        vp = grid.viewport().rect()
+        gap = max(1, grid.spacing())
+        bounds = QRect(gap, 0, max(rect.width(), min(vp.width() - 2 * gap, grid.row_width())), vp.height())
+        body = grid.itemDelegate().body_rect(item, rect)
+        self._timeline.show_over(rect, key=key, head={"title": item.title, "lines": item.lines, "footer": item.footer},
+                                 steps=self._project_steps.get(key, []), can_add=timeline.can_add(),
+                                 head_w=body.width(), bounds=bounds)
+        return key
+
+    def _close_timeline(self, *_args) -> None:
+        self._timeline_timer.stop()
+        self._timeline_row = -1
+        timeline = getattr(self, "_timeline", None)
+        if timeline is not None:
+            timeline.hide_now()
+
+    def _open_timeline_step(self, oid: int) -> None:
+        self.enter_folder(oid)
+
+    def _open_timeline_project(self) -> None:
+        key = self._timeline.key()
+        if key:
+            self.enter_project(key)
+
+    def _timeline_menu(self, oid: int, pos) -> None:
+        """时间线上右键：子卡片「打开」「移出项目」，项目那一张「打开」。"""
+        from PySide6.QtWidgets import QMenu
+
+        key = self._timeline.key()
+        menu = QMenu(self)
+        if oid >= 0:
+            menu.addAction("打开", lambda: (self._close_timeline(), self.enter_folder(oid)))
+            if self._feat.ok("orders.projects"):
+                from bll.auth import limits
+
+                act = menu.addAction("移出项目", lambda: (self._close_timeline(),
+                                                          self._link_rows_to_project([oid], "")))
+                act.setEnabled(not limits.read_only())
+        else:
+            menu.addAction("打开", lambda: (self._close_timeline(), self.enter_project(key)))
+        try:
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
+
+    def _add_batch_from_timeline(self) -> None:
+        key = self._timeline.key()
+        if key:
+            self.add_project_batch(key)
+
+    def add_project_batch(self, key: str) -> str:
+        """在一个项目里新建一批（时间线最后那张「+」）：弹「新建批次」那一扇（需方、项目名称照项目预填），
+        建成了挂进这个项目、进这个新文件夹。返回中文结果（也写进提示条）。"""
+        from bll.projects import timeline
+
+        if self._feat.off("orders.new"):
+            said = self._feat.said("orders.new")
+        elif self._feat.off("orders.projects"):
+            said = self._feat.said("orders.projects")
+        elif not timeline.can_add():
+            said = timeline.CANNOT_ADD_SAID
+        else:
+            said = ""
+        if said:
+            self._hint.setText(said)
+            return said
+        row = next((r for r in self._projects if r.get("key") == key), None)
+        if row is None:
+            said = "这个项目已经不在了。"
+            self._hint.setText(said)
+            return said
+        if not self._exec_dialogs:
+            said = "离屏模式不弹对话框。"
+            self._hint.setText(said)
+            return said
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        dlg = NewOrderDialog(self, title="新建批次", customers=self._customer_choices,
+                             customer=str(row.get("customer") or ""), project_name=str(row.get("name") or ""))
+        if not dlg.exec():
+            said = "没有新建批次。"
+            self._hint.setText(said)
+            return said
+        return self.create_project_batch(key, **dlg.values())
+
+    def create_project_batch(self, key: str, *, customer: str = "", order_no: str = "", project_name: str = "",
+                             order_date: str = "", delivery_date: str = "", private: bool = False) -> str:
+        """新建一单并挂进项目，进这个新文件夹。建成了而没挂上照实说（文件夹留着）。"""
+        from bll.projects import link, store as project_store
+        from bll.store import db
+        from bll.store.order_ops import create_order
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库：{errtext.said(exc)}"
+            self._hint.setText(said)
+            return said
+        try:
+            oid, _no = create_order(conn, customer=customer, project_name=project_name, order_date=order_date,
+                                    delivery_date=delivery_date, order_no=order_no, private=bool(private))
+            linked = link.link(conn, key, oid)
+            ok = project_store.batch_of(conn, oid)[0] is not None
+        except ValueError as exc:
+            said = errtext.said(exc)
+            self._hint.setText(said)
+            return said
+        finally:
+            conn.close()
+        self._created_oid = oid
+        if self._folder_key is not None:
+            self._set_list_view()
+        self.notify_stage_changed()
+        opened = self.enter_folder(oid).rstrip("。")
+        head = f"已新建一批，{linked.rstrip('。')}" if ok else f"已新建一单，没挂进项目：{linked.rstrip('。')}"
+        said = f"{head}；{opened}。"
+        self._hint.setText(said)
+        return said
+
+    def enter_project(self, key: str) -> str:
+        """进一个项目。返回中文结果；读回来摆五个页签，没读成那一句写在项目页底下。"""
+        from activity import upload_tasks
+
+        key = str(key or "").strip()
+        if not key:
+            return "没有点名哪个项目。"
+        if self._folder_key is not None:
+            self._set_list_view()
+        self._close_timeline()
+        name = self._project_name(key)
+        self._project_key = key
+        self._project_gen += 1
+        gen = self._project_gen
+        self._project_view.show_loading(name)
+        self._sync_crumbs()
+        self.back_state_changed.emit()
+
+        def job(conn, _report):
+            from bll.projects import ledger
+
+            view, why = ledger.build(conn, key)
+            return view, why, view is not None
+
+        def done(view, why, ok) -> None:
+            if gen != self._project_gen or self._project_key != key:
+                return
+            if not ok or view is None:
+                self._project_view.show_failure(why or "没读出这个项目。")
+                return
+            self._project_view.set_view(view)
+            self._sync_crumbs()
+
+        upload_tasks.run_task(self, job, label="读项目", on_done=done, transfer=False, ask_on_quit=False)
+        return f"已打开项目「{name}」。"
+
+    def leave_project(self) -> str:
+        """从项目那一层回资源列表。返回中文结果。"""
+        if not self._project_key:
+            return "已经在资源列表了。"
+        self._project_key = ""
+        self._project_return = ""
+        self._project_gen += 1
+        self._sync_crumbs()
+        self.back_state_changed.emit()
+        self.refresh()
+        return folder_text.BACK_TO_LIST
+
+    def _open_project_batch(self, oid: int) -> None:
+        """项目里双击一批：进它的文件夹，返回时回到这个项目。"""
+        key = self._project_key
+        said = self.enter_folder(oid)
+        if isinstance(self._folder_key, int) and self._folder_key == _as_id(oid):
+            self._project_return = key
+        else:
+            self._project_view.show_failure(said)
 
     def enter_scope_view(self) -> str:
         """「当前范围的全部文件、概况与更改记录」：不进某一单，看检索栏圈出来的范围（改版前没锁定单号时
@@ -4694,10 +5048,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         zh = card_text.status_zh(code)
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
-                n = self._folder_model.row_of_key(oid)
-                if n >= 0:
-                    self._folder_model.replace_item(
-                        n, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
+                self._replace_folder_card(
+                    oid, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
                 cell = self._orders_table.item(r, 3) if r < self._orders_table.rowCount() else None
                 if cell is not None:
                     cell.setText(zh)
@@ -4729,10 +5081,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._offer_from_inbox(oid)
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
-                n = self._folder_model.row_of_key(oid)
-                if n >= 0:
-                    self._folder_model.replace_item(
-                        n, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
+                self._replace_folder_card(
+                    oid, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
                 self._inbox_row_tip(r, o)
                 break
         if oid == self._current_inbox_oid():
@@ -5766,8 +6116,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         只把刚出来的那张卡片 / 那一行画成选中——看得见是从哪儿出来的，但不留一个看不见的「当前单」。
         """
         if self._folder_key is None:
-            return "已经在资源列表了。"
+            return self.leave_project()
         came_from = self._folder_key if isinstance(self._folder_key, int) else None
+        back_to, self._project_return = self._project_return, ""
+        if back_to:
+            # 从项目里双击进来的批次文件夹（2026-12-13）：回到那个项目，重读一遍（这一批里可能刚改过）
+            self._set_list_view()
+            return self.enter_project(back_to)
+        self._project_key = ""
         self._set_list_view()
         self.refresh()
         if came_from is not None and self._folder_key is None \
@@ -5780,16 +6136,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         （与面包屑上的「资源」、退格、Alt+上同一条路）；已经在列表层就不接，壳层照常回上一页。"""
         if not self.can_handle_back():
             return False
-        self.leave_folder()
+        self.leave_folder()        # 在项目那一层时它转给 `leave_project`
         return True
 
     def can_handle_back(self) -> bool:
         """文件夹里或「当前范围」视图里 = 有一层可回。变了在 `_set_list_view` / `enter_folder` /
-        `enter_scope_view` 里 emit `back_state_changed`。"""
-        return self._folder_key is not None
+        `enter_scope_view` 里 emit `back_state_changed`。项目那一层（2026-12-13）也算一层。"""
+        return self._folder_key is not None or bool(self._project_key)
 
     def _on_crumb_root(self) -> None:
-        if self._folder_key is not None:
+        if self._folder_key is not None or self._project_key:
+            self._project_return = ""
             self.leave_folder()
 
     def _on_backspace(self) -> None:
@@ -5815,7 +6172,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         人原先的检索条件原样放回去，不为一个不存在的单把他的视野换掉。2026-10-04 起只问这一单
         （`_order_listable`），不再整页重列；列表本身由随后进文件夹那一遍列。
         """
-        if self._row_listed(self._order_rows, oid):
+        if self._listed_here(oid):
             return True, ""
         if self._inbox_filter() and self._row_listed(self._order_rows_all, oid):
             # 列出来了、只是被「收件状态」那一格挡着（2026-10-21）：清掉这一格，清了要说（同下面检索栏那一句）
@@ -5892,7 +6249,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """面包屑与文件夹那一行跟着「在哪一层」走：列表层只写「资源」；文件夹里是
         「资源 > 项目名」（项目名缺了写「项目名：未提供」，**不拿订单号顶上**，铁律 3）。"""
         key = self._folder_key
-        inside = key is not None
+        in_project = key is None and bool(self._project_key)
+        inside = key is not None or in_project
         self._crumb_sep.setVisible(inside)
         self._crumb_title.setVisible(inside)
         self._crumb_more.setVisible(isinstance(key, int))
@@ -5900,7 +6258,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         refresh_style(self._crumb_root)
         self._crumb_root.setCursor(Qt.CursorShape.PointingHandCursor if inside
                                    else Qt.CursorShape.ArrowCursor)
-        self._views.setCurrentIndex(1 if inside else 0)
+        self._views.setCurrentIndex(1 if key is not None else (2 if in_project else 0))
         # 返利明细跟着开着的那一单走（换了单扔掉眼前那一张、等进这个页签再读，`activity/rebate_tab.py`）
         self._rebate_tab.set_order(key if isinstance(key, int) else None)
         if isinstance(key, int):
@@ -5911,6 +6269,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif key == _SCOPE:
             self._crumb_title.set_full_text(folder_text.SCOPE_TITLE)
             self._folder_meta.setText(folder_text.scope_meta(self._where_text()))
+        elif in_project:
+            self._crumb_title.set_full_text(self._project_name(self._project_key))
+            self._folder_meta.setText("")
         else:
             self._crumb_title.set_full_text("")
             self._folder_meta.setText("")
@@ -6048,6 +6409,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._carry_order_selection(to_rows=mode == "rows")
         self._folder_view = mode
         self._list_stack.setCurrentIndex(0 if mode == "cards" else 1)
+        self._close_timeline()
+        self._sync_project_strip()
         for m, btn in self._view_btn_pairs:
             btn.setChecked(m == mode)
         if mode == "cards":

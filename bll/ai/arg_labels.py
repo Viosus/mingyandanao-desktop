@@ -305,6 +305,27 @@ def _table(pairs: dict) -> Callable[[str], str]:
     return lambda code: pairs.get(code, "")
 
 
+# 项目文件夹（2026-12-13，`bll/ai/project_tools.py`）：十七个工具共用一份叫法（文件夹编号、批次、月份…）
+_PROJECT_ARG_ZH: Dict[str, str] = {
+    "project": "哪个项目", "order_id": "哪个文件夹", "order_ids": "哪几个文件夹", "batch": "哪一批",
+    "version": "试算的一版", "b_per_crate": "原片价（元/重箱）", "effective_date": "生效日期",
+    "month": "月份", "months": "哪几个月", "until": "截到", "prices": "新规格单价",
+    "prices.spec": "规格", "prices.price": "单价", "glass_nos": "玻璃编号",
+    "key": "项目编号", "name": "项目名", "customer": "需方", "project_name": "工程名称", "agreement_no": "合同号",
+    "contract_amount": "合同额", "supplements": "补充协议", "supplements.name": "名字", "supplements.amount": "金额",
+    "tax_rate": "税率", "ledger": "联动调价台账", "quantities": "各规格暂估量", "extras": "附加计费",
+    "extras.name": "名字", "extras.unit": "单位", "extras.price": "单价", "extras.qty": "数量从哪来",
+    "extras.when": "哪些行算", "takeoff_prefixes": "提料单编号前缀", "project_names": "项目名称写法",
+    "lead_days": "几天到货", "pay_months": "账期几个月", "guarantee_pct": "保函百分比", "bill_spare": "备料算不算钱",
+    "order_date": "下单日期", "category": "类别", "charge": "收不收钱", "delivered_on": "发货日期", "note": "发货备注",
+    "separate": "单算的提料单", "all_lines": "整批每一行", "spec": "按哪个规格算", "skip": "不算钱",
+}
+for _tool in ("project_list", "project_overview", "project_batches", "project_batch_detail", "project_new_specs",
+              "project_supplement_lookup", "project_price_impact", "project_statement", "project_supply_detail",
+              "project_settlement_draft", "project_new_spec_draft", "project_create", "project_set", "project_link",
+              "project_unlink", "project_batch_set", "project_line_set"):
+    TOOL_ARG_ZH[_tool] = dict(_PROJECT_ARG_ZH)
+
 #: 哪一格的值是码、怎么翻：(工具 或 "*", 参数) → fn(码) -> 中文（翻不出回空串）。**引用已有的码表，别在这里抄第二份**；
 #: 别处没有表的几样（归的是什么、文件夹做什么、引导记成什么、怎么执行）才写在这里
 CODE_ZH: Dict[Tuple[str, str], Callable[[str], str]] = {

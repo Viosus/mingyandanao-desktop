@@ -1,0 +1,57 @@
+# 项目文件夹种子：正奇未来城（中融 ↔ 中建五局装饰幕墙 玻璃材料采购合同）
+#
+# 写进中融公司库用 tools/seed_project.py（缺省只列计划，--apply 才写；--db 必给）。
+# 数字全照合同原件：合同额、附件五暂估量、附件六附加计费单价；补充协议金额照「公司知识-五局合同要点」那一页
+# （补充协议原件是扫描件）。备料算不算钱合同没写，空着等中融定（bill_spare 留空 = 有备料的行不算、等人定）。
+# 暂估量的键 = 调价台账 wl 的规格键。
+key: zq
+title: 正奇未来城
+project:
+  customer: 中建五局装饰幕墙有限公司
+  project_name: 正奇未来城项目塔楼门窗、幕墙、栏杆工程
+  contract_no: 中建五局 0506202500106006
+  contract_amount: 14888710
+  supplements:
+    - name: 补充协议（01）
+      amount: 404962
+  tax_rate: 13
+  ledger: wl
+  quantities:
+    "10L+14A+8弯弧卡槽": 900
+    "10L+14A+8卡槽": 3900
+    "10L+12A+8": 700
+    "10L+12A+8弯弧": 2700
+    "8L+16A+8卡槽": 17500
+    "8L+16A+8弯弧卡槽": 800
+    "8L+12A+8": 20000
+    "6L+16A+6卡槽": 17000
+    "6L+16A+6弯弧卡槽": 1800
+    "6L+12A+6": 29000
+    "8+1.52PVB+8": 450
+  extras:
+    - name: 通长玻璃卡槽
+      unit: 个
+      price: 10
+      qty: u_total
+    - name: 均质处理
+      unit: ㎡·mm
+      price: 1.5
+      qty: area_mm
+      when: 均质
+    - name: 满版彩釉
+      unit: ㎡
+      price: 50
+      qty: area
+      when: 彩釉
+    - name: 磨砂
+      unit: ㎡
+      price: 10
+      qty: area
+      when: 磨砂
+  match:
+    takeoff_prefixes: [ZQWL-BLT]
+    project_names: [正奇未来城]
+  settings:
+    lead_days: 15
+    pay_months: 6
+    guarantee_pct: 3

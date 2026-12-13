@@ -54,6 +54,10 @@
 8. **一张网格可以自己压过封顶与最小卡宽**（`set_overrides`，2026-09-25）：首页的文件夹卡要比
    资源页大一号（一行 3～4 张，不是 6 张），而 `cards` 段是两页共用的一份。覆盖值存在网格上，
    `showEvent` 重读配置时**合并进去**，不然人一改 ui.yaml 首页就退回六张。
+9. **项目卡片**（`kind="project"`，2026-12-13，`bll/widgets/card_text` 文件头第 9 条）：恒是一圈主色的蓝边，后面右上方叠两层
+   淡一些的虚影（一摞卡片）；卡片本身让出虚影那一截（`body_rect`），「···」、字、点中都按让过的那一块算。
+   悬停换了卡片发 `hovered(行号)`（离开网格发 -1）——项目卡片悬停展开成时间线由页面接（`ui/widgets/project_timeline.py`），
+   网格不认得项目。
 """
 
 from __future__ import annotations
@@ -541,6 +545,19 @@ class CardDelegate(QStyledItemDelegate):
         bottom = rect.bottom() - T.px(8)
         return QRect(right - w + 1, bottom - h + 1, w, h)
 
+    @staticmethod
+    def body_rect(item, card_rect: QRect) -> QRect:
+        """卡片本身占的那一块：项目卡片让出右上方两层虚影那一截（文件头第 9 条），别的就是整格。"""
+        rect = QRect(card_rect)
+        if isinstance(item, CardItem) and item.kind == "project":
+            s = _STACK_STEP_PX * 2
+            return rect.adjusted(0, T.px(s), -T.px(s), 0)
+        return rect
+
+    def more_rect_for(self, item, card_rect: QRect) -> QRect:
+        """这一张卡片的「···」（按卡片本身那一块算）。"""
+        return self.more_rect(self.body_rect(item, card_rect))
+
     def action_rect(self, item, card_rect: QRect) -> QRect:
         """文件卡片右上角那颗能点的键（「自动制图」，2026-12-09）；这张卡片没有就是空的 QRect。画与点同一份位置。"""
         if not isinstance(item, CardItem) or item.kind != "file" or not item.action:
@@ -638,7 +655,7 @@ class CardDelegate(QStyledItemDelegate):
         if not isinstance(item, CardItem) or not item.is_card:
             return ""
         row = item.row if isinstance(item.row, dict) else {}
-        geo = self._geometry(item, rect)
+        geo = self._geometry(item, self.body_rect(item, rect))
         if not item.title_missing:
             for box, _text in geo.titles:
                 if box.contains(pos):
@@ -656,6 +673,10 @@ class CardDelegate(QStyledItemDelegate):
                     return value
             elif item.kind == "file":
                 return item.lines[n] if n < len(item.lines) else ""
+            elif item.kind == "project":
+                return (item.copy_values[n + 1] if n + 1 < len(item.copy_values) else "") or ""
+        if item.kind == "project":
+            return "" if item.title_missing else item.title
         if item.kind == "folder":
             return str(row.get("order_no") or "").strip()
         if item.kind == "file":
@@ -675,7 +696,8 @@ class CardDelegate(QStyledItemDelegate):
             selected = bool(sm is not None and sm.isSelected(index))
         if self._view.drop_row() == index.row():
             return ("accent.primary", 2, True)
-        if selected:
+        item = index.data(ROLE_ITEM) if index is not None and index.isValid() else None
+        if selected or (isinstance(item, CardItem) and item.kind == "project"):
             return ("accent.primary", 2, False)
         if hover:
             return ("text.hint", 1, False)
@@ -710,9 +732,30 @@ class CardDelegate(QStyledItemDelegate):
         painter.drawText(box, _LEFT_BOTTOM,
                          fm.elidedText(item.title, Qt.TextElideMode.ElideRight, max(1, box.width())))
 
+    def _paint_stack(self, painter: QPainter, rect: QRect, selected: bool) -> None:
+        """项目卡片后面那两层虚影：越往后越淡，右上方各挪一截。"""
+        radius = float(T.px(10))
+        step = T.px(_STACK_STEP_PX)
+        for n, alpha in ((2, 70), (1, 130)):
+            box = QRectF(QRect(rect).adjusted(step * n, step * (2 - n), -step * (2 - n), -step * n))
+            box = box.adjusted(0.5, 0.5, -0.5, -0.5)
+            path = QPainterPath()
+            path.addRoundedRect(box, radius, radius)
+            fill = QColor(_color("bg.active" if selected else "bg.card"))
+            fill.setAlpha(min(255, alpha + 90))
+            painter.fillPath(path, fill)
+            line = QColor(_color("accent.primary"))
+            line.setAlpha(alpha)
+            pen = QPen(line)
+            pen.setWidthF(1.0)
+            painter.strokePath(path, pen)
+
     def _paint_card(self, painter: QPainter, option, index, item: CardItem) -> None:
         rect = QRect(option.rect)
         state = option.state
+        if item.kind == "project":
+            self._paint_stack(painter, rect, bool(state & QStyle.StateFlag.State_Selected))
+            rect = self.body_rect(item, rect)
         selected = bool(state & QStyle.StateFlag.State_Selected)
         hover = bool(state & QStyle.StateFlag.State_MouseOver)
         focus = bool(state & QStyle.StateFlag.State_HasFocus)
@@ -868,6 +911,8 @@ class CardDelegate(QStyledItemDelegate):
 # ================================================================ 网格
 
 _CARD_KINDS = ("folder", "file")
+#: 项目卡片后面虚影一层挪多少（字号 1.0 时的像素，画的时候按字号缩放）
+_STACK_STEP_PX = 5
 
 
 class CardGridView(QListView):
@@ -883,6 +928,8 @@ class CardGridView(QListView):
     open_requested = Signal(object)
     #: 点了文件卡片右上角那颗键（2026-12-09「自动制图」）：交那一张卡片
     action_requested = Signal(object)
+    #: 指针底下换了一张卡片（行号；不在任何卡片上 / 离开网格是 -1）。文件头第 9 条
+    hovered = Signal(int)
 
     def __init__(self, parent=None, *, kind: str = "folder") -> None:
         super().__init__(parent)
@@ -896,6 +943,7 @@ class CardGridView(QListView):
         self._drop_row = -1
         self._more_hover = -1
         self._action_hover = -1         # 指针停在哪张卡片右上角那颗键上（-1 = 没有）
+        self._hover_row = -1            # 指针底下那一张（`hovered`）
         self._blank_press = False
         self._focus_entering = False
         self._pending_scroll = None     # (QPersistentModelIndex, 滚动方式)：排到它再滚（文件头第 7 条）
@@ -1133,6 +1181,10 @@ class CardGridView(QListView):
         self._drop_card_cache()
         self._pending_scroll = None
         self._drop_row = -1
+        if self._hover_row >= 0:
+            # 换了一批卡片：那一行已是另一张（或没了），交 -1 让页面收起它为那一张摆的东西
+            self._hover_row = -1
+            self.hovered.emit(-1)
         if self._more_hover >= 0 or self._action_hover >= 0:
             self._more_hover = -1
             self._action_hover = -1
@@ -1354,7 +1406,7 @@ class CardGridView(QListView):
                 event.accept()
                 self.action_requested.emit(item)
                 return
-            more = self.itemDelegate().more_rect(self.visualRect(index))
+            more = self.itemDelegate().more_rect_for(item, self.visualRect(index))
             if more.contains(pos):
                 sm = self.selectionModel()
                 if sm is not None and not sm.isSelected(index):
@@ -1399,7 +1451,7 @@ class CardGridView(QListView):
         if not isinstance(item, CardItem) or not item.is_card:
             event.accept()
             return
-        if self.itemDelegate().more_rect(self.visualRect(index)).contains(pos):
+        if self.itemDelegate().more_rect_for(item, self.visualRect(index)).contains(pos):
             event.accept()                 # 在「···」上连点两下不算「打开」
             return
         if self.itemDelegate().action_rect(item, self.visualRect(index)).contains(pos):
@@ -1408,14 +1460,30 @@ class CardGridView(QListView):
         super().mouseDoubleClickEvent(event)
         self.open_requested.emit(item)
 
+    def forget_hover(self) -> None:
+        """页面为指针底下那一张摆的东西收起来了（项目时间线）：忘掉记着的那一张，指针再一动照常发 `hovered`。"""
+        self._hover_row = -1
+
+    def _track_hover(self, pos) -> None:
+        """指针底下那一张换了就发 `hovered`（组头、空白、离开网格都是 -1）。"""
+        row = -1
+        if pos is not None:
+            index = self.indexAt(pos)
+            if index.isValid() and self._is_card_row(index.row()):
+                row = index.row()
+        if row != self._hover_row:
+            self._hover_row = row
+            self.hovered.emit(row)
+
     def _track_more(self, pos) -> None:
         """指针停在哪张卡片的「···」上、哪张卡片右上角那颗键上：换了才重画那几张、换光标。"""
+        self._track_hover(pos)
         row, act = -1, -1
         if pos is not None:
             index = self.indexAt(pos)
             if index.isValid() and self._is_card_row(index.row()):
                 rect = self.visualRect(index)
-                if self.itemDelegate().more_rect(rect).contains(pos):
+                if self.itemDelegate().more_rect_for(index.data(ROLE_ITEM), rect).contains(pos):
                     row = index.row()
                 elif self.itemDelegate().action_rect(index.data(ROLE_ITEM), rect).contains(pos):
                     act = index.row()
