@@ -86,6 +86,8 @@ class ScanResult:
 _KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
     "drawing": "图纸", "quote": "报价", "unknown": "未分类",
+    # 五局订单包（2026-12，zr 接单侧）：表头《非集采材料批次采购计划表》与《玻璃提料单》
+    "procure_plan": "批次采购计划表", "glass_takeoff": "玻璃提料单",
 }
 
 

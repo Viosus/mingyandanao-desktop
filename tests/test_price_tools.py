@@ -41,8 +41,8 @@ from bll.store import db  # noqa: E402
 from tests.test_no_arrow_literals import _PICTO  # noqa: E402
 from tests.test_no_hints_ui import _is_name, _reminder_marker, _tail_marker  # noqa: E402
 
-NEW_TOOLS = ("price_search", "brand_table_edit", "cost_cell_add", "agreed_price_save", "cost_params",
-             "cost_params_update")
+NEW_TOOLS = ("price_search", "price_lookup", "brand_table_edit", "cost_cell_add", "agreed_price_save",
+             "cost_params", "cost_params_update", "wl_price_draft")
 WRITERS = ("brand_table_edit", "cost_cell_add", "agreed_price_save", "cost_params_update")
 
 
@@ -155,6 +155,9 @@ def test_writers_always_ask_and_say_what_they_do():
         assert spec.brief is not None and spec.precheck is not None and spec.preview is None, name
     for name in ("price_search", "cost_params"):
         assert TOOLS[name].readonly is True
+    assert TOOLS["price_lookup"].readonly is True, "联动调价单价是只读工具（数字程序算，模型不碰钱）"
+    assert TOOLS["wl_price_draft"].readonly is False and TOOLS["wl_price_draft"].asks is False, \
+        "出草案只落一份文件到数据盘 exports、不动库，不弹确认卡（同导出工具口径）"
     for name in ("brand_table_edit", "cost_cell_add", "cost_params", "cost_params_update"):
         assert TOOLS[name].requires_cap == "price.edit", name
     assert TOOLS["agreed_price_save"].requires_cap == "", "没有「维护价格」的人也能加约定价（改已有的在工具里判）"
@@ -166,8 +169,8 @@ def test_writers_always_ask_and_say_what_they_do():
 def test_each_has_a_chinese_name_and_the_strong_model_list_has_them():
     from bll.ai.tool_names import tool_name_zh
 
-    assert [tool_name_zh(n) for n in NEW_TOOLS] == ["搜价目表", "改流动价格表", "加工费加一格", "存约定价",
-                                                    "查看本厂参数", "改本厂参数"]
+    assert [tool_name_zh(n) for n in NEW_TOOLS] == ["搜价目表", "查联动调价单价", "改流动价格表", "加工费加一格",
+                                                    "存约定价", "查看本厂参数", "改本厂参数", "出调价书草案"]
     text = (ROOT / "config" / "ai_routing.example.yaml").read_text(encoding="utf-8")
     heavy = text.split("heavy_tools:")[1].split("# 五、")[0]
     for name in ("price_search", "cost_price_update", "brand_table_edit", "cost_cell_add", "agreed_price_save",

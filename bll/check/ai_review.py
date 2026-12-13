@@ -96,6 +96,8 @@ DOC_KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "生产任务单", "order": "订单",
     "quote": "报价单", "drawing": "图纸", "other": "其他", "table": "普通表格",
     "text": "文字稿", "": "认不出",
+    # 五局订单包（2026-12，zr 接单侧）
+    "procure_plan": "批次采购计划表", "glass_takeoff": "玻璃提料单",
 }
 TABLE_ROLES = ("piece_list", "price_tiers", "other")
 COLUMN_ROLES = ("glass_no", "width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2",

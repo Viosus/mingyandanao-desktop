@@ -25,11 +25,11 @@ def _by_key():
 def test_the_template_follows_the_order_form_in_order():
     specs = _specs()
     keys = [s.key for s in specs]
-    assert len(keys) == 48
+    assert len(keys) == 51
     nos = [s.no for s in specs]
     # 题号没读成 0：YAML 会把键名 no 读成布尔值「否」（当天真踩到一次）
     assert 0 not in nos
-    assert nos == sorted(nos) and nos[0] == 1 and nos[-1] == 44
+    assert nos == sorted(nos) and nos[0] == 1 and nos[-1] == 47
     assert keys[:5] == ["order_date", "delivery_date", "customer", "project_name", "contact_phone"]
     # 下单信息表（新）的先后：返利 → 产品明细 → 原片要求 → 价格 → 形状 → 磨边 → 钻铣 → 彩釉 → 钢化 → 夹层 → 中空 → 包装 → 运输
     order = [keys.index(k) for k in ("rebate", "product_detail", "raw_glass", "price", "shape", "edge", "cnc",
@@ -86,7 +86,7 @@ def test_levels_follow_the_must_check_sheet():
 def test_upgraded_machine_config_still_gets_every_item():
     """数据盘那份 inbox.yaml 只写了一格开关：清单仍由随程序发的模板垫底（升级机器读不到新增段那个坑）。"""
     got = inbox_settings({"ai": {"auto_read_days": 3}})
-    assert len(got["items"]) == 48
+    assert len(got["items"]) == 51
     assert got["ai"]["auto_read_days"] == 3
     assert got["ai"]["max_files_per_pass"] == 20        # 没写的开关照旧是缺省
 

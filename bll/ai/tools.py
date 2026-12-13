@@ -2122,6 +2122,48 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "where": {"type": "string", "description": "brands / fees / books，不写都搜"},
                  "limit": {"type": "integer", "description": "最多列几条，缺省 30，最多 100"}}, ["keyword"]),
              _price_tools.price_search, True),
+    # 联动调价查价（2026-12-10，中融订单处理 Agent P1）：台账 + 公式在 bll/pricing/price_adjust.py
+    ToolSpec("price_lookup",
+             "查中融五局联动调价的适用单价：给下单日期与规格（照台账写法，如 10L+14A+8弯弧卡槽、8+1.52PVB+8、"
+             "大小片加工费），按 7 版调价台账（卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价联动，合同 5.5 条）"
+             "交回适用单价（元/㎡）、版次与依据。台账只到 2026-03-12 第 7 版；之后的卓创价要联网查（web_search）"
+             "再按公式算。要看价权限。只读",
+             _p({"order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"},
+                 "spec": {"type": "string", "description": "规格，照台账写法（如 10L+14A+8弯弧卡槽）"}},
+                ["order_date", "spec"]),
+             _biz_tools.price_lookup, True),
+    # 联动调价草案（2026-12-10，中融订单处理 Agent P1）：公式与版式在 bll/pricing/wl_draft.py；只落一份文件，不弹确认卡
+    ToolSpec("wl_price_draft",
+             "按卓创 B 出《价格确认书（草案）》xlsx：给下单日期与卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价（元/重箱，"
+             "人工查得后传入），照 7 版调价台账算触发不触发 ±5%、各规格新单价，生成价格书 3 版式草案（存到数据盘 exports 目录）。"
+             "要看价权限；价格数字需人工在卓创资讯网核对确认后生效。直接执行，不弹确认卡",
+             _p({"order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"},
+                 "b_per_crate": {"type": "number", "description": "卓创价（元/重箱），人工查得后传入"}},
+                ["order_date", "b_per_crate"]),
+             _biz_tools.wl_price_draft, False, asks=False),
+    # 五局订单包履约三件（2026-12-10，中融订单处理 Agent P2，bll/parsers/wl_settle.py）
+    ToolSpec("wl_classify_package",
+             "给五局提料单分类：补单 / 送检 / 常规。判据：编号落在补单系列（2A=221/222、2B=321~326、2C=421/422、1A=551）"
+             "或应用部位含「破损」就是补单；BLT003 或含「送检」就是送检；其余是常规。只读",
+             _p({"takeoff_no": {"type": "string", "description": "提料单编号（如 ZQWL-BLT-321）"},
+                 "application": {"type": "string", "description": "应用部位"},
+                 "dispatch": {"type": "string", "description": "发运地（可多个拼在一起），可选"},
+                 "remarks": {"type": "string", "description": "备注（可多行拼在一起），可选"}},
+                ["takeoff_no", "application"]),
+             _biz_tools.wl_classify_package, True),
+    ToolSpec("wl_supplement_lookup",
+             "破损补单按玻璃编号反查原单：在这一单的玻璃提料单快照里找这几块玻璃，交回文件与行（配置、数量）。"
+             "原单不在这单或还没解析入库时如实说，不瞎连。只读",
+             _p({"order_id": {"type": "integer", "description": "这一单的编号"},
+                 "glass_nos": {"type": "array", "items": {"type": "string"},
+                               "description": "玻璃编号列表"}},
+                ["order_id", "glass_nos"]),
+             _biz_tools.wl_supplement_lookup, True),
+    ToolSpec("wl_settlement_check",
+             "结算四样查缺（合同 6.2 条）：材料合同（复印件）、增补协议（复印件）、送货单（原件）、供货明细表（原件）。"
+             "按这一单的文件名判断缺哪几样；原件与否文件名看不出来（人工核实物）。只读",
+             _p({"order_id": {"type": "integer", "description": "这一单的编号"}}, ["order_id"]),
+             _biz_tools.wl_settlement_check, True),
     ToolSpec("brand_table_edit",
              "改流动价格表（改价以外的）：加一类、改一类、删一类、加一个品牌、改「其他」里包含谁、把「其他」里的一家单列出来、"
              "把单列的一家并回「其他」、设缺省品牌、品牌改名、删一个品牌、上移下移。ops 一次交几处、照先后做；"
@@ -2542,14 +2584,16 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
                 "order_export_readiness", "open_order", "open_form", "erp_push",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status",
-                "inbox_answer", "contract_fill", "contract_finalize")),
+                "inbox_answer", "contract_fill", "contract_finalize",
+                "wl_classify_package", "wl_supplement_lookup", "wl_settlement_check")),
     "pricing": ("报价与价目表",
                 "算一单的报价（只算 / 存成一版）、照一段规格试算（散单），可选材料品牌与利润系数；"
                 "价目表四块的搜、看、改：约定价（给客户的单价与另加的费用，要看价权限）加改删，流动价格、加工费、本厂参数"
-                "（内部成本价，要「维护价格」）——按调价通知改价、流动价格表加类加品牌单列并回设缺省、加工费加一格、改本厂参数",
+                "（内部成本价，要「维护价格」）——按调价通知改价、流动价格表加类加品牌单列并回设缺省、加工费加一格、改本厂参数；"
+                "查中融五局联动调价的适用单价（卓创资讯网联动台账，只看只读）",
                 ("quote_preview", "quote_from_text", "quote_save", "price_books", "price_rows_delete", "brand_prices",
-                 "cost_cells", "cost_price_update", "price_search", "brand_table_edit", "cost_cell_add",
-                 "agreed_price_save", "cost_params", "cost_params_update")),
+                 "cost_cells", "cost_price_update", "price_search", "price_lookup", "brand_table_edit", "cost_cell_add",
+                 "agreed_price_save", "cost_params", "cost_params_update", "wl_price_draft")),
     "customers": ("客户与会话记录",
                   "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
                   "会话记录（手机上录的拜访）的查看与删除；本机客户资料（合同落款用）的查改",

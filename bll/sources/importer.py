@@ -43,6 +43,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -321,6 +322,13 @@ def import_file(
             if sniff_customer_workbook(src):
                 return _import_customers(conn, src, fmt, source_id, progress=progress)
         if fmt in ("xls", "xlsx"):
+            # 五局订单包的表头 / 提料单（2026-12，zr 接单侧）：内容表头判据在 `_wl_kind_of`，
+            # 必须先于合同 / 料单判——提料单文件名按老词表会分到 material_list（「提料」），
+            # 拿它当料单解就产出一堆假数据（铁律 3）。
+            wl_kind = _wl_kind_of(src, _wl_name_hint(src.name))
+            if wl_kind:
+                return _import_wl_doc(conn, src, fmt, order_id, source_id, kind=wl_kind,
+                                      customer=customer, progress=progress)
             sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True)
             if sniffed == "contract":
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
@@ -350,6 +358,14 @@ def import_file(
                 return _import_contract(conn, src, fmt, source_id,
                                         contract=parse_contract_pdf(src, all_fees=True),
                                         order_id=order_id, progress=progress)
+            # 五局订单包的《玻璃提料单》也印成 PDF（2026-12，zr 接单侧）：文本版这一轮只认类型、
+            # 只登记档案，解析留 TODO——PDF 版的格子切法还没在真文件上实测，不硬造（铁律 3）。
+            # 判据 = 文件名带「提料单」+ 第 1 页写着《玻璃提料单》抬头，两样都中才算；读不出照旧走任务单那条路。
+            if _wl_name_hint(src.name) == "glass_takeoff" and _pdf_is_wl_takeoff(src):
+                res = _register_only(conn, src, fmt, "glass_takeoff", order_id, source_id,
+                                     asked_to_parse=False, customer=customer, progress=progress)
+                res.message = f"{src.name}：玻璃提料单的 PDF 版解析还没接上，已只登记档案。"
+                return res
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer, progress=progress)
         if fmt in ("docx", "doc"):
@@ -488,6 +504,144 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False) -> tuple[st
         except ValueError:
             continue        # 这个解析器不认，换下一个
     return "", None
+
+
+# ---------------------------------------------------------------- 五局订单包（2026-12，zr 接单侧）
+
+#: 文件名关键词 → 先试哪个解析器（只省一次解析；结论一律由内容定，见 `_wl_kind_of`）。
+#: 词表与 config/sources.yaml 的 doc_kinds 同一族（铁律 4）：这两条是五局订单包专属，
+#: 「表头」这种词并进全局词表会让别家文件名带这两字的文件也被标上，先只放代码
+#: （同 `scanner._FALLBACK` 那份兜底的口径；哪一轮并进 sources 那份再删这里）。
+_WL_NAME_HINTS = (("procure_plan", ("表头", "批次采购计划")),
+                  ("glass_takeoff", ("提料单",)))
+
+
+def _wl_name_hint(name: str) -> str:
+    """文件名带不带五局订单包的关键词。只决定先试哪个解析器，不决定结论（铁律 3）。"""
+    for kind, words in _WL_NAME_HINTS:
+        for word in words:
+            if word in name:
+                return kind
+    return ""
+
+
+def _wl_kind_of(src: Path, name_hint: str = "") -> str:
+    """看**内容**判一份表格是不是五局订单包的《批次材料采购计划表》（表头）/《玻璃提料单》。
+
+    判据就是两个解析器自己认表头的那一份：`procure_plan._find_header`（材料名称+规格型号+使用位置）、
+    `glass_takeoff._find_header`（玻璃编号+发运地）——这里只借表头判据定「是哪一种」，值照旧由解析器读；
+    `name_hint` 只决定先看哪种表头（同 `_sniff_xls` 的口径：文件名只省一次解析，结论由内容定）。
+    认不出、打不开都回空串，交给下面原有的合同 / 料单判据，不猜（铁律 3）。
+    """
+    from bll.parsers.glass_takeoff import _find_header as _takeoff_header  # noqa: PLC2701 - 判据只此一份
+    from bll.parsers.procure_plan import _find_header as _plan_header, _open  # noqa: PLC2701
+
+    order = ["procure_plan", "glass_takeoff"]
+    if name_hint == "glass_takeoff":
+        order.reverse()
+    try:
+        sheets, close = _open(str(src))
+    except Exception:  # noqa: BLE001 - 打不开照旧走合同 / 料单判据，别让识别层抛
+        return ""
+    try:
+        for _name, sheet in sheets:
+            for kind in order:
+                if kind == "procure_plan":
+                    if _plan_header(sheet) is not None:
+                        return "procure_plan"
+                elif _takeoff_header(sheet) is not None:
+                    return "glass_takeoff"
+    except Exception:  # noqa: BLE001 - 认不出照不是
+        return ""
+    finally:
+        close()
+    return ""
+
+
+def _pdf_is_wl_takeoff(src: Path) -> bool:
+    """PDF 第 1 页写没写《玻璃提料单》抬头（2026-12，五局订单包）。
+
+    只抽第 1 页文字（pdfium，几毫秒到几十毫秒；取字与 registry 同一份 `_pdf_text_pages`）；
+    读不出回 False（保守：照旧走任务单那条路）。抬头写成「玻 璃 提 料 单」带空格的也认。
+    """
+    try:
+        from bll.formats.content import _pdf_text_pages  # noqa: PLC2701 - 同 registry 用同一份取字
+
+        pages, _total, _why = _pdf_text_pages(src, 1)
+        head = re.sub(r"\s+", "", pages[0][1] if pages else "")
+        return "玻璃提料单" in head
+    except Exception:  # noqa: BLE001 - 读不出照不是
+        return False
+
+
+def _wl_what(kind: str, parsed) -> str:
+    """入库成功时给人看的那半句（导入与重解析共用）。"""
+    if kind == "procure_plan":
+        return (f"《批次材料采购计划表》，表格编号 {parsed.form_no or '未提供'}"
+                f"，计划到货时间 {parsed.arrival_date or '未提供'}")
+    counts: dict[str, int] = {}
+    for ln in getattr(parsed, "lines", []) or []:
+        if getattr(ln, "dispatch", ""):
+            counts[ln.dispatch] = counts.get(ln.dispatch, 0) + 1
+    bits = f"玻璃提料单 {len(parsed.lines)} 行明细"
+    if counts:
+        bits += "，发运地 " + "、".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    return bits
+
+
+def _wl_snapshot(kind: str, parsed) -> dict:
+    """表头 / 提料单的 `files.parsed_json` 快照（形状同 readout 那三份：{"kind", "fields"}）。
+
+    bll/readout.py 还没有这两种单据的快照函数（那里只收合同 / 料单 / 任务单），先在这里拼：
+    fields 的键与解析器字段同名，readout._LABELS 没登记的键在面板上先原样摆（中文名册待补）。
+    提料单的逐行明细放在 fields 外面（面板与收件箱只读 fields，同 readout.contract_snapshot 的 fees 一段）。
+
+    与收件箱检查项（config/inbox.example.yaml）的对应：arrival_date 喂 "plan_arrival_date"
+    （计划到货时间）、fields 里的 dispatch 喂 "dispatch_site"（发运地）——零模型取证已在
+    bll/inbox/evidence.py collect() 接上（2026-12）；lines 里的 product_config 喂
+    "config_in_contract"（玻璃配置在合同范围）只有 AI 读文件那一半照 hints 答，零模型不替它判。
+    """
+    if kind == "procure_plan":
+        fields = {
+            "form_no": parsed.form_no or None,
+            "project_name": parsed.project_name or None,
+            "delivery_address": parsed.delivery_address or None,
+            "receiver": parsed.receiver or None,
+            "receiver_phone": parsed.receiver_phone or None,
+            "supplier": parsed.supplier or None,
+            "supplier_contact": parsed.supplier_contact or None,
+            "supplier_phone": parsed.supplier_phone or None,
+            "material_name": parsed.material_name or None,
+            "spec_text": parsed.spec_text or None,
+            "total_demand": parsed.total_demand,
+            "cum_supplied": parsed.cum_supplied,
+            "plan_qty": parsed.plan_qty,
+            "unit_price": parsed.unit_price,
+            "amount": parsed.amount,
+            "requirements": parsed.requirements or None,
+            "arrival_date": parsed.arrival_date or None,
+            "note": parsed.note or None,
+            "usage_position": parsed.usage_position or None,
+            "warnings": list(parsed.warnings) or None,
+        }
+        return {"kind": kind, "fields": fields}
+    lines = [{key: getattr(ln, key) for key in (
+        "seq", "glass_no", "drawing_no", "width_mm", "height_mm", "qty_theory",
+        "qty_spare", "qty_total", "product_config", "u_qty_per", "u_total",
+        "u_len_mm", "piece_area_m2", "total_area_m2", "dispatch", "remark")}
+        for ln in parsed.lines]
+    fields = {
+        "project_name": parsed.project_name or None,
+        "takeoff_no": parsed.takeoff_no or None,
+        "application": parsed.application or None,
+        "page_info": parsed.page_info or None,
+        "line_count": len(lines),
+        "total_qty": parsed.total_qty,
+        "total_area_m2": parsed.total_area_m2,
+        "dispatch": sorted({ln.dispatch for ln in parsed.lines if ln.dispatch}) or None,
+        "warnings": list(parsed.warnings) or None,
+    }
+    return {"kind": kind, "fields": fields, "lines": lines}
 
 
 #: 导入时只登记档案、但后台识别成料单草稿的那几档（2026-11-21，见 `_with_scan_draft`）
@@ -674,6 +828,40 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
         f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。"
         f"{warn_note}",
         fmt=fmt, doc_kind="material_list", order_id=order_id, parsed=True, cloud_note=cloud_note)
+
+
+def _import_wl_doc(conn, src: Path, fmt: str, order_id, source_id, *, kind: str,
+                   customer: str = "", progress=None) -> ImportResult:
+    """入库一份五局订单包的《批次材料采购计划表》/《玻璃提料单》（2026-12，zr 接单侧）。
+
+    ProcurePlan / GlassTakeoff 还没有业务表（未入契约名册），这一轮只落 files 行 +
+    `files.parsed_json` 快照（照 xls_material / pdf_task_sheet 调用方的写法落 parsed_json）；
+    「从文件读出来的信息」面板与收件箱后续要读的就是那份快照。表头在 `_wl_kind_of` 已认过，
+    解析器读不出的格照旧留空、如实写进 warnings（铁律 3）。
+    """
+    doc_kind = kind
+    if kind == "procure_plan":
+        from bll.parsers.procure_plan import parse_procure_plan
+
+        parsed = parse_procure_plan(str(src))
+        file_kind = "procure_plan_xls"
+    else:
+        from bll.parsers.glass_takeoff import parse_glass_takeoff
+
+        parsed = parse_glass_takeoff(str(src))
+        file_kind = "glass_takeoff_xls"
+    fid = stores.register_file(conn, src_path=src, kind=file_kind, order_id=order_id)
+    _tag_file(conn, fid, doc_kind=doc_kind, source_id=source_id, src=src,
+              customer=customer)
+    readout.save_readout(conn, fid, _wl_snapshot(kind, parsed))
+    cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, order_id) or customer,
+                                 progress=progress)
+    conn.commit()
+    warn_note = ("　" + "；".join(parsed.warnings)) if parsed.warnings else ""
+    return ImportResult(
+        True, fid,
+        f"{src.name}：已入库{_wl_what(kind, parsed)}。{warn_note}",
+        fmt=fmt, doc_kind=doc_kind, order_id=order_id, parsed=True, cloud_note=cloud_note)
 
 
 def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,

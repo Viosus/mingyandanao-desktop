@@ -88,6 +88,11 @@ TOOL_NAME_ZH = {
     # 价目表维护（2026-12-06，`bll/ai/price_tools.py`）
     "price_search": "搜价目表", "brand_table_edit": "改流动价格表", "cost_cell_add": "加工费加一格",
     "agreed_price_save": "存约定价", "cost_params": "查看本厂参数", "cost_params_update": "改本厂参数",
+    # 中融联动调价（2026-12-10，`bll/pricing/price_adjust.py`）
+    "price_lookup": "查联动调价单价", "wl_price_draft": "出调价书草案",
+    # 五局订单包履约（2026-12-10，`bll/parsers/wl_settle.py`）
+    "wl_classify_package": "给提料单分类", "wl_supplement_lookup": "补单反查原单",
+    "wl_settlement_check": "查结算缺什么",
     "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
     "normalize_confirm": "确认归一词",
     "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",

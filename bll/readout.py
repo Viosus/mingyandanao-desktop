@@ -53,6 +53,28 @@ _LABELS: dict[str, str] = {
     "warnings": "解析器的提醒",
     "order_nos": "订单号",
     "page_count": "页数",
+    # 五局订单包快照（2026-12，`bll/sources/importer._wl_snapshot`；与解析器字段同名）
+    "form_no": "表格编号",
+    "delivery_address": "送货地址",
+    "receiver": "收货人",
+    "receiver_phone": "收货人电话",
+    "supplier_contact": "供方联系人",
+    "supplier_phone": "供方电话",
+    "material_name": "材料名称",
+    "spec_text": "规格型号",
+    "total_demand": "总需用量",
+    "cum_supplied": "累计供货量",
+    "plan_qty": "本次计划量",
+    "unit_price": "单价（元）",
+    "amount": "金额（元）",
+    "requirements": "材料加工及技术参数要求",
+    "arrival_date": "计划到货时间",
+    "note": "备注",
+    "usage_position": "使用位置",
+    "takeoff_no": "提料单编号",
+    "application": "应用部位",
+    "page_info": "页码",
+    "dispatch": "发运地",
 }
 
 #: 2026-10-23 起不再摆的老快照字段：合同上的合同号（用户「只用订单号」，合同号彻底不读）

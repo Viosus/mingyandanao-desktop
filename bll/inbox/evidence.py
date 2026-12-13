@@ -474,6 +474,26 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         out.extend(scan_text("\n".join(remarks), source="料单 · 备注列", file_id=None, settings=settings))
     out.extend(_from_lines(data))
 
+    # ---- 五局订单包：批次采购计划表 / 玻璃提料单（2026-12，zr 接单侧，快照见 bll/sources/importer._wl_snapshot）
+    for f in data.files:
+        kind = str(f.get("doc_kind") or "")
+        if kind not in ("procure_plan", "glass_takeoff"):
+            continue
+        name = data.file_name(f.get("id"))
+        fields = _parsed(f)
+        if kind == "procure_plan":
+            src = f"批次采购计划表《{name}》" if name else "批次采购计划表"
+            add(_ev("plan_arrival_date", fields.get("arrival_date"), source=f"{src} · 计划到货时间",
+                    file_id=f.get("id"), norm=norm_date(fields.get("arrival_date") or "")))
+            continue
+        src = f"玻璃提料单《{name}》" if name else "玻璃提料单"
+        dispatch = fields.get("dispatch")
+        if isinstance(dispatch, list):
+            for code in dispatch:
+                add(_ev("dispatch_site", code, source=f"{src} · 发运地", file_id=f.get("id")))
+        # config_in_contract（玻璃配置在合同范围）是「可不填」的选项题：零模型只摆原文、不替它判
+        # 在不在附件五及补充协议范围（那张表在 zr 公司知识页里），判据留给 AI 读文件那一半照 hints 答。
+
     # ---- 任务单
     for s in data.sheets:
         src = sheet_source(s)
