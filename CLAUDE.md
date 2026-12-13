@@ -9000,7 +9000,9 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   PySide2 上从临时 `QAction` 取子菜单会失效的取法）。
   ③ **那套上照旧会红、不算 Win7 毛病的**（最后一轮 11592 过、15 红、7 错）：同步过去的树没有 `.git`（4 条）、没有 samples
   （`test_xls_parsers` 7 错）、没装 fastapi（`test_detail_ui_fixes` 一条）、`ast.unparse` 3.9 才有（`test_no_dead_code` 2、
-  `test_gray_text_one_line` 2）、`Path.is_relative_to`（`test_measure_sandbox_snapshot`）、眼睛小窗那条老的不稳用例、下面 ④ 的四条。
+  `test_gray_text_one_line` 2）、`Path.is_relative_to`（`test_measure_sandbox_snapshot`）、眼睛小窗那条老的不稳用例、下面 ④ 的四条；
+  2026-12-13 起另有一条跟先后有关的：`test_fold_and_fit_offscreen` 的主窗口最矮那条，同一进程里跟在 `test_split_view_offscreen` 后面跑
+  时量出 697（上限 688），单跑、或在 PySide6 上都过（12-13 在拆出块 4 之前的提交上复现过，不是那一笔带来的；原因没查）。
   出了这张单子以外的红才要查。
   ④ **「Qt5 上页面比 Qt6 宽」是离屏测试量到了缺省字体，不是 Win7 的毛病**：`test_layout_halfwidth_offscreen` 三条与
   `test_price_books_panel_offscreen` 一条在 Qt5 上红（资源页 711 对 641）。那几条用例不套应用样式表，量的是离屏平台的缺省字体

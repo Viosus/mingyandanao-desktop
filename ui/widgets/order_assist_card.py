@@ -278,6 +278,10 @@ class OrderAssistCard(QFrame):
                       and int(card.order_id) == int(self._card.order_id) and bool(self._shape))
         vbar = self._scroll.verticalScrollBar()
         self._restore_to = int(vbar.value()) if same_order else 0
+        if not same_order:
+            # 换了一单就先回到顶上：两张卡一样高时滚动范围不变、`rangeChanged` 不发，光等它会停在上一单的位置
+            # （Win7 那套 PySide2 全套跑时实见，2026-12-13）
+            vbar.setValue(0)
         self._card = card
         self._view = view
         keep = self._question if q is not None else None

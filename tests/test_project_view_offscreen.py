@@ -194,7 +194,8 @@ def test_right_click_moves_a_folder_into_and_out_of_a_project(page) -> None:
 
     menu = QMenu()
     p._project_menu(menu, [{"id": ids["a"]}], lambda fn: (lambda *_: fn()))   # noqa: SLF001
-    sub = menu.actions()[0].menu()
+    # 按标题在菜单的子对象里找子菜单：PySide2（Win7 那套）上从临时的 QAction 取 `a.menu()`，包装一丢子菜单包装跟着失效
+    sub = next(m for m in menu.findChildren(QMenu) if m.title() == "项目文件夹")
     names = [a.text() for a in sub.actions() if a.text()]
     assert names == ["挂进「某某未来城」", "移出项目"]
     assert sub.actions()[-1].isEnabled()
