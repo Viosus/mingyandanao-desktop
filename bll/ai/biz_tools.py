@@ -1017,6 +1017,157 @@ def price_books(conn, args: dict) -> str:
     return _dump(out)
 
 
+def price_lookup(conn, args: dict) -> str:  # noqa: ARG001 - 只看配置不碰库
+    """查中融五局联动调价的适用单价（只读，2026-12-10，订单处理 Agent P1）。
+
+    args：order_date（下单日期 YYYY-MM-DD）、spec（规格，照台账写法，如 10L+14A+8弯弧卡槽、
+    8+1.52PVB+8、大小片加工费）。按 config/pricing.yaml 的 wl_adjust 段（7 版调价台账，
+    卓创资讯网「江门信义浮法普通白玻 5-8mm 出厂价」联动，合同 5.5 条）交回适用单价（元/㎡）、
+    版次与依据。台账只到 2026-03-12 第 7 版；之后的卓创价要联网查（web_search）再按公式算
+    （tools/check_wl_price.py）。只读、程序算、不联网、不碰库。
+    """
+    from bll.ai.role_gate import deny as role_deny
+    from bll.config import load_pricing_config
+    from bll.pricing.price_adjust import parse_adjust_config, price_for
+
+    held = role_deny("pricing.prices", "。")
+    if held:
+        return held
+    deny = _price_allowed()
+    if deny:
+        return deny
+    cfg = load_pricing_config()
+    if not cfg.get("wl_adjust"):
+        return "这台电脑的定价配置里没有 wl_adjust 段（中融五局联动调价台账没配）。"
+    try:
+        ledger = parse_adjust_config(cfg)
+    except ValueError as exc:
+        return f"调价台账读不出：{exc}"
+    order_date = str(args.get("order_date") or "").strip()
+    spec = str(args.get("spec") or "").strip()
+    if not order_date:
+        return "参数缺失：order_date（下单日期 YYYY-MM-DD）"
+    if not spec:
+        return "参数缺失：spec（规格，照台账写法，如 10L+14A+8弯弧卡槽）"
+    ans = price_for(ledger, order_date, spec)
+    if ans.price is None:
+        return ans.basis
+    return _dump({"规格": spec, "下单日期": order_date,
+                  "适用单价（元/㎡）": _n(ans.price, 2),
+                  "版次": ans.version, "依据": ans.basis})
+
+
+def wl_price_draft(conn, args: dict) -> str:  # noqa: ARG001 - 只看配置不碰库
+    """按卓创 B 出《价格确认书（草案）》xlsx（写文件到数据盘 exports 目录，不动库、不联网，2026-12-10）。
+
+    args：order_date（下单日期 YYYY-MM-DD）、b_per_crate（卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价，
+    元/重箱，人工查得后传入）。按 config/pricing.yaml 的 wl_adjust 台账算触发不触发 ±5%、各规格新单价，
+    生成价格书 3 版式的草案文件。要看价权限。**价格数字需人工在卓创资讯网核对确认后生效**（返回句里也写）。
+    """
+    from bll.ai.role_gate import deny as role_deny
+    from bll.config import load_pricing_config
+    from bll.pricing.price_adjust import parse_adjust_config
+    from bll.pricing.wl_draft import draft_xlsx_to_exports, new_price_rows, pct_said
+
+    held = role_deny("pricing.prices", "。")
+    if held:
+        return held
+    deny = _price_allowed()
+    if deny:
+        return deny
+    cfg = load_pricing_config()
+    if not cfg.get("wl_adjust"):
+        return "这台电脑的定价配置里没有 wl_adjust 段（中融五局联动调价台账没配）。"
+    try:
+        ledger = parse_adjust_config(cfg)
+    except ValueError as exc:
+        return f"调价台账读不出：{exc}"
+    order_date = str(args.get("order_date") or "").strip()
+    b_text = str(args.get("b_per_crate") or "").strip()
+    if not order_date or not b_text:
+        return "参数缺失：order_date（下单日期 YYYY-MM-DD）与 b_per_crate（卓创价，元/重箱，人工查得后传入）"
+    try:
+        triggered, pct, b_per_ton, rows = new_price_rows(ledger, b_text, order_date)
+        path = draft_xlsx_to_exports(ledger, order_date, b_text,
+                                     triggered=triggered, pct=pct, b_per_ton=b_per_ton, rows=rows)
+    except ValueError as exc:
+        return f"算不出：{exc}"
+    head = "触发调价" if triggered else "未触发调价（浮动未超 5%，价格调回原合同价）"
+    return (f"卓创 B {b_text} 元/重箱：涨跌 {pct_said(pct)}，{head}；{len(rows)} 个规格的新价表已照公式算好，"
+            f"《价格确认书（草案）》已存到 {path}。价格数字需人工在卓创资讯网核对确认后生效。")
+
+
+def wl_classify_package(conn, args: dict) -> str:  # noqa: ARG001 - 不碰库
+    """给五局提料单分类（只读，2026-12-10）：补单 / 送检 / 常规。
+
+    args：takeoff_no（提料单编号，如 ZQWL-BLT-321）、application（应用部位），可选 dispatch / remarks。
+    判据：编号落在补单系列（2A=221/222、2B=321~326、2C=421/422、1A=551）或应用部位含「破损」→ 补单；
+    编号 BLT003 或应用部位/发运地/备注含「送检」→ 送检；其余常规。口径在 bll/parsers/wl_settle.py。
+    """
+    from bll.parsers.wl_settle import classify_takeoff
+
+    takeoff_no = str(args.get("takeoff_no") or "").strip()
+    application = str(args.get("application") or "").strip()
+    kind = classify_takeoff(takeoff_no, application, args.get("dispatch"), args.get("remarks"))
+    return _dump({"提料单编号": takeoff_no or "未提供", "应用部位": application or "未提供",
+                  "分类": kind, "说明": "判据：编号系列 /「破损」应用部位 /「送检」标记（bll/parsers/wl_settle.py）"})
+
+
+def wl_supplement_lookup(conn, args: dict) -> str:
+    """补单按玻璃编号反查原单（只读，2026-12-10）：在一单的玻璃提料单快照里找这几块玻璃。
+
+    args：order_id（这一单）、glass_nos（玻璃编号列表）。快照 = files.parsed_json（导入时程序读的，
+    bll/sources/importer._wl_snapshot）。原单可能不在这一单、或还没解析入库——找不到如实说，不瞎连（铁律 3）。
+    """
+    from bll.ai.tools import name_of
+    from bll.store.customer_overview import order_file_rows
+
+    oid = int(args.get("order_id") or 0)
+    if not oid:
+        return "参数缺失：order_id（这一单的编号）"
+    glass = _str_list(args.get("glass_nos"))
+    if not glass:
+        return "参数缺失：glass_nos（玻璃编号列表）"
+    wanted = set(glass)
+    rows = order_file_rows(conn, oid, include_outputs=True,
+                           columns="id, order_id, src_path, archive_path, doc_kind, parsed_json, oss_key")
+    hits: list[str] = []
+    for f in rows:
+        if str(f.get("doc_kind") or "") != "glass_takeoff":
+            continue
+        try:
+            snap = json.loads(f.get("parsed_json") or "{}")
+        except (TypeError, ValueError):
+            continue
+        for ln in (snap.get("lines") or []):
+            no = str(ln.get("glass_no") or "").strip()
+            if no and no in wanted:
+                hits.append(f"《{name_of(f)}》#{ln.get('seq')} {no}：{ln.get('product_config') or '（没写配置）'} "
+                            f"{ln.get('qty_total') or 0} 块")
+    if not hits:
+        return "这几块玻璃在这一单的提料单快照里没找到：原单可能不在这一单、或还没解析入库。"
+    return "原单提料单里找到的行：\n" + "\n".join(hits[:80]) + ("" if len(hits) <= 80 else "\n（还有，没列全）")
+
+
+def wl_settlement_check(conn, args: dict) -> str:
+    """结算四样查缺（只读，2026-12-10，合同 6.2 条）：材料合同（复印件）、增补协议（复印件）、送货单（原件）、
+    供货明细表（原件）。args：order_id。按这一单的文件名判断缺哪几样；原件与否文件名看不出来（人工核实物）。
+    """
+    from bll.ai.tools import name_of
+    from bll.parsers.wl_settle import settlement_checklist
+    from bll.store.customer_overview import order_file_rows
+
+    oid = int(args.get("order_id") or 0)
+    if not oid:
+        return "参数缺失：order_id（这一单的编号）"
+    rows = order_file_rows(conn, oid, include_outputs=True,
+                           columns="id, order_id, src_path, archive_path, doc_kind, parsed_json, oss_key")
+    names = [str(name_of(f) or "") for f in rows]
+    got = settlement_checklist(names)
+    missing = "、".join(got["missing"]) if got["missing"] else "无"
+    return f"结算四样：缺 {missing}。{got['note']}"
+
+
 #: 删价目行能删的两张表 → 叫什么
 _PRICE_TABLES = {"price_items": "单价", "price_rules": "另加的费用"}
 

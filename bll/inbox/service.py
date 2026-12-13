@@ -894,7 +894,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 25 = 2026-12-08 读产品名称只经统一拆层器（`bll/quote_core/glass_name`，CLAUDE.md 铁律 14）：层间「＋」「-」、`超白12mm钢化`、
 #: 开头的「中空玻璃：」、`PVB1.52`、`12ar` / `12mm氩气`、`（全超白）`、`L0W-E` 读得出了；不是玻璃的那几行（铝单板、副框…）
 #: 不再问加工、钢化，也不进工艺审核
-LOGIC_VERSION = 25
+#: 26 = 2026-12-10 五局订单包三项检查（plan_arrival_date / dispatch_site / config_in_contract，zr 接单侧）：
+#: 新增必答项会改变列着的单的结论，加一让升级那天零模型整批重算一遍
+LOGIC_VERSION = 26
 
 
 def knowledge_version(pages) -> str:

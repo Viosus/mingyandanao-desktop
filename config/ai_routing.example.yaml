@@ -68,6 +68,10 @@ heavy_tools:
   - cost_cell_add
   - agreed_price_save
   - cost_params_update
+  # 联动调价（2026-12-10）：出草案是算价+出文书的长活
+  - wl_price_draft
+  # 联动调价查价（2026-12-10）：查台账、算 (B-A) 公式，是钱，走强模型
+  - price_lookup
 
 # 五、用户这句话里的关键词（子串匹配，出现一个就算命中）。
 #     加词请贴着「这件事要不要动脑子/会不会出错」来加，别把日常寒暄也拖进强模型。

@@ -144,6 +144,9 @@ DOC_KIND_ZH = {
     # 只做**显示**翻译，不替它改判语义——这批件具体是底单还是料单，由人在「改单据类型」里定。
     "customer_source": "客户来件", "other": "其他",
     "unknown": "未分类", "": "未分类",
+    # 五局订单包（2026-12，zr 接单侧；bll/sources/importer._wl_kind_of 判、_import_wl_doc 写）：
+    # 表头与提料单只由程序判档写码，不进 EDITABLE_DOC_KINDS（人不用改）
+    "procure_plan": "批次采购计划表", "glass_takeoff": "玻璃提料单",
 }
 #: 单据类型码不在 DOC_KIND_ZH 里时的说法（2026-09-24）。与 AI 工具 order_files / recent_files
 #: 对同一份文件的说法一字不差（bll/ai/tools.py、file_tools.py 写的就是「未知类型」）：人在资源页

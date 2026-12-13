@@ -53,6 +53,18 @@ def classify(path: Path) -> tuple[str, object, str]:
     if not can_auto_parse(fmt):
         return "", None, fmt
     if fmt in ("xls", "xlsx"):
+        # 五局订单包的表头 / 提料单（2026-12，zr 接单侧）：判据同导入（`importer._wl_kind_of`）
+        from bll.sources.importer import _wl_kind_of, _wl_name_hint  # noqa: PLC2701 - 同一份判据
+
+        wl = _wl_kind_of(path, _wl_name_hint(path.name))
+        if wl == "procure_plan":
+            from bll.parsers.procure_plan import parse_procure_plan
+
+            return "procure_plan", parse_procure_plan(str(path)), fmt
+        if wl == "glass_takeoff":
+            from bll.parsers.glass_takeoff import parse_glass_takeoff
+
+            return "glass_takeoff", parse_glass_takeoff(str(path)), fmt
         kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
         return kind, parsed, fmt
     if fmt == "pdf_text":
@@ -164,6 +176,17 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
         if getattr(parsed, "warnings", None):
             what += "（" + "；".join(parsed.warnings) + "）"
         kind = "material_xls"
+    elif doc_kind in ("procure_plan", "glass_takeoff"):
+        # 五局订单包的表头 / 提料单（2026-12，zr 接单侧）没有业务表：只重写类型与 parsed_json 快照
+        from bll.sources.importer import _wl_snapshot, _wl_what  # noqa: PLC2701 - 与导入同一份快照
+
+        if target != row.get("order_id"):
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
+        readout.save_readout(conn, fid, _wl_snapshot(doc_kind, parsed))
+        what = _wl_what(doc_kind, parsed)
+        if getattr(parsed, "warnings", None):
+            what += "（" + "；".join(parsed.warnings) + "）"
+        kind = "procure_plan_xls" if doc_kind == "procure_plan" else "glass_takeoff_xls"
     else:
         from bll.parsers.pdf_task_sheet import SEMI_SAID, finished_only, parse_task_sheets
 
