@@ -539,6 +539,52 @@ def test_the_finished_contract_tab_pushes_the_file_of_this_folder(fake, tmp_path
         page.deleteLater()
 
 
+def test_an_archive_with_two_contracts_asks_which_one_to_push(fake, tmp_path, monkeypatch):
+    """已制合同里放的是一个压缩包、里面两份读得出的合同（2026-12-12）：弹「录哪一份」，录人挑的那一份；取消什么都不录。"""
+    import zipfile
+
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity.orders_activity import OrdersActivity
+    from bll.exports_contract_xls import render_contract_flat_sheet
+    from bll.store import blobs
+    from bll.widgets import erp_text
+
+    first = _final_contract(tmp_path)
+    data = {"customer": "嘉林建设集团有限公司", "project_name": "尊御府", "order_date": "2026 年 11月 18日",
+            "items": [{"product_config": "8mm超白钢化", "glass_no": "B-2", "height_mm": 1500, "width_mm": 1000,
+                       "qty": 2, "area_m2": 3, "unit_price": 200, "amount": 600}],
+            "total_qty": 2, "total_area": 3, "total_amount": 600}
+    second, _missing, _note = render_contract_flat_sheet(data, {"customer": data["customer"]},
+                                                         out_path=tmp_path / "第二份.xlsx")
+    pack = tmp_path / "已制合同.zip"
+    with zipfile.ZipFile(pack, "w") as z:
+        z.write(str(first), "第一份.xlsx")
+        z.write(str(second), "第二份.xlsx")
+    monkeypatch.setattr(blobs, "materialize", lambda conn, row, **k: (str(pack), ""))
+    oid = _order()
+    fid = _final(oid, name="已制合同.zip")
+    page = OrdersActivity()
+    try:
+        page._exec_dialogs = False                                            # noqa: SLF001
+        monkeypatch.setattr(page, "current_order_id", lambda: oid)
+        asked: list[list[str]] = []
+        monkeypatch.setattr(page, "_ask_erp_source", lambda labels: asked.append(labels) or None)
+        rows = [{"id": fid, "file_name": "已制合同.zip", "src_path": str(pack)}]
+        said = page._erp_push_final(rows)                                     # noqa: SLF001
+        assert asked == [["已制合同.zip／第一份.xlsx", "已制合同.zip／第二份.xlsx"]]
+        assert said == erp_text.NOT_PICKED
+        assert getattr(page, "_erp_flow", None) is None or page.erp_flow().last_dialog is None
+        monkeypatch.setattr(page, "_ask_erp_source", lambda labels: 1)
+        page._erp_push_final(rows)                                            # noqa: SLF001
+        plan = page.erp_flow().last_dialog.plan()
+        assert [line["glass_no"] for line in plan.lines] == ["B-2"]
+    finally:
+        page.close()
+        page.deleteLater()
+
+
 # ---------------------------------------------------------------- 审单详情「合同草稿」那一行
 
 def test_the_filled_preview_has_no_erp_button():

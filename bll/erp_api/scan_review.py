@@ -55,8 +55,9 @@ CANCELLED = "没有录进 ERP。"
 
 
 def needs_review(draft) -> bool:
-    """这一份待录入单是不是扫描件认出来的（要人逐行核对）。"""
-    return isinstance(draft, dict) and bool(draft.get("scanned"))
+    """这一份待录入单要不要人逐行核对：扫描件认出来的（`scanned`），或者程序替人定了宽高先后的（`guessed`，2026-12-12：
+    别家模板上「1600*9000」表头没写哪个是宽、本厂也没定「没标宽高的尺寸照书写先后」那条规则，程序照前宽后高摆的）。"""
+    return isinstance(draft, dict) and bool(draft.get("scanned") or draft.get("guessed"))
 
 
 def _s(value) -> str:

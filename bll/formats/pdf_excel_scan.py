@@ -137,6 +137,11 @@ FIT_RANGE = (0.3, 2.5)
 #: 墨迹最黑那三成的灰度比周围纸色还浅过这个比（`core_dark` 大于它）的，是纸上的花纹（灰底里的网点、扫描的脏点），
 #: 不当字认、也不贴图——贴回去就是灰底上一块块颜色不一样的补丁（同上实见）
 LOW_CONTRAST = 0.7
+#: 笔画细到一像素的页（截图、屏幕上导出的小图）：去噪那一下（2×2 开运算）抹掉的墨迹超过这个比，整页先放大 `THIN_ENLARGE`
+#: 倍再认（`enlarge_thin`）。2026-12-12 量的：扫描件 0.3%～2.5%，截图 20%～55%（订单截图上数量那一格的「1」、序号整个
+#: 被抹掉，字只有 9 像素高，裁给模型的小块也糊）；放大两倍之后抹掉的不到 1%
+THIN_STROKE_LOSS = 0.15
+THIN_ENLARGE = 2
 _STOPPED = "已停下"
 #: 问模型一时没成（连不上、超时、限流）：隔这么几秒再问一次。一页要问十几次，一次限流就丢掉几十行不值
 RETRY_WAIT_S = 3.0
@@ -254,6 +259,26 @@ def _render(path: Path, index: int, max_edge: int, native: float = 0.0):
         with pdfium_guard.held():
             pdfium_guard.close_quietly(page, doc)
     return np.array(pil.convert("RGB")), scale
+
+
+def enlarge_thin(rgb, px_per_pt: float, max_edge: int):
+    """笔画只有一像素宽的页（截图）放大 `THIN_ENLARGE` 倍再认：不放大，去噪把「1」这种细笔画整个抹掉、字小得模型认不清
+    （`THIN_STROKE_LOSS`）。放大后最长边超过两倍 `max_edge` 的不放。回 (图, 每 pt 几像素)。扫描件笔画本来就粗，原样交回。"""
+    import cv2
+    import numpy as np
+
+    h, w = rgb.shape[:2]
+    if max(h, w) * THIN_ENLARGE > 2 * max(int(max_edge), 1):
+        return rgb, px_per_pt
+    bw = _binary(rgb)
+    total = int((bw > 0).sum())
+    if not total:
+        return rgb, px_per_pt
+    kept = int((cv2.morphologyEx(bw, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0).sum())
+    if 1.0 - kept / total < THIN_STROKE_LOSS:
+        return rgb, px_per_pt
+    big = cv2.resize(rgb, (w * THIN_ENLARGE, h * THIN_ENLARGE), interpolation=cv2.INTER_CUBIC)
+    return big, px_per_pt * THIN_ENLARGE
 
 
 def _turned(rgb, turn: int):
@@ -2136,6 +2161,7 @@ def read_scan_page(path: Path, index: int, params: dict, *, native: float = 0.0,
         print(f"[pdf_excel_scan] 渲第 {index + 1} 页出错: {exc!r}", file=sys.stderr, flush=True)
         out.why = "这一页渲不出图。"
         return out
+    rgb, px_per_pt = enlarge_thin(rgb, px_per_pt, int(sp["scan_max_edge"]))
     if should_stop is not None and should_stop():
         out.why = _STOPPED
         return out

@@ -179,8 +179,11 @@ def test_candidates_take_the_latest_per_order_and_skip_analysed_ones(tmp_path, m
     assert [(c.order_id, c.human_id) for c in got] == [(a, new)], "一单只看最新那一份；样本库里有的算分析过；没挂单的不算"
     assert got[0].order_no == "A" and got[0].human_name == "A新合同.xlsx" and old != new
     # 本机记过「不是一时的」没分析成的，也不再拿出来
-    contract_learn._write_state("testdb", done=[new])   # noqa: SLF001
+    contract_learn._write_state("testdb", done=[new], rev=contract_learn.READ_REV)   # noqa: SLF001
     assert contract_learn.candidates(conn, now=NOW) == []
+    # 读法改过（2026-12-12 起 Word、压缩包、别家模板读得出了）：老版本记下的那一串作废一次，原先读不出的再试一回
+    contract_learn._write_state("testdb", done=[new], rev="")   # noqa: SLF001
+    assert [c.human_id for c in contract_learn.candidates(conn, now=NOW)] == [new]
     # 只看最近 lookback_days 天放进去的（那一单两份都是老的就一份都不拿）
     contract_learn._write_state("testdb", done=[])      # noqa: SLF001
     conn.execute("UPDATE files SET created_at = '2025-01-01 00:00:00' WHERE id IN (?, ?)", (old, new))

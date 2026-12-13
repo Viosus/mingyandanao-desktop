@@ -1838,12 +1838,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return gated
 
         def prepare(path: str):
-            from bll.erp_api.from_contract import draft_from_file
+            from bll.erp_api.from_contract import read_final
 
-            return draft_from_file(path, name)
+            return read_final(path, name)
 
         def ready(_path: str, _note: str, extra) -> str:
-            draft, why = extra if isinstance(extra, tuple) else (None, "这份合同读不出来。")
+            draft, why = getattr(extra, "draft", None), getattr(extra, "why", "") or "这份合同读不出来。"
+            choices = getattr(extra, "choices", None) or []
+            if choices:
+                # 压缩包里不止一份读得出的合同（2026-12-12）：录哪一份由人挑，同几份已制合同时那一问
+                from bll.widgets import erp_text
+
+                pick = self._ask_erp_source([label for label, _draft in choices])
+                if pick is None:
+                    return erp_text.NOT_PICKED
+                draft = choices[pick][1]
             if draft is None:
                 return why
             # 不是这一单已制合同里的一份，那一串照实说、不录

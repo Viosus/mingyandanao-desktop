@@ -709,6 +709,20 @@ def _read_grand_total_row(sheet: xlrd.sheet.Sheet, r: int, table: PieceTable) ->
             table.more_extras.append(ExtraRow(name=label, amount=float(cell.value)))
 
 
+#: 表体那一行打头的几种说法（「产品名称：」分组、小计 / 总计 / 合计、附加计费「…共计」、注 / 备注），`_lead_label` 只认这几种
+_LEAD_RE = re.compile(r"^(?:产品名称|小计|总计|合计|注|备注)|共计")
+
+
+def _lead_label(sheet: xlrd.sheet.Sheet, r: int, lead: int) -> str:
+    """表不是从第一列起的（2026-12-12 照片实见：照原样排出来的表左边多出几列页边，「编号」那一列落在 D 列）：A 列空着时，
+    在 A 列到表的第一列之间找打头的那一格——只认 `_LEAD_RE` 那几种说法，别的照旧当 A 列是空的（数据行一个字不动）。"""
+    for c in range(1, lead + 1):
+        text = _text(sheet, r, c)
+        if text:
+            return text if _LEAD_RE.search(_compact(text)) else ""
+    return ""
+
+
 def find_piece_table(sheet: xlrd.sheet.Sheet, *, all_fees: bool = False) -> PieceTable | None:
     """读一张工作表的逐片明细表体；不是这种版式返回 None（`rows` 可能为空）。
     `all_fees`（2026-11-24，只有导入、重解析与核对框读文件这么传）：今天那一条认不出的附加计费（不带「共计」的整笔运费、木箱…）
@@ -733,8 +747,11 @@ def find_piece_table(sheet: xlrd.sheet.Sheet, *, all_fees: bool = False) -> Piec
     group_start = 0                               # 这一组（「产品名称」管到的那几行）从 rows 的第几行起
     merged_config = _merged_lookup(sheet, _col(cols, "config"))
 
+    lead = min(cols.values()) if cols else 0
     for r in range(data_row, sheet.nrows):
         first_text = _text(sheet, r, 0)
+        if not first_text and lead > 0:
+            first_text = _lead_label(sheet, r, lead)
         first = _compact(first_text)
 
         if first.startswith("产品名称"):

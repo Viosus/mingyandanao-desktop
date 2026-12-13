@@ -41,6 +41,9 @@ AUTO = True
 #: 提议人 / 存样本的人那一格的开头（后面接「（谁登录着）」）
 WRITER = "每日合同分析"
 STATE_NAME = "contract_learn_state.json"
+#: 读已制合同的读法改过一次就换一个（2026-12-12：Word、压缩包、别家模板起读得出了）：本机记着的「读不出、不再读」那一串作废一次，
+#: 原先读不出的再试一回（还读不出的、没有原件的照旧记回去，那一步不调模型）
+READ_REV = "2026-12-12"
 _TS = "%Y-%m-%d %H:%M:%S"
 #: 这一路只认加工承揽合同（成品合同就是它）
 LAYOUT = "contract"
@@ -130,6 +133,13 @@ def _read_state() -> dict:
     except (OSError, ValueError):
         pass
     return {}
+
+
+def _local_done(mine: dict) -> list[int]:
+    """本机记着「读不出、不再读」的那几份（读法改过之后作废，见 `READ_REV`）。"""
+    if mine.get("rev") != READ_REV:
+        return []
+    return [int(x) for x in (mine.get("done") or []) if str(x).isdigit()]
 
 
 def _write_state(key: str, **values) -> None:
@@ -249,7 +259,7 @@ def candidates(conn, *, cfg: dict | None = None, now: datetime | None = None) ->
     except Exception:  # noqa: BLE001 - 读不出来源就照旧
         pass
     mine = _read_state().get(_db_key()) or {}
-    local_done = {int(x) for x in (mine.get("done") or []) if str(x).isdigit()}
+    local_done = set(_local_done(mine))
     out: list[Candidate] = []
     seen_orders: set[int] = set()
     for r in rows:
@@ -585,7 +595,7 @@ def _run(*, conn, should_stop, cfg, llm_cfg, now) -> tuple[bool, str]:
             return False, "没有新的已制合同"
         who = current_proposer_label()
         mine = _read_state().get(key) or {}
-        local_done = [int(x) for x in (mine.get("done") or []) if str(x).isdigit()]
+        local_done = _local_done(mine)
         said: list[str] = []
         stopped = False
         for cand in todo:
@@ -600,7 +610,7 @@ def _run(*, conn, should_stop, cfg, llm_cfg, now) -> tuple[bool, str]:
             else:
                 said.append(f"{_case(cand)}：{got.note}")
             print(f"[contract_learn] {said[-1]}", file=sys.stderr, flush=True)
-        values = {"last_try": now.strftime(_TS), "done": local_done[-200:]}
+        values = {"last_try": now.strftime(_TS), "done": local_done[-200:], "rev": READ_REV}
         if not stopped:
             values["last_run"] = now.strftime(_TS)
         _write_state(key, **values)

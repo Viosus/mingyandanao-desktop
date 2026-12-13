@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from bll.quote_core.model import QuoteItem, Source
@@ -47,7 +48,8 @@ HEADS: dict[str, frozenset] = {
                          "配置名称", "玻璃结构", "结构"}),
     "kind": frozenset({"种类", "工艺", "加工方式", "类别"}),
     "thick": frozenset({"厚度", "玻璃厚度", "厚"}),
-    "width": frozenset({"宽", "宽度", "成品宽度", "成品宽", "玻璃宽", "玻璃宽度", "规格宽", "下料宽", "净宽"}),
+    "width": frozenset({"宽", "宽度", "成品宽度", "成品宽", "玻璃宽", "玻璃宽度", "规格宽", "下料宽", "净宽",
+                        "弧长", "外弧长"}),       # 弯玻璃的宽 = 外面那一面的弧长（同读图那一层）
     "height": frozenset({"高", "高度", "成品高度", "成品高", "玻璃高", "玻璃高度", "规格高", "下料高", "净高",
                          "长", "长度", "玻璃长", "成品长度"}),
     "size": frozenset({"尺寸", "规格尺寸", "产品规格", "成品尺寸", "玻璃尺寸", "宽*高", "宽×高", "宽x高", "尺寸规格",
@@ -98,7 +100,8 @@ def head_word(cell) -> str:
     return s.strip("：:")
 
 
-def _role_of(cell) -> str:
+def role_of(cell) -> str:
+    """表头一格是哪一列（`HEADS` 的键、`width` / `height`、`ambiguous`，认不出回空串）。合同读法认价钱那几列时也用它挑掉数量列。"""
     w = head_word(cell)
     if not w:
         return ""
@@ -129,7 +132,7 @@ def _map_row(row: list[str]) -> dict[str, int]:
     """一行里每个角色第一次出现在第几列（「长」「高」都有时「高」是高、「长」不要）。"""
     cols: dict[str, int] = {}
     for c, cell in enumerate(row):
-        role = _role_of(cell)
+        role = role_of(cell)
         if not role:
             continue
         if role == "height" and head_word(cell) in ("长", "长度", "玻璃长", "成品长度"):
@@ -169,7 +172,10 @@ def find_header(rows: list[list[str]]) -> tuple[int, int, dict[str, int]] | None
         cols = _map_row(rows[r])
         span = 1
         sized = {"width", "height"} <= set(cols) or "size" in cols
-        if not sized and r + 1 < len(rows) and {"no", "config", "qty", "area"} & set(cols):
+        # 只有一格字的那一行不是两行表头的上一行：Word 里表格上面那句「一、产品配置、规格、数量、价款」摆成格子是一行一格，
+        # 原先并进了表头，「产品配置」那一格压在「序号」那一列上，读出来的配置是 1、2、3（2026-12-12 Word 大合同）
+        if (not sized and r + 1 < len(rows) and {"no", "config", "qty", "area"} & set(cols)
+                and sum(1 for c in rows[r] if c) >= 2):
             below = _map_row(rows[r + 1])
             if {"width", "height"} <= set(below) or "size" in below:
                 # 上一行的「规格」是管下面高、宽的大标题，不占列（不然下一行同一列的「高度」进不来）
@@ -186,6 +192,34 @@ def find_header(rows: list[list[str]]) -> tuple[int, int, dict[str, int]] | None
                 cols.setdefault("size", c)
             else:
                 cols.setdefault("config", c)
+        if "size" in cols and not _size_like(rows, cols["size"], r + span):
+            cols.pop("size")
+        if _valid(cols):
+            return r, span, cols
+        joined = _joined_header(rows, r)
+        if joined is not None:
+            return joined
+    return None
+
+
+#: 表头最多几行拼成一行认
+_JOIN_MAX = 3
+
+
+def _joined_header(rows: list[list[str]], r: int) -> tuple[int, int, dict[str, int]] | None:
+    """表头被拆成几行（2026-12-12：PDF 照原样摆成格子，合并的表头格按字的上下拆开——「产品尺寸」/「序号 | 产品结构配置 | 总价」/
+    「范围(mm)」三行）：从这一行起两到三行，**每一行都至少两格有字**（表上面的一句话不算），按列把字接起来再认一遍。
+    上面那两条（一行、上一行「规格」管下面高宽）都认不出时才试。"""
+    for span in range(2, _JOIN_MAX + 1):
+        window = rows[r:r + span]
+        if len(window) < span or any(sum(1 for c in row if c) < 2 for row in window):
+            return None
+        width = max(len(row) for row in window)
+        line = [" ".join(row[c] for row in window if c < len(row) and row[c]) for c in range(width)]
+        cols = _map_row(line)
+        if "ambiguous" in cols:
+            c = cols.pop("ambiguous")
+            cols.setdefault("size" if _size_like(rows, c, r + span) else "config", c)
         if "size" in cols and not _size_like(rows, cols["size"], r + span):
             cols.pop("size")
         if _valid(cols):
@@ -306,28 +340,57 @@ def _config_of(row: list[str], cols: dict[str, int], group: str) -> tuple[str, b
     return (base or "").strip(), composed
 
 
-def items_from_grid(grid: list[list], *, name: str, sheet: str = "", key_prefix: str = "G",
-                    start_no: int = 0, source_kind: str = "sheet", status: str = FROM_TEXT
-                    ) -> tuple[list[QuoteItem], list[str]]:
-    """一张表（格子）→ (条目, 要人看的那几句)。认不出表头回 ([], [])。
-    `status`：读出来的那几格标什么出处（扫描件抄出来的表交「扫描件」，要人勾）。"""
+@dataclass
+class GridRow:
+    """按表头认出来的一行（`read_table`）。宽高照本文件的口径摆（合在一格的前宽后高，表头写「高×宽」的反过来）。"""
+
+    at: int                       # 第几行（从 0 数）
+    cells: list[str]              # 这一行的格子（去过首尾空白）
+    no: str
+    config: str
+    composed: bool                # 配置是程序拼出来的 / 从上一行往下带的
+    width: Decimal | None
+    height: Decimal | None
+    size_note: str                # 留进备注的那截原文（「1555+1955」，合在一格时尺寸后面那截）
+    w_guessed: bool               # 宽或高是从「a+b」里挑的
+    from_size_cell: bool          # 宽高取自合在一格的那一列（「1600*9000」），不是分开的两列
+    qty: int | None
+    area: Decimal | None
+    remarks: list[str] = field(default_factory=list)
+    drawing: str = ""
+
+
+@dataclass
+class GridTable:
+    """`read_table` 的结果：表头在第几行、占几行、各列在哪、表头那一行的字、读出来的行。"""
+
+    top: int
+    span: int
+    cols: dict
+    header: list[str]
+    rows: list[GridRow] = field(default_factory=list)
+
+
+def read_table(grid: list[list]) -> GridTable | None:
+    """一张表（格子）按表头认列、一行一行读出来。认不出表头回 None。
+
+    报价（`items_from_grid`）与合同读法（`bll/rules/contract_diff` 认不出版式时的那一道，2026-12-12）同用这一份：
+    同一张表「哪一行是数据、尺寸怎么读、配置怎么往下带」只此一处判（铁律 14 第 2 条）。"""
     rows = [["" if c is None else str(c).strip() for c in row] for row in grid or []]
     head = find_header(rows)
     if head is None:
-        return [], []
+        return None
     top, span, cols = head
     hdr = rows[top]
+    table = GridTable(top=top, span=span, cols=cols, header=hdr)
     group = _label_config(rows, top)
-    items: list[QuoteItem] = []
-    problems: list[str] = []
-    no_size: list[int] = []
     blank_run = 0
     last_cfg = ""
     for at in range(top + span, len(rows)):
         row = rows[at]
         if not any(row):
             blank_run += 1
-            if blank_run > _STOP_AFTER_BLANK and items:
+            if blank_run > _STOP_AFTER_BLANK and table.rows:
                 break
             continue
         blank_run = 0
@@ -351,33 +414,52 @@ def items_from_grid(grid: list[list], *, name: str, sheet: str = "", key_prefix:
         if (w is None or h is None) and qty is None and not _CODE_RE.match(no.replace(" ", "")):
             continue                     # 宽高不全、没写片数、编号也不像编号的：抬头、落款（「批准人：」「付款方式」）、价档那一行
         area = _num(_cell(row, cols, "area")) if "area" in cols else None
-        remark_bits = [x for x in [size_note] + [_cell(row, cols, k) for k in sorted(cols) if k.startswith("remark")]
-                       if x]
-        drawing = _cell(row, cols, "drawing")
-        if drawing:
-            remark_bits.append(f"加工图 {drawing}")
+        remarks = [_cell(row, cols, k) for k in sorted(cols) if k.startswith("remark")]
+        from_cell = "size" in cols and bool(_PAIR_RE.search(_cell(row, cols, "size").translate(str.maketrans("＊×", "**"))))
+        table.rows.append(GridRow(at=at, cells=row, no=no, config=config, composed=composed, width=w, height=h,
+                                  size_note=size_note, w_guessed=w_guessed, from_size_cell=from_cell, qty=qty,
+                                  area=area, remarks=[x for x in remarks if x], drawing=_cell(row, cols, "drawing")))
+    return table
+
+
+def items_from_grid(grid: list[list], *, name: str, sheet: str = "", key_prefix: str = "G",
+                    start_no: int = 0, source_kind: str = "sheet", status: str = FROM_TEXT
+                    ) -> tuple[list[QuoteItem], list[str]]:
+    """一张表（格子）→ (条目, 要人看的那几句)。认不出表头回 ([], [])。
+    `status`：读出来的那几格标什么出处（扫描件抄出来的表交「扫描件」，要人勾）。"""
+    table = read_table(grid)
+    if table is None:
+        return [], []
+    items: list[QuoteItem] = []
+    problems: list[str] = []
+    no_size: list[int] = []
+    for gr in table.rows:
+        w, h, size_note = gr.width, gr.height, gr.size_note
+        remark_bits = [x for x in [size_note] + list(gr.remarks) if x]
+        if gr.drawing:
+            remark_bits.append(f"加工图 {gr.drawing}")
         n = start_no + len(items) + 1
         st: dict[str, str] = {}
-        if no:
+        if gr.no:
             st["glass_no"] = status
-        if config:
-            st["config"] = GUESSED if composed else status
+        if gr.config:
+            st["config"] = GUESSED if gr.composed else status
         if w is not None:
-            st["width"] = GUESSED if w_guessed and "宽" in size_note else status
+            st["width"] = GUESSED if gr.w_guessed and "宽" in size_note else status
         if h is not None:
-            st["height"] = GUESSED if w_guessed and "高" in size_note else status
-        if qty is not None:
+            st["height"] = GUESSED if gr.w_guessed and "高" in size_note else status
+        if gr.qty is not None:
             st["qty"] = status
-        use_total = qty is None and (w is None or h is None) and area is not None and area > 0
+        use_total = gr.qty is None and (w is None or h is None) and gr.area is not None and gr.area > 0
         if use_total:
             st["area"] = status
-        where = f"「{name}」{sheet + ' ' if sheet else ''}第 {at + 1} 行"
+        where = f"「{name}」{sheet + ' ' if sheet else ''}第 {gr.at + 1} 行"
         items.append(QuoteItem(
-            key=f"{key_prefix}{n}", glass_no=no, config=config, width_mm=w, height_mm=h, qty=qty,
-            total_area_m2=area if use_total else None, remark="；".join(remark_bits),
+            key=f"{key_prefix}{n}", glass_no=gr.no, config=gr.config, width_mm=w, height_mm=h, qty=gr.qty,
+            total_area_m2=gr.area if use_total else None, remark="；".join(remark_bits),
             source=Source(source_kind, f"{name}#{key_prefix}{n}", where), status=st))
         if w is None or h is None:
-            no_size.append(at + 1)
+            no_size.append(gr.at + 1)
     if no_size:
         problems.append(f"「{name}」{sheet + ' ' if sheet else ''}{_rows_text(no_size)}没读出尺寸")
     return items, problems
