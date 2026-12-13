@@ -49,7 +49,7 @@ def _scale(extent: float, pane, h: float) -> float:
     return float(max(1, min(12, math.ceil(want / max(extent, 1.0)))))
 
 
-def _clamp(p: dict, k: float, h: float, std: Std) -> tuple[list[Seg], list[tuple[Pt, float]], list[Dim], tuple]:
+def _clamp(p: dict, k: float, h: float, std: Std, dec: int = 0) -> tuple[list[Seg], list[tuple[Pt, float]], list[Dim], tuple]:
     """门夹：局部坐标（沿水平边 x、切进去 y）画成左上角那一个的样子（y 朝下）。"""
     f = Frame((0.0, 0.0), (k, 0.0), (0.0, -k))
     path, along, depth = hw.corner_path("door_clamp", p)
@@ -73,10 +73,12 @@ def _clamp(p: dict, k: float, h: float, std: Std) -> tuple[list[Seg], list[tuple
         dims.append(Dim("diameter", c, c, value=dia / k, h=h, lead=325.0, scale=k))
     box = (-first * 1.6, -(depth + max(depth, p["hole_edge"] + p["hole_dia"])) * k - first * 2.6,
            (along + stub) * k + first * 1.4, first * 1.9)
+    for d in dims:
+        d.decimals = dec
     return segs, holes, dims, box
 
 
-def _butterfly(p: dict, k: float, h: float, std: Std) -> tuple[list[Seg], list, list[Dim], tuple]:
+def _butterfly(p: dict, k: float, h: float, std: Std, dec: int = 0) -> tuple[list[Seg], list, list[Dim], tuple]:
     """蝴蝶夹：局部坐标（沿边 t、进去 d）画成开在左边的样子（边竖着在左、圆头朝右）。"""
     f = Frame((0.0, 0.0), (0.0, -k), (k, 0.0))
     path = hw.butterfly_path(p)
@@ -103,6 +105,8 @@ def _butterfly(p: dict, k: float, h: float, std: Std) -> tuple[list[Seg], list, 
         lead = (125.0 if len(seen) % 2 else 50.0) if up else (235.0 if len(seen) % 2 else 310.0)   # 两条引线各朝一边
         dims.append(Dim("radius", s.center, s.mid(), value=s.r / k, h=h, lead=lead, scale=k))
     box = (-first * 1.9, -(opening + stub) * k - first, right + first * 2.2, (stub + 0.2 * opening) * k + first * 1.6)
+    for d in dims:
+        d.decimals = dec
     return segs, [], dims, box
 
 
@@ -125,7 +129,8 @@ def draw(doc, msp, sheet, std: Std, model) -> None:
         p = {key: float(v) for key, v in m.params.items()}
         extent = hw.clamp_total(p) if m.kind == "door_clamp" else p["opening"]
         k = _scale(extent, view.pane, h)
-        segs, holes, dims, box = (_clamp if m.kind == "door_clamp" else _butterfly)(p, k, h, std)
+        dec = max((emit.written_decimals(v) for v in p.values()), default=0)
+        segs, holes, dims, box = (_clamp if m.kind == "door_clamp" else _butterfly)(p, k, h, std, dec)
         cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
         radius = math.hypot(box[2] - box[0], box[3] - box[1]) / 2.0 + h
         made.append((preset, mods, segs, holes, dims, (cx, cy), radius, k))

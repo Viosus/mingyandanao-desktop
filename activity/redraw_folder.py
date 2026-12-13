@@ -38,17 +38,18 @@ LABEL_SAVE = "正在存进文件夹"
 
 
 class RedrawPlanWorker(QThread):
-    """手画图转绘的前一半（2026-12-02，`bll/formats/redraw.plan_redraw`）：取这家公司的绘图标准、让视觉模型把草图
+    """对内 / 对外绘图的前一半（2026-12-02，`bll/formats/redraw.plan_redraw`）：取这家公司那一份绘图标准、让视觉模型把图
     读成参数（没给图就是一张空表）。**不落文件**——确认窗只能在 GUI 线程上弹，人确认了主线程才出图。
-    整理页「转 DXF」那一条与资源页「自动制图」同用这一个。"""
+    整理页「转 DXF」那两条与资源页「自动制图」（恒对内）同用这一个。"""
 
     done = Signal(object, str)      # (RedrawPlan, 没做成时的那一句)
     progress = Signal(str)
 
-    def __init__(self, src: str, name: str, parent=None) -> None:
+    def __init__(self, src: str, name: str, parent=None, *, which: str = "in") -> None:
         super().__init__(parent)
         self._src = src
         self._name = name
+        self._which = which
         self._stop = False
 
     def request_stop(self) -> None:
@@ -57,8 +58,8 @@ class RedrawPlanWorker(QThread):
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
         from bll.formats.redraw import plan_redraw
 
-        plan = plan_redraw(self._src or None, name=self._name, should_stop=lambda: self._stop,
-                           progress=self.progress.emit)
+        plan = plan_redraw(self._src or None, which=self._which, name=self._name,
+                           should_stop=lambda: self._stop, progress=self.progress.emit)
         self.done.emit(plan, "" if plan.ok else plan.note)
 
 
@@ -83,7 +84,8 @@ def _fetch_and_plan(row: dict, should_stop, progress) -> tuple:
             pass
     if not path:
         return None, rd.NO_FILE_SAID.format(why=note or "云端没有这份文件。")
-    plan = redraw.plan_redraw(path, name=str(row.get("file_name") or ""), should_stop=should_stop, progress=progress)
+    plan = redraw.plan_redraw(path, which="in", name=str(row.get("file_name") or ""),
+                              should_stop=should_stop, progress=progress)
     return plan, "" if plan.ok else plan.note
 
 
@@ -337,7 +339,8 @@ class RedrawFolder(QObject):
             from PySide6.QtWidgets import QDialog
 
             parent = self._page.dialog_parent() if hasattr(self._page, "dialog_parent") else None
-            dlg = dialog_mod.RedrawDialog(spec, plan.std, parent, image=plan.image, note=plan.note)
+            dlg = dialog_mod.RedrawDialog(spec, plan.std, parent, image=plan.image, note=plan.note,
+                                          pages=getattr(plan, "pages", None) or None)
             try:
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     self._drawing = None

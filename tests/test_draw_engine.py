@@ -223,8 +223,9 @@ def test_same_spec_plans_the_same_dims_twice():
     assert _dims("门夹地锁") == _dims("门夹地锁")
 
 
-def test_half_millimetres_show_one_decimal_and_everything_else_is_whole():
-    assert [emit.shown_number(v) for v in (1360, 299.5, 299.74, 91.75, 0.5)] == ["1360", "299.5", "300", "92", "0.5"]
+def test_shown_number_is_always_a_whole_number():
+    # 2026-12-10 中融拍板「不用精确到小数点后，全部还是用整数」：四舍五入
+    assert [emit.shown_number(v) for v in (1360, 299.5, 299.74, 91.75, 0.5)] == ["1360", "300", "300", "92", "1"]
 
 
 def test_crowded_chain_flips_alternate_texts_instead_of_stacking_them():
@@ -276,7 +277,8 @@ def test_dimensions_are_real_entities_with_group_42_and_the_standards_style():
     assert words == ["D36"] and dia.dxf.actual_measurement == 36.0
 
 
-def test_half_millimetres_are_drawn_with_one_decimal_on_the_sheet():
+def test_half_millimetres_are_rounded_to_a_whole_number_on_the_sheet():
+    # 2026-12-10 中融拍板「全部还是用整数」：120.5 四舍五入成 121
     doc, _built = _doc("彩釉带")
     back = _reread(doc)
     shown = Counter()
@@ -285,7 +287,7 @@ def test_half_millimetres_are_drawn_with_one_decimal_on_the_sheet():
             for x in back.blocks[e.dxf.geometry]:
                 if x.dxftype() == "MTEXT":
                     shown[x.text] += 1
-    assert shown["120.5"] == 2 and shown["959"] == 1 and "120" not in shown and "121" not in shown
+    assert shown["121"] == 2 and shown["959"] == 1 and "120.5" not in shown and "120" not in shown
 
 
 def test_waterjet_opening_is_a_dashed_polyline_not_loose_lines():

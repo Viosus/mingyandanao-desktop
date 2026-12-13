@@ -48,6 +48,8 @@ class BendGeom:
     b: float = 0.0
     thickness: float = 0.0
     notes: tuple = ()
+    # 2026-12-10：算出来的量（弧长这些）图上按几位显示——照给定的那几个数的位数（图上写几位就几位）
+    arc_decimals: int = 0
 
     @property
     def unfolded(self) -> float:
@@ -120,8 +122,11 @@ def solve(bend) -> BendGeom:
         raise Unsolved("弯的半径、弧长、角度、弦长、拱高至少要给两样")
     if th <= 0 or th >= 2 * math.pi or r <= 0:
         raise Unsolved("这几个量拼不成一段弧")
+    given = [v for v in (r, ln, ang, c, h) if v is not None]
+    dec = max((emit.written_decimals(v) for v in given), default=0)
     geom = BendGeom(r, r * th, math.degrees(th), 2 * r * math.sin(th / 2), r * (1 - math.cos(th / 2)),
-                    a=_v(bend.straight_a) or 0.0, b=_v(bend.straight_b) or 0.0, thickness=_v(bend.thickness) or 0.0)
+                    a=_v(bend.straight_a) or 0.0, b=_v(bend.straight_b) or 0.0, thickness=_v(bend.thickness) or 0.0,
+                    arc_decimals=dec)
     if geom.thickness >= r:
         raise Unsolved("厚度比弯的半径还大")
     notes = []
@@ -209,7 +214,7 @@ def draw_section(doc, msp, geom: BendGeom, std: Std, top_left: Pt, extra_dims: l
         mid = ((k["b1"][0] + k["b2"][0]) / 2.0, (k["b1"][1] + k["b2"][1]) / 2.0)
         dims.append(Dim("aligned", k["b1"], k["b2"], g.add(mid, g.mul(out_n, first)), value=geom.b, h=h))
     arc = outer[1] if geom.a > 0 else outer[0]
-    dims.append(Dim("arc", arc.a, arc.b, value=geom.arc_len, h=h, seg=arc))
+    dims.append(Dim("arc", arc.a, arc.b, value=geom.arc_len, h=h, seg=arc, decimals=geom.arc_decimals))
     mid_pt = arc.mid()
     # 半径的引线落在弧的后半段（拱高标在正中，两样错开），朝圆心那一侧引出去
     a_start = g.angle_deg(g.sub(arc.a, k["c"]))

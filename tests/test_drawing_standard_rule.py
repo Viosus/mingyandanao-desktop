@@ -72,6 +72,41 @@ def test_a_broken_standard_is_refused_with_the_reason():
         conn.close()
 
 
+def test_the_outward_standard_lives_in_its_own_slot():
+    from bll.rules import store
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        ok, said = company.save(conn, _std(), which="out", note="从文件导入：对外.json")
+        assert ok and said == company.OUT_SAVED_LIVE
+        st = company.state(conn, which="out")
+        assert st.live is not None and st.live_no == 1 and "对外.json" in st.live_by
+        assert company.state(conn).live is None, "对内那一条不受影响"
+        rule = store.find_slot(conn, "", company.SLUG_OUT)
+        assert rule is not None and rule.status == "confirmed" and rule.live.type_code == company.TYPE_CODE
+        assert "对外绘图标准" in rule.live.title
+        assert company.save(conn, _std(), which="out") == (True, company.OUT_NO_CHANGE)
+        # 坏标准同样拦（对外那一条的报错带名字）
+        ok, said = company.save(conn, _std(lines__glass__lw=41), which="out")
+        assert not ok and said.startswith("对外绘图标准没存：")
+    finally:
+        conn.close()
+
+
+def test_the_snapshot_tells_the_two_standards_apart():
+    from bll.knowledge.model import Page
+
+    def page(slug, tick):
+        return Page(slug=slug, title="t", body="b", kind="rule", owner="", status="confirmed", source="db",
+                    extra={"enforce": "program", "type_code": company.TYPE_CODE, "params": _std(dim__tick=tick)})
+
+    pages = [page(company.SLUG, 31.0), page(company.SLUG_OUT, 32.0)]
+    assert company.active(pages=pages, which="in")["dim"]["tick"] == 31.0
+    assert company.active(pages=pages, which="out")["dim"]["tick"] == 32.0
+    assert company.active(pages=[page(company.SLUG_OUT, 32.0)], which="in") is None
+
+
 def test_without_review_rights_it_waits_and_nothing_goes_live(monkeypatch):
     from bll.auth import caps
     from bll.store import db

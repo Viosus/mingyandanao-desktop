@@ -1,11 +1,13 @@
-"""设置页「绘图标准」那一组：这家公司画玻璃加工图的那套规矩，在这里看、逐项改（2026-12-02，手画图转绘 CAD）。
+"""设置页「绘图标准」那一组：这家公司画玻璃加工图的那套规矩，在这里看、逐项改（2026-12-02，手画图转绘 CAD；
+2026-12-10 起对内 / 对外两份标准，顶上「哪一份」下拉切换）。
 
 用户：「绘制的标准我会发给你，先按照我给你的来，以后会有公司需要以其他标准绘制，所以要留一个口子给公司管理。」
-拍板：标准只属于那一家，存它自己的公司库（「AI 规矩」里一条程序执行的规则，`bll/dwg/draw/company.py`），
-公司自己在这一组里逐项改。
+拍板：标准只属于那一家，存它自己的公司库（「AI 规矩」里程序执行的规则，`bll/dwg/draw/company.py`），
+公司自己在这一组里逐项改；对内（`drawing-standard`）与对外（`drawing-standard-out`）各自独立交版、审核、回滚。
 
 摆什么
 ------
+- 顶上一行「哪一份」下拉（对内标准 / 对外标准）：切换时各自的没保存改动都留着；还没读过的那一份后台现读。
 - 上半：现用的是哪一版、谁交的、什么时候（一份都没有写「未提供」）；有等审的改法时多一行「待确认」。
   键：新建（从中性基线起一份）、从文件导入、导出、历史（列每一版、能回滚）、保存——键上的名字不带省略号
   （护栏把「…」当句读，露着的键上不许有）。
@@ -97,6 +99,9 @@ ASK_NEW = "丢掉没保存的改动，新建一份？"
 ASK_IMPORT = "丢掉没保存的改动，换成「{name}」？"
 FILE_KINDS = "绘图标准 (*.json *.yaml *.yml);;所有文件 (*)"
 
+#: 哪一份标准（2026-12-10 对内 / 对外两份）下拉摆的 (值, 名字)
+WHICH_CHOICES = (("in", "对内标准"), ("out", "对外标准"))
+
 
 def _connect():
     """后台活里开一条库连接；连不上回 (None, 原因)。"""
@@ -108,30 +113,30 @@ def _connect():
         return None, errtext.said(exc)
 
 
-def _read_state():
+def _read_state(which: str):
     """读公司库里这一条现在什么样（后台跑）。连不上时 `trouble` 是原因。"""
     conn, why = _connect()
     if conn is None:
         return company.State(trouble=why)
     try:
-        return company.state(conn)
+        return company.state(conn, which=which)
     finally:
         conn.close()
 
 
-def _save_job(std: dict, note: str):
+def _save_job(std: dict, note: str, which: str):
     """交一版（后台跑）：(成没成, 那一句, 交完之后库里的样子)。"""
     conn, why = _connect()
     if conn is None:
-        return False, f"绘图标准没存：{why}", None
+        return False, f"{company.which_zh(which)}没存：{why}", None
     try:
-        ok, said = company.save(conn, std, note=note)
-        return ok, said, company.state(conn)
+        ok, said = company.save(conn, std, which=which, note=note)
+        return ok, said, company.state(conn, which=which)
     finally:
         conn.close()
 
 
-def _history_job():
+def _history_job(which: str):
     """读这一条的每一版（后台跑）：(每一版, 现在生效的那一版的编号, 读不出的原因)。"""
     conn, why = _connect()
     if conn is None:
@@ -139,7 +144,7 @@ def _history_job():
     try:
         from bll.rules import store
 
-        rule = store.find_slot(conn, "", company.SLUG)
+        rule = store.find_slot(conn, "", company.SLUGS.get(which, company.SLUG))
         if rule is None:
             return [], None, ""
         live = rule.live_version_id if not rule.closed else None
@@ -150,7 +155,7 @@ def _history_job():
         conn.close()
 
 
-def _rollback_job(rule_ref: str, version_id: int):
+def _rollback_job(rule_ref: str, version_id: int, which: str):
     """回滚到某一版（后台跑，要「审核确认」——`rules.store.rollback` 自己判）：(成没成, 那一句, 之后库里的样子)。"""
     conn, why = _connect()
     if conn is None:
@@ -165,7 +170,7 @@ def _rollback_job(rule_ref: str, version_id: int):
                 refresh_snapshot(conn)        # 画图读的是本机快照（`company.active`）
             except Exception:  # noqa: BLE001 - 快照没刷成：下一次刷快照时自然带上
                 log.exception("绘图标准：回滚完刷快照出错")
-        return ok, said, company.state(conn)
+        return ok, said, company.state(conn, which=which)
     finally:
         conn.close()
 
@@ -251,20 +256,15 @@ class DrawingStandardPanel(QFrame):
         self._host = host
         self.setObjectName("drawingStandardPanel")
         mark_panel(self)
-        #: 公司库里这一条现在的样子（`company.State`）；还没读过是 None
-        self._state = None
-        #: 眼前这一份（编辑器里的）；一份都没有是 None
-        self._draft: dict | None = None
-        #: 库里读来的那一份（等审的那一版，没有就是生效的那一版）：和它不一样 = 有没保存的改动
-        self._base: dict | None = None
-        #: 这一份的来历（「从文件导入：X」），存的时候记在提议人后面
-        self._origin = ""
+        #: 现在在看哪一份（`company.WHICH` 之一）
+        self._which = "in"
+        #: 每一份各自的样子：{"in"/"out": {"state": company.State|None, "draft": dict|None, "base": dict|None,
+        #:   "origin": str, "preset": str}}。没保存的改动各自留着，切换不丢。
+        self._data: dict[str, dict] = {}
         #: 手上这一份是连着哪个库时拿到的（`db_identity.db_key`）
         self._db_key = ""
         self._busy = False
         self._loading = False
-        #: 五金预设那一组眼前摆的是哪一个
-        self._preset = ""
         self._widgets: dict[str, QWidget] = {}
         self._param_edits: dict[str, QLineEdit] = {}
         self._history_dialog: StandardHistoryDialog | None = None
@@ -277,9 +277,22 @@ class DrawingStandardPanel(QFrame):
         col = QVBoxLayout(self)
         col.setContentsMargins(14, 10, 14, 12)
         col.setSpacing(8)
+        cap_row = QHBoxLayout()
+        cap_row.setSpacing(8)
         cap = QLabel("绘图标准")
         cap.setProperty("class", "formSectionTitle")
-        col.addWidget(cap)
+        cap_row.addWidget(cap)
+        cap_row.addStretch()
+        # ---- 哪一份（2026-12-10 对内 / 对外两份标准），与标题同一行（不把这一组的最小高度顶大）
+        cap_row.addWidget(self._row_label("哪一份"))
+        self._which_box = QComboBox()
+        self._which_box.setAccessibleName("哪一份标准")
+        self._calm(self._which_box)
+        for key, zh in WHICH_CHOICES:
+            self._which_box.addItem(zh, key)
+        self._which_box.activated.connect(self._switch_which)
+        cap_row.addWidget(self._which_box)
+        col.addLayout(cap_row)
 
         # ---- 上半：那几行数据
         rows = QGridLayout()
@@ -360,6 +373,65 @@ class DrawingStandardPanel(QFrame):
         self.show_group(form.groups()[0])
         wire_button_cursors(self)
 
+    # ================================================================ 哪一份（对内 / 对外，2026-12-10）
+
+    def _cell(self) -> dict:
+        """眼前这一份各自的数据格（state / draft / base / origin / preset）。"""
+        return self._data.setdefault(
+            self._which, {"state": None, "draft": None, "base": None, "origin": "", "preset": ""})
+
+    @property
+    def _state(self):
+        return self._cell()["state"]
+
+    @_state.setter
+    def _state(self, value) -> None:
+        self._cell()["state"] = value
+
+    @property
+    def _draft(self) -> dict | None:
+        return self._cell()["draft"]
+
+    @_draft.setter
+    def _draft(self, value) -> None:
+        self._cell()["draft"] = value
+
+    @property
+    def _base(self) -> dict | None:
+        return self._cell()["base"]
+
+    @_base.setter
+    def _base(self, value) -> None:
+        self._cell()["base"] = value
+
+    @property
+    def _origin(self) -> str:
+        return self._cell()["origin"]
+
+    @_origin.setter
+    def _origin(self, value: str) -> None:
+        self._cell()["origin"] = value
+
+    @property
+    def _preset(self) -> str:
+        return self._cell()["preset"]
+
+    @_preset.setter
+    def _preset(self, value: str) -> None:
+        self._cell()["preset"] = value
+
+    def _switch_which(self, _i: int = 0) -> None:
+        """换一份标准：两份各自的没保存改动都留着；这一份还没读过就后台现读。"""
+        which = str(self._which_box.currentData() or "in")
+        if which == self._which:
+            return
+        self._which = which
+        self._fill_rows()
+        self._put_draft(self._draft)
+        if self._state is None:
+            self._run(lambda w=which: _read_state(w), label="读取绘图标准", writes=False,
+                      on_done=lambda result, failed, w=which: self._on_state(result, failed, w), quiet=True)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         """这一组够宽就把格子与示例图左右并排，不够就上下摞（开着明言AI 那一栏时工作区只有一半宽）。"""
         super().resizeEvent(event)
@@ -426,7 +498,9 @@ class DrawingStandardPanel(QFrame):
     def refresh(self) -> None:
         """这一组露出来时读一遍库里的样子（后台）。有没保存的改动时只换上半那几行，眼前这份不动。"""
         self._check_company()
-        self._run(_read_state, label="读取绘图标准", writes=False, on_done=self._on_state, quiet=True)
+        which = self._which
+        self._run(lambda w=which: _read_state(w), label="读取绘图标准", writes=False,
+                  on_done=lambda result, failed, w=which: self._on_state(result, failed, w), quiet=True)
 
     def on_identity_changed(self) -> None:
         """换了账号 / 刷了令牌：连的公司库换了就把上一家的那一份丢掉；这一组正露着就重读。"""
@@ -434,7 +508,7 @@ class DrawingStandardPanel(QFrame):
             self.refresh()
 
     def _check_company(self) -> bool:
-        """连的库是不是换了。换了：手上这一份是上一家的，丢掉（有没保存的改动说一句）。返回换没换。"""
+        """连的库是不是换了。换了：手上这两份都是上一家的，丢掉（有没保存的改动说一句）。返回换没换。"""
         from bll.store.db_identity import db_key
 
         key = db_key()
@@ -443,21 +517,23 @@ class DrawingStandardPanel(QFrame):
             return False
         if key == self._db_key:
             return False
-        lost = self._dirty()
+        lost = self._dirty_any()
         self._db_key = key
-        self._state = None
-        self._origin = ""
+        self._data = {}
         self._fill_rows()
-        self._adopt(None)
+        self._put_draft(None)
         if lost:
             self._say(SWITCHED)
         return True
 
-    def _on_state(self, state, failed: bool) -> None:
+    def _on_state(self, state, failed: bool, which: str | None = None) -> None:
+        w = which or self._which
+        self._data.setdefault(w, {"state": None, "draft": None, "base": None, "origin": "", "preset": ""})["state"] = state
+        if w != self._which:
+            return                    # 迟到的结果：存进它自己的格子，不摆眼前
         if failed or state is None:
             self._say(READ_FAILED)
             return
-        self._state = state
         self._fill_rows()
         if state.trouble:
             self._say(READ_TROUBLE.format(why=state.trouble))
@@ -485,9 +561,17 @@ class DrawingStandardPanel(QFrame):
     def _dirty(self) -> bool:
         return self._draft is not None and not form.same(self._draft, self._base)
 
+    def _dirty_any(self) -> bool:
+        """两份标准里哪一份有没保存的改动（退出时那一问看它）。"""
+        for cell in self._data.values():
+            d, b = cell.get("draft"), cell.get("base")
+            if d is not None and not form.same(d, b):
+                return True
+        return False
+
     def unsaved_reason(self) -> str:
         """有没保存的改动时说一句（设置页转给壳层的退出确认）。"""
-        return UNSAVED if self._dirty() else ""
+        return UNSAVED if self._dirty_any() else ""
 
     def _adopt(self, std: dict | None) -> None:
         """换成库里的这一份（None = 一份都没有）。"""
@@ -573,6 +657,7 @@ class DrawingStandardPanel(QFrame):
         if self._draft is None:
             return self._say(NO_STANDARD)
         draft, origin = copy.deepcopy(self._draft), self._origin
+        which = self._which
 
         def done(result, failed: bool) -> None:
             if failed or result is None:
@@ -587,12 +672,13 @@ class DrawingStandardPanel(QFrame):
                 self._origin = ""
             self._say(said)
 
-        self._run(lambda: _save_job(draft, origin), label="保存绘图标准", writes=True, on_done=done)
+        self._run(lambda: _save_job(draft, origin, which), label="保存绘图标准", writes=True, on_done=done)
         return ""
 
     def show_history(self) -> None:
         """「历史」：后台读每一版，读回来弹那一扇窗；点了「回滚到这一版」才回滚。"""
-        self._run(_history_job, label="读取绘图标准的历史", writes=False, on_done=self._on_history)
+        which = self._which
+        self._run(lambda: _history_job(which), label="读取绘图标准的历史", writes=False, on_done=self._on_history)
 
     def _on_history(self, result, failed: bool) -> None:
         if failed or result is None:
@@ -625,6 +711,7 @@ class DrawingStandardPanel(QFrame):
         if not ref:
             self._say(NO_HISTORY)
             return
+        which = self._which
 
         def done(result, failed: bool) -> None:
             if failed or result is None:
@@ -638,7 +725,7 @@ class DrawingStandardPanel(QFrame):
                     self._follow_library()
             self._say(said)
 
-        self._run(lambda: _rollback_job(ref, int(version_id)), label="回滚绘图标准", writes=True, on_done=done)
+        self._run(lambda: _rollback_job(ref, int(version_id), which), label="回滚绘图标准", writes=True, on_done=done)
 
     # ================================================================ 逐项编辑器：分组与每一格
 

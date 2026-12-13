@@ -593,7 +593,7 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         bad = program.validate(type_code, params)
         if bad:
             return False, "程序规则的参数不对：" + "；".join(bad) + "。", ""
-        page.title, page.body = program.render(type_code, params)
+        page.title, page.body = program.render(type_code, params, slug=str(page.slug or ""))
     normalize(page)
     page.status = "pending"
     from bll.knowledge.rule_keys import DEFAULT_STAGE, stage_matters

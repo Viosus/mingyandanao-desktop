@@ -264,13 +264,15 @@ def test_knowledge_segments_follow_their_keys(win, as_user):
     page = win._pages["dict"]                                                       # noqa: SLF001
     as_user(PARTIAL)
     win.refresh_identity()
-    assert page._header.tabs.visible_keys() == ["pages"]                            # noqa: SLF001
+    # 「原件」2026-12-11：公司知识或行业通识至少一段看得见才摆（这个岗位只有 kb.pages）
+    assert page._header.tabs.visible_keys() == ["pages", "originals"]                  # noqa: SLF001
     assert page._header.current() == "pages"                                        # noqa: SLF001
     assert page.apply_params({"focus": "skills"}) == "这个岗位用不了「AI 规矩」。"
     assert page._header.current() == "pages"                                        # noqa: SLF001
     as_user(NO_ROLE)
     win.refresh_identity()
-    assert page._header.tabs.visible_keys() == ["normalize", "skills", "pages", "industry", "memory"]   # noqa: SLF001
+    assert page._header.tabs.visible_keys() == ["normalize", "skills", "pages", "industry", "memory",
+                                                 "originals"]                        # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 设置页

@@ -7388,6 +7388,27 @@
   （`ShopCrewEditor`）、同一份读写（`bll/shop/service.crew_board` / `save_crew`），本公司账号都列着、外协岗位不摆、管理员恒是排单的人；
   网页版同一段（`POST /api/access/shop`），「自动制图」网页版没有（没有确认窗，29 号账本待做）。
   测试 `tests/test_redraw_folder.py`、`tests/test_access_page_offscreen.py` 末四条、`tests/test_web_access_page.py` 末条。
+- **整理页「转 DXF」分「对内绘图 / 对外绘图」两条，绘图标准分两份（2026-12-10 用户：「整理功能的转 dxf 里加对内绘图和对外绘图，对内绘图就
+  按照中融库里的绘图标准转绘手画图、pdf图和cad图」；定稿：升级改名 + 新加一条；对外套另一份标准；统一走读草图管线；改源码 + 本机打包重装；
+  中途又补一句「有些cad图纸和手画图纸不止一张图」）**。**别退回去的**：
+  ① 标准一家**两份**：对内 `company.SLUG="drawing-standard"`（老名字兼容旧库）、对外 `company.SLUG_OUT="drawing-standard-out"`，
+  类型码同一个 `drawing_standard`（`copy_company_rules` 按类型码排除，天然不抄）；`company.active(which)/ready(which)/state(conn, which)/
+  save(conn, std, which=...)`，快照按 slug 分（`_confirmed` 先对 slug）；设置页那一组顶上「哪一份」下拉（`drawing_standard_panel` 里 `_cell()` 按
+  which 分格，两份草稿各自留着、迟到读结果存进自己的格子）。
+  ② 整理页「转 DXF」第二个框：`planner.REDRAW="redraw"`（对内绘图）、`planner.REDRAW_OUT="redraw_out"`（对外绘图），
+  输入从「图片 / 空框」扩到「图片 / PDF（含矢量与扫描）/ CAD 图纸（DWG、DXF）/ 空框」（`options_for` 的 dxf 一支；`Box.draw_standards` 是
+  frozenset of "in"/"out"）；没配哪一份，那一条灰着、闸门各说各的
+  （`NO_STANDARD_SAID` / `NO_OUT_STANDARD_SAID`）；`format_activity._DXF_HANDLERS` 两条都走 `_export_redraw`（`which` 记进 job 参数），
+  网页版两条都只回一句「网页版还没有…」（`web/server/routers/format.py`）；资源页「自动制图」恒走对内（`which="in"`）。
+  ③ **多张图**：CAD 图纸照 `to_pdf.render_images`（「自动」分页、150 dpi）**每一页**都渲出来进 `RedrawPlan.pages`
+  （`[{"title","png"}]`），确认窗左栏顶上「图」下拉，换一页后台重读那一页的数（`redraw_dialog._RereadWorker`）、参数表整个重摆——
+  读来的数照旧一律待核（铁律 1～3）；手画图多页 PDF 照旧用整理页框里的选页（`_paged`），读那一页；一张图里几片玻璃本来就是一张
+  `SketchSpec`（加第二片）。产物名：对内「名字_转绘_时间.dxf」、对外「名字_对外_时间.dxf」（`file_stem(which)`；`DRAWN_MARK` 不动，
+  资源页只认对内的）。确认窗标题跟 `plan.title`（对内绘图 / 对外绘图），`RedrawDialog(..., title=, pages=)`。
+  ④ 装这台机器（中融 zr）上：公司库 `zr_erpf` 已有一条对内 `drawing-standard`（第 2 版、生效），对外还没有——两条都配好才都亮。
+  测试 `tests/test_redraw_offscreen.py`（多页计划与换页重读）、`test_drawing_standard_rule.py`（对外独立槽、快照分两条）、
+  `test_drawing_standard_panel_offscreen.py`（两份独立编辑保存）。Win7 那套（Python 3.8）这段**没跟上**：`frozenset[...]` 别写、
+  `tuple[dict,str]` 这类运行时注解不写（12-02 ⑤）；文档 14 号五之四、25 号四之二十一、使用手册「对内绘图 / 对外绘图」「绘图标准」两节已改。
 - **真跑测试一律按锦绣前程的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）**。样本、比对组、人工真值
   全是锦绣前程的单据；11-15 公司分家之后开发机登录到哪一家，数据盘上的 `company.yaml` 与规则快照就是哪一家的，沙箱真跑原先照它复制。
   现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 数据盘上那一份

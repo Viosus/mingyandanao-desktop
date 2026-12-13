@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from activity.knowledge_pages_panel import PagesPanel
+from activity.nav_map import KNOWLEDGE_SEGMENTS
 from bll import errtext
 from bll.widgets.knowledge_text import NORMALIZE_NOTHING_PICKED as NOTHING_PICKED_SAID
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
@@ -123,8 +124,10 @@ class DictActivity(PageDragFeedback, PageActivity):
         # 超过工作区下限 600——AI 栏五五分一开，这一页就把对话栏往右挤（2026-09-24 P5 量出来的）
         layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
+        # 页头多摆一段「原件」（2026-12-11）：只在电脑版——网页版的段名单还是 nav_map 那五段（那边没有这一页签）
         self._header = KnowledgeHeader("normalize", self._on_pick_segment, on_guide=self.start_guide,
-                                       on_maintain=self.start_maintain)
+                                       on_maintain=self.start_maintain,
+                                       segments=(*KNOWLEDGE_SEGMENTS, ("originals", "原件")))
         layout.addWidget(self._header)
 
         self._tabs = QTabWidget()
@@ -141,6 +144,11 @@ class DictActivity(PageDragFeedback, PageActivity):
 
         self._memory = MemoryPanel(self)
         self._tabs.addTab(self._memory, "用户记忆")
+        # 原件（2026-12-11）：像资源管理器一样列知识库全部原件、多选批量管理（`activity/knowledge_originals_panel.py`）
+        from activity.knowledge_originals_panel import OriginalsPanel
+
+        self._originals = OriginalsPanel(self)
+        self._tabs.addTab(self._originals, "原件")
         # 页签条藏起来、换成页头那一排（页签名还在，AI 契约按它们认）；documentMode 去掉
         # 页签区的外框，不然藏了页签条还剩一圈空框
         self._tabs.tabBar().hide()
@@ -170,9 +178,10 @@ class DictActivity(PageDragFeedback, PageActivity):
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
     #: 「remarks」（话术库）2026-10-08 撤了：AI 还按老名字带过来时落到「AI 规矩」（`apply_params`）
-    _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4}
+    #: 「originals」（原件）2026-12-11 加：知识库全部原件的管理页签
+    _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4, "originals": 5}
     _TAB_ZH = {"normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识", "industry": "行业通识",
-               "memory": "用户记忆"}
+               "memory": "用户记忆", "originals": "原件"}
 
     def _tab_key(self, index: int) -> str:
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
@@ -188,8 +197,8 @@ class DictActivity(PageDragFeedback, PageActivity):
     # ---- 哪几段摆（两道门：限制 `limits` 2026-11-01、岗位 `features` 2026-11-02，任一不过就藏） ----
 
     def _hidden_segments(self) -> set:
-        """这个人看不到的那几段：看不到公司知识库 / AI 规则的（`limits.hidden_tabs`）∪ 岗位用不了的（`kb.<段>`）。"""
-        from activity.nav_map import KNOWLEDGE_SEGMENTS
+        """这个人看不到的那几段：看不到公司知识库 / AI 规则的（`limits.hidden_tabs`）∪ 岗位用不了的（`kb.<段>`）。
+        「原件」（2026-12-11）只在电脑版页头，门 = 公司知识与行业通识两段都看不见时一起藏。"""
         from bll.auth import features, limits
 
         try:
@@ -197,13 +206,16 @@ class DictActivity(PageDragFeedback, PageActivity):
         except Exception:  # noqa: BLE001 - 判不出来就当都看得见（同 limits 那边：判不出不另加限制）
             hidden = set()
         hidden.update(k for k, _zh in KNOWLEDGE_SEGMENTS if not features.allowed(f"kb.{k}"))
+        if "pages" in hidden and "industry" in hidden:
+            hidden.add("originals")
         return hidden
 
-    @staticmethod
-    def _segment_shown(key: str) -> bool:
-        """这一段这个人看不看得见（两道门都过）。"""
+    def _segment_shown(self, key: str) -> bool:
+        """这一段这个人看不看得见（两道门都过）。「原件」= 公司知识或行业通识至少一段看得见。"""
         from bll.auth import features, limits
 
+        if key == "originals":
+            return self._segment_shown("pages") or self._segment_shown("industry")
         return bool(key) and limits.tab_visible(key) and features.allowed(f"kb.{key}")
 
     @staticmethod
@@ -299,10 +311,10 @@ class DictActivity(PageDragFeedback, PageActivity):
         return why
 
     def _say_here(self, text: str) -> None:
-        """把一句结果写在眼前这一段的结果那一行（归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆各有一行）。"""
+        """把一句结果写在眼前这一段的结果那一行（归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆 / 原件各有一行）。"""
         key = self._tab_key(self._tabs.currentIndex())
         label = {"skills": self._rules.hint, "pages": self._pages.hint, "industry": self._industry.hint,
-                 "memory": self._memory.hint}.get(key, self._d_hint)
+                 "memory": self._memory.hint, "originals": self._originals.hint}.get(key, self._d_hint)
         label.setText(str(text or ""))
 
     def env_focus(self) -> dict:
@@ -330,6 +342,8 @@ class DictActivity(PageDragFeedback, PageActivity):
             self._industry.refresh()
         elif key == "memory":
             self._memory.refresh()
+        elif key == "originals":
+            self._originals.refresh()
         else:
             self.refresh_dict()
 
@@ -366,7 +380,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         if tab and tab not in self._TAB_INDEX:
             # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
             # （常用功能 2026-10-08 删了，用户的操作习惯在「用户记忆」里）
-            return f"知识库里只有归一词典、AI 规矩、公司知识、行业通识、用户记忆五栏，没有「{tab}」。"
+            return f"知识库里只有归一词典、AI 规矩、公司知识、行业通识、用户记忆、原件六栏，没有「{tab}」。"
         shown = self._sync_views()
         if tab and not self._segment_shown(tab):
             # 看不到公司知识库 / AI 规则的人（2026-11-01）、岗位用不了那一段的（2026-11-02）：那一段不摆，照实说一句、不切过去
@@ -391,6 +405,14 @@ class DictActivity(PageDragFeedback, PageActivity):
                 self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
             finally:
                 self._quiet_switch = False
+
+        if tab == "originals":
+            # 原件管理（2026-12-11）：没有检索框，读一遍、说一共有几份
+            self._originals.refresh()
+            n = self._originals.table.rowCount()
+            if self._db_why:
+                return f"已打开知识库的「原件」，但列不出原件：打不开数据库——{self._db_why}"
+            return f"已打开知识库的「原件」，共 {n} 份。"
 
         if tab in ("pages", "skills", "industry"):
             # AI 规矩 / 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）。
@@ -493,7 +515,8 @@ class DictActivity(PageDragFeedback, PageActivity):
         self._db_why = ""
         return conn
 
-    def _confirm_delete(self, body: str, *, title: str = "确认删除", confirm_text: str = "删除") -> bool:
+    def _confirm_delete(self, body: str, *, title: str = "确认删除", confirm_text: str = "删除",
+                        cancel_text: str = "取消") -> bool:
         """删之前问一句（AI 规矩、公司知识两个页签共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
         PySide2 + offscreen 上必段错误，Win7 弹窗关里这两扇确认框一直验不到
         （`ui/widgets/confirm_dialog.py` 文件头）。
@@ -501,14 +524,15 @@ class DictActivity(PageDragFeedback, PageActivity):
         危险动作：确认键红、缺省焦点在「取消」。`_confirm_dialogs=False` 直接放行（测试用）；
         `_exec_dialogs=False` 只建不弹、按没确认算——没人点「删除」就不该删。
         `title` / `confirm_text`：窗题与确认键照动作写（「AI 规矩」页签的「驳回选中」借这一扇时写「确认驳回」「驳回」，
-        2026-10-04 复核：驳回与删除是用户分开的两件事、要的权限也不一样）。
+        2026-10-04 复核：驳回与删除是用户分开的两件事、要的权限也不一样）。`cancel_text`（2026-12-11 原件管理）：
+        第二问「连着知识页一起删？」时取消键写「只删原件」——按取消 = 继续删、只是不删页。
         """
         if not self._confirm_dialogs:
             return True
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         dlg = ConfirmDialog(self, title, body, confirm_text=confirm_text,
-                            cancel_text="取消", danger=True)
+                            cancel_text=cancel_text, danger=True)
         if not self._exec_dialogs:
             if self._last_confirm is not None:
                 self._last_confirm.deleteLater()

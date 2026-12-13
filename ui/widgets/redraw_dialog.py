@@ -1,4 +1,4 @@
-"""「手画图转绘」确认窗：左原图、中参数表、右按当前参数实时重画的预览（2026-12-02，判据在 `bll/dwg/redraw_review.py`）。
+"""对内 / 对外绘图确认窗：左原图、中参数表、右按当前参数实时重画的预览（2026-12-02 手画图转绘，2026-12-10 分两份，判据在 `bll/dwg/redraw_review.py`）。
 
 用户拍板：手画草图读成参数之后**人对着原图确认**才出图；不放草图也能从空白填起（那时没有左边那一栏）。
 
@@ -21,7 +21,7 @@ from __future__ import annotations
 import copy
 import logging
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -48,7 +48,7 @@ from ui.widgets.tips import bare_placeholder
 
 log = logging.getLogger(__name__)
 
-TITLE = "手画图转绘"
+TITLE = "对内绘图"
 OK_TEXT = "出图"
 CANCEL_TEXT = "取消"
 DROP_TEXT = "删掉这一组"
@@ -64,13 +64,36 @@ class _NoWheelCombo(QComboBox):
         event.ignore()
 
 
-class RedrawDialog(QDialog):
-    """`exec()` 回 Accepted = 人点了「出图」（没有待核的、画得出）；`spec()` 交回确认过的参数。"""
+class _RereadWorker(QThread):
+    """换了一页之后重读那一页图上的尺寸（2026-12-10 多张图）。不碰控件，只发结果。"""
 
-    def __init__(self, spec, std: dict | None, parent=None, *, image: bytes = b"", note: str = "") -> None:
+    done = Signal(object)               # SketchRead
+
+    def __init__(self, png: bytes, std: dict | None, parent=None) -> None:
+        super().__init__(parent)
+        self._png = png
+        self._std = std
+
+    def run(self) -> None:              # pragma: no cover - 线程体，离屏用例走 SYNC
+        from bll.dwg import sketch_read
+
+        got = sketch_read.read_sketch([self._png], self._std,
+                                      should_stop=self.isInterruptionRequested)
+        self.done.emit(got)
+
+
+class RedrawDialog(QDialog):
+    """`exec()` 回 Accepted = 人点了「出图」（没有待核的、画得出）；`spec()` 交回确认过的参数。
+
+    `pages`（2026-12-10 多张图）：一份图纸的每一页（`[{"title": str, "png": bytes}]`，CAD 图纸照「自动」分页），
+    多于一页时左栏顶上摆一页「图」下拉，换一页重读那一页上的尺寸（后台线程），参数表跟着重摆——
+    数只在人核对之后才落地（铁律 1～3）。"""
+
+    def __init__(self, spec, std: dict | None, parent=None, *, image: bytes = b"", note: str = "",
+                 title: str = "", pages: list | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("redrawDialog")
-        self.setWindowTitle(TITLE)
+        self.setWindowTitle(title or TITLE)
         self.setModal(True)
         self.setSizeGripEnabled(True)
         self._spec = copy.deepcopy(spec)
@@ -80,6 +103,13 @@ class RedrawDialog(QDialog):
         self._edits: dict[str, QLineEdit] = {}
         self._items: dict[str, QTreeWidgetItem] = {}
         self._can_draw = False
+        #: 多张图（2026-12-10）：[{"title", "png"}]；不足两张时走老样子
+        self._pages = [p for p in (pages or ()) if isinstance(p, dict) and p.get("png")]
+        self._page_no = 0
+        self._page_box = None
+        self._reread: QThread | None = None
+        self._reading = False
+        self._closing = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 12, 14, 12)
@@ -89,15 +119,39 @@ class RedrawDialog(QDialog):
         outer.addWidget(split, 1)
 
         self._viewer = None
-        pix = QPixmap()
-        if image and pix.loadFromData(image) and not pix.isNull():
+        if len(self._pages) > 1:
             from ui.widgets.image_viewer import ImageViewer
 
+            left = QWidget(self)
+            lv = QVBoxLayout(left)
+            lv.setContentsMargins(0, 0, 0, 0)
+            lv.setSpacing(6)
+            self._page_box = QComboBox()
+            self._page_box.setObjectName("redrawPage")
+            self._page_box.setAccessibleName("图")
+            for i, page in enumerate(self._pages):
+                label = f"第 {i + 1} / {len(self._pages)} 页"
+                if str(page.get("title") or ""):
+                    label += f" · {page['title']}"
+                self._page_box.addItem(label, i)
+            self._page_box.activated.connect(self._switch_page)
+            lv.addWidget(self._page_box)
             self._viewer = ImageViewer(self, allow_fullscreen=False, tools=("rotate", "zoom"))
             self._viewer.setObjectName("redrawSource")
-            self._viewer.set_pixmap(pix)
             self._viewer.setMinimumWidth(220)
-            split.addWidget(self._viewer)
+            self._set_page_image(self._pages[0]["png"])
+            lv.addWidget(self._viewer, 1)
+            split.addWidget(left)
+        else:
+            pix = QPixmap()
+            if image and pix.loadFromData(image) and not pix.isNull():
+                from ui.widgets.image_viewer import ImageViewer
+
+                self._viewer = ImageViewer(self, allow_fullscreen=False, tools=("rotate", "zoom"))
+                self._viewer.setObjectName("redrawSource")
+                self._viewer.set_pixmap(pix)
+                self._viewer.setMinimumWidth(220)
+                split.addWidget(self._viewer)
 
         mid = QWidget(self)
         mv = QVBoxLayout(mid)
@@ -415,6 +469,9 @@ class RedrawDialog(QDialog):
         self._preview.set_picture(picture)
 
     def _accept(self) -> None:
+        if self._reading:
+            self._say("正在读这一页图上的尺寸")
+            return
         # 还停在某个输入框里的那一格先收下（点键不一定让输入框先失焦）
         for path, edit in list(self._edits.items()):
             if edit.hasFocus():
@@ -423,3 +480,74 @@ class RedrawDialog(QDialog):
         self._refresh()
         if self._can_draw:
             self.accept()
+
+    # ------------------------------------------------------------ 多张图（2026-12-10）
+
+    def _set_page_image(self, png: bytes) -> None:
+        pix = QPixmap()
+        if png and pix.loadFromData(png) and not pix.isNull():
+            self._viewer.set_pixmap(pix)
+
+    def _set_reading(self, reading: bool) -> None:
+        """正在重读某一页：表与键先冻着（读完整个重摆），「出图」不亮。"""
+        self._reading = reading
+        self._tree.setEnabled(not reading)
+        self._adds.setEnabled(not reading)
+        if reading:
+            self._say("正在读这一页图上的尺寸")
+
+    @staticmethod
+    def _read_page(png: bytes, std) -> object:
+        from bll.dwg import sketch_read
+
+        return sketch_read.read_sketch([png], std)
+
+    def _switch_page(self, _i: int = 0) -> None:
+        if self._reading or self._closing:
+            return
+        i = self._page_box.currentIndex()
+        if i < 0 or i >= len(self._pages) or i == self._page_no:
+            return
+        self._page_no = i
+        self._set_page_image(self._pages[i]["png"])
+        self._set_reading(True)
+        try:
+            from activity import upload_tasks
+
+            if upload_tasks.SYNC:
+                self._on_reread(self._read_page(self._pages[i]["png"], self._std))
+                return
+        except Exception:  # noqa: BLE001 - 判不出测试缝就照真跑
+            pass
+        worker = _RereadWorker(self._pages[i]["png"], self._std, self)
+        self._reread = worker
+        worker.done.connect(self._on_reread)
+        worker.finished.connect(self._on_reread_finished)
+        worker.start()
+
+    def _on_reread(self, got) -> None:
+        """那一页读回来了：参数表照新读到的那一份整个重摆（图上读来的数一律待核，同第一次读）。"""
+        if self._closing:
+            return
+        self._set_reading(False)
+        if getattr(got, "stopped", False):
+            self._say("已停下来了，这一页的数没有重读。")
+            return
+        self._spec = copy.deepcopy(getattr(got, "spec", None) or rv.blank())
+        self._note = str(getattr(got, "said", "") or "")
+        self._fill()
+        self._refresh(keep_note=True)
+
+    def _on_reread_finished(self) -> None:
+        worker, self._reread = self._reread, None
+        if worker is not None:
+            worker.deleteLater()
+
+    def reject(self) -> None:
+        """关窗：正在重读的那条线程先请停、等它停（析构一条还在跑的 QThread 进程当场就没了）。"""
+        self._closing = True
+        worker = self._reread
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait(30000)
+        super().reject()

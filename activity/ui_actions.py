@@ -149,9 +149,11 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         tab = str(args.get("tab") or "").strip()
         # remarks（话术库）2026-10-08 撤了：老名字照收，知识库那一页落到「AI 规矩」并说一句（AI 契约不破）
         # industry（行业通识）2026-10-26 加的页签，工具描述里早写着，这里原先漏了（2026-10-27 网页版第 4 期补）
-        if tab and tab not in ("remarks", "normalize", "skills", "pages", "industry", "memory"):
+        # originals（原件）2026-12-11 加：知识库全部原件的管理页签（没有文件夹）
+        if tab and tab not in ("remarks", "normalize", "skills", "pages", "industry", "memory", "originals"):
             return ("", {}, f"知识库里只有 normalize（归一词典）、skills（AI 规矩）、pages（公司知识）、"
-                            f"industry（行业通识）和 memory（用户记忆）五个页签能用 focus_dict 打开，收到的是「{tab}」")
+                            f"industry（行业通识）、memory（用户记忆）和 originals（原件）六个页签能用"
+                            f" focus_dict 打开，收到的是「{tab}」")
         # folder（2026-11-08 知识库文件夹）：公司知识 / 行业通识树上那一格（「工艺 / 钢化」「未分类」「全部」）。
         # 没说哪个页签时落到公司知识；别的页签没有文件夹，带了也不认。这个文件夹在不在由知识库那一页判，
         # 没有就把「没有「X」这个文件夹」那一句回给模型（`DictActivity._apply_tab`）
