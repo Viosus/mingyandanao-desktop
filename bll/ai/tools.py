@@ -1965,10 +1965,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["ids"]),
              _memory_tools.memory_forget, False, brief=_memory_tools.brief_memory_forget),
     ToolSpec("focus_dict",
-             "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆并定位"
+             "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆 / 原件并定位"
              "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）；公司知识、行业通识还能定位到某个文件夹",
              _p({"tab": {"type": "string",
-                         "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / industry 行业通识（国标这类）/ memory 用户记忆"},
+                         "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / industry 行业通识（国标这类）/ "
+                                        "memory 用户记忆 / originals 原件（知识库全部原件的管理页签）"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"},
                  "folder": {"type": "string",
                             "description": "公司知识 / 行业通识里定位到哪个文件夹，如「工艺/钢化」；「未分类」也行；可空"}}),

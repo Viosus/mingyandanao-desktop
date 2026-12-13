@@ -271,8 +271,9 @@ def test_resolve_rejects_unknown_and_says_why():
 
     page, _, err = resolve("focus_dict", {"tab": "别的"})
     # 2026-08-30 起词典页有三个页签（话术库/归一词典/AI 规矩）；2026-09-26 加第四个「公司知识」（pages）
-    # 2026-10-08 话术库撤了：剩四个（remarks 老名字照收，落到 AI 规矩）；2026-10-26 加「行业通识」（industry），五个
-    assert page == "" and "五个页签" in err and "skills" in err and "pages" in err and "industry" in err
+    # 2026-10-08 话术库撤了：剩四个（remarks 老名字照收，落到 AI 规矩）；2026-10-26 加「行业通识」（industry），
+    # 五个；2026-12-11 加「原件」（originals），六个
+    assert page == "" and "六个页签" in err and "skills" in err and "pages" in err and "industry" in err
     page, params, err = resolve("focus_dict", {"tab": "industry"})
     assert (page, params, err) == ("dict", {"focus": "industry"}, "")
     page, params, err = resolve("focus_dict", {"tab": "remarks"})

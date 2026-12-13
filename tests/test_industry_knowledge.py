@@ -354,7 +354,7 @@ def test_a_page_written_in_the_industry_tab_is_saved_as_industry(page, as_user) 
 
 
 def test_unknown_focus_names_five_columns(page) -> None:
-    assert "五栏" in page.apply_params({"focus": "nope"})
+    assert "六栏" in page.apply_params({"focus": "nope"})
 
 
 # ---------------------------------------------------------------- 网页版同一份

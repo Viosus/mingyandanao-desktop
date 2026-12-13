@@ -129,7 +129,7 @@ class KnowledgeHeader(QWidget):
 
     def __init__(self, current: str, on_pick: Callable[[str], None],
                  parent: QWidget | None = None, *, on_guide: Callable[[], None] | None = None,
-                 on_maintain: Callable[[], None] | None = None) -> None:
+                 on_maintain: Callable[[], None] | None = None, segments=None) -> None:
         super().__init__(parent)
         self.setObjectName("knowledgeHeader")
         outer = _TrailingRow(self, spacing=T.px(10))
@@ -143,7 +143,9 @@ class KnowledgeHeader(QWidget):
         self.title.setProperty("class", "pageTitle")
         row.addWidget(self.title)
 
-        self.tabs = SegmentedTabs(list(KNOWLEDGE_SEGMENTS))
+        # `segments`（2026-12-11 知识库「原件」页签）：电脑版页头比网页版多一段时由页面自己交来；
+        # 不给 = 网页版同一份的 `KNOWLEDGE_SEGMENTS`
+        self.tabs = SegmentedTabs(list(segments if segments is not None else KNOWLEDGE_SEGMENTS))
         mark_anchor(self.tabs, "tabs")              # 新手引导的锚（config/prompt_tour.md `page:dict`）
         self.tabs.set_current(current)
         self.tabs.picked.connect(on_pick)
