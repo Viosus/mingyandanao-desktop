@@ -697,6 +697,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._carry_dropped: set = set()
         self._carry_gen = 0
         self._carry_review: tuple = (None, "")
+        #: 这一单审单详情里人定的那几项（2026-12-12，`handoff.parts_for_order`）：(哪一单, 「审单详情里人定的」那一段, 那几项的名字)。
+        #: **不放进能改的临时信息框**，转换时接在临时信息最后（`_notes_for_run`）；名字摆在「当前单」那一行后面
+        self._decided: tuple = (None, "", ())
         #: 「存进文件夹」那一趟正在跑（2026-11-02 起，`_run_into_folder`；列文件夹那一会儿也算）：跑着时那颗键灰着，同一批不存两回
         self._packing = False
         #: 新建文件夹那一扇预填的客户与交货日期（2026-11-23，`to_folder.new_folder_prefill`）：点「存进文件夹」里
@@ -796,9 +799,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _sync_context(self) -> None:
         ctx = self.order_context()
         review_oid, review = getattr(self, "_carry_review", (None, ""))
-        # 收件箱工艺审核逐片的结论（数据，2026-10-20）只跟着它那一单摆；怎么写在 `format_text.context_line`（网页版同一份）
+        # 收件箱工艺审核逐片的结论（数据，2026-10-20）只跟着它那一单摆；怎么写在 `format_text.context_line`（网页版同一份）。
+        # 审单详情里人定的那几项（2026-12-12）摆名字，那一段全文进悬停（数据）
+        decided_oid, decided_text, decided_names = getattr(self, "_decided", (None, "", ()))
+        here = decided_oid is not None and decided_oid == ctx.get("order_id")
         self._ctx_label.setText(_ft.context_line(
-            ctx, review if (review and review_oid == ctx.get("order_id")) else ""))
+            ctx, review if (review and review_oid == ctx.get("order_id")) else "",
+            decided_names if here else ()))
+        self._ctx_label.set_tip(decided_text if here else "")
 
     def _order_files(self, which: str) -> tuple[list[dict], str]:
         """当前单名下可转的文件（这一单名下的每一份都列，不按后缀筛）。
@@ -1535,8 +1543,19 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return bool(self._notes_text())
 
     def _notes_for_run(self) -> str:
-        """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。"""
-        return "" if getattr(self, "_ignore_notes_once", False) else self._notes_text()
+        """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。
+        审单详情里人定的那一段（2026-12-12，不在框里）接在最后（`_decided_for_run`）。"""
+        if getattr(self, "_ignore_notes_once", False):
+            return ""
+        return "\n".join(x for x in (self._notes_text(), self._decided_for_run()) if x)
+
+    def _decided_for_run(self) -> str:
+        """「审单详情里人定的」那一段（`handoff.parts_for_order`）：是眼前这一单的、框里放着文件时才用——
+        只有它一段、一份文件都没有时没有谁跟它打架，也不该替人起一趟转换。"""
+        oid, text, _names = getattr(self, "_decided", (None, "", ()))
+        if not text or oid is None or oid != self.order_context().get("order_id"):
+            return ""
+        return text if self._all_sources() else ""
 
     def _own_notes(self) -> str:
         """临时信息里**人自己写的**那部分：AI 收件箱带进来、原样没动的那一段去掉。
@@ -1556,6 +1575,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
     # 就不再碰它**——改了一个字、删了几行，那几行从此是人自己的字，这一单这一次开着程序不再往里放。
     # 换到另一单时，上一单那段还原样在框里就换成这一单的；没有当前单了就把它拿掉（原样在的才拿）。
 
+    def on_inbox_changed(self, order_id) -> None:
+        """资源页那一单的收件结论变了（2026-12-12，壳层把 `OrdersActivity.folder_state_changed` 接过来）：这一页露着、
+        当前单正是它时重取一遍（人刚在审单详情里定了冲突里的哪一个，转换时要照它）。没露着的等下一次进门（`refresh`）再取。"""
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return
+        if oid < 0 or not self.isVisible() or self.order_context().get("order_id") != oid:
+            return
+        self._carry_inbox()
+
     def _carry_inbox(self) -> None:
         if not INBOX_CARRY or getattr(self, "_closing", False):
             return
@@ -1565,6 +1595,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if oid is None:
             self._apply_carry(None, "")
             self._carry_review = (None, "")
+            self._decided = (None, "", ())
             self._sync_context()
             return
         from activity import upload_tasks
@@ -1572,19 +1603,21 @@ class FormatActivity(PageDragFeedback, PageActivity):
         def job(conn, _report):
             from bll.inbox import handoff
 
-            return handoff.for_order(conn, int(oid)), "", True
+            return handoff.parts_for_order(conn, int(oid)), "", True
 
         def on_done(payload, _said, ok):
             try:
                 if gen != self._carry_gen or getattr(self, "_closing", False):
                     return                  # 后面又换过一单：这一趟作废
-                if not ok or not isinstance(payload, tuple):
+                if not ok or not isinstance(payload, tuple) or len(payload) != 4:
                     return                  # 没算成（连不上库）：框里摆着的什么都不换
                 if self.order_context().get("order_id") != oid:
                     return
-                block, review = payload
+                block, decided, review, names = payload
                 self._apply_carry(oid, str(block or ""))
                 self._carry_review = (oid, str(review or ""))
+                # 审单详情里人定的那一段（2026-12-12）：不进框，转换时接在最后（`_notes_for_run`）
+                self._decided = (oid, str(decided or ""), tuple(names or ()))
                 self._sync_context()
             except RuntimeError:            # 页面已经关了
                 return

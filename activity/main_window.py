@@ -763,6 +763,12 @@ class MainWindow(QMainWindow):
         from activity.order_assist_controller import OrderAssistController
 
         self._assist_ctl = OrderAssistController(self)
+        # 审单详情里人定的那几项跟着整理页走（2026-12-12）：资源页那一单的收件结论变了（人刚在页签上定了冲突里的哪一个），
+        # 整理页露着、当前单正是它时重取一遍收件箱那一段与「审单详情里人定的」那一段（`FormatActivity.on_inbox_changed`）
+        orders_page, format_page = self._pages.get("orders"), self._pages.get("format")
+        if (orders_page is not None and format_page is not None
+                and hasattr(orders_page, "folder_state_changed") and hasattr(format_page, "on_inbox_changed")):
+            orders_page.folder_state_changed.connect(format_page.on_inbox_changed)
         # 应用内自动更新（2026-10-11）：查、问、下载、装全在 UpdateController；装的命令留在 `_pending_update` 上，
         # 由 main._run_event_loop 在循环停了、线程都等完之后取走去起安装器（`take_pending_update`）
         from activity.update_controller import UpdateController

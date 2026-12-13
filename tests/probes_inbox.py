@@ -60,5 +60,10 @@ def click_save(dialog) -> None:
 
 
 def rules_enabled(panel) -> bool:
-    """审单详情页签上「收件规则」那几样摆着没有（按公司下发的开关开着、又不是只读的散件）。"""
-    return not panel._rules_btn.isHidden() and not panel._read_only    # noqa: SLF001
+    """审单详情页签上「收件规则」那几样摆着没有（按公司下发的开关开着、又不是散件那一页）。"""
+    return not panel._rules_btn.isHidden() and not panel._loose    # noqa: SLF001
+
+
+def loose(panel) -> bool:
+    """这一份页签是不是「审几个文件」那一页（散件，`set_loose`）。"""
+    return bool(panel._loose)                        # noqa: SLF001

@@ -314,13 +314,19 @@ DATA_LABELS.update(_names(
     "是那一句原因），下面一行灰字是同步附带的那几句（哪张图纸没出成、页图没上云，数据）；左表下面是几张任务单（数据）；"
     "右详情顶上是任务单号、客户、项目、状态与同步时间（数据）。车间名单窗底下是保存的结果（一人一句，access.set_member 的原话）"))
 DATA_LABELS.update(_names(
-    "assistHead assistState assistOpening assistItemHead assistChoice assistWhy assistGlass assistCheck "
+    "assistHead assistState assistOpening assistChoice assistGlass assistCheck "
     "assistModeHint",
     "订单助手卡（2026-12-09 用户「在订单文件夹里明言助手会自动弹出帮助用户查缺补漏、确定一些疑惑项、给用户一些推荐选项」，"
     "ui/widgets/order_assist_card.py）：头一行是这一单的客户、项目、订单号，状态行是这一单此刻的样子（审单详情那一句 / "
     "合同预览空着哪几格 / 已制合同几份，数据），开场一句与每个推荐的理由是模型说的、程序核过（AI 说的话，数据），"
-    "每一项是「名字：现值」、能点的键上是值本身（几份资料的说法、清单选项、这家客户上一单写的，数据），"
+    "题里能点的键（assistChoice，2026-12-12 起在 question_card.py）上是值本身（几份资料的说法、清单选项、这家客户上一单写的，数据），"
     "世上没有的玻璃与要核一下的那几行是审单详情的数据；assistModeHint 是设置页「订单助手」那一格存不下来的原因（结果）"))
+DATA_LABELS.update(_names(
+    "questionStep questionTitle questionHead questionNote questionWhy flowAnswer",
+    "订单助手的「一次问一题」（2026-12-12 用户第 3 条「程序定步骤的先后，对话一次只问一题：几个选项、最多一个推荐、「其他」自己写」，"
+    "ui/widgets/question_card.py）：第一行灰字是第几步、还有几题（数据），题目是问这一单的哪一项（一句问话，数据，bll/order_assist/text.py），"
+    "下面一行灰字是这一项此刻的样子（状态：现值，数据）；每个选项下面那一行是出处（哪份资料 / 按哪条规则 / 这家客户上一单，数据），"
+    "推荐那一个再一行理由（模型说的、程序核过，数据）；flowAnswer 是对话里那一行「订单助手：磨边：精磨四边」——人在卡上点过的（数据）"))
 DATA_LABELS.update(_names(
     "aiHeadMode workModeSaid",
     "明言AI 工作模式（2026-10-16，bll/ai/work_modes.py）：面板头名字右边那一小段是眼前这个对话的模式名"

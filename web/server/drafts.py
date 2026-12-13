@@ -83,7 +83,8 @@ class DraftHub:
         return True
 
     def state(self, conn, order_id) -> dict:
-        """这一单的草稿：{status, text, made_at, why, stale, files: [{name, asks, edited}]}。路径不交（服务器上的路径不出去）。"""
+        """这一单的草稿：{status, text, made_at, why, stale, answers_stale, files: [{name, asks, edited}]}。
+        路径不交（服务器上的路径不出去）。"""
         from bll.formats import contract_draft as cd
         from bll.inbox import view
 
@@ -100,6 +101,13 @@ class DraftHub:
         except Exception:  # noqa: BLE001 - 判不出原件变没变就不判
             current = None
         stale = bool(cd.is_stale(meta, current)) if meta else False
+        # 填完之后审单详情里人答的又改过（2026-12-12，`contract_draft.answers_stale`）：那一句后面接「审单详情改过」
+        answers_stale = False
+        if meta and meta.get("status") == READY:
+            try:
+                answers_stale = bool(cd.answers_stale(meta, *cd.answers_now(conn, oid)))
+            except Exception:  # noqa: BLE001 - 判不出就不标
+                answers_stale = False
         if active:
             status = active
         elif meta.get("status") in (READY, FAILED):
@@ -108,9 +116,10 @@ class DraftHub:
             status = str(last.get("status") or NONE)
         why = str(meta.get("why") or last.get("why") or "") if status == FAILED else ""
         text = "" if status == NONE else view.draft_state_text(
-            {"status": status, "why": why, "made_at": meta.get("made_at") or "", "files": files, "stale": stale})
+            {"status": status, "why": why, "made_at": meta.get("made_at") or "", "files": files, "stale": stale,
+             "answers_stale": answers_stale})
         return {"status": status, "text": text, "made_at": str(meta.get("made_at") or ""), "why": why,
-                "stale": stale, "files": files}
+                "stale": stale, "answers_stale": answers_stale, "files": files}
 
     def file_path(self, order_id, name: str) -> Path | None:
         """草稿说明里记着的那一份（名字对得上、文件在、而且就在这一单的草稿目录里）；别的一律 None。"""

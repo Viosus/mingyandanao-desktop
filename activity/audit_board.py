@@ -6,6 +6,9 @@
 
 两个测试缝（同 `inbox_board`）：`SYNC = True` 时 `start` 当场在调用线程上跑完；conftest 缺省打开。
 
+**人在页上填的答案**（2026-12-12，`bll/inbox/loose_answers`）：页面写完当场重算的那一份交给 `put_result`（照常发 `changed`、
+不停后台那一轮——那一轮交结论之前重读答案）；`start(carry_from=)` 是框里的文件变了之前那一组的审单键，这一组还没有答案时抄过来。
+
 **走到哪一步**（2026-11-24「AI审单」三步工作流程，`bll/inbox/audit_flow.py`）：`LooseBoard.phase_changed` 发
 "items"（一开始：读文件、套清单）→ "review"（读完了：比客户标准与内控标准、判工厂能不能做）→ "done"（这一轮跑完）。
 "review" 由 `LooseWorker` 覆盖的三个钩子（`_standards` / `_standards_scan` / `_capability`）进门先发——**只是电脑版这个子类**，
@@ -38,9 +41,10 @@ class LooseWorker(QThread, _Pass):
     #: 走到工艺那一截了（"review"，见文件头）
     phase = Signal(str)
 
-    def __init__(self, file_ids=(), *, username: str = "", reread: bool = False, parent=None) -> None:
+    def __init__(self, file_ids=(), *, username: str = "", reread: bool = False, carry_from: str = "",
+                 parent=None) -> None:
         QThread.__init__(self, parent)
-        _Pass.__init__(self, file_ids, username=username, reread=reread)
+        _Pass.__init__(self, file_ids, username=username, reread=reread, carry_from=carry_from)
 
     def start(self, *args) -> None:  # noqa: D102
         if SYNC:
@@ -115,8 +119,9 @@ class LooseBoard(QObject):
     def phase(self) -> str:
         return self._phase
 
-    def start(self, file_ids, *, username: str = "", reread: bool = False) -> None:
-        """审这几份（换了一组就停掉上一轮）。`reread` = 人点了「让 AI 读一遍」。"""
+    def start(self, file_ids, *, username: str = "", reread: bool = False, carry_from: str = "") -> None:
+        """审这几份（换了一组就停掉上一轮）。`reread` = 人点了「让 AI 读一遍」。`carry_from` = 框里的文件变了之前那一组的
+        审单键：这一组还没有人填的答案时把那一组的抄过来（2026-12-12，`loose.carry_answers`）。"""
         self.stop()
         self._ids = [int(i) for i in file_ids or ()]
         self._username = str(username or "")
@@ -124,7 +129,7 @@ class LooseBoard(QObject):
             self._result = None
             self.changed.emit(None)
             return
-        worker = LooseWorker(self._ids, username=self._username, reread=reread, parent=self)
+        worker = LooseWorker(self._ids, username=self._username, reread=reread, carry_from=carry_from, parent=self)
         # 每一条都认是不是**现在这一个**交来的：换了一组之后，上一个还在收尾的那一轮交来的结论 / 在读 / 那一句一律不收（2026-11-08 复审）
         worker.evaluated.connect(lambda res, w=worker: self._on_evaluated(w, res))
         worker.reading.connect(lambda n, w=worker: w is self._worker and self._set_busy(n > 0))
@@ -175,6 +180,14 @@ class LooseBoard(QObject):
                     worker.wait(wait_ms)
             except RuntimeError:
                 pass
+
+    def put_result(self, res) -> None:
+        """人在页上填了一格、当场零模型重算的那一份（2026-12-12，`actions.write_loose`）：换上、照常发 `changed`。
+        后台那一轮还在跑也不停它——它交结论之前重读答案（`evidence.refresh_drafts`），交来的那一份带着人刚填的。"""
+        if res is None or not getattr(res, "loose", False):
+            return
+        self._result = res
+        self.changed.emit(res)
 
     def _on_evaluated(self, worker, res) -> None:
         if worker is not self._worker or res is None or not getattr(res, "loose", False):

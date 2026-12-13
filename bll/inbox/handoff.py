@@ -27,18 +27,48 @@
   （当时 `form_check` 合同号只认原文逐字有的；2026-10-23 起那道核对随合同号一起删了），原先 LS 临时号就是这么印到正式合同上的。2026-10-23 起合同上「合同号」那一格
   由程序填这一单的订单号（用户「合同号和任务单号都弃用，只用订单号」），更不该从这里再带一个号过去。
 
+2026-12-12 审单里人定的那几项另起一段（用户第 2 条：「审单发现冲突的值，人在审单界面上挑对的那一个，整理功能转换时
+要照人挑的那一个，不能把两份打架的文件一起交进去转错」）
+--------------------------------------------------------------------------------------------------------
+- **人定的** = 页签上人工填写的这一项（`MANUAL`），而文件 / 订单资料上至少另写着一种和他定的对不上的说法（判据照
+  `checklist` 比冲突那一份：同一个侧面、`_disagree`）——人是看着几份资料的不同说法定下的。人填的和文件上写的一样、
+  没有别的说法的照旧是普通的人工填写，摆在上面那一段里。
+- 摆成另一段 `DECIDED_HEAD`「审单详情里人定的：」，一项一行「磨边：精磨四边（文件上另写着：粗磨四边）」。**「否」「无」
+  照写**（上面那一段不带「否」，免得合同上多印一行「彩釉：无」；这一段要说清文件上写着的那一句不算数）。
+  这几项不再出现在上面那一段里（同一项不写两遍）。
+- 整理页：上面那一段照旧放进能改的临时信息框；这一段**不放进框**，转换时程序接在临时信息最后（`parts_for_order`，
+  `activity/format_activity._notes_for_run`、网页版 `routers/format.convert` 在服务端现算一遍）。提示词只在临时信息里
+  有这一段时多一条规矩（`ai_form._DECIDED_RULE`），没有这一段时逐字节不变。
+- 合同预览（`doc_preview._inbox_values`）：这几项压过整理功能填的值（人在预览上改的字照旧压过它）。
+- `notes_block` 照旧回一整段（上面那一段 + 这一段），合同草稿、手机桥接拿去当临时信息用的照旧一份。
+- 2026-12-12 复核补的四样：
+  · 有冲突、而人在这一行上填过的（没记 `seen` 的老答案，或填了之后又来了新说法）也算人定的：页签下拉上摆着他填的那一个
+    （`view.choice_values`），转换就照它写——摆出来的和转出来的是同一个；那一行照旧标红。
+  · 定了「钢化」、而没有逐片选的（只用了一起选，全钢 / 半钢 / 弯钢 / 不钢化之一）：这一段后面接「钢化逐片选：」每一种配置
+    每一片（`temper_pick.notes_lines(whole=True)`）——产品名称里的钢化程度由程序写（配置名那道闸不让模型改钢化程度），
+    光一句「钢化：半钢」改不动它；程序照那几行改（`temper_said.apply_picks`）。
+  · 程序那几步照原文补的（包装那一行、编号上的「/粘附框」「/飞边」、副框计费、中空那一行的「粘附框由客户提供」
+    「装U槽见图纸」）也认这一段（`parse_decided`）：包装照定下的写，定成「否」的那几样不补；交给程序扫词的那一份原文
+    去掉括号里被否掉的说法（`strip_overridden`），只让模型看到它。
+  · 这一段不是人写的临时信息：「这几格按临时信息填的」「来源：…另有临时信息」不算它（`without_decided`）。
+
 纯 bll、零 Qt。
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from bll.inbox import checklist
 from bll.inbox.checklist import CONFIRMED, MANUAL, RECEIVED, SETTLED
 
 #: 临时信息里这一段的第一行（名字）
 HEAD = "AI收件箱："
+#: 审单里人定的那几项另起的一段的第一行（名字，2026-12-12）：只在转换时由程序接在临时信息最后，不放进能改的框
+DECIDED_HEAD = "审单详情里人定的："
+#: 人定的那一行后面的括号：文件 / 订单资料上另写着的说法（数据）
+_OTHERS_SHAPE = "（文件上另写着：{others}）"
 #: 不带过去的项：产品明细 / 尺寸（计数，逐片由整理页自己读）、返利（商务价格条款）、价格（只记了「有」）、
 #: 夹层 / 中空（就是玻璃配置的另一种说法，转换照旧读文件里的配置，2026-10-21）
 NOT_CARRIED = ("product_detail", "sizes", "rebate", "price", "laminated", "insulated")
@@ -79,6 +109,21 @@ def _carried(ev) -> bool:
             and not source.startswith(_OWN_SOURCES) and not source.endswith(_CONFIG_SOURCES))
 
 
+def _human_text(res) -> str:
+    """人填的、人确认的这一项写成什么：照页签上摆的那一句（`_resolve_one` 已经只拿人工那几条拼过）。说不出是什么的（「其他」）回空串。"""
+    spec = res.spec
+    value = _clean(res.value)
+    if spec.kind == "choice" and value in spec.options:
+        value = _OPTION_NOTE_RE.sub("", value).strip() or value
+    elif spec.kind == "choice":
+        # 「其他：倒棱」这种：人选了选项又写了具体的（2026-10-21），照 `_with_detail` 写
+        manual = next((e for e in res.evidences if e.kind == MANUAL and str(e.detail or "").strip()), None)
+        if manual is not None:
+            option = _OPTION_NOTE_RE.sub("", str(manual.value)).strip() or str(manual.value)
+            value = _with_detail(option, manual.detail)
+    return "" if value in _VAGUE_OPTIONS else value
+
+
 def item_value(res, settings: dict | None = None) -> str:
     """这一项带过去写什么；不带返回空串。`res` = `checklist.ItemResult`。"""
     spec = res.spec
@@ -89,17 +134,7 @@ def item_value(res, settings: dict | None = None) -> str:
         # 临时信息里写着「彩釉：否」，模型就会照着印一行「彩釉：无」（2026-10-21）
         return ""
     if res.status in (MANUAL, CONFIRMED):
-        # 人填的、人确认的：照页签上摆的那一句（`_resolve_one` 已经只拿人工那几条拼过）
-        value = _clean(res.value)
-        if spec.kind == "choice" and value in spec.options:
-            value = _OPTION_NOTE_RE.sub("", value).strip() or value
-        elif spec.kind == "choice":
-            # 「其他：倒棱」这种：人选了选项又写了具体的（2026-10-21），照 `_with_detail` 写
-            manual = next((e for e in res.evidences if e.kind == MANUAL and str(e.detail or "").strip()), None)
-            if manual is not None:
-                option = _OPTION_NOTE_RE.sub("", str(manual.value)).strip() or str(manual.value)
-                value = _with_detail(option, manual.detail)
-        return "" if value in _VAGUE_OPTIONS else value
+        return _human_text(res)
     kept = [e for e in res.evidences if _carried(e)]
     if not kept:
         return ""
@@ -144,18 +179,174 @@ def item_value(res, settings: dict | None = None) -> str:
     return "；".join(out)
 
 
-def notes_block(result, settings: dict | None = None) -> str:
-    """这一单的收件结论（`service.InboxResult`）→ 放进临时信息的那一段。一项都不带返回空串。"""
+# ---------------------------------------------------------------- 审单里人定的（2026-12-12）
+
+@dataclass(frozen=True)
+class Decided:
+    """人看过几份资料的不同说法之后在审单详情里定下的一项（见文件头 2026-12-12）。
+
+    `value` 是人定的那一句（同页签上摆的；「否」「无」照写），`others` 是几份资料上另写着、和他定的对不上的说法
+    （摆出来的字，按先后、去重），`no` = 定的正是这一题的「否 / 无」。"""
+
+    key: str
+    label: str
+    value: str
+    others: tuple = ()
+    no: bool = False
+
+    def line(self) -> str:
+        tail = _OTHERS_SHAPE.format(others="、".join(self.others)) if self.others else ""
+        return f"{self.label}：{self.value}{tail}"
+
+
+def _manual_text(spec, ev) -> str:
+    """人工那一条写成什么（有冲突那一行用：页签上摆的 `res.value` 是几份资料并起来的，不是他填的那一个）。
+    写法同 `_human_text`：单选题去掉「（附图纸）」这类半句，「其他」后面写了具体的写「其他：倒棱」。"""
+    value = _clean(ev.value)
+    if spec.kind == "choice":
+        option = _OPTION_NOTE_RE.sub("", value).strip() or value
+        detail = str(getattr(ev, "detail", "") or "").strip()
+        value = _with_detail(option, detail) if detail else option
+    return "" if value in _VAGUE_OPTIONS else value
+
+
+def _said_text(spec, ev, norm: str) -> str:
+    """一份资料上那一种说法摆成什么字（同 `item_value` 的写法：单选题写选项名，几片不一样的写「全钢+半钢」，填空题写原文）。"""
+    if spec.kind == "choice" and (norm in spec.options or len(checklist.option_parts(spec, norm)) > 1):
+        return _OPTION_NOTE_RE.sub("", norm).strip() or norm
+    return _clean(ev.value)
+
+
+def decided_one(res, settings: dict | None = None, cell: dict | None = None) -> Decided | None:
+    """这一项是不是人定的（人工填写，文件 / 订单资料上至少另写着一种和他定的对不上的说法）；不是回 None。
+
+    对不对得上照 `checklist` 比冲突那一份（同一个侧面、配置分组有交集、`_disagree`；开票信息先比税号账号）：
+    原先在页签上会判成有冲突的那几种说法才算「另写着」。附件类、合起来的项（`merge`，几份各写一部分不算两种说法）、
+    不带过去的那几项（`NOT_CARRIED`）不算。
+
+    `cell` = 人答的那一格（`answers.load` 的一格）：单选题另看它记着的 `seen`（人填的那一刻那一行摆着的几种说法，
+    `answers.fill`）。按原文提到推断出来的那种（「粘附框见图」→ 是）在人填了之后不再留在这一行的证据里，人选「否」
+    也是看着它定的——不看 `seen` 就说不出文件上另写着什么，转换时那句「粘附框见图」照旧被照抄。"""
+    spec = res.spec
+    if (res.status not in (MANUAL, checklist.CONFLICT) or spec.kind == "file" or spec.key in NOT_CARRIED
+            or getattr(spec, "merge", False)):
+        return None
+    mine_ev = next((e for e in res.evidences if e.kind == MANUAL and str(e.value or "").strip()), None)
+    if mine_ev is None:
+        return None
+    # 有冲突的那一行（2026-12-12 复核）：页签上摆的是几份资料并起来的一句，人填的那一个照人工那一条写
+    value = _human_text(res) if res.status == MANUAL else _manual_text(spec, mine_ev)
+    if not value:
+        return None
+    settings = settings or {}
+    synonyms = settings.get("synonyms") or {}
+    negations = settings.get("negations") or {}
+    mine = checklist.evidence_norm(spec, mine_ev, synonyms, negations)
+    if not mine:
+        return None
+    others: list[str] = []
+    for e in res.evidences:
+        if e.kind == MANUAL or getattr(e, "blank", False) or not str(e.value or "").strip():
+            continue
+        if e.aspect != mine_ev.aspect or (spec.multi and not checklist._overlap(mine_ev, e)):  # noqa: SLF001
+            continue
+        norm = checklist.evidence_norm(spec, e, synonyms, negations)
+        if not norm:
+            continue
+        differ = None
+        if spec.key == checklist._INVOICE_KEY:                                               # noqa: SLF001
+            same = checklist._same_invoice(str(mine_ev.value or ""), str(e.value or ""))      # noqa: SLF001
+            differ = None if same is None else not same
+        if differ is None:
+            differ = checklist._disagree(spec, mine, norm, loose=bool(e.partial))             # noqa: SLF001
+        if not differ:
+            continue
+        text = _said_text(spec, e, norm)
+        if text and text not in others:
+            others.append(text)
+    if spec.kind == "choice" and isinstance(cell, dict):
+        for seen in cell.get("seen") or ():
+            seen = str(seen or "")
+            if not seen or not (seen in spec.options or len(checklist.option_parts(spec, seen)) > 1):
+                continue
+            if not checklist._disagree(spec, mine, seen):                                    # noqa: SLF001
+                continue
+            text = _OPTION_NOTE_RE.sub("", seen).strip() or seen
+            if text not in others:
+                others.append(text)
+    if not others:
+        return None
+    no = bool(getattr(spec, "no_option", "")) and mine == spec.no_option
+    return Decided(key=spec.key, label=spec.label, value=value, others=tuple(others), no=no)
+
+
+def _temper_lines(result) -> list[str]:
+    from bll.inbox import temper_pick
+
+    return temper_pick.notes_lines(getattr(result, "temper", None))
+
+
+def decided_items(result, settings: dict | None = None, cells: dict | None = None) -> list[Decided]:
+    """这一单审单详情里人定的那几项，照清单先后。逐片选过钢化的（`temper_pick`）那一项不在这里（那一段自己写着每一片）。
+    `cells` = 这一单人答的那几格（`answers.load`；不给就只看证据）。"""
     if result is None:
+        return []
+    from bll.inbox import temper_pick
+
+    temper_lines = _temper_lines(result)
+    cells = cells if isinstance(cells, dict) else {}
+    out: list[Decided] = []
+    for res in getattr(result, "items", None) or []:
+        if temper_lines and res.spec.key == temper_pick.ITEM_KEY:
+            continue
+        got = decided_one(res, settings, cells.get(res.spec.key))
+        if got is not None:
+            out.append(got)
+    return out
+
+
+def _decided_text(result, items: list) -> str:
+    """「审单详情里人定的：」那一段的字：一项一行；定了「钢化」而没有逐片选的，后面接「钢化逐片选：」每一种配置每一片
+    （见文件头 2026-12-12 复核）。一项都没有回空串。"""
+    if not items:
         return ""
+    lines = [DECIDED_HEAD] + [d.line() for d in items]
+    from bll.inbox import temper_pick
+
+    if any(d.key == temper_pick.ITEM_KEY for d in items):
+        lines += temper_pick.notes_lines(getattr(result, "temper", None), whole=True)
+    return "\n".join(lines)
+
+
+def decided_block(result, settings: dict | None = None, cells: dict | None = None) -> str:
+    """「审单详情里人定的：」那一段；一项都没有回空串。"""
+    return _decided_text(result, decided_items(result, settings, cells))
+
+
+def blocks(result, settings: dict | None = None, cells: dict | None = None) -> tuple[str, str]:
+    """(放进临时信息框的那一段, 「审单详情里人定的」那一段)。人定的那几项只在后一段里。`cells` 见 `decided_items`。"""
+    if result is None:
+        return "", ""
+    decided = decided_items(result, settings, cells)
+    return _main_block(result, settings, skip={d.key for d in decided}), _decided_text(result, decided)
+
+
+def notes_block(result, settings: dict | None = None, cells: dict | None = None) -> str:
+    """这一单的收件结论（`service.InboxResult`）→ 当临时信息用的一整段（`blocks` 那两段接起来）。一项都不带返回空串。"""
+    main, decided = blocks(result, settings, cells)
+    return "\n".join(x for x in (main, decided) if x)
+
+
+def _main_block(result, settings: dict | None = None, *, skip=frozenset()) -> str:
+    """放进临时信息框的那一段（`skip`：人定的那几项，另起一段写）。一项都不带返回空串。"""
     lines: list[str] = []
     # 审单里逐片、逐层选过钢化的（2026-12-07，`temper_pick.notes_lines`）：写那一段（每一种配置每一片、单独改过的每一行），
     # 笼统的「钢化：…」那一行不写——整理与合同预览填表时程序照那一段改产品名称（`temper_said.apply_picks`）
     from bll.inbox import temper_pick
 
-    temper_lines = temper_pick.notes_lines(getattr(result, "temper", None))
+    temper_lines = _temper_lines(result)
     for res in getattr(result, "items", None) or []:
-        if temper_lines and res.spec.key == temper_pick.ITEM_KEY:
+        if (temper_lines and res.spec.key == temper_pick.ITEM_KEY) or res.spec.key in skip:
             continue
         value = item_value(res, settings)
         if value:
@@ -186,15 +377,148 @@ def review_line(result) -> str:
 def for_order(conn, order_id: int) -> tuple[str, str]:
     """零模型算这一单的收件结论（同资源页那一份：收件规则、收件检查项一起套），回 (临时信息那一段, 工艺审核那一句)。
     库里没有这一单回 ("", "")。连不上库 / 读坏了照抛（调用方在后台线程上，没成就什么都不换）。"""
+    res, settings = _evaluate(conn, order_id)
+    if res is None:
+        return "", ""
+    return notes_block(res, settings, _cells(conn, order_id)), review_line(res)
+
+
+def _cells(conn, order_id: int) -> dict:
+    """这一单人答的那几格（读不出当没人答过——只是少认几项「人定的」）。"""
+    from bll.inbox import answers
+
+    return answers.load(conn, int(order_id))
+
+
+def _evaluate(conn, order_id: int):
+    """零模型算这一单的收件结论（同 `for_order`）。回 (结论, 设置)；库里没有这一单回 (None, 设置)。"""
     from bll.inbox import policy, service
     from bll.inbox.config import inbox_settings
 
     rules = policy.load(conn)
     settings = rules.settings or inbox_settings()
-    res = service.evaluate(conn, int(order_id), settings=settings, rules=rules)
+    return service.evaluate(conn, int(order_id), settings=settings, rules=rules), settings
+
+
+def parts_for_order(conn, order_id: int) -> tuple[str, str, str, tuple]:
+    """整理页要的几样（2026-12-12）：(放进临时信息框的那一段, 「审单详情里人定的」那一段, 工艺审核那一句, 人定的那几项的名字)。
+    库里没有这一单回 ("", "", "", ())。连不上库 / 读坏了照抛（调用方在后台线程上）。"""
+    res, settings = _evaluate(conn, order_id)
     if res is None:
-        return "", ""
-    return notes_block(res, settings), review_line(res)
+        return "", "", "", ()
+    decided = decided_items(res, settings, _cells(conn, order_id))
+    main = _main_block(res, settings, skip={d.key for d in decided})
+    return main, _decided_text(res, decided), review_line(res), tuple(d.label for d in decided)
 
 
-__all__ = ["HEAD", "NOT_CARRIED", "item_value", "notes_block", "review_line", "for_order"]
+def decided_for_order(conn, order_id: int) -> str:
+    """只要「审单详情里人定的」那一段（网页版转换时在服务端现算，接在临时信息最后）。没有回空串；读坏了照抛。"""
+    res, settings = _evaluate(conn, order_id)
+    return decided_block(res, settings, _cells(conn, order_id)) if res is not None else ""
+
+
+# ---------------------------------------------------------------- 转换时程序那几步认这一段（2026-12-12 复核）
+
+def _block_span(lines: list[str]) -> tuple[int, int] | None:
+    """这几行里「审单详情里人定的：」那一段从哪一行到哪一行（含标题行、含后面接着的「钢化逐片选：」那几行）：
+    到空行或下一段的标题（「【」开头）为止。没有回 None。"""
+    for i, line in enumerate(lines):
+        if line.strip() != DECIDED_HEAD:
+            continue
+        end = i + 1
+        while end < len(lines) and lines[end].strip() and not lines[end].strip().startswith("【"):
+            end += 1
+        return i, end
+    return None
+
+
+def block_lines(text: str) -> list[str]:
+    """文字里「审单详情里人定的：」那一段的那几项（一项一行，不含标题行、不含后面接着的「钢化逐片选：」那几行）。没有回 []。"""
+    from bll.inbox import temper_pick
+
+    lines = str(text or "").replace("\r", "\n").split("\n")
+    span = _block_span(lines)
+    if span is None:
+        return []
+    out = []
+    for line in lines[span[0] + 1:span[1]]:
+        line = line.strip()
+        if line == temper_pick.NOTES_HEAD:
+            break
+        out.append(line)
+    return out
+
+
+def _split_line(line: str) -> tuple[str, str, tuple]:
+    """「磨边：精磨四边（文件上另写着：粗磨四边、细磨）」→ (名字, 定下的, 另写着的那几种)；照 `Decided.line` 倒过来。"""
+    label, sep, rest = str(line or "").partition("：")
+    if not sep:
+        return "", "", ()
+    head = _OTHERS_SHAPE.split("{others}")[0]
+    others: tuple = ()
+    at = rest.rfind(head)
+    if at >= 0 and rest.endswith("）"):
+        others = tuple(x for x in rest[at + len(head):-1].split("、") if x)
+        rest = rest[:at]
+    return label.strip(), rest.strip(), others
+
+
+def parse_decided(text: str) -> dict:
+    """文字里「审单详情里人定的：」那一段 → {项的键: Decided}（转换时程序那几步照它办：包装照定下的写，定成「否」的
+    粘附框、飞边、装U槽不再照文件补）。名字按这台电脑的收件清单认（认不出的那一行不认）；读不出清单回 {}。"""
+    lines = block_lines(text)
+    if not lines:
+        return {}
+    try:
+        from bll.inbox.config import inbox_settings
+
+        specs = {s.label: s for s in checklist.load_specs(inbox_settings())}
+    except Exception:  # noqa: BLE001 - 读不出清单：程序那几步照原样，只是认不出人定的
+        return {}
+    out: dict = {}
+    for line in lines:
+        label, value, others = _split_line(line)
+        spec = specs.get(label)
+        if spec is None or not value:
+            continue
+        no_opt = str(getattr(spec, "no_option", "") or "")
+        no = bool(no_opt) and value in (no_opt, _OPTION_NOTE_RE.sub("", no_opt).strip())
+        out[spec.key] = Decided(key=spec.key, label=spec.label, value=value, others=others, no=no)
+    return out
+
+
+def strip_overridden(text: str) -> str:
+    """交给程序扫词的那一份原文：「审单详情里人定的」那一段里括号中被否掉的说法（「（文件上另写着：…）」）去掉，
+    定下的照留。模型那一份不动（它要看括号里的才知道哪一句不照抄）。没有那一段原样回。"""
+    text = str(text or "")
+    if DECIDED_HEAD not in text:
+        return text
+    lines = text.split("\n")
+    span = _block_span([ln.rstrip("\r") for ln in lines])
+    if span is None:
+        return text
+    head = _OTHERS_SHAPE.split("{others}")[0]
+    for i in range(span[0] + 1, span[1]):
+        line = lines[i].rstrip("\r")
+        at = line.rfind(head)
+        if at >= 0 and line.endswith("）"):
+            lines[i] = line[:at]
+    return "\n".join(lines)
+
+
+def without_decided(text: str) -> str:
+    """临时信息里人自己写的那部分：「审单详情里人定的」那一段（含后面接着的「钢化逐片选：」）去掉。只有那一段时回空串
+    ——那一段是程序照审单详情接上的，不是人写的临时信息（「这几格按临时信息填的」「另有临时信息」不算它）。"""
+    text = str(text or "")
+    if DECIDED_HEAD not in text:
+        return text
+    lines = text.split("\n")
+    span = _block_span([ln.rstrip("\r") for ln in lines])
+    if span is None:
+        return text
+    return "\n".join(lines[:span[0]] + lines[span[1]:]).strip()
+
+
+__all__ = ["HEAD", "DECIDED_HEAD", "NOT_CARRIED", "Decided", "item_value", "decided_one", "decided_items",
+           "decided_block", "blocks", "notes_block", "review_line", "for_order", "parts_for_order",
+           "decided_for_order", "block_lines", "parse_decided", "strip_overridden", "without_decided"]

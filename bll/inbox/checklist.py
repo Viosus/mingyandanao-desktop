@@ -174,6 +174,11 @@ class ItemResult:
     # 文件与订单资料上写着的几种值（归一后，人工那一条不算；`_resolve_one` 写）。人在页签上填一格时把这一份记进那一格
     # （`answers` 的 `seen`）：人看着这几种说法定下的，这几种从此不和他比冲突（2026-12-07）
     heard: tuple = ()
+    # 文件与订单资料上写着的几种说法，按归一值并成一种一条（2026-12-12，人工那一条不算；`_resolve_one` 写）：
+    # ((归一值, 摆出来的字, 出处, 原文片段), …)。摆出来的字：单选题是选项原文（几片不一样的「全钢+半钢」照写），
+    # 填空题是第一份资料上的原文。有冲突时页签下拉、订单助手卡、问人的那一句都照它摆「几份资料各写的什么」
+    # （`bll/inbox/view.said_values`，一份判据）；出处几份并在一起用「；」接，照规则推出来的写「按〈规则〉」
+    said: tuple = ()
 
     @property
     def effective_required(self) -> bool:
@@ -588,6 +593,31 @@ def _same_shown(a: str, b: str) -> bool:
     return _LINES_RE.sub("", str(a or "")).strip() == _LINES_RE.sub("", str(b or "")).strip()
 
 
+def _said(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> tuple:
+    """几份资料各写的什么（`ItemResult.said`）：按归一值并成一种一条，照先后排。人工那一条、占位的不在这里（调用方先挑掉）。"""
+    order: list[str] = []
+    text: dict[str, str] = {}
+    srcs: dict[str, list] = {}
+    quote: dict[str, str] = {}
+    for e in evs:
+        n = norms.get(id(e)) or ""
+        raw = str(e.value or "").strip()
+        if not n or not raw:
+            continue
+        if n not in text:
+            order.append(n)
+            choice = spec.kind == "choice" and (n in spec.options or len(option_parts(spec, n)) > 1)
+            text[n] = n if choice else raw
+            srcs[n] = []
+            quote[n] = ""
+        src = f"按{e.rule}" if (e.kind == INFERRED and e.rule) else str(e.source or "")
+        if src and src not in srcs[n]:
+            srcs[n].append(src)
+        if not quote[n] and str(e.quote or "").strip():
+            quote[n] = str(e.quote).strip()
+    return tuple((n, text[n], "；".join(srcs[n]), quote[n]) for n in order)
+
+
 def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: dict,
                  done: dict[str, ItemResult], negations: dict | None = None) -> ItemResult:
     gate, why = _condition(spec, done)
@@ -613,6 +643,7 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
         # 合起来的项按一个个写法记（「az、gc」→ az、gc）
         values = tuple(norm_text(p) for p in merge_parts(norms[id(e)] for e in used if not e.partial))
     heard = tuple(dict.fromkeys(norms[id(e)] for e in used if e.kind != MANUAL and not e.blank and norms[id(e)]))
+    said = _said(spec, [e for e in used if e.kind != MANUAL and not e.blank], norms)
 
     def show(evs_: list[Evidence]) -> str:
         return _display(spec, evs_, synonyms, negations)
@@ -620,6 +651,7 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
     def result(*args) -> ItemResult:
         out = ItemResult(*args)
         out.heard = heard
+        out.said = said
         return out
 
     if gate:

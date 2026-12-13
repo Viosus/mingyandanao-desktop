@@ -10,7 +10,12 @@
   找出缺少的项，最后工艺审核」；判据在 `bll/inbox/audit_flow.py`，那一排是 `ui/widgets/step_row.WorkflowSteps`）：
   1. 核对文件：`activity/audit_check.CheckStepWorker`（按框核对，一份文件一个框，只读）；对不上就**停在这一步**（拍板），人点「接着审」才往下；
   2. 找缺项 / 3. 工艺审核：后台读一轮（`activity/audit_board.LooseBoard`，`phase_changed` 告诉这里走到哪一截），
-     下面那个审单详情（只读：只许打开出处文件）分两段摆（`InboxPanel.set_sections`）。
+     下面那个审单详情分两段摆（`InboxPanel.set_sections`）。
+  审单详情能答（2026-12-12 用户：「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」，取代原先的只读）：
+  `InboxPanel.set_loose`——有冲突的那一行下拉里挑几份资料各写的那一种、或「其他…」自己写，没收到的填、推断的确认、撤回；
+  写进去走 `bll/inbox/actions.write_loose` / `fill_many_loose`（按审单键存，`bll/inbox/loose_answers`），当场零模型重算这几份、
+  换进 `LooseBoard.put_result`。框里的文件变了，上一组人填的答案抄给新那一组（`LooseBoard.start(carry_from=)`）；放进云文件夹时
+  那一单还没有的项带进去（`loose.put_into_folder`）。「不算缺」「还是要问」照旧只有订单才有。
   点哪一步看哪一步；人没点过时跟着正在做 / 刚做完的那一步走。框里的文件一变、点「从头再审」，从第 1 步重来。
   看着没问题点「放进云文件夹」，追加进已有或新建一单（`loose.put_into_folder`，不建空壳单），放完那一单照常核对、读过的不再读。
 
@@ -87,6 +92,8 @@ class AuditActivity(PageActivity):
         self._check_passed = False
         self._board_gen = -1
         self._user_picked = False           # 这一趟人点过哪一步：点过就不跟着跑
+        #: 上一份结论的审单键（2026-12-12）：框里的文件变了，这一组还没有人填的答案时从它那儿抄过来
+        self._carry_key = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.px(24), T.px(20), T.px(24), T.px(20))
@@ -260,7 +267,11 @@ class AuditActivity(PageActivity):
         self._step_stack.addWidget(self._build_check_view())
         self._panel = InboxPanel()
         self._panel.setObjectName("auditInboxPanel")
-        self._panel.set_read_only(True)
+        self._panel.set_loose(True)                 # 能答（2026-12-12），只有填写、确认、撤回
+        self._panel.fill_requested.connect(lambda key, value: self._loose_write(key, "fill", value))
+        self._panel.confirm_requested.connect(lambda key, shown: self._loose_write(key, "confirm", shown))
+        self._panel.clear_requested.connect(lambda key: self._loose_write(key, "clear"))
+        self._panel.answers_requested.connect(self._loose_fill_many)
         self._panel.read_requested.connect(self._board.reread)
         self._panel.recheck_requested.connect(self._board.recheck)
         self._panel.stop_requested.connect(self._board.stop)
@@ -563,7 +574,7 @@ class AuditActivity(PageActivity):
         if not ids:
             return                              # 一份都没登记上（原因已经说了）：第 2、3 步留在待做
         self._board_gen = self._flow_gen
-        self._board.start(ids, username=_username())
+        self._board.start(ids, username=_username(), carry_from=self._carry_key)
 
     def _on_phase(self, phase: str) -> None:
         """读那一轮走到哪一截：items（读文件、套清单）→ review（工艺那一截）→ done。"""
@@ -658,6 +669,7 @@ class AuditActivity(PageActivity):
 
     def clear_files(self) -> None:
         self._board.clear()
+        self._carry_key = ""
         self._paths.clear()
         self._owner = None
         self._box.clear_files()
@@ -669,6 +681,7 @@ class AuditActivity(PageActivity):
         if res is None:
             self._panel.show_empty("")
         else:
+            self._carry_key = str(getattr(res, "audit_key", "") or "") or self._carry_key
             self._panel.show_result(res)
             if self._board.phase() == "done":
                 self._sync_result_steps(res)    # 跑完之后又交来一份（人点了「重新核对」那一类）：两步那一句跟着换
@@ -676,6 +689,39 @@ class AuditActivity(PageActivity):
             if said:
                 self._say(said)               # 超了一次能审的份数、不是客户资料、看不见的：照实说，不悄悄少审
         self._sync_buttons()
+
+    # ---- 审单详情上人填的那几下（2026-12-12，见文件头）
+
+    def _loose_write(self, key: str, action: str, value: str = "") -> str:
+        """补答一格（填写 / 确认推断 / 撤回）：按审单键存、当场零模型重算这几份（`actions.write_loose`）。返回那一句。
+        页面上摆的不是这几份文件（框里的文件刚换过）就不写、照实说。"""
+        from bll.inbox import actions
+
+        shown = self._panel.result()
+        if shown is None:
+            return ""
+        out = actions.write_loose(self._board.ids(), str(getattr(shown, "audit_key", "") or ""), shown, key, action,
+                                  value, username=_username())
+        return self._loose_apply(out)
+
+    def _loose_fill_many(self, picks) -> str:
+        """「是」那扇小窗里保存的几项：{项的键: (值, 具体)}，一次写下（`actions.fill_many_loose`）。返回那一句。"""
+        from bll.inbox import actions
+
+        shown = self._panel.result()
+        picks = {str(k): v for k, v in dict(picks or {}).items()}
+        if shown is None or not picks:
+            return ""
+        out = actions.fill_many_loose(self._board.ids(), str(getattr(shown, "audit_key", "") or ""), shown, picks,
+                                      username=_username())
+        return self._loose_apply(out)
+
+    def _loose_apply(self, out) -> str:
+        """当场算好的那一份换进 `LooseBoard`（照常发 `changed` 摆上页面），那一句写进页上那一行。"""
+        if out.result is not None:
+            self._board.put_result(out.result)
+        self._say(out.said)
+        return out.said
 
     def _on_busy(self, busy: bool) -> None:
         self._panel.set_busy(bool(busy))
@@ -797,6 +843,7 @@ class AuditActivity(PageActivity):
             if ok and packed is not None and getattr(packed, "order", None):
                 # 先清框（清框会发 changed、把「刚放进去的那一单」清掉），再记下那一单、亮「打开文件夹」
                 self._board.clear()
+                self._carry_key = ""
                 self._paths.clear()
                 self._box.clear_files()
                 self._last_order = dict(packed.order)

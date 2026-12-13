@@ -6,6 +6,21 @@ export interface InboxOption {
   label: string
 }
 
+/** 「值」那一格下拉里的一项（2026-12-12，`view.cell_entries`）：`note` 是哪份资料说的（出处，数据），`said` = 资料里写着的那几种 */
+export interface InboxChoiceEntry {
+  value: string
+  label: string
+  note: string
+  said: boolean
+}
+
+/** 有冲突那一行几份资料各写的什么（2026-12-12，`view.said_values`） */
+export interface InboxSaid {
+  value: string
+  label: string
+  source: string
+}
+
 export interface InboxMenuEntry {
   key: string
   label: string
@@ -45,7 +60,12 @@ export interface InboxItem {
   inferred: string
   options: InboxOption[]
   rule_ref: number | null
-  choice?: { picked: string; missing: boolean; rest: string }
+  /** 「值」那一格的下拉：摆着哪一个、列哪几项（有冲突时几份资料各写的排在前面，填空题末尾「其他…」，`other` 是它的值） */
+  choice?: { picked: string; missing: boolean; rest: string; options?: InboxChoiceEntry[]; other?: string }
+  /** 有冲突时几份资料各写的什么（补答那一扇里能挑） */
+  said?: InboxSaid[]
+  /** 这一行此刻文件上写着的几种（归一后，2026-12-12 复核）：填这一格时原样交回，服务端只把人看见过的那几种记成「看过」 */
+  heard?: string[]
   pieces?: InboxPiece[]
   /** 展开的那几行（产品明细、尺寸）收放按什么记（同电脑版那棵树重摆时记收放的键） */
   fold_key?: string

@@ -176,6 +176,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     order_changed = Signal()
     #: 自动核对报出错误、程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：壳层接去记成待办
     proposals_ready = Signal(list)
+    #: 换了一个对话 / 这个对话换了模式（2026-12-12 订单助手「一次问一题」）：订单助手卡跟着换——这个对话是不是那一单的
+    #: 订单助手对话，是就摆题，不是就只摆一颗「订单助手」（`activity/order_assist_controller.py`）
+    flow_changed = Signal()
 
     def _build(self) -> None:
         self._service: ChatService | None = None
@@ -255,6 +258,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._prefilled = ""
         #: 「优化转换规则」里本机文件的角色 {(会话, 路径): human / input}（2026-11-01）：登记成了记进文件名单那一行
         self._file_roles: dict = {}
+        #: 订单助手对话（2026-12-12）：会话 → (哪一单, 任务里记着的状态)；不是订单助手对话的记 (None, {})。
+        #: 第一次问时读库（`ChatService.flow_state`），之后跳过 / 复制过追问照内存这一份改、顺手存回去
+        self._flow_meta: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
         #: 这一页的对话是按谁列的（`chat_owner.scope_key()`，2026-12-08 对话按人分）；None = 还没列过
@@ -859,7 +865,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if self._busy_refusal("没开新对话"):
             return
         # 新对话接着用眼前这个对话的工作模式（2026-10-16）；维护模式除外——每一次都要验口令
-        mode = self._mode if self._mode != "maintenance" else "normal"
+        # 订单助手那种（2026-12-12）也不接着用：它是一单一个、进文件夹时开的
+        mode = self._mode if self._mode not in ("maintenance", "order_flow") else "normal"
         try:
             sid = self._service.create_session(mode=mode)
         except OSError as exc:
@@ -920,7 +927,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if self._modes_why:
             self._hint.setText(self._modes_why)
         menu = QMenu(self)
-        modes = self._all_modes()
+        # 「订单助手」那种（2026-12-12）不摆进列表：它由进订单文件夹那一下开，眼前正是它时照摆、勾着
+        modes = [m for m in self._all_modes() if getattr(m, "in_menu", True) or m.key == self._mode]
         custom = [m for m in modes if not m.builtin]
         for mode in modes:
             if mode is (custom[0] if custom else None):
@@ -982,6 +990,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._relabel_rows()
         self._sync_mode_label()
         self._hint.setText(f"已切换到「{self._mode_names().get(mode, '普通对话')}」。")
+        self.flow_changed.emit()
 
     def _passphrase_ok(self) -> bool:
         """换到维护模式之前验口令（第 13 条的「高权限对话」）。
@@ -1112,6 +1121,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._mode = str(mode or "normal")
         self._sync_mode_label()
         self._clear_messages()
+        self.flow_changed.emit()
         # 消息区已经清空了，历史读不出来（没登录时 db.connect() 抛 DbUnavailable）必须在流里
         # 说一句，否则人看到的是一片空白、以为这个会话本来就是空的（2026-09-15）
         if why:
@@ -1119,7 +1129,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return
         # 维护会话恒视为已命名——「维护 · 」前缀已说明身份，
         # 不然空的维护会话被点开再发言，首条消息会把前缀顶掉
-        self._session_titled = bool(history) or mode == "maintenance"
+        # 订单助手对话（2026-12-12）开的时候就起好了名字（客户 · 项目 · 订单号），第一句话不再改它
+        self._session_titled = bool(history) or mode in ("maintenance", "order_flow")
         if not history:
             self._show_empty_hint()
             return
@@ -1141,8 +1152,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         （2026-10-04 复核 #3）。原先在这里抛异常：打开时只摆最后几条碰不到，点「更早的对话」才撞上，
         槽里抛异常就是「点了没反应」，而且这一批连同更早的记录从此再也摆不出来。
         """
+        from bll.order_assist import flow as assist_flow
         from bll.widgets.chat_text import tool_trace
 
+        if turn.get("role") == "user" and assist_flow.is_flow_line(turn.get("content")):
+            # 订单助手卡上点过的那几下（2026-12-12）：一行一下，不摆成一个气泡
+            from ui.widgets.question_card import FlowAnswerLine
+
+            return [FlowAnswerLine(line) for line in assist_flow.split_lines(turn["content"])]
         widgets: list[QWidget] = [MessageBlock(turn["role"], turn["content"])]
         trace = tool_trace(turn)
         if trace is None:                   # 坏在半截也整条不要，免得摆出半份
@@ -1505,6 +1522,143 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def show_hint(self, said: str) -> None:
         """底下那一行写一句结果（2026-12-09 订单助手：卡上点了一下的结果）。只写结果与原因（铁律 12）。"""
         self._hint.setText(str(said or ""))
+
+    # ---------------- 订单助手的「一次问一题」（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`） ----------------
+    #
+    # 一单一个「订单助手」模式的对话（任务里记着哪一单，`bll/agent/tasks` kind = order_flow）。进订单文件夹时控制器替人开
+    # （`enter_order_flow(auto=True)`：对话闲着、眼前这个对话是空的或本来就是订单助手对话才换，不打断人正说着的话）；
+    # 人在别的对话里点卡上那颗「订单助手」也走这里（不看眼前那个对话有没有话）。人在卡上点了哪一个，`record_flow_line`
+    # 记一行「订单助手：…」进这个对话（不问模型）。题怎么排、点了写什么都在控制器与 `flow.py`，这一页只管对话这一头。
+
+    def flow_order(self) -> int | None:
+        """眼前这个对话是哪一单的订单助手对话；不是回 None（读不出也回 None）。"""
+        from bll.ai import work_modes
+
+        sid = self._session_id
+        if sid is None or self._mode != work_modes.ORDER_FLOW or self._service is None:
+            return None
+        if sid not in self._flow_meta:
+            try:
+                self._flow_meta[sid] = self._service.flow_state(sid)
+            except OSError:
+                return None
+        return self._flow_meta[sid][0]
+
+    def flow_state(self) -> dict:
+        """眼前这个订单助手对话的状态（跳过了哪几题、复制过追问没有、一项一项填）；不是订单助手对话回 {}。"""
+        if self.flow_order() is None:
+            return {}
+        return dict(self._flow_meta.get(self._session_id, (None, {}))[1])
+
+    def save_flow_state(self, state: dict) -> str:
+        """改了状态（跳过一题、拿回来、复制过追问）：内存这一份当场换，存进任务。回空串 = 存上了，否则是没存上的原因（结果）。"""
+        oid = self.flow_order()
+        sid = self._session_id
+        if oid is None or sid is None or self._service is None:
+            return ""
+        self._flow_meta[sid] = (oid, dict(state or {}))
+        try:
+            self._service.save_flow_state(sid, dict(state or {}))
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，这一下没存进对话：{errtext.said(exc)}")
+        return ""
+
+    def flow_refusal(self) -> str:
+        """卡上点了一题、而这时候不能记（正在回答、确认卡还等着点）：回原因（同时写在底下那行提示里）；能记回空串。
+
+        确认卡等着点时（2026-12-12 复核）：人打的那一句已经存了、回答要等卡点完才存，这时记一行「订单助手：…」就夹在两者中间，
+        交给模型的成了两条 user 挨着，那一行还排在一个没看过它的回答前面。"""
+        why = self._busy_refusal("这一题没记下")
+        if why:
+            return why
+        if getattr(self, "_last_confirm_card", None) is not None or getattr(self, "_suspended", None) is not None:
+            return self._refuse("还有一张确认卡等着，这一题没记下。")
+        return ""
+
+    def _session_empty(self) -> bool:
+        """眼前这个对话一句话都没有（新开的、空着的）。"""
+        if self._session_id is None:
+            return True
+        if self._empty_hint is not None:
+            return True
+        try:
+            return self._service is not None and self._service.count_turns(self._session_id) == 0
+        except OSError:
+            return False
+
+    def enter_order_flow(self, order_id, title: str = "", *, auto: bool = False) -> str:
+        """换到这一单的订单助手对话（这个人这一单还没有就开一个）。回空串 = 换好了（或者本来就在），否则是为什么没换。
+
+        `auto`（进文件夹那一下替人开的）：对话闲着（`assist_idle`），眼前这个对话是空的、或本来就是订单助手对话才换，
+        原因不写在提示条上（人没点任何东西）；眼前那个空对话直接改成这一单的订单助手对话（不多留一个空对话）。
+        人点卡上那颗「订单助手」：只在正回答时不换（`_busy_refusal`），原因写在提示条上。"""
+        from bll.ai import work_modes
+        from bll.order_assist import flow as assist_flow
+
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return "没有这一单。"
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            reason = self._hint.text() or "打不开数据库，没打开订单助手。"
+            return reason if auto else self._refuse(reason)
+        if self.flow_order() == oid:
+            return ""
+        if auto:
+            if not self.assist_idle():
+                return "对话正忙着。"
+            if self._mode != work_modes.ORDER_FLOW and not self._session_empty():
+                return "眼前这个对话里已经有话。"
+        else:
+            why = self._busy_refusal("没打开订单助手")
+            if why:
+                return why
+        name = str(title or "").strip() or assist_flow.task_title(oid)
+        try:
+            sid, state = self._service.order_flow_session(oid)
+            if sid is None:
+                state = {"order_id": oid}
+                if (auto and self._session_id is not None and self._mode == work_modes.NORMAL
+                        and self._session_empty()):
+                    sid = self._session_id
+                    self._service.set_session_mode(sid, work_modes.ORDER_FLOW)
+                else:
+                    sid = self._service.create_session(mode=work_modes.ORDER_FLOW)
+                self._service.rename_session(sid, name)
+                self._service.start_task(sid, work_modes.ORDER_FLOW, title=assist_flow.task_title(oid),
+                                         state=state)
+        except (OSError, ValueError) as exc:
+            reason = f"打不开数据库，没打开订单助手：{errtext.said(exc)}"
+            return reason if auto else self._refuse(reason)
+        self._flow_meta[sid] = (oid, dict(state or {"order_id": oid}))
+        self._session_titled = True
+        self._reload_sessions(select_id=sid)
+        if self._session_id != sid:
+            reason = "这一单的订单助手对话没打开。"
+            return reason if auto else self._refuse(reason)
+        return ""
+
+    def record_flow_line(self, line: str) -> str:
+        """人在卡上点了一下：记一行「订单助手：…」进眼前这个对话、摆在消息列最后（不问模型）。
+        回空串 = 记上了，否则是没记上的原因（同时写在底下那行提示里）。"""
+        from bll.order_assist import flow as assist_flow
+        from ui.widgets.question_card import FlowAnswerLine
+
+        text = " ".join(str(line or "").split())
+        if not text or self._service is None or self._session_id is None:
+            return ""
+        try:
+            why = self._service.record_flow_line(self._session_id, text)
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，这一下没记进对话：{errtext.said(exc)}")
+        if why:
+            return self._refuse(why)
+        self._drop_empty_hint()
+        self._session_titled = True
+        self._add(FlowAnswerLine(assist_flow.LINE_HEAD + text))
+        return ""
 
     def _refuse(self, why: str) -> str:
         self._hint.setText(why)

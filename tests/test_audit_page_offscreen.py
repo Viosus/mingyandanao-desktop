@@ -1,7 +1,8 @@
 """「AI审单」页（2026-11-08，`activity/audit_activity.py`）：离屏。
 
 钉住：侧栏与 Ctrl+K 有它、紧跟资源；「云文件夹」各组数照网格里的状态片；点一组去资源页按那一组筛；双击卡片进那一单的审单详情；
-「审几个文件」拖进来不建单、出只读的审单详情；放进已有 / 新建文件夹走 `loose.put_into_folder`；用不了的页签不摆。
+「审几个文件」拖进来不建单、出散件的审单详情（2026-12-12 起能答：只有填写、确认、撤回，收件规则那几样不摆，
+另见 `tests/test_audit_loose_answers_offscreen.py`）；放进已有 / 新建文件夹走 `loose.put_into_folder`；用不了的页签不摆。
 全程沙盒库（conftest 把 `db.connect()` 指到临时目录）、假模型、后台任务当场跑完。
 """
 
@@ -85,7 +86,7 @@ def test_group_buttons_count_the_cards_and_a_click_goes_to_the_filtered_resource
     assert page.went[-1] == ("orders", {"order_id": 1, "focus": "inbox"})
 
 
-def test_dropped_files_are_audited_without_creating_an_order_and_the_panel_is_read_only(page, model, tmp_path):
+def test_dropped_files_are_audited_without_creating_an_order_and_the_panel_is_loose(page, model, tmp_path):
     conn = _db()
     orders_before = int(conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0])
     conn.close()
@@ -103,7 +104,7 @@ def test_dropped_files_are_audited_without_creating_an_order_and_the_panel_is_re
         conn.close()
     res = page._panel.result()                                   # noqa: SLF001
     assert res is not None and res.loose and len(model) == 1
-    assert page._panel.read_only() and not pi.rules_enabled(page._panel)   # noqa: SLF001
+    assert pi.loose(page._panel) and not pi.rules_enabled(page._panel)      # noqa: SLF001
     assert page._panel._say.isHidden() and page._panel._items_btn.isHidden()   # noqa: SLF001
     # 三步工作流程（2026-11-24）：跑完停在最后那一步「工艺审核」；清单那几组在第 2 步「找缺项」
     assert audit_current_step(page) == "review" and page._panel.sections() == "review"   # noqa: SLF001

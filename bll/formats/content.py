@@ -619,6 +619,18 @@ def notes_beside_files(content: Content) -> bool:
     return bool(files.strip()) and bool(notes.strip())
 
 
+def notes_decided(content: Content) -> bool:
+    """临时信息里有没有「审单详情里人定的：」那一段（2026-12-12，`bll/inbox/handoff.DECIDED_HEAD`）：人看过几份文件的不同说法
+    之后在审单详情里定下的那几项，转换时由程序接在临时信息最后。只有它在场时提示词才多那一条规矩（`ai_form._DECIDED_RULE`），
+    没有时逐字节不变。只认临时信息那一半里顶格的那一行（文件里碰巧写了同样几个字不算）。"""
+    import re
+
+    from bll.inbox.handoff import DECIDED_HEAD
+
+    _files, notes = split_notes(content)
+    return bool(notes) and re.search(rf"(?m)^{re.escape(DECIDED_HEAD)}", notes) is not None
+
+
 def _squash(text) -> str:
     import unicodedata
 
@@ -687,8 +699,13 @@ def notes_filled_line(content: Content, pairs) -> str:
 
     临时信息旁边没有文件的字（`notes_beside_files` 为假）时恒为空串。标签按给进来的顺序、去重；
     标签是空的那一格不点名（调用方负责给出表上的叫法）。值一个字都不改。
+    「审单详情里人定的」那一段（2026-12-12，程序照审单详情接上的，`handoff.without_decided`）不是人写的临时信息，不算：
+    只按它填的那几格不点名，只有它时恒为空串。
     """
+    from bll.inbox.handoff import without_decided
+
     files, notes = split_notes(content)
+    notes = without_decided(notes)
     if not files.strip() or not notes.strip():
         return ""
     judge = _notes_judge(files, notes)

@@ -81,7 +81,7 @@ def build(res, facts: st.FolderFacts, *, history: dict | None = None, advice=Non
     from bll.order_assist import advise as adv
 
     stage = st.compute(res, facts)
-    card = Card(order_id=int(facts.order_id), head=head_of(res), stage=stage, step=st.step_index(stage, res))
+    card = Card(order_id=int(facts.order_id), head=head_of(res), stage=stage, step=st.step_index(stage, res, facts))
     if stage == st.READING:
         return card
     card.state_line = _state_line(stage, res, facts)

@@ -40,15 +40,20 @@ class AnswerBody(BaseModel):
     key: str
     action: str = "fill"
     value: str = ""
+    #: 页签上摆着的这一行的 `heard`（2026-12-12 复核，`actions.seen_for`）：记进 `seen` 的只认人看见过的那几种；老浏览器不交
+    heard: list[str] | None = None
 
 
 class ManyBody(BaseModel):
     picks: dict = {}
+    #: {项的键: 页签上摆着的那一行的 `heard`}（同 `AnswerBody.heard`）
+    heard: dict | None = None
 
 
 class ChooseBody(BaseModel):
     key: str
     option: str
+    heard: list[str] | None = None
 
 
 class ExcuseBody(BaseModel):
@@ -161,6 +166,13 @@ def _shown(hub, oid: int):
     return res
 
 
+def _heard_map(raw) -> dict | None:
+    """浏览器交回的 {项的键: [那一行摆着的几种]}（`ManyBody.heard`）→ 干净的一份；没交回 None（照服务端那一份）。"""
+    if not isinstance(raw, dict):
+        return None
+    return {str(k): [str(x) for x in v if str(x)] for k, v in raw.items() if isinstance(v, (list, tuple))}
+
+
 def _apply(hub, oid: int, out) -> dict:
     if out.result is not None:
         hub.put_result(oid, out.result)
@@ -241,7 +253,7 @@ def inbox_answer(oid: int, body: AnswerBody, request: Request, user: WebUser = D
         raise bad_request("空着没有记。")
     hub = _hub(request)
     _check_visible(oid)
-    out = actions.write(oid, _shown(hub, oid), body.key, body.action, body.value.strip())
+    out = actions.write(oid, _shown(hub, oid), body.key, body.action, body.value.strip(), heard=body.heard)
     return _apply(hub, oid, out)
 
 
@@ -257,7 +269,7 @@ def inbox_answers(oid: int, body: ManyBody, request: Request, user: WebUser = De
         raise bad_request("一项都没填。")
     hub = _hub(request)
     _check_visible(oid)
-    return _apply(hub, oid, actions.fill_many(oid, _shown(hub, oid), picks))
+    return _apply(hub, oid, actions.fill_many(oid, _shown(hub, oid), picks, heard=_heard_map(body.heard)))
 
 
 @router.get("/inbox/{oid}/temper")
@@ -285,7 +297,6 @@ def inbox_choose(oid: int, body: ChooseBody, request: Request, user: WebUser = D
     """「值」那一格的下拉里选了一个（`view.choose_plan`）：不用再写什么的当场记下；要写具体的 / 后面跟着要问几项的
     回 `dialog`（浏览器摆那扇小窗，一格都不预填），保存时走 `/answers`。"""
     from bll.inbox import actions, view
-    from bll.widgets.date_kind import looks_like_date
 
     hub = _hub(request)
     _check_visible(oid)
@@ -293,29 +304,13 @@ def inbox_choose(oid: int, body: ChooseBody, request: Request, user: WebUser = D
     plan = view.choose_plan(shown, body.key, body.option)
     if plan is None:
         raise not_found("页签上没有这一项。")
+    if plan["do"] == "other":
+        # 「其他…」（2026-12-12）：浏览器自己弹补答那一扇，这里什么都不写
+        return _payload(hub, oid)
     if plan["do"] in ("fill", "confirm"):
-        return _apply(hub, oid, actions.write(oid, shown, body.key, plan["do"], plan["value"]))
-    spec = plan["spec"]
-
-    def field(child) -> dict:
-        return {"key": child.key, "label": child.label, "kind": child.kind,
-                "options": [{"value": o, "label": view.option_name(o)} for o in child.options],
-                "date": looks_like_date(child.key, child.label)}
-
-    seen: set = set()
-    fields = []
-    for c in plan["choices"]:
-        for child in plan["follow"].get(c, []):
-            if child.key not in seen:
-                seen.add(child.key)
-                fields.append(field(child))
-    dialog = {"key": spec.key, "title": f"填写：{spec.label}", "label": spec.label,
-              "choices": [{"value": c, "label": view.option_name(c)} for c in plan["choices"]],
-              "detail": [c for c in plan["choices"] if c in spec.detail],
-              "follow": {c: [f.key for f in plan["follow"].get(c, [])] for c in plan["choices"]},
-              "fields": fields, "preset": plan["preset"]}
+        return _apply(hub, oid, actions.write(oid, shown, body.key, plan["do"], plan["value"], heard=body.heard))
     out = _payload(hub, oid)
-    out["dialog"] = dialog
+    out["dialog"] = view.pick_dialog(plan)          # 那扇小窗摆什么（AI审单页「审几个文件」同一份）
     return out
 
 

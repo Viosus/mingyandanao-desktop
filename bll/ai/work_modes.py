@@ -3,9 +3,15 @@
 
 一个工作模式 = 一个对话怎么干活：叫什么、给模型的几句指令、一开始就开着哪几组工具、要不要全程用强模型。
 
-- **随程序发的七个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
+- **随程序发的八个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
   知识库引导（kb_guide，2026-11-22）、知识库维护（kb_maintain，2026-11-24）、价目表维护（price_maintain，2026-12-06）、
-  维护模式（maintenance，要维护口令）。
+  维护模式（maintenance，要维护口令）、订单助手（order_flow，2026-12-12）。
+  **订单助手**（2026-12-12 用户第 3 条：订单助手里要有一种「Claude Code 那样」的工作模式——程序定步骤的先后、一次问一题、
+  几个选项最多一个推荐、「其他」自己写，进文件夹就自动进）：一单一个对话，进订单文件夹时程序替人开（`ChatActivity.enter_order_flow`），
+  对话的任务（`bll/agent/tasks`，kind = order_flow）记着是哪一单；问的那一题摆在卡上（`bll/order_assist/flow.py`），人点了哪一个
+  记成一行「订单助手：…」进这个对话（模型看得见）。一开始只开「订单与出单」一组（`ORDER_FLOW_GROUPS`）、不全程用强模型；
+  **不摆在「模式切换」里**（`WorkMode.in_menu`：没有哪一单就没有这个模式可言），只给用得了订单助手的人
+  （`bll/order_assist/settings.usable`）。指令写在「## 工作模式：order_flow」那一节（读不到用 `ORDER_FLOW_FALLBACK`）。
   **价目表维护**（2026-12-06 用户：「现在条目太多，需要有搜索条目的功能，更好的是配ai助手专门帮忙维护」；拍板：报价页
   「价目表」那一段页头一颗「AI 维护」，打开右半边明言AI 进这个模式）：一开始只开「报价与价目表」一组（`PRICE_MAINTAIN_GROUPS`）、
   全程强模型、不替人发话；指令写在「## 工作模式：price_maintain」那一节（读不到用 `PRICE_MAINTAIN_FALLBACK`）。
@@ -62,6 +68,8 @@ KB_MAINTAIN = "kb_maintain"
 #: 2026-12-06「价目表维护」：从报价页「价目表」那一段进来，在右半边明言AI 里找条目、改价钱、整理价目表（见文件头）
 PRICE_MAINTAIN = "price_maintain"
 MAINTENANCE = "maintenance"
+#: 2026-12-12「订单助手」：进订单文件夹时程序一题一题问（`bll/order_assist/flow.py`），对话照这一单接着办（见文件头）
+ORDER_FLOW = "order_flow"
 #: 人建的模式在 chat_sessions.mode 里的写法：custom:<form_drafts 的编号>
 CUSTOM_PREFIX = "custom:"
 #: 人建的模式在 form_drafts 里的 form_key 前缀（见文件头：不许有下划线）
@@ -116,6 +124,16 @@ PRICE_MAINTAIN_GROUPS = ("pricing",)
 #: 「价目表维护」的名字（模式切换、常用工具栏、新开的对话；电脑版与网页版同一份）
 PRICE_MAINTAIN_TITLE = "价目表维护"
 
+#: 「订单助手」的指令，提示词文件里「## 工作模式：order_flow」那一节读不到时用
+ORDER_FLOW_FALLBACK = ("本对话是「订单助手」：程序照 查缺补漏、定疑惑项、信息收集完全、出合同、已制合同、录进 ERP 的先后"
+                       "一次问他一题，题摆在对话上面那张卡上；他在卡上点了哪一个，对话里多一行「订单助手：…」，那是他自己定的。"
+                       "他打字回答某一项时用 inbox_answer 照他的原话交；几份资料说法不一样的那几项不替他挑；"
+                       "放进已制合同、录进 ERP 只在他明说时发起。")
+#: 「订单助手」一开始就开着的组
+ORDER_FLOW_GROUPS = ("orders",)
+#: 「订单助手」的名字（对话列表上的前缀；与卡片同名）
+ORDER_FLOW_TITLE = "订单助手"
+
 
 @dataclass(frozen=True)
 class WorkMode:
@@ -129,6 +147,8 @@ class WorkMode:
     #: 人建的那一行在 form_drafts 里的编号；随程序发的是 None
     db_id: int | None = None
     updated_by: str = ""
+    #: 摆不摆在「模式切换」的列表里（2026-12-12：「订单助手」由进文件夹那一下开，列表里不摆；对话列表上的名字照摆）
+    in_menu: bool = True
 
     @property
     def builtin(self) -> bool:
@@ -136,7 +156,7 @@ class WorkMode:
 
 
 def builtins() -> list[WorkMode]:
-    """随程序发的七个，按菜单里的先后。"""
+    """随程序发的八个，按菜单里的先后（「订单助手」排在最后、不摆进菜单）。"""
     from bll.ai.tools import MAINTENANCE_GROUPS
 
     return [WorkMode(NORMAL, "普通对话"),
@@ -145,7 +165,8 @@ def builtins() -> list[WorkMode]:
             WorkMode(KB_GUIDE, KB_GUIDE_TITLE, groups=KB_GUIDE_GROUPS, strong=True),
             WorkMode(KB_MAINTAIN, KB_MAINTAIN_TITLE, groups=KB_MAINTAIN_GROUPS, strong=True),
             WorkMode(PRICE_MAINTAIN, PRICE_MAINTAIN_TITLE, groups=PRICE_MAINTAIN_GROUPS, strong=True),
-            WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
+            WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS)),
+            WorkMode(ORDER_FLOW, ORDER_FLOW_TITLE, groups=ORDER_FLOW_GROUPS, in_menu=False)]
 
 
 def settings() -> dict:
@@ -207,7 +228,7 @@ def can_change(mode: WorkMode, me: str | None = None) -> bool:
 def normalize_key(key) -> str:
     """认得的模式写法原样回去，认不得的一律当普通对话。"""
     text = str(key or "").strip()
-    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, KB_MAINTAIN, PRICE_MAINTAIN, MAINTENANCE):
+    if text in (NORMAL, RULE_LEARN, PLANT, KB_GUIDE, KB_MAINTAIN, PRICE_MAINTAIN, MAINTENANCE, ORDER_FLOW):
         return text
     if re.fullmatch(r"custom:\d+", text):
         return text
@@ -306,8 +327,21 @@ def _shown_builtins() -> list[WorkMode]:
     # 「知识库维护」（2026-11-24）管的是公司知识与 AI 规则两样：岗位用得了知识库那一页、两样里看得到一样就摆
     maintain_ok = page_ok and (kb_ok or rules_ok)
     price_ok = _price_maintain_ok()
+    flow_ok = order_flow_allowed()
     return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key not in (PLANT, KB_GUIDE))
-            and (maintain_ok or m.key != KB_MAINTAIN) and (price_ok or m.key != PRICE_MAINTAIN)]
+            and (maintain_ok or m.key != KB_MAINTAIN) and (price_ok or m.key != PRICE_MAINTAIN)
+            and (flow_ok or m.key != ORDER_FLOW)]
+
+
+def order_flow_allowed() -> bool:
+    """「订单助手」那种对话这个人用不用得了（`bll/order_assist/settings.usable`：不是外协人员、没关、岗位用得了明言AI 与「订单助手」）。
+    用不了时打开一个老的订单助手对话照普通对话答。"""
+    try:
+        from bll.order_assist import settings as assist_settings
+
+        return assist_settings.usable()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _price_maintain_ok() -> bool:
@@ -430,6 +464,8 @@ def prompt_block(mode: WorkMode, guides: dict | None = None) -> str:
         text = str((guides or {}).get(KB_MAINTAIN) or "").strip() or KB_MAINTAIN_FALLBACK
     elif mode.key == PRICE_MAINTAIN:
         text = str((guides or {}).get(PRICE_MAINTAIN) or "").strip() or PRICE_MAINTAIN_FALLBACK
+    elif mode.key == ORDER_FLOW:
+        text = str((guides or {}).get(ORDER_FLOW) or "").strip() or ORDER_FLOW_FALLBACK
     head = f"【本对话的工作模式：{mode.name}】"
     return f"{head}\n{text}" if text else head
 

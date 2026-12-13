@@ -1,19 +1,27 @@
 """订单助手的控制器（2026-12-09，`bll/order_assist`）：壳层里跟订单助手有关的逻辑全在这里，`MainWindow` 只留几行转调。
 
-做四件事：
+做五件事：
 1. **跟着资源页那个文件夹拼卡**：资源页发 `folder_state_changed(单)`（进了文件夹、审单详情重算、合同预览拼好 / 在填、
    放进了已制合同；出了文件夹发 -1）→ 问它要「此刻的样子」（`assist_facts`，不连库）→ `card.build` → 摆进明言AI 那一格；
 2. **自动打开 / 挂红点**（2026-12-09 拍板）：这一单有事要办、AI 栏没开着时——设置开着（`settings.auto_open`）、今天还没给这一单
-   自动开过（`settings.seen_today`）、对话闲着（`ChatActivity.assist_idle`）、主窗口在最前面且不在后台运行，就打开右边 AI 栏
-   （`open_ai_panel(focus=False)`，不抢光标）并记下「今天开过」；否则只给明言AI 键挂红点，人点开就灭；
-3. **问模型要推荐**（拍板「每次弹出先问模型」）：卡片真摆在人眼前（AI 栏开着）、这一单还有要人办的项、这一次进文件夹还没问过
+   自动开过（`settings.should_auto_open`）、对话闲着（`ChatActivity.assist_idle`）、主窗口在最前面且不在后台运行，就打开右边 AI 栏
+   （`open_ai_panel(focus=False)`，不抢光标）并记下「今天开过」；否则只给明言AI 键挂红点，人点开就灭。
+   **2026-12-12 用户第 2 条「出现新的冲突时明言助手要自己弹出来」**：冲突记号（`flow.conflict_marks`）里冒出没见过的，今天开过了
+   也照样自动打开一次；新冒出来的那几项的题排到最前面（`_front`）；
+3. **一次问一题**（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`）：进文件夹（这一单有事要办）就替人换到这一单的订单助手对话
+   （`ChatActivity.enter_order_flow(auto=True)`：对话闲着、眼前这个对话是空的或本来就是订单助手对话才换）；卡上摆程序排好的眼前这一题。
+   人点了哪一个（`_on_answered`）：项的题照资源页现成的那几条路写（`assist_pick` 同审单详情那一格的下拉、`assist_excuse`），
+   写成了才记一行「订单助手：磨边：精磨四边」进对话（`record_flow_line`，不问模型）；动作题（复制追问、信息收集完全、填写合同、
+   放进已制合同、录进 ERP）照卡上原来那几颗键走，人点的那一下就是确认（放进已制合同不再多问一句），结果接在那一行后面。
+   跳过的题记在对话的任务里（`save_flow_state`），「跳过的 N 题」拿回来；
+4. **问模型要推荐**（拍板「每次弹出先问模型」）：卡片真摆在人眼前（AI 栏开着）、这一单还有要人办的项、而这几项里有没问过的材料
+   （`advise.item_hashes`：2026-12-12 起按材料指纹记问过没有——新冒出来的冲突是新材料，问一次；人答了一项、别的没变不再问）
    ——在后台线程上读这家客户以前几单的值、`advise.advise_order`（缓存够用不问；演示模式 / 没配齐不问），回来按代号丢旧的；
-   线程以主窗口为父，关窗时 `stop_child_threads` 请停、等停；
-4. **卡上点的那几下**转给资源页现成的那几条路（`assist_pick` / `assist_answer` / `assist_excuse` / `assist_followup` /
-   `assist_mark_complete` / `assist_fill_contract` / `assist_finalize` / `assist_push_erp`），那一句结果也写在对话底下那一行。
+   线程以主窗口为父，关窗时 `stop_child_threads` 请停、等停。推荐只摆在题的选项上，一题最多一个（程序核过的那一个）；
+5. 每一下的那一句结果（资源页提示条上那一句）也写在对话底下那一行。
 
-用不了的人（岗位用不了明言AI 或「订单助手」、外协人员、`agent.order_assist` 关着）卡片不摆、不自动开、不挂红点。
-测试与自检 `settings.AUTO = False`：照样拼卡（用例要看），绝不自动打开 AI 栏。
+用不了的人（`settings.usable`：岗位用不了明言AI 或「订单助手」、外协人员、`agent.order_assist` 关着）卡片不摆、不自动开、不挂红点。
+测试与自检 `settings.AUTO = False`：照样拼卡（用例要看），绝不自动打开 AI 栏、不自动换对话。
 """
 
 from __future__ import annotations
@@ -24,7 +32,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 class _AdviseWorker(QThread):
     """后台读这家客户以前几单的值，要的话再问一次模型要推荐（`advise.advise_order`，永不抛）。"""
 
-    done = Signal(int, int, object, object)          # (代号, 单, 以前几单的值, 推荐或 None)
+    done = Signal(int, int, object, object, bool)    # (代号, 单, 以前几单的值, 推荐或 None, 要没要模型)
 
     def __init__(self, gen: int, res, want_model: bool, parent=None) -> None:
         super().__init__(parent)
@@ -55,7 +63,7 @@ class _AdviseWorker(QThread):
             import sys
 
             print(f"[order_assist] 推荐没取到: {exc!r}", file=sys.stderr, flush=True)
-        self.done.emit(self._gen, int(getattr(self._res, "order_id", 0) or 0), history, advice)
+        self.done.emit(self._gen, int(getattr(self._res, "order_id", 0) or 0), history, advice, self._want_model)
 
 
 class OrderAssistController(QObject):
@@ -67,36 +75,38 @@ class OrderAssistController(QObject):
         self._card_w = getattr(self._chat, "order_card", None)
         self._oid: int | None = None
         self._card = None
+        self._view = None                    # 眼下摆的那一份「一次问一题」（`flow.View`）
+        self._questions: list = []           # 眼下这一单要问的全部题（`flow.questions`）
         self._history: dict = {}             # 单 → 以前几单的值
         self._advice: dict = {}              # 单 → 推荐（`advise.Advice`）
-        self._asked: set = set()             # 这一次进文件夹已经问过模型的单
+        self._asked: dict = {}               # 单 → 这一次进文件夹已经问过模型的那几份材料指纹（`advise.item_hashes` 的值）
         self._loaded: set = set()            # 这一次进文件夹已经读过以前几单的单
+        self._front: dict = {}               # 单 → 新冒出来的冲突那几项的键（题排到最前面）
+        self._entered: set = set()           # 这一次进文件夹已经试过自动换到订单助手对话的单
+        self._in_refresh = False
+        self._again = False
         self._gen = 0
         self._worker: _AdviseWorker | None = None
         if self._orders is not None and hasattr(self._orders, "folder_state_changed"):
             self._orders.folder_state_changed.connect(self.on_folder_state)
         if self._card_w is not None:
             self._card_w.choice_picked.connect(self._on_choice)
-            self._card_w.fill_requested.connect(self._on_fill)
-            self._card_w.excuse_requested.connect(self._on_excuse)
-            self._card_w.ask_ai.connect(self._on_ask_ai)
-            self._card_w.action_requested.connect(self._on_action)
+            self._card_w.answered.connect(self._on_answered)
+            self._card_w.skipped.connect(self._on_skipped)
+            self._card_w.bring_back.connect(self._on_bring_back)
+            self._card_w.enter_requested.connect(self._on_enter)
         if hasattr(self._chat, "order_changed") and self._orders is not None:
             self._chat.order_changed.connect(self._orders.on_order_changed_outside)
+        if hasattr(self._chat, "flow_changed"):
+            self._chat.flow_changed.connect(self.on_flow_changed)
 
     # ---- 用不用得了 ----
 
     @staticmethod
     def usable() -> bool:
-        from bll.auth import features, limits
         from bll.order_assist import settings
 
-        try:
-            if limits.is_outsourcer():
-                return False
-        except Exception:  # noqa: BLE001
-            return False
-        return settings.enabled() and features.allowed("chat") and features.allowed("chat.assist")
+        return settings.usable()
 
     def chat_visible(self) -> bool:
         try:
@@ -114,15 +124,31 @@ class OrderAssistController(QObject):
         if oid != self._orders.assist_folder():
             return
         if oid != self._oid:
-            # 进了另一个文件夹：这一次进文件夹还没问过、还没读过
+            # 进了另一个文件夹：这一次进文件夹还没问过、还没读过、还没试过换对话
             self._oid = oid
-            self._asked.discard(oid)
+            self._asked.pop(oid, None)
             self._loaded.discard(oid)
+            self._entered.discard(oid)
+            self._front.pop(oid, None)
             self._stop_worker()
         self.refresh()
 
     def refresh(self) -> None:
-        """照此刻的样子重拼卡、决定开不开 / 挂不挂红点 / 问不问模型。"""
+        """照此刻的样子重拼卡、决定开不开 / 挂不挂红点 / 换不换对话 / 问不问模型，最后摆眼前这一题。"""
+        if self._in_refresh:
+            self._again = True
+            return
+        self._in_refresh = True
+        try:
+            self._refresh_once()
+            if self._again:
+                self._again = False
+                self._render()
+        finally:
+            self._in_refresh = False
+            self._again = False
+
+    def _refresh_once(self) -> None:
         from bll.order_assist import advise, card as card_mod, items as items_mod
 
         oid = self._oid
@@ -138,25 +164,62 @@ class OrderAssistController(QObject):
             advice = advise.current(advice, items_mod.collect(res, history=history), history,
                                     items_mod.doc_sentences(res))
         self._card = card_mod.build(res, facts, history=history, advice=advice)
-        if self._card_w is not None:
-            self._card_w.show_card(self._card)
-        self._decide()
+        self._decide(res)
+        self._render()
 
-    def _decide(self) -> None:
-        from bll.order_assist import settings, stage as st
+    def on_flow_changed(self) -> None:
+        """换了一个对话 / 换了模式：卡上照眼前这个对话重摆（是这一单的订单助手对话就摆题）。"""
+        if self._in_refresh:
+            self._again = True
+            return
+        self._render()
 
+    def _in_flow(self) -> bool:
+        getter = getattr(self._chat, "flow_order", None)
+        if self._oid is None or not callable(getter):
+            return False
+        try:
+            return getter() == self._oid
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _render(self) -> None:
+        """照眼前这张卡与这个对话摆卡片（不连库；是订单助手对话时读一次它的状态，之后在内存里）。"""
+        from bll.order_assist import flow
+
+        if self._card_w is None:
+            return
         card = self._card
         if card is None or self._oid is None:
+            self._card_w.show_card(None)
             return
+        in_flow = self._in_flow()
+        state = self._chat.flow_state() if in_flow else {}
+        _res, facts = self._orders.assist_facts(self._oid) if self._orders is not None else (None, None)
+        self._questions = flow.questions(card, facts, state, front=self._front.get(self._oid, ()))
+        self._view = flow.view(self._questions, state, in_flow=in_flow)
+        self._card_w.show_card(card, self._view)
+
+    def _decide(self, res=None) -> None:
+        from bll.order_assist import flow, settings, stage as st
+
+        card = self._card
+        oid = self._oid
+        if card is None or oid is None:
+            return
+        marks = flow.conflict_marks(card)
+        new = settings.new_conflicts(oid, marks)
+        # 第一次摆这一单时冲突都没见过，但那不叫「冒出来」：照程序的先后问；记过之后再冒出来的才排到最前面
+        surfaced = new if settings.has_record(oid) else set()
         visible = self.chat_visible()
         if card.attention and not visible:
             opened = False
-            if (settings.AUTO and settings.auto_open() and not settings.seen_today(self._oid)
+            if (settings.AUTO and settings.auto_open() and settings.should_auto_open(oid, marks)
                     and self._chat.assist_idle() and self._window_in_front()):
                 why = self._win.open_ai_panel(focus=False)
                 opened = self.chat_visible()
                 if opened:
-                    settings.mark_seen(self._oid)
+                    settings.mark_seen(oid, marks)
                 elif why:
                     import sys
 
@@ -165,12 +228,59 @@ class OrderAssistController(QObject):
             visible = opened
         else:
             self._set_dot(False)
+            if visible and card.stage != st.READING and (new or not settings.has_record(oid)):
+                # 卡片摆在人眼前（AI 栏本来就开着）：记一笔「摆过」与此刻的冲突（2026-12-12 复核）。原先只在有新冲突时记，
+                # 头一回摆出来时没有冲突的单就永远没有记录，之后冒出来的冲突排不到最前面。只记摆过、不算「今天自动开过」；
+                # 记过了、又没有新冲突就不再写（这一下每次后台重算都会走到）
+                settings.mark_seen(oid, marks, opened=False)
+        if surfaced and visible:
+            # 新冒出来的冲突（第 2 条）：那几项的题排到最前面；已经试过换对话也再试一次（对话闲着、眼前是空的或订单助手对话才换）
+            self._front[oid] = set(self._front.get(oid, set())) | {flow.mark_key(m) for m in surfaced}
+            self._entered.discard(oid)
+        self._auto_enter()
         if card.stage == st.READING:
             return
-        want_model = visible and card.stage == st.GAPS and self._oid not in self._asked
-        want_history = self._oid not in self._loaded
+        want_model = visible and card.stage == st.GAPS and self._new_material(res)
+        want_history = oid not in self._loaded
         if (want_model or want_history) and self._worker is None:
             self._start_worker(want_model)
+
+    def _auto_enter(self) -> None:
+        """进文件夹（这一单有事要办）就替人换到这一单的订单助手对话（2026-12-12 第 3 条）。一次进文件夹只试一次。"""
+        from bll.order_assist import settings, stage as st
+
+        card = self._card
+        oid = self._oid
+        if (oid is None or card is None or oid in self._entered or not card.attention or card.stage == st.READING
+                or not (settings.AUTO and settings.auto_open())):
+            return
+        self._entered.add(oid)
+        if self._in_flow():
+            return
+        enter = getattr(self._chat, "enter_order_flow", None)
+        if not callable(enter):
+            return
+        why = enter(oid, card.head, auto=True)
+        if why:
+            import sys
+
+            print(f"[order_assist] 没换到订单助手对话：{why}", file=sys.stderr, flush=True)
+
+    def _hashes(self, res) -> set:
+        """这一单此刻卡上那几项的材料指纹（问过模型没有按它认）。"""
+        from bll.order_assist import advise, items as items_mod
+
+        if res is None:
+            return set()
+        history = self._history.get(self._oid)
+        rows = items_mod.collect(res, history=history)
+        return set(advise.item_hashes(rows, history, items_mod.doc_sentences(res)).values())
+
+    def _new_material(self, res) -> bool:
+        if res is None:
+            return False
+        got = self._hashes(res)
+        return bool(got) and not got <= self._asked.get(self._oid, set())
 
     def on_chat_visibility(self) -> None:
         """AI 栏开了 / 收了（壳层 `_sync_chrome_state` 转调）：开着就灭红点、该问模型就问；
@@ -178,8 +288,9 @@ class OrderAssistController(QObject):
         收起不算「自动开过」之外的又一次：不再自动打开，只挂红点。"""
         if self.chat_visible():
             self._set_dot(False)
-            if self._card is not None:
-                self._decide()
+            if self._card is not None and self._orders is not None and self._oid is not None:
+                res, _facts = self._orders.assist_facts(self._oid)
+                self._decide(res)
         else:
             self._set_dot(bool(self._card is not None and self._card.attention))
 
@@ -200,6 +311,8 @@ class OrderAssistController(QObject):
     def _clear(self) -> None:
         self._oid = None
         self._card = None
+        self._view = None
+        self._questions = []
         self._stop_worker()
         if self._card_w is not None:
             self._card_w.show_card(None)
@@ -213,7 +326,7 @@ class OrderAssistController(QObject):
             return
         self._gen += 1
         if want_model:
-            self._asked.add(self._oid)
+            self._asked.setdefault(self._oid, set()).update(self._hashes(res))
         worker = _AdviseWorker(self._gen, res, want_model, self._win)     # 以主窗口为父：关窗时 stop_child_threads 等它
         worker.done.connect(self._on_worker_done)
         worker.finished.connect(worker.deleteLater)
@@ -222,7 +335,7 @@ class OrderAssistController(QObject):
             self._card_w.set_busy(True)
         worker.start()
 
-    def _on_worker_done(self, gen: int, oid: int, history, advice) -> None:
+    def _on_worker_done(self, gen: int, oid: int, history, advice, want_model: bool = False) -> None:
         self._worker = None
         if self._card_w is not None:
             self._card_w.set_busy(False)
@@ -233,6 +346,10 @@ class OrderAssistController(QObject):
         if advice is not None:
             self._advice[oid] = advice
         if oid == self._oid:
+            if want_model and self._orders is not None:
+                # 问模型那一趟是带着以前几单的值问的：照同一份材料记下问过（不然读回以前几单的值之后指纹一变又问一趟）
+                res, _facts = self._orders.assist_facts(oid)
+                self._asked.setdefault(oid, set()).update(self._hashes(res))
             self.refresh()
 
     def _stop_worker(self) -> None:
@@ -247,7 +364,103 @@ class OrderAssistController(QObject):
         if self._card_w is not None:
             self._card_w.set_busy(False)
 
-    # ---- 卡上点的那几下 ----
+    # ---- 一次问一题：人点的那几下（2026-12-12 第 3 条） ----
+
+    def _row_sig(self, key: str) -> tuple:
+        """审单详情这一项此刻的样子（写成没有按它前后比）。"""
+        if self._orders is None or self._oid is None or not key:
+            return ()
+        res, _facts = self._orders.assist_facts(self._oid)
+        row = next((r for r in (getattr(res, "items", None) or []) if r.spec.key == key), None)
+        if row is None:
+            return ()
+        return (row.status, str(row.value or ""), str(getattr(row, "waived_by", "") or ""),
+                str(getattr(row, "excused_kind", "") or ""), str(getattr(row, "asked_by", "") or ""))
+
+    def _on_answered(self, qid: str, key: str, text: str = "") -> None:
+        from bll.inbox import view as inbox_view
+        from bll.order_assist import flow
+
+        oid = self._oid
+        q = next((x for x in self._questions if x.qid == qid), None)
+        if oid is None or q is None or self._orders is None or not self._in_flow():
+            return
+        refusal = getattr(self._chat, "flow_refusal", None)
+        if callable(refusal) and refusal():
+            return                          # 正在回答：原因已写在对话底下那一行
+        plan = flow.answer_plan(q, key, text)
+        if plan is None:
+            return
+        do = plan["do"]
+        if do == flow.DO_EACH:
+            self._save_state(dict(self._chat.flow_state(), each=True))
+            self._record(flow.answer_line(q, plan))
+            self.refresh()
+            return
+        if do in (flow.DO_VALUE, flow.DO_EXCUSE):
+            before = self._row_sig(q.item_key)
+            if do == flow.DO_VALUE:
+                self._orders.assist_pick(oid, q.item_key, plan["value"])
+            else:
+                self._orders.assist_excuse(oid, q.item_key)
+            self._say(self._orders_said())
+            if self._row_sig(q.item_key) != before:
+                self._record(flow.answer_line(q, plan))
+            self.refresh()
+            return
+        o = self._orders
+        handlers = {flow.DO_COPY: o.assist_followup, flow.DO_COMPLETE: o.assist_mark_complete,
+                    flow.DO_FILL: o.assist_fill_contract, flow.DO_REFILL: o.assist_fill_contract,
+                    flow.DO_FINAL: lambda: o.assist_finalize(ask=False), flow.DO_ERP: o.assist_push_erp}
+        fn = handlers.get(do)
+        if fn is None:
+            return
+        said = fn()
+        said = said if isinstance(said, str) and said else self._orders_said()
+        self._say(said)
+        if do == flow.DO_COPY:
+            copied, ok_said = inbox_view.followup(self._orders.assist_facts(oid)[0])
+            if copied and said == ok_said:          # 真复制上了：这一题不再问（缺的那几项等客户回话）
+                self._save_state(flow.mark_done(self._chat.flow_state(), q))
+        self._record(flow.answer_line(q, plan, said))
+        self.refresh()
+
+    def _on_skipped(self, qid: str) -> None:
+        from bll.order_assist import flow
+
+        q = next((x for x in self._questions if x.qid == qid), None)
+        if q is None or not self._in_flow():
+            return
+        self._save_state(flow.skip(self._chat.flow_state(), q))
+        self._render()
+
+    def _on_bring_back(self) -> None:
+        from bll.order_assist import flow
+
+        if not self._in_flow():
+            return
+        self._save_state(flow.bring_back(self._chat.flow_state()))
+        self._render()
+
+    def _on_enter(self) -> None:
+        """卡上那颗「订单助手」（眼前是别的对话时）：换到这一单的订单助手对话。"""
+        if self._oid is None or self._card is None:
+            return
+        enter = getattr(self._chat, "enter_order_flow", None)
+        if callable(enter):
+            enter(self._oid, self._card.head, auto=False)
+
+    def _save_state(self, state: dict) -> None:
+        saver = getattr(self._chat, "save_flow_state", None)
+        if callable(saver):
+            saver(state)
+
+    def _record(self, line: str) -> None:
+        recorder = getattr(self._chat, "record_flow_line", None)
+        if callable(recorder) and line:
+            recorder(line)
+
+    # ---- 说一句结果、给某一项写一个值 ----
 
     def _say(self, said) -> None:
         if isinstance(said, str) and said and hasattr(self._chat, "show_hint"):
@@ -261,38 +474,15 @@ class OrderAssistController(QObject):
             self._orders.assist_pick(self._oid, key, value)
             self._say(self._orders_said())
 
-    def _on_fill(self, key: str) -> None:
-        if self._oid is not None:
-            self._orders.assist_answer(self._oid, key)
-            self._say(self._orders_said())
-
-    def _on_excuse(self, key: str) -> None:
-        if self._oid is not None:
-            self._orders.assist_excuse(self._oid, key)
-            self._say(self._orders_said())
-
-    def _on_ask_ai(self, _key: str, label: str) -> None:
-        from bll.order_assist import text as TX
-
-        said = self._chat.prefill_input(TX.ASK_AI_TEXT.format(label=label))
-        self._say(said)
-
-    def _on_action(self, action: str) -> None:
-        o = self._orders
-        handlers = {"copy_ask": o.assist_followup, "complete": o.assist_mark_complete,
-                    "fill": o.assist_fill_contract, "refill": o.assist_fill_contract,
-                    "final": o.assist_finalize, "erp": o.assist_push_erp}
-        fn = handlers.get(action)
-        if fn is None:
-            return
-        said = fn()
-        self._say(said if isinstance(said, str) and said else self._orders_said())
-
     # ---- 给环境快照 ----
 
     def env(self) -> dict:
-        from bll.order_assist import card as card_mod
+        from bll.order_assist import card as card_mod, flow
 
         if self._card is None or self._oid is None:
             return {}
-        return card_mod.env_payload(self._card)
+        out = card_mod.env_payload(self._card)
+        part = flow.env_part(self._view) if self._view is not None else {}
+        if out and part:
+            out["flow"] = part
+        return out

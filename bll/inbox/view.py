@@ -12,11 +12,18 @@
 推断出来的、人定的正好是一个选项时下拉直接摆着它；没收到的摆灰色「未提供」；没收齐、有冲突的不摆选项。
 选一个不用再写什么、后面也不跟着问的选项当场记下（可推断的、选的正好是推断的那一个 = 确认推断）；要写具体的、
 后面跟着要问几项的弹小窗（`choose_plan`）。
+
+有冲突的那一行（2026-12-12 用户：「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」）：下拉里先摆几份资料各写的
+那几种、每一种后面写是哪份资料说的（`said_values` / `cell_entries`，`ItemResult.said` 一份判据——页签、网页版、订单助手卡、
+问人的那一句都照它摆）；单选题再接上清单上其余的选项，填空题接「其他…」（自己写，弹补答小窗）。人在这一行上填过
+（含 2026-12-07 之前没记 `seen` 的老格子）的，下拉上摆着他填的那一个，冲突照旧标红。
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
+from dataclasses import dataclass
 
 #: 能补答的状态
 ASKABLE = ("missing", "partial", "conflict", "inferred", "manual", "confirmed")
@@ -45,9 +52,12 @@ def group_key(text: str) -> str:
 
 
 def inline(res) -> bool:
-    """这一行在「值」那一格摆下拉直接选吗：单选题、有选项、状态没着落或是人答的。"""
+    """这一行在「值」那一格摆下拉直接选吗：单选题、有选项、状态没着落或是人答的；填空题有冲突时也摆
+    （2026-12-12：几份资料各写的那几种挑一个，或「其他…」自己写，`cell_entries`）。附件类不摆。"""
     spec = res.spec
-    return spec.kind == "choice" and bool(spec.options) and res.status in INLINE
+    if spec.kind == "choice":
+        return bool(spec.options) and res.status in INLINE
+    return spec.kind != "file" and res.status == "conflict" and bool(said_values(res))
 
 
 def sources(evidences) -> str:
@@ -106,7 +116,9 @@ def draft_state_text(state: dict) -> str:
     short = made[5:16] if len(made) >= 16 and made[4] == "-" else made
     n = len(state.get("files") or [])
     said = (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
-    return said + ("，原件变了" if state.get("stale") else "")
+    # 填完之后审单详情里人答的又改过（2026-12-12，`contract_draft.answers_stale`）：同预览那一格的「审单详情改过」
+    return (said + ("，原件变了" if state.get("stale") else "")
+            + ("，审单详情改过" if state.get("answers_stale") else ""))
 
 
 def rule_ref(res) -> int | None:
@@ -233,30 +245,151 @@ def first_source(res):
     return next((e for e in res.evidences if e.file_id), None)
 
 
-def row_data(res, *, read_only: bool = False) -> dict:
-    """一行背后记着的那几样（双击、右键、补答小窗按它办）。`read_only`：散件审单（2026-11-08，`bll/inbox/loose.py`）
-    ——几份还没放进文件夹的文件没有「这一单」可记，只许打开出处文件（补答、确认、不算缺、看规则都不摆）。"""
+def row_data(res, *, read_only: bool = False, loose: bool = False) -> dict:
+    """一行背后记着的那几样（双击、右键、补答小窗按它办）。`read_only`：只许打开出处文件（补答、确认、不算缺、看规则都不摆）。
+    `loose`：散件审单「审几个文件」那一页（2026-11-08，`bll/inbox/loose.py`；2026-12-12 起能答）——几份还没放进文件夹的文件
+    只有填写、确认、撤回（`bll/inbox/loose_answers`），「不算缺」「还是要问」「看规则」是这一单的事，不摆。"""
     first = first_source(res)
     d = {"key": res.spec.key, "status": res.status, "file_id": first.file_id if first is not None else None,
          "quote": quote_of(first),
          "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
          "options": list(res.spec.options),
-         "excusable": bool(getattr(res, "excusable", False)) and not read_only,
+         "excusable": bool(getattr(res, "excusable", False)) and not read_only and not loose,
          "excused_kind": str(getattr(res, "excused_kind", "") or ""),
          "waived": bool(getattr(res, "waived_by", "")),
          "asked": bool(getattr(res, "asked_by", "")),
-         "rule_ref": rule_ref(res)}
+         "rule_ref": rule_ref(res),
+         # 有冲突时几份资料各写的那几种（2026-12-12）：补答小窗里摆成能挑能改的下拉，一格不预填（铁律 3）
+         "said": [s.value for s in said_values(res)] if res.status == "conflict" else []}
     if read_only:
         d["read_only"] = True
+    elif loose:
+        d["loose"] = True
     return d
 
 
 # ---------------------------------------------------------------- 「值」那一格的下拉
 
+#: 下拉里「其他…」那一项的值（2026-12-12）：选了它弹补答小窗自己写，不当场记任何东西
+OTHER = "__other__"
+#: 「其他…」那一项的名字
+OTHER_NAME = "其他…"
+
+
+@dataclass(frozen=True)
+class Said:
+    """一份资料上写着的一种说法（`ItemResult.said` 的一条）。`value` 是选了写进去的值（单选题是选项原文），
+    `label` 是摆出来的字，`source` 是出处（几份并在一起，数据），`quote` 是原文片段，`norm` 是归一值。"""
+
+    value: str
+    label: str
+    source: str = ""
+    quote: str = ""
+    norm: str = ""
+
+
+def _plain(value) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(value or ""))).casefold()
+
+
+def _option_of(spec, value: str) -> str:
+    """一句值是不是清单上的一个选项（原文、去掉半句的名字都认）；不是回空串。"""
+    if value in spec.options:
+        return value
+    k = _plain(value)
+    return next((o for o in spec.options if k and (_plain(o) == k or _plain(option_name(o)) == k)), "")
+
+
+def said_values(row) -> list:
+    """这一行几份资料各写的什么（人工那一条不算，一种说法只摆一次、出处并在一起）——页签下拉、网页版、订单助手卡、
+    问人的那一句都照它摆（2026-12-12，判据只此一份）。照 `ItemResult.said`；那一格是空的（手搭的结论、老结论）就照证据现算：
+    单选题认得出选项的写选项原文，认不出的照原文写。"""
+    spec = row.spec
+    choice = spec.kind == "choice"
+    got = list(getattr(row, "said", ()) or ())
+    if got:
+        out = []
+        for n, text, src, quote in got:
+            text = str(text or "")
+            out.append(Said(value=text, label=option_name(text) if (choice and text in spec.options) else text,
+                            source=str(src or ""), quote=str(quote or ""), norm=str(n or "")))
+        return out
+    from bll.inbox.checklist import INFERRED, MANUAL
+
+    seen: dict = {}
+    for e in getattr(row, "evidences", None) or ():
+        raw = str(e.value or "").strip()
+        if not raw or e.kind == MANUAL or getattr(e, "blank", False):
+            continue
+        value = (_option_of(spec, str(e.norm or "")) or _option_of(spec, raw) or raw) if choice else raw
+        k = _plain(e.norm or value)
+        src = f"按{e.rule}" if (e.kind == INFERRED and e.rule) else str(e.source or "")
+        got_one = seen.get(k)
+        if got_one is None:
+            seen[k] = Said(value=value, label=option_name(value) if (choice and value in spec.options) else value,
+                           source=src, quote=str(e.quote or "").strip(), norm=k)
+        elif src and src not in got_one.source.split("；"):
+            seen[k] = Said(value=got_one.value, label=got_one.label,
+                           source=f"{got_one.source}；{src}" if got_one.source else src,
+                           quote=got_one.quote, norm=got_one.norm)
+    return list(seen.values())
+
+
+def manual_value(row) -> str:
+    """这一行上人填过的那一个（填写的原值；单选题认得出选项的写选项原文）；没填过回空串。"""
+    from bll.inbox.checklist import MANUAL
+
+    e = next((x for x in (getattr(row, "evidences", None) or ()) if x.kind == MANUAL and str(x.value or "").strip()),
+             None)
+    if e is None:
+        return ""
+    raw = str(e.value).strip()
+    if row.spec.kind == "choice":
+        return _option_of(row.spec, str(e.norm or "")) or _option_of(row.spec, raw)
+    return raw
+
+
+def cell_entries(res) -> list:
+    """「值」那一格下拉里摆哪几项、按什么先后：[{value, label, note, said}]（`note` 是出处，数据）。
+
+    - 单选题：清单上的全部选项；有冲突时几份资料说到的那几个排在前面、后面写是哪份资料说的；
+    - 填空题有冲突：几份资料各写的那几种（带出处）、人填过的那一个（出处写人工）、最后「其他…」（`OTHER`）。"""
+    spec = res.spec
+    if spec.kind == "choice":
+        notes: dict = {}
+        if res.status == "conflict":
+            for s in said_values(res):
+                if s.value in spec.options and s.value not in notes:
+                    notes[s.value] = s.source
+        ordered = [o for o in notes] + [o for o in spec.options if o not in notes]
+        return [{"value": o, "label": option_name(o), "note": notes.get(o, ""), "said": o in notes} for o in ordered]
+    out, have = [], set()
+    for s in said_values(res):
+        if s.value and _plain(s.value) not in have:
+            have.add(_plain(s.value))
+            out.append({"value": s.value, "label": s.label, "note": s.source, "said": True})
+    mine = manual_value(res)
+    if mine and _plain(mine) not in have:
+        from bll.inbox.checklist import MANUAL
+
+        src = next((str(e.source or "") for e in res.evidences if e.kind == MANUAL), "")
+        out.append({"value": mine, "label": mine, "note": src, "said": False})
+    out.append({"value": OTHER, "label": OTHER_NAME, "note": "", "said": False})
+    return out
+
+
 def choice_values(res) -> tuple:
-    """下拉一开始摆着哪一个（选项原文）：推断出来的、人定的正好是一个选项时就是它；别的空着。"""
-    values = tuple(res.values or ()) if res.status in SHOWS_PICK else ()
+    """下拉一开始摆着哪一个（`cell_entries` 里的值）：推断出来的、人定的正好是一个选项时就是它；有冲突而人在这一行上
+    填过的（2026-12-07 之前没记 `seen` 的老格子，或填了之后又来了新说法）摆他填的那一个（2026-12-12：原先什么都不摆，
+    看着就是没选上；冲突照旧标红）；别的空着。"""
+    if res.spec.kind != "choice":
+        mine = manual_value(res) if res.status == "conflict" else ""
+        return (mine,) if mine else ()
     options = list(res.spec.options)
+    if res.status == "conflict":
+        mine = manual_value(res)
+        return (mine,) if mine in options else ()
+    values = tuple(res.values or ()) if res.status in SHOWS_PICK else ()
     return (values[0],) if len(values) == 1 and values[0] in options else ()
 
 
@@ -282,7 +415,9 @@ def choose_plan(result, key: str, option: str) -> dict | None:
 
     - {"do": "confirm", "value": 这一行原来的值}：可推断、选的正好是推断的那一个 = 确认推断；
     - {"do": "fill", "value": 选项}：不用再写什么、后面也不跟着问——当场记下；
-    - {"do": "dialog", "spec", "choices", "follow", "preset"}：要写具体的、或后面跟着要问几项（小窗里一格都不预填，铁律 3）。
+    - {"do": "dialog", "spec", "choices", "follow", "preset"}：要写具体的、或后面跟着要问几项（小窗里一格都不预填，铁律 3）；
+    - {"do": "other"}：选了「其他…」（`OTHER`）——弹补答小窗自己写（2026-12-12）。
+    填空题有冲突那一行（2026-12-12）：选的是下拉里摆着的那几种之一（`cell_entries`）就是 {"do": "fill", "value": 那一种}。
     """
     from bll.inbox import checklist
 
@@ -290,6 +425,13 @@ def choose_plan(result, key: str, option: str) -> dict | None:
     if row is None:
         return None
     spec = row.spec
+    if option == OTHER:
+        return {"do": "other"} if (spec.kind != "file" and inline(row)) else None
+    if spec.kind != "choice":
+        if not inline(row):
+            return None
+        hit = next((e["value"] for e in cell_entries(row) if e["value"] != OTHER and e["value"] == option), "")
+        return {"do": "fill", "value": hit} if hit else None
     choices = tuple(c for c in (option,) if c in spec.options)
     if not choices:
         return None
@@ -304,6 +446,33 @@ def choose_plan(result, key: str, option: str) -> dict | None:
     current = tuple(row.values or ())
     preset = current[0] if len(current) == 1 and current[0] in choices else ""
     return {"do": "dialog", "spec": spec, "choices": choices, "follow": follow, "preset": preset}
+
+
+def pick_dialog(plan: dict) -> dict:
+    """`choose_plan` 回的 dialog 那一种 → 交给浏览器摆那扇小窗的那一份（网页版资源页「审单详情」与 AI审单页「审几个文件」
+    同一份，2026-12-12 从 `web/server/routers/inbox.py` 挪来）：标题、几个选项、哪几个要写具体的、选了之后跟着问哪几项
+    （每一项的名字、选项、要不要挂月历）。一格都不预填（铁律 3），`preset` 只是这一行原来那一个选项。"""
+    from bll.widgets.date_kind import looks_like_date
+
+    spec = plan["spec"]
+
+    def field(child) -> dict:
+        return {"key": child.key, "label": child.label, "kind": child.kind,
+                "options": [{"value": o, "label": option_name(o)} for o in child.options],
+                "date": looks_like_date(child.key, child.label)}
+
+    seen: set = set()
+    fields = []
+    for c in plan["choices"]:
+        for child in plan["follow"].get(c, []):
+            if child.key not in seen:
+                seen.add(child.key)
+                fields.append(field(child))
+    return {"key": spec.key, "title": f"填写：{spec.label}", "label": spec.label,
+            "choices": [{"value": c, "label": option_name(c)} for c in plan["choices"]],
+            "detail": [c for c in plan["choices"] if c in spec.detail],
+            "follow": {c: [f.key for f in plan["follow"].get(c, [])] for c in plan["choices"]},
+            "fields": fields, "preset": plan["preset"]}
 
 
 # ---------------------------------------------------------------- 右键菜单
@@ -345,7 +514,14 @@ def menu_keys(d: dict) -> list:
         keys.append("temper")           # 「钢化」那一行：逐片、逐层选（2026-12-07，`temper_pickable`）
     if d.get("file_id"):
         keys.append("open")
+    if d.get("loose"):
+        # 散件审单（2026-12-12）：只有填写、确认、撤回与打开出处文件（`row_data` 的 `loose`）
+        keys = [k for k in keys if k in LOOSE_MENU]
     return keys
+
+
+#: 散件审单那一页的右键里能有哪几项（2026-12-12）
+LOOSE_MENU = ("fill", "confirm", "clear", "open")
 
 
 def can_clear(d: dict) -> bool:
@@ -626,8 +802,8 @@ def temper_pickable(result, res) -> bool:
 TEMPER_PICK_NAME = MENU_ZH["temper"]
 
 
-def _row_json(res, pieces, *, read_only: bool = False, temper_pick: bool = False) -> dict:
-    d = row_data(res, read_only=read_only)
+def _row_json(res, pieces, *, read_only: bool = False, temper_pick: bool = False, loose: bool = False) -> dict:
+    d = row_data(res, read_only=read_only, loose=loose)
     if temper_pick and not read_only:
         d["temper_pick"] = True
     item = {
@@ -642,11 +818,20 @@ def _row_json(res, pieces, *, read_only: bool = False, temper_pick: bool = False
         "options": [{"value": o, "label": option_name(o)} for o in res.spec.options],
         "rule_ref": d["rule_ref"],
     }
+    if res.status == "conflict":
+        # 几份资料各写的什么（2026-12-12，`said_values`）：补答小窗里能挑
+        item["said"] = [{"value": s.value, "label": s.label, "source": s.source} for s in said_values(res)]
+    heard = [str(x) for x in (getattr(res, "heard", ()) or ()) if str(x)]
+    if heard:
+        # 这一行此刻文件上写着的几种（归一后，2026-12-12 复核）：浏览器填这一格时原样交回，记进 `seen` 的只认人看见过的
+        # （`actions.seen_for`）——后台在他看过之后才读出来的说法照旧和他的答案比冲突
+        item["heard"] = heard
     if inline(res) and not read_only:          # 散件审单没有下拉可点（只读）
         picked = choice_values(res)
-        name = option_name(picked[0]) if picked else ""
+        entries = cell_entries(res)
+        name = next((e["label"] for e in entries if picked and e["value"] == picked[0]), "")
         item["choice"] = {"picked": picked[0] if picked else "", "missing": res.status == "missing",
-                          "rest": cell_rest(choice_shown(res), name)}
+                          "rest": cell_rest(choice_shown(res), name), "options": entries, "other": OTHER}
     if temper_pick and not read_only:
         item["temper_pick"] = TEMPER_PICK_NAME
     subs = piece_rows(res.spec.key, pieces)
@@ -671,7 +856,8 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
     组、小组、展开的那一行各带一个 `key` / `fold_key`：收放按它记，与电脑版重摆时记收放的键一样（`group_key`）。"""
     if result is None:
         return {"summary": "", "groups": [], "columns": list(COLUMNS)}
-    # 散件审单（2026-11-08，`bll/inbox/loose.py`）缺省只读：每一行只许打开出处文件
+    # 散件审单（2026-11-08，`bll/inbox/loose.py`）缺省只读：每一行只许打开出处文件；调用方给 `read_only=False`
+    # （2026-12-12 起电脑版 AI审单页、网页版「审几个文件」）就能答——只有填写、确认、撤回（`row_data` 的 `loose`）
     loose = bool(getattr(result, "loose", False))
     read_only = loose if read_only is None else bool(read_only)
     groups: list = []
@@ -742,8 +928,8 @@ def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict
     for name, rows in result.groups():
         groups.append({"title": f"{name}（{len(rows)}）", "key": name, "open": not result.folded(name), "kind": "items",
                        "problem": group_problem(name), "lead": "", "subs": [],
-                       "items": [_row_json(r, pieces, read_only=read_only, temper_pick=temper_pickable(result, r))
-                                 for r in rows], "rows": []})
+                       "items": [_row_json(r, pieces, read_only=read_only, temper_pick=temper_pickable(result, r),
+                                           loose=loose) for r in rows], "rows": []})
     notes = list(result.notes) + ([ai_said] if ai_said else [])
     if notes:
         groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],
@@ -764,4 +950,6 @@ __all__ = [
     "row_value", "row_where",
     "rule_ref", "sources", "standard_cells", "standard_tips", "standards_parts", "tooltip",
     "INTERNAL_GROUP", "internal_cells", "internal_parts", "internal_tips",
+    "OTHER", "OTHER_NAME", "Said", "cell_entries", "manual_value", "said_values",
+    "LOOSE_MENU", "pick_dialog",
 ]

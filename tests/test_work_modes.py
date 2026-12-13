@@ -59,10 +59,14 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
 
     keys = [m.key for m in work_modes.builtins()]
     # 2026-11-15 多一个「填设备参数」、2026-11-22 多一个「知识库引导」、2026-11-24 多一个「知识库维护」、
-    # 2026-12-06 多一个「价目表维护」，都排在维护模式前面
-    assert keys == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain", "price_maintain", "maintenance"]
+    # 2026-12-06 多一个「价目表维护」，都排在维护模式前面；2026-12-12「订单助手」排在最后、不摆进「模式切换」
+    assert keys == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain", "price_maintain", "maintenance",
+                    "order_flow"]
     names = [m.name for m in work_modes.builtins()]
-    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "价目表维护", "维护模式"]
+    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "价目表维护", "维护模式", "订单助手"]
+    flow = work_modes.builtins()[7]
+    assert flow.groups == ("orders",) and not flow.strong and not flow.in_menu and "orders" in TOOL_GROUPS
+    assert all(m.in_menu for m in work_modes.builtins()[:7])
     price = work_modes.builtins()[5]
     assert price.groups == ("pricing",) and price.strong and "pricing" in TOOL_GROUPS
     keep = work_modes.builtins()[4]

@@ -51,6 +51,10 @@ GOAL_MAX = 400
 
 #: 哪几种工作模式要记任务（`bll/ai/work_modes` 的 key）
 TASKED_MODES = ("rule_learn", "plant", "kb_guide")
+#: 订单助手（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`）：任务由进订单助手那一下建（`ChatService.start_task`，
+#: state 记着哪一单、跳过了哪几题、复制过追问没有），**不在第一轮里自动建**（不在 `TASKED_MODES` 里：没有那一单就没有这件任务）；
+#: 步骤是程序照这一单的阶段现排的，不在 `PLANS` 里——`note()` 只交他跳过了哪几题，别的在环境快照那一段里
+ORDER_FLOW = "order_flow"
 
 #: 预设的步骤：工作模式 → ((键, 名字, 调了哪几个工具算做了), …)。tools 空 = 模型自己动脑子那一步（起草），
 #: 后面有一步做了它就算做了（起草完才试得了转）
@@ -306,7 +310,12 @@ def record_answer(task: Task, final: str) -> Task:
 # ---------------------------------------------------------------- 给模型看的那一段
 
 def note(task: Task) -> str:
-    """每一轮摆在用户那句话前面的那条 system（只给模型看，不存历史）：这件任务到哪儿了。"""
+    """每一轮摆在用户那句话前面的那条 system（只给模型看，不存历史）：这件任务到哪儿了。
+    订单助手那一种只交他跳过了哪几题（没跳过回空串，调用方不摆）：步骤与眼前这一题在环境快照里。"""
+    if task.kind == ORDER_FLOW:
+        from bll.order_assist.flow import skipped_note
+
+        return skipped_note(task.state)
     head = f"【任务 · {task.title or task.kind} · 第 {task.turns} 轮" + ("，上一轮已经做完" if task.done else "") + "】"
     lines = [head]
     if task.goal:

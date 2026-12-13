@@ -269,6 +269,23 @@ def box_kinds_of(source: str) -> list[str]:
     return []
 
 
+def decided_packaging(source: str) -> str:
+    """原文里「审单详情里人定的」那一段定了包装（2026-12-12 复核，`handoff.parse_decided`）：照定下的那一个写，写法同
+    `packaging_of`（「标准木箱」写「木箱包装」、「双面贴膜+标准木箱」写「双面贴膜+木箱包装」）；「特殊包装：…」写人写的那一句；
+    认不出包装字样的选项（「斜架」「垫瓦楞纸」）照原样写。文件里别的包装说法一个都不算。没定回空串。"""
+    from bll.inbox.handoff import DECIDED_HEAD, parse_decided
+
+    hit = parse_decided(source).get("packaging") if DECIDED_HEAD in str(source or "") else None
+    if hit is None:
+        return ""
+    value = " ".join(str(hit.value or "").split())
+    _head, sep, detail = value.partition("：")
+    if sep and detail.strip():
+        return detail.strip()
+    got = packaging_of(value)
+    return value if (got == "裸片" and "裸片" not in value) else got
+
+
 def packaging_of(source: str) -> str:
     """原件里提到的包装，几样用「+」连：贴膜在前（`film_wrap_of`），再珍珠棉、铁架、裸片，箱子在最后、
     写成「〈几种箱子〉包装」（「双面贴膜+珍珠棉+木箱包装」，2026-10-26 用户：「如是木箱，就是“木箱包装”」）；
@@ -336,7 +353,9 @@ def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str,
             delivery = f"与前面订单一起送至{spot}"
         elif not delivery or delivery.startswith("送"):
             delivery = f"送至{spot}"
-    new = f"{packaging_of(source)}，{delivery}。" if delivery else f"{packaging_of(source)}。"
+    # 审单里人定了包装（2026-12-12 复核）：照定下的写，文件里别的包装说法不算
+    packing = decided_packaging(source) or packaging_of(source)
+    new = f"{packing}，{delivery}。" if delivery else f"{packing}。"
     if len(given) == 1 and _wording_core(new) == _wording_core(given[0]):
         return new, ""
     if not given:
@@ -368,7 +387,8 @@ def pack_line_by_product(common: list[str], groups: list[tuple[str, list[str]]],
     几种包得一样（或者分不出来）照旧交给 `pack_line`。回 (那一行, 说给人听的那句)。"""
     every = list(common or []) + [x for _lab, lines in groups for x in lines]
     base, why = pack_line(every, source, place, mode)
-    if not groups or not any(lines for _lab, lines in groups):
+    if not groups or not any(lines for _lab, lines in groups) or decided_packaging(source):
+        # 审单里人定了包装（2026-12-12 复核）：整单一个说法，不再按几种玻璃各写各的
         return base, why
     shared = packaging_in(common, source) if common else ""
     packs = [(lab, packaging_in(lines, source) if lines else (shared or "裸片")) for lab, lines in groups]
@@ -596,8 +616,22 @@ def _apply_configs(obj: dict, facts, answer, context: str, res: Result, program_
 
 # ---------------------------------------------------------------- 加工要求那一步
 
+def decided_lines(text: str) -> str:
+    """原文里「审单详情里人定的：」那一段的几行（2026-12-12，`bll/inbox/handoff.DECIDED_HEAD`，由整理页接在临时信息最后）；
+    没有回空串。认法只在 `handoff.block_lines`（从那一行往下，到空行、下一段的标题「【」或「钢化逐片选：」为止）。"""
+    from bll.inbox.handoff import block_lines
+
+    return "\n".join(block_lines(text))
+
+
+#: 整理加工要求那一次（`_req_prompt`）在原文里另有人定的那几项时多给的一段（2026-12-12，同 `ai_form._DECIDED_RULE` 一个意思）：
+#: 不给的话「原件里有的一样都不许漏」会把文件上被人否掉的那一种说法照样整理进去。没有那一段时提示词逐字节不变
+_DECIDED_PART = ("\n【审单详情里人定的（以它为准）】\n{lines}\n"
+                 "这几项照定下的写：原件里写着括号里那种说法的不照抄；定的是「否」「无」的那一项不写，也不写「无」。\n")
+
+
 def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str], fixed: list[str],
-                *, blind: bool = False) -> str:
+                *, blind: bool = False, decided: str = "") -> str:
     cfg_lines = "\n".join(f"- {c}" for c in configs) if configs else "（没有）"
     fixed_lines = "、".join(f"「{x}」" for x in fixed) if fixed else ""
     # 扫描件整份直发那条路原文是空的：不挂 PDF（挂上一次十几分钟），只按第一遍抄回的改写法、一个字不添
@@ -616,6 +650,7 @@ def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str],
         f"\n【这份单据的玻璃配置（已按本厂写法）】\n{cfg_lines}\n"
         f"\n【第一遍逐字抄回的加工要求】\n{current or '（空）'}\n"
         + (f"\n【{label}】\n{excerpt}\n" if excerpt else "")
+        + (_DECIDED_PART.format(lines=decided) if decided else "")
         + "\n【程序会自己贴、不用你写的几行】\n"
         + (f"{fixed_lines}；" if fixed_lines else "")
         + "「项目名称：…」那一行；原件没写的磨边、钢化标、铝条、结构胶由程序按本厂缺省补或问人，你不用补。\n"
@@ -1098,13 +1133,17 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
         # 扫描件：摘给模型的是第一遍抄回的说明段（加工要求原句本来就整段摆在上面，不再摘一遍）
         beside = first_pass_text(obj, requirements=False) if blind else source
         prompt = _req_prompt(current, _render(req_rules), _excerpt(beside, _REQ_WORDS, conf, _REQ_EXTRA_RE),
-                             configs, [c for c in _fixed_cores() if c], blind=blind)
+                             configs, [c for c in _fixed_cores() if c], blind=blind, decided=decided_lines(source))
         answer, err = _ask(prompt, cfg=llm_cfg, progress=progress, should_stop=should_stop)
         res.calls += 1
         if err:
             res.error = " ".join(s for s in (res.error, f"加工要求那一步没成：{err}") if s)
         else:
-            lines = _assemble_answer(answer, configs, basis, program_rules, res,
+            # 逐句核、包装那一行认的是去掉了「审单详情里人定的」那一段括号里被否掉的说法的原文（2026-12-12 复核，
+            # `handoff.strip_overridden`）：括号里那一句是给模型看哪一句不照抄的，不能反过来给程序当原件写了它的凭据
+            from bll.inbox.handoff import strip_overridden
+
+            lines = _assemble_answer(answer, configs, strip_overridden(basis), program_rules, res,
                                      place=str(obj.get("delivery_place") or ""),
                                      mode=str(obj.get("delivery_mode") or ""))
             lines = program.sort_by_process(lines)      # 磨边 → 钢化 → … → 夹层 → 中空，认不出的照旧排后面

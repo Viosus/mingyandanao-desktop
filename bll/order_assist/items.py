@@ -88,24 +88,12 @@ def _evidence_lines(row) -> list[str]:
 
 
 def _said_choices(row) -> list[Choice]:
-    """有冲突的：几份资料各自的说法（同一个说法只摆一次，出处并在一起）。"""
-    from bll.inbox.checklist import INFERRED
+    """有冲突的：几份资料各自的说法（同一个说法只摆一次，出处并在一起）。2026-12-12 起照 `view.said_values`
+    （审单详情的下拉、网页版、问人的那一句同一份判据）：单选题的值是选项原文。"""
+    from bll.inbox import view
 
-    seen: dict[str, Choice] = {}
-    for e in row.evidences:
-        value = str(e.value or "").strip()
-        if not value or getattr(e, "blank", False):
-            continue
-        k = norm(e.norm or value)
-        src = str(e.source or "")
-        if e.kind == INFERRED and e.rule:
-            src = f"按{e.rule}"
-        got = seen.get(k)
-        if got is None:
-            seen[k] = Choice(value=value, label=value, source=src, quote=str(e.quote or ""), kind="said")
-        elif src and src not in got.source:
-            got.source = f"{got.source}；{src}" if got.source else src
-    return list(seen.values())
+    return [Choice(value=s.value, label=s.label, source=s.source, quote=s.quote, kind="said")
+            for s in view.said_values(row)]
 
 
 def _option_choices(row) -> list[Choice]:

@@ -42,6 +42,8 @@ class ConversionContext:
     by_program: bool = False
     #: 这个人对这种单据的「我的记忆」（`bll/knowledge/memory.Picked`，2026-10-06）；没登录 / 没有 = None
     memory: object = None
+    #: 临时信息里另有「审单详情里人定的」那一段（2026-12-12，`content.notes_decided`）：先后里多那一条 `ai_form._DECIDED_RULE`
+    decided: bool = False
 
     def memory_text(self) -> str:
         """偏好那几条摆成的一段（进提示词）。常用值不在这里——它们从不发给模型，只用来预填空格。"""
@@ -64,7 +66,7 @@ class ConversionContext:
         if self.mixed:
             blocks.append(ai_form._MIXED_RULES)
         if self.beside_notes:
-            blocks.append(ai_form._NOTES_RULES_PROGRAM if self.by_program else ai_form._NOTES_RULES)
+            blocks.append(ai_form.notes_rules(by_program=self.by_program, decided=self.decided))
         return ai_form._numbered(*blocks).strip() if blocks else ""
 
     def notes_cells(self, obj: dict) -> set[str]:

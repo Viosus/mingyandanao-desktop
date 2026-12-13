@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """网页版「AI审单」页（2026-11-08，`web/server/routers/audit.py` + `InboxHub` 散件那一路）。
 
-钉住：上传几份 → 登记成散件（不建单）→ 只读的审单详情；后台那一份收件箱散件与订单轮流、结论不进订单那几样；
+钉住：上传几份 → 登记成散件（不建单）→ 散件的审单详情（2026-12-12 起能答：只有填写、确认、撤回，另见
+`tests/test_web_audit_loose_answers.py`）；后台那一份收件箱散件与订单轮流、结论不进订单那几样；
 放进云文件夹（已有 / 新建，全在别处不建空单）；岗位与只读账号的门；别人的散件（有限制的人）收不进来；资源页那一条带各组几单。
 零联网、零真模型（conftest 的会话级兜底）。
 """
@@ -78,7 +79,7 @@ def app():
     return a
 
 
-def test_uploaded_files_become_loose_files_and_the_tab_is_read_only(app):
+def test_uploaded_files_become_loose_files_and_the_tab_answers_only_fill_confirm_clear(app):
     client, h = _logged_in(app)
     with client:
         orders = _count("orders")
@@ -86,12 +87,14 @@ def test_uploaded_files_become_loose_files_and_the_tab_is_read_only(app):
         ids = got["file_ids"]
         assert len(ids) == 1 and got["audit_key"] and _count("orders") == orders, "不建单"
         look = client.get("/api/audit/loose", params={"ids": ",".join(map(str, ids))}).json()
-        assert look["audit_key"] == got["audit_key"] and look["inbox"]["read_only"] is True
+        # 2026-12-12 起散件那一页能答（`bll/inbox/loose_answers`）：右键只有填写、确认、撤回、打开出处文件
+        assert look["audit_key"] == got["audit_key"] and look["inbox"]["read_only"] is False
         assert look["inbox"]["loose"] is True and look["files"][0]["state"] in ("read", "unread", "skipped")
         assert look["corner"] and look["state"]["audit_key"] == got["audit_key"]
         for g in look["inbox"]["groups"]:
             for it in g.get("items") or ():
-                assert [m["key"] for m in it["menu"]] in ([], ["open"])
+                assert set(m["key"] for m in it["menu"]) <= {"fill", "confirm", "clear", "open"}, it["name"]
+                assert it["excusable"] is False and "temper_pick" not in it
         st = client.get("/api/audit/loose/state", params={"key": got["audit_key"]}).json()
         assert st["audit_key"] == got["audit_key"] and st["queued"] is False   # auto 关着：不起线程
 

@@ -232,7 +232,8 @@ async function loadContext() {
 
 const ctxLine = computed(() => {
   const base = ctx.value.line
-  return fs.review && fs.reviewOid === ctx.value.order_id ? `${base}　${fs.review}` : base
+  const withReview = fs.review && fs.reviewOid === ctx.value.order_id ? `${base}　${fs.review}` : base
+  return fs.decided && fs.decidedOid === ctx.value.order_id ? `${withReview}　${fs.decided}` : withReview
 })
 
 /** 当前单换了：这一单收件箱读到的资料换进临时信息（同电脑版 _apply_carry：人动过放进去的那一段，这一单不再往里放） */
@@ -242,16 +243,20 @@ async function carry() {
     applyCarry(null, '')
     fs.review = ''
     fs.reviewOid = null
+    fs.decided = ''
+    fs.decidedOid = null
     return
   }
   try {
     const started = await api<{ job_id: string }>('format/carry', { method: 'POST', body: { order_id: oid } })
-    followJob<{ order_id: number; block: string; review: string }>(started.job_id, {
+    followJob<{ order_id: number; block: string; review: string; decided?: string }>(started.job_id, {
       done: (r) => {
         if (!r || ctx.value.order_id !== r.order_id) return
         applyCarry(r.order_id, r.block || '')
         fs.review = r.review || ''
         fs.reviewOid = r.order_id
+        fs.decided = r.decided || ''
+        fs.decidedOid = r.order_id
       },
     })
   } catch {

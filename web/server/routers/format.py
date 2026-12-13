@@ -230,7 +230,9 @@ class CarryBody(BaseModel):
 
 @router.post("/format/carry")
 def carry(body: CarryBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """这一单 AI 收件箱读到的资料（零模型）：回 {block, review}；没算成回空。浏览器照电脑版 `_apply_carry` 放进临时信息。"""
+    """这一单 AI 收件箱读到的资料（零模型）：回 {block, review, decided}；没算成回空。浏览器照电脑版 `_apply_carry` 放进临时信息。
+    `decided` 是审单详情里人定的那几项的名字那一句（2026-12-12，数据，摆在当前单那一行后面）：那一段不进框，
+    转换时服务端现算一遍接在临时信息最后（`convert` 里的 `_with_decided`）。"""
     with open_conn() as conn:
         _visible_order(conn, int(body.order_id))
     oid = int(body.order_id)
@@ -238,13 +240,15 @@ def carry(body: CarryBody, request: Request, user: WebUser = Depends(current_use
     def work(job):
         from bll.inbox import handoff
         from bll.store import db
+        from bll.widgets import format_text as ft
 
         conn = db.connect()
         try:
-            block, review = handoff.for_order(conn, oid)
+            block, _decided, review, names = handoff.parts_for_order(conn, oid)
         finally:
             conn.close()
-        return {"order_id": oid, "block": str(block or ""), "review": str(review or "")}
+        return {"order_id": oid, "block": str(block or ""), "review": str(review or ""),
+                "decided": ft.decided_line(names)}
 
     return {"job_id": request.app.state.brain.jobs.submit(user.key, "format_carry", work).id}
 
@@ -522,6 +526,23 @@ def _job_name(entries: list[Entry], *, multi: bool, notes: str, title: str, labe
     return " · ".join(x for x in (head, title or label) if x)
 
 
+def _with_decided(notes: str, body: ConvertBody, entries: list[Entry]) -> str:
+    """这一趟交给模型的临时信息后面接「审单详情里人定的」那一段（2026-12-12，同电脑版 `_notes_for_run`）：那一段不在浏览器的框里，
+    照 `body.order_id` 在服务端现算（`handoff.decided_for_order`，零模型）。首页交接那一趟、框里没文件、没有当前单、这个人看不到那一单、
+    算不成，一律照原样交回（只是少一段）。"""
+    if body.ignore_notes or body.order_id is None or not entries:
+        return notes
+    try:
+        from bll.inbox import handoff
+
+        with open_conn() as conn:
+            _visible_order(conn, int(body.order_id))
+            decided = handoff.decided_for_order(conn, int(body.order_id))
+    except Exception:  # noqa: BLE001 - 看不到这一单 / 连不上库：不接
+        return notes
+    return "\n".join(x for x in (notes, decided) if x)
+
+
 def _own_notes(body: BoxBody) -> str:
     text = str(body.notes or "").strip()
     carried = str(body.carried or "").strip()
@@ -615,6 +636,8 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
         return rotated.get(e.src) or paged.get(e.src) or e.path
 
     r = planner.route(box, target, option)
+    if r.kind in ("text_ai", "content"):
+        notes_run = _with_decided(notes_run, body, entries)       # 收临时信息的那两种（2026-12-12）
 
     def queue(kind: str, label: str, *, params: dict, fn=None, multi: bool = False, notes: str = "") -> dict:
         name = _job_name(entries, multi=multi, notes=notes, title=title, label=label)

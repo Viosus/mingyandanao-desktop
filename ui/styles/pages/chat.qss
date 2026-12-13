@@ -529,7 +529,7 @@ QPushButton#fileDropPages:hover {
 }
 
 /* 订单助手卡（2026-12-09，`ui/widgets/order_assist_card.py`）：消息列与输入框之间，一块卡片底；
-   组名加粗，「重要」那几项名字用出错色（同审单详情标红）。阶段条与红点是画出来的 */
+   组名加粗。阶段条与红点是画出来的 */
 #pageRoot[pageKey="chat"] #orderAssistCard {
     background-color: @{bg.card};
     border: 1px solid @{border.main};
@@ -556,6 +556,13 @@ QPushButton#fileDropPages:hover {
     color: @{text.primary};
 }
 
-#pageRoot[pageKey="chat"] #assistItem[important="true"] #assistItemHead {
-    color: @{state.error};
+/* 订单助手的「一次问一题」（2026-12-12，`ui/widgets/question_card.py`）：题目加粗；对话里人在卡上点过的那一行
+   「订单助手：…」用次一级的字色（它是人点的那一下，不是打的一句话） */
+#pageRoot[pageKey="chat"] #questionTitle {
+    color: @{text.primary};
+    font-weight: bold;
+}
+
+#pageRoot[pageKey="chat"] #flowAnswer {
+    color: @{text.secondary};
 }

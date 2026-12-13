@@ -122,7 +122,9 @@ def precheck_inbox_answer(conn, args: dict) -> str:
 
 
 def asks_inbox_answer(conn, args: dict) -> bool:
-    """要不要弹卡：撤回、这一单不算缺，或改人已经填过 / 确认过的那一格——弹；填空着的、确认推断的直接做。"""
+    """要不要弹卡：撤回、这一单不算缺，或改人已经填过 / 确认过的那一格——弹；填空着的、确认推断的直接做。
+    有冲突的那一项（2026-12-12）也弹：几份资料说法不一样，AI 替人挑一个就是改了这一单上写着的东西（铁律 2），
+    人点了确认才算定下。"""
     answers = _answers(args)
     if any(a["action"] in _ASKING_ACTIONS for a in answers):
         return True
@@ -131,9 +133,21 @@ def asks_inbox_answer(conn, args: dict) -> bool:
         return True
     for a in answers:
         row = _row(res, a["key"])
-        if row is None or row.status in ("manual", "confirmed"):
+        if row is None or row.status in ("manual", "confirmed", "conflict"):
             return True
     return False
+
+
+def _others_said(row, value: str) -> list:
+    """有冲突的那一项：几份资料上写着、和这一次要填的不一样的那几种（`view.said_values`）。"""
+    from bll.inbox import view
+    from bll.order_assist.items import norm
+
+    if getattr(row, "status", "") != "conflict":
+        return []
+    option, _detail = _option_of(row, value) if row.spec.kind == "choice" else ("", "")
+    mine = {norm(value), norm(option)} - {""}
+    return [s.label for s in view.said_values(row) if norm(s.value) not in mine and norm(s.label) not in mine]
 
 
 def _value_said(row, ans: dict) -> str:
@@ -141,18 +155,36 @@ def _value_said(row, ans: dict) -> str:
     if action == "confirm":
         return f"确认：{row.value}"
     if action == "fill":
-        return ans["value"] + (f"：{ans['detail']}" if ans["detail"] else "")
+        said = ans["value"] + (f"：{ans['detail']}" if ans["detail"] else "")
+        others = _others_said(row, ans["value"])
+        return said + (f"（文件上另写着：{'、'.join(others)}）" if others else "")
     return ACTION_ZH.get(action, action) + (f"：{ans['value']}" if action == "waive" and ans["value"] else "")
 
 
+#: 确认卡 / 工具条那一句（`brief_inbox_answer`，执行之前算好）算的那一刻每一项文件上写着的几种（`heard`，2026-12-12 复核）：
+#: 点了确认之后写进 `seen` 的只认卡上摆过的那几种（`actions.seen_for`）——卡摆出来之后后台才读出来的说法照旧和定下的比冲突
+#: （人的一选只定他当时看见的那几种）。按（单, 项, 值）记在这个进程里（不写库），执行时取走；最多留 `_CARD_HEARD_MAX` 条
+_CARD_HEARD: dict = {}
+_CARD_HEARD_MAX = 200
+
+
+def _remember_heard(order, row, ans: dict) -> None:
+    if order is None or row is None or ans.get("action") != "fill":
+        return
+    _CARD_HEARD[(int(order["id"]), row.spec.key, str(ans.get("value") or ""))] = tuple(getattr(row, "heard", ()) or ())
+    while len(_CARD_HEARD) > _CARD_HEARD_MAX:
+        _CARD_HEARD.pop(next(iter(_CARD_HEARD)))
+
+
 def brief_inbox_answer(conn, args: dict, ctx=None) -> Brief:
-    """卡上 / 工具条上那一句：给哪一单的审单详情记几项，下面一项一行「名字：值」。"""
+    """卡上 / 工具条上那一句：给哪一单的审单详情记几项，下面一项一行「名字：值」。
+    顺手记下卡上这几项此刻文件上写着的几种（`_CARD_HEARD`，只在这个进程里）：执行时照它记 `seen`。"""
     answers = _answers(args)
     _order, who = order_arg(conn, args)
-    res = None
+    res = order = None
     if conn is not None:
         try:
-            res, _o, _why = _evaluate(conn, args)
+            res, order, _why = _evaluate(conn, args)
         except Exception:  # noqa: BLE001 - 认不出照参数摆
             res = None
     lines = []
@@ -161,6 +193,7 @@ def brief_inbox_answer(conn, args: dict, ctx=None) -> Brief:
         if row is None:
             lines.append(f"{a['key'] or '未提供'}：{a['value'] or ACTION_ZH.get(a['action'], a['action'])}")
         else:
+            _remember_heard(order, row, a)
             lines.append(f"{row.spec.label}：{_value_said(row, a)}")
     said = f"给{who or '这一单'}的审单详情记 {len(answers)} 项。"
     return Brief(said, rows=(Row("哪一单", who or "未提供"),), lines=tuple(lines), unit="项")
@@ -183,6 +216,7 @@ def inbox_answer(conn, args: dict) -> str:
     said: list[str] = []
     fills = {}
     labels = {}
+    heard = {}
     for a in answers:
         row = _row(res, a["key"])
         if a["action"] != "fill":
@@ -193,9 +227,12 @@ def inbox_answer(conn, args: dict) -> str:
         else:
             fills[row.spec.key] = (a["value"], a["detail"])
         labels[row.spec.key] = row.spec.label
+        told = _CARD_HEARD.pop((oid, row.spec.key, str(a["value"] or "")), None)
+        if told is not None:
+            heard[row.spec.key] = list(told)        # 卡上摆过的那几种（`brief_inbox_answer` 记的）
     shown = res
     if fills:
-        out = actions.fill_many(oid, shown, fills, labels=labels)
+        out = actions.fill_many(oid, shown, fills, labels=labels, heard=heard or None)
         said.append(out.said)
         if out.result is not None:
             shown = out.result

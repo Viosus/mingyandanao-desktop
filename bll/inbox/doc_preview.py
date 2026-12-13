@@ -60,6 +60,14 @@
   人点了确认由 `save_outsource_choice` 存进外协单那一行（多出来的三格 `picks` / `prices` / `confirm`，`_norm_edits` 认它们）。
   还没确认过的那一张照工艺审核的缺省摆着、那一格数据里多一截「还没确认」；弹不弹窗、存之前拦不拦是界面那一层的事。
 
+2026-12-12 审单里人定的那几项压过整理功能填的（用户：审单里人挑了冲突里对的那一个，转换要照人挑的）
+------------------------------------------------------------------------------------------------
+- `_inbox_values`：人在审单详情里看着几份资料的不同说法定下的那几项（`handoff.decided_items`）**不论那一格空不空都换成人定的**：
+  客户名称、项目名称、日期、电话、送货地址、业务员、交货方式；下单信息那几格（这一单原文里没有一句加工要求时才摆）定的是
+  「否」「无」的清空。先后：人在预览上改的字 > 审单详情里人定的 > 整理功能填的 / 表单预填的。
+- 加工要求那一整段是整理功能照原文写的，程序不替它改写；底子填完之后审单详情又改过的，那一格数据里接「审单详情改过」
+  （`ANSWERS_CHANGED`，`contract_draft.answers_stale`），点「重新填写」照现在的答案重填。
+
 纯 bll、零 Qt；连接由调用方开、调用方关。
 """
 
@@ -152,6 +160,8 @@ AUTO_QUOTE_MISSED = "{n} 行价目表与成本模型都算不出"
 AUTO_QUOTE_EXTRAS = "另加的费用另有 {amount} 元没算进单价"
 FILLING_SHAPE = "正在填写{title}……"
 FILL_FAILED = "没填出来：{why}。"
+#: 底子是整理功能填的那一份、而填完之后审单详情里人答的又改过（2026-12-12，`contract_draft.answers_stale`）：那一格数据里接这一截
+ANSWERS_CHANGED = "审单详情改过"
 
 
 def filling_said(title: str = "") -> str:
@@ -371,8 +381,13 @@ def _form_values(conn, order_id: int, layout: str) -> dict:
     return values
 
 
-def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
-    """收件箱有着落的项补进表单值（表单那一格空着才补）。"""
+def _inbox_values(res, values: dict, data: dict, layout: str, *, decided: dict | None = None) -> None:
+    """收件箱有着落的项补进表单值（表单那一格空着才补）。
+
+    **人在审单详情里定的那几项压过已有的值**（2026-12-12，`handoff.decided_items`：人看过几份资料的不同说法之后定下的）：
+    整理功能照两份打架的文件填出来的那一格、表单预填的那一格，都换成人定的；定的是「否」「无」的那一项（下单信息那几格）
+    清空，不印。人在预览上改的字照旧最后套（`_apply_edits`），压过这里。`decided` = {项的键: `handoff.Decided`}；
+    不给就照这一单的结论现认（只看证据，散件审单那一份走这条）。"""
     if res is None:
         return
     from bll.inbox import handoff
@@ -382,6 +397,11 @@ def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
         settings = inbox_settings()
     except Exception:  # noqa: BLE001
         settings = {}
+    if decided is None:
+        try:
+            decided = {d.key: d for d in handoff.decided_items(res, settings)}
+        except Exception:  # noqa: BLE001 - 认不出人定的就照原来的补
+            decided = {}
     got = {}
     for item in getattr(res, "items", None) or []:
         spec = getattr(item, "spec", None)
@@ -396,16 +416,50 @@ def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
             got[key] = text
     date_key = "order_date" if layout == "order" else "sign_date"
     for inbox_key, form_key in _INBOX_FIELDS + (("order_date", date_key),):
-        if got.get(inbox_key) and not str(values.get(form_key) or "").strip() and not _shadowed(form_key, data):
+        hit = decided.get(inbox_key)
+        if hit is not None and not hit.no:
+            values[form_key] = hit.value            # 人定的：压过整理功能填的、表单预填的
+        elif got.get(inbox_key) and not str(values.get(form_key) or "").strip() and not _shadowed(form_key, data):
             values[form_key] = got[inbox_key]
-    mode = transport_mode(got.get("transport"))
-    if mode and not str(values.get("delivery_mode") or "").strip():
+    hit = decided.get("transport")
+    mode = transport_mode(hit.value) if hit is not None else ""
+    if mode:
         values["delivery_mode"] = mode
+    else:
+        mode = transport_mode(got.get("transport"))
+        if mode and not str(values.get("delivery_mode") or "").strip():
+            values["delivery_mode"] = mode
     free = str(values.get("requirements") or "").strip() or str(data.get("requirements") or "").strip()
     if not free:
         for inbox_key, form_key in _INBOX_SHEET:
-            if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
+            hit = decided.get(inbox_key)
+            if hit is not None:
+                values[form_key] = "" if hit.no else hit.value
+            elif got.get(inbox_key) and not str(values.get(form_key) or "").strip():
                 values[form_key] = got[inbox_key]
+
+
+def _decided_of(conn, order_id: int, inbox) -> dict:
+    """这一单审单详情里人定的那几项（`handoff.decided_items`，连人答那几格记着的 `seen` 一起认）：{项的键: Decided}。
+    没有结论、读不出都回空的（只是少压几格）。"""
+    if inbox is None:
+        return {}
+    from bll.inbox import answers, handoff
+    from bll.inbox.config import inbox_settings
+
+    try:
+        settings = inbox_settings()
+    except Exception:  # noqa: BLE001
+        settings = {}
+    try:
+        cells = answers.load(conn, int(order_id))
+    except Exception:  # noqa: BLE001 - 读不出人答的那几格：只按证据认
+        cells = {}
+    try:
+        return {d.key: d for d in handoff.decided_items(inbox, settings, cells)}
+    except Exception as exc:  # noqa: BLE001
+        _log(f"认不出人定的那几项 {order_id}: {exc!r}")
+        return {}
 
 
 def transport_mode(text) -> str:
@@ -689,7 +743,7 @@ def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None 
         it["_ref"] = f"tier:{i}"
     if not filled:
         _fill_derived(data)
-    _inbox_values(inbox, values, data, layout)
+    _inbox_values(inbox, values, data, layout, decided=_decided_of(conn, int(order_id), inbox))
     edits = _norm_edits(edits) if edits is not None else _empty_edits()
     if not priced:
         strip_prices(data, values)
@@ -882,6 +936,8 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
             auto_on = auto_quote_on(edits)
     except ValueError as exc:
         return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+    if filled and _answers_changed(conn, oid, filled):
+        note = "，".join(x for x in (note, ANSWERS_CHANGED) if x)
     out_dir = preview_dir(oid)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -915,6 +971,17 @@ def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, pric
     return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced,
                    filled=bool(filled), bubbles=bubbles, made_at=str((filled or {}).get("made_at") or ""), note=note,
                    outsource=choice, auto_quote=auto_on)
+
+
+def _answers_changed(conn, order_id: int, filled: dict) -> bool:
+    """整理功能填的那一份底子填完之后，审单详情里人答的改过没有（`contract_draft.answers_stale`）。读不出当没改过。"""
+    from bll.formats import contract_draft as cd
+
+    try:
+        return cd.answers_stale(filled, *cd.answers_now(conn, int(order_id)))
+    except Exception as exc:  # noqa: BLE001 - 判不出就不标
+        _log(f"判不出审单详情改没改过 {order_id}: {exc!r}")
+        return False
 
 
 def _marks_by_sheet(marks) -> dict:

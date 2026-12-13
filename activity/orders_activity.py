@@ -4790,6 +4790,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                             draft_why=str(st.get("why") or ""),
                             preview_blanks=tuple(assist_card.blank_names(pv)) if contract_pv else (),
                             preview_ready=contract_pv, erp_usable=self._erp_push_usable(), finals_left=left)
+        if contract_pv:
+            # 「放进已制合同」那一题上写的名字（2026-12-12 一次问一题）：同 `assist_finalize` 起的那个名字
+            titles = dict(doc_preview.order_layout_titles())
+            no = self._order_contract.get(oid, "") or f"单{oid}"
+            facts.final_name = f"{no}_{titles.get(layout, layout)}"
         return res, facts
 
     def assist_pick(self, oid, key: str, value: str) -> str:
@@ -4820,10 +4825,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         else:
             self._inbox_fill(key, plan["value"])
         return "fill"
-
-    def assist_answer(self, oid, key: str) -> str:
-        """卡上「填写…」：弹审单详情同一扇补答小窗。"""
-        return self._inbox_panel.answer(key) if oid == self._current_inbox_oid() else ""
 
     def assist_excuse(self, oid, key: str) -> str:
         """卡上「不算缺…」：弹审单详情同一扇「不算缺」小窗。"""

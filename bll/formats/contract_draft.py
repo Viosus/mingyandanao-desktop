@@ -41,6 +41,14 @@
   老机器 ui.yaml 里的 `fill: auto` 多半是第一次存界面设置时**整份模板抄进去的**（`bll/config.update_ui_config`），
   不是人选的——所以 auto 只在那一段还写着 `chosen: true`（设置页那一格存的时候带上）时才算数，没写的当没设过。
   manual 不论有没有 `chosen` 都照办。
+
+2026-12-12 审单详情改过（用户：审单里人定了冲突的那一个，整理功能要照人定的）
+----------------------------------------------------------------------
+- 草稿说明里多记一格 `answers`：填的那一刻这一单审单详情里人答的那几格（填写 / 确认）与逐片选的钢化的摘要
+  （`answers_now`）。原件的指纹（`fingerprint`）**照旧不含它**——加进去等于把已经转好的每一份草稿都判成要重转。
+- 人点「填写」、打开文件夹自动填（`opened`）时，原件没变而审单详情改过了就照现在的答案重填；后台收件箱那条路
+  （不是 opened）不为它重填，只在预览上那一格数据里写「审单详情改过」（`answers_stale`，`doc_preview.build`）。
+- 老草稿没记这一格：人答的那几格里最晚那一笔比草稿填的时间晚，就算改过（两个时间都是 `clock.now_str()`，北京时间）。
 """
 
 from __future__ import annotations
@@ -329,8 +337,12 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     fp = fingerprint(rows, layout)
     old = read_meta(order_id, layout)
     when = now or _now()
+    human = _answers_or_none(conn, order_id)
     if not force:
-        if (old is not None and old.get("fp") == fp
+        # 审单详情改过（2026-12-12）：人打开的那一单照现在的答案重填；后台那条路只标出来、不为它花钱
+        answered = (opened and human is not None and old is not None and old.get("status") != "failed"
+                    and answers_stale(old, *human))
+        if (old is not None and old.get("fp") == fp and not answered
                 and not (old.get("status") == "failed" and _retry_due(old, when))):
             return _reuse(out, old)
         if old is not None and old.get("fail_fp") == fp and not _retry_due(old, when):
@@ -430,6 +442,8 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
                 pass
     meta = {"fp": fp, "layout": layout, "status": "ready", "made_at": clock.now_str(), "files": files,
             "sources": [int(r["id"]) for r in rows]}
+    if human is not None:
+        meta["answers"] = human[0]
     try:
         _write_meta(order_id, meta, layout)
     except OSError as exc:
@@ -506,7 +520,7 @@ def filled_base(order_id: int, layout: str | None = None) -> dict | None:
         return None
     return {"data": got["data"], "values": got["values"], "path": str(first.get("path") or ""),
             "bubbles": str(first.get("bubbles") or ""), "sources": list(meta.get("sources") or []),
-            "made_at": str(meta.get("made_at") or ""), "count": len(files)}
+            "made_at": str(meta.get("made_at") or ""), "count": len(files), "answers": meta.get("answers")}
 
 
 def _now() -> datetime:
@@ -526,6 +540,53 @@ def _retry_due(meta: dict, now: datetime) -> bool:
     """没转成记下的那一笔过了冷却期没有（`retry_at` 认不出当是到了）。"""
     at = _parse(meta.get("retry_at"))
     return at is None or now >= at
+
+
+def answers_now(conn, order_id: int) -> tuple[str, str]:
+    """这一单审单详情里人答的那几格（填写 / 确认）与逐片选的钢化，此刻的摘要与最晚那一笔的时间：(摘要, 时间)。
+    不算缺 / 要问那两种不改填出来的东西，不算进去。读不出照抛（调用方接住）。"""
+    from bll.inbox import answers, temper_pick
+
+    cells = answers.load(conn, int(order_id))
+    picked = []
+    newest = ""
+    for key in sorted(cells):
+        cell = cells.get(key) or {}
+        mode = str(cell.get("mode") or "")
+        if mode not in (answers.FILL, answers.CONFIRM):
+            continue
+        # 填的那一刻文件上写着的几种（`seen`）也算进去：没记 `seen` 的老答案照同一个值再选一次，值不变、只多了它——
+        # 这一项从冲突变成人定的，整理时多出「审单详情里人定的」那一段，草稿得判成改过（2026-12-12 复核）
+        seen = sorted(str(x) for x in (cell.get("seen") or ()) if str(x or ""))
+        picked.append([key, mode, str(cell.get("value") or ""), str(cell.get("detail") or ""), seen])
+        at = str(cell.get("at") or "")
+        if at > newest:
+            newest = at
+    temper = temper_pick.load(conn, int(order_id))
+    blob = json.dumps({"a": picked, "t": {"g": temper.get("groups") or {}, "p": temper.get("pieces") or {}}},
+                      ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16], newest
+
+
+def answers_stale(meta: dict | None, digest: str, newest: str = "") -> bool:
+    """这一份草稿填的时候审单详情里人答的，和现在的（`answers_now`）不一样了没有。
+    说明里记着 `answers` 就比摘要；老草稿没记，就看人答的最晚那一笔是不是比草稿填的时间晚（见文件头 2026-12-12）。"""
+    if not meta:
+        return False
+    stored = meta.get("answers")
+    if stored is not None:
+        return str(stored) != str(digest or "")
+    made, at = _parse(meta.get("made_at")), _parse(newest)
+    return made is not None and at is not None and at > made
+
+
+def _answers_or_none(conn, order_id: int):
+    """`answers_now`，读不出回 None（只是不判审单详情改没改过）。"""
+    try:
+        return answers_now(conn, order_id)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"读审单详情的答案出错 {order_id}: {exc!r}")
+        return None
 
 
 def is_stale(meta: dict | None, current_ids) -> bool:

@@ -62,7 +62,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
-from bll.formats.content import Content, notes_beside_files, notes_filled_line
+from bll.formats.content import Content, notes_beside_files, notes_decided, notes_filled_line
 from bll.formats.excel_layouts import ExcelLayout, prompt_block
 
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -590,9 +590,26 @@ _NOTES_HINT = (
 #: 那句「以临时信息为准」隔着整份原文，长件里模型动笔前最后看到的是原件落款。只在有临时信息旁边有文件时接
 _NOTES_TAIL = "\n（再说一遍：标着「临时信息」的那一段是用户手写的更正，它和文件对不上时以临时信息为准。）"
 
+#: 临时信息里另有「审单详情里人定的」那一段时多给的那一句（2026-12-12，同 `ai_form._DECIDED_RULE` 一个意思）。
+#: 只在那一段在场时给（`content.notes_decided`）；没有时提示词逐字节不变
+_DECIDED_HINT = (
+    "临时信息里「审单详情里人定的」那几行，是人看过几份文件的不同说法之后定下的：这一项照它写；"
+    "文件里写着括号里那种说法的地方一律按定下的改写，不照抄；定的是「否」「无」的，文件里关于这一项的那句不写进去。"
+)
+_DECIDED_TAIL = "\n（「审单详情里人定的」那几项照定下的写，文件里括号里那种说法不照抄。）"
+
+
+def _notes_hint(content: Content) -> str:
+    """`_NOTES_HINT`（临时信息旁边有文件的字时），另有人定的那一段时再接 `_DECIDED_HINT`；都没有回空串。"""
+    if not notes_beside_files(content):
+        return ""
+    return _NOTES_HINT + (_DECIDED_HINT if notes_decided(content) else "")
+
 
 def _notes_tail(content: Content) -> str:
-    return _NOTES_TAIL if notes_beside_files(content) else ""
+    if not notes_beside_files(content):
+        return ""
+    return _NOTES_TAIL + (_DECIDED_TAIL if notes_decided(content) else "")
 
 
 def _probe(content: Content) -> str:
@@ -807,8 +824,7 @@ def to_document(content: Content, *, cfg: dict | None = None,
             hint += _DRAWING_HINT
         if mixed:
             hint += _MIXED_HINT
-        if notes_beside_files(content):
-            hint += _NOTES_HINT          # 2026-10-05：临时信息与文件冲突时以临时信息为准
+        hint += _notes_hint(content)     # 2026-10-05：临时信息与文件冲突时以临时信息为准（2026-12-12 另有人定的那一段）
         # 规则与公司知识（2026-09-26 知识层，2026-09-30 规则并进来）：整理成文没有版式，只带「都适用」的
         # 规则与页；原文来自 CAD 图纸时图纸那一族规则也带（2026-09-23「只要是 CAD 格式的都要走图纸规则」）
         from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
@@ -1025,8 +1041,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
             hint = ("原文里有几段标着「表 N（列已经按版面对齐，以这一份为准）」，"
                     "那是按页面版面划出来的表格，列与行是准的——整理时以它们为准，"
                     "别照没对齐的那段纯文字重排。")
-        if notes_beside_files(content):
-            hint += _NOTES_HINT          # 2026-10-05：临时信息与文件冲突时以临时信息为准
+        hint += _notes_hint(content)     # 2026-10-05：临时信息与文件冲突时以临时信息为准（2026-12-12 另有人定的那一段）
         prompt = ("下面是从一份文件里抽出来的文字，请把其中的内容整理成一张表。"
                   + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
                   + _notes_tail(content))

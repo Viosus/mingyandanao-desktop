@@ -49,7 +49,23 @@ function say(text: string, isBad = false) {
   bad.value = isBad
 }
 
+/** 「值」那一格的下拉开着没有（2026-12-12）：开着时后台轮询取回来的那一份先不摆，等列表收起再取——
+ *  不然几份资料各写的说法换了先后，人点下去的那一项挪了位置。下拉的值恒由服务端那一份定（`picked` 空着给 null，
+ *  ant-design-vue 照占位摆），所以不用重建下拉：没记下（小窗取消了、写库没成）它自己就回到服务端那一份 */
+const dropdownOpen = ref(false)
+let reloadWanted = false
+
+function onDropdown(open: boolean) {
+  dropdownOpen.value = open
+  if (!open && reloadWanted) {
+    reloadWanted = false
+    void load()
+  }
+}
+
 function take(p: InboxPayload) {
+  // 写之前已经发出去的那一次读作废：晚于这一份回来的话会把写之前的样子盖回来
+  ++seq
   data.value = p
   if (p.result) say(p.result, !p.ok)
   if (p.dialog) openPick(p.dialog)
@@ -93,7 +109,10 @@ function keepPolling() {
   poll = window.setInterval(async () => {
     try {
       const v = await api<{ version: number; busy: boolean }>('inbox-version')
-      if (v.version !== data.value?.version || !v.busy) await load()
+      if (v.version !== data.value?.version || !v.busy) {
+        if (dropdownOpen.value) reloadWanted = true
+        else await load()
+      }
     } catch {
       // 问不到就下一回再问
     }
@@ -281,9 +300,34 @@ function onItemPick(item: InboxItem, key: string) {
   else if (key === 'open') void locate(item.file_id, item.quote)
 }
 
+/** 「值」那一格下拉里列哪几项：服务端照 `view.cell_entries` 排好的（有冲突时几份资料各写的排在前面、带出处，
+ *  填空题末尾「其他…」）；老服务端没交就照清单上的选项 */
+function choiceOptions(item: InboxItem) {
+  const entries = item.choice?.options
+  if (entries?.length) return entries.map((e) => ({ value: e.value, label: e.label, note: e.note }))
+  return item.options.map((o) => ({ value: o.value, label: o.label, note: '' }))
+}
+
+/** 页签上摆着的那一行此刻文件上写着的几种（`heard`，2026-12-12 复核）：填这一格时原样交回——服务端只把人看见过的那几种
+ *  记成「看过」，人看过之后后台才读出来的说法照旧和他的答案比冲突 */
+function heardOf(key: string): string[] {
+  for (const g of data.value?.groups ?? []) {
+    for (const it of g.items ?? []) {
+      if (it.key === key) return it.heard ?? []
+    }
+  }
+  return []
+}
+
 function choose(item: InboxItem, option: unknown) {
   const value = String(option ?? '')
-  if (value) void post('choose', { key: item.key, option: value })
+  if (!value) return
+  if (value === (item.choice?.other || '__other__')) {
+    // 「其他…」：自己写（补答那一扇）；下拉的值由服务端那一份定，照旧摆着原来那一个
+    openAnswer(item)
+    return
+  }
+  void post('choose', { key: item.key, option: value, heard: item.heard ?? [] })
 }
 
 // ---- 填写那一扇 ----
@@ -306,7 +350,7 @@ async function answerDo(action: 'fill' | 'confirm' | 'clear' | 'excuse') {
     return
   }
   const value = action === 'confirm' ? item.inferred : answer.value.trim()
-  await post('answer', { key: item.key, action, value })
+  await post('answer', { key: item.key, action, value, heard: item.heard ?? [] })
 }
 
 // ---- 下拉选了要写具体的那一扇 ----
@@ -340,7 +384,7 @@ async function pickSave() {
     if (v) picks[f.key] = [v, '']
   }
   pick.open = false
-  await post('answers', { picks })
+  await post('answers', { picks, heard: Object.fromEntries(Object.keys(picks).map((k) => [k, heardOf(k)])) })
 }
 
 // ---- 不算缺那一扇 ----
@@ -449,9 +493,18 @@ function itemsChanged() {
                   {{ item.name }}
                 </td>
                 <td class="value" :class="{ important: item.important_missing || item.problem }">
-                  <a-select v-if="item.choice" class="choice" :value="item.choice.picked || undefined"
-                            :placeholder="zh.data.notProvided" :options="item.options" :aria-label="item.name"
-                            @change="(v: unknown) => choose(item, v)" />
+                  <!-- 接 select 不接 change：选的正是摆着的那一个时 change 不发（推断出来的那一项点它确认、
+                       老冲突上重新选一次），select 每次都发 -->
+                  <a-select v-if="item.choice" class="choice"
+                            :value="item.choice.picked || null" :placeholder="zh.data.notProvided"
+                            :options="choiceOptions(item)" :aria-label="item.name"
+                            :dropdown-match-select-width="false" :dropdown-style="{ maxWidth: '480px' }"
+                            @dropdown-visible-change="onDropdown"
+                            @select="(v: unknown) => choose(item, v)">
+                    <template #option="{ label, note }">
+                      <span>{{ label }}</span><span v-if="note" class="choice-note" data-kind="data"> · {{ note }}</span>
+                    </template>
+                  </a-select>
                   <span v-if="item.choice?.rest" class="rest">{{ item.choice.rest }}</span>
                   <span v-if="!item.choice" :class="{ missing: !item.value }">{{ item.value || zh.data.notProvided }}</span>
                   <a-button v-if="item.temper_pick" size="small" class="temper-pick" @click.stop="temperOpen = true">
@@ -515,6 +568,9 @@ function itemsChanged() {
         <div v-if="answer.item.inferred" data-kind="data">{{ zh.data.inferredValue(answer.item.inferred) }}</div>
         <a-auto-complete v-if="answer.item.kind === 'choice' && answer.item.options.length" v-model:value="answer.value"
                          :options="answer.item.options.map((o) => ({ value: o.value, label: o.label }))"
+                         :aria-label="answer.item.label" />
+        <a-auto-complete v-else-if="answer.item.said?.length" v-model:value="answer.value"
+                         :options="answer.item.said.map((s) => ({ value: s.value, label: s.label }))"
                          :aria-label="answer.item.label" />
         <a-input v-else v-model:value="answer.value" :aria-label="answer.item.label" @press-enter="answerDo('fill')" />
         <div class="dialog-keys">
@@ -741,6 +797,10 @@ tr.data.important td,
 
 .choice {
   min-width: 160px;
+}
+
+.choice-note {
+  color: var(--text-secondary);
 }
 
 .rest {

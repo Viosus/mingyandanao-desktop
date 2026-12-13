@@ -96,7 +96,8 @@ def assist_lines(assist: dict) -> list[str]:
     a = assist if isinstance(assist, dict) else {}
     rows = [r for r in (a.get("items") or []) if isinstance(r, dict)]
     nxt = [str(x) for x in (a.get("next") or []) if str(x or "").strip()]
-    if not rows and not nxt and not a.get("state"):
+    flow = a.get("flow") if isinstance(a.get("flow"), dict) else {}
+    if not rows and not nxt and not a.get("state") and not flow:
         return []
     out = ["订单助手卡上此刻摆着这一单还要办的（程序照审单详情算的，推荐的值已由程序核过、还没写进去）："]
     if a.get("state"):
@@ -111,6 +112,19 @@ def assist_lines(assist: dict) -> list[str]:
         out.append(f"  世上没有的玻璃：{g}")
     if nxt:
         out.append("  下一步能做的：" + "、".join(nxt))
+    if flow.get("title"):
+        # 订单助手的「一次问一题」（2026-12-12）：卡上此刻问他的那一题（程序照这一单的阶段排的）
+        bit = f"  卡上眼下问他的（{flow.get('step') or '订单助手'}）：{flow['title']}"
+        if flow.get("head"):
+            bit += f"；这一项现在：{' '.join(str(flow['head']).split())[:120]}"
+        out.append(bit)
+        opts = [str(x) for x in (flow.get("options") or []) if str(x or "").strip()]
+        if opts:
+            out.append("    选项：" + " / ".join(opts))
+        tail = f"    还有 {int(flow.get('left') or 0)} 题"
+        if flow.get("skipped"):
+            tail += f"，跳过了 {int(flow['skipped'])} 题"
+        out.append(tail + "。他在卡上点了哪一个，对话里会多一行「订单助手：…」，那是他自己定的，照它办、不再问一遍。")
     out.append("  他说「照推荐来」= 用 inbox_answer 把上面标了推荐的那几项照推荐的值填进去（只填他点到的，没说就是全部）；"
                "「下一步」= 上面那几样；放进已制合同、录进 ERP 只在他明说时发起。")
     return out

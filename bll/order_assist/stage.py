@@ -59,6 +59,7 @@ class FolderFacts:
     erp_status: str = ""           # 待录入单的状态（done = 已录过）
     erp_order_no: str = ""         # 录进 ERP 之后 ERP 给的号
     finals_left: int = -1          # 已制合同里还有几份没录进 ERP（`erp_entry.finals_left`）；-1 = 不知道（照订单号判）
+    final_name: str = ""           # 合同预览那一份放进已制合同时叫什么（订单号_版式名，同 `assist_finalize`；2026-12-12 问人那一题用）
 
 
 def open_problems(res) -> bool:
@@ -104,18 +105,20 @@ def wants_attention(stage: str, facts: FolderFacts) -> bool:
     return stage == SETTLED and not complete_marked(facts.status)
 
 
-def step_index(stage: str, res=None) -> int:
-    """阶段条上亮第几格（0 起）；全做完是 5（五格都算做了）。只剩疑惑项（有冲突、待确认、世上没有的玻璃）时亮「定疑惑项」。"""
+def step_index(stage: str, res=None, facts: FolderFacts | None = None) -> int:
+    """阶段条上亮第几格（0 起，`text.STEPS` 六格）；全做完是 6（六格都算做了）。只剩疑惑项（有冲突、待确认、世上没有的玻璃）
+    时亮「定疑惑项」；资料齐了、还没标「信息收集完全」时亮那一格（2026-12-12 起它是单独一步，给了 `facts` 才判得出，
+    没给照标过算）。"""
     if stage == GAPS:
         return 0 if (res is not None and res.tally.missing) else 1
     if stage in (SETTLED, NEED_CONTRACT):
-        return 2
+        return 2 if (facts is not None and not complete_marked(facts.status)) else 3
     if stage == NEED_FINAL:
-        return 3
-    if stage == READY_ERP:
         return 4
-    if stage == DONE:
+    if stage == READY_ERP:
         return 5
+    if stage == DONE:
+        return 6
     return 0
 
 

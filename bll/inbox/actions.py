@@ -5,6 +5,9 @@
 写完**当场零模型算一遍这一单**（`evaluate`：`service.evaluate` + 按结论标订单状态 `status_sync` + 认出的客户名建档 / 记别名
 `customer_link`），说给人听的那一句照重算之后的结论说（2026-10-04 复核：标了「不算缺」、重算之后这一项照旧算缺时不说「已标」）。
 
+「审几个文件」那一页（2026-12-12，散件，`bll/inbox/loose_answers`）：`write_loose` / `fill_many_loose`，只有填写、确认、撤回，
+按审单键存，写完当场零模型重算这几份（电脑版 AI审单页、网页版 `web/server/routers/audit.py`）。
+
 调用方（电脑版资源页、网页版 `web/server/routers/inbox.py`）只做两件事：交「页签上此刻摆着的那一份结论」进来（`shown`——
 摆的不是这一单就不写，免得把别的单的答案记到这一单上），把回来的 `Outcome`（那一句、新算的结论、订单状态改动）摆上去。
 闸门全在这里与 bll 那几处（`policy.waivable`、`store.add_page` 的收件规则那一道、`plain.commit`），两边一道不少。
@@ -135,6 +138,17 @@ def heard_of(shown, key: str) -> list:
     return list(getattr(row, "heard", ()) or ()) if row is not None else []
 
 
+def seen_for(shown, key: str, told=None) -> list:
+    """人填这一格时记进 `seen` 的那几种（2026-12-12 复核）：这一行此刻文件上写着的几种（`heard_of`）里、**人当时在页面上看见过的**。
+    `told`：页面交回它摆着的那一份 `heard`（网页版浏览器、明言AI 的确认卡）；不给 = 页面摆的就是 `shown` 这一份（电脑版的面板）。
+    在他看过之后才冒出来的说法不记——那几种照旧和他的答案比冲突（人的一选只定他当时看见的那几种）。"""
+    now = heard_of(shown, key)
+    if told is None:
+        return now
+    seen = {str(x) for x in (told or ()) if str(x)}
+    return [v for v in now if v in seen]
+
+
 def _waived_said(label: str, half: bool, missed, after, key: str, *, head: str = "已标", tail: str = "") -> str:
     if missed is not None:
         # 照重算之后的结论说（2026-10-04 复核：原先无条件写「已标…不算缺」，这一项却照旧算缺）
@@ -147,18 +161,21 @@ def _waived_said(label: str, half: bool, missed, after, key: str, *, head: str =
 
 
 def write(oid, shown, key: str, action: str, value: str = "", *, label: str | None = None,
-          connect: Callable | None = None) -> Outcome:
+          connect: Callable | None = None, heard=None) -> Outcome:
     """把一格补答写进 `form_drafts`（`bll/inbox/answers`），再当场零模型算一遍这一单。
 
     `action`：fill（填）/ confirm（确认推断）/ waive（这一单不算缺，`value` 是理由；写之前先过 `policy.waivable`，
     过不了只说原因、不写库）/ ask（这一单还是要问）/ clear、unwaive、unask（撤回那几种格，都走 `answers.clear`）。
-    `shown`：页签上此刻摆着的那一份结论——摆的不是这一单就不写。"""
+    `shown`：页签上此刻摆着的那一份结论——摆的不是这一单就不写。`heard`：页面上摆着的这一行的 `heard`（见 `seen_for`）。"""
     from bll.inbox import answers
 
     label = label if label is not None else label_of(shown, key)
     if not _same_order(shown, oid):
         # 页签上摆的不是这一单（连库失败、换单的一瞬间）：不写，免得把别的单的答案记到这一单上
         return Outcome(f"「{label}」没记下：页签上摆的不是这一单", stale_view=True)
+    if action in ("fill", "confirm") and not str(value or "").strip():
+        # 空着的「填写」在 `answers.fill` 那边就是撤回（2026-12-12）：不许借填写把人填过的那一格悄悄清掉
+        return Outcome(f"「{label}」没记下：空着")
     half = False
     if action == "waive":
         ok, half, why = waivable(shown, key)
@@ -170,7 +187,7 @@ def write(oid, shown, key: str, action: str, value: str = "", *, label: str | No
         return Outcome(f"「{label}」没记下：{errtext.said(exc)}")
     try:
         if action == "fill":
-            answers.fill(conn, oid, key, value, label=label, seen=heard_of(shown, key))
+            answers.fill(conn, oid, key, value, label=label, seen=seen_for(shown, key, heard))
         elif action == "confirm":
             answers.confirm(conn, oid, key, value, label=label)
         elif action == "waive":
@@ -189,15 +206,30 @@ def write(oid, shown, key: str, action: str, value: str = "", *, label: str | No
     if action == "waive":
         said = _waived_said(label, half, waive_missed(res, key), res if res is not None else shown, key)
     else:
-        said = {"fill": f"已记下「{label}」：{value}", "confirm": f"已确认「{label}」：{value}",
-                "ask": f"已标「{label}」这一单还是要问", "unwaive": f"已撤回「{label}」的不算缺",
-                "unask": f"已撤回「{label}」的还是要问"}.get(action, f"已撤回「{label}」")
+        said = _written_said(action, label, value)
     return Outcome(said, ok=True, result=res, change=change)
 
 
-def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: Callable | None = None) -> Outcome:
+def _written_said(action: str, label: str, value: str) -> str:
+    """写成了之后那一句（订单那一页与「审几个文件」那一页同一份字）。"""
+    return {"fill": f"已记下「{label}」：{value}", "confirm": f"已确认「{label}」：{value}",
+            "ask": f"已标「{label}」这一单还是要问", "unwaive": f"已撤回「{label}」的不算缺",
+            "unask": f"已撤回「{label}」的还是要问"}.get(action, f"已撤回「{label}」")
+
+
+def _many_said(picks: dict, labels: dict) -> str:
+    """「是」那扇小窗存成了之后那一句（订单与散件同一份）。"""
+    def one(key) -> str:
+        value, detail = (tuple(picks[key]) + ("", ""))[:2]
+        return f"{labels[key]}：{value}" + (f"：{detail}" if detail else "")
+
+    return "已记下" + "；".join(f"「{one(k)}」" for k in picks)
+
+
+def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: Callable | None = None,
+              heard: dict | None = None) -> Outcome:
     """页签上点「是」那扇小窗里保存的几项（2026-10-21）：{项的键: (值, 具体)}，读一次、写一次（`answers.fill_many`），
-    当场零模型重算这一单。页签摆的不是这一单就不写（同 `write`）。"""
+    当场零模型重算这一单。页签摆的不是这一单就不写（同 `write`）。`heard`：{项的键: 页面上摆着的那一行的 `heard`}（`seen_for`）。"""
     from bll.inbox import answers
 
     picks = {str(k): v for k, v in dict(picks or {}).items()}
@@ -212,19 +244,115 @@ def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: C
     except OSError as exc:
         return Outcome(f"「{first}」没记下：{errtext.said(exc)}")
     try:
-        answers.fill_many(conn, oid, picks, labels=labels, seen={key: heard_of(shown, key) for key in picks})
+        answers.fill_many(conn, oid, picks, labels=labels,
+                          seen={key: seen_for(shown, key, (heard or {}).get(key)) for key in picks})
         res, change = evaluate_now(oid, conn)
     except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
         _log.exception("收件箱补答写库出错")
         return Outcome(f"「{first}」没记下：写库出错了")
     finally:
         conn.close()
+    return Outcome(_many_said(picks, labels), ok=True, result=res, change=change)
 
-    def said(key) -> str:
-        value, detail = (tuple(picks[key]) + ("", ""))[:2]
-        return f"{labels[key]}：{value}" + (f"：{detail}" if detail else "")
 
-    return Outcome("已记下" + "；".join(f"「{said(k)}」" for k in picks), ok=True, result=res, change=change)
+# ---------------------------------------------------------------- 「审几个文件」那一页（2026-12-12，`bll/inbox/loose_answers`）
+#
+# 用户：「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」——AI审单页「审几个文件」那一半（散件，还没放进任何文件夹）
+# 同样能挑、能填。答案按审单键存（`loose_answers`），写完当场零模型重算这几份（`loose.audit`）；只有填写、确认、撤回三种
+# （「不算缺」「还是要问」是这一单的判断，散件没有这一单）。`shown` 是页面上此刻摆着的那一份结论（网页版不记，给 None
+# 就当场算一份）：摆的不是这几份文件（审单键对不上）就不写。
+
+#: 散件那一页能写的几种
+LOOSE_ACTIONS = ("fill", "confirm", "clear")
+#: 散件那一页上点了这一页没有的那几种（「不算缺」「还是要问」）时那一句的原因（结果 + 原因，不指路）
+LOOSE_NO_ORDER = "这几份文件还没放进云文件夹"
+
+
+def _same_loose(shown, audit_key: str) -> bool:
+    key = str(audit_key or "")
+    return bool(key) and shown is not None and bool(getattr(shown, "loose", False)) \
+        and str(getattr(shown, "audit_key", "") or "") == key
+
+
+def _loose_round(file_ids, audit_key: str, shown, username: str, label: str, connect: Callable | None, write):
+    """散件那一页写一下的共用那一截：开库、按这个人重新收一遍这几份文件、核审单键、交 `write(conn, data, shown)` 写、
+    当场零模型重算。回 (Outcome 或 None, 结论)：Outcome 不是 None = 没写成（那一句已经在里面）。"""
+    from bll.inbox import loose
+
+    try:
+        conn = (connect or _connect)()
+    except OSError as exc:
+        return Outcome(f"「{label}」没记下：{errtext.said(exc)}"), None
+    try:
+        data = loose.load(conn, file_ids, username=username)
+        if shown is None and data.files:
+            shown = loose.evaluate(conn, data)
+        if not data.files or data.audit_key != str(audit_key or "") or not _same_loose(shown, audit_key):
+            # 框里的文件变了 / 这个人看不见其中几份：页面上摆的不是这几份文件，不写
+            return Outcome(f"「{label}」没记下：页面上摆的不是这几份文件", stale_view=True), None
+        write(conn, data, shown)
+        _data, res = loose.audit(conn, file_ids, username=username)
+    except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
+        _log.exception("散件审单补答写库出错")
+        return Outcome(f"「{label}」没记下：写库出错了"), None
+    finally:
+        conn.close()
+    return None, res
+
+
+def write_loose(file_ids, audit_key: str, shown, key: str, action: str, value: str = "", *, username: str = "",
+                label: str | None = None, connect: Callable | None = None, heard=None) -> Outcome:
+    """「审几个文件」那一页上补答一格：fill / confirm / clear（`loose_answers`），写完当场零模型重算这几份。
+    `file_ids` 是框里那几份散件的编号，`audit_key` 是页面上摆着的那一份结论的审单键。
+    `heard`：页面上摆着的这一行的 `heard`（网页版：浏览器交回，`shown` 是 None 时这里当场现算一份，`seen_for` 只认人看见过的）。"""
+    from bll.inbox import loose
+
+    label = label if label is not None else label_of(shown, key)
+    if action not in LOOSE_ACTIONS:
+        return Outcome(f"「{label}」没标：{LOOSE_NO_ORDER}")
+    if action in ("fill", "confirm") and not str(value or "").strip():
+        return Outcome(f"「{label}」没记下：空着")
+
+    def put(conn, data, now) -> None:
+        from bll.inbox import loose_answers
+
+        files = [loose.content_key(f) for f in data.files]
+        if action == "fill":
+            loose_answers.fill(conn, data.audit_key, key, value, seen=seen_for(now, key, heard), files=files)
+        elif action == "confirm":
+            loose_answers.confirm(conn, data.audit_key, key, value, files=files)
+        else:
+            loose_answers.clear(conn, data.audit_key, key, files=files)
+
+    bad, res = _loose_round(file_ids, audit_key, shown, username, label, connect, put)
+    if bad is not None:
+        return bad
+    return Outcome(_written_said(action, label, value), ok=True, result=res)
+
+
+def fill_many_loose(file_ids, audit_key: str, shown, picks: dict, *, username: str = "", labels: dict | None = None,
+                    connect: Callable | None = None, heard: dict | None = None) -> Outcome:
+    """「审几个文件」那一页上点「是」那扇小窗里保存的几项：{项的键: (值, 具体)}，一次写下（`loose_answers.fill_many`），
+    当场零模型重算这几份。"""
+    from bll.inbox import loose
+
+    picks = {str(k): v for k, v in dict(picks or {}).items()}
+    if not picks:
+        return Outcome("")
+    labels = dict(labels) if labels else {key: label_of(shown, key) for key in picks}
+    first = labels[next(iter(picks))]
+
+    def put(conn, data, now) -> None:
+        from bll.inbox import loose_answers
+
+        loose_answers.fill_many(conn, data.audit_key, picks,
+                                seen={key: seen_for(now, key, (heard or {}).get(key)) for key in picks},
+                                files=[loose.content_key(f) for f in data.files])
+
+    bad, res = _loose_round(file_ids, audit_key, shown, username, first, connect, put)
+    if bad is not None:
+        return bad
+    return Outcome(_many_said(picks, labels), ok=True, result=res)
 
 
 def save_temper(oid, shown, groups: dict | None, pieces: dict | None, *, connect: Callable | None = None) -> Outcome:
@@ -474,4 +602,5 @@ def say_commit(oid, shown, draft, *, who: str, connect: Callable | None = None) 
 __all__ = [
     "Outcome", "evaluate", "evaluate_now", "excuse", "excuse_context", "fill_many", "followers", "item_of",
     "label_of", "propose", "rules_on", "say_commit", "say_draft", "say_order", "waivable", "waive_missed", "write",
+    "LOOSE_ACTIONS", "LOOSE_NO_ORDER", "fill_many_loose", "write_loose", "seen_for",
 ]

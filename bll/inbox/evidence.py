@@ -345,7 +345,20 @@ def refresh_drafts(conn: sqlite3.Connection, data: OrderData) -> bool:
     """重读这一单的三种草稿（一条查询），换进 `data`；返回跟手上那一份比变没变。
 
     后台那一单读文件要几秒到几分钟，这期间人可能在页签上填了 / 免了一项（`answers.fill` 不叫 recheck）。
-    读完再交结论之前重读一次，别拿读之前那份答案盖掉人刚填的（2026-10-04 复核）。读不出就当没变、手上那份照用。"""
+    读完再交结论之前重读一次，别拿读之前那份答案盖掉人刚填的（2026-10-04 复核）。读不出就当没变、手上那份照用。
+
+    散件（2026-12-12，「审几个文件」那一页：没有订单、有审单键）：人工答案按审单键存（`loose_answers`），重读那一份。"""
+    key = str(getattr(data, "audit_key", "") or "")
+    if key and (data.order or {}).get("id") is None:
+        from bll.inbox import loose_answers
+
+        try:
+            got_loose = loose_answers.load(conn, key, strict=True)
+        except Exception:  # noqa: BLE001 - 读不出：手上那份照用
+            return False
+        moved = got_loose != (data.answers or {})
+        data.answers = got_loose
+        return moved
     try:
         got = _drafts(conn, int(data.order.get("id")))
     except Exception:  # noqa: BLE001 - 读不出：手上那份照用

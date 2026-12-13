@@ -218,8 +218,10 @@ def to_remember(filled: dict, keep: dict, remembered: dict) -> dict:
 
 # ---------------------------------------------------------------- 当前单那一行
 
-def context_line(ctx: dict | None, review: str = "") -> str:
-    """右上角「当前单：客户 / 项目 / 订单号」（数据）；没有就「当前单：没有锁定」。"""
+def context_line(ctx: dict | None, review: str = "", decided=()) -> str:
+    """右上角「当前单：客户 / 项目 / 订单号」（数据）；没有就「当前单：没有锁定」。
+    `decided`：这一单审单详情里人定的那几项的名字（2026-12-12，`handoff.parts_for_order`；转换时接在临时信息最后），
+    接一截「审单详情里人定的：磨边、粘附框」。"""
     ctx = ctx or {}
     if ctx.get("order_id") is None:
         return "当前单：没有锁定"
@@ -228,7 +230,18 @@ def context_line(ctx: dict | None, review: str = "") -> str:
     text = "当前单：" + " / ".join(bits)
     if review:
         text += f"　{review}"
+    tail = decided_line(decided)
+    if tail:
+        text += f"　{tail}"
     return text
+
+
+def decided_line(names) -> str:
+    """「审单详情里人定的：磨边、粘附框」（数据）；没有回空串。头那几个字同 `handoff.DECIDED_HEAD`。"""
+    from bll.inbox.handoff import DECIDED_HEAD
+
+    names = [str(n) for n in (names or ()) if str(n or "").strip()]
+    return DECIDED_HEAD + "、".join(names) if names else ""
 
 
 # ---------------------------------------------------------------- 结果那几句

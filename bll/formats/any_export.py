@@ -77,7 +77,11 @@ def _paths_of(src) -> list[Path]:
 
 
 def _has_notes(notes) -> bool:
-    return bool(str(notes or "").strip())
+    """临时信息里有没有人写的字：「审单详情里人定的」那一段（2026-12-12，程序照审单详情接上的）不算——只有它时产物上
+    不写「另有临时信息」。"""
+    from bll.inbox.handoff import without_decided
+
+    return bool(without_decided(str(notes or "")).strip())
 
 
 def _src_label(src, notes=None) -> str:

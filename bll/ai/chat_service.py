@@ -559,6 +559,107 @@ class ChatService:
         finally:
             conn.close()
 
+    # ---- 订单助手的「一次问一题」（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`） ----
+
+    def order_flow_session(self, order_id) -> tuple[int | None, dict]:
+        """这个人这一单的订单助手对话：(对话编号, 任务里记着的状态)；没有回 (None, {})。按任务的标题
+        （`flow.task_title`）找，只认这个人自己的、还是订单助手模式的那个（新的在前）。连不上库原样抛 DbUnavailable。"""
+        from bll.agent import tasks as agent_tasks
+        from bll.ai import work_modes
+        from bll.order_assist import flow
+
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return None, {}
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, form_key, title, values_json FROM form_drafts WHERE form_key LIKE ? AND order_id IS NULL"
+                " AND title = ? ORDER BY id DESC", (agent_tasks.FORM_PREFIX + "s%", flow.task_title(oid))).fetchall()
+            for row in rows:
+                try:
+                    sid = int(str(row["form_key"])[len(agent_tasks.FORM_PREFIX) + 1:])
+                except ValueError:
+                    continue
+                if not _mine(conn, sid):
+                    continue
+                srow = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?", (sid,)).fetchone()
+                if srow is None or str(srow["mode"] or "") != work_modes.ORDER_FLOW:
+                    continue
+                task = agent_tasks.from_row(sid, row)
+                if task is not None and task.kind == agent_tasks.ORDER_FLOW and _flow_order_of(task) == oid:
+                    return sid, dict(task.state)
+            return None, {}
+        finally:
+            conn.close()
+
+    def flow_state(self, session_id) -> tuple[int | None, dict]:
+        """这个对话是哪一单的订单助手对话、任务里记着的状态；不是回 (None, {})。连不上库原样抛 DbUnavailable。"""
+        from bll.agent import tasks as agent_tasks
+
+        conn = self._connect()
+        try:
+            if not _mine(conn, session_id):
+                return None, {}
+            task = agent_tasks.load(conn, session_id)
+        finally:
+            conn.close()
+        if task is None or task.kind != agent_tasks.ORDER_FLOW:
+            return None, {}
+        return _flow_order_of(task), dict(task.state)
+
+    def save_flow_state(self, session_id, state: dict) -> None:
+        """订单助手那一题跳过了 / 复制过追问 / 一项一项填：存进这个对话的任务（只这几格，订单不变）。"""
+        from bll.agent import tasks as agent_tasks
+
+        conn = self._connect()
+        try:
+            if not _mine(conn, session_id):
+                return
+            task = agent_tasks.load(conn, session_id)
+            if task is None or task.kind != agent_tasks.ORDER_FLOW:
+                return
+            keep = task.state.get("order_id")
+            task.state.update({k: v for k, v in dict(state or {}).items() if k in ("skipped", "done", "each")})
+            task.state["order_id"] = keep
+            agent_tasks.save(conn, task)
+        finally:
+            conn.close()
+
+    def record_flow_line(self, session_id, line: str) -> str:
+        """人在订单助手卡上点了一下：记一行「订单助手：…」进这个对话（role = user，模型看得见；**不问模型**）。
+        上一条也是这样一行、后面还没有回答时并进它（连着点了几下记成同一条）。回空串 = 记上了，否则是为什么没记（结果）。"""
+        from bll.order_assist import flow
+
+        text = " ".join(str(line or "").split())
+        if not text:
+            return "没有要记的。"
+        content = flow.LINE_HEAD + text
+        conn = self._connect()
+        try:
+            if not _mine(conn, session_id):
+                return NOT_YOURS
+            row = conn.execute("SELECT id, role, content FROM chat_turns WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                               (int(session_id),)).fetchone()
+            if row is not None and row["role"] == "user" and flow.is_flow_line(row["content"]):
+                conn.execute("UPDATE chat_turns SET content = ? WHERE id = ?",
+                             (str(row["content"]) + "\n" + content, int(row["id"])))
+                conn.execute("UPDATE chat_sessions SET updated_at = datetime('now', '+8 hours') WHERE id = ?",
+                             (int(session_id),))
+            else:
+                _write_turn(conn, int(session_id), "user", content, "[]")
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        finally:
+            conn.close()
+        return ""
+
     def _task_record(self, state, name: str, result: str, ok: bool) -> None:
         """一次工具调用之后记账：对上哪一步、做成没有；`skill_check` 之后把查过的草稿指纹一起存。存不下只进 stderr。"""
         task = getattr(state, "agent_task", None)
@@ -575,16 +676,20 @@ class ChatService:
             agent_tasks.log_error(exc, "记账")
 
     def _task_save(self, task) -> None:
-        """在这一轮那条连接上存任务（没在一轮里就现开现关）。"""
+        """在这一轮那条连接上存任务（没在一轮里就现开现关）。订单助手那一种存之前照库里那一份换上跳过 / 做过 / 一项一项填
+        那几格（`_keep_flow_marks`）。"""
         from bll.agent import tasks as agent_tasks
 
         turn = self._turn()
         if turn is not None:
-            agent_tasks.save(turn.get(), task)
+            conn = turn.get()
+            _keep_flow_marks(conn, task)
+            agent_tasks.save(conn, task)
             turn.settle()
             return
         conn = self._connect()
         try:
+            _keep_flow_marks(conn, task)
             agent_tasks.save(conn, task)
         finally:
             conn.close()
@@ -1074,6 +1179,9 @@ class ChatService:
         # 对话中途新记 / 删掉的摆在用户这句话前面（2026-10-06）
         messages: list[dict] = [{"role": "system",
                                  "content": prompt + ("\n\n" + frozen if frozen else "")}]
+        # 订单助手卡上点过的那几下（2026-12-12，「订单助手：…」那几行，role = user）：紧跟着人打的那一句的并进那一句，
+        # 最后还没人打字的并进这一句——交给模型的永远是一问一答，不出现两条 user 挨着（`fold_flow_lines`）
+        history, flow_lead = fold_flow_lines(history)
         for turn in history:
             messages.append({"role": turn["role"], "content": turn["content"]})
         # 随这一句变的东西一律摆在历史之后、用户这句话之前（2026-10-06）：前面那段
@@ -1102,7 +1210,9 @@ class ChatService:
             # 任务到哪儿了（2026-11-08，`bll/agent/tasks.note`）：哪几步做了、结果是什么、哪几步还没；断线重开接着跑
             from bll.agent import tasks as agent_tasks
 
-            messages.append({"role": "system", "content": agent_tasks.note(agent_task)})
+            task_text = agent_tasks.note(agent_task)
+            if task_text:                       # 订单助手那一种没跳过的题时是空的（2026-12-12），一个字不多发
+                messages.append({"role": "system", "content": task_text})
         rule_task = _rule_task_of(agent_task) or _load_rule_task(session_id, mode)
         if rule_task is not None:
             # 「优化转换规则」（2026-11-01）：哪份是人工做的、只许改哪几类，每一轮都摆（不存历史）
@@ -1114,7 +1224,7 @@ class ChatService:
             # 按这句话从参考资料（国标、作业指导书）里检索出的几段，带出处（2026-09-30 第二期）。
             # 不存历史：下一轮按下一句话重新找
             messages.append({"role": "system", "content": reference})
-        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "user", "content": (flow_lead + "\n\n" + user_text) if flow_lead else user_text})
 
         user_turn_id = self._save_turn(session_id, "user", user_text)
         state = TurnState(session_id=session_id, messages=messages,
@@ -1899,6 +2009,66 @@ def _model_history(conn, session_id: int) -> list[dict]:
         (session_id,),
     ).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def _flow_order_of(task) -> int | None:
+    """订单助手那件任务记着的是哪一单。"""
+    try:
+        return int((getattr(task, "state", None) or {}).get("order_id"))
+    except (TypeError, ValueError):
+        return None
+
+
+#: 订单助手那件任务里人在卡上点出来的那几格（跳过了哪几题、做过哪几题、一项一项填）：只由 `save_flow_state` 改
+_FLOW_MARKS = ("skipped", "done", "each")
+
+
+def _keep_flow_marks(conn, task) -> None:
+    """订单助手那件任务存之前，跳过 / 做过 / 一项一项填那几格照库里此刻那一份换上（2026-12-12 复核）：这一轮开头读的那一份
+    可能已经旧了——人在回答途中、确认卡等着点的时候点了「跳过」（`save_flow_state` 当场存了），这一轮记账时整份写回去就把它盖掉了，
+    重开程序跳过的题又回来。别的任务一个字不动；读不出就照这一份存。"""
+    from bll.agent import tasks as agent_tasks
+
+    if getattr(task, "kind", "") != agent_tasks.ORDER_FLOW:
+        return
+    try:
+        fresh = agent_tasks.load(conn, task.session_id)
+    except Exception:  # noqa: BLE001 - 读不出：照这一份存（最多盖掉一次跳过）
+        return
+    if fresh is None:
+        return
+    for key in _FLOW_MARKS:
+        if key in fresh.state:
+            task.state[key] = fresh.state[key]
+        else:
+            task.state.pop(key, None)
+
+
+def fold_flow_lines(history: list[dict]) -> tuple[list[dict], str]:
+    """喂给模型之前把订单助手卡上点过的那几行（`flow.LINE_HEAD` 开头的 user 记录）并好（2026-12-12）：
+    紧跟着一条人打的 user 的，并进那一条的开头；后面跟的是回答的，并进它前面那一条 user 的末尾（确认卡等着点时人在卡上点了一下：
+    记录是「人打的那一句、订单助手那一行、回答」，2026-12-12 复核），前面不是 user 才自成一条 user；最后那几行还没人打字的单独交回
+    （调用方并进这一轮那一句）。别的记录一条不动。返回 (并好的历史, 最后那几行)——交给模型的永远不出现两条 user 挨着。"""
+    from bll.order_assist.flow import is_flow_line
+
+    out: list[dict] = []
+    pending: list[str] = []
+    for turn in history or []:
+        content = str(turn.get("content") or "")
+        if turn.get("role") == "user" and is_flow_line(content):
+            pending.append(content)
+            continue
+        if pending:
+            lead = "\n".join(pending)
+            pending = []
+            if turn.get("role") == "user":
+                turn = dict(turn, content=lead + "\n\n" + content)
+            elif out and out[-1].get("role") == "user":
+                out[-1] = dict(out[-1], content=str(out[-1].get("content") or "") + "\n\n" + lead)
+            else:
+                out.append({"role": "user", "content": lead})
+        out.append(turn)
+    return out, "\n".join(pending)
 
 
 def _assist_groups(env) -> tuple:

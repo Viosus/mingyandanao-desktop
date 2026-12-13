@@ -26,6 +26,9 @@ export const formatState = reactive({
   /** 工艺审核那一句（接在当前单那一行后面，只跟着它那一单摆） */
   review: '',
   reviewOid: null as number | null,
+  /** 审单详情里人定的那几项那一句（2026-12-12，接在当前单那一行后面、只跟着它那一单摆）；那一段不进框，转换时服务端现算接在最后 */
+  decided: '',
+  decidedOid: null as number | null,
   target: 'xlsx',
   option: '',
   /** 人明确点过的那一条（换了目标再换回来要接着选上） */

@@ -91,7 +91,9 @@ def _modes_payload(modes, why: str) -> dict:
     from bll.ai import work_modes
 
     me = work_modes.who()
-    return {"modes": [_mode_json(m, me) for m in (modes or work_modes.builtins())], "why": why or "",
+    # 「订单助手」那种（2026-12-12）不摆进模式列表：它是电脑版进订单文件夹时开的（网页版还没有，29 号账本「待做」）
+    shown = [m for m in (modes or work_modes.builtins()) if getattr(m, "in_menu", True)]
+    return {"modes": [_mode_json(m, me) for m in shown], "why": why or "",
             "can_create": work_modes.can_create(), "can_share": work_modes.can_share(), "can_mine": bool(me)}
 
 

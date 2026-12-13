@@ -590,11 +590,13 @@ def _layers_text(labels) -> str:
     return "，".join(f"第{i}片{x or '没写'}" for i, x in enumerate(labels or (), 1))
 
 
-def notes_lines(st: State | None) -> list[str]:
+def notes_lines(st: State | None, *, whole: bool = False) -> list[str]:
     """临时信息里「钢化逐片选：」那一段（`handoff.notes_block` 摆进去；整理与合同预览填表时程序照它改产品名称）。
     只写人定过的：组那一级有一片是人定的（组的选择或一起选）就写这一组每一片；单独改过的行一行一行写。
-    没有逐片选过（只有一起选）回空——那时「钢化：全钢」那一行就够了。"""
-    if st is None or not st.picked:
+    没有逐片选过（只有一起选）回空——那时「钢化：全钢」那一行就够了。
+    `whole`（2026-12-12 复核）：「钢化」那一项是人在几份资料的不同说法里定下的（`handoff` 那一段）、只用了一起选：
+    照一起选的那一个把每一种配置每一片写出来——产品名称里的钢化程度由程序写，光一句「钢化：半钢」改不动它。"""
+    if st is None or not (st.picked or (whole and st.all_value)):
         return []
     lines: list[str] = []
     rows_written = 0

@@ -1121,6 +1121,20 @@ _NOTES_RULES = (
     ),
 )
 
+#: 临时信息里另有「审单详情里人定的」那一段时多给的第三条（2026-12-12 用户：审单里发现冲突的值，人挑了对的那一个，
+#: 整理转换要照人挑的，不能两份打架的文件一起交进去转错）。那一段由程序接在临时信息最后（`bll/inbox/handoff.DECIDED_HEAD`），
+#: 一行一项「磨边：精磨四边（文件上另写着：粗磨四边）」。只在那一段在场时给（`content.notes_decided`），没有时提示词逐字节不变
+_DECIDED_RULE = (
+    "临时信息里「审单详情里人定的」那几行，是人看过几份文件的不同说法之后定下的：这一项照它写；"
+    "文件里（含加工要求、技术要求那几句）写着括号里那种说法的地方一律按定下的改写，不照抄；"
+    "定的是「否」「无」的，文件里关于这一项的那句不写进去，也不另写一句「无」。"
+)
+_NOTES_RULES_DECIDED = (
+    _NOTES_RULES[0].replace("再加两条：", "再加三条："),
+    _NOTES_RULES[1] + (_DECIDED_RULE,),
+)
+
+
 def _scope_rules(order_no: str):
     """几份委外单一起转、一份委外单出一份单据时，这一份只管哪一张（2026-10-16 用户拍板，`order_split`）。
     同一批里共用的扫描件常常把几张委外单都印着，不说清楚，这一份就会抄到另一张的交期、项目、送货地点。"""
@@ -1143,6 +1157,18 @@ _NOTES_RULES_PROGRAM = (
         "只把那几行按改过之后的样子写进 items，程序照它改；临时信息没提到的格子照文件抄。",
     ),
 )
+#: 同上，临时信息里另有「审单详情里人定的」那一段时（2026-12-12，`_DECIDED_RULE`）
+_NOTES_RULES_PROGRAM_DECIDED = (
+    _NOTES_RULES_PROGRAM[0].replace("再加两条：", "再加三条："),
+    _NOTES_RULES_PROGRAM[1] + (_DECIDED_RULE,),
+)
+
+
+def notes_rules(*, by_program: bool = False, decided: bool = False):
+    """临时信息那几条规矩挑哪一块（填表那一步、复查看的先后同一份，`conversion_context.precedence_lines`）。"""
+    if by_program:
+        return _NOTES_RULES_PROGRAM_DECIDED if decided else _NOTES_RULES_PROGRAM
+    return _NOTES_RULES_DECIDED if decided else _NOTES_RULES
 
 
 #: 每次都发的那六条（程序里的护栏，不进规则库——2026-09-30 用户拍板「护栏留在程序里」）。
@@ -1232,6 +1258,8 @@ _TAIL_MUST_HEAD = "上面「这种单据在格式上的细节」里标了（必�
 #: 有临时信息时原文之后多复述的一句（2026-10-06）：那条规矩原先只在所有规则块最后说一次，
 #: 隔着几万字原文；长件里模型动笔前最后看到的是原件落款，人写的更正就被前面那几条「照抄原件」压过去了
 _TAIL_NOTES = "标着「临时信息」的那一段是用户手写的更正：它和文件对不上时，以临时信息为准。"
+#: 临时信息里另有「审单详情里人定的」那一段时接着复述的一句（2026-12-12，`_DECIDED_RULE`）；没有那一段时一个字不加
+_TAIL_DECIDED = "临时信息里「审单详情里人定的」那几项照定下的写，文件里括号里那种说法不照抄。"
 
 
 #: 抄字时记下的手写记号（`ai_convert.HANDWRITTEN_MARKS` 让视觉模型写成「（画了三角）」这样）
@@ -1249,9 +1277,10 @@ def marks_tail(text: str) -> str:
             "底单上印的产品名称分组是改之前的；记号本身不写进单据，数字格里只填数字。）")
 
 
-def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False) -> str:
+def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False, decided: bool = False) -> str:
     """原文之后重述的那一小段。关掉或取不到就返回空串。`must_titles`：这一次挑中的必守规则的标题。
-    `notes`：原文里有临时信息、旁边还有文件的字（`content.notes_beside_files`）；缺省 False 时逐字节不变。"""
+    `notes`：原文里有临时信息、旁边还有文件的字（`content.notes_beside_files`）；缺省 False 时逐字节不变。
+    `decided`：临时信息里另有「审单详情里人定的」那一段（2026-12-12，`content.notes_decided`）；缺省 False 时逐字节不变。"""
     section = ((cfg if cfg is not None else _cfg()) or {}).get("prompt")
     if isinstance(section, dict) and section.get("restate_after_text") is not None:
         if not section.get("restate_after_text"):
@@ -1262,6 +1291,8 @@ def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False
         lines.append(_TAIL_MUST_HEAD + "、".join(f"【{t}】" for t in must) + "。")
     if notes:
         lines.append(_TAIL_NOTES)
+        if decided:
+            lines.append(_TAIL_DECIDED)
     return (_TAIL_HEAD + "\n".join(lines)
             + "\n" + _ONLY_JSON + "\n")
 
@@ -1286,13 +1317,13 @@ def source_first(cfg: dict | None = None) -> bool:
 
 
 def compose_fill_prompt(head: str, text: str, *, cfg: dict | None = None,
-                        must_titles=(), notes: bool = False) -> str:
+                        must_titles=(), notes: bool = False, decided: bool = False) -> str:
     """把 `_prompt` 给的指令段（末尾是「【原文开始】」）和原文拼成填表那一次的提示词。
     老排法（缺省）：指令 + 原文 + 「【原文结束】」 + 重述那几条 + 记号那一句，**与以前逐字节相同**；
     `source_first` 开着：开头那一句 + 原文 + 指令（去掉末尾的「【原文开始】」）+ 记号那一句 + 只输出 JSON。"""
     if not source_first(cfg):
         return (head + text + "\n" + _SOURCE_CLOSE
-                + restate_tail(cfg, must_titles=must_titles, notes=notes) + marks_tail(text))
+                + restate_tail(cfg, must_titles=must_titles, notes=notes, decided=decided) + marks_tail(text))
     intro, _, rest = head.partition("\n")
     rest = rest.rstrip()
     if rest.endswith(_SOURCE_OPEN):
@@ -1344,7 +1375,8 @@ def _file_count(content: Content) -> int:
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
             knowledge: str = "", program=None, notes: bool = False,
-            rule_pages=(), scope: str = "", ask_configs: bool = True) -> tuple[str, list[str]]:
+            rule_pages=(), scope: str = "", ask_configs: bool = True,
+            decided: bool = False) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -1364,6 +1396,8 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，`_scope_rules`）；空 = 提示词与以前逐字相同。
     `ask_configs`（2026-10-19）：逐片由程序读时要不要让这一次把玻璃配置写成全称；写法整理那一步接管时传 False
     （`_program_items_field` 不问 configs、规则块换 `_PROGRAM_RULES_NO_CONFIGS`）。缺省 True，提示词与以前逐字相同。
+    `decided`（2026-12-12）：临时信息里另有「审单详情里人定的」那一段（`content.notes_decided`）；`notes` 也为真时
+    临时信息那几条多一条 `_DECIDED_RULE`。缺省 False，提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -1393,11 +1427,30 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
                     *([_DRAWING_RULES] if drawing else []),
                     *([_MIXED_RULES] if mixed else []),
                     *([_scope_rules(scope)] if scope else []),
-                    *([_NOTES_RULES_PROGRAM if by_program else _NOTES_RULES] if notes else []))
+                    *([notes_rules(by_program=by_program, decided=decided)] if notes else []))
         + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
         + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n"
     ), keys
+
+
+def _notes_view(content: Content) -> tuple[bool, bool, frozenset, str]:
+    """临时信息那一段怎么用（填表一开头算一次）：(旁边有没有文件的字, 有没有「审单详情里人定的」那一段, 定成「否」的项的键, 交给程序扫词的原文)。
+
+    - 旁边有文件的字（2026-10-05，`content.notes_beside_files`）：提示词说清冲突时以临时信息为准，填完再数哪几格按它填的；
+    - 人定的那一段（2026-12-12，`bll/inbox/handoff`，只在旁边有文件的字时才认）：照人定的写、多一条规矩；没有时逐字节不变；
+    - 程序那几步也认那一段（2026-12-12 复核）：定成「否」的粘附框、飞边、装U槽，程序不再照文件补编号上的记号、副框计费、中空那一行的半句
+      （`_build` 的 `decided_no`）；交给程序扫词的那一份原文去掉人定的那几行里括号中被否掉的说法（`handoff.strip_overridden`）。"""
+    from bll.formats.content import notes_beside_files, notes_decided, split_notes
+
+    beside = notes_beside_files(content)
+    decided = beside and notes_decided(content)
+    if not decided:
+        return beside, False, frozenset(), content.text
+    from bll.inbox import handoff as _handoff
+
+    no = frozenset(k for k, d in _handoff.parse_decided(split_notes(content)[1]).items() if d.no)
+    return beside, True, no, _handoff.strip_overridden(content.text)
 
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
@@ -1481,10 +1534,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 图纸那一层只按第一遍抄的字整理过：混着图纸时另一遍照第一遍的原文填（只比填表那一步）
         content_b = None if (mixed or not content_b.text.strip()) else recap(content_b)
     from_drawing = _from_drawing(content) and not mixed
-    # 整理页的临时信息旁边有文件的字（2026-10-05）：提示词说清冲突时以它为准，填完再数哪几格按它填的
-    from bll.formats.content import notes_beside_files
-
-    beside_notes = notes_beside_files(content)
+    # 整理页的临时信息旁边有文件的字（2026-10-05）：提示词说清冲突时以它为准，填完再数哪几格按它填的；
+    # 临时信息里另有「审单详情里人定的」那一段（2026-12-12）：照人定的写，多一条规矩，程序那几步也认（`_notes_view`）
+    beside_notes, decided_notes, decided_no, program_text = _notes_view(content)
 
     row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
 
@@ -1501,7 +1553,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats.conversion_context import ConversionContext
 
     ctx = ConversionContext(content, layout_key, beside_notes=beside_notes, drawing=from_drawing,
-                            mixed=mixed, by_program=facts.has_rows)
+                            mixed=mixed, by_program=facts.has_rows, decided=decided_notes)
     out.context = ctx
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=from_drawing, text_probe=ctx.probe()))
@@ -1542,17 +1594,20 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                if memory_text else knowledge.knowledge_text,
                                program=facts, notes=beside_notes,
                                rule_pages=rule_pages, scope=scope,
-                               ask_configs=not (split and bool(config_pages)))
+                               ask_configs=not (split and bool(config_pages)),
+                               decided=decided_notes)
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
         # 排法由 `compose_fill_prompt` 定（2026-10-24 `prompt.source_first`）：缺省与以前逐字节相同
-        asked = compose_fill_prompt(head, content.text, cfg=cfg, must_titles=must_titles, notes=beside_notes)
+        asked = compose_fill_prompt(head, content.text, cfg=cfg, must_titles=must_titles, notes=beside_notes,
+                                    decided=decided_notes)
         asked_b = None
         if twice_on and content_b is not None:
-            asked_b = compose_fill_prompt(head, content_b.text, cfg=cfg, must_titles=must_titles, notes=beside_notes)
+            asked_b = compose_fill_prompt(head, content_b.text, cfg=cfg, must_titles=must_titles, notes=beside_notes,
+                                          decided=decided_notes)
         obj, err, second, second_model = _ask_both(asked, twice_on, cfg=cfg, progress=progress,
                                                    should_stop=should_stop, prompt_b=asked_b)
         fill_messages = _messages(asked, None)
@@ -1820,10 +1875,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats.content import split_notes
 
     build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
-                        program_rules=knowledge.program_rules, source_text=content.text,
+                        program_rules=knowledge.program_rules, source_text=program_text,
                         extra_asks=wording.asks if wording is not None else (), order_no=order_no,
                         frame_edges=frame_hints.edges, frame_hints=frame_hints, scoped=bool(scope),
                         notes_text=split_notes(content)[1] if beside_notes else "")
+    if decided_no:
+        build_kwargs["decided_no"] = decided_no
     if isinstance(obj, dict):
         # 人在确认窗里答了两遍不一样的格、或副框米数（2026-10-27）之后整个 `_build` 重跑要用的那一份
         import copy
@@ -3179,7 +3236,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
            order_no: str = "", frame_edges: str = "", frame_hints=None, scoped: bool = False,
-           notes_text: str = "") -> None:
+           notes_text: str = "", decided_no=frozenset()) -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
     `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
@@ -3188,7 +3245,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     `scoped`（2026-11-24）：这一份是几份委外单分开出的其中一份（`fill_doc_form(scope=)`）——原文里还有别的委外单的玻璃，
     「同一种玻璃两处说法不一样」那一问不问（`_temper_conflicts`）。
     `notes_text`（2026-12-04）：整理页「临时信息」那一段（`content.split_notes`，只有它旁边还有文件时才给）——
-    定金、合同原件的钱照它压过文件（用户：「临时信息更高权重」，`_deposit_asks` / `_totals_from_contract`）。"""
+    定金、合同原件的钱照它压过文件（用户：「临时信息更高权重」，`_deposit_asks` / `_totals_from_contract`）。
+    `decided_no`（2026-12-12 复核）：审单详情里人定成「否」的几项的键（`handoff.parse_decided`）——粘附框定了否：编号上不接
+    「/粘附框」、不算副框计费、中空那一行不补「粘附框由客户提供」；飞边定了否：编号上不接「/飞边」；装U槽定了否：不补
+    「装U槽见图纸」。程序照文件补的那几样不再压过人定的。"""
+    frame_off = "adhesive_frame" in decided_no
     items = []
     dict_n = -1
     for raw in (obj.get("items") or []):
@@ -3210,8 +3271,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             "area_m2": _num(raw.get("area_m2")),
             "unit_price": _num(raw.get("unit_price")),
             "amount": _num(raw.get("amount")),
-            # 料单「副框加工图编号」那一列有图号 = 这一片带副框（程序从 Excel 读的才有，`sheet_facts._row_of`）；不印
-            "_frame": bool(raw.get("_frame")),
+            # 料单「副框加工图编号」那一列有图号 = 这一片带副框（程序从 Excel 读的才有，`sheet_facts._row_of`）；不印。
+            # 审单里人定了不粘附框的（2026-12-12 复核）不算
+            "_frame": bool(raw.get("_frame")) and not frame_off,
         })
     # 配置里只有一个数字逐行加一的那几行是表格拖出来的（2026-10-19 比对组组5，用户拍板 13A）：按第一行统一并说出来。
     # 程序读的逐片在 `sheet_facts._take_rows` 里已经统一过，再跑一遍什么都不改
@@ -3219,9 +3281,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
     out.flags.extend(s for s in unify_autofill(items) if s not in out.flags)
     if _has_requirements_block(layout_key):
-        # 编号后面的记号照「形状、孔夹、图号、飞边、粘附框」排、一律用「/」（2026-12-07），带副框的那几片（料单副框那一列有图号）接上「/粘附框」（2026-10-27）
-        for it in items:
-            it["glass_no"] = tidy_glass_no(it["glass_no"], frame=bool(it.get("_frame")))
+        # 编号后面的记号照「形状、孔夹、图号、飞边、粘附框」排、一律用「/」（2026-12-07），带副框的那几片（料单副框那一列有图号）接上「/粘附框」（2026-10-27）；
+        # 审单里人定了没有的那一种记号拿掉（2026-12-12 复核）
+        dropped_marks = _tidy_glass_nos(items, decided_no)
+        if dropped_marks:
+            out.flags.append(dropped_marks)
     extras = []
     for raw in (obj.get("extras") or []):
         if not isinstance(raw, dict):
@@ -3358,7 +3422,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             out.flags = _unflag_struct(out.flags)
         # 2026-12-08 照用户拍板写死的两样（原是本厂规则 75 / 76 交给模型的几句，模型常漏）：
         # 原件写了的胶深、U 槽、粘附框由客户提供补进中空那一行；客户自带标只写「打客户自带标」
-        data["requirements"] = _insulating_from_source(out, data["requirements"], items, source_text)
+        data["requirements"] = _insulating_from_source(out, data["requirements"], items, source_text,
+                                                       decided_no=decided_no)
         data["requirements"] = _own_mark_line(out, data["requirements"], source_text)
         # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）；
         # 有夹胶的照产品名称写（2026-11-14 用户拍板写死，`_laminate_line`）
@@ -3385,12 +3450,19 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     from bll.formats import price_fill
 
     by_program = facts is not None and getattr(facts, "has_rows", False)
-    if not (facts is not None and getattr(facts, "money", None)):
+    if frame_off and not (facts is not None and getattr(facts, "money", None)):
+        # 审单里人定了不粘附框（2026-12-12 复核）：副框那几行计费不写、也不照原文按米补（合同原件的钱照原件，不动）
+        kept = [ex for ex in extras if not _FRAME_WORD_RE.search(str(ex.get("name") or ""))]
+        if len(kept) != len(extras):
+            extras[:] = kept
+            out.flags.append(FRAME_OFF_SAID)
+    elif not (facts is not None and getattr(facts, "money", None)):
         # 模型交的副框行先过一道：没价钱的不列、原文没写成「N 米」的米数不采用、拆开的同一笔钱并成一行（2026-11-02）
         _vet_frame_extras(out, extras, source_text, hints=frame_hints)
-    # 副框按米收、原文没写多少米：米数按原文说的 / 图纸上画的那几条边算（2026-10-27 / 11-03），金额接着由 `fill_items` 按米数 × 单价算
-    _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER),
-                         hints=frame_hints)
+    if not frame_off:
+        # 副框按米收、原文没写多少米：米数按原文说的 / 图纸上画的那几条边算（2026-10-27 / 11-03），金额接着由 `fill_items` 按米数 × 单价算
+        _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER),
+                             hints=frame_hints)
     if not (facts is not None and getattr(facts, "money", None)):
         # 原件写着「木箱包装300元/个」、模型没交那一行（2026-11-05 比对组组11 真跑三遍里一遍）：照原件补一行，个数留给下面问
         _ensure_box_extras(out, extras, source_text)
@@ -3503,6 +3575,34 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
             cache[cur] = got
             out.flags.extend(n for n in notes if n not in out.flags)
         it["product_config"] = cache[cur]
+
+
+#: 审单里人定成「否」的项 → 编号上那一种记号（`glass_no_marks` 的种类）：定了否就拿掉（2026-12-12 复核，`_tidy_glass_nos`）
+_DECIDED_NO_MARKS = {"adhesive_frame": "frame", "fly_edge": "fly"}
+#: 审单里人定了不粘附框、副框那几行计费拿掉时那一句（结果）
+FRAME_OFF_SAID = "审单详情里定了不粘附框，副框那几行计费没写。"
+
+
+def _tidy_glass_nos(items: list[dict], decided_no) -> str:
+    """逐片重拼编号一格（`tidy_glass_no`，带副框的那几片接「/粘附框」），再把审单里人定了不粘附框 / 没有飞边的那一种记号拿掉
+    （料单表格、图纸、模型照文件接上的）。回说一句的结果，没拿掉回空串。"""
+    for it in items:
+        it["glass_no"] = tidy_glass_no(it["glass_no"], frame=bool(it.get("_frame")))
+    kinds = [kind for key, kind in _DECIDED_NO_MARKS.items() if key in (decided_no or ())]
+    if not kinds:
+        return ""
+    names = []
+    for it in items:
+        no = str(it.get("glass_no") or "")
+        new = gnm.tidy(no, drop=kinds)
+        if new != no:
+            it["glass_no"] = new
+            names.append(gnm.base_of(new) or no)
+    if not names:
+        return ""
+    shown = "、".join(dict.fromkeys(names[:5])) + ("等" if len(names) > 5 else "")
+    marks = "、".join({"frame": "粘附框", "fly": "飞边"}[k] for k in kinds)
+    return f"审单详情里定的是没有{marks}，这几片编号上没写：{shown}。"
 
 
 def tidy_glass_no(no: str, frame: bool = False) -> str:
@@ -3971,10 +4071,12 @@ _FRAME_BY_CUSTOMER_RE = re.compile(
     r"|(?:客供|甲供|客户提供|客户自带|我司提供|我方提供)[^，,。；;\n]{0,6}?[副附]框")
 
 
-def _insulating_from_source(out: FormResult, requirements: str, items: list[dict], source_text: str) -> str:
+def _insulating_from_source(out: FormResult, requirements: str, items: list[dict], source_text: str, *,
+                            decided_no=frozenset()) -> str:
     """原件写了的三样由程序补进中空那一行（2026-12-08 规则 76 写死）：胶深（原件只写了一个数时「胶深18mm」，那一格写的
     「胶深18mm（不包含铝隔条）」也收成「胶深18mm」）、装 U 槽（「装U槽见图纸」）、粘附框由客户提供。先后照规则那一行排
-    （`program._join_insulating`）。不是中空玻璃、原件没写的不补；没有「中空：」那一行而这一单是中空玻璃的另起一行。"""
+    （`program._join_insulating`）。不是中空玻璃、原件没写的不补；没有「中空：」那一行而这一单是中空玻璃的另起一行。
+    `decided_no`（2026-12-12 复核）：审单里人定了不装U槽 / 不粘附框的，那一样不补。"""
     from bll.rules.program import _INSULATING_LINE, _join_insulating, _split_insulating, insert_line
 
     src = str(source_text or "")
@@ -3982,8 +4084,8 @@ def _insulating_from_source(out: FormResult, requirements: str, items: list[dict
         return str(requirements or "")
     depths = {_fmt(float(m.group(1))) for m in _DEPTH_SAID_RE.finditer(src)}
     depth = f"胶深{depths.pop()}mm" if len(depths) == 1 else ""
-    u_slot = _said_plainly(_U_SLOT_SAID_RE, src)
-    frame = _said_plainly(_FRAME_BY_CUSTOMER_RE, re.sub(r"\s+", "", src))
+    u_slot = _said_plainly(_U_SLOT_SAID_RE, src) and "u_channel" not in decided_no
+    frame = _said_plainly(_FRAME_BY_CUSTOMER_RE, re.sub(r"\s+", "", src)) and "adhesive_frame" not in decided_no
     if not (depth or u_slot or frame):
         return str(requirements or "")
     lines = str(requirements or "").splitlines()

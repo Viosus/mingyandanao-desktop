@@ -5,7 +5,11 @@
        在读时隔几秒问一次 audit/loose/state，版本变了再取；「放进云文件夹」追加进已有（挑一单）或新建（客户照读出来的预填）。
        这一组文件记在本机（按人），刷新页面照旧。界面只写名字、数据、结果。
        「要审的文件」那几行能多选（2026-11-28，照资源管理器，同整理页那个框）：单击只选中、Ctrl / Shift 点加选、Ctrl+A 全选、Esc 清掉；
-       Delete 与右键「拿掉」把选中的几份从这一组里拿掉、剩下的照这一组重新审（读过的不再读），右键「下载」下载选中的几份。 -->
+       Delete 与右键「拿掉」把选中的几份从这一组里拿掉、剩下的照这一组重新审（读过的不再读），右键「下载」下载选中的几份。
+     2026-12-12 审单详情能答（用户：「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」，同电脑版 InboxPanel.set_loose）：
+       「值」那一格照服务端交的下拉挑（有冲突时几份资料各写的那几种在前、带出处，填空题末尾「其他…」自己写）；右键、双击只有
+       填写 / 确认 / 撤回 / 打开出处文件；要写具体的弹那扇小窗（一格不预填）。写进去走 audit/loose/answer|answers|choose，
+       按审单键存（bll/inbox/loose_answers），交回同 GET 那一份。拿掉几份时上一组的答案跟过去（audit/loose/carry、登记带 from_key）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { api, errorText } from '../api'
@@ -18,6 +22,7 @@ import { zh } from '../locale/zh-CN'
 import { go } from '../router'
 import { can, session } from '../session'
 import type { CardJson, MenuEntry } from '../types'
+import type { InboxItem, InboxPickPlan } from '../inbox/types'
 import { libraryFilesIn } from '../libraryClipboard'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
 import CardGrid from '../components/CardGrid.vue'
@@ -34,18 +39,15 @@ interface Listing {
   empty_text?: string
 }
 interface LooseFile { id: number; name: string; state: string; elsewhere: number[] }
-interface LoosePiece { cells: string[]; file_id: number | null }
-interface LooseItem {
-  key: string; label: string; value: string; where: string; tooltip: string; file_id: number | null; name: string
-  important_missing?: boolean; pieces?: LoosePiece[]
-}
 interface LooseRow { cells: string[]; tooltip?: string; span?: boolean; file_id?: number | null }
-interface LooseGroup { title: string; key: string; open: boolean; kind: string; lead?: string; items?: LooseItem[]; rows?: LooseRow[]; subs?: LooseGroup[] }
+interface LooseGroup { title: string; key: string; open: boolean; kind: string; lead?: string; items?: InboxItem[]; rows?: LooseRow[]; subs?: LooseGroup[] }
 interface LoosePayload { summary: string; columns: string[]; groups: LooseGroup[] }
 interface LooseState { audit_key: string; reading: boolean; queued: boolean; said: string; left: number; busy: boolean; version: number }
 interface LooseLook {
   audit_key: string; files: LooseFile[]; dropped_said: string; inbox: LoosePayload | null; chip: string; level: string
   corner: string; followup: string; prefill: Record<string, string>; state: LooseState
+  /** 补答那几条交回的：那一句、做成没有、要写具体的那扇小窗（2026-12-12） */
+  result?: string; ok?: boolean; dialog?: InboxPickPlan
 }
 
 const tab = ref<'folders' | 'files'>(can('audit.files') && !can('orders.inbox') ? 'files' : 'folders')
@@ -65,6 +67,9 @@ const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: s
 let timer: number | undefined
 let lastVersion = -1
 let looseSeq = 0
+/** 有下拉的列表开着：后台在读时隔几秒那一下先不重取（同电脑版 InboxPanel.show_result 攒着那一份）——重取会重建下拉、
+ *  把开着的列表收掉，人点下去的那一项落了空 */
+const dropdownOpen = ref(false)
 
 const storeKey = computed(() => `brain-web.audit.${session.me?.company ?? ''}.${session.me?.username ?? ''}`)
 const counts = computed<GroupCount[]>(() => listing.value?.inbox_counts ?? [])
@@ -137,7 +142,8 @@ async function addFiles(files: File[], library: number[] = []) {
     const staged = files.length ? await uploadFiles(files) : []
     const more = library.filter((i) => !ids.value.includes(i))
     const started = await api<{ job_id: string }>('audit/loose', {
-      method: 'POST', body: { tokens: staged.map((s) => s.token), library: [...ids.value, ...more] },
+      method: 'POST',
+      body: { tokens: staged.map((s) => s.token), library: [...ids.value, ...more], from_key: look.value?.audit_key ?? '' },
     })
     const got = await waitJob<{ file_ids: number[]; said: string }>(started.job_id)
     ids.value = got.file_ids
@@ -223,15 +229,19 @@ async function removeFiles(gone: number[]) {
   }
   const unread = (look.value?.files ?? []).some((f) => keep.includes(f.id) && f.state === 'unread')
   const wasReading = reading.value
+  const fromKey = look.value?.audit_key ?? ''
   looseSeq++
   ids.value = keep
   remember()
-  if (wasReading || unread) {
-    try {
-      await api('audit/loose/read', { method: 'POST', body: { ids: keep, include_old: false } })
-    } catch (err) {
-      say(errorText(err))
+  try {
+    // 上一组人填的答案跟过去（2026-12-12）：要接着读时 read 自己带，不读时另抄一次
+    if (wasReading || unread) {
+      await api('audit/loose/read', { method: 'POST', body: { ids: keep, include_old: false, from_key: fromKey } })
+    } else if (fromKey) {
+      await api('audit/loose/carry', { method: 'POST', body: { ids: keep, from_key: fromKey } })
     }
+  } catch (err) {
+    say(errorText(err))
   }
   await loadLoose()
 }
@@ -271,6 +281,120 @@ function openSource(fileId: number | null | undefined) {
   if (!fileId) return
   const name = look.value?.files.find((f) => f.id === fileId)?.name || ''
   void downloadFile(fileId, name)
+}
+
+// ---------------------------------------------------------------- 审单详情上人填的那几下（2026-12-12）
+
+/** 补答那几条：带上这一组的编号与审单键（服务端照这个人重新收一遍、审单键对不上不写），交回同 GET 那一份 */
+async function postLoose(path: string, body: Record<string, unknown>): Promise<boolean> {
+  const key = look.value?.audit_key
+  if (!key || !ids.value.length) return false
+  try {
+    const got = await api<LooseLook>(`audit/loose/${path}`, { method: 'POST', body: { ids: ids.value, audit_key: key, ...body } })
+    looseSeq++                                    // 在路上的那一份 GET 作废：这一份是写完之后算的
+    look.value = got
+    if (got.result) say(got.result)
+    if (got.dialog) openPick(got.dialog)
+    return got.ok !== false
+  } catch (err) {
+    say(errorText(err))
+    return false
+  }
+}
+
+function onItemDouble(it: InboxItem) {
+  if (it.double === 'answer') openAnswer(it)
+  else if (it.double === 'open') openSource(it.file_id)
+}
+
+/** 右键：服务端交的那几项（散件那几行只有 填写… / 确认 / 撤回 / 打开出处文件） */
+function itemMenu(ev: MouseEvent, it: InboxItem) {
+  const items: MenuEntry[] = (it.menu ?? []).map((m) => ({ key: m.key, label: m.label }))
+  if (!items.length) return
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key) => onItemPick(it, key) }
+}
+
+function onItemPick(it: InboxItem, key: string) {
+  if (key === 'fill') openAnswer(it)
+  else if (key === 'confirm') void postLoose('answer', { key: it.key, action: 'confirm', value: it.inferred || it.shown })
+  else if (key === 'clear') void postLoose('answer', { key: it.key, action: 'clear' })
+  else if (key === 'open') openSource(it.file_id)
+}
+
+/** 「值」那一格下拉里列哪几项：服务端照 `view.cell_entries` 排好的（有冲突时几份资料各写的排在前面、带出处） */
+function choiceOptions(it: InboxItem) {
+  const entries = it.choice?.options
+  if (entries?.length) return entries.map((e) => ({ value: e.value, label: e.label, note: e.note }))
+  return it.options.map((o) => ({ value: o.value, label: o.label, note: '' }))
+}
+
+/** 页面上摆着的那一行此刻文件上写着的几种（`heard`，2026-12-12 复核，同 InboxTab）：填这一格时原样交回 */
+function heardOf(key: string): string[] {
+  for (const g of look.value?.inbox?.groups ?? []) {
+    for (const it of g.items ?? []) {
+      if (it.key === key) return it.heard ?? []
+    }
+  }
+  return []
+}
+
+function choose(it: InboxItem, option: unknown) {
+  const value = String(option ?? '')
+  if (!value) return
+  if (value === (it.choice?.other || '__other__')) {
+    openAnswer(it)                                // 「其他…」：自己写（补答那一扇）；下拉的值由服务端那一份定
+    return
+  }
+  void postLoose('choose', { key: it.key, option: value, heard: it.heard ?? [] })
+}
+
+const answer = reactive({ open: false, item: null as InboxItem | null, value: '' })
+
+function openAnswer(it: InboxItem) {
+  answer.item = it
+  answer.value = ''
+  answer.open = true
+}
+
+async function answerDo(action: 'fill' | 'confirm' | 'clear') {
+  const it = answer.item
+  if (!it) return
+  if (action === 'fill' && !answer.value.trim()) return
+  answer.open = false
+  const value = action === 'confirm' ? it.inferred : answer.value.trim()
+  await postLoose('answer', { key: it.key, action, value, heard: it.heard ?? [] })
+}
+
+const pick = reactive({ open: false, plan: null as InboxPickPlan | null, option: '', detail: '',
+  fields: {} as Record<string, string> })
+
+function openPick(plan: InboxPickPlan) {
+  pick.plan = plan
+  pick.option = plan.preset || (plan.choices.length === 1 ? plan.choices[0].value : '')
+  pick.detail = ''
+  pick.fields = {}
+  pick.open = true
+}
+
+const pickFields = computed(() => {
+  const plan = pick.plan
+  if (!plan) return []
+  const keys = plan.follow[pick.option] ?? []
+  return plan.fields.filter((f) => keys.includes(f.key))
+})
+const wantsDetail = computed(() => !!pick.plan?.detail.includes(pick.option))
+const canPick = computed(() => !!pick.option && (!wantsDetail.value || !!pick.detail.trim()))
+
+async function pickSave() {
+  const plan = pick.plan
+  if (!plan || !canPick.value) return
+  const picks: Record<string, [string, string]> = { [plan.key]: [pick.option, wantsDetail.value ? pick.detail.trim() : ''] }
+  for (const f of pickFields.value) {
+    const v = String(pick.fields[f.key] || '').trim()
+    if (v) picks[f.key] = [v, '']
+  }
+  pick.open = false
+  await postLoose('answers', { picks, heard: Object.fromEntries(Object.keys(picks).map((k) => [k, heardOf(k)])) })
 }
 
 async function intoNew() {
@@ -338,6 +462,7 @@ function isOpen(g: LooseGroup): boolean {
 
 async function tick() {
   if (tab.value === 'files' && look.value && reading.value) {
+    if (dropdownOpen.value) return               // 列表开着：下一次再问
     try {
       const st = await api<LooseState>(`audit/loose/state?key=${encodeURIComponent(look.value.audit_key)}`)
       if (st.version !== lastVersion) await loadLoose()
@@ -438,9 +563,26 @@ onBeforeUnmount(() => {
                 <td :colspan="look.inbox.columns.length" class="lead">{{ g.lead }}</td>
               </tr>
               <template v-for="it in g.items ?? []" :key="it.key">
-                <tr :title="it.tooltip" data-kind="data" @dblclick="openSource(it.file_id)">
-                  <td :class="{ important: it.important_missing }">{{ it.label }}</td>
-                  <td :class="{ important: it.important_missing }">{{ it.value }}</td><td>{{ it.where }}</td>
+                <tr :title="it.tooltip" data-kind="data" @dblclick="onItemDouble(it)"
+                    @contextmenu.prevent="(ev: MouseEvent) => itemMenu(ev, it)">
+                  <td :class="{ important: it.important_missing || it.problem }">{{ it.label }}</td>
+                  <td :class="{ important: it.important_missing || it.problem }">
+                    <!-- 值恒由服务端那一份定（空着给 null 照占位摆），接 select 不接 change：选的正是摆着的那一个时
+                         change 不发（推断的那一项点它确认、老冲突重新选一次），select 每次都发（同 InboxTab） -->
+                    <a-select v-if="it.choice" class="choice" size="small"
+                              :value="it.choice.picked || null" :placeholder="zh.data.notProvided"
+                              :options="choiceOptions(it)" :aria-label="it.name"
+                              :dropdown-match-select-width="false" :dropdown-style="{ maxWidth: '480px' }"
+                              @dropdown-visible-change="(v: boolean) => { dropdownOpen = v }"
+                              @select="(v: unknown) => choose(it, v)">
+                      <template #option="{ label, note }">
+                        <span>{{ label }}</span><span v-if="note" class="choice-note" data-kind="data"> · {{ note }}</span>
+                      </template>
+                    </a-select>
+                    <span v-if="it.choice?.rest" class="rest">{{ it.choice.rest }}</span>
+                    <span v-if="!it.choice">{{ it.value }}</span>
+                  </td>
+                  <td>{{ it.where }}</td>
                 </tr>
                 <tr v-for="(pc, k) in it.pieces ?? []" :key="`${it.key}-p${k}`" class="piece" data-kind="data"
                     @dblclick="openSource(pc.file_id)">
@@ -464,6 +606,49 @@ onBeforeUnmount(() => {
       </div>
     </section>
     <FolderPickerDialog :open="picking" what="existing" url="resources/into_folder" :current="null" @done="onFolderPicked" />
+
+    <a-modal :open="answer.open" :title="answer.item ? zh.data.fillTitle(answer.item.label) : ''" :footer="null"
+             :mask-closable="false" @cancel="answer.open = false">
+      <div v-if="answer.item" class="dialog">
+        <div v-if="answer.item.inferred" data-kind="data">{{ zh.data.inferredValue(answer.item.inferred) }}</div>
+        <a-auto-complete v-if="answer.item.kind === 'choice' && answer.item.options.length" v-model:value="answer.value"
+                         :options="answer.item.options.map((o) => ({ value: o.value, label: o.label }))"
+                         :aria-label="answer.item.label" />
+        <a-auto-complete v-else-if="answer.item.said?.length" v-model:value="answer.value"
+                         :options="answer.item.said.map((x) => ({ value: x.value, label: x.label }))"
+                         :aria-label="answer.item.label" />
+        <a-input v-else v-model:value="answer.value" :aria-label="answer.item.label" @press-enter="answerDo('fill')" />
+        <div class="dialog-keys">
+          <a-button v-if="answer.item.can_clear" @click="answerDo('clear')">{{ zh.name.withdraw }}</a-button>
+          <span class="grow" />
+          <a-button @click="answer.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button v-if="answer.item.inferred" @click="answerDo('confirm')">{{ zh.name.confirmInferred }}</a-button>
+          <a-button type="primary" :disabled="!answer.value.trim()" @click="answerDo('fill')">{{ zh.name.save }}</a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal :open="pick.open" :title="pick.plan?.title" :footer="null" :mask-closable="false" @cancel="pick.open = false">
+      <div v-if="pick.plan" class="dialog">
+        <a-select v-if="pick.plan.choices.length > 1" v-model:value="pick.option" :options="pick.plan.choices"
+                  :aria-label="pick.plan.label" />
+        <label v-if="wantsDetail" class="field">
+          <span>{{ zh.name.content }}</span>
+          <a-input v-model:value="pick.detail" :aria-label="zh.name.content" />
+        </label>
+        <label v-for="f in pickFields" :key="f.key" class="field">
+          <span>{{ f.label }}</span>
+          <a-select v-if="f.kind === 'choice' && f.options.length" v-model:value="pick.fields[f.key]" :options="f.options"
+                    allow-clear :aria-label="f.label" />
+          <a-input v-else v-model:value="pick.fields[f.key]" :aria-label="f.label" />
+        </label>
+        <div class="dialog-keys">
+          <span class="grow" />
+          <a-button @click="pick.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :disabled="!canPick" @click="pickSave">{{ zh.name.save }}</a-button>
+        </div>
+      </div>
+    </a-modal>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
                  @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
   </div>
@@ -629,5 +814,36 @@ onBeforeUnmount(() => {
 
 .important {
   color: var(--state-error);
+}
+
+/* 审单详情「值」那一格的下拉（2026-12-12，同 InboxTab） */
+.choice {
+  min-width: 160px;
+}
+
+.choice-note {
+  color: var(--text-secondary);
+}
+
+.rest {
+  margin-left: 6px;
+  color: var(--text-secondary);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dialog-keys {
+  display: flex;
+  gap: 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 </style>

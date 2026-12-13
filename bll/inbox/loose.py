@@ -14,8 +14,8 @@
    例外是总包订单包的批次采购计划表 / 玻璃提料单（2026-12-12）：按内容认出类型，Excel 版照样读成那一行的快照
    （它们没有业务表，不建单），审单只跟着这两种单据问的几项才问得到。
 2. **零写库、零模型就能出结论**：`load` 照 `evidence.load` 的样子摆一份没有订单的 `LooseData`（订单那一行一格都没有、
-   人工答案空、状态基线空），`evaluate` 交给 `service.evaluate(conn, 0, data=…)`——判法与订单那一路**同一个函数**。
-   交结论时不标状态、不建客户档案（`status_sync` / `customer_link.sync` 认 `res.loose` 不写），也不许补答（`answers` 认 ≤ 0 的单号不写）。
+   状态基线空），`evaluate` 交给 `service.evaluate(conn, 0, data=…)`——判法与订单那一路**同一个函数**。
+   交结论时不标状态、不建客户档案（`status_sync` / `customer_link.sync` 认 `res.loose` 不写），按单号的补答不写（`answers` 认 ≤ 0 的单号不写）。
 3. **读过的跟着内容走**：AI 读后记录按文件内容的 sha 存（`facts_store`），这几份放进文件夹之后那一单直接认得、不重读；
    工厂能不能做那一份按这几份文件的内容存（`capability_ai.set_key`，`cap-set-<库>-<审单键>`），新建一单、全数搬进去时抄给那一单。
 4. **谁的散件谁审**：看不见的文件不收（`customer_overview.hidden_file_ids`）；有限制的身份（`limits.restricted`）只收自己登记的散件
@@ -23,6 +23,11 @@
    知识库原件与本系统出的产物（导出、台账、已制合同…）一律不收（字面量 `NOT_LOOSE_KINDS`，不依赖别处那一份带没带它）。
 5. **放进云文件夹**走整理页同一扇门（`to_folder.put_into_folder`）；这里只先拦一道：要新建一单、却一份都搬不进去（全在别的
    文件夹里）就不建，免得留一张空壳。
+6. **人在这一页上填的答案**（2026-12-12 用户：「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」，「审几个文件」
+   这一页同样要能挑）：按审单键存（`bll/inbox/loose_answers.py`，`form_drafts` 的 `inbox-loose:<审单键>`，零 DDL），
+   `load` 读进 `data.answers`、判法照订单那一路（含 `seen`）；框里的文件变了，上一组的答案抄给这一组（`carry_answers`，
+   两组有同一份文件、这一组还没有才抄）；放进云文件夹时那一单还没有的项带进去、记更改记录（`put_into_folder`）。
+   只有填写、确认、撤回三种（`bll/inbox/actions.write_loose` / `fill_many_loose`）；「不算缺」「还是要问」照旧只有订单才有。
 
 界面不在这一层：电脑版「AI审单」页（`activity/audit_activity.py`）、网页版（`web/server/routers/audit.py`）、手机服务端（快照里照调）。
 """
@@ -211,7 +216,11 @@ def load(conn: sqlite3.Connection, file_ids, *, username: str = "", names=None, 
         row["archive_path"] = r.get("archive_path") or ""
         data.files.append(row)
     data.audit_key = audit_key(data.files)
-    data.answers, data.drafts, data.status_base, data.final_files = {}, {}, {}, []
+    data.drafts, data.status_base, data.final_files = {}, {}, []
+    # 这几份文件上人填的答案（2026-12-12，`loose_answers`：按审单键存在 form_drafts）；读不出当没人填过
+    from bll.inbox import loose_answers
+
+    data.answers = loose_answers.load(conn, data.audit_key) if data.audit_key else {}
     fids = [int(f["id"]) for f in data.files]
     if fids:
         holes = evidence._in(fids)   # noqa: SLF001
@@ -263,6 +272,23 @@ def evaluate(conn: sqlite3.Connection, data: LooseData | None, *, settings=None,
         if again is not None:
             res = again
     return res
+
+
+def carry_answers(conn: sqlite3.Connection, old_key: str, data: LooseData | None) -> int:
+    """框里的文件变了（上一组的审单键 `old_key`，这一组 `data`）：上一组人填的答案抄给这一组（`loose_answers.carry_over`：
+    这一组还没有、两组有同一份文件才抄），抄了就换进 `data.answers`。回抄了几格；抄不成（读不出、写不进）回 0，堆栈进日志。"""
+    from bll.inbox import loose_answers
+
+    if data is None or not data.audit_key or not str(old_key or "").strip() or old_key == data.audit_key:
+        return 0
+    try:
+        n = loose_answers.carry_over(conn, old_key, data.audit_key, [content_key(f) for f in data.files])
+        if n:
+            data.answers = loose_answers.load(conn, data.audit_key)
+        return n
+    except Exception:  # noqa: BLE001 - 抄不过去只是少几格人填的答案，审单照常出
+        _log.exception("散件审单抄人工答案出错")
+        return 0
 
 
 def audit(conn: sqlite3.Connection, file_ids, *, username: str = "", settings=None, plant=None, rules=None,
@@ -453,7 +479,56 @@ def put_into_folder(conn: sqlite3.Connection, file_ids, *, username: str = "", o
             carry_capability(conn, data.audit_key, oid, [int(f["id"]) for f in data.files], settings)
         except Exception:  # noqa: BLE001 - 抄不过去只是那一单下一轮自己判一次
             _log.exception("散件审单抄工厂能力判断出错")
+    if packed.ok and oid > 0:
+        # 人填的答案是照这几份文件定的：只在它们都进了那一单（这一趟放进去的 + 本来就在里面的）时才带（2026-12-12 复核）。
+        # 有几份在别的文件夹里、没找到，那一单里的文件跟人当时看的不是同一批——带进去就把别的单的文件得出的答案写给了它
+        landed = packed.attached + packed.already == len(data.files) and not packed.elsewhere and not packed.missing
+        tail = _carry_into(conn, data.audit_key, oid) if landed else _not_carried(conn, data.audit_key)
+        packed.said = _with_answers(packed.said, tail)
     return packed
+
+
+#: 放进云文件夹时带进那一单几项人填的答案（接在结果那一句后面，数据）
+CARRIED_SAID = "带上人工填写 {n} 项"
+#: 那一单的答案读不出 / 写不进、一项都没带进去时那一句（结果 + 原因）
+NOT_CARRIED_SAID = "人工填写的没带进那一单：读写那一单的答案出错了"
+#: 这几份文件没有全进那一单（有的在别的文件夹里、有的没找到）时那一句（结果 + 原因）
+NOT_ALL_LANDED_SAID = "人工填写的没带进那一单：这几份文件没有全进那一单"
+
+
+def _carry_into(conn: sqlite3.Connection, key: str, oid: int) -> str:
+    """这几份文件上人填的答案带进那一单（`loose_answers.carry_into_order`：那一单还没有的项才带）→ 接在结果后面的那半句。"""
+    from bll.inbox import loose_answers
+
+    try:
+        n = loose_answers.carry_into_order(conn, key, oid)
+    except Exception:  # noqa: BLE001 - 放是放进去了，只是答案没带上：说一句，堆栈进日志
+        _log.exception("散件审单的人工答案带进订单出错")
+        return NOT_CARRIED_SAID
+    return CARRIED_SAID.format(n=n) if n else ""
+
+
+def _not_carried(conn: sqlite3.Connection, key: str) -> str:
+    """文件没有全进那一单、答案没带：这几份文件上有人填过的才说一句（没填过不说）。"""
+    from bll.inbox import loose_answers
+
+    try:
+        cells = loose_answers.load(conn, key)
+    except Exception:  # noqa: BLE001 - 读不出就当没填过（没带进去本来就是这一趟的结果）
+        return ""
+    filled = [c for c in cells.values() if str(c.get("mode") or "") in ("fill", "confirm")
+              and str(c.get("value") or "").strip()]
+    return NOT_ALL_LANDED_SAID if filled else ""
+
+
+def _with_answers(said: str, tail: str) -> str:
+    """结果那一句后面接「，带上人工填写 N 项」（句号挪到最后）。"""
+    said = str(said or "")
+    if not tail:
+        return said
+    if said.endswith("。"):
+        return f"{said[:-1]}，{tail}。"
+    return f"{said}，{tail}" if said else tail
 
 
 # ---------------------------------------------------------------- 后台读一轮（电脑版、网页版；手机服务端不读文件）
@@ -471,13 +546,15 @@ def _make_pass_class():
         判法与读法一个字不抄。不标订单状态、不建客户档案（`_deliver`）；工厂能不能做按这几份的内容存（`cap-set-…`），
         读完了才判（还有没读完的这一轮不判）。
         `reread` = 人点了「让 AI 读一遍」：读失败过的也重读、工厂能不能做整份重判；`chunk` = 这一轮最多读几份（网页版一批一批读）。
+        `carry_from` = 框里的文件变了之前那一组的审单键：这一组还没有人填的答案时，把那一组的抄过来（`carry_answers`，2026-12-12）。
         跑完 `left` = 还有几份没读、`progressed` = 这一轮读掉了几份（> 0 才值得接着排）、`data` / `result` = 最后那一份。"""
 
         def __init__(self, file_ids=(), *, username: str = "", reread: bool = False, chunk: int | None = None,
-                     force_judge: bool | None = None) -> None:
+                     force_judge: bool | None = None, carry_from: str = "") -> None:
             super().__init__([LOOSE_ORDER_ID], include_old=[LOOSE_ORDER_ID] if reread else ())
             self._file_ids = list(file_ids or ())
             self._username = str(username or "")
+            self._carry_from = str(carry_from or "")
             self._reread = bool(reread)
             #: 工厂能不能做整份重判（「让 AI 读一遍」那一组分批读时，接着排的那几批照样带着它，读完最后一批才判）
             self._force_judge = bool(reread) if force_judge is None else bool(force_judge)
@@ -511,6 +588,12 @@ def _make_pass_class():
                 return ""            # 还有没读完的：读完了再判（判早了，读完那份就不会再判了）
             return super()._capability(conn, oid, data, res, settings, plant, rules, names, files, ai_ready)
 
+        def _emit_again(self, conn, oid, data, res, settings, plant, rules, names, files):
+            # 判工厂能不能做、比标准那几步要问模型、要几秒到几十秒：这期间人可能在页上填了一格（2026-12-12），
+            # 再算之前重读答案，别拿这一轮开头那一份盖掉他刚填的
+            evidence.refresh_drafts(conn, data)
+            super()._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
+
         # ---- 一轮
         def _work(self, conn) -> None:
             from bll.inbox import ai_read
@@ -525,6 +608,7 @@ def _make_pass_class():
             self.data = load(conn, self._file_ids, username=self._username, names=names, settings=settings)
             if not self.data.files:
                 return
+            carry_answers(conn, self._carry_from, self.data)        # 框里的文件变了：上一组人填的答案抄过来
             # 先对上客户档案（同 `loose.evaluate`）：这一轮交出的每一份「缺 N 项」与网页版、手机零模型算的那一份一样
             first = evaluate(conn, self.data, settings=settings, plant=rnd.plant, rules=rnd.rules, names=names)
             del first
@@ -561,4 +645,5 @@ __all__ = ["LOOSE_ORDER_ID", "NOT_LOOSE_KINDS", "DEFAULT_MAX_FILES", "DEFAULT_CH
            "DROP_MISSING", "DROP_NOT_MATERIAL", "DROP_HIDDEN", "ALL_ELSEWHERE_SAID", "LooseData", "loose_order",
            "max_files", "chunk_files", "content_key", "audit_key", "owned_ids", "file_rows", "load", "evaluate",
            "audit", "file_states", "new_order_fields", "reusable_file", "register_paths", "carry_capability",
-           "put_into_folder", "pass_class", "enrich", "PRODUCT_SAID", "OTHERS_SAID"]
+           "put_into_folder", "pass_class", "enrich", "PRODUCT_SAID", "OTHERS_SAID", "carry_answers", "CARRIED_SAID",
+           "NOT_CARRIED_SAID"]

@@ -324,18 +324,27 @@ _NOTES_RULE = (
     "填临时信息里写的那个，它明确改了哪一行（点名了编号，或者说清了是哪一行），那一行就按它填；"
     "它没提到的，照文件填。\n"
 )
+#: 临时信息里另有「审单详情里人定的」那一段时接在 `_NOTES_RULE` 后面的那一条（2026-12-12 复核，同 `ai_form._DECIDED_RULE`
+#: 一个意思）：那几行是程序照审单详情接上的「项：定下的（文件上另写着：…）」。只在那一段在场时接，没有时提示词逐字节不变
+_DECIDED_RULE = (
+    "7. 临时信息里「审单详情里人定的」那几行，是人看过几份文件的不同说法之后定下的：这一项照它填；"
+    "文件里写着括号里那种说法的格子不照抄；定的是「否」「无」的那一项不填，也不写「否」「无」。\n"
+)
 
 
 def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False,
-                 kind: str = "") -> str:
+                 kind: str = "", decided: bool = False) -> str:
     """问法。`knowledge` 是公司知识层挑出来的页（2026-09-26），接在原始资料之前；空串 = 与以前逐字相同。
 
     `notes`（2026-10-05）：原始资料里有整理页的「临时信息」、旁边还有文件的字（`content.notes_beside_files`），
     「怎么填」里多一条 `_NOTES_RULE`；缺省 False，与以前逐字相同。
     `kind`（2026-11-13）：人放表后的小窗定的单据类型（「加工承揽合同」这类），写一句这张表照《kind》填；
-    空串 = 与以前逐字相同。"""
+    空串 = 与以前逐字相同。
+    `decided`（2026-12-12 复核）：临时信息里另有「审单详情里人定的」那一段（`content.notes_decided`）；`notes` 也为真时
+    `_NOTES_RULE` 后面再接 `_DECIDED_RULE`。缺省 False，与以前逐字相同。"""
     # 接在模板上、再填空白表那几格：表上碰巧印着同一句话也不会被接错地方
-    template = _PROMPT.replace(_NOTES_ANCHOR, _NOTES_ANCHOR + _NOTES_RULE, 1) if notes else _PROMPT
+    rule = _NOTES_RULE + (_DECIDED_RULE if decided else "")
+    template = _PROMPT.replace(_NOTES_ANCHOR, _NOTES_ANCHOR + rule, 1) if notes else _PROMPT
     if kind:
         template = template.replace(
             "这张表一共 {nrows} 行 × {ncols} 列。{truncated}\n",
@@ -457,7 +466,7 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
                                                       text_probe=_probe_text(content)))
     if knowledge.note:
         out.flags.append(knowledge.note)
-    from bll.formats.content import notes_beside_files, notes_filled_line
+    from bll.formats.content import notes_beside_files, notes_decided, notes_filled_line
 
     beside_notes = notes_beside_files(content)
     kind_zh = ""
@@ -465,7 +474,8 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         from bll.formats.ai_form import _DOC_ZH
 
         kind_zh = _DOC_ZH.get(kind, kind)
-    head = build_prompt(form, knowledge.text, notes=beside_notes, kind=kind_zh)
+    head = build_prompt(form, knowledge.text, notes=beside_notes, kind=kind_zh,
+                        decided=beside_notes and notes_decided(content))
     if content.text.strip():
         asked = head + content.text + "\n【原始资料结束】"
         asked_b = (head + content_b.text + "\n【原始资料结束】") if content_b is not None else None

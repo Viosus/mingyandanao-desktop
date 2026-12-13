@@ -37,14 +37,30 @@
   （`answers_requested`）。窗里**一格都不预填**（铁律 3），空着的就是没填。没记下（取消了、写库没成）下拉放回原来那一个。
 - 下拉在 `_ROLE` 那份数据之外另记在 `_cells`（测试从 `tests/probes_inbox.py` 取）；那一行原来的字（「未提供」、可推断的值）照旧在
   `text(1)` 里、字色透明——复制、读屏、测试看的仍是它。
+
+有冲突的那一行与「选了什么都没发生」（2026-12-12 用户：「一些下拉选不上——比如磨边『精磨四边』、是 / 否的项」；
+「审单查出几份文件说法不一样时，人要能在审单里挑对的那一个」。真鼠标、真键盘在 PySide6 与 PySide2 上点过，
+`tests/test_inbox_choice_clicks_1212.py`）：
+- 下拉里先摆几份资料各写的那几种、弹出来的列表里每一项后面接是哪份资料说的（`_NoteDelegate`，收起时只摆名字）；
+  填空题有冲突也摆下拉，末尾「其他…」弹补答小窗自己写（小窗里几份资料各写的摆成能挑能改的下拉，一格不预填）。
+  项与先后全在 `view.cell_entries`（网页版、订单助手卡同一份）。人在这一行上填过（老格子没记 `seen`）的下拉上摆着他填的那一个。
+- 列表开着时不重摆（`show_result` 攒着那一份，列表收起再摆）：原先后台读完一份文件交来新的一份，整棵树当场重摆，
+  开着列表的那个下拉被收掉，人点下去的那一项落了空。
+- 记没记下看页签手上那一份结论换没换（`_on_pick`）：原先只看「这一格还在不在」，记下了而摆的样子一个字没变时
+  把下拉放回了原来那一个。
+
+「AI审单」页「审几个文件」那一页（散件，`set_loose`，2026-12-12 取代原先的只读）：下拉照样能挑、「其他…」照样能写，
+右键与双击只有填写、确认、撤回、打开出处文件（`view.row_data(loose=True)`）；写进去是 AI审单页的事
+（`bll/inbox/actions.write_loose`，按审单键存，`bll/inbox/loose_answers`）。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
@@ -63,6 +79,10 @@ from bll.inbox import view as _view  # noqa: E402
 _COLUMNS = _view.COLUMNS
 #: 下拉至少这么宽（逻辑像素，随字号缩放），一列排齐
 _COMBO_MIN_W = 120
+#: 弹出来的列表里名字后面接着出处时，列表最宽这么多（再长截掉，2026-12-12）
+_POPUP_MAX_W = 480
+#: 列表开着时攒下的那一份多久看一次列表收了没有（毫秒，2026-12-12）
+_PENDING_POLL_MS = 120
 option_name = _view.option_name
 _group_key = _view.group_key
 
@@ -110,27 +130,77 @@ _sources = _view.sources
 _tooltip = _view.tooltip
 
 
+#: 下拉里那一项是哪份资料说的（出处，数据）存在这个角色上；列表里由 `_NoteDelegate` 接在名字后面画，
+#: 下拉收起时只摆名字（2026-12-12）
+_NOTE_ROLE = Qt.ItemDataRole.UserRole + 7
+#: 下拉收着时不许换格的那几个键（`_ChoiceCombo.keyPressEvent`）
+_MOVE_KEYS = frozenset(int(k) for k in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                                         Qt.Key.Key_Home, Qt.Key.Key_End))
+
+
+class _NoteDelegate(QStyledItemDelegate):
+    """弹出来的那张列表里，每一项名字后面接上出处（「精磨四边 · 料单《料单.xls》 · 表尾备注」）。下拉收起时摆的是名字本身。"""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802
+        super().initStyleOption(option, index)
+        note = index.data(_NOTE_ROLE)
+        if note:
+            option.text = f"{option.text} · {note}"
+
+
 class _ChoiceCombo(QComboBox):
     """「值」那一格的下拉：滚轮一律不收（2026-10-22）。
 
     QComboBox 自己的 wheelEvent 不看焦点就换格、而且照样发 `activated`——人滚动这棵树时指针扫过下拉，
-    就等于替他记下了一个答案。不收的滚轮交给外面那棵树接着滚；弹出来的列表是另一个控件，照常能滚。"""
+    就等于替他记下了一个答案。不收的滚轮交给外面那棵树接着滚；弹出来的列表是另一个控件，照常能滚。
+
+    记着列表弹没弹开过（2026-12-12）：列表开着时页签不重摆（`InboxPanel.show_result` 问 `popup_open`）——原先后台换来
+    一份新结论就整棵树重摆、把开着列表的那个下拉收掉，人点下去的那一项落了空。只对弹开过的才去问列表在不在
+    （`view()` 第一次问会现建那张列表）。"""
+
+    _popped = False
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        """列表收着时，方向键、翻页、Home / End、敲一个字都不换格（2026-12-12 复核）：QComboBox 自己收着也照它们换格、
+        照样发 `activated`——人在列表里点过一次、焦点留在这个下拉上，之后按一下方向键就替他记下了相邻那一项
+        （有冲突那一行还会把几份资料的说法一起记成「看过」，冲突当场消失）。同滚轮那条一个理由。
+        打开列表照旧（Alt+上下、F4、空格），列表弹开之后在列表里怎么挪、回车选中都照常。"""
+        key = int(event.key())
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if key in _MOVE_KEYS and not alt:
+            event.ignore()
+            return
+        text = event.text() or ""
+        if key != int(Qt.Key.Key_Space) and text and text.isprintable():
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+    def showPopup(self) -> None:  # noqa: N802
+        self._popped = True
+        super().showPopup()
+
+    def popup_open(self) -> bool:
+        return bool(self._popped) and self.view().isVisible()
 
 
 class _ChoiceCell(QWidget):
     """「值」那一格（2026-10-22 用户：「选项的 ui 做的太粗糙，希望做成下拉式列表，如果核查出来了是选项中的某一项，
     直接显示此选项」）：一个下拉，列这一项的全部选项（键上的名字去掉「（附图纸）」这类半句）。
     核查推断出来的（可推断）、人定的（人工填的、已确认）正好是其中一个选项时直接摆着它；没收到的摆灰色「未提供」，
-    没收齐、有冲突的不摆选项。
+    没收齐的不摆选项。
+    有冲突的（2026-12-12）：几份资料各写的那几种排在前面，弹出来的列表里每一项后面接是哪份资料说的（`_NoteDelegate`）；
+    填空题有冲突也摆这个下拉，末尾「其他…」自己写；人在这一行上填过的摆着他填的那一个。项与先后全在 `view.cell_entries`。
     后面跟着这一行原来的值里下拉摆不下的那一截（「全钢（4 行）」的「（4 行）」、「其他：倒棱」的「倒棱」、几份资料各写的，数据）。
-    人在下拉里选了一个（选的正是摆着的那一个也算）发 `picked`（选项原文）；记不记、弹不弹窗由页签定，没记下就 `revert()`。"""
+    人在下拉里选了一个（选的正是摆着的那一个也算）发 `picked`（那一项的值）；记不记、弹不弹窗由页签定，没记下就 `revert()`，
+    记下了而页签没重摆（摆的样子一个字没变）就 `keep()`。"""
 
     picked = Signal(str)
 
-    def __init__(self, spec, values: tuple, shown: str, parent: QWidget | None = None, *,
+    def __init__(self, entries, values: tuple, shown: str, parent: QWidget | None = None, *,
                  missing: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("inboxChoiceCell")
@@ -138,13 +208,16 @@ class _ChoiceCell(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, T.px(2), 0, T.px(2))
         row.setSpacing(T.px(6))
-        options = list(spec.options)
+        entries = [e for e in (entries or ()) if str(e.get("value") or "")]
         combo = _ChoiceCombo()
         combo.setObjectName("inboxChoiceCombo")
-        for opt in options:
-            combo.addItem(option_name(opt), opt)
+        combo.setItemDelegate(_NoteDelegate(combo))
+        for i, e in enumerate(entries):
+            combo.addItem(str(e.get("label") or e["value"]), str(e["value"]))
+            if e.get("note"):
+                combo.setItemData(i, str(e["note"]), _NOTE_ROLE)
         values = tuple(values or ())
-        self._initial = options.index(values[0]) if len(values) == 1 and values[0] in options else -1
+        self._initial = combo.findData(values[0]) if len(values) == 1 else -1
         combo.setCurrentIndex(self._initial)
         self._missing = bool(missing)
         if missing:
@@ -156,13 +229,16 @@ class _ChoiceCell(QWidget):
         self._sync_unset()
         combo.currentIndexChanged.connect(self._sync_unset)
         # 一样宽排成一列（「是 / 否」那几个原先窄得参差不齐）；选项长的照长的来，弹开的列表按最长那一个的宽
-        # （「防雨膜+全封闭木箱」不许被截）
+        # （「防雨膜+全封闭木箱」不许被截）；后面接着出处的那几项最宽到 `_POPUP_MAX_W`，再长就截掉（出处是数据，
+        # 地址、文件名长起来能有几十个字）
         combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         combo.setMinimumContentsLength(4)
         combo.setMinimumWidth(T.px(_COMBO_MIN_W))
-        longest = max((combo.fontMetrics().horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
-                      default=0)
-        combo.view().setMinimumWidth(longest + T.px(48))
+        fm = combo.fontMetrics()
+        longest = max((fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())), default=0)
+        noted = max((fm.horizontalAdvance(f"{combo.itemText(i)} · {combo.itemData(i, _NOTE_ROLE)}")
+                     for i in range(combo.count()) if combo.itemData(i, _NOTE_ROLE)), default=0)
+        combo.view().setMinimumWidth(max(longest, min(noted, T.px(_POPUP_MAX_W))) + T.px(48))
         combo.activated.connect(self._on_combo)
         row.addWidget(combo)
         rest = self._rest(shown)
@@ -195,8 +271,15 @@ class _ChoiceCell(QWidget):
         """没记下（小窗取消了、写库没成）：下拉放回原来摆着的那一个，别让人以为选上了。"""
         self.combo.setCurrentIndex(self._initial)
 
-    def _on_combo(self, index: int) -> None:
-        opt = self.combo.itemData(index) if index >= 0 else ""
+    def keep(self) -> None:
+        """记下了、页签却没重摆（重算出来的那一份摆出来一个字没变）：下拉停在人选的那一个上，之后要放回也放回到它。"""
+        self._initial = self.combo.currentIndex()
+
+    def _on_combo(self, index) -> None:
+        # PySide2 上 `activated` 有数字与文字两种重载：送来的是文字（下拉上的名字）就按名字找回那一项
+        if isinstance(index, str):
+            index = self.combo.findText(index)
+        opt = self.combo.itemData(index) if isinstance(index, int) and index >= 0 else ""
         if opt:
             self.picked.emit(str(opt))
 
@@ -331,7 +414,7 @@ class InboxAnswerDialog(QDialog):
 
     def __init__(self, parent: QWidget | None, *, label: str, kind: str, options=(),
                  inferred: str = "", can_clear: bool = False, can_excuse: bool = False,
-                 key: str = "") -> None:
+                 key: str = "", said=()) -> None:
         super().__init__(parent)
         self.setObjectName("inboxAnswerDialog")
         self.setWindowTitle(f"填写：{label}")
@@ -349,10 +432,18 @@ class InboxAnswerDialog(QDialog):
             shown.setWordWrap(True)
             shown.setObjectName("inboxInferred")
             v.addWidget(shown)
+        said = [str(s) for s in (said or ()) if str(s or "").strip()]
         if kind == "choice" and options:
             self._edit = QComboBox()
             self._edit.setEditable(True)
             self._edit.addItems([str(o) for o in options])
+            self._edit.setCurrentIndex(-1)
+            self._edit.setEditText("")
+        elif said and not looks_like_date(key, label):
+            # 有冲突的填空题（2026-12-12）：几份资料各写的那几种摆成能挑能改的下拉，一格不预填（铁律 3）
+            self._edit = QComboBox()
+            self._edit.setEditable(True)
+            self._edit.addItems(list(dict.fromkeys(said)))
             self._edit.setCurrentIndex(-1)
             self._edit.setEditText("")
         elif looks_like_date(key, label):
@@ -467,6 +558,12 @@ class InboxPanel(QWidget):
         self.temper_hook = None
         #: 「值」那一格摆的键：项的键 → `_ChoiceCell`（重摆时整份换掉）
         self._cells: dict = {}
+        #: 下拉的列表开着时交来的那一份（结论, AI 那一句）：等列表收起再摆（2026-12-12，`show_result`）
+        self._pending = None
+        self._pending_timer = QTimer(self)
+        self._pending_timer.setSingleShot(True)
+        self._pending_timer.setInterval(_PENDING_POLL_MS)
+        self._pending_timer.timeout.connect(self._flush_pending)
         col = QVBoxLayout(self)
         col.setContentsMargins(0, T.px(8), 0, 0)
         col.setSpacing(T.px(8))
@@ -566,6 +663,7 @@ class InboxPanel(QWidget):
 
     def show_empty(self, text: str) -> None:
         """没有结论可摆（没有当前单 / 还没核对）。"""
+        self._pending = None
         self._result = None
         self._shown_sig = None
         self._tree.clear()
@@ -625,8 +723,8 @@ class InboxPanel(QWidget):
         """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。
         `visible`（2026-11-01 权限管理）：看不到 AI 规则的人「收件规则」「检查项」「一句话写规则」一样都不摆
         （`bll/auth/limits.can_view_rules`；收件规则与检查项就是 AI 规则）。结论里那几句「按规则不算缺」照旧——那是结果。
-        只读（`set_read_only`）时这几样一律不摆。"""
-        visible = bool(visible) and not self._read_only
+        散件（`set_loose`）时这几样一律不摆。"""
+        visible = bool(visible) and not self._loose
         self._rules_btn.setVisible(bool(on) and bool(visible))
         self._items_btn.setVisible(bool(visible))
         for w in (self._say, self._say_btn):
@@ -635,14 +733,16 @@ class InboxPanel(QWidget):
             self._say_box.hide()
             self._say_spinner.stop()
 
-    #: 只读（2026-11-08「AI审单」页审几份散件，`bll/inbox/loose.py`）：几份还没放进文件夹的文件没有「这一单」可记
-    _read_only = False
+    #: 散件（「AI审单」页「审几个文件」，`bll/inbox/loose.py`）：几份还没放进文件夹的文件没有「这一单」。
+    #: 2026-11-08 起只读（只许打开出处文件）；2026-12-12 起能答（`bll/inbox/loose_answers`），只有填写、确认、撤回
+    _loose = False
 
-    def set_read_only(self, on: bool) -> None:
-        """只读：收件规则、检查项、一句话写规则都不摆，「值」那一格不摆下拉，每一行只许打开出处文件
-        （右键、双击都按 `view.row_data(read_only=True)`）。之后 `set_rules_enabled` 也不会把那几样摆回来。"""
-        self._read_only = bool(on)
-        if self._read_only:
+    def set_loose(self, on: bool) -> None:
+        """散件那一页：收件规则、检查项、一句话写规则不摆（之后 `set_rules_enabled` 也不会把它们摆回来），「值」那一格照常摆
+        下拉能挑；右键、双击只有填写、确认、撤回、打开出处文件（`view.row_data(loose=True)`；「不算缺」「还是要问」「看规则」
+        「逐片…」是这一单的事）。2026-12-12 取代原先的「只读」（`set_read_only`，那时散件一格都不能答）。"""
+        self._loose = bool(on)
+        if self._loose:
             for w in (self._rules_btn, self._items_btn, self._say, self._say_btn, self._say_box):
                 w.hide()
             self._say_spinner.stop()
@@ -653,9 +753,6 @@ class InboxPanel(QWidget):
         self._shown_sig = None
         if self._result is not None:
             self.show_result(self._result)
-
-    def read_only(self) -> bool:
-        return self._read_only
 
     #: 摆哪几组（2026-11-24「AI审单」三步工作流程，`bll/inbox/audit_flow.py`）：all = 全摆（缺省，资源页「审单详情」只用它）；
     #: items = 清单那几组与「说明」（第 2 步「找缺项」）；review = 不存在的玻璃、工艺审核、工厂能不能做、与内控标准 / 国标不同（第 3 步）
@@ -677,7 +774,16 @@ class InboxPanel(QWidget):
 
     def show_result(self, result, *, ai_said: str = "") -> None:
         """2026-10-15 起顶上那一句不再接「AI 正在读这一单的文件；」（用户：界面上不说 AI 怎么干的活，铁律 12 延伸）
-        ——在读时转圈与「停止」照旧露着（`set_busy`）。"""
+        ——在读时转圈与「停止」照旧露着（`set_busy`）。
+
+        有哪个下拉的列表正开着（2026-12-12）：这一份先攒着（`_pending`），列表收起再摆——原先后台读完一份文件、交来新的
+        一份就整棵树重摆，开着列表的那个下拉被收掉，人点下去的那一项落了空（「选了什么都没发生」）。人在列表里点中一项时，
+        Qt 先收列表、再发 `activated`，所以人这一下写完交回来的那一份照常当场摆上（攒着的那一份跟着作废）。"""
+        if result is not None and self._popup_open():
+            self._pending = (result, ai_said)
+            self._pending_timer.start()
+            return
+        self._pending = None
         self._result = result
         self._copy_btn.setEnabled(True)
         self._read_btn.setEnabled(True)
@@ -743,6 +849,27 @@ class InboxPanel(QWidget):
                 self._tree.setCurrentItem(item)
         self._tree.verticalScrollBar().setValue(scroll)
 
+    def _popup_open(self) -> bool:
+        """有没有哪个下拉的列表正开着。"""
+        for cell in list(self._cells.values()):
+            try:
+                if cell.combo.popup_open():
+                    return True
+            except RuntimeError:            # 那一格已经被 Qt 收掉了
+                continue
+        return False
+
+    def _flush_pending(self) -> None:
+        """列表收起了就把攒着的那一份摆上；还开着就再等一会儿。"""
+        if self._pending is None:
+            return
+        if self._popup_open():
+            self._pending_timer.start()
+            return
+        result, ai_said = self._pending
+        self._pending = None
+        self.show_result(result, ai_said=ai_said)
+
     def _group(self, text: str, *, problem: bool = False) -> QTreeWidgetItem:
         """一组的标题行（加粗）。`problem`：这一组里有问题（2026-11-17 标红，`view.group_problem` 那几样）——组名也标红，
         收着也看得见。"""
@@ -771,10 +898,10 @@ class InboxPanel(QWidget):
                 font.setBold(True)
                 it.setFont(0, font)
         self._product_rows(it, res.spec.key, pieces, expanded or {})
-        if _inline(res) and not self._read_only:
+        if _inline(res):
             self._choice_cell(it, res, tip)
-        d = _view.row_data(res, read_only=self._read_only)
-        if not self._read_only and _view.temper_pickable(self._result, res):
+        d = _view.row_data(res, loose=self._loose)
+        if not self._loose and _view.temper_pickable(self._result, res):
             # 「钢化」那一行：一起选的下拉旁边「逐片…」（2026-12-07）；已收到的那一行没有下拉，键单独摆在「值」那一格
             d["temper_pick"] = True
             self._temper_button(it, res, tip)
@@ -783,9 +910,10 @@ class InboxPanel(QWidget):
     def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
         """「值」那一格摆下拉（2026-10-21 键，2026-10-22 改下拉）。那一行原来的字留在 `text(1)` 里、字色透明
         （复制、读屏、测试照旧看它）；没收到的下拉里摆灰色的「未提供」，不在后面再写一遍。
-        核查推断出来的、人定的正好是一个选项时下拉直接摆着它；没收齐、有冲突的不摆（摆一个就像这一单已经定了），
-        原来那句值照旧跟在后面（`view.choice_values` / `choice_shown`）。"""
-        cell = _ChoiceCell(res.spec, _view.choice_values(res), _view.choice_shown(res),
+        核查推断出来的、人定的正好是一个选项时下拉直接摆着它；没收齐的不摆，有冲突的只摆人在这一行上填过的那一个
+        （2026-12-12，摆资料里的哪一个都像这一单已经定了），原来那句值照旧跟在后面（`view.choice_values` / `choice_shown`）。
+        列哪几项、什么先后、出处在 `view.cell_entries`（有冲突时几份资料各写的排在前面，填空题末尾「其他…」）。"""
+        cell = _ChoiceCell(_view.cell_entries(res), _view.choice_values(res), _view.choice_shown(res),
                            missing=res.status == "missing")
         data_tip(cell, tip)
         cell.picked.connect(lambda opt, key=res.spec.key, c=cell: self._on_pick(c, key, opt))
@@ -841,14 +969,24 @@ class InboxPanel(QWidget):
         return "save"
 
     def _on_pick(self, cell: "_ChoiceCell", key: str, option: str) -> None:
-        """下拉里选了一个：交给 `choose`。记下了页签会当场重摆（`_cells` 换了一份）；还是这一格就是没记下
-        （小窗取消了、写库没成），下拉放回原来摆着的那一个。"""
+        """下拉里选了一个：交给 `choose`。记没记下看页签手上那一份结论换没换（资源页写完当场重算、把新算的那一份
+        交回来，`show_result`）：换了就是记下了——摆的样子变了页签已经重摆（`_cells` 换了一份），一个字没变
+        （同一个再选一次）下拉就停在人选的那一个上（`keep`）；没换就是没记下（小窗取消了、写库没成、这一项不在页签上），
+        下拉放回原来摆着的那一个（`revert`）。
+
+        2026-12-12 改：原先只看「这一格还在不在」——记下了而摆的样子一个字没变时页签不重摆，这一格还在，
+        于是把人刚记下的那一个放回了原来那一个，看着就是没选上。"""
+        before = self._result
         self.choose(key, option)
-        if self._cells.get(key) is cell:
-            try:
+        if self._cells.get(key) is not cell:
+            return
+        try:
+            if self._result is before:
                 cell.revert()
-            except RuntimeError:        # 那一格已经被 Qt 收掉了
-                pass
+            else:
+                cell.keep()
+        except RuntimeError:        # 那一格已经被 Qt 收掉了
+            pass
 
     def _product_rows(self, it: QTreeWidgetItem, key: str, pieces, expanded: dict) -> None:
         """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14 用户：「全部产品都读出来，然后在 ai 收件箱里
@@ -1067,7 +1205,7 @@ class InboxPanel(QWidget):
         dlg = InboxAnswerDialog(self, label=d["label"], kind=d["kind"], options=d["options"], key=key,
                                 inferred=d["shown"] if d["status"] == "inferred" else "",
                                 can_clear=_view.can_clear(d),
-                                can_excuse=bool(d.get("excusable")))
+                                can_excuse=bool(d.get("excusable")), said=d.get("said") or ())
         if self.exec_dialogs:
             dlg.exec()
         elif self.answer_hook is not None:
@@ -1088,10 +1226,14 @@ class InboxPanel(QWidget):
         """「值」那一格的下拉里选了一个（2026-10-21 键，2026-10-22 改下拉）：`option` 是选项原文。
         不用再写什么、后面也不跟着问的：当场记下（可推断、选的正好是推断的那一个 = 确认推断）；否则弹小窗写具体的、
         填跟着问的几项。返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。
-        怎么办由 `view.choose_plan` 定（网页版同一份）。"""
+        怎么办由 `view.choose_plan` 定（网页版同一份）。填空题有冲突那一行（2026-12-12）选的是几份资料各写的那几种之一，
+        当场记下；选「其他…」弹补答小窗（返回同 `answer`）。"""
         plan = _view.choose_plan(self._result, key, option)
         if plan is None:
             return ""
+        if plan["do"] == "other":
+            # 「其他…」（2026-12-12）：几份资料各写的都不对，弹补答小窗自己写
+            return self.answer(key)
         if plan["do"] == "confirm":
             self.confirm_requested.emit(key, plan["value"])
             return "confirm"
