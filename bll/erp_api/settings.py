@@ -47,6 +47,8 @@
                                       #   这道工序怎么写、写在钢化前还是后（挑 ERP 现成的带这道工序的产品）；after（可不写）：排在哪道后面，
                                       #   不写按 ERP 工序字典的先后
       process_not_words: ["不", "无"] # 认工序时这几个字紧挨在前面的算「不做」（不写用代码缺省）
+      floor_split_seps: ["-", "_", ".", "—", "#", "·", " "]   # 录单窗「按楼层编号分」：编号去掉末尾那一段号之后，末尾的这几个
+                                      #   字也去掉，剩下的一样就是同一单（「BL-01」→「BL」，「1F-A-01」→「1F-A」；order_push.floor_prefix）
       timeout_s: 300                  # 连上 ERP 之后每一次请求等多少秒（session.py；不写 = 300，同 ERP 自己的网页；30～1800）
 
 表头里几格不由配置给（2026-11-18 拿锦绣前程 35 张真单对过）：**统计分类**（StatisticsType）取 ERP 客户档案上的分类
@@ -87,6 +89,8 @@ DEFAULTS: dict = {
     # 工艺流程（2026-11-18，processes.py）
     "processes": {},
     "process_not_words": ["不做", "不要", "不需", "无需", "不用", "免", "不", "无", "未", "没有"],
+    # 录单窗「按楼层编号分」去掉末尾那一段号之后再去掉的分隔符（2026-12-12 第 6 条，order_push.floor_prefix）
+    "floor_split_seps": ["-", "_", ".", "—", "#", "·", " "],
     # 每一次请求等多少秒（2026-11-23，session.py「等多久」）
     "timeout_s": 300.0,
 }
@@ -141,6 +145,9 @@ def order_settings(prof: dict | None = None) -> dict:
     not_words = section.get("process_not_words")
     if isinstance(not_words, list) and all(isinstance(w, str) for w in not_words):
         out["process_not_words"] = [w.strip() for w in not_words if w.strip()]
+    seps = section.get("floor_split_seps")
+    if isinstance(seps, list) and all(isinstance(w, str) for w in seps):
+        out["floor_split_seps"] = [w for w in seps if w]     # 空格也是分隔符，不 strip
     by_cat = section.get("by_category")
     if isinstance(by_cat, dict):
         out["by_category"] = {str(cat): {str(k): v for k, v in fields.items() if not isinstance(v, (dict, list))}

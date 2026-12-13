@@ -1649,8 +1649,10 @@ def _ours(head: dict, state: dict) -> bool:
 
 # ---- 一份合同分几单录（2026-12-07 第 2 条，用户：「一份合同要能分几单录进 ERP」；拍板「一个文件夹记几个 JX 号，
 # 第一个当订单号，其余挂在这个文件夹上，按任何一个号都搜得到」）----
-#: 录单窗那三颗键：按加工单分、按产品分、合成一单
-SPLIT_MODES = ("sheet", "product", "one")
+#: 录单窗那几颗一键分的键：按工作表分、按楼层编号分、按产品分、合成一单（2026-12-12 第 6 条：原「按加工单分」认的其实是
+#: 工作表名 `group`——一张工作表里摞着的几张加工单同名、皇派 / 派雅这种是工作表名——改叫「按工作表分」，键还是 "sheet"；
+#: 多一颗「按楼层编号分」= "floor"，`floor_prefix`）。「勾选的分成一单」不在这一串里（`pick_into_part`）
+SPLIT_MODES = ("sheet", "floor", "product", "one")
 #: 记账里每一单自己的那几格；别的（新建的客户、项目、产品、字典、销售合同）几单共用、只备一次
 _PART_KEYS = ("djno", "djid", "step", "ctno", "fees", "routes", "reissued")
 
@@ -1714,19 +1716,55 @@ def set_fee_part(plan: Plan, index: int, value) -> str:
     return ""
 
 
+#: 楼层编号末尾那一段号：一串数，后面可以带一两个字母（「01」「01A」）
+_FLOOR_TAIL_RE = re.compile(r"\d+[A-Z]{0,2}$")
+
+
+def floor_prefix(glass_no, seps=None) -> str:
+    """「按楼层编号分」一组一单的键（2026-12-12 第 6 条，纯函数）：先去掉编号后面的记号（`glass_no_marks.base_of`：
+    「BL-01/异形/3孔2夹」→「BL-01」、下一行的弯钢半径也不要），全半角、大小写拉平，再去掉末尾那一段号与紧挨着它的分隔符
+    （`seps`，本厂资料 `erp.floor_split_seps`，不给用 `settings.DEFAULTS`）：「BL-01/异形」→「BL」、「1F-A-01」→「1F-A」、
+    「HP01」→「HP」、「Z2-FF-OC-GL01-040」→「Z2-FF-OC-GL01」。编号空着、只写了数的回空串（这几行合成一组）。"""
+    import unicodedata
+
+    from bll.formats.glass_no_marks import base_of
+
+    if seps is None:
+        from bll.erp_api.settings import DEFAULTS
+
+        seps = DEFAULTS["floor_split_seps"]
+    base = unicodedata.normalize("NFKC", base_of(_s(glass_no))).strip().upper()
+    stem = _FLOOR_TAIL_RE.sub("", base)
+    marks = "".join(unicodedata.normalize("NFKC", str(s)) for s in seps if isinstance(s, str))
+    return (stem.rstrip(marks) if marks else stem).strip()
+
+
+def _split_key(plan: Plan, line: dict, mode: str) -> str:
+    """一键分时这一行归哪一组（键一样的合成一单）：sheet = 工作表名（照单据格式读出来的 `group`），floor = 楼层编号的前缀
+    （`floor_prefix`），product = 对上的 ERP 产品（没对上的按合同上的产品名），别的（one）都是同一组。"""
+    if mode == "sheet":
+        return _s(line.get("group"))
+    if mode == "floor":
+        return floor_prefix(line.get("glass_no"), (plan.settings or {}).get("floor_split_seps"))
+    if mode == "product":
+        item = line.get("item")
+        return f"i{item.get('ItemID')}" if isinstance(item, dict) and item.get("ItemID") is not None \
+            else "p" + match.norm(line.get("product"))
+    return ""
+
+
+def split_groups(plan: Plan, mode: str) -> int:
+    """照 `mode` 一键分能分成几组（录单窗照它定那颗键摆不摆：分不出两组的不摆）；没有明细回 0。"""
+    return len({_split_key(plan, line, mode) for line in plan.lines})
+
+
 def split_lines(plan: Plan, mode: str) -> str:
-    """一键分：sheet = 按加工单（大公司的生产加工单一张一单，`group`），product = 按产品（对上的 ERP 产品，没对上的按合同上的
-    产品名），one = 合成一单。手填附加费都落第 1 单（要挪人在表里改）。返回一句结果。"""
+    """一键分：sheet = 按工作表（照单据格式读出来的工作表名 `group`，一张工作表一单；2026-12-12 起叫「按工作表分」），
+    floor = 按楼层编号的前缀（`floor_prefix`），product = 按产品（对上的 ERP 产品，没对上的按合同上的产品名），one = 合成一单。
+    组照第一行出现的先后编 1、2、3…。手填附加费都落第 1 单（要挪人在表里改）。返回一句结果。"""
     keys: list = []
     for line in plan.lines:
-        if mode == "sheet":
-            key = _s(line.get("group"))
-        elif mode == "product":
-            item = line.get("item")
-            key = f"i{item.get('ItemID')}" if isinstance(item, dict) and item.get("ItemID") is not None \
-                else "p" + match.norm(line.get("product"))
-        else:
-            key = ""
+        key = _split_key(plan, line, mode)
         if key not in keys:
             keys.append(key)
         line["part"] = keys.index(key) + 1
@@ -1735,6 +1773,51 @@ def split_lines(plan: Plan, mode: str) -> str:
     _save_parts(plan)
     n = len(parts(plan))
     return "合成一单。" if n == 1 else f"分成 {n} 单。"
+
+
+def _renumber(plan: Plan) -> str:
+    """各行录进的几单照第一次出现的先后重编成 1、2、3…（不留空号）；手填附加费跟着它那一单换号，
+    那一单已经没有明细的编到最后一单之后（`part_problems` 照旧拦着、说出来，不悄悄挪进别的单）。记回待录入单，回一句结果。"""
+    order: list = []
+    for line in plan.lines:
+        p = part_of(line.get("part"))
+        if p not in order:
+            order.append(p)
+    mapping = {old: new for new, old in enumerate(order, 1)}
+    for line in plan.lines:
+        line["part"] = mapping[part_of(line.get("part"))]
+    for fee in plan.fees:
+        fee.part = mapping.get(part_of(fee.part), len(order) + 1)
+    _save_parts(plan)
+    n = len(parts(plan))
+    return "合成一单。" if n == 1 else f"分成 {n} 单。"
+
+
+def pick_into_part(plan: Plan, indexes) -> str:
+    """勾选的那几行（下标从 0 数）合成新的一单（2026-12-12 第 6 条「勾选的分成一单」）：先放进现在最大的那一单之后，
+    再照先后重编号（`_renumber`）。一单的明细全被勾走时，录进那一单的手填附加费跟着去新的那一单。
+    一行都没勾回一句、不改。勾着哪几行不存（窗里勾的只管这一下）。"""
+    picked = {i for i in (indexes or []) if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(plan.lines)}
+    if not picked:
+        return "没有勾选明细。"
+    before = {i: part_of(line.get("part")) for i, line in enumerate(plan.lines)}
+    new = max(before.values()) + 1
+    for i in picked:
+        plan.lines[i]["part"] = new
+    gone = {p for p in set(before.values()) if all(i in picked for i, q in before.items() if q == p)}
+    for fee in plan.fees:
+        if part_of(fee.part) in gone:
+            fee.part = new
+    return _renumber(plan)
+
+
+def parts_count(plan: Plan) -> list[tuple[int, int]]:
+    """各单几行明细：[(第几单, 几行), …]，第几单从小到大（录单窗明细上面那一行摆它，`erp_text.parts_line`）。"""
+    counts: dict = {}
+    for line in plan.lines:
+        p = part_of(line.get("part"))
+        counts[p] = counts.get(p, 0) + 1
+    return sorted(counts.items())
 
 
 def fee_parts(plan: Plan, fee) -> list[int]:
@@ -2173,20 +2256,28 @@ def _sum_of(values) -> float | None:
     return None if not got or any(v is None for v in got) else round(sum(float(v) for v in got), 4)
 
 
+def _file_kw(file_id) -> dict:
+    """录的是哪一份已制合同（2026-12-12）交给 `erp_entry` 那几个函数的那一格：没给就一格都不交（老口径，老的调用写法照用）。"""
+    return {} if file_id is None else {"file_id": file_id}
+
+
 def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should_stop=None,
-                   approve: bool = True) -> tuple[dict, str]:
+                   approve: bool = True, file_id=None) -> tuple[dict, str]:
     """录这一单的待录入单（`bll/erp_entry`）：接着上一次记下的 JX 号录、每一步记账、回读对上之后写回订单号，再审到
     `plan.approve_until`（`approve=False` 不审）。分了几单的（2026-12-07 第 2 条）一单一单录、一单一单审：第一单的 JX 号写进
     订单号，其余挂在这个文件夹上（`order_ops.add_order_no`，按任何一个号都搜得到）。
+    `file_id`（2026-12-12）：录的是这个文件夹里哪一份已制合同——记账、写回、审核都记在那一份的待录入单上（`erp_entry` 一份一行）；
+    文件夹已经有订单号（别的已制合同录过）时这一份录出来的号另记在这个文件夹上（`erp_entry.mark_done`）。不给是老口径（整个文件夹一份）。
     返回 (结果, 一句给人看的话)；结果是第一单的，`parts` 是每一单的，`approval` 是审核那一步合起来交回的（`approve_entry`：
     有提醒没审时 `warnings` 不空、`waiting` 是那几张 JX 号，人点「照样审核」再调 `approve_entry`）。
     没成抛 ErpError（录到一半的号照样记在待录入单里，下次接着录）。"""
     from bll import erp_entry
     from bll.store import order_ops
 
-    state = (erp_entry.load(conn, order_id) or {}).get("erp_state") or {}
+    which = _file_kw(file_id)
+    state = (erp_entry.load(conn, order_id, **which) or {}).get("erp_state") or {}
     results = execute_split(session, plan, state=state, progress=progress, should_stop=should_stop,
-                            on_state=lambda st: erp_entry.set_erp_state(conn, order_id, st))
+                            on_state=lambda st: erp_entry.set_erp_state(conn, order_id, st, **which))
     result = results[0]
     multi = len(results) > 1
     heads = [r.get("header") or {} for r in results]
@@ -2200,7 +2291,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
         erp["parts"] = [{"part": r["part"], "djno": r["djno"], "djid": r["djid"], "lines": r["lines"],
                          "routes": dict(r.get("routes") or {}),
                          **{k: (r.get("header") or {}).get(k) for k in _SUM_KEYS}} for r in results]
-    back = erp_entry.mark_done(conn, order_id, result["djno"], erp)
+    back = erp_entry.mark_done(conn, order_id, result["djno"], erp, **which)
     if multi:
         said = f"已录进 ERP，分成 {len(results)} 单：" + "、".join(f"{r['djno']}（{r['lines']} 行）" for r in results)
         lost = [r["djno"] for r in results[1:]
@@ -2251,7 +2342,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
     if approve:
         approval = approve_entry(conn, order_id, session, plan.settings, djnos=[r["djno"] for r in results],
                                  until=plan.approve_until, routes=result.get("routes"), progress=progress,
-                                 should_stop=should_stop)
+                                 should_stop=should_stop, **which)
         result["approval"] = approval
         if approval.get("said"):
             said += approval["said"]
@@ -2259,18 +2350,21 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
 
 
 def approve_entry(conn, order_id, session, settings: dict, *, djnos, until: str | None = None,
-                  routes: dict | None = None, accept_warnings: bool = False, progress=None, should_stop=None) -> dict:
+                  routes: dict | None = None, accept_warnings: bool = False, progress=None, should_stop=None,
+                  file_id=None) -> dict:
     """审核这一单录进 ERP 的那几张（`djnos`，分几单录的照先后一张一张审，2026-12-07 第 2 条）：每一张照记下的逐片工序
     （待录入单 `erp.parts` 里那一张的 `routes`；只有一张时用 `routes`）审到 `until`；`accept_warnings`：有提醒也照样审
     （人点了「照样审核」）。每一张审到哪儿记进待录入单（`erp_entry.note_approval` / `note_tasks`；`order_id` 是 None 不记）。
+    `file_id`（2026-12-12）：那几张是这个文件夹里哪一份已制合同录出来的，读、记都在那一份的待录入单上；不给是老那一行。
     返回合起来的 {"done": 都审到了, "placed", "warnings": [提醒…], "waiting": [有提醒没审的 JX 号], "said", "tasks"}；
     只有一张时就是 `approve_only` 交回的（多一格 `waiting`）。"""
     from bll import erp_entry
 
+    which = _file_kw(file_id)
     numbers = [_s(n) for n in djnos or [] if _s(n)]
     parts_routes: dict = {}
     if conn is not None and order_id is not None:
-        erp = (erp_entry.load(conn, order_id) or {}).get("erp") or {}
+        erp = (erp_entry.load(conn, order_id, **which) or {}).get("erp") or {}
         parts_routes = {_s(p.get("djno")): dict(p.get("routes") or {}) for p in erp.get("parts") or []
                         if isinstance(p, dict)}
     multi = len(numbers) > 1
@@ -2282,9 +2376,9 @@ def approve_entry(conn, order_id, session, settings: dict, *, djnos, until: str 
         got = approve_only(session, no, settings, until=until, accept_warnings=accept_warnings, progress=progress,
                            should_stop=should_stop, routes=parts_routes.get(no, routes if not multi else None))
         if conn is not None and order_id is not None:
-            erp_entry.note_approval(conn, order_id, got, djno=no)
+            erp_entry.note_approval(conn, order_id, got, djno=no, **which)
             if got.get("tasks"):
-                erp_entry.note_tasks(conn, order_id, got["tasks"])
+                erp_entry.note_tasks(conn, order_id, got["tasks"], **which)
         if not multi:
             return {**got, "waiting": [no] if got.get("warnings") and not got.get("done") else []}
         out["done"] = out["done"] and bool(got.get("done"))

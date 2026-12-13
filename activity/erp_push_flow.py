@@ -16,8 +16,19 @@
    （要新建的销售合同先建好审好、订单、明细、挂合同、回读、写回 JX、审到「审核到」那一级）→ 一句结果；
 4. 审核前 ERP 提醒了几句：`_ask_approve` 问「照样审核 JX…？」，点了 `approve_go` 才审。
 
+**一个文件夹几份已制合同各录一次**（2026-12-12 用户第 1 条：「一个订单文件夹可以对应几个 ERP 的订单号，文件夹里几份
+已制合同各录一次 ERP，录出来的号都记在这个文件夹上」）：读、存、录、审、记账都按这一份已制合同（`final_id`）走
+（`bll/erp_entry` 一份一行）。只拦这一份自己已经录过的（`erp_entry.pushed_said`）；文件夹上有认不出是哪一份录出来的号
+（人手填的、老版本录的、那一份已移出已制合同——`erp_entry.unaccounted_numbers`）时读 ERP 之前问一句
+「这一单已有订单号 …，照样把「…」录成一张新单？」，点「录成新单」（`numbered_go`）才往下走，取消什么都不录。
+**入口在取回、读那份合同之前就先问**（复核：扫描件要问视觉模型、还要逐行核对明细，问在后头那些都白做）：资源页
+`_erp_push_gate` 用 `ask_new_order`（点了入口接着取件读、`start(numbered_ok=True)` 不再问）；录完了审核没走完的那一份用
+`resume_approval` 直接问「接着审核？」（接着审用不上那份合同）。`_read_erp` 里那一问照旧在，兜底。
+录成了叫发起那一页的 `after_erp_push`（资源页重列：「已制合同」那几行录到哪儿、文件夹上的号都换成新的）。
+
 后台活一律 `upload_tasks.run_task`（测试里 `SYNC` 同步跑）；页面上 `_exec_dialogs` 为 False（离屏）时窗建好不 exec，
-用例拿 `last_dialog` / `last_approve` 去看、自己调 `go` / `approve_go`。ERP 会话由这一串开、用完关（取消也关）。
+用例拿 `last_dialog` / `last_approve` / `last_numbered` 去看、自己调 `go` / `approve_go` / `numbered_go`。
+ERP 会话由这一串开、用完关（取消也关）。
 """
 
 from __future__ import annotations
@@ -34,13 +45,35 @@ class ErpPushFlow:
         self.last_dialog = None
         self.last_approve = None
         self.last_review = None
+        self.last_numbered = None
         self._pending = None
         self._approve_args = None
         self._review_args = None
+        self._numbered_args = None
+
+    # ---- 取件、读文件之前就能问的（2026-12-12 复核）----
+    def ask_new_order(self, order_id, numbers, name: str, then) -> None:
+        """入口在取回、读那份已制合同之前（扫描件要问视觉模型、还要逐行核对明细）就先问「录成新单？」：文件夹上有认不出是哪一份
+        录出来的号时。点了「录成新单」叫 `then()`（入口接着取件、读，交给 `start(numbered_ok=True)`）；取消什么都不做。
+        这台电脑录不了（没 ERP 地址、没存账号）先说原因、不问。`_read_erp` 那一问照旧在（兜底：问过之后别的电脑又填了号）。"""
+        why = self._precheck(order_id)
+        if why:
+            self.say(why)
+            return
+        self._show_numbered(numbers, name, then)
+
+    def resume_approval(self, order_id, final_id, pending: dict) -> None:
+        """这一份录完了、审核没走完：入口直接问「接着审核？」——接着审用不上那份合同（不取件、不读、不弹核对明细）。"""
+        why = self._precheck(order_id)
+        if why:
+            self.say(why)
+            return
+        self._ask_resume_approve(order_id, pending, file_id=final_id)
 
     # ---- 0：扫描件先逐行核对（2026-11-21）----
-    def start(self, order_id, draft: dict, *, final_id=None) -> None:
+    def start(self, order_id, draft: dict, *, final_id=None, numbered_ok: bool = False) -> None:
         """`final_id`：读出这份待录入单的那份已制合同的文件编号（不是这一单已制合同里的一份就不录）。
+        `numbered_ok`：入口已经问过「录成新单？」、人点了（`ask_new_order`），这一串不再问。
 
         扫描件读出来的那一份（`draft["scanned"]`，`bll/erp_api/from_contract`）先弹「核对明细」：数是视觉模型认的，
         人改、逐行勾「核对过」之后才读 ERP（用户拍板「窗里能改、逐行勾核对」，同 2026-08-27 那条）。取消 = 什么都不录。
@@ -56,7 +89,7 @@ class ErpPushFlow:
 
             dlg = ErpScanReviewDialog(draft, parent=self.page.dialog_parent())
             self.last_review = dlg
-            self._review_args = (order_id, final_id)
+            self._review_args = (order_id, final_id, bool(numbered_ok))
             if not getattr(self.page, "_exec_dialogs", True):
                 return
             try:
@@ -68,15 +101,15 @@ class ErpPushFlow:
             finally:
                 dlg.deleteLater()
             return
-        self._read_erp(order_id, draft, final_id=final_id)
+        self._read_erp(order_id, draft, final_id=final_id, numbered_ok=numbered_ok)
 
     def review_go(self, draft: dict) -> None:
         """「核对明细」点了「确定」：拿改好的那一份接着读 ERP。"""
         args, self._review_args = self._review_args, None
         if not args or not isinstance(draft, dict):
             return
-        order_id, final_id = args
-        self._read_erp(order_id, draft, final_id=final_id)
+        order_id, final_id, numbered_ok = (tuple(args) + (False,))[:3]
+        self._read_erp(order_id, draft, final_id=final_id, numbered_ok=numbered_ok)
 
     # ---- 1 ----
     def _precheck(self, order_id) -> str:
@@ -98,7 +131,7 @@ class ErpPushFlow:
             return "这台电脑上还没有存 ERP 账号，没有录进 ERP。"
         return ""
 
-    def _read_erp(self, order_id, draft: dict, *, final_id=None) -> None:
+    def _read_erp(self, order_id, draft: dict, *, final_id=None, numbered_ok: bool = False) -> None:
         from bll.erp_api import order_push
         from bll.erp_api import session as erp_session
 
@@ -111,28 +144,27 @@ class ErpPushFlow:
         self.say("正在读 ERP 的产品、客户和销售合同")
 
         def job(conn, _report):
-            # 这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）：读 ERP 之前就停，
-            # 不让人挑完一整窗才在存待录入单那一步被拦下（2026-11-19；`erp_entry.save` 那道闸照旧在）；
-            # 要录的那一份不是这一单「已制合同」里的也停（2026-11-20）
+            # 这一份已制合同已经录进 ERP（它那一份待录入单记着 done）：读 ERP 之前就停，不让人挑完一整窗才在存待录入单
+            # 那一步被拦下（2026-11-19；`erp_entry.save` 那道闸照旧在）；要录的那一份不是这一单「已制合同」里的也停
+            # （2026-11-20）。2026-12-12 起一份已制合同一份：文件夹上已有别的已制合同录出来的号不拦；有认不出是哪一份
+            # 录出来的号（人手填的…）先问一句，点了「录成新单」才往下（`numbered_ok`）
             from bll import erp_entry
-            from bll.store.order_ops import order_no_of
-            from bll.widgets import erp_text
 
-            saved = erp_entry.load(conn, order_id) or {}
+            saved = erp_entry.load(conn, order_id, file_id=final_id) or {}
             pending = erp_entry.approval_pending(saved)
             if pending:
                 # 录进去了、审核没走完（ERP 拦了、有提醒没点「照样审核」、出错）：问要不要接着审（2026-12-04 复核）
                 return {"approve": pending}, "", True
             if saved.get("status") == "done":
-                parts = [str(p.get("djno") or "") for p in (saved.get("erp") or {}).get("parts") or []
-                         if isinstance(p, dict) and p.get("djno")]
-                return None, erp_text.already_pushed("、".join(parts) or str(saved.get("order_no") or "")), False
-            has_no = order_no_of(conn, order_id)
-            if has_no:
-                return None, erp_text.has_order_no(has_no), False
+                name = str(draft.get("source_file") or saved.get("source_file") or "")
+                return None, erp_entry.pushed_said(name, erp_entry.entry_numbers(saved)), False
             problem = erp_entry.final_problem(conn, order_id, final_id)
             if problem:
                 return None, problem, False
+            if not numbered_ok:
+                left = erp_entry.unaccounted_numbers(conn, order_id)
+                if left:
+                    return {"ask_numbered": left}, "", True
             try:
                 session = erp_session.open_session()
             except erp_session.ErpError as exc:
@@ -157,11 +189,45 @@ class ErpPushFlow:
                 return
             self.say("")
             if isinstance(payload, dict) and payload.get("approve"):
-                self._ask_resume_approve(order_id, payload["approve"])
+                self._ask_resume_approve(order_id, payload["approve"], file_id=final_id)
                 return
-            self._open(order_id, draft, *payload, final_id=final_id)
+            if isinstance(payload, dict) and payload.get("ask_numbered"):
+                self._ask_numbered(order_id, draft, final_id, payload["ask_numbered"])
+                return
+            self._open(order_id, draft, *payload, final_id=final_id, numbered_ok=numbered_ok)
 
         upload_tasks.run_task(self.page, job, label="正在读 ERP", on_done=done, transfer=False, ask_on_quit=False)
+
+    def _ask_numbered(self, order_id, draft: dict, final_id, numbers) -> None:
+        """文件夹上有认不出是哪一份已制合同录出来的号：问「照样把「…」录成一张新单？」（2026-12-12），点了才读 ERP。"""
+        self._show_numbered(numbers, str((draft or {}).get("source_file") or ""),
+                            lambda: self._read_erp(order_id, draft, final_id=final_id, numbered_ok=True))
+
+    def _show_numbered(self, numbers, name: str, then) -> None:
+        """「录成新单？」那一问：点了叫 `then()`，取消说一句、什么都不做。
+        离屏（`_exec_dialogs` 为 False）时窗建好留给用例（`last_numbered`），用例自己调 `numbered_go`。"""
+        from bll.widgets import erp_text
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        nos = "、".join(str(n) for n in numbers or [] if str(n or "").strip())
+        dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE,
+                            erp_text.numbered_question(nos, str(name or "")),
+                            confirm_text=erp_text.NUMBERED_OK)
+        self.last_numbered = dlg
+        self._numbered_args = then
+        if not getattr(self.page, "_exec_dialogs", True):
+            return
+        if int(dlg.exec()) != 1:
+            self._numbered_args = None
+            self.say(erp_text.NOT_PICKED)
+            return
+        self.numbered_go()
+
+    def numbered_go(self) -> None:
+        """「录成新单」点了：照样往下走（读 ERP、弹「录进 ERP」那一窗；存待录入单时不再拦这几个认不出的号）。"""
+        then, self._numbered_args = self._numbered_args, None
+        if callable(then):
+            then()
 
     # ---- 2 ----
     def _conn(self):
@@ -172,13 +238,13 @@ class ErpPushFlow:
         except OSError:
             return None
 
-    def _open(self, order_id, draft, session, plan, *, final_id=None) -> None:
+    def _open(self, order_id, draft, session, plan, *, final_id=None, numbered_ok: bool = False) -> None:
         from ui.widgets.erp_push_dialog import ErpPushDialog
 
         dlg = ErpPushDialog(plan, session=session, conn_factory=self._conn, parent=self.page.dialog_parent())
         dlg._exec_layer_dialog = getattr(self.page, "_exec_dialogs", True)       # 「新建产品」那一窗同这一页的口径
         self.last_dialog = dlg
-        self._pending = (order_id, draft, session, final_id)
+        self._pending = (order_id, draft, session, final_id, bool(numbered_ok))
         if not getattr(self.page, "_exec_dialogs", True):     # 离屏：窗建好留给用例，用例自己调 `go`
             return
         try:
@@ -194,14 +260,14 @@ class ErpPushFlow:
 
     # ---- 3 ----
     @staticmethod
-    def _half_entered(conn, order_id) -> str:
+    def _half_entered(conn, order_id, file_id=None) -> str:
         """没录成的那一下之后，ERP 里是不是已经留着没录完的单：是就回单号（表头建好之后的那几步才算；只取了号、表头建没建上
-        说不准的不算；分几单录的几张都说，`order_push.half_entered`）。读不出回空串。"""
+        说不准的不算；分几单录的几张都说，`order_push.half_entered`）。读不出回空串。`file_id`：哪一份已制合同的（2026-12-12）。"""
         from bll import erp_entry
         from bll.erp_api import order_push
 
         try:
-            state = (erp_entry.load(conn, order_id) or {}).get("erp_state") or {}
+            state = (erp_entry.load(conn, order_id, file_id=file_id) or {}).get("erp_state") or {}
         except Exception:  # noqa: BLE001 - 这一句只是多说一个事实，读不出就不说
             return ""
         return "、".join(order_push.half_entered(state))
@@ -215,7 +281,7 @@ class ErpPushFlow:
         pending, self._pending = self._pending, None
         if not pending:
             return
-        order_id, draft, session, final_id = pending
+        order_id, draft, session, final_id, numbered_ok = (tuple(pending) + (False,))[:5]
         conn = self._conn()
         if conn is None:
             session.close()
@@ -228,11 +294,16 @@ class ErpPushFlow:
                 session.close()
                 self.say(problem)
                 return
-            # 存的是窗里那一份（人改过的加工要求连同合同上原来那几行一起存：没录完再开窗接着用，2026-11-23）
-            erp_entry.save(conn, order_id, getattr(plan, "draft", None) or draft)
+            # 存的是窗里那一份（人改过的加工要求连同合同上原来那几行一起存：没录完再开窗接着用，2026-11-23）；
+            # 存进这一份已制合同自己那一份（2026-12-12，`file_id`）；窗开着的时候别的电脑往文件夹上填了号，这里照样拦
+            # （没点过「录成新单」的）
+            erp_entry.save(conn, order_id, getattr(plan, "draft", None) or draft, file_id=final_id,
+                           numbered_ok=bool(numbered_ok))
         except (ValueError, OSError) as exc:
             session.close()
-            self.say(f"没有录进 ERP：{errtext.said(exc)}")
+            text = errtext.said(exc)
+            # 那一句自己已经说了没录（「…已经录进 ERP 了…，没有再录。」「…，没有录进 ERP。」）就不再接一个头
+            self.say(text if text.endswith(("没有录进 ERP。", "没有再录。")) else f"没有录进 ERP：{text}")
             return
         finally:
             conn.close()
@@ -243,14 +314,19 @@ class ErpPushFlow:
         def job(conn, report):
             try:
                 result, said = order_push.push_for_order(conn, order_id, session, plan,
-                                                         progress=lambda text: report(0, -1, text))
+                                                         progress=lambda text: report(0, -1, text), file_id=final_id)
                 return result, said, True
             except ErpError as exc:
-                return {}, erp_text.push_failed(exc.said, self._half_entered(conn, order_id)), False
+                return {}, erp_text.push_failed(exc.said, self._half_entered(conn, order_id, final_id)), False
             finally:
                 session.close()
 
         def done(result, said, _ok):
+            # 录过了（成了，或录到一半记下了号）：发起那一页重列——「已制合同」那几行录到哪儿、文件夹上的号都换成新的，
+            # 再点「录进 ERP」看到的是这一回之后的样子（2026-12-12）。先重列再说那一句（重列会动提示条）
+            after = getattr(self.page, "after_erp_push", None)
+            if callable(after):
+                after()
             self.say(said)
             notify = getattr(self.page, "notify_stage_changed", None)
             if callable(notify):
@@ -258,12 +334,13 @@ class ErpPushFlow:
             approval = result.get("approval") if isinstance(result, dict) else None
             if approval and approval.get("warnings"):
                 self._ask_approve(approval.get("waiting") or [result["djno"]], approval["warnings"], plan.settings,
-                                  plan.approve_until, routes=result.get("routes"), order_id=order_id)
+                                  plan.approve_until, routes=result.get("routes"), order_id=order_id,
+                                  file_id=final_id)
 
         upload_tasks.run_task(self.page, job, label="正在录进 ERP", on_done=done, transfer=False)
 
     # ---- 4 ----
-    def _ask_resume_approve(self, order_id, erp: dict) -> None:
+    def _ask_resume_approve(self, order_id, erp: dict, *, file_id=None) -> None:
         """录进去了、审核没走完的那一单：问「接着审核？」，点了照上一次记下的审到哪一级、逐片要加的工序接着审
         （有提醒照旧再问「照样审核」）。"""
         from bll.erp_api.settings import order_settings
@@ -276,7 +353,7 @@ class ErpPushFlow:
         dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE,
                             erp_text.resume_approve_question("、".join(djnos)), confirm_text=erp_text.APPROVE_RESUME)
         self.last_approve = dlg
-        self._approve_args = (djnos, settings, until, dict(erp.get("routes") or {}), order_id, False)
+        self._approve_args = (djnos, settings, until, dict(erp.get("routes") or {}), order_id, False, file_id)
         if not getattr(self.page, "_exec_dialogs", True):
             return
         if int(dlg.exec()) != 1:
@@ -284,7 +361,8 @@ class ErpPushFlow:
             return
         self.approve_go()
 
-    def _ask_approve(self, djnos, warnings: list, settings: dict, until: str, *, routes=None, order_id=None) -> None:
+    def _ask_approve(self, djnos, warnings: list, settings: dict, until: str, *, routes=None, order_id=None,
+                     file_id=None) -> None:
         """有提醒没审的那几张（`djnos`，分几单录的可能几张）问一次「照样审核」，点了几张一起照样审。"""
         from bll.widgets import erp_text
         from ui.widgets.confirm_dialog import ConfirmDialog
@@ -293,7 +371,7 @@ class ErpPushFlow:
         dlg = ConfirmDialog(self.page.dialog_parent(), erp_text.PUSH_TITLE,
                             erp_text.approve_body("、".join(djnos), warnings), confirm_text=erp_text.APPROVE_ANYWAY)
         self.last_approve = dlg
-        self._approve_args = (djnos, settings, until, routes or {}, order_id, True)
+        self._approve_args = (djnos, settings, until, routes or {}, order_id, True, file_id)
         if not getattr(self.page, "_exec_dialogs", True):
             return
         if int(dlg.exec()) != 1:
@@ -308,7 +386,8 @@ class ErpPushFlow:
         args, self._approve_args = self._approve_args, None
         if not args:
             return
-        djnos, settings, until, routes, order_id, accept = (tuple(args) + (None, True))[:6]
+        # 第 7 格是哪一份已制合同录出来的（2026-12-12）；老的六格照认
+        djnos, settings, until, routes, order_id, accept, file_id = (tuple(args) + (None, True, None))[:7]
         djnos = [djnos] if isinstance(djnos, str) else list(djnos or [])
         from activity import upload_tasks
 
@@ -318,7 +397,7 @@ class ErpPushFlow:
                 with erp_session.open_session() as session:
                     got = order_push.approve_entry(conn if order_id is not None else None, order_id, session, settings,
                                                    djnos=djnos, until=until, routes=routes, accept_warnings=bool(accept),
-                                                   progress=lambda text: report(0, -1, text))
+                                                   progress=lambda text: report(0, -1, text), file_id=file_id)
             except erp_session.ErpError as exc:
                 return {}, f"没有审核：{exc.said}", False
             said = got.get("said") or ""
@@ -328,6 +407,6 @@ class ErpPushFlow:
             self.say(said)
             if isinstance(got, dict) and got.get("warnings") and not accept:
                 self._ask_approve(got.get("waiting") or djnos, got["warnings"], settings, until, routes=routes,
-                                  order_id=order_id)
+                                  order_id=order_id, file_id=file_id)
 
         upload_tasks.run_task(self.page, job, label="正在审核", on_done=done, transfer=False)

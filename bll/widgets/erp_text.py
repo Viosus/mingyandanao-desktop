@@ -79,8 +79,20 @@ LINE_PART_COL = 10
 FEE_QTY_COL = 1
 FEE_PICK_COL = 4
 FEE_PART_COL = 5
-#: 一份合同分几单录（2026-12-07 第 2 条）：明细上面那三颗键，按 `order_push.SPLIT_MODES` 的先后
-SPLIT_BUTTONS = ("按加工单分", "按产品分", "合成一单")
+#: 一份合同分几单录（2026-12-07 第 2 条）：明细上面那几颗一键分的键，按 `order_push.SPLIT_MODES` 的先后。
+#: 2026-12-12 第 6 条：原「按加工单分」认的其实是工作表名（皇派 / 派雅），改叫「按工作表分」；多「按楼层编号分」；
+#: 「勾选的分成一单」另一颗（`order_push.pick_into_part`），摆在「按楼层编号分」后面
+SPLIT_BUTTONS = ("按工作表分", "按楼层编号分", "按产品分", "合成一单")
+SPLIT_PICKED = "勾选的分成一单"
+#: 明细里勾选那一格（下标）：勾在「订序」那一格上，不另加一列（别的几列的下标不动）
+LINE_PICK_COL = 0
+
+
+def parts_line(pairs) -> str:
+    """分了几单时明细上面那一行（数据）：「第 1 单 12 行、第 2 单 8 行」。`pairs` = `order_push.parts_count`。"""
+    return "、".join(f"第 {part} 单 {rows} 行" for part, rows in pairs)
+
+
 #: 「新建产品」那一窗（2026-12-02 用户拍板「逐层从 ERP 半成品里挑」）
 NEW_PRODUCT_TITLE = "新建产品"
 NEW_PRODUCT_OK = "新建这个产品"
@@ -149,6 +161,16 @@ def already_pushed(order_no: str) -> str:
 
 def has_order_no(order_no: str) -> str:
     return f"这一单已经有订单号 {order_no}，没有录进 ERP。"
+
+
+#: 一个文件夹几份已制合同各录一次 ERP（2026-12-12 第 1 条）：文件夹上有认不出是哪一份已制合同录出来的号（人手填的、
+#: 老版本录的、那一份已移出已制合同）时，录这一份之前问一句（问题 + 对象名，铁律 12），点了才另录一张
+NUMBERED_OK = "录成新单"
+
+
+def numbered_question(order_nos: str, name: str) -> str:
+    who = f"「{str(name or '').strip()}」" if str(name or "").strip() else "这一份已制合同"
+    return f"这一单已有订单号 {order_nos}，照样把{who}录成一张新单？"
 
 
 def num(value) -> str:

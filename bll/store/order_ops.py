@@ -30,6 +30,10 @@ material_lists / contracts / chat_messages 的 order_id。
   都搜得到」）：一份合同分几单录进 ERP 时，第一单的号照旧写 `orders.order_no`，其余的记在 `form_drafts`（`form_key = "order-jx:<号>"`，
   零 DDL，`add_order_no`；一个号只许在一单上，查重同 `find_order`）。`find_order` / `find_visible_order` 也认它们（车间、导入、明言AI 都经它），
   检索栏「订单号」按任何一个都找得到（`order_filter.resolve_filters`），订单概况列全（`extra_order_nos`）。
+  **2026-12-12 起人也能写几个**（用户：「一个订单文件夹可以对应几个 ERP 的订单号」「哪一个都能删，哪一个当订单号由人挑（第一个）」）：
+  整组换走 `set_order_numbers`（编辑订单号那一窗、网页版、明言AI），判形态与重复走 `numbers_problem`（不连库），
+  一单的全部号 `order_numbers` / `numbers_of`。存法不变（老版本照旧只认 `orders.order_no`）：一个号不在两处——填成订单号的那个号
+  另记的那一行跟着拿掉（`set_order_no` / `fill_order_no` / `set_order_numbers`）；清掉订单号而还另记着号时第一个改作订单号。
 
 其余
 ----
@@ -40,6 +44,7 @@ material_lists / contracts / chat_messages 的 order_id。
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unicodedata
@@ -255,6 +260,162 @@ def extra_nos_by_order(conn: sqlite3.Connection, ids) -> dict:
         for r in rows:
             out.setdefault(int(r["order_id"]), []).append(str(r["form_key"])[len(EXTRA_NO_PREFIX):])
     return out
+
+
+def numbers_of(order: dict | None) -> list[str]:
+    """一单记着的全部订单号（2026-12-12）：第一个是订单号（`orders.order_no`），后面是这个文件夹另记的（`order_nos_extra`，
+    `customer_overview._orders` 带上的那一格）。去掉空的、重复的。纯函数，不连库。"""
+    order = order or {}
+    out: list[str] = []
+    for no in [order.get("order_no"), *(order.get("order_nos_extra") or [])]:
+        text = str(no or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def order_numbers(conn: sqlite3.Connection, order_id) -> list[str]:
+    """一单记着的全部订单号：第一个是订单号，后面是这个文件夹另记的（记的先后）。没有这一单、没有号回 []。"""
+    if order_id is None:
+        return []
+    return numbers_of({"order_no": order_no_of(conn, order_id),
+                       "order_nos_extra": extra_order_nos(conn, order_id)})
+
+
+def _as_list(raw) -> list:
+    """「几个号」那一格：一个字串当一个号（明言AI 偶尔只交一个字串），别的照列表收；None 是空表。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    return list(raw)
+
+
+def numbers_problem(raw) -> str:
+    """一组订单号（第一个当订单号）哪儿不对：空串 = 能用。不连库（编辑订单号那一窗、网页版、明言AI 卡片之前都先问它）。
+    空着的那几格不算（编辑窗里多出来的空行）；每一个只核形态（`order_no_problem`）；折过之后一样的两个算写了两遍。
+    一个号是不是在别的单上要连库查，交给 `set_order_numbers`。"""
+    seen: list[str] = []
+    for text in _as_list(raw):
+        shown = str(text or "").strip()
+        if not shown:
+            continue
+        problem = order_no_problem(shown)
+        if problem:
+            return problem
+        no = normalize_order_no(shown)
+        if no in seen:
+            return f"「{no}」写了两遍。"
+        seen.append(no)
+    return ""
+
+
+def _clean_numbers(raw) -> list[str]:
+    """一组订单号折过、去掉空的（先过 `numbers_problem`，这里不再判形态与重复）。"""
+    out: list[str] = []
+    for text in _as_list(raw):
+        no = normalize_order_no(str(text or "").strip()) if str(text or "").strip() else ""
+        if no and no not in out:
+            out.append(no)
+    return out
+
+
+def _nos_said(nos) -> str:
+    return "、".join(nos)
+
+
+def numbers_changed_said(now) -> str:
+    """编辑订单号那一窗打开之后这一单的号被别处改过（ERP 录入刚另记了一个、别的电脑改过）：不改的那一句（只说原因，铁律 12）。"""
+    nos = [str(n or "").strip() for n in now or [] if str(n or "").strip()]
+    shown = f"现在是「{_nos_said(nos)}」" if nos else "现在没有订单号"
+    return f"这一单的订单号刚被改过，{shown}，没有改。"
+
+
+def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expected=None) -> str:
+    """把一单记着的订单号整组换成 `numbers`（2026-12-12 用户：「一个订单文件夹可以对应几个 ERP 的订单号，『订单号』那一格能写几个，
+    哪一个都能删，哪一个当订单号由人挑（第一个）」）。第一个写 `orders.order_no`，其余记在这个文件夹上（`order-jx:<号>`），
+    空表 = 都清掉。返回中文结果；不合规抛 ValueError（中文），一个字都不改。
+
+    - 每一个号先查重（同 `find_order`：别的单的订单号、别的单另记的、过渡期老列里写着的）：有一个在别的单上就整组不改；
+    - **只有一个号、前后都没有另记的**照旧走 `set_order_no`（结果那一句与原先一字不差）；
+    - 别的在一个事务里改：清掉这一单另记的那几行、换订单号（撞库层唯一索引照 `set_order_no` 说）、照给的先后重记另记的，
+      不中途提交（`save_draft` 会提交，这里不用它）；
+    - 变更日志：订单号换了记一笔 `set_order_no`（「订单号」那一格从几改成几），这个文件夹新记上的号、拿掉的号各记一笔。
+    - `expected`：编辑那一窗打开时这一单记着的那几个号（2026-12-12 复核）。给了而库里现在的不一样（窗开着时 ERP 录入另记了一个、
+      别的电脑改过）就不改、抛 `numbers_changed_said`——整组换会把人没见过的那几个号悄悄拿掉。
+    """
+    problem = numbers_problem(numbers)
+    if problem:
+        raise ValueError(problem)
+    wanted = _clean_numbers(numbers)
+    row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"没有 id 为 {order_id} 的订单。")
+    old = str(row["order_no"] or "")
+    old_extras = extra_order_nos(conn, order_id)
+    if expected is not None:
+        now = numbers_of({"order_no": old, "order_nos_extra": old_extras})
+        if [normalize_order_no(n) for n in now] != _clean_numbers(expected):
+            raise ValueError(numbers_changed_said(now))
+    new = wanted[0] if wanted else ""
+    new_extras = wanted[1:]
+    if not old_extras and not new_extras:
+        return set_order_no(conn, order_id, new)
+    old_all = numbers_of({"order_no": old, "order_nos_extra": old_extras})
+    if old == new and old_extras == new_extras:
+        tail = f"，另记「{_nos_said(new_extras)}」" if new_extras else ""
+        return f"订单号还是「{old or NO_ORDER_NO}」{tail}，没有改动。"
+    for no in wanted:
+        dup = find_order(conn, no)
+        if dup is not None and int(dup["id"]) != int(order_id):
+            raise ValueError(f"订单号「{no}」已经在另一单上了{_holder_note(dup)}，一个号只能对一单。")
+    from bll.store import changelog, dbapi
+
+    oid = int(order_id)
+    try:
+        _forget_extra_rows(conn, oid)
+        if new != old:
+            conn.execute("UPDATE orders SET order_no = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?",
+                         (new, oid))
+        for no in new_extras:
+            conn.execute("INSERT INTO form_drafts(form_key, order_id, title, values_json) VALUES(?,?,?,?)",
+                         (EXTRA_NO_PREFIX + no, oid, no, json.dumps({"order_no": no}, ensure_ascii=False)))
+    except dbapi.IntegrityError as exc:
+        # 库层唯一索引兜住并发撞号（另一台机器刚把同一个号填到别的单上）；说人话（铁律 6）
+        conn.rollback()
+        raise ValueError(f"订单号「{new}」刚被别人用掉了，一个号只能对一单。") from exc
+    if new != old:
+        _mirror_contract_no(conn, oid, new, old)
+        note = ""
+        if old and old in new_extras:
+            note = "原来的订单号另记在这个文件夹上"
+        elif new and new in old_extras:
+            note = "原先另记的号改作订单号"
+        changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
+                         field="订单号", old=old, new=new, note=note, commit=False)
+    for no in new_extras:
+        if no not in old_all:
+            changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
+                             field="订单号", old="", new=no, note="这个文件夹另记的号", commit=False)
+    for no in old_all:
+        if no not in wanted and no != old:
+            changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
+                             field="订单号", old=no, new="", note="拿掉这个文件夹另记的号", commit=False)
+    conn.commit()
+    moved = _move_archive_dir(conn, oid, str(row["customer"] or ""), str(row["project_name"] or ""),
+                              old, new) if old and new and old != new else ""
+    if not new:
+        return f"订单号「{_nos_said(old_all)}」已清掉，这一单现在没有订单号，名下的资料一条都没动。"
+    dropped = [n for n in old_extras if n not in wanted]
+    tail = f"，另记「{_nos_said(new_extras)}」" if new_extras else ("，另记的号已清掉" if dropped else "")
+    if new == old:
+        head = f"订单号还是「{new}」"
+    elif not old:
+        head = f"订单号已填上「{new}」"
+    else:
+        head = f"订单号已从「{old}」改成「{new}」"
+    return f"{head}{tail}，名下的资料一条都没动{moved}。"
 
 
 def add_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str = "") -> str:
@@ -515,10 +676,31 @@ def fill_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str
         return ""                    # 另一台机器刚把这个号占了：照没填说
     if not int(cur.rowcount or 0):
         return ""
+    _drop_extra(conn, int(order_id), no)
     changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="订单号", old="", new=no, note=note, commit=False)
     _mirror_contract_no(conn, int(order_id), no)
     return no
+
+
+def _drop_extra(conn: sqlite3.Connection, order_id: int, no: str) -> None:
+    """这个号成了这一单的订单号：另记的那一行（同一个号）拿掉，一个号不在两处（2026-12-12）。不提交。"""
+    if no:
+        _forget_extra_rows(conn, int(order_id), (no,))
+
+
+def _forget_extra_rows(conn: sqlite3.Connection, order_id: int, nos=None) -> None:
+    """这一单「另记的号」那几行记账（`form_drafts` 里 `order-jx:<号>`、挂在这一单上的）拿掉：`nos` 为 None 是全部、否则只拿那几个号。
+    不提交。**这个模块里唯一一句删除**，只碰这一单自己另记号的记账行，不碰任何业务数据（订单、文件、料单…一行不动）——
+    `tests/test_ai_no_delete.py` 只放行它（明言AI 改订单号走 `order_rename`，过确认卡片）。"""
+    if nos is None:
+        conn.execute("DELETE FROM form_drafts WHERE order_id = ? AND SUBSTR(form_key, 1, 9) = ?",
+                     (int(order_id), EXTRA_NO_PREFIX))
+        return
+    for no in nos:
+        if no:
+            conn.execute("DELETE FROM form_drafts WHERE form_key = ? AND order_id = ?",
+                         (EXTRA_NO_PREFIX + no, int(order_id)))
 
 
 def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict]:
@@ -699,6 +881,9 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
     订单号到了（客户确认、ERP 里开了单）就靠它填进来；填错了照样能改成对的那个，或清掉（传空串）。
     只动 `orders.order_no` 这一格：名下的文件、料单、任务单、沟通记录全部靠 `order_id` 关联，一条都不用改。
     新号只核形态（`order_no_problem`）与一号一单；改动进变更日志。
+
+    一个文件夹几个号（2026-12-12）：填上的号原先是这一单另记的，另记的那一行拿掉（一个号不在两处）；清掉订单号而这一单
+    还另记着号时，另记的第一个改作订单号（「第一个是订单号」，用户拍板）。要整组改用 `set_order_numbers`。
     """
     raw = (new_no or "").strip()
     new_no = normalize_order_no(raw) if raw else ""
@@ -717,25 +902,34 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
         dup = find_order(conn, new_no)
         if dup is not None and int(dup["id"]) != int(order_id):
             raise ValueError(f"订单号「{new_no}」已经在另一单上了{_holder_note(dup)}，一个号只能对一单。")
+    promoted = ""
+    if not new_no:
+        extras = extra_order_nos(conn, order_id)
+        promoted = extras[0] if extras else ""
+    target = new_no or promoted
     from bll.store import dbapi
 
     try:
         conn.execute("UPDATE orders SET order_no = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?",
-                     (new_no, int(order_id)))
+                     (target, int(order_id)))
     except dbapi.IntegrityError as exc:
         # 库层唯一索引兜住并发撞号（另一台机器刚把同一个号填到别的单上）；说人话（铁律 6）
         conn.rollback()
-        raise ValueError(f"订单号「{new_no}」刚被别人用掉了，一个号只能对一单。") from exc
+        raise ValueError(f"订单号「{target}」刚被别人用掉了，一个号只能对一单。") from exc
+    _drop_extra(conn, int(order_id), target)
     from bll.store import changelog
 
     changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
-                     order_id=int(order_id), field="订单号", old=old, new=new_no, commit=False)
-    _mirror_contract_no(conn, int(order_id), new_no, old)
+                     order_id=int(order_id), field="订单号", old=old, new=target,
+                     note="清掉订单号，原先另记的号改作订单号" if promoted else "", commit=False)
+    _mirror_contract_no(conn, int(order_id), target, old)
     conn.commit()
     # 老的归档目录以号命名（客户/项目/号）：号换了目录跟着改名并回写 files.archive_path（2026-09-07 审计；
     # 2026-09-15 起导入不再往这个目录里放东西，只剩老机器上的旧目录）
     moved = _move_archive_dir(conn, int(order_id), str(row["customer"] or ""),
-                              str(row["project_name"] or ""), old, new_no) if old and new_no else ""
+                              str(row["project_name"] or ""), old, target) if old and target else ""
+    if promoted:
+        return f"订单号「{old}」已清掉，「{promoted}」现在是这一单的订单号，名下的资料一条都没动{moved}。"
     if not new_no:
         return f"订单号「{old}」已清掉，这一单现在没有订单号，名下的资料一条都没动。"
     if not old:

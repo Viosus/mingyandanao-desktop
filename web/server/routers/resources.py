@@ -193,15 +193,18 @@ def choices(user: WebUser = Depends(current_user)) -> dict:
     """检索栏两个下拉的选项 + 客户与订单号补全的名册（同电脑版，每次列文件夹时现取）。"""
     from bll.store import customer_overview
     from bll.store.order_filter import grade_choices, salesman_choices
-    from bll.store.order_ops import orders_for_selector
+    from bll.store.order_ops import extra_nos_by_order, orders_for_selector
 
     with open_conn() as conn:
         orders = orders_for_selector(conn, [])
+        # 这个文件夹另记的号也进补全名册（2026-12-12 一个文件夹几个订单号；同电脑版 `_index_data`）
+        extras = extra_nos_by_order(conn, [int(o["id"]) for o in orders]) if orders else {}
         numbers = []
         for o in orders:
-            no = str(o.get("order_no") or "").strip()
-            if no and no not in numbers:
-                numbers.append(no)
+            for raw in [o.get("order_no"), *(extras.get(int(o["id"])) or [])]:
+                no = str(raw or "").strip()
+                if no and no not in numbers:
+                    numbers.append(no)
         from bll.auth import limits
 
         return {"grades": grade_choices(conn), "salesmen": salesman_choices(conn),
@@ -217,7 +220,7 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
     """列订单文件夹。`inbox` = 检索栏「收件状态」那一格选的组（`card_text.INBOX_GROUPS` 的组键，第 7 期）：只在列出来的
     这一批里按状态片筛（同电脑版，不重查库）；筛掉的那些单照样交给收件箱接着核对（排在列着的那几张后面）。"""
     from bll.auth import limits
-    from bll.store import customer_overview, stores
+    from bll.store import customer_overview, order_ops, stores
     from bll.widgets import card_text, folder_text
 
     raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
@@ -259,6 +262,8 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
         "columns": list(folder_text.ORDER_COLUMNS),
         "rows": [{"id": int(o["id"]), "values": list(card_text.order_values(o)), "customer": str(o.get("customer") or ""),
                   "order_no": str(o.get("order_no") or ""),
+                  # 这一单记着的全部订单号（第一个是订单号，2026-12-12）：右键「改订单号」那一窗照它摆
+                  "order_nos": order_ops.numbers_of(o),
                   "status": card_text.canonical_status(str(o.get("status") or "")),
                   # 「详细信息」那一行的悬停放收件那一句（数据；同电脑版 `_inbox_row_tip`，表格不加列）
                   "tip": chip(int(o["id"]))[2] if chip is not None else ""} for o in rows],
@@ -316,7 +321,7 @@ def _visible_order(conn, oid: int) -> dict:
 @router.get("/resources/folder/{oid}", dependencies=ORDERS_PAGE)
 def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
     from bll.auth import limits
-    from bll.store import changelog, customer_overview, outsource_tab, stores
+    from bll.store import changelog, customer_overview, order_ops, outsource_tab, stores
     from bll.store.order_filter import LedgerFilter
     from bll.store.order_ops import order_said
     from bll.widgets import card_text, folder_text
@@ -362,6 +367,7 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "stats": folder_text.stats_line(stats, folder_text.current_name(row)),
         "order": {"values": list(card_text.order_values(row)), "customer": str(row.get("customer") or ""),
                   "order_no": str(row.get("order_no") or "").strip(),
+                  "order_nos": order_ops.numbers_of(row),
                   "status": card_text.canonical_status(str(row.get("status") or ""))},
         "file_columns": list(folder_text.FILE_COLUMNS),
         "files": files,

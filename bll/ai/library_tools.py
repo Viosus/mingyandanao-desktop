@@ -391,24 +391,40 @@ def brief_order_delete(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
     return Brief(said, lines=tuple(lines), unit="单")
 
 
+def _new_nos(args: dict):
+    """`new_nos`（这一单该记的全部订单号，2026-12-12）：给了（哪怕空表）回一串，没给回 None。一个字串当一个号。"""
+    if "new_nos" not in args or args.get("new_nos") is None:
+        return None
+    raw = args.get("new_nos")
+    if isinstance(raw, str):
+        return [raw]
+    return [str(x or "") for x in raw] if isinstance(raw, (list, tuple)) else [str(raw)]
+
+
 def order_rename(conn: sqlite3.Connection, args: dict) -> str:
     """填 / 改 / 清一单的订单号（2026-10-23 只用订单号：ERP 里开了单、号到了就填上；`new_no` 空串 = 清掉）。
     写操作，过确认卡片。与资源页同一个函数（`order_ops.set_order_no`，号的形态与一号一单都在那里判）。
-    还没有订单号的单由 `order_id` 指。"""
+    还没有订单号的单由 `order_id` 指。
+    2026-12-12 起一个文件夹能记几个订单号：`new_nos` 交这一单该记的全部号（第一个当订单号；空表 = 都清掉），
+    与资源页「订单号」那一窗同一个函数（`order_ops.set_order_numbers`）；`new_no` 照旧只填 / 改 / 清订单号。"""
     from bll.ai.role_gate import deny
     from bll.ai.tools import find_order_arg
-    from bll.store.order_ops import set_order_no
+    from bll.store.order_ops import set_order_no, set_order_numbers
 
     held = deny("orders.edit", "，没有改。")          # 岗位硬闸（2026-11-02）
     if held:
         return held
 
-    if "new_no" not in args:
-        return "参数缺失：new_no（填成哪个订单号；要清掉请显式传空串）"
+    nos = _new_nos(args)
+    if "new_no" not in args and nos is None:
+        return ("参数缺失：new_no（填成哪个订单号；要清掉请显式传空串）或 new_nos（这一单该记的全部订单号，"
+                "第一个当订单号）")
     row, why = find_order_arg(conn, args, tail="。")
     if row is None:
         return why
     try:
+        if nos is not None:
+            return set_order_numbers(conn, int(row["id"]), nos)
         return set_order_no(conn, int(row["id"]), str(args.get("new_no") or ""))
     except ValueError as exc:
         return f"订单号没有改：{exc}"
@@ -416,13 +432,18 @@ def order_rename(conn: sqlite3.Connection, args: dict) -> str:
 
 def precheck_order_rename(conn: sqlite3.Connection, args: dict) -> str:
     """弹确认卡之前看一眼（`ToolSpec.precheck`）：新号的形态不对（`LS1` 这类）就当场拦下，别让人确认一张一定执行不成的卡
-    （2026-10-23 放行审）。判据就是 `order_ops.order_no_problem`；一号一单照旧由 handler 里的 `set_order_no` 判。"""
+    （2026-10-23 放行审）。判据就是 `order_ops.order_no_problem`；一号一单照旧由 handler 里的 `set_order_no` 判。
+    给的是 `new_nos`（几个号）时核每一个的形态与有没有写两遍（`order_ops.numbers_problem`）。"""
     from bll.ai.role_gate import deny
-    from bll.store.order_ops import order_no_problem
+    from bll.store.order_ops import numbers_problem, order_no_problem
 
     held = deny("orders.edit", "，没有改。")          # 岗位硬闸（2026-11-02）：卡片都不弹
     if held:
         return held
+    nos = _new_nos(args)
+    if nos is not None:
+        problem = numbers_problem(nos)
+        return f"订单号没有改：{problem}" if problem else ""
     raw = str(args.get("new_no") or "").strip()
     if not raw:
         return ""                    # 清掉订单号：没有形态可核
@@ -430,9 +451,18 @@ def precheck_order_rename(conn: sqlite3.Connection, args: dict) -> str:
     return f"订单号没有改：{problem}" if problem else ""
 
 
+def _nos_text(nos: list[str]) -> str:
+    """一组号在确认卡上的写法：「「A」，另记「B、C」」；一个都没有写「都清掉」。"""
+    if not nos:
+        return "都清掉"
+    head = f"「{nos[0]}」"
+    return head + (f"，另记「{'、'.join(nos[1:])}」" if len(nos) > 1 else "")
+
+
 def brief_order_rename(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
-    """确认卡上那一句与这一次动作的名字：这一单原来没号 = 填订单号；有号 = 改订单号；新号是空串 = 清掉订单号。"""
-    from bll.store.order_ops import normalize_order_no, order_no_text
+    """确认卡上那一句与这一次动作的名字：这一单原来没号 = 填订单号；有号 = 改订单号；新号是空串 = 清掉订单号。
+    给的是 `new_nos`（几个号，2026-12-12）：那一组按先后写（第一个是订单号，后面是另记的）。"""
+    from bll.store.order_ops import normalize_order_no, order_no_text, order_numbers
 
     order, who = order_arg(conn, args)
     who = who or "一单（没给是哪一单）"
@@ -445,10 +475,29 @@ def brief_order_rename(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:
             names = " · ".join(x for x in (str(order.get("customer") or "").strip(),
                                            str(order.get("project_name") or "").strip()) if x)
             who = f"「{names}」这一单" if names else "这一单"
+    nos = _new_nos(args)
+    if nos is not None:
+        wanted = list(dict.fromkeys(normalize_order_no(n.strip()) for n in nos if n.strip()))
+        have = order_numbers(conn, int(order["id"])) if order is not None else []
+        rows = (Row("哪一单", who), Row("现在的订单号", "、".join(have) if have else ""),
+                Row("改成", _nos_text(wanted)))
+        if not wanted:
+            return Brief(f"清掉{who}的订单号。", rows=rows, title="清掉订单号")
+        if have:
+            return Brief(f"把{who}的订单号改成{_nos_text(wanted)}。", rows=rows, title="改订单号")
+        return Brief(f"把{who}的订单号填成{_nos_text(wanted)}。", rows=rows, title="填订单号")
     if "new_no" not in args:
         return Brief(f"改{who}的订单号（没给改成什么）。", title="改订单号")
     raw = str(args.get("new_no") or "").strip()
     new = normalize_order_no(raw) if raw else ""
+    have = order_numbers(conn, int(order["id"])) if order is not None else []
+    if len(have) > 1:
+        # 这个文件夹另记着号（2026-12-12）：`set_order_no` 只换第一个，清掉时另记的第一个改作订单号——卡上照它之后的样子写（复核）
+        after = [new, *[n for n in have[1:] if n != new]] if new else have[1:]
+        rows = (Row("哪一单", who), Row("现在的订单号", "、".join(have)), Row("改成", _nos_text(after)))
+        if not new:
+            return Brief(f"清掉{who}的订单号，原先另记的「{after[0]}」改作订单号。", rows=rows, title="改订单号")
+        return Brief(f"把{who}的订单号改成「{new}」。", rows=rows, title="改订单号")
     rows = (Row("哪一单", who), Row("现在的订单号", order_no_text(order) if order is not None else ""),
             Row("改成", f"「{new}」" if new else "清掉"))
     if not new:

@@ -198,7 +198,9 @@ def test_cancelling_the_choice_records_nothing(orders_page, monkeypatch) -> None
     assert page.push_folder_to_erp() == erp_text.NOT_PICKED                  # 离屏 `_ask_erp_source` 回 None = 取消
 
 
-def test_an_order_already_in_erp_is_not_pushed_again(orders_page, monkeypatch) -> None:
+def test_a_number_typed_by_hand_no_longer_stops_the_folder_button(orders_page, monkeypatch) -> None:
+    """2026-12-12 起一个文件夹几份已制合同各录一次：文件夹上有订单号（人手填的）不再在这一颗键上拦，那一份交给「录进 ERP」
+    那一串，在那一串里问「录成新单？」（见下一条）。"""
     from bll.store import order_ops
 
     page = orders_page
@@ -208,25 +210,31 @@ def test_an_order_already_in_erp_is_not_pushed_again(orders_page, monkeypatch) -
     order_ops.set_order_no(conn, page.oid, "JX261119001")
     conn.close()
     _enter(page)
-    monkeypatch.setattr(page, "_erp_push_final", lambda rows: pytest.fail("有订单号了不再录"))
-    assert page.push_folder_to_erp() == erp_text.has_order_no("JX261119001")
+    seen = []
+    monkeypatch.setattr(page, "_erp_push_final", lambda rows: seen.append(rows) or "取回来读")
+    assert page.push_folder_to_erp() == "取回来读"
+    assert [r["name"] for r in seen[0]] == ["员工合同.xlsx"]
 
 
-def test_the_shared_flow_stops_before_reading_erp_for_an_order_with_a_number(monkeypatch, tmp_path) -> None:
-    """已制合同右键、文件夹那一行的键、明言AI 都走 `ErpPushFlow.start`：有订单号的单读 ERP 之前就停（不让人挑完一整窗才被拦）。"""
+def test_the_shared_flow_asks_before_making_a_new_order_for_a_folder_with_a_number(monkeypatch, tmp_path) -> None:
+    """已制合同右键、文件夹那一行的键、明言AI 都走 `ErpPushFlow.start`：文件夹上有认不出是哪一份已制合同录出来的号
+    （人手填的），读 ERP 之前先问「照样把「…」录成一张新单？」（不让人挑完一整窗才知道），取消什么都不录；
+    点「录成新单」才读 ERP（2026-12-12，取代原先「有订单号就停」）。"""
     from activity.erp_push_flow import ErpPushFlow
     from bll.erp_api import account
     from bll.erp_api import session as erp_session
+    from PySide6.QtWidgets import QLabel
 
     db_path = str(tmp_path / "flow.db")
     real = db.connect
     monkeypatch.setattr(db, "connect", lambda p=None: real(db_path))
     conn = real(db_path)
     oid = add_order(conn, order_no="JX261119002", project="甲")
+    fid = add_file(conn, oid, "员工合同.xlsx", doc_kind="contract_final")
     conn.close()
     _erp_on(monkeypatch)
     monkeypatch.setattr(account, "saved", lambda host, account=None: "2026017")
-    monkeypatch.setattr(erp_session, "open_session", lambda **k: pytest.fail("不该连 ERP"))
+    monkeypatch.setattr(erp_session, "open_session", lambda **k: pytest.fail("问过之前不该连 ERP"))
     said = []
 
     class _Page:
@@ -236,9 +244,21 @@ def test_the_shared_flow_stops_before_reading_erp_for_an_order_with_a_number(mon
             return None
 
     flow = ErpPushFlow(_Page(), said.append)
-    flow.start(oid, {"items": [{"glass_no": "A"}]})
-    assert said[-1] == erp_text.has_order_no("JX261119002")
+    draft = {"items": [{"glass_no": "A"}], "source_file": "员工合同.xlsx"}
+    flow.start(oid, draft, final_id=fid)
     assert flow.last_dialog is None
+    body = flow.last_numbered.findChild(QLabel, "confirmBody").text()
+    assert body == erp_text.numbered_question("JX261119002", "员工合同.xlsx")
+    assert flow.last_numbered._ok.text() == erp_text.NUMBERED_OK                          # noqa: SLF001
+
+    def opened(**_k):
+        raise erp_session.ErpError("ERP 连不上。")
+
+    monkeypatch.setattr(erp_session, "open_session", opened)
+    flow.numbered_go()                                    # 人点了「录成新单」：照样读 ERP（这里 ERP 连不上，说原因）
+    assert said[-1] == "没有录进 ERP：ERP 连不上。"
+    flow.numbered_go()                                    # 点过的那一问不再走第二遍
+    assert len([s for s in said if s.startswith("没有录进")]) == 1
 
 
 # ================================================================ 整理页：「放进云文件夹」三项、「录进 ERP」那颗键

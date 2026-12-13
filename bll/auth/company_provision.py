@@ -152,6 +152,9 @@ def _erp_problem(erp) -> str:
     not_words = erp.get("process_not_words")
     if not_words is not None and not (isinstance(not_words, list) and all(isinstance(w, str) for w in not_words)):
         return "里的 process_not_words 应当是一串文字"
+    seps = erp.get("floor_split_seps")
+    if seps is not None and not (isinstance(seps, list) and all(isinstance(w, str) for w in seps)):
+        return "里的 floor_split_seps 应当是一串文字"
     for key in ("order_defaults", "delivery_fh", "pack_types", "contract_defaults", "customer_defaults", "fee_names"):
         value = erp.get(key)
         if value is None:

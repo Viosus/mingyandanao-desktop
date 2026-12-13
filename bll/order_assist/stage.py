@@ -12,6 +12,10 @@
 - `ready_erp`：已制合同在了、ERP 能用、这一单还没录过；
 - `done`：录过 ERP、或已有订单号、或 ERP 没配好而已制合同在了——不弹。
 
+2026-12-12 起一个文件夹几份已制合同各录一次 ERP（`bll/erp_entry` 一份一行）：资源页交来 `finals_left`（还有几份没录，
+`erp_entry.finals_left`；文件夹上有认不出是哪一份录出来的号——人手填的——当 0，不替人催）时照它判 `ready_erp` / `done`；
+没交（-1）照原先那条：有订单号、或待录入单录完了就是 `done`。
+
 「齐了」= 算缺的项 0、有冲突 0、待确认 0、世上没有的玻璃 0。可不填的没收到、工艺审核外协 / 要确认、
 与内控 / 国标不同只摆在「要核一下的」、不挡（拍板时说过：那几样只摆出来，由人定）。
 """
@@ -54,6 +58,7 @@ class FolderFacts:
     erp_usable: bool = False       # 本厂资料有 ERP 地址、岗位用得了录入 ERP
     erp_status: str = ""           # 待录入单的状态（done = 已录过）
     erp_order_no: str = ""         # 录进 ERP 之后 ERP 给的号
+    finals_left: int = -1          # 已制合同里还有几份没录进 ERP（`erp_entry.finals_left`）；-1 = 不知道（照订单号判）
 
 
 def open_problems(res) -> bool:
@@ -76,6 +81,8 @@ def compute(res, facts: FolderFacts) -> str:
     if res is None or getattr(res, "reading", False) or not getattr(res, "items", None):
         return READING
     if res.final_files:
+        if facts.erp_usable and facts.finals_left >= 0:
+            return READY_ERP if facts.finals_left else DONE
         if facts.erp_usable and not facts.order_no and facts.erp_status != "done":
             return READY_ERP
         return DONE

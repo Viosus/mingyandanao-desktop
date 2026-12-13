@@ -105,7 +105,7 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 | `approve.py` | 审核前三道检查（拦的抛、提醒交回）、尺寸确认、工艺确认、按审核项一级一级审到指定那一级 |
 | `bll/widgets/erp_text.py` | 窗与设置页上的字 |
 | `ui/widgets/erp_push_dialog.py` | 「录进 ERP」挑选窗（客户、项目、销售合同、新建合同那几行、明细的 ERP 产品与合同行、审核到）；零业务逻辑 |
-| `activity/erp_push_flow.py` | 界面上那一串（入口共用）：`ErpPushFlow.start(订单, 待录入单, final_id=已制合同的文件编号)` → 后台先核已制合同（`erp_entry.final_problem`）、录过没有、有没有订单号 → `make_plan` → 窗 → `go` 再核一遍已制合同、存待录入单、后台录、审 → 有提醒 `_ask_approve` 问「照样审核」→ `approve_go` |
+| `activity/erp_push_flow.py` | 界面上那一串（入口共用）：`ErpPushFlow.start(订单, 待录入单, final_id=已制合同的文件编号)` → 后台先核这一份已制合同录过没有（`erp_entry.load(file_id=)`）、是不是已制合同（`erp_entry.final_problem`）、文件夹上有没有认不出是哪一份录出来的号（有就 `_ask_numbered` 问「录成新单？」，2026-12-12）→ `make_plan` → 窗 → `go` 再核一遍已制合同、存这一份的待录入单、后台录、审 → 有提醒 `_ask_approve` 问「照样审核」→ `approve_go`；录过一回叫页面的 `after_erp_push` 重列 |
 | `bll/erp_entry.py` `final_problem` / `final_contract_ids` | 「只录已制合同里的合同」的判据（2026-11-20）：这一单 `files.order_id` 是它、单据类型 `contract_final` 的那几份；交来的文件编号不是其中一份回 `NOT_FINAL`，一份都没有回 `NO_FINAL`（字在 `erp_text`） |
 | `activity/format_activity.py` | 「转出来的文件」右键与下面那颗键：**本厂资料有 ERP 地址的厂都不摆**（2026-11-20；原先是「录进 ERP…」直连录，`_erp_push_for` 删了）；没有地址的厂是老的「录入 ERP…」（存待录入单给扩展），`_erp_entry_for` 在有地址时也拒存（`NOT_FINAL_ENTRY`）。网页版 `format/products/{id}/erp` 同一口径 |
 | `activity/orders_activity.py` + `bll/erp_api/from_contract.py` | 资源页文件夹「已制合同」右键「录进 ERP…」（一次一份）与文件夹那一行的「录进 ERP」（`push_folder_to_erp`：只列已制合同，一份直接录、几份问、没有说 `NO_FINAL`）：后台取回员工开好的那份合同、`draft_from_file` 读成待录入单（读法借 `contract_diff.read_contract`，编号下面一行的半径不进编号；**扫描件 2026-11-21 起照读**：PDF 读不出字 / 逐片明细时，借「照原样排版」那条路 `pdf_excel` 把扫描页认字排成 Excel 再按同一份读法读一遍，上限 20 页；视觉模型没配 / 没认成照实说、不录；**2026-11-21 复核**：页数超过 20、哪一页扫描件没认出字整份不录，视觉模型能不能用交给 `pdf_excel` 只在有扫描页时判，扫描件读出来的那一份带 `scanned: True`）、连同文件编号交给 `erp_flow()`，录进这个文件夹那一单。审单详情「合同草稿」那一行的「录进 ERP」2026-11-20 拿掉了（那一行 2026-11-21 整个并进了合同预览） |
@@ -129,6 +129,7 @@ ERP 客户档案 IsCountAR=T（「账款区分项目」，锦绣前程 1889 家�
 3. 一张合同只建一张 ERP 单：JX 号在建表头之前就记账（连同取号时 ERP 给的单据 ID `djid` 与客户 `ctno`）；再录时 ERP 里有这个号、**单据 ID 也对得上**才接着录
    （先删它已有的明细再整份重录），号在、ID 对不上 = 我们那张不在了、号被 ERP 重新发给了别的单，一个字不碰它、另取号（`result.reissued`，结果说一句；11-19 两次测试单都是 JX261119008，单据 ID 14688 / 14689）；
    新建合同的 S 号要客户也对得上、新建客户的编号要名字也对得上才接着用；审核过的单不动。
+   **2026-12-12 起「一张」按一份已制合同算**（一个文件夹几份已制合同各录一次，见五之十六）：这一份录过了不再录；文件夹上有认不出是哪一份录出来的号先问人。
 7. 工序只加不删：产品自带的哪一道都不动；定不了做在哪几片就问人，不替人挑；先挑 ERP 现成的带这道工序的产品（员工就是这么开的），没有才逐片加。
 4. 回读对上（行数、每行楼层编号 / 宽 / 高 / 数量 / 单价 / 产品）才写回 JX。
 5. 表头字段表每次现读 ERP 前端模型脚本（ERP 升级加了字段也跟得上），读不出就不录。
@@ -562,6 +563,65 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
 - **照出来、当场修了的一处**：表头「编号」（客户合同号，`CNo`）录成之后是空的——`CNo` 是 ERP 订单窗口上的一格、**不在订单模型的字段表里**，
   ERP 自己的窗口保存时 `rec.set(form.getValues())` 把它带上去，我们原先只交字段表里有的格子。现在有值就交（`header_payload`）；
   测试用的假 ERP（`tests/erp_fake.py`）原先在模型里写了 `CNo`、所以一直是绿的，照真 ERP 的样子拿掉了。修过之后没在真 ERP 上再录一次。
+
+## 五之十六、2026-12-12：一个文件夹几个订单号、几份已制合同各录一次；明细能勾选分单、按楼层编号分
+
+用户第 1 条：「一个订单文件夹可以对应几个 ERP 的订单号，文件夹里几份已制合同各录一次 ERP，录出来的号都记在这个文件夹上。『订单号』那一格
+能写几个号，哪一个都能删，哪一个当订单号由人挑（第一个）。」第 6 条：「录进 ERP 那一窗的明细每一行一个勾选框、一颗『勾选的分成一单』；
+自动按楼层编号的前缀分『按楼层编号分』；原来的『按加工单分』其实是按工作表名分的（皇派 / 派雅），改叫『按工作表分』。」
+不发版；老版本（1.31.0，含 Win7）照旧连同一个库，**绝不许被逼着给一个文件夹录第二张 ERP 单**。
+
+**号（`bll/store/order_ops.py`）**：照旧第一个是 `orders.order_no`、其余是 `form_drafts(order-jx:<号>)`（12-08 那一套）。新的 `numbers_of(行)`（纯）/
+`order_numbers(conn, 单)` 交全部号；`numbers_problem(一串)` 不连库核形态与「写了两遍」；`set_order_numbers(conn, 单, 一串)` 整组换（一个事务、不中途提交，
+一个号在别的单上整组不改；前后都没有另记的照旧走 `set_order_no`、那一句一字不差；变更日志订单号换了一笔、另记的加了 / 拿掉各一笔）。`set_order_no`
+清订单号时另记的第一个顶上来；`fill_order_no` / `set_order_no` 填的号正是另记的那一个时把那一行删掉（一个号不在两处）。导入任务单比的是全部号。
+
+**待录入单一份已制合同一行（`bll/erp_entry.py`）**：老的 `erp-entry` 那一行照旧在、**照旧是老版本唯一认的那一行**，永远归这个文件夹里第一份拿到 JX 的
+已制合同；别的各一行 `erp-entry:<files.id>`；每一行记 `final_id`（老版本整份重拼、不带它，没有的照 `source_file` 与已制合同的文件名认，恰好一份对得上才算）。
+**不在一行里放一张表**——老版本 `save` 整份重拼，表里别的几份会被悄悄扔掉。护住老版本的一条：只要有一份在 ERP 里有了号、还没写回，老那一行就写着号或已录完。
+`load / save / set_erp_state / mark_done / note_tasks / note_approval / status_of` 都收 `file_id`（不给 = 老口径）；`save(file_id=)` 只拦这一份自己录完了的
+（`pushed_said`）与「文件夹上有认不出是哪一份录出来的号」（`unaccounted_numbers`，没 `numbered_ok` 抛 `erp_text.has_order_no`）；`mark_done` 文件夹没号填订单号、
+有号另记（「订单号 X 也记在这一单上。」）。`file_states` / `attach_states`（`final_contract_rows` 每一行多 `erp_status` / `erp_nos` / `erp_waiting`）/ `finals_left`。
+`push_for_order` / `approve_entry` 收 `file_id`；分几单录（五之十二）照旧，第一单经 `mark_done`、其余 `add_order_no`。返利明细把每一份的返利平方单价合起来。
+
+**界面（`activity/erp_push_flow.py`、`activity/orders_activity.py`）**：
+- 那一串按这一份走：这一份录完了说「「名字」已经录进 ERP 了（JX…），没有再录。」；文件夹上有认不出是哪一份录出来的号（人手填的、老版本录的、那一份已移出已制合同）
+  读 ERP 之前问「这一单已有订单号 {号}，照样把「名字」录成一张新单？」，键「录成新单」（`erp_text.numbered_question` / `NUMBERED_OK`，`ConfirmDialog`），
+  取消「没有录进 ERP。」，点了 `numbered_go` 才读 ERP、存的时候 `numbered_ok`；离屏看 `last_numbered`。录过一回调页面的 `after_erp_push`（资源页 `refresh`）。
+  `_approve_args` 第 7 格是 `file_id`（老的六格照认）。
+- 资源页文件夹那一行「录进 ERP」（`push_folder_to_erp`）：先现读 `file_states`，只列还没录完的（录完了审核没走完的也列）；一份直接录、几份问；都录过了
+  `already_pushed(那几个号)`。原先「有订单号就不录」那一道拿掉了（换成那一串里的问句）。明言AI 不给 `file_id` 用唯一一份还没录的（`_erp_open`），
+  `get_order` 多一行「已制合同：#编号 名字（录进 ERP：JX… / 录到一半：JX… / 没录进 ERP）」。
+- 放进已制合同之后接着录（订单助手）：文件夹上的号都认得出是「已制合同」里哪一份录出来的才自己弹（`_assist_push_after_final`）；有人手填的号照旧不自己弹。
+  订单助手的 `FolderFacts.finals_left` 由资源页照「已制合同」那几行数（文件还没读出来交 -1，照原先那条判）；卡片上的订单号写全部号。
+- 检索栏订单号名册收另记的号（`_index_data` 多一条查询，`all_orders` 给了照 `order_nos_extra`）：填另记的那个号一样锁得住那一单。
+
+**「订单号」那一窗**（`ui/widgets/order_numbers_dialog.py`，资源页「填订单号 / 改订单号」两处入口都弹它）：两列「用作 | 号」，第一行「订单号」、后面「另记」；
+「加一个号」「删掉选中的号」「设为订单号」（挪到最上面）「取消」「确定」；确定之前 `numbers_problem` 核一遍、原因写窗底不关窗；整组交 `set_order_numbers`。
+字在 `bll/store/folder_actions.py`（`ORDER_NOS_COLUMNS` / `ORDER_NO_*`），表格 `keep_rows`。`rename_order(单, 一串)` 整组换、给字串照旧 `set_order_no`；
+检索栏锁着的那个号整组换完还在就照留。网页版 `POST /api/resources/orders/{单}/order_nos`（老的 `/order_no` 照留），列文件夹、进文件夹交 `order_nos`，
+那一窗是 `dialogs.askList`（`GlobalDialogs.vue` 一行一格）。明言AI `order_rename` 多 `new_nos`（全部号，第一个当订单号；空表 = 都清掉）。
+
+**明细分单（第 6 条，`bll/erp_api/order_push.py`、`ui/widgets/erp_push_dialog.py`）**：`SPLIT_MODES` = sheet（「按工作表分」，键照旧 `group` = 工作表名，
+**只改名字**）/ floor（「按楼层编号分」：`floor_prefix` 去掉编号后面的记号、末尾那一段号与紧挨的分隔符，分隔符在本厂资料 `erp.floor_split_seps`，代码 `settings.DEFAULTS`
+同值）/ product / one；`pick_into_part`：勾着的行放进「最大那一单 + 1」再照先后重编 1..n（`_renumber`），一单的明细全被勾走时那一单的手填附加费跟过去。
+勾选框画在「订序」那一格（`LINE_PICK_COL = 0`，别的列下标不动），勾着哪几行不存；分了几单时明细上面一行「第 1 单 12 行、第 2 单 8 行」（`erp_text.parts_line`）。
+
+**复核修的（同日，别退回去）**：
+- **存进哪一行与窗里摆的同一份**（`erp_entry._slot` 跟 `_resolve` 一个先后）：这一份自己那一行在就用它（只有老那一行还空着、它自己这一行也还没号时才占老那一行）；
+  原先先认老那一行，混用新老版本时（新版本先存了 A、B，老版本把老那一行盖成别的一份合同录到一半、名字对不上任何一份）A 再录，窗里没摆「接着录」，
+  存的时候却接着录了那张别人录到一半的 JX。`test_a_contract_with_its_own_row_never_resumes_a_number_the_window_did_not_show`。
+- **「录成新单？」「接着审核？」排在取件读文件之前**（`OrdersActivity._erp_push_gate`，`_erp_push_final` 进门就问；`ErpPushFlow.ask_new_order` / `resume_approval`）：
+  扫描件读一次要问视觉模型、还要逐行核对明细，原先这一问排在后头，点取消前面的都白做；接着审核用不上那份合同，不取不读。点了「录成新单」入口接着取件读、
+  `start(numbered_ok=True)` 不再问；`_read_erp` 里那一问照旧兜底。
+- **整组换订单号带着打开那一窗时的号**（`set_order_numbers(expected=)`）：库里现在的不一样（窗开着时录进 ERP 另记了一个、别的电脑改过）就不改、说
+  「这一单的订单号刚被改过，现在是「…」，没有改。」（`numbers_changed_said`）；网页版打开之前 `GET …/order_nos` 现读、整组换交 `before`。
+- **明言AI `order_rename` 的 `new_no` 那张卡照执行之后的样子写**：这个文件夹另记着号时「现在的订单号」摆全部号；清掉订单号写「…，原先另记的「B」改作订单号」（标题「改订单号」）。
+- `order_ops` 里唯一一句删除收进 `_forget_extra_rows`（只拿掉这一单自己另记号的记账行），`tests/test_ai_no_delete.py` 只放行它。
+
+**没做的**：插件服务 `directOrder` / `fillOrderNo` 只认 `orders.order_no`（插件已弃用）；网页版没有直连 ERP（不用问那一句）；车间按订单号同步任务单用 `find_order`、
+另记的号也认；**没在真 ERP 上录过第二份已制合同**。测试 `tests/test_order_numbers_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_split_groups_1212.py`、
+`test_erp_multi_jx_ui_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py` 两条改过的。
 
 ## 六、测试
 

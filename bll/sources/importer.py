@@ -1012,15 +1012,16 @@ def _some_nos(nos: list[str], keep: int = 3) -> str:
 def _fill_order_no_from_sheets(conn, order_id, sheets) -> str:
     """任务单导进了**指定的那一单**：那一单还没有订单号、这批任务单又只认出一个订单号，就填上（2026-10-23）。
     返回给人看的一句；什么都没做回空串。已经有号而和任务单上的不一样时照实说一句。"""
-    from bll.store.order_ops import fill_order_no, find_order, order_no_of
+    from bll.store.order_ops import fill_order_no, find_order, order_numbers
 
     nos = list(dict.fromkeys(n for n in (sheet_order_no(ts) for ts in sheets) if n))
     if not nos:
         return ""
-    have = order_no_of(conn, order_id)
+    # 这一单记着的全部号（2026-12-12 一个文件夹几个 JX 号）：任务单上的号是这个文件夹另记的那几个之一也算一样
+    have = order_numbers(conn, order_id)
     if have:
-        others = [n for n in nos if n != have]
-        return f"任务单上的订单号是 {_some_nos(others)}，与这一单的 {have} 不一样。" if others else ""
+        others = [n for n in nos if n not in have]
+        return f"任务单上的订单号是 {_some_nos(others)}，与这一单的 {'、'.join(have)} 不一样。" if others else ""
     if len(nos) > 1:
         return f"任务单上有几个订单号（{_some_nos(nos)}），这一单的订单号没有填。"
     got = fill_order_no(conn, int(order_id), nos[0], note="导入生产任务单时照任务单上印的号填的")

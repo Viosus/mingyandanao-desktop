@@ -87,13 +87,40 @@ def test_business_deletes_go_through_the_same_functions_as_the_buttons(tmp_path)
     conn.close()
 
 
+#: 放行的删除（2026-12-12）：`order_ops._forget_extra_rows` 只拿掉这一单自己「另记的号」那几行记账（`form_drafts` 里
+#: `order-jx:<号>`），不碰业务数据；它是换订单号的一部分（明言AI 走 `order_rename`，过确认卡片；导入时把号填成订单号要拿掉同号的另记行）
+_ALLOWED_DELETERS = {"bll.store.order_ops": "_forget_extra_rows"}
+
+
+def _without_function(src: str, name: str) -> str:
+    """源码里去掉一个顶层函数（`def name(` 到下一个顶层 def / class / 常量）。"""
+    lines = src.splitlines()
+    out, skipping = [], False
+    for line in lines:
+        if line.startswith(f"def {name}("):
+            skipping = True
+            continue
+        if skipping and line and not line[0].isspace() and not line.startswith(")"):
+            skipping = False
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
 def test_modules_reachable_from_new_tools_have_no_delete_sql():
-    """复核意见：只看 handler 源码太浅——新工具调到的模块也不许出现 DELETE。"""
+    """复核意见：只看 handler 源码太浅——新工具调到的模块也不许出现 DELETE（放行的那一个函数之外）。"""
     from bll import exports_order
     from bll.store import chat_records, customer_overview, order_ops
 
     for mod in (order_ops, chat_records, customer_overview, exports_order):
         src = Path(mod.__file__).read_text(encoding="utf-8")
+        allowed = _ALLOWED_DELETERS.get(mod.__name__)
+        if allowed:
+            body = inspect.getsource(getattr(mod, allowed))
+            for stmt in body.upper().split("DELETE FROM")[1:]:
+                assert stmt.lstrip().startswith("FORM_DRAFTS"), f"{mod.__name__}.{allowed} 只许删 form_drafts 的记账行"
+            assert "EXTRA_NO_PREFIX" in body, allowed
+            src = _without_function(src, allowed)
         assert "DELETE FROM" not in src.upper().replace("DELETE  FROM", "DELETE FROM"), mod.__name__
 
 

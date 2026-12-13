@@ -959,6 +959,20 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
         (f"文件本体在云端：用 order_files 列出这 {counts['files'] + counts['outputs']} 份的编号，"
          "再按 file_id 读" if counts['files'] + counts['outputs'] else "这一单名下还没有任何文件"),
     ]
+    # 「已制合同」里每一份录没录进 ERP（2026-12-12 一个文件夹几份已制合同各录一次，`erp_entry.attach_states`）：
+    # erp_push 不给 file_id 时用的是唯一一份还没录的那一份，模型要知道是哪几份
+    from bll.store.customer_overview import final_contract_rows
+
+    finals = final_contract_rows(conn, oid)
+    if finals:
+        def erp_said(row: dict) -> str:
+            nos = "、".join(str(n) for n in row.get("erp_nos") or [] if str(n or "").strip())
+            if str(row.get("erp_status") or "") == "done":
+                head = f"录进 ERP：{nos}" if nos else "录进 ERP 了"
+                return head + ("，审核没走完" if row.get("erp_waiting") else "")
+            return f"录到一半：{nos}" if nos else "没录进 ERP"
+        lines.append("已制合同：" + "；".join(f"#{r.get('id')} {r.get('file_name') or '未提供'}（{erp_said(r)}）"
+                                             for r in finals))
     return "\n".join(lines)
 
 
@@ -1922,10 +1936,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("erp_push",
              "把某一单录进公司的 ERP（不用人打开 ERP）：打开资源页这一单的「录进 ERP」那一窗，客户、产品、销售合同、"
              "审核到哪一级都在窗里给用户看、给用户挑，用户点了才录、录完审核。**只录这一单「已制合同」里放着的最终合同**"
-             "（order_files 里单据类型是已制合同的那几份）：给 file_id 点名其中一份；不给就用唯一的那一份。"
+             "（order_files 里单据类型是已制合同的那几份）：几份已制合同各录一次 ERP、录出来的号都记在这个文件夹上；"
+             "给 file_id 点名其中一份；不给就用唯一一份还没录进 ERP 的（get_order 列着哪几份录过了）。"
              "已制合同里还没有合同时录不了——转出来的合同、合同草稿、待录入单都不算。**打开窗不写任何数据**，ERP 那边也没动",
              _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"},
-                 "file_id": {"type": "integer", "description": "要录的那份已制合同的文件编号（这一单只有一份时可不给）"}},
+                 "file_id": {"type": "integer",
+                             "description": "要录的那份已制合同的文件编号（只有一份还没录进 ERP 时可不给）"}},
                 ["order_id"]),
              _ui_only, True, surface="ui", ui_action="erp_push"),
     # 订单助手（2026-12-09，`bll/order_assist`）：让整理功能填合同预览（同预览上「填写」，只产一份草稿、不登记，不弹卡）；
@@ -2026,11 +2042,15 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _library_tools.order_delete, False, brief=_library_tools.brief_order_delete),
     ToolSpec("order_rename",
              "填 / 改 / 清一单的订单号（ERP 里开了单、号到了就填上；填错了改成对的；new_no 传空串 = 清掉）。"
+             "一个文件夹可以记几个订单号（几份已制合同各录一次 ERP），第一个是订单号、后面是另记的：只改订单号那一个用 new_no；"
+             "加一个、删一个、换哪一个当订单号，用 new_nos 交这一单该记的全部号（第一个当订单号；空表 = 都清掉）。"
              "订单号只能照用户给的或单据上写的填，不能编；号的形态与一号一单由程序判（与资源页同一条路）。"
              "还没有订单号的单用 order_id 指。写操作，需用户确认",
              _p({"order_no": {"type": "string", "description": "这一单现在的订单号（JX 开头）"},
                  "order_id": ORDER_ID_PROP,
-                 "new_no": {"type": "string", "description": "填成哪个订单号（JX 开头）；空串 = 清掉"}}, ["new_no"]),
+                 "new_no": {"type": "string", "description": "填成哪个订单号（JX 开头）；空串 = 清掉"},
+                 "new_nos": {"type": "array", "items": {"type": "string"},
+                             "description": "这一单该记的全部订单号（第一个当订单号；空表 = 都清掉）"}}),
              _library_tools.order_rename, False, brief=_library_tools.brief_order_rename,
              precheck=_library_tools.precheck_order_rename),
     ToolSpec("sessions_list", "列明言AI 的对话（编号、名字、最后更新、几条记录），删对话之前拿编号用。只读",

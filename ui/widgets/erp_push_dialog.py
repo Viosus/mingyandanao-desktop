@@ -41,9 +41,12 @@
   点它不响、原因不写（铁律 12）。审核时照勾的在 ERP 里加上、去掉（`approve.edit_processes`）。
 - 旗滨这种大厂自己的产品结构代号（2026-12-08）：「合同上的产品」照单子摆代号，悬停是照它的写法规则写成的 ERP 产品名
   （`order_push.make_plan` 里 `terms.erp_name` 写的，对 ERP 产品、新建产品都用那个名字）。
-- 一份合同分几单录（2026-12-07 第 2 条）：明细与附加计费各多一列「第几单」（能填，缺省 1），明细上面三颗键「按加工单分」
-  「按产品分」「合成一单」（`order_push.split_lines`；没有加工单的单子不摆第一颗、只有一单时不摆最后一颗）；明细加工费跟着各行走，
-  那一格摆它数到的几单、不能改。录的时候一单一单录（`order_push.execute_split`），第一单的 JX 号当订单号，其余挂在这个文件夹上。
+- 一份合同分几单录（2026-12-07 第 2 条）：明细与附加计费各多一列「第几单」（能填，缺省 1），明细上面几颗一键分的键
+  （`order_push.split_lines`）；明细加工费跟着各行走，那一格摆它数到的几单、不能改。录的时候一单一单录（`order_push.execute_split`），
+  第一单的 JX 号当订单号，其余挂在这个文件夹上。2026-12-12 第 6 条：原「按加工单分」认的其实是工作表名，改叫「按工作表分」
+  （工作表分不出两组不摆）；多「按楼层编号分」（`order_push.floor_prefix`，分不出两组不摆）；每一行「订序」那一格多一个勾，
+  「勾选的分成一单」（`order_push.pick_into_part`，一行都没勾时灰着）把勾着的几行合成新的一单；「按产品分」、只有一单时不摆的
+  「合成一单」照旧。分了几单时明细上面一行写「第 1 单 12 行、第 2 单 8 行」（数据）。勾着哪几行不存。
 """
 
 from __future__ import annotations
@@ -79,7 +82,9 @@ from ui.styles.loader import set_btn_role
 from ui.widgets.cell_widgets import fit_rows, put_cell_widget
 from ui.widgets.min_rows import keep_lines, keep_rows
 from ui.widgets.date_field import DateField
+from ui.widgets.note_line import NoteLine
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
+from ui.widgets.wrap_row import WrapRow
 
 #: 人在「加工要求」框里停手多久才照新的几行重推（毫秒）
 _REQ_DEBOUNCE_MS = 350
@@ -159,6 +164,8 @@ class ErpPushDialog(QDialog):
         self._session = session
         self._conn_factory = conn_factory
         self._filling = False
+        #: 明细里勾着的几行（下标；「勾选的分成一单」用，不存，一键分 / 分完就清）
+        self._picked: set = set()
         self._options: dict | None = None        # 新建客户那几格能挑的（第一次点「新建客户」时从 ERP 取）
         #: 能搜的 ERP 客户 / 产品（`_entries`）与补全用的字（几行产品下拉共用一份）
         self._customer_index = _entries(plan.all_customers, _customer_label)
@@ -305,10 +312,11 @@ class ErpPushDialog(QDialog):
         keep_rows(self._new)                            # 起码看得见三行（铁律 13）
         v.addWidget(self._new, 1)
 
-        lines_head = QHBoxLayout()
-        lines_head.setContentsMargins(0, 0, 0, 0)
+        # 明细那一行：名字，靠右几颗一键分的键（放不下就折行，`WrapRow`）；「勾选的分成一单」摆在「按楼层编号分」后面。
+        # 分了几单时下面另起一行「第 1 单 12 行、第 2 单 8 行」（数据，一行、放不下省略、全文在悬停；挤在键旁边几单就看不全）
+        lines_head = WrapRow(spacing=6)
         lines_head.addWidget(QLabel(_et.FIELD_LINES))
-        lines_head.addStretch(1)
+        lines_head.add_stretch()
         from bll.erp_api import order_push as _op
 
         self._split_btns: dict = {}
@@ -319,7 +327,19 @@ class ErpPushDialog(QDialog):
             btn.clicked.connect(lambda _c=False, m=mode: self.split(m))
             lines_head.addWidget(btn)
             self._split_btns[mode] = btn
+            if mode == "floor":
+                picked = QPushButton(_et.SPLIT_PICKED)
+                picked.setObjectName("erpPushSplit_picked")
+                set_btn_role(picked, "ghost")
+                picked.setEnabled(False)
+                picked.clicked.connect(lambda _c=False: self.pick_into_part())
+                lines_head.addWidget(picked)
+                self._split_btns["picked"] = picked
         v.addLayout(lines_head)
+        self._parts_line = NoteLine()
+        self._parts_line.setObjectName("erpPushPartsLine")
+        self._parts_line.setVisible(False)
+        v.addWidget(self._parts_line)
         self._lines = QTableWidget(0, len(_et.LINE_COLUMNS))
         self._lines.setObjectName("erpPushLines")
         self._lines.setHorizontalHeaderLabels(list(_et.LINE_COLUMNS))
@@ -735,6 +755,9 @@ class ErpPushDialog(QDialog):
         cline = _et.LINE_CONTRACT_COL
         from bll.erp_api import order_push
 
+        # 勾选（2026-12-12 第 6 条）：勾在「订序」那一格上；只有一行时不给勾（没得分）
+        checkable = len(plan.lines) > 1
+        self._picked = {i for i in self._picked if 0 <= i < len(plan.lines)} if checkable else set()
         for r, line in enumerate(plan.lines):
             # 合同上的产品：单子上写的（旗滨那种产品结构代号照原样摆，写成的 ERP 产品名在悬停里，`terms.erp_name`）
             cells = (str(r + 1), line.get("code") or line["product"], "", _et.num(line["price"]), line["glass_no"],
@@ -744,6 +767,9 @@ class ErpPushDialog(QDialog):
             for c, text in enumerate(cells):
                 cell = _item(text, editable=(c == _et.LINE_PRICE_COL and order_push.price_editable(line))
                              or c == _et.LINE_PART_COL)
+                if c == _et.LINE_PICK_COL and checkable:
+                    cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    cell.setCheckState(Qt.CheckState.Checked if r in self._picked else Qt.CheckState.Unchecked)
                 if c == _et.LINE_PRICE_COL:
                     item_data_tip(cell, _et.price_tip(line))
                 elif c == 1 and line.get("code"):
@@ -773,10 +799,17 @@ class ErpPushDialog(QDialog):
                     self._lines.setItem(r, cline, _item(_et.UNMATCHED))
         self._lines.resizeColumnsToContents()
         fit_rows(self._lines)
-        # 三颗分单的键：没有加工单（照单据格式读出来的才有）不摆「按加工单分」，只有一单不摆「合成一单」
+        # 一键分的键：工作表名（照单据格式读出来的才有）分不出两组不摆「按工作表分」，楼层编号分不出两组不摆「按楼层编号分」，
+        # 只有一行不摆「勾选的分成一单」（一行都没勾时灰着）与「按产品分」，只有一单不摆「合成一单」
         self._split_btns["sheet"].setVisible(len({ln.get("group") or "" for ln in plan.lines} - {""}) > 1)
+        self._split_btns["floor"].setVisible(order_push.split_groups(plan, "floor") > 1)
+        self._split_btns["picked"].setVisible(checkable)
+        self._split_btns["picked"].setEnabled(bool(self._picked))
         self._split_btns["product"].setVisible(len(plan.lines) > 1)
         self._split_btns["one"].setVisible(len(order_push.parts(plan)) > 1)
+        counts = order_push.parts_count(plan)
+        self._parts_line.setText(_et.parts_line(counts) if len(counts) > 1 else "")
+        self._parts_line.setVisible(len(counts) > 1)
 
     def _product_box(self, row: int, line: dict) -> QComboBox:
         """第 row 行的「ERP 产品」下拉（2026-11-24 每一行都是下拉）：对上的那一个、候选、「新建产品」；能打字搜 ERP 全部产品。"""
@@ -1268,10 +1301,20 @@ class ErpPushDialog(QDialog):
     def _on_line_cell(self, cell: QTableWidgetItem) -> None:
         """明细单价那一格人填了（2026-12-07 第 5 条）：交给 `order_push.set_price`（同一张加工单同一种玻璃一起换），
         没填上的原因写在窗底下；排到下一轮重摆（在这一格自己的信号里重摆整张表会把正在提交的编辑弄丢）。
-        「第几单」那一格交给 `order_push.set_part`（第 2 条）。"""
+        「第几单」那一格交给 `order_push.set_part`（第 2 条）。「订序」那一格的勾（2026-12-12 第 6 条）只记下勾着哪几行、
+        「勾选的分成一单」跟着亮 / 灰，不重摆。"""
         from bll.erp_api import order_push
 
-        if self._filling or cell.column() not in (_et.LINE_PRICE_COL, _et.LINE_PART_COL):
+        if self._filling:
+            return
+        if cell.column() == _et.LINE_PICK_COL:
+            if cell.checkState() == Qt.CheckState.Checked:
+                self._picked.add(cell.row())
+            else:
+                self._picked.discard(cell.row())
+            self._split_btns["picked"].setEnabled(bool(self._picked))
+            return
+        if cell.column() not in (_et.LINE_PRICE_COL, _et.LINE_PART_COL):
             return
         if cell.column() == _et.LINE_PART_COL:
             why = order_push.set_part(self._plan, cell.row(), cell.text())
@@ -1294,10 +1337,21 @@ class ErpPushDialog(QDialog):
         QTimer.singleShot(0, self._fill)
 
     def split(self, mode: str) -> str:
-        """点「按加工单分 / 按产品分 / 合成一单」（`order_push.split_lines`）：结果写在窗底下、重摆。"""
+        """点「按工作表分 / 按楼层编号分 / 按产品分 / 合成一单」（`order_push.split_lines`）：勾清掉，结果写在窗底下、重摆。"""
         from bll.erp_api import order_push
 
         said = order_push.split_lines(self._plan, mode)
+        self._picked = set()
+        self._fill()
+        self._status.setText(said)
+        return said
+
+    def pick_into_part(self) -> str:
+        """点「勾选的分成一单」（`order_push.pick_into_part`）：勾着的那几行合成新的一单，勾清掉，结果写在窗底下、重摆。"""
+        from bll.erp_api import order_push
+
+        said = order_push.pick_into_part(self._plan, sorted(self._picked))
+        self._picked = set()
         self._fill()
         self._status.setText(said)
         return said

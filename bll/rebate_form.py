@@ -213,15 +213,20 @@ def forget(conn, order_id: int) -> str:
 
 
 def _erp_rebates(conn, order_id: int) -> list[dict]:
-    """录进 ERP 时新建销售合同那一窗里人填过的返利平方单价（`erp.rebates`：[{product, price, rebate}]）。"""
+    """录进 ERP 时新建销售合同那一窗里人填过的返利平方单价（`erp.rebates`：[{product, price, rebate}]）。
+    这个文件夹里几份已制合同各录过一次的（2026-12-12，`erp_entry` 一份一行）几份的并在一起（对不上的由 `_fill_rebates` 不填）。"""
     try:
         from bll import erp_entry
 
-        got = (erp_entry.load(conn, order_id) or {}).get("erp") or {}
+        rows = erp_entry.entries(conn, order_id)
     except Exception:  # noqa: BLE001 - 读不出就当没填过
         return []
-    out = got.get("rebates") if isinstance(got, dict) else None
-    return [r for r in out or () if isinstance(r, dict) and _text(r.get("rebate"))]
+    out: list[dict] = []
+    for values in rows:
+        got = values.get("erp") if isinstance(values, dict) else None
+        given = got.get("rebates") if isinstance(got, dict) else None
+        out += [r for r in given or () if isinstance(r, dict) and _text(r.get("rebate"))]
+    return out
 
 
 def _fill_rebates(rows: list[Row], given: list[dict]) -> None:

@@ -7,7 +7,8 @@
 - 放入已制合同：`folder_actions.put_final_contracts`（登记档案不解析 + 单据类型记成已制合同）；
 - 改单据类型（含「放进已制合同」「移出已制合同」）：`folder_actions.set_doc_kinds`；
 - 删除文件 / 订单：不带 `confirm` 先回要问的那一句（`folder_actions.delete_*_question`，电脑版确认框同一句），带了才删；
-- 新建一单、填 / 改 / 清订单号、改状态（含「信息收集完全」那颗键）：`order_ops.create_order / set_order_no / set_status`。
+- 新建一单、填 / 改 / 清订单号、改状态（含「信息收集完全」那颗键）：`order_ops.create_order / set_order_no / set_status`；
+  一个文件夹几个订单号整组换（2026-12-12，「订单号」那一窗）：`order_ops.set_order_numbers`。
 
 **只动他看得见的**：订单与文件都先过一遍「这个人看不看得见」（只看已确认的账号看不见的单与文件当没有），
 建单的闸门在 `order_ops.create_order` 里（只看已确认的账号建不了，同电脑版灰着的那几颗键）。
@@ -16,6 +17,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -339,6 +341,42 @@ def set_order_no(oid: int, body: OrderNoBody, user: WebUser = Depends(current_us
         _visible_order(conn, oid)
         try:
             said = _set(conn, int(oid), str(body.order_no or "").strip())
+        except ValueError as exc:
+            raise _bad(exc) from exc
+    return {"result": said}
+
+
+class OrderNosBody(BaseModel):
+    #: 这一单该记的全部订单号（第一个当订单号，后面是这个文件夹另记的；空表 = 都清掉）
+    order_nos: list[str] = Field(default_factory=list)
+    #: 那一窗打开时这一单记着的号（`GET …/order_nos` 现读的那一份）；给了而库里现在的不一样就不改（`set_order_numbers(expected=)`）
+    before: Optional[List[str]] = None
+
+
+@router.get("/resources/orders/{oid}/order_nos", dependencies=_needs("orders.edit"))
+def get_order_nos(oid: int, user: WebUser = Depends(current_user)) -> dict:
+    """「订单号」那一窗打开之前现读这一单记着的全部订单号（第一个是订单号）。列表与文件夹里带的那一份是列出来那一刻的，
+    之后 ERP 录入另记的、别人改过的都不在里面——拿它整组换会把人没见过的号悄悄拿掉（2026-12-12 复核）。"""
+    from bll.store.order_ops import order_numbers
+
+    with open_conn() as conn:
+        _visible_order(conn, oid)
+        return {"order_nos": order_numbers(conn, int(oid))}
+
+
+@router.post("/resources/orders/{oid}/order_nos", dependencies=_needs("orders.edit"))
+def set_order_nos(oid: int, body: OrderNosBody, user: WebUser = Depends(current_user)) -> dict:
+    """「订单号」那一窗（2026-12-12 一个文件夹几个订单号，同电脑版 `ui/widgets/order_numbers_dialog.py`）：整组换
+    （`order_ops.set_order_numbers`：第一个写订单号、其余另记；一个号在别的单上整组不改，400 照实说）。老的 `/order_no` 照留。
+    带着 `before`（那一窗打开时的号）：库里现在的不一样就不改、400 照实说（窗开着时号被别处改过）。"""
+    from bll.store.order_ops import set_order_numbers
+
+    with open_conn() as conn:
+        _visible_order(conn, oid)
+        expected = None if body.before is None else [str(n or "") for n in body.before]
+        try:
+            said = set_order_numbers(conn, int(oid), [str(n or "") for n in body.order_nos or []],
+                                     expected=expected)
         except ValueError as exc:
             raise _bad(exc) from exc
     return {"result": said}

@@ -1467,6 +1467,14 @@ def main() -> int:
     cases += [("整理页 存进文件夹 · 挑一单", _to_folder_picker),
               ("整理页 存进文件夹 · 新建文件夹", _new_folder_dialog)]
 
+    def _order_numbers_dialog():
+        # 资源页「填订单号 / 改订单号」那一窗（2026-12-12 一个文件夹几个订单号，QDialog）：两个号，关掉 = 订单号没有改动
+        from ui.widgets.order_numbers_dialog import OrderNumbersDialog
+
+        return OrderNumbersDialog(["JX260920001", "JX260920002"], title="改订单号", parent=window).exec()
+
+    cases.append(("资源页 订单号（几个号）", _order_numbers_dialog))
+
     def _quick_actions():
         # 首页「你还可以」的「管理」窗（2026-10-26，QDialog）：示例单子，关掉 = 什么都不改
         from ui.widgets.quick_actions_dialog import QuickActionsDialog, demo_entries

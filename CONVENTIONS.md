@@ -6,7 +6,7 @@
 
 | 代码名 | 叫法 | 说明 |
 |---|---|---|
-| order_no | 订单号 | **2026-10-23 起一单唯一的号**：ERP（LKD）出的 JX 号，如 `JX260801004`（形态在 config/app.yaml 的 `order_no.external_pattern`）。没有就空着、界面写「未提供」，不再出 LS 临时号。库层唯一（`idx_orders_orderno_uniq`）。读写只走 `bll/store/order_ops`（`normalize_order_no` / `find_order` / `set_order_no` / `adopt_order`） |
+| order_no | 订单号 | **2026-10-23 起一单唯一的号**：ERP（LKD）出的 JX 号，如 `JX260801004`（形态在 config/app.yaml 的 `order_no.external_pattern`）。没有就空着、界面写「未提供」，不再出 LS 临时号。库层唯一（`idx_orders_orderno_uniq`）。读写只走 `bll/store/order_ops`（`normalize_order_no` / `find_order` / `set_order_no` / `adopt_order`）。**2026-12-12 起一个文件夹能记几个**（几份已制合同各录一次 ERP、一份合同分几单）：第一个是 `orders.order_no`，其余另记在 `form_drafts`（`order-jx:<号>`）；全部号 `order_numbers` / `numbers_of`，整组换 `set_order_numbers`（编辑窗打开时的号交 `expected=`，窗开着时被改过就不改），`find_order` 认另记的号 |
 | contract_no | （弃用） | 2026-10-23 用户「把现有结构里的合同号和任务单号都弃用，只用订单号」：`orders.contract_no`、`contracts.contract_no`、`orders.doc_no`（单据号）、`orders.external_order_no` 留在库里给还没升级的客户端，新代码不拿它当号用（过渡期两个例外：认 JX 号时也认老列里写着的那一单，填号时同一个号也写进 `contract_no`，见 `bll/store/order_ops.py` 文件头）；纸面合同上印的合同号不读。导出合同上「合同号」那一格（模板占位 `{{contract_no}}`）填这一单的订单号 |
 | task_no | （任务单上印的号） | `JX + yyMMdd + nnn + .分单序`，如 `JX260801004.1`。2026-10-23 起**不当号用**：只存原文，去掉 `.分单序` 就是订单号（`importer.sheet_order_no`），界面与检索不摆它 |
 | customer | 客户名称 | 归一后标准名；原文另存 customer_raw |

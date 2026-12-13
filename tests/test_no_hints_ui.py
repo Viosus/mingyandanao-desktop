@@ -938,6 +938,12 @@ def _extra_dialog_builders():
         return NewOrderDialog(None, title="新建订单文件夹", confirm_text="新建并放进去",
                               customers=["山东冠鲁"], customer="山东冠鲁")
 
+    def order_numbers(_tmp):
+        # 资源页「填订单号 / 改订单号」那一窗（2026-12-12 一个文件夹几个订单号）
+        from ui.widgets.order_numbers_dialog import OrderNumbersDialog
+
+        return OrderNumbersDialog(["JX260920001", "JX260920002"], title="改订单号")
+
     def choice(_tmp):
         from ui.widgets.brain.choice_dialog import ChoiceDialog
 
@@ -1028,7 +1034,7 @@ def _extra_dialog_builders():
 
     return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
             ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
-            ("NewOrderDialog", new_order),
+            ("NewOrderDialog", new_order), ("OrderNumbersDialog", order_numbers),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
             ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview),

@@ -420,7 +420,8 @@ const orderHost: OrderMenuHost = {
 function folderRow(): OrderRowJson | null {
   const f = folder.value
   if (!f || folderId.value === null) return null
-  return { id: f.id, values: f.order.values, customer: f.order.customer, order_no: f.order.order_no, status: f.order.status }
+  return { id: f.id, values: f.order.values, customer: f.order.customer, order_no: f.order.order_no,
+    order_nos: f.order.order_nos, status: f.order.status }
 }
 
 const crumbHost: OrderMenuHost = {
@@ -687,7 +688,7 @@ function quoteThis() {
 
 function renameFolder() {
   const f = folder.value
-  if (f) void writes.rename(f.id, f.order.order_no)
+  if (f) void writes.rename(f.id, f.order.order_nos ?? (f.order.order_no ? [f.order.order_no] : []))
 }
 
 function deleteFolder() {

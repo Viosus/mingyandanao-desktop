@@ -19,6 +19,16 @@ FINAL_IMPORT_LABEL = "放入已制合同"
 #: 订单号那颗键：这一单还没有号写「填订单号」，有号写「改订单号」（2026-10-23）
 FILL_NO_LABEL = "填订单号"
 CHANGE_NO_LABEL = "改订单号"
+#: 「订单号」那一窗（2026-12-12 一个文件夹几个订单号，`ui/widgets/order_numbers_dialog.py`）：两列的名字、第一行与后面几行
+#: 「用作」那一格写的字、几颗键的名字（铁律 12：只有名字）
+ORDER_NOS_COLUMNS = ("用作", "号")
+ORDER_NO_PRIMARY = "订单号"
+ORDER_NO_EXTRA = "另记"
+ORDER_NO_ADD = "加一个号"
+ORDER_NO_DROP = "删掉选中的号"
+ORDER_NO_MAKE_PRIMARY = "设为订单号"
+ORDER_NO_OK = "确定"
+ORDER_NO_NONE_PICKED = "没有选中号。"
 
 #: 「归到订单」那一扇：标题、问句、第一项（取消归属）
 BIND_TITLE = "归到哪一单"

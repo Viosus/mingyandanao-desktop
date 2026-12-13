@@ -1655,10 +1655,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             flow = self._erp_flow = ErpPushFlow(self, self._hint.setText)
         return flow
 
+    def after_erp_push(self) -> None:
+        """「录进 ERP」那一串录过一回（成了、或录到一半记下了号）：重列——文件夹上的几个订单号、「已制合同」那几行录到哪儿
+        都换成库里现在的（2026-12-12 一个文件夹几份已制合同各录一次：再点「录进 ERP」列的是还没录的那几份）。"""
+        self.refresh()
+
+    @staticmethod
+    def _erp_open(row: dict) -> bool:
+        """「已制合同」里这一份还要不要录（2026-12-12 一份一次）：还没录完、或录完了审核没走完（点了问「接着审核」）。
+        行上没记录到哪儿（`erp_status`，`erp_entry.attach_states`）的当还要录——录不录那一串自己再核一遍。"""
+        return str(row.get("erp_status") or "") != "done" or bool(row.get("erp_waiting"))
+
     def erp_push_order(self, oid: int, file_id=None) -> str:
         """明言AI「录进 ERP」（2026-11-18）：只录这一单「已制合同」里的合同（2026-11-20）——点名了一份就录它（不是已制合同里的
-        不录），没点名用唯一的那一份，几份分不开、一份都没有照实说。读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。
-        返回一句回给模型的话。"""
+        不录），没点名用唯一一份还没录进 ERP 的（2026-12-12 一个文件夹几份已制合同各录一次），几份分不开、一份都没有照实说。
+        读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。"""
         from bll.widgets import erp_text
 
         if not self._erp_push_usable():
@@ -1674,19 +1685,28 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 return (erp_text.NOT_FINAL if finals else erp_text.NO_FINAL).rstrip("。")
             said = self._erp_push_final([row])
             return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录"
-        if len(finals) == 1:
-            said = self._erp_push_final(finals)
-            return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是这一单的已制合同）"
+        todo = [r for r in finals if self._erp_open(r)]
+        if len(todo) == 1:
+            said = self._erp_push_final(todo)
+            which = "这一单的已制合同" if len(finals) == 1 else "这一单还没录进 ERP 的那一份已制合同"
+            return said or f"正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是{which}）"
+        if todo:
+            ids = "、".join(f"#{r.get('id')}" for r in todo)
+            return f"没有录进 ERP：这一单有 {len(todo)} 份已制合同还没录进 ERP（{ids}），没点名录哪一份"
         if finals:
-            ids = "、".join(f"#{r.get('id')}" for r in finals)
-            return f"没有录进 ERP：这一单有 {len(finals)} 份已制合同（{ids}），没点名录哪一份"
+            nos = list(dict.fromkeys(str(n) for r in finals for n in r.get("erp_nos") or [] if str(n or "").strip()))
+            return erp_text.already_pushed("、".join(nos)).rstrip("。")
         return erp_text.NO_FINAL.rstrip("。")
 
     def push_folder_to_erp(self) -> str:
         """文件夹那一行的「录进 ERP」（2026-11-19）：只录这一单「已制合同」里的合同（2026-11-20 用户：「改成已制合同里面
         放了最终合同以后才能录入erp就行了」；存着的待录入单、审单详情里的合同草稿不再算）——只有一份就录它，几份就先问
-        录哪一份，一份都没有说一句。这一单已经录进 ERP（待录入单记着 done）或已经有订单号（= ERP 里已经有这一单）的不录，
-        免得 ERP 里出两张。读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。"""
+        录哪一份，一份都没有说一句。读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。
+
+        2026-12-12 起一个文件夹几份已制合同各录一次（用户第 1 条：「一个订单文件夹可以对应几个 ERP 的订单号」）：列的只是
+        还没录进 ERP 的那几份（录完了审核没走完的也列，点了问「接着审核」，`erp_entry.file_states`）；都录过了说一句（那几个号）。
+        原先「这一单已经有订单号就不录」那一道换成「录成新单？」那一问（文件夹上有认不出是哪一份录出来的号时问），
+        挑好那一份之后、取件读文件之前就问（`_erp_push_gate`）。"""
         from bll.widgets import erp_text
 
         if not self._erp_push_usable():
@@ -1699,9 +1719,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         oid = self._final_order_id()
         if oid is None:
             return self._no_current("没有录进 ERP")
+        if self._files_scope != oid or self._files_why:
+            said = erp_text.FILES_NOT_READ
+            self._hint.setText(said)
+            return said
+        finals = [r for r in self._final_files if _as_id(r.get("id")) is not None]
+        if not finals:
+            said = erp_text.NO_FINAL
+            self._hint.setText(said)
+            return said
         from bll import erp_entry
         from bll.store import db
-        from bll.store.order_ops import order_no_of
 
         try:
             conn = db.connect()
@@ -1710,25 +1738,23 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         try:
-            saved = erp_entry.load(conn, oid) or {}
-            has_no = order_no_of(conn, oid)
+            # 现读一遍录到哪儿（「已制合同」那几行上记着的是进文件夹那一刻的，别的电脑可能刚录过）
+            states = erp_entry.file_states(conn, oid, finals)
         finally:
             conn.close()
-        if saved.get("status") == "done":
-            said = erp_text.already_pushed(str(saved.get("order_no") or ""))
+
+        def state(row) -> dict:
+            return states.get(int(row["id"])) or {}
+
+        todo = [r for r in finals if state(r).get("status") != "done" or state(r).get("approval")]
+        if not todo:
+            nos = list(dict.fromkeys(n for r in finals for n in state(r).get("numbers") or []))
+            said = erp_text.already_pushed("、".join(nos))
             self._hint.setText(said)
             return said
-        if has_no:
-            said = erp_text.has_order_no(has_no)
-            self._hint.setText(said)
-            return said
-        if self._files_scope != oid or self._files_why:
-            said = erp_text.FILES_NOT_READ
-            self._hint.setText(said)
-            return said
-        # 能录的几份：这一单「已制合同」里的每一份 (给人看的名字, 怎么录)
+        # 能录的几份：这一单「已制合同」里还没录进 ERP 的每一份 (给人看的名字, 怎么录)
         sources: list = []
-        for lib in self._library_rows(self._final_files):
+        for lib in self._library_rows(todo):
             sources.append((erp_text.final_label(str(lib.get("name") or "")),
                             lambda r=lib: self._erp_push_final([r])))
         if not sources:
@@ -1758,9 +1784,42 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return None
         return int(got)
 
-    def _erp_push_final(self, rows: list[dict]) -> str:
+    def _erp_push_gate(self, oid: int, fid, name: str, numbered_ok: bool, again) -> str | None:
+        """取回、读那份已制合同之前（扫描件要问视觉模型、还要逐行核对明细）就能定的几样（2026-12-12 复核）：这一份录完了审核
+        没走完 → 直接问「接着审核？」（接着审用不上那份合同）；录完了 → 说一句、不录；文件夹上有认不出是哪一份录出来的号、
+        又没问过 → 先问「录成新单？」（点了 `again()` 接着取件读、不再问）。交回 None = 接着取件读；交回一个字串 = 这一下就到这儿
+        （空串是正在问人）。打不开库的不拦（取件那一步自己会说），`ErpPushFlow._read_erp` 照旧兜底再核一遍。"""
+        from bll import erp_entry
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return None
+        try:
+            saved = erp_entry.load(conn, oid, file_id=fid) or {}
+            pending = erp_entry.approval_pending(saved)
+            done_nos = erp_entry.entry_numbers(saved) if saved.get("status") == "done" else None
+            left = [] if numbered_ok or pending or done_nos is not None else erp_entry.unaccounted_numbers(conn, oid)
+        finally:
+            conn.close()
+        if pending:
+            self.erp_flow().resume_approval(oid, fid, pending)
+            return ""
+        if done_nos is not None:
+            said = erp_entry.pushed_said(name or str(saved.get("source_file") or ""), done_nos)
+            self._hint.setText(said)
+            return said
+        if left:
+            self.erp_flow().ask_new_order(oid, left, name, again)
+            return ""
+        return None
+
+    def _erp_push_final(self, rows: list[dict], *, numbered_ok: bool = False) -> str:
         """「已制合同」右键「录进 ERP…」：员工开好的那份合同取回本机、在后台读成待录入单（`bll/erp_api/from_contract`），
-        交给 `ErpPushFlow`。录进的是这个文件夹那一单（不在文件夹里就没有当前单、不起）。"""
+        交给 `ErpPushFlow`。录进的是这个文件夹那一单（不在文件夹里就没有当前单、不起）。
+        取件之前先过 `_erp_push_gate`（接着审核、录过了、「录成新单？」那一问都在取件读文件之前，2026-12-12 复核）；
+        `numbered_ok`：那一问人已经点了「录成新单」。"""
         from activity.file_fetch import fetch_then
 
         lib = self._library_rows(rows)
@@ -1773,6 +1832,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return self._hint.text()
         name = str(lib[0].get("name") or "")
         fid = lib[0]["id"]
+        gated = self._erp_push_gate(oid, fid, name, numbered_ok,
+                                    lambda: self._erp_push_final(rows, numbered_ok=True))
+        if gated is not None:
+            return gated
 
         def prepare(path: str):
             from bll.erp_api.from_contract import draft_from_file
@@ -1783,7 +1846,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             draft, why = extra if isinstance(extra, tuple) else (None, "这份合同读不出来。")
             if draft is None:
                 return why
-            self.erp_flow().start(oid, draft, final_id=fid)     # 不是这一单已制合同里的一份，那一串照实说、不录
+            # 不是这一单已制合同里的一份，那一串照实说、不录
+            self.erp_flow().start(oid, draft, final_id=fid, numbered_ok=numbered_ok)
             return ""
 
         return fetch_then(self, {"id": lib[0]["id"]}, ready, say=self._hint.setText, name=name, prepare=prepare)
@@ -3204,15 +3268,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         choices = customer_overview.customer_choices(conn)
         name_index = customer_overview.customer_name_index(conn, choices)
+        extras: dict = {}
         if all_orders is None:
             orders = orders_for_selector(conn, [])
+            # 这个文件夹另记的号（2026-12-12 一个文件夹几个订单号）：名册也收，检索栏填它一样锁得住那一单（一条查询）
+            from bll.store.order_ops import extra_nos_by_order
+
+            extras = extra_nos_by_order(conn, [int(o["id"]) for o in orders]) if orders else {}
         else:
             orders = sorted(all_orders, key=_selector_key, reverse=True)
         order_index: dict = {}
         for o in orders:
-            no = str(o.get("order_no") or "").strip()
-            if no:
-                order_index.setdefault(no, int(o["id"]))
+            for raw in [o.get("order_no"), *(o.get("order_nos_extra") or extras.get(int(o["id"])) or [])]:
+                no = str(raw or "").strip()
+                if no:
+                    order_index.setdefault(no, int(o["id"]))
         labels = list(order_index)
         return {
             "choices": choices,
@@ -4130,6 +4200,22 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
+    def _numbers_of_order(self, oid, primary: str = "") -> list[str]:
+        """这一单记着的全部订单号（第一个是订单号，2026-12-12）：库里现读（别的电脑、ERP 录入刚记上的也在）；连不上库照列着的
+        那一行（`order_nos_extra`）摆。"""
+        from bll.store import db
+        from bll.store.order_ops import numbers_of, order_numbers
+
+        try:
+            conn = db.connect()
+        except OSError:
+            row = self._row_of(self._order_rows_all, oid) or self._row_of(self._order_rows, oid) or {}
+            return numbers_of(row) or ([primary] if primary else [])
+        try:
+            return order_numbers(conn, oid)
+        finally:
+            conn.close()
+
     def rename_current_order(self, new_no: str | None = None) -> str:
         """填 / 改 / 清当前单的订单号。`new_no` 不给则弹框问；给空串 = 清掉。返回中文结果。"""
         oid = self.current_order_id()
@@ -4137,13 +4223,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return self._no_current("订单号没填")
         return self.rename_order(oid, new_no)
 
-    def rename_order(self, oid, new_no: str | None = None) -> str:
+    def rename_order(self, oid, new_no=None) -> str:
         """填 / 改 / 清这一单的订单号（订单右键「填订单号 / 改订单号」按那一行的 id 走这里，2026-09-28：
         不进文件夹、不改当前单；判据在 `order_ops.set_order_no`）。`new_no` 不给（None）则弹框问，
         框里清空再确定 = 清掉；给空串 = 清掉。返回中文结果。
 
         检索栏跟不跟着换：检索栏正锁着这一单时跟着写新号（旧号已经不在了，不跟着写这把锁就断了；
         号清掉了就清掉那一格）；别的时候不碰检索栏——写进去就等于把它锁成了当前单、还按它筛了列表。
+
+        2026-12-12 起一个文件夹能记几个订单号（用户第 1 条：「『订单号』那一格能写几个号，哪一个都能删，哪一个当订单号由人挑
+        （第一个）」）：不给 `new_no` 弹「订单号」那一窗（`ui/widgets/order_numbers_dialog.py`，几个号、第一个当订单号），
+        确定了整组换（`order_ops.set_order_numbers`）；`new_no` 给一串（list / tuple）同样整组换；给一个字串照旧只填 / 改 / 清
+        订单号（`set_order_no`）。检索栏锁着的那个号整组换完还在这一单上就照留，不在了写新的订单号。
         """
         oid = _as_id(oid)
         if oid is None:
@@ -4156,28 +4247,37 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return said
         locked = oid == self._search_box_order()
         old = self._order_no_of(oid)
+        expected = None              # 弹窗那一路：窗打开时这一单记着的号（窗开着时被别处改过就不改，`set_order_numbers(expected=)`）
         if new_no is None or isinstance(new_no, bool):
             if not self._exec_dialogs:
                 # 离屏 / 测试不弹框；新订单号直接传给 rename_current_order()
                 said = "离屏模式不弹对话框。"
                 self._hint.setText(said)
                 return said
-            from PySide6.QtWidgets import QInputDialog
+            old_nos = self._numbers_of_order(oid, old)
+            from ui.widgets.order_numbers_dialog import OrderNumbersDialog
 
-            title = _CHANGE_NO_LABEL if old else _FILL_NO_LABEL
-            new_no, ok = QInputDialog.getText(self, title, "订单号", text=old)
-            if not ok:
-                said = "订单号没有改动。"
-                self._hint.setText(said)
-                return said
-            if not str(new_no).strip() and not old:
+            dlg = OrderNumbersDialog(old_nos, title=_CHANGE_NO_LABEL if old_nos else _FILL_NO_LABEL,
+                                     parent=self.dialog_parent())
+            try:
+                if int(dlg.exec()) != 1:
+                    said = "订单号没有改动。"
+                    self._hint.setText(said)
+                    return said
+                new_no = dlg.numbers()
+                expected = list(old_nos)
+            finally:
+                dlg.deleteLater()
+            if not new_no and not old_nos:
                 said = "没有填订单号。"
                 self._hint.setText(said)
                 return said
-        new_no = str(new_no or "").strip()
+        many = isinstance(new_no, (list, tuple))
+        if not many:
+            new_no = str(new_no or "").strip()
 
         from bll.store import db
-        from bll.store.order_ops import normalize_order_no, set_order_no
+        from bll.store.order_ops import normalize_order_no, order_numbers, set_order_no, set_order_numbers
 
         try:
             conn = db.connect()
@@ -4186,7 +4286,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         try:
-            said = set_order_no(conn, oid, new_no)
+            said = (set_order_numbers(conn, oid, list(new_no), expected=expected) if many
+                    else set_order_no(conn, oid, new_no))
+            after = order_numbers(conn, oid) if locked else []
         except ValueError as exc:
             said = errtext.said(exc)
             self._hint.setText(said)
@@ -4194,7 +4296,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         finally:
             conn.close()
         if locked:
-            self._f_order_no.setText(normalize_order_no(new_no) if new_no else "")
+            if many:
+                typed = normalize_order_no(self._f_order_no.text().strip()) if self._f_order_no.text().strip() else ""
+                self._f_order_no.setText(typed if typed and typed in after else (after[0] if after else ""))
+            else:
+                self._f_order_no.setText(normalize_order_no(new_no) if new_no else (after[0] if after else ""))
         self.refresh()
         self.notify_stage_changed()
         self._hint.setText(said)
@@ -4661,12 +4767,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         contract_pv = (pv is not None and not stored_docs.is_stored(layout) and layout != doc_preview.OUTSOURCE
                        and bool(getattr(pv, "filled", False)) and bool(getattr(pv, "priced", False)))
         st = self._drafts.state(oid, layout=layout or doc_preview.DEFAULT_LAYOUT) or {}
+        # 文件夹上的几个订单号（2026-12-12）都摆；「已制合同」里还有几份没录进 ERP 由那几行上记着的录到哪儿数
+        # （`erp_entry.finals_left`；这一单的文件还没读出来时不知道，-1 照原先那条判）
+        from bll import erp_entry
+        from bll.store.order_ops import numbers_of
+
+        nos = numbers_of(row) or [str(self._order_contract.get(oid, "") or "").strip()]
+        ready = self._files_scope == oid and not self._files_why and bool(self._final_files)
+        left = erp_entry.finals_left(self._final_files, nos) if ready else -1
         facts = FolderFacts(order_id=int(oid), status=str(row.get("status") or ""),
-                            order_no=str(row.get("order_no") or self._order_contract.get(oid, "") or "").strip(),
+                            order_no=card_text.order_no_text(row) or str(self._order_contract.get(oid, "") or "").strip(),
                             priced=priced, draft="ready" if contract_pv else str(st.get("status") or ""),
                             draft_why=str(st.get("why") or ""),
                             preview_blanks=tuple(assist_card.blank_names(pv)) if contract_pv else (),
-                            preview_ready=contract_pv, erp_usable=self._erp_push_usable())
+                            preview_ready=contract_pv, erp_usable=self._erp_push_usable(), finals_left=left)
         return res, facts
 
     def assist_pick(self, oid, key: str, value: str) -> str:
@@ -4794,11 +4908,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _assist_push_after_final(self, oid: int, got: dict) -> None:
         """放进已制合同之后接着录 ERP（拍板「确定一切完成之后直接帮助用户录入erp」）：ERP 能用、这一单还没订单号才走；
-        读 ERP、弹「录进 ERP」那一窗都在 `_erp_push_final` 那条路上（人挑、点了才录）。"""
+        读 ERP、弹「录进 ERP」那一窗都在 `_erp_push_final` 那条路上（人挑、点了才录）。
+        2026-12-12 起一个文件夹几份已制合同各录一次：文件夹上的号都是「已制合同」里别的几份录出来的也照走；有认不出是哪一份
+        录出来的号（人手填的）照旧不自己弹（同原先「有订单号就不弹」），由人点「录进 ERP」、在那一串里答「录成新单？」。"""
         if not self._erp_push_usable() or self.assist_folder() != oid:
             return
+        from bll.store.order_ops import numbers_of
+
         row = self._row_of(self._order_rows, oid) or self._row_of(self._order_rows_all, oid) or {}
-        if str(row.get("order_no") or self._order_contract.get(oid, "") or "").strip():
+        nos = numbers_of(row) or [str(self._order_contract.get(oid, "") or "").strip()]
+        known = {str(n) for r in (self._final_files if self._files_scope == oid else []) for n in r.get("erp_nos") or []}
+        if any(n and n not in known for n in nos):
             return
         self._erp_push_final([{"id": int(got["id"]), "name": str(got.get("name") or "")}])
 

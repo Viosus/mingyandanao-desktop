@@ -1047,7 +1047,10 @@ def _shape_file(row: dict, label: str, table) -> dict:
 def final_contract_rows(conn: sqlite3.Connection, order_id: int) -> list[dict]:
     """这一单文件夹「已制合同」页签里列的那几份（2026-10-19）：`files.order_id` 是这一单、单据类型是
     `FINAL_CONTRACT_KIND` 的行，新的在前，形状同「文件」页签那一份（`_shape_file`）。
-    只认挂在这一单上的（成品合同是人放进这个文件夹的，不走五路并集）。"""
+    只认挂在这一单上的（成品合同是人放进这个文件夹的，不走五路并集）。
+    每一份多三格录 ERP 录到哪儿（2026-12-12 一个文件夹几份已制合同各录一次，`erp_entry.attach_states`）：
+    `erp_status`（pending / filled / done / 空）、`erp_nos`（录出来的号）、`erp_waiting`（录完了审核没走完）；多一条查询，
+    只在有已制合同时跑。"""
     rows = [dict(r) for r in conn.execute(
         f"SELECT {_FILE_COLS} FROM files WHERE order_id = ? AND doc_kind = ? ORDER BY id DESC",
         (int(order_id), FINAL_CONTRACT_KIND))]
@@ -1056,7 +1059,10 @@ def final_contract_rows(conn: sqlite3.Connection, order_id: int) -> list[dict]:
     hit = conn.execute("SELECT order_no, project_name FROM orders WHERE id = ?", (int(order_id),)).fetchone()
     label = _order_label_text(hit["order_no"], hit["project_name"]) if hit is not None else ""
     table = preview_table()
-    return [_shape_file(r, label, table) for r in rows]
+    shaped = [_shape_file(r, label, table) for r in rows]
+    from bll import erp_entry
+
+    return erp_entry.attach_states(conn, int(order_id), shaped)
 
 
 def rows_by_ids(conn: sqlite3.Connection, order_id: int, ids) -> list[dict]:
@@ -1131,7 +1137,9 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
         from bll.store.order_ops import normalize_order_no
 
         wanted = normalize_order_no(f.order_no)
-        order = next((o for o in orders if wanted and str(o.get("order_no") or "") == wanted), None)
+        # 这个文件夹另记的号也认（2026-12-12 一个文件夹几个 JX 号，`_orders` 带上的 `order_nos_extra`）
+        order = next((o for o in orders if wanted and (str(o.get("order_no") or "") == wanted
+                                                        or wanted in (o.get("order_nos_extra") or []))), None)
     files = _files(conn, f, orders, file_limit(), skip_kinds=skip_kinds)
     sheet_count, last_order_date = _sheet_stats(conn, f)
 

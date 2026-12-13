@@ -222,6 +222,8 @@ export interface OrderRowJson {
   values: string[]
   customer: string
   order_no: string
+  /** 这一单记着的全部订单号（第一个是订单号、后面是这个文件夹另记的，2026-12-12） */
+  order_nos?: string[]
   /** 状态码（`card_text.canonical_status`）：右键「改状态」里给当前那一个打勾 */
   status: string
   /** 「详细信息」那一行的悬停：收件那一句（第 7 期） */
@@ -297,7 +299,7 @@ export interface FolderPayload extends FilesPart {
   final_columns: string[]
   final: FileRowJson[]
   final_note: string
-  order: { values: string[]; customer: string; order_no: string; status: string }
+  order: { values: string[]; customer: string; order_no: string; order_nos?: string[]; status: string }
 }
 
 export interface ScopePayload extends FilesPart {

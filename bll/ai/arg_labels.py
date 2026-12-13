@@ -68,6 +68,7 @@ ARG_ZH = {
     "file_id": "文件", "file_ids": "文件", "human_file_id": "员工开的那份", "machine_file_id": "转出的那份",
     "original_file_ids": "原件", "compare_with": "对着核的文件", "trial_file": "试转的那份",
     "order_id": "哪一单", "order_ids": "哪几单", "order_nos": "订单号", "new_no": "新订单号",
+    "new_nos": "这一单的订单号",
     "ids": "编号", "keys": "编号", "session_ids": "对话", "customer_id": "客户", "meeting_id": "会话记录",
     "sample_ids": "样本", "book_id": "价目表",
     # 转格式与表格

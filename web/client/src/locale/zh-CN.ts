@@ -148,6 +148,11 @@ export const zh = {
     quote: '报价',
     fillOrderNo: '填订单号',
     changeOrderNo: '改订单号',
+    // 「订单号」那一窗（2026-12-12 一个文件夹几个订单号，电脑版 `folder_actions.ORDER_NO_*` 同几个字）
+    orderNoExtra: '另记',
+    addOrderNo: '加一个号',
+    dropOrderNo: '删掉',
+    makeOrderNoFirst: '设为订单号',
     deleteOrder: '删除订单',
     changeStatus: '改状态',
     changeStatusN: (n: number) => `改状态（${n} 单）`,

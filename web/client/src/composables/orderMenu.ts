@@ -130,8 +130,9 @@ export function orderMenu(host: OrderMenuHost, id: number | null, ev: MouseEvent
     else if ((key === 'one' || key === 'customer') && anchor) void narrowTo(host, anchor.id, key === 'customer')
     else if (key === 'delete' && writes) void writes.remove(ids)
     else if (key === 'ask') void askAi({ kind: 'orders', ids })
-    else if (key === 'rename' && writes && anchor) void writes.rename(anchor.id, anchor.order_no)
-    else if (key.startsWith('status:') && writes) void writes.status(ids, key.slice('status:'.length))
+    else if (key === 'rename' && writes && anchor) {
+      void writes.rename(anchor.id, anchor.order_nos ?? (anchor.order_no ? [anchor.order_no] : []))
+    } else if (key.startsWith('status:') && writes) void writes.status(ids, key.slice('status:'.length))
     else if (key === 'profile' && extra.profile && anchor) {
       // 看这一单的客户（不退回检索栏里的客户，那是别的单的）：没有客户名就照电脑版说一句
       if (anchor.customer) extra.profile(anchor.customer)

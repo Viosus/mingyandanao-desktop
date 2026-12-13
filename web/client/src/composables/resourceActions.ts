@@ -102,6 +102,20 @@ export const setDocKind = (ids: number[], kind: string) => post('resources/files
 export const bindFiles = (ids: number[], orderId: number | null) => post('resources/files/bind', { ids, order_id: orderId })
 export const setStatus = (ids: number[], status: string) => post('resources/orders/status', { ids, status })
 export const setOrderNo = (id: number, orderNo: string) => post(`resources/orders/${id}/order_no`, { order_no: orderNo })
+/** 「订单号」那一窗整组换（2026-12-12：第一个当订单号、其余另记；空表 = 都清掉，服务端 `order_ops.set_order_numbers`）。
+ *  `before`：那一窗打开时现读的那几个号（`currentOrderNos`）；库里现在的不一样服务端不改、照实说（窗开着时被别处改过） */
+export const setOrderNos = (id: number, orderNos: string[], before?: string[]) =>
+  post(`resources/orders/${id}/order_nos`, { order_nos: orderNos, before: before ?? null })
+
+/** 打开「订单号」那一窗之前现读这一单记着的全部订单号（列表与文件夹里带的那一份是列出来那一刻的，ERP 录入另记的不在里面） */
+export async function currentOrderNos(id: number): Promise<{ nos: string[] } | { error: string }> {
+  try {
+    const r = await api<{ order_nos?: string[] }>(`resources/orders/${id}/order_nos`)
+    return { nos: (r.order_nos || []).map((n) => String(n || '')) }
+  } catch (err) {
+    return { error: errorText(err) }
+  }
+}
 /** 「改成不公开 / 改成公开」（2026-12-08，服务端 `order_private.set_private` 判谁能改） */
 export const setPrivate = (id: number, yes: boolean) => post(`resources/orders/${id}/private`, { private: yes })
 
