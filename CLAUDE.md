@@ -7388,6 +7388,9 @@
   （`ShopCrewEditor`）、同一份读写（`bll/shop/service.crew_board` / `save_crew`），本公司账号都列着、外协岗位不摆、管理员恒是排单的人；
   网页版同一段（`POST /api/access/shop`），「自动制图」网页版没有（没有确认窗，29 号账本待做）。
   测试 `tests/test_redraw_folder.py`、`tests/test_access_page_offscreen.py` 末四条、`tests/test_web_access_page.py` 末条。
+  **2026-12-12 真视觉模型跑过一遍**（沙箱、测试 key、中融的标准，走资源页真的那条路）：认图 19 份全对（5 张草图、14 份真实非草图，
+  一张约 1.6 秒 / 0.008 元）；读图 5 张里 2 张照单全收就画对、存进文件夹、键收回，3 张缺数停在确认窗（不编），真草图台阶缺口的宽、深放错格，
+  人要改四格；干净的 CAD 图（没图框）也会被认成草图。细节 14 号五之五末尾。
 - **真跑测试一律按锦绣前程的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）**。样本、比对组、人工真值
   全是锦绣前程的单据；11-15 公司分家之后开发机登录到哪一家，数据盘上的 `company.yaml` 与规则快照就是哪一家的，沙箱真跑原先照它复制。
   现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 数据盘上那一份

@@ -26,7 +26,7 @@
 | 4 | 建 `erpf_app@%`（`REQUIRE SSL`，24 位随机口令），`--print-grants --no-ruoyi --db zr_erpf` 的 40 条逐表 DML | `SHOW GRANTS` 只有 40 条表级 + 默认的 USAGE；`--check` 表 / 列 / 索引都齐；应用账号过 `verify_schema`、写一行回滚、建表被拒 1142 |
 | 5 | glassauth 名册 `server-add --id zr -n 中融玻璃 --base-url "TODO(plant)"`（验签密钥在服务器上现生成、直接写进 auth.yaml）；改前备份 `/opt/glassauth/backup/accounts-20261208-203803-before-zr.db` | `server-list` 三行 |
 | 6 | `/opt/erpf/private/zr/{auth,db,oss,llm}.yaml`（目录 750、文件 640 root:www-data）；db / oss / llm 三份先在开发机过客户端校验再经 ssh 标准输入传上去 | 不带令牌六份全 401；锦绣前程 `jxqc/db.yaml` 指纹 `cac5ab27…` 没变 |
-| 7 | 测试账号 `zrtest`（admin，默认公司 zr，口令在 `docs/accesskey和apikey/中融测试账号.txt`） | — |
+| 7 | 测试账号 `zrtest`（admin，默认公司 zr，口令在 `docs/accesskey和apikey/中融测试账号.txt`；北京 2026-12-12 照用户指定改过一次密码——本人改密码那条路、沙箱里登录改的，那份文件同时换成新的） | — |
 | 8 | nginx `erpf_company_map.conf` 加 `"zr" "zr";`（备份 `/etc/nginx/backups/erpf_company_map.conf-20261208-203803-before-zr`），`nginx -t` 过了才 reload | 下载页 200 |
 | 9 | **端到端**：开发机沙箱数据目录里 `login_and_provision("zrtest")` | 账号 / 库 / 云存储 / 模型「已取回」，本厂资料、工厂能力「服务器上还没有」；身份 admin · 公司 zr；`connection_status` mysql / cloud / `zr_erpf`；`db.connect()` 过；沙箱删除、真数据盘没动 |
 | 10 | 隔离 | zrtest 取 `/erpf-private/db.yaml` 拿到的是 zr 那份；访问 `/sales/`、`/sales-mzy/` 都 403「该账号不属于本公司」 |
