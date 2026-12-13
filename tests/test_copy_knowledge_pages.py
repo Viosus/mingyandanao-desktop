@@ -64,6 +64,22 @@ def test_only_named_shared_confirmed_knowledge_is_copied(two_dbs):
     assert rows[0]["updated_by"] == "从锦绣前程复制（测试）"
 
 
+def test_keep_customer_copies_customer_bound_pages_with_the_same_binding(two_dbs):
+    """2026-12-12：绑在客户上的页缺省不抄；明说 --keep-customer 才抄，客户名照旧带过去，别的闸门一道不松。"""
+    src, dst = two_dbs
+    bound = _page(src, "xy-coat", "某厂膜系热工参数表", "单银、双银各几种膜系的 U 值。", customer="甲公司")
+    bound_digest = _page(src, "xy-coat-digest", "某厂膜系热工参数表（要点）", "要点。", kind="doc", customer="甲公司")
+    rule = _page(src, "r2", "配置写全称", "玻璃配置写全称。", kind="rule", customer="甲公司")
+    copies, _, held = tool.plan(src, dst, [bound, bound_digest, rule])
+    assert copies == [] and any("绑在客户「甲公司」上" in h for h in held)
+    copies, same, held = tool.plan(src, dst, [bound, bound_digest, rule], keep_customer=True)
+    assert [r["slug"] for r in copies] == ["xy-coat", "xy-coat-digest"], "规则照旧不抄"
+    assert any("「rule」" in h for h in held)
+    tool.apply(copies, dst, by="")
+    got = {r["slug"]: r["customer"] for r in dst.execute("SELECT slug, customer FROM knowledge_pages").fetchall()}
+    assert got == {"xy-coat": "甲公司", "xy-coat-digest": "甲公司"}
+
+
 def test_pages_still_naming_the_source_company_are_held(two_dbs):
     src, dst = two_dbs
     a = _page(src, "cut", "切割工艺作业指导书（锦绣前程）", "本厂切割。", kind="doc")

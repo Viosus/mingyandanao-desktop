@@ -10,6 +10,9 @@
 - 只抄 `--ids` 点名的页，而且只抄**公司共享、已确认**的 `reference` / `doc` / `case`；
   规则（规则在规则中心，这张表里的旧规则行早就不读了，要抄用 copy_company_rules）、客户档案、样例、个人记忆、
   绑在某个客户上的页一律不抄、列出来。
+  绑在客户上的页加 `--keep-customer` 才抄，照旧绑在同一个客户名上（2026-12-12：锦绣前程的「天津信义浮法镀膜线主推膜系
+  热工参数表」绑在客户信义玻璃（天津）上，中融也做信义的单；绑着的要点页只在原文或问话提到这一家时才带，参考资料照旧按问题检索）。
+  计划里每一页写明绑在哪个客户上。
 - 页里（标题 / 正文 / 出处 / 匹配词 / 章节路径）还写着源头那一家的名字或代号（`--names`）的不抄、列出来——不替人改字。
 - 目标库里已经有同名（同 slug）的公司共享页：一字不差的跳过，不一样的**不动**、列出来（不替那一家决定用哪一份）。
 - 抄过去当场「已确认」；`file_id` 清空（那是源库里原件的编号，在目标库里指的是别的文件或者不存在）；
@@ -55,7 +58,7 @@ def _named(row) -> str:
     return f"「{row['title']}」（编号 {row['id']}）"
 
 
-def plan(src, dst, ids, *, names=DEFAULT_NAMES) -> tuple[list[dict], list[str], list[str]]:
+def plan(src, dst, ids, *, names=DEFAULT_NAMES, keep_customer: bool = False) -> tuple[list[dict], list[str], list[str]]:
     """(要抄的页, 跳过的话, 不抄 / 不动的话)。只读，两个库一个字不写。"""
     copies: list[dict] = []
     same: list[str] = []
@@ -77,7 +80,7 @@ def plan(src, dst, ids, *, names=DEFAULT_NAMES) -> tuple[list[dict], list[str], 
         if str(row.get("status") or "") != "confirmed":
             held.append(f"不抄：{_named(row)} 还不是「已确认」")
             continue
-        if str(row.get("customer") or ""):
+        if str(row.get("customer") or "") and not keep_customer:
             held.append(f"不抄：{_named(row)} 绑在客户「{row['customer']}」上")
             continue
         blob = " ".join(str(row.get(c) or "") for c in _TEXT_COLS).lower()
@@ -126,6 +129,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--to", dest="dst", required=True, help="目标公司的 db.yaml")
     ap.add_argument("--ids", nargs="+", type=int, required=True, help="要抄的页编号（源库里的）")
     ap.add_argument("--names", default=",".join(DEFAULT_NAMES), help="页里写着就不抄的名字 / 代号，逗号分隔")
+    ap.add_argument("--keep-customer", action="store_true",
+                    help="绑在某个客户上的页也抄，照旧绑在同一个客户名上（缺省不抄这种页）")
     ap.add_argument("--apply", action="store_true", help="真写目标库（不带只列计划）")
     ap.add_argument("--by", default="", help="记在页上的「谁录的」（会出现在界面的出处里；缺省留空，绝不写源头那一家）")
     args = ap.parse_args(argv)
@@ -136,10 +141,11 @@ def main(argv: list[str]) -> int:
     names = tuple(s.strip() for s in args.names.replace("，", ",").split(",") if s.strip())
     src, dst = _connect(src_cfg), _connect(dst_cfg)
     try:
-        copies, same, held = plan(src, dst, args.ids, names=names)
+        copies, same, held = plan(src, dst, args.ids, names=names, keep_customer=args.keep_customer)
         print(f"点名 {len(args.ids)} 页：要抄 {len(copies)} 页，跳过 {len(same)} 页，不抄 / 不动 {len(held)} 页")
         for row in copies:
-            print(f"  抄：[{row['kind']}] {_named(row)}，{len(str(row['body'] or ''))} 字")
+            bound = f"，照旧绑在客户「{row['customer']}」上" if str(row.get("customer") or "") else ""
+            print(f"  抄：[{row['kind']}] {_named(row)}，{len(str(row['body'] or ''))} 字{bound}")
         for line in same + held:
             print("  " + line)
         if not args.apply:
