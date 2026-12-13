@@ -11,6 +11,8 @@
    每条边上若干处（方口、弧形口、蝴蝶夹；卡槽只占位置不改轮廓）；重叠、出边都是问题。
 3. **两圈**：`ring` 是成品外形；`solid` 是主视图画实线的那一圈——按「切割外形加水切线」画的开口在这一圈里
    换成口到口的直线，开口本身进 `hidden`（虚线）。
+   异形上的**顶点缺口**（`Cutout(shape="vertex", on="Vk")`，2026-12-12 照中融案例 NC612）：`Vk` 是一个阴角，它两边那两条
+   边本来就在轮廓里，按水切线画时实线这一圈从 `Vk-1` 直接连到 `Vk+1`，那两条边进虚线；口的样子照顶点、不另给宽深。
 4. **孔**：两条不平行的基准各定一条线，交点是孔心；对另一个孔定位的按依赖先后解。每条基准留下
    「从哪一点量到哪一点、量出来是多少」（`RefGeom`），标注照它原样标——图上出现的就是人写的那个数。
 
@@ -362,10 +364,27 @@ def _resolve_pane(spec: SketchSpec, std: Std, key: str, out: Model) -> PaneModel
             out.problems.append(str(bad))
 
     # ---- 开口
+    vnotch: dict[int, ModGeom] = {}                 # 顶点缺口：边的序号 → 那一处
     for k, c in enumerate(_pane_filter(spec.cutouts, key), start=1):
         name = f"第 {k} 处开口"
         try:
             waterjet = (c.draw_as or default_draw) == "waterjet"
+            if c.shape == "vertex":
+                i = None if rect else _corner_index(c.on, n, rect)
+                if i is None:
+                    raise _Bad(f"{name}是顶点缺口，要写在异形的哪个顶点上")
+                before, after = (i - 1) % n, i
+                if base[before].is_arc or base[after].is_arc:
+                    raise _Bad(f"{name}挨着弧边，画不了")
+                if before in vnotch or after in vnotch or i in corners:
+                    raise _Bad(f"{name}和旁边另一处开口撞了")
+                if g.cross(g.sub(verts[i], verts[before]), g.sub(verts[(i + 1) % n], verts[i])) >= 0:
+                    raise _Bad(f"{name}写的那个顶点不是往里凹的")
+                path = [base[before], base[after]]
+                mod = ModGeom(c.id or f"cut{k}", "vnotch", "corner", i, verts[before], verts[(i + 1) % n], path,
+                              waterjet, {"a": g.dist(*_ends(base[before])), "b": g.dist(*_ends(base[after]))})
+                vnotch[before] = vnotch[after] = mod
+                continue
             ci = _corner_index(c.on, n, rect)
             ei = _edge_index(c.on, n, rect)
             w, d = _need(c.w, f"{name}的宽"), _need(c.d, f"{name}的深")
@@ -451,6 +470,18 @@ def _resolve_pane(spec: SketchSpec, std: Std, key: str, out: Model) -> PaneModel
     for i in range(n):
         e = base[i]
         nxt = (i + 1) % n
+        if i in vnotch:
+            if edges[i] or i in corners or nxt in corners:
+                out.problems.append(f"{edge_name(kind, i)}上的开口和顶点缺口撞了")
+                continue
+            m = vnotch[i]
+            ring.append(e)
+            if not m.waterjet:
+                solid.append(e)
+            elif i == (m.index - 1) % n:
+                push(solid, g.line(m.a, m.b))           # 口到口的那一刀
+                pane.hidden.append(m.path)
+            continue
         if e.is_arc:
             if edges[i] or i in corners or nxt in corners:
                 pass                                   # 已经在上面报过
@@ -500,7 +531,8 @@ def _resolve_pane(spec: SketchSpec, std: Std, key: str, out: Model) -> PaneModel
             else:
                 solid.extend(m.path)
     pane.ring, pane.solid = ring, solid
-    pane.mods = [c.mod for _i, c in sorted(corners.items())] + [m for i in range(n) for m in edges[i]]
+    pane.mods = ([c.mod for _i, c in sorted(corners.items())] + [m for i in range(n) for m in edges[i]]
+                 + list({id(m): m for m in vnotch.values()}.values()))
     if out.problems:
         return pane
     if not g.closed(ring) or not g.closed(solid):
@@ -512,6 +544,10 @@ def _resolve_pane(spec: SketchSpec, std: Std, key: str, out: Model) -> PaneModel
     if any(m.waterjet for m in pane.mods):
         out.needs.append("notes.waterjet")
     return pane
+
+
+def _ends(seg: Seg) -> tuple[Pt, Pt]:
+    return seg.a, seg.b
 
 
 def _edge_mod(mid: str, kind: str, ei: int, verts, start, w: float, local, params: dict, waterjet: bool,

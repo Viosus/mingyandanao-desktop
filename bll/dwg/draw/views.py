@@ -50,20 +50,21 @@ def _extent(pane: PaneModel, annot: Annot, off: Pt) -> tuple:
 
 
 def _outline_decimals(spec) -> int:
-    """外形那几个数写成几位（最多）：异形边长、四边形第二条对角线都是照这几个数算出来的，按它的位数显示。"""
+    """外形那几个数写成几位（最多）：异形边长、四边形第二条对角线都是照这几个数算出来的，按它的位数显示。
+    从客户的 CAD 图上直接读的数（`src="cad"`，图上的精确坐标）不算：人工拆的图照样写整数（2026-12-12 中融案例）。"""
     from bll.dwg.draw.emit import written_decimals
 
     o = spec.outline
     nums: list = []
     if o.kind == "rect":
-        nums += [o.width.v, o.height.v]
+        nums += [o.width, o.height]
     elif o.kind == "points":
-        nums += [o.width.v, o.height.v]
+        nums += [o.width, o.height]
         for v in o.points:
-            nums += [v.x.dist.v, v.y.dist.v]
+            nums += [v.x.dist, v.y.dist]
     elif o.kind == "quad":
-        nums += [s.v for s in o.sides] + [o.diag.v, o.diag2.v]
-    vals = [float(v) for v in nums if v is not None]
+        nums += list(o.sides) + [o.diag, o.diag2]
+    vals = [float(n.v) for n in nums if n.v is not None and n.src != "cad"]
     return max((written_decimals(v) for v in vals), default=0)
 
 
@@ -93,8 +94,9 @@ def arrange(model: Model, std: Std) -> Sheet:
     if model.finished_view:
         items += [(p.key, _finished_copy(p), True) for p in model.panes[:1]]
     for k, (name, pane, finished) in enumerate(items):
+        notch_only = finished and any(m.kind == "vnotch" for m in pane.mods)
         annot = annotate.plan(pane, std, rect=rect, details=details, holes=not finished, overall=overall,
-                              spans=spans, outline_dec=outline_dec)
+                              spans=spans, outline_dec=outline_dec, notch_only=notch_only)
         m = annot.margin
         x0, y0, _x1, _y1 = pane.box
         if k:
@@ -198,25 +200,33 @@ def draw_pane(doc, msp, view: Placed, std: Std, model: Model) -> None:
         path = pane.hidden[0]
         p = path[len(path) // 2].mid()
         cy_ = (y0 + y1) / 2.0
-        if m0 is not None and m0.where == "edge" and m0.frame is not None:
-            way = g.mul(m0.frame.v, -1.0)
+        if m0 is not None and m0.kind == "vnotch":
+            # 顶点缺口：那一句写在片里、离口一截，引线拉到口的那一刀上（人工图 NC612）
+            chord = ((m0.a[0] + m0.b[0]) / 2.0, (m0.a[1] + m0.b[1]) / 2.0)
+            inward = g.unit(g.sub((cx, cy_), chord))
+            q = g.add(chord, g.mul(inward, h * 7.0))
+            _note_leader(msp, (chord[0] + off[0], chord[1] + off[1]), (q[0] + off[0], q[1] + off[1]), std)
+            emit.add_text(msp, wj, (q[0] + off[0], q[1] + off[1] + h * 0.3), h, std, align="CENTER")
         else:
-            way = g.unit(g.sub(p, (cx, cy_)))
-        if g.norm(way) == 0:
-            way = (0.0, -1.0)
-        mg = view.annot.margin
-        if abs(way[0]) >= abs(way[1]):
-            reach = (x1 - p[0] + mg.get("right", 0.0)) if way[0] > 0 else (p[0] - x0 + mg.get("left", 0.0))
-        else:
-            reach = (y1 - p[1] + mg.get("top", 0.0)) if way[1] > 0 else (p[1] - y0 + mg.get("bottom", 0.0))
-        q = g.add(p, g.mul(way, reach / max(abs(way[0]), abs(way[1])) + h * 0.8))
-        _note_leader(msp, (p[0] + off[0], p[1] + off[1]), (q[0] + off[0], q[1] + off[1]), std)
-        right = way[0] >= 0
-        ty = q[1] + off[1] - (h * 1.2 if way[1] < 0 else -h * 0.2)
-        emit.add_text(msp, wj, (q[0] + off[0], ty), h, std, align="LEFT" if right else "RIGHT")
-        bx0, by0, bx1, by1 = view.box
-        view.box = (min(bx0, q[0] + off[0] - h * 4), min(by0, ty - h * 0.3), max(bx1, q[0] + off[0] + h * 4),
-                    max(by1, ty + h * 1.3))
+            if m0 is not None and m0.where == "edge" and m0.frame is not None:
+                way = g.mul(m0.frame.v, -1.0)
+            else:
+                way = g.unit(g.sub(p, (cx, cy_)))
+            if g.norm(way) == 0:
+                way = (0.0, -1.0)
+            mg = view.annot.margin
+            if abs(way[0]) >= abs(way[1]):
+                reach = (x1 - p[0] + mg.get("right", 0.0)) if way[0] > 0 else (p[0] - x0 + mg.get("left", 0.0))
+            else:
+                reach = (y1 - p[1] + mg.get("top", 0.0)) if way[1] > 0 else (p[1] - y0 + mg.get("bottom", 0.0))
+            q = g.add(p, g.mul(way, reach / max(abs(way[0]), abs(way[1])) + h * 0.8))
+            _note_leader(msp, (p[0] + off[0], p[1] + off[1]), (q[0] + off[0], q[1] + off[1]), std)
+            right = way[0] >= 0
+            ty = q[1] + off[1] - (h * 1.2 if way[1] < 0 else -h * 0.2)
+            emit.add_text(msp, wj, (q[0] + off[0], ty), h, std, align="LEFT" if right else "RIGHT")
+            bx0, by0, bx1, by1 = view.box
+            view.box = (min(bx0, q[0] + off[0] - h * 4), min(by0, ty - h * 0.3), max(bx1, q[0] + off[0] + h * 4),
+                        max(by1, ty + h * 1.3))
 
     # 成品图三个字、片标签、「标」
     if view.finished:
@@ -225,7 +235,14 @@ def draw_pane(doc, msp, view: Placed, std: Std, model: Model) -> None:
             emit.add_text(msp, word, (cx + off[0], (y0 + y1) / 2.0 + off[1]), std.n("text.note_h"), std, align="MIDDLE")
         return
     label = pane.label
-    if label:
+    if label and pane.holes:
+        # 开孔的合片：片标签写在这一片下面（标注外面），片里留给孔位尺寸
+        # （2026-12-12 照中融模板「开大小孔」「开喇叭孔沉头」与中山项目人工图）
+        h = std.n("text.label_h")
+        ty = view.box[1] - h * 1.8
+        emit.add_text(msp, label, (cx + off[0], ty), h, std, align="CENTER")
+        view.box = (view.box[0], ty - h * 0.4, view.box[2], view.box[3])
+    elif label:
         emit.add_text(msp, label, (cx + off[0], (y0 + y1) / 2.0 + off[1]), std.n("text.label_h"), std,
                       align="MIDDLE")
     mark = std.s("notes.mark_text")
@@ -293,6 +310,12 @@ def draw_extras(doc, msp, sheet: Sheet, std: Std, model: Model, floor: float) ->
     bend = getattr(model, "bend", None)
     if bend is not None:
         w, _h = bent.draw_section(doc, msp, bend, std, (x, top), sheet.extra_dims)
+        x += w + gap
+    from bll.dwg.draw import countersink
+
+    if countersink.facts(model) is not None:              # 合片开喇叭孔沉头：剖面示意（2026-12-12）
+        labels = {p.key: p.label for p in model.panes}
+        w, _h = countersink.draw(doc, msp, model, std, (x, top), sheet.extra_dims, labels)
         x += w + gap
     if spec.lites and (spec.views.section is None or spec.views.section):
         curved = spec.kind in ("bent", "arc_straight") or spec.bend is not None

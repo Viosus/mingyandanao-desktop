@@ -272,6 +272,10 @@ def rows(spec: SketchSpec, std: dict | None) -> list[Row]:
         out.append(Row(g, f"开口 {i + 1}", "group", removable=True))
         where = {**_own_edges(spec), **_corners(spec)}
         out.append(_choice(f"{g}.on", "开在", c.on, where, g))
+        if c.shape == "vertex":
+            # 顶点缺口（从客户 CAD 上读的阴角，2026-12-12）：口的样子就是那两条边，没有宽深可填
+            out.append(_choice(f"{g}.draw_as", "画法", c.draw_as, DRAW_AS, g))
+            continue
         if not corner:
             out.append(_choice(f"{g}.shape", "形状", c.shape or "rect", CUT_SHAPES, g))
             if c.start is not None:

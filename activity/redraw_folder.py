@@ -340,7 +340,8 @@ class RedrawFolder(QObject):
 
             parent = self._page.dialog_parent() if hasattr(self._page, "dialog_parent") else None
             dlg = dialog_mod.RedrawDialog(spec, plan.std, parent, image=plan.image, note=plan.note,
-                                          pages=getattr(plan, "pages", None) or None)
+                                          pages=getattr(plan, "pages", None) or None,
+                                          std_out=getattr(plan, "std_out", None))
             try:
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     self._drawing = None
@@ -367,9 +368,14 @@ class RedrawFolder(QObject):
         outcome: list = []
 
         def job(conn, report) -> dict:
-            kwargs = upload_tasks.progress_kwargs(rd.save_into_folder, report, path)
-            fid, said = rd.save_into_folder(conn, path, oid, **kwargs)
-            return {"fid": fid, "said": said}
+            # 手画图配了公共格式时出两份（公共格式 + 内部格式，2026-12-12），换行接着：一份一份登记
+            fid, saids = None, []
+            for one in [p for p in str(path).split("\n") if p]:
+                kwargs = upload_tasks.progress_kwargs(rd.save_into_folder, report, one)
+                got, said = rd.save_into_folder(conn, one, oid, **kwargs)
+                fid = fid if fid is not None else got
+                saids.append(said)
+            return {"fid": fid, "said": " ".join(s for s in saids if s)}
 
         def done(payload, said: str, _flag) -> None:
             self._drawing = None

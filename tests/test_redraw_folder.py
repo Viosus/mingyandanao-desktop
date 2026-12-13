@@ -302,17 +302,19 @@ def test_the_folder_marks_the_sketch_and_one_click_draws_it_into_the_folder(tmp_
         cards = _file_cards(page)
         assert cards[sketch["id"]].action == "自动制图" and cards[chat["id"]].action == ""
         said = page.auto_draw(cards[sketch["id"]].row)
-        assert said.startswith("已画成 DXF：门店草图_转绘_") and "已存进这个文件夹" in said, said
+        # 配了对外标准（这里两份同一个）：先出公共格式、再出内部格式，两份都存进文件夹（2026-12-12）
+        assert "门店草图_对外_" in said and "门店草图_转绘_" in said and "已存进这个文件夹" in said, said
         conn = db.connect()
         try:
             rows = [dict(r) for r in conn.execute(
-                "SELECT id, src_path, doc_kind, order_id FROM files WHERE src_path LIKE '%.dxf'")]
+                "SELECT id, src_path, doc_kind, order_id FROM files WHERE src_path LIKE '%.dxf' ORDER BY id")]
         finally:
             conn.close()
-        assert len(rows) == 1 and rows[0]["doc_kind"] == "converted" and rows[0]["order_id"] == oid
-        assert Path(rows[0]["src_path"]).is_file()
+        assert len(rows) == 2 and all(r["doc_kind"] == "converted" and r["order_id"] == oid for r in rows)
+        assert [Path(r["src_path"]).name.split("_")[1] for r in rows] == ["对外", "转绘"]
+        assert all(Path(r["src_path"]).is_file() for r in rows)
         cards = _file_cards(page)
-        assert rows[0]["id"] in cards, "「文件」页签里看得到画好的那一份"
+        assert all(r["id"] in cards for r in rows), "「文件」页签里看得到画好的两份"
         assert cards[sketch["id"]].action == "", "画过了，键收回去"
         # 右键还摆「自动制图」（可以再画一张）；聊天截图没有
         assert page._redraw.is_sketch(sketch) and not page._redraw.is_sketch(chat)   # noqa: SLF001

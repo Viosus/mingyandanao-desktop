@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from bll.formats import planner  # noqa: E402
 from tests.probes_pages import wait_workers  # noqa: E402
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -84,8 +85,11 @@ def test_text_pdf_never_goes_to_vision_recognition(monkeypatch, tmp_path) -> Non
     assert "转 Excel" not in said, said
     assert page._convert_blocked("xlsx") == ""            # noqa: SLF001 - 立刻就能转
     assert page._convert_blocked("text") == ""            # noqa: SLF001
-    # 转 DXF 要如实拦住，并说清能转的是哪几种
-    assert "转不了 DXF" in page._convert_blocked("dxf")   # noqa: SLF001
+    # 转 DXF：2026-12-10 起 PDF 也摆「对内绘图 / 对外绘图」（照本厂绘图标准重画，用户「转绘手画图、pdf图和cad图」）；
+    # 这家没配绘图标准，选上那一条照实拦住、说为什么
+    assert page.choose_target("dxf") == ""
+    assert page._current_option() == planner.REDRAW                      # noqa: SLF001
+    assert page._convert_blocked("dxf") == planner.NO_STANDARD_SAID       # noqa: SLF001
 
 
 def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:

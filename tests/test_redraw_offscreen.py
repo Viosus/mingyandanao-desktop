@@ -354,15 +354,18 @@ class _FakeDialog:
     accept = True
     seen: list = []
 
-    def __init__(self, spec, std, parent=None, *, image=b"", note="", title="", pages=None):
+    def __init__(self, spec, std, parent=None, *, image=b"", note="", title="", pages=None, std_out=None):
         type(self).seen.append({"spec": spec, "std": std, "image": image, "note": note, "title": title,
-                                "pages": pages})
+                                "pages": pages, "std_out": std_out})
 
     def exec(self):                                                         # noqa: A003
         return 1 if type(self).accept else 0
 
     def spec(self):
         return type(self).answer
+
+    def specs(self):
+        return []
 
     def deleteLater(self):                                                  # noqa: N802
         pass
@@ -435,8 +438,9 @@ def test_confirming_redraw_works_even_when_the_option_was_never_touched(tmp_path
         wait_workers(page, 30000)
         QCoreApplication.processEvents()
         assert len(_FakeDialog.seen) == 1 and _FakeDialog.seen[0]["title"] == "对内绘图"
-        rows = page._product_rows                                           # noqa: SLF001
-        assert len(rows) == 1 and Path(rows[0]["src_path"]).name.startswith("草图_转绘_")
+        assert _FakeDialog.seen[0]["std_out"] is not None, "对内绘图的手画图一并出公共格式那一份"
+        names = sorted(Path(r["src_path"]).name for r in page._product_rows)  # noqa: SLF001
+        assert len(names) == 2 and names[0].startswith("草图_对外_") and names[1].startswith("草图_转绘_")
     finally:
         page.deleteLater()
 

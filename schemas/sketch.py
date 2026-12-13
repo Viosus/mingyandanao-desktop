@@ -7,7 +7,8 @@
 
 口径
 ----
-- **每个数带来历**（`Num.src`）：`sketch` 图上写的 / `typed` 人填的 / `standard` 本厂标准里的 / `derived` 程序算的。
+- **每个数带来历**（`Num.src`）：`sketch` 图上写的 / `typed` 人填的 / `standard` 本厂标准里的 / `derived` 程序算的 /
+  `cad` 程序从客户的 CAD 图上直接读的（图上的精确坐标与标注，`bll/dwg/public_cad`，2026-12-12）。
   `v=None` 就是「未提供」，引擎绝不拿 0 或猜的数顶上（铁律 3）。`review=True` = 待核：图上读来的数一律待核，
   人改过或勾过才清掉。`ref` 指向 `Seen.id`——模型只许引用它自己逐个抄下来的数，结构里写不出字面数。
 - **定位保持人写的基准**（`Ref`）：孔、开口的位置写成「离哪条边多少」，不换算成坐标——图上标出来的就是人写的那个数。
@@ -25,7 +26,8 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 #: 来历 → 给人看的说法
-SRC_ZH = {"": "", "sketch": "图上写的", "typed": "人填的", "standard": "本厂标准", "derived": "程序算的"}
+SRC_ZH = {"": "", "sketch": "图上写的", "typed": "人填的", "standard": "本厂标准", "derived": "程序算的",
+          "cad": "CAD 图上的"}
 KIND_ZH = {"rect": "矩形", "polygon": "异形", "bent": "弯钢", "arc_straight": "圆弧（直加弯）"}
 
 
@@ -88,7 +90,7 @@ class Cutout(BaseModel):
 
     id: str = ""
     on: str = ""
-    shape: str = "rect"                  # rect 方口 / arc 弧形口（弦长 w、深 d）
+    shape: str = "rect"                  # rect 方口 / arc 弧形口（弦长 w、深 d）/ vertex 异形上一个阴角就是缺口（on = Vk）
     start: Ref | None = None             # 边上的开口：靠近 `start.to` 那一端的口边离那一端多少
     w: Num = Field(default_factory=Num)  # 沿边的宽（角上的开口：沿水平边 / 沿出边的那一截）
     d: Num = Field(default_factory=Num)  # 深（角上的开口：沿竖直边 / 沿入边的那一截）

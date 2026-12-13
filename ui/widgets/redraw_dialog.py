@@ -87,10 +87,12 @@ class RedrawDialog(QDialog):
 
     `pages`（2026-12-10 多张图）：一份图纸的每一页（`[{"title": str, "png": bytes}]`，CAD 图纸照「自动」分页），
     多于一页时左栏顶上摆一页「图」下拉，换一页重读那一页上的尺寸（后台线程），参数表跟着重摆——
-    数只在人核对之后才落地（铁律 1～3）。"""
+    数只在人核对之后才落地（铁律 1～3）。
+    2026-12-12：从客户 CAD 上直接读的，每一页带着那一片的参数（`spec`）——换页不重读，各片改的各自留着，
+    「出图」要每一片都画得出（`specs()` 交回全部）。`std_out`：右边的预览按这一份（公共格式）摆，出图照旧按 `std`。"""
 
     def __init__(self, spec, std: dict | None, parent=None, *, image: bytes = b"", note: str = "",
-                 title: str = "", pages: list | None = None) -> None:
+                 title: str = "", pages: list | None = None, std_out: dict | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("redrawDialog")
         self.setWindowTitle(title or TITLE)
@@ -104,7 +106,12 @@ class RedrawDialog(QDialog):
         self._items: dict[str, QTreeWidgetItem] = {}
         self._can_draw = False
         #: 多张图（2026-12-10）：[{"title", "png"}]；不足两张时走老样子
-        self._pages = [p for p in (pages or ()) if isinstance(p, dict) and p.get("png")]
+        self._pages = [p for p in (pages or ()) if isinstance(p, dict) and (p.get("png") or "spec" in p)]
+        #: 每一页带着自己那一片的参数（客户 CAD 直接读的）：换页不重读
+        self._own_specs = bool(self._pages) and all("spec" in p for p in self._pages)
+        if self._own_specs:
+            self._pages = [dict(p, spec=copy.deepcopy(p["spec"])) for p in self._pages]
+        self._std_preview = std_out or std
         self._page_no = 0
         self._page_box = None
         self._reread: QThread | None = None
@@ -463,10 +470,21 @@ class RedrawDialog(QDialog):
                 from bll.dwg import draw
                 from bll.dwg.draw.picture import picture_of
 
-                picture = picture_of(draw.to_doc(status.built))
+                built = status.built
+                if self._std_preview is not self._std:     # 预览按公共格式那一份标准摆
+                    other = draw.build(self._spec, self._std_preview)
+                    built = other if other.ok else built
+                picture = picture_of(draw.to_doc(built))
             except Exception:  # noqa: BLE001 - 预览画不出不拦人改参数；出图那一步另有自检
                 log.exception("手画图转绘：预览没画成")
         self._preview.set_picture(picture)
+
+    def specs(self) -> list:
+        """每一页那一片确认过的参数：[(这一片叫什么, 参数)]（客户 CAD 直接读的才有；别的回空表）。"""
+        if not self._own_specs:
+            return []
+        self._pages[self._page_no]["spec"] = copy.deepcopy(self._spec)
+        return [(str(p.get("title") or ""), copy.deepcopy(p["spec"])) for p in self._pages]
 
     def _accept(self) -> None:
         if self._reading:
@@ -478,8 +496,17 @@ class RedrawDialog(QDialog):
                 self._on_edit(path, edit)
         self._timer.stop()
         self._refresh()
-        if self._can_draw:
-            self.accept()
+        if not self._can_draw:
+            return
+        if self._own_specs:
+            self._pages[self._page_no]["spec"] = copy.deepcopy(self._spec)
+            for i, page in enumerate(self._pages):
+                if not rv.status(page["spec"], self._std).can_draw:
+                    if self._page_box is not None:
+                        self._page_box.setCurrentIndex(i)
+                    self._switch_page()
+                    return
+        self.accept()
 
     # ------------------------------------------------------------ 多张图（2026-12-10）
 
@@ -507,6 +534,15 @@ class RedrawDialog(QDialog):
             return
         i = self._page_box.currentIndex()
         if i < 0 or i >= len(self._pages) or i == self._page_no:
+            return
+        if self._own_specs:
+            # 各片的参数各自留着：换走之前先存下这一片改的，换来的那一片照它自己的摆
+            self._pages[self._page_no]["spec"] = copy.deepcopy(self._spec)
+            self._page_no = i
+            self._set_page_image(self._pages[i].get("png") or b"")
+            self._spec = copy.deepcopy(self._pages[i]["spec"])
+            self._fill()
+            self._refresh(keep_note=True)
             return
         self._page_no = i
         self._set_page_image(self._pages[i]["png"])

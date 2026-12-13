@@ -215,7 +215,7 @@ def _away(center: Pt, p: Pt) -> Pt:
 
 
 def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: bool = True,
-         overall: bool | str = True, spans=(), outline_dec: int | None = None) -> Annot:
+         overall: bool | str = True, spans=(), outline_dec: int | None = None, notch_only: bool = False) -> Annot:
     """一片的全部标注。`details`：五金另画放大图（门夹的尺寸只标在放大图里）。
     `holes=False`：不标孔位与孔径（成品图：孔在主视图里标过了）。
     `overall=False`：不标外接框的总宽总高。`overall="h"`：只标总高（圆弧玻璃的展开图：总宽是程序加出来的，不标）。
@@ -225,6 +225,9 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
     按输入的位数显示（图上写几位就几位，2026-12-10）。"""
     out = Annot()
     dims = out.dims
+    if notch_only:
+        _notch_legs_only(pane, std, dims)
+        return out
     box = pane.box
     x0, y0, x1, y1 = box
     cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
@@ -273,13 +276,16 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
             dims.append(Dim("aligned", r.a, r.b, base, value=d, h=hole_h))
             if not str(r.to).upper().startswith("HOLE:"):
                 rows.setdefault((str(r.to).strip().upper(), round(d, 1)), []).append((h, r))
-    # 离同一条边一样远的几个孔是一排：孔与孔之间各标一段（人工图上的「1777」「1798」）。
+    # 离同一条边一样远的几个孔是一排：孔与孔之间各标一段（人工图上的「1777」「1798」）。只排沿着上下边的
+    # （差不多横着的边）：人工图上靠左右边的一列孔不标孔距（中山 9P-BL02 左边两个孔都离边 100，没有标 728）。
     # 孔到边空得下两行字就标在孔和边之间，空不下就往片子里面让一道
     for (_to, dist), members in sorted(rows.items()):
         if len(members) < 2:
             continue
         toward = g.unit(g.sub(members[0][1].a, members[0][1].b))     # 孔心指向那条边
         along = g.left(toward)
+        if abs(along[1]) > 0.5:                                      # 边斜过 30°：不是上下边
+            continue
         members.sort(key=lambda m: g.dot(m[0].center, along))
         room = dist - max(max(m[0].dia, m[0].dia_big) for m in members) / 2.0
         shift = g.mul(toward, room * 0.35) if room >= 2.2 * hole_h else g.mul(toward, -std.n("dim.first_offset"))
@@ -296,6 +302,7 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
                 dims.append(Dim("aligned", a, b, base, value=g.dist(a, b), h=hole_h))
 
     # ---- 2. 边上的链 / 异形每条边
+    notch_legs = {k for m in pane.mods if m.kind == "vnotch" for k in ((m.index - 1) % n, m.index)}
     for i in range(n):
         e = pane.base[i]
         side = _side_of_edge(pane, i)
@@ -317,10 +324,15 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         values = [g.dist(p, q) for p, q in zip(pts, pts[1:])]
         h = _fit_height(values, std)
         off = std.n("dim.first_offset")
+        if i in notch_legs:
+            # 顶点缺口的两条边：尺寸线让到玻璃那一侧（人工图 NC612 的 120、150 都标在片里，口里那点地方放不下两条）
+            outward = g.mul(outward, -1.0)
         for p, q in zip(pts, pts[1:]):
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
             dims.append(Dim("aligned", p, q, g.add(mid, g.mul(outward, off)), value=g.dist(p, q), h=h,
                             decimals=outline_dec))
+        if i in notch_legs:                        # 标在片里的：不占外面哪一道
+            continue
         sides = (("bottom", (0.0, -1.0)), ("top", (0.0, 1.0)), ("left", (-1.0, 0.0)), ("right", (1.0, 0.0)))
         for sname, vec in sides:
             reach = max(g.dot(g.sub(g.add(p, g.mul(outward, off + h * 1.6)), (cx, cy)), vec) for p in (e.a, e.b))
@@ -434,12 +446,15 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
             d.text = text or ""
 
     # ---- 6. 对角线（四边形）与总尺寸
-    if not rect and n == 4 and std.get("dim.diagonals", True) and not _all_square(pane):
+    quad = _quad_corners(pane) if not rect else None
+    if quad and std.get("dim.diagonals", True) and not _all_square(pane):
         reach = std.n("dim.first_offset")
-        for k, (a, b) in enumerate(((pane.verts[0], pane.verts[2]), (pane.verts[1], pane.verts[3]))):
+        for k, (a, b) in enumerate(((quad[0], quad[2]), (quad[1], quad[3]))):
             # 第一条（左下→右上）照给的数画；第二条是照另外几条边算出来的，按输入的位数显示（2026-12-10）
-            dims.append(Dim("aligned", a, b, g.add(a, g.mul(_right_normal(a, b), reach)), value=g.dist(a, b),
-                            h=std.n("dim.h_detail"), text_at=0.38, decimals=None if k == 0 else outline_dec))
+            d = Dim("aligned", a, b, g.add(a, g.mul(_right_normal(a, b), reach)), value=g.dist(a, b),
+                    h=std.n("dim.h_detail"), text_at=0.38, decimals=None if k == 0 else outline_dec)
+            d.text_at = _clear_spot(d, dims, std)
+            dims.append(d)
     lim = std.n("dim.overall_min_offset")
     w_side = "top" if std.s("dim.overall_w") == "top" else "bottom"
     h_side = "right" if std.s("dim.overall_h") == "right" else "left"
@@ -461,26 +476,99 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
     return out
 
 
-def _upright_side(pane: PaneModel, default: str) -> str:
-    """异形的总高标在哪一侧：左右两侧哪一侧的边更「竖」（竖向占的更长、更贴着外接框）就标在哪一侧，一样时照标准。
-    2026-12-12 照中融人工拆的图：NC301 右边那条几乎竖着、总高标在右；NC306、NC612 左边那条竖、总高标在左。"""
-    x0, y0, x1, y1 = pane.box
-    tol = max((x1 - x0) * 0.08, 1.0)
+#: 对角线的字写在尺寸线几分之几处：先试的在前（0.38 照中融人工图），压着别的字就往后换
+_DIAGONAL_SPOTS = (0.38, 0.62, 0.5, 0.3, 0.7, 0.24, 0.76)
 
-    def cover(x_side: float) -> float:
-        got = 0.0
+
+def _text_box(d: Dim, std: Std, text_at: float | None = None) -> tuple | None:
+    """一条线性 / 对齐标注的数大致占哪一块（横平竖直的外接框），照 `emit.add_dim` 摆字的算法估。别的种类回 None。"""
+    if d.kind not in ("lin", "aligned"):
+        return None
+    a, b = d.a, d.b
+    if d.kind == "lin":
+        ang = float(d.angle)
+    else:
+        ang = g.angle_deg(g.unit(g.sub(b, a)))
+        if 90.0 + 1e-6 < ang <= 270.0 + 1e-6:
+            a, b = b, a
+            ang = g.angle_deg(g.unit(g.sub(b, a)))
+    way = g.polar((0.0, 0.0), 1.0, ang)
+    up = g.left(way)
+    base = a if d.on_line else d.base
+    pa = g.add(base, g.mul(way, g.dot(g.sub(a, base), way)))
+    pb = g.add(base, g.mul(way, g.dot(g.sub(b, base), way)))
+    t = d.text_at if text_at is None else text_at
+    rise = std.n("dim.text_gap") + d.h / 2.0
+    at = g.add(g.add(pa, g.mul(g.sub(pb, pa), t)), g.mul(up, -rise if d.flip else rise))
+    from bll.dwg.draw.emit import shown_number
+
+    w = len(d.text or shown_number(d.value)) * DIGIT_W * d.h
+    c, sn = abs(way[0]), abs(way[1])
+    hx, hy = c * w / 2.0 + sn * d.h / 2.0, sn * w / 2.0 + c * d.h / 2.0
+    return at[0] - hx, at[1] - hy, at[0] + hx, at[1] + hy
+
+
+def _overlap(p: tuple, q: tuple) -> float:
+    w = min(p[2], q[2]) - max(p[0], q[0])
+    h = min(p[3], q[3]) - max(p[1], q[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _clear_spot(d: Dim, dims: list, std: Std) -> float:
+    """对角线的数写在尺寸线几分之几处：挑一个不压着别的数（与半径 / 直径的引线字）的地方
+    （2026-12-12 中山项目：对角线 2178 的字原先正好压在孔距 1798 的字上）。都压着就挑压得最少的。"""
+    pad = d.h * 0.2
+    taken = [bx for bx in (_text_box(x, std) for x in dims) if bx is not None]
+    for tip in _leader_tips(dims, std):
+        half = 2.0 * DIGIT_W * d.h
+        taken.append((tip[0] - half, tip[1] - d.h, tip[0] + half, tip[1] + d.h * 0.2))
+    best = None
+    for rank, t in enumerate(_DIAGONAL_SPOTS):
+        bx = _text_box(d, std, t)
+        if bx is None:
+            return d.text_at
+        bx = (bx[0] - pad, bx[1] - pad, bx[2] + pad, bx[3] + pad)
+        hit = sum(_overlap(bx, q) for q in taken)
+        if best is None or (hit, rank) < best[0]:
+            best = ((hit, rank), t)
+        if hit <= 0.0:
+            break
+    return best[1]
+
+
+def _upright_side(pane: PaneModel, default: str) -> str:
+    """异形的总高标在哪一侧：挨着外接框左右两边的那两条侧边，哪一条更「竖」（横着歪出去的比例更小）就标在哪一侧，
+    差不多一样时照标准。2026-12-12 照中融人工拆的图：NC301 右边那条几乎竖着、总高标在右；NC306、NC612、
+    中山 7P-BL02 左边那条竖、总高标在左；中山 9P-BL02 两边都歪（181 / 185），左边略竖，人工图也标在左。"""
+    x0, y0, x1, y1 = pane.box
+    tol = max((x1 - x0) * 0.002, 0.5)
+
+    def lean(x_side: float) -> float | None:
+        best = None
         for e in pane.base:
             if e.is_arc:
                 continue
             (ax, ay), (bx, by) = e.a, e.b
-            if abs(ax - x_side) <= tol and abs(bx - x_side) <= tol:
-                got += abs(by - ay) - abs(bx - ax)
-        return got
+            if min(abs(ax - x_side), abs(bx - x_side)) > tol:
+                continue
+            dx, dy = abs(bx - ax), abs(by - ay)
+            if dy <= dx:
+                continue
+            ratio = dx / dy
+            if best is None or dy > best[0]:
+                best = (dy, ratio)
+        return None if best is None else best[1]
 
-    left, right = cover(x0), cover(x1)
-    if abs(left - right) <= 1.0:
+    left, right = lean(x0), lean(x1)
+    if left is None and right is None:
         return default
-    return "left" if left > right else "right"
+    if left is None:
+        return "right"
+    if right is None:
+        return "left"
+    if abs(left - right) <= 0.001:
+        return default
+    return "left" if left < right else "right"
 
 
 def _right_normal(a: Pt, b: Pt) -> Pt:
@@ -490,6 +578,39 @@ def _right_normal(a: Pt, b: Pt) -> Pt:
     if nrm[0] < -1e-9 or (abs(nrm[0]) <= 1e-9 and nrm[1] < 0):
         nrm = g.mul(nrm, -1.0)
     return nrm
+
+
+def _notch_legs_only(pane: PaneModel, std: Std, dims: list) -> None:
+    """成品图上只标顶点缺口那两条边（中融案例 NC612 人工图：成品图只写 120、150）。"""
+    for m in {id(m): m for m in pane.mods if m.kind == "vnotch"}.values():
+        legs = [s for s in m.path if not s.is_arc]
+        h = _fit_height([g.dist(s.a, s.b) for s in legs], std)
+        for s in legs:
+            inward = g.left(g.unit(g.sub(s.b, s.a)))         # 标在玻璃那一侧，同主视图
+            mid = ((s.a[0] + s.b[0]) / 2.0, (s.a[1] + s.b[1]) / 2.0)
+            dims.append(Dim("aligned", s.a, s.b, g.add(mid, g.mul(inward, std.n("dim.first_offset"))),
+                            value=g.dist(s.a, s.b), h=h))
+
+
+def _quad_corners(pane: PaneModel) -> list | None:
+    """量对角线的四个角：四边形就是它的四个顶点；一个角上开了顶点缺口的六边形（中融案例 NC612，2026-12-12）
+    把缺口换成口的一头——口两头里挨着更平的那条边的一头（人工图上那条对角线量到缺口起点）。别的形状回 None。"""
+    n = len(pane.base)
+    if n == 4:
+        return list(pane.verts)
+    cuts = list({id(m): m for m in pane.mods if m.kind == "vnotch"}.values())
+    if n != 6 or len(cuts) != 1:
+        return None
+    i = cuts[0].index
+    s, e = (i - 1) % n, (i + 1) % n
+
+    def slope(a: int, b: int) -> float:
+        pa, pb = pane.verts[a], pane.verts[b]
+        return abs(pb[1] - pa[1]) / max(g.dist(pa, pb), 1e-9)
+
+    keep_s = slope((s - 1) % n, s) <= slope(e, (e + 1) % n)
+    drop = {i, e} if keep_s else {i, s}
+    return [v for k, v in enumerate(pane.verts) if k not in drop]
 
 
 def _all_square(pane: PaneModel) -> bool:

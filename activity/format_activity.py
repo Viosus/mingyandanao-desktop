@@ -3358,7 +3358,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return                   # 正在退出：排队送到的结果不再登记产物（同 _on_export_done）
         self._hint.setText(said)
         self._show_handoff_note()
-        self._add_product(path, label)
+        for one in (path.split("\n") if path else [path]):     # 几份是换行接起来的（对内绘图几片，2026-12-12）
+            self._add_product(one, label)
         if path:
             self.notify_stage_changed()
 
@@ -4212,9 +4213,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._show_handoff_note()
             return [], said
         if getattr(plan, "kind", "") == "redraw":
-            # 对内 / 对外绘图出的是 DXF：照转 DXF 那几条的收尾摆进右栏（出口自己按 export 登记过档案）
+            # 对内 / 对外绘图出的是 DXF：照转 DXF 那几条的收尾摆进右栏（出口自己按 export 登记过档案）；
+            # 客户 CAD 上几片、手画图的公共格式加内部格式，是换行接起来的几份
             self._on_dxf_done(path, said, label)
-            return [path], said
+            return [p for p in path.split("\n") if p], said
         # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
         said = self._notes_unused_said(path, said, notes_unused)
         self._on_export_done(path, said, label)
@@ -4868,24 +4870,33 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats import redraw
 
         spec = plan.spec
+        # 客户 CAD 上直接读的一片一页（2026-12-12）：「出图」每一片各出一张
+        pieces = [(str(p.get("title") or ""), p["spec"]) for p in (getattr(plan, "pages", None) or [])
+                  if isinstance(p, dict) and "spec" in p]
         if self._exec_dialogs:
             from ui.widgets.redraw_dialog import RedrawDialog
 
             dlg = RedrawDialog(spec, plan.std, self.dialog_parent(), image=plan.image, note=plan.note,
-                               title=getattr(plan, "title", ""), pages=getattr(plan, "pages", None) or None)
+                               title=getattr(plan, "title", ""), pages=getattr(plan, "pages", None) or None,
+                               std_out=getattr(plan, "std_out", None))
             try:
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     return "", redraw.CANCELLED_SAID, False
                 spec = dlg.spec()
+                pieces = dlg.specs() or pieces
             finally:
                 dlg.deleteLater()
         else:
-            status = redraw_review.status(spec, plan.std)
-            if not status.can_draw:
-                return "", " ".join(s for s in (plan.note, status.said) if s), False
+            for _title, one in (pieces or [("", spec)]):
+                status = redraw_review.status(one, plan.std)
+                if not status.can_draw:
+                    return "", " ".join(s for s in (plan.note, status.said) if s), False
         conn, no_db = self._db_or_why()
         try:
-            path, said = redraw.render_redraw(plan, spec, conn=conn)
+            if pieces:
+                path, said = redraw.render_pieces(plan, pieces, conn=conn)
+            else:
+                path, said = redraw.render_redraw(plan, spec, conn=conn)
         finally:
             if conn is not None:
                 conn.close()

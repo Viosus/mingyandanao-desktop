@@ -70,6 +70,8 @@ BASELINE: dict = {
         "h_overall": 160.0, "h_detail": 130.0, "h_min": 80.0,
         "first_offset": 220.0, "row_gap": 230.0, "overall_min_offset": 460.0,
         "hole_spacing": "outside", "overall_w": "bottom", "overall_h": "left", "diagonals": True,
+        # 喇叭孔沉头的锥角（度）：剖面示意上那一段斜面多长照它算；0 = 不标那一段（2026-12-12）
+        "countersink_angle": 90.0,
     },
     "leader": {"out": 60.0, "landing": 30.0, "dia_prefix": "φ", "radius_prefix": "R"},
     "arc": {"offset": 180.0},
@@ -80,6 +82,8 @@ BASELINE: dict = {
         "frit": [], "align_edge": "", "blacken": "",
         # 圆弧玻璃（直加弯）：立面上弧长那一段前面的字、剖面的标题；两条直边垂直时另写的一句（空 = 不写）
         "arc_len": "弧长", "section_title": "1-1 剖面图", "square_legs": "",
+        # 合片开喇叭孔沉头的剖面示意上，引到喇叭口的那一句（空 = 不写，2026-12-12）
+        "countersink": "",
     },
     "layout": {"pair_gap": 0.8, "view_gap": 600.0, "detail_side": "left"},
     "opening": {"rect": "finished", "polygon": "finished"},
@@ -145,6 +149,7 @@ FIELDS: tuple[Field, ...] = (
     Field("dim.overall_w", "总宽标在", "choice", "尺寸标注", choices=tuple(SIDES_W.items())),
     Field("dim.overall_h", "总高标在", "choice", "尺寸标注", choices=tuple(SIDES_H.items())),
     Field("dim.diagonals", "异形标对角线", "bool", "尺寸标注"),
+    Field("dim.countersink_angle", "沉头锥角（度）", "num", "尺寸标注", 0, 170),
     Field("arc.offset", "弧长标注离弧", "num", "尺寸标注", 20, 3000),
     Field("leader.out", "引线出头", "num", "引线", 0, 1000),
     Field("leader.landing", "引线落线长", "num", "引线", 0, 1000),
@@ -167,6 +172,7 @@ FIELDS: tuple[Field, ...] = (
     Field("notes.arc_len", "弧长 的字", "text", "固定说明文字", max_len=10),
     Field("notes.section_title", "剖面图 的标题", "text", "固定说明文字", max_len=20),
     Field("notes.square_legs", "两条直边垂直时写的一句", "text", "固定说明文字", max_len=30),
+    Field("notes.countersink", "喇叭孔沉头 的字", "text", "固定说明文字", max_len=30),
     Field("layout.pair_gap", "两片间距（片宽的倍数）", "num", "排版", 0.1, 5),
     Field("layout.view_gap", "视图之间留空", "num", "排版", 50, 5000),
     Field("layout.detail_side", "放大图摆在", "choice", "排版", choices=tuple(DETAIL_SIDES.items())),
