@@ -197,6 +197,11 @@ def file_stem(name: str, *, which: str = "in") -> str:
     return f"{base}{mark}{clock.stamp()}" if base else f"{label}_{clock.stamp()}"
 
 
+def sheet_info(plan: RedrawPlan, piece: str = "") -> dict:
+    """标准里带图框时标题栏里的那几格：图名 = 来源文件的名字，图号 = 客户 CAD 上的哪一片，日期 = 今天（北京时间）。"""
+    return {"title": Path(plan.name).stem if plan.name else "", "number": piece or "", "date": clock.today_str()}
+
+
 def render_redraw(plan: RedrawPlan, spec, *, conn: sqlite3.Connection | None = None,
                   out_path: str | Path | None = None, piece: str = "") -> tuple[str, str]:
     """照确认过的参数出图。返回 (路径, 那一句)；没出成路径是空串、那一句是原因。永不抛。
@@ -209,13 +214,15 @@ def render_redraw(plan: RedrawPlan, spec, *, conn: sqlite3.Connection | None = N
     if piece:
         base = f"{Path(base).stem}_{piece}" if base else piece
     paths, saids = [], []
+    info = sheet_info(plan, piece)
     std_out = getattr(plan, "std_out", None)
     if std_out is not None and out_path is None:
-        path, said = export_redraw_dxf(spec, std_out, conn=conn, stem=file_stem(base, which="out"))
+        path, said = export_redraw_dxf(spec, std_out, conn=conn, stem=file_stem(base, which="out"), info=info)
         if path:
             paths.append(path)
         saids.append(said)
-    path, said = export_redraw_dxf(spec, plan.std, conn=conn, out_path=out_path, stem=file_stem(base, which=which))
+    path, said = export_redraw_dxf(spec, plan.std, conn=conn, out_path=out_path, stem=file_stem(base, which=which),
+                                   info=info)
     if path:
         paths.append(path)
     saids.append(said)

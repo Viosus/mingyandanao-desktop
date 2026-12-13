@@ -16,6 +16,8 @@
 - `FIELDS`：字段目录——每一格叫什么、是什么类型、允许的范围。**校验（`problems`）与设置页的逐项编辑器
   （`standard_form`）读同一份**，加一格只加这里一行。绘制引擎真读的才进目录（没人读的旋钮比没有旋钮糟）。
 - `problems(d)`：人话的问题清单，空 = 能存。`lacks(d, needs)`：画这张图还缺标准里的哪几样。
+- `scaled(d, k)`：`LENGTHS` 里那几格（字高、间距、箭头这些看着的大小）乘 `k`。带图框的标准（`frame.on`）里这些长度
+  是按「长度基准比例」1:N 定的，出图挑出比例 1:S 之后乘 S / N（`bll/dwg/draw/frame.py`），纸上的字高才不随玻璃大小变。
 - `loads` / `dumps`：从文件导入、导出（JSON；YAML 也收）。`fingerprint`：内容指纹——规则的正文里带着它，
   改任何一格都换指纹（规则中心的指纹只看标题与正文）。
 
@@ -46,6 +48,10 @@ SIDES_W = {"bottom": "下", "top": "上"}
 SIDES_H = {"left": "左", "right": "右"}
 CORNERS = {"": "不写", "BL": "左下", "BR": "右下", "TL": "左上", "TR": "右上"}
 DETAIL_SIDES = {"left": "左", "right": "右"}
+#: 尺寸起止符号：斜划（建筑制图的画法，2026-12-02 起）/ 实心箭头（机械制图、AutoCAD 公制缺省样式 ISO-25 的画法，2026-12-13）
+ARROWS = {"oblique": "斜划", "closed": "实心箭头"}
+#: 图纸幅面（GB/T 14689）
+PAPERS = {"A4": "A4", "A3": "A3"}
 
 BASELINE: dict = {
     "schema": SCHEMA,
@@ -61,6 +67,7 @@ BASELINE: dict = {
         "hatch": {"layer": "填充", "color": 7, "lw": 13},
         "detail": {"layer": "放大图", "color": 7, "lw": 13},
         "section": {"layer": "示意", "color": 7, "lw": 13},
+        "frame": {"layer": "图框", "color": 7, "lw": 50},
     },
     # 虚线一划多长、空多长（毫米）。两米的玻璃上划太短看着就是实线
     "hidden": {"dash": 40.0, "gap": 20.0},
@@ -72,6 +79,8 @@ BASELINE: dict = {
         "hole_spacing": "outside", "overall_w": "bottom", "overall_h": "left", "diagonals": True,
         # 喇叭孔沉头的锥角（度）：剖面示意上那一段斜面多长照它算；0 = 不标那一段（2026-12-12）
         "countersink_angle": 90.0,
+        # 尺寸起止符号（`ARROWS`）；`tick` 是它的大小（斜划长 / 箭头长）
+        "arrow": "oblique",
     },
     "leader": {"out": 60.0, "landing": 30.0, "dia_prefix": "φ", "radius_prefix": "R"},
     "arc": {"offset": 180.0},
@@ -88,9 +97,22 @@ BASELINE: dict = {
     "layout": {"pair_gap": 0.8, "view_gap": 600.0, "detail_side": "left"},
     "opening": {"rect": "finished", "polygon": "finished"},
     "hatch": {"frit_angle": 45.0, "frit_step": 50.0, "slot_angle": 45.0, "slot_step": 6.0},
+    # 图框与标题栏（2026-12-13 公共格式）：缺省不画；开着时按 GB/T 14689 的幅面挑比例，图框标题栏装成块
+    "frame": {"on": False, "paper": "A4", "binding": True, "ref_scale": 1, "company": ""},
     # 五金开口的预设：{名字: {"family": 参数族, "params": {参数名: 毫米}}}。族与参数名在 `hardware.FAMILIES`
     "hardware": {},
 }
+
+#: 看着的大小（字高、间距、箭头、虚线一划多长……）：带图框时按出图比例一起缩放（`scaled`）。
+#: 五金预设、角度、倍数、玻璃本身的尺寸都不在里面
+LENGTHS = (
+    "hidden.dash", "hidden.gap",
+    "text.note_h", "text.label_h", "text.mark_h", "text.spec_h",
+    "dim.tick", "dim.ext_offset", "dim.ext_beyond", "dim.text_gap", "dim.h_overall", "dim.h_detail", "dim.h_min",
+    "dim.first_offset", "dim.row_gap", "dim.overall_min_offset",
+    "arc.offset", "leader.out", "leader.landing", "notes.below", "layout.view_gap",
+    "hatch.frit_step", "hatch.slot_step",
+)
 
 
 @dataclass(frozen=True)
@@ -108,10 +130,10 @@ class Field:
 
 
 _LINE_KINDS = (("glass", "玻璃线"), ("waterjet", "水切线"), ("dim", "标注线"), ("text", "文字"),
-               ("hatch", "填充线"), ("detail", "放大图"), ("section", "示意图"))
+               ("hatch", "填充线"), ("detail", "放大图"), ("section", "示意图"), ("frame", "图框"))
 
 #: 编辑器里的分组（先后就是左边那一列的先后）
-GROUPS = ("线", "文字", "尺寸标注", "引线", "固定说明文字", "排版", "开口画法", "填充", "五金预设")
+GROUPS = ("线", "文字", "尺寸标注", "引线", "固定说明文字", "排版", "开口画法", "填充", "图框", "五金预设")
 
 
 def _line_fields() -> list[Field]:
@@ -126,31 +148,32 @@ def _line_fields() -> list[Field]:
 FIELDS: tuple[Field, ...] = (
     Field("name", "标准名称", "text", "线", max_len=40),
     *_line_fields(),
-    Field("hidden.dash", "虚线 一划长", "num", "线", 1, 500),
-    Field("hidden.gap", "虚线 间隔", "num", "线", 1, 500),
+    Field("hidden.dash", "虚线 一划长", "num", "线", 0.1, 500),
+    Field("hidden.gap", "虚线 间隔", "num", "线", 0.1, 500),
     Field("dxf.lwdisplay", "屏幕上显示线宽", "bool", "线"),
     Field("text.font", "字体文件", "text", "文字", max_len=60),
-    Field("text.note_h", "朝向说明 字高", "num", "文字", 10, 1000),
-    Field("text.label_h", "片标签 字高", "num", "文字", 10, 1000),
-    Field("text.mark_h", "标 字高", "num", "文字", 10, 1000),
-    Field("text.spec_h", "规格文字 字高", "num", "文字", 10, 1000),
-    Field("dim.tick", "斜划大小", "num", "尺寸标注", 1, 300),
+    Field("text.note_h", "朝向说明 字高", "num", "文字", 0.5, 1000),
+    Field("text.label_h", "片标签 字高", "num", "文字", 0.5, 1000),
+    Field("text.mark_h", "标 字高", "num", "文字", 0.5, 1000),
+    Field("text.spec_h", "规格文字 字高", "num", "文字", 0.5, 1000),
+    Field("dim.arrow", "尺寸起止符号", "choice", "尺寸标注", choices=tuple(ARROWS.items())),
+    Field("dim.tick", "起止符号大小", "num", "尺寸标注", 0.1, 300),
     Field("dim.ext_offset", "界线离被标点", "num", "尺寸标注", 0, 300),
     Field("dim.ext_beyond", "界线伸出尺寸线", "num", "尺寸标注", 0, 300),
     Field("dim.text_gap", "数字离尺寸线", "num", "尺寸标注", 0, 300),
     Field("dim.text_color", "数字颜色", "color", "尺寸标注", 1, 255),
-    Field("dim.h_overall", "总尺寸 字高", "num", "尺寸标注", 10, 1000),
-    Field("dim.h_detail", "细部尺寸 字高", "num", "尺寸标注", 10, 1000),
-    Field("dim.h_min", "挤的时候最小字高", "num", "尺寸标注", 10, 1000),
-    Field("dim.first_offset", "第一道离轮廓", "num", "尺寸标注", 20, 3000),
-    Field("dim.row_gap", "每道间隔", "num", "尺寸标注", 20, 3000),
-    Field("dim.overall_min_offset", "总尺寸至少离轮廓", "num", "尺寸标注", 20, 5000),
+    Field("dim.h_overall", "总尺寸 字高", "num", "尺寸标注", 0.5, 1000),
+    Field("dim.h_detail", "细部尺寸 字高", "num", "尺寸标注", 0.5, 1000),
+    Field("dim.h_min", "挤的时候最小字高", "num", "尺寸标注", 0.5, 1000),
+    Field("dim.first_offset", "第一道离轮廓", "num", "尺寸标注", 1, 3000),
+    Field("dim.row_gap", "每道间隔", "num", "尺寸标注", 1, 3000),
+    Field("dim.overall_min_offset", "总尺寸至少离轮廓", "num", "尺寸标注", 1, 5000),
     Field("dim.hole_spacing", "孔距标在", "choice", "尺寸标注", choices=tuple(HOLE_SPACINGS.items())),
     Field("dim.overall_w", "总宽标在", "choice", "尺寸标注", choices=tuple(SIDES_W.items())),
     Field("dim.overall_h", "总高标在", "choice", "尺寸标注", choices=tuple(SIDES_H.items())),
     Field("dim.diagonals", "异形标对角线", "bool", "尺寸标注"),
     Field("dim.countersink_angle", "沉头锥角（度）", "num", "尺寸标注", 0, 170),
-    Field("arc.offset", "弧长标注离弧", "num", "尺寸标注", 20, 3000),
+    Field("arc.offset", "弧长标注离弧", "num", "尺寸标注", 1, 3000),
     Field("leader.out", "引线出头", "num", "引线", 0, 1000),
     Field("leader.landing", "引线落线长", "num", "引线", 0, 1000),
     Field("leader.dia_prefix", "直径前缀", "text", "引线", max_len=4),
@@ -174,14 +197,19 @@ FIELDS: tuple[Field, ...] = (
     Field("notes.square_legs", "两条直边垂直时写的一句", "text", "固定说明文字", max_len=30),
     Field("notes.countersink", "喇叭孔沉头 的字", "text", "固定说明文字", max_len=30),
     Field("layout.pair_gap", "两片间距（片宽的倍数）", "num", "排版", 0.1, 5),
-    Field("layout.view_gap", "视图之间留空", "num", "排版", 50, 5000),
+    Field("layout.view_gap", "视图之间留空", "num", "排版", 1, 5000),
     Field("layout.detail_side", "放大图摆在", "choice", "排版", choices=tuple(DETAIL_SIDES.items())),
     Field("opening.rect", "矩形玻璃的开口画成", "choice", "开口画法", choices=tuple(OPENINGS.items())),
     Field("opening.polygon", "异形玻璃的开口画成", "choice", "开口画法", choices=tuple(OPENINGS.items())),
     Field("hatch.frit_angle", "彩釉填充 角度", "num", "填充", 0, 180),
-    Field("hatch.frit_step", "彩釉填充 间距", "num", "填充", 1, 1000),
+    Field("hatch.frit_step", "彩釉填充 间距", "num", "填充", 0.1, 1000),
     Field("hatch.slot_angle", "卡槽填充 角度", "num", "填充", 0, 180),
-    Field("hatch.slot_step", "卡槽填充 间距", "num", "填充", 0.5, 1000),
+    Field("hatch.slot_step", "卡槽填充 间距", "num", "填充", 0.05, 1000),
+    Field("frame.on", "画图框和标题栏", "bool", "图框"),
+    Field("frame.paper", "图纸幅面", "choice", "图框", choices=tuple(PAPERS.items())),
+    Field("frame.binding", "留装订边", "bool", "图框"),
+    Field("frame.ref_scale", "长度基准比例", "int", "图框", 1, 500),
+    Field("frame.company", "单位名称", "text", "图框", max_len=40),
     Field("hardware", "五金预设", "hardware", "五金预设"),
 )
 
@@ -226,6 +254,18 @@ def _overlay(base, over):
             out[k] = _overlay(base.get(k), v) if k in base else copy.deepcopy(v)
         return out
     return copy.deepcopy(over if over is not None else base)
+
+
+def scaled(d: dict | None, k: float) -> dict:
+    """`LENGTHS` 那几格乘 `k`（并过基线的新的一份）。`k` 不是正数时原样交回。"""
+    out = merged(d)
+    if not (_is_num(k) and k > 0) or abs(float(k) - 1.0) < 1e-12:
+        return out
+    for path in LENGTHS:
+        v = get(out, path)
+        if _is_num(v):
+            out = put(out, path, float(v) * float(k))
+    return out
 
 
 def merged(d: dict | None) -> dict:

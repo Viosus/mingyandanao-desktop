@@ -95,9 +95,9 @@ def test_a_good_value_lands(path, raw, want):
 
 
 @pytest.mark.parametrize("path, raw, part", [
-    ("dim.tick", "abc", "斜划大小要是一个数"),
-    ("dim.tick", "", "斜划大小要是一个数"),
-    ("dim.tick", "9999", "斜划大小要在 1 到 300 之间"),
+    ("dim.tick", "abc", "起止符号大小要是一个数"),
+    ("dim.tick", "", "起止符号大小要是一个数"),
+    ("dim.tick", "9999", "起止符号大小要在 0.1 到 300 之间"),
     ("dim.text_color", "0", "数字颜色要是 1 到 255 的色号"),
     ("dim.text_color", "3.5", "数字颜色要是 1 到 255 的色号"),
     ("dim.text_color", "红", "数字颜色要是 1 到 255 的色号"),
@@ -125,12 +125,12 @@ def test_the_same_value_is_not_a_change():
 
 def test_the_blame_goes_to_the_field_that_was_edited():
     # 「朝向说明 字高」本来就坏着：改「朝向说明」（名字是它的开头）不该被它连累
-    broken = standard.put(STD, "text.note_h", 5)
+    broken = standard.put(STD, "text.note_h", 0.2)
     assert standard.problems(broken)
     edit = form.set_field(broken, "notes.orientation", "只有一条")
     assert edit.changed and edit.said == ""
     # 坏着的那一格改成另一个坏值：照样不落（同一句话，不因为「原来就有这一句」放过去）
-    again = form.set_field(broken, "text.note_h", "6")
+    again = form.set_field(broken, "text.note_h", "0.3")
     assert not again.changed and "朝向说明 字高要在" in again.said
     assert form.set_field(broken, "text.note_h", "120").changed
 
@@ -259,7 +259,7 @@ def test_a_bad_file_is_refused_whole_with_every_reason(tmp_path):
     p.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
     got, why = form.load_file(p)
     assert got is None and why.startswith("这份文件里的标准有 2 处不对，没有导入：")
-    assert "斜划大小要是一个数" in why and "玻璃线 线宽只能是这几档" in why
+    assert "起止符号大小要是一个数" in why and "玻璃线 线宽只能是这几档" in why
     empty = tmp_path / "空的.json"
     empty.write_text("", encoding="utf-8")
     assert form.load_file(empty) == (None, "文件是空的。")

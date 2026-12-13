@@ -7428,7 +7428,21 @@
   顶点缺口切割图是一条水切弦线、成品图只往里标缺口那两条边；
   ④ `tests/test_redraw_cad_cases.py` 拿 6 片逐片比**图上显示的数**和员工那张一个不差（员工在 NC302 上 1895 标了两遍，记在 `HUMAN_EXTRA`），
   案例或标准不在的电脑上整份跳过；**改 `bll/dwg/draw/` 或 `public_cad` 先跑它**。合成图测试 `tests/test_public_cad.py`。
-  **要用户点头的**：中融公司库那份标准（规则 `drawing-standard`）还没有 `notes.countersink` 那一句，要出在图上得交一版。
+  中融公司库那份对内标准 2026-12-13 已换成带 `notes.countersink` 的那一版（见下一条）。
+- **公共格式（对外）照用得最广的那一套：AutoCAD 公制缺省 ISO-25 + 国标图框；中融两份标准进了它的公司库（2026-12-13 用户：
+  「公共格式（对外）设想的是拿一个市面上最受欢迎的模板去做。中融标准文件要放进他们的公司库。」）**。代码地图 `docs/claude/平台/14-图纸与CAD.md` 五之七。
+  找不到一份「玻璃行业最受欢迎」的权威模板，挑 acadiso.dwt 的 ISO-25 标注样式（实心箭头、字 2.5）+ GB/T 14689 图幅图框、14690 比例、
+  14691 长仿宋、17450 粗细 2:1；标题栏宽 180、格子自己排的（**不是照 GB/T 10609.1 抄的，别对外说「符合 10609.1」**），颜色一律 7。
+  公共格式在 `bll/dwg/draw/public_format.py`（只有通用的；一家的说法、五金预设、单位名称由 `public_standard(company_std, company)` 带），
+  设置页切到对外标准点「新建」从它起，`tools/make_public_drawing_standard.py` 写成文件。**别退回去的**：
+  ① 带图框（`frame.on`）的标准里的长度是**纸上的毫米**（按 1:`frame.ref_scale`），`frame.framed` 照 GB/T 14690 的比例挑放得进图框的最小那个、
+  长度乘 S / ref_scale（`standard.scaled`，只动 `LENGTHS` 那几格），玻璃照旧 1:1；图框标题栏是一个按 S 放大插进来的块，自检与读图都不看它；
+  ② `dim.arrow`：`oblique` 斜划（对内缺省，输出逐字节同原来）/ `closed` 实心箭头；
+  ③ 取值范围下限放低了（字高 0.5、起止符号 0.1……），**1.31.x 及以前判公共格式不合法、对外那一条照旧灰着**——先写公司库后发版不会画走样；
+  ④ 起止符号那一格叫「起止符号大小」（原「斜划大小」）。
+  **中融公司库**（`zr_erpf`，zrtest 登录，沙箱数据盘根、写完注销）：对内 `drawing-standard` 第 3 版 = 本机 `docs/绘图标准-中融玻璃/标准.json`；
+  对外 `drawing-standard-out` 第 1 版 = 公共格式 + 中融的说法、五金预设、单位名称，都当场生效。要中融用上公共格式得发下一版（Win7 包一起）。
+  测试 `tests/test_draw_frame.py`；Win7 那套（Python 3.8 + ezdxf 1.1.4）跑过。
 - **真跑测试一律按锦绣前程的本厂资料与规则算（2026-11-17 用户：「所有的测试以锦绣前程这边的结果为准」）**。样本、比对组、人工真值
   全是锦绣前程的单据；11-15 公司分家之后开发机登录到哪一家，数据盘上的 `company.yaml` 与规则快照就是哪一家的，沙箱真跑原先照它复制。
   现在 `tools/measure_doc_fill._test_materials`（`run_compare_groups` 走的也是它）：这台电脑正登录着 `TEST_COMPANY`（jxqc）→ 数据盘上那一份

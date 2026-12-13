@@ -14,8 +14,9 @@
 入口
 ----
 - `build(spec, std)`：解 + 查标准里缺不缺东西，交回 `Built`（`ok` 为假时 `problems` 说为什么画不了）。
-- `to_doc(built, std)`：内存里的 ezdxf 文档（确认窗的预览、设置页的示例图也用它）。
-- `write(spec, std, out_path)`：画、自检、落盘，交回 (路径, 那一句)；画不了 / 自检没过路径是空串。
+- `to_doc(built, info=None)`：内存里的 ezdxf 文档（确认窗的预览、设置页的示例图也用它）。标准里开着图框（`frame.on`，
+  2026-12-13 公共格式）时按国标图幅挑比例、套上图框标题栏（`frame.py`），`info` 是标题栏里的图名、图号、日期。
+- `write(spec, std, out_path, info=None)`：画、自检、落盘，交回 (路径, 那一句)；画不了 / 自检没过路径是空串。
 
 零 Qt、不读库、不联网。
 """
@@ -64,13 +65,22 @@ def build(spec: SketchSpec, std: dict | None) -> Built:
     return Built(model, s.d, list(dict.fromkeys(problems)), list(model.notes))
 
 
-def to_doc(built: Built):
-    """画成内存里的 ezdxf 文档。`built.ok` 为假时回 None。"""
+def to_doc(built: Built, info: dict | None = None):
+    """画成内存里的 ezdxf 文档。`built.ok` 为假时回 None。`info`：标题栏里的图名、图号、日期（只在带图框时用）。"""
     if not built.ok:
         return None
+    s = Std(built.std)
+    from bll.dwg.draw import frame
+
+    if frame.wanted(s):
+        return frame.framed(built, s, info, _draw)
+    return _draw(built, s)
+
+
+def _draw(built: Built, s: Std):
+    """照 `s` 画一遍（不带图框）。"""
     from bll.dwg.draw import emit, views
 
-    s = Std(built.std)
     doc = emit.new_document(s)
     msp = doc.modelspace()
     sheet = views.arrange(built.model, s)
@@ -91,13 +101,14 @@ def to_doc(built: Built):
     return doc
 
 
-def write(spec: SketchSpec, std: dict | None, out_path) -> tuple[str, str]:
-    """画一张图存成 DXF。返回 (路径, 那一句)；没画成路径是空串、那一句是原因。永不抛。"""
+def write(spec: SketchSpec, std: dict | None, out_path, info: dict | None = None) -> tuple[str, str]:
+    """画一张图存成 DXF。返回 (路径, 那一句)；没画成路径是空串、那一句是原因。永不抛。
+    `info`：标题栏里的图名、图号、日期（标准里开着图框时才用）。"""
     built = build(spec, std)
     if not built.ok:
         return "", "；".join(built.problems) + "。"
     try:
-        doc = to_doc(built)
+        doc = to_doc(built, info)
         from bll.dwg.draw import verify
 
         bad = verify.check(doc, built)

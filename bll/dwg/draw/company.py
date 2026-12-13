@@ -92,7 +92,7 @@ def summary(params: dict) -> str:
     dim = d.get("dim") or {}
     presets = "、".join(str(k) for k in (d.get("hardware") or {})) or "无"
     return (f"玻璃线 {_mm((lines.get('glass') or {}).get('lw'))}，标注线 {_mm((lines.get('dim') or {}).get('lw'))}；"
-            f"斜划 {fmt_num(dim.get('tick'))}，字高 {fmt_num(dim.get('h_overall'))} / "
+            f"起止符号 {fmt_num(dim.get('tick'))}，字高 {fmt_num(dim.get('h_overall'))} / "
             f"{fmt_num(dim.get('h_detail'))}；五金预设：{presets}")
 
 

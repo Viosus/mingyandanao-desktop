@@ -6,7 +6,7 @@
   彩釉、卡槽是 HATCH，放大图与示意图一律装块 INSERT——不这样，本仓读图会把阴角数成门夹、
   把落在轮廓顶点上的虚线读成一圈闭合不上的轮廓。
 - **标注是真的 DIMENSION**（CAD 里能接着改），样式自己建：斜划用 `OBLIQUE`（细线；`ARCHTICK` 是 4.5 宽的粗线，
-  和「标记线细」相反）；`render()` 不写组码 42，逐条补 `actual_measurement`（本仓读图只认 42）；
+  和「标记线细」相反），标准里选了实心箭头（`dim.arrow = closed`，2026-12-13 公共格式）用 CAD 缺省的实心箭头；`render()` 不写组码 42，逐条补 `actual_measurement`（本仓读图只认 42）；
   样式里 `dimdec=0, dimzin=8, dimdsep='.'`（图上全整数、四舍五入，2026-12-10 中融拍板
   「不用精确到小数点后，全部还是用整数」）且**不写 dimrnd**（写了 ezdxf 会照它取整）。
 - φ / R 引线：ezdxf 自带的直径 / 半径渲染与标准不符，所以渲染之后把几何块清空、照标准自己画
@@ -65,7 +65,7 @@ def new_document(std: Std):
     dash, gap = std.n("hidden.dash"), std.n("hidden.gap")
     doc.linetypes.add(HIDDEN_LTYPE, pattern=[dash + gap, dash, -gap], description="虚线")
     doc.styles.new(TEXT_STYLE, dxfattribs={"font": std.s("text.font") or "simhei.ttf"})
-    for kind in ("glass", "waterjet", "dim", "text", "hatch", "detail", "section"):
+    for kind in ("glass", "waterjet", "dim", "text", "hatch", "detail", "section", "frame"):
         row = std.line(kind)
         if row["layer"] not in doc.layers:
             doc.layers.add(row["layer"], color=row["color"], lineweight=row["lineweight"],
@@ -93,8 +93,16 @@ def dimstyle(doc, std: Std, h: float) -> str:
         "dimlwd": row["lineweight"], "dimlwe": row["lineweight"], "dimdec": 0, "dimzin": 8, "dimdsep": ord("."),
         "dimtxsty": TEXT_STYLE, "dimarcsym": 2, "dimlfac": 1.0, "dimscale": 1.0,
     })
-    style.set_arrows(blk="OBLIQUE", blk1="OBLIQUE", blk2="OBLIQUE")
+    if closed_arrows(std):
+        style.set_arrows(blk="", blk1="", blk2="")          # 空 = CAD 缺省的实心箭头
+    else:
+        style.set_arrows(blk="OBLIQUE", blk1="OBLIQUE", blk2="OBLIQUE")
     return name
+
+
+def closed_arrows(std: Std) -> bool:
+    """尺寸起止符号是不是实心箭头（不然是斜划）。"""
+    return std.s("dim.arrow") == "closed"
 
 
 # ---------------------------------------------------------------- 几何
@@ -174,6 +182,25 @@ def _tick(layout, p: Pt, along: Pt, size: float, attribs: dict) -> None:
     layout.add_line((p[0] - d[0], p[1] - d[1]), (p[0] + d[0], p[1] + d[1]), dxfattribs=dict(attribs))
 
 
+def _arrowhead(layout, tip: Pt, way: Pt, size: float, attribs: dict) -> None:
+    """一个实心箭头：尖在 `tip`、朝 `way` 指，长 `size`、宽是长的三分之一（同 CAD 缺省的实心箭头）。"""
+    n = math.hypot(way[0], way[1]) or 1.0
+    ux, uy = way[0] / n, way[1] / n
+    bx, by = tip[0] - ux * size, tip[1] - uy * size
+    hw = size / 6.0
+    p1 = (bx - uy * hw, by + ux * hw)
+    p2 = (bx + uy * hw, by - ux * hw)
+    layout.add_solid([tip, p1, p2, p2], dxfattribs=dict(attribs))
+
+
+def _end_mark(layout, p: Pt, along: Pt, way: Pt, size: float, attribs: dict, std: Std) -> None:
+    """圆周上的起止符号：与引线 `along` 成 45° 的斜划，或者尖顶在圆周上、朝 `way` 指的实心箭头。"""
+    if closed_arrows(std):
+        _arrowhead(layout, p, way, size, attribs)
+    else:
+        _tick(layout, p, along, size, attribs)
+
+
 def _clear_block(doc, dimension):
     blk = doc.blocks[dimension.dxf.geometry]
     for e in list(blk):
@@ -205,8 +232,13 @@ def _leader(doc, layout, dim: Dim, std: Std, off: Pt, attribs: dict) -> None:
         tail = (c[0] - e[0] * (r + out), c[1] - e[1] * (r + out))
         elbow = (c[0] + e[0] * (r + reach), c[1] + e[1] * (r + reach))
         blk.add_line(tail, elbow, dxfattribs=dict(line_attr))
-        for s in (-1.0, 1.0):
-            _tick(blk, (c[0] + s * e[0] * r, c[1] + s * e[1] * r), e, tick, line_attr)
+        if closed_arrows(std) and tick * 1.2 > r:
+            # 孔小、箭头在圆里放不下：一个箭头在圆外、尖顶在圆周上往圆心指（同半径那一种）
+            _arrowhead(blk, (c[0] + e[0] * r, c[1] + e[1] * r), (-e[0], -e[1]), tick, line_attr)
+        else:
+            for s in (-1.0, 1.0):          # 箭头在圆里、尖顶在圆周上往外指
+                _end_mark(blk, (c[0] + s * e[0] * r, c[1] + s * e[1] * r), e, (s * e[0], s * e[1]), tick,
+                          line_attr, std)
     else:
         r = dim.value * dim.scale
         p = _at(dim.b, off)
@@ -218,7 +250,7 @@ def _leader(doc, layout, dim: Dim, std: Std, off: Pt, attribs: dict) -> None:
         blk = _clear_block(doc, dimension)
         elbow = (p[0] + e[0] * reach, p[1] + e[1] * reach)
         blk.add_line(p, elbow, dxfattribs=dict(line_attr))
-        _tick(blk, p, e, tick, line_attr)
+        _end_mark(blk, p, e, (-e[0], -e[1]), tick, line_attr, std)      # 箭头在圆外、尖顶在圆周上往圆心指
     sign = 1.0 if e[0] >= 0 else -1.0
     end = (elbow[0] + sign * landing, elbow[1])
     blk.add_line(elbow, end, dxfattribs=dict(line_attr))

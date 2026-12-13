@@ -376,9 +376,16 @@ def set_param(std: dict, name: str, key: str, raw) -> Edit:
 
 # ---------------------------------------------------------------- 新建、导入、导出
 
-def new_standard() -> dict:
-    """从中性基线起一份。"""
-    return standard.merged({})
+def new_standard(which: str = "in") -> dict:
+    """从中性基线起一份。对外那一份从公共格式起（`public_format`，2026-12-13），带上本厂对内标准里的说法与五金预设、
+    本厂资料里的厂名（都没有就只是公共格式本身）。"""
+    if which != "out":
+        return standard.merged({})
+    from bll import company as factory
+    from bll.dwg.draw import company
+    from bll.dwg.draw.public_format import public_standard
+
+    return public_standard(company.active(which="in"), factory.value_of("name"))
 
 
 def load_text(text: str) -> tuple[dict | None, str]:

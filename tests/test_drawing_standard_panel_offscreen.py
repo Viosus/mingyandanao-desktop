@@ -187,10 +187,10 @@ def test_a_bad_value_does_not_land_and_the_cell_goes_back():
     panel.new_standard()
     before = standard.fingerprint(panel._draft)             # noqa: SLF001
     _type(panel, "dim.tick", "abc")
-    assert _hint(page) == "斜划大小要是一个数。"
+    assert _hint(page) == "起止符号大小要是一个数。"
     assert standard.fingerprint(panel._draft) == before     # noqa: SLF001
     _type(panel, "dim.tick", "9999")
-    assert _hint(page) == "斜划大小要在 1 到 300 之间。" and standard.fingerprint(panel._draft) == before   # noqa: SLF001
+    assert _hint(page) == "起止符号大小要在 0.1 到 300 之间。" and standard.fingerprint(panel._draft) == before   # noqa: SLF001
     w = panel._widgets["dim.tick"]                          # noqa: SLF001
     w.editingFinished.emit()
     assert w.text() == "30", "失焦：格子摆回眼前这份里的值"
@@ -249,6 +249,9 @@ def test_the_two_standards_are_edited_and_saved_independently():
     assert panel._which == "out" and panel._live_line.text() == company.NOT_SET   # noqa: SLF001
     assert panel._draft is None and panel._editor.isHidden()                      # noqa: SLF001
     panel.new_standard()
+    out = panel._draft                                                              # noqa: SLF001
+    assert standard.get(out, "frame.on") is True and standard.get(out, "dim.arrow") == "closed", "对外从公共格式起"
+    assert out["hardware"] == standard.merged(fx.standard())["hardware"], "带上对内那一份的五金预设"
     _type(panel, "name", "对外的一份")
     panel.save()
     assert _hint(page) == company.OUT_SAVED_LIVE
@@ -310,7 +313,7 @@ def test_import_takes_a_good_file_and_refuses_a_bad_one(tmp_path):
     assert [box.itemText(i) for i in range(box.count())] == examples.names(fx.standard())
     bad = tmp_path / "坏的.json"
     bad.write_text('{"dim": {"tick": "x"}}', encoding="utf-8")
-    assert "斜划大小要是一个数" in panel.import_from(bad)
+    assert "起止符号大小要是一个数" in panel.import_from(bad)
     assert form.same(panel._draft, fx.standard()), "坏文件一格都不收，眼前这份不动"          # noqa: SLF001
     assert panel.import_from(tmp_path / "不在的.json").startswith("这份文件读不出来：")
 

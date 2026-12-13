@@ -9,7 +9,7 @@
 ------
 - 顶上一行「哪一份」下拉（对内标准 / 对外标准）：切换时各自的没保存改动都留着；还没读过的那一份后台现读。
 - 上半：现用的是哪一版、谁交的、什么时候（一份都没有写「未提供」）；有等审的改法时多一行「待确认」。
-  键：新建（从中性基线起一份）、从文件导入、导出、历史（列每一版、能回滚）、保存——键上的名字不带省略号
+  键：新建（从中性基线起一份，对外那一份从公共格式起）、从文件导入、导出、历史（列每一版、能回滚）、保存——键上的名字不带省略号
   （护栏把「…」当句读，露着的键上不许有）。
 - 下半（手上有一份标准时才摆）：左边分组，中间这一组的每一格（名字 + 控件，照 `standard.FIELDS` 生成），
   右边一张示例图——参数（`bll/dwg/draw/examples.py`）+ 眼前这份标准现画的真文档，改一格等 `REDRAW_MS` 重画。
@@ -606,11 +606,11 @@ class DrawingStandardPanel(QFrame):
         return ask(self._dialog_parent(), ASK_TITLE, question, confirm_text="丢掉", danger=True)
 
     def new_standard(self) -> str:
-        """「新建」：从中性基线起一份（还没保存）。"""
+        """「新建」：从中性基线起一份（还没保存）；对外那一份从公共格式起。"""
         if not self._confirm_drop(ASK_NEW):
             return ""
         self._origin = ""
-        self._put_draft(form.new_standard())
+        self._put_draft(form.new_standard(self._which))
         return self._say(form.NEW_MADE)
 
     def _pick_import(self) -> None:
