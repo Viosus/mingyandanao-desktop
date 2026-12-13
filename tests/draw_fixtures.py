@@ -62,6 +62,15 @@ SPECS: dict[str, dict] = {
                holes=[{"id": "h1", "dia": N(12), "dia_b": N(16), "at": [R("L", 300), R("B", 90)]},
                       {"id": "h2", "dia": N(12), "at": [R("R", 300), R("B", 90)], "panes": "B"}], mark="BL"),
     "大小片": rect(2000, 1300, pair={"kind": "big_small", "step_left": N(55)}),
+    # 合片开喇叭孔沉头：沉头只开在 A 片，B 片是直孔；孔都对着斜边定位（2026-12-12）
+    "沉头两片": {"kind": "polygon", "pair": {"kind": "ab"},
+             "outline": {"kind": "points", "width": N(1500), "height": N(900),
+                         "points": [{"x": R("L", 0), "y": R("B", 0)}, {"x": R("R", 20), "y": R("B", 0)},
+                                    {"x": R("R", 0), "y": R("T", 0)}, {"x": R("L", 30), "y": R("T", 0)}]},
+             "holes": [{"id": f"h{i}", "shape": "countersunk", "dia": N(30), "dia_big": N(38), "dia_b": N(34),
+                        "at": [R(side, 100), R(edge, dist)]}
+                       for i, (side, edge, dist) in enumerate((("E4", "E3", 80), ("E2", "E3", 80),
+                                                               ("E4", "E1", 200), ("E2", "E1", 200)), 1)]},
     "四边形": {"kind": "polygon", "outline": {"kind": "quad", "sides": [N(830), N(1060), N(850), N(1260)],
                                            "diag": N(1350)}},
     "顶点异形": {"kind": "polygon",

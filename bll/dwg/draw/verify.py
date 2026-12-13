@@ -37,9 +37,9 @@ def expected(built) -> dict:
             if h.shape == "rect":
                 segs += 4
             else:
-                circles[_key(c[0], c[1], h.dia / 2.0)] += 1
-                if h.shape == "countersunk" and h.dia_big > h.dia:
-                    circles[_key(c[0], c[1], h.dia_big / 2.0)] += 1
+                from bll.dwg.draw.views import shown_radius
+
+                circles[_key(c[0], c[1], shown_radius(h))] += 1
         for d in view.annot.dims:
             dims[round(d.measured, 3)] += 1
         from bll.dwg.draw import geometry as g

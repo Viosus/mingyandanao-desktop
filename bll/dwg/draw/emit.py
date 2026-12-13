@@ -261,6 +261,11 @@ def add_dim(doc, layout, dim: Dim, std: Std, off: Pt = (0.0, 0.0)) -> None:
             mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
             on = g.add(mid, g.mul(up, g.dot(g.sub(base, mid), up)))
             location = g.sub(on, g.mul(up, rise))
+        elif abs(dim.text_at - 0.5) > 1e-9:
+            # 偏出去的对角线（2026-12-12）：字写在尺寸线的几分之几处，两条对角线的字不在交叉点上叠着
+            at = g.add(a, g.mul(g.sub(b, a), dim.text_at))
+            on = g.add(at, g.mul(up, g.dot(g.sub(base, at), up)))
+            location = g.add(on, g.mul(up, rise))
         d = layout.add_linear_dim(base=base, p1=a, p2=b, angle=ang, dimstyle=style, text=text, location=location,
                                   override=override, dxfattribs=attribs)
     elif dim.kind == "arc":

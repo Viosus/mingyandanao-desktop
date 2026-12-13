@@ -233,11 +233,46 @@ def test_crowded_chain_flips_alternate_texts_instead_of_stacking_them():
     assert any(d.flip for d in left) and not all(d.flip for d in left)
 
 
-def test_quad_gets_edge_dims_and_two_diagonals_but_no_duplicate_overall():
+def test_quad_gets_edge_dims_two_offset_diagonals_and_the_overall_size():
+    """2026-12-12 照中融人工拆的图改：对角线的尺寸线偏出去（不压在对角线上），外接框的总宽总高也标
+    （左边那条略斜：边长 1260、总高 1259.96，两样都标，同人工图 NC306 的 1785 / 1785）。"""
     dims = _dims("四边形")
-    assert sum(1 for d in dims if d.on_line) == 2
-    values = sorted(round(d.value) for d in dims if not d.on_line)
-    assert values == [830, 850, 1060, 1260]
+    assert not any(d.on_line for d in dims)
+    diagonals = [d for d in dims if d.kind == "aligned" and d.text_at != 0.5]
+    assert sorted(round(d.value) for d in diagonals) == [1350, 1503]
+    for d in diagonals:                       # 尺寸线离对角线一截、偏在右边（+x）那一侧
+        ux, uy = d.b[0] - d.a[0], d.b[1] - d.a[1]
+        size = (ux * ux + uy * uy) ** 0.5
+        apart = ((d.base[0] - d.a[0]) * uy - (d.base[1] - d.a[1]) * ux) / size
+        assert abs(apart) > 100.0
+        side_x = (d.base[0] - d.a[0]) - ux * (((d.base[0] - d.a[0]) * ux + (d.base[1] - d.a[1]) * uy) / size ** 2)
+        assert side_x > 0.0
+    overall = sorted((d.angle, round(d.value)) for d in dims if d.overall)
+    assert overall == [(0.0, 836), (90.0, 1260)]
+    edges = sorted(round(d.value) for d in dims if not d.overall and d not in diagonals)
+    assert edges == [830, 850, 1060, 1260]
+
+
+def test_countersunk_pair_opens_the_cone_on_a_only_and_spaces_each_row_of_holes():
+    """2026-12-12 照中融模板「开喇叭孔沉头（大小孔）」：A 片画大口那一圈、只写大口；B 片是直孔、写 B 片的孔径；
+    离同一条边一样远的两个孔另标孔距，标在片内。"""
+    doc, built = _doc("沉头两片")
+    by_key = {v.pane.key: v for v in built.sheet.views}
+    assert {h.shape for h in by_key["A"].pane.holes} == {"countersunk"}
+    assert {(h.shape, h.dia) for h in by_key["B"].pane.holes} == {("round", 34.0)}
+    radii = sorted(round(c.dxf.radius, 3) for c in _reread(doc).modelspace().query("CIRCLE"))
+    assert radii == [17.0] * 4 + [19.0] * 4
+    for key, big in (("A", 38.0), ("B", 34.0)):
+        view = by_key[key]
+        leaders = [d for d in view.annot.dims if d.kind == "diameter"]
+        assert [(d.value, d.text) for d in leaders] == [(big, "")]
+        x0, y0, x1, y1 = view.pane.box
+        spans = [d for d in view.annot.dims if d.kind == "lin" and not d.overall and d.angle == 0.0
+                 and abs(d.a[1] - d.b[1]) < 1.0 and d.a[1] not in (y0, y1)]
+        assert len(spans) == 2                      # 上下两排各一段
+        for d in spans:
+            assert y0 < d.base[1] < y1 and x0 < min(d.a[0], d.b[0]) and max(d.a[0], d.b[0]) < x1
+            assert d.h < STD["dim"]["h_detail"]     # 孔位尺寸比边长小一档
 
 
 # ---------------------------------------------------------------- 写 DXF、自检

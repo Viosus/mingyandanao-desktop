@@ -9,8 +9,10 @@
 3. **孔**：同一排的孔排一条横链（左边 → 各孔心 → 右边），挂在离这一排近的那一侧；同一列的排一条竖链。
    `hole_spacing: inside` 时孔与孔之间的那几段画在片内、贴着这一排孔，孔到边的两段照旧在片外。
    每种孔径只引一个 φ。
-4. **异形**：每条直边一条对齐标注；弧边标弧长再引 R；四边形另标两条对角线（`diagonals`），尺寸线就压在对角线上；
-   孔对斜边的垂距照基准原样标（垂足 → 孔心）。
+4. **异形**：每条直边一条对齐标注；弧边标弧长再引 R；四边形另标两条对角线（`diagonals`）——尺寸线往右偏
+   `first_offset`、两头各一条界线拉回角点（2026-12-12 照中融的模板与人工拆的图改：原先尺寸线压在对角线上），外接框的
+   总宽总高照样标（原先四边形不标，人工图与模板都标）；孔对斜边的垂距照基准原样标（垂足 → 孔心），尺寸线往片内让一道；
+   离同一条边一样远的几个孔另标孔与孔之间的距离（中融模板「开喇叭孔沉头」）。
 5. 一条链里最短的那一段装不下字，整条链降一档字高，最小到 `h_min`。
 
 这里只排，不画：交回 `Dim`（坐标是这一片自己的局部坐标），由 `emit` 写成真的标注实体。
@@ -215,8 +217,8 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
          overall: bool | str = True, spans=()) -> Annot:
     """一片的全部标注。`details`：五金另画放大图（门夹的尺寸只标在放大图里）。
     `holes=False`：不标孔位与孔径（成品图：孔在主视图里标过了）。
-    `overall=False`：不标外接框的总宽总高——按四条边长与对角线给的四边形，外接框是程序算出来的数、
-    人没写过，边长加对角线已经把它定死了。`overall="h"`：只标总高（圆弧玻璃的展开图：总宽是程序加出来的，不标）。
+    `overall=False`：不标外接框的总宽总高。`overall="h"`：只标总高（圆弧玻璃的展开图：总宽是程序加出来的，不标）。
+    四边形照样标（2026-12-12 照中融人工拆的图改：原先按「边长加对角线已经定死了」不标，模板与人工图都标）。
     `spans`：顶上另排一道链 [(从哪儿, 到哪儿, 覆盖字)]——圆弧玻璃展开图上「直段 | 弧长 N | 直段」那一道。"""
     out = Annot()
     dims = out.dims
@@ -249,6 +251,11 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         pts = [(edge_x, y0)] + _ordered(side, [h.center for h in col]) + [(edge_x, y1)]
         inner = (x + (1 if side == "left" else -1) * std.n("dim.first_offset")) if inside else None
         _chain(dims, side, pts, tiers, std, inner_at=inner)
+    # 对斜边定位的孔：每条基准一条对齐标注，尺寸线朝片子中间那一侧让开一道；字比边长小一档
+    # （2026-12-12 照中融模板「开喇叭孔沉头」与中山项目人工图：孔位尺寸都写在片内，字 100、边长 130）
+    steps = _heights(std)
+    hole_h = steps[min(2, len(steps) - 1)]
+    rows: dict = {}
     for h in own:
         if not holes or h in chained:
             continue
@@ -256,9 +263,34 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
             d = g.dist(r.a, r.b)
             if d < 0.05:
                 continue
-            u = g.unit(g.sub(r.b, r.a))
-            base = g.add(r.b, g.mul(g.left(u), std.n("dim.tick") * 3.0))
-            dims.append(Dim("aligned", r.a, r.b, base, value=d, h=_fit_height([d], std)))
+            side = g.left(g.unit(g.sub(r.b, r.a)))
+            if g.dot(g.sub((cx, cy), g.mul(g.add(r.a, r.b), 0.5)), side) < 0:
+                side = g.mul(side, -1.0)
+            base = g.add(r.b, g.mul(side, std.n("dim.first_offset")))
+            dims.append(Dim("aligned", r.a, r.b, base, value=d, h=hole_h))
+            if not str(r.to).upper().startswith("HOLE:"):
+                rows.setdefault((str(r.to).strip().upper(), round(d, 1)), []).append((h, r))
+    # 离同一条边一样远的几个孔是一排：孔与孔之间各标一段（人工图上的「1777」「1798」）。
+    # 孔到边空得下两行字就标在孔和边之间，空不下就往片子里面让一道
+    for (_to, dist), members in sorted(rows.items()):
+        if len(members) < 2:
+            continue
+        toward = g.unit(g.sub(members[0][1].a, members[0][1].b))     # 孔心指向那条边
+        along = g.left(toward)
+        members.sort(key=lambda m: g.dot(m[0].center, along))
+        room = dist - max(max(m[0].dia, m[0].dia_big) for m in members) / 2.0
+        shift = g.mul(toward, room * 0.35) if room >= 2.2 * hole_h else g.mul(toward, -std.n("dim.first_offset"))
+        level = abs(along[1]) < 0.0175                                # 边差不多横平竖直：照横 / 竖量
+        upright = abs(along[0]) < 0.0175
+        for (ha, _ra), (hb, _rb) in zip(members, members[1:]):
+            a, b = ha.center, hb.center
+            base = g.add(g.mul(g.add(a, b), 0.5), shift)
+            if level:
+                dims.append(Dim("lin", a, b, base, 0.0, abs(b[0] - a[0]), hole_h))
+            elif upright:
+                dims.append(Dim("lin", a, b, base, 90.0, abs(b[1] - a[1]), hole_h))
+            else:
+                dims.append(Dim("aligned", a, b, base, value=g.dist(a, b), h=hole_h))
 
     # ---- 2. 边上的链 / 异形每条边
     for i in range(n):
@@ -285,10 +317,16 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
         for p, q in zip(pts, pts[1:]):
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
             dims.append(Dim("aligned", p, q, g.add(mid, g.mul(outward, off)), value=g.dist(p, q), h=h))
-        for sname, vec in (("bottom", (0.0, -1.0)), ("top", (0.0, 1.0)), ("left", (-1.0, 0.0)), ("right", (1.0, 0.0))):
+        sides = (("bottom", (0.0, -1.0)), ("top", (0.0, 1.0)), ("left", (-1.0, 0.0)), ("right", (1.0, 0.0)))
+        for sname, vec in sides:
             reach = max(g.dot(g.sub(g.add(p, g.mul(outward, off + h * 1.6)), (cx, cy)), vec) for p in (e.a, e.b))
             edge_reach = {"bottom": cy - y0, "top": y1 - cy, "left": cx - x0, "right": x1 - cx}[sname]
             tiers.reach[sname] = max(tiers.reach[sname], reach - edge_reach)
+        # 斜边的标注朝着哪一侧，那一侧就算已经排了一道：外接框的总尺寸要排到它外面，不然两条叠在一起
+        # （2026-12-12 照中融人工拆的图：右边那条几乎竖着的斜边 1778 在里、总高 1777 在外）
+        facing, lean = max(((s, g.dot(outward, v)) for s, v in sides), key=lambda t: t[1])
+        if lean > 0.7:
+            tiers.count[facing] = max(tiers.count[facing], 1)
 
     # ---- 3. 开口的深、圆角与弧形口的 R
     small = _heights(std)[min(1, len(_heights(std)) - 1)]
@@ -329,12 +367,7 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
             groups.setdefault((round(h.dia, 3), round(h.dia_big, 3)), []).append(h)
     for (_dia, _big), same in groups.items():
         first = same[0]
-        text = ""
-        if first.shape == "countersunk":
-            from bll.dwg.draw.emit import shown_number
-
-            pre = std.s("leader.dia_prefix")
-            text = f"{pre}{shown_number(first.dia_big)}/{pre}{shown_number(first.dia)}"
+        text = ""                                     # 喇叭孔沉头只写大口（小孔写在剖面示意里，同中融模板）
         hh = std.n("dim.h_detail")
         r = max(first.dia, first.dia_big) / 2.0
         label_w = (len(text) if text else 4) * DIGIT_W * hh
@@ -398,12 +431,15 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
 
     # ---- 6. 对角线（四边形）与总尺寸
     if not rect and n == 4 and std.get("dim.diagonals", True) and not _all_square(pane):
+        reach = std.n("dim.first_offset")
         for a, b in ((pane.verts[0], pane.verts[2]), (pane.verts[1], pane.verts[3])):
-            dims.append(Dim("aligned", a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), value=g.dist(a, b),
-                            h=std.n("dim.h_detail"), on_line=True, text_at=0.3))
+            dims.append(Dim("aligned", a, b, g.add(a, g.mul(_right_normal(a, b), reach)), value=g.dist(a, b),
+                            h=std.n("dim.h_detail"), text_at=0.38))
     lim = std.n("dim.overall_min_offset")
     w_side = "top" if std.s("dim.overall_w") == "top" else "bottom"
     h_side = "right" if std.s("dim.overall_h") == "right" else "left"
+    if not rect:
+        h_side = _upright_side(pane, h_side)
     if not overall:
         out.margin = dict(tiers.reach)
         return out
@@ -418,6 +454,37 @@ def plan(pane: PaneModel, std: Std, *, rect: bool, details: bool = True, holes: 
 
     out.margin = dict(tiers.reach)
     return out
+
+
+def _upright_side(pane: PaneModel, default: str) -> str:
+    """异形的总高标在哪一侧：左右两侧哪一侧的边更「竖」（竖向占的更长、更贴着外接框）就标在哪一侧，一样时照标准。
+    2026-12-12 照中融人工拆的图：NC301 右边那条几乎竖着、总高标在右；NC306、NC612 左边那条竖、总高标在左。"""
+    x0, y0, x1, y1 = pane.box
+    tol = max((x1 - x0) * 0.08, 1.0)
+
+    def cover(x_side: float) -> float:
+        got = 0.0
+        for e in pane.base:
+            if e.is_arc:
+                continue
+            (ax, ay), (bx, by) = e.a, e.b
+            if abs(ax - x_side) <= tol and abs(bx - x_side) <= tol:
+                got += abs(by - ay) - abs(bx - ax)
+        return got
+
+    left, right = cover(x0), cover(x1)
+    if abs(left - right) <= 1.0:
+        return default
+    return "left" if left > right else "right"
+
+
+def _right_normal(a: Pt, b: Pt) -> Pt:
+    """对角线的尺寸线往哪边偏：垂直于对角线、朝右（+x）的那一侧——中融的模板与人工拆的图都这么画
+    （2026-12-12 照 docs/中融画图 校准：尺寸线不压在对角线上，两头各一条界线拉回角点）。"""
+    nrm = g.left(g.unit(g.sub(b, a)))
+    if nrm[0] < -1e-9 or (abs(nrm[0]) <= 1e-9 and nrm[1] < 0):
+        nrm = g.mul(nrm, -1.0)
+    return nrm
 
 
 def _all_square(pane: PaneModel) -> bool:
@@ -466,5 +533,15 @@ def _crosses(p1: Pt, p2: Pt, p3: Pt, p4: Pt) -> bool:
 
 
 def _has_dim_of(dims, value: float, angle: float) -> bool:
-    """有没有一条横量（0）/ 竖量（90）的标注，量出来正是这个数。"""
-    return any(d.kind == "lin" and abs(d.angle - angle) < 1e-6 and abs(d.value - value) < 0.05 for d in dims)
+    """有没有一条横量（0）/ 竖量（90）的标注，量出来正是这个数。异形贴着外接框的那条横 / 竖边是对齐标注，也算
+    （2026-12-12：四边形也标总尺寸之后，竖着的左边 1260 与总高 1260 不重复标）。"""
+    for d in dims:
+        if abs(d.value - value) >= 0.05:
+            continue
+        if d.kind == "lin" and abs(d.angle - angle) < 1e-6:
+            return True
+        if d.kind == "aligned":
+            dx, dy = abs(d.b[0] - d.a[0]), abs(d.b[1] - d.a[1])
+            if (angle == 0.0 and dy < 0.05) or (angle == 90.0 and dx < 0.05):
+                return True
+    return False

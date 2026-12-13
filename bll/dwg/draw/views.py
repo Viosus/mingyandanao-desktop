@@ -52,7 +52,7 @@ def _extent(pane: PaneModel, annot: Annot, off: Pt) -> tuple:
 def arrange(model: Model, std: Std) -> Sheet:
     """排版：每个视图的标注先排好，再从左往右摆。"""
     rect = model.spec.outline.kind == "rect"
-    overall: bool | str = model.spec.outline.kind != "quad"
+    overall: bool | str = True          # 四边形也标外接框（2026-12-12 照中融人工拆的图）
     details = wants_details(model)
     spans = ()
     bend = getattr(model, "bend", None)
@@ -99,6 +99,11 @@ def _finished_copy(pane: PaneModel) -> PaneModel:
     return replace(pane, solid=list(pane.ring), hidden=[], mods=mods)
 
 
+def shown_radius(h) -> float:
+    """一个圆孔在正视图上画多大：喇叭孔沉头画大口那一圈，别的画孔径。"""
+    return (h.dia_big if h.shape == "countersunk" and h.dia_big > h.dia else h.dia) / 2.0
+
+
 def _note_leader(msp, p_from: Pt, p_to: Pt, std: Std) -> None:
     row = std.line("dim")
     msp.add_lwpolyline([p_from, p_to], dxfattribs=row)
@@ -121,9 +126,8 @@ def draw_pane(doc, msp, view: Placed, std: Std, model: Model) -> None:
                    (c[0] + h.w / 2, c[1] + h.h / 2), (c[0] - h.w / 2, c[1] + h.h / 2)]
             emit.add_segs(msp, [g.line(pts[i], pts[(i + 1) % 4]) for i in range(4)], glass)
         else:
-            msp.add_circle(c, h.dia / 2.0, dxfattribs=dict(glass))
-            if h.shape == "countersunk" and h.dia_big > h.dia:
-                msp.add_circle(c, h.dia_big / 2.0, dxfattribs=dict(glass))
+            # 喇叭孔沉头：正视面上看得见的是大口那一圈，小孔的孔径写在剖面示意里（中融模板只画一个圆）
+            msp.add_circle(c, shown_radius(h), dxfattribs=dict(glass))
     x0, y0, x1, y1 = pane.box
     cx = (x0 + x1) / 2.0
 
@@ -209,9 +213,35 @@ def draw_pane(doc, msp, view: Placed, std: Std, model: Model) -> None:
     marked = pane.key != "A" or len(model.panes) == 1       # 有 A / B 两片时只写在 B 片上
     if mark and corner in ("BL", "BR", "TL", "TR") and marked:
         h = std.n("text.mark_h")
-        mx = x0 + _INSET if corner.endswith("L") else x1 - _INSET
-        my = y0 + _INSET if corner.startswith("B") else y1 - _INSET - h
+        mx, my = mark_at(pane, corner, h, len(mark))
         emit.add_text(msp, mark, (mx + off[0], my + off[1]), h, std, align="LEFT" if corner.endswith("L") else "RIGHT")
+
+
+def mark_at(pane: PaneModel, corner: str, h: float, chars: int = 1) -> Pt:
+    """「标」的插入点（左对齐写左下 / 左上角的、右对齐写右边的）：贴着那个角的**真顶点**、往片内让开，字整个落在玻璃里。
+
+    原先摆在外接框的角上：斜边的四边形、异形片那个角并不在外接框角上，字会写到玻璃外面或压在线上
+    （2026-12-12 照中融人工拆的图改：人工图上「标」在左下角顶点里面、离两条边各一截）。"""
+    x0, y0, x1, y1 = pane.box
+    cx = x0 if corner.endswith("L") else x1
+    cy = y0 if corner.startswith("B") else y1
+    verts = list(pane.verts) or [(cx, cy)]
+    vx, vy = min(verts, key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
+    sx = 1.0 if corner.endswith("L") else -1.0
+    sy = 1.0 if corner.startswith("B") else -1.0
+    w = h * max(1, int(chars))
+    poly = g.flatten(pane.ring) if pane.ring else [tuple(p) for p in verts]
+    margin = h * 0.35
+    my = vy + sy * (_INSET + (0.0 if sy > 0 else h))
+    lo_y, hi_y = (my, my + h) if sy > 0 else (my, my + h)
+    for k in range(60):
+        mx = vx + sx * (_INSET + k * h * 0.25)
+        left = mx if sx > 0 else mx - w
+        box = [(left - margin, lo_y - margin), (left + w + margin, lo_y - margin),
+               (left + w + margin, hi_y + margin), (left - margin, hi_y + margin)]
+        if all(g.inside(p, poly) for p in box):
+            return mx, my
+    return vx + sx * _INSET, my
 
 
 def draw_notes(msp, sheet: Sheet, std: Std, model: Model) -> float:

@@ -649,8 +649,13 @@ def _resolve_holes(spec: SketchSpec, pane: PaneModel, key: str, rect: bool, out:
                     if not all(g.inside(p, poly) for p in corners):
                         raise _Bad(f"{what}伸到玻璃外面了")
                 else:
-                    dia = h.dia_b if key.upper() == "B" and h.dia_b.v is not None else h.dia
+                    on_b = key.upper() == "B" and h.dia_b.v is not None
+                    dia = h.dia_b if on_b else h.dia
                     hg.dia = _need(dia, f"{what}的孔径")
+                    if hg.shape == "countersunk" and on_b:
+                        # 合片的喇叭孔沉头只开在 A 片（室外那一片）；B 片是直孔，孔径另给
+                        # （2026-12-12 照中融模板「开喇叭孔沉头（大小孔）」与中山项目人工图：B 片只画 φ42 一个圆）
+                        hg.shape = "round"
                     if hg.shape == "countersunk":
                         hg.dia_big = _need(h.dia_big, f"{what}沉头大口的直径")
                         if hg.dia_big <= hg.dia:
