@@ -229,3 +229,238 @@ def test_a_hand_sketch_with_an_outward_standard_lands_the_public_format_first(tm
     plan.std_out = None
     path, _said = redraw.render_redraw(plan, plan.spec)
     assert "\n" not in path and Path(path).name.startswith("草图" + redraw.DRAWN_MARK)
+
+
+# ---------------------------------------------------------------- 没读进来的线（2026-12-13）
+# 用户：「没读进来的线用户要知道是哪一条，而且如果一张cad里有复数的图，是需要拆分成多个单张图的。」
+
+
+def _hidden(doc):
+    if "HIDDEN" not in doc.linetypes:
+        doc.linetypes.add("HIDDEN", pattern=[12.7, 6.35, -6.35])
+    return {"linetype": "HIDDEN"}
+
+
+def _exploded_dim(doc, ms, a, b, *, name, gap=30.0, h=130.0, off=300.0):
+    """中融模板那样炸成块的一条尺寸：两条界线（离顶点 `gap` 起头）、一条尺寸线、一个数。"""
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(ux, uy)
+    nx, ny = -uy / length, ux / length
+    block = doc.blocks.new(name)
+    for p in (a, b):
+        block.add_line((p[0] + nx * gap, p[1] + ny * gap), (p[0] + nx * off, p[1] + ny * off))
+    block.add_line((a[0] + nx * (off - 50), a[1] + ny * (off - 50)), (b[0] + nx * (off - 50), b[1] + ny * (off - 50)))
+    block.add_text(str(round(length)), dxfattribs={"height": h,
+                                                   "insert": ((a[0] + b[0]) / 2 + nx * off, (a[1] + b[1]) / 2 + ny * off)})
+    ms.add_blockref(name, (0, 0))
+
+
+def test_lines_left_inside_a_piece_are_listed_with_numbers_and_must_be_ticked():
+    """片里画着、没读进外形与孔的线一样一样列出来：大小片的小片（一圈闭合的线）、虚线画的缺口、太大不像孔的圆；
+    孔的十字中心线、当了孔的圆不算。确认窗里一样一行，恒待核，勾过才出图。"""
+    from bll.dwg import redraw_review as rv
+
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    _ring(ms, [(60, 60), (1940, 60), (1940, 940), (60, 940)])                      # 大小片：套在里面的小片
+    dash = _hidden(doc)
+    for a, b in (((1700, 1000), (1700, 880)), ((1700, 880), (1800, 880)), ((1800, 880), (1800, 1000))):
+        ms.add_line(a, b, dxfattribs=dash)                                         # 虚线画的缺口
+    ms.add_circle((300, 300), 20)                                                  # 一个孔
+    ms.add_line((270, 300), (330, 300))                                            # 孔的十字中心线
+    ms.add_line((300, 270), (300, 330))
+    ms.add_circle((1000, 500), 400)                                                # 太大，不是孔
+    got = public_cad.read_doc(doc)
+    assert len(got.pieces) == 1
+    piece = got.pieces[0]
+    assert len(piece.spec.holes) == 1
+    whats = [x.what for x in piece.left]
+    assert len(whats) == 3, whats
+    assert any(w.startswith("一串虚线（3 段") for w in whats)
+    assert any(w.startswith("一圈闭合的线（1880×880）") for w in whats)
+    assert any(w.startswith("一个圆（直径 800") for w in whats)
+    assert [x.no for x in piece.left] == [1, 2, 3]
+    assert all(x.paths for x in piece.left)
+    spec = piece.spec
+    assert [(u.no, u.text, u.review) for u in spec.unread] == [(x.no, x.what, True) for x in piece.left]
+    std = fx.standard()
+    assert draw.build(spec, std).ok, "引擎不看没读进来的那几样"
+    st = rv.status(spec, std)
+    assert not st.can_draw and st.said == "没读进来的还有 3 样待核。"
+    rows = [r for r in rv.rows(spec, std) if r.group == "unread" or r.path == "unread"]
+    assert rows[0].label == rv.UNREAD_GROUP and rows[0].kind == "group"
+    assert [r.label for r in rows[1:]] == [f"{x.no}　{x.what}" for x in piece.left]
+    assert all(r.review for r in rows[1:])
+    rv.confirm(spec, "unread[0]")
+    assert rv.status(spec, std).said == "没读进来的还有 2 样待核。"
+    rv.confirm(spec, "unread")
+    assert rv.status(spec, std).can_draw
+
+
+def test_a_frame_drawn_with_lines_around_several_pieces_does_not_swallow_them():
+    """图框是一圈线、把几片都围在里面：原先框里每一片的尺寸都算成图框的，图框当成了一片、真正的几片全没了。
+    现在只算量在自己外形线上的标注：图框一条都没有，几片照样各拆成一片。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    _rect_with_dims(ms, x0=3000, w=1500, h=900)
+    _ring(ms, [(-500, -800), (5200, -800), (5200, 1800), (-500, 1800)])
+    got = public_cad.read_doc(doc)
+    assert [[round(v) for v in p.box] for p in got.pieces] == [[0, 0, 2000, 1000], [3000, 0, 4500, 900]]
+    assert all(not p.left for p in got.pieces)
+
+
+def test_a_rounded_frame_around_pieces_is_not_a_piece():
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    ms.add_lwpolyline([(-500, -800, 0), (2500, -800, 0.2), (2500, 1800, 0), (-500, 1800, 0.2)], format="xyb",
+                      close=True)
+    got = public_cad.read_doc(doc)
+    assert [[round(v) for v in p.box] for p in got.pieces] == [[0, 0, 2000, 1000]]
+
+
+def test_a_piece_whose_dimensions_were_exploded_into_blocks_is_still_one_piece():
+    """中融的图把尺寸炸成了块（界线离顶点 30 起头、没有一条 DIMENSION）：直边的片照样认；片里那种块是标注，不算没读进来。
+    片里一个画着一圈线、不带数的块照算没读进来。"""
+    doc, ms = _doc()
+    pts = [(0, 0), (2000, 0), (2000, 1000), (0, 1000)]
+    _ring(ms, pts)
+    _exploded_dim(doc, ms, pts[1], pts[0], name="D1")
+    _exploded_dim(doc, ms, pts[0], pts[3], name="D2")
+    _exploded_dim(doc, ms, (800, 400), (1100, 400), name="D3", gap=0, off=60)      # 片里的一条尺寸
+    block = doc.blocks.new("开口")
+    for a, b in (((0, 0), (200, 0)), ((200, 0), (200, 100)), ((200, 100), (0, 100)), ((0, 100), (0, 0))):
+        block.add_line(a, b)
+    ms.add_blockref("开口", (1500, 600))
+    got = public_cad.read_doc(doc)
+    assert len(got.pieces) == 1, got.said
+    assert [x.what for x in got.pieces[0].left] == ["一个块「开口」"]
+
+
+def test_the_original_picture_marks_what_was_left_in_red():
+    """左边那张原图上描红：同一片，带着没读进来的那几样渲出来的图比不带的多出一片红。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    _ring(ms, [(60, 60), (1940, 60), (1940, 940), (60, 940)])
+    got = public_cad.read_doc(doc)
+    piece = got.pieces[0]
+    plain, marked = (public_cad.piece_pngs(doc, [piece.box], lefts=lefts)[0] for lefts in (None, [piece.left]))
+    assert plain and marked
+
+    def red(png: bytes) -> int:
+        data = Image.open(BytesIO(png)).convert("RGB").tobytes()
+        return sum(1 for r, g, b in zip(data[0::3], data[1::3], data[2::3]) if r > 180 and g < 90 and b < 90)
+
+    assert red(marked) > red(plain) + 200
+
+
+def test_the_plan_says_which_pieces_have_lines_left_and_ticking_them_is_not_editing(tmp_path, monkeypatch):
+    """两片的图只有第二片里有没读进来的线：那一句点名第二片；只有它那一页带着待核的那几样。
+    勾掉没读进来的那几样不算改了参数——出图照样拿客户图对一遍（`verify.agrees`）。"""
+    import copy
+
+    from bll.dwg import redraw_review as rv
+
+    monkeypatch.setattr(company, "active", lambda **_k: fx.standard())
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    ms.add_text("BL-01", dxfattribs={"insert": (800, 500), "height": 60})
+    _rect_with_dims(ms, x0=3000, w=1500, h=900)
+    ms.add_text("BL-02", dxfattribs={"insert": (3600, 400), "height": 60})
+    _ring(ms, [(3050, 50), (4450, 50), (4450, 850), (3050, 850)])
+    src = tmp_path / "客户图.dxf"
+    doc.saveas(src)
+    plan = redraw.plan_redraw(src, which="in")
+    assert [p["title"] for p in plan.pages] == ["BL-01", "BL-02"]
+    assert plan.note == (redraw.CAD_READ_SAID.format(n=2, names="BL-01、BL-02")
+                         + redraw.CAD_LEFT_SAID.format(names="BL-02"))
+    assert not plan.pages[0]["spec"].unread and len(plan.pages[1]["spec"].unread) == 1
+    ticked = copy.deepcopy(plan.pages[1]["spec"])
+    rv.confirm(ticked, "unread")
+    assert redraw._untouched_marks(plan, "BL-02", ticked) == list(plan.pages[1]["marks"])   # noqa: SLF001
+
+
+def test_a_figure_whose_glass_never_closes_into_a_ring_is_named_not_silently_dropped():
+    """一张图上几张小图：一张的玻璃画成丁字口（线没接成一圈），读不出来。原先那张小图的框当成了一片；
+    现在框不算一片，那一处点名说出来（「复数的图要拆分成多个单张图」，拆不出来的要说）。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    ms.add_text("BL-01", dxfattribs={"insert": (800, 500), "height": 60})
+    _ring(ms, [(3000, -300), (6000, -300), (6000, 1500), (3000, 1500)])            # 第二张小图的框
+    for a, b in (((3200, 0), (5800, 0)), ((3200, 0), (3200, 1200)), ((5800, 0), (5800, 1200)),
+                 ((3100, 1200), (5900, 1200))):                                   # 上边伸出去：没接成一圈
+        ms.add_line(a, b)
+    _dim(ms, (3200, 0), (5800, 0))
+    _dim(ms, (3200, 0), (3200, 1200))
+    ms.add_text("BL-02", dxfattribs={"insert": (4300, 600), "height": 60})
+    got = public_cad.read_doc(doc)
+    assert [p.name for p in got.pieces] == ["BL-01"]
+    assert got.skipped == ["BL-02"]
+    assert redraw.skipped_said(got.skipped) == "BL-02 那里画着尺寸，没认出一片玻璃。"
+    assert redraw.skipped_said(["", "BL-02", ""]) == "BL-02 那里画着尺寸，没认出一片玻璃。另有 2 处画着尺寸，没认出一片玻璃。"
+
+
+def test_identical_things_drawn_many_times_are_one_row_and_a_drawing_full_of_lines_is_one_row():
+    """同样的一圈画了好多处并成一行「共 N 处」；一片里散着几十样（那多半是平面图、立面图）并成一行。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms, w=4000, h=3000)
+    for k in range(5):
+        x = 300 + k * 700
+        _ring(ms, [(x, 1000), (x + 400, 1000), (x + 400, 1600), (x, 1600)])
+    got = public_cad.read_doc(doc)
+    assert [x.what for x in got.pieces[0].left] == ["一圈闭合的线（400×600），共 5 处"]
+    assert len(got.pieces[0].left[0].paths) == 20
+
+    doc, ms = _doc()
+    _rect_with_dims(ms, w=4000, h=3000)
+    for k in range(40):
+        x, y = 200 + (k % 8) * 450, 300 + (k // 8) * 500
+        ms.add_line((x, y), (x + 100 + k, y + 100))
+    got = public_cad.read_doc(doc)
+    (row,) = got.pieces[0].left
+    assert row.what.startswith("一大片线（40 样")
+
+
+def test_section_views_beside_a_piece_are_not_pieces_of_their_own():
+    """一个框里画正面加上下、左右两个剖面（武清那种加工图）：剖面窄边是玻璃厚度、长边和正面一样长，不是一片；
+    原先一片玻璃出三张图。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms, w=1381.3, h=3592)
+    top = [(0, 3800), (1381.3, 3800), (1381.3, 3860), (0, 3860)]
+    side = [(1600, 0), (1660, 0), (1660, 3592), (1600, 3592)]
+    for pts in (top, side):
+        _ring(ms, pts)
+        _dim(ms, pts[0], pts[1])
+        _dim(ms, pts[0], pts[3])
+    got = public_cad.read_doc(doc)
+    assert [[round(v) for v in p.box] for p in got.pieces] == [[0, 0, 1381, 3592]]
+
+
+def test_a_revision_cloud_and_a_huge_plan_frame_are_not_pieces():
+    """审图圈出来的云线（一圈全是弧、弧又多）、比 25 米还长的大框都不是一片。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    pts = []
+    for k in range(16):
+        a = 2 * math.pi * k / 16
+        pts.append((6000 + 1500 * math.cos(a), 500 + 1000 * math.sin(a), 0.4))
+    ms.add_lwpolyline(pts, format="xyb", close=True)
+    _rect_with_dims(ms, x0=-40000, w=30000, h=8000)
+    got = public_cad.read_doc(doc)
+    assert [[round(v) for v in p.box] for p in got.pieces] == [[0, 0, 2000, 1000]]
+
+
+def test_the_small_piece_inside_is_said_once_not_also_as_a_figure_left_unread():
+    """大小片里那一片小的标了自己的尺寸：只在「没读进来的线」里说一次，不再当成「画着尺寸、没认出一片玻璃」。"""
+    doc, ms = _doc()
+    _rect_with_dims(ms)
+    inner = [(60, 60), (1940, 60), (1940, 940), (60, 940)]
+    _ring(ms, inner)
+    _dim(ms, inner[0], inner[1])
+    _dim(ms, inner[0], inner[3])
+    got = public_cad.read_doc(doc)
+    assert len(got.pieces) == 1 and got.skipped == []
+    assert [x.what for x in got.pieces[0].left] == ["一圈闭合的线（1880×880）"]

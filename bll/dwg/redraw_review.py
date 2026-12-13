@@ -11,6 +11,8 @@
 - 人填的数来历记「人填的」；选了标准里的五金预设，尺寸在标准里，不在这张表上。
 - 「定位」那几行名字就是基准（「离左边」「离孔 1 往右」），能换。
 - 能不能出图只有一处判：`status`——没有待核的、引擎解得出（`draw.build`）才行；解不出的那一句就是原因。
+- 客户 CAD 上那一片里没读进来的线（`spec.unread`，2026-12-13）一样一行、恒待核：编号同左边原图上描红的那个，
+  人勾过才出图（「没读进来的线用户要知道是哪一条」）；勾组头一下清一整组。
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from schemas.sketch import (SRC_ZH, Bend, Corner, Cutout, EdgeArc, Frit, Hardwar
 
 NOT_GIVEN = "未提供"
 REVIEW = "待核"
+#: 客户 CAD 上那一片里没读进来的东西那一组（2026-12-13）
+UNREAD_GROUP = "没读进来的线"
 COLUMNS = ("名字", "值", "来历", "状态")
 
 #: 图型（确认窗最上面那一格）：键 → 名字
@@ -354,6 +358,10 @@ def rows(spec: SketchSpec, std: dict | None) -> list[Row]:
     if mark_text:
         out.append(_choice("mark", f"「{mark_text}」写在", spec.mark, MARKS, "notes"))
 
+    if spec.unread:
+        out.append(Row("unread", UNREAD_GROUP, "group"))
+        out += [Row(f"unread[{i}]", f"{u.no}　{u.text}", "unread", review=bool(u.review), group="unread")
+                for i, u in enumerate(spec.unread)]
     unused = [s for s in spec.seen if not s.used and s.kind == "number" and s.text.strip()]
     if unused:
         out.append(Row("seen", "图上没用上的数", "group"))
@@ -380,12 +388,25 @@ def _fields(obj):
 
 
 def pending(spec: SketchSpec) -> int:
-    """还有几格待核。"""
-    return sum(1 for f in _fields(spec) if f.review)
+    """还有几格待核（客户 CAD 上没读进来的那几样一样一格）。"""
+    return sum(1 for f in _fields(spec) if f.review) + unread_pending(spec)
+
+
+def unread_pending(spec: SketchSpec) -> int:
+    """没读进来的那几样还有几样没勾。"""
+    return sum(1 for u in spec.unread if u.review)
 
 
 def confirm(spec: SketchSpec, path: str) -> None:
     """勾「核对过」：一行，或一组里的每一行（`path` 是组头时）。"""
+    if path == "unread" or path.startswith("unread["):
+        try:
+            picked = spec.unread if path == "unread" else [get(spec, path)]
+        except (KeyError, IndexError, AttributeError):
+            return
+        for u in picked:
+            u.review = False
+        return
     if path in ("notes", "front"):
         targets = [spec.front]
     elif path == "outline":
@@ -621,7 +642,9 @@ def status(spec: SketchSpec, std: dict | None) -> Status:
     if not built.ok:
         said = "；".join(built.problems[:3]) + "。"
     elif left:
-        said = f"还有 {left} 格{REVIEW}。"
+        lines = unread_pending(spec)
+        said = "；".join(x for x in (f"还有 {left - lines} 格{REVIEW}" if left > lines else "",
+                                     f"没读进来的还有 {lines} 样{REVIEW}" if lines else "") if x) + "。"
     else:
         said = "；".join(built.notes[:2]) + ("。" if built.notes else "")
     return Status(built, said, left)

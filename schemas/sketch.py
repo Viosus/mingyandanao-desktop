@@ -65,6 +65,17 @@ class Seen(BaseModel):
     used: bool = False
 
 
+class Unread(BaseModel):
+    """客户 CAD 上这一片里没读进来的一样东西（2026-12-13）：一串连着的线、一个大圆、一块填充、一个块。
+
+    用户：「没读进来的线用户要知道是哪一条」——确认窗里一行（`no` 与左边原图上描红的编号是同一个），
+    恒待核，人勾过才出图；绘图引擎不看它。"""
+
+    no: int = 0
+    text: str = ""
+    review: bool = True
+
+
 class Ref(BaseModel):
     """一条定位：离 `to` 多少。`to` 是边（`B/R/T/L`、`E3`）或另一个孔（`hole:h1`，这时要写 `dir`）。"""
 
@@ -220,3 +231,4 @@ class SketchSpec(BaseModel):
     mark: str = ""                       # 「标」写在哪个角（BL / BR / TL / TR）；空 = 这一张不写
     views: Views = Field(default_factory=Views)
     seen: list[Seen] = Field(default_factory=list)
+    unread: list[Unread] = Field(default_factory=list)   # 客户 CAD 上这一片里没读进来的东西（引擎不看，确认窗要人勾）

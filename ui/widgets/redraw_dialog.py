@@ -288,7 +288,7 @@ class RedrawDialog(QDialog):
                 item.setData(0, _PATH_ROLE, r.path)
                 item.setData(0, _KIND_ROLE, r.kind)
                 self._items[r.path] = item
-                if r.kind == "seen":
+                if r.kind in ("seen", "unread"):
                     continue
                 if r.kind == "choice":
                     self._tree.setItemWidget(item, 1, self._combo(r.path, r.choices, r.chosen, r.label))

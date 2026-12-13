@@ -141,6 +141,21 @@ def plan_redraw(src: str | Path | None = None, *, which: str = "in", name: str =
 
 #: 从客户 CAD 上读出几片时那一句
 CAD_READ_SAID = "从图上读出 {n} 片：{names}。"
+#: 有几片里有没读进来的线时接在后面那一句（2026-12-13）
+CAD_LEFT_SAID = "{names} 里有没读进来的线。"
+#: 图上有一处画着尺寸、却没认出一片玻璃（2026-12-13，「一张cad里有复数的图，是需要拆分成多个单张图的」）
+CAD_SKIP_NAMED = "{names} 那里画着尺寸，没认出一片玻璃。"
+CAD_SKIP_COUNT = "另有 {n} 处画着尺寸，没认出一片玻璃。"
+
+
+def skipped_said(skipped: list) -> str:
+    """没拆出来的那几处说成一句：认得出编号的点名，认不出的报个数。"""
+    names = [s for s in skipped if s]
+    said = CAD_SKIP_NAMED.format(names="、".join(names)) if names else ""
+    rest = len(skipped) - len(names)
+    if rest:
+        said += CAD_SKIP_COUNT.format(n=rest)
+    return said
 
 
 def _cad_plan(src, std: dict, *, which: str, name: str, title: str, should_stop=None, progress=None):
@@ -152,7 +167,8 @@ def _cad_plan(src, std: dict, *, which: str, name: str, title: str, should_stop=
     got = public_cad.read_pieces(src, should_stop=should_stop)
     if not got.pieces:
         return None
-    pngs = public_cad.piece_pngs(got.doc, [p.box for p in got.pieces]) if got.doc is not None else []
+    pngs = (public_cad.piece_pngs(got.doc, [p.box for p in got.pieces], lefts=[p.left for p in got.pieces])
+            if got.doc is not None else [])
     pages = []
     for k, piece in enumerate(got.pieces):
         spec = cad_ready(piece.spec, std)
@@ -161,6 +177,10 @@ def _cad_plan(src, std: dict, *, which: str, name: str, title: str, should_stop=
                       "config": piece.config, "notes": list(piece.notes), "marks": list(piece.marks)})
     names = "、".join(p["title"] for p in pages)
     note = CAD_READ_SAID.format(n=len(pages), names=names)
+    left = [p["title"] for p, piece in zip(pages, got.pieces) if piece.left]
+    if left:
+        note += CAD_LEFT_SAID.format(names="、".join(left))
+    note += skipped_said(got.skipped)
     first = pages[0]
     return RedrawPlan(spec=first["spec"], std=std, image=first["png"], name=name, which=which, title=title,
                       note=note, flags=list(got.notes), pages=pages)
@@ -235,7 +255,8 @@ def _untouched_marks(plan: RedrawPlan, title: str, spec) -> list | None:
     for page in getattr(plan, "pages", None) or []:
         if page.get("title") == title and page.get("marks"):
             try:
-                same = page["spec"].model_dump() == spec.model_dump()
+                # 勾没读进来的那几样不算改参数
+                same = page["spec"].model_dump(exclude={"unread"}) == spec.model_dump(exclude={"unread"})
             except Exception:  # noqa: BLE001
                 same = False
             return list(page["marks"]) if same else None
