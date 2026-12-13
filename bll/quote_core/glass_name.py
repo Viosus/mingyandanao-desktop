@@ -471,6 +471,10 @@ _DESC_TAIL_RE = re.compile(r"(\s*)((?:[单双三四]玻)?(?:[单一双两二三]
 _WARM_TAIL_RE = re.compile(r"\s*[(（]\s*暖边\s*[)）]\s*$")
 #: 最后一片后面的品种字样（「6+12A+6钢化中空玻璃」「…+12钢化夹胶中空」）：钢化程度说的是每一片
 CATEGORY_TAIL_RE = re.compile(r"(弯?半?钢化)((?:(?:夹胶|夹层)(?:中空)?|夹中空|中空)(?:玻璃)?)\s*$")
+#: 品种字样写在钢化程度前面（「6Low-E+12A+6中空钢化玻璃」，2026-12-13 一份总包提料单的窗玻璃写法）：钢化程度同上说的是每一片。
+#: 原先没有这一条，「6中空钢化玻璃」被 `_CAVITY_WORD_RE` 当成 6mm 的中空层，整块读成一片玻璃两个中空层
+#: 后面还括着一句说明的（同一格下一行「(色号：…)」）一起认，那句说明说的是整块玻璃、不是这一片
+CATEGORY_TAIL_REV_RE = re.compile(r"((?:(?:夹胶|夹层)(?:中空)?|夹中空|中空))(弯?半?钢化)(?:玻璃)?\s*(?:[（(][^()（）]*[)）]\s*)?$")
 #: 最后一片后面的「双超白」「全超白（钢化）」：说的是每一片的颜色
 SPREAD_COLOR_RE = re.compile(r"(双|全)\s*(超白|白玻|普白)\s*(半?钢化?)?\s*(?:夹胶|夹层|中空|玻璃)*\s*$")
 #: 品种字样前面那一片只写了厚度、颜色、钢化程度（「12超白钢化」）
@@ -609,6 +613,10 @@ def parse(config: str) -> GlassName:
     if parts:
         last = parts[-1]
         cat = CATEGORY_TAIL_RE.search(last)
+        rev = None if cat else CATEGORY_TAIL_REV_RE.search(last)
+        if rev and len(parts) > 1 and rev.start() > 0:
+            out.all_temper = out.all_temper or _temper_word(rev.group(2))
+            parts[-1] = last[:rev.start()].rstrip()
         if cat and len(parts) > 1 and cat.start() > 0:
             out.all_temper = out.all_temper or _temper_word(cat.group(1))
             parts[-1] = last[:cat.start(2)].rstrip()
