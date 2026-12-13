@@ -30,6 +30,9 @@ def test_the_template_follows_the_order_form_in_order():
     # 题号没读成 0：YAML 会把键名 no 读成布尔值「否」（当天真踩到一次）
     assert 0 not in nos
     assert nos == sorted(nos) and nos[0] == 1 and nos[-1] == 47
+    # 2026-12-12：45～47 三项只跟着单据问（`only_with_docs`，订单包那两种单据），别的单子不摆；恒问的照旧 48 项
+    assert len([s for s in specs if not s.only_with_docs]) == 48
+    assert {s.key for s in specs if s.only_with_docs} == {"plan_arrival_date", "dispatch_site", "config_in_contract"}
     assert keys[:5] == ["order_date", "delivery_date", "customer", "project_name", "contact_phone"]
     # 下单信息表（新）的先后：返利 → 产品明细 → 原片要求 → 价格 → 形状 → 磨边 → 钻铣 → 彩釉 → 钢化 → 夹层 → 中空 → 包装 → 运输
     order = [keys.index(k) for k in ("rebate", "product_detail", "raw_glass", "price", "shape", "edge", "cnc",

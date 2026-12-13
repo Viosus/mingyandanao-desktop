@@ -107,7 +107,8 @@ def _classify(path: Path) -> tuple[str, object, str]:
     """判这份文件是什么。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
 
     判据只此一份在 `bll/sources/reparse.classify`（2026-10-14：明言AI 的 file_parse 也用它）。那边认得生产任务单 PDF，
-    **这份工具照旧只重解析合同与料单**——任务单交回空串，行为与原先逐字相同。"""
+    **这份工具照旧只重解析合同与料单**——任务单交回空串，行为与原先逐字相同。
+    总包订单包的表头 / 提料单（2026-12）照交回，由 `_reparse_wl` 办。"""
     from bll.sources.reparse import classify
 
     kind, parsed, fmt = classify(path)
@@ -153,6 +154,8 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         return "fail", f"#{fid} 取不到文件：{why or row['src_path']}"
 
     doc_kind, parsed, fmt = _classify(path)
+    if doc_kind in ("procure_plan", "glass_takeoff"):
+        return _reparse_wl(conn, row, path, doc_kind, parsed, apply=apply, why=why)
     if not doc_kind and not can_auto_parse(fmt):
         return "skip", f"#{fid} {path.name}：{fmt} 按规矩不自动解析，只留档案"
     if not doc_kind:
@@ -209,6 +212,51 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     tail = f"；顺带删掉误判留下的空壳任务单 {dropped} 张" if dropped else ""
     return "ok", (f"#{fid} {path.name}：已重判为{note}"
                   f"（{_where(conn, order_id)}）{moved}{tail}")
+
+
+def _reparse_wl(conn, row, path: Path, doc_kind: str, parsed, *, apply: bool, why: str) -> tuple[str, str]:
+    """总包订单包的表头 / 提料单（2026-12-12 补：原先落到料单那一支、取 `parsed.sheets` 当场抛）。
+
+    试跑只说会怎么判；`--apply` 走 `bll/sources/reparse.parse_registered`（与明言AI 的 file_parse 同一条路：
+    重写类型与快照、拿掉从前当成料单读进库的那几行）。提料单的 PDF 版不读明细、只留档案，但那一行照样改记成玻璃提料单、
+    拿掉从前误读进库的那几行（2026-12-12 复核：原先这里一律按「跳过」算、一个字不改，老版本照文件名记成料单的那几份
+    在列清单里看着就是没得改的）。"""
+    from bll.sources.importer import _wl_what  # noqa: PLC2701 - 与导入同一句
+
+    fid = int(row["id"])
+    if parsed is None:
+        return _reparse_pdf_takeoff(conn, row, path, apply=apply, why=why)
+    if not apply:
+        tail = f"　[{why}]" if why else ""
+        return "ok", f"#{fid} {path.name}：会重判为{_wl_what(doc_kind, parsed)}（{_where(conn, row['order_id'])}）{tail}"
+    from bll.sources.reparse import parse_registered
+
+    out = parse_registered(conn, fid)
+    return out.status, f"#{fid} {out.said}"
+
+
+def _reparse_pdf_takeoff(conn, row, path: Path, *, apply: bool, why: str) -> tuple[str, str]:
+    """玻璃提料单的 PDF 版：不读明细。这一行已经是玻璃提料单、名下也没有误读进库的内容 = 没得改（skip）；
+    不是的，试跑说会怎么改（ok），`--apply` 走 `parse_registered`（改记成玻璃提料单、拿掉误读的那几行、记一笔更改）。"""
+    from bll.sources.reparse import misread_count, parse_registered
+    from bll.store.customer_overview import doc_kind_zh
+
+    fid = int(row["id"])
+    old = str(row["doc_kind"] or "")
+    misread = misread_count(conn, fid)
+    if old == "glass_takeoff" and not misread:
+        return "skip", f"#{fid} {path.name}：玻璃提料单的 PDF 版不读明细，只留档案"
+    if not apply:
+        bits = []
+        if old != "glass_takeoff":
+            bits.append(f"单据类型会从「{doc_kind_zh(old)}」改成「玻璃提料单」")
+        if misread:
+            bits.append(f"从前当成别的单据读进库的 {misread} 份内容会拿掉")
+        tail = f"　[{why}]" if why else ""
+        return "ok", (f"#{fid} {path.name}：玻璃提料单的 PDF 版不读明细；" + "，".join(bits)
+                      + f"（{_where(conn, row['order_id'])}）{tail}")
+    out = parse_registered(conn, fid)
+    return ("ok" if out.status == "skip" else out.status), f"#{fid} {out.said}"
 
 
 def _where(conn, order_id) -> str:

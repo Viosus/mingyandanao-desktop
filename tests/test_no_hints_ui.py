@@ -577,6 +577,10 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # 2026-12-09 订单助手：卡上的名字与结果句、卡上那几项与「要核一下的」几行、放进已制合同的结果、三个工具的结果句与卡上那一句
     "bll/order_assist/text.py", "bll/order_assist/card.py", "bll/order_assist/items.py",
     "bll/order_assist/finalize.py", "bll/ai/assist_tools.py",
+    # 2026-12-12 联动调价台账与订单包规则挪进各厂自己的公司库：给台账加一版的结果句、台账读不出 / 没有的原因、结算清单那一句说明、
+    # 出价格确认书草案算不出的原因印在工具条与确认卡上；几个工具只给库里有那一类数据的厂摆，被拦下时那半句原因
+    # （「公司库里没有…」）出自 company_data
+    "bll/pricing/price_adjust.py", "bll/parsers/wl_settle.py", "bll/ai/company_data.py", "bll/pricing/wl_draft.py",
 )
 
 

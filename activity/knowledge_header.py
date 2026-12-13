@@ -7,20 +7,22 @@
 只管摆出来和挪高亮。
 
 **AI 契约不动**（「改名就是改名」）：`KNOWLEDGE_SEGMENTS` 的 key 就是 dict 页 `_TAB_INDEX` 的 key
-（`focus_dict` 用的那几个）。
+（`focus_dict` 用的那几个）。电脑版页头 2026-12-11 起多一段「原件」（页面交 `segments`，网页版没有这一页签）。
+
+这一排放不下就折行（`ui/widgets/wrap_row.WrapRow`，2026-12-12）：最窄宽度只算最宽的那一样，页签一颗都不挤窄。
 """
 
 from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QRect, QSize
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLayout, QPushButton, QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.segmented_tabs import SegmentedTabs
+from ui.widgets.wrap_row import WrapRow
 
 #: 知识库的五段（2026-10-26 加行业通识），自左而右：(key, 显示名)，都是 dict 页的页签。
 #: 2026-10-08：「话术库」撤了（与 AI 规矩重合）；「常用功能」（原记录库）删了（操作习惯改由 AI 在后台总结进用户记忆，
@@ -37,93 +39,6 @@ from activity.nav_map import KNOWLEDGE_GUIDE_NAME as GUIDE_NAME  # noqa: E402
 from activity.nav_map import KNOWLEDGE_MAINTAIN_NAME as MAINTAIN_NAME  # noqa: E402
 
 
-class _TrailingRow(QLayout):
-    """一排：第一样（标题 + 页签）靠左，后面几样（「AI 维护」「引导录入」，2026-11-24 起两颗）连成一组靠右、竖着居中；
-    这一排放不下时后面那一组折到下一行（组里照旧并排）。最小宽度只算宽的那一样——标题 + 五段页签已经接近工作区下限 600
-    （右半边开着明言AI 时就是这么宽），再并排摆键，这一页会把对话栏往右挤。藏着的当它不在。"""
-
-    def __init__(self, parent: QWidget, *, spacing: int) -> None:
-        super().__init__(parent)
-        self._items: list = []
-        self._gap = spacing
-        self.setContentsMargins(0, 0, 0, 0)
-
-    def addItem(self, item) -> None:  # noqa: N802
-        self._items.append(item)
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index: int):  # noqa: N802
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index: int):  # noqa: N802
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
-
-    def _shown(self) -> list:
-        return [i for i in self._items if not i.isEmpty()]
-
-    def _trail_width(self, trail: list) -> int:
-        return sum(i.sizeHint().width() for i in trail) + self._gap * max(0, len(trail) - 1)
-
-    def _wraps(self, width: int) -> bool:
-        shown = self._shown()
-        return len(shown) > 1 and width < sum(i.sizeHint().width() for i in shown) + self._gap * (len(shown) - 1)
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        shown = self._shown()
-        if not shown:
-            return 0
-        if self._wraps(width):
-            return shown[0].sizeHint().height() + self._gap + max(i.sizeHint().height() for i in shown[1:])
-        return max(i.sizeHint().height() for i in shown)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        shown = self._shown()
-        if not shown:
-            return QSize(0, 0)
-        return QSize(sum(i.sizeHint().width() for i in shown) + self._gap * (len(shown) - 1),
-                     max(i.sizeHint().height() for i in shown))
-
-    def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize(0, 0)
-        for item in self._shown():
-            size = size.expandedTo(item.minimumSize())
-        return size
-
-    def setGeometry(self, rect) -> None:  # noqa: N802
-        super().setGeometry(rect)
-        shown = self._shown()
-        if not shown:
-            return
-        first, trail = shown[0], shown[1:]
-        if self._wraps(rect.width()):
-            hint = first.sizeHint()
-            first.setGeometry(QRect(rect.x(), rect.y(), min(hint.width(), rect.width()), hint.height()))
-            y = rect.y() + hint.height() + self._gap
-            row_h = max(i.sizeHint().height() for i in trail)
-            x = rect.x()
-            for item in trail:
-                hint = item.sizeHint()
-                w = min(hint.width(), max(0, rect.x() + rect.width() - x))
-                item.setGeometry(QRect(x, y + (row_h - hint.height()) // 2, w, hint.height()))
-                x += hint.width() + self._gap
-            return
-        row_h = max(i.sizeHint().height() for i in shown)
-        trail_w = self._trail_width(trail) if trail else 0
-        first_w = rect.width() - (trail_w + self._gap if trail else 0)
-        h = first.sizeHint().height()
-        first.setGeometry(QRect(rect.x(), rect.y() + (row_h - h) // 2, max(0, first_w), h))
-        x = rect.x() + rect.width() - trail_w
-        for item in trail:
-            hint = item.sizeHint()
-            item.setGeometry(QRect(x, rect.y() + (row_h - hint.height()) // 2, hint.width(), hint.height()))
-            x += hint.width() + self._gap
-
-
 class KnowledgeHeader(QWidget):
     """`KnowledgeHeader("normalize", on_pick)`：亮着 `current` 那一段；人点了哪段就调 `on_pick(key)`。"""
 
@@ -132,16 +47,18 @@ class KnowledgeHeader(QWidget):
                  on_maintain: Callable[[], None] | None = None, segments=None) -> None:
         super().__init__(parent)
         self.setObjectName("knowledgeHeader")
-        outer = _TrailingRow(self, spacing=T.px(10))
-        lead = QWidget()
-        outer.addWidget(lead)
-        row = QHBoxLayout(lead)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(T.px(16))
+        # 一排（`ui/widgets/wrap_row.WrapRow`，2026-12-12 复核换的）：标题 + 页签靠左，「AI 维护」「引导录入」一组靠右；
+        # 放不下就折行——先把那一组折到页签下面一行（整组照旧并排、靠右），标题 + 页签也放不下时页签再折到标题下面一行。
+        # 最窄 = 最宽的那一样（页签那一排），不是加起来：六段（2026-12-11 加「原件」）照样塞得进工作区下限 600，
+        # 页签一颗都不被挤窄（`tests/test_min_width_real_style_offscreen.py`）。原先自己写的那一排（`_TrailingRow`）只会折后面那一组，
+        # 六段一加整页最窄顶到 643，那一回改的是 SegmentedTabs 谎报最窄宽度——缩到 600 时字被裁掉
+        outer = WrapRow(self, spacing=T.px(10))
 
         self.title = QLabel(KNOWLEDGE_TITLE)
         self.title.setProperty("class", "pageTitle")
-        row.addWidget(self.title)
+        # 标题与页签之间比别的间隔宽一点（原先那一排是 16）：多出来的那几像素放在标题右边
+        self.title.setContentsMargins(0, 0, T.px(6), 0)
+        outer.addWidget(self.title)
 
         # `segments`（2026-12-11 知识库「原件」页签）：电脑版页头比网页版多一段时由页面自己交来；
         # 不给 = 网页版同一份的 `KNOWLEDGE_SEGMENTS`
@@ -149,8 +66,8 @@ class KnowledgeHeader(QWidget):
         mark_anchor(self.tabs, "tabs")              # 新手引导的锚（config/prompt_tour.md `page:dict`）
         self.tabs.set_current(current)
         self.tabs.picked.connect(on_pick)
-        row.addWidget(self.tabs)
-        row.addStretch()
+        outer.addWidget(self.tabs)
+        outer.add_stretch()
         # 「AI 维护」（见 `MAINTAIN_NAME`，2026-11-24）：页面不给 `on_maintain` 就不摆；摆在「引导录入」左边、和它一起折行
         self.maintain_btn = QPushButton(MAINTAIN_NAME)
         self.maintain_btn.setObjectName("knowledgeMaintain")
@@ -162,7 +79,7 @@ class KnowledgeHeader(QWidget):
         self.maintain_btn.setVisible(on_maintain is not None)
         self._maintain_wired = on_maintain is not None
         outer.addWidget(self.maintain_btn)
-        # 「引导录入」（见 `GUIDE_NAME`）：页面不给 `on_guide` 就不摆；这一排放不下时折到下一行（`_TrailingRow`）
+        # 「引导录入」（见 `GUIDE_NAME`）：页面不给 `on_guide` 就不摆；这一排放不下时折到下一行（`WrapRow`）
         self.guide_btn = QPushButton(GUIDE_NAME)
         self.guide_btn.setObjectName("knowledgeGuide")
         self.guide_btn.setAccessibleName(GUIDE_NAME)

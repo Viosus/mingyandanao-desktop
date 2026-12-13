@@ -11,6 +11,8 @@
 1. **散件就是 `files.order_id` 为空的那几行**，样子与电脑版对话里放进来的文件、资源页「只登记档案」的一模一样
    （`importer.import_file(parse=False)`：`parse_status='registered'`、单据类型按名字认、`change_log` 记一笔 `import_file`、
    「归到「未分类」」；手机那边登记的同样子，源路径写 `mobile://<账号>/<文件名>`）。**不解析**——解析合同 / 任务单会建单。
+   例外是总包订单包的批次采购计划表 / 玻璃提料单（2026-12-12）：按内容认出类型，Excel 版照样读成那一行的快照
+   （它们没有业务表，不建单），审单只跟着这两种单据问的几项才问得到。
 2. **零写库、零模型就能出结论**：`load` 照 `evidence.load` 的样子摆一份没有订单的 `LooseData`（订单那一行一格都没有、
    人工答案空、状态基线空），`evaluate` 交给 `service.evaluate(conn, 0, data=…)`——判法与订单那一路**同一个函数**。
    交结论时不标状态、不建客户档案（`status_sync` / `customer_link.sync` 认 `res.loose` 不写），也不许补答（`answers` 认 ≤ 0 的单号不写）。

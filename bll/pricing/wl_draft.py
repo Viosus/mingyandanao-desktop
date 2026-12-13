@@ -1,13 +1,21 @@
-"""《价格确认书（草案）》生成（中融 zr 联动调价，2026-12-10）。
+"""《价格确认书（草案）》生成（联动调价，2026-12-10 中融 zr 那一份合同起）。
 
-从 tools/check_wl_price.py 迁进来（2026-12-10 补：bll 才是程序代码，`test_config_templates_all_read`
-闸门只扫 activity/bll/ui；草案生成也要给明言AI 工具 `wl_price_draft` 用，两份入口一份实现）。
+从 tools/check_wl_price.py 迁进来（2026-12-10 补：bll 才是程序代码；草案生成也要给明言AI 工具 `wl_price_draft` 用，
+两份入口一份实现）。收的是解析好的台账对象（`price_adjust.WlAdjustLedger`），台账从哪来（公司库、种子 YAML）不归这里管。
 
 口径（价格书 3 版式，真样《五局-未来城价格确认书》逐格核对）：
 - 抬头六格从台账 draft_head 取（`price_adjust.draft_header`，读法只此一份）；
 - 表体 11 行原合同规格：原合同价 / 价差(B-A) / 厚度 / 调差 / 新单价，全数字无公式；
 - 备注句自动接两种：触发调价 = 公式版原句；未触发 = 「由于本次调价原片浮动未超过5%，故价格调回原合同价格」；
-- 全确定性、零联网；**价格数字需人工在卓创资讯网核对确认后生效**（文件头与返回句都写）。
+- 全确定性、零联网。基准 A 与阈值取到下单日期为止最新那一版的公式参数（不接上一版调出来的新价）；
+  没超阈值的规格单价调回原合同价。
+
+2026-12-12（台账挪进各厂自己的公司库）：备注句里的基准 A（元/重箱与元/吨）、不调价的涨跌幅、联动的是哪个价，
+原先写死成那一份合同的数与原文（80 元/重箱、5%、某网站发布的某种白玻出厂价），随包发给每一家；现在都取台账：
+A 与阈值取到下单日期为止最新那一版的公式参数（同 `new_price_rows`），联动的价取台账的 `index_name`
+（没写的台账写「原片出厂价」）。种子台账照原句写了 `index_name`，出来的草案与原先一字不差。
+缺省产物名撞上已有的文件接「_2」（`bll/exports.fresh_path`）：同一天按不同的 B 出两份，原先后一份盖掉前一份，
+前一份开在 Excel 里时还存不进去。
 """
 
 from __future__ import annotations
@@ -19,6 +27,9 @@ from pathlib import Path
 
 from bll.pricing.price_adjust import WlAdjustLedger, adjust_unit_price, draft_header, price_for
 from bll.quote_core.num import D
+
+#: 台账没写 `index_name`（联动的是哪个价）时备注里的叫法
+UNNAMED_INDEX = "原片出厂价"
 
 
 def zh_date(d) -> str:
@@ -94,12 +105,17 @@ def new_price_rows(ledger: WlAdjustLedger, b_per_crate, order_date):
     return triggered, pct, b_per_ton, rows
 
 
-def note_sentence(order_date, b_per_crate, b_per_ton, triggered: bool) -> str:
+def note_sentence(ledger: WlAdjustLedger, order_date, b_per_crate, b_per_ton, triggered: bool) -> str:
+    """草案备注那一句（价格书 3 原句的样子）。基准 A 与阈值取到下单日期为止最新那一版的公式参数，
+    联动的价取台账的 `index_name`（照合同原文）；数一个都不写死。"""
+    f = _params_for(ledger, order_date)
+    a = f.a_price_per_ton
+    index = ledger.index_name or UNNAMED_INDEX
     zh = zh_date(as_date(order_date))
-    head = ("备注：原合同单价以“卓创咨询网”发布的江门信义浮法普通白玻 5-8mm 出厂价80元/重箱（1600元/吨）核算为基准A，"
-            f"以上调整单价是根据{zh}“卓创咨询网”发布的江门信义浮法普通白玻 5-8mm 出厂价"
+    head = (f"备注：原合同单价以{index}{_int_said(a / 20)}元/重箱（{_int_said(a)}元/吨）核算为基准A，"
+            f"以上调整单价是根据{zh}{index}"
             f"{_int_said(b_per_crate)}元/重箱（{_int_said(b_per_ton)}元/吨）为基准B调整，")
-    mid = "" if triggered else "由于本次调价原片浮动未超过5%，故价格调回原合同价格，"
+    mid = "" if triggered else f"由于本次调价原片浮动未超过{_int_said(f.threshold_pct)}%，故价格调回原合同价格，"
     tail = f"以上调整单价自{zh}起下单的订单开始执行。"
     return head + mid + tail
 
@@ -115,7 +131,7 @@ def build_draft_xlsx(ledger: WlAdjustLedger, order_date, b_per_crate, out_path,
     head = draft_header(ledger)  # 抬头六格读法只此一份（bll/pricing/price_adjust.py）
     d = as_date(order_date)
     zh = zh_date(d)
-    note = note_sentence(order_date, D(b_per_crate), b_per_ton, triggered)
+    note = note_sentence(ledger, order_date, D(b_per_crate), b_per_ton, triggered)
 
     wb = Workbook()
     ws = wb.active
@@ -200,14 +216,14 @@ def build_draft_xlsx(ledger: WlAdjustLedger, order_date, b_per_crate, out_path,
 
 def draft_xlsx_to_exports(ledger: WlAdjustLedger, order_date, b_per_crate,
                           *, triggered=None, pct=None, b_per_ton=None, rows=None) -> Path:
-    """生成草案到 `<data_root>/exports/`（导出目录真值源 bll/exports.export_root，只此一处）。"""
-    from bll.exports import export_root
+    """生成草案到 `<data_root>/exports/`（导出目录真值源 bll/exports.export_root，只此一处），撞名接「_2」。"""
+    from bll.exports import export_root, fresh_path
 
     if rows is None or triggered is None or b_per_ton is None:
         triggered, pct, b_per_ton, rows = new_price_rows(ledger, b_per_crate, order_date)
     out_dir = export_root()
     d = as_date(order_date)
-    path = out_dir / f"价格确认书草案_{d.isoformat() if d else order_date}.xlsx"
+    path = fresh_path(out_dir / f"价格确认书草案_{d.isoformat() if d else order_date}.xlsx")
     build_draft_xlsx(ledger, order_date, b_per_crate, path,
                      rows=rows, triggered=triggered, b_per_ton=b_per_ton)
     return path

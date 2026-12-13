@@ -21,7 +21,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QWidget
 
 from bll.widgets.theme import T
@@ -78,15 +78,9 @@ class SegmentedTabs(QFrame):
     def visible_keys(self) -> list[str]:
         return [k for k, _label in self._items if not self.buttons[k].isHidden()]
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 的名字
-        """最小宽按**一颗键**算，不按全部段并排算：知识库页头的这一排能折到下一行（`_TrailingRow`），
-        页面的最小宽不该被段数顶着涨——六段（2026-12-11 加「原件」）就把知识库页的最小宽顶到 643，
-        超过工作区下限 600（`tests/test_knowledge_section_offscreen.py` 钉着）。真摆得下几段照旧全摆。"""
-        base = super().minimumSizeHint()
-        if not self.buttons:
-            return base
-        one = min(b.minimumSizeHint().width() for b in self.buttons.values())
-        return QSize(one + T.px(6), base.height())
+    # 最窄宽度照旧是全部段并排那么宽（QHBoxLayout 自己算的）。2026-12-11 加「原件」时这里一度改成「按一颗键算」，好让知识库页
+    # 塞得进工作区下限 600——结果缩到 600 时五颗段被挤窄、字被裁（`tests/test_min_width_real_style_offscreen.py` 当场红），
+    # 而且这一个控件七处页面都在用。2026-12-12 复核撤了：放不下由页头那一排折行（`knowledge_header` 用 `WrapRow`）。
 
     # ---------------------------------------------------------------- 点
 

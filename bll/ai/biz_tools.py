@@ -1017,119 +1017,378 @@ def price_books(conn, args: dict) -> str:
     return _dump(out)
 
 
-def price_lookup(conn, args: dict) -> str:  # noqa: ARG001 - 只看配置不碰库
-    """查中融五局联动调价的适用单价（只读，2026-12-10，订单处理 Agent P1）。
+# ---------------------------------------------------------------- 联动调价台账（2026-12-10；2026-12-12 挪进各厂自己的公司库）
+#
+# 台账的读写、校验与公式全在 `bll/pricing/price_adjust.py`（load_ledger / add_version / price_for），草案的算法与版式在
+# `bll/pricing/wl_draft.py`；这里只管闸门（岗位、看价、维护价格）、把模型交的参数摆成台账里一版的写法、把结果说成一句。
+# 三个工具只给库里有台账的厂摆（`ToolSpec.needs_data`，`bll/ai/company_data.py`）。2026-12-12 删了原先每一句结果后面
+# 那句「价格数字需人工在某网站核对确认后生效」（2026-10-15「不留提醒」），以及写死在描述与结果里的那一家合同、条款号、
+# 价格网站的哪一种出厂价——随包发给每一家厂的字只说「联动调价台账」「原片价 B」。
 
-    args：order_date（下单日期 YYYY-MM-DD）、spec（规格，照台账写法，如 10L+14A+8弯弧卡槽、
-    8+1.52PVB+8、大小片加工费）。按 config/pricing.yaml 的 wl_adjust 段（7 版调价台账，
-    卓创资讯网「江门信义浮法普通白玻 5-8mm 出厂价」联动，合同 5.5 条）交回适用单价（元/㎡）、
-    版次与依据。台账只到 2026-03-12 第 7 版；之后的卓创价要联网查（web_search）再按公式算
-    （tools/check_wl_price.py）。只读、程序算、不联网、不碰库。
-    """
+#: 岗位钥匙：联动调价在报价页「价目表」那一段的权限里（同 price_search / brand_table_edit）
+_ADJUST_FEATURE = "pricing.prices"
+
+
+def _ledger_of(conn, args: dict):
+    """按参数取一份台账：(台账, 读不成的原因)。`ledger` = 台账编号，不给 = 公司库里唯一的那一份
+    （一份都没有、有好几份、读不出，原因照 `price_adjust.load_ledger` 说）。"""
+    from bll.pricing.price_adjust import load_ledger
+
+    raw = args.get("ledger") if isinstance(args, dict) else None
+    return load_ledger(conn, raw.strip() if isinstance(raw, str) else "")
+
+
+def _ledger_name(ledger, args: dict) -> str:
+    """说到这份台账时的叫法：合同名，没写合同名用编号，都没有回空串。"""
+    if ledger is not None and ledger.contract:
+        return ledger.contract
+    raw = args.get("ledger") if isinstance(args, dict) else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _positive(value):
+    """模型交来的一个价：大于 0 的数交回 Decimal，别的（没给、不是数、不大于 0）交回 None。"""
+    from bll.quote_core.num import D
+
+    got = D(value)
+    return got if got is not None and got > 0 else None
+
+
+def price_lookup(conn, args: dict) -> str:
+    """查联动调价台账里的适用单价（只读）。args：order_date（下单日期 YYYY-MM-DD）、spec（规格，照台账写法）、
+    ledger（台账编号，公司库里只有一份时不给）。取版与公式全在 `price_adjust.price_for`，数字由程序算、不联网。"""
     from bll.ai.role_gate import deny as role_deny
-    from bll.config import load_pricing_config
-    from bll.pricing.price_adjust import parse_adjust_config, price_for
+    from bll.pricing.price_adjust import price_for
 
-    held = role_deny("pricing.prices", "。")
+    args = args if isinstance(args, dict) else {}
+    held = role_deny(_ADJUST_FEATURE, "。")
     if held:
         return held
     deny = _price_allowed()
     if deny:
         return deny
-    cfg = load_pricing_config()
-    if not cfg.get("wl_adjust"):
-        return "这台电脑的定价配置里没有 wl_adjust 段（中融五局联动调价台账没配）。"
-    try:
-        ledger = parse_adjust_config(cfg)
-    except ValueError as exc:
-        return f"调价台账读不出：{exc}"
     order_date = str(args.get("order_date") or "").strip()
-    spec = str(args.get("spec") or "").strip()
     if not order_date:
         return "参数缺失：order_date（下单日期 YYYY-MM-DD）"
-    if not spec:
-        return "参数缺失：spec（规格，照台账写法，如 10L+14A+8弯弧卡槽）"
+    ledger, why = _ledger_of(conn, args)
+    if ledger is None:
+        return why
+    spec = str(args.get("spec") or "").strip()
     ans = price_for(ledger, order_date, spec)
     if ans.price is None:
         return ans.basis
-    return _dump({"规格": spec, "下单日期": order_date,
-                  "适用单价（元/㎡）": _n(ans.price, 2),
-                  "版次": ans.version, "依据": ans.basis})
+    return _dump({"台账": _ledger_name(ledger, args) or "未提供", "规格": spec, "下单日期": order_date,
+                  "适用单价（元/㎡）": _n(ans.price, 2), "版次": ans.version, "依据": ans.basis})
 
 
-def wl_price_draft(conn, args: dict) -> str:  # noqa: ARG001 - 只看配置不碰库
-    """按卓创 B 出《价格确认书（草案）》xlsx（写文件到数据盘 exports 目录，不动库、不联网，2026-12-10）。
+def _offer_draft(ctx, path, note: str) -> bool:
+    """出好的草案挂到这一轮的产出清单上（对话服务发 file_ready，界面摆一张点得开的卡片），**不登记进库**（2026-12-12 复核）：
+    草案上是原合同的每一个单价、价差、新价，还有双方代表的名字与电话——登记成一行没挂单的文件，全公司谁都列得出、读得到
+    （资源页「所有文件」、Ctrl+K、明言AI 找文件读文件、网页版按编号下载都不看价），看价那道闸就白设了。
+    电脑版卡片照本机路径打开；网页版按这一份发一个只给这个人的一次性下载令牌（同依据表，`web/server/chat._file`）。
+    交回放没放进对话。"""
+    from pathlib import Path
 
-    args：order_date（下单日期 YYYY-MM-DD）、b_per_crate（卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价，
-    元/重箱，人工查得后传入）。按 config/pricing.yaml 的 wl_adjust 台账算触发不触发 ±5%、各规格新单价，
-    生成价格书 3 版式的草案文件。要看价权限。**价格数字需人工在卓创资讯网核对确认后生效**（返回句里也写）。
-    """
+    outputs = getattr(ctx, "outputs", None)
+    if outputs is None:
+        return False
+    outputs.append({"file_id": None, "name": Path(path).name, "path": str(path), "note": note})
+    return True
+
+
+def wl_price_draft(conn, args: dict, ctx=None) -> str:
+    """按一个新的原片价 B 出《价格确认书（草案）》xlsx（只产一份文件，不改库里的台账；不弹确认卡）。
+
+    args：order_date（下单日期）、b_per_crate（原片价 B，元/重箱）、ledger（台账编号，可空）。算法与版式在
+    `bll/pricing/wl_draft.py`；文件落 `<data_root>/exports/`，**不登记进库**、只交进对话（`_offer_draft`：草案上的价与电话
+    不许成了全公司都读得到的一份文件）。结果句不写本机路径（文件就在对话里那张卡片上）。"""
+    from bll import errtext
     from bll.ai.role_gate import deny as role_deny
-    from bll.config import load_pricing_config
-    from bll.pricing.price_adjust import parse_adjust_config
     from bll.pricing.wl_draft import draft_xlsx_to_exports, new_price_rows, pct_said
 
-    held = role_deny("pricing.prices", "。")
+    args = args if isinstance(args, dict) else {}
+    held = role_deny(_ADJUST_FEATURE, "，没有出草案。")
     if held:
         return held
     deny = _price_allowed()
     if deny:
-        return deny
-    cfg = load_pricing_config()
-    if not cfg.get("wl_adjust"):
-        return "这台电脑的定价配置里没有 wl_adjust 段（中融五局联动调价台账没配）。"
-    try:
-        ledger = parse_adjust_config(cfg)
-    except ValueError as exc:
-        return f"调价台账读不出：{exc}"
+        return f"{deny}没有出草案。"
     order_date = str(args.get("order_date") or "").strip()
-    b_text = str(args.get("b_per_crate") or "").strip()
-    if not order_date or not b_text:
-        return "参数缺失：order_date（下单日期 YYYY-MM-DD）与 b_per_crate（卓创价，元/重箱，人工查得后传入）"
+    if not order_date:
+        return "参数缺失：order_date（下单日期 YYYY-MM-DD）"
+    b = _positive(args.get("b_per_crate"))
+    if b is None:
+        return f"原片价 B（b_per_crate，元/重箱）要是大于 0 的数，收到的是「{args.get('b_per_crate')}」。"
+    ledger, why = _ledger_of(conn, args)
+    if ledger is None:
+        return why
     try:
-        triggered, pct, b_per_ton, rows = new_price_rows(ledger, b_text, order_date)
-        path = draft_xlsx_to_exports(ledger, order_date, b_text,
-                                     triggered=triggered, pct=pct, b_per_ton=b_per_ton, rows=rows)
+        triggered, pct, b_per_ton, rows = new_price_rows(ledger, b, order_date)
+        path = draft_xlsx_to_exports(ledger, order_date, b, triggered=triggered, pct=pct,
+                                     b_per_ton=b_per_ton, rows=rows)
     except ValueError as exc:
         return f"算不出：{exc}"
-    head = "触发调价" if triggered else "未触发调价（浮动未超 5%，价格调回原合同价）"
-    return (f"卓创 B {b_text} 元/重箱：涨跌 {pct_said(pct)}，{head}；{len(rows)} 个规格的新价表已照公式算好，"
-            f"《价格确认书（草案）》已存到 {path}。价格数字需人工在卓创资讯网核对确认后生效。")
+    except OSError as exc:
+        return f"价格确认书草案存不下：{errtext.said(exc)}"
+    head = "超过阈值，按公式调价" if triggered else "没超过阈值，单价调回原合同价"
+    said = (f"原片价 B {_n(b, 2)} 元/重箱（{_n(b_per_ton, 2)} 元/吨），涨跌 {pct_said(pct)}，{head}；"
+            f"{len(rows)} 个原合同规格的新单价算好了。")
+    offered = _offer_draft(ctx, path, said)
+    return said + "《价格确认书（草案）》" + ("已经放进对话里了。" if offered else "已经出好了。")
 
 
-def wl_classify_package(conn, args: dict) -> str:  # noqa: ARG001 - 不碰库
-    """给五局提料单分类（只读，2026-12-10）：补单 / 送检 / 常规。
+def brief_wl_price_draft(conn, args: dict, ctx=None):
+    """「出价格确认书草案」那一句（工具条上摆的，`ToolSpec.brief`）：照哪份台账、按多少的原片价 B、下单日期。
+    价过 handler 开头那两道闸（岗位、看价），过不了不带数。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.ai.tool_brief import Brief, Row
 
-    args：takeoff_no（提料单编号，如 ZQWL-BLT-321）、application（应用部位），可选 dispatch / remarks。
-    判据：编号落在补单系列（2A=221/222、2B=321~326、2C=421/422、1A=551）或应用部位含「破损」→ 补单；
-    编号 BLT003 或应用部位/发运地/备注含「送检」→ 送检；其余常规。口径在 bll/parsers/wl_settle.py。
-    """
-    from bll.parsers.wl_settle import classify_takeoff
+    args = args if isinstance(args, dict) else {}
+    if role_deny(_ADJUST_FEATURE) or _price_allowed():
+        return Brief(said="出价格确认书草案。", unit="份")
+    ledger = _ledger_of(conn, args)[0] if conn is not None else None
+    name = _ledger_name(ledger, args)
+    which = f"联动调价台账「{name}」" if name else "联动调价台账"
+    b = _positive(args.get("b_per_crate"))
+    b_said = f"{_n(b, 2)} 元/重箱" if b is not None else ""
+    date = str(args.get("order_date") or "").strip() if isinstance(args.get("order_date"), str) else ""
+    said = (f"照{which}按原片价 B {b_said or '（没给）'}出价格确认书草案"
+            f"（下单日期 {date or '没给'}）。")
+    return Brief(said, rows=(Row("台账", name), Row("下单日期", date), Row("原片价 B", b_said)), unit="份")
 
+
+def _adjust_gate(tail: str) -> str:
+    """给台账加一版之前那三道闸（handler、弹卡之前、那一句同一份）：岗位、看价、维护价格。空串 = 放行。"""
+    from bll.ai.role_gate import deny as role_deny
+    from bll.pricing import books
+
+    held = role_deny(_ADJUST_FEATURE, tail)
+    if held:
+        return held
+    deny = _price_allowed()
+    if deny:
+        return deny.rstrip("。") + tail
+    if not _admin_ok():
+        return books.NO_PRICE_EDIT
+    return ""
+
+
+def _version_of(args: dict) -> tuple:
+    """工具参数 → 台账里一版的写法（`price_adjust.add_version` 收的那个 dict）：(这一版, 拼不成时那一句)。
+
+    items / examples 由「一串对象」换成按规格的表（台账就是这么存的）；规格没写、写了两遍的当场说，不悄悄丢、不悄悄盖。
+    数一个不换算、不补：照模型交的原值放进去，校验（编号、日期、B 两栏、核对价照公式重算）全由 `parse_adjust_config` 做。"""
+    version: dict = {}
+    for key in ("no", "confirm_date", "effective_date", "b_per_crate", "b_per_ton", "note"):
+        value = args.get(key)
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            version[key] = value.strip() if isinstance(value, str) else value
+    formula = args.get("formula")
+    if isinstance(formula, dict) and any(v is not None for v in formula.values()):
+        version["formula"] = {k: v for k, v in formula.items() if v is not None}
+    elif formula not in (None, "", {}) and not isinstance(formula, dict):
+        return version, "公式参数（formula）要是一组「名字: 数」"
+    elif _flag(args.get("by_formula")):
+        version["formula"] = True
+    for key, zh, fields in (("items", "单独定价", ("price", "thickness_mm", "note")),
+                            ("examples", "核对价", ("price",))):
+        raw = args.get(key)
+        if raw in (None, "", []):
+            continue
+        if not isinstance(raw, list):
+            return version, f"{zh}（{key}）要是一串，每条一个规格"
+        table: dict = {}
+        for i, one in enumerate(raw, 1):
+            spec = str(one.get("spec") or "").strip() if isinstance(one, dict) else ""
+            if not spec:
+                return version, f"{zh}里第 {i} 条没写规格"
+            if spec in table:
+                return version, f"{zh}里规格「{spec}」写了两遍"
+            if key == "examples":
+                table[spec] = one.get("price")
+            else:
+                table[spec] = {k: one.get(k) for k in fields if one.get(k) not in (None, "")}
+        version[key] = table
+    return version, ""
+
+
+def _ledger_key(args: dict) -> str:
+    """参数里的台账编号（不给 = 公司库里唯一的那一份）。"""
+    raw = args.get("ledger") if isinstance(args, dict) else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _not_added(exc) -> str:
+    """加一版没加成那一句：`price_adjust` 说的原因，接上「没有加」（它自己说了的不重复）。"""
+    said = str(exc).strip()
+    return said if "没有加" in said else said.rstrip("。") + "，没有加。"
+
+
+def price_adjust_add_version(conn, args: dict) -> str:
+    """给联动调价台账加一版（写操作，弹确认卡；要「维护价格」）。args 同台账里的一版（见 `_version_of`）外加
+    ledger（台账编号，可空）。校验与写都在 `price_adjust.add_version`（校验是 `plan_version`，读了再写、带条件，
+    中间被别处改过就不写），结果那一句也是它说的；说不通的原因接上「没有加」。"""
+    args = args if isinstance(args, dict) else {}
+    why = _adjust_gate("，没有加。")
+    if why:
+        return why
+    version, bad = _version_of(args)
+    if bad:
+        return f"{bad}，没有加。"
+    from bll.pricing.price_adjust import add_version
+
+    try:
+        return add_version(conn, _ledger_key(args), version)
+    except ValueError as exc:
+        return _not_added(exc)
+
+
+def precheck_price_adjust_add_version(conn, args: dict) -> str:
+    """弹卡之前把这一版整个校一遍（2026-12-12 复核：原先只拦闸门、拼不成一版的参数、取不到的台账，核对价对不上、
+    生效日期比最新一版早、按公式调却没给 B 这几种照样弹卡，人点了确认才回「没有加」）：过不了闸、参数拼不成一版、
+    `price_adjust.plan_version` 说不通（不写库），就不弹卡，原因与 handler 那一句一样。「中间被别处改过」只在写的那一下判。"""
+    args = args if isinstance(args, dict) else {}
+    why = _adjust_gate("，没有加。")
+    if why:
+        return why
+    version, bad = _version_of(args)
+    if bad:
+        return f"{bad}，没有加。"
+    from bll.pricing.price_adjust import plan_version
+
+    try:
+        plan_version(conn, _ledger_key(args), version)
+    except ValueError as exc:
+        return _not_added(exc)
+    return ""
+
+
+def _param_said(value, unit: str) -> str:
+    """公式参数的一个值：数 + 单位（百分号紧跟着，别的单位隔一个空格）。"""
+    text = _n(value, 4)
+    if unit == "%":
+        return f"{text}%"
+    return f"{text} {unit}" if unit else text
+
+
+def brief_price_adjust_add_version(conn, args: dict, ctx=None):
+    """「加一版联动调价」那一句（确认卡第一行）：给哪份台账加第几版、哪天起生效、原片价 B、按公式调几个原合同规格、
+    公式参数改了几项、单独定价几个规格、带几个核对价；逐项行里公式参数改了的每一格一行「原来的 改成 这一版的」
+    （2026-12-12 复核：原先只在「展开原始参数」里看得到，而改了基准 A 就改了这一天起每个原合同规格的价）；
+    逐件那几行是单独定价与核对价各一条。版号、公式参数照 `price_adjust.plan_version` 算（handler 写的就是它，同源）；
+    这一版说不通（那时不弹卡）退回照参数算版号、不摆公式参数。价过 handler 同三道闸（岗位、看价、维护价格），过不了不带数。"""
+    from bll.ai.tool_brief import Brief, Row
+    from bll.pricing import price_adjust
+    from bll.quote_core.num import D
+
+    args = args if isinstance(args, dict) else {}
+    if _adjust_gate(""):
+        return Brief(said="给联动调价台账加一版。", unit="条")
+    version, bad = _version_of(args)
+    ledger = _ledger_of(conn, args)[0] if conn is not None else None
+    plan = None
+    if conn is not None and not bad:
+        try:
+            plan = price_adjust.plan_version(conn, _ledger_key(args), version)
+        except ValueError:
+            plan = None
+    name = _ledger_name(ledger, args)
+    no = D(version.get("no")) if not isinstance(version.get("no"), bool) else None
+    if plan is not None:
+        no = D(plan.added.no)
+    elif (no is None or no != no.to_integral_value()) and ledger is not None and ledger.versions:
+        no = D(max(v.no for v in ledger.versions) + 1)
+    no_said = f"第 {int(no)} 版" if no is not None and no == no.to_integral_value() else ""
+    changes = price_adjust.formula_changes(plan.before, plan.added) if plan is not None else []
+    which = f"联动调价台账「{name}」" if name else "联动调价台账"
+    eff = str(version.get("effective_date") or "").strip()
+    confirm = str(version.get("confirm_date") or "").strip()
+    crate, ton = _positive(version.get("b_per_crate")), _positive(version.get("b_per_ton"))
+    if crate is None and ton is not None:
+        crate = ton / 20
+    if ton is None and crate is not None:
+        ton = crate * 20
+    b_said = f"{_n(crate, 2)} 元/重箱（{_n(ton, 2)} 元/吨）" if crate is not None else ""
+    parts, how = [], []
+    if version.get("formula"):
+        count = len(ledger.base_specs) if ledger is not None else 0
+        parts.append(f"原片价 B {b_said or '（没给）'}，按公式调" + (f" {count} 个原合同规格" if count else "价"))
+        how.append("按公式调价")
+    if changes:
+        parts.append(f"公式参数改了 {len(changes)} 项")
+    items = version.get("items") or {}
+    if items:
+        parts.append(f"单独定价 {len(items)} 个规格")
+        how.append("单独定价")
+    examples = version.get("examples") or {}
+    if examples:
+        parts.append(f"带 {len(examples)} 个核对价")
+    said = (f"给{which}加{no_said or '一版'}，" + (f"{eff} 起生效" if eff else "生效日期没给")
+            + ("：" + "；".join(parts) if parts else "") + "。")
+    lines = [f"「{spec}」单独定价 {_n(D(e.get('price')), 2)} 元/㎡" for spec, e in items.items()]
+    lines += [f"「{spec}」核对价 {_n(D(price), 2)} 元/㎡" for spec, price in examples.items()]
+    rows = (Row("台账", name), Row("第几版", no_said), Row("确认日期", confirm), Row("生效日期", eff),
+            Row("原片价 B", b_said if version.get("formula") else ""), Row("怎么调", "、".join(how)),
+            *(Row(label, f"{_param_said(old, unit)} 改成 {_param_said(new, unit)}")
+              for label, old, new, unit in changes),
+            Row("备注", str(version.get("note") or "").strip()))
+    return Brief(said, rows=rows, lines=tuple(lines), unit="条")
+
+
+# ---------------------------------------------------------------- 订单包（2026-12-10；2026-12-12 规则挪进各厂自己的公司库）
+#
+# 补单 / 送检 / 常规怎么分、结算要附哪几样，是那一家总包、那一个项目自己的约定：读法与判据全在 `bll/parsers/wl_settle.py`
+# （load_rules / classify_takeoff / settlement_checklist），规则由种子脚本写进公司库（`form_drafts` 一行）。这里不写任何
+# 一个项目的编号；没配规则的厂这三个工具根本不摆（`needs_data`），硬调到了也只说没配。
+
+#: 没配订单包规则时那一句
+_NO_RULES = "这家厂的公司库里没有订单包规则，"
+
+
+def wl_classify_package(conn, args: dict) -> str:
+    """给订单包里的一张玻璃提料单分类（只读）：补单 / 送检 / 常规，照公司库里的订单包规则判。
+    args：takeoff_no（提料单编号）、application（应用部位），可选 dispatch（发运地）/ remarks（备注）。"""
+    from bll.parsers.wl_settle import classify_takeoff, load_rules
+
+    args = args if isinstance(args, dict) else {}
     takeoff_no = str(args.get("takeoff_no") or "").strip()
     application = str(args.get("application") or "").strip()
-    kind = classify_takeoff(takeoff_no, application, args.get("dispatch"), args.get("remarks"))
-    return _dump({"提料单编号": takeoff_no or "未提供", "应用部位": application or "未提供",
-                  "分类": kind, "说明": "判据：编号系列 /「破损」应用部位 /「送检」标记（bll/parsers/wl_settle.py）"})
+    if not takeoff_no and not application:
+        return "参数缺失：takeoff_no（提料单编号）与 application（应用部位）"
+    rules = load_rules(conn)
+    if rules is None:
+        return _NO_RULES + "分不了类。"
+    kind = classify_takeoff(rules, takeoff_no, application, args.get("dispatch"), args.get("remarks"))
+    return _dump({"提料单编号": takeoff_no or "未提供", "应用部位": application or "未提供", "分类": kind,
+                  "说明": "照公司库里的订单包规则判：编号在补单编号里、或应用部位写着补单记号的是补单；"
+                          "编号在送检编号里、或写着送检记号的是送检；其余常规"})
+
+
+def _glass_key(text) -> str:
+    """玻璃编号比较用：全角换半角、去首尾空白、大写（单子上与用户说的写法不一样时也对得上）。"""
+    import unicodedata
+
+    return unicodedata.normalize("NFKC", str(text or "")).strip().upper()
 
 
 def wl_supplement_lookup(conn, args: dict) -> str:
-    """补单按玻璃编号反查原单（只读，2026-12-10）：在一单的玻璃提料单快照里找这几块玻璃。
+    """补单按玻璃编号反查原单（只读）：在一单的玻璃提料单快照里找这几块玻璃。
 
-    args：order_id（这一单）、glass_nos（玻璃编号列表）。快照 = files.parsed_json（导入时程序读的，
-    bll/sources/importer._wl_snapshot）。原单可能不在这一单、或还没解析入库——找不到如实说，不瞎连（铁律 3）。
-    """
+    args：order_no（订单号；还没有订单号的单给 order_id）、glass_nos（玻璃编号列表）。这个账号看不见的那一单当找不到
+    （`tools.find_order_arg`，与别的按单查的工具同一道）。快照 = 导入时程序读的 `files.parsed_json`（`importer._wl_snapshot`）；
+    原单可能不在这一单、或还没解析入库——找不到照实说，不瞎连（铁律 3）。"""
     from bll.ai.tools import name_of
     from bll.store.customer_overview import order_file_rows
 
-    oid = int(args.get("order_id") or 0)
-    if not oid:
-        return "参数缺失：order_id（这一单的编号）"
+    args = args if isinstance(args, dict) else {}
     glass = _str_list(args.get("glass_nos"))
     if not glass:
         return "参数缺失：glass_nos（玻璃编号列表）"
-    wanted = set(glass)
-    rows = order_file_rows(conn, oid, include_outputs=True,
+    order, why = _find_order(conn, args)
+    if order is None:
+        return why
+    wanted = {_glass_key(g) for g in glass}
+    rows = order_file_rows(conn, int(order["id"]), include_outputs=True,
                            columns="id, order_id, src_path, archive_path, doc_kind, parsed_json, oss_key")
     hits: list[str] = []
     for f in rows:
@@ -1139,33 +1398,43 @@ def wl_supplement_lookup(conn, args: dict) -> str:
             snap = json.loads(f.get("parsed_json") or "{}")
         except (TypeError, ValueError):
             continue
-        for ln in (snap.get("lines") or []):
-            no = str(ln.get("glass_no") or "").strip()
-            if no and no in wanted:
+        for ln in (snap.get("lines") or []) if isinstance(snap, dict) else []:
+            no = str(ln.get("glass_no") or "").strip() if isinstance(ln, dict) else ""
+            if no and _glass_key(no) in wanted:
                 hits.append(f"《{name_of(f)}》#{ln.get('seq')} {no}：{ln.get('product_config') or '（没写配置）'} "
                             f"{ln.get('qty_total') or 0} 块")
+    where = _order_label(order)
     if not hits:
-        return "这几块玻璃在这一单的提料单快照里没找到：原单可能不在这一单、或还没解析入库。"
-    return "原单提料单里找到的行：\n" + "\n".join(hits[:80]) + ("" if len(hits) <= 80 else "\n（还有，没列全）")
+        return f"这几块玻璃在{where}的提料单快照里没找到：原单可能不在这一单、或还没解析入库。"
+    return (f"{where}的提料单里找到的行：\n" + "\n".join(hits[:80])
+            + ("" if len(hits) <= 80 else "\n（还有，没列全）"))
 
 
 def wl_settlement_check(conn, args: dict) -> str:
-    """结算四样查缺（只读，2026-12-10，合同 6.2 条）：材料合同（复印件）、增补协议（复印件）、送货单（原件）、
-    供货明细表（原件）。args：order_id。按这一单的文件名判断缺哪几样；原件与否文件名看不出来（人工核实物）。
-    """
+    """办结算要附的资料缺哪几样（只读）：照公司库里订单包规则写的那几样，按一单的文件名查在不在。
+
+    args：order_no（还没有订单号的单给 order_id），看不见的那一单当找不到。判据与那一句说明在
+    `wl_settle.settlement_checklist`（只按文件名查，看不出原件还是复印件）。"""
     from bll.ai.tools import name_of
-    from bll.parsers.wl_settle import settlement_checklist
+    from bll.parsers.wl_settle import load_rules, settlement_checklist
     from bll.store.customer_overview import order_file_rows
 
-    oid = int(args.get("order_id") or 0)
-    if not oid:
-        return "参数缺失：order_id（这一单的编号）"
-    rows = order_file_rows(conn, oid, include_outputs=True,
+    args = args if isinstance(args, dict) else {}
+    order, why = _find_order(conn, args)
+    if order is None:
+        return why
+    rules = load_rules(conn)
+    if rules is None:
+        return _NO_RULES + "没有查。"
+    rows = order_file_rows(conn, int(order["id"]), include_outputs=True,
                            columns="id, order_id, src_path, archive_path, doc_kind, parsed_json, oss_key")
-    names = [str(name_of(f) or "") for f in rows]
-    got = settlement_checklist(names)
-    missing = "、".join(got["missing"]) if got["missing"] else "无"
-    return f"结算四样：缺 {missing}。{got['note']}"
+    got = settlement_checklist(rules, [str(name_of(f) or "") for f in rows])
+    if not got["configured"]:
+        return "这家厂的订单包规则里没配结算要附的资料，没有查。"
+    return _dump({"订单": _order_label(order), "缺": got["missing"] or "都在",
+                  "找到的": {name: files for name, files in got["matched"].items() if files},
+                  "要原件还是复印件": {name: need for name, need in got["need"].items() if need},
+                  "说明": got["note"]})
 
 
 #: 删价目行能删的两张表 → 叫什么

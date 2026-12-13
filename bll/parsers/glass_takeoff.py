@@ -1,6 +1,6 @@
-"""玻璃提料单解析器（五局装饰订单包里的「…提料单.xls / .pdf」，2026-12）。
+"""玻璃提料单解析器（总包订单包里的「…提料单.xls / .pdf」，2026-12）。
 
-案例1-五局-正奇未来城 37 个订单包逐格实测的版式：
+版式照 2026-12 中融驻场时拿到的一家总包 37 个订单包逐格实测（样本在 `docs/案例1-五局-正奇未来城/`）：
 - 抬头三行：「玻 璃 提 料 单」标题；「工程名称/工程编号/对应图纸编号/配套表」标签行；
   「项目名称/提料单编号/应用部位/共 N 页，第 M 页」标签行（标签与值同格或右邻格）；
 - 明细表头两行：主行「序号/玻璃编号/加工图/外片尺寸/数量（块）/玻璃配置/铝合金U槽/面积（m2）/发运地/备注」，
@@ -10,12 +10,17 @@
 - 同文件可能另带「Sheet1」那种 ITEM/加工图/W/H/玻璃配置/u槽数量/计数 的原始提料表——没有「发运地」表头，跳过。
 
 铁律 3：读不出就留空，不编数；数字保源值不四舍五入。
+
+2026-12-12 细化：提料单编号不认哪一家的前缀（原先先找那个项目的编号前缀，写死在代码里），「提料单编号」后面紧跟的
+那一截就是它，后面紧跟的是别的标签（这一格空着）就留空；开表按内容（`procure_plan._open`，云端取回的文件可能没有后缀）；
+pydantic 字段写 `Optional` / `List`（Win7 那套 Python 3.8 上不靠 eval_type_backport 也认得）。
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -41,42 +46,45 @@ _SUB_KEYS = [
 _PAGE_RE = re.compile(r"共\s*(\d+)\s*页[，,、\s]*第\s*(\d*)\s*页")
 #: 抬头标签行上「项目名称」值要截到下一个标签为止（同一行还有 提料单编号/应用部位 等标签值对）
 _NEXT_LABEL = r"(?:提料单编号|应用部位|工程编号|工程名称|对应图纸编号|配套表|共\s*\d+\s*页)"
+#: 「提料单编号」后面紧跟的那一截（不认哪一家的前缀）；紧跟的是别的标签 = 这一格空着，不拿下一个标签当编号；
+#: 和下一个标签挤在一格里的截到标签前
+_TAKEOFF_NO_RE = re.compile(rf"提料单编号[:：]?\s*(?!{_NEXT_LABEL})(\S+?)(?=\s|{_NEXT_LABEL}|$)")
 
 
 class TakeoffLine(BaseModel):
-    """提料单明细行（一块玻璃编号一行；zr 接单侧用，尚未入契约名册）。"""
+    """提料单明细行（一块玻璃编号一行；尚未入契约名册）。"""
 
-    seq: int | None = None
+    seq: Optional[int] = None
     glass_no: str = ""
-    drawing_no: str = ""                  # 玻璃加工图编号（ZQWL-BLJG-…）
-    width_mm: float | None = None         # 外片尺寸 W
-    height_mm: float | None = None        # 外片尺寸 H
-    qty_theory: int | None = None         # 理论数量
-    qty_spare: int | None = None          # 备料数量
-    qty_total: int | None = None          # 总数
-    product_config: str = ""              # 玻璃配置原文（含色号）
-    u_qty_per: int | None = None          # 单块玻璃 U 槽数量
-    u_total: int | None = None            # U 槽总数
-    u_len_mm: float | None = None         # U 槽长度
-    piece_area_m2: float | None = None    # 单块面积
-    total_area_m2: float | None = None    # 合计面积
-    dispatch: str = ""                    # 发运地代码：AZ/GC/KF/送检（原文照抄，不翻译）
-    remark: str = ""                      # 备注（含「玻璃需均质处理」）
+    drawing_no: str = ""                     # 玻璃加工图编号
+    width_mm: Optional[float] = None         # 外片尺寸 W
+    height_mm: Optional[float] = None        # 外片尺寸 H
+    qty_theory: Optional[int] = None         # 理论数量
+    qty_spare: Optional[int] = None          # 备料数量
+    qty_total: Optional[int] = None          # 总数
+    product_config: str = ""                 # 玻璃配置原文（含色号）
+    u_qty_per: Optional[int] = None          # 单块玻璃 U 槽数量
+    u_total: Optional[int] = None            # U 槽总数
+    u_len_mm: Optional[float] = None         # U 槽长度
+    piece_area_m2: Optional[float] = None    # 单块面积
+    total_area_m2: Optional[float] = None    # 合计面积
+    dispatch: str = ""                       # 发运地（原文照抄，写代号的照代号，不翻译）
+    remark: str = ""                         # 备注（含「玻璃需均质处理」）
 
 
 class GlassTakeoff(BaseModel):
     """一份玻璃提料单读出的内容。"""
 
     source_file: str = ""
-    project_name: str = ""                # 项目名称（如「1A#1F~6F」）
-    takeoff_no: str = ""                  # 提料单编号（ZQWL-BLT-101）
-    application: str = ""                 # 应用部位
-    page_info: str = ""                   # 「共 N 页，第 M 页」原文
-    lines: list[TakeoffLine] = Field(default_factory=list)
-    total_qty: int | None = None          # 本页合计·数量
-    total_area_m2: float | None = None    # 本页合计·面积
-    tech_notes: list[str] = Field(default_factory=list)  # 技术要求逐条
-    warnings: list[str] = Field(default_factory=list)
+    project_name: str = ""                   # 项目名称（如「1A#1F~6F」）
+    takeoff_no: str = ""                     # 提料单编号
+    application: str = ""                    # 应用部位
+    page_info: str = ""                      # 「共 N 页，第 M 页」原文
+    lines: List[TakeoffLine] = Field(default_factory=list)
+    total_qty: Optional[int] = None          # 本页合计·数量
+    total_area_m2: Optional[float] = None    # 本页合计·面积
+    tech_notes: List[str] = Field(default_factory=list)  # 技术要求逐条
+    warnings: List[str] = Field(default_factory=list)
 
 
 def _find_header(sheet: _Sheet) -> tuple[int, dict[str, int], dict[str, int]] | None:
@@ -140,10 +148,11 @@ def _int(sheet: _Sheet, r: int, c: int | None) -> int | None:
     return iv if abs(v - iv) < 1e-9 else None
 
 
-def parse_glass_takeoff(path: str) -> GlassTakeoff:
-    """读一份玻璃提料单（.xls/.xlsx）。找不到表头时返回 warnings 里有说明的空表。"""
+def parse_glass_takeoff(path: str, fmt: str = "") -> GlassTakeoff:
+    """读一份玻璃提料单（.xls/.xlsx，按内容认；`fmt` = 调用方判过的 xls / xlsx）。
+    找不到表头时返回 warnings 里有说明的空表。"""
     result = GlassTakeoff(source_file=str(Path(path).name))
-    sheets, close = _open(path)
+    sheets, close = _open(path, fmt)
     try:
         target: _Sheet | None = None
         header_row = 0
@@ -162,19 +171,15 @@ def parse_glass_takeoff(path: str) -> GlassTakeoff:
         for r in range(header_row):
             row = _row_text(target, r)
             if "项目名称" in row:
-                m = re.search(rf"项目名称\s*(.*?)(?=\s*{_NEXT_LABEL}|$)", row)
+                m = re.search(rf"项目名称[:：]?\s*(.*?)(?=\s*{_NEXT_LABEL}|$)", row)
                 if m:
                     result.project_name = m.group(1).strip()
-            if "提料单编号" in row:
-                m = re.search(r"提料单编号\s*(ZQWL-\S+)", row)
+            if "提料单编号" in row and not result.takeoff_no:
+                m = _TAKEOFF_NO_RE.search(row)
                 if m:
                     result.takeoff_no = m.group(1)
-                else:
-                    m = re.search(r"提料单编号\s*(\S+)", row)
-                    if m:
-                        result.takeoff_no = m.group(1)
             if "应用部位" in row:
-                m = re.search(r"应用部位\s*(.*?)(?:共\s*\d+\s*页|$)", row)
+                m = re.search(r"应用部位[:：]?\s*(.*?)(?:共\s*\d+\s*页|$)", row)
                 if m:
                     result.application = m.group(1).strip()
             pm = _PAGE_RE.search(row)

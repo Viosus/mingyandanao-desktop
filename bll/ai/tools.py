@@ -38,6 +38,7 @@ from bll import clock
 from bll.ai import assist_tools as _assist_tools
 from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
+from bll.ai import company_data as _company_data
 from bll.ai import core_briefs as _core_briefs
 from bll.ai import file_tools as _file_tools
 from bll.ai import inbox_tools as _inbox_tools
@@ -1224,6 +1225,10 @@ class ToolSpec:
     #: 每个写工具都要写（`tests/test_tool_brief.py` 盯着；唯一还没迁的 `normalize_add` 由老的 `preview` 那几行读成
     #: 同一个形状，见上面 `preview` 那一格）。这一句出不来（抛了、句子是空的）就照参数逐项摆（`bll/ai/arg_labels.py`）
     brief: Callable | None = None
+    #: 要这家厂的公司库里有哪一类数据才摆（2026-12-12，`bll/ai/company_data.KEYS`）："" = 不要；"price_adjust" = 联动调价台账；
+    #: "order_package" = 订单包规则。库里没有那一类：tool_schemas 不给模型看（读的是对话服务一轮开头记下的那一份，不碰库），
+    #: chat_service._denial 出卡片前与执行前各拦一次。一家厂、一份合同自己的约定，别的厂的工具表里不该有它们
+    needs_data: str = ""
 
 
 def cap_allowed(cap: str) -> bool:
@@ -2123,48 +2128,88 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "where": {"type": "string", "description": "brands / fees / books，不写都搜"},
                  "limit": {"type": "integer", "description": "最多列几条，缺省 30，最多 100"}}, ["keyword"]),
              _price_tools.price_search, True),
-    # 联动调价查价（2026-12-10，中融订单处理 Agent P1）：台账 + 公式在 bll/pricing/price_adjust.py
+    # ---- 联动调价（2026-12-10；2026-12-12 台账从随包配置挪进各厂自己的公司库，`bll/pricing/price_adjust.py`）：
+    # 有的合同约定玻璃单价跟一个原片价联动，一份合同一份台账（原合同单价表 + 一版一版的价格确认书）。三个工具只给库里有台账的
+    # 厂摆（`needs_data`）；数字全由程序照台账与公式算，模型不碰钱。描述里不写哪一家、哪份合同、哪个价格网站（随包发给每一家）
     ToolSpec("price_lookup",
-             "查中融五局联动调价的适用单价：给下单日期与规格（照台账写法，如 10L+14A+8弯弧卡槽、8+1.52PVB+8、"
-             "大小片加工费），按 7 版调价台账（卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价联动，合同 5.5 条）"
-             "交回适用单价（元/㎡）、版次与依据。台账只到 2026-03-12 第 7 版；之后的卓创价要联网查（web_search）"
-             "再按公式算。要看价权限。只读",
+             "查联动调价台账里的适用单价：有的合同约定玻璃单价跟一个原片价联动，公司库里记着那份合同的调价台账"
+             "（原合同单价表 + 一版一版的价格确认书）。给下单日期与规格（照台账写法），程序照台账取那一天生效的版次、"
+             "照公式算，交回适用单价（元/㎡）、版次与依据；规格写不对时交回台账里有的规格。公司库里有好几份台账时给 ledger"
+             "（台账编号），只有一份不给。台账最新一版之后的原片价要用户给，或用 web_search 联网查。要看价权限。只读",
              _p({"order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"},
-                 "spec": {"type": "string", "description": "规格，照台账写法（如 10L+14A+8弯弧卡槽）"}},
+                 "spec": {"type": "string", "description": "规格，照台账写法"},
+                 "ledger": {"type": "string", "description": "台账编号；公司库里只有一份台账时不填"}},
                 ["order_date", "spec"]),
-             _biz_tools.price_lookup, True),
-    # 联动调价草案（2026-12-10，中融订单处理 Agent P1）：公式与版式在 bll/pricing/wl_draft.py；只落一份文件，不弹确认卡
+             _biz_tools.price_lookup, True, needs_data="price_adjust"),
     ToolSpec("wl_price_draft",
-             "按卓创 B 出《价格确认书（草案）》xlsx：给下单日期与卓创资讯网江门信义浮法普通白玻 5-8mm 出厂价（元/重箱，"
-             "人工查得后传入），照 7 版调价台账算触发不触发 ±5%、各规格新单价，生成价格书 3 版式草案（存到数据盘 exports 目录）。"
-             "要看价权限；价格数字需人工在卓创资讯网核对确认后生效。直接执行，不弹确认卡",
+             "按一个新的原片价 B 出《价格确认书（草案）》xlsx：给下单日期与原片价 B（元/重箱，用户给的数，或联网查到、"
+             "用户认了的数），程序照公司库里的联动调价台账算涨跌超没超阈值、每个原合同规格的新单价，出一份价格确认书草案，"
+             "放进对话里。公司库里有好几份台账时给 ledger。要看价权限。只产一份文件，直接执行",
              _p({"order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"},
-                 "b_per_crate": {"type": "number", "description": "卓创价（元/重箱），人工查得后传入"}},
+                 "b_per_crate": {"type": "number", "description": "原片价 B（元/重箱）"},
+                 "ledger": {"type": "string", "description": "台账编号；公司库里只有一份台账时不填"}},
                 ["order_date", "b_per_crate"]),
-             _biz_tools.wl_price_draft, False, asks=False),
-    # 五局订单包履约三件（2026-12-10，中融订单处理 Agent P2，bll/parsers/wl_settle.py）
+             _biz_tools.wl_price_draft, False, needs_ctx=True, asks=False, brief=_biz_tools.brief_wl_price_draft,
+             needs_data="price_adjust"),
+    ToolSpec("price_adjust_add_version",
+             "给联动调价台账加一版（来了一份新的价格确认书）：confirm_date 确认日期、effective_date 生效日期（不早于台账里"
+             "最新的一版）。按公式调价的一版：给原片价 B（b_per_crate 元/重箱，或 b_per_ton 元/吨）并把 by_formula 设成 true，"
+             "公式参数和台账里的不一样才给 formula；单独定价的一版：给 items（每条一个规格的单价、厚度、备注）；两样可以都有。"
+             "价格确认书上印着的调整后单价放进 examples（规格与单价），程序照公式重算比对，对不上不加。no 不给 = 接着台账里"
+             "最大的版号往下编。数只照价格确认书上写的或用户说的填，不补、不换算、不自己算。公司库里有好几份台账时给 ledger。"
+             "要有「维护价格」权限。写操作，需用户确认",
+             _p({"ledger": {"type": "string", "description": "台账编号；公司库里只有一份台账时不填"},
+                 "no": {"type": "integer", "description": "第几版；不填 = 接着最大的版号"},
+                 "confirm_date": {"type": "string", "description": "确认日期 YYYY-MM-DD"},
+                 "effective_date": {"type": "string", "description": "生效日期 YYYY-MM-DD（自这一天起下单的按这一版）"},
+                 "b_per_crate": {"type": "number", "description": "原片价 B（元/重箱）"},
+                 "b_per_ton": {"type": "number", "description": "原片价 B（元/吨）；只有元/吨时填它"},
+                 "by_formula": {"type": "boolean", "description": "这一版按联动公式调价"},
+                 "formula": {"type": "object", "description": "可空：这一版的公式参数和台账里的不一样时才给",
+                             "properties": {
+                                 "a_price_per_ton": {"type": "number", "description": "基准 A（元/吨）"},
+                                 "threshold_pct": {"type": "number", "description": "涨跌不超过这么多（%）不调价"},
+                                 "kg_per_m2_per_ton": {"type": "number", "description": "公式折算系数（kg/㎡）"},
+                                 "cut_rate": {"type": "number", "description": "取材率"}}},
+                 "items": {"type": "array", "description": "单独定价的规格（不参与联动公式）",
+                           "items": {"type": "object", "properties": {
+                               "spec": {"type": "string", "description": "规格，照台账写法"},
+                               "price": {"type": "number", "description": "单价（元/㎡）"},
+                               "thickness_mm": {"type": "number", "description": "玻璃厚度（mm），可空"},
+                               "note": {"type": "string", "description": "备注，可空"}}}},
+                 "examples": {"type": "array", "description": "价格确认书上印着的调整后单价，程序拿来核公式",
+                              "items": {"type": "object", "properties": {
+                                  "spec": {"type": "string", "description": "原合同规格，照台账写法"},
+                                  "price": {"type": "number", "description": "调整后单价（元/㎡）"}}}},
+                 "note": {"type": "string", "description": "这一版的备注"}},
+                ["confirm_date", "effective_date"]),
+             _biz_tools.price_adjust_add_version, False, brief=_biz_tools.brief_price_adjust_add_version,
+             precheck=_biz_tools.precheck_price_adjust_add_version, requires_cap="price.edit",
+             needs_data="price_adjust"),
+    # ---- 订单包（2026-12-10；2026-12-12 规则从代码挪进各厂自己的公司库，`bll/parsers/wl_settle.py`）：总包发来的批次采购计划表、
+    # 玻璃提料单、加工图。哪几张是补单、哪一张是送检、结算要附哪几样，是那一家总包、那一个项目自己的约定——
+    # 三个工具只给配了订单包规则的厂摆（`needs_data`）；判据全在规则里，描述里不写哪个项目的编号
     ToolSpec("wl_classify_package",
-             "给五局提料单分类：补单 / 送检 / 常规。判据：编号落在补单系列（2A=221/222、2B=321~326、2C=421/422、1A=551）"
-             "或应用部位含「破损」就是补单；BLT003 或含「送检」就是送检；其余是常规。只读",
-             _p({"takeoff_no": {"type": "string", "description": "提料单编号（如 ZQWL-BLT-321）"},
+             "给订单包里的一张玻璃提料单分类：补单 / 送检 / 常规。照公司库里的订单包规则判：编号在补单编号里、"
+             "或应用部位写着补单记号的是补单；编号在送检编号里、或应用部位 / 发运地 / 备注写着送检记号的是送检；其余常规。只读",
+             _p({"takeoff_no": {"type": "string", "description": "提料单编号"},
                  "application": {"type": "string", "description": "应用部位"},
                  "dispatch": {"type": "string", "description": "发运地（可多个拼在一起），可选"},
                  "remarks": {"type": "string", "description": "备注（可多行拼在一起），可选"}},
                 ["takeoff_no", "application"]),
-             _biz_tools.wl_classify_package, True),
+             _biz_tools.wl_classify_package, True, needs_data="order_package"),
     ToolSpec("wl_supplement_lookup",
-             "破损补单按玻璃编号反查原单：在这一单的玻璃提料单快照里找这几块玻璃，交回文件与行（配置、数量）。"
-             "原单不在这单或还没解析入库时如实说，不瞎连。只读",
-             _p({"order_id": {"type": "integer", "description": "这一单的编号"},
-                 "glass_nos": {"type": "array", "items": {"type": "string"},
-                               "description": "玻璃编号列表"}},
-                ["order_id", "glass_nos"]),
-             _biz_tools.wl_supplement_lookup, True),
+             "补单按玻璃编号反查原单：在一单的玻璃提料单快照里找这几块玻璃，交回在哪份文件、第几行、配置与数量。"
+             "原单不在这一单、或还没解析入库时照实说，不瞎连。只读",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
+                 "glass_nos": {"type": "array", "items": {"type": "string"}, "description": "玻璃编号列表"}},
+                ["glass_nos"]),
+             _biz_tools.wl_supplement_lookup, True, needs_data="order_package"),
     ToolSpec("wl_settlement_check",
-             "结算四样查缺（合同 6.2 条）：材料合同（复印件）、增补协议（复印件）、送货单（原件）、供货明细表（原件）。"
-             "按这一单的文件名判断缺哪几样；原件与否文件名看不出来（人工核实物）。只读",
-             _p({"order_id": {"type": "integer", "description": "这一单的编号"}}, ["order_id"]),
-             _biz_tools.wl_settlement_check, True),
+             "办结算要附的资料缺哪几样：照公司库里订单包规则写的那几样（名字、文件名里认哪几个词、要原件还是复印件），"
+             "按一单的文件名查在不在；看不出是原件还是复印件。只读",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
+             _biz_tools.wl_settlement_check, True, needs_data="order_package"),
     ToolSpec("brand_table_edit",
              "改流动价格表（改价以外的）：加一类、改一类、删一类、加一个品牌、改「其他」里包含谁、把「其他」里的一家单列出来、"
              "把单列的一家并回「其他」、设缺省品牌、品牌改名、删一个品牌、上移下移。ops 一次交几处、照先后做；"
@@ -2581,7 +2626,8 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "orders": ("订单与出单",
                "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
                "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论、补审单详情的几项、让整理功能填合同预览、"
-               "把合同预览放进已制合同",
+               "把合同预览放进已制合同；配了订单包规则的厂：订单包里的提料单分补单 / 送检 / 常规、补单反查原单、"
+               "查结算要附的资料缺哪几样",
                ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
                 "order_export_readiness", "open_order", "open_form", "erp_push",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status",
@@ -2591,10 +2637,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 "算一单的报价（只算 / 存成一版）、照一段规格试算（散单），可选材料品牌与利润系数；"
                 "价目表四块的搜、看、改：约定价（给客户的单价与另加的费用，要看价权限）加改删，流动价格、加工费、本厂参数"
                 "（内部成本价，要「维护价格」）——按调价通知改价、流动价格表加类加品牌单列并回设缺省、加工费加一格、改本厂参数；"
-                "查中融五局联动调价的适用单价（卓创资讯网联动台账，只看只读）",
+                "有联动调价台账的厂：查适用单价、按新的原片价出价格确认书草案、给台账加一版（来了新的价格确认书）",
                 ("quote_preview", "quote_from_text", "quote_save", "price_books", "price_rows_delete", "brand_prices",
                  "cost_cells", "cost_price_update", "price_search", "price_lookup", "brand_table_edit", "cost_cell_add",
-                 "agreed_price_save", "cost_params", "cost_params_update", "wl_price_draft")),
+                 "agreed_price_save", "cost_params", "cost_params_update", "wl_price_draft",
+                 "price_adjust_add_version")),
     "customers": ("客户与会话记录",
                   "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
                   "会话记录（手机上录的拜访）的查看与删除；本机客户资料（合同落款用）的查改",
@@ -2772,6 +2819,8 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
     前缀不变，平台的前缀缓存才命中得上。
     岗位（2026-11-02，`feature_allowed`）同理：用不了那一页的人，那一组的工具不给模型看，`open_tools` 的组 enum 也只列
     能打开的组（`open_tools_schema`）；硬调由 chat_service._denial 拦。
+    `needs_data`（2026-12-12）：这家厂的公司库里没有那一类数据，工具不给模型看——判的是对话服务一轮开头记下的那一份
+    （`bll/ai/company_data`），这里一条语句都不发；一次都没查过就不摆。
     """
     from bll.auth import caps
 
@@ -2786,6 +2835,8 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t is None:
             continue
         if t.requires_mode and t.requires_mode != session_mode:
+            continue
+        if t.needs_data and not _company_data.offered(t.needs_data):
             continue
         if t.requires_cap and not cap_allowed(t.requires_cap):
             continue

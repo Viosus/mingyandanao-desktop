@@ -63,6 +63,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll.ai import company_data
 from bll.ai.llm_client import ChatResult, LlmError, ToolCall, chat, snapshot_messages
 from bll.ai.router import pick_route
 from bll.ai.sanitize import sanitize_reply
@@ -1015,6 +1016,9 @@ class ChatService:
                 if not _mine(conn, session_id):
                     on_event("error", NOT_YOURS)
                     return None
+                # 这家厂的公司库里有哪几类数据（2026-12-12，`bll/ai/company_data`）：联动调价台账、订单包规则，有才摆那几个工具。
+                # 记下的过期了才查（一类一条 SELECT），这一轮的工具表就照它摆；查不成照上一次记下的算，永不抛
+                company_data.refresh(conn)
                 history = _model_history(conn, session_id)
                 row = conn.execute("SELECT mode, title FROM chat_sessions WHERE id = ?",
                                    (session_id,)).fetchone()
@@ -1980,6 +1984,11 @@ def _denial(spec, state: TurnState) -> tuple[str, str]:
         return (f"「{zh}」只能在维护模式的对话里用。",
                 f"{tool}用户可以在输入框旁边「模式切换」的列表里换到「维护模式」（要维护口令）再来改规矩；"
                 "在普通对话里你可以用 skill_propose 先把问题记成待确认的提议。")
+    # 这家厂的公司库里没有这个工具要的那一类数据（2026-12-12，`bll/ai/company_data`：联动调价台账、订单包规则）：
+    # 工具表里本来就不摆，硬调到这里也拦。原因只说有没有、查没查成（铁律 3：没查成不说成没有）
+    missing = company_data.why_not(getattr(spec, "needs_data", ""))
+    if missing:
+        return f"{missing}，「{zh}」用不了。", tool
     # 维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）。只给模型的那半句要它改走提议那条路
     cap = getattr(spec, "requires_cap", "")
     if cap:

@@ -220,9 +220,14 @@ class DictActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _segment_hidden_said(key: str) -> str:
-        """硬走到看不见的那一段时说的那一句（岗位那一道先说——那一段根本不摆）。"""
+        """硬走到看不见的那一段时说的那一句（岗位那一道先说——那一段根本不摆）。
+        「原件」没有自己的门（不在功能目录里、`limits` 也不认这一段）：照公司知识、行业通识那两段的原因说
+        （2026-12-12 复核：原先两道门都说不出原因，只交回一个「。」）。"""
         from bll.auth import features, limits
 
+        if key == "originals":
+            said = DictActivity._segment_hidden_said("pages")
+            return said if said.strip("。") else DictActivity._segment_hidden_said("industry")
         if not features.allowed(f"kb.{key}"):
             return features.hidden_said(f"kb.{key}") + "。"
         return limits.tab_hidden_said(key) + "。"
@@ -407,11 +412,14 @@ class DictActivity(PageDragFeedback, PageActivity):
                 self._quiet_switch = False
 
         if tab == "originals":
-            # 原件管理（2026-12-11）：没有检索框，读一遍、说一共有几份
-            self._originals.refresh()
+            # 原件管理（2026-12-11）：没有检索框，读一遍、说一共有几份。读不出时照实说原因（2026-12-12 复核：原先只认开库那一种，
+            # 库读出错时拿表上上一回的条数说「共 N 份」）
+            why = self._originals.refresh()
             n = self._originals.table.rowCount()
             if self._db_why:
                 return f"已打开知识库的「原件」，但列不出原件：打不开数据库——{self._db_why}"
+            if why:
+                return f"已打开知识库的「原件」，但列不出原件：{why}"
             return f"已打开知识库的「原件」，共 {n} 份。"
 
         if tab in ("pages", "skills", "industry"):

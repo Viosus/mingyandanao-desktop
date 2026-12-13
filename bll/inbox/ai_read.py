@@ -1588,7 +1588,12 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
         data = evidence.load(conn, order_id, files=files)
     if data is None:
         return report
-    specs = checklist.load_specs(settings)
+    # 只跟着某几种单据问的项（`ItemSpec.only_with_docs`，2026-12-12 复核）：这一单的文件夹里一份那几种单据都没有，
+    # 读文件时也不问模型——判定那一边（`checklist.resolve`）本来就整个不摆它们，问了只是白花 token、读到的也用不上。
+    # 判据同 `resolve`：这一单各份文件的单据类型（`checklist.asked_for`）。读后记录照旧记整份清单的签名（`items_tag`
+    # 不跟着这一单筛过的那一份变，不会因此「清单变了」再读一遍）
+    kinds = {str(f.get("doc_kind") or "").strip() for f in data.files} - {""}
+    specs = [s for s in checklist.load_specs(settings) if checklist.asked_for(s, kinds)]
     if include_old:
         facts_store.reset_probe()
         known_facts(conn, data, settings, fresh=True)   # 管理员可能刚把表建好：手上那份是按「表不在」取的

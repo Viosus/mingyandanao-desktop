@@ -1,7 +1,9 @@
-"""五局订单包解析器金标准测试（2026-12，案例1-五局-正奇未来城版式）。
+"""总包订单包解析器金标准测试（2026-12，版式照 docs/案例1-五局-正奇未来城/ 那一家总包；2026-12-12 细化）。
 
 夹具用 openpyxl 按真实版式生成（.xlsx）；真实 .xls 用 xlrd==1.2.0 读，仓库里造不了 .xls，
-真文件那一轮在开发机数据盘上跑（docs/案例1-五局-正奇未来城/订单文件 37 个 RAR 解包后的表头/提料单）。
+真文件那一轮在开发机上跑（docs/案例1-五局-正奇未来城/订单文件 37 个 RAR 解包后的表头/提料单）。
+2026-12-12：编号不认哪一家的前缀；没有后缀的表照内容认；xlsx 一行只读一遍（原先一张几百行的提料单要读一分多钟）；
+pydantic 字段不写 `X | None` / `list[...]`（Win7 那套 Python 3.8）。
 """
 
 from __future__ import annotations
@@ -219,3 +221,94 @@ def test_takeoff_no_header_returns_warning(tmp_path):
     t = parse_glass_takeoff(str(out))
     assert t.lines == []
     assert t.warnings and any("表头" in w for w in t.warnings)
+
+
+# ---------- 2026-12-12 细化 ----------
+
+def _plan_with_form_cell(tmp_path: Path, below: str) -> Path:
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["", "非集采材料批次采购计划表", "", "", "", "", "", "", "表格编号"])
+    ws.append(["", "", "", "", "", "", "", "", below])
+    ws.append(["项目名称：某某项目"])
+    ws.append(["材料名称", "规格型号(mm)", "单位", "计划到货时间", "使用位置"])
+    ws.append(["玻璃", "详见提料单", "", SERIAL_20260515, "2B栋"])
+    out = tmp_path / f"表头_{len(below)}.xlsx"
+    wb.save(out)
+    return out
+
+
+def test_plan_form_no_is_not_tied_to_one_project(tmp_path):
+    """表格编号不认哪一家的前缀：下面那一格写着带字母或数字的就是它。"""
+    p = parse_procure_plan(str(_plan_with_form_cell(tmp_path, "XM-2026-0012")))
+    assert p.form_no == "XM-2026-0012" and p.warnings == []
+    assert p.arrival_date == "2026-05-15" and p.usage_position == "2B栋"
+
+
+def test_plan_form_cell_with_words_is_not_a_number(tmp_path):
+    """补单表头那一格写的是一句话（「破损补单」）：不算编号，说一句写的是什么。"""
+    p = parse_procure_plan(str(_plan_with_form_cell(tmp_path, "破损补单")))
+    assert p.form_no == ""
+    assert any("破损补单" in w for w in p.warnings)
+
+
+def test_takeoff_no_is_not_tied_to_one_project(tmp_path):
+    """提料单编号不认哪一家的前缀；紧跟着的是别的标签（这一格空着）就留空，不拿标签当编号。
+    表头只有序号 / 玻璃编号 / 发运地 / 备注四列（没有加工图、玻璃配置）也照读（原先取没有的列当场抛 TypeError）。"""
+    for value, want in (("T-88", "T-88"), ("", "")):
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["项目名称", "2C#", "提料单编号", value, "应用部位", "幕墙"])
+        ws.append(["序号", "玻璃编号", "发运地", "备注"])
+        ws.append(["", "", "", ""])
+        ws.append([1, "BL01", "现场", ""])
+        out = tmp_path / f"提料单_{want or 'empty'}.xlsx"
+        wb.save(out)
+        t = parse_glass_takeoff(str(out))
+        assert t.takeoff_no == want, (value, t.takeoff_no)
+        assert t.application == "幕墙" and t.lines[0].dispatch == "现场"
+
+
+def test_tables_without_a_suffix_are_read_by_content(tmp_path, plan_xlsx, takeoff_xlsx):
+    """云端取回的文件按对象键命名、可能没有后缀：照内容挑读法；读完文件句柄关掉（Windows 上删得掉）。"""
+    for src, parse in ((plan_xlsx, parse_procure_plan), (takeoff_xlsx, parse_glass_takeoff)):
+        bare = tmp_path / f"cache_{src.stem}"
+        bare.write_bytes(src.read_bytes())
+        got = parse(str(bare))
+        assert not got.warnings, got.warnings
+        assert parse(str(bare), "xlsx") == got
+        bare.unlink()
+
+
+def test_a_long_takeoff_reads_quickly(tmp_path):
+    """只读模式下逐格取会每次从表头重新解析到那一行：几百行的提料单原先要读一分多钟，现在一行只读一遍。"""
+    import time
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["项目名称", "X", "提料单编号", "T-1", "应用部位", "Y"])
+    ws.append(["序号", "玻璃编号", "加工图", "外片尺寸", "", "", "数量（块）", "", "",
+               "玻璃配置", "", "", "", "铝合金U槽", "", "", "面积（m2）", "", "发运地", "备注"])
+    ws.append(["", "", "", "W", "×", "H", "理论", "备料", "总数",
+               "", "", "", "", "单块玻璃数量", "总数", "U槽长度", "单块面积", "合计面积", "", ""])
+    for i in range(300):
+        ws.append([i + 1, f"BL{i + 1:03d}", "D-1", 1000, "×", 2000, 1, 0, 1, "6+12A+6",
+                   "", "", "", 1, 1, 900, 2.0, 2.0, "AZ", ""])
+    ws.append(["本页合计", "", "", "", "", "", "", "", 300, "", "", "", "", "", 300, "", "", 600.0, "", ""])
+    out = tmp_path / "长提料单.xlsx"
+    wb.save(out)
+    start = time.perf_counter()
+    t = parse_glass_takeoff(str(out))
+    assert len(t.lines) == 300 and t.total_qty == 300 and t.warnings == []
+    assert time.perf_counter() - start < 5
+
+
+def test_model_fields_do_not_need_python_39():
+    """pydantic 字段的标注在运行时求值：Win7 那套 Python 3.8 上不能写 `X | None` / `list[...]`。"""
+    from bll.parsers.glass_takeoff import GlassTakeoff, TakeoffLine
+    from bll.parsers.procure_plan import ProcurePlan
+
+    for model in (ProcurePlan, TakeoffLine, GlassTakeoff):
+        for name, ann in model.__annotations__.items():
+            text = ann if isinstance(ann, str) else repr(ann)
+            assert "|" not in text and "list[" not in text and "dict[" not in text, (model.__name__, name, text)

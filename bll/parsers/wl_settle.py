@@ -1,140 +1,334 @@
-"""中融订单处理 · 履约与结算层：分类、结算清单、补单追踪（2026-12-10）。
+"""订单包规则：总包订单包里的提料单怎么分补单 / 送检 / 常规、结算要附哪几样资料（2026-12-10 起）。
 
-案例1-五局-正奇未来城（中融 zr）人工核对真值：
-- 破损补单提料单编号系列：2A=BLT221/222、2B=BLT321~326、2C=BLT421/422、1A=BLT551；
-  另有 BLT423 应用部位写「2C#破损玻璃」（编号不在系列、靠应用部位认）、BLT424 是工厂窗玻璃（不是补单）。
-- 送检：BLT003（样片 100×100/610×610/510×360，「送检」写在备注列、发运地格空着）。
-- 结算（合同 6.2 条）：办《材料结算审定单》须附：材料合同（复印件）、其他增补协议（复印件）、
-  送货单（原件）、供货明细表（原件）。
+一个订单包是总包发来的「批次采购计划表 + 玻璃提料单 + 加工图」（读法在 `procure_plan.py` / `glass_takeoff.py`）。
+哪几张提料单是破损补单、哪一张是送检样片、办结算要附哪几样资料，**是那一家总包、那一个项目自己的约定**：
+2026-12-10 中融驻场时那一笔（GitHub 6a211fae）照一个项目的人工核对把补单编号系列、送检单号、「破损」「送检」
+两个记号、合同上结算那一条要附的四样资料**写死在代码里**，别的项目、别的厂装上就照着那个项目判。
+
+2026-12-12 细化（用户拍板「细化中融那一笔」）：这几样挪进**公司库一行**——`form_drafts`，`form_key = "order-package"`、
+`order_id` 空（零 DDL，同 `bll/knowledge/guide.py` 记引导状态那一行）：
+- 一家厂一份、公司共享；由 `tools/seed_order_package.py`（连台账一起）或 `tools/seed_order_package_rules.py`（只写规则）
+  从一份 YAML 写进去（缺省只列计划，`--apply` 才写；`--db` 必给，不往这台电脑现在连着的库里写），
+  那一家的种子跟着它的资料走（中融那一份在 `docs/案例1-五局-正奇未来城/中融知识库种子/订单包规则.yaml`，不随包发）；
+- **没配就不分**：`classify_takeoff` 回空串、`settlement_checklist` 一样都不查——不拿哪一家的约定顶上（铁律 3）；
+- 判据照旧只认三样：编号在补单编号里（或应用部位写着补单记号）→ 补单；编号在送检编号里（或应用部位 / 发运地 /
+  备注写着送检记号）→ 送检；其余一律「常规」。补单在前（同一单不会两样都算）。同样的规则判出来与原先一字不差
+  （只多认一样：全角写的编号原先整串丢掉、判成常规，现在照认）。
+- 编号先归一再比：全角换半角、只留字母数字、大写，再按先后去掉配着的前缀（每个最多去一次）；规则里写的编号
+  照同一个办法归一，所以写「BLT221」「221」都认。
+- 写的时候（`save_rules`）认不得的项、不是文字的编号（YAML 里不加引号的 003 读出来是数字 3）一律拒收，
+  说清哪一项；读的时候（`load_rules`）只跳过认不得的项（新版本多写了一项，老版本照旧读得出），
+  别的读不出就当没配。
 
 口径：
-- 全部纯函数、确定性：不查库、不联网、不写文件；读不出就留空，不编数（铁律 3）。
-- 补单与原单的「补片」关联**没进** bll/store/links.py：links.py 的关联类型全是「一行 → 它所属的文件」，
-  走库里现成的外键列（零 DDL 就能解析）；「补单提料单 → 原单提料单」库里没有表可挂，要落库必须开
-  DDL 窗口（见模块底部「补片关联留待 DDL 窗口」注释）。
-- 分类只认三样真值（编号系列 / 「破损」应用部位 / 「送检」标记），其余一律「常规」，不瞎判。
-- 53 份真提料单冒烟（2026-12-10）发现的原件矛盾，如实记录、不动规则：
-  1. BLT324 破损补单文件的提料单编号格写的是「ZQWL-BLT902」（原件抄错编号），靠应用部位「2B#破损玻璃」归入补单；
-  2. BLT424（文件名「工厂窗玻璃」）的应用部位格写「破损玻璃」、发运地是 GC、玻璃编号是 CBL 窗玻璃——
-     按本规则归入补单；若工厂窗玻璃要按发运地 / 编号排除，那是规则补充，待中融确认。
+- load / save / has 之外全是纯函数：不查库、不联网、不写文件；读不出就留空，不编数（铁律 3）。
+- 结算清单只按文件名查在不在（关键词包含），看不出原件还是复印件，那一句如实写在 `note` 里。
+- 补单与原单的「补片」关联**没进** bll/store/links.py（见模块底部注释）。
 """
 
 from __future__ import annotations
 
+import json
 import re
-from typing import TYPE_CHECKING
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, List, Optional, Tuple
 
-if TYPE_CHECKING:  # pragma: no cover - 只是类型标注，运行时鸭子类型即可
-    from bll.parsers.glass_takeoff import GlassTakeoff
+#: 公司库里那一行（`form_drafts.form_key`，`order_id` 空）
+RULES_KEY = "order-package"
+_TITLE = "订单包规则"
 
-#: 破损补单编号系列（编号去掉 ZQWL / BLT 前缀与分隔符之后的样子；BLT423 不在此列，靠应用部位认）
-_SUPPLEMENT_NOS = frozenset(
-    {"221", "222", "321", "322", "323", "324", "325", "326", "421", "422", "551"}
-)
-#: 送检样片提料单编号（BLT003）
-_SAMPLE_NO = "003"
-_SAMPLE_MARK = "送检"
-_BREAK_MARK = "破损"
+#: 结算资料要的是原件还是复印件（空 = 不论）
+NEEDS = ("原件", "复印件", "")
+
+#: 规则里认得的项 → 说错的时候怎么叫它
+_LABELS = {
+    "prefixes": "编号前缀",
+    "supplement_nos": "补单编号",
+    "sample_nos": "送检编号",
+    "break_marks": "补单记号",
+    "sample_marks": "送检记号",
+    "settlement_items": "结算要附的资料",
+    "basis": "依据",
+}
+_ITEM_KEYS = ("name", "keys", "need")
 
 
-def _norm_takeoff_no(takeoff_no: str) -> str:
-    """提料单编号归一：去分隔符、大写、去 ZQWL 与 BLT 前缀。
+@dataclass(frozen=True)
+class SettlementItem:
+    """结算要附的一样资料：叫什么、文件名里认哪几个词、要原件还是复印件。"""
 
-    「ZQWL-BLT-101」/「BLT221」/「551」→「101」/「221」/「551」；
-    「ZQWL-BLT-YT-003」→「BITYT003」（阳台栏杆，不会撞上送检的「003」）。
-    """
-    s = re.sub(r"[^0-9A-Za-z]", "", str(takeoff_no or "")).upper()
-    if s.startswith("ZQWL"):
-        s = s[4:]
-    if s.startswith("BLT"):
-        s = s[3:]
+    name: str
+    keys: Tuple[str, ...]
+    need: str = ""
+
+
+@dataclass(frozen=True)
+class PackageRules:
+    """一家厂的订单包规则。编号照写的样子留着（去首尾空白），比的时候再归一（见 `_norm_no`）。"""
+
+    prefixes: Tuple[str, ...] = ()
+    supplement_nos: Tuple[str, ...] = ()
+    sample_nos: Tuple[str, ...] = ()
+    break_marks: Tuple[str, ...] = ()
+    sample_marks: Tuple[str, ...] = ()
+    settlement_items: Tuple[SettlementItem, ...] = ()
+    basis: str = ""
+
+    def to_dict(self) -> dict:
+        """存进公司库的样子（`parse_rules` 读回来一模一样）。"""
+        return {
+            "prefixes": list(self.prefixes),
+            "supplement_nos": list(self.supplement_nos),
+            "sample_nos": list(self.sample_nos),
+            "break_marks": list(self.break_marks),
+            "sample_marks": list(self.sample_marks),
+            "settlement_items": [{"name": it.name, "keys": list(it.keys), "need": it.need}
+                                 for it in self.settlement_items],
+            "basis": self.basis,
+        }
+
+
+# ---------------------------------------------------------------- 编号归一
+
+def _alnum(text) -> str:
+    """全角换半角、只留字母数字、大写。"""
+    return re.sub(r"[^0-9A-Za-z]", "", unicodedata.normalize("NFKC", str(text or ""))).upper()
+
+
+def _norm_no(text, prefixes) -> str:
+    """提料单编号归一：`_alnum` 之后按先后去掉配着的前缀（每个最多去一次）。
+
+    前缀配 [AB, CD] 时：「AB-CD-101」/「CD221」/「551」→「101」/「221」/「551」；
+    「AB-CD-YT-003」→「YT003」（不会撞上「003」）。"""
+    s = _alnum(text)
+    for p in prefixes:
+        head = _alnum(p)
+        if head and s.startswith(head):
+            s = s[len(head):]
     return s
 
 
 def _join(value) -> str:
-    """str / list[str] / None → 一段文字（提料单各行的发运地、备注拼起来判）。"""
+    """str / 列表 / None → 一段文字（提料单各行的发运地、备注拼起来判）。"""
     if isinstance(value, (list, tuple)):
         return " ".join(str(v) for v in value)
     return str(value or "")
 
 
-def classify_takeoff(takeoff_no: str, application: str, dispatch="", remarks="") -> str:
-    """提料单分三类：补单 / 送检 / 常规。
+# ---------------------------------------------------------------- 读规则（校验）
 
-    判据（顺序即优先级，2026-12-10 口径）：
-    1. 补单：编号落在破损补单系列，或应用部位含「破损」（BLT423 编号不在系列、靠应用部位认；
-       工厂窗玻璃一单（BLT424 那种）应用部位不含破损才落常规，见文件头「53 份真提料单冒烟」第 2 条）；
-    2. 送检：编号是 BLT003，或应用部位 / 发运地 / 备注含「送检」（BLT003 的「送检」写在备注列、
-       发运地格空着；发运地代码写「送检」按收货人页口径，真实提料单里出现与否未验证）；
+def _texts(raw, key: str) -> List[str]:
+    """一项写成一串文字（单个文字当一串只有一个）；空的跳过，不是文字的拒收。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"订单包规则「{_LABELS[key]}」写的不是一串文字。")
+    out: List[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError(f"订单包规则「{_LABELS[key]}」里的 {item!r} 不是文字"
+                             "（YAML 里不加引号的编号读成了数字，前面的 0 会丢）。")
+        text = item.strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _items(raw, strict: bool) -> Tuple[SettlementItem, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("订单包规则「结算要附的资料」写的不是一串（每一样是名字、认哪几个词、要原件还是复印件）。")
+    out: List[SettlementItem] = []
+    for item in raw:
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, Mapping):
+            raise ValueError(f"订单包规则「结算要附的资料」里的 {item!r} 认不出是哪一样。")
+        extra = [str(k) for k in item if k not in _ITEM_KEYS]
+        if extra and strict:
+            raise ValueError(f"订单包规则「结算要附的资料」里有认不得的项：{'、'.join(extra)}。")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("订单包规则「结算要附的资料」里有一样没写名字。")
+        name = name.strip()
+        keys = _texts(item.get("keys"), "settlement_items") or [name]
+        need = item.get("need")
+        need = "" if need is None else need
+        if not isinstance(need, str) or need.strip() not in NEEDS:
+            raise ValueError(f"订单包规则「结算要附的资料」里「{name}」要的是 {need!r}，"
+                             "只认「原件」「复印件」或不写。")
+        if any(it.name == name for it in out):
+            raise ValueError(f"订单包规则「结算要附的资料」里「{name}」写了两遍。")
+        out.append(SettlementItem(name=name, keys=tuple(keys), need=need.strip()))
+    return tuple(out)
+
+
+def parse_rules(raw, strict: bool = True) -> PackageRules:
+    """把一份配置读成规则；说不通就抛 ValueError（中文，说清哪一项）。
+
+    `strict`：认不得的项拒收（写的时候）；False 时跳过（读的时候：新版本多写的项老版本不认，照旧读得出）。"""
+    if isinstance(raw, PackageRules):
+        return raw
+    if not isinstance(raw, Mapping):
+        raise ValueError("订单包规则不是「项: 值」的样子。")
+    extra = [str(k) for k in raw if k not in _LABELS]
+    if extra and strict:
+        raise ValueError(f"订单包规则里有认不得的项：{'、'.join(extra)}。")
+    prefixes = _texts(raw.get("prefixes"), "prefixes")
+    for p in prefixes:
+        if not _alnum(p):
+            raise ValueError(f"订单包规则「编号前缀」里的「{p}」去掉符号之后什么都不剩。")
+    nos = {}
+    for key in ("supplement_nos", "sample_nos"):
+        nos[key] = _texts(raw.get(key), key)
+        for no in nos[key]:
+            if not _norm_no(no, prefixes):
+                raise ValueError(f"订单包规则「{_LABELS[key]}」里的「{no}」去掉前缀和符号之后什么都不剩。")
+    both = ({_norm_no(n, prefixes) for n in nos["supplement_nos"]}
+            & {_norm_no(n, prefixes) for n in nos["sample_nos"]})
+    if both:
+        raise ValueError(f"订单包规则里 {'、'.join(sorted(both))} 既写在补单编号里、又写在送检编号里。")
+    basis = raw.get("basis")
+    basis = "" if basis is None else basis
+    if not isinstance(basis, str):
+        raise ValueError(f"订单包规则「依据」写的不是一句话：{basis!r}。")
+    rules = PackageRules(
+        prefixes=tuple(prefixes),
+        supplement_nos=tuple(nos["supplement_nos"]),
+        sample_nos=tuple(nos["sample_nos"]),
+        break_marks=tuple(_texts(raw.get("break_marks"), "break_marks")),
+        sample_marks=tuple(_texts(raw.get("sample_marks"), "sample_marks")),
+        settlement_items=_items(raw.get("settlement_items"), strict),
+        basis=basis.strip(),
+    )
+    if not (rules.supplement_nos or rules.sample_nos or rules.break_marks or rules.sample_marks
+            or rules.settlement_items):
+        raise ValueError("订单包规则一样都没写（补单、送检、结算要附的资料都空着）。")
+    return rules
+
+
+def _as_rules(rules) -> Optional[PackageRules]:
+    if rules is None or isinstance(rules, PackageRules):
+        return rules
+    return parse_rules(rules)
+
+
+# ---------------------------------------------------------------- 公司库那一行
+
+def load_rules(conn) -> Optional[PackageRules]:
+    """这家厂的订单包规则；没配、那一行读不出都回 None。库读不成照抛（调用方说原因）。"""
+    row = conn.execute("SELECT values_json FROM form_drafts WHERE form_key = ? AND order_id IS NULL",
+                       (RULES_KEY,)).fetchone()
+    if row is None:
+        return None
+    try:
+        raw = json.loads(row["values_json"] or "{}")
+        return parse_rules(raw, strict=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def save_rules(conn, cfg: dict) -> None:
+    """写这家厂的订单包规则（整份换掉）：先校验（说不通抛 ValueError，一个字不写），再写、提交。"""
+    rules = parse_rules(cfg)
+    from bll import clock
+
+    payload = json.dumps(rules.to_dict(), ensure_ascii=False)
+    now = clock.now_str()
+    try:
+        row = conn.execute("SELECT id FROM form_drafts WHERE form_key = ? AND order_id IS NULL",
+                           (RULES_KEY,)).fetchone()
+        if row is None:
+            conn.execute("INSERT INTO form_drafts(form_key, order_id, title, values_json, updated_at)"
+                         " VALUES(?,?,?,?,?)", (RULES_KEY, None, _TITLE, payload, now))
+        else:
+            conn.execute("UPDATE form_drafts SET title = ?, values_json = ?, updated_at = ? WHERE id = ?",
+                         (_TITLE, payload, now, int(row["id"])))
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001 - 回滚不成照抛原来那一个
+            pass
+        raise
+
+
+def has_rules(conn) -> bool:
+    """这家厂配了订单包规则没有（那一行在、而且读得出）。"""
+    return load_rules(conn) is not None
+
+
+# ---------------------------------------------------------------- 分类与结算清单
+
+def classify_takeoff(rules, takeoff_no: str, application: str, dispatch: Any = "", remarks: Any = "") -> str:
+    """一张提料单是「补单」「送检」还是「常规」；没配规则回空串（分不了，不猜）。
+
+    `rules`：`load_rules` 读出来的（也收一份配置字典，照 `parse_rules` 读）。判据顺序即优先级：
+    1. 补单：编号在补单编号里，或应用部位写着补单记号（编号不在系列里、应用部位写着「破损」的也算）；
+    2. 送检：编号在送检编号里，或应用部位 / 发运地 / 备注写着送检记号；
     3. 其余：常规。
-
-    dispatch / remarks 可传多行拼成的列表（冒烟统计时逐行收集后整单判）。
-    """
-    no = _norm_takeoff_no(takeoff_no)
+    `dispatch` / `remarks` 可以传各行拼成的一串（逐行收集后整单判）。"""
+    rules = _as_rules(rules)
+    if rules is None:
+        return ""
+    no = _norm_no(takeoff_no, rules.prefixes)
     app = str(application or "")
-    if no in _SUPPLEMENT_NOS or _BREAK_MARK in app:
+    if no and no in {_norm_no(n, rules.prefixes) for n in rules.supplement_nos}:
         return "补单"
-    if (no == _SAMPLE_NO or _SAMPLE_MARK in app
-            or _SAMPLE_MARK in _join(dispatch) or _SAMPLE_MARK in _join(remarks)):
+    if any(m in app for m in rules.break_marks):
+        return "补单"
+    if no and no in {_norm_no(n, rules.prefixes) for n in rules.sample_nos}:
+        return "送检"
+    texts = (app, _join(dispatch), _join(remarks))
+    if any(m in t for m in rules.sample_marks for t in texts):
         return "送检"
     return "常规"
 
 
-#: 结算四样（合同 6.2 条）→ 认文件名的关键词（一项里先后顺序即试的顺序）
-_CHECKLIST_ITEMS = (
-    ("材料合同", ("合同",)),
-    ("增补协议", ("补充协议", "增补协议")),
-    ("送货单", ("送货单",)),
-    ("供货明细表", ("供货明细表", "供货明细")),
-)
+def _checklist_note(rules: Optional[PackageRules]) -> str:
+    if rules is None or not rules.settlement_items:
+        return "没配结算要附的资料。"
+    originals = [it.name for it in rules.settlement_items if it.need == "原件"]
+    copies = [it.name for it in rules.settlement_items if it.need == "复印件"]
+    needs = "，".join(x for x in (
+        f"{'、'.join(originals)}要原件" if originals else "",
+        f"{'、'.join(copies)}要复印件" if copies else "") if x)
+    note = "只按文件名查了在不在" + (f"，看不出是原件还是复印件（{needs}）" if needs else "") + "。"
+    if rules.basis:
+        note += f"依据：{rules.basis}。"
+    return note
 
 
-def settlement_checklist(file_names: list[str]) -> dict:
-    """按文件名判断《材料结算审定单》的结算四样缺哪些（合同 6.2 条）。
+def settlement_checklist(rules, file_names) -> dict:
+    """按文件名查结算要附的资料缺哪几样。没配规则时一样都不查（`configured` 为 False）。
 
-    只判断文件在不在（按关键词），不判断「原件 / 复印件」：文件名看不出来。
-    送货单与供货明细表要求原件、材料合同与增补协议要求复印件，原件与否需人工核实物。
     返回：
-    - present：四样各自的在/不在；
-    - matched：每样命中的文件名（命中多个时全列）；
-    - missing：缺的几样（按结算四样的固定顺序）；
-    - note：说明原件与否无法从文件名判断。
-    """
+    - configured：配没配结算要附的资料；
+    - present：每一样在不在；matched：每一样命中的文件名（命中几份全列）；
+    - missing：缺的几样（照规则里写的先后）；need：每一样要原件还是复印件（空 = 不论）；
+    - basis：依据；note：一句说明（只按文件名查，看不出原件还是复印件）。"""
+    rules = _as_rules(rules)
+    items = rules.settlement_items if rules is not None else ()
     names = [str(n) for n in (file_names or [])]
     present: dict = {}
     matched: dict = {}
-    for item, keys in _CHECKLIST_ITEMS:
-        hit = [n for n in names if any(k in n for k in keys)]
-        present[item] = bool(hit)
-        matched[item] = hit
+    for it in items:
+        hit = [n for n in names if any(k in n for k in it.keys)]
+        present[it.name] = bool(hit)
+        matched[it.name] = hit
     return {
+        "configured": bool(items),
         "present": present,
         "matched": matched,
-        "missing": [item for item, _ in _CHECKLIST_ITEMS if not present[item]],
-        "note": ("文件名判断不了是否原件：送货单、供货明细表要求原件，材料合同、增补协议要求复印件"
-                 "（合同 6.2 条）；这里只检查文件在不在，原件与否需人工核实物或文件内容。"),
-    }
-
-
-def replace_tracking(takeoff: "GlassTakeoff") -> dict:
-    """从补单提料单提取补单追踪键：玻璃编号列表 + 按玻璃编号反查原单的建议。
-
-    玻璃编号前缀与原单提料单编号之间没有直接映射（例如 BL05-1 属于哪张原单，程序推不出），
-    所以**不返回「原单编号集合」、不瞎连**：`original_takeoff_nos` 恒为空列表，靠玻璃编号在
-    原单提料单里反查；原单查不到报缺（铁律 3）。
-    """
-    glass_nos = [
-        str(ln.glass_no or "").strip()
-        for ln in (takeoff.lines if takeoff is not None else [])
-        if str(ln.glass_no or "").strip()
-    ]
-    return {
-        "takeoff_no": str(getattr(takeoff, "takeoff_no", "") or ""),
-        "glass_nos": glass_nos,
-        #: 玻璃编号前缀与原单编号无直接映射，无法直接推出；留待按玻璃编号反查（原单查不到报缺）
-        "original_takeoff_nos": [],
-        "note": ("补单按玻璃编号与原单关联；玻璃编号前缀与原单编号无直接映射，"
-                 "建议按玻璃编号在原单提料单里反查，原单查不到报缺、不瞎连。"),
+        "missing": [it.name for it in items if not present[it.name]],
+        "need": {it.name: it.need for it in items},
+        "basis": rules.basis if rules is not None else "",
+        "note": _checklist_note(rules),
     }
 
 
@@ -142,5 +336,5 @@ def replace_tracking(takeoff: "GlassTakeoff") -> dict:
 # 「补片」关联（补单提料单 → 原单提料单）2026-12-10 拍板不进 bll/store/links.py：
 # links.py 的关联类型全是「一行 → 它所属的文件」（_FINDERS 走库里现成的外键列，零 DDL 就能解析），
 # 而补片关联是「提料单 → 提料单」。库里没有提料单表，也没有通用关联表（bll/store/db.py 的表单里
-# 没有能挂这类关联的表），要落库必须新增表 / 列，属于 DDL 窗口的事。等中融订单包入库
-# （提料单进库）那一期一起做；这之前补单与原单的关联只靠 replace_tracking 的玻璃编号反查。
+# 没有能挂这类关联的表），要落库必须新增表 / 列，属于 DDL 窗口的事，等提料单进库那一期一起做。
+# 这之前补单与原单只靠玻璃编号在提料单快照（files.parsed_json）里反查；原单查不到就报缺、不瞎连。

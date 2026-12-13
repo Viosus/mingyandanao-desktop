@@ -25,6 +25,10 @@
   没前缀的全文里只算「提到了」（`text_patterns` 的 hint）。配置里写着「彩釉」的那一种是「是」，没写不推「否」。
 - **原片要求**：带「切割」前缀的条目里写了原片厂家，或全文里「信义原片」这种品牌紧跟「原片」——「是」，品牌记进具体。
 - **中空铝条颜色 / 做法**：中空那一条的「间隔条」拆成两项（「黑色铝条」归颜色、「折弯」归做法）；表单的「中空铝条」归颜色。
+
+2026-12-12 订单包那三项（批次采购计划表、玻璃提料单导入时存的快照，`bll/sources/importer._wl_snapshot`）：
+- **计划到货时间**：一份计划表一条；**发运地**：几张提料单照行的先后合起来一条（几张写的不一样不算冲突）。
+- 文件夹里有哪几种单据另交一串记号（`checklist.DOC_KINDS_KEY`）：这三项只在有那两种单据的单子上问，别的单结论不变。
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from bll.inbox import glass_spec
-from bll.inbox.checklist import INFERRED, RECEIVED, ROWS_ASPECT, Evidence
+from bll.inbox.checklist import DOC_KINDS_KEY, INFERRED, RECEIVED, ROWS_ASPECT, Evidence, merge_parts
 
 #: 没前缀的全文里也能放心跑的 (工序, 槽位)；其余只跑在带那道工序前缀的条目上
 _FREE_TEXT_SAFE = {
@@ -361,6 +365,24 @@ def _parsed(f: dict) -> dict:
     return (got.get("fields") or {}) if isinstance(got, dict) else {}
 
 
+def _dispatch_codes(f: dict) -> list[str]:
+    """一张提料单快照里写着的发运地：照行的先后、去重（`importer._wl_snapshot` 的 `lines` 每行一格；
+    没有逐行的老快照用 `fields` 里那一串）。读不出回空表。"""
+    try:
+        got = json.loads(f.get("parsed_json") or "{}")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(got, dict):
+        return []
+    lines = got.get("lines")
+    if isinstance(lines, list) and lines:
+        raw = [ln.get("dispatch") for ln in lines if isinstance(ln, dict)]
+    else:
+        raw = (got.get("fields") or {}).get("dispatch") if isinstance(got.get("fields"), dict) else None
+        raw = raw if isinstance(raw, list) else [raw]
+    return merge_parts(str(x).strip() for x in raw if x is not None and str(x).strip())
+
+
 def note_lines(notes_json) -> list[str]:
     """料单表尾备注的每一行。`material_lists.notes_json` 存的是 **{工作表名: [备注…]}**（`stores.save_material_list`，
     导出时要写回各自那张表），老数据也有拍平成一串的——两种都认。
@@ -474,25 +496,36 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         out.extend(scan_text("\n".join(remarks), source="料单 · 备注列", file_id=None, settings=settings))
     out.extend(_from_lines(data))
 
-    # ---- 五局订单包：批次采购计划表 / 玻璃提料单（2026-12，zr 接单侧，快照见 bll/sources/importer._wl_snapshot）
+    # ---- 这一单有哪几种单据（2026-12-12，`checklist.DOC_KINDS_KEY`）：清单上带 `only_with_docs` 的项照它判问不问。
+    # 不是哪一项的证据（清单上没有这个键），判定、摆证据都碰不到它
+    for kind in sorted({str(f.get("doc_kind") or "").strip() for f in data.files} - {""}):
+        out.append(Evidence(DOC_KINDS_KEY, kind))
+
+    # ---- 批次采购计划表 / 玻璃提料单（2026-12，快照见 `bll/sources/importer._wl_snapshot`；2026-12-12 收成通用的三项）：
+    # 计划到货时间一份计划表一条（按日子比，`ItemSpec.date`）；发运地几张提料单合起来一条（照先后、去重，
+    # `ItemSpec.merge`：几张提料单各写各的不是冲突）。「玻璃配置在合同范围」零模型不替它判，只有读文件那一半照原文答
+    sites: list[str] = []
+    site_files: list = []
     for f in data.files:
         kind = str(f.get("doc_kind") or "")
-        if kind not in ("procure_plan", "glass_takeoff"):
-            continue
-        name = data.file_name(f.get("id"))
-        fields = _parsed(f)
         if kind == "procure_plan":
+            name = data.file_name(f.get("id"))
+            fields = _parsed(f)
             src = f"批次采购计划表《{name}》" if name else "批次采购计划表"
             add(_ev("plan_arrival_date", fields.get("arrival_date"), source=f"{src} · 计划到货时间",
                     file_id=f.get("id"), norm=norm_date(fields.get("arrival_date") or "")))
-            continue
-        src = f"玻璃提料单《{name}》" if name else "玻璃提料单"
-        dispatch = fields.get("dispatch")
-        if isinstance(dispatch, list):
-            for code in dispatch:
-                add(_ev("dispatch_site", code, source=f"{src} · 发运地", file_id=f.get("id")))
-        # config_in_contract（玻璃配置在合同范围）是「可不填」的选项题：零模型只摆原文、不替它判
-        # 在不在附件五及补充协议范围（那张表在 zr 公司知识页里），判据留给 AI 读文件那一半照 hints 答。
+        elif kind == "glass_takeoff":
+            codes = _dispatch_codes(f)
+            if codes:
+                site_files.append(f)
+                sites = merge_parts(sites + codes)
+    if sites:
+        if len(site_files) == 1:
+            name = data.file_name(site_files[0].get("id"))
+            src, fid = (f"玻璃提料单《{name}》" if name else "玻璃提料单"), site_files[0].get("id")
+        else:
+            src, fid = f"玻璃提料单（{len(site_files)} 份）", None
+        add(_ev("dispatch_site", "、".join(sites), source=f"{src} · 发运地", file_id=fid))
 
     # ---- 任务单
     for s in data.sheets:

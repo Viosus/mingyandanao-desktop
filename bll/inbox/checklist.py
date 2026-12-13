@@ -45,6 +45,16 @@
   就和「没写」那条比成了「有冲突」。
 - `follow_ups(specs, key, option)`：选了这一项的这一个选项之后跟着问的那几项（`when` 里写着它、并且这一个选项落在条件里），
   再往下一层（马克 → 马克位置）也算；附件类不算（图要人放进文件夹）。页签上点「是」弹的那扇小窗照它摆。
+
+只跟着某几种单据问的项、几份资料合起来的项、日子（2026-12-12，订单包那三项照这三格写，见 `config/inbox.example.yaml`）：
+- `ItemSpec.only_with_docs`（单据类型码）：这一单的文件夹里一份这几种单据都没有，这一项**整个不摆**——不进结论、不算缺、
+  不算可不填没收到、不进「不用问」的数、不上卡片、不进追问清单，与清单上没有这一项逐字一样（别家厂没有这几种单据，结论一个字不变）；
+  依赖它的项照「这一单不用问，跟着不用问」走。这一单有哪几种单据由 `evidence.collect` 交一串记号（`DOC_KINDS_KEY`），
+  `resolve` 只拿它判这一格——判定一份单子的那几样（`service.evaluate`）一个字不用改。
+- `ItemSpec.merge`：几份资料各写一部分（几张提料单各写各的发运地、模型逐张读出来的也是一张一个），几条说法**合起来**就是这一项的值，
+  不比冲突；摆的时候拆成一个个写法、去重、照先后用「、」接起来（`merge_parts`）。
+- `ItemSpec.date`：这一项是个日子，几种写法按日子比（「2026/05/15」与「2026-05-15」是同一天，不算冲突）。只管写了它的项，
+  别的日子项照旧（改它们会让别的单的结论变）。
 """
 
 from __future__ import annotations
@@ -77,6 +87,11 @@ STATUS_ZH = {
 #: 算「有着落」的状态
 SETTLED = (RECEIVED, MANUAL, CONFIRMED)
 
+#: 「这一单的文件夹里有哪几种单据」的记号（2026-12-12，`ItemSpec.only_with_docs`）：`evidence.collect` 照文件夹里每一种单据类型
+#: 各交一条这个键的证据（值 = 单据类型码），`resolve` 只拿它判带 `only_with_docs` 的项问不问。清单上没有这个键，
+#: 它不是哪一项的证据，判定、摆证据都碰不到它
+DOC_KINDS_KEY = "@doc_kinds"
+
 
 @dataclass
 class ItemSpec:
@@ -96,6 +111,12 @@ class ItemSpec:
     #: 2026-10-21 「否」那一个选项（空 = 这一项不是「否 / 是」题）；选了要再写一句具体的那几个选项
     no_option: str = ""
     detail: tuple = ()
+    #: 2026-12-12 只在文件夹里有这几种单据（单据类型码）时才问；空 = 恒问（见文件头）
+    only_with_docs: tuple = ()
+    #: 2026-12-12 几份资料各写一部分，合起来是这一项的值、不比冲突（见文件头）
+    merge: bool = False
+    #: 2026-12-12 这一项是个日子：几种写法按日子比（见文件头）
+    date: bool = False
 
     @property
     def yes_options(self) -> tuple:
@@ -199,9 +220,25 @@ def load_specs(settings: dict) -> list[ItemSpec]:
             when={str(k): [str(v) for v in (vs or [])] for k, vs in when.items()} if isinstance(when, dict) else {},
             multi=bool(raw.get("multi", False)),
             hint=str(raw.get("hint") or "").strip(), custom=bool(raw.get("custom", False)),
-            important=raw.get("important") is True, no_option=no_option, detail=detail))
+            important=raw.get("important") is True, no_option=no_option, detail=detail,
+            only_with_docs=_doc_kinds(raw.get("only_with_docs")),
+            merge=raw.get("merge") is True, date=raw.get("date") is True))
     out.sort(key=lambda s: s.no)          # 稳定排序：同题号（第 3 题三格）保持配置里的先后
     return out
+
+
+def _doc_kinds(raw) -> tuple:
+    """`only_with_docs` 那一格：单据类型码的列表（写成一个字也认）。空的、不是字的格子跳过。"""
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(dict.fromkeys(str(k).strip() for k in raw if isinstance(k, str) and str(k).strip()))
+
+
+def asked_for(spec: ItemSpec, doc_kinds) -> bool:
+    """这一项这一单问不问（`only_with_docs`）：没写这一格的恒问；写了的，文件夹里有其中一种单据才问。"""
+    return not spec.only_with_docs or bool(set(spec.only_with_docs) & set(doc_kinds or ()))
 
 
 def follow_ups(specs, key: str, option: str, *, depth: int = 2) -> list:
@@ -308,6 +345,13 @@ def _combo_norm(spec: ItemSpec, raw, synonyms: dict, negations: dict | None) -> 
 def evidence_norm(spec: ItemSpec, ev: Evidence, synonyms: dict, negations: dict | None = None) -> str:
     if ev.norm:
         return ev.norm
+    if spec.date:
+        # 日子按日子比（2026-12-12）：模型从表格里抄的是「2026/05/15」，程序从快照里读的是「2026-05-15」，是同一天
+        from bll.inbox.evidence import norm_date
+
+        day = norm_date(ev.value)
+        if day:
+            return day
     if spec.kind == "choice":
         combo = _combo_norm(spec, ev.value, synonyms, negations)
         if combo:
@@ -384,9 +428,30 @@ def _overlap(a: Evidence, b: Evidence) -> bool:
     return not a.scope or not b.scope or a.scope == b.scope
 
 
+#: 合起来的项（`ItemSpec.merge`）一句值里几个写法之间的分隔（不拿空格分：「现场 库房」这种带空格的地名是一个）
+_MERGE_SPLIT = re.compile(r"[、，,；;／/\r\n]+")
+
+
+def merge_parts(values) -> list[str]:
+    """几句值拆成一个个写法，按归一去重、照先后排（「AZ、GC」「GC」「KF」→ AZ、GC、KF）。`merge` 的项摆值、
+    `evidence.collect` 拼几张提料单的发运地都用它，一份拆法。"""
+    out: list[str] = []
+    seen: set = set()
+    for value in values or ():
+        for part in _MERGE_SPLIT.split(str(value or "")):
+            part = part.strip()
+            key = norm_text(part)
+            if part and key and key not in seen:
+                seen.add(key)
+                out.append(part)
+    return out
+
+
 def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bool:
-    if spec.kind == "file":
-        return False            # 附件类只看有没有：「合同价表 2 档」与「料单 3 行」是两份来源，不是两种说法
+    if spec.kind == "file" or spec.merge:
+        # 附件类只看有没有：「合同价表 2 档」与「料单 3 行」是两份来源，不是两种说法；
+        # 合起来的项（`merge`）几份资料各写一部分，也不是两种说法
+        return False
     evs = [e for e in evs if not e.blank]
     for i, a in enumerate(evs):
         for b in evs[i + 1:]:
@@ -409,7 +474,10 @@ def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bo
 def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
              negations: dict | None = None) -> str:
     """把几条证据的值收成一句：同一个意思只写一次（按归一值去重，留第一次的原文写法）；
-    multi 项按配置分组的把行数加起来写「全钢（3 行）」，整单口径的不写行数。"""
+    multi 项按配置分组的把行数加起来写「全钢（3 行）」，整单口径的不写行数。合起来的项（`merge`）拆成一个个写法照先后
+    用「、」接起来（`merge_parts`）。"""
+    if spec.merge:
+        return "、".join(merge_parts(ev.value for ev in evs))
     order: list[str] = []
     shown: dict[str, str] = {}
     lines: dict[str, int] = {}
@@ -489,14 +557,21 @@ def _condition(spec: ItemSpec, done: dict[str, ItemResult]) -> tuple[str, str]:
 def resolve(specs: list[ItemSpec], evidences: list[Evidence], answers: dict,
             synonyms: dict | None = None, negations: dict | None = None) -> list[ItemResult]:
     """按题号逐项判定。`answers` = `answers.load()` 的结果（{键: {"mode", "value", ...}}）。
-    `negations`：带否定的值归到哪个选项（inbox.yaml 的 `negations`）。"""
+    `negations`：带否定的值归到哪个选项（inbox.yaml 的 `negations`）。
+
+    带 `only_with_docs` 的项，这一单的文件夹里一份那几种单据都没有（`DOC_KINDS_KEY` 那串记号里没有）：**不进返回的结论**
+    （与清单上没有这一项逐字一样，见文件头）；它在 `done` 里记成「不用问」，依赖它的项照「跟着不用问」走。"""
     synonyms = synonyms or {}
     by_key: dict[str, list[Evidence]] = {}
     for ev in evidences:
         by_key.setdefault(ev.key, []).append(ev)
+    kinds = {str(ev.value) for ev in by_key.get(DOC_KINDS_KEY, ())}
     done: dict[str, ItemResult] = {}
     out: list[ItemResult] = []
     for spec in specs:
+        if not asked_for(spec, kinds):
+            done[spec.key] = ItemResult(spec, NOT_NEEDED, "", [], "这一单没有要这一项的单据", ())
+            continue
         res = _resolve_one(spec, by_key.get(spec.key, []), answers.get(spec.key) or {},
                            synonyms, done, negations or {})
         done[spec.key] = res
@@ -534,6 +609,9 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
     # 取值按拆开的选项记（「全钢+半钢」→ 全钢、半钢）：给别的项判条件用，判条件只认问卷上的选项（2026-12-07）
     values = tuple(dict.fromkeys(p for v in (norms[id(e)] for e in used if not e.partial) if v
                                  for p in option_parts(spec, v)))
+    if spec.merge:
+        # 合起来的项按一个个写法记（「az、gc」→ az、gc）
+        values = tuple(norm_text(p) for p in merge_parts(norms[id(e)] for e in used if not e.partial))
     heard = tuple(dict.fromkeys(norms[id(e)] for e in used if e.kind != MANUAL and not e.blank and norms[id(e)]))
 
     def show(evs_: list[Evidence]) -> str:

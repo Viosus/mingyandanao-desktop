@@ -190,6 +190,50 @@ def test_upload_missing_runs_originals_upload_missing(page, tmp_path, monkeypatc
     assert panel.hint.text() == "原件补传：成功 1 份。"
 
 
+def test_upload_with_nothing_to_send_still_says_so(page, tmp_path, monkeypatch) -> None:
+    """一份要补传的都没有（`upload_missing` 交空串）：点了也要有一句结果，不许一个字不写（2026-11-26 点了没反应那一族）。"""
+    import activity.knowledge_originals_panel as pane_mod
+    from bll.knowledge import originals
+
+    _focus(page, monkeypatch)
+    panel = _panel(page)
+    monkeypatch.setattr(originals, "upload_missing", lambda conn, **kw: (0, 0, ""))
+    assert panel.upload_missing() == pane_mod.NOTHING_TO_UPLOAD
+    assert panel.hint.text() == pane_mod.NOTHING_TO_UPLOAD
+
+
+def test_focus_on_the_hidden_originals_segment_says_why(page, monkeypatch) -> None:
+    """公司知识与行业通识两段都用不了的岗位：「原件」整段不摆；AI 硬点名它时说得出为什么（2026-12-12 复核：原先只交回一个「。」——
+    「原件」不在功能目录里，`features` 恒放行、`limits` 也不认这一段，两道门都说不出原因）。"""
+    from bll.auth.service import Identity
+
+    ident = Identity("czme", "pro", "cloud", "jxqc", caps=(), role="营运", features=("kb", "kb.skills"))
+    monkeypatch.setattr("bll.auth.service.current_identity", lambda cfg=None: ident)
+    said = page.apply_params({"focus": "originals"})
+    assert said == "这个岗位用不了「公司知识」。", said
+    assert "originals" not in page._header.tabs.visible_keys()                              # noqa: SLF001
+
+
+def test_a_failed_read_is_said_not_counted(page, tmp_path, monkeypatch) -> None:
+    """读原件那一趟库出错：回给明言AI 的是原因，不拿表上上一回的条数说「共 N 份」。"""
+    from bll.knowledge import originals
+
+    _with_original(page, tmp_path)
+    assert _focus(page, monkeypatch).endswith("共 1 份。")
+    monkeypatch.setattr(originals, "managed_rows", lambda conn, **kw: ([], "库里没登记上。"))
+    said = page.apply_params({"focus": "originals"})
+    assert said == "已打开知识库的「原件」，但列不出原件：库里没登记上。", said
+    assert _panel(page).hint.text() == "库里没登记上。"
+
+
+def test_the_register_time_is_beijing_time_whatever_the_machine_clock() -> None:
+    """「登记时间」按北京时间写（2026-09-11 时间一律走北京时间），不跟机器时区走；没量到的写空。"""
+    from activity.knowledge_originals_panel import _when
+
+    assert _when(1700000000) == "2023-11-15 06:13"        # 2023-11-14 22:13:20 UTC
+    assert _when(None) == "" and _when(0) == "" and _when("坏") == ""
+
+
 # ---------------------------------------------------------------- 删除
 
 def test_delete_asks_twice_and_deletes_with_or_without_the_pages(page, tmp_path, monkeypatch) -> None:

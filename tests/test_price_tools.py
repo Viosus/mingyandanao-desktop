@@ -42,7 +42,7 @@ from tests.test_no_arrow_literals import _PICTO  # noqa: E402
 from tests.test_no_hints_ui import _is_name, _reminder_marker, _tail_marker  # noqa: E402
 
 NEW_TOOLS = ("price_search", "price_lookup", "brand_table_edit", "cost_cell_add", "agreed_price_save",
-             "cost_params", "cost_params_update", "wl_price_draft")
+             "cost_params", "cost_params_update", "wl_price_draft", "price_adjust_add_version")
 WRITERS = ("brand_table_edit", "cost_cell_add", "agreed_price_save", "cost_params_update")
 
 
@@ -157,7 +157,13 @@ def test_writers_always_ask_and_say_what_they_do():
         assert TOOLS[name].readonly is True
     assert TOOLS["price_lookup"].readonly is True, "联动调价单价是只读工具（数字程序算，模型不碰钱）"
     assert TOOLS["wl_price_draft"].readonly is False and TOOLS["wl_price_draft"].asks is False, \
-        "出草案只落一份文件到数据盘 exports、不动库，不弹确认卡（同导出工具口径）"
+        "出草案只产一份文件（登记成转格式产物交进对话）、不动台账，不弹确认卡（2026-11-05「只新增的直接做」）"
+    assert TOOLS["wl_price_draft"].brief is not None, "工具条上摆那一句"
+    add = TOOLS["price_adjust_add_version"]
+    assert add.readonly is False and add.asks is True, "给台账加一版是改已有的台账，弹确认卡"
+    assert add.requires_cap == "price.edit" and add.brief is not None and add.precheck is not None
+    for name in ("price_lookup", "wl_price_draft", "price_adjust_add_version"):
+        assert TOOLS[name].needs_data == "price_adjust", "只给公司库里有联动调价台账的厂摆"
     for name in ("brand_table_edit", "cost_cell_add", "cost_params", "cost_params_update"):
         assert TOOLS[name].requires_cap == "price.edit", name
     assert TOOLS["agreed_price_save"].requires_cap == "", "没有「维护价格」的人也能加约定价（改已有的在工具里判）"
@@ -170,11 +176,12 @@ def test_each_has_a_chinese_name_and_the_strong_model_list_has_them():
     from bll.ai.tool_names import tool_name_zh
 
     assert [tool_name_zh(n) for n in NEW_TOOLS] == ["搜价目表", "查联动调价单价", "改流动价格表", "加工费加一格",
-                                                    "存约定价", "查看本厂参数", "改本厂参数", "出调价书草案"]
+                                                    "存约定价", "查看本厂参数", "改本厂参数", "出调价书草案",
+                                                    "加一版联动调价"]
     text = (ROOT / "config" / "ai_routing.example.yaml").read_text(encoding="utf-8")
     heavy = text.split("heavy_tools:")[1].split("# 五、")[0]
     for name in ("price_search", "cost_price_update", "brand_table_edit", "cost_cell_add", "agreed_price_save",
-                 "cost_params_update"):
+                 "cost_params_update", "price_lookup", "price_adjust_add_version"):
         assert f"  - {name}" in heavy, name
 
 

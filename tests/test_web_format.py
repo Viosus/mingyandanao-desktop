@@ -327,7 +327,10 @@ def test_scale_is_two_steps_and_echoes_on_the_button(app, monkeypatch):
         sess.entries[src].sniff = Sniff(path=sess.entries[src].path, kind="pdf_vector")
         body = {"sources": [{"src": src}], "target": "dxf", "option": "pdf_scaled"}
         opts = client.post("/api/format/sync", json=body, headers=h).json()["options"]
-        assert [o["value"] for o in opts] == ["pdf_scaled", "pdf_raw"]
+        # 2026-12-10 起 PDF 图纸也摆「对内绘图」「对外绘图」两条（`planner.options_for` 的 dxf 一支，CLAUDE.md 那条拍板）；
+        # 网页版的框不报这家公司配没配绘图标准，那两条恒灰着（硬交过来也只回一句「网页版还没有…」），按比例那两条照旧能选
+        assert [o["value"] for o in opts] == [planner.REDRAW, planner.REDRAW_OUT, "pdf_scaled", "pdf_raw"]
+        assert [o["ok"] for o in opts] == [False, False, True, True]
         out = client.post("/api/format/convert", json=body, headers=h).json()
         job = _wait_job(app, out["scale_job"])
         assert job.result == {"said": "比例 1:5", "confirm": "按 1:5 转换", "scale": "1:5"}

@@ -479,40 +479,94 @@ def upload_missing(conn, *, limit: int = 200, should_stop=None, client=None) -> 
 
 
 # ---------------------------------------------------------------- 原件管理（2026-12-11，知识库「原件」页签）
+#
+# 2026-12-12 复核改的四处（都钉在 tests/test_kb_originals_manager.py 末段）：
+# - 「挂着的页」原先只按岗位那一段筛（`usable_pages`）、不看是谁的：一份原件同时挂在公司页与别人的个人页上时，别人那一页的
+#   标题照样摆进「挂在」、写进删除问句。现在 `_page_refs` 交全部的页，给人看的只经 `_shown_pages`（同 `hidden_file_ids` 的口径）；
+# - 孤儿 = **一页都没挂**。原先「他看得见的页一页都没挂」就算孤儿：只挂在别人的个人页、他岗位用不了那一段的页上的原件，
+#   照样列给有「维护知识库」的人，打得开、删得掉（删的时候还把那几页的挂绳摘了）；
+# - 删一份原件要它挂着的页他都看得见：还挂在他看不见的页上的不删（那几页没在问句里，他没确认过）；
+# - 两行共用一个对象键 / 一份种子时（`_share_key` 那种）不删对象、不清种子；外协、看不到知识库的人一份都不列、不删。
 
-def _page_refs(conn, ids) -> dict[int, list]:
-    """这几份原件各挂在**这个人看得见**的哪几页上：{file_id: [Page]}——公司共享的或他自己的个人页，而且那一段
-    他的岗位用得了（`usable_pages`）。别人的个人页一个字不带（页签上不能说出别人的页）。表没建 / 读不出回空。"""
+def _page_refs(conn, ids) -> dict[int, list] | None:
+    """这几份原件各被哪几页引用：{file_id: [Page]}——**全部的页**，不分是谁的、哪一类（给人看之前一律过 `_shown_pages`）。
+    知识页那张表没建 = 一页都没有，回 {}；别的读不出回 None（判不出挂没挂：不当孤儿、不删）。"""
     from bll.knowledge import store
 
     out: dict[int, list] = {}
+    ids = [int(i) for i in ids]
     for start in range(0, len(ids), _IN_CHUNK):
         chunk = ids[start:start + _IN_CHUNK]
         holes = ",".join("?" * len(chunk))
         try:
             got = conn.execute(f"SELECT * FROM {store.TABLE} WHERE file_id IN ({holes})"
                                " ORDER BY id DESC", chunk).fetchall()
-        except Exception:  # noqa: BLE001 - 表没建 / 读不出：照没挂处理
-            return {}
+        except Exception as exc:  # noqa: BLE001 - 只认「表没建」，别的当判不出
+            _rollback(conn)
+            if store.is_missing_table(exc):
+                return {}
+            _LOG.warning("原件：读不出挂在哪几页：%s: %s", type(exc).__name__, exc)
+            return None
         for r in got:
-            fid = int(r["file_id"])
-            out.setdefault(fid, []).append(store.row_to_page(r))
-    for fid in list(out):
-        kept = usable_pages(out[fid])
-        if kept:
-            out[fid] = kept
-        else:
-            del out[fid]
+            out.setdefault(int(r["file_id"]), []).append(store.row_to_page(r))
     return out
 
 
+def _shown_pages(pages) -> list:
+    """引用一份原件的页里，看的人看得见的那几页：公司共享的或他自己的个人页，不是规则 / 用户记忆 / 规则样本，而且那一页所在的
+    页签他的岗位用得了（`usable_pages`）。判据同 `customer_overview._kb_seen_via_pages`——原件看不看得见按的就是它；
+    别人的个人页一个字不带（页签上、问句里都不许说出别人的页）。"""
+    from bll.knowledge.model import MEMORY_KIND, RULE_KIND, SAMPLE_KIND
+    from bll.knowledge.sources import current_owner_name
+
+    me = current_owner_name()
+    mine = [p for p in pages or ()
+            if str(getattr(p, "owner", "") or "") in ("", me)
+            and str(getattr(p, "kind", "") or "") not in (RULE_KIND, MEMORY_KIND, SAMPLE_KIND)]
+    return usable_pages(mine)
+
+
+def _shut() -> str:
+    """这个人根本碰不了知识库原件时那一句（外协人员、看不到公司知识库、岗位「公司知识」「行业通识」两段都用不了）；空串 = 放行。
+    判据同 `customer_overview._kb_closed`（原件看不看得见的前三条）：两段的 `classify._base_refusal` 都拒。判不出当碰不了。"""
+    from bll.knowledge import classify
+
+    try:
+        whys = [classify._base_refusal(sec) for sec in ("pages", "industry")]     # noqa: SLF001 - 同一层的闸
+    except Exception:  # noqa: BLE001 - 判不出：往紧的方向错
+        return "判不出这个账号能不能看知识库"
+    return whys[0] if all(whys) else ""
+
+
+def _others_use(conn, fid: int, *, key: str = "", sha: str = "") -> bool:
+    """删 `fid` 这一行时，别的行还用不用这个对象键（`key`）/ 这份内容的知识库原件（`sha`：种子与缓存按它放）。
+    两台电脑同时导同一份、拖进来与「从文件导入」并着跑，会登记出两行共用一个对象、一份种子（`_share_key`）——
+    删一行就把另一行的原件弄没了。判不出当还用着（往不丢东西的方向错）。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
+    if key:
+        sql, args = "SELECT id FROM files WHERE oss_key = ? AND id <> ? LIMIT 1", (key, int(fid))
+    else:
+        sql, args = ("SELECT id FROM files WHERE doc_kind = ? AND sha256 = ? AND id <> ? LIMIT 1",
+                     (KB_ORIGINAL_KIND, str(sha or ""), int(fid)))
+    try:
+        return conn.execute(sql, args).fetchone() is not None
+    except Exception:  # noqa: BLE001
+        _rollback(conn)
+        return True
+
+
 def managed_rows(conn, *, with_orphans: bool = False) -> tuple[list[dict], str]:
-    """原件管理页签的列表：全部知识库原件（新的在前），每行是 `files` 那一行 + `name`（原名）+ `pages`（挂着的页）。
-    看得见的口径同 `hidden_file_ids`（外协、看不到知识库、岗位两段都用不了的、只挂在看不见的页上的都不列）；
-    `with_orphans`（有「维护知识库」的人）连一页都没挂的孤儿也列——管理页签要收拾它们（删掉一页之后留在云上的原件）。
-    返回 (行, 读库出错时那一句)。"""
+    """原件管理页签的列表：全部知识库原件（新的在前），每行是 `files` 那一行 + `name`（原名）+ `pages`（挂着的页里他看得见的那几页）。
+    看得见的口径同 `hidden_file_ids`（外协、看不到知识库、岗位两段都用不了的一份都不列；没有一页他看得见的知识页引用它的不列）；
+    `with_orphans`（有「维护知识库」的人）连**孤儿**也列——一页都没挂的（删掉一页之后留在云上的），管理页签要收拾它们；
+    孤儿那一行带 `orphan: True`：**只能删，打不开、另存不了**（2026-12-12 复核：删掉一页个人知识页、原件就成了孤儿，
+    谁传的说不清——原先有「维护知识库」的人谁都打得开、存得下别人个人页的原件；页签照它把打开与另存挡掉，`orphan_open_refusal`）。
+    挂在别人的个人页、他岗位用不了那一段的页上的不是孤儿，照旧不列。返回 (行, 读库出错时那一句)。"""
     from bll.store.customer_overview import KB_ORIGINAL_KIND, hidden_file_ids
 
+    if _shut():
+        return [], ""
     try:
         got = conn.execute("SELECT id, sha256, src_path, archive_path, oss_key, size_bytes, mtime"
                            " FROM files WHERE doc_kind = ? ORDER BY id DESC",
@@ -531,22 +585,42 @@ def managed_rows(conn, *, with_orphans: bool = False) -> tuple[list[dict], str]:
     out = []
     for r in rows:
         fid = int(r["id"])
-        if fid in hidden and not (with_orphans and not refs.get(fid)):
+        hung = (refs or {}).get(fid, [])
+        orphan = refs is not None and not hung
+        if fid in hidden and not (with_orphans and orphan):
             continue
-        out.append({**r, "name": _name_of(r), "pages": refs.get(fid, [])})
+        out.append({**r, "name": _name_of(r), "pages": _shown_pages(hung), "orphan": orphan})
     return out, ""
+
+
+#: 孤儿（一页都没挂的原件）打不开、另存不了时那一句（结果与原因，铁律 12）
+ORPHAN_NOT_OPENED = "「{name}」没挂在哪一页知识页上，没有打开。"
+ORPHAN_NOT_SAVED = "选中的原件里有 {n} 份没挂在哪一页知识页上，没有另存。"
+
+
+def orphan_open_refusal(rows) -> tuple[list, int]:
+    """原件页签上「打开」「另存为…」那一下能交出去的那几行（不是孤儿的），与挡下了几份孤儿：(能交的行, 挡下的份数)。
+    孤儿只能删（见 `managed_rows`）。"""
+    rows = list(rows or ())
+    kept = [r for r in rows if not r.get("orphan")]
+    return kept, len(rows) - len(kept)
 
 
 def delete(conn, file_ids, *, with_pages: bool = False, updated_by: str = "",
            client=None) -> tuple[int, str]:
     """删除这几份知识库原件（原件管理，2026-12-11）。要「维护知识库」。
     `with_pages`：挂着的知识页**一起删**（走 `store.delete_pages`，它自己再过一道权限闸）；不一起删就先把挂绳摘掉
-    （file_id 置空——那些页的「原件」从此是「未提供」，`describe` 判得出）。
+    （file_id 置空——那些页的「原件」从此是「未提供」，`describe` 判得出）；一起删没删干净的（库那边出错）剩下的照样摘掉，
+    不留指着已经删掉那一行的 file_id。
     有对象键的**先删 OSS 对象**（RAM 子账号没给 DeleteObject 会 403——那一份整份不动、点名说原因；云上本来就没有的照删），
-    对象删成了才删行；顺手清掉种子与缓存副本。返回 (删了几份, 那一句)。永不抛。"""
+    对象删成了才删行；别的行还用着同一个对象键的不删对象（`_others_use`）。一份一份提交，提交成了才清本机的种子与缓存副本
+    （同一份内容还有别的行时种子与缓存都留着：没上云的那一行，种子是它唯一的一份）。
+    外协、看不到知识库、岗位两段都用不了的人一份都不删（`_shut`）；**还挂在他看不见的页上的不删**（别人的个人页、岗位用不了
+    那一段的页、规则 / 用户记忆这类——问句里点名的只有他看得见的那几页）；整份都看不见的连名字都不说。
+    返回 (删了几份, 那一句)。永不抛。"""
     from bll.auth import caps
     from bll.knowledge import store as kstore
-    from bll.store.customer_overview import KB_ORIGINAL_KIND
+    from bll.store.customer_overview import KB_ORIGINAL_HIDDEN_SAID, KB_ORIGINAL_KIND
 
     try:
         can = caps.has(caps.KB_EDIT)
@@ -554,6 +628,9 @@ def delete(conn, file_ids, *, with_pages: bool = False, updated_by: str = "",
         can = False
     if not can:
         return 0, "没有「维护知识库」权限，没有删。"
+    shut = _shut()
+    if shut:
+        return 0, f"{shut}，没有删。"
     ids = []
     for i in file_ids or ():
         try:
@@ -563,6 +640,9 @@ def delete(conn, file_ids, *, with_pages: bool = False, updated_by: str = "",
     ids = list(dict.fromkeys(ids))
     if not ids:
         return 0, "没有选中任何原件。"
+    refs = _page_refs(conn, ids)
+    if refs is None:
+        return 0, "读不出这几份原件挂在哪几页上，没有删。"
     cli = client if client is not None else _oss_cfg()
     from bll.store import oss as oss_mod
 
@@ -570,86 +650,97 @@ def delete(conn, file_ids, *, with_pages: bool = False, updated_by: str = "",
     ok_n = 0
     notes: list[str] = []
     page_saids: list[str] = []
+    tidy: list[tuple] = []
     for fid in ids:
-        row = _row(conn, fid)
+        try:
+            row = _row(conn, fid)
+        except Exception as exc:  # noqa: BLE001
+            _rollback(conn)
+            notes.append(f"编号 {fid}：{_why_db(exc)}")
+            continue
         if row is None:
-            notes.append(f"编号 {fid} 没有这条文件记录。")
+            notes.append(f"编号 {fid}：没有这条文件记录")
             continue
         if not (str(row.get("doc_kind") or "") == KB_ORIGINAL_KIND):
             notes.append(NOT_KB_SAID)
             continue
+        name = _name_of(row)
+        hung = refs.get(fid, [])
+        shown = _shown_pages(hung)
+        if hung and not shown:
+            notes.append(f"编号 {fid}：{KB_ORIGINAL_HIDDEN_SAID}")       # 整份都看不见：名字也不说
+            continue
+        if len(shown) < len(hung):
+            notes.append(f"「{name}」还挂在你看不到的知识页上")
+            continue
         key = str(row.get("oss_key") or "").strip()
-        if key:
+        sha = str(row.get("sha256") or "").strip().lower()
+        key_shared = bool(key) and _others_use(conn, fid, key=key)
+        if key and not key_shared:
             if cli is None:
-                notes.append("「{name}」没删成：没配云存储。".format(name=_name_of(row)))
+                notes.append(f"「{name}」：没配云存储")
                 continue
             try:
-                exists = cli.object_exists(key)
-                if exists:
+                if cli.object_exists(key):
                     cli.delete_object(key)
             except OSError as exc:
-                why = errtext.said(exc) if isinstance(exc, OSError) else ""
-                notes.append(f"「{_name_of(row)}」没删成：{_end(why or '删云端对象时出错了')}")
+                notes.append(f"「{name}」：{errtext.said(exc) or '删云端对象时出错了'}")
                 continue
-        # 挂着的页：一起删（store 再过权限闸），或摘掉挂绳（file_id 置空）
+        keep_seed = bool(sha) and _others_use(conn, fid, sha=sha)
+        # 挂着的页：一起删（store 再过权限闸），或摘掉挂绳（file_id 置空）；一起删没删干净的也摘掉
+        if hung and with_pages:
+            said = kstore.delete_pages(conn, [int(p.db_id) for p in hung if p.db_id is not None],
+                                       updated_by=updated_by)
+            if said and said not in page_saids:
+                page_saids.append(said)
         try:
-            ref_ids = [int(r["id"]) for r in conn.execute(
-                f"SELECT id FROM {kstore.TABLE} WHERE file_id = ?", (fid,)).fetchall()]
-        except Exception:  # noqa: BLE001 - 表没建 / 读不出当没挂
-            ref_ids = []
-        if ref_ids:
-            if with_pages:
-                said = kstore.delete_pages(conn, ref_ids, updated_by=updated_by)
-                if said and said not in page_saids:
-                    page_saids.append(said)
-            else:
+            if hung:
                 conn.execute(f"UPDATE {kstore.TABLE} SET file_id = NULL WHERE file_id = ?", (fid,))
-        try:
             conn.execute("DELETE FROM files WHERE id = ?", (fid,))
+            conn.commit()
         except Exception as exc:  # noqa: BLE001
             _rollback(conn)
-            notes.append(f"「{_name_of(row)}」没删成：{_why_db(exc)}。")
+            notes.append(f"「{name}」：{_why_db(exc)}")
             continue
-        _tidy_local(row)
+        tidy.append((row, keep_seed, key_shared))
         ok_n += 1
-    try:
-        conn.commit()
-    except Exception as exc:  # noqa: BLE001
-        _rollback(conn)
-        return 0, f"没删成：{_why_db(exc)}。"
+    for row, keep_seed, key_shared in tidy:
+        _tidy_local(row, seed=not keep_seed, cache=not (keep_seed or key_shared))
     head = f"已删除 {ok_n} 份原件。"
     bits = [head, *page_saids]
     if ok_n < len(ids) and notes:
-        bits.append("没删成：" + "；".join(dict.fromkeys(notes)))
+        bits.append("没删成：" + "；".join(dict.fromkeys(n.rstrip("。") for n in notes)) + "。")
     return ok_n, " ".join(b for b in bits if b)
 
 
-def _tidy_local(row) -> None:
-    """删行之后的收尾：本机那份种子与缓存副本清掉（清不掉只记一行——下一次打开不再按它取件，留着只是占地方）。"""
-    try:
-        sha = str(row.get("sha256") or "").strip().lower()
-        seed = seed_path(sha, _name_of(row))
-        _writable(seed)
+def _tidy_local(row, *, seed: bool = True, cache: bool = True) -> None:
+    """删行之后的收尾：本机那份种子（`seed`）与缓存副本（`cache`）清掉（清不掉只记一行——下一次打开不再按它取件，
+    留着只是占地方）。别的行还用着同一份内容 / 同一个对象键时调用方交 False，那一份留着。"""
+    if seed:
         try:
-            seed.unlink()
-        except OSError:
-            pass
-        try:
-            seed.parent.rmdir()
-        except OSError:
-            pass
-    except Exception:  # noqa: BLE001
-        _LOG.info("原件：删行之后清种子没成")
+            sha = str(row.get("sha256") or "").strip().lower()
+            path = seed_path(sha, _name_of(row))
+            _writable(path)
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+        except Exception:  # noqa: BLE001
+            _LOG.info("原件：删行之后清种子没成")
     key = str(row.get("oss_key") or "").strip()
-    if not key:
+    if not key or not cache:
         return
     try:
         from bll.store import blobs
 
-        cache = blobs.cache_path_for(_oss_cfg(), key)
-        _writable(cache)
+        cached = blobs.cache_path_for(_oss_cfg(), key)
+        _writable(cached)
         try:
-            cache.unlink()
+            cached.unlink()
         except OSError:
             pass
     except Exception:  # noqa: BLE001

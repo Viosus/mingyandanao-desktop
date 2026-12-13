@@ -53,7 +53,7 @@ _LABELS: dict[str, str] = {
     "warnings": "解析器的提醒",
     "order_nos": "订单号",
     "page_count": "页数",
-    # 五局订单包快照（2026-12，`bll/sources/importer._wl_snapshot`；与解析器字段同名）
+    # 总包订单包快照（2026-12，`bll/sources/importer._wl_snapshot`；与解析器字段同名）
     "form_no": "表格编号",
     "delivery_address": "送货地址",
     "receiver": "收货人",
@@ -75,6 +75,7 @@ _LABELS: dict[str, str] = {
     "application": "应用部位",
     "page_info": "页码",
     "dispatch": "发运地",
+    "total_qty": "合计块数",            # 2026-12-12 补：原先面板上原样摆着「total_qty」
 }
 
 #: 2026-10-23 起不再摆的老快照字段：合同上的合同号（用户「只用订单号」，合同号彻底不读）
@@ -182,10 +183,12 @@ def save_readout(conn: sqlite3.Connection, file_id: int | None, payload: dict) -
 
 # ---------------------------------------------------------------- 没解析的说辞
 
-def skip_reason(fmt: str, *, registered: bool = True) -> str:
+def skip_reason(fmt: str, *, registered: bool = True, doc_kind: str = "") -> str:
     """只登记档案、没有解析的文件是**为什么**没解析。中文人话（铁律 6）。
 
     导入时的提示与核对面板共用这一份，免得同一件事两处说法不一致。
+    `doc_kind`：认出了是哪种单据、只是这种格式不读的（玻璃提料单的 PDF 版，2026-12-12：面板上原先写
+    「「pdf_text」这种格式还不能自动解析」——代码词，而且文字版 PDF 别的单据是读的）。
 
     `registered=False` 是给核对框那条路用的（`bll/check/from_files.py`）：那条路
     **只读文件、一个字节都不写**，跟人说「只登记了档案」是假话。差别只在这半句，
@@ -195,6 +198,8 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
     # 只说为什么没解析；「要录入请人工逐项核对」「在资源页的「文件」里可以预览…」
     # 「请在 Excel 或 WPS 里打开它另存为 .xlsx 再导一次」都是下一步，删
     kept = "只登记了档案" if registered else "这一次没有读它的内容"
+    if doc_kind == "glass_takeoff" and fmt not in ("xls", "xlsx", "glass_takeoff_xls"):
+        return f"玻璃提料单的 PDF 版不读明细，{kept}。"
     # pdf_vector / pdf_scan_marked / doc / csv / text 是 2026-10-04（W09）导入换成按内容判档
     # （`registry.detect_format` → sniff）之后才会出现的档名：没有这几条，界面上就会摆出
     # 「「pdf_vector」这种格式还不能自动解析」这种代码词（铁律 6）
@@ -245,7 +250,9 @@ _FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "
            "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
            "doc": "老版 Word（doc）", "csv": "CSV 表格", "text": "文本",
            "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",
-           "archive": "压缩包"}
+           "archive": "压缩包",
+           # 2026-12-12 补：总包订单包的表头 / 提料单（`importer._import_wl_doc`），原先面板上原样摆着代码
+           "procure_plan_xls": "Excel", "glass_takeoff_xls": "Excel"}
 
 
 
@@ -286,7 +293,7 @@ def order_readout(conn: sqlite3.Connection, order_id: int) -> list[dict]:
             "kind": _KIND_ZH.get(doc_kind) or doc_kind_zh(doc_kind),
             "fmt": _FMT_ZH.get(fmt, fmt or "未知"),
             "parsed": parsed,
-            "reason": "" if parsed else skip_reason(fmt),
+            "reason": "" if parsed else skip_reason(fmt, doc_kind=doc_kind),
             "rows": [],
         }
         snap = _load_snapshot(r["parsed_json"])

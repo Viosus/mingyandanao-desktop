@@ -22,6 +22,11 @@
 7. **知识库原件不解析入库**（2026-11-08，`customer_overview.is_kb_original`）：取件之前就回 skip——原件哪一单都不是，
    解析了它的料单 / 合同就进了业务库、文件也被改了类型、挂了单。那一句不带文件名：编号是模型交的，
    没必要把一份它本来列不出来的原件叫什么说出去。
+8. **总包订单包的表头 / 提料单**（2026-12；2026-12-12 细化）：按内容开表（取件回来的缓存文件可能没有后缀）；
+   这份文件从前被当成料单 / 合同 / 任务单读进库的那几行一并拿掉（`drop_misread`，同导入）；
+   玻璃提料单的 PDF 版（第 1 页认，同导入的 `_pdf_is_wl_takeoff`）只留档案、不交给任务单解析器
+   （原先会被当成任务单再读一遍、改掉类型），但这一行改记成玻璃提料单、从前误读进库的那几行拿掉（`retag_pdf_takeoff`，
+   2026-12-12 复核：原先当场回一句「不读明细」、一个字不改，老版本照文件名记成料单的那几份永远是料单）。
 """
 
 from __future__ import annotations
@@ -44,27 +49,31 @@ class ParseOutcome:
 
 def classify(path: Path) -> tuple[str, object, str]:
     """判这份文件是什么、能不能解析。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
-    `tools/reparse_files.py` 与这里共用这一份判据。任务单 PDF 返回 ("task_sheet", None, fmt)，解析在存的那一步做。"""
+    `tools/reparse_files.py` 与这里共用这一份判据。任务单 PDF 返回 ("task_sheet", None, fmt)，解析在存的那一步做；
+    玻璃提料单的 PDF 版返回 ("glass_takeoff", None, fmt)（不读明细，同导入；按第 1 页的字认，取件回来的缓存文件
+    没有原名也认得出）。"""
     from bll.parsers.registry import detect_format
-    from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同一份判据
+    from bll.sources.importer import _pdf_is_wl_takeoff, _sniff_xls  # noqa: PLC2701 - 同一份判据
     from bll.sources.scanner import can_auto_parse, classify_doc_kind
 
     fmt = detect_format(path)
+    if fmt in ("pdf_text", "pdf_vector") and _pdf_is_wl_takeoff(path):
+        return "glass_takeoff", None, fmt
     if not can_auto_parse(fmt):
         return "", None, fmt
     if fmt in ("xls", "xlsx"):
-        # 五局订单包的表头 / 提料单（2026-12，zr 接单侧）：判据同导入（`importer._wl_kind_of`）
+        # 总包订单包的表头 / 提料单（2026-12）：判据同导入（`importer._wl_kind_of`），按内容开表
         from bll.sources.importer import _wl_kind_of, _wl_name_hint  # noqa: PLC2701 - 同一份判据
 
-        wl = _wl_kind_of(path, _wl_name_hint(path.name))
+        wl = _wl_kind_of(path, _wl_name_hint(path.name), fmt)
         if wl == "procure_plan":
             from bll.parsers.procure_plan import parse_procure_plan
 
-            return "procure_plan", parse_procure_plan(str(path)), fmt
+            return "procure_plan", parse_procure_plan(str(path), fmt), fmt
         if wl == "glass_takeoff":
             from bll.parsers.glass_takeoff import parse_glass_takeoff
 
-            return "glass_takeoff", parse_glass_takeoff(str(path)), fmt
+            return "glass_takeoff", parse_glass_takeoff(str(path), fmt), fmt
         kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
         return kind, parsed, fmt
     if fmt == "pdf_text":
@@ -84,6 +93,43 @@ def drop_phantom_task_sheets(conn, file_id: int) -> int:
         conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (tid,))
         conn.execute("DELETE FROM task_sheets WHERE id = ?", (tid,))
     return len(ids)
+
+
+def drop_misread(conn, file_id: int) -> int:
+    """这份文件从前被当成料单 / 合同 / 任务单读进库的那几行全拿掉（它其实是别的单据）。返回拿掉几份。
+
+    给总包订单包的表头 / 提料单用（2026-12-12）：这两种单据没有业务表，认得它们之前的版本把提料单当料单解
+    （文件名带「提料」），再导一次只换类型与快照的话，那份假料单还挂在单上、照样进核对与报价。"""
+    dropped = drop_phantom_task_sheets(conn, file_id)
+    for row in conn.execute("SELECT id FROM material_lists WHERE file_id = ?", (file_id,)).fetchall():
+        conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
+        conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
+        dropped += 1
+    cur = conn.execute("DELETE FROM contracts WHERE file_id = ?", (file_id,))
+    return dropped + int(cur.rowcount or 0)
+
+
+def misread_count(conn, file_id: int) -> int:
+    """这份文件名下有几份当成料单 / 合同 / 任务单读进库的内容（`drop_misread` 会拿掉的那几份；只读，试跑报数用）。"""
+    return sum(int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE file_id = ?", (int(file_id),)).fetchone()[0])
+               for table in ("task_sheets", "material_lists", "contracts"))
+
+
+def retag_pdf_takeoff(conn, file_id: int, fmt: str) -> int:
+    """玻璃提料单的 PDF 版（第 1 页认，`importer._pdf_is_wl_takeoff`；不读明细、只留档案）：这一行记成玻璃提料单、存法记成
+    按内容判出的格式、状态记成只登记，从前当成料单 / 合同 / 任务单读进库的那几行（`drop_misread`）与那份读数快照一并拿掉——
+    这份文件一行明细都没读过。不提交。返回拿掉了几份。
+
+    由来（2026-12-12 复核）：认得这种 PDF 之前的版本照文件名登记（名字带「提料」就是料单），重解析原先认出是提料单 PDF 就当场
+    回一句「不读明细」、一个字不改，那一行照旧是料单——收件箱只跟着玻璃提料单问的几项（`only_with_docs`）永远问不到这一单，
+    文件页签上照旧写着料单。知识库原件那一行不动（调用方取件之前就拦了，这里再守一道）。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
+    dropped = drop_misread(conn, file_id)
+    conn.execute("UPDATE files SET kind = ?, doc_kind = ?, parse_status = 'registered', parsed_json = '{}'"
+                 " WHERE id = ? AND (doc_kind IS NULL OR doc_kind <> ?)",
+                 (fmt, "glass_takeoff", int(file_id), KB_ORIGINAL_KIND))
+    return dropped
 
 
 def drop_stale_bindings(conn, file_id: int, order_id) -> int:
@@ -112,6 +158,31 @@ def _where(conn, order_id) -> str:
     return f"挂在{order_said_of(conn, order_id)}名下"
 
 
+def _pdf_takeoff(conn, row: dict, name: str, fmt: str) -> ParseOutcome:
+    """库里那一行原来是玻璃提料单的 PDF 版：不读明细（同导入），但把这一行改记成玻璃提料单、拿掉从前误读进库的那几行
+    （`retag_pdf_takeoff`），记一笔更改，提交。挂哪一单不动（同 Word、扫描件那几种不解析的）。状态是 skip（没解析）。"""
+    from bll import readout
+    from bll.store import changelog
+    from bll.store.customer_overview import DOC_KIND_ZH, doc_kind_zh
+
+    fid = int(row["id"])
+    old = str(row.get("doc_kind") or "")
+    dropped = retag_pdf_takeoff(conn, fid, fmt)
+    bits = [readout.skip_reason(fmt, doc_kind="glass_takeoff")]
+    if old != "glass_takeoff":
+        bits.append(f"单据类型已从「{doc_kind_zh(old)}」改成「{DOC_KIND_ZH['glass_takeoff']}」。")
+    if dropped:
+        bits.append(f"从前当成别的单据读进库的 {dropped} 份内容已经拿掉。")
+    if old != "glass_takeoff" or dropped:
+        # 记账写不进去不拦这一下（`changelog.record` 自己不抛）
+        changelog.record(conn, action="set_doc_kind", entity_kind="file", entity_id=fid,
+                         order_id=row.get("order_id"), field="单据类型", old=doc_kind_zh(old),
+                         new=DOC_KIND_ZH["glass_takeoff"], note=" ".join(bits[1:]), commit=False)
+    conn.commit()
+    return ParseOutcome("skip", f"「{name}」：" + "".join(bits), order_id=row.get("order_id"),
+                        doc_kind="glass_takeoff")
+
+
 def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> ParseOutcome:
     """把库里第 `file_id` 份文件取回来解析入库。`order_id` = 指定挂哪一单（None = 照这份文件原来挂的）。"""
     from bll import readout
@@ -134,6 +205,8 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
         return ParseOutcome("fail", f"「{name}」取不到：{why or '原因未提供'}")
     path = Path(path)
     doc_kind, parsed, fmt = classify(path)
+    if doc_kind == "glass_takeoff" and parsed is None:
+        return _pdf_takeoff(conn, row, name, fmt)
     if fmt == "docx":
         return ParseOutcome("skip", f"「{name}」是 Word 文件，只登记全文、不解析成明细（同导入）。")
     if not doc_kind:
@@ -177,15 +250,19 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
             what += "（" + "；".join(parsed.warnings) + "）"
         kind = "material_xls"
     elif doc_kind in ("procure_plan", "glass_takeoff"):
-        # 五局订单包的表头 / 提料单（2026-12，zr 接单侧）没有业务表：只重写类型与 parsed_json 快照
+        # 总包订单包的表头 / 提料单（2026-12）没有业务表：只重写类型与 parsed_json 快照；
+        # 从前当成料单 / 合同 / 任务单读进库的那几行拿掉（同导入，`drop_misread`）
         from bll.sources.importer import _wl_snapshot, _wl_what  # noqa: PLC2701 - 与导入同一份快照
 
         if target != row.get("order_id"):
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
+        dropped = drop_misread(conn, fid)
         readout.save_readout(conn, fid, _wl_snapshot(doc_kind, parsed))
         what = _wl_what(doc_kind, parsed)
         if getattr(parsed, "warnings", None):
             what += "（" + "；".join(parsed.warnings) + "）"
+        if dropped:
+            what += f"（从前当成别的单据读进库的 {dropped} 份内容已经拿掉）"
         kind = "procure_plan_xls" if doc_kind == "procure_plan" else "glass_takeoff_xls"
     else:
         from bll.parsers.pdf_task_sheet import SEMI_SAID, finished_only, parse_task_sheets
