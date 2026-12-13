@@ -606,7 +606,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         canvas_col.addStretch()          # ← 虚高由这里吸收，不挤压消息列
 
         self._scroll.setWidget(canvas)
-        v.addWidget(self._scroll, stretch=1)
+        # 消息列与订单助手卡之间一根上下可拖的分隔条（2026-12-12 用户第 7 条「订单助手卡太小，有时滚不动」，
+        # `ui/widgets/assist_split.py`）：消息列在上、卡在下（卡由下面建好后 `set_card` 交进去），输入框在分隔条外面
+        from ui.widgets.assist_split import AssistSplit
+
+        self._assist_split = AssistSplit(self._scroll, max_width=CONTENT_MAX_WIDTH)
+        v.addWidget(self._assist_split, stretch=1)
 
         # 粘底：内容长高时自动跟到底；用户手动上翻则松手，不再强行拽回
         self._stick_bottom = True
@@ -720,11 +725,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         action_row.addWidget(self._send_btn)
         cv.addLayout(action_row)
         # 订单助手卡（2026-12-09，`ui/widgets/order_assist_card.py`）：摆在输入框上面，绑资源页打开着的那个文件夹；
-        # 摆什么、点了做什么都在壳层的控制器那一侧（`activity/order_assist_controller.py`），这一页只给它一个位置
+        # 摆什么、点了做什么都在壳层的控制器那一侧（`activity/order_assist_controller.py`），这一页只给它一个位置。
+        # 2026-12-12 起那个位置是消息列下面、分隔条的下半格（`_assist_split`），不再挤在输入框那一块里
         from ui.widgets.order_assist_card import OrderAssistCard
 
         self.order_card = OrderAssistCard()
-        hv.addWidget(self.order_card)
+        self._assist_split.set_card(self.order_card)
         hv.addWidget(self._composer)
 
         # 输入框下面那一行只写动作的结果（打不开库、开不了新对话这类），平时是空的。
@@ -1742,7 +1748,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def env_snapshot(self) -> dict:
         """壳层注入的环境快照（`env_provider`，`MainWindow.agent_env`，2026-11-08）：人在哪一页、当前单、审单详情、
-        整理框里的文件。没注入（单独跑、离屏用例）是空字典；拼不出也是空——快照拿不到不该拦住发送。"""
+        整理框里的文件，2026-12-12 起还有此刻摆在屏幕上的每一页上的字（`screens`）。发一句之前、点确认卡 / 界面动作
+        做完回程之前各拼一次（界面线程上）。没注入（单独跑、离屏用例）是空字典；拼不出也是空——快照拿不到不该拦住发送。"""
         provider = getattr(self, "env_provider", None)
         if provider is None:
             return {}
@@ -2911,7 +2918,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if self._service is None:
             return
         self._current_block = None
-        worker = ChatResumeWorker(self._service, state, approved, self, result=result, skip=skip)
+        # 点卡 / 界面动作做完这一刻的屏幕（2026-12-12）：在界面线程上现拼，跟着回程交给对话服务——`screen_read`
+        # 读到的是此刻的样子（`open_page` 之后换了页也看得到）。拼不出是空，照用这一轮开头那一份
+        env = self.env_snapshot()
+        worker = ChatResumeWorker(self._service, state, approved, self, result=result, skip=skip, env=env or None)
         self._wire_worker(worker)
         self._worker = worker
         self._set_busy(True)

@@ -1542,6 +1542,31 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """「临时信息」框里写了字没有（同上，只给环境快照）。"""
         return bool(self._notes_text())
 
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12 用户第 8 条，`activity/env_screen.py`）：转成什么、版式、框里的文件与临时信息、
+        转出来的文件、队列里在转 / 待补的那几条、提示条。读的是页面自己记着的（借给眼睛小窗时照样读得到），不连库。"""
+        from activity import env_screen as es
+
+        names = self.box_file_names()
+        shown = "、".join(names[:8]) + (f" 等 {len(names)} 份" if len(names) > 8 else "")
+        notes = self._notes_text()
+        products = es.rows(self._products, 40) if getattr(self, "_products", None) is not None else []
+        jobs = [j for j in (getattr(self, "_jobs", None) or []) if j.is_open()]
+        option = es.text_of(self._layout_combo) if getattr(self, "_option_shown", False) else ""
+        lines = [es.labelled("转成什么格式", es.text_of(self._fmt_combo)), es.labelled("版式", option),
+                 es.labelled("要转的文件", shown), es.labelled("临时信息", es.flat(notes, 80)),
+                 es.labelled("转出来的文件", (f"{len(products)} 份：" + "；".join(products[:3])) if products else ""),
+                 es.labelled("队列", "；".join(f"{j.name}（{j.state_text()}）" for j in jobs[:3])),
+                 es.labelled("提示条", es.text_of(self._hint))]
+        detail = [x for x in lines if x]
+        if notes:
+            detail.append("临时信息全文：" + notes[:1500])
+        if products:
+            detail += ["转出来的文件（新的在前）："] + ["  " + x for x in products]
+        if jobs:
+            detail += ["队列："] + [f"  {j.name}（{j.state_text()}）" for j in jobs]
+        return es.pack(lines, detail)
+
     def _notes_for_run(self) -> str:
         """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。
         审单详情里人定的那一段（2026-12-12，不在框里）接在最后（`_decided_for_run`）。"""

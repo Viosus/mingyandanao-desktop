@@ -69,6 +69,8 @@ class FakeClient:
 
     def __init__(self, cards=None, *, personal_api=True, set_card_error=None, list_error=None,
                  add_error=None, page_cap=None, total=True):
+        #: `add_todo` 先等它（`threading.Event`）：用例借它把加的那一条卡在路上，看还没回来时改、勾、删
+        self.gate = None
         self.cards = [dict(c) for c in (cards or [])]
         self.personal_api = personal_api
         self.set_card_error = set_card_error
@@ -90,6 +92,8 @@ class FakeClient:
 
     def add_todo(self, title, remind_at=None):
         self.calls.append(("add", title, remind_at))
+        if self.gate is not None:
+            self.gate.wait(5)
         if self.add_error is not None:
             raise self.add_error
         if not self.personal_api:
@@ -337,6 +341,110 @@ def test_adding_while_online_lands_on_the_server_not_in_the_local_file() -> None
     mine = [t for t in feed.items() if t.title == "周五前回电话"]
     assert len(mine) == 1 and mine[0].key.startswith("meeting:900:") and mine[0].can_edit()
     assert local_store.load() == [], "加到服务器上了，本机文件不存"
+
+
+def _drain(feed, rounds: int = 4) -> None:
+    """加的那一条回来之后还要补写几下（改内容、勾、删）：一轮一轮等到都回来。"""
+    for _ in range(rounds):
+        assert pb.wait_idle(feed, 5000)
+        brain_tasks.wait_all(3000)
+        _app.processEvents()
+
+
+def test_a_pending_todo_can_be_edited_ticked_and_renamed() -> None:
+    """2026-12-12 用户第 7 条「写了新的也不能修改」：加了还没回来的那一条照样能改、能勾（原先占位 editable=False、
+    改它返回 False 而页面照样说「改好了」）；回来了照记下的补写服务器，新键记下来，拿老键也认得。"""
+    import threading
+
+    client = _server()
+    client.gate = threading.Event()
+    feed = _feed(client)
+    _fetch(feed)
+    moved = []
+    feed.key_moved.connect(lambda a, b: moved.append((a, b)))
+    ph = feed.add_manual("周五前回电话")
+    assert ph.key.startswith("pending:") and ph.can_edit(), "占位那一条能改"
+    assert feed.update_manual(ph.key, title="周五前回电话给冠鲁", remind_at="2099-01-02 09:00") is True
+    assert feed.set_manual_done(ph.key, True) is True
+    shown = _by_key(feed, ph.key)
+    assert shown.title == "周五前回电话给冠鲁" and shown.done and shown.remind_at == "2099-01-02 09:00"
+    client.gate.set()
+    _drain(feed)
+    new = feed.current_key(ph.key)
+    assert new.startswith("meeting:900:") and moved == [(ph.key, new)]
+    card = next(c for c in client.cards if c.get("personal"))
+    assert card["title"] == "周五前回电话给冠鲁" and card["remind_at"] == "2099-01-02 09:00"
+    assert card["resolved"] is True, "回来了照记下的补勾"
+    assert _by_key(feed, new).title == "周五前回电话给冠鲁" and _by_key(feed, new).can_edit()
+    assert feed.update_manual(ph.key, remind_at="") is True, "拿老键来改也认得"
+    _drain(feed)
+    assert card["remind_at"] is None
+
+
+def test_a_pending_todo_removed_before_it_lands_is_deleted_after() -> None:
+    import threading
+
+    client = _server()
+    client.gate = threading.Event()
+    feed = _feed(client)
+    _fetch(feed)
+    ph = feed.add_manual("写错了的")
+    assert feed.remove_manual(ph.key) is True
+    assert all(t.key != ph.key for t in feed.items()), "先从清单上拿掉"
+    client.gate.set()
+    _drain(feed)
+    assert any(c[0] == "delete_card" for c in client.calls), "回来了再删服务器上的"
+    assert not any(c.get("personal") for c in client.cards)
+    assert all(t.title != "写错了的" for t in feed.items())
+
+
+def test_a_pending_todo_that_falls_back_locally_keeps_its_edits() -> None:
+    import threading
+
+    client = _server(add_error=BrainError("offline", "连不上明言大脑服务器", maybe_sent=False))
+    client.gate = threading.Event()
+    feed = _feed(client)
+    _fetch(feed)
+    ph = feed.add_manual("断网时记的")
+    feed.update_manual(ph.key, title="断网时记的（改过）")
+    feed.set_manual_done(ph.key, True)
+    client.gate.set()
+    _drain(feed)
+    saved = local_store.load()
+    assert [(t.title, t.done) for t in saved] == [("断网时记的（改过）", True)]
+    assert feed.current_key(ph.key) == saved[0].key
+
+
+def test_edits_on_a_maybe_sent_add_are_said_lost() -> None:
+    import threading
+
+    from activity.todo_feed import PENDING_EDITS_LOST
+
+    client = _server(add_error=BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。"))
+    client.gate = threading.Event()
+    feed = _feed(client)
+    _fetch(feed)
+    ph = feed.add_manual("超时的那条")
+    feed.update_manual(ph.key, title="超时的那条（改过）")
+    client.gate.set()
+    _drain(feed)
+    assert feed.note().startswith("不确定这条待办加上没有：") and PENDING_EDITS_LOST in feed.note()
+
+
+def test_a_patch_without_rule_id_keeps_the_todo_editable() -> None:
+    """`_keep_shape` 照原来那一条的 editable：PATCH 回的卡没带 rule_id 时，原先改一下就成了「AI 提的」、再也改不了。"""
+
+    class _Bare:
+        def set_card(self, mid, card_id, **kw):
+            return Card.from_api({"id": card_id, "meeting_id": mid, "kind": "todo", "title": kw.get("title") or "x",
+                                  "resolved": False})
+
+    mine = server_todos.card_to_item(Card.from_api(_mine(901, "周五前回电话")))
+    assert mine.can_edit()
+    out = server_todos.update(_Bare(), mine, title="周五前回电话给冠鲁")
+    assert out.can_edit() and out.title == "周五前回电话给冠鲁"
+    added = server_todos.add(FakeClient(), "新的一条")
+    assert added.editable is True
 
 
 def test_an_old_server_keeps_the_todo_on_this_computer_and_stops_trying() -> None:

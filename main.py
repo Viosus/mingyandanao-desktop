@@ -236,6 +236,9 @@ def selftest_menu_targets(window) -> list:
         ("首页『你还可以』卡片右键", getattr(window, "_pages", {}).get("home"), "show_quick_menu"),
         # 首页会话框「收入文件夹」（2026-11-04）：追加进已有 / 新建文件夹；自检时框里没有附件，不点任何一项
         ("首页『收入文件夹』", getattr(window, "_pages", {}).get("home"), "show_into_folder_menu"),
+        # 首页待办一行的右键（2026-12-12 用户第 7 条）：修改… / 完成 / 清掉提醒时间 / 去会话记录 / 删除；
+        # 自检时没有条目，几项全灰也要真 exec 过
+        ("首页『待办一行右键』", getattr(window, "_pages", {}).get("home"), "show_todo_menu"),
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),

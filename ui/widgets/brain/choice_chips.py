@@ -34,7 +34,16 @@ from ui.styles.loader import refresh_style, set_btn_role
 
 class FlowLayout(QLayout):
     """放不下就折行的横排（Qt 自带的例子改写，PySide2 / PySide6 通用）。认 contentsMargins。
-    这里与 `visit_list.TagFlow` 共用这一份。"""
+    这里与 `visit_list.TagFlow` 共用这一份。
+
+    几样尺寸的答法（2026-12-12 用户第 7 条「订单助手卡太小、有时滚不动」时查过）：
+    - `expandingDirections` 只往横里长（同 `ui/widgets/wrap_row.WrapRow`）：原先没写，Qt 当它两个方向都要长，
+      宿主在竖排里平白分走多余的高度；
+    - 藏着的那几颗（`isEmpty()`）不占地方：原先藏起来的键照样排进去，一排里留着一个空洞；
+    - `sizeHint` **照旧是 `minimumSize`**（最宽那一颗）：复核（2026-12-12）量过，改成「排成一行那么宽」之后没有自己答
+      sizeHint 的宿主跟着变宽——核对项小窗（40 列的表）开出来约 1280 像素宽（原先 560）；订单助手卡那一题的选项
+      早不用它排了。要一行的自然宽的宿主自己答（`ChoiceChips` / `TagFlow` 就是这么做的）。
+    折了行有多高一律问 `heightForWidth`。"""
 
     def __init__(self, parent: Optional[QWidget] = None, *, spacing: int = 6) -> None:
         super().__init__(parent)
@@ -54,6 +63,9 @@ class FlowLayout(QLayout):
     def takeAt(self, index: int):  # noqa: N802
         return self._items.pop(index) if 0 <= index < len(self._items) else None
 
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation.Horizontal
+
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
 
@@ -65,21 +77,26 @@ class FlowLayout(QLayout):
         self._arrange(rect, apply=True)
 
     def sizeHint(self) -> QSize:  # noqa: N802
+        """最宽那一颗（见类说明：排成一行的自然宽会把没自己答 sizeHint 的宿主撑宽）。"""
         return self.minimumSize()
 
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize(0, 0)
-        for item in self._items:
+        for item in self._shown():
             size = size.expandedTo(item.minimumSize())
         m = self.contentsMargins()
         return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _shown(self) -> List[Any]:
+        """要摆的那几项：藏着的（`isEmpty()`）不占地方。"""
+        return [item for item in self._items if not item.isEmpty()]
 
     def _arrange(self, rect: QRect, *, apply: bool) -> int:
         m = self.contentsMargins()
         x0, y0 = rect.x() + m.left(), rect.y() + m.top()
         right = rect.right() - m.right()
         x, y, line_h = x0, y0, 0
-        for item in self._items:
+        for item in self._shown():
             hint = item.sizeHint()
             nx = x + hint.width() + self._gap
             if nx - self._gap > right + 1 and line_h > 0:

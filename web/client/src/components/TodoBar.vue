@@ -1,7 +1,9 @@
 <!-- 首页「待办事项」那一条（2026-10-26 网页版第 1 期），照电脑版 ui/widgets/todo_bar.py：
      - 表头：「待办事项」+ 没做完的条数 +「记一条待办」（加号）+ 收起 / 展开（折角，图标键）；收起了表头还在、条数照写；
-     - 最多 8 行，多的写「还有 N 条」；一行 = 勾选框（完成）+ 待办原文（放不下就省略，悬停是全文）+ 种类（手写 / 会后）+
-       手写的那几条一枚删除键（常显，删不问——删错了再写一条就是）；点一行：有去处的去那一页，没有的当勾了一下；
+     - 2026-12-12（用户第 7 条「待办显示的地方太小，有时滚不动」）起清单在条里面滚：一屏 VISIBLE_ROWS 条那么高、最多摆 MAX_ROWS 条，
+       再多那一行「还有 N 条」点了去「待办」页（`more`）；一行 = 勾选框（完成）+ 待办原文（放不下就省略，悬停是全文）+ 种类（手写 / 会后）+
+       手写的那几条一枚删除键（常显，删不问——删错了再写一条就是）；点一行：有去处的去那一页，没有的开「改待办」（`edit`，
+       **点一下不再等于勾掉它**，同电脑版）；右键一行发 `menu`（首页摆 ContextMenu：修改 / 完成 / 清掉提醒时间 / 去会话记录 / 删除）；
      - 「记一条」：点加号露出一行输入框（收起着也记得了），回车记、Esc 取消，空的不记；
      - 空着只写「没有待办」；数据那边有一句（取会后待办没成之类）就只写那一句——取不到不等于没有。
      2026-11-05 网页版对齐：一行照电脑版 ui/widgets/todo_bar._TodoRow 的先后摆——勾选框、种类、待办原文、说明（自己一列，
@@ -13,7 +15,12 @@ import IconButton from './IconButton.vue'
 import { zh } from '../locale/zh-CN'
 import type { TodoItem } from '../types'
 
-const MAX_ROWS = 8
+/** 一屏露出几条那么高、最多摆几条（同电脑版 activity/home_actions.HOME_DEFAULT["todos"] 的 visible_rows / max_rows） */
+const VISIBLE_ROWS = 8
+const MAX_ROWS = 100
+/** 一行约多高（像素，同下面 .todo-line 的 min-height 加上行距）：清单那一块最高 VISIBLE_ROWS 行再露半行 */
+const ROW_PX = 36
+const rowsMax = `${Math.round((VISIBLE_ROWS + 0.5) * ROW_PX)}px`
 
 const props = defineProps<{ items: TodoItem[]; note: string; collapsed: boolean; busy?: boolean }>()
 const emit = defineEmits<{
@@ -22,6 +29,9 @@ const emit = defineEmits<{
   (e: 'done', item: TodoItem, done: boolean): void
   (e: 'add', title: string): void
   (e: 'remove', item: TodoItem): void
+  (e: 'edit', item: TodoItem): void
+  (e: 'menu', ev: MouseEvent, item: TodoItem): void
+  (e: 'more'): void
 }>()
 
 const adding = ref(false)
@@ -35,6 +45,12 @@ const openCount = computed(() => props.items.filter((t) => !t.done).length)
 /** 勾得掉吗（服务端照电脑版 `TodoItem.can_toggle` 交 `can_toggle`；没交这一格时当勾得掉，同原先） */
 function canToggle(t: TodoItem): boolean {
   return (t as TodoItem & { can_toggle?: boolean }).can_toggle !== false
+}
+
+/** 点一行：有去处的去那一页；能改的开「改待办」（2026-12-12 起点一下不再勾掉它） */
+function open(t: TodoItem) {
+  if (t.target) emit('activate', t)
+  else if (t.can_edit || t.can_remind) emit('edit', t)
 }
 
 async function startAdd() {
@@ -72,14 +88,16 @@ function cancel() {
                @press-enter="commit" @keydown.esc="cancel" @blur="() => { if (!draft.trim()) cancel() }" />
     </div>
     <template v-if="!collapsed">
+      <div v-if="shown.length" class="rows" :style="{ maxHeight: rowsMax }">
       <div
         v-for="t in shown"
         :key="t.key"
         class="todo-line"
         tabindex="0"
-        @click="emit('activate', t)"
-        @keydown.enter="emit('activate', t)"
+        @click="open(t)"
+        @keydown.enter="open(t)"
         @keydown.space.prevent="canToggle(t) && emit('done', t, !t.done)"
+        @contextmenu.prevent="emit('menu', $event, t)"
       >
         <a-checkbox v-if="canToggle(t)" :checked="t.done" :aria-label="zh.name.done" @click.stop
                     @change="(e: any) => emit('done', t, e.target.checked)" />
@@ -89,7 +107,8 @@ function cancel() {
         <IconButton v-if="t.can_edit" icon="trash" :name="zh.name.removeTodo" :size="14"
                     @click.stop="emit('remove', t)" />
       </div>
-      <div v-if="more" class="more" data-kind="data">{{ zh.data.moreRows(more) }}</div>
+      </div>
+      <a v-if="more" class="more" href="#" data-kind="data" @click.prevent="emit('more')">{{ zh.data.moreRows(more) }}</a>
       <div v-if="note" class="bar-note" :title="note" data-kind="data">{{ note }}</div>
       <div v-else-if="!items.length" class="bar-note" data-kind="data">{{ zh.data.noTodos }}</div>
     </template>
@@ -130,6 +149,14 @@ function cancel() {
 
 .add-row {
   padding: 4px 0;
+}
+
+/* 清单在条里面滚（2026-12-12）：最高一屏 VISIBLE_ROWS 条，多的在这里面滚 */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
 }
 
 .todo-line {
@@ -188,5 +215,15 @@ function cancel() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.more {
+  align-self: flex-start;
+  text-decoration: none;
+}
+
+.more:hover,
+.more:focus-visible {
+  color: var(--accent-primary);
 }
 </style>

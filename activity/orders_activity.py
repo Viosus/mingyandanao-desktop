@@ -4213,6 +4213,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "order_no": self.current_order_no(),
             "customer": self.current_customer(),
             "project": str(row.get("project_name") or ""),
+            # 当前单从哪来（2026-12-12，明言AI 的环境快照照它说）：folder 点进去的文件夹 / search 检索栏里填着的订单号；
+            # 判据同 `current_order_id`，不连库
+            "source": ("folder" if isinstance(self._folder_key, int) else ("search" if oid is not None else "")),
         }
 
     def current_customer(self) -> str:
@@ -5332,6 +5335,41 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         oid = self.assist_folder()
         if oid is not None:
             self._inbox_evaluate_now(oid)
+
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12 用户第 8 条，`activity/env_screen.py`）：在文件夹里——打开着哪一单、哪个页签、
+        那个页签上的前几行；在列表层——检索栏里填了什么、列着几个文件夹。全的（看得见的卡片、文件、预览上的字）只给
+        `screen_read`。审单详情那一句壳层另交（`inbox_text`），这里不再说。只读界面，不连库。"""
+        from activity import env_screen as es
+
+        if isinstance(self._folder_key, int):
+            tabs = self._folder_tabs
+            cur = tabs.currentWidget()
+            lines = [es.labelled("打开着的文件夹", self._order_said(self._folder_key)),
+                     es.labelled("页签", tabs.tabText(tabs.currentIndex()))]
+            lines += (es.walk(cur) if cur is not None else [])[:5]
+        elif self._folder_key == _SCOPE:
+            # 「当前范围的全部文件」（复核 2026-12-12：原先落到列表层那一支，说的是检索栏与「列着 N 个订单文件夹」）
+            tabs = self._folder_tabs
+            cur = tabs.currentWidget()
+            lines = [es.labelled("看的是", folder_text.scope_meta(self._where_text()) or folder_text.SCOPE_TITLE),
+                     es.labelled("页签", tabs.tabText(tabs.currentIndex()))]
+            lines += (es.walk(cur) if cur is not None else [])[:5]
+        elif self._project_key:
+            # 项目文件夹那一层（批次 / 待定 / 对账结算 / 价格 / 合同几个页签）：项目名、眼前那个页签与它的前几行
+            view = self._project_view
+            lines = [es.labelled("打开着的项目", self._project_name(self._project_key))]
+            lines += es.walk(view)[:6]
+        else:
+            lines = [es.labelled(name, es.text_of(w)) for name, w in (
+                ("客户", self._f_customer), ("订单号", self._f_order_no), ("项目名称", self._f_project))]
+            lines += [es.text_of(w) for w in (self._f_salesman, self._f_grade, self._f_inbox) if w.currentIndex() > 0]
+            dates = [es.text_of(w) for w in (self._f_date_from, self._f_date_to)]
+            if any(dates):
+                lines.append("日期：" + " 至 ".join(x or "未填" for x in dates))
+            lines.append(f"列着 {len(self._order_rows)} 个订单文件夹")
+        lines.append(es.labelled("提示条", es.text_of(self._hint)))
+        return es.pack(lines, es.walk(self))
 
     def inbox_text(self, order_id) -> str:
         """这一单审单详情那一句（收件箱调度缓存里那一份 `InboxResult.summary()`，零查询）；没算过回空串。

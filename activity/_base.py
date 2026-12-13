@@ -174,6 +174,17 @@ class PageActivity(QWidget):
         覆盖它，别让圆钮压在上面。缺省不让。"""
         return 0
 
+    # ---- 明言AI 看得见这一页（2026-12-12 用户第 8 条） ----
+
+    def env_screen(self) -> dict:
+        """这一页此刻屏幕上写着什么：`{"lines": [几行摘要], "detail": "看得见的全部字"}`（`activity/env_screen.py`）。
+        壳层只问摆在屏幕上的页（`MainWindow.agent_env`），摘要每一轮摆进【应用此刻的样子】、全的只在模型调
+        `screen_read` 时交。**界面线程上、不连库、不问模型、只摘看得见的、口令框不取**；缺省照阅读先后整页摘，
+        有要紧东西的页（整理、核对、资源、报价…）覆盖它、把要紧的排在前面，设置这类页只交组名。"""
+        from activity.env_screen import default_screen
+
+        return default_screen(self)
+
     def can_handle_back(self) -> bool:
         """此刻按「返回」本页会不会自己接（`handle_back` 会不会返回 True）。壳层拿它决定「返回」键
         亮不亮：没有跳转历史时，只要本页有里面那一层可回，键也要亮。**答案变了要 emit

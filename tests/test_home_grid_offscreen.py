@@ -189,13 +189,29 @@ def test_built_alone_says_it_is_not_bound(home) -> None:
 
 
 def test_only_the_grid_scrolls(home) -> None:
-    """外面不套滚动区：网格被撑成全部卡片那么高，「只画看得见的那几张」就没了。"""
-    assert not home.findChildren(QScrollArea)
-    w = folder_grid(home).parentWidget()
+    """网格外面不套滚动区：套了网格就被撑成全部卡片那么高，「只画看得见的那几张」就没了。
+
+    2026-12-12（用户第 7 条「待办显示的地方太小，有时滚不动」）起首页多一个滚动区：待办清单自己那一块
+    （`homeTodoScroll`），它不包着网格，高度只有一屏 `visible_rows` 条那么高。别的滚动区一个都不许有。"""
+    from activity.home_actions import home_todos_int
+
+    scrolls = home.findChildren(QScrollArea)
+    assert [w.objectName() for w in scrolls] == ["homeTodoScroll"], "首页只多待办清单那一个滚动区"
+    todo_scroll = scrolls[0]
+    grid = folder_grid(home)
+    assert not todo_scroll.isAncestorOf(grid), "待办清单那一块不包着网格"
+    w = grid.parentWidget()
     while w is not None and w is not home:
         assert not isinstance(w, QAbstractScrollArea), f"网格外面套着 {type(w).__name__}"
         w = w.parentWidget()
     assert w is home
+    from bll.todos.model import TodoItem
+
+    bar = home.todo_bar()
+    bar.set_items([TodoItem("manual", f"manual:{i}", f"待办 {i}") for i in range(1, 31)], "")
+    rows = bar.rows()
+    row_h = max(r.sizeHint().height() for r in rows)
+    assert todo_scroll.maximumHeight() <= row_h * (home_todos_int("visible_rows") + 1), "清单只一屏那么高"
 
 
 def test_files_dragged_over_the_grid_are_the_page_s_to_take(home) -> None:

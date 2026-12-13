@@ -1349,6 +1349,9 @@ class ToolContext:
     #: 「优化转换规则」那种对话的任务（`bll/rules/optimize.Task`，2026-11-01）；别的对话是 None。
     #: `rule_trial` / `contract_diff` 不写人工那份、原件、临时信息时按它与 `context_files` 里的角色挑
     rule_task: object = None
+    #: 这一轮壳层交来的环境快照（`bll/agent/env.Snapshot` 的字典形，2026-12-12）：`screen_read` 从这里读屏幕上的页；
+    #: 确认卡回程时换成点卡那一刻重新拼的那一份（`ChatService.resume(env=)`）。没交是空
+    env: dict = field(default_factory=dict)
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -1394,6 +1397,19 @@ def _app_guide(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     return "\n\n".join(p for p in parts if p)
 
 
+def _screen_read(conn, args: dict, ctx) -> str:  # noqa: ARG001
+    """此刻摆在屏幕上的页上写着什么（2026-12-12 用户第 8 条：「起码要读得到另外半边屏幕上的任务」）。
+
+    读的是壳层这一轮交来的那一份（`ToolContext.env` 的 `screens`，`bll/agent/env.screen_text`）：发这一句那一刻、
+    或点确认卡那一刻在界面线程上摘的字。不碰库、不碰界面、不问模型；这一轮没交（网页版）照实说没拿到。"""
+    from bll.agent import env as env_mod
+
+    if not env_mod.enabled():
+        # `agent.env_note` 关着：界面上的字一个都不交（复核 2026-12-12：原先只是不摆这个工具，模型照名字调照样拿得到）
+        return env_mod.NO_SCREENS
+    return env_mod.screen_text(getattr(ctx, "env", None) or {}, str(args.get("page") or ""))
+
+
 #: 知识库那几个带「段」（页签 = 文件夹的那两棵树）的工具共用的参数（2026-11-08，`bll/ai/kb_tools.py`）
 _KB_SECTION_PROP = {"type": "string",
                     "description": "哪个页签：pages 公司知识（缺省）/ industry 行业通识（国标这类）"}
@@ -1420,6 +1436,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "question": {"type": "string",
                               "description": "用户问的那件事（如「怎么设提醒时间」「报价在哪」），按它从使用手册里找"}}),
              _app_guide, True),
+    ToolSpec("screen_read",
+             "看此刻摆在屏幕上的页上写着什么：明言AI 旁边那一页、分屏的左右两格、单独窗口里的页、明言AI 占满窗口时底下那一页。"
+             "每一轮「应用此刻的样子」那一段里每一页只摆了前几行，要看全（整张报告、全部文件、全部条目）调它。"
+             "交回的是发这一句（或点确认卡）那一刻界面上的字，不是库里的记录；不在屏幕上的页照实说不在。只读，不碰库",
+             _p({"page": {"type": "string",
+                          "description": "页名（整理 / 核对 / 报价 / 资源…）或 左边 / 右边 / 单独窗口 / 小窗；不给就交全部在屏幕上的页"}}),
+             _screen_read, True, needs_ctx=True, needs_db=False),
     ToolSpec("query_task_sheets", "按关键词查生产任务单（订单号/客户/项目/产品/业务员），返回单头列表（每张带它属于的订单号）",
              _p({"keyword": {"type": "string", "description": "检索关键词，空=全部"},
                  "limit": {"type": "integer", "description": "最多返回条数，默认 20"}}),
@@ -2773,7 +2796,7 @@ for _spec in (
 CORE_TOOLS: tuple[str, ...] = (
     "db_stats", "db_status", "get_order", "order_files", "recent_files", "search_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
-    "get_check_report", "search_reference", "web_search", "open_page", "app_guide", "open_tools",
+    "get_check_report", "search_reference", "web_search", "open_page", "app_guide", "screen_read", "open_tools",
 )
 
 #: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
@@ -2888,7 +2911,10 @@ def visible(name: str, groups) -> bool:
 
 def _open_tools_description(keys=None) -> str:
     """`keys`：只列这几组（2026-11-02 按岗位：用不了那一页的人，连那一组的名字都不给模型看）；None = 全部。"""
-    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、在全库找文件、读文件、查国标与资料、联网查、开页面、查软件用法这几个；",
+    # 「看屏幕上的页面」只在这一轮拿到屏幕上的页时才摆（`chat_service._env_screens`），这里照实说（复核 2026-12-12：
+    # 原先写成常驻，网页版、开关关着时模型照着去调一个不在的工具）
+    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、在全库找文件、读文件、查国标与资料、联网查、开页面、查软件用法"
+             "这几个（电脑版拿到屏幕上的页时还有看屏幕上的页面）；",
              "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
     wanted = None if keys is None else set(keys)
     for key, (zh, what, _names) in TOOL_GROUPS.items():

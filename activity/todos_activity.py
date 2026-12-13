@@ -17,9 +17,8 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QPoint, Qt, QTime
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,71 +32,30 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from bll import errtext
-from bll.todos.model import GROUPS, KIND_MANUAL, KIND_MEETING, group_of, remind_dt, tag_of  # noqa: F401 - GROUPS / group_of 别处照旧从本页引用
+from bll.todos.model import GROUPS, KIND_MEETING, group_of, remind_dt, tag_of  # noqa: F401 - GROUPS / group_of 别处照旧从本页引用
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.date_field import DateField
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import bare_placeholder, item_data_tip
+# 「改待办」小窗、提醒时刻缺省、拼提醒时间：2026-12-12 挪进 `ui/widgets/todo_edit_dialog.py`（首页那一条同用），这里转引，
+# 原来的名字照旧从本页引得到
+from ui.widgets.todo_edit_dialog import (  # noqa: F401
+    DEFAULT_TIME,
+    NOT_EDITED,
+    NOT_REMOVED,
+    NOT_TICKED,
+    TodoEditDialog,
+    edited_said,
+    remind_from,
+)
 
 _log = logging.getLogger(__name__)
 
 #: 四组的名字与分组判据（GROUPS / group_of）2026-10-26 挪进 `bll/todos/model.py`（网页版同一份），上面照旧 import 进来
 #: 列名
 COLUMNS = ("待办", "提醒时间", "来源")
-#: 提醒时刻缺省（选了日期没动时刻时用它）
-DEFAULT_TIME = QTime(9, 0)
 _KEY_ROLE = Qt.ItemDataRole.UserRole
-
-
-def remind_from(date_text: str, time: QTime) -> str:
-    """日期框 + 时刻框 → 提醒时间（`YYYY-MM-DD HH:MM`）；日期空着 = 不提醒（空串）。"""
-    day = str(date_text or "").strip()
-    if not day:
-        return ""
-    return f"{day} {time.toString('HH:mm')}"
-
-
-class TodoEditDialog(QDialog):
-    """改一条手写待办：内容 + 提醒日期 + 时刻。日期清掉 = 不提醒。"""
-
-    def __init__(self, parent, item) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("改待办")
-        col = QVBoxLayout(self)
-        col.setSpacing(T.px(8))
-        self.title = QLineEdit(item.title)
-        self.title.setAccessibleName("待办")
-        bare_placeholder(self.title, "待办")
-        # AI 提的（服务器上不让改内容）：只改提醒时间（2026-11-05 三端互通）
-        self.title.setReadOnly(not item.can_edit())
-        col.addWidget(self.title)
-        row = QHBoxLayout()
-        row.setSpacing(T.px(6))
-        when = remind_dt(item)
-        self.date = DateField("提醒日期", text=when.strftime("%Y-%m-%d") if when else "")
-        self.time = QTimeEdit(QTime(when.hour, when.minute) if when else DEFAULT_TIME)
-        self.time.setDisplayFormat("HH:mm")
-        self.time.setAccessibleName("提醒时刻")
-        row.addWidget(self.date, 1)
-        row.addWidget(self.time)
-        col.addLayout(row)
-        keys = QHBoxLayout()
-        keys.addStretch(1)
-        save = QPushButton("保存")
-        set_btn_role(save, "primary")
-        save.clicked.connect(self.accept)
-        cancel = QPushButton("取消")
-        set_btn_role(cancel, "ghost")
-        cancel.clicked.connect(self.reject)
-        keys.addWidget(save)
-        keys.addWidget(cancel)
-        col.addLayout(keys)
-        wire_button_cursors(self)
-
-    def values(self) -> tuple[str, str]:
-        """(内容, 提醒时间)。"""
-        return self.title.text().strip(), remind_from(self.date.text(), self.time.time())
 
 
 class TodosActivity(PageActivity):
@@ -253,6 +211,9 @@ class TodosActivity(PageActivity):
                 _log.exception("待办页取待办失败")
                 note = "待办列不出来。"
         keep = self.selected_key()
+        current_key = getattr(feed, "current_key", None)
+        if keep and callable(current_key):
+            keep = current_key(keep)               # 加的那一条回来换了真键：选中跟着过去（2026-12-12）
         now = self._now()
         buckets: dict = {key: [] for key, _name in GROUPS}
         for item in items:
@@ -361,23 +322,33 @@ class TodosActivity(PageActivity):
         feed = self._feed
         if feed is None:
             return ""
+        key = self._live_key(key)
         item = self._items_by_key.get(key)
         if item is not None and not item.can_edit():
             title = None                       # AI 提的不改内容
         try:
-            feed.update_manual(key, title=title, remind_at=remind_at)
+            ok = feed.update_manual(key, title=title, remind_at=remind_at)
         except ValueError as exc:
             return self._say(errtext.said(exc))
-        return self._say(f"改好了，{remind_at} 提醒。" if remind_at else "改好了，不提醒。")
+        if ok is False:                        # 清单里没有这一条（刚删掉了）、不让改：照实说，不说「改好了」
+            return self._say(NOT_EDITED)
+        return self._say(edited_said(remind_at))
 
     def clear_remind(self, key: str) -> str:
-        return self.apply_edit(key, self._items_by_key[key].title, "") if key in self._items_by_key else ""
+        """右键「清掉提醒时间」：内容不动（`None`）。菜单开着时那一条换了真键也照样落地，没成照实说（`apply_edit`）。"""
+        return self.apply_edit(key, None, "") if key else ""
+
+    def _live_key(self, key: str) -> str:
+        """加了还没回来的那一条：菜单开着时它换了真键，菜单里攥着的是老键——转成眼前的键（数据那边 `current_key`）。"""
+        moved = getattr(self._feed, "current_key", None)
+        return moved(key) if key and callable(moved) else key
 
     def delete_selected(self) -> str:
         item = self.selected_item()
         if item is None or not item.can_edit() or self._feed is None:
             return ""
-        self._feed.remove_manual(item.key)
+        if self._feed.remove_manual(item.key) is False:
+            return self._say(NOT_REMOVED)
         return self._say(f"删掉了「{item.title}」。")
 
     def clear_done(self) -> str:
@@ -408,13 +379,15 @@ class TodosActivity(PageActivity):
         if done == bool(item.done):
             return
         try:
-            if item.kind == KIND_MANUAL:
-                self._feed.set_manual_done(key, done)
-            elif item.kind == KIND_MEETING:
-                self._feed.set_meeting_done(key, done)
+            if item.kind == KIND_MEETING:
+                ok = self._feed.set_meeting_done(key, done)
+            else:
+                ok = self._feed.set_manual_done(key, done)
         except Exception:  # noqa: BLE001
             _log.exception("待办页记勾失败")
-            self._say("这条待办的勾没记住。")
+            ok = False
+        if ok is False:                        # 没记上（清单里没有了）：照实说，勾放回真实状态
+            self._say(NOT_TICKED)
             self.reload()
 
     def _on_item_double_clicked(self, child, _column: int) -> None:
@@ -471,6 +444,21 @@ class TodosActivity(PageActivity):
     def _say(self, text: str) -> str:
         self._hint.setText(text)
         return text
+
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12 用户第 8 条，`activity/env_screen.py`）：几组各几条、选中的是哪一条
+        （他说「这一条」指的就是它）、那一句与提示条；全的（每一条）只给 `screen_read`。只读界面，不连库。"""
+        from activity import env_screen as es
+
+        groups = [es.flat(self._tree.topLevelItem(i).text(0), 40) for i in range(self._tree.topLevelItemCount())]
+        lines = [es.labelled("几组", "、".join(g for g in groups if g))]
+        item = self.selected_item()
+        if item is not None:
+            bits = [item.title, item.remind_at and f"提醒 {item.remind_at}", tag_of(item),
+                    "做完了" if item.done else ""]
+            lines.append("选中：" + es.SEP.join(b for b in bits if b))
+        lines += [es.text_of(self._note), es.labelled("提示条", es.text_of(self._hint))]
+        return es.pack(lines, es.walk(self))
 
     def apply_params(self, params: dict) -> str:
         return f"已打开「{self.page_title}」页"

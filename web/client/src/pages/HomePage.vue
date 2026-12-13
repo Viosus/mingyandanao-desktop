@@ -6,6 +6,8 @@
        （components/QuickActionRow.vue）；两张单子按人存在服务器上（web/server/routers/home.py，判据 bll/widgets/quick_actions）。
        全关掉了「管理」还在（不然再也找不回来）；
      - 「待办事项」：只摆到点了、没做完的（服务端 todos 交的 home）；记一条、勾、删、点一条去那一页；
+       2026-12-12（用户第 7 条）起清单在条里面滚、点一条没去处的开「改待办」（components/TodoEditDialog.vue，「待办」页同一扇）、
+       右键一行（修改 / 完成 / 清掉提醒时间 / 去会话记录 / 删除）、「还有 N 条」去「待办」页，同电脑版；
      - 「订单文件夹」：资源页那一份（同一个检索栏、同一个排法），首页自己的「大图标 / 详细信息」一格，一行最多 4 张；
        单击只选中，双击去资源页进那个文件夹，右键是资源页那一份菜单；「筛选」去资源页展开检索栏。
      2026-11-05 网页版对齐：表头照电脑版摆「按 … 筛选」那一句与「清除」（清掉资源页那一份检索栏，收件状态一起），
@@ -22,6 +24,7 @@ import CustomerProfileDialog from '../components/CustomerProfileDialog.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import TodoBar from '../components/TodoBar.vue'
+import TodoEditDialog from '../components/TodoEditDialog.vue'
 import HomePrompt from '../components/HomePrompt.vue'
 import QuickActionRow, { type QuickCard } from '../components/QuickActionRow.vue'
 import QuickActionsDialog, { type QuickEntry } from '../components/QuickActionsDialog.vue'
@@ -245,7 +248,55 @@ function onTodoActivate(item: TodoItem) {
     if (!go(item.target.page, item.target.params)) say(zh.result.noTarget, true)
     return
   }
-  void onTodoDone(item, !item.done)
+  // 2026-12-12 起点一下不再勾掉它：能改的开「改待办」（同电脑版 home_activity._on_todo_activated）
+  if (item.can_edit || item.can_remind) todoEditing.value = item
+}
+
+/** 「改待办」小窗开着的那一条（没开是 null） */
+const todoEditing = ref<TodoItem | null>(null)
+const todoSaving = ref(false)
+
+async function saveTodoEdit(title: string, remindAt: string) {
+  const item = todoEditing.value
+  if (!item) return
+  todoSaving.value = true
+  try {
+    const body: Record<string, unknown> = { remind_at: remindAt }
+    if (item.can_edit) body.title = title                // AI 提的不交内容（同电脑版 apply_todo_edit）
+    const p = await api<TodosPayload>(`todos/${encodeURIComponent(item.key)}`, { method: 'PUT', body })
+    applyTodos(p)
+    if (p.result) say(p.result)
+    todoEditing.value = null
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    todoSaving.value = false
+  }
+}
+
+/** 待办一行的右键（同电脑版 todo_bar.build_row_menu：名字同「待办」页那一份，多一项完成 / 取消完成） */
+function onTodoMenu(ev: MouseEvent, item: TodoItem) {
+  const editable = !!item.can_edit
+  const remindable = !!(item.can_edit || item.can_remind)
+  const items: MenuEntry[] = [
+    { key: 'edit', label: zh.name.edit, disabled: !remindable },
+    { key: 'done', label: item.done ? zh.name.undone : zh.name.done, disabled: item.can_toggle === false },
+    { key: 'clearRemind', label: zh.name.clearRemind, disabled: !(remindable && item.remind_at) },
+    { key: 'meeting', label: zh.name.toMeeting, disabled: !(item.kind === 'meeting' && item.target) },
+    { key: 'sep', label: '', divider: true },
+    { key: 'delete', label: zh.name.delete, disabled: !editable, danger: true },
+  ]
+  menu.value = {
+    open: true, x: ev.clientX, y: ev.clientY, items,
+    on: (k: string) => {
+      menu.value.open = false
+      if (k === 'edit') todoEditing.value = item
+      else if (k === 'done') void onTodoDone(item, !item.done)
+      else if (k === 'clearRemind') void todoCall(`todos/${encodeURIComponent(item.key)}`, { method: 'PUT', body: { remind_at: '' } })
+      else if (k === 'meeting') onTodoActivate(item)
+      else if (k === 'delete') onTodoRemove(item)
+    },
+  }
 }
 
 function onTodoDone(item: TodoItem, done: boolean) {
@@ -459,7 +510,9 @@ onBeforeUnmount(() => {
 
       <TodoBar v-if="can('home.todos') && can('todos')" :items="homeItems" :note="todoNote" :collapsed="todosCollapsed"
                :busy="todoBusy"
-               @toggle="toggleTodos" @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove" />
+               @toggle="toggleTodos" @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove"
+               @edit="(t: TodoItem) => (todoEditing = t)" @menu="onTodoMenu" @more="go('todos')" />
+      <TodoEditDialog :item="todoEditing" :busy="todoSaving" @save="saveTodoEdit" @cancel="todoEditing = null" />
 
       <div v-if="can('home.folders')" class="folders-head">
         <span class="section-title">{{ zh.name.orderFolders }}</span>

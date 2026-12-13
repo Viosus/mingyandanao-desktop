@@ -8,7 +8,16 @@
 → 阶段条（六格，画出来的，当前那一格主色）→ 这一单此刻的样子（一行，数据）→ 开场一句（模型说的、程序核过）
 → **眼前这一题**（`ui/widgets/question_card.QuestionCard`：几个选项、最多一个推荐、「其他」自己写、「跳过」）
 →「跳过的 N 题」（点了拿回来）→ 世上没有的玻璃、要核一下的（只看，排在题后面：题要一打开就看得见）。眼前这个对话不是这一单的订单助手对话时不摆题，只摆一颗
-「订单助手」（点了回到那个对话）。太长就在卡里面滚（最高 `MAX_BODY_PX`），不挤掉对话。
+「订单助手」（点了回到那个对话）。
+
+**多高**（2026-12-12 用户第 7 条：「订单助手卡太小，有时滚不动」）：原先卡里面那一块定死最高 `MAX_BODY_PX`（420），
+在 AI 栏里折了行就不够、滚动区又按 `sizeHint` 量（选项键折行时少算）。现在卡不定高：卡自己说想要多高
+（`height_wanted(最矮, 最高)`：最高 = 按眼前这么宽折了行整张卡有多高，`content_height`；最矮 = 收起那一行 +
+min(内容, ui.yaml `chat.assist_min_px`)），对话页把它装在消息列下面那根上下可拖的分隔条里（`chatAssistSplit`，
+`activity/chat_activity.py`），给多高由分隔条定，装不下就在卡里面滚。卡露没露出来另发 `visibility_changed`
+（覆写 `setVisible`，`show()` / `hide()` 都走这里），对话页跟着藏 / 露那一格。
+**重摆不跳**：样子一个字没变（同一单、同一样的头一行 / 阶段 / 状态 / 开场 / 题 / 跳过数 / 要核的几行）就什么都不拆；
+同一单换了样子，卡里面滚到哪儿照留（换成别的单才回到顶上）。
 
 铁律 12：键上只有名字、能点的值是数据（`assistChoice`）；理由、开场一句是 AI 说的话（数据），不写「AI 推荐」（2026-10-15）。
 铁律 5：阶段条与红点是画出来的界面元素，字里一个象形字符都没有。
@@ -16,7 +25,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
@@ -28,9 +37,11 @@ from ui.widgets.line_icons import token_color
 from ui.widgets.note_line import NoteLine
 from ui.widgets.question_card import QuestionCard
 
-#: 卡里面那一块最高多少（再多就在卡里面滚，不挤掉对话）。2026-12-12 起卡上是眼前那一题与它的几个选项（原先 300，
-#: 一题有冲突的几种说法连出处摆不下三个就要滚）
-MAX_BODY_PX = 420
+#: 卡里面那一块（不收起时）最矮多少像素的代码缺省，同 `bll/widgets/chat_text.ASSIST_LAYOUT_DEFAULT["assist_min_px"]`
+#: （对话页读 ui.yaml 后经 `set_min_body` 交进来；单独建这张卡时照它）
+MIN_BODY_PX = 140
+#: 卡里面那一块装内容时多留的几像素（滚动区的边、最后一行下面那一点空）
+_BODY_SLACK = 4
 
 
 class _StepBar(QWidget):
@@ -98,6 +109,11 @@ class OrderAssistCard(QFrame):
     skipped = Signal(str)
     bring_back = Signal()
     enter_requested = Signal()
+    #: (最矮, 最高)：整张卡想要多高（像素）。收着时两个都是收起那一行；不收时最高 = 按眼前这么宽折了行整张卡有多高
+    #: （`content_height`），最矮 = 收起那一行 + min(内容, `min_body`)。只在变了时发（对话页的分隔条照它给高度）
+    height_wanted = Signal(int, int)
+    #: 卡露出来 / 藏起来了（`show()` / `hide()` / `setVisible` 都发）：对话页跟着藏 / 露装它的那一格
+    visibility_changed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -108,7 +124,20 @@ class OrderAssistCard(QFrame):
         self._view = None
         self._busy = False
         self._question: QuestionCard | None = None
-        self._fitting = False
+        #: 想要多高排到下一拍才算（`_queue_height`）；`_force_height` = 这一拍宽度没变也要重算（内容变了）
+        self._height_timer = QTimer(self)
+        self._height_timer.setSingleShot(True)
+        self._height_timer.setInterval(0)
+        self._height_timer.timeout.connect(self._emit_height)
+        self._force_height = False
+        #: 上一次摆出来的样子（`_shape`）：一个字没变就不拆不建
+        self._shape: tuple = ()
+        #: 上一次发出去的 (最矮, 最高)，与那时的宽度（只在宽度变了时重算，免得 resize 与 heightForWidth 来回）
+        self._wanted: tuple = ()
+        self._fit_width = -1
+        self._min_body = T.px(MIN_BODY_PX)
+        #: 同一单换了样子重摆之后，卡里面要滚回到的位置（滚动条的范围排好之后放回去一次）
+        self._restore_to: int | None = None
         v = QVBoxLayout(self)
         v.setContentsMargins(T.px(10), T.px(6), T.px(10), T.px(8))
         v.setSpacing(T.px(4))
@@ -122,14 +151,31 @@ class OrderAssistCard(QFrame):
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 不定高：给多高由外面（对话页那根分隔条）定，装不下就在这里面滚
+        self._scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+        self._scroll.setMinimumHeight(T.px(40))
         self._body = QWidget()
         self._body.setObjectName("assistBody")
         self._body_v = QVBoxLayout(self._body)
         self._body_v.setContentsMargins(0, 0, 0, 0)
         self._body_v.setSpacing(T.px(6))
         self._scroll.setWidget(self._body)
-        v.addWidget(self._scroll)
+        vbar = self._scroll.verticalScrollBar()
+        vbar.rangeChanged.connect(self._on_range_changed)
+        # 人自己滚了（拖滚动条、滚轮、点箭头）：重摆之前那个位置不再替他放回去
+        vbar.actionTriggered.connect(self._forget_restore)
+        self._body.installEventFilter(self)
+        v.addWidget(self._scroll, 1)
         self.hide()
+
+    # ---- 露 / 藏 ----
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802 - show() / hide() 都走这里
+        was = not self.isHidden()
+        super().setVisible(visible)
+        now = not self.isHidden()
+        if now != was:
+            self.visibility_changed.emit(now)
 
     # ---- 摆 ----
 
@@ -154,6 +200,44 @@ class OrderAssistCard(QFrame):
         self._fold.set_folded(on)
         self._apply_fold()
 
+    def set_min_body(self, px: int) -> None:
+        """卡里面那一块（不收起时）最矮多少像素（对话页照 ui.yaml `chat.assist_min_px` 交进来，已按字号缩放）。"""
+        px = max(T.px(40), int(px))
+        if px != self._min_body:
+            self._min_body = px
+            self._queue_height(force=True)
+
+    def head_height(self) -> int:
+        """收起时整张卡多高：上下留白 + 收起那一行。"""
+        m = self.layout().contentsMargins()
+        return m.top() + self._fold.sizeHint().height() + m.bottom()
+
+    def content_height(self, width: int | None = None) -> int:
+        """整张卡在 `width` 宽（缺省眼前这么宽）时**不滚**要多高：收起那一行 + 卡里面那一块按这么宽折了行有多高。
+        收着时就是收起那一行。卡里面那一块问 `heightForWidth`（选项键、开场一句都会折行，光看 sizeHint 会少算）。"""
+        head = self.head_height()
+        if self.folded():
+            return head
+        lay = self.layout()
+        m = lay.contentsMargins()
+        w = int(width if width is not None else self.width())
+        inner = max(T.px(80), w - m.left() - m.right())
+        body = self._body_v
+        if body.hasHeightForWidth():
+            body_h = body.totalHeightForWidth(inner)
+        else:
+            body_h = body.totalSizeHint().height()
+        return head + lay.spacing() + max(0, body_h) + T.px(_BODY_SLACK)
+
+    def wanted_heights(self, width: int | None = None) -> tuple:
+        """(最矮, 最高)：见 `height_wanted`。"""
+        full = self.content_height(width)
+        if self.folded():
+            return full, full
+        head = self.head_height()
+        low = head + min(full - head, self._min_body)
+        return low, full
+
     def set_busy(self, on: bool) -> None:
         """后台在问推荐（10～30 秒）：只记着，**选项与键照常能点**（2026-12-12）。
 
@@ -162,15 +246,40 @@ class OrderAssistCard(QFrame):
         推荐回来再照新的那一份重摆。"""
         self._busy = bool(on)
 
-    def show_card(self, card, view=None) -> None:
-        """照一张卡与「一次问一题」那一份（`flow.View`；不给 = 不摆题也不摆回到对话那颗键）重摆。没有要摆的就藏起来。
-        别的几行每次整块重建；**眼前这一题那一块留着不拆**（2026-12-12 复核）：资源页每一次后台重算、推荐回来都走到这里，
-        整块重建的话「其他」里写了一半的字跟着没了、按着没松手的那颗键被删掉——交给它自己比样子、该换才换
-        （`QuestionCard.set_question`）。"""
-        self._card = card
-        self._view = view
+    @staticmethod
+    def _shape_of(card, view) -> tuple:
+        """一张卡摆出来的样子（题本身不算：眼前这一题那一块自己比样子，`QuestionCard.set_question`）。"""
+        if card is None:
+            return ()
         in_flow = view is not None and getattr(view, "in_flow", False)
         q = view.question if in_flow else None
+        return (int(card.order_id), str(card.head or ""), int(card.step or 0), str(card.state_line or ""),
+                str(card.opening or ""), tuple(str(x) for x in (card.glass or ())),
+                tuple(str(x) for x in (card.checks or ())),
+                bool(card.attention or card.items or card.glass), view is None, bool(in_flow), q is None,
+                int(getattr(view, "skipped", 0) or 0) if in_flow else 0)
+
+    def show_card(self, card, view=None) -> None:
+        """照一张卡与「一次问一题」那一份（`flow.View`；不给 = 不摆题也不摆回到对话那颗键）重摆。没有要摆的就藏起来。
+        **样子一个字没变就什么都不拆**（`_shape_of`，2026-12-12 用户第 7 条：资源页每一次后台重算、推荐回来都走到这里，
+        原先每次整块重建，卡里面滚到哪儿跟着回到顶上）；样子变了才重建别的几行，同一单滚到哪儿照留、换成别的单回到顶上。
+        **眼前这一题那一块留着不拆**（2026-12-12 复核）：整块重建的话「其他」里写了一半的字跟着没了、按着没松手的那颗键
+        被删掉——交给它自己比样子、该换才换（`QuestionCard.set_question`）。"""
+        in_flow = view is not None and getattr(view, "in_flow", False)
+        q = view.question if in_flow else None
+        shape = self._shape_of(card, view)
+        if shape and shape == self._shape and not self.isHidden():
+            self._card = card
+            self._view = view
+            if q is not None and self._question is not None:
+                self._question.set_question(q, left=view.left)
+            return
+        same_order = (self._card is not None and card is not None
+                      and int(card.order_id) == int(self._card.order_id) and bool(self._shape))
+        vbar = self._scroll.verticalScrollBar()
+        self._restore_to = int(vbar.value()) if same_order else 0
+        self._card = card
+        self._view = view
         keep = self._question if q is not None else None
         if keep is not None:
             self._body_v.removeWidget(keep)          # 先拿出来，不跟着别的几行一起拆
@@ -180,8 +289,11 @@ class OrderAssistCard(QFrame):
             if keep is not None:
                 keep.hide()
                 keep.deleteLater()
+            self._shape = ()
+            self._restore_to = None
             self.hide()
             return
+        self._shape = shape
         self._fold.set_summary(card.state_line or card.head)
         head = QLabel(card.head)
         head.setObjectName("assistHead")
@@ -234,8 +346,8 @@ class OrderAssistCard(QFrame):
                 lab = NoteLine(line)
                 lab.setObjectName("assistCheck")
                 self._body_v.addWidget(lab)
-        self._apply_fold()
         self.show()
+        self._apply_fold()
 
     # ---- 内部 ----
 
@@ -244,27 +356,57 @@ class OrderAssistCard(QFrame):
         self.fold_toggled.emit(bool(folded))
 
     def _apply_fold(self) -> None:
-        """卡里面那一块多高：按眼前这么宽时折了行有多高算（选项键会折行，光看 sizeHint 会少算），不超过 `MAX_BODY_PX`。"""
-        folded = self._fold.folded()
-        self._scroll.setVisible(not folded)
-        if folded or self._fitting:
-            return
-        self._fitting = True
+        """收着就藏起卡里面那一块；再告诉外面想要多高（`height_wanted`）。"""
+        self._scroll.setVisible(not self._fold.folded())
+        self._queue_height(force=True)
+
+    def _queue_height(self, force: bool = False) -> None:
+        """排到下一拍再算想要多高（几下并成一次）。**不当场发**：这一下常常是在这张卡自己的 resize 事件里、
+        或卡刚露出来那一刻补发的那次 resize 里，当场去改外面的高度，卡的新尺寸那一次 resize 会被 Qt 吞掉
+        （`sendPendingMoveAndResizeEvents` 发完才清标记），卡里面的布局就停在旧的高度上——量出来视口只剩 40 像素。"""
+        self._force_height = self._force_height or bool(force)
+        self._height_timer.start()
+
+    def _emit_height(self) -> None:
+        """想要的 (最矮, 最高) 变了才发（同一个宽度下内容没变不发，免得分隔条与 resize 来回）。"""
+        force, self._force_height = self._force_height, False
         try:
-            self._body.adjustSize()
-            want = self._body.sizeHint().height()
-            lay = self._body.layout()
-            width = self._scroll.viewport().width() or (self.width() - T.px(20))
-            if lay is not None and lay.hasHeightForWidth() and width > 0:
-                want = max(want, lay.totalHeightForWidth(width))
-            self._scroll.setFixedHeight(max(T.px(40), min(want + T.px(4), T.px(MAX_BODY_PX))))
-        finally:
-            self._fitting = False
+            if self._card is None or self.isHidden():
+                return
+            width = self.width()
+            if not force and width == self._fit_width:
+                return
+            wanted = self.wanted_heights(width)
+            self._fit_width = width
+            if wanted != self._wanted:
+                self._wanted = wanted
+                self.height_wanted.emit(int(wanted[0]), int(wanted[1]))
+        except RuntimeError:                 # 这张卡在等的时候已经拆掉了
+            return
+
+    def _on_range_changed(self, _lo: int, hi: int) -> None:
+        """重摆之后卡里面的滚动范围排好了：滚回重摆之前那个位置（同一单）或顶上（别的单）；
+        卡里面的内容变了（「其他」露出来、换了一题）也顺手重算想要多高。"""
+        target = self._restore_to
+        if target is not None:
+            vbar = self._scroll.verticalScrollBar()
+            vbar.setValue(min(int(target), int(hi)))
+            if hi >= target:
+                self._restore_to = None
+        self._queue_height(force=True)
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802 - 卡里面那一块的内容变了（换题、「其他」露出来）：重算想要多高
+        if obj is self._body and ev.type() == QEvent.Type.LayoutRequest and self._card is not None:
+            self._queue_height(force=True)
+        return super().eventFilter(obj, ev)
+
+    def _forget_restore(self, _action: int = 0) -> None:
+        self._restore_to = None
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        if self._card is not None and not self.isHidden():
-            self._apply_fold()
+        if self._card is not None and self.width() != self._fit_width:
+            self._queue_height()
 
     @staticmethod
     def _clear(layout) -> None:

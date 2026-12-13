@@ -29,8 +29,14 @@
    落了就是两条——说「不确定加上没有」并强制再取一次；服务器还是老版本（没有 `POST /api/todos`）照样落本机，
    半小时之内不再试（`_UNSUPPORTED_RETRY_S`）。
 7. **手写待办的落盘失败不抛、条目照样在清单里**，`note()` 说「没存进去、重启后会丢」；空白标题那种 ValueError 照抛。
+8. **加了还没回来的那一条照样能改、能勾、能删**（2026-12-12 用户第 7 条「写了新的也不能修改」）：原先占位那一条
+   `editable=False`、改它返回 False 而页面照样说「改好了」。现在占位能改（它就是这个人自己手写的），改、勾、删都先改在
+   占位上、记进 `_pending_ops`；加的那一下回来了再照记下的补写服务器（改内容 / 提醒、勾、删），落本机的照记下的那几样存；
+   回来的新键记在 `_moved`（`current_key` 问、`key_moved` 发），选中、焦点跟着换过去，之后拿老键来改也认得。
+   加没加上不确定（超时）时记下的那几下没法补，照实说「加上之前改的那几下没存上」。
 
-`changed` 在每次清单或说明变了之后发；`busy_changed(True/False)` 只跟取的那条线程。
+`changed` 在每次清单或说明变了之后发；`busy_changed(True/False)` 只跟取的那条线程；`key_moved(老键, 新键)` 在加的那一条
+回来、换成真键时发（在 `changed` 之前）。
 """
 from __future__ import annotations
 
@@ -38,6 +44,7 @@ import copy
 import sys
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from PySide6.QtCore import QObject, Signal
@@ -56,6 +63,10 @@ from bll.todos.model import KIND_MANUAL, TodoItem, aggregate
 FETCHING_TEXT = "正在跟明言大脑服务器对待办"
 #: 加的时候还没回来的那一条的键前缀
 _PENDING = "pending:"
+#: 加的那一条回来之后老键对新键记几条（选中、焦点跟着换过去用；再早的没人拿着了）
+_MOVED_KEEP = 50
+#: 加没加上不确定、而人在它回来之前改过它：那几下补不上（接在「不确定这条待办加上没有」后面）
+PENDING_EDITS_LOST = "加上之前改的那几下没存上"
 
 
 def _log(msg: str) -> None:
@@ -83,6 +94,8 @@ class TodoFeed(QObject):
 
     changed = Signal()
     busy_changed = Signal(bool)
+    #: (老键, 新键)：加的那一条回来了、换成服务器上（或本机文件里）的真键
+    key_moved = Signal(str, str)
 
     #: 建 client 的工厂（测试注入假的；None = `BrainClient.from_login`）。交给每一个 BrainTask
     client_factory: Optional[Callable[[], Any]] = None
@@ -123,8 +136,17 @@ class TodoFeed(QObject):
         self._edit_base: Dict[str, TodoItem] = {}
         #: 删了、写还没回来的
         self._removing: Dict[str, TodoItem] = {}
+        #: 加的那一条还没回来时人对它做的（键 `pending:` 对 {"title", "remind_at", "done", "remove"}，见文件头口径 8）
+        self._pending_ops: Dict[str, dict] = {}
+        #: 加的那一条回来之后：老键 → 新键
+        self._moved: "OrderedDict[str, str]" = OrderedDict()
 
     # ================================================================ 读
+
+    def current_key(self, key: str) -> str:
+        """这个键此刻叫什么：加的那一条回来之后换成了真键，拿老键来问回新键；别的原样回。"""
+        key = str(key or "")
+        return self._moved.get(key, key)
 
     def items(self) -> List[TodoItem]:
         """全部清单，含没到点的、做完的（侧栏「待办」页摆它；顺序见 `bll.todos.model.aggregate`）。"""
@@ -203,6 +225,8 @@ class TodoFeed(QObject):
         self._edit_seq.clear()
         self._edit_base.clear()
         self._removing.clear()
+        self._pending_ops.clear()
+        self._moved.clear()
         self._reads.next()                       # 在取的那趟交回来也不要
         if self._fetching:
             self._refetch_after = True
@@ -339,6 +363,7 @@ class TodoFeed(QObject):
 
     def set_meeting_done(self, key: str, done: bool) -> bool:
         """勾 / 取消勾服务器上的一条：先改本地、再写服务器，写失败放回去。清单里没有这一条返回 False。"""
+        key = self.current_key(key)
         parsed = _parse_meeting_key(key)
         item = self._remote_item(key)
         if parsed is None or item is None:
@@ -382,10 +407,19 @@ class TodoFeed(QObject):
         self.changed.emit()
 
     def set_manual_done(self, key: str, done: bool) -> bool:
+        key = self.current_key(key)
         if server_todos.is_remote_key(key):
             return self.set_meeting_done(key, done)
         if key.startswith(_PENDING):
-            return False
+            # 加了还没回来的那一条：先勾在占位上，回来了再补写（文件头口径 8）
+            item = self._pending.get(key)
+            if item is None:
+                return False
+            self._said = ""
+            item.done = bool(done)
+            self._pending_ops.setdefault(key, {})["done"] = bool(done)
+            self.changed.emit()
+            return True
         self._ensure_manual_loaded()
         item = next((t for t in self._manual if t.key == key), None)
         if item is None:
@@ -438,8 +472,9 @@ class TodoFeed(QObject):
             self.changed.emit()
             return item
         key = f"{_PENDING}{uuid.uuid4().hex}"
+        # 占位那一条能改能勾能删：它就是这个人自己手写的（文件头口径 8；原先 editable=False，写了新的改不了）
         placeholder = TodoItem(kind=KIND_MANUAL, key=key, title=probe.title, created_at=probe.created_at,
-                               remind_at=probe.remind_at, remote=True, editable=False)
+                               remind_at=probe.remind_at, remote=True, editable=True)
         self._pending[key] = placeholder
         self.changed.emit()
         self._start(lambda c, _cancel, _progress: server_todos.add(c, probe.title, probe.remind_at),
@@ -450,27 +485,69 @@ class TodoFeed(QObject):
 
     def _on_added(self, key: str, probe: TodoItem, result: Any, err: Any) -> None:
         self._pending.pop(key, None)
+        ops = self._pending_ops.pop(key, None) or {}
         if err is None:
             self._personal_ok = True
             self._remote.append(result)
+            self._remember_moved(key, result.key)
+            self.key_moved.emit(key, result.key)
+            self._replay_remote(result, ops)
             self._after_write()
         elif server_todos.unsupported(err):
             self._personal_ok = False
             self._unsupported_at = time.monotonic()
-            self._add_local(probe.title, probe.remind_at)
-            self._said = "这条先记在这台电脑上：明言大脑服务器还不能存个人待办。"
+            if self._add_local_with_ops(key, probe, ops) is not None:
+                self._said = "这条先记在这台电脑上：明言大脑服务器还不能存个人待办。"
         elif getattr(err, "kind", "") in ("invalid", "forbidden", "conflict", "cancelled"):
             self._said = f"待办没加上：{_msg(err)}"
         elif getattr(err, "maybe_sent", False):
             self._said = f"不确定这条待办加上没有：{_msg(err)}"
+            if ops:
+                self._said += f"；{PENDING_EDITS_LOST}"
             if self._fetching:
                 self._refetch_after = True
             else:
                 self.refresh_meetings(force=True)
         else:
-            self._add_local(probe.title, probe.remind_at)
-            self._said = f"这条先记在这台电脑上，连上明言大脑服务器之后自动传上去：{_msg(err)}"
+            if self._add_local_with_ops(key, probe, ops) is not None:
+                self._said = f"这条先记在这台电脑上，连上明言大脑服务器之后自动传上去：{_msg(err)}"
         self.changed.emit()
+
+    def _remember_moved(self, old: str, new: str) -> None:
+        self._moved[old] = new
+        while len(self._moved) > _MOVED_KEEP:
+            self._moved.popitem(last=False)
+
+    def _replay_remote(self, item: TodoItem, ops: dict) -> None:
+        """加的那一条回来了：人在它回来之前做的那几下照记下的补写服务器（删 / 改内容与提醒 / 勾）。"""
+        if not ops:
+            return
+        if ops.get("remove"):
+            self._remove_remote(item.key, emit=False)
+            return
+        title = ops.get("title")
+        remind = ops.get("remind_at")
+        if title is not None or remind is not None:
+            self._update_remote(item.key, title, remind)
+        done = ops.get("done")
+        if done is not None and bool(done) != bool(item.done):
+            self.set_meeting_done(item.key, bool(done))
+
+    def _add_local_with_ops(self, key: str, probe: TodoItem, ops: dict) -> Optional[TodoItem]:
+        """加不上、落本机文件：照人在它回来之前改过的样子存（删掉了就不存，回 None）。"""
+        if ops.get("remove"):
+            return None
+        title = ops.get("title") if ops.get("title") is not None else probe.title
+        remind = ops.get("remind_at") if ops.get("remind_at") is not None else probe.remind_at
+        item = self._add_local(title, remind)
+        if ops.get("done"):
+            item.done = True
+            if not local_store.set_done(item.key, True):
+                local_store.save(self._manual)
+            self._store_note = local_store.last_note()
+        self._remember_moved(key, item.key)
+        self.key_moved.emit(key, item.key)
+        return item
 
     def _remote_item(self, key: str) -> Optional[TodoItem]:
         return next((t for t in self._remote if t.key == key), None)
@@ -482,8 +559,11 @@ class TodoFeed(QObject):
         if new_title is not None and not new_title:
             raise ValueError(local_store.EMPTY_TITLE_MSG)
         new_remind = None if remind_at is None else todo_model.remind_text(remind_at)
+        key = self.current_key(key)
         if server_todos.is_remote_key(key):
             return self._update_remote(key, new_title, new_remind)
+        if key.startswith(_PENDING):
+            return self._update_pending(key, new_title, new_remind)
         self._ensure_manual_loaded()
         item = next((t for t in self._manual if t.key == key), None)
         if item is None:
@@ -496,6 +576,22 @@ class TodoFeed(QObject):
         if not local_store.update(key, title=new_title, remind_at=new_remind):
             local_store.save(self._manual)
         self._store_note = local_store.last_note()
+        self.changed.emit()
+        return True
+
+    def _update_pending(self, key: str, new_title: Optional[str], new_remind: Optional[str]) -> bool:
+        """加了还没回来的那一条：先改在占位上、记下来，回来了再补写（文件头口径 8）。"""
+        item = self._pending.get(key)
+        if item is None:
+            return False
+        self._said = ""
+        ops = self._pending_ops.setdefault(key, {})
+        if new_title is not None:
+            item.title = new_title
+            ops["title"] = new_title
+        if new_remind is not None:
+            item.remind_at, item.notified = new_remind, False
+            ops["remind_at"] = new_remind
         self.changed.emit()
         return True
 
@@ -617,8 +713,17 @@ class TodoFeed(QObject):
         return gone + len(remote)
 
     def remove_manual(self, key: str) -> bool:
+        key = self.current_key(key)
         if server_todos.is_remote_key(key):
             return self._remove_remote(key)
+        if key.startswith(_PENDING):
+            # 加了还没回来的那一条：先从清单上拿掉，回来了再删服务器上的（文件头口径 8）
+            if self._pending.pop(key, None) is None:
+                return False
+            self._said = ""
+            self._pending_ops.setdefault(key, {})["remove"] = True
+            self.changed.emit()
+            return True
         self._ensure_manual_loaded()
         kept = [t for t in self._manual if t.key != key]
         if len(kept) == len(self._manual):

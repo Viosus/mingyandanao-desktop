@@ -1,14 +1,16 @@
 """首页「待办事项」那一条（ui/widgets/todo_bar.py + activity/home_activity.py 那几段，2026-09-27 S5 #5，离屏）。
 
 锁：
-1. 行按种类摆标签（卡住 / 会后 / 手写）、角标写未完成的数、0 时藏；最多八行，多的收成「还有 N 条」；
+1. 行按种类摆标签（卡住 / 会后 / 手写）、角标写未完成的数、0 时藏；清单在自己里面滚（一屏 `visible_rows` 条那么高），
+   最多摆 `max_rows` 条，多的收成一颗「还有 N 条」、点了去「待办」页（2026-12-12 用户第 7 条）；
 2. 勾选框只给能勾的（会后 / 手写），删除键只给手写的；
 3. 加号 → 输入框 → 回车发 `added`、Esc 取消；删除发 `removed`；
 4. 收起 / 展开那枚图标键：点了发 `toggled` 并记进 ui.yaml `home.todos.collapsed`；程序自己 `set_collapsed`
    不发、不写；
-5. 点一行 / 回车发 `activated`，空格勾；
-6. 页面：条摆在提示那行与「订单文件夹」表头之间；单独建只写「没有待办」、零 IO；条里没有滚动区；
-   带 `target` 的去那一页、壳层回的话写在下面；没去处的当勾；勾 / 记 / 删交给数据那边、按种类挑方法；
+5. 点一行 / 回车发 `activated`，空格勾；右键一行弹「修改… / 完成 / 清掉提醒时间 / 去会话记录 / 删除」；
+6. 页面：条摆在提示那行与「订单文件夹」表头之间；单独建只写「没有待办」、零 IO；首页只有这一个滚动区（不包着网格）；
+   带 `target` 的去那一页、壳层回的话写在下面；**没去处、能改的开「改待办」小窗，点一下不再等于勾掉它**（2026-12-12）；
+   勾 / 记 / 删 / 改交给数据那边、按种类挑方法，改没成照实说「这条待办没改成。」；
 7. 文字纯文字（图形记号、Markdown 记号一个都没有）。
 
 数据那一份（`activity/todo_feed.py`）是另一组同时在写的，这里用一个同接口的小替身 `FakeFeed`。
@@ -28,7 +30,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Qt, Signal  # noqa: E402
+from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QScrollArea  # noqa: E402
 
@@ -49,12 +51,15 @@ class FakeFeed(QObject):
 
     changed = Signal()
     busy_changed = Signal(bool)
+    key_moved = Signal(str, str)
 
     def __init__(self, items=(), note: str = "") -> None:
         super().__init__()
         self._items = list(items)
         self._note = note
         self.calls: list = []
+        #: `update_manual` 回什么（False = 数据那边没改成）
+        self.update_ok = True
 
     def items(self):
         return list(self._items)
@@ -77,6 +82,19 @@ class FakeFeed(QObject):
         self.calls.append(("remove_manual", key))
         self._items = [t for t in self._items if t.key != key]
         self.changed.emit()
+
+    def update_manual(self, key: str, *, title=None, remind_at=None) -> bool:
+        self.calls.append(("update_manual", key, title, remind_at))
+        if not self.update_ok:
+            return False
+        for t in self._items:
+            if t.key == key:
+                if title is not None:
+                    t.title = title
+                if remind_at is not None:
+                    t.remind_at = remind_at
+        self.changed.emit()
+        return True
 
     def set_meeting_done(self, key: str, done: bool) -> None:
         self.calls.append(("set_meeting_done", key, done))
@@ -173,13 +191,24 @@ def test_a_note_replaces_the_empty_line_because_unfetched_is_not_none(bar) -> No
     assert bar._note.isHidden() and not bar._empty.isHidden()          # noqa: SLF001
 
 
-def test_rows_cap_at_eight_and_the_rest_is_one_line(bar) -> None:
+def test_rows_go_up_to_max_and_the_rest_is_one_clickable_line(bar) -> None:
+    """2026-12-12：最多摆 `max_rows` 条（缺省 100），再多才收成「还有 N 条」，点它发 `more_requested`（首页去「待办」页）。"""
+    assert (tb.VISIBLE_ROWS, tb.MAX_ROWS) == (8, 100)
     bar.set_items([_manual(i) for i in range(1, 11)], "")
-    assert len(bar.rows()) == tb.MAX_ROWS == 8
-    assert not bar._more.isHidden() and bar._more.text() == "还有 2 条"   # noqa: SLF001
-    assert bar.open_count() == 10, "角标数的是全部，不只是摆出来的八条"
+    assert len(bar.rows()) == 10 and bar._more.isHidden(), "十条都摆出来，在清单里面滚"   # noqa: SLF001
+    asked = []
+    bar.more_requested.connect(lambda: asked.append(True))
+    bar.set_limits(8, 8)
+    assert len(bar.rows()) == 8
+    more = bar._more                                                   # noqa: SLF001
+    assert not more.isHidden() and more.text() == "还有 2 条"
+    assert bar.open_count() == 10, "角标数的是全部，不只是摆出来的那几条"
+    more.click()
+    assert asked == [True]
     bar.set_items([_manual(1)], "")
-    assert bar._more.isHidden() and len(bar.rows()) == 1               # noqa: SLF001
+    assert more.isHidden() and len(bar.rows()) == 1
+    bar.set_limits(1, 1)
+    assert (bar._visible_rows, bar._max_rows) == (3, 3), "一屏至少露出三条（铁律 13）"   # noqa: SLF001
 
 
 def test_both_kinds_get_a_check_box_and_only_manual_gets_a_trash(bar) -> None:
@@ -285,11 +314,87 @@ def test_busy_spins_the_header_and_stops_cleanly(bar) -> None:
     assert not bar.is_busy() and not bar._spinner._timer.isActive()   # noqa: SLF001
 
 
-def test_the_bar_has_no_scroll_area_and_item_of_finds_by_key(bar) -> None:
-    bar.set_items([_manual(i) for i in range(1, 11)], "")
-    assert not bar.findChildren(QScrollArea)
-    assert bar.item_of("manual:10").title == "给米兰之窗回电话 10", "摆不下的那几条也找得到"
+def test_the_list_scrolls_inside_the_bar_and_item_of_finds_by_key(bar) -> None:
+    """2026-12-12 用户第 7 条「待办显示的地方太小，有时滚不动」：清单装在条自己的滚动区里，一屏 `visible_rows` 条那么高，
+    多的在里面滚；重摆时滚到哪儿照留。"""
+    bar.resize(640, 900)
+    bar.set_items([_manual(i) for i in range(1, 31)], "")
+    for _ in range(4):
+        _app.processEvents()
+    scrolls = bar.findChildren(QScrollArea)
+    assert [w.objectName() for w in scrolls] == ["homeTodoScroll"]
+    scroll = scrolls[0]
+    rows = bar.rows()
+    row_h = rows[0].sizeHint().height()
+    assert len(rows) == 30
+    assert scroll.height() < row_h * 10, "一屏只露出八条那么高（再露一截下一条）"
+    vbar = scroll.verticalScrollBar()
+    assert vbar.maximum() > 0, "多的在条里面滚得动"
+    vbar.setValue(vbar.maximum() // 2)
+    kept = vbar.value()
+    bar.set_items([_manual(i) for i in range(1, 32)], "")            # 多了一条：行重建
+    for _ in range(4):
+        _app.processEvents()
+    assert vbar.value() == kept, "重摆时滚到哪儿照留"
+    assert bar.item_of("manual:31").title == "给米兰之窗回电话 31"
     assert bar.item_of("manual:99") is None
+    bar.set_items([], "")
+    assert scroll.isHidden(), "一条都没有：清单那一块藏起来"
+
+
+def _in_view(bar: TodoBar, row) -> bool:
+    vp = bar._scroll.viewport()                                        # noqa: SLF001
+    top = row.mapTo(vp, row.rect().topLeft()).y()
+    return top >= 0 and top + row.height() <= vp.height()
+
+
+def test_a_rebuild_keeps_the_scroll_and_the_focused_row_in_view(bar) -> None:
+    """复核实跑（2026-12-12）：焦点在清单深处一行时重摆，原先 `ensureWidgetVisible` 拿新行还没排版的缺省位置算，
+    把清单整个拽回顶上、焦点那一行滚出眼外。现在滚到哪儿照留，焦点那一行原先在眼里就还在眼里；
+    原先就滚出去了的不拽回去。"""
+    bar.resize(640, 900)
+    items = [_manual(i) for i in range(1, 21)]
+    bar.set_items(items, "")
+    for _ in range(4):
+        _app.processEvents()
+    vbar = bar._scroll.verticalScrollBar()                             # noqa: SLF001
+    vbar.setValue(vbar.maximum())
+    _app.processEvents()
+    kept = vbar.value()
+    deep = bar.rows()[17]                                              # 第 18 条：滚到底时在眼里
+    assert _in_view(bar, deep)
+    deep.setFocus(Qt.FocusReason.OtherFocusReason)
+    _app.processEvents()
+    edited = [TodoItem("manual", t.key, t.title + "（改过）", created_at=t.created_at)
+              if t.key == deep.item.key else t for t in items]
+    bar.set_items(edited, "")                                          # 改了焦点那一行：行重建
+    for _ in range(4):
+        _app.processEvents()
+    focus = QApplication.focusWidget()
+    assert getattr(focus, "item", None) is not None and focus.item.key == "manual:18"
+    assert vbar.value() == kept, "滚到哪儿照留，没被拽回顶上"
+    assert _in_view(bar, focus), "焦点那一行还在眼里"
+    vbar.setValue(vbar.maximum() // 2)
+    _app.processEvents()
+    kept = vbar.value()
+    shown = [r for r in bar.rows() if _in_view(bar, r)]
+    shown[-1].setFocus(Qt.FocusReason.OtherFocusReason)
+    key = shown[-1].item.key
+    _app.processEvents()
+    bar.set_items([t for t in edited if t.key != "manual:20"], "")   # 摘掉下面的另一条
+    for _ in range(4):
+        _app.processEvents()
+    focus = QApplication.focusWidget()
+    assert focus.item.key == key and vbar.value() == kept and _in_view(bar, focus)
+    vbar.setValue(vbar.maximum())
+    _app.processEvents()
+    bar.rows()[0].setFocus(Qt.FocusReason.OtherFocusReason)          # 焦点在顶上那一条、早已滚出眼外
+    _app.processEvents()
+    kept = vbar.value()
+    bar.set_items([t for t in edited if t.key not in ("manual:20", "manual:19")], "")
+    for _ in range(4):
+        _app.processEvents()
+    assert vbar.value() == min(kept, vbar.maximum()) and vbar.value() > 0, "原先不在眼里的焦点行不把清单拽回去"
 
 
 def test_the_bar_text_is_plain(bar) -> None:
@@ -337,7 +442,8 @@ def test_an_unbound_page_shows_no_todos_and_touches_nothing(home, monkeypatch) -
     assert not bar._empty.isHidden() and bar._empty.text() == "没有待办"  # noqa: SLF001
     assert bar.rows() == [] and bar._badge.isHidden()                 # noqa: SLF001
     home.refresh()                                                    # 没接上：什么都不拉
-    assert not home.findChildren(QScrollArea), "首页仍然只有网格滚"
+    assert [w.objectName() for w in home.findChildren(QScrollArea)] == ["homeTodoScroll"], \
+        "首页除了待办清单自己那一块，不再有别的滚动区"
 
 
 def test_binding_lists_what_the_feed_has_and_follows_its_signals(home) -> None:
@@ -374,14 +480,86 @@ def test_a_targeted_item_navigates_and_home_does_not_echo_the_ai_sentence(home) 
     assert home._note.isHidden() and "JX-001" not in home._note.text()  # noqa: SLF001
 
 
-def test_an_item_without_a_target_toggles(home) -> None:
-    feed = _bound(home, [_manual(1), _meeting(2, done=True)])
+def test_clicking_an_item_without_a_target_opens_the_edit_dialog(home) -> None:
+    """2026-12-12 用户第 7 条「写了新的也不能修改」：点手写的那一条开「改待办」，**不再当勾了一下**
+    （原先点一下就勾掉，首页只摆没做完的，那一条当场不见了）。AI 提的只改提醒：内容那一格只读。"""
+    ai = TodoItem("manual", "meeting:7:3", "回访冠鲁", editable=False, remote=True)
+    feed = _bound(home, [_manual(1), ai])
     bar = home.todo_bar()
     bar.activated.emit(bar.item_of("manual:1"))
+    dlg = home._last_todo_dialog                                       # noqa: SLF001
+    assert dlg is not None and dlg.windowTitle() == "改待办"
+    assert not dlg.title.isReadOnly() and dlg.title.text() == "给米兰之窗回电话 1"
+    assert not any(c[0] in ("set_manual_done", "set_meeting_done") for c in feed.calls), "点一下不勾"
+    bar.activated.emit(bar.item_of("meeting:7:3"))
+    assert home._last_todo_dialog.title.isReadOnly(), "AI 提的：只改提醒"  # noqa: SLF001
+    said = home.apply_todo_edit("manual:1", "给米兰之窗回电话（改过）", "2026-12-13 09:00")
+    assert said == "改好了，2026-12-13 09:00 提醒。"
+    assert feed.calls[-1] == ("update_manual", "manual:1", "给米兰之窗回电话（改过）", "2026-12-13 09:00")
+    said = home.apply_todo_edit("meeting:7:3", "想改内容", "")
+    assert feed.calls[-1] == ("update_manual", "meeting:7:3", None, ""), "AI 提的不交内容"
+    feed.update_ok = False
+    assert home.apply_todo_edit("manual:1", "再改", "") == "这条待办没改成。", "没改成不说「改好了」"
+    assert home._note.text() == "这条待办没改成。"                       # noqa: SLF001
+
+
+def test_a_row_menu_names_its_items_and_reaches_the_feed(home) -> None:
+    """一行右键：名字同「待办」页那一份，多一项「完成」；几项交给数据那边。"""
+    feed = _bound(home, [_manual(1, remind_at="2026-12-01 09:00"), _visit(2)])
+    bar = home.todo_bar()
+    manual, visit = bar.item_of("manual:1"), bar.item_of("meeting:92:2")
+    menu = bar.build_row_menu(manual)
+    acts = [a for a in menu.actions() if not a.isSeparator()]
+    assert [a.text() for a in acts] == ["修改…", "完成", "清掉提醒时间", "去会话记录", "删除"]
+    assert [a.isEnabled() for a in acts] == [True, True, True, False, True]
+    acts[1].trigger()
     assert feed.calls[-1] == ("set_manual_done", "manual:1", True)
-    bar.activated.emit(bar.item_of("meeting:2:1"))
-    assert feed.calls[-1] == ("set_meeting_done", "meeting:2:1", False), "按种类挑方法"
-    assert ps.check_box(bar.rows()[0]).isChecked(), "勾完照数据那边重摆，框上是记住的那一态"
+    acts[2].trigger()
+    assert feed.calls[-1] == ("update_manual", "manual:1", None, ""), "清掉提醒时间：内容不动"
+    bar.build_row_menu(bar.item_of("manual:1")).actions()[-1].trigger()
+    assert feed.calls[-1] == ("remove_manual", "manual:1")
+    menu = bar.build_row_menu(visit)
+    acts = [a for a in menu.actions() if not a.isSeparator()]
+    assert [a.isEnabled() for a in acts] == [False, True, False, True, False], "会后的：只能勾、去会话记录"
+    empty = [a for a in bar.build_row_menu(None).actions() if not a.isSeparator()]
+    assert not any(a.isEnabled() for a in empty), "没给条目时几项全灰（自检从这里弹）"
+    rows = []
+    bar.menu_requested.connect(lambda item, pos: rows.append(item.key))
+    bar.rows()[0].menu_requested.emit(bar.rows()[0].item, QPoint(1, 1))
+    assert rows == [bar.rows()[0].item.key]
+
+
+def test_the_row_menu_is_in_the_selftest_menu_gate() -> None:
+    import inspect
+
+    import main
+
+    assert "show_todo_menu" in inspect.getsource(main.selftest_menu_targets)
+
+
+def test_more_goes_to_the_todos_page_and_a_moved_key_keeps_focus(home) -> None:
+    calls = []
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    feed = _bound(home, [_manual(i) for i in range(1, 4)])
+    bar = home.todo_bar()
+    bar.set_limits(3, 3)
+    feed.set_items([_manual(i) for i in range(1, 6)], "")
+    bar._more.click()                                                  # noqa: SLF001
+    assert calls and calls[-1][0] == "todos"
+    feed.key_moved.emit("manual:1", "manual:9")
+    assert bar._aliases.get("manual:1") == "manual:9"                  # noqa: SLF001
+
+
+def test_ticking_with_a_key_that_moved_while_the_menu_was_open(home) -> None:
+    """复核（2026-12-12）：右键一条刚记下的（键 `pending:`），菜单开着时加的那一下回来换了真键；再点「完成」，
+    菜单里攥着的是老键——原先首页按老键查不到种类就一声不响地返回。现在先转成真键再交出去；没成照实说。"""
+    feed = _bound(home, [_manual(9)])
+    feed.current_key = lambda key: {"pending:1": "manual:9"}.get(key, key)
+    home._set_todo_done("pending:1", True)                             # noqa: SLF001
+    assert feed.calls[-1] == ("set_manual_done", "manual:9", True)
+    feed.set_manual_done = lambda key, done: False                     # 数据那边没记上
+    home._set_todo_done("pending:2", True)                             # noqa: SLF001
+    assert home._note.text() == "这条待办的勾没记住。"                     # noqa: SLF001
 
 
 def test_check_add_and_remove_go_to_the_feed(home) -> None:
@@ -418,9 +596,9 @@ def test_collapsing_persists_under_home_todos(home, monkeypatch) -> None:
     written = []
     monkeypatch.setattr(cfg, "update_ui_config", lambda **patch: written.append(patch) or {})
     ps.toggle_button(home.todo_bar()).click()
-    assert written == [{"home": {"todos": {"collapsed": True}}}]
+    assert len(written) == 1 and written[0]["home"]["todos"]["collapsed"] is True
     ps.toggle_button(home.todo_bar()).click()
-    assert written[-1] == {"home": {"todos": {"collapsed": False}}}
+    assert written[-1]["home"]["todos"]["collapsed"] is False
 
 
 def test_the_saved_collapsed_state_is_applied_at_build(monkeypatch) -> None:
@@ -437,8 +615,22 @@ def test_the_code_default_and_the_template_agree_on_todos() -> None:
     from activity.home_actions import HOME_DEFAULT
     from tests.probes_shell import load_ui_template
 
-    assert HOME_DEFAULT["todos"] == {"collapsed": False}
+    assert HOME_DEFAULT["todos"] == {"collapsed": False, "visible_rows": 8, "max_rows": 100}
     assert load_ui_template().get("home", {}).get("todos") == HOME_DEFAULT["todos"]
+    assert (tb.VISIBLE_ROWS, tb.MAX_ROWS) == (HOME_DEFAULT["todos"]["visible_rows"], HOME_DEFAULT["todos"]["max_rows"])
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    ({"collapsed": False}, (8, 100)),                                   # 老机器那份只有 collapsed
+    ({"visible_rows": 12, "max_rows": 40}, (12, 40)),
+    ({"visible_rows": "很多", "max_rows": True}, (8, 100)),
+    ({"visible_rows": 1, "max_rows": 100000}, (3, 500)),
+])
+def test_the_todo_limits_are_read_per_key(monkeypatch, raw, want) -> None:
+    import activity.home_actions as ha
+
+    monkeypatch.setattr(ha, "home_setting", lambda key: raw if key == "todos" else ha.HOME_DEFAULT[key])
+    assert (ha.home_todos_int("visible_rows"), ha.home_todos_int("max_rows")) == want
 
 
 def test_the_page_text_stays_plain_with_todos_bound(home) -> None:

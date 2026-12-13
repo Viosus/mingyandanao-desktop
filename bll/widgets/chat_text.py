@@ -106,6 +106,58 @@ def history_render_turns() -> int:
     return max(lo, min(number, hi))
 
 
+#: 订单助手卡与消息列之间那根上下可拖的分隔条（2026-12-12 用户第 7 条：「订单助手卡太小，有时滚不动」）：
+#: 卡露出来时占消息列 + 卡这一块的几成（`assist_share`，人拖过就记下拖到的那一份）、消息列至少留多高、
+#: 卡里面那一块（不收起时）至少多高（像素，按字号缩放）。**ui.yaml 的 `chat.*` 可改，这里是同一份缺省**（铁律 4），
+#: 模板 `config/ui.example.yaml` 同值（`tests/test_order_assist_layout_offscreen.py` 钉着）
+ASSIST_LAYOUT_DEFAULT = {"assist_share": 0.55, "messages_min_px": 120, "assist_min_px": 140}
+ASSIST_LAYOUT_LIMITS = {"assist_share": (0.2, 0.85), "messages_min_px": (60, 400), "assist_min_px": (80, 400)}
+
+
+def assist_layout() -> dict:
+    """现读 `ui.yaml` 的 `chat.assist_share / messages_min_px / assist_min_px`：逐项读，写坏了的那一项退回缺省
+    （YAML 里写个 yes 不算 1），越界夹进范围。老机器那份 ui.yaml 没有这几格就照缺省。"""
+    try:
+        from bll.config import load_ui_config
+
+        chat = (load_ui_config() or {}).get("chat") or {}
+        if not isinstance(chat, dict):
+            chat = {}
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省摆，不拦对话页
+        chat = {}
+    out = {}
+    for key, default in ASSIST_LAYOUT_DEFAULT.items():
+        value = chat.get(key, default)
+        try:
+            if isinstance(value, bool):
+                raise TypeError(value)
+            number = float(value) if isinstance(default, float) else int(value)
+            if number != number:            # NaN
+                raise ValueError(value)
+        except (TypeError, ValueError, OverflowError):
+            number = default
+        lo, hi = ASSIST_LAYOUT_LIMITS[key]
+        out[key] = max(lo, min(number, hi))
+    return out
+
+
+def save_assist_share(share: float) -> float:
+    """人拖了那根分隔条：把卡占的那几成记进 `ui.yaml` 的 `chat.assist_share`（夹进范围、留三位）。返回记下的数。
+    写不进去不抛（这一次照样是拖到的那么高，下次打开照缺省）。"""
+    lo, hi = ASSIST_LAYOUT_LIMITS["assist_share"]
+    try:
+        value = round(max(lo, min(float(share), hi)), 3)
+    except (TypeError, ValueError, OverflowError):
+        value = ASSIST_LAYOUT_DEFAULT["assist_share"]
+    try:
+        from bll.config import update_ui_config
+
+        update_ui_config(chat={"assist_share": value})
+    except Exception:  # noqa: BLE001 - 记不住只是下次照缺省
+        pass
+    return value
+
+
 #: 工具条展开后参数、结果各摆多长（再长截掉，后面写「（已截断）」）
 TOOL_ARG_LIMIT = 600
 TOOL_RESULT_LIMIT = 800

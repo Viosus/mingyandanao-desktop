@@ -1,10 +1,20 @@
 """首页「待办事项」那一条（2026-09-27 第二轮 S5 #5）：只管画与交互，数据在 `activity/todo_feed.py`。
 
 摆在会话框那截（「你还可以」+ 那行提示）与「订单文件夹」之间：一行表头（「待办事项」+ 未完成的数 +
-拉会后待办时的转圈 + 「记一条待办」的加号 + 收起 / 展开的折角），下面最多 `MAX_ROWS` 条，多出来的
-收成一行「还有 N 条」。**没有滚动区**——首页的规矩是「上面那截不动、只有网格滚」
-（`tests/test_home_grid_offscreen.py::test_only_the_grid_scrolls`），这一块再套一层滚动区就是
-第二个会滚的东西。
+拉会后待办时的转圈 + 「记一条待办」的加号 + 收起 / 展开的折角），下面是清单。
+
+**清单在自己里面滚**（2026-12-12 用户第 7 条「待办显示的地方太小，有时滚不动」）：原先最多摆 8 条、其余收成一行字，
+那一行点不动，多出来的那几条在首页上根本看不到。现在清单装在一个滚动区里（`homeTodoScroll`）：最多摆
+`max_rows` 条（ui.yaml `home.todos.max_rows`，缺省 100），一屏露出 `visible_rows` 条那么高（缺省 8，不少于 3），
+多的在清单里面滚；再多才收成「还有 N 条」，点它去侧栏「待办」页（`more_requested`）。首页「只有网格滚」那条规矩
+从此有这一处例外：这个滚动区不包着网格，网格外面照旧一层滚动区都不套（`test_only_the_grid_scrolls` 照这样钉）。
+重摆时清单滚到哪儿照留，焦点所在那一行原先在眼里就还在眼里（按各行高度自己算，不用 `ensureWidgetVisible`：
+新建的行还没排版，拿缺省位置一算就把清单拽回顶上，2026-12-12 复核实跑）；原先就滚出去了的不拽回去。
+
+**点一条**：有去处的（会后待办去会话记录那一场）去那一页；能改的（手写的、服务器上能改提醒的）开「改待办」小窗
+（`edit_requested` 由页面接，`ui/widgets/todo_edit_dialog.py`）——**点一下不再等于勾掉它**（原先点手写那一条就勾掉、
+首页只摆没做完的，那一条当场消失，人以为改不了）。勾掉只有勾选框与空格。右键一行弹「修改… / 完成（取消完成） /
+清掉提醒时间 / 去会话记录 / 删除」（`build_row_menu`，页面 exec）。加的那一条回来换了真键（`follow_key`），焦点跟过去。
 
 几条口径：
 - **本件零 IO、零业务判据**：条目是 `bll.todos.model.TodoItem`，能不能勾由 `can_toggle()` 说、
@@ -30,7 +40,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -38,20 +48,25 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
+    QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from bll.todos.model import TodoItem, open_count, tag_of
+from bll.todos.model import KIND_MEETING, TodoItem, open_count, tag_of
 from bll.widgets.theme import T
-from ui.styles.loader import wire_button_cursors
+from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import bare_placeholder, data_tip, name_tip
 
-#: 最多摆几行，多的收成「还有 N 条」
-MAX_ROWS = 8
+#: 一屏露出几条那么高（多的在清单里面滚）与最多摆几条（再多收成「还有 N 条」）的代码缺省，
+#: 与 `activity/home_actions.HOME_DEFAULT["todos"]` 的 `visible_rows` / `max_rows` 同值（首页照 ui.yaml 读了交进来，`set_limits`）
+VISIBLE_ROWS = 8
+MAX_ROWS = 100
 #: 一条都没有时那一句（空状态只说事实）。名字不叫 EMPTY_* / *_TIP（护栏按名字认「说明」）
 NONE_TEXT = "没有待办"
 #: 「记一条待办」输入框的占位：字段名本身
@@ -63,6 +78,13 @@ COLLAPSE_NAME = "收起待办"
 EXPAND_NAME = "展开待办"
 REMOVE_NAME = "删掉这条待办"
 CHECK_NAME = "完成"
+#: 一行右键那几项的名字（同侧栏「待办」页那一份，`activity/todos_activity.show_tree_menu`）
+MENU_EDIT = "修改…"
+MENU_DONE = "完成"
+MENU_UNDONE = "取消完成"
+MENU_CLEAR_REMIND = "清掉提醒时间"
+MENU_MEETING = "去会话记录"
+MENU_REMOVE = "删除"
 
 
 class _ElideLabel(QLabel):
@@ -128,6 +150,8 @@ class _TodoRow(QFrame):
     activated = Signal(object)
     done_changed = Signal(str, bool)
     removed = Signal(str)
+    #: 右键：(这一条, 屏幕上的点)
+    menu_requested = Signal(object, QPoint)
 
     def __init__(self, item: TodoItem, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -211,6 +235,11 @@ class _TodoRow(QFrame):
             return
         super().mouseReleaseEvent(event)
 
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.menu_requested.emit(self.item, event.globalPos())
+        event.accept()
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -227,14 +256,18 @@ class _TodoRow(QFrame):
 
 
 class TodoBar(QFrame):
-    """首页的「待办事项」条。用法：`set_items(items, note)` 摆内容，五个信号往外报人做了什么。
+    """首页的「待办事项」条。用法：`set_items(items, note)` 摆内容，几个信号往外报人做了什么。
 
     信号：
     - `toggled(bool)`：人点了收起 / 展开那枚键，值 = 收起了没有；
-    - `activated(TodoItem)`：点了一条（鼠标或回车）；
-    - `done_changed(key, done)`：勾 / 取消勾了一条；
+    - `activated(TodoItem)`：点了一条（鼠标或回车）——页面按它有没有去处、能不能改定做什么；
+    - `done_changed(key, done)`：勾 / 取消勾了一条（勾选框、空格、右键「完成」）；
     - `added(title)`：在输入框里回车记了一条；
-    - `removed(key)`：点了手写那条的删除。
+    - `removed(key)`：点了手写那条的删除（垃圾桶、右键「删除」）；
+    - `edit_requested(TodoItem)`：右键「修改…」；
+    - `remind_cleared(key)`：右键「清掉提醒时间」；
+    - `menu_requested(TodoItem, QPoint)`：右键了一行（页面拿 `build_row_menu` 弹）；
+    - `more_requested()`：点了「还有 N 条」。
     """
 
     toggled = Signal(bool)
@@ -242,6 +275,10 @@ class TodoBar(QFrame):
     done_changed = Signal(str, bool)
     added = Signal(str)
     removed = Signal(str)
+    edit_requested = Signal(object)
+    remind_cleared = Signal(str)
+    menu_requested = Signal(object, QPoint)
+    more_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -249,6 +286,12 @@ class TodoBar(QFrame):
         self._items: List[TodoItem] = []
         self._rows: List[_TodoRow] = []
         self._collapsed = False
+        self._visible_rows = VISIBLE_ROWS
+        self._max_rows = MAX_ROWS
+        #: 加的那一条回来换了真键：老键对新键（焦点跟过去，`follow_key`）
+        self._aliases: dict = {}
+        #: 重摆之后清单要滚回到的位置（滚动范围排好之后放回去一次）
+        self._restore_to: Optional[int] = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(T.px(10), T.px(6), T.px(10), T.px(6))
@@ -293,15 +336,31 @@ class TodoBar(QFrame):
         body = QVBoxLayout(self._body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(T.px(2))
+        # 清单在自己里面滚（见文件头）：一屏露出 `visible_rows` 条那么高，多的在这里面滚
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("homeTodoScroll")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._rows_host = QWidget()
+        self._rows_host.setObjectName("homeTodoRows")
         self._rows_lay = QVBoxLayout(self._rows_host)
         self._rows_lay.setContentsMargins(0, 0, 0, 0)
         self._rows_lay.setSpacing(T.px(2))
-        body.addWidget(self._rows_host)
-        self._more = QLabel("")
+        self._rows_lay.addStretch(1)
+        self._scroll.setWidget(self._rows_host)
+        vbar = self._scroll.verticalScrollBar()
+        vbar.rangeChanged.connect(self._on_range_changed)
+        vbar.actionTriggered.connect(self._forget_restore)
+        self._scroll.hide()
+        body.addWidget(self._scroll)
+        # 「还有 N 条」：最多摆的那么多条之外还有几条（数据），点它去侧栏「待办」页
+        self._more = QPushButton("")
         self._more.setObjectName("homeTodoMore")
+        set_btn_role(self._more, "ghost")
+        self._more.clicked.connect(lambda _c=False: self.more_requested.emit())
         self._more.hide()
-        body.addWidget(self._more)
+        body.addWidget(self._more, 0, Qt.AlignmentFlag.AlignLeft)
         self._empty = QLabel(NONE_TEXT)
         self._empty.setObjectName("homeTodoEmpty")
         body.addWidget(self._empty)
@@ -315,32 +374,65 @@ class TodoBar(QFrame):
 
     # ---- 对外 ----
 
+    def set_limits(self, visible_rows: int, max_rows: int) -> None:
+        """一屏露出几条那么高（不少于 3，铁律 13）、最多摆几条（不少于一屏那么多）。首页照 ui.yaml 读了交进来。"""
+        visible = max(3, int(visible_rows))
+        most = max(visible, int(max_rows))
+        if (visible, most) == (self._visible_rows, self._max_rows):
+            return
+        self._visible_rows, self._max_rows = visible, most
+        self._row_signature = None                     # 摆的条数变了：下一次照新的上限重建
+        self.set_items(self._items, self._note.full_text())
+
     def set_items(self, items, note: str = "") -> None:
-        """摆这一批条目（最多 `MAX_ROWS` 行，多的写「还有 N 条」）；`note` 是数据那边的一句话。"""
+        """摆这一批条目（最多 `max_rows` 条，多的写「还有 N 条」）；`note` 是数据那边的一句话。"""
         self._items = list(items or [])
-        shown = self._items[:MAX_ROWS]
+        shown = self._items[:self._max_rows]
         # 行只在条目真变了才重建（复核实跑：取会后待办时每个进度回调都重摆一遍，行闪、焦点被甩掉，
         # 按到一半的勾在重建的行上落空）。签名 = 每行看得见的那几样
-        signature = [(t.key, t.kind, t.title, t.detail, bool(t.done)) for t in shown]
+        signature = [(t.key, t.kind, t.title, t.detail, bool(t.done), bool(t.can_edit())) for t in shown]
         if signature != getattr(self, "_row_signature", None):
             focused_key = self._focused_row_key()
+            # 焦点那一行重摆之前在不在眼里：在才在重摆之后把它留在眼里；原先就滚出去了的不拽回去
+            keep_key = focused_key if focused_key and self._row_in_view(focused_key) else None
+            if self._rows and self._restore_to is None:
+                self._restore_to = int(self._scroll.verticalScrollBar().value())
             for row in self._rows:
                 row.hide()
+                self._rows_lay.removeWidget(row)
                 row.setParent(None)
                 row.deleteLater()
             # 换下来的行留一个引用到下一回：勾掉一条的那一下首页就把它摘了（2026-10-12 起首页只摆没做完的），
             # 正在发 toggled 的那颗勾选框不能在它自己的信号里被 Python 回收删掉，等 deleteLater 在下一拍收
             self._retired = list(self._rows)
             self._rows = []
-            for item in shown:
+            for i, item in enumerate(shown):
                 row = _TodoRow(item, self._rows_host)
                 row.activated.connect(self.activated.emit)
                 row.done_changed.connect(self.done_changed.emit)
                 row.removed.connect(self.removed.emit)
-                self._rows_lay.addWidget(row)
+                row.menu_requested.connect(self.menu_requested.emit)
+                self._rows_lay.insertWidget(i, row)
                 self._rows.append(row)
             self._row_signature = signature
             self._chain_tab_order()
+            self._fit_scroll()
+            # 焦点那一行原先在眼里：按新各行的高度算它落在哪儿，要放回的位置挪到刚好露出它。
+            # 不用 `ensureWidgetVisible`：新建的行这时还没排版、停在缺省位置，它会把清单整个拽回顶上（2026-12-12 复核实跑）
+            if keep_key:
+                base = self._restore_to
+                if base is None:
+                    base = int(self._scroll.verticalScrollBar().value())
+                want = self._value_showing(self._aliases.get(keep_key, keep_key), base)
+                if want is not None:
+                    self._restore_to = want
+            # 清单滚到哪儿照留：拆行、建行都还没排版，滚动条的范围还是老的，当场放回去；排完范围变了再放一次
+            target = self._restore_to
+            if target is not None:
+                vbar = self._scroll.verticalScrollBar()
+                vbar.setValue(min(target, vbar.maximum()))
+                if vbar.maximum() >= target:
+                    self._restore_to = None
             # 焦点跟着 key 走：勾一下、删一条之后焦点不许甩到页面上别的输入框里去（复核实跑：
             # 落到了 AI 输入框 / 侧栏搜索框，再按一下空格就打进去了）
             if focused_key is not None:
@@ -358,6 +450,92 @@ class TodoBar(QFrame):
         self._badge.setVisible(n > 0)
         wire_button_cursors(self)          # 新建的那几枚删除键也要有手型与按下的波纹
 
+    def follow_key(self, old: str, new: str) -> None:
+        """加的那一条回来换了真键：焦点所在那一行跟着换过去（数据那边 `key_moved`）。"""
+        if old and new and old != new:
+            self._aliases[str(old)] = str(new)
+            if len(self._aliases) > 50:
+                self._aliases.pop(next(iter(self._aliases)))
+
+    def build_row_menu(self, item: Optional[TodoItem] = None) -> QMenu:
+        """一行的右键菜单（页面负责 exec；没给条目时几项都灰着，自检从这里真弹一遍）。
+        名字与侧栏「待办」页那一份一样（`todos_activity.show_tree_menu`），多一项「完成 / 取消完成」。"""
+        menu = QMenu(self)
+        editable = item is not None and item.can_edit()
+        remindable = item is not None and item.can_remind()
+        act = menu.addAction(MENU_EDIT, lambda i=item: self.edit_requested.emit(i))
+        act.setEnabled(editable or remindable)
+        done = bool(getattr(item, "done", False))
+        act = menu.addAction(MENU_UNDONE if done else MENU_DONE,
+                             lambda i=item, d=not done: self.done_changed.emit(i.key, d))
+        act.setEnabled(item is not None and item.can_toggle())
+        act = menu.addAction(MENU_CLEAR_REMIND, lambda i=item: self.remind_cleared.emit(i.key))
+        act.setEnabled(remindable and bool(getattr(item, "remind_at", "")))
+        act = menu.addAction(MENU_MEETING, lambda i=item: self.activated.emit(i))
+        act.setEnabled(item is not None and item.kind == KIND_MEETING and bool(item.target))
+        menu.addSeparator()
+        act = menu.addAction(MENU_REMOVE, lambda i=item: self.removed.emit(i.key))
+        act.setEnabled(editable)
+        return menu
+
+    def _fit_scroll(self) -> None:
+        """清单那一块多高：露出的那几条（最多 `visible_rows` 条）加上行距；一条都没有就整块藏起来。"""
+        rows = self._rows
+        if not rows:
+            self._scroll.hide()
+            return
+        gap = self._rows_lay.spacing()
+        n = min(len(rows), self._visible_rows)
+        height = sum(r.sizeHint().height() for r in rows[:n]) + gap * max(0, n - 1)
+        if len(rows) > n:
+            height += gap + max(T.px(6), rows[n].sizeHint().height() // 3)   # 露出下一条的一截：一眼看得出还能往下滚
+        self._scroll.setFixedHeight(max(1, height))
+        self._scroll.show()
+
+    def _on_range_changed(self, _lo: int, hi: int) -> None:
+        target = self._restore_to
+        if target is None:
+            return
+        self._scroll.verticalScrollBar().setValue(min(int(target), int(hi)))
+        if hi >= target:
+            self._restore_to = None
+
+    def _row_in_view(self, key: str) -> bool:
+        """这一行此刻露没露在清单那一块里（露出一截也算）。拿的是重摆之前排好了的几何。"""
+        vbar = self._scroll.verticalScrollBar()
+        top, height = int(vbar.value()), self._scroll.viewport().height()
+        for row in self._rows:
+            if row.item.key == key:
+                y = row.geometry().y()
+                return row.isVisible() and y < top + height and y + row.geometry().height() > top
+        return False
+
+    def _value_showing(self, key: str, base: int) -> Optional[int]:
+        """从 `base` 起滚多少刚好整行露出 `key` 那一行：各行高度照 sizeHint 加行距算（同 `_fit_scroll`），
+        不等排版。没有这一行回 None。"""
+        gap = self._rows_lay.spacing()
+        y = 0
+        for row in self._rows:
+            h = row.sizeHint().height()
+            if row.item.key == key:
+                view = self._scroll.maximumHeight()          # `_fit_scroll` 刚设的固定高（没框、没横条：就是视口高）
+                value = int(base)
+                if y < value:
+                    value = y
+                elif y + h > value + view:
+                    value = y + h - view
+                return max(0, value)
+            y += h + gap
+        return None
+
+    def _forget_restore(self, _action: int = 0) -> None:
+        self._restore_to = None
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - 换字号 / 换主题：行高变了，清单那一块跟着重量
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, "_scroll"):
+            self._fit_scroll()
+
     def _focused_row_key(self) -> Optional[str]:
         """焦点此刻在哪一行里（行本身或它的勾选框 / 垃圾桶）；不在这条栏里返回 None。"""
         w = QApplication.focusWidget()
@@ -372,11 +550,13 @@ class TodoBar(QFrame):
     def _restore_focus(self, key: str) -> None:
         if not key:
             return
+        key = self._aliases.get(key, key)
         for row in self._rows:
             if row.item.key == key:
+                # 只给焦点：滚到哪儿由 set_items 按原先在不在眼里算好了放回去（见 `_value_showing`）
                 row.setFocus(Qt.FocusReason.OtherFocusReason)
                 return
-        # 那一行没了（删掉 / 做完滚出前八条）：焦点回到栏的头行，不落到别处
+        # 那一行没了（删掉 / 做完滚出清单）：焦点回到栏的头行，不落到别处
         self._toggle_btn.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _chain_tab_order(self) -> None:
@@ -400,7 +580,7 @@ class TodoBar(QFrame):
         return None
 
     def rows(self) -> List[_TodoRow]:
-        """此刻摆出来的那几行（最多 `MAX_ROWS`）。"""
+        """此刻摆出来的那几行（最多 `max_rows`）。"""
         return list(self._rows)
 
     def open_count(self) -> int:

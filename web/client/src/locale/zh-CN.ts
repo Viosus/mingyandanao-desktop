@@ -96,6 +96,8 @@ export const zh = {
     expandTodos: '展开待办',
     removeTodo: '删掉这条待办',
     done: '完成',
+    /** 首页待办一行右键：做完的那一条（2026-12-12，同电脑版 todo_bar.MENU_UNDONE） */
+    undone: '取消完成',
     youCanAlso: '你还可以',
     refreshFolders: '刷新订单文件夹',
     filter: '筛选',

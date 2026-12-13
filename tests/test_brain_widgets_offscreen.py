@@ -209,6 +209,31 @@ def test_choice_chips_wrap_when_narrow() -> None:
     assert narrow > wide > 0
 
 
+def test_flow_layout_answers_its_sizes_like_wrap_row() -> None:
+    """2026-12-12 用户第 7 条：`FlowLayout` 只往横里长、藏着的不占地方；装在普通 QWidget 里折了行照样问得出更高的高度。
+    `sizeHint` 照旧是最宽那一颗（复核：改成一行的自然宽，没自己答 sizeHint 的宿主——核对项小窗——开出来宽一倍多）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+
+    from ui.widgets.brain.choice_chips import FlowLayout
+
+    host = QWidget()
+    flow = FlowLayout(host, spacing=6)
+    keys = [QPushButton(t, host) for t in ("决策者", "影响者", "技术负责人", "采购负责人", "使用者", "其他")]
+    for b in keys:
+        flow.addWidget(b)
+    widths = [b.sizeHint().width() for b in keys]
+    assert flow.expandingDirections() == Qt.Orientation.Horizontal
+    assert flow.sizeHint() == flow.minimumSize(), "sizeHint 照旧是最宽那一颗，不把宿主撑宽"
+    assert flow.minimumSize().width() == max(widths), "下限是最宽那一颗"
+    assert flow.heightForWidth(160) > flow.heightForWidth(2000) > 0
+    assert host.heightForWidth(160) > host.heightForWidth(2000) > 0, "普通宿主也问得到折行的高度"
+    keys[2].hide()
+    assert flow.minimumSize().width() == max(w for i, w in enumerate(widths) if i != 2), "藏着的不占地方"
+    assert flow.heightForWidth(max(widths) + 1) > 0
+    flow.setGeometry(host.rect())                                    # 藏着的那颗不排进去
+
+
 # ── StatusChip ────────────────────────────────────────────────────────────
 
 def test_status_chip_tone_follows_the_meeting() -> None:

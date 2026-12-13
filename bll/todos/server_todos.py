@@ -153,6 +153,9 @@ def add(client, title: str, remind_at: str = "") -> TodoItem:
         raise BrainError("bad_response", "加待办回的形状不对：没有卡片编号")
     if card.personal is not True:                            # 老服务器不会走到这儿（POST 就 405），保险起见
         out.kind, out.target, out.detail = KIND_MANUAL, None, ""
+    # 自己手写的这一条：能改能删（2026-12-12 用户第 7 条「写了新的也不能修改」：服务器回的卡要是没带 rule_id，
+    # 原先照「AI 提的」算、内容改不了）
+    out.editable = True
     return out
 
 
@@ -196,8 +199,11 @@ def remove(client, item: TodoItem) -> None:
 
 
 def _keep_shape(out: TodoItem, before: TodoItem) -> None:
-    """`PATCH` 回的卡不带 `personal` / 客户：种类、详情、跳哪儿照原来那一条。"""
+    """`PATCH` 回的卡不带 `personal` / 客户：种类、详情、跳哪儿照原来那一条。能不能改内容也照原来那一条
+    （一张卡是不是手加的不会变；回的卡没带 `rule_id` 时，原先改一下就变成「AI 提的」、内容再也改不了）。"""
     out.kind, out.detail, out.target, out.when = before.kind, before.detail, before.target, before.when
+    if before.editable is not None:
+        out.editable = before.editable
     out.created_at = before.created_at or out.created_at
     out.notified = out.notified or (before.notified and before.remind_at == out.remind_at)
 

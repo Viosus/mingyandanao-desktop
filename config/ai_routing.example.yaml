@@ -191,8 +191,21 @@ work_modes:
 # order_assist（2026-12-09）：订单助手——进订单文件夹、这一单有事要办时，明言AI 那一栏摆这一单的助手卡（查缺补漏、
 #   疑惑项的推荐、填合同、放进已制合同、录进 ERP），弹出时问一次模型要推荐（程序核过才摆）；关掉 = 卡不摆、不自动开、不问。
 #   自动打开与否是每台电脑自己的设置（设置页「模型」那一组「订单助手」，存 ui.yaml 的 order_assist.auto_open）。
+# screen（2026-12-12 用户：「明言AI 不知道用户在哪一页、在做什么，起码要读得到另外半边屏幕上的任务」）：
+#   env_note 那一段里摆此刻屏幕上的每一页上的字（明言AI 旁边那一页、分屏两格、单独窗口、占满窗口时底下那一页），
+#   全的只在模型调「看屏幕上的页面」（screen_read）时交。pages_max 最多几页、page_lines 每页摆几行、line_chars 每行
+#   最多几个字（不少于 600；超了先删不是他正在用的那几页的行，再缩审单详情与订单助手那一截，最后才删他正在用的那一页）、
+#   detail_chars 每一页给 screen_read 的那一份最多几个字、budget_ms 在界面线程上摘字最多花几毫秒（超了后面的页只交页名）。
+#   代码层同值（bll/agent/env.py 的 SCREEN_DEFAULT）；env_note 关着时屏幕上的字一个都不摘、不发，那个工具也只回没拿到。
 # 代码层缺省都开（老机器上的 yaml 没有这一段）。
 agent:
   env_note: true
   proposals: true
   order_assist: true
+  screen:
+    pages_max: 4
+    page_lines: 8
+    line_chars: 160
+    note_chars: 1800
+    detail_chars: 6000
+    budget_ms: 40

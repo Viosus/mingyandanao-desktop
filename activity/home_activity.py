@@ -51,7 +51,12 @@
 **2026-10-12 起只摆到点了、没做完的**（`TodoFeed.home_items`；带提醒时间、还没到点的与做完的在侧栏「待办」页），
 「单子卡在哪一步」那一种拿掉了（做完了还反复提醒，用户「完全没必要提醒任何功能里面的待办事项」）。
 - 点一条：带 `target` 的去那一页（`navigate_handler`；壳层回的那句是目标页给 AI 的话，2026-09-28 起
-  不写到首页的 `_note` 上——铁律 12）；没有去处、能勾的就当勾了一下（`TodoItem.can_toggle`）。
+  不写到首页的 `_note` 上——铁律 12）；没有去处、能改的开「改待办」小窗（`ui/widgets/todo_edit_dialog.py`，同侧栏「待办」页
+  那一扇）。**2026-12-12 起点一下不再等于勾掉它**（用户第 7 条「写了新的也不能修改」：原先点手写那一条就勾掉，首页只摆
+  没做完的，那一条当场不见了）；勾掉只有勾选框与空格。右键一行弹「修改… / 完成 / 清掉提醒时间 / 去会话记录 / 删除」
+  （`show_todo_menu`，进了自检的菜单闸门）。改、删没成照实说（「这条待办没改成。」），不说「改好了」。
+- 清单在条里面滚（一屏 ui.yaml `home.todos.visible_rows` 条那么高，最多摆 `max_rows` 条），再多那一行「还有 N 条」点了去
+  侧栏「待办」页；加的那一条回来换了真键（数据那边 `key_moved`），焦点跟着过去（`TodoBar.follow_key`）。
 - 勾 / 记 / 删都交给数据那边（`set_manual_done` / `set_meeting_done` / `add_manual` / `remove_manual`），
   完了照它现在手里的重摆一遍——它自己也会发 `changed`，多摆一次只是几行内存里的东西。
 - 会后待办进首页那一刻拉一次（`refresh` → `feed.refresh_meetings()`，拉不拉由它按过期判，
@@ -89,9 +94,17 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.home_actions import catalog, home_choice, home_int, home_setting, registry, remember_quick_actions
+from activity.home_actions import (
+    catalog,
+    home_choice,
+    home_int,
+    home_setting,
+    home_todos_int,
+    registry,
+    remember_quick_actions,
+)
 from bll import errtext
-from bll.todos.model import KIND_MANUAL, KIND_MEETING
+from bll.todos.model import KIND_MEETING
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
@@ -106,6 +119,7 @@ from ui.widgets.quick_action_card import QuickActionCard, QuickActionRow
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import data_tip, item_data_tip
 from ui.widgets.todo_bar import TodoBar
+from ui.widgets.todo_edit_dialog import NOT_EDITED, NOT_TICKED, TodoEditDialog, edited_said
 
 _log = logging.getLogger(__name__)
 
@@ -258,13 +272,21 @@ class HomeActivity(PageDragFeedback, PageActivity):
         # 「待办事项」那一条（2026-09-27 S5 #5，见文件头）：数据是壳层交来的 `TodoFeed`（`bind_todo_feed`），
         # 单独建时零 IO、只写「没有待办」；收起 / 展开按 ui.yaml 摆，人点了才记
         self._todo_feed = None
+        #: 「改待办」小窗与一行的右键菜单（测试里 `_exec_dialogs=False` 时只建不弹，留着给用例看、填）
+        self._last_todo_dialog = None
+        self._last_todo_menu = None
         self._todo_bar = TodoBar()
+        self._todo_bar.set_limits(home_todos_int("visible_rows"), home_todos_int("max_rows"))
         self._todo_bar.set_collapsed(_todos_collapsed())
         self._todo_bar.toggled.connect(self._remember_todos_collapsed)
         self._todo_bar.activated.connect(self._on_todo_activated)
         self._todo_bar.done_changed.connect(self._on_todo_done_changed)
         self._todo_bar.added.connect(self._on_todo_added)
         self._todo_bar.removed.connect(self._on_todo_removed)
+        self._todo_bar.edit_requested.connect(self.edit_todo)
+        self._todo_bar.remind_cleared.connect(lambda key: self.apply_todo_edit(key, None, ""))
+        self._todo_bar.menu_requested.connect(lambda item, pos: self.show_todo_menu(item, pos))
+        self._todo_bar.more_requested.connect(lambda: self.go("todos"))
         col.addWidget(self._todo_bar)
 
         # 数据库那一块：订单文件夹（资源页那一份，见文件头）。表头照得到1「笔记列表 3 刷新 …… 筛选 排序」
@@ -477,9 +499,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._say(said)
         return said
 
-    def _say(self, text: str) -> None:
+    def _say(self, text: str) -> str:
         self._note.setText(text)
         self._note.setVisible(bool(text))
+        return text
 
     # ---- 订单文件夹（资源页那一份，见文件头） ----
 
@@ -818,8 +841,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
             return
         old = self._todo_feed
         if old is not None:
-            for sig, slot in ((old.changed, self._reload_todos),
-                              (old.busy_changed, self._todo_bar.set_busy)):
+            pairs = [(old.changed, self._reload_todos), (old.busy_changed, self._todo_bar.set_busy)]
+            if hasattr(old, "key_moved"):
+                pairs.append((old.key_moved, self._todo_bar.follow_key))
+            for sig, slot in pairs:
                 try:
                     sig.disconnect(slot)
                 except (RuntimeError, TypeError):
@@ -827,6 +852,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._todo_feed = feed
         feed.changed.connect(self._reload_todos)
         feed.busy_changed.connect(self._todo_bar.set_busy)
+        if hasattr(feed, "key_moved"):                 # 加的那一条回来换了真键：焦点跟过去（2026-12-12）
+            feed.key_moved.connect(self._todo_bar.follow_key)
         self._reload_todos()
 
     def _reload_todos(self) -> None:
@@ -846,7 +873,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._todo_bar.set_items(items, note)
 
     def _on_todo_activated(self, item) -> None:
-        """点了一条：有去处的去那一页（壳层回的那句写在下面）；没去处、能勾的当勾了一下。"""
+        """点了一条：有去处的去那一页（壳层回的那句写在下面）；没去处、能改的开「改待办」小窗（2026-12-12 起
+        **点一下不再等于勾掉它**，见文件头）。"""
         target = getattr(item, "target", None)
         if target:
             try:
@@ -858,9 +886,67 @@ class HomeActivity(PageDragFeedback, PageActivity):
             # 去那一页；壳层回的那一句是给 AI 的（目标页的 apply_params），不写到首页上（铁律 12）
             self.go(str(page), dict(params or {}))
             return
-        can_toggle = getattr(item, "can_toggle", None)
-        if callable(can_toggle) and can_toggle():
-            self._set_todo_done(item.key, not bool(getattr(item, "done", False)))
+        if _todo_changeable(item):
+            self.edit_todo(item)
+
+    def edit_todo(self, item) -> str:
+        """开「改待办」小窗改这一条（手写的改内容与提醒；服务器上 AI 提的只改提醒）。返回那一句结果。"""
+        if item is None or not _todo_changeable(item):
+            return ""
+        dlg = TodoEditDialog(self.dialog_parent(), item)
+        if not self._exec_dialogs:
+            if self._last_todo_dialog is not None:
+                self._last_todo_dialog.deleteLater()
+            self._last_todo_dialog = dlg
+            return ""
+        try:
+            if int(dlg.exec()) != 1:
+                return ""
+            title, remind = dlg.values()
+        finally:
+            dlg.deleteLater()
+        return self.apply_todo_edit(item.key, title, remind)
+
+    def apply_todo_edit(self, key: str, title, remind_at: str) -> str:
+        """把改好的内容（`None` = 不改内容）与提醒时间交给数据那边。没改成照实说（不说「改好了」）。"""
+        feed = self._todo_feed
+        if feed is None or not key:
+            return ""
+        item = self._todo_bar.item_of(key)
+        can_edit = getattr(item, "can_edit", None)
+        if item is not None and callable(can_edit) and not can_edit():
+            title = None                       # AI 提的不改内容
+        try:
+            ok = feed.update_manual(key, title=title, remind_at=remind_at)
+        except ValueError as exc:
+            return self._say(errtext.said(exc))
+        except Exception:  # noqa: BLE001 - 槽里抛 = 点了没反应；原因进日志
+            _log.exception("首页改待办失败")
+            return self._say(NOT_EDITED)
+        if ok is False:
+            return self._say(NOT_EDITED)
+        self._reload_todos()
+        return self._say(edited_said(remind_at))
+
+    def show_todo_menu(self, item=None, pos=None) -> None:
+        """待办一行的右键（`TodoBar.build_row_menu` 那一份）；自检的菜单闸门从这里真 exec 一遍（没有条目时几项都灰着）。"""
+        if isinstance(item, str):
+            item = self._todo_bar.item_of(item)
+        menu = self._todo_bar.build_row_menu(item)
+        if not self._exec_dialogs:
+            # 离屏 / 测试：只建不弹（模态菜单在离屏平台上会卡住事件循环），留着给用例看（同「待办」页 show_tree_menu）
+            if self._last_todo_menu is not None:
+                self._last_todo_menu.deleteLater()
+            self._last_todo_menu = menu
+            return
+        if pos is None:
+            rows = [r for r in self._todo_bar.rows() if item is not None and r.item.key == item.key]
+            target = rows[0] if rows else self._todo_bar
+            pos = target.mapToGlobal(target.rect().center())
+        try:
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
 
     def _on_todo_done_changed(self, key: str, done: bool) -> None:
         self._set_todo_done(key, done)
@@ -870,17 +956,22 @@ class HomeActivity(PageDragFeedback, PageActivity):
         feed = self._todo_feed
         if feed is None:
             return
+        # 加了还没回来的那一条：菜单开着时它换了真键，菜单里攥着的是老键——先转成眼前的键再查种类
+        moved = getattr(feed, "current_key", None)
+        if callable(moved):
+            key = moved(key)
         kind = getattr(self._todo_bar.item_of(key), "kind", "")
         try:
-            if kind == KIND_MANUAL:
-                feed.set_manual_done(key, bool(done))
-            elif kind == KIND_MEETING:
-                feed.set_meeting_done(key, bool(done))
+            if kind == KIND_MEETING:
+                ok = feed.set_meeting_done(key, bool(done))
             else:
-                return
+                # 手写的、清单里一时查不到种类的：交给 set_manual_done（它自己转键，服务器上的那一条转给 set_meeting_done）
+                ok = feed.set_manual_done(key, bool(done))
         except Exception:  # noqa: BLE001
             _log.exception("首页记待办的勾失败")
-            self._say("这条待办的勾没记住。")
+            ok = False
+        if ok is False:
+            self._say(NOT_TICKED)
             self._reload_todos()          # 勾选框放回真实状态，别让人以为记上了
             return
         self._reload_todos()
@@ -1345,6 +1436,15 @@ class HomeActivity(PageDragFeedback, PageActivity):
             self._prompt.focus_input()
             return opened + "话已经填在输入框里。"
         return opened
+
+
+def _todo_changeable(item) -> bool:
+    """这一条能不能开「改待办」：能改内容的、或能设提醒的（`TodoItem.can_edit` / `can_remind`）。"""
+    for name in ("can_edit", "can_remind"):
+        fn = getattr(item, name, None)
+        if callable(fn) and fn():
+            return True
+    return False
 
 
 def _todos_collapsed() -> bool:

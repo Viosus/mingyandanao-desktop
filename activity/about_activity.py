@@ -290,3 +290,9 @@ class AboutActivity(PageActivity):
     def refresh(self) -> None:
         self._show_pending = False
         self._panel.refresh()
+
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12）：只交页名（壳层另给），本机路径、版本、通道一个不交。"""
+        from activity.env_screen import names_only
+
+        return names_only("")

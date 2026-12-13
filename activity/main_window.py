@@ -1421,7 +1421,15 @@ class MainWindow(QMainWindow):
 
     def agent_env(self) -> dict:
         """明言AI 每一轮要的环境快照（`bll/agent/env.Snapshot` 的字典形，2026-11-08）：人在哪一页、资源页开着的当前单、
-        这一单审单详情那一句（收件箱缓存，零查询）、整理页框里的文件名。**不连库**——在界面线程上、每一轮都拼。"""
+        这一单审单详情那一句（收件箱缓存，零查询）、整理页框里的文件名。**不连库**——在界面线程上、每一轮都拼。
+
+        2026-12-12 用户第 8 条（「明言AI 不知道用户在哪一页、在做什么，起码要读得到另外半边屏幕上的任务」）起还交
+        此刻摆在屏幕上的**每一页**（`screens`，见 `_screen_pages`）上的字，各页自己的 `env_screen()` 摘
+        （`activity/env_screen.py`），外加明言AI 在哪儿（`host`）、主窗口最小化着没有（`minimized`）。摘字有时间上限
+        （`agent.screen.budget_ms`），超了后面的页只交页名；某一页摘不出也只交页名，不拦住发送。
+        整理页框里的文件、知识库 / 报价页的页签只在那一页摆在屏幕上时才交（原先整理页的文件名不管在不在屏幕上都交）。"""
+        from bll.agent import env as env_mod
+
         key = "chat" if self.is_chat_page() else self.active_page_key()
         out: dict = {"page": key, "page_title": self._page_title(key) if key else ""}
         order = self.order_context()
@@ -1432,7 +1440,13 @@ class MainWindow(QMainWindow):
                 out["inbox"] = str(orders.inbox_text(order["order_id"]) or "")
             except Exception:  # noqa: BLE001
                 out["inbox"] = ""
-        if key in ("dict", "kb"):
+        pages = self._screen_pages()
+        keys = {k for k, _role in pages}
+        out["host"] = self.chat_mode()
+        out["minimized"] = bool(self.isMinimized() or not self.isVisible())
+        # `agent.env_note` 关着：屏幕上的字一个都不摘（那一段与「看屏幕上的页面」都不发，界面线程上也不白摘一遍）
+        out["screens"] = self._screen_texts(pages, env_mod.screen_limits()) if env_mod.enabled() else []
+        if keys & {"dict", "kb"}:
             # 知识库页（2026-11-24「知识库维护」）：看着哪个页签、选中的是哪一条
             kb = self._pages.get("dict")
             if hasattr(kb, "env_focus"):
@@ -1440,7 +1454,7 @@ class MainWindow(QMainWindow):
                     out.update(kb.env_focus())
                 except Exception:  # noqa: BLE001
                     pass
-        if key == "pricing":
+        if "pricing" in keys:
             # 报价页（2026-12-06「价目表维护」）：看着「价目表」的哪个页签、选中的是哪一行（只有名字与编号，没有价）
             pricing = self._pages.get("pricing")
             if hasattr(pricing, "env_focus"):
@@ -1449,7 +1463,7 @@ class MainWindow(QMainWindow):
                 except Exception:  # noqa: BLE001
                     pass
         fmt = self._pages.get("format")
-        if hasattr(fmt, "box_file_names"):
+        if "format" in keys and hasattr(fmt, "box_file_names"):
             try:
                 out["format_files"] = list(fmt.box_file_names())
                 out["format_notes"] = bool(fmt.notes_present())
@@ -1464,6 +1478,79 @@ class MainWindow(QMainWindow):
                 got = {}
             if got:
                 out["order_assist"] = got
+        return out
+
+    def _screen_pages(self) -> list:
+        """此刻摆在屏幕上的页：[(页 key, 位置)]（2026-12-12）。位置：
+        - 主窗口最小化着 / 藏着（后台运行）：最小化前停着的那一页，`minimized`；
+        - 明言AI 占满工作区：底下压着的那一页（`current_page_key` 本来就是它），`under`；
+        - 否则工作区里摆着的一两页：一页 `work`，分屏两格 `left` / `right`；
+        - 眼睛小窗借着的那一页（整理 / 核对），`dock`；
+        - 开在单独窗口、没最小化的页，`window`。
+        去重、不要明言AI 那一页、最多 `agent.screen.pages_max` 页（壳层在 `_screen_texts` 里收）。"""
+        found: list = []
+        if self.isMinimized() or not self.isVisible():
+            key = self.current_page_key()
+            if key:
+                found.append((key, "minimized"))
+        elif self.is_chat_page():
+            key = self.current_page_key()
+            if key:
+                found.append((key, "under"))
+        else:
+            visible = [k for k in self.visible_page_keys() if k]
+            if len(visible) >= 2:
+                found += [(visible[0], "left"), (visible[1], "right")]
+            elif visible:
+                found.append((visible[0], "work"))
+        dock = getattr(self, "_dock", None)
+        try:
+            dock_key = dock.current_key() if dock is not None and not dock.isHidden() else ""
+        except RuntimeError:
+            dock_key = ""
+        if dock_key and dock_key != "chat":
+            found.append((dock_key, "dock"))
+        for key, win in list(getattr(self, "_windows", {}).items()):
+            try:
+                if win.isVisible() and not win.isMinimized():
+                    found.append((key, "window"))
+            except RuntimeError:
+                continue
+        out, seen = [], set()
+        for key, role in found:
+            if key in seen or key == "chat" or key not in self._pages:
+                continue
+            seen.add(key)
+            out.append((key, role))
+        return out
+
+    def _screen_texts(self, pages: list, limits: dict) -> list:
+        """逐页问 `env_screen()`，收成 `bll/agent/env` 要的样子。界面线程上，有时间上限：超了后面的页只交页名；
+        哪一页抛了也只交页名（摘不出不该拦住发送）。他正在用的那一页标 `active`——只标工作区里眼前那一格；
+        明言AI 占满窗口时底下压着的、最小化前停着的那一页**不标**（看不见，他此刻在明言AI 里说话；那两种位置的表头
+        自己说「之前停在」，复核 2026-12-12）。"""
+        import sys
+        import time
+
+        from bll.agent import env as env_mod
+
+        active = self.active_page_key()
+        budget = float(limits.get("budget_ms") or env_mod.SCREEN_DEFAULT["budget_ms"]) / 1000.0
+        start = time.perf_counter()
+        out = []
+        for key, role in pages[: int(limits.get("pages_max") or env_mod.SCREEN_DEFAULT["pages_max"])]:
+            page = self._pages.get(key)
+            got: dict = {}
+            if time.perf_counter() - start <= budget and hasattr(page, "env_screen"):
+                try:
+                    got = page.env_screen() or {}
+                except (Exception, RuntimeError) as exc:  # noqa: BLE001 - 一页摘不出只交页名
+                    print(f"[agent] {key} 页的屏幕内容没摘出来: {exc!r}", file=sys.stderr, flush=True)
+                    got = {}
+            clipped = env_mod.clip_screen(got, limits)
+            out.append({"key": key, "title": self._page_title(key), "role": role,
+                        "active": key == active and role in ("work", "left", "right"),
+                        "lines": clipped["lines"], "detail": clipped["detail"]})
         return out
 
     def _on_proposals(self, made) -> None:

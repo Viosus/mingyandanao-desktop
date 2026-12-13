@@ -56,8 +56,10 @@ HOME_DEFAULT = {
     # 首页那颗「刷新」键不看这个数、一定列。`OrdersActivity.refresh_folders_if_stale` 读它
     "stale_after_s": 60,
     # 「待办事项」那一条（2026-09-27 第二轮 S5 #5）：人点了收起 / 展开那枚键由程序写，
-    # 下次打开还是那样。`HomeActivity._remember_todos_collapsed` 写、`_todos_collapsed` 读
-    "todos": {"collapsed": False},
+    # 下次打开还是那样。`HomeActivity._remember_todos_collapsed` 写、`_todos_collapsed` 读。
+    # 2026-12-12（用户第 7 条「待办显示的地方太小，有时滚不动」）起清单在自己里面滚：一屏露出几条那么高
+    # （`visible_rows`）、最多摆几条（`max_rows`，再多收成「还有 N 条」去「待办」页）。`home_todos_int` 读
+    "todos": {"collapsed": False, "visible_rows": 8, "max_rows": 100},
     # 首页「订单文件夹」摆成什么样（2026-09-28 用户「主页的订单文件夹逻辑应该是默认以框的形式排列
     # 而非条的形式」）：首页自己的一格，不再跟资源页共用 `cards.view`——原先在资源页的文件夹里看一次
     # 「详细信息」，首页就跟着变成一行一条、还记进了 ui.yaml。`HomeActivity` 读、首页那对切换键写
@@ -80,6 +82,12 @@ HOME_INT_LIMITS = {
     "folder_max_columns": (1, 12),
     # 0 = 每次进首页都重列（改版前的行为）；一小时封顶——再久就等于「永远不重列」
     "stale_after_s": (0, 3600),
+}
+
+#: 待办那一条两格数字的上下限（2026-12-12）：一屏至少露出三条（铁律 13），最多摆的不少于一屏那么多
+HOME_TODOS_LIMITS = {
+    "visible_rows": (3, 30),
+    "max_rows": (8, 500),
 }
 
 
@@ -232,6 +240,22 @@ def home_int(key: str) -> int:
     except (TypeError, ValueError, OverflowError):
         number = int(HOME_DEFAULT[key])
     lo, hi = HOME_INT_LIMITS[key]
+    return max(lo, min(number, hi))
+
+
+def home_todos_int(key: str) -> int:
+    """待办那一条的数字项（`visible_rows` / `max_rows`）：逐项读 ui.yaml `home.todos`，读不成整数退回缺省、
+    越界夹到 `HOME_TODOS_LIMITS`。老机器那份 ui.yaml 的 `home.todos` 里只有 `collapsed`，缺的那一格照缺省。"""
+    default = HOME_DEFAULT["todos"][key]
+    todos = home_setting("todos")
+    value = todos.get(key, default) if isinstance(todos, dict) else default
+    try:
+        if isinstance(value, bool):
+            raise TypeError(key)
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = int(default)
+    lo, hi = HOME_TODOS_LIMITS[key]
     return max(lo, min(number, hi))
 
 

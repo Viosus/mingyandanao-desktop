@@ -52,6 +52,7 @@ TOOL_NAME_ZH = {
     # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
     "db_status": "查连的是哪个库",
     "app_guide": "查功能用法",
+    "screen_read": "看屏幕上的页面",
     "web_search": "联网查",
     "create_order": "新建订单",
     "get_order": "查一单",

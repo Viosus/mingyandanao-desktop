@@ -1934,6 +1934,33 @@ class CheckActivity(PageActivity):
         """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看（拼法在 `orchestrate.ask_about`，网页版同一份）。"""
         return orchestrate.ask_about(rows)
 
+    # ---- 明言AI 看这一页（2026-12-12 用户第 8 条） ----
+
+    def env_screen(self) -> dict:
+        """每个核对框里放着哪几份、核对要求、总结那一行、报告的前几行、提示条（`activity/env_screen.py`）。
+        读的是页面自己记着的与报告表上已经摆着的字（框借给眼睛小窗时照样读得到），不连库。"""
+        from activity import env_screen as es
+
+        boxes = []
+        for box in self._boxes:
+            names = [box.display_name(p) for p in box.paths()]
+            head = box.title() + (f" · {box.role_word(box.role())}" if box.role() else "")
+            boxes.append(f"{head}：" + ("、".join(names[:6]) + (f" 等 {len(names)} 份" if len(names) > 6 else "")
+                                       if names else "空着"))
+        report = es.rows(self._table, 200)
+        # 摘要照他眼前那几行与选中的那一条摘（复核 2026-12-12：原先恒是报告第 1～3 行，人滚到第 40 行问「这一条」对不上）
+        start = es.first_shown_row(self._table)
+        in_view = es.rows(self._table, 3, start=start)
+        lines = boxes[:4] + [es.labelled("核对要求", es.text_of(self._focus_edit)),
+                             es.labelled("总结", es.text_of(self._summary))]
+        lines += es.picked(self._table, 1)
+        lines += [es.labelled("报告前几行" if start == 0 else f"报告第 {start + 1} 行起", "；".join(in_view)),
+                  es.labelled("提示条", es.text_of(self._hint))]
+        detail = [x for x in boxes + lines[len(boxes[:4]):] if x]
+        if report:
+            detail += ["核对报告："] + ["  " + x for x in report]
+        return es.pack(lines, detail)
+
     # ---- 定位（AI 跳转与阶段条都走这里） ----
 
     def apply_params(self, params: dict) -> str:

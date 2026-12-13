@@ -170,6 +170,57 @@ def test_ai_todos_from_the_server_only_take_a_reminder(page) -> None:
     assert _groups(page) == {"到点了": ["手机上记的"], "会后": ["寄样品"]}
 
 
+def test_a_failed_edit_or_delete_is_said_honestly(page, monkeypatch) -> None:
+    """2026-12-12 用户第 7 条：数据那边回 False（清单里没有了、不让改）时照实说，不说「改好了」「删掉了」。"""
+    feed = page._feed                                               # noqa: SLF001
+    page._title_edit.setText("给冠鲁回电话")                        # noqa: SLF001
+    page.add_from_inputs()
+    key = page.selected_key()
+    monkeypatch.setattr(feed, "update_manual", lambda *a, **k: False)
+    assert page.apply_edit(key, "给冠鲁回电话（改）", "") == "这条待办没改成。"
+    assert page._hint.text() == "这条待办没改成。"                   # noqa: SLF001
+    monkeypatch.setattr(feed, "remove_manual", lambda key: False)
+    assert page.delete_selected() == "这条待办没删掉。"
+
+
+def test_the_selection_follows_a_moved_key_and_a_pending_todo_is_editable(page) -> None:
+    """加了还没回来的那一条（键 `pending:`）：修改小窗里内容能改；回来换了真键，选中跟着过去。"""
+    from bll.todos.model import TodoItem
+
+    feed = page._feed                                               # noqa: SLF001
+    ph = TodoItem("manual", "pending:abc", "刚记的", remote=True, editable=True)
+    feed._pending = {ph.key: ph}                                     # noqa: SLF001
+    feed.changed.emit()
+    page.select_key(ph.key)
+    page.edit_selected()
+    assert not page._last_dialog.title.isReadOnly(), "还没回来的那一条也能改内容"   # noqa: SLF001
+    real = TodoItem("manual", "meeting:900:7", "刚记的", remote=True, editable=True)
+    feed._pending = {}                                               # noqa: SLF001
+    feed._remote = [real]                                            # noqa: SLF001
+    feed._moved[ph.key] = real.key                                   # noqa: SLF001
+    feed.changed.emit()
+    assert page.selected_key() == real.key, "选中跟着换成了真键"
+
+
+def test_clear_remind_with_a_key_that_moved_while_the_menu_was_open(page, monkeypatch) -> None:
+    """复核（2026-12-12）：右键一条刚记下的（键 `pending:`），菜单开着时加的那一下回来换了真键；
+    再点「清掉提醒时间」，菜单里攥着的是老键——原先查不到条目就一声不响什么都不做。现在先转成真键再交出去。"""
+    from bll.todos.model import TodoItem
+
+    feed = page._feed                                               # noqa: SLF001
+    real = TodoItem("manual", "meeting:900:8", "刚记的", remind_at="2099-01-02 09:00", remote=True, editable=True)
+    feed._remote = [real]                                            # noqa: SLF001
+    feed._moved["pending:xyz"] = real.key                            # noqa: SLF001
+    feed.changed.emit()
+    calls = []
+    monkeypatch.setattr(feed, "update_manual",
+                        lambda key, **kw: calls.append((key, kw)) or True)
+    assert page.clear_remind("pending:xyz") == "改好了，不提醒。"
+    assert calls == [("meeting:900:8", {"title": None, "remind_at": ""})], "转成真键、内容不动"
+    monkeypatch.setattr(feed, "update_manual", lambda key, **kw: False)
+    assert page.clear_remind("pending:gone") == "这条待办没改成。", "没成照实说，不再一声不响"
+
+
 def test_home_shows_only_the_due_open_ones(page) -> None:
     from activity.home_activity import HomeActivity
 

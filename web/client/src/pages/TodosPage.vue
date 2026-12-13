@@ -6,6 +6,7 @@
      - 底下「修改」「删除」「清掉做完的」：能改内容的（手写的、服务器上手加的）都能改能删；AI 提的只能勾、改提醒时间
        （2026-11-05 三端互通，服务端交 `can_edit` / `can_remind`，同电脑版）；
      - 两行字：数据那边的一句（会后待办取的结果 / 没取的原因、一条都没有时「没有待办」），人刚做的那一下的结果。
+     「改待办」那一扇 2026-12-12 挪成 components/TodoEditDialog.vue（首页那一条同用，同电脑版 ui/widgets/todo_edit_dialog.py）。
      字全由服务端照电脑版逐字给（结果句）或在 locale 里（名字）。到点提醒在 shell/TodoReminder.vue。
      键盘（2026-11-05 网页版对齐，同电脑版那棵 QTreeWidget）：清单拿得到焦点，上下键在几条之间挪（组名那一行跳过，Home / End 到头到尾），
      空格勾掉 / 取消勾选中的那一条（只给勾得掉的：会后与手写，`can_toggle`）；勾选框只摆在勾得掉的那几条上。 -->
@@ -14,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorText } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import IconButton from '../components/IconButton.vue'
+import TodoEditDialog from '../components/TodoEditDialog.vue'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from './registry'
@@ -35,9 +37,6 @@ const newDate = ref<string | undefined>(undefined)
 const newTime = ref(DEFAULT_TIME)
 
 const editing = ref<TodoItem | null>(null)
-const editTitle = ref('')
-const editDate = ref<string | undefined>(undefined)
-const editTime = ref(DEFAULT_TIME)
 
 const menu = ref({ open: false, x: 0, y: 0 })
 let job: JobHandle | null = null
@@ -190,17 +189,13 @@ async function toggle(item: TodoItem, done: boolean) {
 function openEdit(item: TodoItem | null = current.value) {
   if (!item || !(item.can_edit || item.can_remind)) return
   editing.value = item
-  editTitle.value = item.title
-  const [day, time] = (item.remind_at || '').split(' ')
-  editDate.value = day || undefined
-  editTime.value = time || DEFAULT_TIME
 }
 
-async function saveEdit() {
+async function saveEdit(title: string, remindAt: string) {
   const item = editing.value
   if (!item) return
   const p = await call(`todos/${encodeURIComponent(item.key)}`, {
-    method: 'PUT', body: { title: editTitle.value.trim(), remind_at: remindFrom(editDate.value, editTime.value) },
+    method: 'PUT', body: { title, remind_at: remindAt },
   })
   if (p) editing.value = null
 }
@@ -330,23 +325,7 @@ onBeforeUnmount(() => job?.close())
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menuItems"
                  @pick="onMenu" @close="menu.open = false" />
 
-    <a-modal :open="!!editing" :title="zh.name.editTodo" :mask-closable="false" :width="440"
-             @cancel="editing = null">
-      <div class="edit-body">
-        <a-input v-model:value="editTitle" :placeholder="zh.ph.todo" :aria-label="zh.name.todos"
-                 :disabled="!editing?.can_edit" @press-enter="saveEdit" />
-        <div class="edit-when">
-          <a-date-picker v-model:value="editDate" class="date-input" value-format="YYYY-MM-DD"
-                         :placeholder="zh.ph.remindDate" :aria-label="zh.name.remindDate" />
-          <a-time-picker v-model:value="editTime" class="time-input" format="HH:mm" value-format="HH:mm"
-                         :allow-clear="false" :placeholder="zh.ph.remindTime" :aria-label="zh.name.remindTime" />
-        </div>
-      </div>
-      <template #footer>
-        <a-button type="primary" :disabled="busy" @click="saveEdit">{{ zh.name.save }}</a-button>
-        <a-button @click="editing = null">{{ zh.name.cancel }}</a-button>
-      </template>
-    </a-modal>
+    <TodoEditDialog :item="editing" :busy="busy" @save="saveEdit" @cancel="editing = null" />
   </div>
 </template>
 
@@ -481,14 +460,4 @@ td {
   color: var(--text-secondary);
 }
 
-.edit-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.edit-when {
-  display: flex;
-  gap: 6px;
-}
 </style>

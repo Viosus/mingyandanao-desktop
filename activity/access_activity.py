@@ -476,6 +476,12 @@ class AccessActivity(PageActivity):
         self.refresh()
         return self.apply_params(params or {}) if params else ""
 
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12）：**只交眼前是哪一段**，名单、岗位、权限的值一个不交。"""
+        from activity.env_screen import checked_text, names_only
+
+        return names_only(checked_text(self._tabs.buttons))
+
     def apply_params(self, params: dict) -> str:
         seg = str(params.get("focus") or "").strip()
         if seg in dict(SEGMENTS):

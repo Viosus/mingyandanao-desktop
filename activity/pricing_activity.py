@@ -260,6 +260,20 @@ class PricingActivity(PageActivity):
     def current_section(self) -> str:
         return self._tabs.current()
 
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12 用户第 8 条，`activity/env_screen.py`）：眼前是哪一段、那一段上看得见的字
+        （客户、条目、计算明细、合计…）。**没有看价权限只交段名**——那一段上的数一个不交；有权限时交的也只是屏幕上
+        已经摆着的。不连库。"""
+        from activity import env_screen as es
+
+        section = es.checked_text(self._tabs.buttons)
+        if not can_see_price():
+            return es.names_only(section, "段")
+        cur = self._stack.currentWidget()
+        body = es.walk(cur) if cur is not None else []
+        lines = [es.labelled("眼前是这一段", section)] + body[:8] + [es.labelled("提示条", es.text_of(self._hint))]
+        return es.pack(lines, [es.labelled("眼前是这一段", section)] + body)
+
     def on_enter(self, params: dict | None = None) -> str:
         """进页。带参数时只刷新一次（2026-10-04 W10）：`apply_params` 先把 order_id / return_to / doc 记下、
         再刷新**一次**、然后才定位页签；返回值是 `apply_params` 那一句（壳层只认这一份）。"""

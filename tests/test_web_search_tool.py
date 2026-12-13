@@ -268,8 +268,9 @@ def test_a_tool_that_needs_no_db_runs_while_the_db_is_unreachable(tmp_path, monk
     assert out == web_tools.SAID_MOCK
 
 
-#: 不碰库的工具（2026-10-14 起多了待办与明言大脑客户 / 会话记录那几个：待办存在本机文件、那两页的数据在明言大脑服务器上）
-_NO_DB = {"web_search", "todo_list", "todo_add", "todo_update", "todo_delete",
+#: 不碰库的工具（2026-10-14 起多了待办与明言大脑客户 / 会话记录那几个：待办存在本机文件、那两页的数据在明言大脑服务器上；
+#: 2026-12-12 起多了「看屏幕上的页面」：读的是壳层这一轮交来的那一份）
+_NO_DB = {"web_search", "screen_read", "todo_list", "todo_add", "todo_update", "todo_delete",
           "brain_customers", "brain_customer", "brain_meetings", "brain_meeting",
           "brain_customer_delete", "brain_meeting_delete",
           "brain_customer_create", "brain_customer_update"}
@@ -295,9 +296,9 @@ def test_web_search_is_resident_readonly_and_has_a_chinese_name() -> None:
     assert "web_search" in [t["function"]["name"] for t in tools.tool_schemas("normal", [])]
     assert "联网查" in tools.TOOLS["open_tools"].description
     assert ToolStrip._NAME_ZH["web_search"] == "联网查"                      # noqa: SLF001
-    # 15（2026-10-06）− kb_search（10-08 删）+ app_guide（10-11）+ web_search（10-12）+ search_files（10-14）= 17；
-    # 文档里「常驻 N 个」照这个数
-    assert len(tools.CORE_TOOLS) == 17
+    # 15（2026-10-06）− kb_search（10-08 删）+ app_guide（10-11）+ web_search（10-12）+ search_files（10-14）
+    # + screen_read（12-12）= 18；文档里「常驻 N 个」照这个数
+    assert len(tools.CORE_TOOLS) == 18
 
 
 # ---------------------------------------------------------------- 提示词

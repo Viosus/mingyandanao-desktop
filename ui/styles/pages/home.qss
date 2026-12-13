@@ -67,11 +67,24 @@
 }
 
 #pageRoot[pageKey="home"] QLabel#homeTodoDetail,
-#pageRoot[pageKey="home"] QLabel#homeTodoMore,
 #pageRoot[pageKey="home"] QLabel#homeTodoEmpty,
 #pageRoot[pageKey="home"] QLabel#homeTodoNote {
     color: @{text.hint};
     font-size: 14px;
+}
+
+/* 清单在自己里面滚（2026-12-12，`homeTodoScroll`）：滚动区与里面那一块不铺底，透出条的卡片底 */
+#pageRoot[pageKey="home"] QScrollArea#homeTodoScroll,
+#pageRoot[pageKey="home"] QWidget#homeTodoRows {
+    background: transparent;
+    border: none;
+}
+
+/* 「还有 N 条」（2026-12-12 起是一颗平键，点了去侧栏「待办」页）：字照数据那几行的淡色、不加粗 */
+#pageRoot[pageKey="home"] QPushButton#homeTodoMore {
+    color: @{text.hint};
+    font-size: 14px;
+    font-weight: normal;
 }
 
 #pageRoot[pageKey="home"] QLineEdit#homeTodoInput {

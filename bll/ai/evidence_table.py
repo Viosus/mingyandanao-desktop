@@ -59,6 +59,7 @@ FOLDER = ("cache", "chat_evidence")
 NOT_RECORDS = frozenset({
     "web_search",          # 联网查到的网上文字（口径 6）
     "app_guide",           # 软件自带的用法说明
+    "screen_read",         # 此刻屏幕上的界面文字（2026-12-12），人眼前本来就摆着，不是库里的记录
     "open_tools",          # 打开工具组，回的是组的用法
     "read_file",           # 文件里的内容：那份文件人手里有；「表格」是一串「表名 + 一大格行」，不是记录
     "excel_read",          # 同上

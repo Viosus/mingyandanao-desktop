@@ -50,6 +50,8 @@ agent 层（2026-11-08，`bll/agent/`）：① **任务**——工作模式要�
 每一次工具调用之后 `_task_record`（对上哪一步、做成没有），答完 `_finish` 标步骤；每一轮摆 `tasks.note` 那一段（不存历史）。
 「优化转换规则」的改哪几类 / 临时信息从此记在任务的 `state["optimize"]` 里（`_rule_task_of`），本机 `session_files` 那一份只剩老对话的退路。
 ② **环境快照**——`run_turn(env=)` 收壳层拼的「应用此刻的样子」，`_env_note` 摆成一条 system 在用户那句话前面（不存历史）。
+2026-12-12 起快照里还有此刻摆在屏幕上的每一页上的字（`screens`）：「看屏幕上的页面」（`screen_read`）读全的，这一轮没交屏幕
+就不摆它（`_env_screens`）；点卡 / 界面动作回程时 `resume(env=)` 换成那一刻的快照，**一条 message 都不插**。
 """
 
 from __future__ import annotations
@@ -865,7 +867,8 @@ class ChatService:
             should_stop=self._should_stop,
             context_files=list(getattr(state, "context_files", []) or []),
             checked=self._checked_for(state.session_id if state else 0),
-            rule_task=getattr(state, "rule_task", None))
+            rule_task=getattr(state, "rule_task", None),
+            env=dict(getattr(state, "env", None) or {}))
 
     def _brief(self, call: ToolCall, spec, state: TurnState | None) -> dict:
         """这一次写操作「要做的事」那一句与逐项几行（`bll/ai/tool_brief.payload` 交的字典：title / said / rows / lines / unit）。
@@ -1232,7 +1235,7 @@ class ChatService:
                           user_turn_id=user_turn_id, user_text=user_text,
                           context_files=files, open_groups=list(open_groups),
                           strong_reason=work_modes.strong_reason(work), rule_task=rule_task,
-                          agent_task=agent_task, env=dict(env or {}))
+                          agent_task=agent_task, env=_turn_env(env))
         return self._loop(state, on_event)
 
     # ---- 工具组（2026-10-06 按需分组） ----
@@ -1350,7 +1353,7 @@ class ChatService:
         return _describe_opened(state, opened, already, unknown, denied)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
-               result: str | None = None, skip=()) -> TurnState | None:
+               result: str | None = None, skip=(), env: dict | None = None) -> TurnState | None:
         """挂起状态的回程。两种挂起共用这一个入口：
 
         - **确认卡片**（awaiting_kind="confirm"）：`approved=True` 执行这张卡上的那几项
@@ -1362,9 +1365,15 @@ class ChatService:
 
         位置参数顺序保持 `(state, approved, on_event)` 不动：`svc.resume(state, True, ev)`
         这种既有调用一字不用改。
+
+        `env`（2026-12-12）：点卡 / 界面动作做完那一刻壳层重新拼的环境快照，换掉这一轮开头那一份——之后 `screen_read`
+        读到的是此刻的屏幕（`open_page` 之后换了页也看得到）。**不往 messages 里插任何一条**：一批 tool_calls 的结果之间
+        夹一条 system 会把配对弄断（模型服务拒收）；模型要看新的屏幕就调 `screen_read`。
         """
         if not state.awaiting or not state.queue:
             return None
+        if env is not None:
+            state.env = _turn_env(env)
         with self._turn_scope():
             return self._resume(state, approved, on_event, result, skip)
 
@@ -1481,6 +1490,10 @@ class ChatService:
             # 打一行「分流口径没读进来……这一轮按长难问题走强模型」，2026-10-15 用户「不要出现任何关于ai的
             # 工作状况的提醒文字」，删了；上面那行 [route] 日志照记（`因为=` 后面写着降级的原因）
             tools = tool_schemas(state.mode, state.open_groups)
+            if not _env_screens(state):
+                # 这一轮壳层没交屏幕上的页（网页版、对话页单独跑、`agent.env_note` 关着）：「看屏幕上的页面」不摆
+                # （2026-12-12）。电脑版每一轮都交，所以工具表的前缀照旧不变、前缀缓存接得上
+                tools = [t for t in tools if t.get("function", {}).get("name") != "screen_read"]
             # 一轮里调了很多次工具、攒下的工具结果把输入推过模型一次能收的预算时，更早的那几条收起
             # （2026-10-22，`bll/model_limits.fit_messages`；只动交给模型的这一份，存档不动）
             from bll import model_limits
@@ -2080,6 +2093,38 @@ def _assist_groups(env) -> tuple:
     if isinstance(got, dict) and (got.get("items") or got.get("next")):
         return ("orders",)
     return ()
+
+
+def _turn_env(env) -> dict:
+    """这一轮留着的环境快照：开关 `agent.env_note` 关着时把屏幕上的页（`screens`）整个拿掉——那一段与
+    「看屏幕上的页面」都不发，界面上的字一个都不该到模型那儿（复核 2026-12-12：原先只是不摆那个工具，模型照名字调它
+    照样拿得到）。闸门在数据这一头，`screen_read` 自己也再判一次。永不抛。"""
+    out = dict(env or {}) if isinstance(env, dict) else {}
+    if "screens" in out:
+        try:
+            from bll.agent import env as env_mod
+
+            on = bool(env_mod.enabled())
+        except Exception:  # noqa: BLE001
+            on = False
+        if not on:
+            out.pop("screens", None)
+    return out
+
+
+def _env_screens(state) -> bool:
+    """这一轮壳层交来的快照里有没有屏幕上的页（2026-12-12）：没有就不摆「看屏幕上的页面」。开关关着也算没有
+    （那一段都不发，模型不知道屏幕上有什么，摆着这个工具只会让它去读一份它不知道从哪来的东西）。永不抛。"""
+    env = getattr(state, "env", None)
+    screens = env.get("screens") if isinstance(env, dict) else None
+    if not isinstance(screens, list) or not screens:
+        return False
+    try:
+        from bll.agent import env as env_mod
+
+        return bool(env_mod.enabled())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _env_note(env) -> str:

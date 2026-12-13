@@ -788,5 +788,31 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return self._hint.text() or f"已尝试打开 {path}。"
         return pt.page_said(Path(self._path).name if self._path else "")
 
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12 用户第 8 条，`activity/env_screen.py`）：开着哪一份、哪一张分表、选中的是哪一格
+        （「D5：值」，他说「这一格」指的就是它），再是眼前那几行。只读界面，不连库。"""
+        from activity import env_screen as es
+
+        lines = [es.labelled("开着的表", Path(self._path).name if self._path else ""),
+                 es.labelled("分表", self._sheet)]
+        try:
+            cur = self._table.currentIndex()
+            picked_rows = sorted({i.row() for i in self._table.selectedIndexes()})
+        except RuntimeError:
+            cur, picked_rows = None, []
+        if cur is not None and cur.isValid():
+            # 表格点一格会选中整行（`mark_table`）：「这一格」是光标所在那一格
+            item = self._table.item(cur.row(), cur.column())
+            value = es.flat(item.text() if item is not None else "", 120)
+            lines.append(f"选中的格：{pt.cell_ref(cur.row() + 1, cur.column() + 1)}：{value or '空着'}")
+        if len(picked_rows) > 1:
+            lines.append(f"选中 {len(picked_rows)} 行：第 {picked_rows[0] + 1} 行到第 {picked_rows[-1] + 1} 行")
+        start = es.first_shown_row(self._table)
+        shown = es.rows(self._table, 3, start=start)
+        if shown:
+            lines.append(es.labelled(f"第 {start + 1} 行起", "；".join(shown)))
+        lines.append(es.labelled("提示条", es.text_of(self._hint)))
+        return es.pack(lines, es.walk(self))
+
     def refresh(self) -> None:
         """无自动刷新——正在编辑的表被外部改了不该悄悄重载，会冲掉未保存改动。"""

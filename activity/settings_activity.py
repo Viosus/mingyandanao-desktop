@@ -366,6 +366,12 @@ class SettingsActivity(PageActivity):
                 return key
         return ""
 
+    def env_screen(self) -> dict:
+        """明言AI 看这一页（2026-12-12）：**只交眼前是哪一组**，格子里的值（账号、服务器、ERP 账号、模型配置）一个不交。"""
+        from activity.env_screen import checked_text, names_only
+
+        return names_only(checked_text(self._nav_buttons))
+
     def apply_params(self, params: dict) -> str:
         """AI 或提示条跳过来时定位到某一组（含 2026-09-24 并进来的「关于」）。"""
         focus = str(params.get("focus") or "").strip()
