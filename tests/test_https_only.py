@@ -45,6 +45,24 @@ def test_the_upgraded_address_still_passes_the_whitelist():
     assert base_url_allowed(secure_url(f"http://{HOST}"))
 
 
+@pytest.mark.parametrize("host", ["mingyandanao.com", "www.mingyandanao.com"])
+def test_the_brain_domain_is_https_and_allowed(host):
+    """2026-12-12：明言大脑的备案域名先进白名单、发一版，备案号下来再切服务器配置。"""
+    assert secure_url(f"http://{host}/sales") == f"https://{host}/sales"
+    assert base_url_allowed(f"https://{host}")
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.mingyandanao.com",          # 子域名不认：App 备案只报了光秃秃的域名
+    "https://mingyandanao.com.evil.test",    # 冒充：域名后面再接一截
+    "https://evilmingyandanao.com",          # 冒充：前面粘一截
+    "https://mingyandanao.cn",               # .cn / .net 只跳转到 .com，不当账号服务地址
+    "https://mingzhiyan.com",                # 官网的域名，不是账号服务
+])
+def test_lookalikes_of_the_brain_domain_are_refused(url):
+    assert not base_url_allowed(url)
+
+
 def test_an_old_http_auth_yaml_on_the_data_disk_is_read_as_https():
     from bll.config import user_config_dir
 

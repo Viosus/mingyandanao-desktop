@@ -60,10 +60,12 @@ _FORBIDDEN_KEYS = ("maintenance", "credential_path", "data_root")
 _PLACEHOLDERS = ("", "TODO(plant)", "TODO")
 
 #: 账号服务允许的主机。**代码级白名单，不从配置读**（同 db_provision / llm_provision）。
-#: 现在是那台阿里云 ECS 的裸 IP；将来换备案域名时把域名加进来、发一版，再切服务器配置。
-_ALLOWED_HOSTS = ("106.15.230.133",)
-#: 备案域名还没有，**故意留空**——绝不预填一个我们并不拥有的域名后缀：
-#: 白名单里写错一个后缀，等于把它的持有者放进来。将来域名备下来了再加，加完发一版。
+#: 那台阿里云 ECS 的裸 IP，加上公司买下、正在备案的明言大脑域名（2026-11-26 买的；2026-12-12 先加进白名单、发一版，
+#: 备案号下来、域名解析到那台 ECS 之后才切服务器下发的 auth.yaml——先发后切，没升级的电脑才不会被锁在外面）。
+#: 只认这两个确切的名字，不认子域名：手机 App 备案时后台域名只报了光秃秃的 mingyandanao.com。
+#: 老 IP 一直留着：没升级的电脑与 Win7 那几台记着的是 IP。
+_ALLOWED_HOSTS = ("106.15.230.133", "mingyandanao.com", "www.mingyandanao.com")
+#: 后缀名单**故意留空**——绝不预填一个后缀：写一个后缀，等于把它下面任何一个子域名都放进来。
 _ALLOWED_HOST_SUFFIXES: tuple[str, ...] = ()
 
 #: 离线沿用时长的上限（秒）。写死在代码里，理由见文件头。30 天 = 令牌本身的最长有效期，
@@ -79,7 +81,8 @@ _MAX_TIMEOUT_S = 120
 #: **写死在代码里，同浏览器的 HSTS 预载**：配置里写的是 http 也按 https 连——老电脑数据盘上那份 auth.yaml、
 #: brain.yaml 是装机那天抄下来的 http，不靠服务器一份份改。只换没写端口（或写 80）的 http，
 #: 写了别的端口的照原样（那是另一套服务），回环地址不在名单里（开发机与网页版服务端连本机的 8630）。
-_HTTPS_ONLY_HOSTS = ("106.15.230.133",)
+#: 明言大脑的域名（2026-12-12 加）一开站就是 https，写成 http 的同样换过去。
+_HTTPS_ONLY_HOSTS = ("106.15.230.133", "mingyandanao.com", "www.mingyandanao.com")
 
 
 def secure_url(url: str) -> str:
