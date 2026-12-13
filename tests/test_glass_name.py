@@ -182,7 +182,7 @@ GRANDFATHERED = {
     ("bll/formats/sheet_facts.py", "_COLOR_ONLY_TAIL_RE"), ("bll/formats/sheet_facts.py", "_OTHER_SEP_RE"),
     ("bll/formats/sheet_facts.py", "_FILM_COLOR_SAID_RE"), ("bll/formats/sheet_facts.py", "_TEMPER_TOKEN_RE"),
     ("bll/formats/sheet_facts.py", "_COATING_TOKEN_RE"), ("bll/formats/sheet_facts.py", "_PANE_COLOR_RE"),
-    ("bll/formats/sheet_facts.py", "_CATEGORY_TAIL_RE"), ("bll/formats/sheet_facts.py", "_DESC_TAIL_RE"),
+    ("bll/formats/sheet_facts.py", "_DESC_TAIL_RE"),
     ("bll/formats/wording_pass.py", "_SPACER_AR_RE"), ("bll/inbox/evidence.py", "_COATING_NEAR_RE"),
     ("bll/inbox/evidence.py", "_FILM_TYPE_RE"), ("bll/quote/inputs.py", "_GLASS_RE"),
     ("bll/quote/inputs.py", "_GLASS_WORD_RE"), ("bll/quote_core/layers.py", "_INTERLAYER_RE"),

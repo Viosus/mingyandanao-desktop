@@ -97,3 +97,72 @@ def blanks_line(names) -> str:
         return NO_BLANKS
     shown = "、".join(names[:6]) + (" 等" if len(names) > 6 else "")
     return BLANKS.format(n=len(names), names=shown)
+
+
+# ---------------------------------------------------------------- 录进 ERP 那一步一项一题（2026-12-13，`erp_ask.py`）
+#
+# 用户 2026-12-13：「所有的信息都要整理成可以直接进入erp的格式……有很多不清楚不明白的地方直接通过ai窗口问用户就行了」。
+# 读完 ERP 之后程序对不上的那几样一项一题问；标题是问话、选项是 ERP 里的那一项或动作的名字、灰字是数据（铁律 12）。
+
+#: 读 ERP、一题答完正在写的时候摆的那一句（数据：正在做什么）
+ERP_READING = "正在读 ERP"
+ERP_APPLYING = "正在记下"
+#: 读完交给订单助手时提示条上那一句（结果）
+ERP_READ_DONE = "已读完 ERP：有 {n} 项要定。"
+ERP_READ_READY = "已读完 ERP。"
+
+#: 问题的标题
+Q_ERP_CUSTOMER = "需方在 ERP 里是哪一家？"
+Q_ERP_NEW_NAME = "新客户叫什么？"
+Q_ERP_FCAT = "新客户的统计分类？"
+Q_ERP_PROVINCE = "新客户在哪个省？"
+Q_ERP_CITY = "新客户在哪个市？"
+Q_ERP_DISTRICT = "新客户在哪个区县？"
+Q_ERP_REGION = "新客户的物流区域？"
+Q_ERP_NEW_SALESMAN = "新客户的业务员？"
+Q_ERP_SALESMAN = "业务员是哪一位？"
+Q_ERP_PROJECT = "挂哪个项目？"
+Q_ERP_PROJECT_NAME = "新项目叫什么？"
+Q_ERP_CONTRACT = "挂哪一张销售合同？"
+Q_ERP_CONTRACT_LINE = "{rows}「{product}」对销售合同 {sno} 的哪一行？"
+Q_ERP_COMMISSION = "新建销售合同里「{product}」的核定提成点？"
+Q_ERP_REBATE = "新建销售合同里「{product}」的返利平方单价？"
+Q_ERP_PACK = "包装方式选哪一个？"
+Q_ERP_TRAN = "运输方式选哪一个？"
+Q_ERP_DELIVERY = "交货日期？"
+Q_ERP_ADDRESS = "送货地址？"
+Q_ERP_PRODUCT = "{rows}「{product}」在 ERP 里是哪个产品？"
+Q_ERP_LAYER = "「{product}」的第 {n} 层「{part}」用 ERP 里哪一层？"
+Q_ERP_PRICE = "{rows}「{product}」单价多少？"
+Q_ERP_FEE = "附加计费「{name}」录成 ERP 的哪一项？"
+Q_ERP_FEE_QTY = "附加计费「{name}」录几{unit}？"
+Q_ERP_PROCESS = "「{product}」的「{wip}」做在哪几片？"
+Q_ERP_GO = "录进 ERP？"
+Q_ERP_BLOCKED = "还录不了"
+
+#: 题目下面那一行（数据）
+ON_CONTRACT = "合同上写的：{value}"
+NOT_IN_CONTRACT = "{rows}的产品不在 {sno} 里"
+NO_PRICE_HEAD = "单据上没写"
+ERP_SUMMARY = "客户：{customer}；项目：{project}；明细 {rows} 行 {pieces} 片；{until}"
+
+#: 选项上的名字
+ERP_GO = "录进 ERP"
+ERP_WINDOW = "打开录进 ERP 窗"
+ERP_NEW_CONTRACT = "新建一张"
+ERP_NO_PROJECT = "不挂项目"
+ERP_NEW_PRODUCT = "新建产品「{name}」"
+ERP_NEW_ENTRY = "新建「{name}」"
+
+#: 答了之后记进对话那一行前面的名字（{n} 是第几行、{name} 是哪一样）
+ERP_LABELS = {"customer": "客户", "new_name": "新客户名称", "fcat": "统计分类", "province": "省份", "city": "城市",
+              "district": "区县", "region": "物流区域", "new_salesman": "新客户业务员", "salesman": "业务员",
+              "project": "项目", "project_name": "新项目名称", "contract": "销售合同", "contract_line": "合同行",
+              "commission": "核定提成点", "rebate": "返利平方单价", "pack": "包装方式", "tran": "运输方式",
+              "delivery": "交货日期", "address": "送货地址", "product": "产品", "layer": "层", "price": "单价",
+              "fee": "附加计费", "fee_qty": "附加计费数量", "process": "工序"}
+
+#: 「其他」写的对不上 ERP 里任何一项时那一句（结果）
+ERP_NOT_FOUND = "ERP 里没有「{value}」。"
+ERP_NOT_DATE = "「{value}」不是一个日子。"
+ERP_NOT_NUMBER = "「{value}」不是一个数。"

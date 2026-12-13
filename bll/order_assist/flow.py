@@ -57,7 +57,8 @@ DO_COMPLETE = "complete"    # 标「信息收集完全」
 DO_FILL = "fill"            # 填写合同
 DO_REFILL = "refill"        # 重新填写
 DO_FINAL = "final"          # 放进已制合同（人点了就放，不再问一句）
-DO_ERP = "erp"              # 录进 ERP（弹「录进 ERP」那一窗，人挑、点了才录）
+DO_ERP = "erp"              # 录进 ERP（读 ERP；对不上的一项一题问，`erp_ask.py`，2026-12-13）
+DO_ERP_ANSWER = "erp_answer"  # 录进 ERP 那一步里的一题（挑客户、项目、产品…、最后那一题「录进 ERP」，`erp_ask.apply`）
 
 #: 记进对话的那一行后面接的结果最多几个字
 SAID_MAX = 60
@@ -232,11 +233,28 @@ def _skipped(state) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _erp_questions(card) -> list[Question] | None:
+    """这一单「录进 ERP」读完 ERP、等着一项一项问的那几题（`erp_ask`，2026-12-13）；正在读 ERP 摆「正在读 ERP」一题；
+    都没有回 None（照原先那一题「录进 ERP？」）。"""
+    from bll.order_assist import erp_ask
+
+    ask = erp_ask.active(card.order_id)
+    if ask is not None:
+        return erp_ask.questions(ask)
+    if erp_ask.reading(card.order_id):
+        return [erp_ask.reading_question(card.order_id)]
+    return None
+
+
 def questions(card, facts=None, state: dict | None = None, *, front=()) -> list[Question]:
     """这一单眼下要问的全部题（按步骤先后；`front` 里那几项排最前面）。没有卡、还在读、没文件、做完了回空表。
-    做过的（`state["done"]`）不交；跳过的照交（`view` 里不摆、「跳过的 N 题」数它们）。"""
-    if card is None or card.stage in (st.READING, st.NO_FILES, st.DONE):
+    做过的（`state["done"]`）不交；跳过的照交（`view` 里不摆、「跳过的 N 题」数它们）。
+    「录进 ERP」读完 ERP 等着问的那几题（2026-12-13，`erp_ask`）排最前面、换掉「录进 ERP？」那一题：人点了「录进 ERP」就是要现在录。"""
+    if card is None:
         return []
+    erp = _erp_questions(card)
+    if card.stage in (st.READING, st.NO_FILES, st.DONE):
+        return list(erp or [])
     state = state or {}
     out: list[Question] = []
     if card.stage == st.GAPS:
@@ -256,7 +274,11 @@ def questions(card, facts=None, state: dict | None = None, *, front=()) -> list[
                 q = item_question(it, STEP_DECIDE)
                 if q is not None:
                     out.append(q)
-    out += _action_questions(card, facts)
+    acts = _action_questions(card, facts)
+    if erp is not None:
+        out = erp + out + [q for q in acts if q.step != STEP_ERP]
+    else:
+        out += acts
     done = _done(state)
     out = [q for q in out if q.qid not in done]
     first = {str(k) for k in (front or ())}
@@ -324,6 +346,12 @@ def answer_plan(q: Question | None, key: str, text: str = "") -> dict | None:
     点的不是这一题的选项、「其他」没写字回 None。"""
     if q is None:
         return None
+    if key == OTHER and q.step == STEP_ERP:
+        # 录进 ERP 那一步的「其他」（2026-12-13）：写的字交给 `erp_ask.apply` 去对 ERP 里的那一项
+        text = _clean(text)
+        if not text or not q.other:
+            return None
+        return {"do": DO_ERP_ANSWER, "key": OTHER, "text": text, "shown": text}
     if key == OTHER:
         # 人写的那一句整句写进去（2026-12-12 复核：原先超过 200 字悄悄截掉，写进去的不是人写的那一句，哪儿都没说）
         text = _clean(text)
@@ -337,6 +365,8 @@ def answer_plan(q: Question | None, key: str, text: str = "") -> dict | None:
         return {"do": DO_VALUE, "key": q.item_key, "value": opt.value, "shown": opt.label}
     if opt.do == DO_EXCUSE:
         return {"do": DO_EXCUSE, "key": q.item_key, "shown": T.EXCUSED_LINE}
+    if opt.do == DO_ERP_ANSWER:
+        return {"do": DO_ERP_ANSWER, "key": opt.key, "shown": opt.label}
     return {"do": opt.do, "shown": opt.label}
 
 
@@ -345,6 +375,8 @@ def answer_line(q: Question, plan: dict, said: str = "") -> str:
     shown = _clean(plan.get("shown") or "")
     if q.item_key:
         return f"{q.item_label}：{shown}"
+    if q.step == STEP_ERP and q.item_label:          # 录进 ERP 那一步的一题（2026-12-13）：「客户：某某」
+        shown = f"{q.item_label}：{shown}"
     said = _clean(said).rstrip("。")
     if said and len(said) > SAID_MAX:
         said = said[:SAID_MAX - 1] + "…"

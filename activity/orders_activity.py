@@ -1700,7 +1700,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def after_erp_push(self) -> None:
         """「录进 ERP」那一串录过一回（成了、或录到一半记下了号）：重列——文件夹上的几个订单号、「已制合同」那几行录到哪儿
-        都换成库里现在的（2026-12-12 一个文件夹几份已制合同各录一次：再点「录进 ERP」列的是还没录的那几份）。"""
+        都换成库里现在的（2026-12-12 一个文件夹几份已制合同各录一次：再点「录进 ERP」列的是还没录的那几份）。
+        ERP 里删掉的单刚清掉（2026-12-13 `erp_gone_check`）也走这一下；重列时不马上又去 ERP 核一遍（`mark`）。"""
+        from activity import erp_gone_check
+
+        erp_gone_check.mark(self._final_order_id())
         self.refresh()
 
     @staticmethod
@@ -1712,7 +1716,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def erp_push_order(self, oid: int, file_id=None) -> str:
         """明言AI「录进 ERP」（2026-11-18）：只录这一单「已制合同」里的合同（2026-11-20）——点名了一份就录它（不是已制合同里的
         不录），没点名用唯一一份还没录进 ERP 的（2026-12-12 一个文件夹几份已制合同各录一次），几份分不开、一份都没有照实说。
-        读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。"""
+        读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。
+        几份都记着录过了：先到 ERP 里核那几张单还在不在（2026-12-13 `erp_gone_check`），ERP 里删了的清掉之后接着照文件夹那一行
+        「录进 ERP」走（`push_folder_to_erp`）。"""
         from bll.widgets import erp_text
 
         if not self._erp_push_usable():
@@ -1727,21 +1733,29 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if row is None:
                 return (erp_text.NOT_FINAL if finals else erp_text.NO_FINAL).rstrip("。")
             said = self._erp_push_final([row])
-            return said or "正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录"
+            return said or "正在读 ERP，读完在订单助手卡上把对不上的一项一项问用户，最后一题用户点了「录进 ERP」才录"
         todo = [r for r in finals if self._erp_open(r)]
         if len(todo) == 1:
             said = self._erp_push_final(todo)
             which = "这一单的已制合同" if len(finals) == 1 else "这一单还没录进 ERP 的那一份已制合同"
-            return said or f"正在读 ERP，读完弹「录进 ERP」那一窗给用户看，用户点了才录（用的是{which}）"
+            return said or f"正在读 ERP，读完在订单助手卡上把对不上的一项一项问用户，最后一题用户点了「录进 ERP」才录（用的是{which}）"
         if todo:
             ids = "、".join(f"#{r.get('id')}" for r in todo)
             return f"没有录进 ERP：这一单有 {len(todo)} 份已制合同还没录进 ERP（{ids}），没点名录哪一份"
         if finals:
             nos = list(dict.fromkeys(str(n) for r in finals for n in r.get("erp_nos") or [] if str(n or "").strip()))
+            from activity import erp_gone_check
+
+            if nos and erp_gone_check.usable():
+                # 清掉了就照文件夹那一行的「录进 ERP」接着走（它从库里现读录到哪儿；页面重列可能还在后台）
+                erp_gone_check.run(self, oid, then=lambda cleared, _ok: cleared and self.push_folder_to_erp(
+                    erp_checked=True))
+                return (f"这一单的已制合同都记着已经录进 ERP（{'、'.join(nos)}），正在到 ERP 里核这几张单还在不在："
+                        "还在就不再录；ERP 里删掉了的，清掉订单号与录入状态之后接着读 ERP、在订单助手卡上问用户")
             return erp_text.already_pushed("、".join(nos)).rstrip("。")
         return erp_text.NO_FINAL.rstrip("。")
 
-    def push_folder_to_erp(self) -> str:
+    def push_folder_to_erp(self, *, erp_checked: bool = False) -> str:
         """文件夹那一行的「录进 ERP」（2026-11-19）：只录这一单「已制合同」里的合同（2026-11-20 用户：「改成已制合同里面
         放了最终合同以后才能录入erp就行了」；存着的待录入单、审单详情里的合同草稿不再算）——只有一份就录它，几份就先问
         录哪一份，一份都没有说一句。读 ERP、弹「录进 ERP」那一窗都交给 `erp_flow()`（人点了才录）。返回中文一句话（也写进提示条）。
@@ -1749,7 +1763,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         2026-12-12 起一个文件夹几份已制合同各录一次（用户第 1 条：「一个订单文件夹可以对应几个 ERP 的订单号」）：列的只是
         还没录进 ERP 的那几份（录完了审核没走完的也列，点了问「接着审核」，`erp_entry.file_states`）；都录过了说一句（那几个号）。
         原先「这一单已经有订单号就不录」那一道换成「录成新单？」那一问（文件夹上有认不出是哪一份录出来的号时问），
-        挑好那一份之后、取件读文件之前就问（`_erp_push_gate`）。"""
+        挑好那一份之后、取件读文件之前就问（`_erp_push_gate`）。
+        一份都不用录了（都记着录过）：先到 ERP 里核那几张单还在不在（2026-12-13 `erp_gone_check`；`erp_checked` = 这一下已经核过），
+        ERP 里删了的清掉之后再走一遍这一下。"""
         from bll.widgets import erp_text
 
         if not self._erp_push_usable():
@@ -1792,6 +1808,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         todo = [r for r in finals if state(r).get("status") != "done" or state(r).get("approval")]
         if not todo:
             nos = list(dict.fromkeys(n for r in finals for n in state(r).get("numbers") or []))
+            from activity import erp_gone_check
+
+            if not erp_checked and nos and erp_gone_check.usable():
+                said = erp_text.CHECKING_GONE
+                self._hint.setText(said)
+                # 核完再走一遍这一下：清掉了的接着录，还在的照旧说「已经录进 ERP 了」
+                erp_gone_check.run(self, oid, then=lambda _cleared, _ok: self.push_folder_to_erp(erp_checked=True))
+                return said
             said = erp_text.already_pushed("、".join(nos))
             self._hint.setText(said)
             return said
@@ -1827,11 +1851,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return None
         return int(got)
 
-    def _erp_push_gate(self, oid: int, fid, name: str, numbered_ok: bool, again) -> str | None:
+    def _erp_push_gate(self, oid: int, fid, name: str, numbered_ok: bool, again, *, erp_checked: bool = False,
+                       recheck=None) -> str | None:
         """取回、读那份已制合同之前（扫描件要问视觉模型、还要逐行核对明细）就能定的几样（2026-12-12 复核）：这一份录完了审核
         没走完 → 直接问「接着审核？」（接着审用不上那份合同）；录完了 → 说一句、不录；文件夹上有认不出是哪一份录出来的号、
         又没问过 → 先问「录成新单？」（点了 `again()` 接着取件读、不再问）。交回 None = 接着取件读；交回一个字串 = 这一下就到这儿
-        （空串是正在问人）。打不开库的不拦（取件那一步自己会说），`ErpPushFlow._read_erp` 照旧兜底再核一遍。"""
+        （空串是正在问人）。打不开库的不拦（取件那一步自己会说），`ErpPushFlow._read_erp` 照旧兜底再核一遍。
+        录完了 / 审核没走完的：先到 ERP 里核那几张单还在不在（2026-12-13 `erp_gone_check`；`erp_checked` 为假才核），核完叫
+        `recheck()` 再过一遍这道门——ERP 里删掉了的已经清掉、接着照新单录，还在的照原来说。"""
         from bll import erp_entry
         from bll.store import db
 
@@ -1846,6 +1873,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             left = [] if numbered_ok or pending or done_nos is not None else erp_entry.unaccounted_numbers(conn, oid)
         finally:
             conn.close()
+        if (pending or done_nos is not None) and not erp_checked and callable(recheck):
+            from activity import erp_gone_check
+            from bll.widgets import erp_text
+
+            if erp_gone_check.usable():
+                self._hint.setText(erp_text.CHECKING_GONE)
+                erp_gone_check.run(self, oid, file_id=fid, then=lambda _cleared, _ok: recheck())
+                return ""
         if pending:
             self.erp_flow().resume_approval(oid, fid, pending)
             return ""
@@ -1858,11 +1893,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return ""
         return None
 
-    def _erp_push_final(self, rows: list[dict], *, numbered_ok: bool = False) -> str:
+    def _erp_push_final(self, rows: list[dict], *, numbered_ok: bool = False, erp_checked: bool = False) -> str:
         """「已制合同」右键「录进 ERP…」：员工开好的那份合同取回本机、在后台读成待录入单（`bll/erp_api/from_contract`），
         交给 `ErpPushFlow`。录进的是这个文件夹那一单（不在文件夹里就没有当前单、不起）。
         取件之前先过 `_erp_push_gate`（接着审核、录过了、「录成新单？」那一问都在取件读文件之前，2026-12-12 复核）；
-        `numbered_ok`：那一问人已经点了「录成新单」。"""
+        `numbered_ok`：那一问人已经点了「录成新单」；`erp_checked`：这一份记着录过的那几张单刚到 ERP 里核过（2026-12-13）。"""
         from activity.file_fetch import fetch_then
 
         lib = self._library_rows(rows)
@@ -1876,7 +1911,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         name = str(lib[0].get("name") or "")
         fid = lib[0]["id"]
         gated = self._erp_push_gate(oid, fid, name, numbered_ok,
-                                    lambda: self._erp_push_final(rows, numbered_ok=True))
+                                    lambda: self._erp_push_final(rows, numbered_ok=True, erp_checked=erp_checked),
+                                    erp_checked=erp_checked,
+                                    recheck=lambda: self._erp_push_final(rows, numbered_ok=numbered_ok, erp_checked=True))
         if gated is not None:
             return gated
 
@@ -2048,6 +2085,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 table.setItem(r, c, item)
         table.fit_columns()
         self._final_note.setText(folder_text.final_note(len(files)))
+        # 有一份记着 ERP 单号：后台核它们在 ERP 里还在不在（ERP 里删了的，号与录入状态清掉，2026-12-13 `erp_gone_check`）
+        from activity import erp_gone_check
+
+        erp_gone_check.schedule(self, self._final_order_id(), rows)
 
     def _clear_final(self) -> None:
         self._final_files = []

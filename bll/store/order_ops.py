@@ -331,7 +331,12 @@ def numbers_changed_said(now) -> str:
     return f"这一单的订单号刚被改过，{shown}，没有改。"
 
 
-def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expected=None) -> str:
+def _with_note(why: str, note: str) -> str:
+    """变更日志那一格：程序自己的说明（「原先另记的号改作订单号」）接上调用方给的来历（`note`）。"""
+    return "；".join(x for x in (str(why or "").strip(), str(note or "").strip()) if x)
+
+
+def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expected=None, note: str = "") -> str:
     """把一单记着的订单号整组换成 `numbers`（2026-12-12 用户：「一个订单文件夹可以对应几个 ERP 的订单号，『订单号』那一格能写几个，
     哪一个都能删，哪一个当订单号由人挑（第一个）」）。第一个写 `orders.order_no`，其余记在这个文件夹上（`order-jx:<号>`），
     空表 = 都清掉。返回中文结果；不合规抛 ValueError（中文），一个字都不改。
@@ -343,6 +348,7 @@ def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expec
     - 变更日志：订单号换了记一笔 `set_order_no`（「订单号」那一格从几改成几），这个文件夹新记上的号、拿掉的号各记一笔。
     - `expected`：编辑那一窗打开时这一单记着的那几个号（2026-12-12 复核）。给了而库里现在的不一样（窗开着时 ERP 录入另记了一个、
       别的电脑改过）就不改、抛 `numbers_changed_said`——整组换会把人没见过的那几个号悄悄拿掉。
+    - `note`：这一回为什么改（变更日志那几笔接在后面，2026-12-13：ERP 里删掉的单、号跟着拿掉时写「ERP 里这张单已经删了」）。
     """
     problem = numbers_problem(numbers)
     if problem:
@@ -361,7 +367,7 @@ def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expec
     new = wanted[0] if wanted else ""
     new_extras = wanted[1:]
     if not old_extras and not new_extras:
-        return set_order_no(conn, order_id, new)
+        return set_order_no(conn, order_id, new, note=note)
     old_all = numbers_of({"order_no": old, "order_nos_extra": old_extras})
     if old == new and old_extras == new_extras:
         tail = f"，另记「{_nos_said(new_extras)}」" if new_extras else ""
@@ -387,21 +393,21 @@ def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expec
         raise ValueError(f"订单号「{new}」刚被别人用掉了，一个号只能对一单。") from exc
     if new != old:
         _mirror_contract_no(conn, oid, new, old)
-        note = ""
+        why = ""
         if old and old in new_extras:
-            note = "原来的订单号另记在这个文件夹上"
+            why = "原来的订单号另记在这个文件夹上"
         elif new and new in old_extras:
-            note = "原先另记的号改作订单号"
+            why = "原先另记的号改作订单号"
         changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
-                         field="订单号", old=old, new=new, note=note, commit=False)
+                         field="订单号", old=old, new=new, note=_with_note(why, note), commit=False)
     for no in new_extras:
         if no not in old_all:
             changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
-                             field="订单号", old="", new=no, note="这个文件夹另记的号", commit=False)
+                             field="订单号", old="", new=no, note=_with_note("这个文件夹另记的号", note), commit=False)
     for no in old_all:
         if no not in wanted and no != old:
             changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
-                             field="订单号", old=no, new="", note="拿掉这个文件夹另记的号", commit=False)
+                             field="订单号", old=no, new="", note=_with_note("拿掉这个文件夹另记的号", note), commit=False)
     conn.commit()
     moved = _move_archive_dir(conn, oid, str(row["customer"] or ""), str(row["project_name"] or ""),
                               old, new) if old and new and old != new else ""
@@ -875,7 +881,7 @@ def order_fields_said() -> str:
     return "、".join(ORDER_FIELD_ZH[f] for f in ORDER_FIELDS)
 
 
-def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
+def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str, *, note: str = "") -> str:
     """填 / 改 / 清一单的订单号。返回中文结果；不合规抛 ValueError（中文）。
 
     订单号到了（客户确认、ERP 里开了单）就靠它填进来；填错了照样能改成对的那个，或清掉（传空串）。
@@ -921,7 +927,7 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
 
     changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="订单号", old=old, new=target,
-                     note="清掉订单号，原先另记的号改作订单号" if promoted else "", commit=False)
+                     note=_with_note("清掉订单号，原先另记的号改作订单号" if promoted else "", note), commit=False)
     _mirror_contract_no(conn, int(order_id), target, old)
     conn.commit()
     # 老的归档目录以号命名（客户/项目/号）：号换了目录跟着改名并回写 files.archive_path（2026-09-07 审计；

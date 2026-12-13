@@ -128,7 +128,9 @@ def test_picking_an_existing_contract_with_a_project_drops_the_new_project():
     assert not fake.projects_added
 
 
-def test_the_window_offers_a_new_project_only_for_a_name_the_customer_does_not_have():
+def test_the_window_always_offers_a_new_project_and_prefills_a_name_the_customer_does_not_have():
+    """2026-12-13 用户「在录入erp界面的项目里面无法新建项目」：「新建项目」挑了客户就永远在（原先只给客户名下没有的名字摆）；
+    合同上写的名字客户名下没有才预填它。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
@@ -154,6 +156,7 @@ def test_the_window_offers_a_new_project_only_for_a_name_the_customer_does_not_h
         dlg = ErpPushDialog(known, session=s, conn_factory=None)
         try:
             names = [dlg._project.itemText(i) for i in range(dlg._project.count())]
-            assert not any(n.startswith("新建项目") for n in names) and dlg._project.currentText() == "盛某项目"
+            assert erp_text.NEW_PROJECT in names and dlg._project.currentText() == "盛某项目"
+            assert not any(n.startswith(f"{erp_text.NEW_PROJECT}「") for n in names)   # 名字客户名下已有：不预填
         finally:
             dlg.deleteLater()

@@ -83,6 +83,53 @@ def _date(value) -> str:
     return dates.iso(dates.parse(value)) if _s(value) else ""
 
 
+def _delivery(value, order_date: str) -> str:
+    """交货日期写成 ERP 收的日子（2026-12-13 用户：「所有的信息都要整理成可以直接进入erp的格式」）：本来就是日子的照它；
+    写的是天数（「工期 20 天」「7天」，`inbox.delivery_days.days_in`：恰好一个数才算）的照订单日期往后数；都不是回空串。"""
+    got = _date(value)
+    if got or not _s(value) or not order_date:
+        return got
+    from datetime import date, timedelta
+
+    from bll.inbox.delivery_days import days_in
+
+    days = days_in(value)
+    if days is None:
+        return ""
+    try:
+        return (date.fromisoformat(order_date) + timedelta(days=days)).isoformat()
+    except ValueError:
+        return ""
+
+
+def pick_option(text, options) -> str:
+    """单据上的一句话（包装「木箱」、运输「客户自提」）对上 ERP 下拉里的一项（2026-12-13）：归一之后一模一样的；不然恰好一项
+    与它互相包含（「木箱」与「木箱包装」，两个字以上才算）；几项都写在这句话里、其中一项把别的都包住（「珍珠棉+木箱包装」里的
+    「木箱」与「珍珠棉+木箱」）取包住的那一项。对不上、沾边的不止一项又分不出回空串（不猜，问人）。"""
+    want = match.norm(text).replace("+", "")
+    if not want:
+        return ""
+    opts = [_s(o) for o in options or () if _s(o)]
+    same = [o for o in opts if match.norm(o).replace("+", "") == want]
+    if len(same) == 1:
+        return same[0]
+    near = {}
+    for o in opts:
+        key = match.norm(o).replace("+", "")
+        parts = [match.norm(p) for p in o.split("+") if match.norm(p)]
+        if len(parts) > 1 and not all(p in want for p in parts):
+            continue        # 「珍珠棉+木箱」要两样都写了才算：只写「珍珠棉」不替人添一个木箱
+        if len(key) >= 2 and len(want) >= 2 and (key in want or want in key):
+            near[o] = key
+    if len(near) == 1:
+        return next(iter(near))
+    if near and all(k in want for k in near.values()):
+        wide = [o for o, k in near.items() if all(other in k for other in near.values())]
+        if len(wide) == 1:
+            return wide[0]
+    return ""
+
+
 @dataclass
 class Plan:
     draft: dict
@@ -98,6 +145,9 @@ class Plan:
     all_projects: list = field(default_factory=list, repr=False)
     #: 人点了「新建项目」：录的时候先在 ERP 里建这个名字的项目（`masterdata.create_project`）；"" = 不新建
     new_project: str = ""
+    #: 人点了「新建项目」、名字还没填（2026-12-13 用户「在录入erp界面的项目里面无法新建项目」：原先下拉里只在合同上写了项目名、
+    #: 客户名下又没有这个名字时才有「新建项目」，名字也改不了）。`choose_new_project` 置上，挑了别的项目、换了客户清掉
+    new_project_wanted: bool = False
     lines: list = field(default_factory=list)       # [{glass_no, product, item, candidates, width, height, qty, price}]
     order_date: str = ""
     delivery_date: str = ""
@@ -161,6 +211,10 @@ class Plan:
     #: 人挑了「新建」、录的时候要先在 ERP 数据字典里备好的：{glue: 胶深「18mm」 / pack: 包装方式 / tran: 运输方式}（`datadict`，
     #: 2026-12-04 用户「所有在erp里可以新建的都需要能新建」）；附加费名称挂在各行 `FeeLine.create` 上。存待录入单时记进 `draft["dict_new"]`
     new_entries: dict = field(default_factory=dict)
+    #: 新客户那几格能挑的（`masterdata.customer_options`：统计分类、物流区域、省份、业务员；点了「新建客户」才读，`begin_new_customer`）
+    #: 与读过的地区表下一级 {上一级: [下一级…]}（`region_children`）。录单窗与订单助手（`bll/order_assist/erp_ask.py`）共用，不存
+    customer_options: dict | None = field(default=None, repr=False)
+    region_kids: dict = field(default_factory=dict, repr=False)
 
     def problems(self) -> list[str]:
         """不录的理由（一条一句，不带句号）；空 = 能录。"""
@@ -178,7 +232,9 @@ class Plan:
                 out.append("单据和审单详情上都没写业务员，ERP 客户档案上也没有")
             elif self.salesmen and self.salesman not in {n for n, _i in self.salesmen}:
                 out.append(f"业务员「{self.salesman}」在 ERP 业务员里没有")
-            if self.customer is not None and _s(self.customer.get("IsCountAR")) == "T" \
+            if self.new_project_wanted and not self.new_project and self.project is None:
+                out.append("新建项目没填名称")
+            elif self.customer is not None and _s(self.customer.get("IsCountAR")) == "T" \
                     and self.project is None and not self.new_project:
                 # ERP 客户档案「账款区分项目」：不挂项目的单录得进去、审不了（「客户账款区分项目，项目不能为空」，
                 # 2026-11-18 真 ERP 测试单上撞到；锦绣前程 1889 家客户全是 T、审过的单全挂着项目）
@@ -263,8 +319,9 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
         # （2026-12-04 复核：原先清单缓存 24 小时、窗里没有重取，ERP 里今天建的客户 / 产品看不见，只好「新建」出重复的）
         products = catalog.products(session, refresh=True, max_hours=hours)
         customers = catalog.customers(session, refresh=True, max_hours=hours)
+    order_date = _date(draft.get("order_date"))
     plan = Plan(draft=dict(draft or {}), settings=settings,
-                order_date=_date(draft.get("order_date")), delivery_date=_date(draft.get("delivery_date")))
+                order_date=order_date, delivery_date=_delivery(draft.get("delivery_date"), order_date))
     # 合同上原来那几行（「还原」与下次再开窗认合同换没换用）；接着上一次改过的那一份时 `carry_requirements` 已经带着
     if not isinstance(plan.draft.get("requirements_source"), list):
         plan.draft["requirements_source"] = requirement_lines(plan.draft.get("requirements"))
@@ -284,22 +341,15 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     _derive(plan)
     glue = new_product.glue_depth(content_requirements(plan))
     plan.catalog, plan.glue = products, glue
-    # 上游大厂自己的产品结构代号（旗滨「10(C)WM(KNG178W)#2+12E(国结)+…-YK》18.0」，2026-12-08）：单据认得出是那家的，
-    # 照那家的写法规则写成 ERP 产品名再去对（`terms.erp_name`），代号里的胶深是这一行自己的；原来的代号留在 `code`
-    from bll.terms import library as terms
-
-    context = " ".join(_s(draft.get(k)) for k in ("format_title", "customer", "source_file"))
+    namer = _Namer(draft, products)
     for row in draft.get("items") or []:
         if not isinstance(row, dict):
             continue
         raw = _s(row.get("product_config"))
-        alias = terms.erp_name(raw, context) if raw else None
-        product = alias.name if alias is not None else raw
-        own_glue = alias.glue if alias is not None else ""
-        hit = match.match_product(product, products, conn=conn, glue_depth=own_glue or glue)
+        product, code, own_glue, hit, notes = namer.line(raw, conn=conn, glue=glue)
         qty = _num(row.get("qty"))
         plan.lines.append({"glass_no": _s(row.get("glass_no")), "product": product,
-                           "code": raw if alias is not None else "", "glue": own_glue,
+                           "code": code, "glue": own_glue, "spelled": notes,
                            "item": hit["item"], "candidates": hit["candidates"], "how": hit["how"],
                            "width": _num(row.get("width_mm")), "height": _num(row.get("height_mm")),
                            "qty": int(qty) if qty and float(qty).is_integer() else qty,
@@ -323,6 +373,7 @@ def make_plan(session, draft: dict, *, conn=None, prof: dict | None = None, refr
     plan.salesmen = _salesmen(session)
     plan.pack_options = _dict_names(session, "sdPackType")
     plan.fh_options = _dict_names(session, "sdTranType")
+    _derive(plan)               # 包装、运输方式再照 ERP 自己那两份下拉认一遍（2026-12-13，`pick_option`）
     refresh_steps(session, plan, first=True)
     return plan
 
@@ -340,11 +391,60 @@ def _stale_and_unmatched(session, draft: dict, products: list, customers: list, 
     if not known_no and match.match_customer(draft.get("customer"), number, customers, conn=conn)["item"] is None             and _s(draft.get("customer")):
         return True
     glue = new_product.glue_depth(requirement_lines(draft.get("requirements")))
+    namer = _Namer(draft, products)
     for row in draft.get("items") or []:
-        if isinstance(row, dict) and _s(row.get("product_config")) and match.match_product(
-                row.get("product_config"), products, conn=conn, glue_depth=glue)["item"] is None:
+        if isinstance(row, dict) and _s(row.get("product_config")) and namer.line(
+                _s(row.get("product_config")), conn=conn, glue=glue)[3]["item"] is None:
             return True
     return False
+
+
+class _Namer:
+    """这一单每一行拿什么名字去对 ERP 产品（`make_plan` 与「清单要不要重取」同一份，2026-12-13）：
+
+    1. 上游大厂自己的产品结构代号（旗滨「10(C)WM(KNG178W)#2+12E(国结)+…-YK》18.0」，2026-12-08）：单据认得出是那家的，
+       照那家的写法规则写成 ERP 产品名（`terms.erp_name`），代号里的胶深是这一行自己的；
+    2. 原写法在 ERP 产品清单里一字对得上（归一之后）、或人挑过记住了：照旧用原写法；
+    3. 都不是：照转合同那一份写成 ERP 的写法再去对（`product_name.spelled`，用户 2026-12-13「系统并没有把产品名称自动翻译成
+       正确录入格式」）——对上了用对上的，对不上照旧摆候选，「新建产品」拿改写过的那一串去拼。
+    改写过的（1、3）原来的写法留在 `code`（录单窗「合同上的产品」那一列摆它、返利照它记）。本厂规则只取一次（几行共用）。"""
+
+    def __init__(self, draft: dict, products: list) -> None:
+        self.products = products
+        self.terms_context = " ".join(_s(draft.get(k)) for k in ("format_title", "customer", "source_file"))
+        self.context = "\n".join(requirement_lines(draft.get("requirements")))
+        self._known = None
+        self._rules = None
+
+    def _in_catalog(self, name: str) -> bool:
+        if self._known is None:
+            self._known = {match.product_key(p.get("ItemName")) for p in self.products if isinstance(p, dict)}
+        return match.product_key(name) in self._known
+
+    def line(self, raw: str, *, conn=None, glue: str = "") -> tuple[str, str, str, dict, list]:
+        """(拿去对的名字, 原写法（没改写是空串）, 这一行自己的胶深, `match_product` 的结果, 按本厂缺省补了什么)。"""
+        from bll.terms import library as terms
+
+        alias = terms.erp_name(raw, self.terms_context) if raw else None
+        if alias is not None:
+            hit = match.match_product(alias.name, self.products, conn=conn, glue_depth=alias.glue or glue)
+            return alias.name, raw, alias.glue, hit, []
+        hit = match.match_product(raw, self.products, conn=conn, glue_depth=glue)
+        if not raw or hit["item"] is not None or self._in_catalog(raw):
+            return raw, "", "", hit, []
+        from bll.erp_api import product_name
+
+        if self._rules is None:
+            self._rules = product_name.program_rules()
+        got = product_name.spelled(raw, self.context, self._rules)
+        # 先认 ERP 里一字有的（添了「(结)」「暖边」的那一份在前：合同加工要求说了，ERP 里又正好有这个产品）
+        for name in dict.fromkeys((got.marked, got.plain)):
+            if name and match.product_key(name) != match.product_key(raw) and self._in_catalog(name):
+                return name, raw, "", match.match_product(name, self.products, conn=conn, glue_depth=glue), got.notes
+        # ERP 里都没有：每一层都认得出才换成只换写法的那一份（「新建产品」拿它去拼）；有一层认不出照原样
+        if got.readable and got.plain and match.product_key(got.plain) != match.product_key(raw):
+            return got.plain, raw, "", match.match_product(got.plain, self.products, conn=conn, glue_depth=glue), got.notes
+        return raw, "", "", hit, []
 
 
 def _dict_names(session, dicttype: str) -> list[str]:
@@ -757,7 +857,7 @@ def choose_contract(plan: Plan, choice: "sales_contract.Choice | None") -> bool:
         code = _s(choice.head.get("ProjectCode"))
         if code:
             plan.project = {"ProjectCode": code, "ProjectName": _s(choice.head.get("ProjectName"))}
-            plan.new_project = ""
+            plan.new_project, plan.new_project_wanted = "", False
     _derive(plan)
     return changed
 
@@ -920,15 +1020,15 @@ def _fh_of(text: str, fh: dict) -> str:
     return ""
 
 
-def _pack_of(text: str, settings: dict) -> str:
+def _pack_of(text: str, settings: dict, options=()) -> str:
     """审单详情里写的包装（「标准木箱」「铁架裸片」）→ ERP 包装方式：`pack_types` 的键或值（去掉「+」再比）对上就用它；
-    对不上用 `pack_type_other`（同合同上那一行对不上时）。"""
+    再照 ERP 包装方式那一份下拉认（`pick_option`，2026-12-13）；都对不上用 `pack_type_other`（同合同上那一行对不上时）。"""
     table = {k: _s(v) for k, v in (settings.get("pack_types") or {}).items() if _s(v)}
     want = match.norm(text).replace("+", "")
     for key, value in table.items():
         if want in (match.norm(key).replace("+", ""), match.norm(value).replace("+", "")):
             return value
-    return _s(settings.get("pack_type_other"))
+    return pick_option(text, options) or _s(settings.get("pack_type_other"))
 
 
 def _derive(plan: Plan) -> None:
@@ -950,16 +1050,22 @@ def _derive(plan: Plan) -> None:
                                               if v), ("", ""))
     plan.pack_text, tail = pack_parts(content_requirements(plan))
     table = {match.norm(k): _s(v) for k, v in (settings.get("pack_types") or {}).items() if _s(v)}
-    plan.pack_type = (table.get(match.norm(plan.pack_text)) or _s(settings.get("pack_type_other"))) if plan.pack_text else ""
+    plan.pack_type = (table.get(match.norm(plan.pack_text)) or pick_option(plan.pack_text, plan.pack_options)
+                      or _s(settings.get("pack_type_other"))) if plan.pack_text else ""
     if not plan.pack_text and _s(draft.get("packaging")):
         plan.pack_text = _s(draft.get("packaging"))
-        plan.pack_type = _pack_of(plan.pack_text, settings)
+        plan.pack_type = _pack_of(plan.pack_text, settings, plan.pack_options)
     fh = settings.get("delivery_fh") or {}
     plan.fh_type = _s(fh.get(_s(draft.get("delivery_mode"))))
     if not plan.fh_type and tail:
         plan.fh_type = _fh_of(tail, fh)
     if not plan.fh_type and _s(draft.get("transport")):
         plan.fh_type = _fh_of(draft.get("transport"), fh)
+    # 本厂资料的对照表对不上：照 ERP 运输方式那一份下拉认（「送货」「自提」原样就是 ERP 的一项，2026-12-13）
+    for text in (_s(draft.get("delivery_mode")), tail, _s(draft.get("transport"))):
+        if plan.fh_type:
+            break
+        plan.fh_type = pick_option(text, plan.fh_options)
     place = _SHIP_TO.search(tail)
     plan.dly_addr = place.group(1).strip() if place else _s(draft.get("delivery_address"))
     plan.link_man, plan.link_tel = _s(draft.get("customer_rep")), _s(draft.get("customer_tel"))
@@ -1030,7 +1136,10 @@ def set_header(plan: Plan, key: str, value) -> None:
     if key not in HEADER_KEYS:
         return
     text = _s(value)
-    plan.manual[key] = _date(text) if key in ("order_date", "delivery_date") else text
+    if key == "delivery_date":                      # 写天数（「20天」）的照订单日期往后数（2026-12-13）
+        plan.manual[key] = _delivery(text, plan.order_date)
+    else:
+        plan.manual[key] = _date(text) if key == "order_date" else text
     plan.draft["header_manual"] = dict(plan.manual)
     _derive(plan)
 
@@ -1051,7 +1160,7 @@ def _keep_customer(conn, customer: dict) -> None:
 
 def _fill_projects(session, plan: Plan, conn) -> None:
     ct_no = plan.customer["CTNo"]
-    plan.new_project = ""
+    plan.new_project, plan.new_project_wanted = "", False
     projects = catalog.projects(session, ct_no)
     found = match.match_project(plan.draft.get("project_name"), ct_no, projects, conn=conn)
     plan.project, plan.project_candidates = found["item"], found["candidates"]
@@ -1071,7 +1180,7 @@ def choose_customer(session, plan: Plan, customer: dict, *, conn=None) -> None:
 
 def choose_project(plan: Plan, project: dict | None, *, conn=None) -> None:
     """人挑了项目（None = 这一单不挂项目）。"""
-    plan.project, plan.new_project = project, ""
+    plan.project, plan.new_project, plan.new_project_wanted = project, "", False
     name = _s(plan.draft.get("project_name"))
     if conn is not None and project is not None and name and plan.customer is not None:
         match.remember(conn, "j", name, project["ProjectCode"], project.get("ProjectName", ""),
@@ -1084,6 +1193,7 @@ def choose_new_customer(plan: Plan, new: "masterdata.NewCustomer") -> None:
     was = plan.customer is None and plan.new_customer is not None
     plan.customer, plan.new_customer = None, new
     plan.project, plan.project_candidates, plan.new_project = None, [], ""
+    plan.new_project_wanted = False
     plan.all_projects = []
     if not _s(new.project):
         new.project = _s(plan.draft.get("project_name"))
@@ -1098,9 +1208,58 @@ def choose_new_customer(plan: Plan, new: "masterdata.NewCustomer") -> None:
                                                       for ln in plan.lines) else "") if plan.contract_required else "none"
 
 
+def begin_new_customer(session, plan: Plan, name: str) -> "masterdata.NewCustomer":
+    """点了「新建客户」：取 ERP 里新客户那几格能挑的（第一次，记在 `plan.customer_options`）、照 ERP 已有客户档案预填省市与物流区域，
+    业务员是这一单那一个（ERP 业务员里有才用）、联系人电话照单据，交给 `choose_new_customer`。录单窗与订单助手同一份（2026-12-13，
+    原先在录单窗里）。读 ERP 出错抛 ErpError。"""
+    if plan.customer_options is None:
+        plan.customer_options = masterdata.customer_options(session)
+    known = catalog.customers(session, max_hours=plan.settings.get("catalog_hours") or 24)
+    name = _s(name)
+    province, city = masterdata.guess_place(name, known)
+    salesmen = plan.customer_options.get("salesmen") or []
+    new = masterdata.NewCustomer(
+        name=name, province=province, city=city, region=masterdata.region_of(province, known),
+        salesman=plan.salesman if any(n == plan.salesman for n, _i in salesmen) else "",
+        linkman=_s(plan.draft.get("customer_rep")), tel=_s(plan.draft.get("customer_tel")))
+    new.salesman_id = dict(salesmen).get(new.salesman, "")
+    choose_new_customer(plan, new)
+    return new
+
+
+def region_children(session, plan: Plan, parent: str) -> list:
+    """ERP 地区表里 `parent` 下面那一级（新客户的市、区县）；读过的记在 `plan.region_kids`。读不出抛 ErpError。"""
+    from bll.erp_api import regions
+
+    parent = _s(parent)
+    if not parent:
+        return []
+    if parent not in plan.region_kids:
+        plan.region_kids[parent] = list(regions.children(session, parent))
+    return list(plan.region_kids[parent])
+
+
+def salesman_suggestions(plan: Plan, text: str = "", names=None) -> tuple[list[str], str]:
+    """业务员那一问摆哪几个、推荐哪一个（2026-12-13 订单助手）：([ERP 业务员名字…], 推荐的那一个或空串)。
+    先摆名字与这一单写的那一个互相包含的（「翟某」与「翟某某」），再摆 ERP 销售合同、客户档案上的；名单不长（十二个以内）就全摆。
+    推荐只在这一单写的那一个恰好对上一个 ERP 业务员时给；这一单没写、客户档案上那一个在名单里时推荐它。
+    `names`：拿哪一份名单（新客户那一问用 `customer_options` 里那一份；不给 = `plan.salesmen`）。"""
+    names = [_s(n) for n in names if _s(n)] if names is not None else [n for n, _i in plan.salesmen or [] if _s(n)]
+    want = match.norm(text or plan.salesman)
+    near = [n for n in names if want and len(want) >= 2 and (want in match.norm(n) or match.norm(n) in want)]
+    signed = _s(plan.contract.head.get("BizOpName")) if plan.contract is not None else ""
+    keeper = _s((plan.customer or {}).get("BPName"))
+    out = list(dict.fromkeys([*near, *(n for n in (signed, keeper) if n in names)]))
+    if len(names) <= 12:
+        out = list(dict.fromkeys([*out, *names]))
+    pick = near[0] if len(near) == 1 else (keeper if not want and keeper in names else "")
+    return out, pick
+
+
 def choose_new_project(plan: Plan, name: str) -> None:
-    """人点了「新建项目」：录的时候在 ERP 里给这个客户建这个名字的项目（同名的已经有了就用它）。"""
-    plan.project, plan.new_project = None, _s(name)
+    """人点了「新建项目」（或改了新项目的名字）：录的时候在 ERP 里给这个客户建这个名字的项目（同名的已经有了就用它）。
+    名字空着照样记下「要新建」（`new_project_wanted`），不录的理由里说「新建项目没填名称」。"""
+    plan.project, plan.new_project, plan.new_project_wanted = None, _s(name), True
 
 
 def choose_product(plan: Plan, index: int, item: dict, *, conn=None) -> None:
@@ -2112,7 +2271,7 @@ def _ensure_customer(session, plan: Plan, state: dict, keep, say, should_stop) -
                        "这一单没有录。", code="refused")
     plan.customer = customer
     if project is not None:
-        plan.project, plan.new_project = project, ""
+        plan.project, plan.new_project, plan.new_project_wanted = project, "", False
     _derive(plan)
 
 

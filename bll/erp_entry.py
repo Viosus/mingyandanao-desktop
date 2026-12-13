@@ -610,6 +610,105 @@ def approval_pending(values: dict | None) -> dict:
     return {}
 
 
+# ---------------------------------------------------------------- ERP 里删掉了的（2026-12-13）
+
+#: 记账里每一单自己的那几格（同 `order_push._PART_KEYS`；ERP 里那一张不在了，最外层这几格跟着拿掉）
+_PART_KEYS = ("djno", "djid", "step", "ctno", "fees", "routes", "reissued")
+#: 录完 / 录到一半那几格：这一份录过的单在 ERP 里全没了，退回「待录入」时一并拿掉
+_ENTERED_KEYS = ("erp", "erp_state", "order_no", "done_by", "done_at", "entering_by", "entering_at")
+
+
+def recorded_orders(values: dict | None) -> list[dict]:
+    """这一行记着 ERP 里有的那几张单 [{djno, djid, ctno}]（号折过、去重；`bll/erp_api/gone.py` 拿去核还在不在）。
+    录完的照 `erp`（分几单录的照 `erp.parts`），录到一半的照 `erp_state`（最外层与每一单的 `parts`）。没有回 []。"""
+    values = values if isinstance(values, dict) else {}
+    found: list[dict] = []
+    if _s(values.get("status")) == "done":
+        erp = values.get("erp") if isinstance(values.get("erp"), dict) else {}
+        parts = [p for p in erp.get("parts") or [] if isinstance(p, dict) and _s(p.get("djno"))]
+        found = parts or [{"djno": values.get("order_no") or erp.get("djno"), "djid": erp.get("djid"),
+                           "ctno": erp.get("ctno")}]
+    else:
+        state = values.get("erp_state") if isinstance(values.get("erp_state"), dict) else {}
+        parts = state.get("parts")
+        parts = list(parts.values()) if isinstance(parts, dict) else list(parts or [])
+        found = [state] + [p for p in parts if isinstance(p, dict)]
+    out: list[dict] = []
+    for rec in found:
+        no = _norm(rec.get("djno"))
+        if not no or any(o["djno"] == no for o in out):
+            continue
+        try:
+            djid = int(rec.get("djid") or 0)
+        except (TypeError, ValueError):
+            djid = 0
+        out.append({"djno": no, "djid": djid, "ctno": _s(rec.get("ctno") or values.get("ctno"))})
+    return out
+
+
+def numbered_rows(conn: sqlite3.Connection, order_id) -> dict:
+    """这一单记着 ERP 单号的那几行待录入单 {form_key: 值}（录完的、录到一半的）。"""
+    return {k: v for k, v in _rows(conn, order_id).items() if recorded_orders(v)}
+
+
+def forget_numbers(conn: sqlite3.Connection, order_id, key: str, numbers) -> list[str]:
+    """ERP 里已经没有了的那几张单（删了，或号被 ERP 重新发给了别的单）从这一行里拿掉，回拿掉了哪几个号（折过）；
+    这一行里没有它们回 []、什么都不写。提交。
+
+    - 这一行录过的单全没了：退回「待录入」（`status = pending`），下次「录进 ERP」照新单录；录完的那一份录完那几格拿掉，
+      录到一半的只拿掉每一单自己的那几格（几单共用的新建客户、销售合同留着，接着录不另建）；
+    - 分几单录的只没了几张：那几张从 `erp.parts`（录到一半的是 `erp_state.parts` 与最外层）里拿掉，剩下的照旧；
+      录完的那一份订单号换成剩下的第一张，ERP 生成的生产任务单（`erp.tasks`）里属于没了的那几张的一并拿掉；
+    - 拿掉了什么记在 `erp_gone`（[{numbers, at, by}]，只增）。文件夹上的订单号由调用方照这一份拿（`bll/erp_api/gone.py`）。"""
+    from bll.forms import save_draft
+
+    values = _load_key(conn, order_id, key)
+    gone = {_norm(n) for n in numbers or () if _norm(n)}
+    hit = [n for n in entry_numbers(values) if n in gone]
+    if not hit:
+        return []
+    if _s(values.get("status")) == "done":
+        erp = dict(values.get("erp") or {})
+        parts = [dict(p) for p in erp.get("parts") or [] if isinstance(p, dict) and _s(p.get("djno"))]
+        left = [p for p in parts if _norm(p.get("djno")) not in gone]
+        if parts and left:
+            erp["parts"] = left
+            erp["djno"], erp["djid"] = left[0].get("djno"), left[0].get("djid")
+            if any("approved" in p for p in left):
+                erp["approved"] = all(p.get("approved") is True for p in left)
+            erp["tasks"] = [t for t in erp.get("tasks") or []
+                            if isinstance(t, dict) and _norm(t.get("djno")) not in gone]
+            values["erp"], values["order_no"] = erp, _s(left[0].get("djno"))
+        else:
+            _back_to_pending(values)
+    else:
+        state = dict(values.get("erp_state") or {})
+        parts = state.get("parts")
+        if isinstance(parts, dict):
+            state["parts"] = {k: v for k, v in parts.items()
+                              if not (isinstance(v, dict) and _norm(v.get("djno")) in gone)}
+        if _norm(state.get("djno")) in gone:
+            for k in _PART_KEYS:
+                state.pop(k, None)
+        values["erp_state"] = state
+        if not recorded_orders(values):
+            # 录到一半的那几张全没了：退回「待录入」；几单共用的那几格（上一次新建的客户、销售合同…）留在记账里，
+            # 接着录时照旧认得出、不另建一份
+            values["status"] = "pending"
+            for k in ("entering_by", "entering_at"):
+                values.pop(k, None)
+    values["erp_gone"] = [*(g for g in values.get("erp_gone") or [] if isinstance(g, dict)),
+                          {"numbers": hit, "at": clock.now_str(), "by": _actor()}]
+    save_draft(conn, key, values, order_id=int(order_id), title=_title(values))   # save_draft 会提交
+    return hit
+
+
+def _back_to_pending(values: dict) -> None:
+    for k in _ENTERED_KEYS:
+        values.pop(k, None)
+    values["status"] = "pending"
+
+
 def status_of(conn: sqlite3.Connection, order_id, *, file_id=None) -> str:
     """这一单（给了 `file_id` 是那一份已制合同）的待录入单处在哪一步（pending / filled / done），没有是空串。"""
     if order_id is None:

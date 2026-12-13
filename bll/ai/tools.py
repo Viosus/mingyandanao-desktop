@@ -1398,6 +1398,9 @@ def _app_guide(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
 _KB_SECTION_PROP = {"type": "string",
                     "description": "哪个页签：pages 公司知识（缺省）/ industry 行业通识（国标这类）"}
 
+# 同一客户几单的返利汇总（2026-12-13，`bll/ai/rebate_tools.py`）
+from bll.ai import rebate_tools as _rebate_tools  # noqa: E402
+
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件的条数",
@@ -1935,8 +1938,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 录进 ERP（2026-11-18，`bll/erp_api`）：只替人打开资源页那一单的「录进 ERP」那一窗——客户、产品、销售合同、审核到哪一级
     # 都在窗里给人看、给人挑，人点了「录进 ERP」才录，所以这里不弹确认卡（窗就是那一道确认）。网页版没有（ERP 口令只在本人电脑上）
     ToolSpec("erp_push",
-             "把某一单录进公司的 ERP（不用人打开 ERP）：打开资源页这一单的「录进 ERP」那一窗，客户、产品、销售合同、"
-             "审核到哪一级都在窗里给用户看、给用户挑，用户点了才录、录完审核。**只录这一单「已制合同」里放着的最终合同**"
+             "把某一单录进公司的 ERP（不用人打开 ERP）：读 ERP、逐格对上，对不上的（客户、项目、业务员、产品、单价、销售合同、"
+             "包装、交货日期…）在右边订单助手卡上一项一项问用户，最后一题摆要录的摘要，用户点了「录进 ERP」才录、录完审核"
+             "（订单助手用不了时照旧打开「录进 ERP」那一窗）。**只录这一单「已制合同」里放着的最终合同**"
              "（order_files 里单据类型是已制合同的那几份）：几份已制合同各录一次 ERP、录出来的号都记在这个文件夹上；"
              "给 file_id 点名其中一份；不给就用唯一一份还没录进 ERP 的（get_order 列着哪几份录过了）。"
              "已制合同里还没有合同时录不了——转出来的合同、合同草稿、待录入单都不算。**打开窗不写任何数据**，ERP 那边也没动",
@@ -1945,6 +1949,21 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                              "description": "要录的那份已制合同的文件编号（只有一份还没录进 ERP 时可不给）"}},
                 ["order_id"]),
              _ui_only, True, surface="ui", ui_action="erp_push"),
+    # 同一客户几单的返利（2026-12-13 用户：「能在明言AI里面汇总几个订单的返利，逻辑在于同一客户多订单」）：每一单就是那一单
+    # 「返利明细」页签上那张返利审批表（人改过存过的照存的，没改过的照已制合同带出），几单合起来。带价：要看价权限
+    ToolSpec("rebate_summary",
+             "汇总同一个客户几单的返利：给 customer 汇总这一家的订单（全称、简称、别名都认），或给 order_nos / order_ids 只汇总"
+             "那几单，可用 since / until 按下单日期筛。每一单就是订单文件夹「返利明细」页签上那张返利审批表（人改过存过的照存的，"
+             "没改过的照已制合同、再照库里的明细带出；返利单价照录 ERP 时填的「返利平方单价」带，别的空着）：交回每一单的结算面积与"
+             "返利总计、按产品（产品名称 + 合同单价 + 返利单价）并起来的、算得出的几单相加。有一行没填返利单价或没写全高宽数量的那一单"
+             "算不出、不算进合计，交回里写着原因——照实转述，别替它补数。客户名对不上时交回相近的几家，问用户是哪一家。"
+             "要看价权限。只读",
+             _p(_rebate_tools.PROPS), _rebate_tools.rebate_summary, True, needs_ctx=True),
+    ToolSpec("rebate_summary_file",
+             "把 rebate_summary 那一份汇总出成一份返利汇总表 xlsx（汇总 / 按产品 / 明细三张表）放进对话里，参数同 rebate_summary。"
+             "不登记进库。要看价权限。只产一份文件，直接执行",
+             _p(_rebate_tools.PROPS), _rebate_tools.rebate_summary_file, False, needs_ctx=True, asks=False,
+             brief=_rebate_tools.brief_rebate_summary_file),
     # 订单助手（2026-12-09，`bll/order_assist`）：让整理功能填合同预览（同预览上「填写」，只产一份草稿、不登记，不弹卡）；
     # 放进已制合同（同卡上那颗键，存进本单并改成已制合同——写操作，恒弹卡）
     ToolSpec("contract_fill",
@@ -2770,10 +2789,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "orders": ("订单与出单",
                "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
                "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论、补审单详情的几项、让整理功能填合同预览、"
-               "把合同预览放进已制合同；配了订单包规则的厂：订单包里的提料单分补单 / 送检 / 常规、补单反查原单、"
-               "查结算要附的资料缺哪几样",
+               "把合同预览放进已制合同、汇总同一客户几单的返利（出返利汇总表）；配了订单包规则的厂：订单包里的提料单分补单 / 送检 / 常规、"
+               "补单反查原单、查结算要附的资料缺哪几样",
                ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
-                "order_export_readiness", "open_order", "open_form", "erp_push",
+                "order_export_readiness", "open_order", "open_form", "erp_push", "rebate_summary", "rebate_summary_file",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status",
                 "inbox_answer", "contract_fill", "contract_finalize",
                 "wl_classify_package", "wl_supplement_lookup", "wl_settlement_check")),

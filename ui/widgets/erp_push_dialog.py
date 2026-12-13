@@ -236,6 +236,19 @@ class ErpPushDialog(QDialog):
         self._project.setObjectName("erpPushProject")
         self._project.setAccessibleName(_et.FIELD_PROJECT)
         self._project.activated.connect(self._on_project)
+        # 新项目的名字（2026-12-13 用户「在录入erp界面的项目里面无法新建项目」）：挑了「新建项目」、或新客户的第一个项目才露出来
+        self._new_project_name = QLineEdit()
+        self._new_project_name.setObjectName("erpPushNewProjectName")
+        self._new_project_name.setAccessibleName(_et.FIELD_NEW_PROJECT_NAME)
+        bare_placeholder(self._new_project_name, _et.FIELD_NEW_PROJECT_NAME)
+        self._new_project_name.editingFinished.connect(self._on_new_project_name)
+        self._new_project_name.hide()
+        project_cell = QWidget()
+        project_row = QHBoxLayout(project_cell)
+        project_row.setContentsMargins(0, 0, 0, 0)
+        project_row.setSpacing(6)
+        project_row.addWidget(self._project, 1)
+        project_row.addWidget(self._new_project_name, 1)
         self._salesman = self._header_combo("erpPushSalesman", _et.FIELD_SALESMAN, "salesman",
                                             [n for n, _i in plan.salesmen])
         # 联系人：能写，也能从这一家在 ERP 里的联系人里挑（项目的、客户档案的；2026-12-07 第 1 条），挑了电话跟着换
@@ -283,7 +296,7 @@ class ErpPushDialog(QDialog):
         self._approve.activated.connect(self._on_approve)
         pairs = [(_et.FIELD_DJNO, self._djno), (_et.FIELD_ORDER_DATE, self._order_date),
                  (_et.FIELD_SO_TYPE, self._so_type), (_et.FIELD_CNO, self._cno), (_et.FIELD_CUSTOMER, self._customer),
-                 (_et.FIELD_PROJECT, self._project), (_et.FIELD_PROJECT_AREA, self._area), (_et.FIELD_SALESMAN, self._salesman),
+                 (_et.FIELD_PROJECT, project_cell), (_et.FIELD_PROJECT_AREA, self._area), (_et.FIELD_SALESMAN, self._salesman),
                  (_et.FIELD_LINK_MAN, self._link_man), (_et.FIELD_LINK_TEL, self._link_tel),
                  (_et.FIELD_PACK, self._pack), (_et.FIELD_FH, self._fh),
                  (_et.FIELD_DELIVERY, self._delivery), (_et.FIELD_DLY_ADDR, self._dly_addr),
@@ -575,24 +588,30 @@ class ErpPushDialog(QDialog):
                 projects.append(p)
             for p in projects:
                 self._project.addItem(str(p.get("ProjectName") or p.get("ProjectCode")), p)
+            # 「新建项目」：挑了客户就永远在（2026-12-13 用户「在录入erp界面的项目里面无法新建项目」——原先只在合同上写了项目名、
+            # 客户名下又没有这个名字时才摆，名字也改不了）。合同上写的名字客户名下没有就预填它；名字在旁边那一格里写、能改
             wanted = str(plan.draft.get("project_name") or "").strip()
+            if any(str(p.get("ProjectName") or "").strip() == wanted for p in projects):
+                wanted = ""
             new_at = -1
-            if plan.customer is not None and wanted and not any(
-                    str(p.get("ProjectName") or "").strip() == wanted for p in projects):
+            if plan.customer is not None:
                 new_at = self._project.count()
-                self._project.addItem(_et.new_project(wanted), {_et.NEW_PROJECT_KEY: wanted})
+                self._project.addItem(_et.new_project(plan.new_project or wanted), {_et.NEW_PROJECT_KEY: wanted})
             self._project.addItem(_et.NO_PROJECT, None)
+            new_chosen = plan.project is None and (bool(plan.new_project) or plan.new_project_wanted)
             if plan.project:
                 self._project.setCurrentIndex(0)
-            elif plan.new_project and new_at >= 0:
+            elif new_chosen and new_at >= 0:
                 self._project.setCurrentIndex(new_at)
             else:
                 self._project.setCurrentIndex(self._project.count() - 1)
             fresh = plan.customer is None and plan.new_customer is not None
-            if fresh:                               # 新客户：第一个项目跟客户一起建，这一单挂它
+            if fresh:                               # 新客户：第一个项目跟客户一起建，这一单挂它（名字照样能改）
                 self._project.clear()
                 self._project.addItem(_et.new_project(plan.new_customer.first_project()), None)
             self._project.setEnabled(not fresh)
+            self._new_project_name.setVisible(fresh or (new_chosen and new_at >= 0))
+            self._new_project_name.setText(plan.new_customer.first_project() if fresh else plan.new_project)
             self._fill_header()
             self._fill_contract()
             self._approve.setCurrentIndex(max(0, self._approve.findData(plan.approve_until)))
@@ -759,7 +778,8 @@ class ErpPushDialog(QDialog):
         checkable = len(plan.lines) > 1
         self._picked = {i for i in self._picked if 0 <= i < len(plan.lines)} if checkable else set()
         for r, line in enumerate(plan.lines):
-            # 合同上的产品：单子上写的（旗滨那种产品结构代号照原样摆，写成的 ERP 产品名在悬停里，`terms.erp_name`）
+            # 合同上的产品：单子上写的（旗滨那种产品结构代号、员工照客户写法开的名字照原样摆，写成的 ERP 产品名与按本厂缺省补了
+            # 什么在悬停里，`terms.erp_name` / `product_name.spelled`，2026-12-13）
             cells = (str(r + 1), line.get("code") or line["product"], "", _et.num(line["price"]), line["glass_no"],
                      _et.num(line["width"]),
                      _et.num(line["height"]), _et.num(line["qty"]), "", order_push.line_drawing(line),
@@ -773,7 +793,7 @@ class ErpPushDialog(QDialog):
                 if c == _et.LINE_PRICE_COL:
                     item_data_tip(cell, _et.price_tip(line))
                 elif c == 1 and line.get("code"):
-                    item_data_tip(cell, line["product"])
+                    item_data_tip(cell, "\n".join([line["product"], *(line.get("spelled") or [])]))
                 elif c == _et.LINE_DRAWING_COL:
                     item_data_tip(cell, text)                   # 图号常很长、列窄时截短，悬停是全文
                 self._lines.setItem(r, c, cell)
@@ -998,27 +1018,20 @@ class ErpPushDialog(QDialog):
 
     def _start_new_customer(self, name: str) -> None:
         """点了「新建客户」：取 ERP 里能挑的那几样（第一次）、照 ERP 已有客户档案预填省市与地区，摆出那一块。"""
-        from bll.erp_api import catalog, masterdata, order_push
+        from bll.erp_api import order_push
         from bll.erp_api.session import ErpError
 
         plan = self._plan
         if plan.new_customer is None or plan.customer is not None:
+            if plan.customer_options is None and self._options is not None:
+                plan.customer_options = self._options
             try:
                 with self._waiting():
-                    if self._options is None:
-                        self._options = masterdata.customer_options(self._session)
-                    known = catalog.customers(self._session, max_hours=plan.settings.get("catalog_hours") or 24)
+                    new = order_push.begin_new_customer(self._session, plan, name)    # 订单助手同一份（2026-12-13）
             except ErpError as exc:
                 self._status.setText(exc.said)
                 return
-            province, city = masterdata.guess_place(name, known)
-            new = masterdata.NewCustomer(
-                name=name, province=province, city=city, region=masterdata.region_of(province, known),
-                salesman=plan.salesman if any(n == plan.salesman for n, _i in self._options["salesmen"]) else "",
-                linkman=str(plan.draft.get("customer_rep") or "").strip(),
-                tel=str(plan.draft.get("customer_tel") or "").strip())
-            new.salesman_id = dict(self._options["salesmen"]).get(new.salesman, "")
-            order_push.choose_new_customer(plan, new)
+            self._options = plan.customer_options
             self._put_new_customer(new)
         self._fill()
 
@@ -1150,9 +1163,35 @@ class ErpPushDialog(QDialog):
 
         project = self._project.itemData(index)
         if isinstance(project, dict) and _et.NEW_PROJECT_KEY in project:
-            order_push.choose_new_project(self._plan, project[_et.NEW_PROJECT_KEY])
+            order_push.choose_new_project(self._plan, self._plan.new_project or project[_et.NEW_PROJECT_KEY])
+            self._new_project_name.setText(self._plan.new_project)
+            self._new_project_name.show()
+            self._new_project_name.setFocus()
             return
+        self._new_project_name.hide()
         self._with_conn(lambda conn: order_push.choose_project(self._plan, project, conn=conn))
+
+    def _on_new_project_name(self) -> None:
+        """新项目的名字改了：挑了「新建项目」的照它建；新客户的第一个项目也照它（2026-12-13）。下拉那一项的字跟着换。"""
+        from bll.erp_api import order_push
+
+        plan = self._plan
+        if self._filling or self._new_project_name.isHidden():
+            return
+        name = self._new_project_name.text().strip()
+        if plan.customer is None and plan.new_customer is not None:
+            if name == plan.new_customer.first_project():
+                return
+            plan.new_customer.project = name
+            order_push.choose_new_customer(plan, plan.new_customer)
+            self._fill()
+            return
+        if plan.project is not None or name == plan.new_project:
+            return
+        order_push.choose_new_project(plan, name)
+        at = self._project.currentIndex()
+        if at >= 0:
+            self._project.setItemText(at, _et.new_project(name))
 
     def _on_contract(self, index: int) -> None:
         from bll.erp_api import order_push
@@ -1368,9 +1407,11 @@ class ErpPushDialog(QDialog):
         return True
 
     def _flush_requirements(self) -> None:
-        """人刚改完加工要求、还没到停手那一下就点了键：先把这一下交掉（不然录进去的是改之前的）。"""
+        """人刚改完加工要求、还没到停手那一下就点了键：先把这一下交掉（不然录进去的是改之前的）。
+        新项目的名字同理（敲完没离开那一格就点了键，2026-12-13）。"""
         if self._req_timer.isActive():
             self._apply_requirements()
+        self._on_new_project_name()
 
     def plan(self):
         self._flush_requirements()

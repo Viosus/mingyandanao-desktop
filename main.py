@@ -544,6 +544,10 @@ def _isolate_db_for_selftest() -> str:
     from activity import shop_board as _shop_board
 
     _shop_board.AUTO = False
+    # 进订单文件夹时后台核 ERP 里那几张单还在不在（2026-12-13）：自检 / 截图不起、不连 ERP、不改公司库
+    from activity import erp_gone_check as _erp_gone_check
+
+    _erp_gone_check.AUTO = False
     # ODA 官网也不去（2026-10-12 设置页「下载安装转换器」）：自检真点那颗键也挡在网络之前
     from bll.dwg import oda_install as _oda_install
 

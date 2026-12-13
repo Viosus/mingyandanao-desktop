@@ -222,6 +222,10 @@ def pytest_configure(config):
     from activity import todo_reminder as _todo_reminder
 
     _todo_reminder.AUTO = False
+    # 进订单文件夹时后台核 ERP 里那几张单还在不在（2026-12-13）：测试全程不起（要测的用例自己打开 `erp_gone_check.AUTO`）
+    from activity import erp_gone_check as _erp_gone_check
+
+    _erp_gone_check.AUTO = False
     # 一键下载安装 ODA 转换器（2026-10-12）：测试全程不去 ODA 官网（没注 MockTransport 的请求一律拒）
     from bll.dwg import oda_install as _oda_install
 

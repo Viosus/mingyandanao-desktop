@@ -55,6 +55,9 @@ REQ_RESET = "还原"
 NO_PROJECT = "不挂项目"
 #: 项目下拉里「新建」那一项的数据（`ui/widgets/erp_push_dialog.py` 认它）
 NEW_PROJECT_KEY = "__new_project__"
+#: 项目下拉里「新建项目」那一项（合同上没写项目名、或写的名字客户名下已经有了；2026-12-13 起只要挑了客户就永远在）与它旁边写名字的那一格
+NEW_PROJECT = "新建项目"
+FIELD_NEW_PROJECT_NAME = "新项目名称"
 #: 客户下拉里「新建」那一项的数据；新建客户那一块的标题与几格的名字
 NEW_CUSTOMER_KEY = "__new_customer__"
 #: 明细那一列产品下拉里「新建」那一项的数据
@@ -231,8 +234,12 @@ def product_text(item: dict) -> str:
 
 
 def new_project(name: str) -> str:
-    """项目下拉里「在 ERP 里新建这个名字的项目」那一项。"""
-    return f"新建项目「{name}」"
+    """项目下拉里「在 ERP 里新建这个名字的项目」那一项（名字空着就是「新建项目」，名字在旁边那一格里写）。"""
+    return f"{NEW_PROJECT}「{name}」" if str(name or "").strip() else NEW_PROJECT
+
+
+#: 点「录进 ERP」时这一份 / 这几份记着已经录过：先到 ERP 里核那几张单还在不在（2026-12-13，`activity/erp_gone_check.py`）
+CHECKING_GONE = "正在核 ERP 里的单还在不在"
 
 
 def not_pushed(problems: list[str]) -> str:

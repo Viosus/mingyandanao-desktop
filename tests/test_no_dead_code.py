@@ -56,6 +56,7 @@ SEAMS: dict = {
     ("bll/store/conn_reuse.py", "idle_count"): "测试钩子：用例核对用过的连接确实还回池子了",
     ("ui/widgets/grid_backdrop.py", "reset_config_cache"): "测试钩子：网格底的配置读出来记 2 秒，用例改了配置要清",
     ("web/server/routers/customer_sync.py", "reset_for_tests"): "测试钩子：双端同步清单按人记在进程内，用例之间清掉",
+    ("bll/order_assist/erp_ask.py", "drop_all"): "测试钩子：订单助手里等着问的录单按单记在进程内，用例之间清掉（连同 ERP 会话）",
 }
 
 #: (文件, 限定名) → 理由。框架按名字回调、或别的扫描认不出的动态取用。

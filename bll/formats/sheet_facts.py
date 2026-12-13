@@ -666,6 +666,20 @@ def _opaque_code(piece: str) -> bool:
         return False
     rest = _FILM_CODE_RE.sub(" ", _PAREN_FILM_CODE_RE.sub(" ", piece))
     return bool(_LETTER_RUN_RE.search(_KNOWN_ASCII_RE.sub(" ", rest)))
+
+
+def letters_known(config: str) -> bool:
+    """产品名称里的英文字母都是认得的那几样（Low-E、PVB / SGP / EVA、mm、Ar、HS / TP / FT、括号里的），中空层的「A」不算：
+    没有各家自己的字母代号（「19(C)G」的 G、「2.28SG」、末尾的「-Z」、「6C」的 C）。哪一层是什么照统一拆层器（铁律 14）。
+    录 ERP 时改写产品名称用（`bll/erp_api/product_name`，2026-12-13）：认不得的代号经 `canonical_config` 补了 mm，
+    改出来的就是一串看着像、其实谁都不认得的名字（「19mm(C)G+2.28SG+19mm(C)G-Z」），宁可照原样。"""
+    for seg in gn.layers_of(str(config or "")):
+        if gn.segment_kind(seg) == "spacer":
+            continue
+        rest = _KNOWN_ASCII_RE.sub(" ", seg)
+        if any(ch.isascii() and ch.isalpha() for ch in rest):
+            return False
+    return True
 #: 产品名称里不写的工艺字样（2026-11-14 用户拍板写死：彩釉、烤漆、烤黑油、丝印写在加工要求「彩釉：」那一行）
 _GLAZE_IN_NAME_RE = _re.compile(r"(?:低温|高温)?(?:边部|满版|满板|半版)?(?:彩釉|烤漆|烤黑油|烤釉|丝网印刷|丝网印|丝印)")
 #: 膜系号前面那几个字母是这几样的不是膜系号（钢化代号加厚度「TP15」、「AR16」这种）
@@ -1138,15 +1152,12 @@ def _coating_before_temper(layer: str) -> str:
     return layer[:t.start()] + layer[t.end():c.end()] + layer[t.start():t.end()] + layer[c.end():]
 
 
-#: 整个配置末尾「〈钢化程度〉〈夹胶 / 中空〉」这种品种字样（「12钢化夹胶中空」）：钢化程度说的是每一片，品种字样不另成一项
-_CATEGORY_TAIL_RE = _re.compile(r"(弯?半?钢化)((?:(?:夹胶|夹层)(?:中空)?|夹中空|中空)(?:玻璃)?)\s*$")
-
 
 #: 配置后面另起一截说整块玻璃的品种（2026-10-27 比对组组8 料单「规格型号」那一格：
 #: 「12+12Ar+12L0W-E+12Ar+12L0W-E(暖边)\n三玻两腔中空钢化超白玻璃」，员工写「12mm超白L0W-E钢化+12Ar暖边(结)+…+12mm超白钢化」）：
 #: 里面的钢化程度与颜色说的是每一片，写进每一片；品种字样本身不进产品名称。**只认这几个字拼成的一截**——里面有别的字
 #: （均质、Low-E、弯…）就整截不动、交给规则与模型的改写；还得是另起一截（前面有空白 / 换行）或「三玻两腔」这种开头，
-#: 紧贴在最后一片后面的「12钢化中空」归 `_CATEGORY_TAIL_RE` 那一份
+#: 紧贴在最后一片后面的「12钢化中空」「6中空钢化」归 `_category_cut`（统一拆层器的 `CATEGORY_TAIL_RE` 两种先后）
 _DESC_TAIL_RE = _re.compile(r"(\s*)((?:[单双三四]玻)?(?:[单一双两二三]腔)?(?:中空|夹胶|夹层|半?钢化|超白|白玻|普白)+玻璃)\s*$")
 #: 最后一片后面括着的「(暖边)」（同一份料单）：说的是中空层用暖边，不是最后那一片的工艺——写进每一个中空层
 _WARM_TAIL_RE = _re.compile(r"\s*[(（]\s*暖边\s*[)）]\s*$")
@@ -1250,15 +1261,36 @@ def lowe_face(config: str) -> int | None:
     return None
 
 
+def _category_cut(text: str) -> tuple[str, str, str]:
+    """配置末尾说整块玻璃品种的那串字样，两种先后都认（判据只在统一拆层器：`gn.CATEGORY_TAIL_RE`「…+6钢化中空玻璃」、
+    2026-12-13 起 `gn.CATEGORY_TAIL_REV_RE`「…+6中空钢化玻璃（色号：…）」）：回 (拿掉字样之后的配置, 钢化程度, 后面括着的那句说明)。
+    只认「不止一项、最后一项是一片玻璃 + 这串字样」；整串只有品种字样的、不是的回 (原样, "", "")。
+    正序的钢化程度照原先留在最后一片上；倒序的整串拿掉（「6中空钢化」那一片原先被当成 6mm 的中空层），钢化程度由调用方写进每一片。
+    括着的说明（色号）说的是整块玻璃：`canonical_config` 接回产品名称末尾，录 ERP 对产品时不带（`category_note`）。"""
+    parts = split_top(text)
+    if len(parts) < 2 or not _GLASS_HEAD_RE.match(parts[-1]):
+        return text, "", ""
+    m = gn.CATEGORY_TAIL_RE.search(text)
+    if m:
+        return text[:m.start(2)].rstrip(), m.group(1), ""
+    m = gn.CATEGORY_TAIL_REV_RE.search(text)
+    if not m or not text[:m.start()].strip():
+        return text, "", ""
+    rest = text[m.end(2):].lstrip()
+    if rest.startswith("玻璃"):
+        rest = rest[2:]
+    return text[:m.start()].rstrip(), m.group(2), rest.strip()
+
+
 def category_temper(config: str) -> str:
-    """配置末尾品种字样前面的钢化程度（「…+12钢化夹胶中空」回「钢化」）；没有回空串。"""
-    m = _CATEGORY_TAIL_RE.search(layer_text(str(config or "")))
-    if not m:
-        return ""
-    parts = split_top(layer_text(str(config or "")))
-    last = parts[-1] if parts else ""
-    # 只认「最后一项是一片玻璃 + 这串字样」：「6+12A+6钢化中空」「…+12钢化夹胶中空」；整串只有品种字样的不算
-    return m.group(1) if len(parts) > 1 and _GLASS_HEAD_RE.match(last) else ""
+    """配置末尾品种字样里的钢化程度（「…+12钢化夹胶中空」「…+6中空钢化玻璃」回「钢化」）；没有回空串。"""
+    return _category_cut(layer_text(str(config or "")))[1]
+
+
+def category_note(config: str) -> str:
+    """配置末尾倒序品种字样后面括着的那句说明（「…+6中空钢化玻璃（色号：灰）」回「（色号：灰）」）；没有回空串。
+    录 ERP 对产品用（`bll/erp_api/product_name.spelled`）：ERP 的产品名里没有这句，对之前拿掉。"""
+    return _category_cut(layer_text(str(config or "")))[2]
 
 
 def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "",
@@ -1319,9 +1351,8 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     # 最后一片后面的「(暖边)」写进每一个中空层（同一份料单，员工写「12Ar暖边(结)」两层都有）
     text, warm_all = _warm_tail(text)
     # 末尾「钢化夹胶中空」这种品种字样：钢化程度写进没写的每一片，品种字样拿掉（2026-10-24 订单组1，员工三片都写钢化）
-    cat = category_temper(text)
+    text, cat, cat_note = _category_cut(text)
     if cat:
-        text = text[:_CATEGORY_TAIL_RE.search(text).start(2)].rstrip()
         pane_temper = pane_temper or cat
     parts, seps = split_top(text), seps_top(text)
     if cat and not all_color and len(parts) > 1:
@@ -1442,6 +1473,8 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     joined = out[0]
     for sep, part in zip(seps, out[1:]):
         joined += sep + part
+    if cat_note:
+        joined += cat_note          # 倒序品种字样后面括着的说明（色号）说的是整块玻璃，照原样接在最后
     return joined, notes
 
 

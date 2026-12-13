@@ -4769,6 +4769,33 @@
   窗开着时被改过就不改；网页版打开前 `GET …/order_nos` 现读）；`order_rename` 清订单号的卡写清另记的第一个改作订单号。
   **没在真 ERP 上录过第二份已制合同**。测试 `tests/test_order_numbers_1212.py`、`test_erp_many_finals_1212.py`、
   `test_erp_split_groups_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`。
+- **录进 ERP 三处 + 明言AI 汇总返利（2026-12-13 用户：「在已制合同录入erp的时候系统并没有把产品名称自动翻译成正确录入格式。以及在录入erp界面的项目里面
+  无法新建项目。以及在erp里删除了订单以后订单文件夹的订单号和录入状态都没刷新。以及用户要求能在明言AI里面汇总几个订单的返利，逻辑在于同一客户多订单。」）**。
+  代码地图 31 号五之十七、01 号「返利明细」页签末。**别退回去的**：① 已制合同上照客户写法写的产品名称先照转合同那一套写成 ERP 的写法再去对
+  （`order_push._Namer` + `bll/erp_api/product_name.py`，**不另写一份改写规则**）：原写法 ERP 里对得上照用；照合同加工要求添了「(结)」「(透明)」「暖边」的
+  那一份只在 ERP 里一字有这个产品时才用；有一层认不出（`sheet_facts.letters_known`）又不在 ERP 清单里的整串不改；原写法进 `code`；
+  ② 「录进 ERP」那一窗项目一格只要有客户就摆「新建项目」、旁边一格写名字（`Plan.new_project_wanted`，名字空着「新建项目没填名称」不录）；
+  ③ ERP 里删了的单（`bll/erp_api/gone.py`）：按号查不到、或单据 ID 对不上（号被重发）才算删了，**连不上 ERP 一个字不改**；待录入单退回待录入
+  （`erp_entry.forget_numbers`，分几单录的只拿那几张）、文件夹上的号整组换掉（`set_order_numbers(note=)`），人手填的号不动；进文件夹隔本厂资料
+  `erp.gone_check_minutes`（缺省 10）后台核一次（`activity/erp_gone_check.py`，测试与自检 `AUTO = False`），点「录进 ERP」之前也核；
+  ④ 返利汇总 `bll/rebate_summary.py` 照每一单「返利明细」那张表（`rebate_form.build`，不另算）合起来，缺返利单价 / 高宽数量的那一单**不算进合计、照实点名**；
+  明言AI `rebate_summary`（只读）/ `rebate_summary_file`（xlsx 放进对话、**不登记进库**，带价）；看价与 `orders.rebate` 两道闸。
+  「6+12A+6中空钢化玻璃」这种品种字样写在钢化程度前面的（统一拆层器 3fc079e6 认了），`sheet_facts._category_cut` 两种先后都照拆层器的
+  `CATEGORY_TAIL_RE` / `CATEGORY_TAIL_REV_RE` 认（自己那份 `_CATEGORY_TAIL_RE` 删了），每一片补 mm、写钢化；后面括着的色号整理留在末尾、
+  录 ERP 对产品时不带（`category_note`）。**没在真 ERP 上试过**。
+  测试 `tests/test_erp_fixes_1213.py`、`tests/test_rebate_summary.py`。
+- **录进 ERP 的信息一律整理成 ERP 的格式，定不了的在订单助手卡上一题一题问（2026-12-13 第二笔，用户：「其实不止是产品名称的问题，所有的信息都要
+  整理成可以直接进入erp的格式，不然录入erp的路永远不是畅通的，用户体验永远差。如果有很多不清楚不明白的地方直接通过ai窗口问用户就行了。」）**。
+  拍板两条（问过，别再问）：**一题一题答完，卡上最后一题直接录**（摆摘要，点「录进 ERP」在后台录、不弹窗；另有「打开录进 ERP 窗」）；
+  **资源页那颗「录进 ERP」遇到要问的也转到明言AI 里问**（所有入口同一条路）。代码地图 31 号五之十八、24 号末节。**别退回去的**：
+  ① 整理只在 `order_push.make_plan`（录单窗与卡上同一份）：包装、运输方式照 ERP 自己那两份下拉认（`pick_option`：一模一样、恰好一项互相包含、
+  几项都写着时取把别的都包住的那一项；「A+B」那种要两样都写了才算，**不替人添一样没写的**），交货日期写天数的照订单日期往后数（`_delivery`），
+  新客户那几格的猜法从录单窗搬进 `begin_new_customer`；② 问的判据只在 `bll/order_assist/erp_ask.py`（零 Qt）：`ErpPushFlow._open` 先交给发起那一页的
+  `erp_ask_handler`（订单助手控制器 `take_erp_ask`），订单助手用不了、不在这一单的文件夹、对话换不过去照旧弹窗；题照录单窗的先后，推荐最多一个、
+  只给程序核过的，「其他」写的要对得上 ERP 里的一项、数要是数；答一题在后台线程上改那一份 plan（**不在界面线程上读 ERP**）；
+  最后一题点「录进 ERP」= 同窗里那一下（`push_ask`），审核前那句提醒照旧问；③ 等人答的那一份按单记在进程里、30 分钟作废；`card.build` 有它或正在读 ERP
+  就算要摆卡。网页版没有直连 ERP，这一段没有网页版。**没在真 ERP 上试过**（离屏真点：「其他」写客户与天数、录进假 ERP、订单号写回）。
+  测试 `tests/test_erp_ask_1213.py`、`tests/test_erp_ask_offscreen_1213.py`。
 - **旗滨的产品代号写成 ERP 产品名再去对；信义扫描件照「单据格式」读（2026-12-08，第 5 条后一半）**。31 号五之十三。**别退回去的**：
   ① 写法规则只在 `bll/terms/structure.py`（照旗滨《ERP系统产品结构编码规则》，写成的样子照锦绣前程 ERP 现成产品名——只读查过 3422 个），
   **整串都读得懂才写**，编码规则里有、ERP 没有现成写法的一律整串不写（不猜）；② 只在原文认得出是旗滨的时候用（术语库「旗滨」那一家 `structure: qibin`，

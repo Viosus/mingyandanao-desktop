@@ -681,7 +681,78 @@ erp手动录入时用的模板」「加工要求需要按顺序包含所有的�
 另记的号也认；**没在真 ERP 上录过第二份已制合同**。测试 `tests/test_order_numbers_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_split_groups_1212.py`、
 `test_erp_multi_jx_ui_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py` 两条改过的。
 
+## 五之十七、2026-12-13：产品名称写成 ERP 的写法、项目随时能新建、ERP 里删了的单清掉
+
+用户：「在已制合同录入erp的时候系统并没有把产品名称自动翻译成正确录入格式。以及在录入erp界面的项目里面无法新建项目。以及在erp里删除了订单以后
+订单文件夹的订单号和录入状态都没刷新。」没问用户、按这几条定的（交付时说了）：改写照转合同那一套、不另写；项目一格只要有客户就能新建、名字能写；
+ERP 里查不到、或号被重发给别的单的才算删了，连不上 ERP 一个字不改。
+
+**产品名称（`order_push._Namer`、新 `bll/erp_api/product_name.py`）**：先旗滨代号（`terms.erp_name`，12-08）；原写法 ERP 里对得上、或人挑过记住了的照用原写法；
+别的照转合同那一份写成 ERP 的写法（`sheet_facts.canonical_config` + `source_marks`，本厂缺省与「产品名称的本厂写法」照这家厂「AI 规矩」里的程序规则，
+`product_name.program_rules` 只读本机快照、取不到只照通用那几样）。**照合同加工要求添了「(结)」「(透明)」「暖边」的那一份只在 ERP 里一字有这个产品时才用**，
+不然用只换写法的那一份；**有一层认不出**（`sheet_facts.letters_known`：去掉认得的字母之后还剩英文字母，「6C」「(C)G」这类各家记法）**又不在 ERP 清单里的整串不改**。
+改写过的原写法放进 `code`（录单窗「合同上的产品」、返利照它记），按本厂缺省补了什么记在这一行的 `spelled`、明细表产品那一格的悬停里摆。
+`_stale_and_unmatched`（清单要不要重取）用同一个 `_Namer`。
+
+**新建项目（`order_push.Plan.new_project_wanted`、`ui/widgets/erp_push_dialog.py`）**：原先下拉里只在合同写了项目名、而客户名下没有这个名字时才摆「新建项目「名」」，
+名字也改不了。现在只要挑了客户，下拉里永远有「新建项目」（`erp_text.NEW_PROJECT`），旁边一格写名字（`erpPushNewProjectName`，合同上的项目名客户名下没有时预填）；
+新客户时那一格就是它第一个项目的名字。挑了新建、名字空着：`problems()` 多「新建项目没填名称」、不录。挑别的项目、挑带项目的合同、换客户都把「要新建」清掉。
+
+**ERP 里删了的单（新 `bll/erp_api/gone.py`、`erp_entry.recorded_orders / numbered_rows / forget_numbers`、新 `activity/erp_gone_check.py`）**：
+- `gone.find_gone`：待录入单那一行记着的每一张单（录完的照 `erp` / `erp.parts`，录到一半的照 `erp_state` 与它的 `parts`）按号查 `/SellOrder/List?DJNo=`；
+  **查不到 = 删了**；查到而单据 ID 对不上 = 号被 ERP 重发给了别的单，也算删了；记账没 ID 的照客户编号认，两样都没有的当还在。ERP 没答成抛 `ErpError`、一个字不改。
+- `erp_entry.forget_numbers`：这一行录过的单全没了退回「待录入」（录完的那几格拿掉；录到一半的只拿每一单自己那几格，新建的客户、销售合同留着，接着录不另建）；
+  分几单录的只没了几张：从 parts 里拿掉、订单号换成剩下的第一张、生产任务单里属于它们的去掉；拿掉什么记 `erp_gone`。
+- `gone.forget`：文件夹上的这几个号整组换掉（`order_ops.set_order_numbers(expected=, note=GONE_NOTE)`，变更日志那一格写「ERP 里这张单已经删了」）；
+  人手填的、别的已制合同录出来的号不动。那一句「ERP 里已经没有 JX… 这张单了，订单号与录入状态已清掉。」（号被重发的接「（这个号现在是 ERP 里的另一张单）」）。
+- 什么时候核：**进文件夹**（`_fill_final` 摆「已制合同」那一下 `erp_gone_check.schedule`：有一份记着 ERP 单号、本厂资料有 ERP 地址、存了 ERP 账号、离上一次核过
+  `erp.gone_check_minutes` 分钟，本厂资料缺省 10、0 = 进文件夹不核）在后台核，清掉了页面还开着这一单就重列、提示条说那一句，没核成只进运行记录；
+  **点「录进 ERP」**：那一份记着录过（录完 / 审核没走完，`_erp_push_gate`）、文件夹那一行一份都不用录了（`push_folder_to_erp`）、明言AI `erp_push` 几份都录过，
+  先核一次（提示条「正在核 ERP 里的单还在不在」），清掉了接着录；`ErpPushFlow._read_erp` 读 ERP 之前也核一次（同一个会话，清掉了那一句接在窗前面说）。
+  后台活一律 `upload_tasks.run_task`；测试与自检 `erp_gone_check.AUTO = False`。
+
+**品种字样写在钢化程度前面的**（「6Low-E+12A+6中空钢化玻璃（色号：灰）」，统一拆层器 2026-12-13 认了）：改写照 `sheet_facts._category_cut` 写成
+「6mmLow-E钢化+12A+6mm钢化」，后面括着的色号整理留着、对 ERP 产品时拿掉（`product_name.spelled` 用 `sheet_facts.category_note`）。
+
+**没做的**：真 ERP 上没删过单试；网页版没有直连 ERP；ERP 里只反审没删的单照旧算还在（号没变、单还在）。测试 `tests/test_erp_fixes_1213.py`、`test_erp_masterdata.py` 一条改过的。
+
+## 五之十八、2026-12-13 第二笔：录进 ERP 的信息一律整理成 ERP 的格式，定不了的在订单助手卡上一题一题问
+
+用户：「其实不止是产品名称的问题，所有的信息都要整理成可以直接进入erp的格式，不然录入erp的路永远不是畅通的，用户体验永远差。如果有很多不清楚
+不明白的地方直接通过ai窗口问用户就行了。」拍板两条（问过，别再问）：**一题一题答完，卡上最后一题直接录**（摆这一单要录的摘要，点「录进 ERP」
+在后台录、不再弹窗；另一项「打开录进 ERP 窗」照旧）；**资源页那颗「录进 ERP」遇到要问的也转到明言AI 里问**（所有入口同一条路）。
+
+**程序整理得了的不问**（都在 `order_push.make_plan` 里做完，录单窗与卡上同一份）：
+- 产品名称写成 ERP 的写法（五之十七那一条，`product_name`）；
+- 包装方式、运输方式：本厂资料的对照表认不出时，拿合同那一句与 ERP 自己那两份下拉比（`order_push.pick_option`：归一后相等，或恰好一项互相包含、
+  不短于两个字；都不对上空着，交给卡上问）——`_pack_of` 与 `_derive` 的运输方式都先过它；
+- 交货日期：写的是日子照日子，写的是「7天」「工期 15 天」照订单日期往后数（`order_push._delivery`，认天数借收件箱 `delivery_days.days_in`），
+  读到 ERP 那两份下拉之后 `_derive` 再跑一次；
+- 新客户那几格（省市、物流区域、业务员、联系人电话）从录单窗搬进 bll（`order_push.begin_new_customer`），录单窗与卡上同一份猜法；
+  区县一层一层读（`region_children`，按上一级缓存），业务员候选（`salesman_suggestions`）只推荐名字互相包含的唯一一个。
+
+**问人**（判据与题在新 `bll/order_assist/erp_ask.py`，字在 `bll/order_assist/text.py` 的 ERP 那一段）：
+- `ErpPushFlow._open` 原先读完 ERP 就弹窗，现在先交给发起那一页的 `erp_ask_handler`（订单助手控制器 `take_erp_ask`）：订单助手用得了、
+  页面开着的正是这一单的文件夹、右边 AI 栏打得开、对话换得到这一单的订单助手——收下、卡上问；有一样不成照旧弹窗（会话留给弹窗用）。
+  卡上那句「已读完 ERP：有 N 项要定。」写在 AI 栏提示条上。
+- 题照录单窗的先后：客户 → 新客户那几格 → 业务员 → 项目 → 产品（要新建的逐层挑）→ 单价 → 销售合同（含合同行、提成点、返利）→ 包装、运输方式、
+  交货日期、送货地址 → 附加计费 → 工序 → 最后一题。合同上写着的那一格摆在题下面一行灰字（「合同上写的：…」）。
+- 推荐最多一个、只给程序核过的；「其他」写的字要对得上 ERP 里的一项（对不上「ERP 里没有「X」。」、什么都不改），数要是数，交货日期要是日子或天数；
+  项目、包装写一个 ERP 里没有的名字 = 新建。答一题在后台改那一份 plan（`erp_ask.apply` 照录单窗那几个 `choose_* / set_*`，要读 ERP 的用同一个会话），
+  改成了记一行「订单助手：客户：嘉林」进对话。
+- 最后一题「录进 ERP？」：能录时摆摘要（客户、项目、明细几行几片、审到几级），点「录进 ERP」交给 `ErpPushFlow.push_ask`（存待录入单、录、审，
+  同窗里那一下）；还有录不了的摆原因，只给「打开录进 ERP 窗」。审核前那句提醒（账款余额不足）照旧问。
+- 读完等人答的那一份按单记在进程里，30 分钟没人动作废、关掉会话（`STALE_MINUTES`）；`card.build` 在有这一份或正在读 ERP 时算这一单要摆卡
+  （录过的单 stage 是已录入，原先卡会藏起来）。
+- 网页版没有直连 ERP，这一段没有网页版。
+
+**别退回去的**：判据只在 `order_push`（整理）与 `erp_ask`（问），录单窗与卡上不各写一份；卡上答一题绝不在界面线程上读 ERP；
+程序猜不准的（客户、业务员、产品）只推荐、不替人选。
+
+**没做的**：真 ERP 上没试过；卡上的产品逐层挑只摆名字（录单窗那张对照表在「打开录进 ERP 窗」里）。测试 `tests/test_erp_ask_1213.py`、
+`tests/test_erp_ask_offscreen_1213.py`（离屏真点：「其他」写客户与天数、点「录进 ERP」录进假 ERP、订单号写回）。
+
 ## 六、测试
 
-`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py -q`；
+`.venv\Scripts\python.exe -m pytest tests/test_erp_api.py tests/test_erp_contract_approve.py tests/test_erp_push_ui_offscreen.py tests/test_erp_entry.py tests/test_erp_web.py tests/test_erp_processes.py tests/test_erp_new_product.py tests/test_erp_new_product_layers_1204b.py tests/test_erp_datadict_1204.py tests/test_min_rows.py tests/test_erp_fixes_1213.py tests/test_erp_ask_1213.py tests/test_erp_ask_offscreen_1213.py -q`；
 弹窗关 `tools/win7_dialog_sweep.py`（「整理页 录进 ERP（挑选窗）」）；插件 `cd D:\ERP拓展\erp-assistant-cloud-server && npm test`。

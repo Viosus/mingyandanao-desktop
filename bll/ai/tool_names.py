@@ -26,6 +26,7 @@ TOOL_NAME_ZH = {
     "show_check_errors": "带你看核对问题",
     "open_order": "定位订单",
     "erp_push": "录进 ERP",
+    "rebate_summary": "汇总返利", "rebate_summary_file": "出返利汇总表",
     "open_form": "打开表单",
     "focus_dict": "定位词典",
     "db_stats": "统计库存量", "query_task_sheets": "查任务单",

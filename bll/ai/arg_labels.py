@@ -124,6 +124,9 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     "rule_sample_list": {"layout": "哪种单据"},
     "quote_from_text": {"text": "规格"},
     "inbox_rule_draft": {"text": "原话"},
+    # 同一客户几单的返利汇总（2026-12-13，`bll/ai/rebate_tools.py`）
+    "rebate_summary": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
+    "rebate_summary_file": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
     "inbox_answer": {"answers": "要记的几项", "answers.key": "哪一项", "answers.action": "怎么记",
                      "answers.value": "值", "answers.detail": "具体那一句"},
     "cost_cells": {"supplier": "厂家"},

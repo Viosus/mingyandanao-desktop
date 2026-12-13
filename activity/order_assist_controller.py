@@ -99,6 +99,9 @@ class OrderAssistController(QObject):
             self._chat.order_changed.connect(self._orders.on_order_changed_outside)
         if hasattr(self._chat, "flow_changed"):
             self._chat.flow_changed.connect(self.on_flow_changed)
+        if self._orders is not None:
+            # 「录进 ERP」读完 ERP 交给这里一项一项问（2026-12-13，`ErpPushFlow._hand_to_assist`）
+            self._orders.erp_ask_handler = self.take_erp_ask
 
     # ---- 用不用得了 ----
 
@@ -408,6 +411,9 @@ class OrderAssistController(QObject):
                 self._record(flow.answer_line(q, plan))
             self.refresh()
             return
+        if do == flow.DO_ERP_ANSWER:
+            self._erp_answer(q, plan)
+            return
         o = self._orders
         handlers = {flow.DO_COPY: o.assist_followup, flow.DO_COMPLETE: o.assist_mark_complete,
                     flow.DO_FILL: o.assist_fill_contract, flow.DO_REFILL: o.assist_fill_contract,
@@ -424,6 +430,81 @@ class OrderAssistController(QObject):
                 self._save_state(flow.mark_done(self._chat.flow_state(), q))
         self._record(flow.answer_line(q, plan, said))
         self.refresh()
+
+    # ---- 录进 ERP 那一步一项一题（2026-12-13，`bll/order_assist/erp_ask.py`）----
+
+    def take_erp_ask(self, ask) -> bool:
+        """「录进 ERP」读完 ERP（`ErpPushFlow._hand_to_assist`）：收下这一份、打开右边明言AI、换到这一单的订单助手对话，
+        卡上一项一项问（用户 2026-12-13「有很多不清楚不明白的地方直接通过ai窗口问用户就行了」）。用不了、不在这一单的文件夹里、
+        AI 栏没打开、对话正忙换不过去：回假（发起那一串照旧弹「录进 ERP」窗，会话留给它用）。"""
+        from bll.order_assist import erp_ask, text as T
+
+        if not self.usable() or self._orders is None or self._chat is None:
+            return False
+        try:
+            oid = int(ask.order_id)
+        except (TypeError, ValueError):
+            return False
+        if self._orders.assist_folder() != oid:
+            return False
+        erp_ask.hold(ask)
+        if not self.chat_visible():
+            self._win.open_ai_panel(focus=False)
+        if not self.chat_visible():
+            erp_ask.drop(oid, close=False)
+            return False
+        if self._oid != oid:
+            self.on_folder_state(oid)
+        enter = getattr(self._chat, "enter_order_flow", None)
+        head = self._card.head if self._card is not None else ""
+        why = enter(oid, head, auto=False) if callable(enter) else "没有订单助手。"
+        if why or not self._in_flow():
+            erp_ask.drop(oid, close=False)
+            return False
+        self.refresh()
+        n = erp_ask.open_count(ask)
+        self._say(T.ERP_READ_DONE.format(n=n) if n else T.ERP_READ_READY)
+        return True
+
+    def _erp_answer(self, q, plan: dict) -> None:
+        """录进 ERP 那一步的一题点了：「录进 ERP」交给 `ErpPushFlow.push_ask`，「打开录进 ERP 窗」交给 `open_ask`；
+        别的在后台线程上照 `erp_ask.apply` 改那一份（挑客户要重取项目、新建产品要读 ERP），改成了记一行进对话、重摆卡。"""
+        from activity import upload_tasks
+        from bll.order_assist import erp_ask, flow
+
+        oid = self._oid
+        ask = erp_ask.active(oid)
+        if ask is None or ask.busy or self._orders is None:
+            return
+        key, text = str(plan.get("key") or ""), str(plan.get("text") or "")
+        act = erp_ask.action_of(key)
+        if act:
+            erp_ask.drop(oid, close=False)              # 会话交给录 / 开窗那一串，它们用完自己关
+            pusher = self._orders.erp_flow()
+            if act == "go":
+                pusher.push_ask(ask)
+            else:
+                pusher.open_ask(ask)
+            self._record(flow.answer_line(q, plan))
+            self.refresh()
+            return
+        ask.busy = erp_ask.busy_said(q.step)
+        self.on_flow_changed()                      # 卡上先摆「正在记下」（不读那一份 plan）
+
+        def job(conn, _report):
+            got = erp_ask.apply(ask, q.qid, key, text, conn=conn)
+            return got, got.said, True
+
+        def done(got, said, ok):
+            ask.busy = ""
+            if ok and getattr(got, "changed", False):
+                self._record(flow.answer_line(q, plan, got.said))
+            if said:
+                self._say(said)
+            self.refresh()
+
+        upload_tasks.run_task(self._orders, job, label=erp_ask.busy_said(q.step), on_done=done, transfer=False,
+                              ask_on_quit=False)
 
     def _on_skipped(self, qid: str) -> None:
         from bll.order_assist import flow

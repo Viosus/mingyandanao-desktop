@@ -95,6 +95,12 @@ def build(res, facts: st.FolderFacts, *, history: dict | None = None, advice=Non
     ask_customer = any(it.group == T.GROUP_ASK for it in card.items) or bool(card.glass)
     card.actions = st.actions(stage, facts, ask_customer=ask_customer)
     card.attention = st.wants_attention(stage, facts)
+    if not card.attention:
+        # 「录进 ERP」读完 ERP、等着一项一项问（2026-12-13，`erp_ask`）：录过的单又点了「录进 ERP」也算有事要办——
+        # 不然卡片藏着、那几题摆不出来
+        from bll.order_assist import erp_ask
+
+        card.attention = erp_ask.active(card.order_id) is not None or erp_ask.reading(card.order_id)
     return card
 
 

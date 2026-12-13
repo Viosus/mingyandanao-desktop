@@ -46,6 +46,7 @@ class ErpPushFlow:
         self.last_approve = None
         self.last_review = None
         self.last_numbered = None
+        self.last_ask = None            # 交给订单助手一项一项问的那一份（2026-12-13，`_hand_to_assist`）
         self._pending = None
         self._approve_args = None
         self._review_args = None
@@ -140,8 +141,12 @@ class ErpPushFlow:
             self.say(why)
             return
         from activity import upload_tasks
+        from bll.order_assist import erp_ask
 
         self.say("正在读 ERP 的产品、客户和销售合同")
+        erp_ask.mark_reading(order_id, True)        # 订单助手卡上摆「正在读 ERP」（2026-12-13）
+
+        box = {"cleared": ""}
 
         def job(conn, _report):
             # 这一份已制合同已经录进 ERP（它那一份待录入单记着 done）：读 ERP 之前就停，不让人挑完一整窗才在存待录入单
@@ -149,26 +154,49 @@ class ErpPushFlow:
             # （2026-11-20）。2026-12-12 起一份已制合同一份：文件夹上已有别的已制合同录出来的号不拦；有认不出是哪一份
             # 录出来的号（人手填的…）先问一句，点了「录成新单」才往下（`numbered_ok`）
             from bll import erp_entry
+            from bll.erp_api import gone
 
             saved = erp_entry.load(conn, order_id, file_id=final_id) or {}
+            session = None
+            # 这一份记着 ERP 里有单（录完的、录到一半的、审核没走完的）：先到 ERP 里核它还在不在（2026-12-13 用户：「在erp里删除了
+            # 订单以后订单文件夹的订单号和录入状态都没刷新」）——ERP 里删掉了的，订单号与录入状态清掉，接着照新单录。
+            # 核不成（连不上 ERP）不改，照记着的走（录完了的照旧不再录）
+            if erp_entry.recorded_orders(saved):
+                try:
+                    session = erp_session.open_session()
+                    box["cleared"] = gone.check_order(session, conn, order_id, file_id=final_id)
+                except erp_session.ErpError:
+                    import logging
+
+                    logging.getLogger(__name__).warning("录进 ERP 之前核 ERP 里的单没成", exc_info=True)
+                if box["cleared"]:
+                    saved = erp_entry.load(conn, order_id, file_id=final_id) or {}
+
+            def stop(payload, said, ok):
+                """这一回到这儿：ERP 会话交给窗用的才留着，别的都关。"""
+                if session is not None and not (ok and isinstance(payload, tuple)):
+                    session.close()
+                return payload, said, ok
+
             pending = erp_entry.approval_pending(saved)
             if pending:
                 # 录进去了、审核没走完（ERP 拦了、有提醒没点「照样审核」、出错）：问要不要接着审（2026-12-04 复核）
-                return {"approve": pending}, "", True
+                return stop({"approve": pending}, "", True)
             if saved.get("status") == "done":
                 name = str(draft.get("source_file") or saved.get("source_file") or "")
-                return None, erp_entry.pushed_said(name, erp_entry.entry_numbers(saved)), False
+                return stop(None, erp_entry.pushed_said(name, erp_entry.entry_numbers(saved)), False)
             problem = erp_entry.final_problem(conn, order_id, final_id)
             if problem:
-                return None, problem, False
+                return stop(None, problem, False)
             if not numbered_ok:
                 left = erp_entry.unaccounted_numbers(conn, order_id)
                 if left:
-                    return {"ask_numbered": left}, "", True
-            try:
-                session = erp_session.open_session()
-            except erp_session.ErpError as exc:
-                return None, f"没有录进 ERP：{exc.said}", False
+                    return stop({"ask_numbered": left}, "", True)
+            if session is None:
+                try:
+                    session = erp_session.open_session()
+                except erp_session.ErpError as exc:
+                    return None, f"没有录进 ERP：{exc.said}", False
             # 合同上没写的业务员、交货日期、送货地址、包装、提货方式、联系人电话用这一单的审单详情补（2026-12-02 用户：
             # 「已经在审单详情里写过的业务员姓名根本没有自动写上」），ERP 客户编号用本机客户资料补
             from bll.erp_api import from_contract
@@ -178,16 +206,22 @@ class ErpPushFlow:
                 # 上一次在窗里改过加工要求、表头几格，没录完（存着的待录入单记着）：合同没换就接着用上次那一份
                 plan = order_push.make_plan(session, order_push.carry_requirements(filled, saved), conn=conn)
             except erp_session.ErpError as exc:
-                session.close()
-                return None, f"没有录进 ERP：{exc.said}", False
+                return stop(None, f"没有录进 ERP：{exc.said}", False)
             plan.resume_djno = "、".join(order_push.resume_numbers(saved.get("erp_state")))
             return (session, plan), "", True
 
         def done(payload, said, ok):
+            erp_ask.mark_reading(order_id, False)
+            cleared = box["cleared"]
+            if cleared:
+                # ERP 里删掉的单已经清掉：发起那一页重列（文件夹上的号、「已制合同」那一行录到哪儿），再说那一句
+                after = getattr(self.page, "after_erp_push", None)
+                if callable(after):
+                    after()
             if not ok or not payload:
-                self.say(said or "没有读到 ERP。")
+                self.say(f"{cleared}{said or '没有读到 ERP。'}")
                 return
-            self.say("")
+            self.say(cleared)
             if isinstance(payload, dict) and payload.get("approve"):
                 self._ask_resume_approve(order_id, payload["approve"], file_id=final_id)
                 return
@@ -238,9 +272,45 @@ class ErpPushFlow:
         except OSError:
             return None
 
-    def _open(self, order_id, draft, session, plan, *, final_id=None, numbered_ok: bool = False) -> None:
+    def _hand_to_assist(self, order_id, draft, session, plan, *, final_id=None, numbered_ok: bool = False) -> bool:
+        """读完 ERP：交给订单助手一项一项问（2026-12-13 用户：「有很多不清楚不明白的地方直接通过ai窗口问用户就行了」，拍板问完了
+        卡上最后一题直接录、资源页那颗键也走这里）。发起那一页装了 `erp_ask_handler`（订单助手的控制器装的）、它收下了回真；
+        没装、用不了（岗位、外协、订单助手关着、对话正忙）回假，照旧弹窗。"""
+        handler = getattr(self.page, "erp_ask_handler", None)
+        if not callable(handler):
+            return False
+        from bll.order_assist.erp_ask import ErpAsk
+
+        ask = ErpAsk(order_id=int(order_id), draft=draft, session=session, plan=plan, final_id=final_id,
+                     numbered_ok=bool(numbered_ok))
+        try:
+            taken = bool(handler(ask))
+        except Exception:  # noqa: BLE001 - 交不出去就照旧弹窗
+            import logging
+
+            logging.getLogger(__name__).warning("录进 ERP 没交给订单助手", exc_info=True)
+            taken = False
+        if taken:
+            self.last_ask = ask
+        return taken
+
+    def push_ask(self, ask) -> None:
+        """订单助手最后一题点了「录进 ERP」：照这一份录（同窗里点「录进 ERP」那一下，`go`）。"""
+        self._pending = (ask.order_id, ask.draft, ask.session, ask.final_id, bool(ask.numbered_ok))
+        self.go(ask.plan)
+
+    def open_ask(self, ask) -> None:
+        """订单助手那一题点了「打开录进 ERP 窗」：拿这一份（人在卡上答过的都在）开窗，窗里点「录进 ERP」才录。"""
+        self._open(ask.order_id, ask.draft, ask.session, ask.plan, final_id=ask.final_id,
+                   numbered_ok=bool(ask.numbered_ok), window=True)
+
+    def _open(self, order_id, draft, session, plan, *, final_id=None, numbered_ok: bool = False,
+              window: bool = False) -> None:
         from ui.widgets.erp_push_dialog import ErpPushDialog
 
+        if not window and self._hand_to_assist(order_id, draft, session, plan, final_id=final_id,
+                                               numbered_ok=numbered_ok):
+            return
         dlg = ErpPushDialog(plan, session=session, conn_factory=self._conn, parent=self.page.dialog_parent())
         dlg._exec_layer_dialog = getattr(self.page, "_exec_dialogs", True)       # 「新建产品」那一窗同这一页的口径
         self.last_dialog = dlg

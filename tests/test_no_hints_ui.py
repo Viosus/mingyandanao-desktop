@@ -452,6 +452,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/erp_api/from_contract.py",
     # 2026-11-21 扫描件录进 ERP 之前的「核对明细」：窗底下那一句（还有几行没勾、不是数）
     "bll/erp_api/scan_review.py",
+    # 2026-12-13 ERP 里删了的单：「ERP 里已经没有 X 这张单了…」进资源页提示条与「录进 ERP」那一窗；返利汇总表那一句进工具条
+    "bll/erp_api/gone.py", "bll/rebate_summary.py", "bll/ai/rebate_tools.py",
     # 2026-11-21 导入扫描件识别的料单草稿：读出几行那一句进导入回执与整理页提示条
     "bll/formats/scan_draft.py",
     # 2026-11-24 客户说不做的那几块：「原文里说不做了，没列：…」随转格式的结果交出去
@@ -580,6 +582,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/order_assist/finalize.py", "bll/ai/assist_tools.py",
     # 2026-12-12 订单助手「一次问一题」：题目、选项、记进对话的那一行
     "bll/order_assist/flow.py",
+    # 2026-12-13 录进 ERP 在订单助手卡上一题一题问：题目、选项、合同上写的那一行、答了之后那一句结果
+    "bll/order_assist/erp_ask.py",
     # 2026-12-12 联动调价台账与订单包规则挪进各厂自己的公司库：给台账加一版的结果句、台账读不出 / 没有的原因、结算清单那一句说明、
     # 出价格确认书草案算不出的原因印在工具条与确认卡上；几个工具只给库里有那一类数据的厂摆，被拦下时那半句原因
     # （「公司库里没有…」）出自 company_data

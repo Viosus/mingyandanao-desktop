@@ -21,6 +21,8 @@
         散户: {Needinv: 0}
       catalog_hours: 24               # ERP 产品 / 客户清单在本机缓存几个小时
       catalog_recheck_minutes: 10     #   这一单有对不上的客户 / 产品、清单又取回来超过这么久：开窗时重取一次（ERP 里今天才建的）
+      gone_check_minutes: 10          # 进订单文件夹时在后台核这一单录进 ERP 的那几张单还在不在（gone.py；ERP 里删了的，文件夹上的号与
+                                      #   录入状态清掉），同一单隔这么久才再核一次；0 = 进文件夹时不核（点「录进 ERP」时照样先核）
       contract_prefix: "S"            # 销售合同（sales_contract.py）：新单号前缀；空着 = 不新建（只挂已有的）
       contract_menu_code: "2500"      #   LKD 里「加工销售合同」的菜单编号
       contract_required: true         #   订单都要挂销售合同（不写 = 只有合同户要挂，ERP 自己也这么拦）
@@ -69,6 +71,8 @@ DEFAULTS: dict = {
     "by_category": {},
     "catalog_hours": 24,
     "catalog_recheck_minutes": 10,
+    # 进订单文件夹时后台核 ERP 里那几张单还在不在，同一单隔多少分钟才再核（2026-12-13，gone.py；0 = 进文件夹时不核）
+    "gone_check_minutes": 10,
     # 销售合同（2026-11-18，sales_contract.py）
     "contract_menu_code": "2500",
     "contract_prefix": "",
@@ -169,4 +173,7 @@ def order_settings(prof: dict | None = None) -> dict:
     recheck = section.get("catalog_recheck_minutes")
     if isinstance(recheck, (int, float)) and not isinstance(recheck, bool) and 0 <= recheck <= 24 * 60:
         out["catalog_recheck_minutes"] = float(recheck)
+    gone_every = section.get("gone_check_minutes")
+    if isinstance(gone_every, (int, float)) and not isinstance(gone_every, bool) and 0 <= gone_every <= 24 * 60:
+        out["gone_check_minutes"] = float(gone_every)
     return out
