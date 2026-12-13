@@ -237,14 +237,15 @@ def can_convert_pdf(pdf_path: str | Path, *, page_no: int = 1) -> tuple[bool, st
 
 def export_redraw_dxf(spec, std: dict | None, *, conn: sqlite3.Connection | None = None,
                       out_path: str | Path | None = None, stem: str = "") -> tuple[str, str]:
-    """手画图转绘（2026-12-02）：照确认过的参数与这家公司的绘图标准画一张 DXF（`bll/dwg/draw`，画完自检）。
+    """对内 / 对外绘图（2026-12-02 手画图转绘，2026-12-10 分两份）：照确认过的参数与这家公司那一份绘图标准画一张 DXF
+    （`bll/dwg/draw`，画完自检）。
 
     与另几条出口同一口径：返回 (路径, 中文说明)，不抛；没画成路径是空串、说明是原因（缺哪个数、哪里拼不成、
     自检哪里对不上）。"""
     from bll.dwg import draw
     from bll.exports import export_root, fresh_path
 
-    out = Path(out_path) if out_path else fresh_path(export_root() / f"{stem or '手画图转绘_' + _stamp()}.dxf")
+    out = Path(out_path) if out_path else fresh_path(export_root() / f"{stem or '对内绘图_' + _stamp()}.dxf")
     path, said = draw.write(spec, std, out)
     if not path:
         return "", said

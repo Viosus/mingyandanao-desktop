@@ -103,8 +103,10 @@ def validate(type_code: str, params: dict) -> list[str]:
     return [f"认不出这一种程序规则（{type_code}）"]
 
 
-def render(type_code: str, params: dict) -> tuple[str, str]:
-    """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
+def render(type_code: str, params: dict, slug: str = "") -> tuple[str, str]:
+    """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。
+
+    `slug`（2026-12-10 对内 / 对外两份绘图标准）：同一类程序规则按它落的那一条分写法（`drawing_standard` 用）。"""
     p = params or {}
     if type_code == "config_word":
         find = str(p.get("find") or "").strip()
@@ -132,7 +134,7 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     if type_code == "drawing_standard":
         from bll.dwg.draw import company
 
-        return company.render(p)
+        return company.render(p, which="out" if slug == company.SLUG_OUT else "in")
     if type_code == "doc_template":
         from bll.formats import company_templates
 

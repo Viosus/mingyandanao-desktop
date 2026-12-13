@@ -49,9 +49,28 @@ def _extent(pane: PaneModel, annot: Annot, off: Pt) -> tuple:
             x1 + m.get("right", 0.0) + off[0], y1 + m.get("top", 0.0) + off[1])
 
 
+def _outline_decimals(spec) -> int:
+    """外形那几个数写成几位（最多）：异形边长、四边形第二条对角线都是照这几个数算出来的，按它的位数显示。"""
+    from bll.dwg.draw.emit import written_decimals
+
+    o = spec.outline
+    nums: list = []
+    if o.kind == "rect":
+        nums += [o.width.v, o.height.v]
+    elif o.kind == "points":
+        nums += [o.width.v, o.height.v]
+        for v in o.points:
+            nums += [v.x.dist.v, v.y.dist.v]
+    elif o.kind == "quad":
+        nums += [s.v for s in o.sides] + [o.diag.v, o.diag2.v]
+    vals = [float(v) for v in nums if v is not None]
+    return max((written_decimals(v) for v in vals), default=0)
+
+
 def arrange(model: Model, std: Std) -> Sheet:
     """排版：每个视图的标注先排好，再从左往右摆。"""
     rect = model.spec.outline.kind == "rect"
+    outline_dec = _outline_decimals(model.spec)
     overall: bool | str = True          # 四边形也标外接框（2026-12-12 照中融人工拆的图）
     details = wants_details(model)
     spans = ()
@@ -62,7 +81,8 @@ def arrange(model: Model, std: Std) -> Sheet:
 
         word = std.s("notes.arc_len")
         cuts = [(0.0, bend.a, "")] if bend.a > 0 else []
-        cuts.append((bend.a, bend.a + bend.arc_len, f"{word}{shown_number(bend.arc_len)}" if word else ""))
+        shown = shown_number(round(bend.arc_len, bend.arc_decimals))
+        cuts.append((bend.a, bend.a + bend.arc_len, f"{word}{shown}" if word else ""))
         if bend.b > 0:
             cuts.append((bend.a + bend.arc_len, bend.unfolded, ""))
         spans, overall = tuple(cuts), "h"
@@ -74,7 +94,7 @@ def arrange(model: Model, std: Std) -> Sheet:
         items += [(p.key, _finished_copy(p), True) for p in model.panes[:1]]
     for k, (name, pane, finished) in enumerate(items):
         annot = annotate.plan(pane, std, rect=rect, details=details, holes=not finished, overall=overall,
-                              spans=spans)
+                              spans=spans, outline_dec=outline_dec)
         m = annot.margin
         x0, y0, _x1, _y1 = pane.box
         if k:

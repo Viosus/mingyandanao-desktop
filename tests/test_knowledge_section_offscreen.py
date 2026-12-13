@@ -38,6 +38,8 @@ _app = QApplication.instance() or QApplication([])
 # 2026-10-08 下午：常用功能（kb 页）整个删了
 # 2026-10-26：加「行业通识」（国标这类，排在公司知识后面）。名字 FOUR 留着，是段的名单
 FOUR = ["归一词典", "AI 规矩", "公司知识", "行业通识", "用户记忆"]
+#: 2026-12-11 页头多一段「原件」（知识库原件管理页签，只在电脑版）
+SIX = FOUR + ["原件"]
 
 
 def _dict():
@@ -59,13 +61,13 @@ def test_the_header_shows_the_four_segments_in_order() -> None:
 
     dct = _dict()
     tabs = dct._header.tabs                                          # noqa: SLF001
-    assert tabs.labels() == FOUR
-    assert [b.text() for b in tabs.buttons.values()] == FOUR, "按钮上的字与段名对不上"
+    assert tabs.labels() == SIX
+    assert [b.text() for b in tabs.buttons.values()] == SIX, "按钮上的字与段名对不上"
     assert dct._header.title.text() == "知识库"                       # noqa: SLF001
     assert dct._header.title.property("class") == "pageTitle"       # noqa: SLF001
     assert [k for k, _ in KNOWLEDGE_SEGMENTS] == ["normalize", "skills", "pages", "industry", "memory"]
-    # 四段的 key 就是 dict 页的页签 key（focus_dict 用的那四个）
-    assert set(k for k, _ in KNOWLEDGE_SEGMENTS) == set(dct._TAB_INDEX)   # noqa: SLF001
+    # 段的 key 就是 dict 页的页签 key（focus_dict 用的那几个）；「原件」只在电脑版页头、网页版段名单里没有它
+    assert set(k for k, _ in KNOWLEDGE_SEGMENTS) == set(dct._TAB_INDEX) - {"originals"}   # noqa: SLF001
     assert dct.page_title == "知识库"
     assert dct._header.current() == "normalize"                      # noqa: SLF001
 
@@ -101,11 +103,14 @@ def test_the_tab_bar_is_hidden_but_the_tab_names_stay() -> None:
     tabs = dct._tabs                                                 # noqa: SLF001
     assert tabs.tabBar().isHidden()
     assert tabs.documentMode()
-    # 2026-10-08：话术库撤了（remarks 不再是页签，AI 带老名字来落到 AI 规矩），记忆改叫用户记忆
-    assert [tabs.tabText(i) for i in range(tabs.count())] == FOUR
+    # 2026-10-08：话术库撤了（remarks 不再是页签，AI 带老名字来落到 AI 规矩），记忆改叫用户记忆；
+    # 2026-12-11：加「原件」（知识库原件的管理页签）
+    assert [tabs.tabText(i) for i in range(tabs.count())] == SIX
     assert dct._TAB_ZH == {"normalize": "归一词典", "skills": "AI 规矩",  # noqa: SLF001
-                           "pages": "公司知识", "industry": "行业通识", "memory": "用户记忆"}
-    assert dct._TAB_INDEX == {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4}  # noqa: SLF001
+                           "pages": "公司知识", "industry": "行业通识", "memory": "用户记忆",
+                           "originals": "原件"}
+    assert dct._TAB_INDEX == {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4,
+                              "originals": 5}                        # noqa: SLF001
     said = dct.apply_params({"focus": "remarks"})
     assert dct._tabs.currentIndex() == dct._TAB_INDEX["skills"] and "话术库已经撤掉" in said  # noqa: SLF001
 

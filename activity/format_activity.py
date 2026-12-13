@@ -296,6 +296,7 @@ _OPTION_LABEL = _planner.OPTION_LABEL
 #: 「转 DXF」下面那几种做法 → 各自的出口方法名
 _DXF_HANDLERS = {
     "redraw": "_export_redraw",
+    "redraw_out": "_export_redraw",
     "numbering": "_export_dxf",
     "underlay": "_export_underlay",
     "sketch": "_export_sketch",
@@ -1964,17 +1965,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
             final_sheet=lambda: self._final_sheet_plan() is not None,
             can_convert_pdf=self._can_convert_pdf,
             custom_kind=getattr(self, "_custom_kind", ""),
-            draw_standard=self._has_draw_standard())
+            draw_standards=self._draw_standards())
 
     @staticmethod
-    def _has_draw_standard() -> bool:
-        """这家公司配没配绘图标准（「手画图转绘」亮不亮）。只读本机的规则快照，不连库。"""
+    def _draw_standards() -> frozenset:
+        """这家公司配了哪几份绘图标准（「对内绘图」「对外绘图」亮不亮）。只读本机的规则快照，不连库。"""
         try:
             from bll.dwg.draw import company
 
-            return company.ready()
-        except Exception:  # noqa: BLE001 - 判不出就当没配（那一条灰着）
-            return False
+            return frozenset(w for w in company.WHICH if company.ready(w))
+        except Exception:  # noqa: BLE001 - 判不出就当没配（那两条灰着）
+            return frozenset()
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -4165,10 +4166,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """一条填单据的任务轮到了：起一条 `_DocPlanWorker`（只读任务里存的东西）。"""
         p = job.params
         if p.get("redraw"):
-            # 手画图转绘（2026-12-02）：同一条「读 → 等人确认 → 落文件」的路，读的那一半换成读草图
+            # 对内 / 对外绘图（2026-12-02 手画图转绘，2026-12-10 分两份）：同一条「读 → 等人确认 → 落文件」的路，读的那一半换成读图
             src = (p.get("src") or [""])[0]
             self._hint.setText("正在读图上的尺寸" if src else "")
-            worker = _RedrawPlanWorker(src, str(p.get("name") or ""), self)
+            worker = _RedrawPlanWorker(src, str(p.get("name") or ""), self, which=str(p.get("which") or "in"))
             self._export_worker = worker
             job.worker = worker
             self._sync_busy()
@@ -4211,7 +4212,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._show_handoff_note()
             return [], said
         if getattr(plan, "kind", "") == "redraw":
-            # 手画图转绘出的是 DXF：照转 DXF 那几条的收尾摆进右栏（出口自己按 export 登记过档案）
+            # 对内 / 对外绘图出的是 DXF：照转 DXF 那几条的收尾摆进右栏（出口自己按 export 登记过档案）
             self._on_dxf_done(path, said, label)
             return [path], said
         # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
@@ -4845,15 +4846,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._run_dxf(_dxf_sketch, "DXF（自动描线）")
 
     def _export_redraw(self) -> None:
-        """手画图转绘（2026-12-02）：照这家公司的绘图标准重画一张 DXF。框里有图就先读成参数，框空着就从一张空表填起；
+        """对内绘图 / 对外绘图（2026-12-02 手画图转绘，2026-12-10 分两份）：照公司库里那一份绘图标准重画一张 DXF。
+        框里有图（手画图 / PDF 图纸 / CAD 图纸）就先读成参数，框空着就从一张空表填起；
         两种都要人在确认窗里定了才出图（`_render_redraw`）。排进队走「读 → 等人确认 → 落文件」那条路。"""
         if getattr(self, "_closing", False):
             return
+        which = "out" if self._current_option() == _planner.REDRAW_OUT else "in"
+        name_zh = _planner.REDRAW_OUT_NAME if which == "out" else _planner.REDRAW_NAME
         src = self._source_path
         if src:
             src = self._copy_of(self._paged, src) or src      # 选了页的扫描件 PDF 只读那一页
-        job = self._new_job("plan", "DXF（手画图转绘）", params={
-            "redraw": True, "src": [src] if src else [], "name": self._source_name or "",
+        job = self._new_job("plan", f"DXF（{name_zh}）", params={
+            "redraw": True, "which": which, "src": [src] if src else [], "name": self._source_name or "",
             "unused": bool(self._own_notes())})
         self._submit(job)
 
@@ -4867,7 +4871,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if self._exec_dialogs:
             from ui.widgets.redraw_dialog import RedrawDialog
 
-            dlg = RedrawDialog(spec, plan.std, self.dialog_parent(), image=plan.image, note=plan.note)
+            dlg = RedrawDialog(spec, plan.std, self.dialog_parent(), image=plan.image, note=plan.note,
+                               title=getattr(plan, "title", ""), pages=getattr(plan, "pages", None) or None)
             try:
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     return "", redraw.CANCELLED_SAID, False

@@ -120,14 +120,19 @@ QUOTE_NAME = "报价单"
 #: 整理页自己派生的两种整份文书（不是厂里版式清单里的那几种）→ 只出哪一种文件
 _DERIVED = {OUTSOURCE: "xlsx", QUOTE: "xlsx", QUOTE_WORD: "docx"}
 
-#: 手画图转绘（2026-12-02，`bll/formats/redraw`）：照公司的绘图标准重画一张 DXF。框里是图片 / 扫描件，或者空着（空白起步）时摆；
-#: 这家公司没配绘图标准时灰着
+#: 对内绘图（2026-12-02 手画图转绘，2026-12-10 改名升级）：照公司库里**对内**那份绘图标准重画一张 DXF。
+#: 框里是图片 / 扫描件 / PDF 图纸 / CAD 图纸（DWG、DXF），或者空着（空白起步）时摆；这家公司没配对内绘图标准时灰着
 REDRAW = "redraw"
-REDRAW_NAME = "手画图转绘"
-NO_STANDARD_SAID = "这家公司还没有绘图标准。"
+REDRAW_NAME = "对内绘图"
+NO_STANDARD_SAID = "这家公司还没有配对内绘图标准。"
+
+#: 对外绘图（2026-12-10）：照公司库里**对外**那份绘图标准重画一张 DXF。输入同对内绘图；没配对外绘图标准时灰着
+REDRAW_OUT = "redraw_out"
+REDRAW_OUT_NAME = "对外绘图"
+NO_OUT_STANDARD_SAID = "这家公司还没有配对外绘图标准。"
 
 #: 转 DXF 那几种做法（值, 名字）的先后照第二个框里摆的先后
-DXF_OPTIONS = (REDRAW, "numbering", "underlay", "sketch", "pdf_scaled", "pdf_raw")
+DXF_OPTIONS = (REDRAW, REDRAW_OUT, "numbering", "underlay", "sketch", "pdf_scaled", "pdf_raw")
 
 #: 「转换规则」小窗里不带规则的那几条转换各摆的那一句事实
 NO_MODEL_SAID = "这一条转换不带规则。"
@@ -175,7 +180,8 @@ class Box:
       None = 用到时现调 `exporters.can_convert_pdf`。
     - `custom_kind`（2026-11-13）：「其他」那条的空白表是什么单据（人放表后的小窗定的版式 key）；
       空 = 没定（只带「都适用」的规则）。
-    - `draw_standard`（2026-12-02）：这家公司配没配绘图标准（`bll/dwg/draw/company.ready`）——「手画图转绘」亮不亮看它。
+    - `draw_standards`（2026-12-02 起，2026-12-10 改成两份）：这家公司配了哪几份绘图标准（`bll/dwg/draw/company.ready`，
+      frozenset of "in"/"out"）——「对内绘图」「对外绘图」亮不亮看它。
     """
 
     primary: str = ""
@@ -189,7 +195,7 @@ class Box:
     final_sheet: object = False
     can_convert_pdf: Optional[Callable[[str], tuple]] = None
     custom_kind: str = ""
-    draw_standard: bool = False
+    draw_standards: frozenset = frozenset()
 
     @property
     def kind(self) -> str:
@@ -320,9 +326,11 @@ def options_for(box: Box, target: str) -> list:
         return out
     if target == "dxf":
         out = []
-        if box.is_image_like or not box.primary:
-            # 手画图转绘：框里是一张图（读成参数再画），或者框空着（不放草图、直接填尺寸出图）
-            out.append((REDRAW, REDRAW_NAME, bool(box.draw_standard)))
+        if box.is_image_like or box.is_pdf or kind == "drawing" or not box.primary:
+            # 对内绘图 / 对外绘图：框里是一张图（手画图 / PDF 图纸 / CAD 图纸，读成参数再画），
+            # 或者框空着（不放图、直接填尺寸出图）
+            out.append((REDRAW, REDRAW_NAME, "in" in box.draw_standards))
+            out.append((REDRAW_OUT, REDRAW_OUT_NAME, "out" in box.draw_standards))
         if box.table:
             out.append(("numbering", "编号图", True))
         if box.is_image_like:
@@ -368,8 +376,10 @@ def notes_only_blocked(box: Box, target: str, option: str) -> str:
     if box.scale_busy:
         return FINDING_SCALE_SAID
     if target == "dxf":
-        if option == REDRAW and box.draw_standard:
-            return ""                # 手画图转绘从空白填起：框里有没有文件都行
+        if option in (REDRAW, REDRAW_OUT):
+            has = ("in" in box.draw_standards) if option == REDRAW else ("out" in box.draw_standards)
+            if has:
+                return ""            # 对内 / 对外绘图从空白填起：框里有没有文件都行
         return "框里只有临时信息，转不了 DXF。"
     if target == "image":
         return "框里只有临时信息，出不了图片。"
@@ -397,8 +407,10 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
     if not box.primary:
         if box.notes:
             return notes_only_blocked(box, target, option)
-        if target == "dxf" and option == REDRAW and box.draw_standard:
-            return ""                # 手画图转绘从空白填起（2026-12-02）：不放草图也能直接填尺寸出图
+        if target == "dxf" and option in (REDRAW, REDRAW_OUT):
+            has = ("in" in box.draw_standards) if option == REDRAW else ("out" in box.draw_standards)
+            if has:
+                return ""            # 对内 / 对外绘图从空白填起（2026-12-02）：不放图也能直接填尺寸出图
         return EMPTY_SAID
     name = box.shown_name
     kind, zh = box.kind, box.zh
@@ -410,10 +422,13 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
     if target == "dxf":
         if not options_for(box, "dxf"):
             return f"「{name}」是{zh}，转不了 DXF。"
-        if option == REDRAW:
-            if not box.is_image_like:
-                return f"「{name}」是{zh}，{REDRAW_NAME}要的是一张图。"
-            return "" if box.draw_standard else NO_STANDARD_SAID
+        if option in (REDRAW, REDRAW_OUT):
+            label = REDRAW_NAME if option == REDRAW else REDRAW_OUT_NAME
+            if not (box.is_image_like or box.is_pdf or kind == "drawing"):
+                return f"「{name}」是{zh}，{label}要的是一张图。"
+            if option == REDRAW:
+                return "" if "in" in box.draw_standards else NO_STANDARD_SAID
+            return "" if "out" in box.draw_standards else NO_OUT_STANDARD_SAID
         if option in ("pdf_raw", "pdf_scaled"):
             ok, why = box.pdf_ok()
             return "" if ok else why

@@ -1,4 +1,4 @@
-"""手画图转绘：整理页那一条、确认窗、读 → 等人确认 → 出图（2026-12-02）。离屏、零模型、零联网。
+"""对内 / 对外绘图：整理页那两条、确认窗、读 → 等人确认 → 出图（2026-12-02 手画图转绘，2026-12-10 分两份）。离屏、零模型、零联网。
 
 绘图标准用自造的中性夹具；「这家公司配了标准」靠把 `company.active` 换成交回那一份。
 """
@@ -60,26 +60,46 @@ def test_the_option_shows_for_pictures_and_for_an_empty_box_and_lights_up_only_w
         return planner.options_for(box, "dxf")
 
     image = planner.Box(primary="草图.png", sniff=_Sniff("image"), kinds=("image",))
-    assert opts(image)[0] == (planner.REDRAW, "手画图转绘", False)
-    assert [o[0] for o in opts(image)] == ["redraw", "underlay", "sketch"]
+    assert opts(image)[0] == (planner.REDRAW, "对内绘图", False)
+    assert opts(image)[1] == (planner.REDRAW_OUT, "对外绘图", False)
+    assert [o[0] for o in opts(image)] == ["redraw", "redraw_out", "underlay", "sketch"]
     assert planner.pick_option(opts(image)) == "underlay"               # 没标准：灰着，缺省照旧是描图底
-    image.draw_standard = True
-    assert opts(image)[0] == (planner.REDRAW, "手画图转绘", True) and planner.pick_option(opts(image)) == "redraw"
+    image.draw_standards = frozenset({"in"})
+    assert opts(image)[0] == (planner.REDRAW, "对内绘图", True) and planner.pick_option(opts(image)) == "redraw"
+    assert opts(image)[1] == (planner.REDRAW_OUT, "对外绘图", False)    # 只配了对内：对外仍灰着
+    image.draw_standards = frozenset({"in", "out"})
+    assert opts(image)[1] == (planner.REDRAW_OUT, "对外绘图", True)
 
-    empty = planner.Box(draw_standard=True)
-    assert opts(empty) == [(planner.REDRAW, "手画图转绘", True)]
+    empty = planner.Box(draw_standards=frozenset({"in", "out"}))
+    assert opts(empty) == [(planner.REDRAW, "对内绘图", True), (planner.REDRAW_OUT, "对外绘图", True)]
     assert planner.convert_blocked(empty, "dxf", planner.REDRAW) == ""    # 空白起步
+    assert planner.convert_blocked(empty, "dxf", planner.REDRAW_OUT) == ""
     assert planner.convert_blocked(planner.Box(), "dxf", planner.REDRAW) == planner.EMPTY_SAID
-    assert planner.convert_blocked(planner.Box(notes="一句", draw_standard=True), "dxf", planner.REDRAW) == ""
+    assert planner.convert_blocked(planner.Box(notes="一句", draw_standards=frozenset({"in"})), "dxf", planner.REDRAW) == ""
     assert planner.convert_blocked(planner.Box(notes="一句"), "dxf", planner.REDRAW) == "框里只有临时信息，转不了 DXF。"
+    assert planner.convert_blocked(planner.Box(notes="一句"), "dxf", planner.REDRAW_OUT) == "框里只有临时信息，转不了 DXF。"
 
+    image.draw_standards = frozenset({"in"})
     assert planner.convert_blocked(image, "dxf", planner.REDRAW) == ""
-    image.draw_standard = False
+    assert planner.convert_blocked(image, "dxf", planner.REDRAW_OUT) == planner.NO_OUT_STANDARD_SAID
+    image.draw_standards = frozenset()
     assert planner.convert_blocked(image, "dxf", planner.REDRAW) == planner.NO_STANDARD_SAID
     sheet = planner.Box(primary="料单.xlsx", sniff=_Sniff("sheet", "Excel 表格"), kinds=("sheet",), table=True,
-                        draw_standard=True)
+                        draw_standards=frozenset({"in"}))
     assert planner.REDRAW not in [o[0] for o in opts(sheet)]
+    assert planner.REDRAW_OUT not in [o[0] for o in opts(sheet)]
     assert planner.route(image, "dxf", planner.REDRAW).kind == "dxf"
+    assert planner.route(image, "dxf", planner.REDRAW_OUT).kind == "dxf"
+
+    # 2026-12-10 输入扩到 PDF 图纸与 CAD 图纸
+    pdf = planner.Box(primary="图.pdf", sniff=_Sniff("pdf_vector", "PDF 图纸"), kinds=("pdf_vector",),
+                      draw_standards=frozenset({"in", "out"}))
+    assert [o[0] for o in opts(pdf)] == ["redraw", "redraw_out", "pdf_scaled", "pdf_raw"]
+    cad = planner.Box(primary="图.dwg", sniff=_Sniff("drawing", "CAD 图纸"), kinds=("drawing",),
+                      draw_standards=frozenset({"in", "out"}))
+    assert [o[0] for o in opts(cad)] == ["redraw", "redraw_out"]
+    assert planner.convert_blocked(cad, "dxf", planner.REDRAW) == ""
+    assert planner.convert_blocked(pdf, "dxf", planner.REDRAW_OUT) == ""
 
 
 # ---------------------------------------------------------------- 读的那一半
@@ -87,11 +107,15 @@ def test_the_option_shows_for_pictures_and_for_an_empty_box_and_lights_up_only_w
 def test_planning_needs_a_standard_and_a_blank_start_is_an_empty_sheet(monkeypatch):
     monkeypatch.setattr(company, "active", lambda **_k: None)
     plan = redraw.plan_redraw(None)
-    assert not plan.ok and plan.note == redraw.NO_STANDARD_SAID
+    assert not plan.ok and plan.note == redraw.NO_STANDARD_SAID and plan.which == "in"
+    plan = redraw.plan_redraw(None, which="out")
+    assert not plan.ok and plan.note == redraw.NO_OUT_STANDARD_SAID and plan.which == "out"
     monkeypatch.setattr(company, "active", lambda **_k: fx.standard())
     plan = redraw.plan_redraw(None)
     assert plan.ok and plan.kind == "redraw" and plan.image == b"" and plan.asks == []
     assert plan.spec.outline.width.v is None and plan.std["name"] == "测试用标准"
+    assert plan.title == "对内绘图"
+    assert redraw.plan_redraw(None, which="out").title == "对外绘图"
 
 
 def test_planning_reads_the_picture_and_keeps_it_for_the_window(tmp_path, with_standard, monkeypatch):
@@ -124,11 +148,72 @@ def test_planning_reads_the_picture_and_keeps_it_for_the_window(tmp_path, with_s
     assert not plan.ok and plan.note == redraw.STOPPED_SAID
 
 
+def test_a_cad_drawing_is_rasterized_per_page_and_the_first_page_is_read(tmp_path, with_standard, monkeypatch):
+    from bll.dwg import sketch_read
+
+    p1 = _png(tmp_path, "p1.png")
+    p2 = _png(tmp_path, "p2.png")
+    monkeypatch.setattr("bll.formats.sniff.sniff", lambda p: _Sniff("drawing", "CAD 图纸"))
+    monkeypatch.setattr("bll.formats.redraw._drawing_pages",
+                        lambda src, **kw: ([{"title": "甲", "png": p1.read_bytes()},
+                                            {"title": "乙", "png": p2.read_bytes()}], ""))
+    seen = {}
+
+    def fake(images, std, **kw):
+        seen["images"] = images
+        spec = fx.spec("光板")
+        spec.outline.width = Num(v=1000, src="sketch", review=True, ref="n1")
+        return sketch_read.SketchRead(spec=spec, ok=True)
+
+    monkeypatch.setattr(sketch_read, "read_sketch", fake)
+    plan = redraw.plan_redraw(tmp_path / "图.dwg", name="图.dwg")
+    assert plan.ok and len(plan.pages) == 2
+    assert plan.pages[0]["title"] == "甲" and plan.pages[1]["title"] == "乙"
+    assert plan.image == p1.read_bytes() and seen["images"][0] == p1.read_bytes()
+
+
+def test_a_multi_page_plan_lists_the_pages_and_rereads_on_switch(tmp_path, with_standard, monkeypatch):
+    """多张图（2026-12-10）：CAD 图纸每一页都摆出来，换一页就重读那一页的数、参数表整个重摆。"""
+    from bll.dwg import sketch_read
+    from ui.widgets.redraw_dialog import RedrawDialog
+
+    monkeypatch.setattr("activity.upload_tasks.SYNC", True)      # 换页重读当场跑完，不另起线程
+    p1 = _png(tmp_path, "p1.png")
+    p2 = _png(tmp_path, "p2.png")
+    pages = [{"title": "甲", "png": p1.read_bytes()}, {"title": "乙", "png": p2.read_bytes()}]
+    calls = []
+
+    def fake(images, std, **kw):
+        calls.append(images)
+        spec = fx.spec("光板")
+        spec.outline.width = Num(v=1000 + 100 * len(calls), src="sketch", review=True, ref="n1")
+        return sketch_read.SketchRead(spec=spec, ok=True)
+
+    monkeypatch.setattr(sketch_read, "read_sketch", fake)
+    spec = fx.spec("光板")
+    dlg = RedrawDialog(spec, fx.standard(), pages=pages)
+    try:
+        assert dlg._page_box is not None and dlg._page_box.count() == 2          # noqa: SLF001
+        assert dlg._page_box.itemText(0) == "第 1 / 2 页 · 甲" and dlg._page_box.itemText(1) == "第 2 / 2 页 · 乙"   # noqa: SLF001
+        dlg._page_box.setCurrentIndex(1)                                         # noqa: SLF001
+        dlg._page_box.activated.emit(1)                                          # noqa: SLF001
+        assert len(calls) == 1 and calls[0][0] == p2.read_bytes()                # 只重读换过去那一页
+        assert dlg._edits["outline.width"].text() == "1100"                      # noqa: SLF001 - 新页的数重摆了
+        assert dlg._items["outline.width"].text(3) == "待核"                      # noqa: SLF001
+        dlg._items["outline.width"].setCheckState(3, Qt.CheckState.Checked)       # noqa: SLF001
+        assert dlg.spec().outline.width.v == 1100
+    finally:
+        dlg.deleteLater()
+
+
 def test_rendering_writes_a_checked_dxf_named_after_the_source(tmp_path, with_standard):
     plan = redraw.RedrawPlan(spec=fx.spec("四角孔"), std=fx.standard(), name="客户草图.png")
     path, said = redraw.render_redraw(plan, plan.spec, out_path=tmp_path / "出图.dxf")
     assert Path(path).is_file() and said == "已画成 DXF：出图.dxf。"
-    assert redraw.file_stem("客户草图.png").startswith("客户草图_转绘_") and redraw.file_stem("").startswith("手画图转绘_")
+    assert redraw.file_stem("客户草图.png").startswith("客户草图_转绘_")
+    assert redraw.file_stem("").startswith("对内绘图_")
+    assert redraw.file_stem("客户草图.png", which="out").startswith("客户草图_对外_")
+    assert redraw.file_stem("", which="out").startswith("对外绘图_")
     bad = fx.spec("四角孔")
     bad.outline.width.v = None
     assert redraw.render_redraw(plan, bad, out_path=tmp_path / "不出.dxf") == ("", "宽未提供。")
@@ -269,8 +354,9 @@ class _FakeDialog:
     accept = True
     seen: list = []
 
-    def __init__(self, spec, std, parent=None, *, image=b"", note=""):
-        type(self).seen.append({"spec": spec, "std": std, "image": image, "note": note})
+    def __init__(self, spec, std, parent=None, *, image=b"", note="", title="", pages=None):
+        type(self).seen.append({"spec": spec, "std": std, "image": image, "note": note, "title": title,
+                                "pages": pages})
 
     def exec(self):                                                         # noqa: A003
         return 1 if type(self).accept else 0
@@ -298,11 +384,59 @@ def test_a_blank_start_goes_through_the_window_and_lands_a_dxf(tmp_path, with_st
         wait_workers(page, 30000)
         QCoreApplication.processEvents()
         assert len(_FakeDialog.seen) == 1 and _FakeDialog.seen[0]["image"] == b""
+        assert _FakeDialog.seen[0]["title"] == "对内绘图"
         assert _FakeDialog.seen[0]["spec"].outline.width.v is None, "空白起步交进窗的是一张空表"
         rows = page._product_rows                                           # noqa: SLF001
         assert len(rows) == 1 and rows[0]["src_path"].endswith(".dxf") and Path(rows[0]["src_path"]).is_file()
         assert rows[0]["doc_kind"] == "export"
-        assert page._hint.text().startswith("已画成 DXF：手画图转绘_")       # noqa: SLF001
+        assert page._hint.text().startswith("已画成 DXF：对内绘图_")         # noqa: SLF001
+    finally:
+        page.deleteLater()
+
+
+def test_outward_drawing_uses_its_own_standard_and_names_the_file(tmp_path, with_standard, monkeypatch):
+    import ui.widgets.redraw_dialog as dialog_mod
+    from bll import exports
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path)
+    monkeypatch.setattr(dialog_mod, "RedrawDialog", _FakeDialog)
+    _FakeDialog.answer, _FakeDialog.accept, _FakeDialog.seen = fx.spec("四角孔"), True, []
+    page = _page(option=planner.REDRAW_OUT)
+    try:
+        assert page._current_option() == planner.REDRAW_OUT                 # noqa: SLF001
+        page._exec_dialogs = True                                           # noqa: SLF001
+        page._on_confirm()                                                  # noqa: SLF001
+        wait_workers(page, 30000)
+        QCoreApplication.processEvents()
+        assert len(_FakeDialog.seen) == 1 and _FakeDialog.seen[0]["title"] == "对外绘图"
+        rows = page._product_rows                                           # noqa: SLF001
+        assert len(rows) == 1 and rows[0]["src_path"].endswith(".dxf") and Path(rows[0]["src_path"]).is_file()
+        assert Path(rows[0]["src_path"]).name.startswith("对外绘图_")
+        assert page._hint.text().startswith("已画成 DXF：对外绘图_")         # noqa: SLF001
+    finally:
+        page.deleteLater()
+
+
+def test_confirming_redraw_works_even_when_the_option_was_never_touched(tmp_path, with_standard, monkeypatch):
+    """2026-12-10 实机撞出来的修：人改了「转成什么格式」、没动过第二个框（`_option_wanted` 从没被写过）就点
+    「确认转换」，出口只认眼下选着的那一条（`_current_option`），不再崩 AttributeError。"""
+    import ui.widgets.redraw_dialog as dialog_mod
+    from bll import exports
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path)
+    monkeypatch.setattr(dialog_mod, "RedrawDialog", _FakeDialog)
+    _FakeDialog.answer, _FakeDialog.accept, _FakeDialog.seen = fx.spec("四角孔"), True, []
+    page = _page([_png(tmp_path)], option=planner.REDRAW)
+    try:
+        assert page._current_option() == planner.REDRAW                     # noqa: SLF001
+        del page._option_wanted                                             # noqa: SLF001 - 真用户那一路从没写过它
+        page._exec_dialogs = True                                           # noqa: SLF001
+        page._on_confirm()                                                  # noqa: SLF001
+        wait_workers(page, 30000)
+        QCoreApplication.processEvents()
+        assert len(_FakeDialog.seen) == 1 and _FakeDialog.seen[0]["title"] == "对内绘图"
+        rows = page._product_rows                                           # noqa: SLF001
+        assert len(rows) == 1 and Path(rows[0]["src_path"]).name.startswith("草图_转绘_")
     finally:
         page.deleteLater()
 
@@ -356,7 +490,8 @@ def test_without_a_standard_the_option_is_grey_and_nothing_starts(tmp_path, monk
     try:
         assert page._current_option() == "underlay", "灰着的那一条不当缺省"   # noqa: SLF001
         box = page._plan_box()                                              # noqa: SLF001
-        assert (planner.REDRAW, "手画图转绘", False) in planner.options_for(box, "dxf")
+        assert (planner.REDRAW, "对内绘图", False) in planner.options_for(box, "dxf")
+        assert (planner.REDRAW_OUT, "对外绘图", False) in planner.options_for(box, "dxf")
         # 硬点名这一条（明言AI、首页交接那条路）：拦下、说原因，一条活都不起
         page.choose_target("dxf", planner.REDRAW)
         if page._current_option() == planner.REDRAW:                        # noqa: SLF001

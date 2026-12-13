@@ -241,11 +241,13 @@ def _when_zh(p: dict) -> str:
     return WHENS.get(when, when)
 
 
-def render(type_code: str, params: dict) -> tuple[str, str]:
-    """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
+def render(type_code: str, params: dict, slug: str = "") -> tuple[str, str]:
+    """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。
+
+    `slug`（2026-12-10 对内 / 对外两份绘图标准）：同一类程序规则按它落的那一条分写法（`drawing_standard` 用）。"""
     p = params or {}
     if type_code in _more.TYPES:
-        return _more.render(type_code, p)
+        return _more.render(type_code, p, slug=slug)
     if type_code == "file_name":
         from bll import naming
 

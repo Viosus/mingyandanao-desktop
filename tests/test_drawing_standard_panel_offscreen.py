@@ -1,4 +1,5 @@
-"""设置页「绘图标准」那一组（离屏）：`activity/drawing_standard_panel.py`，2026-12-02 手画图转绘 CAD。
+"""设置页「绘图标准」那一组（离屏）：`activity/drawing_standard_panel.py`，2026-12-02 手画图转绘 CAD；
+2026-12-10 起顶上「哪一份」切换对内 / 对外两份标准。
 
 钉的事：
 - 设置页多一组「绘图标准」（价目表后面、关于前面），建页不读库，切到这一组才读；一份都没有摆「未提供」、编辑器不摆；
@@ -232,6 +233,42 @@ def test_saving_goes_live_and_fills_the_rows():
     panel.save()
     assert _hint(page) == company.SAVED_LIVE and _state().live_no == 2 and company.active()["dim"]["tick"] == 26.0
     assert "第 2 版" in panel._live_line.text() and "从文件导入" not in _state().live_by      # noqa: SLF001
+
+
+def test_the_two_standards_are_edited_and_saved_independently():
+    """2026-12-10 对内 / 对外两份：顶上「哪一份」切换，各自的草稿留着、各存各的那一条。"""
+    page, panel = _open()
+    box = panel._which_box                                     # noqa: SLF001
+    assert [box.itemText(i) for i in range(box.count())] == ["对内标准", "对外标准"]
+    panel.import_from(FIXTURE)
+    panel.save()
+    assert _hint(page) == company.SAVED_LIVE
+    # 切到对外：一份都没有
+    box.setCurrentIndex(1)
+    box.activated.emit(1)
+    assert panel._which == "out" and panel._live_line.text() == company.NOT_SET   # noqa: SLF001
+    assert panel._draft is None and panel._editor.isHidden()                      # noqa: SLF001
+    panel.new_standard()
+    _type(panel, "name", "对外的一份")
+    panel.save()
+    assert _hint(page) == company.OUT_SAVED_LIVE
+    conn = db_mod.connect()
+    try:
+        assert company.state(conn, which="in").live_no == 1          # 对内那一条照旧
+        st_out = company.state(conn, which="out")
+        assert st_out.live_no == 1 and st_out.name == "对外的一份"
+    finally:
+        conn.close()
+    # 切来切去，各自的草稿都留着
+    box.setCurrentIndex(0)
+    box.activated.emit(0)
+    assert form.same(panel._draft, fx.standard())                   # noqa: SLF001
+    box.setCurrentIndex(1)
+    box.activated.emit(1)
+    assert standard.get(panel._draft, "name") == "对外的一份"        # noqa: SLF001
+    # 对外那份一字没改再存：说没有改动，不多出一版
+    panel.save()
+    assert _hint(page) == company.OUT_NO_CHANGE
 
 
 def test_without_review_rights_it_waits(no_review):
