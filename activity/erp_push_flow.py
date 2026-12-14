@@ -26,6 +26,12 @@
 `resume_approval` 直接问「接着审核？」（接着审用不上那份合同）。`_read_erp` 里那一问照旧在，兜底。
 录成了叫发起那一页的 `after_erp_push`（资源页重列：「已制合同」那几行录到哪儿、文件夹上的号都换成新的）。
 
+**几份合成一张录、各录一张**（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，
+拍板两样都要、挑几份时人定）：合成一张的那份待录入单带 `final_ids`（几份都在，第一份就是 `final_id`），读 ERP 之前、真录之前
+都过 `erp_entry.plan_group`（几份都还在已制合同里；有一份在 ERP 里有单、这一次挑的又和那一张不一样的不录），存的时候连同这几份存
+（`erp_entry.save(members=)`）。单份录的也过它：合进了别的一张的那一份不许单独录。各录一张由入口排好（`queue`）：正在录的那一份
+录成了接着起下一份，没录成、取消就停在那儿（剩下的人再点）。
+
 后台活一律 `upload_tasks.run_task`（测试里 `SYNC` 同步跑）；页面上 `_exec_dialogs` 为 False（离屏）时窗建好不 exec，
 用例拿 `last_dialog` / `last_approve` / `last_numbered` 去看、自己调 `go` / `approve_go` / `numbered_go`。
 ERP 会话由这一串开、用完关（取消也关）。
@@ -53,6 +59,9 @@ class ErpPushFlow:
         self._approve_args = None
         self._review_args = None
         self._numbered_args = None
+        #: 各录一张（2026-12-14）：正在录的那一项（它的那几份编号；录成了才接着下一项）与排着的后几项 [(编号, 起录的那一下)]
+        self._queue_head = None
+        self._queue: list = []
 
     def say(self, text: str) -> None:
         """一句结果写到发起那一页的提示条上，也交给 `listeners`（谁听着谁接；听的那一头出错不拦这一串）。"""
@@ -198,7 +207,8 @@ class ErpPushFlow:
             if saved.get("status") == "done":
                 name = str(draft.get("source_file") or saved.get("source_file") or "")
                 return stop(None, erp_entry.pushed_said(name, erp_entry.entry_numbers(saved)), False)
-            problem = erp_entry.final_problem(conn, order_id, final_id)
+            # 几份合成一张录的那几份都还在已制合同里、没有一份另录出过单（2026-12-14）；单份录的：没合进别的一张
+            _order, problem = erp_entry.plan_group(conn, order_id, _members(draft, final_id))
             if problem:
                 return stop(None, problem, False)
             if not numbered_ok:
@@ -233,6 +243,7 @@ class ErpPushFlow:
                     after()
             if not ok or not payload:
                 self.say(f"{cleared}{said or '没有读到 ERP。'}")
+                self._advance(final_id, False)          # 各录一张排着的：这一份没读成就不往下录
                 return
             self.say(cleared)
             if isinstance(payload, dict) and payload.get("approve"):
@@ -335,6 +346,7 @@ class ErpPushFlow:
                 self._pending = None
                 session.close()
                 self.say("没有录进 ERP。")
+                self._advance(final_id, False)
                 return
             self.go(dlg.plan())
         finally:
@@ -372,21 +384,24 @@ class ErpPushFlow:
             return
         try:
             # 窗开着的时候那份合同可能被移出了已制合同（别的电脑上、或人在资源页右键「移出」）：录之前再核一遍
-            problem = erp_entry.final_problem(conn, order_id, final_id)
+            members = _members(draft, final_id)
+            _order, problem = erp_entry.plan_group(conn, order_id, members)
             if problem:
                 session.close()
                 self.say(problem)
+                self._advance(final_id, False)
                 return
             # 存的是窗里那一份（人改过的加工要求连同合同上原来那几行一起存：没录完再开窗接着用，2026-11-23）；
             # 存进这一份已制合同自己那一份（2026-12-12，`file_id`）；窗开着的时候别的电脑往文件夹上填了号，这里照样拦
             # （没点过「录成新单」的）
             erp_entry.save(conn, order_id, getattr(plan, "draft", None) or draft, file_id=final_id,
-                           numbered_ok=bool(numbered_ok))
+                           numbered_ok=bool(numbered_ok), members=members)
         except (ValueError, OSError) as exc:
             session.close()
             text = errtext.said(exc)
             # 那一句自己已经说了没录（「…已经录进 ERP 了…，没有再录。」「…，没有录进 ERP。」）就不再接一个头
             self.say(text if text.endswith(("没有录进 ERP。", "没有再录。")) else f"没有录进 ERP：{text}")
+            self._advance(final_id, False)
             return
         finally:
             conn.close()
@@ -407,7 +422,7 @@ class ErpPushFlow:
             finally:
                 session.close()
 
-        def done(result, said, _ok):
+        def done(result, said, ok):
             erp_ask.mark_pushing(order_id, False)
             # 录过了（成了，或录到一半记下了号）：发起那一页重列——「已制合同」那几行录到哪儿、文件夹上的号都换成新的，
             # 再点「录进 ERP」看到的是这一回之后的样子（2026-12-12）。先重列再说那一句（重列会动提示条）
@@ -423,8 +438,32 @@ class ErpPushFlow:
                 self._ask_approve(approval.get("waiting") or [result["djno"]], approval["warnings"], plan.settings,
                                   plan.approve_until, routes=result.get("routes"), order_id=order_id,
                                   file_id=final_id)
+            nxt = self._advance(final_id, bool(ok))
+            if nxt:
+                self._sink(f"{said}{nxt}")       # 录成的那一句别被下一份「正在取回…」盖掉
 
         upload_tasks.run_task(self.page, job, label="正在录进 ERP", on_done=done, transfer=False)
+
+    # ---- 各录一张（2026-12-14）----
+    def queue(self, head, rest) -> None:
+        """各录一张：`head` 那一项（一份的编号，或几份合成一张的那几份）录成了，接着起 `rest` 里下一项
+        （[(那一项的编号或几份, 起录的那一下)]）。入口每起一回都重排（`rest` 空 = 不接着录）：人中途另点了别的，排着的不会冒出来。"""
+        rest = [(_ids(ids), run) for ids, run in rest or () if callable(run)]
+        self._queue_head = _ids(head) if rest else None
+        self._queue = rest
+
+    def _advance(self, final_id, ok: bool) -> str:
+        """录完一项（`go` 的结果）：是排着的那一串正在录的那一项——录成了起下一项、交回下一项起录那一下说的话；
+        没录成就不往下录（排着的清掉）。不是那一项（人另点的）什么都不做。"""
+        head = self._queue_head
+        if not head or not _ids(final_id) or _ids(final_id)[0] not in head:
+            return ""
+        if not ok or not self._queue:
+            self.queue(None, [])
+            return ""
+        ids, run = self._queue.pop(0)
+        self._queue_head = ids if self._queue else None
+        return str(run() or "")
 
     # ---- 4 ----
     def _ask_resume_approve(self, order_id, erp: dict, *, file_id=None) -> None:
@@ -497,3 +536,24 @@ class ErpPushFlow:
                                   order_id=order_id, file_id=file_id)
 
         upload_tasks.run_task(self.page, job, label="正在审核", on_done=done, transfer=False)
+
+
+def _members(draft, final_id) -> list:
+    """这一回要录的那几份已制合同：几份合成一张的照待录入单里的 `final_ids`（2026-12-14），单份的就是 `final_id` 那一份。"""
+    raw = draft.get("final_ids") if isinstance(draft, dict) else None
+    ids = [x for x in raw or () if x not in (None, "") and not isinstance(x, bool)]
+    return ids or [final_id]
+
+
+def _ids(value) -> list:
+    """一个编号或几个编号 → 编号的列表（认不出的不要）。"""
+    raw = value if isinstance(value, (list, tuple, set)) else [value]
+    out = []
+    for x in raw:
+        if x in (None, "") or isinstance(x, bool):
+            continue
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out

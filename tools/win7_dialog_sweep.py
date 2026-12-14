@@ -1464,6 +1464,15 @@ def main() -> int:
 
     cases.append(("资源页 订单号（几个号）", _order_numbers_dialog))
 
+    def _erp_finals_dialog():
+        # 资源页「录进 ERP」挑哪几份已制合同、合成一张录还是各录一张（2026-12-14，QDialog）：三份，关掉 = 什么都不录
+        from ui.widgets.erp_finals_dialog import ErpFinalsDialog
+
+        return ErpFinalsDialog(["已制合同：加工承揽合同.docx", "已制合同：明细一.xlsx", "已制合同：明细二.xlsx"],
+                               checked=(1, 2), parent=window).exec()
+
+    cases.append(("资源页 录进 ERP（录哪几份）", _erp_finals_dialog))
+
     def _quick_actions():
         # 首页「你还可以」的「管理」窗（2026-10-26，QDialog）：示例单子，关掉 = 什么都不改
         from ui.widgets.quick_actions_dialog import QuickActionsDialog, demo_entries

@@ -1966,10 +1966,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "（订单助手用不了时照旧打开「录进 ERP」那一窗）。**只录这一单「已制合同」里放着的最终合同**"
              "（order_files 里单据类型是已制合同的那几份）：几份已制合同各录一次 ERP、录出来的号都记在这个文件夹上；"
              "给 file_id 点名其中一份；不给就用唯一一份还没录进 ERP 的（get_order 列着哪几份录过了）。"
+             "几份一起录给 file_ids，并给 merge：true = 这几份合成一张 ERP 单（合同一份、明细另一份，或几张加工单是同一单），"
+             "false = 一份录一张、录完一张接着下一张；用户没说清是哪一种先问用户，别替用户定。"
              "已制合同里还没有合同时录不了——转出来的合同、合同草稿、待录入单都不算。**打开窗不写任何数据**，ERP 那边也没动",
              _p({"order_id": {"type": "integer", "description": "订单编号（get_order / search_files 列出来的 id）"},
                  "file_id": {"type": "integer",
-                             "description": "要录的那份已制合同的文件编号（只有一份还没录进 ERP 时可不给）"}},
+                             "description": "要录的那份已制合同的文件编号（只有一份还没录进 ERP 时可不给）"},
+                 "file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "几份已制合同一起录时它们的文件编号（要同时给 merge）"},
+                 "merge": {"type": "boolean",
+                           "description": "给了 file_ids 时：true 合成一张 ERP 单，false 一份录一张"}},
                 ["order_id"]),
              _ui_only, True, surface="ui", ui_action="erp_push"),
     # 同一客户几单的返利（2026-12-13 用户：「能在明言AI里面汇总几个订单的返利，逻辑在于同一客户多订单」）：每一单就是那一单

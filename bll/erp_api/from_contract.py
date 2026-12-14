@@ -27,6 +27,11 @@
 还填不出的在录单窗里人填」）：合同读法读不出逐片的工作簿，照知识库「单据格式」读（`_format_draft`，`read_by = FORMAT_READ`）；
 单价从此不在 `content_problems` 里拦，`enrich` 先拿同一单的委托加工合同核（`client_contract`）、再照约定价补（`agreed_prices`），
 还空着的由录单窗那一条（`order_push.Plan.problems`）拦着、人填了才放行。代码地图 31 号五之十。
+
+**几份合成一张录**（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，拍板合成一张、
+各录一张两样都要、挑几份时人定）：合成一张的那几份一份一份照 `read_final(partial=True)` 读——合同那一份只有抬头、明细那一份只有
+逐片都收下（一样都没读出照旧说原因），`merge_parts` 合起来（表头几份写得不一样的空着交给人挑），`merged_problems` 再核内容全不全
+（同 `content_problems` 那一份判据）。`partial` 不给时一个字没变（单份录照旧缺什么就不录）。
 """
 
 from __future__ import annotations
@@ -62,7 +67,12 @@ def _is_pdf(path: str) -> bool:
         return False
 
 
-def _scan_as_doc(path: str, shown: str, *, should_stop=None):
+def _partial_kw(partial: bool) -> dict:
+    """几份合成一张录的其中一份才多交 `partial`（单份录的照原来的调法，`_format_draft` 的替身照旧认得）。"""
+    return {"partial": True} if partial else {}
+
+
+def _scan_as_doc(path: str, shown: str, *, should_stop=None, partial: bool = False):
     """PDF 读不出字、或读不出逐片明细：照原样排版那条路认字（扫描页交给视觉模型、有文字层的页零模型）、排成一份临时 Excel，
     再按 Excel 读成合同；合同读法读不出逐片的，再照知识库「单据格式」读那份临时 Excel（`_format_draft`，2026-12-08：信义的
     外协产品加工单是扫描件）。
@@ -111,7 +121,7 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None):
             out = tmpdir / f"{Path(path).stem}_认字.xlsx"
             wb.save(str(out))
             doc = read_contract(str(out), shown)
-            fmt = _format_draft(out, shown) if not doc.pieces else None
+            fmt = _format_draft(out, shown, **_partial_kw(partial)) if not doc.pieces else None
         finally:
             # 读法里那份 xlrd 工作簿攥着 zip 句柄（互相引用，等垃圾回收才关）：不先收掉，Windows 上那个临时目录删不掉、
             # 每录一份扫描件就在临时目录里留一份（2026-11-21 跑用例时在仓库根上攒了一排 erpf_scan_*）
@@ -186,10 +196,11 @@ def _format_requirements(blocks) -> list[str]:
     return out
 
 
-def _format_draft(path, shown: str):
+def _format_draft(path, shown: str, *, partial: bool = False):
     """合同读法读不出逐片的工作簿，照知识库「单据格式」读（2026-12-07 第 5 条：大厂自己的生产加工单直入 ERP——旗滨那份
     工作簿十六张加工单 + 汇总，`bll/parsers/format_sheet`）。认不上任何一页回 None（照旧走原来那句「没读出逐片明细」）；
-    认上了回 (待录入单, "") 或 (None, 缺什么那一句)。一个数不编：单子上那一格读出什么写什么，单价空着的交给 `enrich`。"""
+    认上了回 (待录入单, "") 或 (None, 缺什么那一句)。一个数不编：单子上那一格读出什么写什么，单价空着的交给 `enrich`。
+    `partial`：几份合成一张录的其中一份（2026-12-14），内容全不全等合起来再核（`merged_problems`）。"""
     from types import SimpleNamespace
 
     from bll import dates
@@ -213,7 +224,7 @@ def _format_draft(path, shown: str):
             pieces.append(SimpleNamespace(product=ln.product_config, width=ln.width_mm, height=ln.height_mm,
                                           qty=ln.qty))
     head = {"customer": fr.first("customer")}
-    missing = content_problems(SimpleNamespace(head=head, pieces=pieces))
+    missing = [] if partial else content_problems(SimpleNamespace(head=head, pieces=pieces))
     if missing:
         return None, content_said(shown, missing)
 
@@ -255,13 +266,14 @@ _PICTURE_MIN_PX = 300
 _ARCHIVE_PICTURES = 1
 
 
-def draft_from_file(path, name: str = "", *, should_stop=None) -> tuple[dict | None, str]:
-    """(待录入单, "") 或 (None, 一句为什么没读成)。永不抛。压缩包里几份都读得出时也是 (None, 那一句)——要让人挑的用 `read_final`。"""
-    got = read_final(path, name, should_stop=should_stop)
+def draft_from_file(path, name: str = "", *, should_stop=None, partial: bool = False) -> tuple[dict | None, str]:
+    """(待录入单, "") 或 (None, 一句为什么没读成)。永不抛。压缩包里几份都读得出时也是 (None, 那一句)——要让人挑的用 `read_final`。
+    `partial` 同 `read_final`。"""
+    got = read_final(path, name, should_stop=should_stop, partial=partial)
     return got.draft, got.why
 
 
-def read_final(path, name: str = "", *, should_stop=None) -> FinalRead:
+def read_final(path, name: str = "", *, should_stop=None, partial: bool = False) -> FinalRead:
     """一份已制合同读成待录入单。**看内容、不看后缀**（2026-12-12 用户：「已制合同的读取读不了 word 文档，我怀疑压缩包等等
     也不能读。以及确认一下是否任何模板的合同都能读取」）：
     - Excel、Word（.docx / .doc / .wps）、RTF、网页表格改名的假 Excel、CSV、有文字层的 PDF：`contract_diff.read_contract`（零模型，
@@ -270,7 +282,10 @@ def read_final(path, name: str = "", *, should_stop=None) -> FinalRead:
       读出来的带 `scanned`，录之前人逐行核对；
     - 压缩包：里面一份一份读（`_from_archive`）。
     扫描件读出来的那一份带 `scanned: True`；表上没写宽高先后、本厂也没定规则、程序照「前宽后高」摆的带 `guessed`——
-    两样都先弹「核对明细」（`activity/erp_push_flow`，`bll/erp_api/scan_review`；2026-11-21 用户拍板「窗里能改、逐行勾核对」）。永不抛。"""
+    两样都先弹「核对明细」（`activity/erp_push_flow`，`bll/erp_api/scan_review`；2026-11-21 用户拍板「窗里能改、逐行勾核对」）。永不抛。
+
+    `partial`：几份合成一张录的其中一份（2026-12-14，`merge_parts`）——只有表头（合同那一份）或只有逐片（明细那一份）的
+    照样交回，内容全不全等几份合起来再核（`merged_problems`）；一样东西都没读出来的照旧说原因。"""
     shown = name or Path(str(path)).name
     p = str(path)
     kind = "pdf"
@@ -278,22 +293,23 @@ def read_final(path, name: str = "", *, should_stop=None) -> FinalRead:
         from bll import archive
 
         if archive.kind_of(p):
-            return _from_archive(p, shown, should_stop=should_stop)
+            return _from_archive(p, shown, should_stop=should_stop, partial=partial)
         from bll.formats.sniff import sniff
 
         kind = sniff(p).kind
         if kind == "image":
-            return FinalRead(*_from_pictures([p], shown, should_stop=should_stop))
-    draft, why, doc = _from_document(p, shown, should_stop=should_stop)
+            return FinalRead(*_from_pictures([p], shown, should_stop=should_stop, partial=partial))
+    draft, why, doc = _from_document(p, shown, should_stop=should_stop, partial=partial)
     if draft is None and doc is not None and not doc.pieces and kind in ("docx", "doc"):
-        # 截图、扫描页贴进 Word 的：表格里一片都没读出，图认一遍（2026-11-08 那一类底单，已制合同里同样会有）
+        # 截图、扫描页贴进 Word 的：表格里一片都没读出，图认一遍（2026-11-08 那一类底单，已制合同里同样会有）；
+        # 合成一张录的那一份读出了抬头就不认图（合同上的章、logo 大到像一页的不少，认不出字整份就录不成）
         pictures = _word_pictures(p, kind)
         if pictures:
-            return FinalRead(*_from_pictures(pictures, shown, should_stop=should_stop))
+            return FinalRead(*_from_pictures(pictures, shown, should_stop=should_stop, partial=partial))
     return FinalRead(draft, why)
 
 
-def _from_document(path: str, shown: str, *, should_stop=None):
+def _from_document(path: str, shown: str, *, should_stop=None, partial: bool = False):
     """不是压缩包、不是图片的那一份：(待录入单, 话, 读法读出来的 ContractDoc)。"""
     from bll.rules.contract_diff import TABLE_READ, as_workbook, read_contract
 
@@ -305,14 +321,14 @@ def _from_document(path: str, shown: str, *, should_stop=None):
         # 合同读法只是按表头认出来的（认不出版式那一道，2026-12-12），单据格式认得出就以它为准（它知道需方写在哪）；
         # Word 里的表同样摆成工作簿再认
         with as_workbook(path, shown) as (book, _why):
-            got = _format_draft(book, shown) if book else None
+            got = _format_draft(book, shown, **_partial_kw(partial)) if book else None
         if got is not None:
             return got[0], got[1], doc
     if not doc.ok or not doc.pieces:
         if is_pdf:
             # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）；
             # 合同读法读不出、照「单据格式」认得出的（信义的外协产品加工单是扫描件，2026-12-08）照那一页读
-            got, said, is_scan, fmt = _scan_as_doc(path, shown, should_stop=should_stop)
+            got, said, is_scan, fmt = _scan_as_doc(path, shown, should_stop=should_stop, partial=partial)
             if said:
                 return None, said, doc
             if fmt is not None:
@@ -320,26 +336,28 @@ def _from_document(path: str, shown: str, *, should_stop=None):
                 if fdraft is not None and is_scan:
                     fdraft["scanned"] = True             # 数是视觉模型认的：录之前人逐行核对（同上面那一条）
                 return fdraft, fsaid, doc
-            if got is not None:
+            if got is not None and (got.pieces or not partial or not doc.ok):
+                # 合成一张录的那一份（合同那一份只有抬头）：排出来的那份也没读出逐片，照 PDF 自己读出的抬头
                 doc, scanned = got, bool(is_scan)
-    draft, why = _draft_of(doc, shown, scanned=scanned)
+    draft, why = _draft_of(doc, shown, scanned=scanned, partial=partial)
     return draft, why, doc
 
 
-def _draft_of(doc, shown: str, *, scanned: bool = False) -> tuple[dict | None, str]:
-    """读法读出来的 ContractDoc → 待录入单；内容不全说缺什么。"""
+def _draft_of(doc, shown: str, *, scanned: bool = False, partial: bool = False) -> tuple[dict | None, str]:
+    """读法读出来的 ContractDoc → 待录入单；内容不全说缺什么。`partial`（几份合成一张录的其中一份，2026-12-14）：
+    不核内容全不全，只有抬头的也交回（没读出需方、项目，也没读出逐片的照旧说没读出）。"""
     if not doc.ok:
         if scanned:
             return None, f"「{shown}」是扫描件，没读出字，没有录进 ERP。"
         return None, ("；".join(n.rstrip("。") for n in doc.notes) + "。" if doc.notes else f"「{shown}」读不出来。")
-    if not doc.pieces:
+    head = doc.head or {}
+    if not doc.pieces and not (partial and (_s(head.get("customer")) or _s(head.get("project_name")))):
         if scanned:
             return None, f"「{shown}」是扫描件，没读出逐片明细，没有录进 ERP。"
         return None, f"「{shown}」里没读出逐片明细，没有录进 ERP。"
-    missing = content_problems(doc)
+    missing = [] if partial else content_problems(doc)
     if missing:
         return None, content_said(shown, missing)
-    head = doc.head
     items = []
     for piece in doc.pieces:
         items.append({"glass_no": _s(piece.glass_no).splitlines()[0].strip() if _s(piece.glass_no) else "",
@@ -396,7 +414,7 @@ def _picture_size(data) -> tuple[int, int] | None:
     return (w, h) if min(w, h) >= _PICTURE_MIN_PX else None
 
 
-def _from_pictures(pictures, shown: str, *, should_stop=None) -> tuple[dict | None, str]:
+def _from_pictures(pictures, shown: str, *, should_stop=None, partial: bool = False) -> tuple[dict | None, str]:
     """几张图（路径或字节，照先后一张一页）摆进一份临时 PDF，走扫描件那条路（视觉模型认字、程序排格子再读）。
     读出来的恒带 `scanned`（录之前人逐行核对）。照片按 EXIF 摆正。"""
     import io
@@ -419,7 +437,7 @@ def _from_pictures(pictures, shown: str, *, should_stop=None) -> tuple[dict | No
     try:
         pdf = tmpdir / f"{Path(shown).stem or '合同'}.pdf"
         pages[0].save(str(pdf), "PDF", save_all=True, append_images=pages[1:], resolution=200.0)
-        got, said, _is_scan, fmt = _scan_as_doc(str(pdf), shown, should_stop=should_stop)
+        got, said, _is_scan, fmt = _scan_as_doc(str(pdf), shown, should_stop=should_stop, partial=partial)
     finally:
         for im in pages:
             im.close()
@@ -436,10 +454,10 @@ def _from_pictures(pictures, shown: str, *, should_stop=None) -> tuple[dict | No
         return fdraft, fsaid
     if got is None:
         return None, f"「{shown}」上的字没认出来，没有录进 ERP。"
-    return _draft_of(got, shown, scanned=True)
+    return _draft_of(got, shown, scanned=True, partial=partial)
 
 
-def _from_archive(path: str, shown: str, *, should_stop=None) -> FinalRead:
+def _from_archive(path: str, shown: str, *, should_stop=None, partial: bool = False) -> FinalRead:
     """压缩包里的文件一份一份读。先读不用模型的（Excel、Word、有文字层的 PDF…）；一份都没读成、包里恰好只有一份图片或扫描件时
     才认它（每一份都要调一次视觉模型）。读成一份就是它；读成几份、内容又不一样，交给人挑（`choices`）；同一份内容另一种写法
     （合同 + 明细两个文件、逐片一样）只算一份。CAD 图纸、套得太深的压缩包不读。"""
@@ -468,14 +486,14 @@ def _from_archive(path: str, shown: str, *, should_stop=None) -> FinalRead:
         if kind in ("image", "pdf_scan", "pdf_scan_marked"):
             pictures.append((member, label))
             continue
-        draft, why, _doc = _from_document(member, label, should_stop=should_stop)
+        draft, why, _doc = _from_document(member, label, should_stop=should_stop, partial=partial)
         if draft is not None:
             found.append((label, draft))
         elif why:
             whys.append(why)
     if not found and len(pictures) <= _ARCHIVE_PICTURES:
         for member, label in pictures:
-            draft, why = draft_from_file(member, label, should_stop=should_stop)
+            draft, why = draft_from_file(member, label, should_stop=should_stop, partial=partial)
             if draft is not None:
                 found.append((label, draft))
             elif why:
@@ -503,6 +521,136 @@ def _same_draft(a: dict, b: dict) -> bool:
 
     ca, cb = _s(a.get("customer")), _s(b.get("customer"))
     return (not ca or not cb or ca == cb) and sig(a) == sig(b)
+
+
+# ---- 几份合成一张录（2026-12-14）----
+#: 表头这几格几份写得不一样就交给人挑（「对不上就问人」：两边都摆、一个都不预选）。(键, 名字)
+MERGE_HEAD = (("customer", "需方"), ("project_name", "项目"), ("order_date", "下单日期"), ("delivery_date", "交货日期"),
+              ("delivery_mode", "提货方式"), ("salesman", "业务员"), ("customer_order_no", "客户合同号"))
+_MERGE_DATES = ("order_date", "delivery_date")
+_MERGE_TOTALS = ("total_qty", "total_area", "total_amount", "deposit", "balance")
+
+
+@dataclass
+class Merged:
+    """几份合成一张读成什么样（`merge_parts`）。`conflicts` 不空 = 表头有几格几份写得不一样，那几格在 `draft` 里空着，
+    交给人挑：[(键, 名字, [(值, [写着这个值的那几份])])]。"""
+
+    draft: dict | None = None
+    conflicts: list = field(default_factory=list)
+
+
+def _head_fold(key: str, value) -> str:
+    """比表头那一格用：日期照日子比（「2026年11月18日」与「2026-11-18」是同一天），字照全半角、大小写、空白拉平比。"""
+    import unicodedata
+
+    text = _s(value)
+    if key in _MERGE_DATES:
+        from bll import dates
+
+        day = dates.iso(dates.parse(text))
+        if day:
+            return day
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
+
+
+def _sum_text(values) -> str:
+    from bll.numfmt import parse_num
+
+    nums = [parse_num(v) for v in values]
+    if any(n is None for n in nums):
+        return ""
+    return _n(round(sum(nums), 6))
+
+
+def merge_parts(parts) -> Merged:
+    """几份已制合同合成一张待录入单（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，
+    拍板挑几份时人定合成一张还是各录一张）。`parts`：[(文件名, 待录入单)]，照人挑的先后，`read_final(partial=True)` 读出来的
+    （合同那一份可以只有抬头、明细那一份可以只有逐片）。纯函数、零模型、一个数不编：
+
+    - 同一份内容的两种写法（都有逐片、`_same_draft`，压缩包里那一条）逐片与合计只算一份；
+    - 逐片照先后接起来；两份以上有逐片时，没写工作表的那几行记上是哪一份（`sheet`，录单窗「按工作表分」照份分得回去）；
+    - 加工要求照先后去掉一字不差的重复，附加计费照先后接起来；
+    - 表头每一格（`MERGE_HEAD`）：写了的几份都一样用它；**写得不一样的空着、交给人挑**（`conflicts`）；
+    - 合计：有逐片的几份都印着就加起来；有逐片的都没印、只有抬头的那几份恰好一份印着用它；别的空着（算不出的不写 0）。
+    内容全不全不在这儿核：人挑完表头再 `merged_problems`。"""
+    given = [(_s(name), dict(draft)) for name, draft in parts or () if isinstance(draft, dict)]
+    if not given:
+        return Merged(None)
+    kept: list[tuple[str, dict]] = []
+    for name, draft in given:
+        if draft.get("items") and any(k.get("items") and _same_draft(draft, k) for _n2, k in kept):
+            continue
+        kept.append((name, draft))
+    with_items = [(name, d) for name, d in kept if d.get("items")]
+    out: dict = {"status": "pending", "layout": "contract", "source_file": "、".join(n for n, _d in given if n),
+                 "source_files": [n for n, _d in given], "customer_no": ""}
+    conflicts: list = []
+    for key, label in MERGE_HEAD:
+        seen: list[tuple[str, str, list[str]]] = []          # (拉平的, 头一份的写法, 写着它的那几份)
+        for name, draft in given:
+            raw = _s(draft.get(key))
+            if not raw:
+                continue
+            fold = _head_fold(key, raw)
+            hit = next((s for s in seen if s[0] == fold), None)
+            if hit is None:
+                seen.append((fold, raw, [name]))
+            elif name not in hit[2]:
+                hit[2].append(name)
+        if len(seen) > 1:
+            out[key] = ""
+            conflicts.append((key, label, [(raw, names) for _f, raw, names in seen]))
+        else:
+            out[key] = seen[0][1] if seen else ""
+    out["customer_no"] = next((_s(d.get("customer_no")) for _n2, d in given if _s(d.get("customer_no"))), "")
+    out["format_title"] = next((_s(d.get("format_title")) for _n2, d in given if _s(d.get("format_title"))), "")
+    if any(d.get("read_by") == FORMAT_READ for _n2, d in given):
+        out["read_by"] = FORMAT_READ
+    items: list = []
+    for name, draft in with_items:
+        for row in draft.get("items") or []:
+            if not isinstance(row, dict):
+                continue
+            row = dict(row)
+            if len(with_items) > 1 and not _s(row.get("sheet")):
+                row["sheet"] = name
+            items.append(row)
+    out["items"] = items
+    out["contract_extras"] = [dict(e) for _n2, d in kept for e in d.get("contract_extras") or [] if isinstance(e, dict)]
+    reqs: list[str] = []
+    for _n2, draft in given:
+        for line in draft.get("requirements") or []:
+            text = _s(line)
+            if text and text not in reqs:
+                reqs.append(text)
+    out["requirements"] = reqs
+    head_only = [d for _n2, d in kept if not d.get("items")]
+    for key in _MERGE_TOTALS:
+        printed = [_s(d.get(key)) for _n2, d in with_items if _s(d.get(key))]
+        if with_items and len(printed) == len(with_items):
+            out[key] = _sum_text(printed)
+        elif not printed:
+            heads = [_s(d.get(key)) for d in head_only if _s(d.get(key))]
+            out[key] = heads[0] if len(heads) == 1 else ""
+        else:
+            out[key] = ""
+    if any(d.get("scanned") for _n2, d in given):
+        out["scanned"] = True
+    guessed = list(dict.fromkeys(g for _n2, d in given for g in d.get("guessed") or []))
+    if guessed:
+        out["guessed"] = guessed
+    return Merged(out, conflicts)
+
+
+def merged_problems(draft: dict | None) -> list[str]:
+    """几份合成一张之后内容全不全（同 `content_problems` 那一份判据：需方 + 逐片 + 每行产品名称 / 宽 / 高 / 数量）。"""
+    from types import SimpleNamespace
+
+    draft = draft if isinstance(draft, dict) else {}
+    pieces = [SimpleNamespace(product=r.get("product_config"), width=r.get("width_mm"), height=r.get("height_mm"),
+                              qty=r.get("qty")) for r in draft.get("items") or [] if isinstance(r, dict)]
+    return content_problems(SimpleNamespace(head={"customer": draft.get("customer")}, pieces=pieces))
 
 
 # ---- 审单详情补合同上没写的几格（2026-12-02）----
@@ -596,7 +744,9 @@ def _with_client_contract(conn, order_id, draft: dict) -> dict:
     from bll.erp_api import client_contract
     from bll.store import blobs
 
-    source = _s(draft.get("source_file"))
+    # 要录的这一份（几份合成一张录的是那几份，2026-12-14 `source_files`）不拿来核自己
+    mine = {_s(draft.get("source_file"))} | {_s(n) for n in draft.get("source_files") or []}
+    mine.discard("")
     try:
         ids = erp_entry.final_contract_ids(conn, order_id)
     except Exception:  # noqa: BLE001 - 列不出就不核
@@ -606,7 +756,7 @@ def _with_client_contract(conn, order_id, draft: dict) -> dict:
         if row is None:
             continue
         name = name_of(dict(row))
-        if source and name == source:
+        if name in mine:
             continue
         try:
             path, _note = blobs.materialize(conn, dict(row))

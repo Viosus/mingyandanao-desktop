@@ -4,7 +4,7 @@
 
 ## 这块是什么
 
-员工用自己的 ERP 账号（LKD，ASP.NET + ExtJS 5）在电脑版里把「已制合同」里的合同录成 ERP 销售订单：对客户 / 项目 / 产品 / 销售合同、取号建单、录明细、附加计费、工序、审核，录完把 JX 号写回文件夹。代码全在 `bll/erp_api/`（纯 bll）。入口：资源页文件夹「已制合同」右键「录进 ERP…」与文件夹那一行「录进 ERP」、明言AI 的 `erp_push`、订单助手卡（最后一题）。网页版没有直连 ERP。与浏览器扩展那条（28 号）无关，那条已弃用。
+员工用自己的 ERP 账号（LKD，ASP.NET + ExtJS 5）在电脑版里把「已制合同」里的合同（一份，或几份合成一张）录成 ERP 销售订单：对客户 / 项目 / 产品 / 销售合同、取号建单、录明细、附加计费、工序、审核，录完把 JX 号写回文件夹。代码全在 `bll/erp_api/`（纯 bll）。入口：资源页文件夹「已制合同」右键「录进 ERP…」与文件夹那一行「录进 ERP」、明言AI 的 `erp_push`、订单助手卡（最后一题）。网页版没有直连 ERP。与浏览器扩展那条（28 号）无关，那条已弃用。
 
 ## 文件地图
 
@@ -16,7 +16,7 @@
 | `catalog.py` | 产品、客户整份缓存 `<data_root>/cache/erp/<主机>/`、`customer_by_no`、`projects`、`CUSTOMER_KEYS` / `PROJECT_KEYS`、`cache_age` |
 | `match.py` | 名称归一后逐字相等且恰好一个才算对上；人挑过的记 `form_drafts(erp-map:<种类>:<sha1>)`；`same_product` / `glue_of` / `product_scope`（中空产品按名字 + 胶深认） |
 | `order_push.py` | 核心：`make_plan`、`choose_*` / `set_*`（人挑与改）、`problems()`、`execute` / `execute_split` / `push_for_order` / `approve_only` / `approve_entry`；加工要求 `set_requirements`；工艺勾选表 `flow_table` / `set_step` / `erp_routes`；分单 `split_lines` / `sub_plan`；`_Namer` 产品名；`pick_option`；`begin_new_customer` |
-| `from_contract.py` | 已制合同 → 待录入单：`read_final`、`draft_from_file`、`_format_draft`（照知识库「单据格式」读）、`_scan_as_doc`（扫描件）、`content_problems`、`enrich`（审单详情补空格）、`agreed_prices` |
+| `from_contract.py` | 已制合同 → 待录入单：`read_final`（`partial` = 几份合成一张的其中一份）、`draft_from_file`、`_format_draft`（照知识库「单据格式」读）、`_scan_as_doc`（扫描件）、`content_problems`、`merge_parts` / `merged_problems`（几份合成一张）、`enrich`（审单详情补空格）、`agreed_prices` |
 | `client_contract.py` | 照「单据格式」读出的待录入单：同一单委托加工合同核单价 |
 | `product_name.py` | 产品名称改写成 ERP 写法（借 `sheet_facts.canonical_config`） |
 | `sales_contract.py` | 销售合同：候选、`assign` / `evaluate`（`by_name`）、新建、补明细、审核、`link` |
@@ -29,13 +29,13 @@
 | `scan_review.py` | 扫描件「核对明细」判据 |
 | `gone.py` | ERP 里删了的单：`find_gone` / `forget` |
 | `tasks.py` | 车间读任务单的字段映射 `FIELD_MAP`（见 32 号） |
-| `bll/erp_entry.py` | 待录入单读写（`form_drafts` 零 DDL）：`load / save / set_erp_state / mark_done / note_tasks / note_approval / final_problem / file_states / forget_numbers` |
+| `bll/erp_entry.py` | 待录入单读写（`form_drafts` 零 DDL）：`load / save / set_erp_state / mark_done / note_tasks / note_approval / final_problem / plan_group / members_of / file_states / forget_numbers` |
 | `bll/widgets/erp_text.py` | 窗与设置页的字 |
 | `bll/order_assist/erp_ask.py` | 订单助手卡上一题一题问（题与判据） |
 | `bll/inbox/order_values.py` | 这一单某一格最可信的值（审单详情），录 ERP 与资源页表单预填共用 |
-| `ui/widgets/erp_push_dialog.py` | 「录进 ERP」挑选窗（零业务逻辑）；另有 `erp_new_product_dialog.py`、`erp_new_layer_dialog.py`、`erp_region_dialog.py`、`erp_scan_review_dialog.py`、`order_numbers_dialog.py` |
-| `activity/erp_push_flow.py` | `ErpPushFlow`（`start` / `go` / `push_ask` / `approve_go`），各入口共用；`activity/erp_gone_check.py` 后台核单在不在 |
-| `activity/orders_activity.py` | 资源页入口 `push_folder_to_erp`、`_erp_push_gate`、`erp_push_order` |
+| `ui/widgets/erp_push_dialog.py` | 「录进 ERP」挑选窗（零业务逻辑）；`erp_finals_dialog.py`（录哪几份、合成一张录还是各录一张）；另有 `erp_new_product_dialog.py`、`erp_new_layer_dialog.py`、`erp_region_dialog.py`、`erp_scan_review_dialog.py`、`order_numbers_dialog.py` |
+| `activity/erp_push_flow.py` | `ErpPushFlow`（`start` / `go` / `push_ask` / `approve_go` / `queue`），各入口共用；`activity/erp_gone_check.py` 后台核单在不在 |
+| `activity/orders_activity.py` | 资源页入口 `push_folder_to_erp`、`push_finals_to_erp`（右键）、`_erp_push_pick`、`_erp_push_merged`、`_erp_push_gate`、`erp_push_order` |
 | `tools/erp_dict_probe.py` | ERP 字典只读探查（全 GET） |
 | `tests/erp_fake.py` | 假 ERP（测试零联网） |
 
@@ -49,6 +49,10 @@
 5. `execute`：`_ensure_dicts`（字典）→ 客户 → 项目 → 产品 → 销售合同 → 取号 `/CodeFormat/MaxCode`（JX 号一拿到就记账）→ `ExistCode` → 表头 `/SellOrder/Edit` → 明细 `/SellOrder/RapidInput` → 逐格 `/SellOrder/QuickEditLine`（楼层编号 `Item`、单价 `Price`、图号写 `WorkCnt`）→ 附加计费 → 挂销售合同（`SaleSoTurnAdd` xtype=loadsale）→ 回读核对（行数、每行楼层编号 / 宽 / 高 / 数量 / 单价 / 产品，差 0.005 内算一样）。
 6. 回读对上才 `mark_done` 写回订单号；分几单录时第一单经 `mark_done`、其余 `order_ops.add_order_no`。
 7. 审核 `approve_entry`：JudgeSoRepeat → 尺寸确认 `SizeQR` → 逐片工序 `SOWip` / `SopWipsEdit` → 工艺确认 `SopWipPass` → `AccountsCheck` → `SHItem` / `BillPass` 一级一级审到 `approve_until`；有提醒不替人决定，问「照样审核」；审到生效读回生产任务单号记进 `erp.tasks`。
+
+几份一起录（2026-12-14）：几份能录时挑的那一扇（`ErpFinalsDialog`）勾几份、点「合成一张录」或「各录一张」（文件夹那一行、右键选中几份、明言AI `file_ids` + `merge` 同一条路）。
+- 合成一张：`OrdersActivity._erp_push_merged` 先 `erp_entry.plan_group`（几份都在已制合同里、没有一份另录出过单；单独录到一半的那一份排第一）→ `_erp_push_gate`（以第一份为准）→ 后台一份一份取回、`read_final(partial=True)` → `merge_parts` → 界面线程上表头写得不一样的一格一格问（`ChoiceDialog`，一个不预选）→ `merged_problems` → 待录入单带 `final_ids` 交 `ErpPushFlow.start(final_id=第一份)`；`_read_erp` 与 `go` 各过一遍 `plan_group`，`save(members=)` 记全几份、删掉另外几份自己那一行没号的。
+- 各录一张：`ErpPushFlow.queue(这一项, 后几项)`，`go` 录成了 `_advance` 起下一项（那一句录成的话接在下一项「正在取回」前面），没录成 / 取消 / 读不成清掉。
 
 ERP 接口与字段事实（真 ERP 探出来的）：
 - 登录 GET `/` 取 `login2krnd` → POST `/Index/doLogin`；取号 `MaxCode`（订单 code 2502、前缀 JX；销售合同 code 2500、前缀 S；客户 2008）；订单表头 `/SellOrder/Edit` 交整条记录 JSON（字段表每次现读前端模型脚本）；表头「编号」`CNo` 不在模型字段表里，有值就交。
@@ -99,14 +103,15 @@ ERP 接口与字段事实（真 ERP 探出来的）：
     `listeners`（订单助手的控制器听着：后台没成那一句进「这一题没过去」，读 ERP 没成也重摆卡片——原先一直摆着「正在读 ERP」）。
 27. 包装 / 运输方式认不出时拿合同那句与 ERP 两份下拉比（`pick_option`）；交货日期写天数照订单日期往后数；新客户省市区县从 ERP 地区表挑，「地区」那格叫「物流区域」（2026-12-13、12-08）。
 28. 测试、自检零联网（`session.block_network`），用例只用假 ERP；扩展端录入（`ERP_ASSISTANT_AUTO_ENTER`）缺省关。
+29. 几份已制合同一起录：挑几份时人定合成一张还是各录一张（缺省一个都不勾）；合成一张的那几份宽松地读、合起来再核内容全不全，表头写得不一样的空着问人、两边都摆、一个不预选；一张记在第一份那一行（`final_ids`），有了号那几份都算它的（`_holder`），**只许同样那几份接着录**（`plan_group`），只一份单独录到一半的可以再合进几份接着录那一张；各录一张录成一项才起下一项（2026-12-14）。
 
 ## 改它要跑的测试
 
-`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
+`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
 
 ## 已知没做 / 没验过
 
-- 一张真客户的单、第二份已制合同、分几单、勾掉产品自带工序（12-09 用测试单走过）、字典真加一条、新建半成品、逐层挑、业务员名单、删单核对，都没在真 ERP 上完整验过，第一次要员工在场用测试客户「样品」走一遍再删。
+- 一张真客户的单、第二份已制合同、几份合成一张、分几单、勾掉产品自带工序（12-09 用测试单走过）、字典真加一条、新建半成品、逐层挑、业务员名单、删单核对，都没在真 ERP 上完整验过，第一次要员工在场用测试客户「样品」走一遍再删。
 - 新建合同的到期日 `DQDate` 等于订单日期是否合理没查；停用产品 / 同名停用项目 ERP 怎么拦没验。
 - 合同固定话术（质量符合国标、含税、付清余款）仍跟着进 ERP 加工要求，要不要缺省去掉等用户定。
 - 还读不了：只有价档没有逐片的合同、产品名称写在跨好几行大格子里的照片、按最低计费面积收的行算式不通那几格（空着）、外协单。

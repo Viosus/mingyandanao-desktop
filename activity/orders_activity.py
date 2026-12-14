@@ -1672,12 +1672,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _final_menu_extra(self, menu, rows: list[dict]) -> None:
         """「已制合同」页签那张表的右键：「发送到」（整理 / 两个核对框 / 明言AI）、「移到」（另一个文件夹 / 文件 = 改回未分类）、
         「录进 ERP」。这个岗位用不了的那几项根本不摆（2026-11-02）。"""
-        # 录进 ERP（2026-11-18，`bll/erp_api`）：本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆；一次录一份
+        # 录进 ERP（2026-11-18，`bll/erp_api`）：本厂资料有 ERP 地址、岗位用得了「录入 ERP」才摆；
+        # 选中几份时先问合成一张录还是各录一张（2026-12-14，`push_finals_to_erp`）
         if self._erp_push_usable():
             from bll.widgets import erp_text
 
-            act = menu.addAction(erp_text.PUSH_MENU, lambda: self._erp_push_final(rows))
-            act.setEnabled(len(self._library_rows(rows)) == 1)
+            act = menu.addAction(erp_text.PUSH_MENU, lambda: self.push_finals_to_erp(rows))
+            act.setEnabled(bool(self._library_rows(rows)))
         self._add_send_actions(menu, rows)
         self._add_move_actions(menu, rows, here="final")
 
@@ -1713,9 +1714,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         行上没记录到哪儿（`erp_status`，`erp_entry.attach_states`）的当还要录——录不录那一串自己再核一遍。"""
         return str(row.get("erp_status") or "") != "done" or bool(row.get("erp_waiting"))
 
-    def erp_push_order(self, oid: int, file_id=None) -> str:
+    def erp_push_order(self, oid: int, file_id=None, file_ids=None, merge=None) -> str:
         """明言AI「录进 ERP」（2026-11-18）：只录这一单「已制合同」里的合同（2026-11-20）——点名了一份就录它（不是已制合同里的
         不录），没点名用唯一一份还没录进 ERP 的（2026-12-12 一个文件夹几份已制合同各录一次），几份分不开、一份都没有照实说。
+        `file_ids` 点名几份（2026-12-14）：`merge` 为真合成一张录、为假各录一张，没说不录、回一句让模型问用户。
         读 ERP、弹窗都交给 `erp_flow()`（人点了才录）。返回一句回给模型的话。
         几份都记着录过了：先到 ERP 里核那几张单还在不在（2026-12-13 `erp_gone_check`），ERP 里删了的清掉之后接着照文件夹那一行
         「录进 ERP」走（`push_folder_to_erp`）。"""
@@ -1724,6 +1726,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if not self._erp_push_usable():
             return "没有录进 ERP：本厂资料里没有 ERP 地址，或这个岗位用不了录入 ERP"
         finals = [r for r in self._final_files if _as_id(r.get("id")) is not None]
+        self.erp_flow().queue(None, [])
+        many = [x for x in (file_ids if isinstance(file_ids, (list, tuple)) else ()) if x not in (None, "")]
+        if file_id not in (None, "") and not isinstance(file_id, bool) and file_id not in many:
+            many = [file_id, *many] if many else []
+        if len(many) > 1:
+            return self._erp_push_named(finals, many, merge)
+        if many:
+            file_id = many[0]
         if file_id not in (None, "") and not isinstance(file_id, bool):
             try:
                 fid = int(file_id)
@@ -1741,7 +1751,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return said or f"正在读 ERP，读完在订单助手卡上把对不上的一项一项问用户，最后一题用户点了「录进 ERP」才录（用的是{which}）"
         if todo:
             ids = "、".join(f"#{r.get('id')}" for r in todo)
-            return f"没有录进 ERP：这一单有 {len(todo)} 份已制合同还没录进 ERP（{ids}），没点名录哪一份"
+            return (f"没有录进 ERP：这一单有 {len(todo)} 份已制合同还没录进 ERP（{ids}），没点名录哪一份"
+                    "（几份一起录要给 file_ids，并说合成一张录还是各录一张）")
         if finals:
             nos = list(dict.fromkeys(str(n) for r in finals for n in r.get("erp_nos") or [] if str(n or "").strip()))
             from activity import erp_gone_check
@@ -1819,25 +1830,110 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = erp_text.already_pushed("、".join(nos))
             self._hint.setText(said)
             return said
-        # 能录的几份：这一单「已制合同」里还没录进 ERP 的每一份 (给人看的名字, 怎么录)
+        # 能录的几份：这一单「已制合同」里还没录进 ERP 的每一份 (给人看的名字, 那几行)；合成一张录过、ERP 里有单的那几份
+        # 只摆一项（2026-12-14：它们只许一起接着录 / 接着审）
+        known = {int(r["id"]): r for r in self._library_rows(finals)}
         sources: list = []
+        seen: set = set()
         for lib in self._library_rows(todo):
-            sources.append((erp_text.final_label(str(lib.get("name") or "")),
-                            lambda r=lib: self._erp_push_final([r])))
+            fid = int(lib["id"])
+            if fid in seen:
+                continue
+            rows = [lib] + [known[i] for i in state(lib).get("with") or [] if i in known and i != fid]
+            seen |= {int(r["id"]) for r in rows}
+            sources.append((erp_text.final_label("、".join(str(r.get("name") or "") for r in rows)), rows))
         if not sources:
             said = erp_text.NO_FINAL
             self._hint.setText(said)
             return said
         if len(sources) == 1:
-            pick = 0
+            self.erp_flow().queue(None, [])
+            said = self._erp_push_rows(sources[0][1])
         else:
-            pick = self._ask_erp_source([label for label, _act in sources])
-            if pick is None:
-                said = erp_text.NOT_PICKED
-                self._hint.setText(said)
-                return said
-        said = sources[pick][1]()
+            said = self._erp_push_pick(sources)
         return said if isinstance(said, str) and said else self._hint.text()
+
+    def push_finals_to_erp(self, rows) -> str:
+        """「已制合同」右键「录进 ERP…」：选中一份录它；选中几份先问合成一张录还是各录一张（2026-12-14），选中的那几份先勾上
+        （人自己选的）。返回中文一句。"""
+        from bll.widgets import erp_text
+
+        lib = self._library_rows(rows)
+        self.erp_flow().queue(None, [])
+        if len(lib) <= 1:
+            return self._erp_push_final(rows)
+        sources = [(erp_text.final_label(str(r.get("name") or "")), [r]) for r in lib]
+        return self._erp_push_pick(sources, checked=range(len(sources)))
+
+    def _erp_push_named(self, finals: list, ids, merge) -> str:
+        """明言AI 点名了几份（2026-12-14）：都得是这一单已制合同里的；`merge` 为真合成一张、为假各录一张、没说不录。"""
+        from bll.widgets import erp_text
+
+        by_id = {_as_id(r.get("id")): r for r in finals}
+        rows: list = []
+        for raw in ids:
+            try:
+                fid = int(raw)
+            except (TypeError, ValueError):
+                return f"没有录进 ERP：文件编号「{raw}」不是一个数"
+            if fid not in by_id:
+                return (erp_text.NOT_FINAL if finals else erp_text.NO_FINAL).rstrip("。") + f"（#{fid}）"
+            if by_id[fid] not in rows:
+                rows.append(by_id[fid])
+        if merge is None or (isinstance(merge, str) and not merge.strip()):
+            return "没有录进 ERP：点名了几份，没说合成一张录还是各录一张"
+        merge = merge if isinstance(merge, bool) else str(merge).strip().lower() in ("1", "true", "yes", "是")
+        lib = self._library_rows(rows)
+        if merge:
+            said = self._erp_push_rows(lib)
+        else:
+            said = self._erp_push_each([[r] for r in lib])
+        return said or "正在读 ERP，读完在订单助手卡上把对不上的一项一项问用户，最后一题用户点了「录进 ERP」才录"
+
+    def _erp_push_pick(self, sources: list, *, checked=()) -> str:
+        """几份能录：问录哪几份、怎么录（`ErpFinalsDialog`）。合成一张：勾的几项的那几份一起录；各录一张：一项录完接着下一项
+        （`ErpPushFlow.queue`，录成了才接着录）。取消说一句。"""
+        from bll.widgets import erp_text
+        from ui.widgets.erp_finals_dialog import MERGE
+
+        got = self._ask_erp_sources([label for label, _rows in sources], checked)
+        if got is None:
+            return self._say_now(erp_text.NOT_PICKED)
+        picks, mode = got
+        chosen = [sources[i][1] for i in picks if 0 <= i < len(sources)]
+        if not chosen:
+            return self._say_now(erp_text.NOT_PICKED)
+        if mode == MERGE and len(chosen) > 1:
+            rows = list({int(r["id"]): r for group in chosen for r in group}.values())
+            self.erp_flow().queue(None, [])
+            return self._erp_push_rows(rows)
+        return self._erp_push_each(chosen)
+
+    def _erp_push_each(self, groups: list) -> str:
+        """各录一张：第一项现在录，后几项排进 `ErpPushFlow.queue`（这一项录成了接着下一项）。"""
+        runs = [([int(r["id"]) for r in rows], (lambda rows=rows: self._erp_push_rows(rows))) for rows in groups if rows]
+        if not runs:
+            return ""
+        self.erp_flow().queue(runs[0][0], runs[1:])
+        return runs[0][1]()
+
+    def _erp_push_rows(self, rows: list) -> str:
+        """一项：一份照原来那条路录，几份合成一张录（`_erp_push_merged`）。"""
+        return self._erp_push_final(rows) if len(self._library_rows(rows)) <= 1 else self._erp_push_merged(rows)
+
+    def _ask_erp_sources(self, labels: list[str], checked=()) -> tuple[list[int], str] | None:
+        """几项都能录：问录哪几项、合成一张还是各录一张。返回 (勾了第几项, 怎么录)；取消 / 离屏（`_exec_dialogs=False`）回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.erp_finals_dialog import ErpFinalsDialog
+
+        dlg = ErpFinalsDialog(labels, checked=checked, parent=self.dialog_parent())
+        try:
+            if int(dlg.exec()) != 1 or not dlg.mode():
+                return None
+            return dlg.picked(), dlg.mode()
+        finally:
+            dlg.deleteLater()
 
     def _ask_erp_source(self, labels: list[str]) -> int | None:
         """几份都能录：问录哪一份。返回第几份；取消 / 离屏（`_exec_dialogs=False`）回 None。"""
@@ -1940,6 +2036,110 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return ""
 
         return fetch_then(self, {"id": lib[0]["id"]}, ready, say=self._hint.setText, name=name, prepare=prepare)
+
+    def _erp_push_merged(self, rows: list[dict], *, numbered_ok: bool = False, erp_checked: bool = False) -> str:
+        """几份已制合同合成一张录进 ERP（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，
+        拍板挑几份时人定合成一张还是各录一张）。
+        先核这几份能不能合（`erp_entry.plan_group`：都在已制合同里、没有一份另录出过单；单独录到一半的那一份排第一、接着录那一张），
+        再过 `_erp_push_gate`（录过了、接着审核、录成新单？都在取件之前问，同一份时那一道）；然后在后台一份一份取回、宽松地读
+        （`read_final(partial=True)`：合同那一份可以只有抬头、明细那一份可以只有逐片），合成一张（`merge_parts`）。
+        回到界面线程：表头几份写得不一样的一格一格问人（两边都摆、一个都不预选，取消就不录）；合起来内容不全照实说、不录；
+        齐了交给 `ErpPushFlow.start`（待录入单带 `final_ids`，存、录、审都记在第一份那一行）。返回中文一句。"""
+        from activity import file_fetch, upload_tasks
+        from bll import erp_entry
+        from bll.store import db
+
+        lib = self._library_rows(rows)
+        oid = self.current_order_id()
+        if oid is None:
+            return self._say_now("没有当前单，没有录进 ERP。")
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return self._say_now(f"没有录进 ERP：{errtext.said(exc)}")
+        try:
+            order, problem = erp_entry.plan_group(conn, oid, [r["id"] for r in lib])
+        finally:
+            conn.close()
+        if problem:
+            return self._say_now(problem)
+        by_id = {int(r["id"]): r for r in lib}
+        lib = [by_id[i] for i in order if i in by_id]
+        names = [str(r.get("name") or "") for r in lib]
+        joined = "、".join(n for n in names if n)
+        gated = self._erp_push_gate(oid, order[0], joined, numbered_ok,
+                                    lambda: self._erp_push_merged(rows, numbered_ok=True, erp_checked=erp_checked),
+                                    erp_checked=erp_checked,
+                                    recheck=lambda: self._erp_push_merged(rows, numbered_ok=numbered_ok, erp_checked=True))
+        if gated is not None:
+            return gated
+
+        def job(conn, report):
+            from bll.erp_api import from_contract
+            from bll.store import blobs
+
+            parts: list = []
+            for row, name in zip(lib, names):
+                fn = blobs.materialize                 # 调用那一刻才取，用例 monkeypatch 得进来
+                path, note = fn(conn, {"id": int(row["id"])}, **upload_tasks.progress_kwargs(fn, report, name))
+                if not path:
+                    return None, str(note or "") or f"「{name}」已经不在了，没有录进 ERP。", False
+                got = from_contract.read_final(str(path), name, partial=True)
+                if got.choices:
+                    parts.extend(got.choices)          # 压缩包里几份读得出的合同：合成一张时都算进来
+                elif got.draft is None:
+                    return None, got.why or f"「{name}」读不出来，没有录进 ERP。", False
+                else:
+                    parts.append((name, got.draft))
+            return from_contract.merge_parts(parts), "", True
+
+        outcome: list[str] = []
+
+        def on_done(merged, said, ok):
+            outcome.append(self._merged_ready(oid, order, joined, merged, said, ok, numbered_ok))
+
+        upload_tasks.run_task(self, job, label=file_fetch.LABEL, on_done=on_done)
+        if outcome:                                    # 当场跑完了（SYNC）
+            return outcome[0]
+        return self._say_now(f"正在取回「{joined}」……")
+
+    def _merged_ready(self, oid: int, order: list, joined: str, merged, said: str, ok, numbered_ok: bool) -> str:
+        """几份读完、合成一张之后（界面线程）：表头对不上的问人、内容不全照实说，齐了起录。返回中文一句（起录了是空串）。"""
+        from activity import file_fetch
+        from bll.erp_api import from_contract
+        from bll.widgets import erp_text
+
+        if file_fetch.quitting():
+            return ""
+        draft = getattr(merged, "draft", None) if ok is True else None
+        if not isinstance(draft, dict):
+            text = file_fetch.plain_failure(said, file_fetch.LABEL, "取文件") if isinstance(merged, list) else str(said or "")
+            return self._say_now(text or f"「{joined}」没读出东西，没有录进 ERP。")
+        draft = dict(draft)
+        for key, label, options in getattr(merged, "conflicts", None) or []:
+            value = self._ask_head_pick(label, options)
+            if value is None:
+                return self._say_now(erp_text.NOT_PICKED)
+            draft[key] = value
+        missing = from_contract.merged_problems(draft)
+        if missing:
+            return self._say_now(from_contract.content_said(joined, missing))
+        draft["final_ids"] = [int(i) for i in order]
+        self.erp_flow().start(oid, draft, final_id=int(order[0]), numbered_ok=numbered_ok)
+        return ""
+
+    def _ask_head_pick(self, label: str, options) -> str | None:
+        """几份合成一张时表头那一格几份写得不一样：问用哪一个（一个都不预选）。取消 / 离屏回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from bll.widgets import erp_text
+        from ui.widgets.brain.choice_dialog import ChoiceDialog
+
+        opts = [(value, erp_text.head_pick_option(value, names)) for value, names in options or ()]
+        got = ChoiceDialog.choose(self, erp_text.PUSH_TITLE, opts, prompt=erp_text.head_pick_question(label))
+        if got is None or got is ChoiceDialog.CLEAR:
+            return None
+        return str(got)
 
     def _add_send_actions(self, menu, rows: list[dict]) -> None:
         """文件右键「发送到」子菜单（2026-12-07 用户第 9 条：「重要的是能在应用里来回转」）：整理 / 核对框 1 / 核对框 2 /
@@ -7690,7 +7890,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if order_missing or order_id is None or self._folder_key != order_id:
                 said.append("没有录进 ERP：点名的那一单没打开")
             else:
-                said.append(self.erp_push_order(order_id, params.get("file_id")))
+                said.append(self.erp_push_order(order_id, params.get("file_id"), params.get("file_ids"),
+                                                params.get("merge")))
         elif focus in ("fill_preview", "finalize"):
             # 订单助手（2026-12-09）：明言AI 让整理功能填合同预览 / 把合同预览放进已制合同（后者已过确认卡，这里不再问）
             if order_missing or order_id is None or self._folder_key != order_id:

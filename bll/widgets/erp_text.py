@@ -157,6 +157,24 @@ def final_label(name: str) -> str:
     return f"已制合同：{name or NOT_GIVEN}"
 
 
+#: 几份已制合同挑哪几份、怎么录那一扇（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，
+#: 拍板合成一张、各录一张两样都要，挑的时候人定；`ui/widgets/erp_finals_dialog.py`）
+PICK_MANY = "录哪几份"
+PICK_MERGE = "合成一张录"
+PICK_EACH = "各录一张"
+
+
+def head_pick_question(label: str) -> str:
+    """几份合成一张时表头那一格几份写得不一样：问用哪一个（问题 + 对象名，铁律 12；两边都摆、一个都不预选）。"""
+    return f"{label}用哪一个？"
+
+
+def head_pick_option(value: str, names) -> str:
+    """那一问里的一项：值，后面括着写着它的那几份（数据）。"""
+    who = "、".join(str(n) for n in names or () if str(n or "").strip())
+    return f"{value}（{who}）" if who else str(value)
+
+
 def already_pushed(order_no: str) -> str:
     no = str(order_no or "").strip()
     return f"这一单已经录进 ERP 了（{no}），没有再录。" if no else "这一单已经录进 ERP 了，没有再录。"

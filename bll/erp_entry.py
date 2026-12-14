@@ -18,6 +18,11 @@
 - 每一行多记 `final_id`（这一行是哪一份已制合同的）。老版本存的时候整份重拼、不带这一格，所以老那一行没有 `final_id` 的照
   `source_file` 与已制合同的文件名认（恰好一份对得上才算，`owner_of`），认不出就是「不知道是哪一份的」。
 - **不在一行里放一张表**（{文件: 进度}）：老版本 `save` 整份重拼，表里别的几份的进度会被悄悄扔掉。
+- **几份合成一张录**（2026-12-14 用户：「已制合同里面只读取一份文件用于录入erp是不合理的，有时需要录入多份」，拍板
+  「合成一张、各录一张两样都要，挑几份时人定」）：合成的那一张记在第一份（`final_id`）那一行，`final_ids` 记全这几份；
+  别的几份不另占一行（存的时候它们自己那一行没号就删掉）。这一行有了号或录完了，那几份都算它的（`_holder`）：
+  录到哪儿、录出来的号都照这一行；**有了号的那一张只许同样那几份接着录**（`plan_group`）——单独录其中一份、换几份合，
+  ERP 里就是同一批玻璃录两遍。只一份单独录到一半的，可以再合进几份接着录那一张（那一份排第一）。
 
 **护住老版本的一条**：这个文件夹里只要有一份已制合同在 ERP 里有了号、还没写回文件夹，老那一行就得写着一个号（录到一半）
 或已录完——老版本只看老那一行与订单号，于是它永远不会给这个文件夹再录一张。做法在 `_slot`：老那一行还空着（没号、没录完）
@@ -29,6 +34,7 @@
     erp_state   程序直连 ERP 录到哪一步（{djno, djid, step}，`bll/erp_api/order_push`）：JX 号一拿到就记，接着录同一张
     layout      contract / contract_flat / order（哪一种单据转出来的）
     final_id    这一行是哪一份已制合同的（files.id，2026-12-12 起）
+    final_ids   几份合成一张录的那几份（第一份就是 `final_id`；单份录的不记，2026-12-14）
     customer / customer_no / project_name / salesman / order_date / delivery_date / delivery_mode
     requirements  加工要求，一行一条（列表）
     items       逐片 [{glass_no, product_config, width_mm, height_mm, qty, area_m2, unit_price, amount}]
@@ -212,14 +218,53 @@ def _status(values: dict | None) -> str:
     return _s((values or {}).get("status")) if isinstance(values, dict) else ""
 
 
+def members_of(values: dict | None) -> list[int]:
+    """这一行录的是哪几份已制合同：几份合成一张录的照 `final_ids`（第一份是 `final_id`，2026-12-14）；单份录的就是
+    `final_id` 那一份；都没记（老版本存的）回 []。"""
+    values = values if isinstance(values, dict) else {}
+    out: list[int] = []
+    own = _fid(values.get("final_id"))
+    if own is not None:
+        out.append(own)
+    for raw in values.get("final_ids") or ():
+        fid = _fid(raw)
+        if fid is not None and fid not in out:
+            out.append(fid)
+    return out
+
+
+def _entered(values: dict | None) -> bool:
+    """这一行在 ERP 里有单了：录完了，或录到一半记下了号。"""
+    return _status(values) == "done" or bool(entry_numbers(values))
+
+
+def _owner_of_key(key: str, values: dict | None, finals) -> int | None:
+    return owner_of(values, finals) if key == FORM_KEY else _key_file(key)
+
+
+def _holder(rows: dict, finals, fid: int) -> str | None:
+    """这一份被合进了哪一行（2026-12-14 几份合成一张录）：别的一份那一行的 `final_ids` 里有它、那一行在 ERP 里有单了。
+    没号的那种不算（还没录出东西，这一份照样能单独录、能另合）。没有回 None。"""
+    for key, values in rows.items():
+        if fid in members_of(values) and _owner_of_key(key, values, finals) != fid and _entered(values):
+            return key
+    return None
+
+
 def _resolve(rows: dict, finals, fid: int) -> str | None:
-    """这一份已制合同的待录入单在哪一行（不连库）：老那一行是它的 → 老那一行；它自己那一行在 → 那一行；
+    """这一份已制合同的待录入单在哪一行（不连库）：老那一行是它的 → 老那一行；它自己那一行在 ERP 里有单了 → 那一行；
+    它合进了别的一份那一行、那一行有单了 → 那一行（`_holder`，2026-12-14）；它自己那一行在 → 那一行；
     老那一行认不出是哪一份的、又没录完 → 老那一行（照原先一单一份接着用）；都不是 → None。"""
     legacy = rows.get(FORM_KEY)
     owner = owner_of(legacy, finals) if legacy is not None else None
     if legacy is not None and owner == fid:
         return FORM_KEY
     own = file_key(fid)
+    if own in rows and _entered(rows[own]):
+        return own
+    held = _holder(rows, finals, fid)
+    if held:
+        return held
     if own in rows:
         return own
     if legacy is not None and owner is None and _status(legacy) != "done":
@@ -289,12 +334,12 @@ def _slot(rows: dict, finals, fid: int) -> tuple:
 
 
 def _accounted(rows: dict, finals) -> set:
-    """还在已制合同里的那几份录出来的号（折过）。"""
+    """还在已制合同里的那几份录出来的号（折过）。几份合成一张录的，其中哪一份还在就算（2026-12-14）。"""
     names = _names_of(finals)
     out: set = set()
     for key, values in rows.items():
-        owner = owner_of(values, names) if key == FORM_KEY else _key_file(key)
-        if owner is not None and owner in names:
+        owner = _owner_of_key(key, values, names)
+        if any(fid in names for fid in ([owner] if owner is not None else []) + members_of(values)):
             out |= set(entry_numbers(values))
     return out
 
@@ -315,7 +360,8 @@ def unaccounted_numbers(conn: sqlite3.Connection, order_id) -> list[str]:
 
 def file_states(conn: sqlite3.Connection, order_id, finals=None) -> dict:
     """这一单每一份已制合同录 ERP 录到哪儿：{files.id: {"status": pending / filled / done / 空, "numbers": [录出来的号],
-    "approval": 录完了审核没走完}}。`finals` 不给就照库里列（{编号: 文件名} 或 `final_contract_rows` 那几行都认）。"""
+    "approval": 录完了审核没走完, "with": 和它合成一张录进 ERP 的另外几份（照先后；没有是 []，2026-12-14）}}。
+    `finals` 不给就照库里列（{编号: 文件名} 或 `final_contract_rows` 那几行都认）。"""
     if order_id is None:
         return {}
     names = _final_names(conn, order_id) if finals is None else _names_of(finals)
@@ -325,9 +371,69 @@ def file_states(conn: sqlite3.Connection, order_id, finals=None) -> dict:
         key = _resolve(rows, names, fid)
         values = rows.get(key) if key else None
         values = values if isinstance(values, dict) else {}
+        together = members_of(values) if _entered(values) else []
         out[fid] = {"status": _status(values), "numbers": entry_numbers(values),
-                    "approval": bool(approval_pending(values))}
+                    "approval": bool(approval_pending(values)),
+                    "with": [i for i in together if i != fid] if fid in together else []}
     return out
+
+
+def _group_said(name: str, others: list[str], numbers, done: bool) -> str:
+    """这一份和别的几份合成一张录过 / 录到一半：这一次挑的几份和那一张不一样，不录（只说原因，铁律 12）。"""
+    nos = "、".join(_s(n) for n in numbers or [] if _s(n))
+    tail = f"（{nos}）" if nos else ""
+    who = "".join(f"「{o}」" for o in others) or "别的已制合同"
+    if done:
+        return f"「{name}」已经和{who}合成一张录进 ERP 了{tail}，没有再录。"
+    return f"「{name}」和{who}合成一张录到一半{tail}，没有录进 ERP。"
+
+
+def plan_group(conn: sqlite3.Connection, order_id, file_ids) -> tuple[list[int], str]:
+    """录进 ERP 之前核这一次挑的这几份（一份或几份合成一张，2026-12-14）：交回 (先后, 不录的原因或空串)。
+    第一份是记账那一行的主人：单独录到一半的那一份排第一（合进来的几份接着录那一张）；同样那几份合成一张录过的照那一次的先后。
+    不录：有一份不在这一单的已制合同里；有一份已经在 ERP 里有单（单独录完了、或和别的几份合成一张录过 / 录到一半），
+    这一次挑的几份又和那一张不一样——ERP 里就是同一批玻璃录两遍。单独录完了的那一份单独再点照旧由录的那一串说「已经录进 ERP 了」。"""
+    ids: list[int] = []
+    for raw in file_ids or ():
+        fid = _fid(raw)
+        if fid is not None and fid not in ids:
+            ids.append(fid)
+    if not ids:
+        return [], final_problem(conn, order_id, None)      # 没点名哪一份：照「不在已制合同里」那一句说
+    for fid in ids:
+        problem = final_problem(conn, order_id, fid)
+        if problem:
+            return ids, problem
+    return _group_problem(_rows(conn, order_id), _final_names(conn, order_id), ids)
+
+
+def _group_problem(rows: dict, finals: dict, ids: list[int]) -> tuple[list[int], str]:
+    """`plan_group` 不连库的那一半（已制合同那一道之外的几条）。"""
+    lead = lead_key = None
+    for fid in ids:
+        key = _resolve(rows, finals, fid)
+        values = rows.get(key) if key else None
+        if not _entered(values) or (lead_key is not None and key == lead_key):
+            continue
+        was = members_of(values) if len(members_of(values)) > 1 else [fid]
+        if set(was) == set(ids):
+            lead, lead_key = was[0], key
+            continue
+        name = finals.get(fid) or _s(values.get("source_file"))
+        done = _status(values) == "done"
+        if len(was) > 1:
+            others = [finals[o] for o in was if o != fid and finals.get(o)]     # 移出了已制合同的那几份不点名
+            return ids, _group_said(name, others, entry_numbers(values), done)
+        if done:
+            return ids, pushed_said(name, entry_numbers(values))
+        if lead is None:
+            lead, lead_key = fid, key
+            continue
+        nos = "、".join(entry_numbers(values))
+        return ids, f"「{name}」单独录到一半（{nos}），没有录进 ERP。"
+    if lead is not None:
+        ids = [lead] + [i for i in ids if i != lead]
+    return ids, ""
 
 
 def attach_states(conn: sqlite3.Connection, order_id, final_rows: list) -> list:
@@ -376,11 +482,13 @@ def pushed_said(name: str, numbers) -> str:
 # ---------------------------------------------------------------- 存、读、记进度
 
 def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "", file_id=None,
-         numbered_ok: bool = False) -> tuple[int, str]:
+         numbered_ok: bool = False, members=None) -> tuple[int, str]:
     """存成待录入单。返回 (草稿 id, 一句结果)。没有当前单抛 ValueError（调用方照实说）。
 
     - 给了 `file_id`（这一份已制合同，2026-12-12 起）：存进它那一行（`_slot`）；这一份已经录完了不存
       （`pushed_said`）；这个文件夹上有认不出是哪一份录出来的号、又没 `numbered_ok` 的不存（`erp_text.has_order_no`）。
+    - `members`：几份合成一张录的那几份（含 `file_id`，2026-12-14）：先过 `plan_group`（有一份在 ERP 里有单、这几份又和那一张
+      不一样的不存），记进 `final_ids`；另外几份自己那一行没号的删掉（这一张替了它们）。只一份的同不给。
     - 不给：老口径（整个文件夹一份，老那一行），这一单已经有订单号就不存。
     同一份原来那一份换成这一份；上一次录到一半记下的 JX 号照留。"""
     if order_id is None:
@@ -390,6 +498,10 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "", fi
     oid = int(order_id)
     fid = _fid(file_id)
     move = drop_own = None
+    group: list[int] = []
+    drops: list[str] = []
+    if fid is not None:
+        group = list(dict.fromkeys([fid] + [m for m in (_fid(x) for x in members or ()) if m is not None]))
     if fid is None:
         from bll.store.order_ops import order_no_of
 
@@ -402,6 +514,21 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "", fi
     else:
         rows = _rows(conn, oid)
         finals = _final_names(conn, oid)
+        order, problem = _group_problem(rows, finals, group)
+        if problem:
+            raise ValueError(problem)
+        if order and order[0] != fid:
+            # 单独录到一半的那一份不是这一次的第一份：存进第一份那一行就是 ERP 里另建一张、那一张也留着（调用方照 `plan_group` 排）
+            lead = order[0]
+            held = rows.get(_resolve(rows, finals, lead) or "")
+            raise ValueError(f"「{finals.get(lead) or ''}」单独录到一半（{'、'.join(entry_numbers(held))}），没有录进 ERP。")
+        for other in group[1:]:
+            # 合进来的那几份：自己那一行（老那一行是它的也算）还没号的删掉——这一张替了它们；有号的 `plan_group` 已经拦下
+            legacy = rows.get(FORM_KEY)
+            for k in (file_key(other), FORM_KEY if legacy is not None and owner_of(legacy, finals) == other else None):
+                if k and k in rows and not _entered(rows[k]):
+                    drops.append(k)
+                    rows.pop(k)
         key, before, move = _slot(rows, finals, fid)
         if _status(before) == "done":
             raise ValueError(pushed_said(finals.get(fid) or _s(before.get("source_file")), entry_numbers(before)))
@@ -426,11 +553,15 @@ def save(conn: sqlite3.Connection, order_id, draft: dict, *, title: str = "", fi
     payload["saved_by"] = _actor()
     payload["saved_at"] = clock.now_str()
     for k in ("order_no", "done_by", "done_at", "filled_by", "filled_at", "entering_by", "entering_at", "erp",
-              "final_id"):
+              "final_id", "final_ids"):
         payload.pop(k, None)
     if fid is not None:
         payload["final_id"] = fid
+    if len(group) > 1:
+        payload["final_ids"] = group
     name = title or " ".join(x for x in (payload.get("customer"), payload.get("project_name")) if x) or "待录入单"
+    for k in drops:
+        conn.execute("DELETE FROM form_drafts WHERE form_key = ? AND order_id = ?", (k, oid))
     if move:
         # 老那一行原先那一份（没号、没录完）挪去它自己那一行：这一份占老那一行（见文件头「护住老版本的一条」）
         conn.execute("UPDATE form_drafts SET form_key = ? WHERE form_key = ? AND order_id = ?", (move, FORM_KEY, oid))
@@ -718,7 +849,8 @@ def status_of(conn: sqlite3.Connection, order_id, *, file_id=None) -> str:
 
 def list_entries(conn: sqlite3.Connection, statuses=("pending", "filled")) -> list[dict]:
     """库里的待录入单（给对话工具 / 自检看）：老那一行与一份已制合同一行的那几行都列，`file_id` 是哪一份已制合同的
-    （老那一行没记 `final_id` 的是 None）。坏 JSON 的当 pending 摆出来。"""
+    （老那一行没记 `final_id` 的是 None），`file_ids` 是这一张录的那几份（几份合成一张录的几份都在，2026-12-14）。
+    坏 JSON 的当 pending 摆出来。"""
     rows = conn.execute("SELECT id, form_key, order_id, title, values_json, updated_at FROM form_drafts"
                         " WHERE form_key = ? OR SUBSTR(form_key, 1, 10) = ?"
                         " ORDER BY updated_at DESC, id DESC", (FORM_KEY, FILE_KEY_PREFIX)).fetchall()
@@ -737,5 +869,6 @@ def list_entries(conn: sqlite3.Connection, statuses=("pending", "filled")) -> li
         fid = _fid(values.get("final_id")) if key == FORM_KEY else _key_file(key)
         out.append({"id": int(row["id"]), "order_id": row.get("order_id"), "title": _s(row.get("title")),
                     "status": status, "status_zh": STATUS_ZH.get(status, status), "draft": values,
-                    "file_id": fid, "updated_at": _s(row.get("updated_at"))})
+                    "file_id": fid, "file_ids": members_of(values) or ([fid] if fid is not None else []),
+                    "updated_at": _s(row.get("updated_at"))})
     return out

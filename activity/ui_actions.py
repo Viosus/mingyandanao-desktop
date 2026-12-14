@@ -126,6 +126,18 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
                 params["file_id"] = int(raw_file)
             except (TypeError, ValueError):
                 return ("", {}, f"文件编号「{raw_file}」不是一个数")
+        # 几份一起录（2026-12-14）：合成一张还是各录一张由 merge 说，没说的交给那一页照实回
+        raw_many = args.get("file_ids")
+        if isinstance(raw_many, (list, tuple)) and raw_many:
+            many = []
+            for raw in raw_many:
+                try:
+                    many.append(int(raw))
+                except (TypeError, ValueError):
+                    return ("", {}, f"文件编号「{raw}」不是一个数")
+            params["file_ids"] = many
+            if isinstance(args.get("merge"), bool):
+                params["merge"] = args["merge"]
         return ("orders", params, "")
 
     if action in ("contract_fill", "contract_finalize"):

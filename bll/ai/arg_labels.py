@@ -127,6 +127,8 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     # 同一客户几单的返利汇总（2026-12-13，`bll/ai/rebate_tools.py`）
     "rebate_summary": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
     "rebate_summary_file": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
+    # 录进 ERP 几份一起录（2026-12-14）：合成一张还是各录一张
+    "erp_push": {"file_ids": "哪几份", "merge": "合成一张"},
     "inbox_answer": {"answers": "要记的几项", "answers.key": "哪一项", "answers.action": "怎么记",
                      "answers.value": "值", "answers.detail": "具体那一句"},
     "cost_cells": {"supplier": "厂家"},

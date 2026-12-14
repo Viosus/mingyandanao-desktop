@@ -178,7 +178,8 @@ def test_several_final_contracts_ask_which_one(orders_page, monkeypatch) -> None
     _enter(page)
     asked = []
     pushed = []
-    monkeypatch.setattr(page, "_ask_erp_source", lambda labels: asked.append(labels) or 1)
+    # 2026-12-14 起挑的那一扇能勾几份、点「各录一张」或「合成一张录」（`ErpFinalsDialog`）；只勾一份同原先挑一份
+    monkeypatch.setattr(page, "_ask_erp_sources", lambda labels, checked=(): asked.append(labels) or ([1], "each"))
     monkeypatch.setattr(page, "_erp_push_final", lambda rows: pushed.append(rows) or "取回来读")
     page.push_folder_to_erp()
     assert asked == [[erp_text.final_label("改过的合同.xlsx"), erp_text.final_label("第一版合同.xlsx")]]
