@@ -367,17 +367,17 @@ def compare_plans(now: dict | None, before: dict | None) -> list[dict]:
     return rows
 
 
-def judged(run_dir: Path, key: str, spec: dict) -> list[dict] | None:
-    """存档里这一组那一遍的每一份产物，拿**现在的标准**判一次（[{n, 判, 不对的, 指纹}]）；这一组没跑成回 None。
+def plan_facts(run_dir: Path, key: str) -> list[tuple[int, dict | None, dict]] | None:
+    """存档里这一组那一遍的每一份产物 → [(产物号, 硬数据, summary 里那一份的记录)]；这一组没跑成回 None。
     转出来的那份 Excel 还在就**现读**（读法后来改过的——比如多认了没写金额的附加计费——老存档也照现在的读法判；
-    2026-11-24 之前的 summary 里本来也没记硬数据），没有 Excel 的（大合同是 Word）才用当时记下的那一份。"""
+    2026-11-24 之前的 summary 里本来也没记硬数据），没有 Excel 的（大合同是 Word）才用当时记下的那一份。
+    判分（`judged`）与归因（`tools/compare_blame.py`）共用这一份读法。"""
     import compare_facts
 
     summary = _load_summary(run_dir, key)
     plans = (summary or {}).get("plans") or []
     if summary is None or not plans:
         return None
-    expects = list(spec.get("expect") or [])
     out = []
     for i, plan in enumerate(plans):
         n = int(plan.get("n", i))
@@ -387,8 +387,17 @@ def judged(run_dir: Path, key: str, spec: dict) -> list[dict] | None:
             facts = compare_facts.facts_of_file(f)
         if facts is None:
             facts = plan.get("facts")
-        out.append({"n": n, **judge(expects[n] if n < len(expects) else None, facts)})
+        out.append((n, facts, plan))
     return out
+
+
+def judged(run_dir: Path, key: str, spec: dict) -> list[dict] | None:
+    """存档里这一组那一遍的每一份产物，拿**现在的标准**判一次（[{n, 判, 不对的, 指纹}]）；这一组没跑成回 None。"""
+    got = plan_facts(run_dir, key)
+    if got is None:
+        return None
+    expects = list(spec.get("expect") or [])
+    return [{"n": n, **judge(expects[n] if n < len(expects) else None, facts)} for n, facts, _plan in got]
 
 
 def report(keys: list[str], groups: dict[str, dict], out: Path, against: Path | None) -> dict:

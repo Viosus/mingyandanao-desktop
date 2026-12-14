@@ -8,7 +8,10 @@
 开发机上的 Windows 计划任务每周叫一次 `tools/weekly_compare.bat`（它只起这一份）。这一份做的事：
 - `run_compare_groups.py --once --repeat 2`（沙箱、测试那把 key、锦绣前程的本厂资料与规则；约 10 元、20 分钟）；
 - 每一行输出存进 `build/compare_runs/weekly/<北京时间>.log`，这一轮的产物在同名文件夹里（一轮几十 MB，只留最近 `KEEP` 轮）；
-- 结果摘要写 `build/compare_runs/weekly-last.json`：{时间, 目录, 日志, 退出码, 有错的, 问人的, 没跑成的}。
+- 结果摘要写 `build/compare_runs/weekly-last.json`：{时间, 目录, 日志, 退出码, 有错的, 问人的, 没跑成的, 归因, 归因说明, 归因文件}；
+- 跑完把每一处「错」归一次（`tools/compare_blame.py`，2026-12-14 用户拍板「做归因工具，接进周跑报告」）：断在哪一步、归服务 / 模型 /
+  我们 / 要人看；写进那一轮的 `归因.json` / `归因.md`、日志末尾（`exit=` 那一行之前）、摘要的「归因」（每一边几条）与「归因说明」。
+  归因没做成不影响这一轮的退出码，摘要里记「归因没做成」。
 
 **新会话动整理那条路之前先看 `weekly-last.json`**：退出码 3 = 有一组判成「错」（印出来的不对），先告诉用户、再照回归网那一套修
 （先有一盘红的回放）；退出码 1 = 有一组没跑成（多半是测试那把 key 欠费 / 网不通）；2 = 没跑起来（没有测试 key、没有组清单）。
@@ -31,6 +34,8 @@ LAST = ROOT / "build" / "compare_runs" / "weekly-last.json"
 KEEP = 6
 #: 交给 `run_compare_groups.py` 的参数：只跑一遍那种、每组连跑两遍（发版闸门要的就是「最近一轮连跑 ≥2 遍」）
 RUN_ARGS = ["--once", "--repeat", "2"]
+#: 摘要里「归因说明」最多列几条（全的在那一轮的 `归因.md`）
+BLAME_LINES = 20
 
 
 def summary_of(run_dir: Path, code: int, stamp: str, log: Path) -> dict:
@@ -53,6 +58,26 @@ def summary_of(run_dir: Path, code: int, stamp: str, log: Path) -> dict:
             failed.append(key)
     return {"时间": stamp, "目录": str(run_dir), "日志": str(log), "退出码": code, "有错的": wrong, "问人的": asking,
             "没跑成的": failed}
+
+
+def blame(run_dir: Path) -> tuple[dict, list[str]]:
+    """这一轮的每一处「错」归一次（写 `归因.json` / `归因.md`）→ (摘要里那几项, 印进日志的几行)。
+    归因是看报告用的，它自己出了岔子不许拖垮这一轮：如实记一句，照样交摘要。"""
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import compare_blame
+
+        result = compare_blame.blame_round(run_dir)
+        _json_file, md = compare_blame.write(run_dir, result) if run_dir.is_dir() else (None, None)
+        lines = compare_blame.report_lines(result)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - 归因只是报告，不能让周跑没了摘要
+        said = f"归因没做成：{type(exc).__name__}: {exc}"
+        return {"归因没做成": said}, [said]
+    said = [ln[2:] for ln in lines if ln.startswith("- ")]
+    return {"归因": result.get("数") or {}, "归因说明": said[:BLAME_LINES] + ([f"另有 {len(said) - BLAME_LINES} 条见归因文件"]
+                                                                      if len(said) > BLAME_LINES else []),
+            "归因文件": str(md) if md else ""}, lines
 
 
 def prune(keep: int = KEEP) -> list[str]:
@@ -81,8 +106,11 @@ def main(argv: list[str] | None = None) -> int:
         fh.write("每周自动真跑：" + " ".join(cmd[3:]) + "\n")
         fh.flush()
         code = subprocess.run(cmd, cwd=str(ROOT), stdout=fh, stderr=subprocess.STDOUT).returncode
+        blamed, lines = blame(run_dir)
+        fh.write("\n" + "\n".join(lines) + "\n")
         fh.write(f"\nexit={code}\n")
     last = summary_of(run_dir, code, stamp, log)
+    last.update(blamed)
     last["删了的旧轮"] = prune()
     LAST.write_text(json.dumps(last, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(last, ensure_ascii=False, indent=1))

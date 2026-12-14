@@ -70,6 +70,30 @@ def test_one_run_writes_the_log_and_the_summary(tmp_path, monkeypatch) -> None:
     log = Path(last["日志"]).read_text(encoding="utf-8")
     assert "## 稳定性" in log and log.rstrip().endswith("exit=3")
     assert Path(last["目录"]).parent == tmp_path / "weekly"
+    # 跑完归一次因：日志里在 exit= 那一行之前，摘要里有每一边几条，那一轮里落了归因文件
+    assert log.index("## 归因") < log.index("exit=3")
+    assert set(last["归因"]) == {"服务", "模型", "我们", "要人看"} and last["归因说明"] == []
+    assert Path(last["归因文件"]).is_file()
+
+
+def test_a_failed_blame_still_leaves_the_summary(tmp_path, monkeypatch) -> None:
+    import compare_blame
+
+    monkeypatch.setattr(weekly_compare, "WEEKLY", tmp_path / "weekly")
+    monkeypatch.setattr(weekly_compare, "LAST", tmp_path / "weekly-last.json")
+
+    class Done:
+        returncode = 0
+
+    def boom(_run_dir, groups=None):
+        raise ValueError("标准读不出")
+
+    monkeypatch.setattr(weekly_compare.subprocess, "run", lambda *a, **k: Done())
+    monkeypatch.setattr(compare_blame, "blame_round", boom)
+    assert weekly_compare.main([]) == 0
+    last = json.loads((tmp_path / "weekly-last.json").read_text(encoding="utf-8"))
+    assert last["归因没做成"].startswith("归因没做成：ValueError")
+    assert Path(last["日志"]).read_text(encoding="utf-8").rstrip().endswith("exit=0")
 
 
 def test_the_batch_wrapper_only_starts_the_script() -> None:
