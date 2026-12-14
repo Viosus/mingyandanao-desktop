@@ -288,6 +288,36 @@ def test_one_occurrence_gives_one_hit_and_one_rectangle(tmp_path) -> None:
         _settle()
 
 
+def test_given_rectangles_are_lit_on_the_image_and_on_the_pdf_page(tmp_path) -> None:
+    """核对页图纸逐处比对那一条（2026-12-14）：双击时带着位置，图片按像素、PDF 按点直接点亮，不用找字。"""
+    from ui.widgets.doc_viewer import DocPreviewDialog
+    from ui.widgets.pdf_viewer import PdfPreviewDialog
+
+    png = tmp_path / "图.png"
+    QImage(400, 300, QImage.Format.Format_RGB32).save(str(png))
+    dlg = DocPreviewDialog(None, title="预览：图")
+    try:
+        ok, _said = dlg.show_image(png, rects=[(100.0, 50.0, 40.0, 20.0)])
+        assert ok
+        page = dlg.viewer.view().pages()[0]
+        assert len(page.highlights) == 1
+        r = page.highlights[0].rect()
+        assert (r.x(), r.y(), r.width(), r.height()) == (100.0, 50.0, 40.0, 20.0)
+    finally:
+        dlg.done(0)
+        _settle()
+    pdf = S.text_pdf(tmp_path / "三页.pdf", pages=3)
+    dlg = PdfPreviewDialog(pdf, None, page=2, rects=[(72.0, 100.0, 50.0, 12.0)])
+    try:
+        assert dlg.ok and dlg.current_page() == 2
+        pages = dlg.viewer.view().pages()
+        assert [len(p.highlights) for p in pages] == [0, 1, 0]
+        assert dlg.highlight_note() == ""            # 没有要找的字：不说找没找到
+    finally:
+        dlg.done(0)
+        _settle()
+
+
 def test_not_found_is_said_only_after_the_search_finished(tmp_path) -> None:
     from ui.widgets.pdf_viewer import PdfPreviewDialog
 

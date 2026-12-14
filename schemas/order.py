@@ -197,6 +197,10 @@ class CheckFinding(BaseModel):
     item: str = ""                        # 这一条说的那一片的编号（键）；不是某一片的留空
     aspects: list[str] = Field(default_factory=list)   # 属于哪几样（focus.ASPECTS 的键）；空 = 按规则那份表
     column: str = ""                      # 普通表格那几条说的是哪一列（列名原文）；不是某一列的留空
+    # 「点亮哪一块」——两框图纸逐处比对（2026-12-14，`bll/check/picture_diff`）说的那一处在被查那份原件上的位置：
+    # [页(0 起), x, y, 宽, 高]，图片按像素、PDF 按点（同预览里摆页的坐标）。双击在预览里点亮它，只画在视图上、不改文件。
+    # **不落库**（同 `at_hint`）；不是那条规则的留空。
+    area: list[float] = Field(default_factory=list)
 
 
 class CheckTally(BaseModel):

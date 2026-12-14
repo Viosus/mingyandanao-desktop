@@ -155,7 +155,47 @@ def test_numbers_the_ai_did_not_read_from_the_files_are_dropped(tmp_path) -> Non
     res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
     sem = [f for f in res.report.findings if f.rule_id == "ai-semantic"]
     assert len(sem) == 1 and "同一个房间" in sem[0].message, "只剩没带生造数字的那一条"
-    assert any("2 条意见里写了原文里没有的数字" in n for n in res.notes), res.notes
+    assert any("2 条意见里写了原文里没有、也不是它算式算出来的数字" in n for n in res.notes), res.notes
+
+
+def test_a_number_the_ai_worked_out_stays_when_its_sum_checks_out(tmp_path) -> None:
+    """2026-12-14 起它可以算（用户「核对ai如果算数的准确率高，那就可以算」）：带算式的那一条，程序重算对得上、
+    算式里的数是原文里有的，就留下（结果不在原文里也留）；算错的、拿原文里没有的数算的，整条丢掉。"""
+    p = _csv(tmp_path, ROWS)
+    box = read_box([str(p)], label="核对框 1")
+    corpus = "\n".join(v.all_text() for v in ar.render_boxes([box], CFG))
+    nums = sorted({float(x) for x in ar._NUM_RE.findall(corpus) if 10 < float(x) < 100000})
+    a, b = (f"{nums[0]:g}", f"{nums[1]:g}")
+    good = f"{float(a) + float(b):g}"
+    payload = {"files": [], "tasks": [], "pairs": [],
+               "notes": [{"text": f"两个数加起来是 {good}", "calc": [f"{a} + {b} = {good}"]},
+                         {"text": "算错了的一条 99999", "calc": [f"{a} + {b} = 99999"]},
+                         {"text": "拿原文没有的数算的一条 4321", "calc": ["4000 + 321 = 4321"]}]}
+    res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
+    sem = [f.message for f in res.report.findings if f.rule_id == "ai-semantic"]
+    assert sem == [f"两个数加起来是 {good}"], sem
+    assert any("2 条意见里的算式重算对不上" in n for n in res.notes), res.notes
+
+
+def test_the_calc_checker() -> None:
+    corpus = "总宽 754±0.5，孔到右边 377，471、841、1334"
+    ok = lambda *cs: ar._check_calcs(list(cs), corpus)[1] == ""   # noqa: E731
+    assert ok("754 / 2 = 377") and ok("754 ÷ 2 ＝ 377") and ok("（471 + 841） ≠ 1334")
+    assert ok("1334 / 3 ≈ 444.7") and ok("377 / 754 = 50%") and ok("754 × 1334 ÷ 1000000 = 1.006")
+    assert ok("754 / 2 = 377", "377 - 1 = 376"), "前一个算式的结果可以接着用"
+    assert not ok("754 / 2 = 376") and not ok("471 + 841 = 1334") and not ok("471 + 841 ≠ 1312")
+    assert not ok("4000 + 321 = 4321"), "算式里的数要是原文里有的"
+    assert not ok("754 ** 2 = 568516") and not ok("__import__('os') = 1") and not ok("754 / 0 = 1")
+    assert not ok("就是一半"), "认不出的写法不算过"
+
+
+def test_the_ai_reply_keeps_notes_with_sums_and_the_copied_revision() -> None:
+    views = [ar.FileView(index=1, box="核对框 2", path="b.jpg", name="b.jpg", text="版本： A")]
+    raw = {"files": [{"file": 1, "doc_kind": "drawing", "revision": "版本： A"}],
+           "notes": ["一句", {"text": "带算式", "calc": ["1 + 1 = 2", ""]}, {"text": "", "calc": ["1 = 1"]}, {"calc": []}]}
+    u, _dropped = ar.validate_understanding(raw, views)
+    assert u["files"][0]["revision"] == "版本： A"
+    assert u["notes"] == ["一句", {"text": "带算式", "calc": ["1 + 1 = 2"]}]
 
 
 def test_semantic_pairs_become_marked_findings_with_configured_severity(tmp_path) -> None:
@@ -317,9 +357,11 @@ def test_a_two_row_header_is_read_with_the_ais_column_names() -> None:
     assert bad is None and why, "宽那一列不是数字照样拦"
 
 
-def test_prompt_forbids_arithmetic_and_demands_json() -> None:
+def test_prompt_wants_sums_written_out_and_demands_json() -> None:
+    """2026-12-14 起许它算：自己算的数带算式（系统重算）；面积、金额这些照旧不让它核（厂里的口径）。"""
     text = (ROOT / "config" / "prompt_check_ai.md").read_text(encoding="utf-8")
-    assert "一个数都不算" in text and "JSON" in text and "认不出就写认不出" in text
+    assert '"calc"' in text and "系统会把每个算式重算一遍" in text and "面积、金额、单价、价档、片数你不核" in text
+    assert "JSON" in text and "认不出就写认不出" in text
 
 
 def test_the_automatic_box_check_stays_free_of_ai() -> None:
@@ -334,9 +376,9 @@ def test_the_automatic_box_check_stays_free_of_ai() -> None:
     import re
 
     # `box_content.py`（2026-11-04，借整理页读法的那一层）同样零模型：抄字、问方向、认图上的尺寸都在 from_files 的函数体里
-    # `box_money.py`（2026-11-24 两框金额对账）同样零模型
+    # `box_money.py`（2026-11-24 两框金额对账）、`picture_diff.py`（2026-12-14 两框图纸逐处比对）同样零模型
     for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py", "box_content.py",
-                 "box_money.py"):
+                 "box_money.py", "picture_diff.py"):
         src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(from|import)\s+.*ai_review", src, re.M), name
         assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M), name

@@ -42,7 +42,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 #: 认得出的几种出处形态。`where_text` 没有统一语法，只认这几种，其余一律降级
@@ -80,6 +80,9 @@ class LocatePlan:
     #: 画在视图上，这份 PDF 一个字节都不动（2026-09-20 用户点名：「高亮不能修改 pdf」）。
     #: 算不出就空着：找不到时预览会如实说「只停到了页」，绝不假装点亮过。
     highlight: str = ""
+    #: 要在 `page`（图片就是那一张）上点亮的几块 [(x, y, 宽, 高)]，图片按像素、PDF 按点（两框图纸逐处比对那一条带的
+    #: `CheckFinding.area`，2026-12-14）。同 `highlight` 只画在视图上，文件一个字节都不动
+    rects: list = field(default_factory=list)
     depth: str = "none"         # row / sheet / page / file / none（drawing_no 那一档 2026-09-28 随读图纠错删掉）
     said: str = ""              # 中文人话：定位到了哪一层、为什么只到这一层
     ok: bool = False            # 有没有东西可打开
@@ -235,6 +238,20 @@ def find_row_in_xls(path: str | Path, sheet_name: str, glass_no: str, *,
     return None, f"在「{sheet_name or '第一张表'}」里没找到编号 {glass_no}。"
 
 
+def _area_of(row: dict):
+    """发现上带的「点亮哪一块」（`CheckFinding.area` = [页, x, y, 宽, 高]）→ (页, (x, y, 宽, 高))；没有、坏了回 None。"""
+    got = row.get("area") if isinstance(row, dict) else None
+    if not isinstance(got, (list, tuple)) or len(got) != 5:
+        return None
+    try:
+        page, x, y, w, h = int(got[0]), float(got[1]), float(got[2]), float(got[3]), float(got[4])
+    except (TypeError, ValueError):
+        return None
+    if page < 0 or w <= 0 or h <= 0:
+        return None
+    return page, (x, y, w, h)
+
+
 def _kind_of(path: str) -> str:
     suffix = Path(path).suffix.lower()
     if suffix in _EXCEL_SUFFIXES:
@@ -325,6 +342,19 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None, progress=None) ->
     name = shown or Path(path).name
     plan = LocatePlan(kind=kind, path=path, file_id=file_id, ok=True, depth="file",
                       said=f"已打开 {name}。")
+
+    area = _area_of(row)
+    if area is not None and kind in ("image", "pdf"):
+        # 两框图纸逐处比对（2026-12-14）：那一处在被查那张图上的位置是比的时候算好的，直接点亮；
+        # 核对员指出来的那一块（`bll/check/agent`，同日）也走这里
+        page, rect = area
+        plan.rects, plan.depth = [rect], "area"
+        if kind == "pdf":
+            plan.page = page + 1
+            plan.said = f"已打开 {name}，停在第 {page + 1} 页，点亮了这一条说的那一块。"
+        else:
+            plan.said = f"已打开 {name}，点亮了这一条说的那一块。"
+        return plan
 
     if kind == "pdf":
         # 2026-10-23：新出处里写着订单号与页码（`rules.task_sheet_label`），有页码直接用；

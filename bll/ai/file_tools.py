@@ -878,7 +878,8 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     if bool(args.get("use_ai")):
         from bll.check.ai_review import run_ai_check
 
-        got = run_ai_check(boxes, rules_cfg=run_cfg, vocab=vocab)
+        got = run_ai_check(boxes, rules_cfg=run_cfg, vocab=vocab, focus_text=focus_text,
+                           should_stop=stop)
         report = got.report
         # 只回给模型（读的工具，结果在工具条「展开」里）：模型要知道 use_ai 这一趟成没成，好如实回答。
         # 2026-10-15 改了措辞（不再写「AI 那一步…」）

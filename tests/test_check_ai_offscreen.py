@@ -248,6 +248,52 @@ def test_ai_result_is_shown_like_any_box_check(monkeypatch, tmp_path) -> None:
     assert page._hint.text().startswith("这一次用的是"), page._hint.text()   # noqa: SLF001
 
 
+def test_rules_are_shown_while_the_agent_still_runs(monkeypatch, tmp_path) -> None:
+    """2026-12-14 用户「可以先摆常规检查结果」：核对员开查前先交的那一份当场摆上，圈照转、进度照换；
+    查完整份换上。不是现在这一趟的、作废了的不摆。"""
+    from activity import check_activity as ca
+    from bll.check import orchestrate as orc
+    from schemas.order import CheckFinding, CheckReport
+
+    _no_threads(monkeypatch)
+    _model(monkeypatch, True)
+    page = _page(monkeypatch, tmp_path)
+    _drop(page, tmp_path)
+    page.run_box_check()
+    worker = page._box_worker                                       # noqa: SLF001
+    assert isinstance(worker, ca._AiCheckWorker)                    # noqa: SLF001
+    box = _box()
+    early = CheckReport(findings=[CheckFinding(rule_id="r1", severity="warning", message="规则先报的一条",
+                                               where="核对框 1 / a.csv")],
+                        checked_rules=["r1"], passed=True, summary="")
+    shown: list[bool] = []
+    page.box_check_shown.connect(shown.append)
+    worker.partial.emit(orc.BoxRun(boxes=[box], report=early))
+
+    def text() -> str:
+        return "\n".join(page._table.item(r, 0).text() for r in range(page._table.rowCount())   # noqa: SLF001
+                         if page._table.item(r, 0) is not None)                                    # noqa: SLF001
+
+    assert "规则先报的一条" in text() and shown == [True]
+    assert page._busy.is_busy(), "圈照转"                           # noqa: SLF001
+    worker.progressed.emit("正在细查第 2 步：定下一步查哪儿。已用 1 分 10 秒，预计还要约 2 分钟。")
+    assert page._hint.text().startswith("正在细查第 2 步")          # noqa: SLF001
+
+    late = CheckReport(findings=early.findings + [CheckFinding(rule_id="ai-semantic", severity="info",
+                                                              message="核对员补的一条")],
+                       checked_rules=["r1", "ai-semantic"], passed=True, summary="")
+    from types import SimpleNamespace
+
+    page._on_ai_checked([box], SimpleNamespace(report=late), "")    # noqa: SLF001
+    assert "规则先报的一条" in text() and "核对员补的一条" in text()
+
+    # 作废了的那一趟先交的不摆
+    page._table.setRowCount(0)                                      # noqa: SLF001
+    page._box_worker_stale = True                                   # noqa: SLF001
+    worker.partial.emit(orc.BoxRun(boxes=[box], report=early))
+    assert "规则先报的一条" not in text()
+
+
 def test_failed_ai_step_is_not_said(monkeypatch, tmp_path) -> None:
     """AI 那一步没成（模型没配 / mock / 超时）而模块那份报告照出：这一趟有结果，界面上不说 AI 没成（2026-10-15）。"""
     from bll.check.ai_review import AiCheckResult

@@ -369,10 +369,23 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
 
             ksources.freshen(user.ctx.username)
         job.progress(phase="reading", text=orc.PROGRESS)
+
+        def first(got) -> None:
+            # 核对员还在查：规则与初看的结果先交给页面摆上，跑完 done 那一份整份换（2026-12-14 用户
+            # 「可以先摆常规检查结果」，电脑版同）
+            if got.report is not None and not job.should_stop():
+                job.progress(phase="partial", result=payload(got, path_map, failed))
+
+        # 跑到哪了、已用多久、预计还要多久，每秒一句（`bll/check/progress`，电脑版核对页提示条同一句）
         got = orc.run_boxes(jobs, use_ai=use_ai, key_column=key_column, should_stop=job.should_stop,
-                            focus_text=focus_text, picks=picks)
+                            focus_text=focus_text, picks=picks,
+                            progress=lambda line: job.progress(phase="checking", text=line), partial=first)
         if job.should_stop():
             return {"stopped": True}
+        return payload(got, path_map, failed)
+
+    def payload(got, path_map: dict, failed: list) -> dict:
+        """一趟（或先摆的那一份）交给页面的样子。"""
         # 库里放进来的是压缩包时，跑核对那一下才解开（`read_box`）：里面那几份落在服务器的压缩包缓存里，
         # 也按文件名换掉，服务器上的目录不上屏（2026-11-24）
         from bll import archive
@@ -552,7 +565,9 @@ class LocateBody(BaseModel):
 def _plan_json(plan, src: str, name: str) -> dict:
     return {"ok": bool(plan.ok), "said": plan.said, "kind": plan.kind, "src": src, "name": name,
             "file_id": plan.file_id, "page": plan.page, "sheet": plan.sheet_name,
-            "row": plan.row_no if plan.depth == "row" else None, "highlight": plan.highlight}
+            "row": plan.row_no if plan.depth == "row" else None, "highlight": plan.highlight,
+            # 两框图纸逐处比对那一条带的位置（2026-12-14）：在 `page` 那一页（图片就是那一张）上直接点亮的几块 [x, y, 宽, 高]
+            "rects": [[float(v) for v in r] for r in (plan.rects or [])]}
 
 
 @router.post("/check/locate")

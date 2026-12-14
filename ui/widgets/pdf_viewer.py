@@ -53,9 +53,10 @@ class PdfPreviewDialog(DocPreviewDialog):
     """翻页 + 旋转 + 缩放 + 画笔的 PDF 预览。`ok` 为 False 时 `why_not` 里是中文原因。"""
 
     def __init__(self, path: str | Path, parent: QWidget | None = None, *,
-                 page: int | None = None, highlight: str = "") -> None:
+                 page: int | None = None, highlight: str = "", rects=()) -> None:
         """`highlight` 是要在页上点亮的那串字（玻璃编号、单号这类），只在 `page` 那一页上找
-        （没给页就每一页都找）；找到几处记在 `hits`，找不到不是错误、`highlight_note()` 如实说。"""
+        （没给页就每一页都找）；找到几处记在 `hits`，找不到不是错误、`highlight_note()` 如实说。
+        `rects`：在 `page` 那一页上直接点亮的几块（点；核对页图纸逐处比对那一条，2026-12-14），不用找字。"""
         self._path_given = Path(str(path))
         self._highlight = str(highlight or "").strip()
         self._hl_page = int(page) if page is not None else None
@@ -64,7 +65,7 @@ class PdfPreviewDialog(DocPreviewDialog):
         super().__init__(parent, title=f"预览：{self._path_given.name}")
         ok, why = available()
         if ok:
-            ok, why = self.show_pdf(self._path_given, page=page, highlight=self._highlight)
+            ok, why = self.show_pdf(self._path_given, page=page, highlight=self._highlight, rects=rects)
         self.ok = bool(ok)
         self.why_not = "" if ok else (why or "这份 PDF 打不开。")
         if not self.ok:

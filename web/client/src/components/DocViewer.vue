@@ -18,7 +18,7 @@ import { zh } from '../locale/zh-CN'
 import type { PreviewTarget } from '../types'
 import IconButton from './IconButton.vue'
 
-const props = defineProps<{ file: PreviewTarget; src?: string; startPage?: number; highlight?: string }>()
+const props = defineProps<{ file: PreviewTarget; src?: string; startPage?: number; highlight?: string; rects?: number[][] }>()
 const emit = defineEmits<{ (e: 'download'): void; (e: 'close'): void; (e: 'highlighted', said: string): void }>()
 
 interface Settings {
@@ -220,8 +220,13 @@ async function load() {
   void findMarks()
 }
 
-/** 在那一页（没给页就每一页）找那串字、点亮；找完把那半句交出去（找不到也说：只停到了页） */
+/** 在那一页（没给页就每一页）找那串字、点亮；找完把那半句交出去（找不到也说：只停到了页）。
+ *  给了 `rects`（核对页图纸逐处比对那一条，2026-12-14）就直接点亮那几块，不用找字 */
 async function findMarks() {
+  if (props.rects?.length) {
+    marks.value = { [String(Math.max(0, (props.startPage || 1) - 1))]: props.rects.map((r) => [...r]) }
+    return
+  }
   const needle = (props.highlight || '').trim()
   if (!needle || !isPdf.value) return
   const src = props.src || `lib-${props.file.id}`

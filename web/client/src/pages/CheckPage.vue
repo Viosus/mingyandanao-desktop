@@ -102,6 +102,8 @@ interface Plan {
   sheet?: string
   row?: number | null
   highlight?: string
+  /** 两框图纸逐处比对那一条（2026-12-14）：在那一页上直接点亮的几块 [x, y, 宽, 高]（图片按像素、PDF 按点） */
+  rects?: number[][]
 }
 
 interface Ctx { order_id: number | null; who: string; customer: string }
@@ -124,7 +126,7 @@ const fileSel = useFileSelection(() => Object.fromEntries(state.boxes.map((b) =>
 const picker = ref({ open: false, box: 0, head: '', title: '', rows: [] as { id: number; name: string; label: string }[],
   chosen: [] as number[] })
 const sheets = ref<Record<string, string[]>>({})
-const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string; said: string } | null>(null)
+const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string; rects?: number[][]; said: string } | null>(null)
 let debounce = 0
 let debouncing = false
 let boxJob: JobHandle | null = null
@@ -646,6 +648,13 @@ async function runBoxes() {
           if (!transfer) transfer = startTransfer()
           reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
         }
+        // 跑到哪了、已用多久、预计还要多久（服务端每秒一句，字在 bll/check/progress，同电脑版）
+        if (d.phase === 'checking' && d.text && !stale) say(String(d.text))
+        // 核对员还在查：规则与初看的结果先摆上，跑完 done 那一份整份换（2026-12-14 用户「可以先摆常规检查结果」）
+        if (d.phase === 'partial' && !stale) {
+          const r = d.result as BoxRunResult | undefined
+          if (r?.ok && r.view) showBoxes(r)
+        }
       },
       done: (r) => finishBoxes(r || {}),
       error: (message, kind) => finishBoxes(kind === 'stopped' ? { stopped: true } : { ok: false, result: message }),
@@ -681,6 +690,13 @@ function finishBoxes(r: BoxRunResult) {
     say(r.result || said.value.no_result)
     return
   }
+  showBoxes(r)
+  say(r.result || '')
+}
+
+/** 一趟的结果摆上（跑完那一份；核对员还在查时先交的那一份也走这里，进度那一句照旧换） */
+function showBoxes(r: BoxRunResult) {
+  if (!r.view) return
   // 只摆框里此刻还在的那几份（跑的这几秒里人可能已经拿掉一份）
   r.boxes?.forEach((out) => {
     const i = state.boxes.findIndex((_b, k) => boxTitle(k) === out.label)
@@ -698,7 +714,6 @@ function finishBoxes(r: BoxRunResult) {
   if (!state.key.selected) state.keyColumn = ''
   state.catalogs = r.catalogs || {}
   showView(r.view)
-  say(r.result || '')
 }
 
 function showView(v: ReportView) {
@@ -887,7 +902,8 @@ function openPlan(plan: Plan) {
   const name = plan.name || ''
   if (plan.kind === 'pdf' || plan.kind === 'image') {
     preview.value = { file: { id: plan.file_id ?? 0, file_name: name, preview: plan.kind }, src: plan.src,
-      page: plan.page ?? undefined, highlight: plan.kind === 'pdf' ? plan.highlight || '' : '', said: plan.said }
+      page: plan.page ?? undefined, highlight: plan.kind === 'pdf' ? plan.highlight || '' : '', rects: plan.rects || [],
+      said: plan.said }
     say(plan.said)
     return
   }
@@ -1288,7 +1304,7 @@ onBeforeUnmount(() => {
     </a-modal>
 
     <FilePreview :file="preview?.file ?? null" :src="preview?.src" :page="preview?.page" :highlight="preview?.highlight"
-                 @close="preview = null" @highlighted="onHighlighted" />
+                 :rects="preview?.rects" @close="preview = null" @highlighted="onHighlighted" />
   </div>
 </template>
 

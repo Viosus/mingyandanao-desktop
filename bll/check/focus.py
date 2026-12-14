@@ -126,6 +126,7 @@ RULE_ASPECTS: dict[str, tuple[str, ...]] = {
     "box-glass-diff": ("config",),
     "box-text-diff": ("text",),
     "box-money-diff": ("price", "total"),
+    "box-picture-diff": ("drawing",),
     "box-nothing-to-compare": (),
     "table-row-missing": ("pieces",),
     "table-key-dup": ("pieces",),

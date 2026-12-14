@@ -45,15 +45,16 @@ class ImageViewer(DocViewer):
 
 
 def show_image_dialog(parent: QWidget | None, path, *, title: str = "",
-                      exec_: bool = True) -> tuple[bool, str]:
+                      exec_: bool = True, rects=()) -> tuple[bool, str]:
     """把一张图片文件在弹窗里打开（接单页「文件」页签 2026-09-04 起；核对页双击图片的发现 2026-10-12 起）。
 
     返回 (是否打开成功, 中文说明)。读不出来如实说，不弹空窗。
     QImageReader 走 QString 路径，中文路径没问题（铁律 7）；按 EXIF 摆正。`exec_=False` 给测试用。
+    `rects`：要点亮的几块 [(x, y, 宽, 高)]（摆正之后的像素；核对页图纸逐处比对那一条，2026-12-14），只画在视图上。
     """
     p = Path(str(path or ""))
     dlg = DocPreviewDialog(parent, title=title or f"预览：{p.name}")
-    ok, said = dlg.show_image(p)           # 「文件已经不在了：」「读不出 X 的图像内容…」都由它说
+    ok, said = dlg.show_image(p, rects=rects)           # 「文件已经不在了：」「读不出 X 的图像内容…」都由它说
     if not ok:
         _dispose(dlg)
         return False, said

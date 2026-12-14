@@ -1034,8 +1034,9 @@ class DocViewer(QWidget):
         self._first_render = self._view.has_image()
         self._update_label()
 
-    def set_image_path(self, path) -> tuple:
-        """从文件读一张图（按 EXIF 摆正）。返回 (成败, 中文说明)。"""
+    def set_image_path(self, path, *, rects=()) -> tuple:
+        """从文件读一张图（按 EXIF 摆正）。返回 (成败, 中文说明)。
+        `rects`：要点亮的几块 [(x, y, 宽, 高)]（摆正之后的像素，核对页图纸逐处比对那一条带的），只画在视图上。"""
         p = Path(str(path or ""))
         if not p.is_file():
             return False, f"文件已经不在了：{p}"
@@ -1046,10 +1047,13 @@ class DocViewer(QWidget):
             return False, f"读不出 {p.name} 的图像内容（格式不支持或文件已损坏）。"
         self.set_pixmap(QPixmap.fromImage(image))
         self._path = str(p)
+        if rects:
+            self._view.add_highlights(0, list(rects))
         return True, f"已预览 {p.name}"
 
-    def set_pdf(self, path, *, page=None, highlight: str = "") -> tuple:
+    def set_pdf(self, path, *, page=None, highlight: str = "", rects=()) -> tuple:
         """打开一份 PDF：先摆页、再在线程里渲；`highlight` 在目标页（没给就每一页）上找、找到就点亮。
+        `rects`：在目标页（没给页就第一页）上直接点亮的几块 [(x, y, 宽, 高)]（点），不用找字。
 
         返回 (成败, 中文说明)。失败时视图是空的、说明里是原因。
         """
@@ -1065,6 +1069,9 @@ class DocViewer(QWidget):
         self._path = str(path)
         self._page_sizes = list(sizes)
         self._view.set_pages(self._page_sizes)
+        target = int(page) if page is not None and 1 <= int(page) <= len(sizes) else None
+        if rects:
+            self._view.add_highlights((target or 1) - 1, list(rects))
         worker = _RenderWorker(self._path, self)
         worker.rendered.connect(self._on_rendered)
         worker.found.connect(self._on_found)
@@ -1072,7 +1079,6 @@ class DocViewer(QWidget):
         self._view.need_render.connect(worker.request_render)
         self._worker = worker
         needle = str(highlight or "").strip()
-        target = int(page) if page is not None and 1 <= int(page) <= len(sizes) else None
         self._reset_highlight(needle)
         if needle:
             pages = [target - 1] if target else list(range(len(sizes)))
@@ -1262,15 +1268,15 @@ class DocPreviewDialog(QDialog):
         self.viewer.set_pixmap(pixmap)
         self._path = str(path or "")
 
-    def show_image(self, path) -> tuple:
-        ok, said = self.viewer.set_image_path(path)
+    def show_image(self, path, *, rects=()) -> tuple:
+        ok, said = self.viewer.set_image_path(path, rects=rects)
         self._path = str(path) if ok else ""
         if not ok:
             self.viewer._hint.setText(said)                 # noqa: SLF001 - 同一个模块
         return ok, said
 
-    def show_pdf(self, path, *, page=None, highlight: str = "") -> tuple:
-        ok, said = self.viewer.set_pdf(path, page=page, highlight=highlight)
+    def show_pdf(self, path, *, page=None, highlight: str = "", rects=()) -> tuple:
+        ok, said = self.viewer.set_pdf(path, page=page, highlight=highlight, rects=rects)
         self._path = str(path) if ok else ""
         if not ok:
             self.viewer._hint.setText(said)                 # noqa: SLF001 - 同一个模块

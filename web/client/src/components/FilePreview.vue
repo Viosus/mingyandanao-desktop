@@ -14,7 +14,7 @@ import { zh } from '../locale/zh-CN'
 import type { PreviewTarget } from '../types'
 import DocViewer from './DocViewer.vue'
 
-const props = defineProps<{ file: PreviewTarget | null; src?: string; page?: number; highlight?: string }>()
+const props = defineProps<{ file: PreviewTarget | null; src?: string; page?: number; highlight?: string; rects?: number[][] }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'highlighted', said: string): void }>()
 
 const text = ref('')
@@ -78,7 +78,7 @@ async function onDownload() {
   <a-modal :open="!!file && viewer" :title="file?.file_name" width="96vw" :footer="null" centered destroy-on-close
            :closable="false" wrap-class-name="file-preview-wrap" @cancel="emit('close')">
     <div class="viewer-body">
-      <DocViewer v-if="file && viewer" :file="file" :src="src" :start-page="page" :highlight="highlight"
+      <DocViewer v-if="file && viewer" :file="file" :src="src" :start-page="page" :highlight="highlight" :rects="rects"
                  @download="onDownload" @close="emit('close')" @highlighted="(s: string) => emit('highlighted', s)" />
     </div>
     <div v-if="why" class="result-line bad" role="status">{{ why }}</div>

@@ -1067,6 +1067,8 @@ RULE_TITLES: dict[str, str] = {
     "box-text-diff": "两框文本逐行对账",
     # 2026-11-24：两个框各自那一份带钱的单据（合同、订单、对账单）金额对不对得上（`bll/check/box_money.py`）
     "box-money-diff": "两框金额对账",
+    # 2026-12-14：两张图（照片、扫描件、PDF 图纸）叠起来逐处比（`bll/check/picture_diff.py`）
+    "box-picture-diff": "两框图纸逐处比对",
     # 2026-09-14：「这一项根本没得比」单独一个名字。在此之前这类说明挂的是
     # box-piece-diff，于是「两框逐片对不上」这个名字顶在一条写着「…没得比」的
     # 说明上——规则名替结论说了话，而且说反了。定义见 cross_box.NOCOMPARE_ID。

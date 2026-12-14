@@ -206,6 +206,8 @@ class _BoxCheckWorker(QThread):
     """
 
     done = Signal(object, object, str)   # (boxes | None, CheckReport | None, 中文人话)
+    #: 跑到哪了、已用多久、预计还要多久（`bll/check/progress`，每秒一句；在那个报进度的线程里发，排队交给界面线程）
+    progressed = Signal(str)
 
     def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
                  key_column: str = "", focus_text: str = "", picks: dict | None = None) -> None:
@@ -228,7 +230,7 @@ class _BoxCheckWorker(QThread):
     def run(self) -> None:  # noqa: D102
         # 读框、装词表、跑、补行号、出错时那一句都在 orchestrate.run_boxes（网页版核对同一份）
         got = orchestrate.run_boxes(self._jobs, use_ai=False, key_column=self._key_column,
-                                    focus_text=self._focus_text, picks=self._picks)
+                                    focus_text=self._focus_text, picks=self._picks, progress=self.progressed.emit)
         self.vocab_note, self.row_note = got.vocab_note, got.row_note
         self.focus_lines, self.catalog = list(got.focus_lines), got.catalog
         self.done.emit(got.boxes if got.report is not None else None, got.report, got.error)
@@ -247,6 +249,10 @@ class _AiCheckWorker(QThread):
     """
 
     done = Signal(object, object, str)   # (boxes | None, AiCheckResult | None, 中文人话)
+    #: 同 `_BoxCheckWorker.progressed`
+    progressed = Signal(str)
+    #: 核对员开查之前先交的那一份（`orchestrate.BoxRun`）：规则与初看的结果先摆上（2026-12-14 用户「可以先摆常规检查结果」）
+    partial = Signal(object)
 
     def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
                  key_column: str = "", focus_text: str = "", picks: dict | None = None) -> None:
@@ -265,9 +271,16 @@ class _AiCheckWorker(QThread):
         # 读框、装词表、只读勾上的工作表、出错时那一句都在 orchestrate.run_boxes（网页版核对同一份）
         from types import SimpleNamespace
 
+        def first(got) -> None:
+            # 页面摆它时从本线程取这三样（同跑完那一份）；先赋值再发信号
+            self.vocab_note = got.vocab_note
+            self.focus_lines, self.catalog = list(got.focus_lines), got.catalog
+            self.partial.emit(got)
+
         got = orchestrate.run_boxes(self._jobs, use_ai=True, key_column=self._key_column,
                                     should_stop=self.isInterruptionRequested,
-                                    focus_text=self._focus_text, picks=self._picks)
+                                    focus_text=self._focus_text, picks=self._picks, progress=self.progressed.emit,
+                                    partial=first)
         self.vocab_note = got.vocab_note
         self.focus_lines, self.catalog = list(got.focus_lines), got.catalog
         result = SimpleNamespace(report=got.report) if got.report is not None else None
@@ -924,9 +937,11 @@ class CheckActivity(PageActivity):
         if use_ai:
             worker = _AiCheckWorker(jobs, self, **want)
             worker.done.connect(self._on_ai_checked)
+            worker.partial.connect(lambda got, w=worker: self._on_ai_partial(w, got))
         else:
             worker = _BoxCheckWorker(jobs, self, **want)
             worker.done.connect(self._on_box_checked)
+        worker.progressed.connect(lambda line, w=worker: self._on_box_progress(w, line))
         worker.finished.connect(self._clear_box_worker)
         # 收尾槽跑完再交给 Qt 收（2026-10-04 W11，F6-9）：它是这一页的子对象，光把引用置 None
         # 收不掉，每跑一趟留一个 QThread 和它手上的结果到程序退出
@@ -981,6 +996,13 @@ class CheckActivity(PageActivity):
         等着放回去（原先的 `_run_hint` 与 `_on_row_selected` 一并删了）。
         """
         self._hint.setText(text)
+
+    def _on_box_progress(self, worker, line: str) -> None:
+        """跑着的那一趟到哪了（2026-12-14 用户：「如果是长时间任务要告诉用户核对实时进度和预估时间」）。
+        不是现在这一趟的（已经换下来、或框里的文件变了被请停的）不摆，免得盖掉结果那一句。"""
+        if worker is not self._box_worker or self._box_worker_stale:
+            return
+        self._hint.setText(line)
 
     def _clear_box_worker(self) -> None:
         # 接的是 QThread.finished，**成功与失败两条路都会到这里**——
@@ -1071,6 +1093,14 @@ class CheckActivity(PageActivity):
         self.box_check_shown.emit(True)
 
     # ---- AI 核对（2026-09-16）：AI 先看、模块算 ----
+
+    def _on_ai_partial(self, worker, got) -> None:
+        """核对员还在查：规则与初看的结果先摆上（2026-12-14 用户「可以先摆常规检查结果」）。
+        圈照转、进度那一句照旧每秒换；查完 `_on_ai_checked` 整份换成最后那份。
+        不是现在这一趟的、已经作废的（框里的文件变了）不摆。"""
+        if worker is not self._box_worker or self._box_worker_stale or got.report is None:
+            return
+        self._on_box_checked(got.boxes, got.report, "")
 
     def _on_ai_checked(self, boxes, result, error: str) -> None:
         if self._box_worker_stale:
@@ -1822,7 +1852,7 @@ class CheckActivity(PageActivity):
             from activity.file_fetch import dispose
 
             dlg = PdfPreviewDialog(plan.path, self.dialog_parent(), page=plan.page,
-                                   highlight=plan.highlight)
+                                   highlight=plan.highlight, rects=plan.rects)
             # 用完交给 Qt 收（2026-10-04 W11，F6-5）：原先每跳一次就在页面底下留一扇窗，到退出才还。
             # **不用 WA_DeleteOnClose**：关窗那一刻就删，exec 之后再问 `highlight_note()` 就是问一个没了的对象。
             # 收之前先 `shutdown()`：渲染线程不挂在窗底下，不请它停就被人删了窗，它要等一拍才自己发现
@@ -1844,10 +1874,12 @@ class CheckActivity(PageActivity):
                 ok, note = open_file(plan.path)
             return "" if ok else f"　{note}"
         if plan.kind == "image":
-            # 照片 / 扫描图也在应用内看（2026-10-12 起；原先一律交给系统程序）：同一扇预览窗，能转能画
+            # 照片 / 扫描图也在应用内看（2026-10-12 起；原先一律交给系统程序）：同一扇预览窗，能转能画。
+            # 图纸逐处比对那一条带着位置（`plan.rects`，2026-12-14）：点亮不一样的那一块
             from ui.widgets.image_viewer import show_image_dialog
 
-            ok, note = show_image_dialog(self.dialog_parent(), plan.path, exec_=self._exec_dialogs)
+            ok, note = show_image_dialog(self.dialog_parent(), plan.path, exec_=self._exec_dialogs,
+                                         rects=plan.rects)
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
             # 2026-09-28 起交给电脑上的 CAD（同接单页的 `open_in_cad` 那条：COM → 文件关联 →

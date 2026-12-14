@@ -296,9 +296,12 @@ _PARTS = ("files", "contracts", "material_lists", "task_sheets", "drawings", "te
 
 
 def clear_read_memo() -> None:
-    """把读取备忘清空（核对页清空所有框时调）。"""
+    """把读取备忘清空（核对页清空所有框时调）。两框图纸逐处比对记下的那几对一并清掉。"""
     with _MEMO_LOCK:
         _MEMO.clear()
+    from bll.check import picture_diff
+
+    picture_diff.clear_memo()
 
 
 def _memo_key(path: Path, sig: tuple = ()):
@@ -385,12 +388,13 @@ def _read_one(box: Box, path: Path, sig: tuple = ()) -> bool:
 _GC_AFTER_DXF_MB = 20.0
 
 
-def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = None) -> Box:
+def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = None, on_file=None) -> Box:
     """把一批路径读成一个框。**只读不写**，任何一份文件读崩都不拖垮整框。
 
     `sheets`：{路径: [表名]}，框里每份 Excel 只读勾上的那几张（2026-10-21，`bll/formats/sheet_pick`）；
     读取备忘按勾的那几张分开记（同一份文件换一种勾法要重读）。
     `should_stop`：按下之后没读的文件不再读（各登一句「已停下」），正在转的 DWG 当场杀掉转换器。
+    `on_file(文件名)`：开始读下一份之前调一次（核对进度那一句「读第 i / n 份」，`bll/check/progress`）。
     不给就问**当前 QThread** 有没有被请停（核对页的工作线程、关窗时 `stop_child_threads` 都是
     `requestInterruption()`）——复核 2026-10-04：核对框里的 DWG 转换原先停不下来，关窗要干等几分钟。
     """
@@ -425,6 +429,8 @@ def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = 
                 if str(raw) in exp.failed:
                     box.files.append(BoxFile(path=str(path), fmt="archive", note=exp.failed[str(raw)]))
                     continue
+                if on_file is not None:
+                    on_file(path.name)
                 _read_guarded(box, path, parsed, sig)
     finally:
         _STOP_TLS.fn = prev
@@ -1313,6 +1319,18 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     # 界面上会列出 11 条「料单未提供」「任务单未提供」——每一条都是实话，
     # 合起来却是句假话：它让人以为系统在等这些玻璃单据，而人压根不在做玻璃。
     # 现在收成一句，**仍然说明白这套规则没跑**（铁律 3，不许静默）。
+    # 两框图纸逐处比对（2026-12-14 用户「核对功能不能核对两张图纸」）：照片、扫描件、PDF 图纸叠起来找哪几处不一样
+    # （`bll/check/picture_diff.py`，零模型）；那几处的字交给 `_read_spots` 读（模型那一步只在本模块函数体里）。
+    # 跟业务单据有没有无关：两张图上一片玻璃都没读出来也照样要比——用户那两张 JPG 进框后正是这样，
+    # 原先报告写「没发现问题」，而它一项都没比。先跑它：叠起来比过的那几份图，抄字抄出来的表（标题栏）
+    # 不再按普通表格比一遍（同一张表只走一条路；抄字两遍就有出入，标题栏会被报成「多了 2 列」，2026-12-14 真跑实见）
+    from bll.check.picture_diff import compare_pictures
+
+    overlaid: set = set()
+    pic_findings, pic_checked = compare_pictures(boxes, cfg, tally=ctx.tally, read=_read_spots,
+                                                 should_stop=_qthread_interruption(), compared_paths=overlaid)
+    overlaid = {_norm_path(x) for x in overlaid}
+
     has_domain = bool(ctx.contract or ctx.material_lists or ctx.task_sheets or ctx.drawings)
     if has_domain:
         report = run_checks(ctx, cfg)
@@ -1322,7 +1340,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
         from schemas.order import CheckFinding
 
         findings, checked = [], []
-        if any(getattr(b, "tables", None) for b in boxes):
+        if any(_tables_left(b, overlaid) for b in boxes):
             findings.append(CheckFinding(
                 rule_id="table-row-missing", severity="info",
                 message="这几份不是本系统认识的单据（料单 / 合同 / 生产任务单 / 图纸），"
@@ -1356,7 +1374,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
         findings.extend(money_findings)
         checked.extend(money_checked)
 
-    gen_findings, gen_checked = _compare_generic_tables(boxes, cfg, vocab, key_column)
+    gen_findings, gen_checked = _compare_generic_tables(boxes, cfg, vocab, key_column, skip=overlaid)
     findings.extend(gen_findings)
     checked.extend(gen_checked)
 
@@ -1368,6 +1386,9 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
     doc_findings, doc_checked = compare_documents(boxes, cfg, tally=ctx.tally)
     findings.extend(doc_findings)
     checked.extend(doc_checked)
+
+    findings.extend(pic_findings)
+    checked.extend(pic_checked)
 
     # 错误排前面（口径同核对页读库那条 SQL 的 ORDER BY）：按框比对的发现接在引擎发现
     # 后面，不排一下的话「合计面积差 15000㎡」这种错误会排在一屏「未提供」说明之后。
@@ -1394,6 +1415,38 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
                        passed=passed, summary=summary, tallies=tallies)
 
 
+#: 两框图纸逐处比对读字：清单图上每一块缩放到多高（像素）、一张清单图排几块
+_SPOT_LINE_H = 48
+_SPOT_BATCH = 24
+
+
+def _read_spots(rgb, boxes, turns) -> tuple[dict, str]:
+    """两框图纸逐处比对（`picture_diff.read_spots` 调）：不一样的那几处两边各一块，交给看图模型逐块照抄。
+    回 ({第几块: 字}, 没读成的原因)。走整理页认扫描件那一份（`pdf_excel_scan.read_lines`：裁下来排成带编号的
+    清单图、模型只抄字），开关同扫描件与图片抄字（`visual.enabled`）；看图模型用不上就不读，按了停止就停。
+    **用例靠打桩这个函数**，别把它内联进 `run_box_check`。"""
+    if not visual_params().get("enabled", True):
+        return {}, "check_rules.yaml 的 visual 段关着"
+    from bll.formats import pdf_excel_scan as scan
+
+    why = scan.vision_unready()
+    if why:
+        return {}, why
+    stop = getattr(_STOP_TLS, "fn", None) or _qthread_interruption()
+    return scan.read_lines(rgb, list(boxes), _SPOT_BATCH, stop, turns=list(turns), line_h=_SPOT_LINE_H)
+
+
+def picture_facts(boxes, cfg: dict | None = None, *, should_stop=None) -> list[dict]:
+    """各框之间叠起来比过的每一对图比出了什么（`picture_diff._facts_of`）：AI 核对在让模型看文件之前先问一次
+    （`ai_review.render_boxes`），模型照随包规则看这些事实写要留意的事。比法与读字同 `run_box_check` 那一趟，
+    结果记在 `picture_diff` 的备忘里——随后 `run_box_check` 再比同一对图不再对齐、不再读字。"""
+    from bll.check.picture_diff import compare_pictures
+
+    out: list[dict] = []
+    compare_pictures(boxes, cfg, read=_read_spots, should_stop=should_stop or _qthread_interruption(), facts=out)
+    return out
+
+
 def _money_allowed() -> bool:
     """看这份报告的人看不看得到单价与金额（账号那一维，`bll.auth.service.can_see_price`；单机模式恒为真）。
     判不出（账号模块读不出）按看不到——同 `bll.pricing.books.can_see_price` 的 fail closed。"""
@@ -1406,12 +1459,20 @@ def _money_allowed() -> bool:
         return False
 
 
-def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str = ""):
-    """两两比框里的通用表格。没有通用表格就什么都不做（不刷一条无用的说明）。"""
+def _tables_left(box: Box, skip: set) -> list:
+    """框里还要按普通表格比的那几张：叠图比过的图（`skip`，归一过的路径）上抄出来的不算。"""
+    return [t for t in getattr(box, "tables", None) or []
+            if not skip or _norm_path(getattr(t, "source", "") or "") not in skip]
+
+
+def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str = "", *, skip: set = frozenset()):
+    """两两比框里的通用表格。没有通用表格就什么都不做（不刷一条无用的说明）。
+    `skip`：叠图比过的那几份图（归一过的路径），它们抄出来的表不在这里再比一遍（见 `run_box_check`）。"""
     section = (cfg or {}).get("generic") or {}
     if not bool(section.get("enabled", True)):
         return [], []
-    withs = [b for b in boxes if getattr(b, "tables", None)]
+    withs = [(b, _tables_left(b, skip)) for b in boxes]
+    withs = [(b, ts) for b, ts in withs if ts]
     if len(withs) < 2:
         return [], []
 
@@ -1424,11 +1485,11 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
     ran: list[str] = []
     for i in range(len(withs)):
         for j in range(i + 1, len(withs)):
-            a, b = withs[i], withs[j]
+            (a, a_tables), (b, b_tables) = withs[i], withs[j]
             # 一个框里可能有多张工作表，只拿**第一张读得出来的**比——
             # 全组合会 N×M 爆开，而人拖进来的通常就是一张表。多的如实说一句。
             found, _how = compare_tables(
-                a.tables[0], b.tables[0], left_label=a.label, right_label=b.label,
+                a_tables[0], b_tables[0], left_label=a.label, right_label=b.label,
                 key_column=key_column, vocab=vocab, cfg=cfg, ran=ran)
             # 「这一次按哪一列对的」**不做成一条发现**：它不是发现，是口径说明。
             # 挂在哪条规则名下都是错的（试过挂 table-key-dup，界面上就成了
@@ -1436,7 +1497,7 @@ def _compare_generic_tables(boxes: list[Box], cfg: dict, vocab, key_column: str 
             # 那次的教训）。界面上由「按哪一列对」那个选择器常显，人随时看得见。
             # 猜不出对齐列那一种情形 `compare_tables` 自己会出一条 info，那是真发现。
             out.extend(found)
-            extra = (len(a.tables) - 1) + (len(b.tables) - 1)
+            extra = (len(a_tables) - 1) + (len(b_tables) - 1)
             if extra:
                 from schemas.order import CheckFinding
 

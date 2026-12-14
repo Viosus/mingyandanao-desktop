@@ -59,7 +59,7 @@
     **不说 AI / 模型怎么干的活**（2026-10-15）：署名免责（「AI 读出」「需人工核实」）、过程报告（「这次按 N 条规则填的」「复查没守住」）、AI 当主语的进度、
     AI 那一步没成而活照样出了结果的交代——哪儿都不说，产物「说明」页也不写；`needs_review` 等闸门照旧，只是不说。名字里带 AI 的照留（「AI 核对」）。
     一件事非得教才会用，把那句话写进键的名字（「按 1:5 转换」）。用户点名要回来、唯一放行的：新手引导（文案只在 `config/prompt_tour.md`）、
-    确认卡与工具条的说明（`ToolSpec.brief`）、订单助手的「这一题没过去」（`bll/order_assist/stuck.py`）、更新公告（`config/prompt_release_notes.md`）、首页输入框占位与空对话问候。别处不许自己加回去；用户再点名要回来的，
+    确认卡与工具条的说明（`ToolSpec.brief`）、订单助手的「这一题没过去」（`bll/order_assist/stuck.py`）、更新公告（`config/prompt_release_notes.md`）、首页输入框占位与空对话问候、长任务的实时进度与预估时间（`bll/check/progress`）。别处不许自己加回去；用户再点名要回来的，
     在 `docs/claude/拍板/铁律原文.md` 第 12 条下面记日期 + 原话，并在 `tests/hint_allowlist.py` 登一条。
     帮手只在 `ui/widgets/tips.py`（`name_tip` / `data_tip` / `item_data_tip` / `bare_placeholder`）；护栏 `tests/test_no_hints_ui.py`；
     `bll` 里会上屏的话也照这条（`BLL_MESSAGE_MODULES`，名单只许变长）。只给模型看的字（提示词、工具描述、回给模型的那句）不在射程里，但同一句不许再写到页面上。

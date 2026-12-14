@@ -15,6 +15,14 @@
    哪一列是编号 / 宽 / 高 / 数量 / 单价，两份单据的文字字段（加工要求、配置、备注）
    是不是一个意思。它**一个数都不算**：提示词禁算，代码层再守一道——它的意见里出现的
    数字必须能在给它看的原文里逐字找到，找不到整条丢掉并说明（铁律 2 / 3）。
+   **2026-12-14 起它可以算**（用户：「核对ai如果算数的准确率高，那就可以算，模型自己算的数更能进入整体理解」；
+   同日量过：这一档模型、不开思考，120 道核对里常见的算术题全对）：用到自己算的数的那一条要带算式（notes 里
+   `{"text", "calc"}`），程序把每个算式重算一遍、算式里的数要是原文里有的（`_check_calcs`），对不上整条丢掉——
+   算得准不等于挑对了数，程序核的是这一半。面积、金额、单价、价档、片数照旧由模块按厂里的口径核，提示词里不许它核。
+5. **核对员再查一趟**（2026-12-14 起试，`bll/check/agent.py`）：上面几步做完，把程序写进报告的、初看写下的意见、
+   用户的核对要求交给模型，让它自己用工具（放大看图、读全表、找字、算数）去查，查什么、查多深、最后说什么由它定
+   （用户：「我觉得死板是明言大脑最大的问题，其实稍微贵一点没问题，能每次解决不一样的问题更重要」）。
+   它交的结论代替初看那一步的 notes；它没成时退回 notes。数字闸门照旧。开关与上限在 `ai_review` 段的 `agent*` 那几格。
 3. **模块按 AI 的认法算数**（`apply_mapping` → `from_files.run_box_check`）：AI 说
    「这张表是料单、编号在『编号』列、宽在『玻璃宽』列」，模块就照这个映射把格子读成
    料单行，然后**现有的规则原样跑**——面积、价档、片数、重复编号全由规则算。映射先过
@@ -52,8 +60,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import sys
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +99,13 @@ _DEFAULTS: dict = {
     # 这一步做的是「这是什么单据、哪一列是哪一列、两句话是不是一个意思」，
     # 照着文本认，不需要它想。真要开就在 YAML 里写 true。
     "thinking": False,
+    # 核对员（`bll/check/agent.py`，2026-12-14 起试）：初看、模块算完之后让模型自己用工具再查一趟。
+    # 到了轮数 / 看图次数 / 秒数的上限不硬断，让它照已经查到的下结论。这一趟要它想，思考缺省开
+    "agent": True,
+    "agent_max_rounds": 16,
+    "agent_max_looks": 12,
+    "agent_max_seconds": 300,
+    "agent_thinking": True,
 }
 
 DOC_KINDS = ("contract", "material_list", "task_sheet", "order", "quote", "drawing", "other")
@@ -130,7 +147,8 @@ _WS_RE = re.compile(r"[\s　]+")
 _PROMPT_PATH = Path(__file__).resolve().parents[2] / "config" / "prompt_check_ai.md"
 _FALLBACK_PROMPT = (
     "你只做语义判断：认出每份文件是什么单据、表格里哪一列是哪一样、两份单据的文字是不是"
-    "一个意思。你一个数都不算，输出里的数字必须是原文里逐字有的。只输出一个 JSON 对象，"
+    "一个意思。输出里的数字要么是原文里逐字有的，要么在 notes 那一条的 calc 里写出算式（系统重算）；"
+    "面积、金额、单价、片数不核。只输出一个 JSON 对象，"
     "键为 files / pairs / tasks / notes。认不出就写认不出，不要猜。"
 )
 
@@ -161,6 +179,10 @@ class FileView:
     tables: list[TableView] = field(default_factory=list)
     text: str = ""
     note: str = ""                 # 截了多少、为什么没给模型看
+    #: 叠图比过的两张图纸之一（`render_boxes`）：知识层按「单据：图纸」挑规则时算上它（抄出来的图片模块判成文字或表格）
+    drawing_pair: bool = False
+    #: 被查那一张身上挂的叠图事实（`picture_diff._facts_of`），「改了图版本没跟着换」照它判（`_revision_findings`）
+    pair_facts: list = field(default_factory=list)
 
     def all_text(self) -> str:
         """给模型看过的全部文字（数字闸门拿它查「这个数原文里有没有」）。"""
@@ -211,6 +233,12 @@ def dedupe_notes(notes) -> list[str]:
     return [t if seen[t] == 1 else f"{t}（{seen[t]} 处）" for t in order]
 
 
+def agent_settings(cfg: dict | None) -> tuple[bool, float]:
+    """核对员开没开、最长几秒（核对进度估时间用，`orchestrate._tracker`）。"""
+    p = _params(cfg)
+    return bool(p.get("enabled", True)) and bool(p.get("agent")), float(p.get("agent_max_seconds") or 0)
+
+
 def _params(cfg: dict | None) -> dict:
     section = ((cfg or {}).get("ai_review") or {})
     out = dict(_DEFAULTS)
@@ -220,18 +248,61 @@ def _params(cfg: dict | None) -> dict:
     return out
 
 
-def render_boxes(boxes, cfg: dict | None = None) -> list[FileView]:
-    """把各框里的文件摊成模型能看的文字。**只读，不改框里的任何东西。**"""
+def render_boxes(boxes, cfg: dict | None = None, *, should_stop=None) -> list[FileView]:
+    """把各框里的文件摊成模型能看的文字。**只读，不改框里的任何东西。**
+
+    两个框里叠得上的两张图纸（2026-12-14，`bll/check/picture_diff`）：哪儿不一样由程序叠图逐处比，模型**不拿两份抄字比**
+    ——同一张图抄两遍就有出入（两张图那里都写着「背侧」，一张抄成「丝印」一张抄成「单面」，模型报「措辞对不上」，同日真跑）。
+    模型看的是程序比出来的事实（`from_files.picture_facts`）+ 被查那一张抄出来的字，照随包规则
+    （`config/prompt_knowledge_check.md`）写要留意的事：只改了数字图没动、改了图版本没换、图上本来就缺的。
+    范本那一张的抄字不给（除了程序列出的那几处两张一样，给两份只多一份抄错的机会）。"""
     p = _params(cfg)
+    shown, hidden = _picture_sides(boxes, cfg, should_stop)
     views: list[FileView] = []
     for box in boxes:
         for bf in getattr(box, "files", []) or []:
             v = FileView(index=len(views) + 1, box=str(getattr(box, "label", "") or "核对框"),
                          path=str(bf.path), name=str(bf.name or Path(str(bf.path)).name),
                          module_kind=str(bf.doc_kind or ""), module_note=str(bf.note or ""))
-            _fill_view(v, box, bf, p)
+            key = os.path.normcase(os.path.abspath(str(bf.path)))
+            if key in hidden and key not in shown:
+                # 只进提示词（「注意：」那一行），不上屏
+                v.note = hidden[key]
+                v.drawing_pair = True
+            else:
+                _fill_view(v, box, bf, p)
+                if key in shown:
+                    v.drawing_pair = True
+                    v.pair_facts = shown[key]
+                    lines = [str(x) for f in shown[key] for x in f.get("lines") or []]
+                    if lines:
+                        v.text = (v.text + "\n\n" if v.text else "") + "\n".join(lines)
             views.append(v)
     return views
+
+
+def _picture_sides(boxes, cfg: dict | None, should_stop) -> tuple[dict, dict]:
+    """叠图比过的那几对 → (被查那一张: 接在它抄字后面的事实, 范本那一张: 为什么不给它的抄字)。键是归一过的路径。
+    不像同一张图的那一对（`spotwise` 假）两张都照旧给抄字，事实接在被查那一张后面。比不出来照旧两张都给。"""
+    try:
+        from bll.check.from_files import picture_facts
+
+        facts = picture_facts(boxes, cfg, should_stop=should_stop)
+    except Exception as exc:  # noqa: BLE001 - 比不出来照旧把抄字给模型看
+        print(f"[ai_review] 图纸叠图比对出错: {exc!r}", file=sys.stderr, flush=True)
+        facts = []
+    shown: dict[str, list[dict]] = {}
+    hidden: dict[str, str] = {}
+    for f in facts:
+        a = os.path.normcase(os.path.abspath(str(f.get("a") or "")))
+        b = os.path.normcase(os.path.abspath(str(f.get("b") or "")))
+        shown.setdefault(b, []).append(f)
+        if f.get("spotwise"):
+            hidden.setdefault(a, f"与{f.get('b_label') or '另一个框里的图'}是同一张图，程序已经叠起来逐处比过"
+                                 "（比出来的写在那一份下面）；这一份抄出来的字不给你看。")
+        else:
+            shown.setdefault(a, [])
+    return shown, hidden
 
 
 #: 核对框登记的档名 → 交给 `read_grids` 的读法（网页表格改名的假 xls、Excel 2003 XML 表格，2026-11-04：
@@ -424,7 +495,8 @@ def _knowledge_block(views: list[FileView]) -> tuple[str, str]:
         from bll.knowledge.assemble import Context, assemble
         from bll.knowledge.knowledge_log import record
 
-        kinds = tuple(dict.fromkeys(v.module_kind for v in views if v.module_kind))
+        kinds = tuple(dict.fromkeys([v.module_kind for v in views if v.module_kind]
+                                    + (["drawing"] if any(v.drawing_pair for v in views) else [])))
         probe = "\n".join(v.all_text() for v in views)
         got = assemble(Context(feature="check", doc_kinds=kinds, text_probe=probe))
         record(feature="check", included=got.included, omitted=got.omitted, chars=got.chars,
@@ -443,7 +515,12 @@ _UNDERSTAND_MEMO_MAX = 8
 
 
 def clear_understand_memo() -> None:
+    """连核对员那一趟的备忘（`bll/check/agent`，同一个口径）、CAD 画成图的备忘（`cad_pages`，磁盘上那份不动）一起清。"""
     _UNDERSTAND_MEMO.clear()
+    from bll.check import agent, cad_pages
+
+    agent.clear_memo()
+    cad_pages.clear_memo()
 
 
 def understand(views: list[FileView], *, cfg: dict | None = None,
@@ -587,7 +664,10 @@ def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list
         # 分心；抬头那几格本来就由 `cross_box._head_diff` 确定性地比（铁律 1），
         # 文字原文由 `pairs` 的 `a_text` / `b_text` 带着，两处都不缺它。
         # 提示词里同批删掉了这四项，两边要一起改，别只改一边。
-        entry = {"file": idx, "doc_kind": kind, "why": _s(f.get("why")), "tables": []}
+        # `revision`：图纸上版本、版次、修改记录、日期那几格照抄的字（2026-12-14，随包规则 check-drawing-pair 让它抄，
+        # `_revision_findings` 读）
+        entry = {"file": idx, "doc_kind": kind, "why": _s(f.get("why")), "tables": [],
+                 "revision": _s(f.get("revision"))}
         for t in _as_list(f.get("tables")):
             if not isinstance(t, dict):
                 continue
@@ -644,7 +724,13 @@ def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list
                            "b": {"file": ib, "sheet": _s(b.get("sheet")), "key": _s(b.get("key"))}})
 
     for n in _as_list(raw.get("notes")):
-        if _s(n):
+        if isinstance(n, dict):
+            # 用到自己算的数的那一条带算式（2026-12-14 起许它算，见文件头第 2 条）
+            text = _s(n.get("text"))
+            calc = [_s(c) for c in _as_list(n.get("calc")) if _s(c)]
+            if text:
+                u["notes"].append({"text": text, "calc": calc} if calc else text)
+        elif _s(n):
             u["notes"].append(_s(n))
     return u, dropped
 
@@ -903,6 +989,80 @@ def _in_corpus(tok: str, corpus: str) -> bool:
     return num_in_text(tok, corpus)
 
 
+#: 算式里认的几种写法：全角、乘除号换成 Python 的；关系只认等于、约等于、不等于
+_CALC_SIGNS = str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-"})
+_CALC_RE = re.compile(r"^(.+?)(==|=|≈|≠)(.+)$")
+#: 算式里不必在原文里找得到的数：几等分、几片（1～12），换单位（毫米换米、平方毫米换平方米、换成百分数）
+_CALC_CONSTANTS = frozenset({str(i) for i in range(1, 13)} | {"100", "1000", "10000", "1000000"})
+
+
+def _eval_arith(expr: str) -> float | None:
+    """只有数、加减乘除、括号、正负号的算式求值；别的一律算不了（回 None）。"""
+    import ast
+
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None
+
+    def ev(node) -> float:
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            v = ev(node.operand)
+            return -v if isinstance(node.op, ast.USub) else v
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            a, b = ev(node.left), ev(node.right)
+            if isinstance(node.op, ast.Add):
+                return a + b
+            if isinstance(node.op, ast.Sub):
+                return a - b
+            if isinstance(node.op, ast.Mult):
+                return a * b
+            if b == 0:
+                raise ZeroDivisionError
+            return a / b
+        raise ValueError(type(node).__name__)
+
+    try:
+        return ev(tree)
+    except (ValueError, ZeroDivisionError, RecursionError):
+        return None
+
+
+def _check_calcs(calcs, corpus: str) -> tuple[list[str], str]:
+    """模型写的算式逐个重算（2026-12-14 起许它算）。回 (每个算式的结果，没过的那一个算式——都过了回空串)。
+
+    过的条件：写法认得（「算式 = 结果」，也认 ≈ ≠）；算式里每个数都是原文里有的数、或前面某个算式的结果；
+    重算出来与它写的结果按它写的小数位对得上（≈ 同样按小数位，≠ 要对不上）。结果写成百分数的按百分数认。"""
+    results: list[str] = []
+    known = corpus
+    for c in calcs or []:
+        s = unicodedata.normalize("NFKC", str(c or "")).translate(_CALC_SIGNS).replace(",", "")
+        m = _CALC_RE.match(s.strip())
+        if not m:
+            return results, str(c)
+        left, op, right = m.group(1).strip(), m.group(2), m.group(3).strip()
+        pct = right.endswith("%")
+        got = _num(right[:-1] if pct else right)
+        val = _eval_arith(left)
+        if got is None or val is None:
+            return results, str(c)
+        if any(not (_in_corpus(tok, known) or tok in _CALC_CONSTANTS) for tok in _NUM_RE.findall(left)):
+            return results, str(c)
+        digits = len(right.rstrip("%").split(".", 1)[1]) if "." in right else 0
+        if pct:
+            got, digits = got / 100.0, digits + 2
+        close = abs(val - got) <= 0.5 * 10 ** -digits + 1e-9
+        if close != (op != "≠"):
+            return results, str(c)
+        results.append(right.rstrip("%"))
+        known += "\n" + right.rstrip("%")
+    return results, ""
+
+
 def _foreign_numbers(text: str, corpus: str) -> list[str]:
     """AI 文字里哪些数字在给它看的原文里找不到。找得到 = 它在引用，找不到 = 它在算或编。"""
     return [tok for tok in _NUM_RE.findall(text or "") if not _in_corpus(tok, corpus)]
@@ -915,9 +1075,10 @@ def _aspects_of_fields(*fields) -> set:
     return aspects_in(" ".join(str(f or "") for f in fields))
 
 
-def ai_findings(u: dict, views: list[FileView],
-                cfg: dict | None = None) -> tuple[list[CheckFinding], list[str], CheckTally | None]:
-    """语义比对与 AI 的其它意见 → 发现（rule_id 以 `ai-` 开头，正文不带署名）；数字闸门在这里。"""
+def ai_findings(u: dict, views: list[FileView], cfg: dict | None = None, *,
+                with_notes: bool = True) -> tuple[list[CheckFinding], list[str], CheckTally | None]:
+    """语义比对与 AI 的其它意见 → 发现（rule_id 以 `ai-` 开头，正文不带署名）；数字闸门在这里。
+    `with_notes` 假：初看写的 notes 不进报告（核对员接手，它们交给它当草稿，见 `run_ai_check`）。"""
     from bll.ai.sanitize import sanitize_reply
 
     p = _params(cfg)
@@ -963,15 +1124,12 @@ def ai_findings(u: dict, views: list[FileView],
             # 核对要求按样子筛时（`bll/check/focus`）：说的是哪一格就归哪一样，恒带「文字」
             aspects=sorted({"text"} | _aspects_of_fields(pr['a']['field'], pr['b']['field']))))
 
-    for n in u.get("notes") or []:
-        text = sanitize_reply(n)
-        if not text:
-            continue
-        if _foreign_numbers(text, corpus):
-            n_dropped += 1
-            continue
-        out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=sev_other,
-                                message=text, where="AI 核对", aspects=["text"]))
+    n_miscalc = 0
+    if with_notes:
+        got, dropped, n_miscalc = note_findings(u, views, cfg)
+        out.extend(got)
+        n_dropped += dropped
+    out.extend(_revision_findings(u, views, sev_other))
 
     for f in u.get("files") or []:
         v = by_index.get(f.get("file"))
@@ -1001,19 +1159,108 @@ def ai_findings(u: dict, views: list[FileView],
         # 那是署名与免责（界面上不说 AI 怎么干的活），删了；比了几处、各怎么判的是数据，留
         notes.append(f"AI 语义比对：比了 {n_pairs} 处文字，" + "，".join(bits) + "。")
         tally = CheckTally(rule_id=RULE_AI_SEMANTIC, compared=kept, unit="处文字")
-    if n_dropped:
-        notes.append(f"AI 有 {n_dropped} 条意见里写了原文里没有的数字，已整条丢掉（它不许算数）。")
+    notes.extend(_gate_said(n_dropped, n_miscalc))
     for d in u.get("_dropped") or []:
         notes.append(d)
     return out, notes, tally
 
 
+def note_findings(u: dict, views: list[FileView], cfg: dict | None = None) -> tuple[list[CheckFinding], int, int]:
+    """初看写的 notes → 发现，过数字闸门与算式重算。回 (发现, 因数字丢了几条, 因算式丢了几条)。"""
+    from bll.ai.sanitize import sanitize_reply
+
+    sev_other = str(_params(cfg)["severity_other"] or "info")
+    corpus = "\n".join(v.all_text() for v in views)
+    out: list[CheckFinding] = []
+    n_dropped = n_miscalc = 0
+    for n in u.get("notes") or []:
+        text = sanitize_reply(n.get("text") if isinstance(n, dict) else n)
+        if not text:
+            continue
+        results, bad = _check_calcs(n.get("calc") if isinstance(n, dict) else [], corpus)
+        if bad:
+            n_miscalc += 1
+            continue
+        if _foreign_numbers(text, corpus + "\n" + "\n".join(results)):
+            n_dropped += 1
+            continue
+        out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=sev_other,
+                                message=text, where="AI 核对", aspects=["text"]))
+    return out, n_dropped, n_miscalc
+
+
+def _gate_said(n_dropped: int, n_miscalc: int) -> list[str]:
+    out = []
+    if n_dropped:
+        out.append(f"AI 有 {n_dropped} 条意见里写了原文里没有、也不是它算式算出来的数字，已整条丢掉。")
+    if n_miscalc:
+        out.append(f"AI 有 {n_miscalc} 条意见里的算式重算对不上（或用了原文里没有的数），已整条丢掉。")
+    return out
+
+
+def _revision_findings(u: dict, views: list[FileView], severity: str) -> list[CheckFinding]:
+    """两张图纸：程序报了改了哪几处，而改了的那几处两边读出来的字都不在图上的版本 / 版次 / 修改记录 / 日期那几格里
+    →「改了图，版本和日期没跟着改」（2026-12-14）。
+
+    分工：模型只照抄那几格的字（`files[].revision`，随包规则 check-drawing-pair 让它抄；抄的每一段要在这一张抄出来的字里
+    找得到，编的不算）；「改没改到版本栏」由程序判——不认版本栏长什么样、在图上哪儿，只看改了的字是不是那几格里的字。
+    用户同日：「改图这个问题你可以自由裁定，注意不要变成只能识别某一类图就行，图的画法和格式是很多样的。」
+    原先这一条整个交给模型判（要它看改了的那一处在不在标题栏，它看不见位置），七趟报六趟。
+    看不全的那一对（`blind`：有图形不一样、没读成字的几处，或范本那张少了一截）不下结论——那几处可能正是版本栏。"""
+    rev_of = {f.get("file"): str(f.get("revision") or "") for f in u.get("files") or []}
+    out: list[CheckFinding] = []
+    for v in views:
+        rev = rev_of.get(v.index, "").strip()
+        if not rev or not v.pair_facts or not _quoted(rev, v.text):
+            continue
+        for fact in v.pair_facts:
+            if not fact.get("spotwise") or fact.get("blind") or not fact.get("changed"):
+                continue
+            if any(_in_revision(t, rev) for pair in fact["changed"] for t in pair if t):
+                continue
+            out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=severity,
+                                    message=f"改了图，版本和日期没跟着改：图上写着「{rev}」",
+                                    where=f"{v.box} / {v.name}", source_file=v.path, aspects=["drawing"]))
+            break
+    return out
+
+
+_REV_SPLIT = re.compile(r"[\s:：|,，;；、]+")
+
+
+def _fold(text: str) -> str:
+    return _compact(unicodedata.normalize("NFKC", str(text or "")))
+
+
+def _quoted(rev: str, text: str) -> bool:
+    """模型抄的那几段在这一张抄出来的字里都找得到（逐字，不计空白与全半角）。"""
+    hay = _fold(text)
+    parts = [p for p in (_fold(x) for x in re.split(r"\s+", rev)) if p]
+    return bool(parts) and all(p in hay for p in parts)
+
+
+def _in_revision(changed: str, rev: str) -> bool:
+    """改了的那一处读出来的字是不是版本那几格里的字：整段对上一格，或三个字以上连着出现在里面。"""
+    t = _fold(changed)
+    if not t:
+        return False
+    cells = {_fold(x) for x in _REV_SPLIT.split(unicodedata.normalize("NFKC", rev)) if x.strip()}
+    return t in cells or (len(t) >= 3 and t in _fold(rev))
+
+
 # ---------------------------------------------------------------- 入口
 
 def run_ai_check(boxes, *, rules_cfg: dict | None = None, vocab=None, key_column: str = "",
-                 llm_cfg: dict | None = None, chat_fn=None,
-                 progress=None, should_stop=None) -> AiCheckResult:
-    """AI 核对一次：摊文字 → AI 看 → 模块照它的认法读表 → 规则照跑 → 并上 AI 的意见。
+                 llm_cfg: dict | None = None, chat_fn=None, agent_chat_fn=None, focus_text: str = "",
+                 progress=None, should_stop=None, tracker=None, on_partial=None) -> AiCheckResult:
+    """AI 核对一次：摊文字 → AI 看 → 模块照它的认法读表 → 规则照跑 → 核对员再查一趟 → 并上 AI 的意见。
+
+    `focus_text`：用户打的核对要求，原话交给核对员（`bll/check/agent.py`）。`agent_chat_fn` 留给测试塞核对员的假模型；
+    塞了 `chat_fn`（初看那一步的假模型）而没塞它时不跑核对员——假模型回的是初看那份 JSON，不是核对员会回的。
+    `tracker`：核对进度（`bll/check/progress.Tracker`），每换一步报一声；`progress` 是另一回事（模型吐字的增量）。
+    `on_partial(报告)`：核对员开查之前，规则与初看的结果先交一份出去摆上（2026-12-14 用户「可以先摆常规检查结果」；
+    核对员要查几分钟）。那一份的规则名单里没有「AI 语义」——它还没查完，报告里不能算成「没报问题」。
+    在跑核对的那个线程里调；它抛的错只进日志，不拦核对。
 
     调用方（核对页的工作线程）先 `read_box` 好各框再传进来；本函数**会改框**
     （给模块没认出的表补上料单），所以别拿同一批 Box 再跑一次自动核对。
@@ -1026,32 +1273,74 @@ def run_ai_check(boxes, *, rules_cfg: dict | None = None, vocab=None, key_column
         from bll.config import load_check_rules
 
         rules_cfg = load_check_rules() or {}
-    views = render_boxes(boxes, rules_cfg)
+    from bll.check import progress as prog
+
+    if tracker is not None and _picture_boxes(boxes) >= 2:
+        tracker.step("pictures", prog.STEP_PICTURES)
+    views = render_boxes(boxes, rules_cfg, should_stop=should_stop)
     notes: list[str] = []
     if not views:
         u, model, err = None, "", "核对框里没有文件，AI 没有东西可看。"
     elif not any(v.tables or v.text for v in views):
         u, model, err = None, "", "这些文件里没有一份读得出文字或表格，AI 没有东西可看。"
     else:
+        if tracker is not None:
+            tracker.step("understand", prog.STEP_UNDERSTAND)
         u, model, err = understand(views, cfg=rules_cfg, llm_cfg=llm_cfg, chat_fn=chat_fn,
                                    progress=progress, should_stop=should_stop)
 
     if u is not None:
         notes.extend(apply_mapping(boxes, views, u, rules_cfg))
+    if tracker is not None:
+        tracker.step("rules", prog.STEP_RULES)
     report = run_box_check(boxes, rules_cfg, vocab=vocab, key_column=key_column)
     ai_f: list[CheckFinding] = []
     if u is not None:
         extra, n2 = _run_compare_tasks(boxes, views, u, vocab=vocab, cfg=rules_cfg)
         notes.extend(n2)
-        ai_f, n3, tally = ai_findings(u, views, rules_cfg)
+        use_agent = bool(_params(rules_cfg).get("agent")) and (chat_fn is None or agent_chat_fn is not None)
+        ai_f, n3, tally = ai_findings(u, views, rules_cfg, with_notes=not use_agent)
         notes.extend(n3)
-        order = {"error": 0, "warning": 1, "info": 2}
-        findings = sorted(list(report.findings) + extra + ai_f,
-                          key=lambda f: order.get(f.severity, 3))
-        checked = list(report.checked_rules) + [RULE_AI_SEMANTIC]
-        tallies = list(report.tallies) + ([tally] if tally is not None else [])
-        summary, passed = summarize(findings, checked)
-        report = CheckReport(findings=findings, checked_rules=checked, passed=passed,
-                             summary=summary, tallies=tallies)
+        if use_agent:
+            from bll.check.agent import investigate
+
+            if on_partial is not None:
+                try:
+                    on_partial(_assembled(report, extra + ai_f, ai_rule=False))
+                except Exception as exc:  # noqa: BLE001 - 先摆那一份没摆成，核对照跑
+                    print(f"[ai_check] 先摆的那一份没交出去：{exc!r}", file=sys.stderr, flush=True)
+            got = investigate(boxes, views, u, list(report.findings) + extra + ai_f, cfg=rules_cfg,
+                              llm_cfg=llm_cfg, focus_text=focus_text, chat_fn=agent_chat_fn,
+                              should_stop=should_stop, progress=progress, tracker=tracker)
+            if got.ok:
+                ai_f = ai_f + got.findings
+                notes.extend(got.notes)
+            else:
+                # 核对员没成：初看写的意见照旧进报告（同这一步之前的样子）
+                print(f"[ai_check] 核对员没成：{got.error}", file=sys.stderr, flush=True)
+                kept, dropped, miscalc = note_findings(u, views, rules_cfg)
+                ai_f = ai_f + kept
+                notes.extend(_gate_said(dropped, miscalc))
+        report = _assembled(report, extra + ai_f, tally=tally)
     return AiCheckResult(boxes=boxes, report=report, views=views, understanding=u or {},
                          ai_findings=ai_f, notes=notes, model=model, ok=u is not None, error=err)
+
+
+def _assembled(report: CheckReport, more: list, *, tally=None, ai_rule: bool = True) -> CheckReport:
+    """模块那份报告并上 AI 这边的几条：按要紧程度排、规则名单接上「AI 语义」（`ai_rule`）、重算结论。
+    核对员还在查时先摆的那一份 `ai_rule=False`：没查完的不在名单里，报告不把它说成「没报问题」。"""
+    from bll.check.engine import summarize
+
+    order = {"error": 0, "warning": 1, "info": 2}
+    findings = sorted(list(report.findings) + list(more), key=lambda f: order.get(f.severity, 3))
+    checked = list(report.checked_rules) + ([RULE_AI_SEMANTIC] if ai_rule else [])
+    tallies = list(report.tallies) + ([tally] if tally is not None else [])
+    summary, passed = summarize(findings, checked)
+    return CheckReport(findings=findings, checked_rules=checked, passed=passed, summary=summary, tallies=tallies)
+
+
+def _picture_boxes(boxes) -> int:
+    """几个框里有能叠起来比的图（两个以上才比，进度那一句才说「叠起来比」）。"""
+    from bll.check.picture_diff import picture_files
+
+    return sum(1 for b in boxes or [] if picture_files(b))

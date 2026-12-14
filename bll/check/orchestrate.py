@@ -199,11 +199,55 @@ def add_row_hints(report) -> str:
         return ""
 
 
-def read_boxes(jobs) -> list:
-    """`jobs` = [(框名, [路径…], {路径: [工作表…]}?)…] → 读成的 `Box`（只读文件，一个字节都不写）。"""
+def read_boxes(jobs, *, on_file=None) -> list:
+    """`jobs` = [(框名, [路径…], {路径: [工作表…]}?)…] → 读成的 `Box`（只读文件，一个字节都不写）。
+    `on_file(文件名)`：每开始读一份调一次（核对进度）。"""
     from bll.check.from_files import read_box
 
-    return [read_box(paths, label=label, sheets=job_sheets(rest)) for label, paths, *rest in jobs]
+    return [read_box(paths, label=label, sheets=job_sheets(rest), on_file=on_file) for label, paths, *rest in jobs]
+
+
+def _tracker(progress, jobs, cfg: dict, use_ai: bool):
+    """这一趟的进度（`bll/check/progress`）：没人接（`progress` 是 None）就不建。"""
+    if progress is None:
+        return None
+    from bll.check.ai_review import agent_settings
+    from bll.check.progress import Tracker
+
+    on, cap = agent_settings(cfg)
+    tracker = Tracker(progress, ai=use_ai, agent=use_ai and on, agent_cap_s=cap)
+    tracker.files(sum(len(paths or []) for _label, paths, *_rest in jobs))
+    return tracker
+
+
+def draw_cad(boxes, cfg: dict, *, tracker=None, should_stop=None, use_ai: bool = False) -> None:
+    """框里的 CAD 图纸先画成图（2026-12-14 用户「cad文件必须要能叠图比和放大看」）：叠图比与核对员放大看都用这一份
+    （`cad_pages.pdf_of`，按内容存着，画过的不重画）。单拎出来先画，是为了画的时候进度那一句说得出在画哪份、第几页——
+    59 张小图的加工图要两分钟，混在「叠起来比」里就只见时间在走。用不上的不画：叠图比要两个框都有图，放大看要核对员开着。"""
+    from pathlib import Path
+
+    from bll.check import cad_pages, picture_diff
+    from bll.check.ai_review import agent_settings
+
+    cads = [bf for b in boxes or [] for bf in (getattr(b, "files", None) or [])
+            if cad_pages.is_cad(getattr(bf, "fmt", ""))]
+    if not cads:
+        return
+    pictures = (picture_diff.params_of(cfg)["enabled"]
+                and sum(1 for b in boxes if picture_diff.picture_files(b)) >= 2)
+    if not (pictures or (use_ai and agent_settings(cfg)[0])):
+        return
+    for k, bf in enumerate(cads, start=1):
+        if should_stop is not None and should_stop():
+            return
+        name = str(getattr(bf, "name", "") or "") or Path(str(bf.path)).name
+        say = None
+        if tracker is not None:
+            tracker.cad_file(name, k, len(cads))
+
+            def say(text, _name=name):
+                tracker.cad_page(_name, text)
+        cad_pages.pdf_of(bf.path, should_stop=should_stop, progress=say)
 
 
 @dataclass
@@ -238,24 +282,69 @@ def focus_of(text: str, picks, boxes, *, cfg: dict | None = None, key_column: st
 
 
 def run_boxes(jobs, *, use_ai: bool, key_column: str = "",
-              should_stop: Optional[Callable[[], bool]] = None, focus_text: str = "", picks=None) -> BoxRun:
+              should_stop: Optional[Callable[[], bool]] = None, focus_text: str = "", picks=None,
+              progress: Optional[Callable[[str], None]] = None,
+              partial: Optional[Callable[["BoxRun"], None]] = None) -> BoxRun:
     """按框核对一趟：读框、装词表、跑（AI 或模块）、补行号、按核对要求筛。出错时 `error` 是那一句人话（细节进日志）。
 
     `use_ai` 由调用方问 `availability.llm_available()` 定（判据只此一处）。`should_stop` 只交给 AI 那条（流式收到下一片就停）。
     `focus_text`：「核对要求」那一格打的字；`picks`：{路径: {"items": [...], "aspects": [...], "columns": [...]}}，
-    核对框里每份文件那一格「核对项」勾的（`bll/check/focus`，判据都在那里）。"""
+    核对框里每份文件那一格「核对项」勾的（`bll/check/focus`，判据都在那里）。
+    `progress(一句话)`：跑到哪了、已用多久、预计还要多久，开跑起每秒一句（`bll/check/progress`；2026-12-14 用户
+    「如果是长时间任务要告诉用户核对实时进度和预估时间」）。在后台线程里调，返回之前停下。
+    `partial(BoxRun)`：AI 那条在核对员开查之前，规则与初看的结果先交一份（同样按核对要求筛过）给页面摆上，
+    核对员查完返回的是整份（2026-12-14 用户「可以先摆常规检查结果」）。之后这一趟出了错，回的就是先交的那一份
+    （规则的结果照样算数，同核对员没成退回初看那条）。在后台线程里调。"""
+    tracker = None
+    shown: list = []
     try:
         from bll.check import focus as focus_mod
         from bll.check.engine import summarize
         from bll.config import load_check_rules
 
-        boxes = read_boxes(jobs)
-        vocab, vocab_note = vocabulary()
         cfg = load_check_rules() or {}
+        tracker = _tracker(progress, jobs, cfg, use_ai)
+        boxes = read_boxes(jobs, on_file=tracker.file if tracker is not None else None)
+        draw_cad(boxes, cfg, tracker=tracker, should_stop=should_stop, use_ai=use_ai)
+        pic_pages: list = []
+        if tracker is not None:
+            from bll.check.picture_diff import page_counts
+
+            pic_pages = page_counts(boxes, cfg)          # 叠图比要多久照各框几页估（只数不渲）
+            tracker.pictures(pic_pages)
+        vocab, vocab_note = vocabulary()
         want, _pre = focus_of(focus_text, picks, boxes, cfg=cfg, key_column=key_column, use_model=use_ai,
                               should_stop=should_stop)
         # 只核几个编号时把「最多列几条」的上限放开（先截再筛，选中那几片的差异会被截掉，见 focus 文件头第 2 条）
         run_cfg = focus_mod.cfg_for(cfg, want, focus_text)
+
+        def finish(report) -> BoxRun:
+            """出结果那一段（补行号、按核对要求筛）：先摆的那一份与最后那份走同一条。"""
+            # 行号只给模块那一种补（电脑版 AI 那条线程从来没补过，照旧）
+            row_note = add_row_hints(report) if (report is not None and not use_ai) else ""
+            catalog = focus_mod.catalog_of(boxes, key_column=key_column)    # AI 补认了表之后再收一遍
+            now = want
+            lines: list = []
+            if report is not None:
+                if now.text and not now.by_model:
+                    # 按最后那份清单再认一遍打的字（AI 补认出的表上的编号这时才有）
+                    now = focus_mod.merge(focus_mod.parse(focus_text, catalog, cfg), picks)
+                got = focus_mod.apply(report.findings, getattr(report, "tallies", []) or [], now, catalog, cfg)
+                if now.active:
+                    rules = focus_mod.checked_rules(got, report.checked_rules)
+                    summary, passed = summarize(got.findings, rules)
+                    report = report.model_copy(update={"findings": got.findings, "tallies": got.tallies,
+                                                       "checked_rules": rules, "summary": summary, "passed": passed})
+                lines = got.lines
+            return BoxRun(boxes=boxes, report=report, vocab_note=vocab_note, row_note=row_note,
+                          error="" if report is not None else NO_RESULT, focus=now, focus_lines=lines,
+                          catalog=catalog)
+
+        def first(report) -> None:
+            run = finish(report)
+            shown.append(run)
+            partial(run)
+
         if use_ai:
             from bll.check.ai_review import run_ai_check
             from bll.formats import sheet_pick
@@ -266,32 +355,35 @@ def run_boxes(jobs, *, use_ai: bool, key_column: str = "",
                 sheet_picks.update(job_sheets(rest) or {})
             with sheet_pick.only(sheet_picks):
                 result = run_ai_check(boxes, rules_cfg=run_cfg, vocab=vocab, key_column=key_column,
-                                      should_stop=should_stop)
+                                      focus_text=focus_text, should_stop=should_stop, tracker=tracker,
+                                      on_partial=first if partial is not None else None)
             report = getattr(result, "report", None)
         else:
             from bll.check.from_files import run_box_check
+            from bll.check.progress import STEP_PICTURES, STEP_RULES
 
+            if tracker is not None:
+                # 按框核对那一趟先叠图比（59 对 59 要两分钟），再按规则核（几秒）：有图要叠就说在叠图
+                if pic_pages:
+                    tracker.step("pictures", STEP_PICTURES)
+                else:
+                    tracker.step("rules", STEP_RULES)
             report = run_box_check(boxes, run_cfg, vocab=vocab, key_column=key_column)
-        # 行号只给模块那一种补（电脑版 AI 那条线程从来没补过，照旧）
-        row_note = add_row_hints(report) if (report is not None and not use_ai) else ""
-        catalog = focus_mod.catalog_of(boxes, key_column=key_column)    # AI 补认了表之后再收一遍
-        lines: list = []
-        if report is not None:
-            if want.text and not want.by_model:
-                # 按最后那份清单再认一遍打的字（AI 补认出的表上的编号这时才有）
-                want = focus_mod.merge(focus_mod.parse(focus_text, catalog, cfg), picks)
-            got = focus_mod.apply(report.findings, getattr(report, "tallies", []) or [], want, catalog, cfg)
-            if want.active:
-                rules = focus_mod.checked_rules(got, report.checked_rules)
-                summary, passed = summarize(got.findings, rules)
-                report = report.model_copy(update={"findings": got.findings, "tallies": got.tallies,
-                                                   "checked_rules": rules, "summary": summary, "passed": passed})
-            lines = got.lines
-        return BoxRun(boxes=boxes, report=report, vocab_note=vocab_note, row_note=row_note,
-                      error="" if report is not None else NO_RESULT, focus=want, focus_lines=lines, catalog=catalog)
+        return finish(report)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[check] {'AI 核对' if use_ai else '按框核对'}异常: {exc!r}", file=sys.stderr, flush=True)
+        if shown:
+            return shown[-1]        # 先摆出去的那一份规则结果照样算数，不把它收回去说「没成」
         return BoxRun(error=CHECK_FAILED if use_ai else READ_FAILED)
+    finally:
+        if tracker is not None:
+            stopped = False
+            if should_stop is not None:
+                try:
+                    stopped = bool(should_stop())
+                except Exception:  # noqa: BLE001 - 问不出就当没停
+                    stopped = False
+            tracker.close(finished=not stopped)
 
 
 def summary_line(boxes) -> str:

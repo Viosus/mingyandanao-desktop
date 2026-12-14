@@ -164,6 +164,42 @@ def test_box_run_reads_staged_and_library_files_by_their_names_and_no_server_pat
     assert root not in repr(loc)
 
 
+def test_the_first_report_goes_out_as_a_progress_event_before_done(seeded, monkeypatch):
+    """2026-12-14 用户「可以先摆常规检查结果」：核对员还在查时先交的那一份走一条 phase=partial 的进度事件，
+    同跑完那一份一个样子（名字换好、服务器目录不上屏）；done 那一份照旧。"""
+    from bll.check import orchestrate as orc
+
+    real = orc.run_boxes
+
+    def with_partial(jobs, **kw):
+        partial = kw.pop("partial")
+        got = real(jobs, **kw)
+        partial(got)
+        return got
+
+    monkeypatch.setattr(orc, "run_boxes", with_partial)
+    app, _fake, ids = seeded
+    client, h = _logged_in(app)
+    with client:
+        token = _upload(client, h, "聊天记录乙.txt", B_TEXT.encode("utf-8"))
+        got = client.post("/api/check/run", json={"boxes": [
+            {"sources": [{"src": f"lib-{ids['lib']}"}]},
+            {"sources": [{"src": f"staged-{token}"}]},
+        ]}, headers=h).json()
+        job = _wait_job(app, got["job_id"])
+    assert job.state == "done", job.error
+    early = [e["data"]["result"] for e in job.events
+             if e["event"] == "progress" and e["data"].get("phase") == "partial"]
+    assert len(early) == 1
+    assert early[0]["ok"] and early[0]["view"]["lines"][0]["text"].startswith("核对报告 · 按框核对")
+    assert early[0]["boxes"][0]["files"][0]["name"] == "聊天记录甲.txt"
+    from bll.config import data_root
+
+    root = str(data_root())
+    assert root not in repr(early) and ids["lib_path"] not in repr(early)
+    assert job.result["ok"] and job.result["run"] != early[0]["run"]
+
+
 def test_box_run_with_all_boxes_empty_says_so(seeded):
     from bll.check import orchestrate as orc
 

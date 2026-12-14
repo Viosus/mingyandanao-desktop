@@ -155,6 +155,7 @@ _NOUN = {
     "box-piece-diff": "逐片尺寸数量", "box-config-diff": "配置", "box-glass-diff": "玻璃配置",
     "box-total-diff": "合计",
     "box-drawing-diff": "图号", "box-head-diff": "抬头", "box-text-diff": "文字", "box-money-diff": "金额",
+    "box-picture-diff": "图纸逐处",
     "table-row-missing": "表格逐行", "table-value-diff": "表格逐格", "table-column-diff": "表格的列",
     "table-key-dup": "对齐的那一列", "ai-semantic": "文字的意思",
 }
