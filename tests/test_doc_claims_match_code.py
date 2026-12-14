@@ -253,10 +253,8 @@ _MSGBOX_SITE = re.compile(r"QMessageBox\(|QMessageBox\.(question|warning|informa
 
 
 def _visual_section() -> str:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    start = text.index("\n## 视觉风格")
-    nxt = text.find("\n## ", start + 1)
-    return text[start: nxt if nxt != -1 else len(text)]
+    # 2026-12-13 CLAUDE.md 拆分：「视觉风格」一节搬进 docs/claude/拍板/，这一句挪到 CLAUDE.md「常设规矩」，整份里找。
+    return (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_claude_md_counts_the_remaining_message_boxes_right() -> None:
