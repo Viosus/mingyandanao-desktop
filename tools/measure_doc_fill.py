@@ -228,6 +228,9 @@ PRICES = {
     "qwen3.8-flash": (0.8, 2.7),
     "kimi-k3": (20.0, 100.0),
     "deepseek-v4.1-flash": (2.0, 8.0),
+    # 黄金集的 Claude 对照（2026-12-14，`tools/claude_backend.py`）：Anthropic 报价 $8 / $40，按 7.2 元一美元折的，只是估；
+    # 思考链的 token 算在输出里。准的数在 Anthropic 控制台的用量页。
+    "claude-fable-5-2": (57.6, 288.0),
 }
 
 
@@ -620,7 +623,7 @@ def set_up_sandbox(sandbox: Path, *, company: Path | None, snapshot: Path | None
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
              text_model: str | None = None, vision_model: str = "", any_company: bool = False,
-             llm_text_model: str = "") -> Path:
+             llm_text_model: str = "", materials: tuple[Path, Path, str] | None = None) -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
@@ -630,7 +633,10 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     `any_company=True`（`--any-company`）才照数据盘上现在这一家的。
 
     模型配置读 `<data_root>/config/llm.test.yaml`（测试那把 key，`TEST_LLM_NAME`）；没有这份就停下说清，
-    `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。"""
+    `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。
+
+    `materials=(company.yaml, pages.json, 叫什么)`：本厂资料与规则快照用这两份、不走 `_test_materials`——黄金集用它仿制过的那一套
+    （2026-12-14：真的那套里有客户名、员工名、电话、报价，发给 Claude 之前要换掉；qwen 那一边也用同一套，两边才比得了）。"""
     import io
 
     import yaml
@@ -654,7 +660,7 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else "")
           + (f"（文本换成 {llm_text_model}）" if llm_text_model else ""), flush=True)
     global MATERIALS
-    company_src, real_snap, MATERIALS = _test_materials(real_root, any_company=any_company)
+    company_src, real_snap, MATERIALS = materials or _test_materials(real_root, any_company=any_company)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
     #: 这一轮沙箱的几个开关（回放时照着再搭一遍，`tools/compare_replay.py`）
     global SWITCHES

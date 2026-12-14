@@ -443,12 +443,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="比对组真跑里每一处「错」断在哪一步（零模型，只读存档）")
     ap.add_argument("round", help="一轮的目录（含第N遍）或其中一遍")
     ap.add_argument("--no-write", action="store_true", help="只印，不写 归因.json / 归因.md")
+    ap.add_argument("--groups-file", default="", help="组清单（黄金集那一轮给 docs/黄金集/清单.json；缺省比对组那份）")
     args = ap.parse_args(argv)
     round_dir = Path(args.round)
     if not round_dir.is_dir():
         print(f"目录不在：{round_dir}")
         return 2
-    result = blame_round(round_dir)
+    import run_compare_groups as rcg
+
+    result = blame_round(round_dir, rcg.load_groups(Path(args.groups_file)) if args.groups_file else None)
     print("\n".join(report_lines(result)))
     if not args.no_write:
         print("写在", *write(round_dir, result))

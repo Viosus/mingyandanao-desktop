@@ -33,6 +33,17 @@ key 的百炼账户欠费。用户问「欠费都是在哪里花的 token？」�
     .venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --snapshot-patch rules_split_20261114
     .venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --check build\\compare_runs\\<某一次> [再一次 …]
     .venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --bless build\\compare_runs\\<核过的那一遍> --group g3
+    .venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --groups-file docs\\黄金集\\清单.json --once
+    .venv\\Scripts\\python.exe -X utf8 tools\\run_compare_groups.py --groups-file docs\\黄金集\\清单.json --once --claude
+
+黄金集与最强模型对照（2026-12-14）
+--------------------------------
+用户分不清「读取不全、理解不全」是 qwen / kimi 不够强还是工作流的问题，拍板建明之言维护的黄金集、和最强模型对照。
+- `--groups-file` 指向别处的清单（黄金集 `docs/黄金集/清单.json`，`tools/golden_make.py` 出）：输入、员工那份、标准都跟着那份清单
+  （`input_dir`）；不往发版闸门的账里记（那本账只认比对组）。
+- `--claude`：每一次问模型都换成 Claude 最强那一档（`tools/claude_backend.py`），整理那条路一字不改。**只许跑黄金集里写着
+  `"仿制核过": true` 的组**，父进程、子进程各拦一道（比对组的真单据只许发百炼与 DeepSeek）。结果目录带 `-claude`。
+  同一份清单不带 `--claude` 跑一遍就是 qwen 那一边；两边都用 `tools/compare_blame.py` 归因，对着看。
 
 - 组从哪来：`docs/比对组/比对组清单.json`（那个文件夹 gitignore，清单跟着单据走；加一组在那里加一项）。
 - 每一组一个子进程（`_sandbox` 换的是整个进程的数据盘根与模型配置，几组放在一个进程里会互相串），`--jobs` 几组并着跑。
@@ -66,6 +77,9 @@ for _p in (ROOT, ROOT / "tools"):
 
 GROUP_DIR = ROOT / "docs" / "比对组"
 GROUP_FILE = GROUP_DIR / "比对组清单.json"
+#: 黄金集（明之言维护的仿制单据，`tools/golden_make.py` 出；不进 git）：`--claude` 只许跑这里面人核过的
+GOLDEN_DIR = ROOT / "docs" / "黄金集"
+GOLDEN_FILE = GOLDEN_DIR / "清单.json"
 #: 每一组认定过的硬数据标准（`<组>.json`，`--bless` 写；跟着单据走、不进 git）
 EXPECT_DIR_NAME = "标准"
 OUT_ROOT = ROOT / "build" / "compare_runs"
@@ -83,7 +97,12 @@ def load_groups(path: Path = GROUP_FILE) -> dict[str, dict]:
     groups = data.get("groups") if isinstance(data, dict) else None
     if not isinstance(groups, dict) or not groups:
         raise SystemExit(f"{path} 里没有 groups")
+    materials = str(data.get("本厂资料") or "").strip()
     for key, spec in groups.items():
+        if materials:
+            # 黄金集：本厂资料与规则快照用清单旁边仿制过的那一套（`golden_materials`），核过没有记在清单顶上
+            spec["_本厂资料"] = str(path.parent / materials)
+            spec["_本厂资料核过"] = data.get("本厂资料核过") is True
         f = path.parent / EXPECT_DIR_NAME / f"{key}.json"
         try:
             got = json.loads(f.read_text(encoding="utf-8-sig")) if f.is_file() else None
@@ -91,7 +110,27 @@ def load_groups(path: Path = GROUP_FILE) -> dict[str, dict]:
             raise SystemExit(f"{f} 读不出来：{exc}") from exc
         if isinstance(got, dict) and isinstance(got.get("产物"), list):
             spec["expect"] = got["产物"]
+        if path.parent.resolve() != GROUP_DIR.resolve():
+            spec["_dir"] = str(path.parent)      # 黄金集那样另放的清单：输入与员工那份跟着清单走
     return groups
+
+
+def input_dir(spec: dict) -> Path:
+    """这一组的输入与员工那份放在哪：清单另放的跟着清单，缺省是比对组目录（现读，测试换得掉）。"""
+    return Path(spec["_dir"]) if spec.get("_dir") else GROUP_DIR
+
+
+def golden_materials(spec: dict) -> tuple[Path, Path, str] | None:
+    """清单顶上写了「本厂资料」的（黄金集）：沙箱用那个目录里的 company.yaml 与 pages.json；没写回 None（照测试那一家的）。
+    写了却缺一样就停下说清——不许悄悄退回真的那一套。"""
+    folder = spec.get("_本厂资料")
+    if not folder:
+        return None
+    company, pages = Path(folder) / "company.yaml", Path(folder) / "pages.json"
+    lacking = [p.name for p in (company, pages) if not p.is_file()]
+    if lacking:
+        raise SystemExit(f"黄金集的本厂资料 {folder} 里没有 {'、'.join(lacking)}（tools/golden_make.py 出）")
+    return company, pages, "黄金集仿制"
 
 
 def pick_groups(groups: dict[str, dict], wanted: str) -> list[str]:
@@ -131,7 +170,7 @@ def convert(spec: dict, out_dir: Path, say=print, into: list | None = None) -> l
 
     recs = into if into is not None else []
     t0 = time.time()
-    paths = [str(GROUP_DIR / p) for p in spec.get("inputs") or []]
+    paths = [str(input_dir(spec) / p) for p in spec.get("inputs") or []]
     missing = [p for p in paths if not Path(p).is_file()]
     if missing:
         raise SystemExit("输入文件不在：" + "、".join(missing))
@@ -166,7 +205,7 @@ def convert(spec: dict, out_dir: Path, say=print, into: list | None = None) -> l
             if humans:
                 from bll.rules import contract_diff
 
-                human = GROUP_DIR / humans[min(n, len(humans) - 1)]
+                human = input_dir(spec) / humans[min(n, len(humans) - 1)]
                 try:
                     res_d = contract_diff.diff_files(human, out)
                     if "抬头不一样的" not in res_d:
@@ -235,9 +274,9 @@ def save_tape(folder: Path, key: str, spec: dict, tape: dict, summary: dict, *, 
     meta = {"版本": 1, "组": key, "时间": clock.now_str(), "git": eval_gate.git_head(),
             "spec": {"name": spec.get("name") or key, "layout": spec.get("layout") or "contract", "inputs": inputs,
                      "notes": spec.get("notes") or ""},
-            "输入指纹": {rel: _file_sha(GROUP_DIR / rel) for rel in inputs if (GROUP_DIR / rel).is_file()},
+            "输入指纹": {rel: _file_sha(input_dir(spec) / rel) for rel in inputs if (input_dir(spec) / rel).is_file()},
             "开关": dict(mdf.SWITCHES), "模型配置": _without_keys(client.load_llm_config()),
-            "本厂资料": mdf.MATERIALS, "改过规则快照": snapshot_patch,
+            "本厂资料": mdf.MATERIALS, "改过规则快照": snapshot_patch, "对照模型": summary.get("对照模型") or "",
             "判": [p.get("判") for p in plans], "指纹": [p.get("指纹") for p in plans],
             "问模型几次": len(tape.get("问模型") or [])}
     (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -246,7 +285,7 @@ def save_tape(folder: Path, key: str, spec: dict, tape: dict, summary: dict, *, 
 # ---------------------------------------------------------------- 一组（子进程里跑）
 
 def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch: str,
-              models: dict | None = None, record: bool = True) -> int:
+              models: dict | None = None, record: bool = True, claude: bool = False) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     log = open(out_dir / "run.txt", "w", encoding="utf-8")
 
@@ -266,8 +305,19 @@ def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch
     t0 = time.time()
     try:
         models = {k: v for k, v in (models or {}).items() if v}
-        sandbox = mdf._sandbox(source_first=False, twice_on=not once, **models)  # noqa: SLF001
-        if models:
+        client = None
+        if claude:
+            import claude_backend
+
+            client = claude_backend.make_client()       # 沙箱会换掉数据盘根：凭据在这之前读
+            # 每一段都写成 Claude 的名字：回执估钱、录回放、报告里认得出是谁答的（真发出去的请求由 claude_backend 翻）
+            models = dict.fromkeys(("llm_text_model", "vision_model", "text_model", "second_model"), claude_backend.MODEL)
+        sandbox = mdf._sandbox(source_first=False, twice_on=not once, materials=golden_materials(spec),  # noqa: SLF001
+                               **models)
+        if client is not None:
+            claude_backend.install(client)              # 录回放的 Recorder 在它之后装，才录得到 Claude 的回答
+            summary["对照模型"] = f"{claude_backend.MODEL}（effort {claude_backend.EFFORT}）"
+        elif models:
             summary["模型"] = models
         summary["沙箱"] = str(sandbox)
         summary["本厂资料"] = mdf.MATERIALS
@@ -578,6 +628,16 @@ def bless(run_dir: Path, keys: list[str], groups: dict[str, dict], expect_dir: P
 
 # ---------------------------------------------------------------- 入口
 
+def _not_golden(groups_file: str, specs: dict[str, dict]) -> bool:
+    """`--claude` 的那道闸：清单不在黄金集里、或有一组仿制没人核过，说清原因、回 True（不发）。"""
+    import claude_backend
+
+    why = claude_backend.golden_only(Path(groups_file), GOLDEN_DIR, specs)
+    if why:
+        print(why, flush=True)
+    return bool(why)
+
+
 def run_round(keys: list[str], out: Path, groups_file: str, flags: list[str], jobs: int) -> list[str]:
     """一遍：每一组一个子进程、`jobs` 组并着跑。回没跑成的那几组。"""
     queue, running, failed = list(keys), [], []
@@ -621,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vision-model", default="", help="看图那一段换哪个模型")
     ap.add_argument("--text-model", default="", help="formats.yaml 的 model.text（整理成文 / 订货明细 / 图纸第一层）换哪个模型")
     ap.add_argument("--no-record", action="store_true", help="不录模型的回答（缺省每一遍都录一盘在 <组>/回放/）")
+    ap.add_argument("--claude", action="store_true",
+                    help="每一次问模型都换成 Claude 最强那一档（tools/claude_backend.py）；只许跑黄金集里仿制核过的组")
     ap.add_argument("--check", nargs="*", default=None, metavar="目录",
                     help="不调模型：拿现在的标准把存档里的这几遍重判一次，出稳定性表")
     ap.add_argument("--bless", default="", metavar="目录", help="不调模型：把人核过的那一遍认定成标准（写 标准/<组>.json）")
@@ -629,8 +691,10 @@ def main(argv: list[str] | None = None) -> int:
 
     groups = load_groups(Path(args.groups_file))
     if args.child:
+        if args.claude and _not_golden(args.groups_file, {args.child: groups[args.child]}):
+            return 2                                    # 子进程自己再拦一道：别人单独起子进程也发不出去
         return run_child(args.child, groups[args.child], Path(args.out), once=args.once,
-                         snapshot_patch=args.snapshot_patch, record=not args.no_record,
+                         snapshot_patch=args.snapshot_patch, record=not args.no_record, claude=args.claude,
                          models={"llm_text_model": args.llm_text_model, "vision_model": args.vision_model,
                                  "text_model": args.text_model or None})
 
@@ -649,6 +713,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return EXIT_WRONG if print_stability(stability(keys, groups, dirs), groups, len(dirs)) else 0
 
+    if args.claude:
+        if _not_golden(args.groups_file, {k: groups[k] for k in keys}):
+            return 2
+        if args.llm_text_model or args.vision_model or args.text_model:
+            print("--claude 每一段都换成 Claude，不和换模型的那几个开关一起用。")
+            return 2
     against = Path(args.against) if args.against else None
     if against is not None and not against.is_dir():
         print(f"--against 的目录不在：{against}")
@@ -664,13 +734,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"真跑一律走测试那把 key（{test_key}），这台机器上没有这份文件。")
         return 2
     repeat = max(1, int(args.repeat))
-    out = Path(args.out) if args.out else OUT_ROOT / (clock.stamp() + ("-once" if args.once else ""))
+    out = Path(args.out) if args.out else OUT_ROOT / (clock.stamp() + ("-once" if args.once else "")
+                                                      + ("-claude" if args.claude else ""))
     out.mkdir(parents=True, exist_ok=True)
     print(f"结果放在 {out}；{len(keys)} 组，" + ("只跑一遍" if args.once else "跑两遍")
           + (f"，每组连跑 {repeat} 遍" if repeat > 1 else "") + f"，{max(1, args.jobs)} 组并着跑", flush=True)
 
     flags = (["--once"] if args.once else []) + (["--snapshot-patch", args.snapshot_patch] if args.snapshot_patch else [])
     flags += ["--no-record"] if args.no_record else []
+    flags += ["--claude"] if args.claude else []
     for opt, value in (("--llm-text-model", args.llm_text_model), ("--vision-model", args.vision_model),
                        ("--text-model", args.text_model)):
         if value:
@@ -692,7 +764,8 @@ def main(argv: list[str] | None = None) -> int:
                                               ensure_ascii=False, indent=1), encoding="utf-8")
     note = "；".join(x for x in (f"规则快照照 {args.snapshot_patch} 改过" if args.snapshot_patch else "",
                                 "换过模型" if (args.llm_text_model or args.vision_model or args.text_model) else "") if x)
-    append_baseline(keys, groups, round_dirs, once=args.once, note=note)
+    if Path(args.groups_file).resolve() == GROUP_FILE.resolve():
+        append_baseline(keys, groups, round_dirs, once=args.once, note=note)   # 发版闸门只认比对组那份清单
     if failed:
         print("没跑成的：" + "、".join(failed))
     return 1 if failed else (EXIT_WRONG if wrong else 0)
