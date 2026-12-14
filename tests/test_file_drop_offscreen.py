@@ -4,8 +4,9 @@
 直接放入，一个是打开已经联通的客户数据库/文件夹」。
 
 锁三条：
-- 拖进来 **不等于** 自动入库——必须出卡片让用户选；
-- 扫描件/图片的「解析入库」按钮必须是**禁用**的（CLAUDE.md 明令）；
+- 拖进来 **不等于** 自动解析入库——2026-12-13 起放进来就登记上云（用户：「放进去就默认让ai读了，不需要用户去确认，
+  也不需要确认要不要存进哪一个库」），只登记、不解析、不挂单；
+- 扫描件 / 图片照旧不自动解析（卡片上的「解析入库」键随之撤了，判据 `chat_text.can_parse` 网页版照用）；
 - 用户拖的文件**不套 AI 确认卡片**（那是给模型发起的写操作用的）。
 """
 
@@ -53,78 +54,47 @@ def test_unknown_document_says_so_not_guesses(tmp_path):
 
 
 def test_scan_and_image_cannot_be_parsed(tmp_path):
-    """**闸门**：扫描件与图片的「解析入库」按钮必须禁用。
+    """**闸门**：扫描件与图片不能解析入库（`chat_text.can_parse`，网页版的「解析入库」照它灰着）。
 
-    2026-09-28 铁律 12：灰着就是灰着——悬停不说为什么，判读那一行也不再接「……人工录入」
-    那句说明；判读只剩数据（格式 · 文件名看着像什么 · 大小）。"""
+    2026-09-28 铁律 12：判读那一行不再接「……人工录入」那句说明；判读只剩数据（格式 · 文件名看着像什么 · 大小）。"""
+    from bll.widgets.chat_text import can_parse
+
     for name, data in (("回传合同.pdf", _PDF_SCAN), ("手绘草图.png", _PNG)):
         f = tmp_path / name
         f.write_bytes(data)
-        card = FileDropCard(str(f))
-        assert card._parse_btn.isEnabled() is False, name   # noqa: SLF001
-        assert card._parse_btn.toolTip() == "", name        # noqa: SLF001
-        _fmt, _kind, detail = describe_file(f)
+        fmt, _kind, detail = describe_file(f)
+        assert can_parse(fmt) is False, name
         assert "人工录入" not in detail and "点「" not in detail, detail
-
-
-def test_xls_can_be_parsed(tmp_path):
     f = tmp_path / "料单.xls"
     f.write_bytes(_XLS)
-    card = FileDropCard(str(f))
-    assert card._parse_btn.isEnabled() is True             # noqa: SLF001
-
-
-def test_card_emits_choice_and_locks_buttons(tmp_path):
-    """点了之后按钮全禁用，避免重复点导致重复导入。"""
-    f = tmp_path / "料单.xls"
-    f.write_bytes(_XLS)
-    card = FileDropCard(str(f))
-    got: list[tuple] = []
-    card.decided.connect(lambda a, p: got.append((a, p)))
-
-    card._parse_btn.click()                                 # noqa: SLF001
-    assert got == [("parse", str(f))]
-    assert all(not b.isEnabled() for b in card._buttons)    # noqa: SLF001
+    assert can_parse(describe_file(f)[0]) is True
 
 
 def test_card_shows_result_afterwards(tmp_path):
     f = tmp_path / "料单.xls"
     f.write_bytes(_XLS)
     card = FileDropCard(str(f))
-    card.set_result("已入库料单，5 张分表共 75 行。")
-    assert all(b.isHidden() for b in card._buttons)         # noqa: SLF001
+    card.set_result("已登记档案，文件编号 #5。")
+    labels = [w.text() for w in card.findChildren(type(card._status))]          # noqa: SLF001
+    assert "已登记档案，文件编号 #5。" in labels and not card._status.isHidden()  # noqa: SLF001
 
 
-def test_dropping_a_file_does_not_auto_import(tmp_path, monkeypatch):
-    """拖进来 ≠ 入库：必须出卡片等用户选，不许静默落库。"""
+def _temp_db(tmp_path, monkeypatch):
     from bll.store import db as db_mod
 
     db_path = str(tmp_path / "t.db")
     db_mod.connect(db_path).close()
     real = db_mod.connect
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
-
-    f = tmp_path / "料单.xls"
-    f.write_bytes(_XLS)
-
-    from activity.chat_activity import ChatActivity
-
-    page = ChatActivity()
-    page.offer_files([str(f)])
-
-    assert str(f) in page._drop_cards                       # noqa: SLF001
-    conn = real(db_path)
-    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
-    conn.close()
+    return lambda: real(db_path)
 
 
-def test_cancel_leaves_file_untouched(tmp_path, monkeypatch):
-    from bll.store import db as db_mod
+def test_dropping_a_file_registers_it_but_never_parses(tmp_path, monkeypatch):
+    """放进来就登记上云（2026-12-13），真的只登记，不产业务数据、不挂单；卡片最下面一行是结果。"""
+    open_db = _temp_db(tmp_path, monkeypatch)
+    from bll.sources import importer
 
-    db_path = str(tmp_path / "t.db")
-    db_mod.connect(db_path).close()
-    real = db_mod.connect
-    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
 
     f = tmp_path / "料单.xls"
     f.write_bytes(_XLS)
@@ -134,39 +104,15 @@ def test_cancel_leaves_file_untouched(tmp_path, monkeypatch):
 
     page = ChatActivity()
     page.offer_files([str(f)])
-    page._on_file_decided("cancel", str(f))                 # noqa: SLF001
 
     assert f.read_bytes() == before
-    conn = real(db_path)
-    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
-    conn.close()
-
-
-def test_register_only_path(tmp_path, monkeypatch):
-    """「只登记档案」真的只登记，不产业务数据。"""
-    from bll.store import db as db_mod
-
-    db_path = str(tmp_path / "t.db")
-    db_mod.connect(db_path).close()
-    real = db_mod.connect
-    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
-    from bll.sources import importer
-
-    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-
-    f = tmp_path / "料单.xls"
-    f.write_bytes(_XLS)
-
-    from activity.chat_activity import ChatActivity
-
-    page = ChatActivity()
-    page.offer_files([str(f)])
-    page._on_file_decided("register", str(f))               # noqa: SLF001
-
-    conn = real(db_path)
+    conn = open_db()
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0
     conn.close()
+    card = page.findChildren(FileDropCard)[-1]
+    assert "#" in card._status.text()                       # noqa: SLF001 - 结果里有编号
+    assert str(f) not in page._drop_cards                   # noqa: SLF001 - 放完了
 
 
 def test_the_file_button_picks_from_disk_and_the_banner_is_gone(monkeypatch):

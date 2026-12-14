@@ -279,12 +279,14 @@ class _FakeDialog:
 def test_a_multi_page_pdf_card_offers_the_page_picker(qt_app, tmp_path):
     from ui.widgets.file_drop import FileDropCard
 
+    from PySide6.QtWidgets import QPushButton
+
     many = FileDropCard(str(_pdf(tmp_path, 3)))
-    btn = many.findChild(type(many._read_btn), "fileDropPages")          # noqa: SLF001
+    btn = many.findChild(QPushButton, "fileDropPages")
     assert btn is not None and btn.text() == "页：全部（3 页）"
 
     one = FileDropCard(str(_pdf(tmp_path, 1, name="一页.pdf")))
-    assert one.findChild(type(one._read_btn), "fileDropPages") is None   # noqa: SLF001
+    assert one.findChild(QPushButton, "fileDropPages") is None
 
     txt = tmp_path / "下单.txt"
     txt.write_text("x", encoding="utf-8")
@@ -299,7 +301,9 @@ def test_picking_pages_on_the_card(qt_app, tmp_path, monkeypatch):
     card = FileDropCard(str(_pdf(tmp_path, 3)))
     fired: list = []
     card.pages_changed.connect(lambda: fired.append(1))
-    btn = card.findChild(type(card._read_btn), "fileDropPages")          # noqa: SLF001
+    from PySide6.QtWidgets import QPushButton
+
+    btn = card.findChild(QPushButton, "fileDropPages")
 
     btn.click()
 
@@ -317,12 +321,13 @@ def test_the_chat_page_records_the_pick_and_follows_later_changes(qt_app, tmp_pa
     page._session_id = 4                                                   # noqa: SLF001
     monkeypatch.setattr("bll.sources.importer.import_file",
                         lambda conn, path, **kw: ImportResult(True, 21, "登记了。"))
-    src = str(_pdf(tmp_path, 4))
-    page.offer_files([src])
-    card = page._drop_cards[src]                                           # noqa: SLF001
-    card.set_pages([1, 2])
+    from ui.widgets.file_drop import FileDropCard
 
-    page._on_file_decided("register", src)                                 # noqa: SLF001
+    src = str(_pdf(tmp_path, 4))
+    page.offer_files([src])                                                # 放进来就登记（2026-12-13）
+    card = page.findChildren(FileDropCard)[-1]
+    assert page.context_files() == [{"file_id": 21, "name": "下单资料.pdf", "batch": True}]
+    card.set_pages([1, 2])
 
     assert page.context_files() == [{"file_id": 21, "name": "下单资料.pdf", "batch": True,
                                      "pages": [1, 2], "page_total": 4}]

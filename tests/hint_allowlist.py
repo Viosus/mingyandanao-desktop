@@ -179,7 +179,7 @@ DATA_LABELS.update(_names(
     "核对页：核对报告与小结、框里每份文件读出了什么（数据）"))
 DATA_LABELS.update(_names(
     "noticeLine sidePanelNote readoutCaption readoutFile readoutReason readoutRow formFieldHint "
-    "formDraftLine formProblem fileDropName fileDropInfo fileDropPath parseTargetFile chatHint busyHint",
+    "formDraftLine formProblem fileDropName fileDropInfo fileDropPath chatHint busyHint",
     "对话与表单：结果行、侧栏读不出来的原因、从文件读出来的信息、这一项带不出来的原因"
     "（铁律 3 的缺值状态）、文件卡上的文件名与路径（数据与结果）"))
 DATA_LABELS.update(_names(
@@ -192,8 +192,6 @@ DATA_LABELS["greeting"] = (
 DATA_LABELS["suggestChip"] = (
     "对话空状态那几颗示例问题：键上的字就是点了原样发给明言AI 的那一句（送给模型的字），照抄得到"
     "（同上 2026-09-24）；2026-09-28 删的是它们的悬停，问题本身留着")
-DATA_LABELS["parseTargetCurrent"] = (
-    "解析入库「挂到哪一单」窗：「当前锁定的这一单：」+ 那一单的合同号与项目（数据）")
 DATA_LABELS["inboxInferred"] = (
     "AI收件箱补答小窗：「推断的值：」+ 模型从文件里读出来的那个值（数据；erpf-a1 的窗）")
 DATA_LABELS["inboxChoiceValue"] = (

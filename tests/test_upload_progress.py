@@ -610,8 +610,8 @@ def test_orders_page_import_runs_off_the_gui_thread_and_reports_in_the_footer(
 
 def test_chat_page_file_import_runs_off_the_gui_thread_and_writes_the_card_when_done(
         app, monkeypatch, tmp_path, no_slot_errors):
-    """对话页 `_on_file_decided`：问「挂哪一单」的窗在任务之前（这里 register 不问），导入在线程上，
-    卡片上最终那句话（带 #file_id）在跑完之后才出现，会话文件表也在那之后才记上。"""
+    """对话页放进来就登记（2026-12-13 起不用人点）：登记在线程上，卡片上先写「正在放进对话」，
+    最终那句话（带 #file_id）在跑完之后才出现，会话文件表也在那之后才记上。"""
     import time
 
     from PySide6.QtWidgets import QLabel
@@ -642,9 +642,7 @@ def test_chat_page_file_import_runs_off_the_gui_thread_and_writes_the_card_when_
     def card_texts() -> list:
         return [lb.text() for lb in card.findChildren(QLabel) if lb.objectName() == "fileDropInfo"]
 
-    said = page._on_file_decided("register", str(src))          # noqa: SLF001
-
-    assert said and said.startswith("已开始导入"), said
+    assert "正在放进对话" in card_texts(), card_texts()
     assert not any("#41" in t for t in card_texts()), "还没跑完卡片上就写了结果"
     assert page.context_files() == []
     assert upload_tasks.live_tasks(), "任务没起来（还是在界面线程上同步跑的）"

@@ -6,9 +6,11 @@
 核对框 2 才是需要核对的文件，这个逻辑要和用户理清楚，可以在框里的描述里简短说一下。」
 
 锁四件事：
-1. **主次对调**——「让 AI 读」是高亮的那个，「解析入库」不是；前者干的就是原先
-   「只登记档案」那件事（登记、上云、拿 file_id），不解析、不写业务数据。
-2. **解析入库先问挂哪一单**，取消就真的什么都不做（不能悄悄按「不挂单」导进去）。
+1. ~~主次对调~~ 2026-12-13 起卡片上一颗键都没有了（用户：「往AI对话框里面放文件的逻辑要和claude code类似，放进去就默认让ai读了，
+   不需要用户去确认，也不需要确认要不要存进哪一个库，后续agent来存就行。」）：放进来就照原先「让 AI 读」那件事做
+   （登记、上云、拿 file_id），不解析、不写业务数据、不挂单。
+2. ~~解析入库先问挂哪一单~~ 同日随卡片上「解析入库…」一起撤了（那一扇窗删了）；网页版那一扇照旧，所以下面第 3 条的判据
+   （`bll/widgets/chat_text.import_said`，两边同一份）照旧钉着。
 3. **结果要说去向**——`result.message` 本来就说了「解析成什么、几行」，缺的一直是
    「落到哪一单」；落到了另外一单（这份文件先前挂过别的单）时要点名，不许照「我让它挂哪」说。
    2026-10-23 起合同上的合同号不读，合同也挂到选的那一单；这一单的叫法写订单号，没号写「订单号未提供」。
@@ -27,9 +29,10 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from activity.check_activity import box_role_text  # noqa: E402
+from bll.widgets.chat_text import import_said  # noqa: E402
 from ui.widgets.file_drop import FileDropCard  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -43,100 +46,29 @@ def _xls(tmp_path, name="26.8.13山东冠鲁料单.xls") -> Path:
     return p
 
 
-# ---------------------------------------------------------------- 卡片主次
+# ---------------------------------------------------------------- 卡片：放进来就读（2026-12-13）
 
-def test_let_ai_read_is_the_highlighted_button(tmp_path):
+def test_the_card_has_no_buttons_to_pick_from(tmp_path):
+    """让 AI 读 / 解析入库… / 取消 都撤了：要人点的一颗都没有（PDF 选页、核对项那两格是数据，不在这里）。"""
     card = FileDropCard(str(_xls(tmp_path)))
-
-    assert card._read_btn.text() == "让 AI 读"                       # noqa: SLF001
-    assert card._read_btn.property("btnRole") == "primary"           # noqa: SLF001
-    # 「解析入库」会改库、还牵出「挂到哪一单」，不该是引着人去点的那个
-    assert card._parse_btn.property("btnRole") != "primary"          # noqa: SLF001
-    assert "解析入库" in card._parse_btn.text()                       # noqa: SLF001
+    labels = [b.text() for b in card.findChildren(QPushButton)]
+    assert not any(t in ("让 AI 读", "取消") or "解析入库" in t or "只登记档案" in t for t in labels), labels
 
 
-def test_the_register_only_button_is_gone_and_let_ai_read_does_its_job(tmp_path):
-    """「让 AI 读」替掉了「只登记档案」——发的还是 register（登记、不解析）。"""
-    card = FileDropCard(str(_xls(tmp_path)))
-    got: list[tuple[str, str]] = []
-    card.decided.connect(lambda a, p: got.append((a, p)))
-
-    labels = [b.text() for b in card._buttons]                       # noqa: SLF001
-    assert "只登记档案" not in labels
-
-    card._read_btn.click()                                           # noqa: SLF001
-    assert got and got[0][0] == "register"
-
-
-def test_a_scan_still_cannot_be_parsed_but_ai_can_still_read_it(tmp_path):
-    """扫描件的「解析入库」照旧禁用、「让 AI 读」照旧能点。
-
-    2026-09-28 铁律 12：灰着不说为什么——判读那一行只剩数据（格式 · 文件名看着像什么 · 大小），
-    原先接在后面的「扫描件与图片不能自动解析入库；点「让 AI 读」……」删了；悬停也是空的。"""
+def test_a_scan_card_shows_only_data(tmp_path):
+    """判读那一行只剩数据（格式 · 文件名看着像什么 · 大小），2026-09-28 铁律 12 起不接「不能自动解析入库」那句。"""
     from ui.widgets.file_drop import describe_file
 
     png = tmp_path / "回传合同.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
-    card = FileDropCard(str(png))
-
-    assert card._parse_btn.isEnabled() is False                      # noqa: SLF001
-    assert card._read_btn.isEnabled() is True                        # noqa: SLF001
-    assert card._parse_btn.toolTip() == "" and card._read_btn.toolTip() == ""  # noqa: SLF001
+    FileDropCard(str(png))
     _fmt, _kind, detail = describe_file(png)
     assert "图片" in detail
     assert "只登记档案" not in detail and "点「" not in detail and "不能自动解析" not in detail
 
 
-# ---------------------------------------------------------------- 挂到哪一单
-
-def test_the_dialog_defaults_to_the_locked_order_and_never_guesses(tmp_path):
-    from ui.widgets.parse_target_dialog import ParseTargetDialog
-
-    orders = [{"id": 7, "order_no": "JX260920002", "project_name": "别家的单"}]
-    with_lock = ParseTargetDialog(
-        "料单.xls", "老版 Excel", orders=orders,
-        current={"order_id": 3, "order_no": "JX260920001", "project": "歇甲庄村"})
-    assert with_lock.chosen()[0] == 3
-
-    # 没锁定单时**默认先不挂单**，绝不替人从列表里挑一个
-    no_lock = ParseTargetDialog("料单.xls", "老版 Excel", orders=orders, current={})
-    assert no_lock.chosen()[0] is None
-
-
-def test_the_dialog_only_asks_the_question():
-    """2026-09-28 铁律 12：窗里只有问题、文件名与判读（数据）、选项的名字——
-    原先那两段说明（「解析入库 = ……」「合同类单据按合同上写的那个合同号自己归属……」）删了。"""
-    from PySide6.QtWidgets import QLabel, QRadioButton
-
-    from ui.widgets.parse_target_dialog import ParseTargetDialog
-
-    dlg = ParseTargetDialog("料单.xls", "老版 Excel　·　看文件名像料单", orders=[], current={})
-    labels = [w.text() for w in dlg.findChildren(QLabel) if w.text()]
-    assert labels == ["料单.xls", "老版 Excel　·　看文件名像料单", "挂到哪一单"], labels
-    radios = [w.text() for w in dlg.findChildren(QRadioButton)]
-    assert radios == ["挂到已有的一单", "先不挂单"], radios
-    # 没有订单时那一格只说事实，不指路
-    assert dlg._combo.itemText(0) == "没有订单"                      # noqa: SLF001
-    assert not dlg._pick_btn.isEnabled()                              # noqa: SLF001
-
-
-def test_picking_from_the_list_returns_that_order(tmp_path):
-    from ui.widgets.parse_target_dialog import ParseTargetDialog
-
-    dlg = ParseTargetDialog(
-        "料单.xls", "老版 Excel",
-        orders=[{"id": 7, "order_no": "JX260920002", "project_name": "歇甲庄村"}],
-        current={})
-    dlg._pick_btn.setChecked(True)                                   # noqa: SLF001
-
-    oid, said = dlg.chosen()
-    assert oid == 7 and "JX260920002" in said
-
-
-def test_cancelling_the_dialog_imports_nothing(tmp_path, monkeypatch):
-    """取消要真的什么都不做——**不能悄悄按「不挂单」导进去**；
-    而选了某一单时，那个 order_id 要真的传下去（不然这扇窗就是个摆设）。"""
-    from activity import chat_activity
+def test_a_dropped_file_is_registered_at_once_never_parsed_or_attached(tmp_path, monkeypatch):
+    """放进来就登记（不用人点）：不解析、不挂单——进哪一单由明言AI 之后用工具做，或点「新建文件夹放入」。"""
     from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
@@ -146,24 +78,16 @@ def test_cancelling_the_dialog_imports_nothing(tmp_path, monkeypatch):
     src = str(_xls(tmp_path))
     seen: list = []
     monkeypatch.setattr("bll.sources.importer.import_file",
-                        lambda conn, path, **kw: (seen.append(kw.get("order_id"))
+                        lambda conn, path, **kw: (seen.append((kw.get("parse"), kw.get("order_id")))
                                                   or ImportResult(True, 1, "导了。")))
-
-    monkeypatch.setattr(page, "_ask_parse_target",
-                        lambda conn, path: (chat_activity._CANCELLED, ""))
     page.offer_files([src])
-    page._on_file_decided("parse", src)                              # noqa: SLF001
-    assert seen == []
+    assert seen == [(False, None)]
 
-    monkeypatch.setattr(page, "_ask_parse_target", lambda conn, path: (42, "挂到某一单"))
-    page.offer_files([src])
-    page._on_file_decided("parse", src)                              # noqa: SLF001
-    assert seen == [42]
 
+# ---------------------------------------------------------------- 结果说去向（`chat_text.import_said`，网页版的解析入库照旧用）
 
 def test_the_card_says_where_the_data_landed(tmp_path):
     """「完全不知道……到了哪里」：结果里必须有落到哪一单。"""
-    from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
@@ -175,8 +99,7 @@ def test_the_card_says_where_the_data_landed(tmp_path):
                      ("", "米兰之窗", "一期"))
         conn.commit()
         oid, bare = (int(r["id"]) for r in conn.execute("SELECT id FROM orders ORDER BY id"))
-        page = ChatActivity()
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 5, "料单.xls：已入库料单，3 张分表共 75 行。",
                                order_id=oid, parsed=True),
             "parse", oid, "挂到当前这一单")
@@ -185,7 +108,7 @@ def test_the_card_says_where_the_data_landed(tmp_path):
         assert "已归到订单号「JX260920001」名下" in said     # 到了哪里
         assert "合同号" not in said
         # 没有订单号的单（2026-10-23 不再出 LS 临时号）：用客户与项目认，写「订单号未提供」，不摆内部编号
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 5, "料单.xls：已入库料单，1 张分表共 2 行。",
                                order_id=bare, parsed=True),
             "parse", bare, "挂到当前这一单")
@@ -198,7 +121,6 @@ def test_the_card_says_where_the_data_landed(tmp_path):
 def test_a_file_landing_elsewhere_is_named_not_glossed_over(tmp_path):
     """落到了另外一单（这份文件先前挂过别的单，照旧挂在那一单）——照「我让它挂哪」说就是报了个假位置。
     2026-10-23 起合同上的合同号不读，「合同按自己的合同号另落一单」那种情形没了，点名的口径照旧。"""
-    from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
@@ -211,8 +133,7 @@ def test_a_file_landing_elsewhere_is_named_not_glossed_over(tmp_path):
         conn.commit()
         rows = [dict(r) for r in conn.execute("SELECT id, order_no FROM orders ORDER BY id")]
         asked, landed = int(rows[0]["id"]), int(rows[1]["id"])
-        page = ChatActivity()
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 5, "合同.xls：已入库合同，价档 3 行。",
                                order_id=landed, parsed=True),
             "parse", asked, "挂到当前这一单")
@@ -226,14 +147,12 @@ def test_a_file_landing_elsewhere_is_named_not_glossed_over(tmp_path):
 def test_let_ai_read_tells_you_the_file_id(tmp_path):
     """登记完要给出编号（结果）。原先还接一句「现在直接问我这份文件的内容就行」，
     2026-09-28 铁律 12 删：结果说完就停，不接下一步。"""
-    from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
     conn = db.connect(str(tmp_path / "c.db"))
     try:
-        page = ChatActivity()
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 37, "合同.pdf：已登记档案（没有解析内容）。"),
             "register", None, "")
 
@@ -245,14 +164,12 @@ def test_let_ai_read_tells_you_the_file_id(tmp_path):
 
 def test_a_file_that_did_not_reach_the_cloud_says_so(tmp_path):
     """只存在这台机器上，是「换台机器就看不见」的隐性失败，得说出来。"""
-    from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
     conn = db.connect(str(tmp_path / "c.db"))
     try:
-        page = ChatActivity()
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 37, "合同.pdf：已登记档案（没有解析内容）。",
                                cloud_note="云存储还没配好"),
             "register", None, "")
@@ -267,14 +184,12 @@ def test_a_file_that_did_not_reach_the_cloud_says_so(tmp_path):
 def test_parsed_but_not_attached_says_so_without_pointing_anywhere(tmp_path):
     """解析入库了但没挂到任何一单：如实说「还没挂到任何一单」（结果），
     不再接「要挂就到资源页「更多」里……点「归到合同号」图标」那条下一步（铁律 12）。"""
-    from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
     conn = db.connect(str(tmp_path / "c.db"))
     try:
-        page = ChatActivity()
-        said = page._import_said(                                    # noqa: SLF001
+        said = import_said(
             conn, ImportResult(True, 5, "料单.xls：已入库料单，3 张分表共 75 行。", parsed=True),
             "parse", None, "先不挂单")
 

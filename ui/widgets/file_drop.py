@@ -29,6 +29,16 @@ PDF 选页（2026-10-24 用户「ai对话里需要有这个功能」）：PDF �
 
 右键两种卡片都有「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）：放进来的那份按它的本机路径、
 做好的那份按刚写出来的路径（不在了按 file_id 从库里取回），做法在 `activity/save_as.py`，结果写在卡片下面那一行。
+
+**放进来就读（2026-12-13 用户：「往AI对话框里面放文件的逻辑要和claude code类似，放进去就默认让ai读了，不需要用户去确认，
+也不需要确认要不要存进哪一个库，后续agent来存就行。」）**：卡片上那三颗键（让 AI 读 / 解析入库… / 取消）撤了，
+上面第 2 条口径（人主动拖进来的要人自己选）跟着作废。对话页一收下就照原先「让 AI 读」那件事做（登记 + 上云 + 拿编号，
+不解析、不挂单），一份接一份排着做（`chat_activity._register_queue`）；卡片最下面一行只说到哪了（`set_status`）与结果。
+要放进哪一单由明言AI 之后用工具做（`file_parse`、归到订单），或点那一批下面的「新建文件夹放入」（`FileBatchBar`）。
+
+`FileBatchBar`（同日同一条：「一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」）：一次放进来的那一批
+（拖一次、粘一次、加号选一次）下面一行，一颗「新建文件夹放入」，那一批都拿到编号了才点得动；点了弹新建订单文件夹那一扇，
+建好把这一批都归进去（`activity/save_to_folder.save_files`，判据同整理页 `to_folder.put_all_into_folder`），结果写在这一行。
 """
 
 from __future__ import annotations
@@ -52,7 +62,7 @@ from ui.widgets.tips import data_tip
 
 #: 判读那一族（格式名、单据名、判档、一行数据）2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版同一份），
 #: 这里转引。卡片调的是本模块里的 `describe_file` 这个名字（用例 monkeypatch 它）
-from bll.widgets.chat_text import can_parse as _can_parse  # noqa: E402
+from bll.widgets.chat_text import BATCH_NEW_FOLDER  # noqa: E402
 from bll.widgets.chat_text import describe_file  # noqa: E402
 from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
 from bll.widgets.format_text import SAVE_TO_FOLDER  # noqa: E402
@@ -90,10 +100,8 @@ class _CatalogWorker(QThread):
 
 
 class FileDropCard(QFrame):
-    """消息流里的一张文件卡片：文件名 + 判读 + 三个按钮。"""
+    """消息流里的一张文件卡片：文件名 + 判读 + 到哪了（放进来就读，见文件头）。"""
 
-    #: (动作, 路径)。动作取 parse / register / cancel
-    decided = Signal(str, str)
     #: PDF 选的页变了（2026-10-24）
     pages_changed = Signal()
     #: 「核对项」勾的变了（2026-11-04）
@@ -106,10 +114,9 @@ class FileDropCard(QFrame):
         self._path = path
 
         fmt, _kind, detail = describe_file(path)
-        #: 判出来的格式与那一行判读：对话页问「挂到哪一单」时直接拿这两样，不再判第二遍
+        #: 判出来的格式与那一行判读
         self.fmt = fmt
         self.detail = detail
-        self._can_parse = _can_parse(fmt)
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(14), T.px(12), T.px(14), T.px(12))
@@ -136,6 +143,8 @@ class FileDropCard(QFrame):
         self._pages_btn: QPushButton | None = None
         #: 对话页登记成了之后记 (会话, 文件编号)：卡片上再改选页时对话页按它改名单（`chat_activity._on_card_pages`）
         self.registered = None
+        #: 放进对话拿到的 [(文件编号, 名字)]（压缩包是里面每一份）：那一批「新建文件夹放入」按它放（`chat_activity._on_batch_folder`）
+        self.files_got: list = []
         if fmt.startswith("pdf"):
             self.page_total = _pdf_pages(path)
         if self.page_total > 1:
@@ -168,35 +177,12 @@ class FileDropCard(QFrame):
             col.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
             self._check_btn = btn
 
-        row = QHBoxLayout()
-        row.setSpacing(T.px(8))
-        row.addStretch()
-
-        # **主按钮是「让 AI 读」**（2026-09-20 用户拍板）：它干的就是原先「只登记档案」
-        # 那件事——登记进档案、上云、拿到 file_id——**替掉了那个按钮**。
-        # 为什么这才该是高亮的那个：人在对话里放文件，十次有九次是想让 AI 看看它，
-        # 而「解析入库」是把内容写成业务数据（料单行、合同价档）、会改库、还会牵出
-        # 「挂到哪一单」这一串后果。**把重的那个做成主按钮，等于引着人去点它。**
-        # 两颗键都不带悬停说明、灰着也不说为什么（2026-09-28 铁律 12）
-        self._read_btn = QPushButton("让 AI 读")
-        set_btn_role(self._read_btn, "primary")
-        self._read_btn.clicked.connect(lambda: self._decide("register"))
-        row.addWidget(self._read_btn)
-
-        # 末尾的「…」是实话：点它会先问一句「解析出来的数据挂到哪一单」再开工
-        self._parse_btn = QPushButton("解析入库…")
-        set_btn_role(self._parse_btn, "ghost")
-        self._parse_btn.setEnabled(self._can_parse)
-        self._parse_btn.clicked.connect(lambda: self._decide("parse"))
-        row.addWidget(self._parse_btn)
-
-        cancel = QPushButton("取消")
-        set_btn_role(cancel, "muted")
-        cancel.clicked.connect(lambda: self._decide("cancel"))
-        row.addWidget(cancel)
-
-        col.addLayout(row)
-        self._buttons = (self._read_btn, self._parse_btn, cancel)
+        # 到哪了 / 结果（2026-12-13 起放进来就读，三颗键撤了，见文件头）：对话页一收下就写上
+        self._status = QLabel("")
+        self._status.setObjectName("fileDropInfo")
+        self._status.setWordWrap(True)
+        self._status.hide()
+        col.addWidget(self._status)
         wire_button_cursors(self)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
@@ -208,7 +194,7 @@ class FileDropCard(QFrame):
         event.accept()
 
     def _say_saved(self, text: str) -> None:
-        """另存为的结果写在卡片最下面一行（不碰那三颗键：还没点过的照样能点）。"""
+        """另存为的结果写在卡片最下面一行（不盖掉放进对话的那一句）。"""
         label = getattr(self, "_saved", None)
         if label is None:
             label = QLabel("")
@@ -218,27 +204,18 @@ class FileDropCard(QFrame):
             self._saved = label
         label.setText(text)
 
-    def _decide(self, action: str) -> None:
-        for b in self._buttons:
-            b.setEnabled(False)
-        self.decided.emit(action, self._path)
+    def path(self) -> str:
+        """放进来的这一份的本机路径（「新建文件夹放入」按它与编号放）。"""
+        return self._path
 
-    def is_undecided(self) -> bool:
-        """三颗键都还没点过（对话页发消息时把这种卡片按「让 AI 读」处理，2026-10-14）。"""
-        return self._read_btn.isEnabled()
-
-    def decide(self, action: str) -> None:
-        """程序替人点一下（同点那颗键，键一样灰掉）。发消息时还没点的卡片走这里。"""
-        self._decide(action)
+    def set_status(self, text: str) -> None:
+        """到哪了（「等着放进对话」「正在放进对话」）或放完的结果（人话，不是异常）。选页、核对项那两格不藏：放进来之后照样能改。"""
+        self._status.setText(str(text or ""))
+        self._status.setVisible(bool(text))
 
     def set_result(self, text: str) -> None:
-        """把处理结果写回卡片（人话，不是异常）。选页那一格不藏：登记了之后照样能改。"""
-        for b in self._buttons:
-            b.hide()
-        done = QLabel(text)
-        done.setObjectName("fileDropInfo")
-        done.setWordWrap(True)
-        self.layout().addWidget(done)
+        """放完的结果写回卡片（同 `set_status`，留这个名字给收尾那几处读着顺）。"""
+        self.set_status(text)
 
     def pages(self) -> list[int] | None:
         """选了哪几页（从 0 数、照原件先后）；整份 = None。"""
@@ -350,6 +327,58 @@ class FileDropCard(QFrame):
                 self.set_pages(dlg.pages())
         finally:
             dlg.deleteLater()
+
+
+class FileBatchBar(QFrame):
+    """一次放进来的那一批下面一行：「新建文件夹放入」+ 结果（见文件头）。只摆、不干活，点了发 `folder_requested`。"""
+
+    #: 点了「新建文件夹放入」
+    folder_requested = Signal()
+
+    def __init__(self, cards: list, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("fileBatchBar")
+        #: 这一批的卡片（先后同放进来的先后）
+        self.cards = list(cards)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(T.px(2), 0, T.px(2), 0)
+        row.setSpacing(T.px(8))
+        self._said = QLabel("")
+        self._said.setObjectName("fileDropInfo")
+        self._said.setWordWrap(True)
+        self._said.hide()
+        row.addWidget(self._said, 1)
+        row.addStretch()
+        self._btn = QPushButton(BATCH_NEW_FOLDER)
+        self._btn.setObjectName("fileBatchNewFolder")
+        set_btn_role(self._btn, "outline")
+        self._btn.setEnabled(False)                 # 这一批都拿到编号了才点得动（`set_ready`）
+        self._btn.clicked.connect(self._click)
+        row.addWidget(self._btn)
+        wire_button_cursors(self)
+
+    def _click(self) -> None:
+        self._btn.setEnabled(False)                 # 同一批不放两回：跑完由页面 `finish` 放开或收起
+        self.folder_requested.emit()
+
+    def set_ready(self, ready: bool) -> None:
+        """这一批都放完了（拿到编号的才放得进文件夹）：点得动。"""
+        self._btn.setEnabled(bool(ready))
+
+    def finish(self, ok: bool) -> None:
+        """放进文件夹那一趟跑完：成了收起那颗键（这一批已经在那一单里了），没成照旧能再点。"""
+        if ok:
+            self._btn.hide()
+        else:
+            self._btn.setEnabled(True)
+
+    def show_said(self, text: str) -> None:
+        """放进文件夹的结果写在这一行（这一行已经被删了就算了）。"""
+        try:
+            self._said.setText(str(text or ""))
+            self._said.setVisible(bool(text))
+        except RuntimeError:
+            pass
 
 
 class FileResultCard(QFrame):

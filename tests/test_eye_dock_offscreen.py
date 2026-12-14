@@ -627,7 +627,7 @@ def test_a_file_dropped_into_the_docked_chat_shows_a_card(tmp_path) -> None:
     """小对话框里放文件要看得见那张卡片。
 
     浮层里装的就是对话页本人，所以这一条真正证明的是「借过来之后它照常干活」
-    ——卡片、按钮、后面那条登记上云的链一样都没换。
+    ——卡片、后面那条登记上云的链一样都没换（2026-12-13 起放进来就登记，卡片上没有键）。
     """
     from ui.widgets.file_drop import FileDropCard
 
@@ -641,7 +641,8 @@ def test_a_file_dropped_into_the_docked_chat_shows_a_card(tmp_path) -> None:
     cards = chat.findChildren(FileDropCard)
     assert cards, "文件卡片没出来"
     assert win._dock.isAncestorOf(cards[0]), "卡片不在小页面里"  # noqa: SLF001
-    assert "让 AI 读" in [b.text() for b in cards[0].findChildren(QPushButton)]
+    assert "让 AI 读" not in [b.text() for b in cards[0].findChildren(QPushButton)]
+    assert cards[0]._status.text(), "放进来就登记：卡片最下面一行要写到哪了 / 结果"   # noqa: SLF001
 
 
 def test_every_borrowed_check_widget_lands_back_in_its_own_slot() -> None:

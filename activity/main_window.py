@@ -1984,8 +1984,9 @@ class MainWindow(QMainWindow):
     def submit_to_ai(self, text: str, paths=()) -> str:
         """首页会话框按了发送。返回空串 = 交出去了（框可以清空）；否则是为什么没发。
 
-        **带附件时只放进对话、不替人按发送**：附件那张卡上有「让 AI 读 / 解析入库」两条路，
-        选哪条是人的事（铁律 2 的人在环）。话填进输入框，等他在卡片上选好再发。
+        **带附件照样发出去**（2026-12-13 用户：放文件要和 Claude Code 类似，放进去就默认让 AI 读、不要人确认）：
+        原先附件卡上有「让 AI 读 / 解析入库」两条路要人选，这里只放进对话、话填进输入框等他选好再发；现在卡片
+        一收下就登记上云，话照常发，还没放完的那几份等放完了再发（`ChatActivity._send` 的 `_held_send`）。
 
         **填之前先问对话接不接得住**（2026-09-24 对抗式复核 #3 / #15）：明言AI 正在回答、或者
         对话框里还有人没发的半句时，`prefill_input` 一个字都不填，而这里原先照样回空串，首页就把
@@ -2012,9 +2013,12 @@ class MainWindow(QMainWindow):
             if files:
                 self._chat.on_library_files_dropped(files)
             self._chat.offer_files(paths)
-            if text:
-                self._chat.prefill_input(text)
-            return ""
+            if not (text and text.strip()):
+                return ""
+            said = self._chat.submit(text)
+            if said:
+                self._footer.notice(said)
+            return said
         if files:
             if text and text.strip():
                 why = self._chat.refusal_reason()

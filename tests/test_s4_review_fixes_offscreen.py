@@ -352,7 +352,7 @@ def test_chat_after_import_survives_a_deleted_card(monkeypatch, tmp_path) -> Non
     class _Res:
         parsed = False
 
-    page._after_file_import(_Gone(), str(tmp_path / "x.png"), "register", _Res(), "已登记")   # noqa: SLF001
+    page._after_file_import(_Gone(), str(tmp_path / "x.png"), _Res(), "已登记")   # noqa: SLF001
     assert remembered == [str(tmp_path / "x.png")], "卡片没了也要把文件记下来"
 
 

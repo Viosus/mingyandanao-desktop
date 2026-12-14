@@ -199,11 +199,11 @@ def test_the_chat_page_records_the_check_pick_and_follows_later_changes(tmp_path
                         lambda conn, path, **kw: ImportResult(True, 31, "登记了。"))
     src = tmp_path / "乙.csv"
     src.write_text(B_CSV, encoding="utf-8-sig")
-    page.offer_files([str(src)])
-    card = page._drop_cards[str(src)]                                      # noqa: SLF001
-    card.set_check_pick({"items": ["BL-3"]})
+    from ui.widgets.file_drop import FileDropCard
 
-    page._on_file_decided("register", str(src))                            # noqa: SLF001
+    page.offer_files([str(src)])                                           # 放进来就登记（2026-12-13）
+    card = page.findChildren(FileDropCard)[-1]
+    card.set_check_pick({"items": ["BL-3"]})
     assert page.context_files() == [{"file_id": 31, "name": "乙.csv", "batch": True,
                                      "check": {"items": ["BL-3"]}}]
     # 登记之后再改：名单跟着改；改回全部就不再带那一格

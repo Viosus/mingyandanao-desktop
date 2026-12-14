@@ -33,7 +33,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QContextMenuEvent, QFocusEvent, QMouseEvent, QWheelEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from bll.widgets.theme import T  # noqa: E402
 
@@ -380,9 +380,11 @@ def test_the_two_chat_file_cards_and_a_home_attachment_offer_save_as(tmp_path, m
                        [("合同_甲客户.xlsx", 42, "")],
                        [("下单资料.pdf", None, str(f))],
                        [("料单.xls", 77, "")]]
-        # 放进来的那张卡：另存为的结果另写一行，「让 AI 读」那几颗键照样能点
+        # 放进来的那张卡：另存为的结果另写一行，不盖掉放进对话的那一句（2026-12-13 起卡片上没有键了）
+        drop.set_status("文件编号 #9。")
         seen[0][2]("已另存为：D:/x.pdf")
-        assert drop.is_undecided()
+        texts = [lb.text() for lb in drop.findChildren(QLabel)]
+        assert "文件编号 #9。" in texts and "已另存为：D:/x.pdf" in texts
     finally:
         for w in (drop, made, chip, lib):
             w.deleteLater()

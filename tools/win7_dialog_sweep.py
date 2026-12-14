@@ -1173,18 +1173,7 @@ def main() -> int:
 
         cases.append(("格式页 缺漏确认窗", _missing_dialog))
 
-    # 对话页「解析入库 · 挂到哪一单」（2026-09-20 加）。它挡在解析入库之前，
-    # 崩了就等于对话页再也导不进一份单据。QDialog，真 exec 得到。
-    def _parse_target_dialog():
-        from ui.widgets.parse_target_dialog import ParseTargetDialog
-
-        dlg = ParseTargetDialog(
-            "26.8.13山东冠鲁料单.xls", "老版 Excel　·　看文件名像料单",
-            orders=[{"id": 1, "order_no": "JX260920001", "project_name": "歇甲庄村 A 地块"}],
-            current={"order_id": 1, "order_no": "JX260920001", "project": "歇甲庄村 A 地块"})
-        return dlg.exec()
-
-    cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
+    # 对话页「解析入库 · 挂到哪一单」那一扇 2026-12-13 撤了（放进对话的文件放进来就读、不解析，用户「不需要确认要不要存进哪一个库」）。
 
     # 确认小窗（2026-09-24 起替掉三处 QMessageBox：表格删除、资源页删除类、退出；P5 又换了知识库与
     # 词典那三处，2026-09-26 换了对话页删对话，Excel 页不保存就走那一问也换了——全仓已没有 QMessageBox，

@@ -925,14 +925,6 @@ def _extra_dialog_builders():
         return MissingInfoDialog("加工承揽合同（附明细表）",
                                  [("contract_no", "合同号：＿＿", ""), ("order_date", "订货时间：＿＿", "")])
 
-    def parse_target(_tmp):
-        from ui.widgets.parse_target_dialog import ParseTargetDialog
-
-        return ParseTargetDialog(
-            "26.8.13山东冠鲁料单.xls", "老版 Excel　·　看文件名像料单",
-            orders=[{"id": 1, "contract_no": "LS260920001", "doc_no": "", "project_name": "歇甲庄村 A 地块"}],
-            current={"order_id": 1, "order_no": "LS260920001", "project": "歇甲庄村 A 地块"})
-
     def order_picker(_tmp):
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
@@ -1042,7 +1034,7 @@ def _extra_dialog_builders():
         return dlg
 
     return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
-            ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
+            ("OrderPickerDialog", order_picker),
             ("NewOrderDialog", new_order), ("OrderNumbersDialog", order_numbers),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),

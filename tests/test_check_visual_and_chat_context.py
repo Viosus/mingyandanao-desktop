@@ -305,7 +305,7 @@ def test_the_tools_declare_the_default_and_take_the_context() -> None:
 
 
 def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypatch) -> None:
-    """拖进来 → 「让 AI 读」拿到编号 → 下一轮发消息时带着（新的在前）；换会话就换一份。"""
+    """拖进来就登记拿到编号（2026-12-13 起不用人点「让 AI 读」）→ 下一轮发消息时带着（新的在前）；换会话就换一份。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
@@ -324,15 +324,12 @@ def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypa
     Path(a).write_bytes(b"x")
     Path(b).write_bytes(b"x")
     page.offer_files([a, b])
-    page._on_file_decided("register", a)                                   # noqa: SLF001
-    page._on_file_decided("register", b)                                   # noqa: SLF001
     assert page.context_files() == [{"file_id": 38, "name": "料单.xls", "batch": True},
                                     {"file_id": 37, "name": "合同.pdf", "batch": True}]
-    # 失败 / 取消的不记
+    # 没登记成的不记
     monkeypatch.setattr("bll.sources.importer.import_file",
                         lambda conn, path, **kw: ImportResult(False, None, "坏了。"))
     page.offer_files([a])
-    page._on_file_decided("register", a)                                   # noqa: SLF001
     assert len(page.context_files()) == 2
 
     sent: dict = {}
@@ -391,7 +388,7 @@ def test_a_later_drop_is_the_new_batch_and_the_list_survives_a_restart(tmp_path,
     page._service = SimpleNamespace(rename_session=lambda *a, **k: None)  # noqa: SLF001
     page._session_titled = True                                            # noqa: SLF001
 
-    # 第一句之前放了 A，卡片没点就发——程序替人点「让 AI 读」，A 跟着这一句走
+    # 第一句之前放了 A（放进来就登记，2026-12-13），A 跟着这一句走
     page.offer_files([a])
     page._input.setPlainText("看看这份")                                    # noqa: SLF001
     page._send()                                                           # noqa: SLF001
@@ -400,7 +397,6 @@ def test_a_later_drop_is_the_new_batch_and_the_list_survives_a_restart(tmp_path,
 
     # 说过一句之后再放 B：B 是最近那一批，A 不是
     page.offer_files([b])
-    page._on_file_decided("register", b)                                   # noqa: SLF001
     assert page.context_files() == [{"file_id": 52, "name": "新料单.xls", "batch": True},
                                     {"file_id": 51, "name": "旧合同.pdf", "batch": False}]
 

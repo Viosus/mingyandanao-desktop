@@ -376,6 +376,14 @@ def pdf_pages(path: str | Path) -> int:
         return 0
 
 
+#: 放进对话的文件那张卡片最下面一行：排着 / 正在登记上云（2026-12-13 用户：放进去就默认让 AI 读，不要人确认；
+#: 电脑版卡片上「让 AI 读 / 解析入库… / 取消」三颗键撤了，`ui/widgets/file_drop.py` 文件头）
+DROP_QUEUED = "等着放进对话"
+DROP_RUNNING = "正在放进对话"
+#: 一次放进来的那一批下面那颗键（同日同一条：「一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」）
+BATCH_NEW_FOLDER = "新建文件夹放入"
+
+
 def import_said(conn, result, action: str, asked_order_id, where_said: str) -> str:
     """卡片上那句话：干了什么 **＋ 东西到了哪儿**（2026-09-20 用户「完全不知道解析成什么样、到了哪里」）。
 

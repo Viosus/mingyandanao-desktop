@@ -15,6 +15,10 @@
 
 页面只管弹菜单与两扇窗、在后台跑、把那一句结果交回去（`say`）。挑单那一扇与新建那一扇同整理页（`OrderPickerDialog` /
 `NewOrderDialog`）；页面的 `_exec_dialogs` 关着（离屏用例）时两扇都当取消。
+
+一次放几份（`save_files`，2026-12-13 用户：「一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」）：对话里一次放进来的
+那一批下面「新建文件夹放入」走它，一批只挑 / 建一次单、一起放进去；`save_file` 是只放一份的那一种。`on_saved(成没成)` 在每条收尾的路上
+都调一次（取消、列不出、放没成也调），页面靠它放开那颗键。
 """
 
 from __future__ import annotations
@@ -48,18 +52,31 @@ def build_menu(page, act):
 def save_file(page, how: str, *, path: str, name: str, file_id: int | None, say) -> str:
     """把这一份存进文件夹。`how`：order（当前单）/ existing（挑一单）/ new（新建一单）。`say(一句话)` 收结果。
     回当场能说的那一句（后台跑着时是「正在…」）。"""
-    if not path and file_id is None:
-        return _tell(say, ft.SAVE_NOTHING)
+    return save_files(page, how, [{"path": path, "name": name, "file_id": file_id}], say=say)
+
+
+def save_files(page, how: str, items: list, *, say, on_saved=None) -> str:
+    """把这几份一起存进同一个文件夹（只挑 / 建一次单）。`items` 每份 {path, name, file_id}（有编号的按编号归，没有的照本机那份登记）。
+    `on_saved(成没成)`：每条收尾的路上调一次。回当场能说的那一句。"""
+    items = [dict(it) for it in (items or ()) if isinstance(it, dict) and (it.get("path") or it.get("file_id") is not None)]
+
+    def tell(text: str, ok: bool = False) -> str:
+        if on_saved is not None:
+            on_saved(ok)
+        return _tell(say, text)
+
+    if not items:
+        return tell(ft.SAVE_NOTHING)
 
     def store(*, order_id: int | None = None, new_order: dict | None = None) -> str:
-        return _store(page, path=path, name=name, file_id=file_id, order_id=order_id, new_order=new_order, say=say)
+        return _store(page, items, order_id=order_id, new_order=new_order, say=say, on_saved=on_saved)
 
     if how == "order":
         oid = page.order_context().get("order_id")
         if oid is None:
-            return _tell(say, f"{ft.NO_CURRENT.rstrip('。')}，没有存进文件夹。")
+            return tell(f"{ft.NO_CURRENT.rstrip('。')}，没有存进文件夹。")
         return store(order_id=int(oid))
-    return _pick(page, how, store, say)
+    return _pick(page, how, store, tell)
 
 
 def _tell(say, text: str) -> str:
@@ -67,8 +84,9 @@ def _tell(say, text: str) -> str:
     return text
 
 
-def _pick(page, how: str, store, say) -> str:
-    """先在后台列订单文件夹与客户名册，回来弹挑单（existing）或新建（new）那一扇，定了交给 `store`。"""
+def _pick(page, how: str, store, tell) -> str:
+    """先在后台列订单文件夹与客户名册，回来弹挑单（existing）或新建（new）那一扇，定了交给 `store`；
+    列不出、取消交给 `tell(一句话)`（它连着 `on_saved(False)`）。"""
     from activity import upload_tasks
 
     def job(conn, _report):
@@ -83,14 +101,14 @@ def _pick(page, how: str, store, say) -> str:
 
     def on_done(payload, said, ok):
         if not ok or not isinstance(payload, dict):
-            outcome.append(_tell(say, ft.to_folder_list_failed(str(said or "").strip() or ft.SAVE_CANCELLED)))
+            outcome.append(tell(ft.to_folder_list_failed(str(said or "").strip() or ft.SAVE_CANCELLED)))
             return
         if how == "new":
             fields = _ask_new_folder(page, list(payload.get("customers") or ())) if payload.get("can_new") else None
-            outcome.append(store(new_order=fields) if fields is not None else _tell(say, ft.SAVE_CANCELLED))
+            outcome.append(store(new_order=fields) if fields is not None else tell(ft.SAVE_CANCELLED))
             return
         oid = _ask_folder(page, list(payload.get("orders") or ()))
-        outcome.append(store(order_id=oid) if oid is not None else _tell(say, ft.SAVE_CANCELLED))
+        outcome.append(store(order_id=oid) if oid is not None else tell(ft.SAVE_CANCELLED))
 
     upload_tasks.run_task(page, job, label="正在列订单文件夹", on_done=on_done, transfer=False, ask_on_quit=False)
     return outcome[0] if outcome else ""
@@ -134,20 +152,21 @@ def _ask_new_folder(page, customers: list) -> dict | None:
         dlg.deleteLater()
 
 
-def _store(page, *, path: str, name: str, file_id: int | None, order_id: int | None, new_order: dict | None,
-           say) -> str:
+def _store(page, items: list, *, order_id: int | None, new_order: dict | None, say, on_saved=None) -> str:
     """后台存（`to_folder.put_all_into_folder`），跑完把那一句交给 `say`；存成了通知首页、资源页、角标重算。"""
     from activity import upload_tasks
-
-    shown = name or Path(str(path)).name
 
     def job(conn, report):
         from bll.formats import to_folder
 
-        if file_id is not None:
-            files, made = [to_folder.BoxFile(path=str(path), name=shown, file_id=int(file_id))], []
-        else:
-            files, made = [], [to_folder.Made(path=str(path), doc_kind=MADE_KIND, name=shown)]
+        files, made = [], []
+        for it in items:
+            path = str(it.get("path") or "")
+            shown = str(it.get("name") or "") or Path(path).name
+            if it.get("file_id") is not None:
+                files.append(to_folder.BoxFile(path=path, name=shown, file_id=int(it["file_id"])))
+            else:
+                made.append(to_folder.Made(path=path, doc_kind=MADE_KIND, name=shown))
         fn = to_folder.put_all_into_folder              # 调用那一刻才取，用例 monkeypatch 得进来
         got = fn(conn, files, made, order_id=order_id, new_order=new_order, progress=report)
         return got, got.said, bool(got.ok)
@@ -156,6 +175,8 @@ def _store(page, *, path: str, name: str, file_id: int | None, order_id: int | N
 
     def on_done(got, said, ok):
         outcome.append(_tell(say, str(said or "") or ft.SAVE_CANCELLED))
+        if on_saved is not None:
+            on_saved(bool(ok))
         if ok:
             try:
                 page.notify_stage_changed()           # 库里多了文件（也可能多了一单）
@@ -165,4 +186,4 @@ def _store(page, *, path: str, name: str, file_id: int | None, order_id: int | N
     upload_tasks.run_task(page, job, label=ft.SAVE_VERB, on_done=on_done)
     if outcome:                                       # 当场跑完了（SYNC）
         return outcome[0]
-    return _tell(say, ft.save_started(1))
+    return _tell(say, ft.save_started(len(items)))

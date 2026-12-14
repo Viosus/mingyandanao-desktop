@@ -152,7 +152,7 @@ def test_a_drop_on_the_chat_input_makes_a_card_and_turns_the_light_off(tmp_path)
     cards = [page._messages.itemAt(i).widget() for i in range(page._messages.count())]  # noqa: SLF001
     cards = [w for w in cards if isinstance(w, FileDropCard)]
     assert len(cards) == 1, "文件落在输入框上没出卡片"
-    assert _norm(page._drop_cards) == [f]                        # noqa: SLF001
+    assert _norm([cards[0].path()]) == [f]
     assert page._input.toPlainText() == "", "路径被插进了正文"     # noqa: SLF001
     assert page.property("dragOver") == "false", "文件收下了灯还亮着"
     assert not page._drag_off_timer().isActive(), "灯是延迟灭的——文件已经到手，该当场灭"  # noqa: SLF001

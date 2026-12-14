@@ -144,14 +144,17 @@ def test_home_submit_sends_and_reports_empty(win, monkeypatch) -> None:
     assert win.chat_mode() == "panel", "发出去要把右边的 AI 栏展开（得到2）"
 
 
-def test_home_submit_with_files_prefills_but_does_not_send(win, monkeypatch) -> None:
-    """带附件只放进对话：附件卡上「让 AI 读 / 解析入库」要人自己选（人在环）。"""
-    offered, prefilled, sent = [], [], []
-    monkeypatch.setattr(win._chat, "offer_files", lambda paths: offered.append(list(paths)))  # noqa: SLF001
-    monkeypatch.setattr(win._chat, "prefill_input", prefilled.append)                         # noqa: SLF001
-    monkeypatch.setattr(win._chat, "submit", lambda *a, **k: sent.append(a) or "")            # noqa: SLF001
+def test_home_submit_with_files_puts_them_in_and_sends(win, monkeypatch) -> None:
+    """带附件照样发（2026-12-13 用户：放文件同 Claude Code，放进去就读、不要人确认）：先放附件、再发那句话，不只填进输入框。"""
+    order, prefilled = [], []
+    monkeypatch.setattr(win._chat, "offer_files", lambda paths: order.append(("offer", list(paths))))  # noqa: SLF001
+    monkeypatch.setattr(win._chat, "prefill_input", prefilled.append)                                  # noqa: SLF001
+    monkeypatch.setattr(win._chat, "submit", lambda text, **k: order.append(("send", text)) or "")     # noqa: SLF001
     assert win.submit_to_ai("看看这份料单", ["D:/x/料单.xls"]) == ""
-    assert offered == [["D:/x/料单.xls"]] and prefilled == ["看看这份料单"] and sent == []
+    assert order == [("offer", ["D:/x/料单.xls"]), ("send", "看看这份料单")] and prefilled == []
+    order.clear()
+    assert win.submit_to_ai("", ["D:/x/图纸.dwg"]) == ""                   # 只有附件：放进去，不发空话
+    assert order == [("offer", ["D:/x/图纸.dwg"])]
 
 
 def test_a_refused_submit_is_said_in_the_footer(win, monkeypatch) -> None:
