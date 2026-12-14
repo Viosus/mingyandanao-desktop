@@ -18,7 +18,16 @@
 （推荐回来、材料变了）重摆时把「其他」开没开、写的字、光标带过去；有键正按着、或「其他」里有字有光标而换成了别的项的题，
 先攒着（`_pending`），隔一会儿再看，松手 / 写完 / 光标离开了再摆。
 
-`FlowAnswerLine`：对话里那一行「订单助手：磨边：精磨四边」（人在卡上点过的，`chat_activity._turn_widgets` 摆）。
+**这一题没过去**（2026-12-13 用户：「订单助手在产品的页面点了确定但是陷入了轮回……会话有义务让用户知道问题在哪里，
+并且给出解决方案」，`bll/order_assist/stuck.py`）：点过的这一样又摆回来时，题目下面多一块（`questionStuck`）——题头
+「这一题没过去」、问题出在哪一头（写的对不上 / 缺资料 / 程序没做成）、「问题在哪：一句原因」、「怎么办」后面几颗真干活的键
+（`questionFix`，发 `fix_picked(题, 做什么, 选项键, 名字)`；「重新写」只在卡上打开「其他」那一格）。这一块是铁律 12 的
+一处用户点名放行（CLAUDE.md 铁律 12 末尾 2026-12-13 那一条、`tests/hint_allowlist.py`）。
+「其他」里写的字跟不跟到下一题按 `flow.slot_of` 认（原先按「项的键 + 步」认，录进 ERP 那一步里的题项的键都是空的，
+上一题写的「嘉林」会跟到「交货日期」那一题的框里）。
+
+`FlowAnswerLine`：对话里那一行「订单助手：磨边：精磨四边」（人在卡上点过的，`chat_activity._turn_widgets` 摆）；
+「没过去」那一行（`stuck.is_stuck_line`）摆成警示的字色（`stuck` 属性）。
 """
 
 from __future__ import annotations
@@ -29,10 +38,12 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
                                QWidget)
 
 from bll.order_assist import flow as F
+from bll.order_assist import stuck as SK
 from bll.order_assist import text as TX
 from bll.widgets import theme as T
 from ui.styles.loader import set_btn_role
 from ui.widgets.chat_bubbles import SuggestChip
+from ui.widgets.brain.choice_chips import FlowLayout
 from ui.widgets.min_rows import keep_lines
 from ui.widgets.note_line import NoteLine
 from ui.widgets.tips import data_tip
@@ -42,12 +53,14 @@ from ui.widgets.tips import data_tip
 _RETRY_MS = 250
 
 
-def _sig(q, left: int) -> tuple:
+def _sig(q, left: int, stuck=None) -> tuple:
     """一题摆出来的样子（一个字没变就不重摆）。"""
     if q is None:
         return ()
+    blocked = ((stuck.why, stuck.cause, tuple((f.do, f.key, f.label) for f in stuck.fixes))
+               if stuck is not None else ())
     return (q.qid, q.title, q.head, q.step_name, int(left or 0), bool(q.other),
-            tuple((o.key, o.label, o.note, o.quote, bool(o.recommended), o.why) for o in q.options))
+            tuple((o.key, o.label, o.note, o.quote, bool(o.recommended), o.why) for o in q.options), blocked)
 
 
 class QuestionCard(QFrame):
@@ -55,11 +68,14 @@ class QuestionCard(QFrame):
 
     answered = Signal(str, str, str)        # (题, 选项键或 flow.OTHER, 「其他」里写的字)
     skipped = Signal(str)                   # 题
+    fix_picked = Signal(str, str, str, str)  # 「这一题没过去」那一块上的键：(题, 做什么, 选项键, 名字)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("questionCard")
         self._q: F.Question | None = None
+        self._stuck = None
+        self._held_other = None             # (那一题是哪一样, 「其他」此刻的样子)：中间夹着一句「正在…」时攒着
         self._sig: tuple = ()
         self._pending = None                # 人手底下正忙着时攒着的那一份 (题, 还有几题)
         self._dying: list = []              # 刚拆下来、等 deleteLater 的那几行（`_clear`）
@@ -84,24 +100,33 @@ class QuestionCard(QFrame):
         edit = self._other_edit
         return edit is not None and edit.hasFocus() and bool(edit.toPlainText().strip())
 
-    def set_question(self, q: F.Question | None, *, left: int = 0) -> None:
-        sig = _sig(q, left)
+    def set_question(self, q: F.Question | None, *, left: int = 0, stuck=None) -> None:
+        sig = _sig(q, left, stuck)
         if sig and sig == self._sig:
             self._q = q                     # 摆的样子一个字没变：只换成这一份，键与「其他」一个都不动
+            self._stuck = stuck
             self._pending = None
             return
-        same_item = (q is not None and self._q is not None and q.item_key == self._q.item_key
-                     and q.step == self._q.step)
+        same_item = q is not None and self._q is not None and F.slot_of(q) == F.slot_of(self._q)
         if self._pressed() or (self._typing() and not same_item):
             # 人手底下正忙着：先攒着，过一会儿再看（松手、写完、光标离开了再摆）
             first = self._pending is None
-            self._pending = (q, left)
+            self._pending = (q, left, stuck)
             if first:
                 QTimer.singleShot(_RETRY_MS, self._apply_pending)
             return
         self._pending = None
         carry = self._other_state() if same_item else None
+        if q is not None and F.is_busy(q) and self._q is not None and not F.is_busy(self._q):
+            # 「正在记下 / 正在读 ERP」那一句摆着的时候先攒着「其他」里写的字：这一下没过去、回到同一题时还给人（原先夹着这一句
+            # 就丢了，人得从头再写）
+            self._held_other = (F.slot_of(self._q), self._other_state())
+        elif q is not None and not F.is_busy(q):
+            held, self._held_other = self._held_other, None
+            if carry is None and held is not None and held[0] == F.slot_of(q):
+                carry = held[1]
         self._q = q
+        self._stuck = stuck
         self._sig = sig
         self._clear()
         if q is None:
@@ -114,7 +139,7 @@ class QuestionCard(QFrame):
         try:
             pending, self._pending = self._pending, None
             if pending is not None:
-                self.set_question(pending[0], left=pending[1])
+                self.set_question(pending[0], left=pending[1], stuck=pending[2])
         except RuntimeError:            # 这一块在等的时候已经拆掉了
             return
 
@@ -151,6 +176,8 @@ class QuestionCard(QFrame):
             head = NoteLine(q.head)
             head.setObjectName("questionHead")
             self._v.addWidget(head)
+        if self._stuck is not None:
+            self._v.addWidget(self._stuck_block(q, self._stuck))
         for opt in q.options:
             self._v.addWidget(self._option(opt))
         if q.other:
@@ -227,6 +254,53 @@ class QuestionCard(QFrame):
         v.addWidget(self._other_box)
         return box
 
+    def _stuck_block(self, q: F.Question, stuck) -> QWidget:
+        """「这一题没过去」那一块：题头 + 出在哪一头、问题在哪、怎么办（几颗键，放不下折行）。"""
+        box = QFrame()
+        box.setObjectName("questionStuck")
+        box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(T.px(8), T.px(6), T.px(8), T.px(6))
+        v.setSpacing(T.px(4))
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(T.px(6))
+        title = QLabel(TX.STUCK_TITLE)
+        title.setObjectName("questionStuckTitle")
+        top.addWidget(title)
+        if stuck.cause_name:
+            cause = QLabel(stuck.cause_name)
+            cause.setObjectName("questionStuckCause")
+            top.addWidget(cause)
+        top.addStretch()
+        v.addLayout(top)
+        why = QLabel(TX.STUCK_WHY.format(why=stuck.why))
+        why.setObjectName("questionStuckWhy")
+        why.setWordWrap(True)
+        why.setTextFormat(Qt.TextFormat.PlainText)
+        why.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(why)
+        if stuck.fixes:
+            fixes_name = QLabel(TX.STUCK_FIXES)
+            fixes_name.setObjectName("questionStuckFixes")
+            v.addWidget(fixes_name)
+            row = QWidget()
+            flow_lay = FlowLayout(row, spacing=T.px(6))
+            for fix in stuck.fixes:
+                btn = QPushButton(fix.label)
+                btn.setObjectName("questionFix")
+                set_btn_role(btn, "ghost" if fix.do == SK.DO_ASK_AI else "outline")
+                btn.clicked.connect(lambda _c=False, f=fix, qid=q.qid: self._pick_fix(qid, f))
+                flow_lay.addWidget(btn)
+            v.addWidget(row)
+        return box
+
+    def _pick_fix(self, qid: str, fix) -> None:
+        if fix.do == SK.DO_OTHER:
+            self._open_other()              # 重新写：只在卡上打开「其他」那一格（写的字还在）
+            return
+        self.fix_picked.emit(qid, fix.do, fix.key, fix.label)
+
     # ---- 「其他」 ----
 
     def _open_other(self) -> None:
@@ -266,11 +340,13 @@ class QuestionCard(QFrame):
 
 
 class FlowAnswerLine(QLabel):
-    """对话里那一行「订单助手：磨边：精磨四边」：人在订单助手卡上点过的（数据，不问模型）。"""
+    """对话里那一行「订单助手：磨边：精磨四边」：人在订单助手卡上点过的（数据，不问模型）。
+    「这一题没过去」那一行（`stuck.is_stuck_line`）带 `stuck` 属性，样式表照它换成警示的字色。"""
 
     def __init__(self, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setObjectName("flowAnswer")
+        self.setProperty("stuck", "true" if SK.is_stuck_line(text) else "false")
         self.setWordWrap(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

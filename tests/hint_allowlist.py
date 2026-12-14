@@ -328,6 +328,12 @@ DATA_LABELS.update(_names(
     "下面一行灰字是这一项此刻的样子（状态：现值，数据）；每个选项下面那一行是出处（哪份资料 / 按哪条规则 / 这家客户上一单，数据），"
     "推荐那一个再一行理由（模型说的、程序核过，数据）；flowAnswer 是对话里那一行「订单助手：磨边：精磨四边」——人在卡上点过的（数据）"))
 DATA_LABELS.update(_names(
+    "questionStuck questionStuckTitle questionStuckCause questionStuckWhy questionStuckFixes questionFix",
+    "订单助手一题点了没过去（2026-12-13 用户点名要的：「所有的页面轮回问题无非是程序本身bug或者是信息缺少，会话有义务"
+    "让用户知道问题在哪里，并且给出解决方案」，ui/widgets/question_card.py、bll/order_assist/stuck.py）：题头与出在哪一头"
+    "是名字，「问题在哪：」后面是程序手上的原因（那一下交回的结果 / 这一项此刻的状态，结果与数据），「怎么办」后面的键"
+    "（questionFix）是真干活的动作或 ERP 里名字相近的那几项（数据）；对话里「没过去」那一行用的是 flowAnswer"))
+DATA_LABELS.update(_names(
     "aiHeadMode workModeSaid",
     "明言AI 工作模式（2026-10-16，bll/ai/work_modes.py）：面板头名字右边那一小段是眼前这个对话的模式名"
     "（人建的模式名字是人起的，数据）；「创建工作模式」窗底那一行是存不进去的原因（结果）"))

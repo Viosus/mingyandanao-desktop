@@ -18,7 +18,13 @@
    （`advise.item_hashes`：2026-12-12 起按材料指纹记问过没有——新冒出来的冲突是新材料，问一次；人答了一项、别的没变不再问）
    ——在后台线程上读这家客户以前几单的值、`advise.advise_order`（缓存够用不问；演示模式 / 没配齐不问），回来按代号丢旧的；
    线程以主窗口为父，关窗时 `stop_child_threads` 请停、等停。推荐只摆在题的选项上，一题最多一个（程序核过的那一个）；
-5. 每一下的那一句结果（资源页提示条上那一句）也写在对话底下那一行。
+5. 每一下的那一句结果（资源页提示条上那一句）也写在对话底下那一行；
+6. **一题点了没过去**（2026-12-13 用户：「订单助手在产品的页面点了确定但是陷入了轮回……会话有义务让用户知道问题在哪里，
+   并且给出解决方案」，`bll/order_assist/stuck.py`）：每点一下记一笔 `Attempt`（按 `flow.slot_of` 一样一笔）；卡上摆的那一题
+   还是同一样（在后台做的——读 ERP、录进 ERP、填写合同、放进已制合同——做完了回来的也算），就照这一笔说出问题在哪、
+   卡上那一题下面摆一块（`stuck` 交给卡片）、对话里记一行；那一块上的键（`_on_fix`）照资源页现成的路走。
+   录进 ERP 那一串每一句结果都听着（`ErpPushFlow.listeners`），后台没成那一句换进那一笔、重摆卡片（原先读 ERP 没成，
+   卡上一直摆着「正在读 ERP」）。这一样答成了（不再出现）那一笔就扔掉。
 
 用不了的人（`settings.usable`：岗位用不了明言AI 或「订单助手」、外协人员、`agent.order_assist` 关着）卡片不摆、不自动开、不挂红点。
 测试与自检 `settings.AUTO = False`：照样拼卡（用例要看），绝不自动打开 AI 栏、不自动换对话。
@@ -83,6 +89,8 @@ class OrderAssistController(QObject):
         self._loaded: set = set()            # 这一次进文件夹已经读过以前几单的单
         self._front: dict = {}               # 单 → 新冒出来的冲突那几项的键（题排到最前面）
         self._entered: set = set()           # 这一次进文件夹已经试过自动换到订单助手对话的单
+        self._attempts: dict = {}            # 单 → {一样（`flow.slot_of`）: 点过的那一下（`stuck.Attempt`）}
+        self._stuck = None                   # 卡上此刻摆着的「这一题没过去」：(点过的那一下, `stuck.Stuck`)
         self._in_refresh = False
         self._again = False
         self._gen = 0
@@ -99,9 +107,15 @@ class OrderAssistController(QObject):
             self._chat.order_changed.connect(self._orders.on_order_changed_outside)
         if hasattr(self._chat, "flow_changed"):
             self._chat.flow_changed.connect(self.on_flow_changed)
+        if self._card_w is not None and hasattr(self._card_w, "fix_picked"):
+            self._card_w.fix_picked.connect(self._on_fix)
         if self._orders is not None:
             # 「录进 ERP」读完 ERP 交给这里一项一项问（2026-12-13，`ErpPushFlow._hand_to_assist`）
             self._orders.erp_ask_handler = self.take_erp_ask
+            flow_of = getattr(self._orders, "erp_flow", None)
+            pusher = flow_of() if callable(flow_of) else None
+            if pusher is not None and hasattr(pusher, "listeners"):
+                pusher.listeners.append(self._on_erp_said)
 
     # ---- 用不用得了 ----
 
@@ -133,6 +147,7 @@ class OrderAssistController(QObject):
             self._loaded.discard(oid)
             self._entered.discard(oid)
             self._front.pop(oid, None)
+            self._attempts.pop(oid, None)
             self._stop_worker()
         self.refresh()
 
@@ -198,10 +213,50 @@ class OrderAssistController(QObject):
             return
         in_flow = self._in_flow()
         state = self._chat.flow_state() if in_flow else {}
-        _res, facts = self._orders.assist_facts(self._oid) if self._orders is not None else (None, None)
+        res, facts = self._orders.assist_facts(self._oid) if self._orders is not None else (None, None)
         self._questions = flow.questions(card, facts, state, front=self._front.get(self._oid, ()))
         self._view = flow.view(self._questions, state, in_flow=in_flow)
-        self._card_w.show_card(card, self._view)
+        stuck = self._stuck_now(card, res, facts) if in_flow else None
+        self._card_w.show_card(card, self._view, stuck=stuck)
+
+    def _stuck_now(self, card, res, facts):
+        """卡上摆的那一题若还是点过的那一样（`stuck` 文件头）：交回那一块（`stuck.Stuck`），第一次摆出来时对话里记一行。
+        先扔掉已经答成的那几笔（这一样不在要问的题里了）——正在后台做着（卡上摆着「正在…」、合同正在填、还在读文件）时不扔。"""
+        from bll.order_assist import erp_ask, flow, stage as st, stuck as stuck_mod
+
+        self._stuck = None
+        oid = self._oid
+        atts = self._attempts.get(oid) if oid is not None else None
+        if not atts:
+            return None
+        qs = self._questions
+        busy = (any(flow.is_busy(q) for q in qs) or card.stage == st.READING
+                or str(getattr(facts, "draft", "") or "") in (st.DRAFT_QUEUED, st.DRAFT_RUNNING))
+        if not busy:
+            live = {flow.slot_of(q) for q in qs}
+            for slot in [s for s in atts if s not in live]:
+                del atts[slot]
+        q = self._view.question if self._view is not None else None
+        if q is None or flow.is_busy(q):
+            return None
+        att = atts.get(flow.slot_of(q))
+        if att is None:
+            return None
+        row = None
+        if q.item_key and res is not None:
+            row = next((r for r in (getattr(res, "items", None) or []) if r.spec.key == q.item_key), None)
+        got = stuck_mod.explain(att, q, row=row, facts=facts, erp_open=erp_ask.active(oid) is not None)
+        if not att.recorded:
+            att.recorded = True
+            self._record(stuck_mod.line(got, q.title))
+        self._stuck = (att, got)
+        return got
+
+    def _remember(self, att) -> None:
+        """记下点过的这一下（同一样只留最新那一笔）。"""
+        if self._oid is None or att is None or not att.slot:
+            return
+        self._attempts.setdefault(self._oid, {})[att.slot] = att
 
     def _decide(self, res=None) -> None:
         from bll.order_assist import flow, settings, stage as st
@@ -316,6 +371,8 @@ class OrderAssistController(QObject):
         self._card = None
         self._view = None
         self._questions = []
+        self._attempts.clear()
+        self._stuck = None
         self._stop_worker()
         if self._card_w is not None:
             self._card_w.show_card(None)
@@ -380,9 +437,9 @@ class OrderAssistController(QObject):
         return (row.status, str(row.value or ""), str(getattr(row, "waived_by", "") or ""),
                 str(getattr(row, "excused_kind", "") or ""), str(getattr(row, "asked_by", "") or ""))
 
-    def _on_answered(self, qid: str, key: str, text: str = "") -> None:
+    def _on_answered(self, qid: str, key: str, text: str = "", *, plan: dict | None = None) -> None:
         from bll.inbox import view as inbox_view
-        from bll.order_assist import flow
+        from bll.order_assist import flow, stuck as stuck_mod
 
         oid = self._oid
         q = next((x for x in self._questions if x.qid == qid), None)
@@ -391,10 +448,12 @@ class OrderAssistController(QObject):
         refusal = getattr(self._chat, "flow_refusal", None)
         if callable(refusal) and refusal():
             return                          # 正在回答：原因已写在对话底下那一行
-        plan = flow.answer_plan(q, key, text)
+        plan = plan or flow.answer_plan(q, key, text)
         if plan is None:
             return
         do = plan["do"]
+        att = stuck_mod.Attempt(qid=q.qid, slot=flow.slot_of(q), title=q.title, shown=str(plan.get("shown") or ""),
+                                key=str(key or ""), text=str(text or ""))
         if do == flow.DO_EACH:
             self._save_state(dict(self._chat.flow_state(), each=True))
             self._record(flow.answer_line(q, plan))
@@ -403,12 +462,18 @@ class OrderAssistController(QObject):
         if do in (flow.DO_VALUE, flow.DO_EXCUSE):
             before = self._row_sig(q.item_key)
             if do == flow.DO_VALUE:
-                self._orders.assist_pick(oid, q.item_key, plan["value"])
+                did = self._orders.assist_pick(oid, q.item_key, plan["value"])
             else:
-                self._orders.assist_excuse(oid, q.item_key)
-            self._say(self._orders_said())
-            if self._row_sig(q.item_key) != before:
+                did = self._orders.assist_excuse(oid, q.item_key)
+            said = self._orders_said()
+            self._say(said)
+            att.changed = self._row_sig(q.item_key) != before
+            att.said = said
+            if att.changed:
                 self._record(flow.answer_line(q, plan))
+            if att.changed or did in ("fill", "confirm", "save", "once", "rule"):
+                # 人定下了（弹出来的小窗点了保存也算）；小窗里点了取消的不算点过（那是人自己不往下走）
+                self._remember(att)
             self.refresh()
             return
         if do == flow.DO_ERP_ANSWER:
@@ -417,12 +482,17 @@ class OrderAssistController(QObject):
         o = self._orders
         handlers = {flow.DO_COPY: o.assist_followup, flow.DO_COMPLETE: o.assist_mark_complete,
                     flow.DO_FILL: o.assist_fill_contract, flow.DO_REFILL: o.assist_fill_contract,
-                    flow.DO_FINAL: lambda: o.assist_finalize(ask=False), flow.DO_ERP: o.assist_push_erp}
+                    flow.DO_FINAL: lambda: o.assist_finalize(ask=False, on_said=self._on_async_said),
+                    flow.DO_ERP: o.assist_push_erp}
         fn = handlers.get(do)
         if fn is None:
             return
+        att.pending = do in (flow.DO_FILL, flow.DO_REFILL, flow.DO_FINAL, flow.DO_ERP)
+        self._remember(att)                 # 先记上：后台做完那一句（`_on_erp_said` / `_on_async_said`）换进这一笔
         said = fn()
         said = said if isinstance(said, str) and said else self._orders_said()
+        if not att.said:
+            att.said = said
         self._say(said)
         if do == flow.DO_COPY:
             copied, ok_said = inbox_view.followup(self._orders.assist_facts(oid)[0])
@@ -430,6 +500,74 @@ class OrderAssistController(QObject):
                 self._save_state(flow.mark_done(self._chat.flow_state(), q))
         self._record(flow.answer_line(q, plan, said))
         self.refresh()
+
+    def _on_erp_said(self, text: str) -> None:
+        """录进 ERP 那一串说了一句（`ErpPushFlow.say`）：点过「录进 ERP」那一笔换成这一句（后台没成时卡上照它说为什么），
+        再排一次重摆（读 ERP 没成时原先卡上一直摆着「正在读 ERP」——没有人叫它重摆）。"""
+        from bll.order_assist import flow
+
+        oid = self._oid
+        att = (self._attempts.get(oid) or {}).get(("act", flow.STEP_ERP)) if oid is not None else None
+        if att is not None and str(text or "").strip():
+            att.said = str(text)
+        self._refresh_later()
+
+    def _on_async_said(self, text: str) -> None:
+        """放进已制合同在后台做完那一句：换进点过的那一笔（没放成时卡上照它说为什么）。"""
+        from bll.order_assist import flow
+
+        oid = self._oid
+        att = (self._attempts.get(oid) or {}).get(("act", flow.STEP_FINAL)) if oid is not None else None
+        if att is not None and str(text or "").strip():
+            att.said = str(text)
+        self._refresh_later()
+
+    def _refresh_later(self) -> None:
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, self._refresh_safe)
+
+    def _refresh_safe(self) -> None:
+        try:
+            if self._oid is not None:
+                self.refresh()
+        except RuntimeError:                # 卡片 / 页面在等的时候已经拆掉了（关窗）
+            return
+
+    # ---- 「这一题没过去」那一块上的几颗键（2026-12-13，`bll/order_assist/stuck.py`）----
+
+    def _on_fix(self, qid: str, do: str, key: str = "", label: str = "") -> None:
+        from bll.order_assist import erp_ask, flow, stuck as stuck_mod
+
+        oid = self._oid
+        q = next((x for x in self._questions if x.qid == qid), None)
+        if oid is None or q is None or self._orders is None or self._stuck is None:
+            return
+        att, got = self._stuck
+        if do == stuck_mod.DO_ANSWER:
+            if q.step == flow.STEP_ERP:
+                self._erp_answer(q, {"do": flow.DO_ERP_ANSWER, "key": key, "shown": label or key})
+            else:
+                self._on_answered(qid, key)
+        elif do == stuck_mod.DO_RETRY:
+            self._on_answered(qid, att.key, att.text)
+        elif do == stuck_mod.DO_EXCUSE:
+            self._on_answered(qid, "excuse")
+        elif do == stuck_mod.DO_WINDOW:
+            if erp_ask.active(oid) is not None:
+                self._erp_answer(q, {"do": flow.DO_ERP_ANSWER, "key": "window:", "shown": label})
+        elif do == stuck_mod.DO_INBOX:
+            self._say(self._orders.assist_show_item(oid, q.item_key))
+        elif do == stuck_mod.DO_PREVIEW:
+            self._say(self._orders.assist_show_preview(oid))
+        elif do == stuck_mod.DO_ERP_ACCOUNT:
+            go = getattr(self._orders, "go", None)
+            if callable(go):
+                go("settings", {"focus": "account"})
+        elif do == stuck_mod.DO_ASK_AI:
+            submit = getattr(self._chat, "submit", None)
+            if callable(submit):
+                submit(stuck_mod.ask_ai_text(att, got, q.title))
 
     # ---- 录进 ERP 那一步一项一题（2026-12-13，`bll/order_assist/erp_ask.py`）----
 
@@ -479,13 +617,18 @@ class OrderAssistController(QObject):
         key, text = str(plan.get("key") or ""), str(plan.get("text") or "")
         act = erp_ask.action_of(key)
         if act:
+            from bll.order_assist import stuck as stuck_mod
+
             erp_ask.drop(oid, close=False)              # 会话交给录 / 开窗那一串，它们用完自己关
             pusher = self._orders.erp_flow()
+            self._record(flow.answer_line(q, plan))
             if act == "go":
+                # 后台录：没录成回到「录进 ERP？」那一题时照录那一串说的那一句说为什么（`_on_erp_said`）
+                self._remember(stuck_mod.Attempt(qid=q.qid, slot=("act", flow.STEP_ERP), title=q.title,
+                                                 shown=str(plan.get("shown") or ""), key="erp", pending=True))
                 pusher.push_ask(ask)
             else:
                 pusher.open_ask(ask)
-            self._record(flow.answer_line(q, plan))
             self.refresh()
             return
         ask.busy = erp_ask.busy_said(q.step)
@@ -496,11 +639,19 @@ class OrderAssistController(QObject):
             return got, got.said, True
 
         def done(got, said, ok):
+            from bll.order_assist import stuck as stuck_mod
+
             ask.busy = ""
             if ok and getattr(got, "changed", False):
                 self._record(flow.answer_line(q, plan, got.said))
             if said:
                 self._say(said)
+            back = tuple(getattr(got, "back", ()) or ())
+            self._remember(stuck_mod.Attempt(
+                qid=q.qid, slot=("erp", *back) if len(back) == 2 else flow.slot_of(q), title=q.title,
+                shown=str(plan.get("shown") or ""), key=key, text=text, said=str(said or ""),
+                changed=bool(getattr(got, "changed", False)), cause=str(getattr(got, "cause", "") or ""),
+                fixes=list(getattr(got, "fixes", None) or ())))
             self.refresh()
 
         upload_tasks.run_task(self._orders, job, label=erp_ask.busy_said(q.step), on_done=done, transfer=False,

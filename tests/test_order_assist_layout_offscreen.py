@@ -205,3 +205,122 @@ def test_main_window_at_1366x768_shows_both(monkeypatch):
         win.close()
         win.deleteLater()
         _spin(2)
+
+
+# ======================================================================= 2026-12-13 看得见的分隔条、占满整个 AI 栏
+#
+# 用户：「显示的窗口太小，需要能沾满整个ai会话框，且调整大小的方法要更清晰可见，比如在边框上加一个双向箭头按键负责调整大小。」
+
+def assist_full(split) -> bool:
+    from tests.probes_shell import assist_full as probe
+
+    return probe(split)
+
+
+def _grip(chat):
+    split = chat._assist_split                                     # noqa: SLF001
+    grip = split.grip()
+    assert grip is not None and grip.objectName() == "assistGrip"
+    return split, grip
+
+
+def _click_grip_button(grip) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QTest.mouseClick(grip, Qt.MouseButton.LeftButton, pos=grip.button_rect().center().toPoint())
+    _spin(6)
+
+
+def test_the_grip_is_a_visible_bar_with_a_double_arrow_button(chat):
+    from ui.widgets.assist_split import GRIP_NAME
+
+    chat.order_card.show_card(_card(), _view(_question(3)))
+    _spin(10)
+    split, grip = _grip(chat)
+    assert grip.height() >= T.px(16), f"那根条只有 {grip.height()} 像素高"
+    assert grip.accessibleName() == GRIP_NAME and grip.toolTip() == GRIP_NAME
+    rect = grip.button_rect()
+    assert rect.width() >= T.px(14) and abs(rect.center().x() - grip.width() / 2) <= 1, "圆钮在正中"
+    img = grip.grab().toImage()
+    cx, cy = int(rect.center().x()), int(rect.center().y())
+    assert img.pixelColor(cx, cy) != img.pixelColor(2, 1), "圆钮里画着东西"
+
+
+def test_clicking_the_button_fills_the_whole_panel_and_again_restores(chat, monkeypatch):
+    import bll.config as cfg
+
+    written = []
+    monkeypatch.setattr(cfg, "update_ui_config", lambda **patch: written.append(patch) or {})
+    card = chat.order_card
+    card.show_card(_card(), _view(_question(3)))                  # 内容不多：原先最高只到内容那么高
+    _spin(10)
+    split, grip = _grip(chat)
+    before = split.sizes()
+    assert before[0] > 0
+    _click_grip_button(grip)
+    sizes = split.sizes()
+    assert assist_full(split) and sizes[0] == 0 and sizes[1] == sum(before), f"占满：{sizes}"
+    assert grip.full() and written[-1] == {"chat": {"assist_full": True}}
+    assert card.height() > card.content_height() - 2, "内容少也照样占满（下面空着）"
+    chat.resize(400, 800)                                          # 这一块变大：照样占满
+    _spin(8)
+    assert split.sizes()[0] == 0
+    _click_grip_button(grip)
+    sizes = split.sizes()
+    assert not assist_full(split) and sizes[0] >= T.px(int(chat_text.assist_layout()["messages_min_px"]))
+    assert written[-1] == {"chat": {"assist_full": False}}
+
+
+def test_dragging_to_the_top_fills_and_dragging_down_remembers_the_share(chat, monkeypatch):
+    import bll.config as cfg
+
+    written = []
+    monkeypatch.setattr(cfg, "update_ui_config", lambda **patch: written.append(patch) or {})
+    chat.order_card.show_card(_card(), _view(_question(3)))
+    _spin(10)
+    split, _grip_ = _grip(chat)
+    split.moveSplitter(0, 1)
+    split.splitterMoved.emit(0, 1)
+    assert split.sizes()[0] == 0 and assist_full(split), "拖到顶就是占满"
+    assert {"chat": {"assist_full": True}} in written
+    area = sum(split.sizes())
+    split.moveSplitter(int(area * 0.5), 1)
+    split.splitterMoved.emit(int(area * 0.5), 1)
+    assert not assist_full(split) and {"chat": {"assist_full": False}} in written
+    split._save_timer.timeout.emit()                               # noqa: SLF001
+    assert "assist_share" in written[-1]["chat"]
+
+
+def test_double_clicking_the_bar_toggles_and_a_folded_card_does_not_fill(chat, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    import bll.config as cfg
+
+    monkeypatch.setattr(cfg, "update_ui_config", lambda **patch: {})
+    card = chat.order_card
+    card.show_card(_card(), _view(_question(3)))
+    _spin(10)
+    split, grip = _grip(chat)
+    QTest.mouseDClick(grip, Qt.MouseButton.LeftButton, pos=QPoint(T.px(10), grip.height() // 2))
+    _spin(6)
+    assert assist_full(split) and split.sizes()[0] == 0
+    card.set_folded(True)
+    _spin(10)
+    m = split._row.layout().contentsMargins()                      # noqa: SLF001
+    assert split.sizes()[1] <= card.head_height() + m.top() + m.bottom() + 2, "收着的卡不跟着占满"
+    card.set_folded(False)
+    _spin(10)
+    assert split.sizes()[0] == 0, "展开了还是占满"
+
+
+def test_assist_full_is_read_only_from_a_real_true(monkeypatch):
+    import bll.config as cfg
+    from tests.probes_shell import load_ui_template
+
+    assert (load_ui_template().get("chat") or {}).get("assist_full") is chat_text.ASSIST_FULL_DEFAULT is False
+    for raw, want in (({"assist_full": True}, True), ({"assist_full": "yes"}, False), ({"assist_full": 1}, False),
+                      ({}, False)):
+        monkeypatch.setattr(cfg, "load_ui_config", lambda raw=raw: {"chat": raw})
+        assert chat_text.assist_layout()["assist_full"] is want, raw

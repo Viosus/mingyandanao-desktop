@@ -84,6 +84,9 @@ chat:
   assist_share: 0.55
   messages_min_px: 120
   assist_min_px: 140
+  # 卡占满整个 AI 栏（2026-12-13）：分隔条正中那颗双向箭头点一下占满、再点一下还原，拖到顶也算占满；由程序写。
+  # 代码里有同一份缺省（ASSIST_FULL_DEFAULT）；只认 true
+  assist_full: false
 
 # （原先这里还有 `window.width / height`，对话段还有 `dock_width` / `right_panel`：程序从来没读过，
 #  主窗口的初始大小写在代码里。2026-10-04 删（D13）。老机器那份 ui.yaml 里留着也不碍事，没人读它。）

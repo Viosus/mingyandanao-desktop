@@ -19,6 +19,9 @@ min(内容, ui.yaml `chat.assist_min_px`)），对话页把它装在消息列下
 **重摆不跳**：样子一个字没变（同一单、同一样的头一行 / 阶段 / 状态 / 开场 / 题 / 跳过数 / 要核的几行）就什么都不拆；
 同一单换了样子，卡里面滚到哪儿照留（换成别的单才回到顶上）。
 
+一题点了没过去（2026-12-13，`bll/order_assist/stuck.py`）：控制器交来 `stuck`，转给眼前这一题那一块摆在题目下面，
+那一块上的键发 `fix_picked`。
+
 铁律 12：键上只有名字、能点的值是数据（`assistChoice`）；理由、开场一句是 AI 说的话（数据），不写「AI 推荐」（2026-10-15）。
 铁律 5：阶段条与红点是画出来的界面元素，字里一个象形字符都没有。
 """
@@ -109,6 +112,8 @@ class OrderAssistCard(QFrame):
     skipped = Signal(str)
     bring_back = Signal()
     enter_requested = Signal()
+    #: 2026-12-13「这一题没过去」那一块上的键：(题, 做什么, 选项键, 名字)（`stuck.Fix`，控制器照资源页现成的路走）
+    fix_picked = Signal(str, str, str, str)
     #: (最矮, 最高)：整张卡想要多高（像素）。收着时两个都是收起那一行；不收时最高 = 按眼前这么宽折了行整张卡有多高
     #: （`content_height`），最矮 = 收起那一行 + min(内容, `min_body`)。只在变了时发（对话页的分隔条照它给高度）
     height_wanted = Signal(int, int)
@@ -259,7 +264,7 @@ class OrderAssistCard(QFrame):
                 bool(card.attention or card.items or card.glass), view is None, bool(in_flow), q is None,
                 int(getattr(view, "skipped", 0) or 0) if in_flow else 0)
 
-    def show_card(self, card, view=None) -> None:
+    def show_card(self, card, view=None, *, stuck=None) -> None:
         """照一张卡与「一次问一题」那一份（`flow.View`；不给 = 不摆题也不摆回到对话那颗键）重摆。没有要摆的就藏起来。
         **样子一个字没变就什么都不拆**（`_shape_of`，2026-12-12 用户第 7 条：资源页每一次后台重算、推荐回来都走到这里，
         原先每次整块重建，卡里面滚到哪儿跟着回到顶上）；样子变了才重建别的几行，同一单滚到哪儿照留、换成别的单回到顶上。
@@ -272,7 +277,7 @@ class OrderAssistCard(QFrame):
             self._card = card
             self._view = view
             if q is not None and self._question is not None:
-                self._question.set_question(q, left=view.left)
+                self._question.set_question(q, left=view.left, stuck=stuck)
             return
         same_order = (self._card is not None and card is not None
                       and int(card.order_id) == int(self._card.order_id) and bool(self._shape))
@@ -322,7 +327,8 @@ class OrderAssistCard(QFrame):
                     keep = QuestionCard()
                     keep.answered.connect(self.answered)
                     keep.skipped.connect(self.skipped)
-                keep.set_question(q, left=view.left)
+                    keep.fix_picked.connect(self.fix_picked)
+                keep.set_question(q, left=view.left, stuck=stuck)
                 self._question = keep
                 self._body_v.addWidget(keep)
                 keep.show()

@@ -1174,6 +1174,18 @@ class InboxPanel(QWidget):
                     return g.child(j)
         return None
 
+    def reveal(self, key: str) -> bool:
+        """选中这一项那一行、展开它那一组、滚到它（2026-12-13 订单助手「这一题没过去」那一块的「看审单详情」）。没有这一行回假。"""
+        item = self.row_for(key)
+        if item is None:
+            return False
+        parent = item.parent()
+        if parent is not None:
+            parent.setExpanded(True)
+        self._tree.setCurrentItem(item)
+        self._tree.scrollToItem(item)
+        return True
+
     # ------------------------------------------------------------ 动
 
     def copy_followup(self) -> str:

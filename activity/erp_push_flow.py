@@ -41,7 +41,9 @@ class ErpPushFlow:
 
     def __init__(self, page, say) -> None:
         self.page = page
-        self.say = say
+        self._sink = say
+        #: 每一句结果也交给它们（2026-12-13 订单助手：录进 ERP 在后台没成、回到「录进 ERP？」那一题时，卡上要说为什么）
+        self.listeners: list = []
         self.last_dialog = None
         self.last_approve = None
         self.last_review = None
@@ -51,6 +53,17 @@ class ErpPushFlow:
         self._approve_args = None
         self._review_args = None
         self._numbered_args = None
+
+    def say(self, text: str) -> None:
+        """一句结果写到发起那一页的提示条上，也交给 `listeners`（谁听着谁接；听的那一头出错不拦这一串）。"""
+        self._sink(text)
+        for fn in list(self.listeners):
+            try:
+                fn(text)
+            except Exception:  # noqa: BLE001 - 听的那一头的毛病不拦录 ERP
+                import logging
+
+                logging.getLogger(__name__).warning("录进 ERP 那一句没交给听的那一头", exc_info=True)
 
     # ---- 取件、读文件之前就能问的（2026-12-12 复核）----
     def ask_new_order(self, order_id, numbers, name: str, then) -> None:
@@ -378,8 +391,11 @@ class ErpPushFlow:
         finally:
             conn.close()
         from activity import upload_tasks
+        from bll.order_assist import erp_ask
 
         self.say("正在录进 ERP")
+        # 订单助手卡上摆「正在录进 ERP」（2026-12-13：原先录着的时候卡上马上又摆回「录进 ERP？」，看着像没点上）
+        erp_ask.mark_pushing(order_id, True)
 
         def job(conn, report):
             try:
@@ -392,6 +408,7 @@ class ErpPushFlow:
                 session.close()
 
         def done(result, said, _ok):
+            erp_ask.mark_pushing(order_id, False)
             # 录过了（成了，或录到一半记下了号）：发起那一页重列——「已制合同」那几行录到哪儿、文件夹上的号都换成新的，
             # 再点「录进 ERP」看到的是这一回之后的样子（2026-12-12）。先重列再说那一句（重列会动提示条）
             after = getattr(self.page, "after_erp_push", None)

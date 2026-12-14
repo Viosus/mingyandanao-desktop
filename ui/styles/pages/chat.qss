@@ -566,3 +566,33 @@ QPushButton#fileDropPages:hover {
 #pageRoot[pageKey="chat"] #flowAnswer {
     color: @{text.secondary};
 }
+
+/* 一题点了没过去（2026-12-13，`bll/order_assist/stuck.py`）：题目下面那一块铺淡红底、左边一道红、题头用红字；
+   对话里「没过去」那一行同样用红字 */
+#pageRoot[pageKey="chat"] #questionStuck {
+    background-color: @{state.errorSoft};
+    border: 1px solid @{border.main};
+    border-left: 3px solid @{state.error};
+    border-radius: 6px;
+}
+
+#pageRoot[pageKey="chat"] #questionStuckTitle {
+    color: @{state.error};
+    font-weight: bold;
+}
+
+#pageRoot[pageKey="chat"] #questionStuckCause {
+    color: @{text.secondary};
+}
+
+#pageRoot[pageKey="chat"] #questionStuckWhy {
+    color: @{text.primary};
+}
+
+#pageRoot[pageKey="chat"] #questionStuckFixes {
+    color: @{text.secondary};
+}
+
+#pageRoot[pageKey="chat"] #flowAnswer[stuck="true"] {
+    color: @{state.error};
+}

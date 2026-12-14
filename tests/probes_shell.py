@@ -503,3 +503,8 @@ def load_ui_template() -> dict:
     path = Path(__file__).resolve().parents[1] / "config" / "ui.example.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     return data if isinstance(data, dict) else {}
+
+
+def assist_full(split) -> bool:
+    """明言AI 消息列与订单助手卡之间那根分隔条：卡此刻占不占满整个 AI 栏（`ui/widgets/assist_split.AssistSplit`，2026-12-13）。"""
+    return bool(split._full)                                       # noqa: SLF001

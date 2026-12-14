@@ -56,7 +56,7 @@ MAX_LIST = 40
 
 _LOCK = threading.Lock()
 _HELD: dict = {}            # {单: ErpAsk}
-_READING: set = set()       # 正在读 ERP 的那几单（卡上摆「正在读 ERP」）
+_READING: dict = {}         # 正在读 ERP / 正在录进 ERP 的那几单：{单: 卡上摆的那一句}
 
 
 def _s(value) -> str:
@@ -65,6 +65,10 @@ def _s(value) -> str:
 
 def _digest(*parts) -> str:
     return hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:10]
+
+
+#: 「其他」写的对不上时，交回几个名字里含着它的（解决办法里摆，`Applied.fixes`）
+MAX_NEAR = 6
 
 
 @dataclass
@@ -84,15 +88,27 @@ class ErpAsk:
     picks: dict = field(default_factory=dict)
     layer_done: dict = field(default_factory=dict)
     layer_wait: set = field(default_factory=set)
+    #: 新建产品没建成的那几种：{产品归一名: 原因}（2026-12-13 用户报「在产品那一题点了确定陷入轮回」：原先建不成又回到
+    #: 产品那一题、照旧摆「新建产品」，点了又是逐层那几题、又建不成，一圈一圈转）。记上了那一题不再摆「新建产品」、
+    #: 题目下面那一行写着为什么建不成
+    no_create: dict = field(default_factory=dict)
+    #: 逐层挑完了、拼出来的名字和合同上写的不一样：等人看过点「新建」的那几种（同录单窗那一窗摆出拼出来的名字）
+    confirm_new: set = field(default_factory=set)
     touched: float = field(default_factory=time.monotonic)
 
 
 @dataclass
 class Applied:
-    """一下答完：`changed` 改没改（没改不记进对话）；`said` 一句结果或没改的原因；`action` 是 go / window 时控制器接着录 / 开窗。"""
+    """一下答完：`changed` 改没改（没改不记进对话）；`said` 一句结果或没改的原因；`action` 是 go / window 时控制器接着录 / 开窗。
+    没过去时（2026-12-13 用户：「会话有义务让用户知道问题在哪里，并且给出解决方案」）：`cause` 是问题出在哪一头
+    （`stuck.CAUSE_*`），`fixes` 是这一题能接着点的几样 [(选项键, 名字)]（名字里含着写的字的 ERP 那几项、新建一个），
+    `back` 是这一下之后会回到的那一题 (种类, 第几样)（逐层挑完新建产品没成 → 回到那一行的产品那一题）。"""
     changed: bool = False
     said: str = ""
     action: str = ""
+    cause: str = ""
+    fixes: list = field(default_factory=list)
+    back: tuple = ()
 
 
 # ---------------------------------------------------------------- 记着的那一份
@@ -109,7 +125,7 @@ def hold(ask: ErpAsk) -> None:
     with _LOCK:
         old = _HELD.get(int(ask.order_id))
         _HELD[int(ask.order_id)] = ask
-        _READING.discard(int(ask.order_id))
+        _READING.pop(int(ask.order_id), None)
     if old is not None and old is not ask:
         _close(old)
 
@@ -154,17 +170,32 @@ def drop_all() -> None:
         _close(ask)
 
 
-def mark_reading(order_id, on: bool) -> None:
-    """这一单正在读 ERP（`ErpPushFlow._read_erp` 起、读完收）：卡上摆「正在读 ERP」，不再摆「录进 ERP？」那一题让人再点一次。"""
+def _mark(order_id, on: bool, label: str) -> None:
     try:
         oid = int(order_id)
     except (TypeError, ValueError):
         return
     with _LOCK:
-        (_READING.add if on else _READING.discard)(oid)
+        if on:
+            _READING[oid] = label
+        else:
+            _READING.pop(oid, None)
+
+
+def mark_reading(order_id, on: bool) -> None:
+    """这一单正在读 ERP（`ErpPushFlow._read_erp` 起、读完收）：卡上摆「正在读 ERP」，不再摆「录进 ERP？」那一题让人再点一次。"""
+    _mark(order_id, on, T.ERP_READING)
+
+
+def mark_pushing(order_id, on: bool) -> None:
+    """这一单正在录进 ERP（最后一题点了「录进 ERP」、后台在录，`ErpPushFlow.go` 起、录完收）：卡上摆「正在录进 ERP」。
+    2026-12-13 用户报的「轮回」之一：原先点了「录进 ERP」这一份就放下了、后台还在录，卡上马上又摆回「录进 ERP？」那一题——
+    看着像没点上，再点一次就是又读一遍 ERP。"""
+    _mark(order_id, on, T.ERP_PUSHING)
 
 
 def reading(order_id) -> bool:
+    """这一单正在读 ERP 或正在录进 ERP。"""
     try:
         return int(order_id) in _READING
     except (TypeError, ValueError):
@@ -211,7 +242,11 @@ def questions(ask: ErpAsk | None) -> list[F.Question]:
 
 
 def reading_question(order_id) -> F.Question:
-    return _q("busy", "-", T.ERP_READING, state=(order_id,))
+    try:
+        label = _READING.get(int(order_id)) or T.ERP_READING
+    except (TypeError, ValueError):
+        label = T.ERP_READING
+    return _q("busy", "-", label, state=(order_id,))
 
 
 def open_count(ask: ErpAsk) -> int:
@@ -381,13 +416,22 @@ def _products(ask: ErpAsk) -> list:
         line = plan.lines[i]
         rows = order_push.row_text(idx)
         if norm in ask.layer_wait:
-            out.extend(_layer_questions(ask, i, norm))
+            got = _layer_questions(ask, i, norm)
+            if got:
+                out.extend(got)
+                continue
+            ask.layer_wait.discard(norm)            # 一层都不用再挑了：照拼好的那一份问「新建」（不许这一行的题凭空消失）
+            ask.confirm_new.add(norm)
+        if norm in ask.confirm_new and norm not in ask.no_create:
+            out.append(_confirm_new_question(ask, i, norm, rows))
             continue
         cands = [c for c in line.get("candidates") or [] if isinstance(c, dict)][:MAX_OPTIONS]
         opts = [_opt(f"it:{c.get('ItemID')}", erp_text.product_text(c), recommended=len(cands) == 1) for c in cands]
-        if order_push.may_create_product(plan, i):
+        if order_push.may_create_product(plan, i) and norm not in ask.no_create:
             opts.append(_opt("newp:", T.ERP_NEW_PRODUCT.format(name=line["product"])))
         head = T.ON_CONTRACT.format(value=line.get("code") or line["product"] or T.NOT_PROVIDED)
+        if norm in ask.no_create:
+            head += "；" + T.ERP_NEW_FAILED.format(why=_s(ask.no_create[norm]).rstrip("。") or T.NOT_PROVIDED)
         out.append(_q("product", i, T.Q_ERP_PRODUCT.format(rows=rows, product=line["product"] or T.NOT_PROVIDED),
                       head=head, options=opts, other=True, state=(line["product"],)))
     return out
@@ -410,6 +454,22 @@ def _layer_questions(ask: ErpAsk, index: int, norm: str) -> list:
         out.append(_q("layer", f"{index}-{n}", T.Q_ERP_LAYER.format(product=product, n=n + 1, part=c["part"]),
                       options=opts, other=True))
     return out
+
+
+def _confirm_new_question(ask: ErpAsk, index: int, norm: str, rows: str) -> F.Question:
+    """每一层都对上了 ERP、照 ERP 的规矩拼出来的名字和合同上写的不一样：摆出拼出来的名字与各层，人看过点「新建」才建
+    （同录单窗「新建产品」那一窗）。原先这时逐层那几题一题都没有、产品那一题也不摆——这一行凭空没了题、最后一题却说还录不了。"""
+    from bll.erp_api import order_push
+
+    plan = ask.plan
+    line = plan.lines[index]
+    draft = plan.product_drafts.get(norm)
+    name = _s((draft.form if draft is not None else {}).get("itemname")) or line["product"]
+    layers = "+".join(c["pick"] or c["part"] for c in order_push.layer_choices(plan, index))
+    head = T.ERP_NEW_SHAPE.format(name=name, layers=layers)
+    return _q("newconf", index, T.Q_ERP_NEW_CONFIRM.format(rows=rows, product=line["product"] or T.NOT_PROVIDED),
+              head=head, options=[_opt("mk:", T.ERP_NEW_PRODUCT.format(name=name)), _opt("window:", T.ERP_WINDOW)],
+              state=(name, layers))
 
 
 # ---- 单价、销售合同
@@ -603,8 +663,65 @@ def _find_customer(plan, text: str) -> dict | None:
     return next(iter(near.values())) if len(near) == 1 else None
 
 
-def _not_found(text: str) -> Applied:
-    return Applied(False, T.ERP_NOT_FOUND.format(value=_s(text)))
+#: 问题出在哪一头（`stuck.CAUSE_*` 同值；这里不 import stuck，免得两边互相 import）
+_INPUT = "input"
+_INFO = "info"
+_PROGRAM = "program"
+
+
+def _not_found(text: str, *, near=(), cause: str = _INPUT) -> Applied:
+    """「其他」写的对不上 ERP 里任何一项：说一句，交回名字里含着写的字（或反过来）的那几项当办法（`near`，[(选项键, 名字)]）。"""
+    return Applied(False, T.ERP_NOT_FOUND.format(value=_s(text)), cause=cause, fixes=list(near or ())[:MAX_NEAR])
+
+
+def _contains_either(want: str, have: str) -> bool:
+    return len(want) >= 2 and len(have) >= 2 and (want in have or have in want)
+
+
+def _near_names(values, text: str, prefix: str = "v:") -> list:
+    """名单里名字含着写的字（或写的字含着名字）的那几项：[(选项键, 名字)]，短的在前。"""
+    from bll.erp_api import match
+
+    want = match.norm(text)
+    hits = [v for v in dict.fromkeys(_s(v) for v in values or ()) if v and _contains_either(want, match.norm(v))]
+    hits.sort(key=lambda v: (abs(len(match.norm(v)) - len(want)), v))
+    return [(f"{prefix}{v}", v) for v in hits[:MAX_NEAR]]
+
+
+def _near_products(ask: ErpAsk, index: int, text: str) -> list:
+    """ERP 产品清单里名字含着写的字的那几个（启用着的），外加这一行能新建就「新建产品」：[(选项键, 名字)]。"""
+    from bll.erp_api import match, order_push
+    from bll.widgets import erp_text
+
+    plan = ask.plan
+    want = match.product_key(text)
+    hits = [p for p in plan.catalog or [] if isinstance(p, dict) and _s(p.get("Placed") or "T") != "F"
+            and _contains_either(want, match.product_key(p.get("ItemName")))]
+    hits.sort(key=lambda p: abs(len(match.product_key(p.get("ItemName"))) - len(want)))
+    out = [(f"it:{p.get('ItemID')}", erp_text.product_text(p)) for p in hits[:MAX_NEAR]]
+    line = plan.lines[index]
+    if order_push.may_create_product(plan, index) and match.norm(line["product"]) not in ask.no_create:
+        out.append(("newp:", T.ERP_NEW_PRODUCT.format(name=line["product"])))
+    return out
+
+
+def _near_customers(plan, text: str) -> list:
+    """ERP 客户里名字含着写的字的那几家（全称、简称都看），外加「新建客户」：[(选项键, 名字)]。"""
+    from bll.erp_api import match
+    from bll.widgets import erp_text
+
+    want = match.norm(text)
+    seen, out = set(), []
+    for c in [*plan.customer_candidates, *plan.all_customers]:
+        if not isinstance(c, dict) or not _s(c.get("CTNo")) or c.get("CTNo") in seen:
+            continue
+        if _contains_either(want, match.norm(c.get("CTName"))) or _contains_either(want, match.norm(c.get("CTFName"))):
+            seen.add(c.get("CTNo"))
+            out.append((f"c:{c['CTNo']}", _s(c.get("CTName")) or _s(c.get("CTNo"))))
+        if len(out) >= MAX_NEAR:
+            break
+    out.append(("new:", erp_text.new_customer("" if _same_name(plan) else _s(plan.draft.get("customer")))))
+    return out
 
 
 def apply(ask: ErpAsk, qid: str, key: str, text: str = "", *, conn=None) -> Applied:
@@ -624,10 +741,10 @@ def apply(ask: ErpAsk, qid: str, key: str, text: str = "", *, conn=None) -> Appl
     try:
         got = handler(ask, sub, key, text, conn)
     except ErpError as exc:
-        return Applied(False, exc.said)
+        return Applied(False, exc.said, cause=_PROGRAM)
     except (ValueError, IndexError) as exc:
         _log.warning("录进 ERP 那一题没答上", exc_info=True)
-        return Applied(False, str(exc) if _s(exc) else "")
+        return Applied(False, str(exc) if _s(exc) else "", cause=_PROGRAM)
     ask.touched = time.monotonic()
     return got
 
@@ -647,12 +764,12 @@ def _on_customer(ask, _sub, key, text, conn) -> Applied:
     if key == F.OTHER:
         customer = _find_customer(plan, text)
         if customer is None:
-            return _not_found(text)
+            return _not_found(text, near=_near_customers(plan, text))
     elif head == "c":
         customer = next((c for c in [*plan.customer_candidates, *plan.all_customers]
                          if isinstance(c, dict) and _s(c.get("CTNo")) == value), None)
         if customer is None:
-            return _not_found(value)
+            return _not_found(value, cause=_PROGRAM)
     elif head == "new":
         name = "" if _same_name(plan) else _s(plan.draft.get("customer"))
         new = order_push.begin_new_customer(ask.session, plan, name)
@@ -687,7 +804,7 @@ def _on_new_customer_field(ask, _sub, key, text, conn, *, field_name: str, value
     if key == F.OTHER:
         value = text if field_name == "name" else _find_named(values, text)
         if not value:
-            return _not_found(text)
+            return _not_found(text, near=_near_names(values, text))
     elif head != "v":
         return Applied(False)
     changes = {field_name: value}
@@ -729,7 +846,7 @@ def _on_salesman(ask, _sub, key, text, conn) -> Applied:
     if key == F.OTHER:
         value = _find_named(names, text) if names else text
         if not value:
-            return _not_found(text)
+            return _not_found(text, near=_near_names(names, text))
     elif head != "v":
         return Applied(False)
     order_push.set_header(plan, "salesman", value)
@@ -752,7 +869,7 @@ def _on_project(ask, _sub, key, text, conn) -> Applied:
     if head == "p":
         hit = next((p for p in projects if _s(p.get("ProjectCode")) == value), None)
         if hit is None:
-            return _not_found(value)
+            return _not_found(value, cause=_PROGRAM)
         order_push.choose_project(plan, hit, conn=conn)
     elif head == "newp":
         wanted = _s(plan.draft.get("project_name"))
@@ -787,13 +904,13 @@ def _on_product(ask, sub, key, text, conn) -> Applied:
         hits = [p for p in plan.catalog if match.product_key(p.get("ItemName")) == want
                 and _s(p.get("Placed") or "T") != "F"]
         if len(hits) != 1:
-            return _not_found(text)
+            return _not_found(text, near=_near_products(ask, index, text), cause=_INPUT)
         order_push.choose_product(plan, index, hits[0], conn=conn)
     elif head == "it":
         item = next((c for c in [*(line.get("candidates") or []), *plan.catalog]
                      if isinstance(c, dict) and _s(c.get("ItemID")) == value), None)
         if item is None:
-            return _not_found(value)
+            return _not_found(value, cause=_PROGRAM)
         order_push.choose_product(plan, index, item, conn=conn)
     elif head == "newp":
         return _start_new_product(ask, index, conn)
@@ -819,17 +936,53 @@ def _start_new_product(ask, index: int, conn) -> Applied:
         if order_push.choose_new_product(plan, index, session=ask.session, picks=dict(draft.picks), conn=conn):
             _steps(ask)
             return Applied(True)
-    if not draft.parts and draft.problems:
-        return Applied(False, erp_text.product_not_made(line["product"], draft.problems[0]))
-    ask.layer_wait.add(norm)
+    if draft.problems and not draft.missing:
+        # 毛病不出在哪一层没找到（拆不开、ERP 里没有结构一样能照着拼的、胶深 ERP 里没有这一档）：逐层挑也挑不好，
+        # 当场说、不再摆「新建产品」（2026-12-13：原先照样逐层问一遍，挑完了才说建不成，又回到这一题，一圈一圈转）
+        return _new_failed(ask, norm, line["product"], draft.problems[0])
     ask.picks[norm] = {k: v for k, v in dict(draft.picks).items()}
     ask.layer_done[norm] = set()
+    if ready is not None and not ready.created:
+        ask.confirm_new.add(norm)                   # 每一层都对上了、拼出来的名字和合同上不一样：摆出来人看过再建
+    else:
+        ask.layer_wait.add(norm)
+    return Applied(True)
+
+
+def _new_failed(ask: ErpAsk, norm: str, product: str, why: str, *, back: tuple = ()) -> Applied:
+    """新建产品没建成：记下（那一题不再摆「新建产品」、题目下面那一行写着为什么），说原因，给几样还能点的。"""
+    from bll.widgets import erp_text
+
+    ask.no_create[norm] = _s(why)
+    ask.layer_wait.discard(norm)
+    ask.confirm_new.discard(norm)
+    return Applied(back != (), erp_text.product_not_made(product, why), cause=_INFO, back=back)
+
+
+def _on_new_confirm(ask, sub, key, text, conn) -> Applied:
+    """「照 ERP 的规矩拼成了〈名字〉」那一题点了「新建产品」：照挑好的那几层新建（同录单窗那一窗点「新建」）。"""
+    from bll.erp_api import match, order_push
+
+    head, _value_ = _value(key)
+    if head != "mk":
+        return Applied(False)
+    plan = ask.plan
+    index = int(sub)
+    line = plan.lines[index]
+    norm = match.norm(line["product"])
+    picks = dict(ask.picks.get(norm) or {})
+    made = order_push.choose_new_product(plan, index, session=ask.session, picks=picks or None, conn=conn)
+    ask.confirm_new.discard(norm)
+    if not made:
+        draft = plan.product_drafts.get(norm)
+        why = draft.problems[0] if draft is not None and draft.problems else ""
+        return _new_failed(ask, norm, line["product"], why, back=("product", str(index)))
+    _steps(ask)
     return Applied(True)
 
 
 def _on_layer(ask, sub, key, text, conn) -> Applied:
     from bll.erp_api import match, order_push
-    from bll.widgets import erp_text
 
     plan = ask.plan
     index, _, layer = _s(sub).partition("-")
@@ -844,13 +997,16 @@ def _on_layer(ask, sub, key, text, conn) -> Applied:
     if key == F.OTHER:
         value = _find_named(choices[layer]["options"], text)
         if not value:
-            return _not_found(text)
+            return _not_found(text, near=_near_names(choices[layer]["options"], text, "ly:"), cause=_INPUT)
         picks[layer] = value
     elif head == "ly":
         picks[layer] = value
     elif head == "lynew":
-        if choices[layer]["spec"] is not None:
-            picks[layer] = choices[layer]["spec"]
+        if choices[layer]["spec"] is None:
+            # 「新建这一层」要照 ERP 字典一格一格挑（录单窗那一窗才挑得了）：这里挑不了，不当答了（原先照样算这一层答过，
+            # 挑完别的层才说建不成）
+            return Applied(False, T.ERP_LAYER_NEEDS_WINDOW, cause=_INFO)
+        picks[layer] = choices[layer]["spec"]
     else:
         return Applied(False)
     ask.layer_done.setdefault(norm, set()).add(layer)
@@ -861,9 +1017,11 @@ def _on_layer(ask, sub, key, text, conn) -> Applied:
     made = order_push.choose_new_product(plan, index, session=ask.session, picks=dict(picks), conn=conn)
     ask.layer_wait.discard(norm)
     if not made:
+        # 挑完了还是建不成：记下、回到产品那一题（不再摆「新建产品」，题目下面写着为什么）——原先回去照样摆「新建产品」，
+        # 点了又是逐层那几题、又建不成（2026-12-13 用户报的「轮回」）
         draft = plan.product_drafts.get(norm)
         why = draft.problems[0] if draft is not None and draft.problems else ""
-        return Applied(True, erp_text.product_not_made(line["product"], why))
+        return _new_failed(ask, norm, line["product"], why, back=("product", str(index)))
     _steps(ask)
     return Applied(True)
 
@@ -887,7 +1045,7 @@ def _on_contract(ask, _sub, key, text, conn) -> Applied:
     elif head == "ct":
         choice = next((c for c in plan.contract_candidates if c.djno == value), None)
         if choice is None:
-            return _not_found(value)
+            return _not_found(value, cause=_PROGRAM)
         choice = order_push.load_contract(ask.session, plan, choice)
         changed = order_push.choose_contract(plan, choice)
     else:
@@ -909,7 +1067,7 @@ def _on_contract_line(ask, sub, key, text, conn) -> Applied:
         return Applied(False)
     lid = next((cl.get("LID") for cl in plan.contract.lines if _s(cl.get("LID")) == value), None)
     if lid is None:
-        return _not_found(value)
+        return _not_found(value, cause=_PROGRAM)
     if order_push.choose_contract_line(plan, int(sub), lid):
         _steps(ask)
     return Applied(True)
@@ -1004,7 +1162,7 @@ def _on_fee(ask, sub, key, text, conn) -> Applied:
         return Applied(False)
     index = int(sub)
     if value not in dict(ask.plan.fees[index].options):
-        return _not_found(value)
+        return _not_found(value, cause=_PROGRAM)
     order_push.choose_fee(ask.plan, index, value)
     _steps(ask)
     return Applied(True)
@@ -1027,7 +1185,7 @@ def _on_process(ask, sub, key, text, conn) -> Applied:
         return Applied(False)
     index = int(sub)
     if value not in dict(ask.plan.processes[index].options):
-        return _not_found(value)
+        return _not_found(value, cause=_PROGRAM)
     order_push.choose_process(ask.plan, index, value)
     _steps(ask)
     return Applied(True)
@@ -1051,6 +1209,7 @@ _HANDLERS = {
     "project_name": _on_project_name,
     "product": _on_product,
     "layer": _on_layer,
+    "newconf": _on_new_confirm,
     "price": _on_price,
     "contract": _on_contract,
     "contract_line": _on_contract_line,

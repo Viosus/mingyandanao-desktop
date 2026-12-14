@@ -112,11 +112,15 @@ def history_render_turns() -> int:
 #: 模板 `config/ui.example.yaml` 同值（`tests/test_order_assist_layout_offscreen.py` 钉着）
 ASSIST_LAYOUT_DEFAULT = {"assist_share": 0.55, "messages_min_px": 120, "assist_min_px": 140}
 ASSIST_LAYOUT_LIMITS = {"assist_share": (0.2, 0.85), "messages_min_px": (60, 400), "assist_min_px": (80, 400)}
+#: 卡占满整个 AI 栏（消息列收没了）：2026-12-13 用户「显示的窗口太小，需要能沾满整个ai会话框，且调整大小的方法要更清晰可见，
+#: 比如在边框上加一个双向箭头按键负责调整大小」——分隔条正中那颗双向箭头点一下占满、再点一下还原（拖到顶也算占满）。
+#: 人点过就记进 ui.yaml 的 `chat.assist_full`；只认 YAML 的 true，别的一律当没占满。模板同值
+ASSIST_FULL_DEFAULT = False
 
 
 def assist_layout() -> dict:
-    """现读 `ui.yaml` 的 `chat.assist_share / messages_min_px / assist_min_px`：逐项读，写坏了的那一项退回缺省
-    （YAML 里写个 yes 不算 1），越界夹进范围。老机器那份 ui.yaml 没有这几格就照缺省。"""
+    """现读 `ui.yaml` 的 `chat.assist_share / messages_min_px / assist_min_px / assist_full`：逐项读，写坏了的那一项退回缺省
+    （YAML 里写个 yes 不算 1），越界夹进范围。老机器那份 ui.yaml 没有这几格就照缺省。`assist_full` 只认真的 true。"""
     try:
         from bll.config import load_ui_config
 
@@ -138,7 +142,21 @@ def assist_layout() -> dict:
             number = default
         lo, hi = ASSIST_LAYOUT_LIMITS[key]
         out[key] = max(lo, min(number, hi))
+    out["assist_full"] = chat.get("assist_full", ASSIST_FULL_DEFAULT) is True
     return out
+
+
+def save_assist_full(full: bool) -> bool:
+    """分隔条正中那颗双向箭头点了（或拖到顶、从顶上拖下来）：卡占不占满整个 AI 栏记进 `ui.yaml` 的 `chat.assist_full`。
+    写不进去不抛（这一次照样是占满的样子，下次打开照缺省）。"""
+    value = bool(full)
+    try:
+        from bll.config import update_ui_config
+
+        update_ui_config(chat={"assist_full": value})
+    except Exception:  # noqa: BLE001 - 记不住只是下次照缺省
+        pass
+    return value
 
 
 def save_assist_share(share: float) -> float:

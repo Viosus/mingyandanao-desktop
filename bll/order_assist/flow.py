@@ -287,6 +287,30 @@ def questions(card, facts=None, state: dict | None = None, *, front=()) -> list[
     return out
 
 
+def slot_of(q: Question | None) -> tuple:
+    """一题问的是「哪一样」（不管材料变没变）：审单详情的项 ("item", 步, 项)；录进 ERP 那一步里的一题 ("erp", 种类, 第几样)；
+    「要向客户要的」那一题 ("ask",)；动作题 ("act", 步)。题号（`qid`）带着材料的指纹、答了一回就换，这个不换——
+    「点了还停在这一样上」（`stuck`）、卡上「其他」里写的字跟不跟到下一题都按它认。"""
+    if q is None:
+        return ()
+    if q.step == STEP_ERP:
+        parts = str(q.qid or "").split(":", 3)
+        if len(parts) == 4:
+            return ("erp", parts[1], parts[2])
+        return ("act", STEP_ERP)
+    if q.item_key:
+        return ("item", q.step, q.item_key)
+    if str(q.qid or "").startswith(f"{STEP_GAPS}:ask:"):
+        return ("ask",)
+    return ("act", q.step)
+
+
+def is_busy(q: Question | None) -> bool:
+    """这一题只是一句「正在读 ERP / 正在录进 ERP / 正在记下」（没得点）。"""
+    s = slot_of(q)
+    return len(s) == 3 and s[0] == "erp" and s[1] == "busy"
+
+
 def open_questions(qs, state: dict | None = None) -> list[Question]:
     skipped = _skipped(state)
     return [q for q in (qs or []) if q.qid not in skipped]

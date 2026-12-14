@@ -5224,6 +5224,24 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """卡上「不算缺…」：弹审单详情同一扇「不算缺」小窗。"""
         return self._inbox_panel.excuse(key) if oid == self._current_inbox_oid() else ""
 
+    def assist_show_item(self, oid, key: str) -> str:
+        """订单助手「这一题没过去」那一块的「看审单详情」（2026-12-13）：切到「审单详情」页签、选中这一项那一行。
+        返回一句结果（切不过去的原因），切过去了回空串。"""
+        if oid != self._current_inbox_oid():
+            return ""
+        said = self.show_section("inbox")
+        if self.current_section() != "inbox":
+            return said
+        self._inbox_panel.reveal(str(key or ""))
+        return ""
+
+    def assist_show_preview(self, oid) -> str:
+        """订单助手「这一题没过去」那一块的「看合同预览」（2026-12-13）：切到「文件」页签（合同预览在文件下面）。"""
+        if oid != self._current_inbox_oid():
+            return ""
+        said = self.show_section("files")
+        return "" if self.current_section() == "files" else said
+
     def assist_followup(self) -> str:
         """卡上「复制追问」：同审单详情那颗（`view.followup`）。"""
         from PySide6.QtWidgets import QApplication
@@ -5255,10 +5273,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._on_preview_layout(doc_preview.DEFAULT_LAYOUT)
         return self._preview_fill()
 
-    def assist_finalize(self, *, ask: bool = True) -> str:
+    def assist_finalize(self, *, ask: bool = True, on_said=None) -> str:
         """卡上「放进已制合同」（2026-12-09 拍板「助手填好、人点了才放」）：眼前这一份合同预览存进本单、改成已制合同
         （`bll/order_assist/finalize`），成了接着走「录进 ERP」那条路（ERP 能用、这一单还没订单号时）。
-        `ask`：先问一句（卡上那颗键）；明言AI 发起的已经过了确认卡，不再问。"""
+        `ask`：先问一句（卡上那颗键）；明言AI 发起的已经过了确认卡，不再问。
+        `on_said(一句)`：后台放完那一句也交给它（2026-12-13 订单助手：没放成时卡上那一题下面要说为什么）。"""
         from activity import upload_tasks
         from bll.inbox import doc_preview, stored_docs
         from bll.order_assist import text as TX
@@ -5295,6 +5314,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         def on_done(ok, said, got):
             outcome.append(said)
+            if callable(on_said):
+                on_said(said)
             try:
                 self._after_final_import(oid, said)
             except RuntimeError:

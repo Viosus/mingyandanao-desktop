@@ -106,6 +106,7 @@ def blanks_line(names) -> str:
 
 #: 读 ERP、一题答完正在写的时候摆的那一句（数据：正在做什么）
 ERP_READING = "正在读 ERP"
+ERP_PUSHING = "正在录进 ERP"
 ERP_APPLYING = "正在记下"
 #: 读完交给订单助手时提示条上那一句（结果）
 ERP_READ_DONE = "已读完 ERP：有 {n} 项要定。"
@@ -133,6 +134,7 @@ Q_ERP_DELIVERY = "交货日期？"
 Q_ERP_ADDRESS = "送货地址？"
 Q_ERP_PRODUCT = "{rows}「{product}」在 ERP 里是哪个产品？"
 Q_ERP_LAYER = "「{product}」的第 {n} 层「{part}」用 ERP 里哪一层？"
+Q_ERP_NEW_CONFIRM = "{rows}「{product}」照 ERP 的层新建？"
 Q_ERP_PRICE = "{rows}「{product}」单价多少？"
 Q_ERP_FEE = "附加计费「{name}」录成 ERP 的哪一项？"
 Q_ERP_FEE_QTY = "附加计费「{name}」录几{unit}？"
@@ -143,6 +145,9 @@ Q_ERP_BLOCKED = "还录不了"
 #: 题目下面那一行（数据）
 ON_CONTRACT = "合同上写的：{value}"
 NOT_IN_CONTRACT = "{rows}的产品不在 {sno} 里"
+#: 产品那一题下面接的（数据）：新建没建成的原因；照 ERP 的层拼好的样子
+ERP_NEW_FAILED = "新建没成：{why}"
+ERP_NEW_SHAPE = "照 ERP 的规矩拼成：{name}（{layers}）"
 NO_PRICE_HEAD = "单据上没写"
 ERP_SUMMARY = "客户：{customer}；项目：{project}；明细 {rows} 行 {pieces} 片；{until}"
 
@@ -160,9 +165,52 @@ ERP_LABELS = {"customer": "客户", "new_name": "新客户名称", "fcat": "统�
               "project": "项目", "project_name": "新项目名称", "contract": "销售合同", "contract_line": "合同行",
               "commission": "核定提成点", "rebate": "返利平方单价", "pack": "包装方式", "tran": "运输方式",
               "delivery": "交货日期", "address": "送货地址", "product": "产品", "layer": "层", "price": "单价",
-              "fee": "附加计费", "fee_qty": "附加计费数量", "process": "工序"}
+              "fee": "附加计费", "fee_qty": "附加计费数量", "process": "工序", "newconf": "新建产品"}
 
 #: 「其他」写的对不上 ERP 里任何一项时那一句（结果）
 ERP_NOT_FOUND = "ERP 里没有「{value}」。"
 ERP_NOT_DATE = "「{value}」不是一个日子。"
 ERP_NOT_NUMBER = "「{value}」不是一个数。"
+#: 逐层那一题点了「新建〈这一层〉」，而这一层要照 ERP 字典一格一格挑（结果：原因）
+ERP_LAYER_NEEDS_WINDOW = "这一层要照 ERP 的字典一格一格挑，卡上挑不了。"
+
+# ---------------------------------------------------------------- 一题点了没过去（2026-12-13，`stuck.py`）
+#
+# 用户 2026-12-13：「所有的页面轮回问题无非是程序本身bug或者是信息缺少，会话有义务让用户知道问题在哪里，并且给出解决方案」。
+# 一题点了还停在这一题（或点了之后在后台没做成、又回到这一题）：卡上这一题下面摆一块——题头、问题在哪（一句原因）、
+# 问题出在哪一头（名字）、几颗能接着点的键（真干活的：换一个、新建、打开录进 ERP 窗、看审单详情、再试一次、问明言AI…），
+# 对话里也记一行。**这一块是铁律 12 的一处用户点名放行**（见 CLAUDE.md 铁律 12 末尾 2026-12-13 那一条、
+# `tests/hint_allowlist.py` 的 `questionStuck…`）：键上照旧只有名字，原因一句话说完。
+
+#: 那一块的题头（名字）
+STUCK_TITLE = "这一题没过去"
+#: 问题出在哪一头（名字）
+CAUSE_NAMES = {"input": "写的对不上", "info": "缺资料", "program": "程序没做成"}
+#: 原因那一行前面的名字
+STUCK_WHY = "问题在哪：{why}"
+#: 几颗键前面的名字
+STUCK_FIXES = "怎么办"
+#: 原因说不出来时（点了、写进去了，这一题照旧在这儿）
+STUCK_SAME = "点了「{shown}」，这一题照旧在这儿。"
+#: 写进去了、这一项照旧要问（结果：这一项此刻的样子）
+STUCK_STILL = "记下了「{shown}」，「{label}」照旧是{status}"
+#: 在后台没做成（录进 ERP、填写合同）而这一句结果没传回来
+STUCK_LOST = "上一次点了「{shown}」，没做成。"
+#: 对话里记的那一行（不带「订单助手：」，记的时候加）：「〈题〉」没过去：原因；可以：几样
+STUCK_LINE = "「{title}」没过去：{why}"
+STUCK_LINE_FIXES = "可以：{fixes}"
+#: 认这一行是不是「没过去」那一行（对话里摆成另一种字色）
+STUCK_MARK = "」没过去："
+
+#: 解决办法那几颗键的名字（真干活的动作；FIX_ANSWER 那几颗的名字是 ERP 里那一项本身，数据）
+FIX_WINDOW = "打开录进 ERP 窗"
+FIX_INBOX = "看审单详情"
+FIX_EXCUSE = "这一单不算缺…"
+FIX_RETRY = "再试一次"
+FIX_ASK_AI = "问明言AI"
+FIX_ERP_ACCOUNT = "存 ERP 账号"
+FIX_PREVIEW = "看合同预览"
+FIX_OTHER = "重新写"
+FIX_SKIP = "跳过这一题"
+#: 「问明言AI」替人发出去的那一句（送给模型的字：人点了那颗键，话由程序拼）
+ASK_AI_LINE = "订单助手里「{title}」点了「{shown}」没过去：{why}这一单该怎么办？"
