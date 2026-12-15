@@ -1,7 +1,8 @@
-"""`tools/seed_project.py`（2026-12-13）：把一个项目文件夹与接单工作模式写进一家厂的公司库。
+"""`tools/seed_project.py`（2026-12-13）：把一个项目文件夹写进一家厂的公司库。
 
-缺省只列计划、一个字不写；`--apply` 写完读回来对；再跑一遍没有要写的；库里那一份改过的不动；种子说不通返回 2；
-中融那份正本的指令在工作模式的字数上限里、工具组都认得。临时 SQLite 库，零联网。
+缺省只列计划、一个字不写；`--apply` 写完读回来对；再跑一遍没有要写的；库里那一份改过的不动；种子说不通返回 2。
+2026-12-14 起不写工作模式（用户：「中融接单」这个概念要抹除掉，接单是每家厂的固定工作回路，放文件、提需求就自动进），
+写完库里一行 `chat-mode:` 都没有、那几个模式参数也不收了。临时 SQLite 库，零联网。
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ def _count(dbfile, sql):
 def test_plan_only_writes_nothing_and_apply_reads_back(dbfile, capsys):
     assert seed_project.main(["--db", str(dbfile)]) == 0
     out = capsys.readouterr().out
-    assert "库里没有这个项目：写。" in out and "公司共享里没有这个名字：写。" in out and "没有写" in out
+    assert "库里没有这个项目：写。" in out and "没有写" in out and "工作模式" not in out
     assert _count(dbfile, "SELECT COUNT(*) FROM form_drafts") == 0
     assert seed_project.main(["--db", str(dbfile), "--apply"]) == 0
     assert "读回来对过了" in capsys.readouterr().out
@@ -47,11 +48,9 @@ def test_plan_only_writes_nothing_and_apply_reads_back(dbfile, capsys):
     try:
         p, _why = store.load_project(c, "zq")
         assert p is not None and p.ledger == "wl" and p.contract_amount == 14888710
-        modes, _ = work_modes.load_custom(c, "")
-        [m] = [m for m in modes if m.name == "中融接单"]
-        assert not m.owner and "project" in m.groups and "project_overview" in m.instructions
     finally:
         c.close()
+    assert _count(dbfile, f"SELECT COUNT(*) FROM form_drafts WHERE form_key LIKE '{work_modes.FORM_PREFIX}%'") == 0
     assert seed_project.main(["--db", str(dbfile), "--apply"]) == 0
     assert "没有要写的" in capsys.readouterr().out
 
@@ -77,13 +76,10 @@ def test_a_seed_that_does_not_parse_writes_nothing(dbfile, tmp_path, capsys):
     bad.write_text("key: zq\ntitle: x\nproject: {extras: [{name: a, price: 1, qty: 乱写}]}\n", encoding="utf-8")
     assert seed_project.main(["--db", str(dbfile), "--project-file", str(bad), "--apply"]) == 2
     assert _count(dbfile, "SELECT COUNT(*) FROM form_drafts") == 0
-    assert seed_project.main(["--db", str(dbfile), "--mode-groups", "project,乱写", "--apply"]) == 2
 
 
-def test_the_instructions_fit_the_work_mode_limits():
-    text = seed_project.mode_text(seed_project.DEFAULT_MODE_FILE)
-    conf = work_modes.settings()
-    assert 0 < len(text) <= conf["instructions_max"] and not text.startswith("#")
-    for name in ("project_overview", "project_batch_detail", "project_batch_set", "project_statement",
-                 "project_price_impact", "price_adjust_add_version", "wl_settlement_check"):
-        assert name in text, name
+def test_the_work_mode_options_are_gone(dbfile):
+    for flag in ("--mode-file", "--mode-name", "--mode-groups", "--no-mode"):
+        with pytest.raises(SystemExit):
+            seed_project.main(["--db", str(dbfile), flag, "x"] if flag != "--no-mode" else ["--db", str(dbfile), flag])
+    assert not hasattr(seed_project, "DEFAULT_MODE_FILE") and not hasattr(seed_project, "write_mode")

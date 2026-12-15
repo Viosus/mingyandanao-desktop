@@ -2,6 +2,9 @@
 
 卡 = 头一行（客户 · 项目 · 订单号）+ 阶段条亮第几格 + 这一单此刻的样子那一行（数据）+ 开场一句（模型的，核过）
 + 各组几项（每项几个能点的值，推荐那个标出来）+ 世上没有的玻璃 + 要核一下的 + 底下几颗动作键。零 Qt、不连库。
+
+2026-12-14 挂在项目里的一批另拼一张（`project_flow.build`）：`project` 是项目编号、`steps` 是那五格的名字
+（阶段条照它画；空 = 原先那六格 `text.STEPS`）。
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ class Card:
     checks: list = field(default_factory=list)      # 要核一下的（只看）
     actions: tuple = ()
     attention: bool = False                         # 有事要办（自动打开 / 挂红点按它）
+    steps: tuple = ()                               # 阶段条那几格的名字；空 = `text.STEPS`
+    project: str = ""                               # 挂在项目里的一批：项目编号（`project_flow`）
 
     def groups(self) -> list[tuple[str, list]]:
         """[(组名, 这一组的几项)]，空组不交；世上没有的玻璃算在「要向客户要的」里（卡片自己摆那几行）。"""
@@ -137,10 +142,16 @@ def blank_names(preview) -> list[str]:
     return out
 
 
-def env_payload(card: Card | None) -> dict:
-    """给环境快照的那一份（只交名字、状态、推荐的值与理由，不交证据原句）。没有卡回 {}。"""
+def env_payload(card: Card | None, batch=None) -> dict:
+    """给环境快照的那一份（只交名字、状态、推荐的值与理由，不交证据原句）。没有卡回 {}。
+    挂在项目里的一批（`card.project`）交项目那一份（`project_flow.env_part(batch)`）。"""
     if card is None or card.stage in (st.READING,):
         return {}
+    if card.project:
+        from bll.order_assist import project_flow
+
+        return {"order_id": card.order_id, "stage": card.stage, "state": card.state_line,
+                "project": project_flow.env_part(batch), "checks": list(card.checks)}
     rows = []
     for it in card.items:
         rec = it.recommended

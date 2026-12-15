@@ -22,6 +22,9 @@ min(内容, ui.yaml `chat.assist_min_px`)），对话页把它装在消息列下
 一题点了没过去（2026-12-13，`bll/order_assist/stuck.py`）：控制器交来 `stuck`，转给眼前这一题那一块摆在题目下面，
 那一块上的键发 `fix_picked`。
 
+挂在项目里的一批（2026-12-14，`bll/order_assist/project_flow.py`）：阶段条照卡上交的那几格（`Card.steps`，五格）画；
+这张卡读出来了就一直摆着（发货、对账、新建一批随时要用），不看有没有事要办。
+
 铁律 12：键上只有名字、能点的值是数据（`assistChoice`）；理由、开场一句是 AI 说的话（数据），不写「AI 推荐」（2026-10-15）。
 铁律 5：阶段条与红点是画出来的界面元素，字里一个象形字符都没有。
 """
@@ -48,17 +51,29 @@ _BODY_SLACK = 4
 
 
 class _StepBar(QWidget):
-    """五格阶段条：做过的格浅主色、当前那一格主色、没到的灰。字在格下面（名字）。"""
+    """阶段条：做过的格浅主色、当前那一格主色、没到的灰。字在格下面（名字）。几格、叫什么照卡上交的（`set_names`，
+    缺省 `text.STEPS` 六格；项目里的一批五格）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("assistSteps")
         self._at = 0
+        self._names: tuple = tuple(TX.STEPS)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName("阶段")
 
+    def set_names(self, names) -> None:
+        names = tuple(str(n) for n in (names or ()) if str(n or "").strip()) or tuple(TX.STEPS)
+        if names != self._names:
+            self._names = names
+            self._at = min(self._at, len(names))
+            self.update()
+
+    def names(self) -> tuple:
+        return self._names
+
     def set_step(self, at: int) -> None:
-        at = max(0, min(int(at), len(TX.STEPS)))
+        at = max(0, min(int(at), len(self._names)))
         if at != self._at:
             self._at = at
             self.update()
@@ -76,12 +91,12 @@ class _StepBar(QWidget):
         p = QPainter(self)
         try:
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            n = len(TX.STEPS)
+            n = len(self._names)
             gap = float(T.px(3))
             w = (self.width() - gap * (n - 1)) / n
             bar_h = float(T.px(3))
             fm = self.fontMetrics()
-            for i, name in enumerate(TX.STEPS):
+            for i, name in enumerate(self._names):
                 x = i * (w + gap)
                 if i < self._at:
                     color, text_tok = token_color("accent.soft"), "text.secondary"
@@ -259,6 +274,7 @@ class OrderAssistCard(QFrame):
         in_flow = view is not None and getattr(view, "in_flow", False)
         q = view.question if in_flow else None
         return (int(card.order_id), str(card.head or ""), int(card.step or 0), str(card.state_line or ""),
+                tuple(getattr(card, "steps", ()) or ()), str(getattr(card, "project", "") or ""),
                 str(card.opening or ""), tuple(str(x) for x in (card.glass or ())),
                 tuple(str(x) for x in (card.checks or ())),
                 bool(card.attention or card.items or card.glass), view is None, bool(in_flow), q is None,
@@ -294,7 +310,7 @@ class OrderAssistCard(QFrame):
             self._body_v.removeWidget(keep)          # 先拿出来，不跟着别的几行一起拆
         self._question = None
         self._clear(self._body_v)
-        if card is None or not (card.attention or card.items or card.glass):
+        if card is None or not (card.attention or card.items or card.glass or getattr(card, "project", "")):
             if keep is not None:
                 keep.hide()
                 keep.deleteLater()
@@ -309,6 +325,7 @@ class OrderAssistCard(QFrame):
         head.setWordWrap(True)
         self._body_v.addWidget(head)
         steps = _StepBar()
+        steps.set_names(getattr(card, "steps", ()) or ())
         steps.set_step(card.step)
         self._body_v.addWidget(steps)
         if card.state_line:

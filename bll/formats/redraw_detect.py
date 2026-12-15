@@ -90,8 +90,33 @@ def allowed(ident=None) -> bool:
         return True
 
 
-def _name(f: dict) -> str:
+def name_of(f: dict) -> str:
+    """一份文件叫什么：`file_name`，没有就取原件路径的文件名（资源页那一份文件行只有 `src_path`）。
+    画出来的产物照它起名（「草图名_转绘_时间.dxf」），认「画过没有」也照它——两头同一份，别拿取回来的缓存路径
+    （那是内容指纹起的名，2026-12-14 订单助手「文件加工」那一题查出来自动制图的产物一直叫指纹名、认不回原件）。"""
     return str(f.get("file_name") or "").strip() or Path(str(f.get("src_path") or "")).name
+
+
+def _parent_of(f: dict) -> str:
+    return Path(str(f.get("src_path") or "").replace("\\", "/")).parent.name
+
+
+def source_name(f: dict, files=()) -> str:
+    """画出来的产物照它起名、认「画过没有」也照它（`name_of` 之上多一步）。同一个文件夹里另有一份同名不同内容的
+    （中融的项目包：两个子目录各一份「玻璃加工图.dwg」，2026-12-14），就把上一级目录接在前面「上一级目录-名字」——
+    不然画了这一份，那一份也算画过。同名同内容的是同一张图，不另起名。上一级目录也一样的，接文件编号。"""
+    name = name_of(f)
+    if not name:
+        return name
+    low, sha = name.lower(), str(f.get("sha256") or "").strip()
+    clash = [g for g in (files or ()) if isinstance(g, dict) and g.get("id") != f.get("id")
+             and name_of(g).lower() == low and (not sha or str(g.get("sha256") or "").strip() != sha)]
+    if not clash:
+        return name
+    parent = _parent_of(f)
+    if parent and all(_parent_of(g) != parent for g in clash):
+        return f"{parent}-{name}"
+    return f"{Path(name).stem}-{f.get('id')}{Path(name).suffix}"
 
 
 def candidate(f: dict) -> bool:
@@ -103,7 +128,7 @@ def candidate(f: dict) -> bool:
     kind = str(f.get("doc_kind") or "")
     if kind in _SKIP_KINDS or kind in co._NOT_CUSTOMER_DOC_KINDS:              # noqa: SLF001
         return False
-    suffix = Path(_name(f)).suffix.lower()
+    suffix = Path(name_of(f)).suffix.lower()
     return suffix in _IMAGE_SUFFIXES or suffix == ".pdf"
 
 
@@ -118,12 +143,12 @@ def drawn_ids(files) -> set:
 
     made = []
     for f in files or ():
-        name = _name(f)
+        name = name_of(f)
         if name.lower().endswith(".dxf") and redraw.DRAWN_MARK in name:
             made.append(name.split(redraw.DRAWN_MARK, 1)[0])
     out = set()
     for f in files or ():
-        stem = Path(_name(f)).stem
+        stem = Path(source_name(f, files)).stem
         if stem and stem in made and f.get("id") is not None:
             out.add(int(f["id"]))
     return out

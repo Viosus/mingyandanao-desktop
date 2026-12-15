@@ -1,21 +1,21 @@
-"""把一家厂的一个项目文件夹（一份框架合同）与它的接单工作模式写进它的公司库（2026-12-13；缺省只列计划，一个字不写）。
+"""把一家厂的一个项目文件夹（一份框架合同）写进它的公司库（2026-12-13；缺省只列计划，一个字不写）。
 
     python tools/seed_project.py --db <那一家的 db.yaml>             # 只列计划
     python tools/seed_project.py --db <那一家的 db.yaml> --apply     # 真写，写完从库里读回来对一遍
 
 --db 收一份 db.yaml（公司云库，engine 要是 mysql）或一个已有的 SQLite 库文件（试跑用），连法借 `tools/seed_order_package.py`
-（口令一个字不印）。两份种子缺省跟着中融那一家的资料走（不随包发）：
-- 项目：`docs/案例1-五局-正奇未来城/中融知识库种子/项目-正奇未来城.yaml`（`key` / `title` / `project`，写法照 `bll/projects/model.parse_project`）；
-- 工作模式：`docs/中融玻璃_接单工作模式指令.md` 那条横线之后的正文，名字与工具组用 --mode-name / --mode-groups 改。
-别的厂另写自己的两份，用 --project-file / --mode-file 指过去；不要工作模式给 --no-mode。
+（口令一个字不印）。种子缺省跟着中融那一家的资料走（不随包发）：
+`docs/案例1-五局-正奇未来城/中融知识库种子/项目-正奇未来城.yaml`（`key` / `title` / `project`，写法照 `bll/projects/model.parse_project`）；
+别的厂另写自己的一份，用 --project-file 指过去。
+
+2026-12-14 起不再写工作模式（用户：「中融接单的模式其实并不是一个需要特别进入的模式，因为这个是每个玻璃厂的固定工作模式，
+只要把文件放进去，或者提出一些流程中的需求，比如调价，就自动进入工作回路。所以『中融接单』这个概念要抹除掉。」）：
+接单、核价、对账的用法在 `config/prompt_chat.md`（【工具分组】与「## 工具组：project」），每一家厂同一份；
+一家厂、一份合同自己的事（发运地、交期、账期、条款）进那一家的公司知识。
 
 口径（同 `seed_order_package.py`）：
-- 先照程序的读法把种子校一遍（`parse_project`；工作模式的名字、指令长短照 `work_modes.settings()`、工具组要在 `TOOL_GROUPS` 里），
-  说不通当场停、一个字不写，返回 2；
-- 项目：库里没有这个编号才写；一样的不写；**不一样的不动、只列出来**——库里那一份可能已经在明言AI 里改过（`project_set`）；
-- 工作模式：公司共享里没有同名的才写；一样的不写；不一样的不动、只列出来（要换照正本重贴，在明言AI「模式切换」里改，或先删再写）。
-  写法照 `work_modes.save` 存下的样子（一行 `chat-mode:<随机串>`、owner 空 = 公司共享），不走 `save`——它要登录的人有
-  「维护 AI 规则」，种子脚本没有登录的人；写完用 `work_modes.load_custom` 读回来对；
+- 先照程序的读法把种子校一遍（`parse_project`），说不通当场停、一个字不写，返回 2；
+- 库里没有这个编号才写；一样的不写；**不一样的不动、只列出来**——库里那一份可能已经在明言AI 里改过（`project_set`）；
 - **写进真库之前先把这里列出来的清单给用户看**。`--apply` 写完读回来对，对不上返回 1。
 """
 
@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,21 +32,8 @@ if str(ROOT) not in sys.path:
 
 SEED_DIR = ROOT / "docs" / "案例1-五局-正奇未来城" / "中融知识库种子"
 DEFAULT_PROJECT_FILE = SEED_DIR / "项目-正奇未来城.yaml"
-DEFAULT_MODE_FILE = ROOT / "docs" / "中融玻璃_接单工作模式指令.md"
-DEFAULT_MODE_NAME = "中融接单"
-DEFAULT_MODE_GROUPS = "project,orders,pricing,files"
 #: 写进 updated_by 的来历
 BY = "种子脚本（tools/seed_project.py）"
-
-
-def mode_text(path) -> str:
-    """指令正本 → 发给模型的那一段：第一条 `---` 横线之后的正文（前面是给人看的说明）。"""
-    p = Path(path)
-    if not p.is_file():
-        raise SystemExit(f"文件不在：{p}")
-    text = p.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-    head, sep, body = text.partition("\n---\n")
-    return (body if sep else text).strip()
 
 
 def plan_project(conn, seed: dict) -> tuple[bool, list[str]]:
@@ -78,53 +64,17 @@ def plan_project(conn, seed: dict) -> tuple[bool, list[str]]:
     return False, lines
 
 
-def plan_mode(conn, name: str, text: str, groups: tuple) -> tuple[bool, list[str]]:
-    from bll.ai import work_modes
-
-    custom, why = work_modes.load_custom(conn, "")
-    if why:
-        return False, [f"工作模式读不出来：{why}，不动。"]
-    lines = [f"工作模式「{name}」（公司共享）：工具组 {'、'.join(groups)}，指令 {len(text)} 字。"]
-    same = [m for m in custom if not m.owner and m.name == name]
-    if not same:
-        lines.append("公司共享里没有这个名字：写。")
-        return True, lines
-    m = same[0]
-    if m.instructions == text and set(m.groups) == set(groups):
-        lines.append("公司共享里那一个和正本一样：不写。")
-        return False, lines
-    lines.append("公司共享里已经有这个名字、和正本不一样：不动。")
-    return False, lines
-
-
-def write_mode(conn, name: str, text: str, groups: tuple) -> None:
-    from bll import clock
-    from bll.ai import work_modes
-
-    values = json.dumps({"owner": "", "instructions": text, "groups": list(groups), "strong": False,
-                         "updated_by": BY}, ensure_ascii=False)
-    conn.execute("INSERT INTO form_drafts(form_key, order_id, title, values_json, updated_at) VALUES(?,?,?,?,?)",
-                 (work_modes.FORM_PREFIX + uuid.uuid4().hex[:16], None, name, values, clock.now_str()))
-    conn.commit()
-
-
 def main(argv: list) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:  # noqa: BLE001 - 老环境、测试里接管的输出没有 reconfigure
         pass
-    ap = argparse.ArgumentParser(description="把一家厂的项目文件夹与接单工作模式写进它的公司库（缺省只列计划）")
+    ap = argparse.ArgumentParser(description="把一家厂的项目文件夹写进它的公司库（缺省只列计划）")
     ap.add_argument("--db", required=True, help="目标公司库的 db.yaml（或一个已有的 SQLite 库文件）")
     ap.add_argument("--project-file", default=str(DEFAULT_PROJECT_FILE), help="项目种子 YAML（key / title / project）")
-    ap.add_argument("--mode-file", default=str(DEFAULT_MODE_FILE), help="工作模式指令正本（横线之后是正文）")
-    ap.add_argument("--mode-name", default=DEFAULT_MODE_NAME, help="工作模式的名字")
-    ap.add_argument("--mode-groups", default=DEFAULT_MODE_GROUPS, help="一开始就开着的工具组，逗号隔开")
-    ap.add_argument("--no-mode", action="store_true", help="只写项目，不写工作模式")
     ap.add_argument("--apply", action="store_true", help="真写（不带只列计划）")
     args = ap.parse_args(argv)
 
-    from bll.ai import work_modes
-    from bll.ai.tools import TOOL_GROUPS
     from bll.projects import store
     from bll.projects.model import parse_project, project_dict
     from tools.seed_order_package import _connect, _load_yaml
@@ -134,19 +84,6 @@ def main(argv: list) -> int:
         if set(seed) - {"key", "title", "project"} or not isinstance(seed.get("project"), dict):
             raise ValueError("项目种子要写成 key / title / project 三项")
         want = parse_project(str(seed.get("key") or ""), seed["project"], title=str(seed.get("title") or ""))
-        name, text, groups = "", "", ()
-        if not args.no_mode:
-            name = str(args.mode_name or "").strip()
-            text = mode_text(args.mode_file)
-            groups = tuple(g.strip() for g in str(args.mode_groups or "").split(",") if g.strip())
-            conf = work_modes.settings()
-            bad = [g for g in groups if g not in TOOL_GROUPS]
-            if bad:
-                raise ValueError("没有这几组工具：" + "、".join(bad))
-            if not name or len(name) > conf["name_max"]:
-                raise ValueError(f"工作模式名字要有、最多 {conf['name_max']} 个字")
-            if not text or len(text) > conf["instructions_max"]:
-                raise ValueError(f"工作模式指令要有、最多 {conf['instructions_max']} 个字（现在 {len(text)} 字）")
     except ValueError as exc:
         print(f"种子说不通，一个字没写：{exc}")
         return 2
@@ -157,35 +94,19 @@ def main(argv: list) -> int:
         print(f"【项目文件夹】（种子：{args.project_file}）")
         write_project, lines = plan_project(conn, seed)
         print("\n".join(lines))
-        write_m = False
-        if not args.no_mode:
-            print()
-            print(f"【工作模式】（正本：{args.mode_file}）")
-            write_m, lines = plan_mode(conn, name, text, groups)
-            print("\n".join(lines))
         print()
         if not args.apply:
             print("（只列了计划，没有写；真写加 --apply）")
             return 0
-        if write_project:
-            store.save_project(conn, want.key, seed["project"], title=str(seed.get("title") or ""), note=BY)
-        if write_m:
-            write_mode(conn, name, text, groups)
-        bad = []
-        if write_project:
-            back, why = store.load_project(conn, want.key)
-            if back is None or project_dict(back) != project_dict(want):
-                bad.append(f"项目读回来和种子对不上（{why or '内容不一样'}）")
-        if write_m:
-            custom, why = work_modes.load_custom(conn, "")
-            got = [m for m in custom if not m.owner and m.name == name]
-            if not got or got[0].instructions != text or set(got[0].groups) != set(groups):
-                bad.append(f"工作模式读回来和正本对不上（{why or '内容不一样'}）")
-        if bad:
-            print("写了，但" + "；".join(bad) + "。")
+        if not write_project:
+            print("没有要写的。")
+            return 0
+        store.save_project(conn, want.key, seed["project"], title=str(seed.get("title") or ""), note=BY)
+        back, why = store.load_project(conn, want.key)
+        if back is None or project_dict(back) != project_dict(want):
+            print(f"写了，但项目读回来和种子对不上（{why or '内容不一样'}）。")
             return 1
-        done = [x for x, on in (("项目文件夹", write_project), ("工作模式", write_m)) if on]
-        print(("已写进目标库：" + "、".join(done) + "，读回来对过了。") if done else "没有要写的。")
+        print("已写进目标库：项目文件夹，读回来对过了。")
         return 0
     finally:
         conn.close()

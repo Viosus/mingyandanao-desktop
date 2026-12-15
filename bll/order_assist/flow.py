@@ -88,10 +88,14 @@ class Question:
     item_options: tuple = ()    # 单选题清单上的选项（「其他」那一句怎么写要看有没有「其他」这一项）
     options: list = field(default_factory=list)
     other: bool = False         # 摆不摆「其他」（自己写）
+    #: 题自己带的参数（2026-12-14 项目里的一批，`project_flow`：「其他」写的那一句改哪几行、哪个文件）
+    data: dict = field(default_factory=dict)
 
     @property
     def step_name(self) -> str:
-        return dict(STEPS).get(self.step, "")
+        from bll.order_assist import project_flow
+
+        return dict(STEPS + project_flow.STEPS).get(self.step, "")
 
     @property
     def recommended(self) -> Option | None:

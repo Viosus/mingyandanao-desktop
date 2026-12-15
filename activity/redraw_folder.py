@@ -63,8 +63,10 @@ class RedrawPlanWorker(QThread):
         self.done.emit(plan, "" if plan.ok else plan.note)
 
 
-def _fetch_and_plan(row: dict, should_stop, progress) -> tuple:
-    """取回原件（`blobs.materialize`，云端为真）、读图上的尺寸（`redraw.plan_redraw`）。回 (RedrawPlan 或 None, 没做成的那一句)。"""
+def _fetch_and_plan(row: dict, should_stop, progress, which: str = "in", name: str = "") -> tuple:
+    """取回原件（`blobs.materialize`，云端为真）、读图上的尺寸（`redraw.plan_redraw`）。回 (RedrawPlan 或 None, 没做成的那一句)。
+    `which`：`in` 对内（缺省，卡片右上角那颗）/ `out` 对外（2026-12-14 订单助手「文件加工」那一题另出对外格式）。
+    `name`：产物照它起名（`redraw_detect.source_name`，文件夹里同名不同内容的接上一级目录）；不给照 `name_of`。"""
     from bll.errtext import said
     from bll.formats import redraw, redraw_detect as rd
     from bll.store import blobs, db
@@ -84,7 +86,8 @@ def _fetch_and_plan(row: dict, should_stop, progress) -> tuple:
             pass
     if not path:
         return None, rd.NO_FILE_SAID.format(why=note or "云端没有这份文件。")
-    plan = redraw.plan_redraw(path, which="in", name=str(row.get("file_name") or ""),
+    # 产物照原件的名字起（`redraw_detect.name_of`）：不给的话 plan 照取回来的缓存路径起，那是内容指纹名
+    plan = redraw.plan_redraw(path, which=which, name=name or rd.name_of(row),
                               should_stop=should_stop, progress=progress)
     return plan, "" if plan.ok else plan.note
 
@@ -95,9 +98,11 @@ class _DrawWorker(QThread):
     done = Signal(object, str)      # (RedrawPlan 或 None, 没做成时的那一句)
     progress = Signal(str)
 
-    def __init__(self, row: dict, parent=None) -> None:
+    def __init__(self, row: dict, parent=None, *, which: str = "in", name: str = "") -> None:
         super().__init__(parent)
         self._row = row
+        self._which = which
+        self._name = name
         self._stop = False
 
     def request_stop(self) -> None:
@@ -105,7 +110,7 @@ class _DrawWorker(QThread):
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例走 SYNC
         plan, why = _fetch_and_plan(self._row, lambda: self._stop or self.isInterruptionRequested(),
-                                    self.progress.emit)
+                                    self.progress.emit, self._which, self._name)
         self.done.emit(plan, why)
 
 
@@ -288,8 +293,9 @@ class RedrawFolder(QObject):
                 pass                        # 页面已经被 Qt 收了
         return text
 
-    def start(self, row) -> str:
-        """点了「自动制图」：后台取回原件、读图上的尺寸 → 确认窗 → 画 → 存进这个文件夹。返回中文一句话。"""
+    def start(self, row, *, which: str = "in") -> str:
+        """点了「自动制图」：后台取回原件、读图上的尺寸 → 确认窗 → 画 → 存进这个文件夹。返回中文一句话。
+        `which`：`in` 对内（卡片右上角那颗恒对内）/ `out` 对外（订单助手「文件加工」那一题，2026-12-14）。"""
         from activity import upload_tasks
         from bll.auth import features
         from bll.formats import redraw, redraw_detect as rd
@@ -303,13 +309,15 @@ class RedrawFolder(QObject):
         oid = self._oid
         if oid is None:
             return self._say("不在某一单的文件夹里，没有画。")
-        if not rd.enabled():
+        which = "out" if which == "out" else "in"
+        if which == "in" and not rd.enabled():
             return self._say(redraw.NO_STANDARD_SAID)
         self._drawing = (int(oid), dict(row))
+        name = rd.source_name(row, self._files)
         if upload_tasks.SYNC:
-            plan, why = _fetch_and_plan(dict(row), lambda: self._closing, None)
+            plan, why = _fetch_and_plan(dict(row), lambda: self._closing, None, which, name)
             return self._say(self._on_planned(plan, why))
-        worker = _DrawWorker(dict(row), self)
+        worker = _DrawWorker(dict(row), self, which=which, name=name)
         worker.progress.connect(self._say)
         worker.done.connect(lambda plan, why: self._say(self._on_planned(plan, why)))
         worker.finished.connect(self._on_plan_finished)

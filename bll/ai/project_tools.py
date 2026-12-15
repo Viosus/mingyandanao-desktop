@@ -462,33 +462,41 @@ def _file_result(ctx, path, said: str) -> str:
     return said + ("表已经放进对话里了。" if _offer(ctx, path, said) else "表已经出好了。")
 
 
-def project_statement(conn, args: dict, ctx=None) -> str:
-    """某个月的对账单（这个月发货的、收钱那几批的每一行）。出了就记一笔更改记录（改价时据此说哪几个月要重出）。"""
+def statement_file(conn, args: dict) -> tuple:
+    """某个月的对账单出成一份表：(表的路径或 None, 那一句结果)。明言AI 的 `project_statement` 与订单助手「对账」那一步
+    （`bll/order_assist/project_flow.py`）同用这一份。出了就记一笔更改记录（改价时据此说哪几个月要重出）。"""
     from bll import errtext
     from bll.projects import exports as px
     from bll.projects import store
 
     held = _gate(money=True, tail="，没有出对账单。")
     if held:
-        return held
+        return None, held
     month = _s((args or {}).get("month"))
     if len(month) != 7 or month[4] != "-":
-        return "参数缺失：month（月份 YYYY-MM）"
+        return None, "参数缺失：month（月份 YYYY-MM）"
     view, why = _view(conn, args)
     if view is None:
-        return why
+        return None, why
     try:
         path, st = px.statement_xlsx(view, month)
     except OSError as exc:
-        return f"对账单存不下：{errtext.said(exc)}"
+        return None, f"对账单存不下：{errtext.said(exc)}"
     if not st.rows:
-        return f"{month} 没有记过发货、收钱的批次，对账单是空的。" + ("" if not st.skipped else "；".join(st.skipped))
+        return None, (f"{month} 没有记过发货、收钱的批次，对账单是空的。"
+                      + ("" if not st.skipped else "；".join(st.skipped)))
     store.note_statement(conn, view.project.key, month, st.amount)
     said = (f"{month} 对账单：{len(st.rows)} 行 {_n(st.area)}㎡，合计 {_money(st.amount)}"
             + ("（有行算不出，合计没写）" if st.amount is None else "") + "。")
     if st.skipped:
         said += "没算进来的：" + "；".join(st.skipped) + "。"
-    return _file_result(ctx, path, said)
+    return path, said
+
+
+def project_statement(conn, args: dict, ctx=None) -> str:
+    """某个月的对账单（这个月发货的、收钱那几批的每一行），交进对话。"""
+    path, said = statement_file(conn, args)
+    return _file_result(ctx, path, said) if path else said
 
 
 def project_supply_detail(conn, args: dict, ctx=None) -> str:
@@ -808,6 +816,71 @@ def brief_project_unlink(conn, args: dict, ctx=None):
     return Brief(f"把 {len(ids)} 个文件夹移出项目。", lines=tuple(_folder_line(conn, oid) for oid in ids[:20]), unit="个")
 
 
+# ---------------------------------------------------------------- 写：项目里新建一批（2026-12-14）
+#
+# 用户 2026-12-14：「助手需要能帮助用户在项目的时间线里新加子项目并且进行文件加工。」时间线最后那张「+」（资源页
+# `add_project_batch`）在对话里的那一条：新建一个文件夹（需方照项目、名字照人说的或包名）、挂进这个项目。只新增、
+# 只挂新建的那一个，直接做（铁律 2）；文件放进去用 assign_to_order，加工用 convert_file / 订单助手卡。
+
+
+def _plan_new_batch(conn, args: dict):
+    """(项目, 文件夹名, 原因)。"""
+    from bll.projects import store, timeline
+
+    if not timeline.can_add():
+        return None, "", timeline.CANNOT_ADD_SAID
+    project, why = store.load_project(conn, _s((args or {}).get("project")))
+    if project is None:
+        return None, "", why
+    title = _s((args or {}).get("title")) or project.name
+    return project, title[:200], ""
+
+
+def precheck_project_batch_new(conn, args: dict) -> str:
+    return _gate() or _plan_new_batch(conn, args)[2]
+
+
+def project_batch_new(conn, args: dict) -> str:
+    from bll.projects import link, store
+    from bll.store.order_ops import create_order
+
+    held = _gate(tail="，没有新建。")
+    if held:
+        return held
+    args = args if isinstance(args, dict) else {}
+    project, title, why = _plan_new_batch(conn, args)
+    if project is None:
+        return f"{why}没有新建。"
+    try:
+        oid, _no = create_order(conn, customer=project.customer, project_name=title,
+                                order_date=_s(args.get("order_date")), order_no=_s(args.get("order_no")))
+    except ValueError as exc:
+        return f"{exc}没有新建。"
+    linked = link.link(conn, project.key, oid)
+    if store.batch_of(conn, oid)[0] is None:
+        return f"已新建一单（文件夹 {oid}），没挂进项目：{linked}"
+    return f"已在项目「{project.name}」里新建一批：文件夹 {oid}（{title}）。"
+
+
+def brief_project_batch_new(conn, args: dict, ctx=None):
+    from bll.ai.tool_brief import Brief
+
+    args = args if isinstance(args, dict) else {}
+    project = None
+    if conn is not None:
+        from bll.projects import store
+
+        project = store.load_project(conn, _s(args.get("project")))[0]
+    name = project.name if project else (_s(args.get("project")) or "未提供")
+    title = _s(args.get("title")) or (project.name if project else "未提供")
+    bits = [f"文件夹名「{title}」"]
+    if _s(args.get("order_no")):
+        bits.append(f"订单号 {_s(args.get('order_no'))}")
+    if _s(args.get("order_date")):
+        bits.append(f"下单日期 {_s(args.get('order_date'))}")
+    return Brief(f"在项目「{name}」里新建一批：" + "，".join(bits) + "。", unit="批")
+
+
 # ---------------------------------------------------------------- 写：批次与行
 
 
@@ -870,22 +943,28 @@ def precheck_project_batch_set(conn, args: dict) -> str:
     return _gate() or _plan_batch(conn, args)[3]
 
 
-def project_batch_set(conn, args: dict) -> str:
+def apply_batch(conn, args: dict) -> tuple[bool, str]:
+    """按这一次的情况改一批（`_plan_batch` 那几格）：(改成没有, 那一句结果)。明言AI 的 `project_batch_set` 与
+    订单助手卡上「定待定事项 / 记发货」那几题（人点的那一下就是确认）同用这一份。"""
     from bll.projects import store
 
     held = _gate(tail="，没有改。")
     if held:
-        return held
+        return False, held
     state, old, changes, why = _plan_batch(conn, args)
     if why:
-        return f"{why}没有改。"
+        return False, f"{why}没有改。"
     try:
         store.save_batch(conn, state, old=old, field="、".join(c[0] for c in changes),
                          old_value="；".join(c[1] for c in changes), new_value="；".join(c[2] for c in changes))
     except ValueError as exc:
-        return f"{exc}没有改。"
-    return f"{_folder_line(conn, state.order_id)}：" + "；".join(
+        return False, f"{exc}没有改。"
+    return True, f"{_folder_line(conn, state.order_id)}：" + "；".join(
         (f"{a} 记上 {c}" if not b else f"{a} {b} 改成 {c}") for a, b, c in changes) + "。"
+
+
+def project_batch_set(conn, args: dict) -> str:
+    return apply_batch(conn, args)[1]
 
 
 def brief_project_batch_set(conn, args: dict, ctx=None):
@@ -920,7 +999,9 @@ def _plan_lines(conn, args: dict):
     if bp is None:
         return None, None, None, [], {}, f"文件夹 {oid[0]} 看不到。"
     wanted = {norm_no(x) for x in _texts(args.get("glass_nos"))}
-    keys = [ln.key for ln in bp.lines if wanted and (norm_no(ln.glass_no) in wanted or ln.key in wanted)]
+    # 行键也按归一后的比（订单助手卡上那几题交的是行键，玻璃编号里有小写、全角时原样比对不上）
+    keys = [ln.key for ln in bp.lines
+            if wanted and (norm_no(ln.glass_no) in wanted or norm_no(ln.key) in wanted)]
     if args.get("all_lines"):
         keys = [ln.key for ln in bp.lines]
     if not keys:
@@ -977,21 +1058,27 @@ def precheck_project_line_set(conn, args: dict) -> str:
     return _gate() or _plan_lines(conn, args)[5]
 
 
-def project_line_set(conn, args: dict) -> str:
+def apply_lines(conn, args: dict) -> tuple[bool, str]:
+    """按这一次的情况改一批里几行的算法：(改成没有, 那一句结果)。明言AI 的 `project_line_set` 与订单助手卡上
+    「按哪个规格算」那一题同用这一份。"""
     from bll.projects import store
 
     held = _gate(tail="，没有改。")
     if held:
-        return held
+        return False, held
     state, old, bp, keys, new, why = _plan_lines(conn, args)
     if why:
-        return f"{why}没有改。"
+        return False, f"{why}没有改。"
     said = _line_change_said(new)
     try:
         store.save_batch(conn, state, old=old, action="project_line_set", field="、".join(keys[:20]), new_value=said)
     except ValueError as exc:
-        return f"{exc}没有改。"
-    return f"{bp.batch.label} 的 {len(keys)} 行改好了：{said}。"
+        return False, f"{exc}没有改。"
+    return True, f"{bp.batch.label} 的 {len(keys)} 行改好了：{said}。"
+
+
+def project_line_set(conn, args: dict) -> str:
+    return apply_lines(conn, args)[1]
 
 
 def brief_project_line_set(conn, args: dict, ctx=None):

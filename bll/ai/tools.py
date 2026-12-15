@@ -2402,6 +2402,17 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["order_id"]),
              _project_tools.project_line_set, False, brief=_project_tools.brief_project_line_set,
              precheck=_project_tools.precheck_project_line_set, needs_data="project"),
+    # 2026-12-14 用户：助手要能在项目的时间线里新加一批（同时间线最后那张「+」）。只新建、只挂新建的那一个，直接做
+    ToolSpec("project_batch_new",
+             "在项目里新建一批：新建一个订单文件夹（需方照项目），挂进这个项目的时间线。title 是文件夹名（订单包的包名，"
+             "或用户说的叫法；不给 = 项目名）；order_no 只填用户给的或单据上写着的订单号；order_date 下单日期 YYYY-MM-DD"
+             "（不给 = 今天）。文件放进去用 assign_to_order。只新建一个，直接执行，不弹确认卡",
+             _p({"project": _project_tools.PROJECT_PROP,
+                 "title": {"type": "string", "description": "文件夹名（订单包的包名）"},
+                 "order_no": {"type": "string", "description": "订单号；没有就不填"},
+                 "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD"}}),
+             _project_tools.project_batch_new, False, asks=False, brief=_project_tools.brief_project_batch_new,
+             precheck=_project_tools.precheck_project_batch_new, needs_data="project"),
     ToolSpec("brand_table_edit",
              "改流动价格表（改价以外的）：加一类、改一类、删一类、加一个品牌、改「其他」里包含谁、把「其他」里的一家单列出来、"
              "把单列的一家并回「其他」、设缺省品牌、品牌改名、删一个品牌、上移下移。ops 一次交几处、照先后做；"
@@ -2883,11 +2894,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "project": ("项目文件夹",
                 "长期框架合同（一个项目下面一批批订单包）：批次表、每批按下单日期取联动调价的价、合同累计与超额、"
                 "月份对账单、供货明细、结算审定单、改价影响、台账里没有的规格、补单查原单，按每一次的情况改一批的下单日期、"
-                "类别、收不收钱、发货、几行按哪个规格算",
+                "类别、收不收钱、发货、几行按哪个规格算，在项目里新建一批",
                 ("project_list", "project_overview", "project_batches", "project_batch_detail", "project_new_specs",
                  "project_supplement_lookup", "project_price_impact", "project_statement", "project_supply_detail",
                  "project_settlement_draft", "project_new_spec_draft", "project_create", "project_set",
-                 "project_link", "project_unlink", "project_batch_set", "project_line_set")),
+                 "project_link", "project_unlink", "project_batch_set", "project_line_set", "project_batch_new")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）

@@ -60,6 +60,7 @@ class FolderFacts:
     erp_order_no: str = ""         # 录进 ERP 之后 ERP 给的号
     finals_left: int = -1          # 已制合同里还有几份没录进 ERP（`erp_entry.finals_left`）；-1 = 不知道（照订单号判）
     final_name: str = ""           # 合同预览那一份放进已制合同时叫什么（订单号_版式名，同 `assist_finalize`；2026-12-12 问人那一题用）
+    preview_layout: str = ""       # 合同预览此刻摆的是哪一种版式（2026-12-14 项目里的一批：「提料单转本厂订单」那一题看它）
 
 
 def open_problems(res) -> bool:

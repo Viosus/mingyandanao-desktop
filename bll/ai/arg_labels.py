@@ -310,7 +310,7 @@ def _table(pairs: dict) -> Callable[[str], str]:
     return lambda code: pairs.get(code, "")
 
 
-# 项目文件夹（2026-12-13，`bll/ai/project_tools.py`）：十七个工具共用一份叫法（文件夹编号、批次、月份…）
+# 项目文件夹（2026-12-13，`bll/ai/project_tools.py`）：十八个工具共用一份叫法（文件夹编号、批次、月份…）
 _PROJECT_ARG_ZH: Dict[str, str] = {
     "project": "哪个项目", "order_id": "哪个文件夹", "order_ids": "哪几个文件夹", "batch": "哪一批",
     "version": "试算的一版", "b_per_crate": "原片价（元/重箱）", "effective_date": "生效日期",
@@ -324,11 +324,12 @@ _PROJECT_ARG_ZH: Dict[str, str] = {
     "lead_days": "几天到货", "pay_months": "账期几个月", "guarantee_pct": "保函百分比", "bill_spare": "备料算不算钱",
     "order_date": "下单日期", "category": "类别", "charge": "收不收钱", "delivered_on": "发货日期", "note": "发货备注",
     "separate": "单算的提料单", "all_lines": "整批每一行", "spec": "按哪个规格算", "skip": "不算钱",
+    "title": "文件夹名", "order_no": "订单号",
 }
 for _tool in ("project_list", "project_overview", "project_batches", "project_batch_detail", "project_new_specs",
               "project_supplement_lookup", "project_price_impact", "project_statement", "project_supply_detail",
               "project_settlement_draft", "project_new_spec_draft", "project_create", "project_set", "project_link",
-              "project_unlink", "project_batch_set", "project_line_set"):
+              "project_unlink", "project_batch_set", "project_line_set", "project_batch_new"):
     TOOL_ARG_ZH[_tool] = dict(_PROJECT_ARG_ZH)
 
 #: 哪一格的值是码、怎么翻：(工具 或 "*", 参数) → fn(码) -> 中文（翻不出回空串）。**引用已有的码表，别在这里抄第二份**；

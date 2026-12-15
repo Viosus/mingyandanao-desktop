@@ -90,6 +90,69 @@ GLASS_COUNT = "世上没有的玻璃 {n} 种"
 EXCUSED_LINE = "这一单不算缺"
 
 
+# ---------------------------------------------------------------- 项目里的一批（2026-12-14，`project_flow.py`）
+#
+# 用户 2026-12-14「按照A改，助手需要能帮助用户在项目的时间线里新加子项目并且进行文件加工」：挂在项目里的批次文件夹
+# 不问三十一项清单（合同定了的那几样不算缺），步骤换成下面五格。标题是问话、选项是值或动作的名字、灰字是数据（铁律 12）。
+
+#: 阶段条上的五格
+PROJECT_STEPS = ("核这一批", "定待定事项", "文件加工", "记发货", "对账")
+
+#: 这一批此刻的样子（数据）
+P_LINES = "{lines} 行 {area}㎡"
+P_AMOUNT = "金额 {amount}"
+P_AMOUNT_PART = "金额算不全（算得出的 {amount}）"
+P_AMOUNT_PENDING = "收不收钱没定"
+P_NO_CHARGE = "不收钱"
+P_VERSIONS = "台账 {versions}"
+P_ORDER_DATE = "下单 {date}"
+P_ORDER_DATE_FROM = "下单 {date}（{source}）"
+P_NO_DATE = "下单日期未提供"
+P_DELIVERED = "发货 {days}"
+P_LEFT = "还有 {n} 行没记发货"
+P_LOADING = "正在读这一批"
+P_LOAD_FAILED = "这一批没读出来：{why}"
+
+#: 问题的标题
+Q_P_CHECK = "这一批核过了吗？"
+Q_P_CHARGE = "这一批{category}收不收钱？"
+Q_P_DATE = "这一批的下单日期？"
+Q_P_SPEC_MANY = "{nos}按哪个规格算？"
+Q_P_SPEC_NONE = "{nos}台账里没有这个规格，按哪个算？"
+Q_P_SPARE = "{nos}的备料算不算钱？"
+Q_P_DRAW = "「{name}」转成哪种图？"
+Q_P_ORDER = "提料单转本厂订单？"
+Q_P_ORDER_SAVE = "把「{name}」存进本单？"
+Q_P_DELIVER = "这一批发货了吗？"
+Q_P_STATEMENT = "出 {month} 对账单？"
+Q_P_NEW = "在「{project}」里新建一批？"
+
+#: 选项上的名字
+P_CHECKED = "核过了"
+P_OPEN_PROJECT = "打开项目"
+P_CHARGE_YES = "收"
+P_CHARGE_NO = "不收"
+P_SKIP_LINES = "不算钱"
+P_SPARE_YES = "算"
+P_SPARE_NO = "不算"
+P_DRAW_IN = "对内绘图"
+P_DRAW_OUT = "对外绘图"
+P_ORDER_FILL = "转本厂订单"
+P_ORDER_SAVE = "存进本单"
+P_ORDER_REFILL = "重新填写"
+P_DELIVER_TODAY = "今天全部发了"
+P_STATEMENT = "出对账单"
+P_NEW = "新建批次"
+
+#: 题下面那一行（数据）
+P_DRAW_DONE = "已有{names}"
+P_FILLING = "正在填订单"
+P_FILL_FAILED = "订单没填成：{why}"
+
+#: 「其他」写的对不上时那一句（结果）
+P_NOT_DATE = "「{value}」不是一个日子。"
+
+
 def blanks_line(names) -> str:
     """合同预览空着哪几格（数据）；一格都不空回「合同已填好」。"""
     names = [str(n) for n in (names or ()) if str(n or "").strip()]

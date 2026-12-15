@@ -1,7 +1,8 @@
 """明言AI 的「项目文件夹」工具组（2026-12-13，`bll/ai/project_tools.py`）。
 
 用户：「所有的功能都要能在明言AI的窗口里被调用，并且让客户能按照每一次的情况通过交互进行微调。」锁的事：
-- 十七个工具都在「项目文件夹」那一组、有中文名；除了建项目与列项目，只给库里有项目的厂摆（`needs_data="project"`）；
+- 十八个工具都在「项目文件夹」那一组、有中文名；除了建项目与列项目，只给库里有项目的厂摆（`needs_data="project"`）；
+- 2026-12-14「在项目里新建一批」（`project_batch_new`）：只新建一个、挂进项目，直接做；需方照项目；用不了新建的账号拦下；
 - 读的直接跑、带钱的过看价闸（看不到价的人只看得到批次、面积、待定事项）；出表的直接做、交进对话、不登记进库；
 - **确认卡**：新挂一个文件夹直接做、从别的项目挪过来弹卡；改项目、改批次、改行、移出、建项目都弹卡，卡那一句说清改哪几项
   「原来的 改成 新的」；做不了的（参数不对、规格台账里没有）弹卡之前就拦下；
@@ -66,8 +67,8 @@ def _two_batches(env):
 # ================================================================ 登记
 
 
-def test_seventeen_tools_in_one_group_with_names_and_data_needs():
-    assert len(PROJECT_TOOLS) == 17 and all(n in TOOLS for n in PROJECT_TOOLS)
+def test_eighteen_tools_in_one_group_with_names_and_data_needs():
+    assert len(PROJECT_TOOLS) == 18 and all(n in TOOLS for n in PROJECT_TOOLS)
     for name in PROJECT_TOOLS:
         assert tool_name_zh(name) != name, name
         want = "" if name in ("project_list", "project_create", "project_link") else "project"
@@ -210,3 +211,33 @@ def test_odd_arguments_never_raise(tool, args, env, seeing):
         assert isinstance(spec.brief(conn, args, None), Brief)
     if spec.precheck is not None:
         assert isinstance(spec.precheck(conn, args), str)
+
+
+# ================================================================ 项目里新建一批（2026-12-14）
+
+
+def test_a_new_batch_is_made_in_the_project_directly(env, monkeypatch):
+    from bll.projects import timeline
+
+    conn, _tmp = env
+    monkeypatch.setattr(timeline, "can_add", lambda ident=None: True)
+    assert asks_card(TOOLS["project_batch_new"], lambda: conn, {"title": "ZQWL-BLT600 3A#玻璃提料20260110"}) is False
+    brief = TOOLS["project_batch_new"].brief(conn, {"title": "ZQWL-BLT600 3A#玻璃提料20260110"}, None)
+    assert isinstance(brief, Brief) and "某某未来城" in brief.said and "ZQWL-BLT600" in brief.said
+    said = project_tools.project_batch_new(conn, {"title": "ZQWL-BLT600 3A#玻璃提料20260110"})
+    assert "新建一批" in said, said
+    row = conn.execute("SELECT id, customer, project_name FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["customer"] == store.load_project(conn, "zq")[0].customer, "需方照项目"
+    state, _old = store.batch_of(conn, int(row["id"]))
+    assert state is not None and state.project == "zq", "挂进了这个项目"
+
+
+def test_a_new_batch_is_refused_for_people_who_cannot_make_folders(env, monkeypatch):
+    from bll.projects import timeline
+
+    conn, _tmp = env
+    monkeypatch.setattr(timeline, "can_add", lambda ident=None: False)
+    before = conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"]
+    assert project_tools.precheck_project_batch_new(conn, {}) == timeline.CANNOT_ADD_SAID
+    assert timeline.CANNOT_ADD_SAID in project_tools.project_batch_new(conn, {})
+    assert conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"] == before

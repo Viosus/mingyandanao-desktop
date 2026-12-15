@@ -4265,6 +4265,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._preview_schedule()
         # 「自动制图」：这一单的文件里认过的读回来、没认过的排进后台（不在某一单的文件夹里 = 停下）
         self._redraw.on_files(self._folder_key if isinstance(self._folder_key, int) else None, files)
+        if isinstance(self._folder_key, int):
+            # 订单助手（2026-12-14 项目里的一批）：文件读出来了 / 变了——有哪几份加工图、画过没有、存没存过本厂订单
+            self.folder_state_changed.emit(int(self._folder_key))
 
     def _on_redraw_changed(self, oid) -> None:
         """这一单卡片上的「自动制图」变了（认出了一份 / 画完了一份）：只换文件卡片那几张，选中照留。"""
@@ -5383,13 +5386,85 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                             priced=priced, draft="ready" if contract_pv else str(st.get("status") or ""),
                             draft_why=str(st.get("why") or ""),
                             preview_blanks=tuple(assist_card.blank_names(pv)) if contract_pv else (),
-                            preview_ready=contract_pv, erp_usable=self._erp_push_usable(), finals_left=left)
+                            preview_ready=contract_pv, erp_usable=self._erp_push_usable(), finals_left=left,
+                            preview_layout=layout)
         if contract_pv:
             # 「放进已制合同」那一题上写的名字（2026-12-12 一次问一题）：同 `assist_finalize` 起的那个名字
             titles = dict(doc_preview.order_layout_titles())
             no = self._order_contract.get(oid, "") or f"单{oid}"
             facts.final_name = f"{no}_{titles.get(layout, layout)}"
         return res, facts
+
+    # ---- 项目里的一批（2026-12-14，`bll/order_assist/project_flow.py`）：用户「按照A改，助手需要能帮助用户在项目的
+    # 时间线里新加子项目并且进行文件加工」。这几条只交现成的东西、只转调本页现成的那几条路，不连库
+
+    def assist_project(self, oid) -> str:
+        """这个文件夹挂在哪个项目里（项目编号；没挂回空串）。照列表那一层读回来的项目那一排（`strip_rows`），不连库。"""
+        oid = _as_id(oid)
+        if oid is None:
+            return ""
+        for r in self._projects:
+            if any(_as_id(m.get("order_id")) == oid for m in r.get("members") or () if isinstance(m, dict)):
+                return str(r.get("key") or "")
+        return ""
+
+    def assist_files(self, oid):
+        """这个文件夹此刻摆着的文件行；还没读出来（或读的不是这一单）回 None。"""
+        if oid is None or oid != self.assist_folder() or self._files_scope != oid or self._files_why:
+            return None
+        return list(self._files)
+
+    def assist_processing(self, oid, facts=None):
+        """项目里的一批文件加工到了哪儿（`project_flow.processing`）：哪几份加工图、画过对内 / 对外没有，
+        有没有提料单、存没存过本厂订单、合同预览此刻是不是填好的那一份本厂订单。画不了的（没配标准、岗位用不了
+        自动制图）、转不了的（用不了预览、看不了价、这家停用了「订单」那一种）不摆。"""
+        from bll.dwg.draw import company
+        from bll.inbox import doc_preview
+        from bll.order_assist import project_flow
+
+        draw = self._feat.ok("orders.redraw")
+        title = ""
+        if self._preview_allowed() and getattr(facts, "priced", False):
+            title = dict(doc_preview.order_layout_titles()).get(project_flow.ORDER_LAYOUT, "")
+        return project_flow.processing(self.assist_files(oid), can_in=draw and company.ready("in"),
+                                       can_out=draw and company.ready("out"), order_title=title, facts=facts)
+
+    def assist_redraw(self, file_id, which: str = "in") -> str:
+        """卡上「对内绘图 / 对外绘图」：这个文件夹里那一份加工图照公司的绘图标准画（同卡片右上角「自动制图」那一条，
+        确认窗里核过才画，画好存进这个文件夹）。"""
+        fid = _as_id(file_id)
+        row = next((f for f in self.assist_files(self.assist_folder()) or () if _as_id(f.get("id")) == fid), None)
+        if row is None:
+            said = "这一份加工图已经不在这个文件夹里了。"
+            self._hint.setText(said)
+            return said
+        if self._feat.off("orders.redraw"):
+            said = self._feat.said("orders.redraw")
+            self._hint.setText(said)
+            return said
+        return self._redraw.start(row, which="out" if which == "out" else "in")
+
+    def assist_fill_order(self) -> str:
+        """卡上「转本厂订单 / 重新填写」：合同预览换到「订单」那一种，再点它的「填写」（整理功能照文件夹里的提料单填）。"""
+        from bll.order_assist import project_flow
+
+        if not self._preview_allowed():
+            return ""
+        if self._preview_layout != project_flow.ORDER_LAYOUT:
+            self._on_preview_layout(project_flow.ORDER_LAYOUT)
+        return self._preview_fill()
+
+    def assist_save_preview(self) -> str:
+        """卡上「存进本单」：同合同预览那颗（眼前这一份存成这一单的一份文件）。"""
+        if not self._preview_allowed():
+            return ""
+        return self._preview_save()
+
+    def assist_open_project(self, key: str) -> str:
+        """卡上「打开项目」：进这个项目（五个页签：批次、待定事项、对账……）。"""
+        said = self.enter_project(key)
+        self._hint.setText(said)
+        return said
 
     def assist_pick(self, oid, key: str, value: str) -> str:
         """卡上点了某一项的某个值：同审单详情「值」那一格的下拉（`items.plan_choice` → 当场记下 / 弹那扇小窗）。"""

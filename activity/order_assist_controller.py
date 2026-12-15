@@ -26,6 +26,13 @@
    录进 ERP 那一串每一句结果都听着（`ErpPushFlow.listeners`），后台没成那一句换进那一笔、重摆卡片（原先读 ERP 没成，
    卡上一直摆着「正在读 ERP」）。这一样答成了（不再出现）那一笔就扔掉。
 
+7. **挂在项目里的一批**（2026-12-14 用户：「按照A改，助手需要能帮助用户在项目的时间线里新加子项目并且进行文件加工」，
+   `bll/order_assist/project_flow.py`）：资源页说这个文件夹挂在哪个项目里（`assist_project`，不连库）——是的话不问三十一项清单、
+   不问模型要推荐，后台读这一批（`_load_batch` → `project_flow.load`，文件夹里的文件变了再读一遍），卡上换成五格
+   （核这一批 → 定待定事项 → 文件加工 → 记发货 → 对账）、最后一题「在项目里新建一批」。人点的（`_project_answer`）：
+   改一批 / 改几行 / 出对账单在后台照 `project_tools.apply_batch / apply_lines / statement_file` 做（同明言AI 那几个工具），
+   画图、填订单、存进本单、新建一批、打开项目照资源页现成的那几条路走。
+
 用不了的人（`settings.usable`：岗位用不了明言AI 或「订单助手」、外协人员、`agent.order_assist` 关着）卡片不摆、不自动开、不挂红点。
 测试与自检 `settings.AUTO = False`：照样拼卡（用例要看），绝不自动打开 AI 栏、不自动换对话。
 """
@@ -91,6 +98,10 @@ class OrderAssistController(QObject):
         self._entered: set = set()           # 这一次进文件夹已经试过自动换到订单助手对话的单
         self._attempts: dict = {}            # 单 → {一样（`flow.slot_of`）: 点过的那一下（`stuck.Attempt`）}
         self._stuck = None                   # 卡上此刻摆着的「这一题没过去」：(点过的那一下, `stuck.Stuck`)
+        self._batches: dict = {}             # 单 → 项目里的一批（`project_flow.BatchFacts`；False = 不在项目里）
+        self._batch_stamps: dict = {}        # 单 → 读那一批时文件夹里文件的样子（变了再读）
+        self._loading: set = set()           # 正在后台读的那几批
+        self._proc = None                    # 眼下这一批文件加工到了哪儿（`project_flow.Processing`）
         self._in_refresh = False
         self._again = False
         self._gen = 0
@@ -148,6 +159,8 @@ class OrderAssistController(QObject):
             self._entered.discard(oid)
             self._front.pop(oid, None)
             self._attempts.pop(oid, None)
+            self._batches.pop(oid, None)
+            self._batch_stamps.pop(oid, None)
             self._stop_worker()
         self.refresh()
 
@@ -175,6 +188,10 @@ class OrderAssistController(QObject):
         res, facts = self._orders.assist_facts(oid)
         if facts is None:
             self._clear()
+            return
+        if self._project_card(oid, res, facts):
+            self._decide(res)
+            self._render()
             return
         history = self._history.get(oid)
         advice = self._advice.get(oid)
@@ -213,6 +230,17 @@ class OrderAssistController(QObject):
             return
         in_flow = self._in_flow()
         state = self._chat.flow_state() if in_flow else {}
+        if card.project:
+            from bll.order_assist import project_flow
+
+            bf = self._batches.get(self._oid) or None
+            self._questions = project_flow.questions(bf, self._proc, state)
+            self._view = flow.view(self._questions, state, in_flow=in_flow)
+            if bf is not None and not bf.why:
+                card.step = project_flow.step_index(flow.open_questions(self._questions, state))
+            self._stuck = None
+            self._card_w.show_card(card, self._view, stuck=None)
+            return
         res, facts = self._orders.assist_facts(self._oid) if self._orders is not None else (None, None)
         self._questions = flow.questions(card, facts, state, front=self._front.get(self._oid, ()))
         self._view = flow.view(self._questions, state, in_flow=in_flow)
@@ -296,8 +324,8 @@ class OrderAssistController(QObject):
             self._front[oid] = set(self._front.get(oid, set())) | {flow.mark_key(m) for m in surfaced}
             self._entered.discard(oid)
         self._auto_enter()
-        if card.stage == st.READING:
-            return
+        if card.stage == st.READING or card.project:
+            return                          # 项目里的一批不问模型要推荐、不读以前几单的值（没有那三十一项）
         want_model = visible and card.stage == st.GAPS and self._new_material(res)
         want_history = oid not in self._loaded
         if (want_model or want_history) and self._worker is None:
@@ -448,6 +476,9 @@ class OrderAssistController(QObject):
         refusal = getattr(self._chat, "flow_refusal", None)
         if callable(refusal) and refusal():
             return                          # 正在回答：原因已写在对话底下那一行
+        if self._card is not None and self._card.project:
+            self._project_answer(q, key, text)
+            return
         plan = plan or flow.answer_plan(q, key, text)
         if plan is None:
             return
@@ -692,6 +723,130 @@ class OrderAssistController(QObject):
         if callable(recorder) and line:
             recorder(line)
 
+    # ---- 挂在项目里的一批（2026-12-14，`bll/order_assist/project_flow.py`）----
+
+    def _project_card(self, oid: int, res, facts) -> bool:
+        """这个文件夹挂在项目里：拼项目那一张卡（还没读这一批就在后台读）、回真；不在项目里回假（照原先那一路）。"""
+        from bll.order_assist import card as card_mod, project_flow
+
+        asker = getattr(self._orders, "assist_project", None)
+        key = asker(oid) if callable(asker) else ""
+        if not key or self._batches.get(oid) is False:
+            return False
+        stamp = self._files_stamp(oid)
+        seen = self._batch_stamps.get(oid)
+        if oid in self._batches and stamp is not None and seen is not None and stamp != seen:
+            self._batches.pop(oid, None)            # 文件夹里的文件变了（新放进来、画好了一份、存了订单）：再读一遍
+        if stamp is not None:
+            self._batch_stamps[oid] = stamp
+        if oid not in self._batches and oid not in self._loading:
+            self._load_batch(oid)
+            if self._batches.get(oid) is False:     # 当场读完了（测试里），而它已经不在项目里
+                return False
+        bf = self._batches.get(oid) or None
+        self._proc = self._orders.assist_processing(oid, facts)
+        self._card = project_flow.build(bf, order_id=oid, project=key, head=card_mod.head_of(res), proc=self._proc)
+        return True
+
+    def _files_stamp(self, oid: int):
+        getter = getattr(self._orders, "assist_files", None)
+        files = getter(oid) if callable(getter) else None
+        if files is None:
+            return None
+        return tuple(sorted((str(f.get("id")), str(f.get("sha256") or "")) for f in files if isinstance(f, dict)))
+
+    def _load_batch(self, oid: int) -> None:
+        """后台读这一批（`project_flow.load`，整个项目算一遍再挑这一批）；读完重拼卡。"""
+        from activity import upload_tasks
+        from bll.order_assist import project_flow, text as T
+
+        self._loading.add(oid)
+
+        def job(conn, _report):
+            return project_flow.load(conn, oid), "", True
+
+        def done(bf, said, ok):
+            self._loading.discard(oid)
+            if not ok:
+                bf = project_flow.BatchFacts(order_id=oid, why=str(said or T.NOT_PROVIDED))
+            self._batches[oid] = bf if bf is not None else False
+            if oid == self._oid and not self._in_refresh:
+                self._refresh_later()
+
+        upload_tasks.run_task(self._orders, job, label=T.P_LOADING, on_done=done, transfer=False, ask_on_quit=False)
+
+    def _project_answer(self, q, key: str, text: str) -> None:
+        """项目里的一批：人点了哪一个（`project_flow.answer_plan`）。写库的在后台做；别的照资源页现成的路走。"""
+        from bll.order_assist import flow, project_flow as pf
+
+        plan = pf.answer_plan(q, key, text)
+        if plan is None:
+            return
+        do, args = plan["do"], dict(plan.get("args") or {})
+        if do == pf.DO_BAD:
+            self._say(plan.get("said") or "")
+            return
+        if do == pf.DO_CHECKED:
+            self._save_state(flow.mark_done(self._chat.flow_state(), q))
+            self._record(flow.answer_line(q, plan))
+            self.refresh()
+            return
+        if do in pf.WRITES:
+            self._project_write(q, plan)
+            return
+        o = self._orders
+        handlers = {pf.DO_OPEN: lambda: o.assist_open_project(str(args.get("project") or "")),
+                    pf.DO_DRAW: lambda: o.assist_redraw(args.get("file_id"), str(args.get("which") or "in")),
+                    pf.DO_ORDER_FILL: o.assist_fill_order, pf.DO_ORDER_SAVE: o.assist_save_preview,
+                    pf.DO_NEW: lambda: o.add_project_batch(str(args.get("project") or ""))}
+        fn = handlers.get(do)
+        if fn is None:
+            return
+        said = fn()
+        said = said if isinstance(said, str) and said else self._orders_said()
+        self._say(said)
+        self._record(flow.answer_line(q, plan, said))
+        self.refresh()
+
+    def _project_write(self, q, plan: dict) -> None:
+        """改一批 / 改几行 / 出对账单：后台照 `project_tools` 那几条做（同明言AI 的工具，判据一份），做成了记一行进对话、
+        重读这一批；对账单出好了打开它（同项目页那几颗导出键）。"""
+        from activity import upload_tasks
+        from bll.order_assist import flow, project_flow as pf, text as T
+
+        oid = self._oid
+        do, args = plan["do"], dict(plan.get("args") or {})
+
+        def job(conn, _report):
+            from bll.ai import project_tools as pt
+
+            if do == pf.DO_STATEMENT:
+                path, said = pt.statement_file(conn, args)
+                return path, said, bool(path)
+            ok, said = (pt.apply_lines if do == pf.DO_LINES else pt.apply_batch)(conn, args)
+            return None, said, ok
+
+        def done(path, said, ok):
+            self._say(said)
+            if ok:
+                self._record(flow.answer_line(q, plan, "" if q.item_key else said))
+                if do == pf.DO_STATEMENT and path:
+                    self._open_file(str(path))
+                if oid is not None:
+                    self._batches.pop(oid, None)            # 改过了：这一批重读
+            if oid == self._oid:
+                self._refresh_later()
+
+        upload_tasks.run_task(self._orders, job, label=T.ERP_APPLYING, on_done=done, transfer=False,
+                              ask_on_quit=False)
+
+    def _open_file(self, path: str) -> None:
+        from bll.files_open import open_file
+
+        ok, why = open_file(path)
+        if not ok:
+            self._say(why)
+
     # ---- 说一句结果、给某一项写一个值 ----
 
     def _say(self, said) -> None:
@@ -713,7 +868,7 @@ class OrderAssistController(QObject):
 
         if self._card is None or self._oid is None:
             return {}
-        out = card_mod.env_payload(self._card)
+        out = card_mod.env_payload(self._card, self._batches.get(self._oid) or None)
         part = flow.env_part(self._view) if self._view is not None else {}
         if out and part:
             out["flow"] = part
