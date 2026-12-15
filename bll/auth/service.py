@@ -761,6 +761,17 @@ def login_payload(username: str, password: str) -> dict:
 _PROFILE_PATH = "/api/auth/profile"
 
 
+def session_headers(session: str) -> dict:
+    """带着留着的登录会话去账号服务（换令牌、取私有配置）时的请求头：会话 + 这一版的版本号（2026-12-15）。
+
+    账号服务按公司设了电脑版最低版本（GlassApp `server/client_floor.py`：落后最新版几版以内，跟着发版往后挪），
+    换令牌、取私有配置时也查。不报版本号它只认**登录那一刻**记下的版本——登录之后自动升级上来的电脑版会被当成老版本拦下，
+    得重新登录一次。老账号服务不认这个头、照收不误。"""
+    from bll.version import VERSION
+
+    return {"X-Token": session, "X-Client-Version": VERSION}
+
+
 def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | None = None,
                   timeout_s: float = 8.0) -> tuple[bool, str]:
     """用留着的会话向账号服务换一张新的 gls1 令牌（2026-09-29，知识库维护权限按人按公司分发）。
@@ -792,7 +803,7 @@ def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | N
         return False, "本机配置的账号服务地址不能用。"
     try:
         with httpx.Client(trust_env=False, timeout=timeout_s, transport=transport) as client:
-            resp = client.get(base + _PROFILE_PATH, headers={"X-Token": session})
+            resp = client.get(base + _PROFILE_PATH, headers=session_headers(session))
     except httpx.HTTPError as exc:
         _LOG.info("换令牌时连不上账号服务：%r", exc)
         from bll.errtext import CERT_SAID, cert_failed

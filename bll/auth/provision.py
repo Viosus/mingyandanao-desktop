@@ -363,7 +363,7 @@ def login_and_provision(username: str, password: str, *,
             initial = data.get("password_initial") is True
 
             for what, remote, target in _BUNDLE:
-                fr = client.get(base + remote, headers={"X-Token": session})
+                fr = client.get(base + remote, headers=service.session_headers(session))
                 if fr.status_code == 404:
                     if target == "auth.yaml":
                         # 404 在这里最常见的含义是「账号没绑定公司」（nginx 找不到 <sid>/ 目录）
@@ -459,7 +459,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
             for what, remote, target in _BUNDLE:
-                fr = client.get(base + remote, headers={"X-Token": session})
+                fr = client.get(base + remote, headers=service.session_headers(session))
                 if fr.status_code in (401, 403):
                     return False, ["公司账号的登录已经过期了。"]
                 # **auth.yaml 取不到 / 验不过就停**，与 login_and_provision 同一条口径（复核 2026-09-13
@@ -564,7 +564,7 @@ def _fetch_one(target_name: str, fetch_path: str, validator: Validator, what: st
         timeout = float(timeout_s)
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
-            fr = client.get(base + fetch_path, headers={"X-Token": session})
+            fr = client.get(base + fetch_path, headers=service.session_headers(session))
     except httpx.HTTPError as exc:
         print(f"[provision] 取{what}网络异常: {exc!r}", file=sys.stderr, flush=True)
         return False, f"{_net_said(exc).rstrip('。')}，{what}这次没取到。"
