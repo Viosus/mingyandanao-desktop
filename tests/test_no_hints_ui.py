@@ -540,7 +540,7 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # 2026-10-15 删提醒（AI 工作状况与提醒文字）：这几处的话进整理页结果、缺漏确认窗、收件箱页签、
     # 「AI 规矩」页签、记忆页签与产物「说明」页
     "bll/formats/rule_review.py", "bll/formats/drawing_brief.py", "bll/formats/custom_form.py",
-    "bll/formats/sheet_facts.py", "bll/formats/price_fill.py", "bll/formats/conversion_context.py",
+    "bll/formats/sheet_facts.py", "bll/formats/column_map.py", "bll/formats/price_fill.py", "bll/formats/conversion_context.py",
     "bll/inbox/capability_ai.py", "bll/inbox/products.py", "bll/inbox/facts_store.py",
     "bll/knowledge/rule_stats.py", "bll/knowledge/profile.py", "bll/rules/usage.py",
     "bll/check/present.py", "bll/drawings.py",

@@ -122,7 +122,7 @@
 
 **判据只此一份（改它就改那一处）**
 - 产品名称拆层 `bll/quote_core/glass_name.py`；中空层 `bll/quote_core/layers.is_spacer_segment`；编号后面的记号 `bll/formats/glass_no_marks.py`（一律「/」）；
-  图纸上像不像玻璃编号 `bll/dwg/glass_no.py`；数字读写 `bll/numfmt.py`；日期 `bll/dates.py`；术语与代号 `bll/terms/library.py`；判档 `bll/formats/sniff.py`（看内容不看后缀）；
+  图纸上像不像玻璃编号 `bll/dwg/glass_no.py`；数字读写 `bll/numfmt.py`；日期 `bll/dates.py`；术语与代号 `bll/terms/library.py`；判档 `bll/formats/sniff.py`（看内容不看后缀）；客户表格哪一列是什么 `bll/formats/column_map.py`（模型认表头、程序核，别往词表里加词）；
   面积金额 `bll/formats/price_fill.py`（照员工的 Excel：乘没取整的面积、合计加没取整的金额）；对不对得上 `price_fill.area_agrees / amount_agrees`；
   一单有哪些文件 `customer_overview.order_file_rows`；看不看得见 `bll/auth/limits.orders_where / can_see`（**新加一处问「这一单看不看得见」的地方问 `filtering` / `can_see`，别拿 `restricted()` 判**）。
 - **对不上就问人**（2026-12-03 用户原则）：原件与算出来的、两遍之间、几份文件之间对不上的格清空、缺漏确认窗里问、两边都摆、一个都不预选；动早先拍过板的那几处先问用户。

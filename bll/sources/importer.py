@@ -377,7 +377,9 @@ def import_file(
                 doc_kind = wl_kind     # 解析器读不成时，下面只登记的那几条照内容认出的类型记（不照文件名记成料单）
                 return _import_wl_doc(conn, src, fmt, order_id, source_id, kind=wl_kind,
                                       customer=customer, progress=progress)
-            sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True)
+            unread: list[str] = []
+            sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True, by_model=True, conn=conn, fmt=fmt,
+                                         said=unread)
             if sniffed == "contract":
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
                                         order_id=order_id, progress=progress)
@@ -387,7 +389,8 @@ def import_file(
             # 两个解析器都读不出东西 → 如实说读不出，绝不硬塞给某个解析器
             res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                                  asked_to_parse=False, customer=customer, progress=progress)
-            res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细，"
+            reason = f"（{unread[0].rstrip('。')}）" if unread else ""
+            res.message = (f"{src.name}：这份表格里既没读出合同价档、也没读出料单明细{reason}，"
                            f"已只登记档案。")
             return res
         if fmt == "pdf_text":
@@ -510,7 +513,8 @@ def _import_archive(conn, src: Path, *, order_id, customer: str, progress=None) 
 
 # ---------------------------------------------------------------- 判这是什么单据
 
-def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False) -> tuple[str, object]:
+def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, by_model: bool = False, conn=None,
+               fmt: str = "", said: list | None = None) -> tuple[str, object]:
     """看**内容**判一份 xls 是合同还是料单。返回 (类型, 已解析对象)。
 
     为什么不能只看文件名（2026-08-28 踩过）：真实样例里那份加工承揽合同叫
@@ -523,6 +527,11 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False) -> tuple[st
 
     `all_fees`（2026-11-24）：附加计费照新认法读（`bll/parsers/extra_rows`：不带「共计」的整笔运费、木箱…），
     导入、重解析与核对框读文件这么传；判合同还是料单看的价档、供方、逐片行两种读法一样。
+
+    `by_model`（2026-12-15，导入与重解析这么传）：料单的表头交给模型认、程序照它读（`bll/formats/column_map`：固定版式照列位读，
+    客户的表头照记下的读、没记过的问一次模型；同一种表头记在 `conn` 那个库里、随调用方那一笔落库）。读出来了没过自检的照样交回，
+    没过的那一句进 `warnings`；想问模型没问成又没读出的，原因放进 `said`。核对框（`check/from_files`）第二笔再换，缺省照旧按词表读。
+    `fmt`：调用方按内容判出来的 xls / xlsx（云端取回的文件可能没有后缀）。
     """
     from bll.parsers.xls_contract import parse_contract
     from bll.parsers.xls_material import parse_material_list
@@ -538,6 +547,16 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False) -> tuple[st
                 # 合同号 2026-10-23 起不读：认合同靠价档或「供方」那一格
                 if c.price_rows or (c.supplier or "").strip():
                     return "contract", c
+            elif by_model:
+                from bll.formats import column_map
+
+                got = column_map.read_material(src, conn=conn, fmt=fmt, all_fees=all_fees)
+                if got.ml is not None and any(s.lines for s in got.ml.sheets):
+                    if got.problem and not got.fixed:
+                        got.ml.warnings.append(got.problem if got.problem.endswith("。") else got.problem + "。")
+                    return "material_list", got.ml
+                if got.unasked and said is not None:
+                    said.append(got.why)
             else:
                 ml = parse_material_list(src, all_fees=all_fees)
                 if any(s.lines for s in ml.sheets):

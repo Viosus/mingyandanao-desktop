@@ -29,7 +29,12 @@ for p in (ROOT, ROOT / "tools"):
 import compare_facts as cf  # noqa: E402
 import compare_replay as cr  # noqa: E402
 
+from bll.formats import column_map  # noqa: E402
+
 TAPES = cr.tapes()
+#: 问模型「哪一列是什么」的真问法（收集用例时取，conftest 还没换上替身）：回放时照盘里录的回答答，不用替身
+#: （2026-12-15 `column_map`；替身答的跟真模型不一样，盘里那一问就成了没用上的回答）
+_REAL_ASK_COLUMNS = column_map.ask_model
 
 
 # ---------------------------------------------------------------- 回放库里的每一盘
@@ -43,6 +48,7 @@ def test_a_recorded_run_still_turns_into_the_right_document(tape_dir, tmp_path, 
     if tape_dir is None:
         pytest.skip("这台电脑上没有回放库（docs/比对组/回放 不进 git）")
     meta = json.loads((tape_dir / "meta.json").read_text(encoding="utf-8-sig"))
+    monkeypatch.setattr(column_map, "ask_model", _REAL_ASK_COLUMNS)
     result = cr.replay(tape_dir, tmp_path, patch=monkeypatch.setattr)
     if result["跳过"]:
         pytest.skip(result["跳过"])

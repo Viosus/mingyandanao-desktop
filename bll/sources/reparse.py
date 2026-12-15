@@ -47,8 +47,10 @@ class ParseOutcome:
     doc_kind: str = ""
 
 
-def classify(path: Path) -> tuple[str, object, str]:
+def classify(path: Path, *, conn=None, by_model: bool = False, said: list | None = None) -> tuple[str, object, str]:
     """判这份文件是什么、能不能解析。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
+    `by_model` / `conn` / `said`：料单的表头交给模型认（同导入，`importer._sniff_xls`）；`parse_registered` 这么传，
+    `tools/reparse_files.py` 照旧不传。
     `tools/reparse_files.py` 与这里共用这一份判据。任务单 PDF 返回 ("task_sheet", None, fmt)，解析在存的那一步做；
     玻璃提料单的 PDF 版返回 ("glass_takeoff", None, fmt)（不读明细，同导入；按第 1 页的字认，取件回来的缓存文件
     没有原名也认得出）。"""
@@ -74,7 +76,8 @@ def classify(path: Path) -> tuple[str, object, str]:
             from bll.parsers.glass_takeoff import parse_glass_takeoff
 
             return "glass_takeoff", parse_glass_takeoff(str(path), fmt), fmt
-        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
+        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True, by_model=by_model, conn=conn,
+                                  fmt=fmt, said=said)
         return kind, parsed, fmt
     if fmt == "pdf_text":
         from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
@@ -204,7 +207,8 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
     if not path:
         return ParseOutcome("fail", f"「{name}」取不到：{why or '原因未提供'}")
     path = Path(path)
-    doc_kind, parsed, fmt = classify(path)
+    unread: list[str] = []
+    doc_kind, parsed, fmt = classify(path, conn=conn, by_model=True, said=unread)
     if doc_kind == "glass_takeoff" and parsed is None:
         return _pdf_takeoff(conn, row, name, fmt)
     if fmt == "docx":
@@ -214,7 +218,8 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
 
         if not can_auto_parse(fmt):
             return ParseOutcome("skip", f"「{name}」是扫描件或图片这一类，按规矩不自动解析入库，只留档案。")
-        return ParseOutcome("fail", f"「{name}」读不出是合同、料单还是任务单，没有入库。")
+        reason = f"（{unread[0].rstrip('。')}）" if unread else ""
+        return ParseOutcome("fail", f"「{name}」读不出是合同、料单还是任务单{reason}，没有入库。")
 
     fid = int(file_id)
     target = order_id if order_id is not None else row.get("order_id")

@@ -139,6 +139,9 @@ _MIN_NUMERIC_SHARE = 0.6
 #: 找表头最多往下看几行
 _HEADER_SCAN = 40
 _TOTAL_WORDS = ("合计", "总计", "小计")
+#: 表体到这儿就完了（料单读取器同一口径，`xls_material._parse_sheet`「见技术要求即停」）：下面是设计 / 校对 / 日期那几行，
+#: 日期「2026.07.27」落在宽那一列，四行的小表就过不了「六成是数」（2026-12-15 冠鲁料单第 4 张）
+_END_WORDS = ("技术要求",)
 _GROUP_PREFIX = "产品名称"
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _CELL_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
@@ -766,12 +769,19 @@ def _header_cells(grid: list[list[str]], r: int, span: int) -> list[str]:
 
 def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> tuple[int, int] | None:
     """表头在第几行（0 起）、占几行：AI 说的那一行先看，不对就往下扫。判据只有一条：
-    编号、宽、高三个列名都得逐字在那一行里；一行凑不齐再看「这一行 + 下一行」合成的两行表头。"""
+    编号、宽、高三个列名都得逐字在那一行里；一行凑不齐再看「这一行 + 下一行」合成的两行表头。
+    一行就凑齐了、下一行在这几列上又写了一遍表头（「宽度W」下面一行「宽度 W」）的，也是两行表头——
+    不然那一行当成了明细，一行的小表就过不了「六成是数」（2026-12-15）。"""
     wanted = [_compact(cols[r]) for r in _REQUIRED_ROLES if cols.get(r)]
 
     def ok(r: int, span: int) -> bool:
         cells = _header_cells(grid, r, span)
         return all(w in cells for w in wanted)
+
+    def repeated_below(r: int) -> bool:
+        top = _header_cells(grid, r, 1)
+        below = grid[r + 1] if r + 1 < len(grid) else []
+        return ok(r, 2) and any(_cell(below, top.index(w)) for w in wanted)
 
     order: list[int] = []
     if 1 <= preferred <= len(grid):
@@ -782,8 +792,26 @@ def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> tuple
             if span == 2 and r + 1 >= len(grid):
                 continue
             if ok(r, span):
-                return r, span
+                return (r, 2) if span == 1 and repeated_below(r) else (r, span)
     return None
+
+
+def locate_columns(grid: list[list[str]], cols: dict, preferred: int = 0) -> tuple[int, int, dict[str, int]] | None:
+    """照列名定表头：(表头在第几行（0 起）, 占几行, 每一样在第几列)；编号、宽、高三个列名凑不齐回 None。
+    列名要逐字在表头里（去空白比）；选填的那几样对不上就当没有。`build_material_list` 与整理 / 解析入库的
+    `bll/formats/column_map`（2026-12-15）共用这一份。"""
+    found = _find_header_row(grid, cols, preferred=preferred)
+    if found is None:
+        return None
+    header_idx, span = found
+    header = _header_cells(grid, header_idx, span)
+    col_at: dict[str, int] = {}
+    for role, name in cols.items():
+        try:
+            col_at[role] = header.index(_compact(name))
+        except ValueError:
+            continue            # 选填的列名对不上就当没映射，不算错
+    return header_idx, span, col_at
 
 
 def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = "",
@@ -798,19 +826,17 @@ def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = ""
     for need in _REQUIRED_ROLES:
         if not cols.get(need):
             return None, f"缺「{ROLE_ZH[need]}」这一列的映射，至少要有编号、宽、高三列才算逐片明细"
-    found = _find_header_row(grid, cols, preferred=int(mapping.get("header_row") or 0))
+    found = locate_columns(grid, cols, preferred=int(mapping.get("header_row") or 0))
     if found is None:
         names = "、".join(f"「{cols[r]}」" for r in _REQUIRED_ROLES)
         return None, f"表头里找不到 AI 说的列名（{names}）"
-    header_idx, span = found
-    header = _header_cells(grid, header_idx, span)
-    col_at: dict[str, int] = {}
-    for role, name in cols.items():
-        try:
-            col_at[role] = header.index(_compact(name))
-        except ValueError:
-            continue            # 选填的列名对不上就当没映射，不算错
+    header_idx, span, col_at = found
     body = grid[header_idx + span:]
+    for at, row in enumerate(body):
+        first = next((_compact(c) for c in row if str(c or "").strip()), "")
+        if first.startswith(_END_WORDS):
+            body = body[:at]
+            break
     for role in [r for r in col_at if r in NUMERIC_ROLES]:
         filled = [x for x in (_cell(row, col_at[role]) for row in body) if x]
         nums = [x for x in filled if _num(x) is not None]

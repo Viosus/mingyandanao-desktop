@@ -736,6 +736,13 @@ def _never_call_the_real_model(monkeypatch):
 
     monkeypatch.setattr(availability, "llm_available",
                         lambda *a, **k: (False, "测试不联网：模型是演示模式"))
+    # 2026-12-15 客户 Excel 的表头交给模型认（`bll/formats/column_map`）：解析入库与整理每读一份客户料单都要问一次，
+    # mock 模式下真问法只会说「模型是演示模式」、一行都读不出。测试里换成照表头粗认的替身（`tests/probes_column_map`），
+    # 要测别的回答的用例自己再打桩
+    from bll.formats import column_map
+    from tests import probes_column_map
+
+    monkeypatch.setattr(column_map, "ask_model", probes_column_map.answer)
 
 
 

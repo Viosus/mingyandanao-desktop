@@ -318,7 +318,8 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet, path: str = "", *,
     return ms, "unit_price" in cols
 
 
-def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool = False) -> MaterialList:
+def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool = False,
+                        fixed_only: bool = False) -> MaterialList:
     """解析一份料单文件（可能多表）为 MaterialList。
 
     has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
@@ -336,6 +337,11 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     今天那一条认不出的附加计费（「运费 | | 7500」「木箱 | 300元/个 | 600」，`bll/parsers/extra_rows`）也收进
     `MaterialSheet.extras`；表尾的合计金额、预付订金、应付余额缺省读法本来就读，照旧进 `MaterialSheet` 那几格。
     `lines`、表尾备注（含「附加计费：…」那几句）两种读法逐字一样。
+
+    `fixed_only`（2026-12-15，`bll/formats/column_map` 用）：只认固定版式——厂里自己开的逐片表体（`_parse_piece_sheet`）与
+    知识库「单据格式」认得出的（`format_sheet`）。有一张像客户料单（`_find_header` 认得出表头）就整份交回空的：客户的表头
+    交给模型认（解析入库与整理两条路，核对、报价、备注回填第二笔再换），这里不按词表读它的列，也不让逐片表体那一套去读
+    原先归客户料单读的表。缺省 False 与改动之前逐字一样。
     """
     # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
     # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
@@ -351,6 +357,8 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     prev_cols: dict[str, int] | None = None
     #: 一张表接着几张工作表写的那几串（对账「合计」用：合计写在最后一张上时管的是整串）
     chains: list[list[MaterialSheet]] = []
+    if fixed_only and any(keep(path, s.name) and _find_header(s) is not None for s in book.sheets()):
+        return result
     for sheet in book.sheets():
         if not keep(path, sheet.name):
             continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
