@@ -258,6 +258,9 @@ class TurnState:
     #: 从后台挂起处接回来的这一轮（`ChatService.parked`）：存着的那一份原文。点卡回程先抢着把它清掉（`_claim_parked`），
     #: 同一个人两台电脑都打开了，只有一台做得成
     parked_raw: str = ""
+    #: 这一轮摆出的选项（`ask_choices`，2026-12-15）：摆了就在这一次工具调用之后收尾（`_end_on_choices`）——
+    #: 回答取调它的那一条的正文（念给他听的那几句），选项排在回答下面，不再多调一次模型
+    choices: dict | None = None
 
 
 def _reference_note(user_text: str) -> str:
@@ -1609,6 +1612,9 @@ class ChatService:
             if not self._process_queue(state, on_event):
                 state.awaiting = True
                 return state  # 等确认
+            if state.choices is not None:
+                self._end_on_choices(state, on_event)
+                return None
             if state.rounds >= _max_tool_rounds():
                 # 2026-09-28 铁律 12：这句是程序替模型说的收尾，上屏；只说停在哪儿，
                 # 「请把需求拆小一点再问我」是下一步，删
@@ -1916,6 +1922,9 @@ class ChatService:
             # 「已导出到 X」而人打不开，等于没交付。转格式那条把产物挂在 ctx.outputs 上，
             # 这里翻成 file_ready 事件，对话页摆一张点得开的卡片。
             for item in list(getattr(ctx, "outputs", None) or []):
+                if state is not None and isinstance(item.get("choices"), dict):
+                    state.choices = dict(item["choices"])     # 摆在回答下面：收尾时发（`_end_on_choices`）
+                    continue
                 on_event("file_ready", dict(item))
             # 工具条原先永远停在「进行中」：`_process_queue` 发了 tool_call 就没有下文，
             # 而 ToolStrip 的「展开看结果」本来就是为「这个数是查来的还是编的」设计的
@@ -1923,6 +1932,30 @@ class ChatService:
             # 只显示「执行中…」，干成没干成一个字都没有。
             on_event("tool_result", {"name": call.name, "result": result if shown is None else shown})
         return result
+
+    def _end_on_choices(self, state: TurnState, on_event) -> None:
+        """摆了选项的这一轮到此为止（2026-12-15 真跑查出来的）：回答 = 调 `ask_choices` 的那一条的正文。
+
+        原先摆完还要再调一次模型收尾：念给他听的那几句（「这样做对不对？」之前那段做法）跟着工具调用流过屏幕，
+        答完被最后那一次的一句客套话整段换掉、存档里也没有，人看不到要他点「对」的到底是什么；还多花一次调用。
+        正文是空的拿问题当回答；问题已经在回答里了，选项上就不再摆一遍。"""
+        choices = dict(state.choices or {})
+        state.choices = None
+        said = ""
+        for msg in reversed(state.messages):
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                said = str(msg.get("content") or "")
+                break
+        question = " ".join(str(choices.get("question") or "").split())
+        final = sanitize_reply(said) or question or "（模型没有返回内容）"
+        if question and "".join(question.split()) in "".join(final.split()):
+            choices["question"] = ""
+        if on_event is not None:
+            on_event("done", final)
+        self._finish(state, final)
+        if on_event is not None:
+            on_event("file_ready", {"choices": choices})
+            self._offer_evidence(state, final, on_event)
 
     def _offer_evidence(self, state: TurnState, final: str, on_event) -> None:
         """这一轮查库得来的成列记录原样摆成一份 xlsx，在回答下面附一张文件卡（2026-10-21，`bll/ai/evidence_table.py`）。

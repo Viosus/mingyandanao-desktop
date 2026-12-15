@@ -155,6 +155,29 @@ def test_order_rename_fills_changes_and_clears_the_order_number(conn):
     said = library_tools.file_set_kind(conn, {"file_id": fid, "doc_kind": "底单"})
     assert conn.execute("SELECT doc_kind FROM files WHERE id=?", (fid,)).fetchone()[0] == "base_sheet", said
     assert "只能改成" in library_tools.file_set_kind(conn, {"file_id": fid, "doc_kind": "导出产物"})
+    # 2026-12-15 助手真跑：要改成的就是现在那一种，弹卡之前当场回「已经是」，不摆「从底单改成底单」那张卡
+    assert library_tools.precheck_file_set_kind(conn, {"file_id": fid, "doc_kind": "底单"}) == "单据类型已经是「底单」，没有改。"
+    assert library_tools.precheck_file_set_kind(conn, {"file_id": fid, "doc_kind": "合同"}) == ""
+
+
+def test_assigning_files_to_the_order_they_are_already_in_asks_nothing(conn):
+    """2026-12-15 助手真跑：新文件进了单，它照做法又要「归到这一单」，卡上摆着挪到它本来就在的那一单等人点。
+    弹卡之前当场回「本来就在」；有一份不在、解析出的料单挂在别处、取消归属、看不出哪一单的照旧弹卡（交给 handler）。"""
+    pre = tools.TOOLS["assign_to_order"].precheck
+    a, b = _order(conn, "JX261215001"), _order(conn, "JX261215002")
+    f1 = _file(conn, "下单表.xlsx", order_id=a)
+    f2 = _file(conn, "明细.xlsx", order_id=a)
+    assert pre(conn, {"order_no": "JX261215001", "kind": "file", "ids": [f1, f2]}) == "本来就在订单号「JX261215001」名下，没有动。"
+    assert pre(conn, {"order_id": a, "kind": "file", "ids": [f1]}).startswith("本来就在")
+    assert pre(conn, {"order_no": "JX261215002", "kind": "file", "ids": [f1]}) == ""
+    f3 = _file(conn, "别处.xlsx", order_id=b)
+    assert pre(conn, {"order_no": "JX261215001", "kind": "file", "ids": [f1, f3]}) == ""
+    assert pre(conn, {"order_no": "JX261215001", "kind": "file", "ids": [f1, 99999]}) == ""
+    assert pre(conn, {"kind": "file", "ids": [f1], "unbind": True}) == ""
+    assert pre(conn, {"order_no": "JX261215001", "kind": "task_sheet", "ids": [1]}) == ""
+    conn.execute("INSERT INTO material_lists(file_id, order_id) VALUES(?, ?)", (f2, b))
+    conn.commit()
+    assert pre(conn, {"order_no": "JX261215001", "kind": "file", "ids": [f2]}) == "", "解析出的料单挂在别处：要归一归"
 
 
 def test_chat_session_delete_never_deletes_the_current_one(conn):

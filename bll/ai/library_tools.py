@@ -531,10 +531,22 @@ def file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def precheck_file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
-    """弹卡之前：看得见的知识库原件当场回 `stores.KB_KIND_LOCKED_SAID`（`set_doc_kind` 一定拒它，2026-11-08 复核）。"""
+    """弹卡之前：看得见的知识库原件当场回 `stores.KB_KIND_LOCKED_SAID`（`set_doc_kind` 一定拒它，2026-11-08 复核）；
+    看得见的、现在就是要改成的那一种，当场回「已经是」——2026-12-15 助手真跑：解析入库已经把类型定成料单，模型又要
+    「改成料单」，卡上摆着「从料单改成料单」等人点。"""
+    from bll.ai.tools import _shown_row
+    from bll.store.customer_overview import doc_kind_zh
     from bll.store.stores import KB_KIND_LOCKED_SAID
 
-    return _visible_kb_refusal(conn, args, KB_KIND_LOCKED_SAID)
+    said = _visible_kb_refusal(conn, args, KB_KIND_LOCKED_SAID)
+    if said:
+        return said
+    ids = int_list(args.get("file_id"))
+    kind = _kind_code(str(args.get("doc_kind") or ""))
+    row = _shown_row(conn, ids[0]) if ids and kind else None
+    if row is not None and str(row.get("doc_kind") or "") == kind:
+        return f"单据类型已经是「{doc_kind_zh(kind)}」，没有改。"
+    return ""
 
 
 def brief_file_set_kind(conn: sqlite3.Connection, args: dict, ctx=None) -> Brief:

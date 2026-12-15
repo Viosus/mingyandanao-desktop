@@ -12,6 +12,8 @@
 - 看不见的（别人只给自己的）改不了、删不了、设不了自己跑；
 - 自己跑：新设直接做，改已有的、关掉弹卡；没给助手判不出，弹卡；删了助手，它的自己跑一起关；
 - 摆选项：2～6 个、每个 ≤ 30 字、去重去空，交给对话页（`ctx.outputs`）；不到两个不摆。
+- 摆了选项的这一轮就此收尾（2026-12-15 真跑查出来的）：回答 = 调它的那一条的正文（念给他听的那几句），选项排在回答下面，
+  不再多调一次模型；正文空着拿问题当回答；问题已经在回答里了，选项上不再摆一遍。
 """
 
 from __future__ import annotations
@@ -228,6 +230,84 @@ def test_choices_are_checked_and_handed_to_the_page():
     got = ctx.outputs[-1]["choices"]
     assert got["question"] == "多久做一次？"
     assert got["options"] == ["每天", "每周", "x" * 30, "a", "b", "c"]
+
+
+def _asking_service(tmp_path, monkeypatch, result):
+    """真 ChatService + 只答一次的假模型：第二次调模型就算错（摆了选项还要再说一句，就是这一笔要拿掉的那一次）。"""
+    import bll.ai.chat_service as cs
+    from bll.store import db
+
+    path = str(tmp_path / "choices.db")
+    db.connect(path).close()
+    calls = []
+
+    def fake(messages, **kwargs):
+        calls.append(1)
+        assert len(calls) == 1, "摆了选项之后又调了一次模型"
+        if kwargs.get("stream_cb") and result.content:
+            kwargs["stream_cb"](result.content)
+        return result
+
+    monkeypatch.setattr(cs, "chat", fake)
+    return cs.ChatService(db_path=path), path
+
+
+def _choices_call(question, options):
+    from bll.ai.llm_client import ToolCall
+
+    return ToolCall("c1", "ask_choices", json.dumps({"question": question, "options": options}, ensure_ascii=False))
+
+
+def _events():
+    from tests.test_chat_service import Events
+
+    return Events()
+
+
+def _saved_answer(path, sid) -> str:
+    from bll.store import db
+
+    c = db.connect(path)
+    try:
+        return c.execute("SELECT content FROM chat_turns WHERE session_id = ? AND role = 'assistant'", (sid,)).fetchone()[0]
+    finally:
+        c.close()
+
+
+def test_a_turn_that_asks_ends_on_what_was_said_with_the_choices_below(tmp_path, monkeypatch):
+    from bll.ai.llm_client import ChatResult
+
+    said = "我照这份下单表理了一下：来了料单就建一单、把明细录进去，客户对不上停下来问你。这样做对不对？"
+    svc, path = _asking_service(tmp_path, monkeypatch, ChatResult(
+        content=said, tool_calls=[_choices_call("这样做对不对？", ["对，就这么存", "有要改的地方"])]))
+    sid = svc.create_session()
+    ev = _events()
+    assert svc.run_turn(sid, "客户对不上就停", ev) is None
+    assert [k for k, _ in ev.items if k in ("done", "file_ready")] == ["done", "file_ready"]
+    assert ev.last("done") == said
+    assert ev.last("file_ready") == {"choices": {"question": "", "options": ["对，就这么存", "有要改的地方"]}}
+    assert _saved_answer(path, sid) == said, "念给他听的那几句没存下"
+
+
+def test_a_bare_ask_answers_with_its_question_and_a_new_question_stays_on_the_card(tmp_path, monkeypatch):
+    from bll.ai.llm_client import ChatResult
+
+    svc, path = _asking_service(tmp_path, monkeypatch, ChatResult(
+        content="", tool_calls=[_choices_call("要不要它自己跑？", ["每天定时", "有新文件就跑", "不用"])]))
+    sid = svc.create_session()
+    ev = _events()
+    svc.run_turn(sid, "存吧", ev)
+    assert ev.last("done") == "要不要它自己跑？"
+    assert ev.last("file_ready")["choices"]["question"] == ""
+    assert _saved_answer(path, sid) == "要不要它自己跑？"
+
+    svc2, _ = _asking_service(tmp_path / "b", monkeypatch, ChatResult(
+        content="存好了。", tool_calls=[_choices_call("要不要它自己跑？", ["每天定时", "不用"])]))
+    sid2 = svc2.create_session()
+    ev2 = _events()
+    svc2.run_turn(sid2, "存吧", ev2)
+    assert ev2.last("done") == "存好了。"
+    assert ev2.last("file_ready")["choices"]["question"] == "要不要它自己跑？"
 
 
 def test_fewer_than_two_choices_show_nothing():

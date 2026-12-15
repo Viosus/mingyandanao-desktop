@@ -218,6 +218,26 @@ def test_new_files_by_doc_kind_and_capped(conn, me):
     assert [f["file_id"] for f in files] == ids[:3] and upto == ids[2]   # 攒满了停在最后那一份，后面的下一次
 
 
+def test_a_kind_trigger_still_gets_unsorted_files_and_is_told_to_look(conn, me):
+    """2026-12-15 真跑：《滨河花园5号楼下单表.xlsx》进了单，按文件名认不出类型、记成未分类，「有新料单就跑」的助手没动、
+    这一份还被当看过了。限了单据类型的，没分类的也交，开头那句让它先看是不是这一种；分了别的类的照旧不交。"""
+    order = _order(conn)
+    trig = _set(conn, _mode(conn), "files", doc_kind="料单")
+    assert trig.doc_kind == "material_list"
+    other = _file(conn, order, "合同.pdf", doc_kind="contract")
+    loose = _file(conn, order, "下单表.xlsx", doc_kind="unknown")
+    blank = _file(conn, order, "明细.xlsx", doc_kind="")
+    named = _file(conn, order, "料单.xlsx", doc_kind="material_list")
+    files, upto = autorun.new_files(conn, trig, CONF)
+    assert [f["file_id"] for f in files] == [loose, blank, named] and upto == named and other < loose
+    said = autorun.opening(trig, files=files)
+    assert "其中 2 份还没分类，先看是不是料单，不是就不做。" in said, said
+    assert "这几份还没分类" in autorun.opening(trig, files=files[:2])
+    assert "没分类" not in autorun.opening(trig, files=files[2:])
+    plain = _set(conn, _mode(conn, "看新文件"), "files")
+    assert "没分类" not in autorun.opening(plain, files=files)
+
+
 def test_files_wait_to_settle():
     files = [{"created_at": "2026-12-15 08:00:00"}, {"created_at": "2026-12-15 08:01:00"}]
     assert autorun.settle_left(files, _at("2026-12-15 08:02"), CONF) == pytest.approx(60.0)

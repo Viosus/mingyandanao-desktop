@@ -9,7 +9,9 @@
 - `daily`：每天 `at`（HH:MM，北京时间）；
 - `weekly`：每周 `weekdays`（1 = 周一 … 7 = 周日）的 `at`；
 - `files`：订单文件夹里有新文件进来（可限 `customer` 客户名里含的字、`doc_kind` 单据类型码），攒到
-  `files_settle_s` 秒没有更新的再跑一次，新文件当这一轮「刚放进来的文件」交给它。
+  `files_settle_s` 秒没有更新的再跑一次，新文件当这一轮「刚放进来的文件」交给它。限了单据类型的，**没分类的也交**
+  （`UNSORTED`）：进库时的类型只按文件名认，客户的料单叫什么的都有，大半落成未分类；只认写明了的，真料单进来不跑，
+  看过的又不再看（2026-12-15 真跑：《…下单表.xlsx》进了单，「有新料单就跑」的助手没动）。开头那句让它先看是不是这一种。
 一人一个助手一个触发；公司共享的助手谁开谁的（存在开的人名下，跑的时候用他的身份与权限）。
 
 存哪
@@ -471,6 +473,10 @@ def runs_today(trigger: Trigger, now: datetime) -> int:
 _SCAN_ROWS = 200
 
 
+#: 没分类的单据类型码（进库时按文件名认不出的）：限了单据类型的触发照样交给它，让它看内容定
+UNSORTED = ("", "unknown")
+
+
 def new_files(conn, trigger: Trigger, conf: dict | None = None) -> tuple[list[dict], int]:
     """`last_file_id` 之后进来的、挂在订单上的、这个人看得见的文件（按客户、单据类型筛）。
     回 ([{file_id, name, order_id, order_no, customer, doc_kind, created_at}]（编号从小到大，最多 `max_files` 份）,
@@ -486,8 +492,8 @@ def new_files(conn, trigger: Trigger, conf: dict | None = None) -> tuple[list[di
         if seen:
             where.append(seen)
     if trigger.doc_kind:
-        where.append("f.doc_kind = ?")
-        params.append(trigger.doc_kind)
+        where.append("(f.doc_kind = ? OR f.doc_kind IS NULL" + " OR f.doc_kind = ?" * len(UNSORTED) + ")")
+        params.extend((trigger.doc_kind, *UNSORTED))
     rows = conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.order_id, f.created_at, o.order_no,"
         " o.customer FROM files f JOIN orders o ON o.id = f.order_id WHERE " + " AND ".join(where)
@@ -600,7 +606,16 @@ def opening(trigger: Trigger, *, slot: str = "", files=()) -> str:
                 orders.append(label)
         names = "、".join(f"《{f.get('name')}》（编号 {f.get('file_id')}）" for f in files[:10])
         more = f"等 {len(files)} 份" if len(files) > 10 else f"共 {len(files)} 份"
-        return (f"自动运行：{'；'.join(orders[:5])} 进了新文件 {names}，{more}。照你的做法把这几份处理了；"
+        unsorted = ""
+        if trigger.doc_kind:
+            loose = [f for f in files if str(f.get("doc_kind") or "") in UNSORTED]
+            if loose:
+                from bll.store.customer_overview import doc_kind_zh
+
+                kind = doc_kind_zh(trigger.doc_kind)
+                unsorted = (f"其中 {len(loose)} 份还没分类，先看是不是{kind}，不是就不做。" if len(loose) < len(files)
+                            else f"这几份还没分类，先看是不是{kind}，不是就不做。")
+        return (f"自动运行：{'；'.join(orders[:5])} 进了新文件 {names}，{more}。{unsorted}照你的做法把这几份处理了；"
                 "要我确认的写操作会摆成确认卡，等我回来定。")
     return (f"自动运行：{trigger.describe()}（这一次是 {slot}）。照你的做法把今天这一趟做了；"
             "要我确认的写操作会摆成确认卡，等我回来定。")

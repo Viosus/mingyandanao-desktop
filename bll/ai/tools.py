@@ -1018,6 +1018,36 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
         return str(exc)
 
 
+def _precheck_assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
+    """弹卡之前：要归的那几份文件（连同它们解析出的料单 / 合同 / 任务单）本来就全在这一单名下，当场回「本来就在」——
+    2026-12-15 助手真跑：新文件进了单、它照做法又要「归到这一单」，卡上摆着挪到它本来就在的那一单等人点。
+    只看文件；看不见的、编号认不出的、取消归属的、没点哪一单的交给 handler 说。"""
+    from bll.store.order_ops import order_said
+
+    ids = args.get("ids")
+    if (str(args.get("kind") or "").strip() != "file" or args.get("unbind") or not isinstance(ids, list) or not ids
+            or len(ids) > 900 or not all(isinstance(i, int) for i in ids)):
+        return ""
+    if not (str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, "")):
+        return ""
+    order, _why = find_order_arg(conn, args)
+    if order is None or _library_tools.split_hidden(conn, ids)[1]:
+        return ""
+    want = int(order["id"])
+    ids = sorted(set(ids))
+    holes = ",".join("?" * len(ids))
+    rows = conn.execute(f"SELECT order_id FROM files WHERE id IN ({holes})", ids).fetchall()
+    if len(rows) != len(ids):
+        return ""
+    for sql, params in ((f"SELECT order_id FROM material_lists WHERE file_id IN ({holes})", ids),
+                        (f"SELECT order_id FROM task_sheets WHERE file_id IN ({holes})", ids),
+                        (f"SELECT order_id FROM contracts WHERE file_id IN ({holes}) OR scan_file_id IN ({holes})", ids + ids)):
+        rows = list(rows) + list(conn.execute(sql, params).fetchall())
+    if any(r["order_id"] is None or int(r["order_id"]) != want for r in rows):
+        return ""
+    return f"本来就在{order_said(order)}名下，没有动。"
+
+
 def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     from bll.store.chat_records import add_message
     from bll.store.order_ops import order_said
@@ -1942,7 +1972,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                          "description": "要归属的记录 id 列表"},
                  "unbind": {"type": "boolean", "description": "true = 取消这些记录的订单归属"}},
                 ["kind", "ids"]),
-             _assign_to_order, False, brief=_core_briefs.brief_assign_to_order),
+             _assign_to_order, False, brief=_core_briefs.brief_assign_to_order,
+             precheck=_precheck_assign_to_order),
     ToolSpec("add_chat_note",
              "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某一单。直接执行，不弹确认卡",
              _p({"customer": {"type": "string"}, "content": {"type": "string"},
@@ -2907,7 +2938,8 @@ for _spec in (
     ToolSpec("ask_choices",
              f"在对话里摆几个可点的选项（2～{_agent_tools.CHOICES_MAX} 个，每个不超过 {_agent_tools.CHOICE_CHARS} 个字），"
              "他点一个就当他回答了那几个字，也可以自己打字。只在让他在几个明确的答案里挑时用（几点、哪一种、要不要），"
-             "一次只问一件事；调完这一轮问到这里就停，别替他答。只读，不改任何东西",
+             "一次只问一件事。要说的话（念给他听的、问的那一句）写在调它的这一条回答的正文里：摆完这一轮就结束，"
+             "不会再轮到你说话，选项摆在你这段话下面。只读，不改任何东西",
              _p(_agent_tools.PROPS_CHOICES, ["options"]), _agent_tools.ask_choices, True,
              needs_ctx=True, needs_db=False),
 ):

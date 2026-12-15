@@ -58,7 +58,8 @@ PROPS_TRIGGER = {
     "at": {"type": "string", "description": "几点（HH:MM，北京时间；daily / weekly 要）"},
     "weekdays": {"type": "array", "items": {"type": "integer"}, "description": "weekly：周几（1 = 周一 … 7 = 周日）"},
     "customer": {"type": "string", "description": "files：只看客户名里含这几个字的单（可空）"},
-    "doc_kind": {"type": "string", "description": "files：只看这一种单据（料单、合同、图纸…；可空）"},
+    "doc_kind": {"type": "string", "description": "files：只看这一种单据（料单、合同、图纸…；可空）。"
+                                                  "没分类的文件也会交给它，它先看是不是这一种"},
 }
 
 PROPS_CHOICES = {
@@ -334,8 +335,7 @@ def ask_choices(conn, args: dict, ctx=None) -> str:  # noqa: ARG001
     if outputs is None:
         return "这里摆不了选项。"
     outputs.append({"choices": {"question": question, "options": options}})
-    return (f"已在对话里摆出 {len(options)} 个选项，他点一个就是他的回答，也可以自己打字。"
-            "这一轮问到这里就停，别替他答。")
+    return f"已在对话里摆出 {len(options)} 个选项，他点一个就是他的回答，也可以自己打字。"
 
 
 __all__ = ["agent_catalog", "agent_get", "agent_save", "agent_save_asks", "brief_agent_save", "agent_delete",
