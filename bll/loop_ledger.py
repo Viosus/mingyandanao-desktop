@@ -32,6 +32,10 @@
 绕路（2026-12-15 用户「可以计数绕路」）：人没走系统这一步、回到老办法的地方，**只认程序看得到的事实、按步骤数、不按人排**
 （同日拍的：不给人打满意度分，问人为什么另做）。判据只在 `DETOURS` 一份，底数与逐单表都照它。看不到的：订单助手「这一题没过去」
 只在内存里、不进库；整理页转了没存进本单的，对不到是哪一单。
+
+当场记下的绕路（同日用户「用户绕路的那一刻目前你就记录就行了」）：放已制合同、人手填订单号那一刻由 `bll/loop_detours`
+记进 `form_drafts`，连同当时的情形（本单有没有整理产物、有没有已制合同、待录入单走到哪）；这里只数，按记下的时间算、
+开发机同样剔掉。装了带这几处的版本才开始有，之前的单没有。
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from bll import loop_detours
 from bll.formats.any_export import _LAYOUT_ZH
 from bll.formats.any_export import DOC_KIND as _CONVERTED_KIND
 from bll.numfmt import fmt_num
@@ -193,6 +198,7 @@ class Summary:
     log_median: float | None = None
     with_files: int = 0
     spans: list = field(default_factory=list)      # [(名字, n, 中位天数, 75% 天数)]
+    moments: list | None = None    # 当场记下的：[(名字, 次数, 几单, [(情形, 次数)])]；None = 没读
 
 
 def _moment(value) -> datetime | None:
@@ -324,8 +330,34 @@ def _quantile(values: list[float], q: float) -> float | None:
     return got[max(0, math.ceil(q * len(got)) - 1)]
 
 
-def summarize(loops: list[OrderLoop], since: str, runs: FormatRuns | None = None) -> Summary:
+#: 当场记下的每一样，回路账上数哪几种情形：(那一样, [(情形, 这一笔算不算)])
+MOMENT_FACTS = (
+    (loop_detours.FINAL_OUTSIDE, (
+        ("放的时候本单已有整理产物", lambda e: int(e.get("converted") or 0) > 0),
+    )),
+    (loop_detours.NO_BY_HAND, (
+        ("建单时就带着号", lambda e: e.get("via") == loop_detours.VIA_CREATE),
+        ("填号时已有已制合同", lambda e: int(e.get("finals") or 0) > 0),
+        ("填号时存着没录完的待录入单", lambda e: e.get("erp") in ("pending", "filled")),
+    )),
+)
+
+
+def summarize_moments(events: list[dict]) -> list:
+    """`loop_detours.events_since` 那几笔按样数：[(名字, 次数, 几单, [(情形, 次数)])]。"""
+    out = []
+    for what, facts in MOMENT_FACTS:
+        mine = [e for e in events if e.get("what") == what]
+        out.append((loop_detours.WHAT_ZH[what], len(mine), len({e.get("order_id") for e in mine}),
+                    [(label, sum(1 for e in mine if hit(e))) for label, hit in facts]))
+    return out
+
+
+def summarize(loops: list[OrderLoop], since: str, runs: FormatRuns | None = None,
+              moments: list[dict] | None = None) -> Summary:
     out = Summary(since=since, orders=len(loops), runs=runs)
+    if moments is not None:
+        out.moments = summarize_moments(moments)
     out.with_converted = sum(1 for x in loops if x.files and x.converted)
     out.final_by_format = sum(1 for x in loops if x.final_by_format)
     out.detours = [(name, sum(1 for x in loops if base(x) and hit(x)), sum(1 for x in loops if base(x)))
@@ -363,6 +395,11 @@ def report_lines(s: Summary) -> list[str]:
     lines += [f"  {name}：{s.by_stage.get(name, 0)}" for name in STAGES]
     lines += ["", "绕路（按单数 / 底数；哪几单看逐单表「绕路」那一列）："]
     lines += [f"  {name}：{n} / {base}" for name, n, base in s.detours]
+    if s.moments is not None:
+        lines += ["", f"当场记下的绕路（{s.since} 及以后记的，装了带这一项的版本才有）："]
+        for name, times, orders, facts in s.moments:
+            tail = "".join(f"；{label} {n}" for label, n in facts)
+            lines.append(f"  {name}：{times} 次（{orders} 单）{tail}")
     lines += ["", f"已制合同 {s.finals} 份（{s.with_final} 单）："]
     by_people = s.finals - s.assist_untouched - s.assist_edited
     lines.append(f"  助手放的、人一格没改：{s.assist_untouched}")

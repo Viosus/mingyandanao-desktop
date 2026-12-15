@@ -409,6 +409,11 @@ def set_order_numbers(conn: sqlite3.Connection, order_id: int, numbers, *, expec
             changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=oid, order_id=oid,
                              field="订单号", old=no, new="", note=_with_note("拿掉这个文件夹另记的号", note), commit=False)
     conn.commit()
+    if any(no not in old_all for no in wanted):
+        # 回路账：人给这个文件夹添了原先没有的号，当场记一笔（2026-12-15，`bll/loop_detours`）
+        from bll import loop_detours
+
+        loop_detours.number_by_hand(conn, oid, loop_detours.VIA_FILL)
     moved = _move_archive_dir(conn, oid, str(row["customer"] or ""), str(row["project_name"] or ""),
                               old, new) if old and new and old != new else ""
     if not new:
@@ -595,6 +600,11 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     if private:
         order_private.mark_new(conn, oid, me)
     conn.commit()
+    if order_no:
+        # 回路账：建单时就带着号（ERP 里先开了单），当场记一笔（2026-12-15，`bll/loop_detours`）
+        from bll import loop_detours
+
+        loop_detours.number_by_hand(conn, oid, loop_detours.VIA_CREATE)
     return oid, order_no
 
 
@@ -930,6 +940,11 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str, *, note: 
                      note=_with_note("清掉订单号，原先另记的号改作订单号" if promoted else "", note), commit=False)
     _mirror_contract_no(conn, int(order_id), target, old)
     conn.commit()
+    if new_no and not old:
+        # 回路账：人给这一单填上第一个号，当场记一笔（2026-12-15，`bll/loop_detours`；旁路，记不上不拦）
+        from bll import loop_detours
+
+        loop_detours.number_by_hand(conn, int(order_id), loop_detours.VIA_FILL)
     # 老的归档目录以号命名（客户/项目/号）：号换了目录跟着改名并回写 files.archive_path（2026-09-07 审计；
     # 2026-09-15 起导入不再往这个目录里放东西，只剩老机器上的旧目录）
     moved = _move_archive_dir(conn, int(order_id), str(row["customer"] or ""),

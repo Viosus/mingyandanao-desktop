@@ -230,6 +230,10 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
         from bll.projects import store as project_store
 
         project_store.forget_batch(conn, int(order_id))
+        # 回路账当场记下的绕路（2026-12-15，`bll/loop_detours`）同样随单删掉：解绑成空的那一行会撞草稿的唯一索引
+        from bll import loop_detours
+
+        loop_detours.forget(conn, int(order_id))
         for table, zh in (("files", "文件"), ("task_sheets", "任务单"),
                           ("material_lists", "料单"), ("contracts", "合同"),
                           ("chat_messages", "沟通记录"), ("check_runs", "核对记录"),

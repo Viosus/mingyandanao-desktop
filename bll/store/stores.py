@@ -650,7 +650,7 @@ def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
     知识库原件两个方向都拒（2026-11-08）：原件那一行不改（`KB_KIND_LOCKED_SAID`），哪一行都不许改成原件
     （`KB_KIND_RESERVED_SAID`）——「知识库原件」在 DOC_KIND_ZH 里只为了按码翻中文，不是一种能挑的类型。"""
     from bll.store import changelog
-    from bll.store.customer_overview import DOC_KIND_ZH, KB_ORIGINAL_KIND, doc_kind_zh
+    from bll.store.customer_overview import DOC_KIND_ZH, FINAL_CONTRACT_KIND, KB_ORIGINAL_KIND, doc_kind_zh
 
     kind = (doc_kind or "").strip()
     if kind not in DOC_KIND_ZH:
@@ -674,6 +674,11 @@ def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
                      order_id=row["order_id"], field="单据类型",
                      old=old_zh, new=DOC_KIND_ZH[kind], commit=False)
     conn.commit()
+    if kind == FINAL_CONTRACT_KIND:
+        # 回路账：已制合同不是程序出的那一份，当场记一笔（2026-12-15，`bll/loop_detours`；旁路，记不上不拦）
+        from bll import loop_detours
+
+        loop_detours.final_placed(conn, row["order_id"], old)
     return f"单据类型已从「{old_zh}」改成「{DOC_KIND_ZH[kind]}」。"
 
 

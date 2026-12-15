@@ -13,7 +13,7 @@
 
 数据盘根要是登录着、能连公司库的那一份；开发机上用户天天开的是 `D:/明之言ERPF系统_data`（仓库 app.yaml 指的那份登录过期过）。
 
-整理转了几次那一段数的是各台电脑补传的规则效果账，开发机自己转的要剔掉：`--skip-machine <电脑名>`（可以给几次），
+整理转了几次那一段数的是各台电脑补传的规则效果账、「当场记下的绕路」那一段数的是 `bll/loop_detours` 记的，开发机自己做的都要剔掉：`--skip-machine <电脑名>`（可以给几次），
 或写进 `build/loop_ledger/剔掉的电脑.txt`（一行一台，# 开头的是注释；电脑名不进 git）。
 
 用法：
@@ -98,7 +98,7 @@ def _run(args) -> int:
     since = args.since or (clock.now() - timedelta(days=90)).strftime("%Y-%m-%d")
     skip = _skip_machines(args.skip_machine)
 
-    from bll import loop_ledger
+    from bll import loop_detours, loop_ledger
     from bll.errtext import said
     from bll.store import db, dbapi
 
@@ -116,6 +116,7 @@ def _run(args) -> int:
         print("库：", st.get("database"), "（只读）")
         loops = loop_ledger.collect(conn, since)
         runs = loop_ledger.format_runs(conn, since, skip_machines=skip)
+        moments = loop_detours.events_since(conn, since, skip_machines=skip)
     except Exception as exc:  # noqa: BLE001
         return _failed(said(exc))
     finally:
@@ -125,8 +126,8 @@ def _run(args) -> int:
     stamp = clock.stamp()
     table = OUT_DIR / f"回路账_{stamp}.csv"
     head = [f"北京时间 {clock.now_str()} 算的；库 {st.get('database')}；逐单表 {table.name}"
-            + (f"；整理次数剔掉了 {len(skip)} 台电脑" if skip else ""), ""]
-    lines = head + loop_ledger.report_lines(loop_ledger.summarize(loops, since, runs))
+            + (f"；整理次数与当场记下的绕路剔掉了 {len(skip)} 台电脑" if skip else ""), ""]
+    lines = head + loop_ledger.report_lines(loop_ledger.summarize(loops, since, runs, moments))
     print("\n".join(lines))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
