@@ -105,12 +105,12 @@ def test_only_applies_inside_the_with_and_on_this_thread(tmp_path) -> None:
 def test_read_tables_and_the_material_parser_honor_the_picks(tmp_path) -> None:
     from bll.check.table_read import read_tables
     from bll.formats import sheet_pick
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
     book = _book(tmp_path / "料单.xlsx", {"一号楼": _material("A1"), "二号楼": _material("B1")})
     with sheet_pick.only({str(book): ["二号楼"]}):
         assert [t.sheet_name for t in read_tables(book)] == ["二号楼"]
-        ml = parse_material_list(str(book))
+        ml = read_customer(book)
     assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["B1"]
 
 

@@ -4,7 +4,7 @@
 三条路，**全部零模型**（铁律 1：读数是程序的事）：
 - `parse_pasted(text)`        销售粘进来的几行规格（微信、Excel、手打的都算）→ (items, problems)
 - `items_from_drawing(path)`  DWG / DXF 图纸 → (items, problems)，读图走 `bll.dwg.service.open_drawing_full`
-- `items_from_sheet(path)`    一份 Excel 料单 → (items, problems)，读法同导入（`xls_material.parse_material_list`）
+- `items_from_sheet(path)`    一份 Excel 料单 → (items, problems)，读法同导入（`bll/formats/column_map.read_material`）
 
 报价页「要报价的文件」框里放的几份 + 「规格」那几行一起交给 `items_from_sources`（2026-10-22 报价页收成两块，
 用户：「把图纸和规格放进去然后直出价格和价格明细」），判法见那个函数的文档串。
@@ -714,27 +714,27 @@ def items_from_drawing(path) -> tuple[list[QuoteItem], list[str]]:
 
 # ---------------------------------------------------------------- Excel 料单（2026-10-22）
 
-def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[QuoteItem], list[str]]:
-    """一份 Excel 料单 → (每一行一条 QuoteItem, 要人看的那几句)。零模型、不抛。
+def items_from_sheet(path, *, prefer_given_area: bool = False, conn=None) -> tuple[list[QuoteItem], list[str]]:
+    """一份 Excel 料单 → (每一行一条 QuoteItem, 要人看的那几句)。不抛。
 
-    读法与导入、核对同一个（`bll/parsers/xls_material.parse_material_list`），文件框里勾了哪几张工作表照
+    读法与导入、核对同一个（`bll/formats/column_map.read_material`，2026-12-15：固定版式照列位读，客户的表头照记下的读、
+    没记过的问一次模型认列——数照样逐格取自原件；`column_map.without_model()` 里不问，按订单文件夹报价那条路），文件框里勾了哪几张工作表照
     `bll/formats/sheet_pick` 读（调用方在 `sheet_pick.only` 里调）。每一格都写在原件上，出处「原件」。
+    `conn`：记下的表头在哪个库（不给就自己开一条）。
     `prefer_given_area`：area_first 口径（老算法）时传 True，原件写了单片面积就用原件的（同 `engine.items_from_lines`）。
     原件写着的单价与金额不用——价由价目表 / 成本模型算（这里只取规格）。
     """
-    from bll import errtext
-    from bll.parsers.xls_material import parse_material_list
+    from bll.formats import column_map
 
     src = Path(str(path))
     name = src.name
-    try:
-        ml = parse_material_list(str(src))
-    except Exception as exc:  # noqa: BLE001 - 损坏 / 加密 / 不是 Excel：说人话，不抛
-        log.exception("报价读料单失败：%s", src)
-        return [], [f"「{name}」读不出来：{errtext.said(exc)}"]
-    problems = [f"「{name}」：{w}" for w in (ml.warnings or [])]
+    got = column_map.read_material(src, conn=conn)     # 永不抛
+    ml = got.ml
+    problems = [f"「{name}」：{w}" for w in ((ml.warnings if ml is not None else None) or [])]
+    if ml is not None and got.problem and not got.fixed:
+        problems.append(f"「{name}」：{got.problem.rstrip('。')}。")
     items: list[QuoteItem] = []
-    for sheet in ml.sheets:
+    for sheet in (ml.sheets if ml is not None else []):
         for ln in sheet.lines:
             n = len(items) + 1
             w, h = D(ln.width_mm), D(ln.height_mm)
@@ -971,7 +971,7 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
     said: list[str] = []
     items: list[QuoteItem] = []
     if kind == "sheet":
-        items, said = items_from_sheet(p, prefer_given_area=prefer_given_area)
+        items, said = items_from_sheet(p, prefer_given_area=prefer_given_area, conn=conn)
         if items and ctx is not None:
             from bll.check.table_read import read_grids
 
@@ -983,7 +983,13 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
     first_said = list(said)
     # 2. 核对框那一套
     if kind in ("sheet", "word", "pdf") and (allow_model or kind == "sheet"):
-        items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop, ctx=ctx)
+        import contextlib
+
+        from bll.formats import column_map
+
+        # Excel 的表头第 1 步已经问过（`items_from_sheet`），这一步不再问一遍
+        with column_map.without_model() if kind == "sheet" else contextlib.nullcontext():
+            items, said = box_items.items_from_read_box(p, shown, should_stop=should_stop, ctx=ctx)
         if items:
             if any(i.source is not None and i.source.kind == "drawing" for i in items):
                 return [], items, said
@@ -1046,6 +1052,9 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
     `counts`：给一个 dict 就往里填「路径 → 这一份读出了几条」（并进料单的图纸条目也算它读出的；框里那一份旁边摆这个数）。
     并进料单的那几片，图纸那一句里「没读出尺寸 / 数量 / 配置」那半截删掉（料单上写着），别的原因照留。
     """
+    import contextlib
+
+    from bll.formats import column_map
     from bll.formats.sniff import sniff
 
     from bll import archive
@@ -1082,8 +1091,11 @@ def items_from_sources(paths, text: str = "", *, names: dict | None = None, pref
         p = Path(str(raw))
         shown = str(names.get(str(raw)) or p.name)
         got = sniff(p)
-        got_items, got_drawings, said = _read_one(p, shown, got, prefer_given_area=prefer_given_area, conn=conn,
-                                                  allow_model=allow_model, should_stop=should_stop, ctx=ctx)
+        # 不许叫模型的那条路（按订单文件夹报价）：客户 Excel 的表头也只照记下的读（`column_map.without_model`），
+        # 核对框那一套读 Excel 时同样不问
+        with contextlib.nullcontext() if allow_model else column_map.without_model():
+            got_items, got_drawings, said = _read_one(p, shown, got, prefer_given_area=prefer_given_area, conn=conn,
+                                                      allow_model=allow_model, should_stop=should_stop, ctx=ctx)
         if got_items and _KIND_OF.get(got.kind) in ("sheet", "grid"):
             sig = _rows_signature(got_items)
             twin = next((n for s, n in seen_sheets if s == sig), "")

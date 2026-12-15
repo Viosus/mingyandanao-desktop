@@ -26,10 +26,11 @@ pytestmark = pytest.mark.skipif(
 def test_contract_vs_material_gold() -> None:
     from bll.check.engine import CheckContext, run_checks
     from bll.parsers.xls_contract import parse_contract
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
     contract = parse_contract(CONTRACT)
-    priced = parse_material_list(PRICED)
+    priced = read_customer(PRICED)
+    assert sum(ln.qty for s in priced.sheets for ln in s.lines) == 194      # 194 片；读不出来这条用例就成了空对空
     report = run_checks(CheckContext(contract=contract, material_lists=[priced]))
 
     errors = [f for f in report.findings if f.severity == "error"]

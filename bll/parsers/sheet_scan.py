@@ -1,4 +1,4 @@
-"""Excel 料单 / 合同表体 → ScanTable：格式页的「转格式」链路从这里吃进 xls / xlsx（不经模型）。
+"""Excel 料单 / 合同表体 → ScanTable：格式页的「转格式」链路从这里吃进 xls / xlsx（数逐格取自原件）。
 
 定位（2026-09-16 用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」）：格式页原先只收
 图片与扫描件 PDF——所有转换（转 PDF / Word / DXF 编号图 / 存为本单料单）都从识别出来的
@@ -8,8 +8,14 @@
 逐格读出来的值是原文，不存在「认错」。这里只做一件事：把它读出的 `MaterialList` 摆成
 格式页那条链路要的 `ScanTable`，后面的自检、勾选、四条导出出口一个都不用改。
 
+2026-12-15 第二笔：读法换成 `bll/formats/column_map.read_material`（与导入、核对、报价同一份）——固定版式照列位读；
+客户的表头照记下的读、没记过的问一次模型「哪一列是什么」（用户「宽和高的这些表头……模型一定是读的明白语义的，就不用管
+词语对应了」），**数照样由程序逐格取自原件**，模型不抄数、不算。原先 `xls_material` 按词表认客户的列，删了。
+所以这一步会打网：整理页在后台线程上调（`activity/format_activity._read_sheet_path` 经 `upload_tasks.run_task`），
+网页版在请求线程上调。
+
 口径：
-- **零模型调用**（测试锁定：本模块不 import `bll.ai`）。qwen 不读 xls 也不需要读。
+- **本模块自己不 import 模型那一层**（测试锁定：不 import `bll.ai`）；问模型只经 `column_map`。
 - 值原样转文字：数字去掉无意义的尾零（1626.0 → 1626），空值留空串——铁律 3，不编数。
   `piece_area_m2` 源表通常没有（厂里的表写的是该行总面积），留空由自检按宽×高×数量核。
   2026-10-04 起格子转文字走 `bll/numfmt.cell_text`（这一波收成的那一份，Excel 同口径 15 位有效数字）：
@@ -44,11 +50,13 @@ def _text(value) -> str:
     return cell_text(value)
 
 
-def read_sheet_table(path: str | Path) -> ScanTable:
+def read_sheet_table(path: str | Path, *, conn=None) -> ScanTable:
     """读一份 xls / xlsx 的逐片明细成 ScanTable（已自检、无问题的行已勾选）。
 
     读不出时返回空表 + 中文 note，不抛（同识别那条路的约定：辅助功能不挡主流程）。
+    `conn`：记下的表头在哪个库（`column_map`；不给它自己开一条、认过的自己提交；给了记在它上面，调用方提交）。
     """
+    from bll.formats import column_map
     from bll.parsers.scan_selfcheck import selfcheck
 
     p = Path(str(path))
@@ -68,24 +76,20 @@ def read_sheet_table(path: str | Path) -> ScanTable:
                           "这条路要的是逐片明细的表。")
             return table
 
-    try:
-        from bll.parsers.xls_material import parse_material_list
-
-        ml = parse_material_list(str(p))
-    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-        import sys
-
-        print(f"[sheet_scan] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
-        # 2026-09-28 铁律 12：只说原因，「请用 Excel 另存一份再试」删了
-        table.note = "这份 Excel 打不开或读不了（文件损坏、加了密，或者不是 Excel 格式）。"
-        return table
-
-    sheets = [s for s in ml.sheets if s.lines]
+    got = column_map.read_material(p, conn=conn)          # 永不抛（细节进日志）
+    ml = got.ml
+    sheets = [s for s in ml.sheets if s.lines] if ml is not None else []
     if not sheets:
+        if got.why == column_map.UNREADABLE:
+            # 2026-09-28 铁律 12：只说原因，「请用 Excel 另存一份再试」删了
+            table.note = "这份 Excel 打不开或读不了（文件损坏、加了密，或者不是 Excel 格式）。"
+            return table
         # 提醒自己已经以「。」收尾，拼之前去掉（2026-11-09：原先拼出「…缺失）。。」）
-        why = "；".join(w.rstrip("。") for w in ml.warnings) if ml.warnings else ""
-        # 2026-10-11 铁律 12：只说没读出，不教表头怎么摆；「转不了」也删了——通用转换照样走得通
-        table.note = "这份 Excel 里没读出逐片明细。" + (f"解析时的提示：{why}。" if why else "")
+        why = "；".join(w.rstrip("。") for w in ml.warnings) if ml is not None and ml.warnings else ""
+        # 2026-10-11 铁律 12：只说没读出，不教表头怎么摆；「转不了」也删了——通用转换照样走得通。
+        # 没读成的事实原因（没问成模型、公式格没有算好的值，`Reading.told`）照说
+        reason = f"（{got.told.rstrip('。')}）" if got.told else ""
+        table.note = f"这份 Excel 里没读出逐片明细{reason}。" + (f"解析时的提示：{why}。" if why else "")
         return table
 
     index = 0
@@ -132,9 +136,10 @@ def read_sheet_table(path: str | Path) -> ScanTable:
              + (f"（{len(sheets)} 张工作表并成一张）" if len(sheets) > 1 else "")]
     if ml.has_price:
         parts.append("源表带单价，这条路只带明细不带价")
-    if ml.warnings:
+    hints = list(ml.warnings or []) + ([got.problem] if got.problem and not got.fixed else [])
+    if hints:
         # 提醒自己已经以「。」收尾，下面再用「。」拼一次就成了「。。」（2026-11-09），拼之前去掉
-        parts.append("解析提示：" + "；".join(w.rstrip("。") for w in ml.warnings))
+        parts.append("解析提示：" + "；".join(str(w).rstrip("。") for w in hints))
     parts.append(f"自检 {n_issues} 行有问题（未勾选）" if n_issues else "自检没发现问题，已全部勾上")
     table.note = "。".join(parts) + "。"
     return table

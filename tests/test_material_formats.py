@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 from bll.drawings import AnyDrawing  # noqa: E402
 from bll.parsers.registry import detect_format  # noqa: E402
 from bll.parsers.xls_material import parse_material_list  # noqa: E402
+from tests.probes_column_map import read as read_customer  # noqa: E402 - 客户料单经 column_map（2026-12-15）
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -69,7 +70,7 @@ def test_fake_xls_with_zip_content_is_recognised(tmp) -> None:
     """内容其实是 xlsx 的假 .xls——解析器读得了，别判成 unknown。"""
     p = _make_material_xlsx(tmp / "假xls.xls")
     assert detect_format(p) == "xlsx"
-    ml = parse_material_list(str(p))
+    ml = read_customer(p, fmt="xlsx")          # 调用方交按内容判出来的格式（同导入）
     assert sum(len(s.lines) for s in ml.sheets) == 1
 
 
@@ -109,7 +110,7 @@ def test_real_ole2_xls_still_detected() -> None:
 def test_uncached_formula_produces_a_warning(tmp) -> None:
     """公式格没缓存值 → 数字读成空。**必须提醒**，不许报「已入库」了事。"""
     p = _make_material_xlsx(tmp / "公式.xlsx", formula=True)
-    ml = parse_material_list(str(p))
+    ml = read_customer(p)
     ln = ml.sheets[0].lines[0]
     assert ln.piece_area_m2 is None, "前提变了：公式格居然读出值了？"
     assert ml.warnings, "数字静默丢了却一声不吭"
@@ -121,7 +122,7 @@ def test_uncached_formula_produces_a_warning(tmp) -> None:
 def test_cached_values_produce_no_warning(tmp) -> None:
     """数字齐的文件不吓人。"""
     p = _make_material_xlsx(tmp / "正常.xlsx")
-    ml = parse_material_list(str(p))
+    ml = read_customer(p)
     assert ml.sheets[0].lines[0].piece_area_m2 == 2.0
     assert not ml.warnings
 
@@ -129,7 +130,10 @@ def test_cached_values_produce_no_warning(tmp) -> None:
 def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
     """2026-11-09 复核 sheets-8：客户料单里宽、高、面积全是没缓存值的公式（宽高引别的表）——这几行宽高面积全空，
     那条提醒照样要说（第一版按「宽高面积都空」把它们当成「表上没写尺寸的玻璃」排除，提醒整个没了）。
-    核对框那一读（with_unsized=True）也一样：只排除逐片表体里真没写宽高的那几行，不排除这种。"""
+    核对框那一读（with_unsized=True）也一样。2026-12-15 起客户料单经 `column_map`：宽、高整列是空的读不成料单，
+    没读成的原因照实说是它（`Reading.told`，导入那句「只登记档案」、整理页料单表那一句都带着）。"""
+    from bll.formats import column_map
+    from tests.probes_column_map import answer
     from openpyxl import Workbook
 
     p = tmp / "全公式.xlsx"
@@ -146,9 +150,9 @@ def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
     ws.append([1, "A-01", "8超白", "=洞口!A1-20", "=洞口!B1-20", 2, "=D5*E5/1000000", "=G5*F5", 128])
     ws.append([2, "A-02", "8超白", "=洞口!A2-20", "=洞口!B2-20", 1, "=D6*E6/1000000", "=G6*F6", 128])
     wb.save(p)
-    want = "这份表里有 8 个公式格没有算好的值，读出来是空的（2 行的宽/高/面积因此缺失）。"
-    assert parse_material_list(str(p)).warnings == [want]
-    assert parse_material_list(str(p), with_unsized=True).warnings == [want]
+    want = "这份表里有 8 个公式格没有算好的值，读出来是空的。"
+    assert column_map.read_material(p, ask=answer).told == want
+    assert column_map.read_material(p, ask=answer, with_unsized=True).told == want
 
 
 def test_size_less_rows_read_for_the_check_are_not_called_uncached_formulas(tmp) -> None:
@@ -175,8 +179,10 @@ def test_size_less_rows_read_for_the_check_are_not_called_uncached_formulas(tmp)
 def test_format_page_note_does_not_double_the_full_stop(tmp, monkeypatch) -> None:
     """整理页读 Excel 那一句（`sheet_scan.read_sheet_table`）把解析提醒拼进去：提醒自己已经以「。」收尾，
     原先再用「。」接下一句，就成了「…缺失）。。自检…」（2026-11-09）。没读出逐片明细那一句同样拼提醒，一并去掉。"""
-    from bll.parsers import sheet_scan, xls_material
+    from bll.parsers import sheet_scan
     from schemas.order import MaterialList
+
+    from bll.formats import column_map
 
     p = _make_material_xlsx(tmp / "公式.xlsx", formula=True)
     note = sheet_scan.read_sheet_table(str(p)).note
@@ -184,9 +190,9 @@ def test_format_page_note_does_not_double_the_full_stop(tmp, monkeypatch) -> Non
     assert "解析提示：这份表里有 2 个公式格没有算好的值，读出来是空的（1 行的宽/高/面积因此缺失）。自检" in note, note
 
     def no_rows(path, **_kw):
-        return MaterialList(source_file=str(path), warnings=["第一条提醒。", "第二条提醒。"])
+        return column_map.Reading(ml=MaterialList(source_file=str(path), warnings=["第一条提醒。", "第二条提醒。"]))
 
-    monkeypatch.setattr(xls_material, "parse_material_list", no_rows)
+    monkeypatch.setattr(column_map, "read_material", no_rows)
     note = sheet_scan.read_sheet_table(str(p)).note
     assert note == "这份 Excel 里没读出逐片明细。解析时的提示：第一条提醒；第二条提醒。", note
 
@@ -195,7 +201,7 @@ def test_real_sample_has_no_false_warning() -> None:
     sample = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
     if not sample.is_file():
         pytest.skip("样例文件不在这台机器上")
-    assert not parse_material_list(str(sample)).warnings
+    assert not read_customer(sample).warnings
 
 
 def test_import_surfaces_the_warning(tmp) -> None:

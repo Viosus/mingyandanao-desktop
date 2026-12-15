@@ -49,8 +49,8 @@ class ParseOutcome:
 
 def classify(path: Path, *, conn=None, by_model: bool = False, said: list | None = None) -> tuple[str, object, str]:
     """判这份文件是什么、能不能解析。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
-    `by_model` / `conn` / `said`：料单的表头交给模型认（同导入，`importer._sniff_xls`）；`parse_registered` 这么传，
-    `tools/reparse_files.py` 照旧不传。
+    `by_model` / `conn` / `said`：没记过的客户表头问模型认（同导入，`importer._sniff_xls`）；`parse_registered` 这么传。
+    `tools/reparse_files.py` 不传：只照固定版式与记下的表头读（批量重解析不问模型，`--dry-run` 一个字都不写）。
     `tools/reparse_files.py` 与这里共用这一份判据。任务单 PDF 返回 ("task_sheet", None, fmt)，解析在存的那一步做；
     玻璃提料单的 PDF 版返回 ("glass_takeoff", None, fmt)（不读明细，同导入；按第 1 页的字认，取件回来的缓存文件
     没有原名也认得出）。"""
@@ -76,7 +76,7 @@ def classify(path: Path, *, conn=None, by_model: bool = False, said: list | None
             from bll.parsers.glass_takeoff import parse_glass_takeoff
 
             return "glass_takeoff", parse_glass_takeoff(str(path), fmt), fmt
-        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True, by_model=by_model, conn=conn,
+        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True, model=by_model, conn=conn,
                                   fmt=fmt, said=said)
         return kind, parsed, fmt
     if fmt == "pdf_text":

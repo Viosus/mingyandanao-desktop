@@ -100,3 +100,15 @@ def answer(prompt: str) -> dict:
     """照提示词里摆的表交回 `{"tables": [...]}`；没有像逐片明细的表交 `{"tables": []}`。"""
     tables = [t for name, rows in _sheets(prompt) if (t := _table(name, rows)) is not None]
     return {"tables": tables}
+
+
+def read(path, **kw):
+    """测试里照产品那条路读一份 Excel 料单（`column_map.read_material`，表头由上面的替身认），交 MaterialList；
+    没读成交一份空的（同原先 `parse_material_list` 读不出时的形状）。`kw` 照传（`with_unsized`、`all_fees`、`conn`……）。
+    问法缺省就是这里的 `answer`（模块级 fixture 比 conftest 换替身那一步先跑，不能指望那一步）。"""
+    from bll.formats import column_map
+    from schemas.order import MaterialList
+
+    kw.setdefault("ask", answer)
+    got = column_map.read_material(path, **kw)
+    return got.ml if got.ml is not None else MaterialList(source_file=str(path))

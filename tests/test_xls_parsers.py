@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from bll.parsers.xls_contract import parse_contract          # noqa: E402
 from bll.parsers.xls_material import parse_material_list     # noqa: E402
+from tests.probes_column_map import read as read_customer     # noqa: E402 - 客户料单经 column_map（2026-12-15）
 
 PRICED_XLS = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
 NOPRICE_XLS = (
@@ -30,12 +31,12 @@ CONTRACT_XLS = ROOT / "samples" / "26.8.13山东冠鲁昌平区北七家镇歇�
 
 @pytest.fixture(scope="module")
 def priced():
-    return parse_material_list(str(PRICED_XLS))
+    return read_customer(PRICED_XLS)
 
 
 @pytest.fixture(scope="module")
 def noprice():
-    return parse_material_list(str(NOPRICE_XLS))
+    return read_customer(NOPRICE_XLS)
 
 
 @pytest.fixture(scope="module")

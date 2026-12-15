@@ -4,6 +4,8 @@
 单行表头的表宽高一列都认不出、第一行明细被当成次行跳过。整理页把这份表当「程序能直接读的料单」，逐片宽高全空、少一行，
 模型那一遍根本不问逐片，填不回来——看上去像模型读不出宽高，其实是程序读表那一步。
 数据是现造的（真单据在 docs/比对组，不进 git）。
+2026-12-15 起客户料单经 `bll/formats/column_map`（模型认表头、程序照列读；这里由 `tests/probes_column_map` 替模型作答），
+原先那张词表删了，这几条照旧锁读出来的东西。
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bll.parsers.xls_material import parse_material_list  # noqa: E402
+from tests.probes_column_map import read as read_customer  # noqa: E402 - 客户料单经 column_map
 
 _CONFIG = "TP12（单银LOW-E)+12A+TP12+12A+TP12mm钢化中空玻璃"
 
@@ -46,7 +48,7 @@ def _book(tmp_path: Path, *, total_label: str = "合计") -> Path:
 
 
 def test_single_row_header_reads_width_height_and_every_row(tmp_path):
-    ml = parse_material_list(str(_book(tmp_path)))
+    ml = read_customer(_book(tmp_path))
     lines = [ln for s in ml.sheets for ln in s.lines]
     assert [ln.glass_no for ln in lines] == ["南-01A", "南-01", "北-03"]       # 第一行不再被当成次行跳过
     assert [(ln.width_mm, ln.height_mm, ln.qty) for ln in lines] == [
@@ -62,7 +64,7 @@ def test_single_row_header_reads_width_height_and_every_row(tmp_path):
 
 
 def test_total_row_still_read_when_it_says_zongji(tmp_path):
-    ml = parse_material_list(str(_book(tmp_path, total_label="总计")))
+    ml = read_customer(_book(tmp_path, total_label="总计"))
     assert (ml.sheets[0].total_qty, ml.sheets[0].total_area_m2) == (15, 92.43)
 
 
@@ -70,7 +72,7 @@ def test_total_row_still_read_when_it_says_zongji(tmp_path):
 
 def test_a_headerless_price_column_is_read_through_the_amount_formula(tmp_path):
     """K 列没有表头、L 列每一行 `=K*面积合计`：K 就是单价（xlsx 里看公式原文，公式没有算好的值也认）。"""
-    ml = parse_material_list(str(_book(tmp_path)))
+    ml = read_customer(_book(tmp_path))
     lines = [ln for s in ml.sheets for ln in s.lines]
     assert [ln.unit_price for ln in lines] == [550, 550, 550]
     assert all(ln.amount is None for ln in lines)          # 公式没有算好的值：金额不替它算，交给程序算价
@@ -84,7 +86,7 @@ def test_a_headerless_column_without_such_a_formula_is_not_guessed(tmp_path):
         ws.cell(r, 12).value = f"=K{r}+H{r}"                # 不是「×面积」：不认
     p = tmp_path / "别的公式.xlsx"
     wb.save(p)
-    lines = [ln for s in parse_material_list(str(p)).sheets for ln in s.lines]
+    lines = [ln for s in read_customer(p).sheets for ln in s.lines]
     assert all(ln.unit_price is None for ln in lines)
 
 
@@ -96,7 +98,7 @@ def test_written_amounts_that_multiply_out_also_name_the_price(tmp_path):
         ws.cell(r, 12).value = round(ws.cell(r, 11).value * ws.cell(r, 8).value, 2)
     p = tmp_path / "算好的值.xlsx"
     wb.save(p)
-    lines = [ln for s in parse_material_list(str(p)).sheets for ln in s.lines]
+    lines = [ln for s in read_customer(p).sheets for ln in s.lines]
     assert [ln.unit_price for ln in lines] == [550, 550, 550]
     assert [ln.amount for ln in lines] == [3679.5, 36806.0, 10351.0]   # 原件写着的金额
 
@@ -108,5 +110,5 @@ def test_written_amounts_that_do_not_multiply_out_name_nothing(tmp_path):
         ws.cell(r, 12).value = 1234.5
     p = tmp_path / "对不上.xlsx"
     wb.save(p)
-    lines = [ln for s in parse_material_list(str(p)).sheets for ln in s.lines]
+    lines = [ln for s in read_customer(p).sheets for ln in s.lines]
     assert all(ln.unit_price is None for ln in lines)

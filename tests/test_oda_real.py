@@ -73,11 +73,11 @@ def test_real_dwg_drawing_numbers(converted_doc) -> None:
 def test_drawing_numbers_link_to_material_lines(converted_doc, tmp_path) -> None:
     """核心价值验证：图上读出的图号能对上料单行（实测命中 46/48）。"""
     from bll.dwg.service import link_drawing_nos
-    from bll.parsers.xls_material import parse_material_list
     from bll.store import db, stores
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
     conn = db.connect(str(tmp_path / "link.db"))
-    stores.save_material_list(conn, parse_material_list(MATERIAL_XLS))
+    stores.save_material_list(conn, read_customer(MATERIAL_XLS, conn=conn))
     conn.commit()
 
     links = link_drawing_nos(conn, converted_doc.drawing_nos)

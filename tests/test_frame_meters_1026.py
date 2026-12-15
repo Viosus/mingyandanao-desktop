@@ -115,8 +115,8 @@ def test_the_frame_column_of_an_excel_list_marks_the_pieces() -> None:
     src = Path(__file__).resolve().parents[1] / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
     if not src.is_file():
         pytest.skip("真实样例不在（samples 不进 git）")
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
-    rows = [_row_of(line) for s in parse_material_list(str(src)).sheets for line in s.lines]
+    rows = [_row_of(line) for s in read_customer(src).sheets for line in s.lines]
     marked = [r for r in rows if r["_frame"]]
     assert marked and len(marked) < len(rows), "「副框加工图编号」写「-」的那几片不算"

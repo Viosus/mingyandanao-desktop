@@ -229,8 +229,8 @@ def _misread_as_material(conn, src: Path, tmp_path: Path) -> int:
     """模拟认得订单包之前的老版本：同一份文件登记成料单、挂着一份读出来的假料单。"""
     from openpyxl import Workbook
 
-    from bll.parsers.xls_material import parse_material_list
     from bll.store import stores
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
     wb = Workbook()
     ws = wb.active
@@ -238,7 +238,8 @@ def _misread_as_material(conn, src: Path, tmp_path: Path) -> int:
     ws.append([1, "A-01", "8超白", 1000, 2000, 2, 2.0, 4.0])
     other = tmp_path / "别的料单.xlsx"
     wb.save(other)
-    ml = parse_material_list(other)
+    ml = read_customer(other)
+    assert sum(len(s.lines) for s in ml.sheets) == 1
     fid = stores.register_file(conn, src_path=src, kind="material_xls")
     conn.execute("UPDATE files SET doc_kind = 'material_list' WHERE id = ?", (fid,))
     stores.save_material_list(conn, ml, order_id=None, file_id=fid)

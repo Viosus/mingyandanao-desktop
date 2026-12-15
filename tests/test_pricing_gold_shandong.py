@@ -56,8 +56,8 @@ def seeded(tmp_path_factory):
     """把真实合同与两份料单导进临时库（不碰开发机的数据盘）。"""
     tmp = tmp_path_factory.mktemp("gold")
     from bll.parsers.xls_contract import parse_contract
-    from bll.parsers.xls_material import parse_material_list
     from bll.store import stores
+    from tests.probes_column_map import read as read_customer      # 客户料单经 column_map（2026-12-15）
 
     conn = db_mod.connect(str(tmp / "gold.db"))
     contract = parse_contract(CONTRACT)
@@ -70,7 +70,7 @@ def seeded(tmp_path_factory):
     for path, kind in ((PRICED, "priced"), (SPLIT, "split")):
         if not path.is_file():
             continue
-        ml = parse_material_list(path)
+        ml = read_customer(path, conn=conn)
         f = stores.register_file(conn, src_path=path, kind="material_xls",
                                  order_id=order_id)
         stores.save_material_list(conn, ml, order_id=order_id, file_id=f)

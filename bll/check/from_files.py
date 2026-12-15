@@ -13,17 +13,21 @@ AI 辅助，能用模块用模块」。
 
 所以这条路的三条硬口径：
 
-1. **一律不落库、不归档、不上云**。`read_box` 只读文件，一个字节都不写；
+1. **一律不落库、不归档、不上云**。`read_box` 只读文件，单据一个字节都不写（唯一写的是认过的客户表头，见下面第 2 条）；
    框里的比对结果是即时的，看完就没了。要留档仍走资源页「导入资料」/ 核对页右上角
    「···」里的「导入文件到这一单」（`bll.sources.importer.import_paths`）——两件事分开，别混。
-2. **这一层对电子文字零 AI**。认格式、选解析器、读图纸文字全是确定性模块（`parsers/registry`、
+2. **这一层对电子文字零 AI**（客户 Excel 的表头除外，见下）。认格式、选解析器、读图纸文字全是确定性模块（`parsers/registry`、
    `parsers/xls_*`、`parsers/pdf_*`、`bll/drawings.open_any_drawing`）。
    **「零 AI」说的是模块这一层，不是核对页**（2026-09-27 用户：「所有核对功能只要能有 ai 参与
    就默认用 ai 而非模块，模块只是辅助 ai」）：文件拖进框，核对页先问模型可不可用
    （`activity/check_activity.py` 挑工作线程），可用就走 `bll/check/ai_review`——AI 先认单据、
    认列、比文字的意思，再回到本模块的 `run_box_check` 算数；不可用才是纯模块那一趟。
    本模块与 `cross_box.py` 自己一行模型代码都没有，源码扫描测试钉着。
-   **唯一的例外是扫描件与图片**（2026-09-23 用户：「核对功能不应该受到文件本身的 tag 的
+   **客户 Excel 的表头**（2026-12-15 用户「宽和高的这些表头……模型一定是读的明白语义的，就不用管词语对应了」）：
+   料单经 `bll/formats/column_map`（与导入、整理同一份）——固定版式照列位读，客户的表头照记下的读、没记过的问一次模型
+   认列、数由程序照列取；认过的表头记进公司库 `form_drafts`（`colmap:` 一种表头一行，不是单据、不挂单），同一种只问一次。
+   没问成模型又没记过的那份退到通用表格比、`BoxFile.retry` 标着（读取备忘不记，下一次重读）。
+   **另一个例外是扫描件与图片**（2026-09-23 用户：「核对功能不应该受到文件本身的 tag 的
    影响……不能因为给的是 pdf 或者 png 文件就不读其中文字了，而是什么格式都要读内容，
    至于是图还是文字，都要读」）：它们没有电子文字，`_read_visual` 先让视觉模型把图上的字
    逐字抄下来（与格式页「提取文字」同一条路 `bll/formats/ai_convert.extract_text`），
@@ -764,13 +768,13 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
     """xls / xlsx：合同还是料单**看内容判**，与导入链路同一个判据。"""
     from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同仓，共用同一套判据
 
-    # 附加计费照新认法读（2026-11-24，`bll/parsers/extra_rows`）：合同合计、两框金额对账要把运费、木箱算进去
-    kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True)
-    if kind == "material_list":
-        # 核对框里的料单连「宽高空着、写了编号和数量」的行一起收（2026-11-09 复核约定 A / sheets-1）：员工尺寸表把 S 弧排在
-        # 「合计」下面、宽高空着，不收的话图纸上那几片在报告里就成了「料单里没有」；员工漏填一片的宽高也要报得出来。
-        # 判合同还是料单照旧用 `_sniff_xls` 那一份判据（缺省不收这种行），判成料单之后再按收这种行的读法读一遍
-        parsed = _material_with_unsized(path, parsed)
+    # 附加计费照新认法读（2026-11-24，`bll/parsers/extra_rows`）：合同合计、两框金额对账要把运费、木箱算进去。
+    # 料单连「宽高空着、写了编号和数量」的行一起收（2026-11-09 复核约定 A / sheets-1）：员工尺寸表把 S 弧排在
+    # 「合计」下面、宽高空着，不收的话图纸上那几片在报告里就成了「料单里没有」；员工漏填一片的宽高也要报得出来
+    # （判自检照不收这种行的读法，`column_map._fixed`）
+    unread: list[str] = []
+    kind, parsed = _sniff_xls(path, classify_doc_kind(path.name), all_fees=True, with_unsized=True, fmt=fmt,
+                              said=unread)
     if kind == "contract":
         box.contracts.append(parsed)
         # 2026-10-23：纸面合同号不再读，这一行只说读到了什么（文件名就在这一行的开头）
@@ -795,22 +799,14 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
         return
     # 2026-09-14：认不出是合同还是料单**不再是死胡同**。退到通用表格那条路，
     # 按某一列对齐逐列比——用户要的「能核对任意两份文件」就落在这里。
+    n_before = len(box.files)
     _read_generic_table(box, path, fmt,
                         prefix="这份表格里没读出合同价档、也没读出料单明细，"
                                "改按普通表格比对：")
-
-
-def _material_with_unsized(path: Path, parsed):
-    """同一份料单按「宽高空着的行也收」再读一遍（`parse_material_list(with_unsized=True)`，只有核对框这么读）。
-    读不出就用判档那一次读到的（不让整份作废）。"""
-    try:
-        from bll.parsers.xls_material import parse_material_list
-
-        again = parse_material_list(str(path), with_unsized=True, all_fees=True)
-    except Exception as exc:  # noqa: BLE001 - 判档那一次已经读到了，这一次读不出照用那一份
-        print(f"[check.box] 按收宽高空着的行再读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
-        return parsed
-    return again if any(s.lines for s in again.sheets) else parsed
+    if unread:
+        # 表头没问成模型（连不上、没配）：这一趟照普通表格比，读取备忘不记这一份，下一次重读（不说 AI 那一步没成，铁律 12）
+        for bf in box.files[n_before:]:
+            bf.retry = True
 
 
 def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "",
@@ -1258,11 +1254,13 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path |
 
             ml = parse_material_list_pdf(read_from or path)
         else:
-            from bll.parsers.xls_material import parse_material_list
+            from bll.formats import column_map
 
-            # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）
-            ml = parse_material_list(path, with_unsized=True, all_fees=True)
+            # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）；不问模型，同导入（`save_contract_pieces`）
+            ml = column_map.read_material(path, fmt=fmt, all_fees=True, with_unsized=True, model=False).ml
     except Exception:  # noqa: BLE001 - 合同本身已经读到了，明细读不出不该整份作废
+        return 0
+    if ml is None:
         return 0
     ml.source_file = str(path)
     n = sum(len(s.lines) for s in ml.sheets)

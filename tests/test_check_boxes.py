@@ -319,6 +319,8 @@ def test_box_check_never_calls_a_model() -> None:
     其中文字了……至于是图还是文字，都要读」）：`from_files._transcribe` / `_recognize_table`
     借格式页那条路让视觉模型抄字。所以这条用例改成：模块顶层不许 import 模型那一层，
     模型相关的 import 只许出现在那两个函数体里（缩进的）；`cross_box` 仍然一字不许碰。
+    2026-12-15 第二个例外：客户 Excel 的表头经 `bll/formats/column_map` 认（用户「宽和高的这些表头……模型一定是读的明白
+    语义的」），也只许在函数体里 import。
     """
     import re
 
@@ -331,6 +333,7 @@ def test_box_check_never_calls_a_model() -> None:
     inside = re.findall(r"^\s+from bll\.(formats\.ai_convert|parsers\.scan_material) import",
                         src, re.M)
     assert inside, "扫描件抄录那条路应该存在，且只在函数体里 import"
+    assert not any("column_map" in ln for ln in top_level), top_level
     src = (ROOT / "bll" / "check" / "cross_box.py").read_text(encoding="utf-8")
     for banned in ("llm_client", "bll.ai.", "vision", "qwen", "ai_convert", "scan_material"):
         assert banned not in src, f"cross_box.py 里出现了模型调用：{banned}"

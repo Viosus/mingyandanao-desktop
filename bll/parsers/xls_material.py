@@ -1,18 +1,19 @@
-"""客户料单 XLS 解析器（采购订单-玻璃，OLE2+BIFF8 老格式，WPS 生成，xlrd==1.2.0 读取）。
+"""Excel 料单的**固定版式**读法（xls / xlsx，xlrd==1.2.0 读取）：厂里自己开的逐片表体、知识库「单据格式」认得出的。
 
-口径（来自 samples/26.8.13山东冠鲁歇甲城料单带单价.xls 与 T6-01 玻璃提料单-分单-0804.xls
-逐格实测，2026-08-26）：
-- 每个工作表结构一致：r1 标题「采购订单(玻璃)」，r2「项目名称：…」（长名折行，内嵌换行+缩进空格），
-  r3/r4 两行表头（r3 列名、r4 只有「宽度 W/高度 H」），r5 起明细行；
-- 带价版 13 列（含「单价」列），下车间分单版 12 列（删掉单价列，其余逐格相同）——
-  列位置不能写死，一律按表头文字动态定位；has_price = 表头含「单价」；
-- 表尾依次为：「备注：…」行（可多行，续行形如「2、…」，落在玻璃配置列）→「总计」行
-  （数量 + 总面积）→「技术要求：」→「加工要求详见玻璃加工图；」→ 设计/校对/审核/批准行，
-  各表明细行数不同，表尾行号浮动，靠内容判别；
-- 明细行判据：序号列为数字单元格（xlrd ctype==2）；序号列非数字且玻璃编号列为空的行
-  即进入表尾区（备注/总计按内容归位，见到「技术要求」即停）；
-- xlrd 数字单元格一律 float：seq/qty 转 int，面积/尺寸保留源值不四舍五入（铁律 3）；
-- 项目名称因单元格折行含换行+空白，去除全部空白后存入 project_name（口径：中文全称无有义空格）。
+2026-12-15 第二笔起这里**不读客户的料单**：客户的表头「哪一列是什么」只在 `bll/formats/column_map`（模型认表头、
+程序照它读并自检、同一种表头记下来只问一次）。原先这里按一张词表（`_HEADER_KEYS`：「玻璃编号」「宽度」打头……）
+找客户料单的列、碰上一种新写法就加一个词（组12 的「规格型号」「单块面积」、单行表头、多工作表接着写……），整套删了；
+留下的只有分流（`_customer_sheet`：一张像客户料单就整份交回空的，交给 `column_map`）与几样两边共用的
+（`_price_by_formula` 认没有表头的单价列、`_uncached_formula_warning` 公式没缓存值的提醒、`_cell_text` / `_cell_num`）。
+
+读哪几种（`parse_material_list`）：
+- 厂里逐片表体（`bll/parsers/piece_table.find_piece_table`）：锦绣前程订单、加工承揽合同表体、委外单、下单汇总……
+  面积列是该行总面积，附加计费不进明细、记进表尾备注，钱进 `MaterialSheet` 那几格；
+- 上面一行都没读出：照知识库「单据格式」读（`bll/parsers/format_sheet`，南玻生产加工单、旗滨……）。
+- 逐行面积合不上表内「合计」、公式格没有缓存值，照实写进 `warnings`。
+
+谁调：`column_map.read_material` 第 0 步（导入、整理、核对框、合同逐片、备注回填、报价都经它）。直接调这里的只剩
+「本来就只认固定版式」的地方。
 
 坑：xlrd>=2.0 不再支持 .xls，本工程锁定 xlrd==1.2.0；文件路径含中文，xlrd.open_workbook
 接受 str 路径无碍（内部 open()），勿用 cv2 式字节流绕行。
@@ -27,33 +28,6 @@ import xlrd
 
 from bll.numfmt import cell_text, fmt_num
 from schemas.order import ContractExtraRow, MaterialLine, MaterialList, MaterialSheet
-
-# 表头关键词 -> 逻辑列名（按「包含」匹配，表头文字含换行，先去空白再比对）
-_HEADER_KEYS = [
-    ("序号", "seq"),
-    ("玻璃编号", "glass_no"),
-    ("玻璃配置", "product_config"),
-    ("色号", "color_no"),
-    ("数量", "qty"),
-    ("单件面积", "piece_area_m2"),
-    ("总面积", "total_area_m2"),
-    ("单价", "unit_price"),
-    ("玻璃加工", "drawing_no"),
-    ("副框加工", "frame_drawing_no"),
-    ("备注", "remark"),
-]
-
-#: 上面那几个词表头里一个都没有时才认的别名（2026-12-03 比对组组12「玻璃明细」：「规格型号」「单块面积/㎡」「面积合计/㎡」
-#: 「加工图」）。另起一份、主名单之后才补：同一张表里两种写法都有的，照旧认主名单那一列，原先读得出的表逐字不变
-_HEADER_FALLBACK = [
-    ("规格型号", "product_config"),
-    ("单块面积", "piece_area_m2"),
-    ("面积合计", "total_area_m2"),
-    ("加工图", "drawing_no"),
-]
-
-_NOTE_CONT_RE = re.compile(r"^\d+、")  # 备注续行形如「2、此单为…」
-
 
 def _cell_text(sheet: xlrd.sheet.Sheet, r: int, c: int) -> str:
     """取单元格文本；数字单元格转字符串（整数去掉 .0），空/越界返回空串。
@@ -81,45 +55,15 @@ def _cell_num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
     return None
 
 
-def _find_header(sheet: xlrd.sheet.Sheet) -> tuple[int, dict[str, int], int] | None:
-    """定位表头行并按文字建立 逻辑列名->列号 映射，回 (表头行, 映射, 明细从哪一行起)；找不到返回 None。
-
-    宽/高列两种写法：冠鲁那种两行表头，在表头次行（「宽度 W」「高度 H」），明细从表头下面第二行起；
-    只有一行表头、宽高就写在表头那一行的（「宽度(L)/mm」「高度(H)/mm」，2026-12-03 比对组组12），明细紧接着表头。
-    原先只看次行：单行表头的表宽高一列都认不出、还把第一行明细当成次行跳过——整理页把这份表当「程序能直接读的料单」，
-    逐片宽高全空、少一行，模型那一遍根本不问逐片，填不回来。
-    """
+def _customer_sheet(sheet: xlrd.sheet.Sheet) -> bool:
+    """这一张像不像客户的料单（前 10 行里有一行写着「序号」、又有一格带「玻璃编号」）。**只分流、不认列**：
+    像的整份交给 `bll/formats/column_map`（模型认表头、程序照它读），这里不读它——厂里逐片表体那一套（`piece_table`）
+    的表头词表很宽，冠鲁那种客户料单照它也读得出几列，却把总面积、图号读丢，自检查不出来（2026-12-15）。"""
     for r in range(min(sheet.nrows, 10)):
-        texts = {c: re.sub(r"\s+", "", _cell_text(sheet, r, c)) for c in range(sheet.ncols)}
-        if "序号" not in texts.values() or not any("玻璃编号" in t for t in texts.values()):
-            continue
-        cols: dict[str, int] = {}
-        for c, t in texts.items():
-            if not t:
-                continue
-            for key, name in _HEADER_KEYS:
-                if key in t and name not in cols:
-                    cols[name] = c
-                    break
-        taken = set(cols.values())
-        for c, t in texts.items():
-            if not t or c in taken:
-                continue
-            for key, name in _HEADER_FALLBACK:
-                if key in t and name not in cols:
-                    cols[name] = c
-                    taken.add(c)
-                    break
-        # 宽度 / 高度写在表头这一行：单行表头，明细紧接着
-        same = _size_cols(texts)
-        if "width_mm" in same and "height_mm" in same:
-            cols.update(same)
-            return r, cols, r + 1
-        # 次行子表头：宽度 W / 高度 H
-        sub = _size_cols({c: re.sub(r"\s+", "", _cell_text(sheet, r + 1, c)) for c in range(sheet.ncols)})
-        cols.update(sub)
-        return r, cols, r + 2
-    return None
+        texts = [re.sub(r"\s+", "", _cell_text(sheet, r, c)) for c in range(sheet.ncols)]
+        if "序号" in texts and any("玻璃编号" in t for t in texts):
+            return True
+    return False
 
 
 #: 「=K3*H3」「=$K$3*H3」：两个格子相乘（金额 = 单价 × 面积）
@@ -225,123 +169,26 @@ def _price_col_from_values(sheet: xlrd.sheet.Sheet, area_c: int, cands: list[int
     return x, [float(_cell_num(sheet, r, y)) for r in line_rows]
 
 
-def _size_cols(texts: dict[int, str]) -> dict[str, int]:
-    """一行里以「宽度」「高度」打头的那两格：{"width_mm": 列, "height_mm": 列}（只认得一个就只回一个）。"""
-    out: dict[str, int] = {}
-    for c, t in texts.items():
-        if t.startswith("宽度"):
-            out["width_mm"] = c
-        elif t.startswith("高度"):
-            out["height_mm"] = c
-    return out
+def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool = False) -> MaterialList:
+    """照**固定版式**读一份 Excel 料单（可能多表）为 MaterialList：厂里自己开的逐片表体（`_parse_piece_sheet`）、
+    知识库「单据格式」认得出的（`format_sheet`）。解析不出的字段留契约默认值，绝不编数。
 
+    **客户的料单这里不读**（2026-12-15 第二笔）：有一张像客户料单的（`_customer_sheet`）整份交回空的。客户的表头一律经
+    `bll/formats/column_map.read_material`（固定版式照这里读 → 记下的表头 → 问一次模型 → 程序照列读、自检）；导入、整理、
+    核对框、合同逐片、备注回填、报价都走它。原先这里按一张词表（`_HEADER_KEYS`）找客户的列，碰上一种新写法就加一个词，删了。
 
-def _parse_sheet(sheet: xlrd.sheet.Sheet, path: str = "", *,
-                 cols_from: dict[str, int] | None = None) -> tuple[MaterialSheet, bool] | None:
-    """解析单个工作表，返回 (MaterialSheet, 表头是否含单价列)；非料单表返回 None。
-
-    `path`：表头里没有「单价」时，拿这份文件里的公式认一认有没有一列是单价（`_price_by_formula`）；不给就不认。
-    `cols_from`（2026-12-07 用户第 10 条：多工作表的单据要读全）：这一张没有自己的表头、接着上一张读——照上一张表头的列，
-    从第一行读起（`parse_material_list` 判这是不是接着的那一张）。"""
-    if cols_from is not None:
-        found = (0, dict(cols_from), 0)
-    else:
-        found = _find_header(sheet)
-    if found is None:
-        return None
-    header_row, cols, first_row = found
-
-    ms = MaterialSheet(sheet_name=sheet.name)
-
-    # 项目名称：表头之前形如「项目名称：…」的行；折行产生的空白全部去除
-    for r in range(header_row):
-        t = _cell_text(sheet, r, 0)
-        if t.startswith("项目名称"):
-            ms.project_name = re.sub(r"\s+", "", t.split("：", 1)[-1].split(":", 1)[-1])
-            break
-
-    seq_c = cols.get("seq", 0)
-    glass_c = cols.get("glass_no", 1)
-    config_c = cols.get("product_config", 2)
-    line_rows: list[int] = []         # 每一行明细在表上第几行（0 起），认单价列用
-
-    for r in range(first_row, sheet.nrows):
-        seq_v = _cell_num(sheet, r, seq_c)
-        glass_v = _cell_text(sheet, r, glass_c)
-        if seq_v is not None and glass_v:
-            qty_v = _cell_num(sheet, r, cols["qty"]) if "qty" in cols else None
-            line = MaterialLine(
-                seq=int(seq_v),
-                glass_no=glass_v,
-                product_config=_cell_text(sheet, r, config_c),
-                color_no=_cell_text(sheet, r, cols["color_no"]) if "color_no" in cols else "",
-                width_mm=_cell_num(sheet, r, cols["width_mm"]) if "width_mm" in cols else None,
-                height_mm=_cell_num(sheet, r, cols["height_mm"]) if "height_mm" in cols else None,
-                qty=int(qty_v) if qty_v is not None else None,
-                piece_area_m2=_cell_num(sheet, r, cols["piece_area_m2"]) if "piece_area_m2" in cols else None,
-                total_area_m2=_cell_num(sheet, r, cols["total_area_m2"]) if "total_area_m2" in cols else None,
-                unit_price=_cell_num(sheet, r, cols["unit_price"]) if "unit_price" in cols else None,
-                drawing_no=_cell_text(sheet, r, cols["drawing_no"]) if "drawing_no" in cols else "",
-                frame_drawing_no=_cell_text(sheet, r, cols["frame_drawing_no"]) if "frame_drawing_no" in cols else "",
-                remark=_cell_text(sheet, r, cols["remark"]) if "remark" in cols else "",
-            )
-            ms.lines.append(line)
-            line_rows.append(r)
-            continue
-
-        # 表尾区：按内容归位（备注/总计），见「技术要求」即停
-        texts = [t for t in (_cell_text(sheet, r, c) for c in range(sheet.ncols)) if t]
-        if not texts:
-            continue  # 空行跳过
-        first = texts[0]
-        if first.startswith("技术要求"):
-            break
-        if first.startswith(("总计", "合计")):     # 组12「玻璃明细」的表尾写「合计」（2026-12-03）
-            if "qty" in cols:
-                tq = _cell_num(sheet, r, cols["qty"])
-                ms.total_qty = int(tq) if tq is not None else None
-            if "total_area_m2" in cols:
-                ms.total_area_m2 = _cell_num(sheet, r, cols["total_area_m2"])
-            continue
-        if first.startswith("备注"):
-            ms.notes.append(first)
-            continue
-        if ms.notes and _NOTE_CONT_RE.match(first):
-            ms.notes.append(first)
-            continue
-        # 其余表尾行（设计/校对/日期等）不属于契约字段，跳过
-
-    if "unit_price" not in cols and path and ms.lines:
-        price_c = _price_by_formula(sheet, path, header_row, first_row, cols, ms.lines, line_rows)
-        if price_c is not None:
-            cols["unit_price"] = price_c
-    return ms, "unit_price" in cols
-
-
-def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool = False,
-                        fixed_only: bool = False) -> MaterialList:
-    """解析一份料单文件（可能多表）为 MaterialList。
-
-    has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
-    解析不出的字段留契约默认值，绝不编数。
-
-    `with_unsized`（2026-11-09 复核 sheets-1，**只有核对框读 Excel 时传 True**，`bll/check/from_files`）：
-    厂里逐片表体版式（`_parse_piece_sheet`）里「有玻璃编号、数量是正整数、宽高都空着」的行（武清员工尺寸表把 11 片
+    `with_unsized`（2026-11-09 复核 sheets-1，**只有核对框读 Excel 时传 True**，经 `column_map.read_material(with_unsized=True)`）：
+    厂里逐片表体版式里「有玻璃编号、数量是正整数、宽高都空着」的行（武清员工尺寸表把 11 片
     S 弧排在「合计」下面、宽高空着）也收成料单行，按它在表里原来的位置，同一行写着的面积 / 单价 / 金额照读——
     不收的话图纸上这几片在核对报告里就成了「料单里没有」。只写了宽、或只写了高的行同样收，读到的那一格照留
     （2026-11-09 第二轮）。排在「合计」「总计」下面、宽高写全了的行也收（宽高照留，不拿去跟合计对账），宽高写成
-    「约1200」「1200mm」的那一格认出数来（2026-11-09 第三轮，`piece_table._size_text`）。缺省 False 与改动之前逐字一样：
+    「约1200」「1200mm」的那一格认出数来（2026-11-09 第三轮，`piece_table._size_text`）。缺省 False：
     导入、整理页转合同 / 订单 / 对账单、报价、收件箱读的料单不多出这几种行，合计面积、件数、收件箱缺项照旧。
 
-    `all_fees`（2026-11-24，只有核对框读文件这么传，`bll/check/from_files`）：厂里开的订单 / 对账单那种逐片表体上、
+    `all_fees`（2026-11-24，导入、重解析与核对框这么传）：厂里开的订单 / 对账单那种逐片表体上、
     今天那一条认不出的附加计费（「运费 | | 7500」「木箱 | 300元/个 | 600」，`bll/parsers/extra_rows`）也收进
     `MaterialSheet.extras`；表尾的合计金额、预付订金、应付余额缺省读法本来就读，照旧进 `MaterialSheet` 那几格。
     `lines`、表尾备注（含「附加计费：…」那几句）两种读法逐字一样。
-
-    `fixed_only`（2026-12-15，`bll/formats/column_map` 用）：只认固定版式——厂里自己开的逐片表体（`_parse_piece_sheet`）与
-    知识库「单据格式」认得出的（`format_sheet`）。有一张像客户料单（`_find_header` 认得出表头）就整份交回空的：客户的表头
-    交给模型认（解析入库与整理两条路，核对、报价、备注回填第二笔再换），这里不按词表读它的列，也不让逐片表体那一套去读
-    原先归客户料单读的表。缺省 False 与改动之前逐字一样。
     """
     # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
     # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
@@ -353,50 +200,29 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     #: 这一次收进来的没写宽高的行：id(料单行) → 它是不是排在「合计」下面（2026-11-09 复核 sheets-8：两条提醒只排除这几行，
     #: 不按「宽高面积都空」判——客户料单里宽高面积全是没缓存值的公式那几行也是全空，原先提醒被一起关掉了）
     unsized: dict[int, bool] = {}
-    #: 上一张按客户料单读出来的表的表头（列）：下一张没有自己的表头时接着它读（2026-12-07，见 `_continued`）
-    prev_cols: dict[str, int] | None = None
-    #: 一张表接着几张工作表写的那几串（对账「合计」用：合计写在最后一张上时管的是整串）
-    chains: list[list[MaterialSheet]] = []
-    if fixed_only and any(keep(path, s.name) and _find_header(s) is not None for s in book.sheets()):
+    sheets = [s for s in book.sheets() if keep(path, s.name)]    # 文件框里没勾的那几张不读（2026-10-21，`sheet_pick`）
+    if any(_customer_sheet(s) for s in sheets):
         return result
-    for sheet in book.sheets():
-        if not keep(path, sheet.name):
-            continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
-        found = _find_header(sheet)
-        parsed = _parse_sheet(sheet, str(path)) if found is not None else None
-        continued = False
-        if parsed is not None:
-            prev_cols = dict(found[1])
-        elif prev_cols is not None:
-            parsed = _continued(sheet, prev_cols)
-            continued = parsed is not None
-        if parsed is None:
-            prev_cols = None
-            parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None,   # 厂里自己开的订单版式，见下
-                                        all_fees=all_fees)
+    for sheet in sheets:
+        parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None, all_fees=all_fees)
         if parsed is None:
             continue
         ms, sheet_has_price = parsed
         result.sheets.append(ms)
-        if continued and chains:
-            chains[-1].append(ms)
-        else:
-            chains.append([ms])
         if sheet_has_price:
             result.has_price = True
         if not result.project_name and ms.project_name:
             result.project_name = ms.project_name
 
     if not any(s.lines for s in result.sheets):
-        # 上面两种读法一行都没读出来：照知识库「单据格式」里这家单据的读法读（2026-11-29，南玻的生产加工单：编号在「标签」、
+        # 逐片表体一行都没读出来：照知识库「单据格式」里这家单据的读法读（2026-11-29，南玻的生产加工单：编号在「标签」、
         # 尺寸在「产品规格」一格里写成「宽*高」、一张工作表里摞着好几张加工单，`bll/parsers/format_sheet.py`）。
-        # 认不上哪一页、读不出一行就照旧交回空的；原来读得出的单据走不到这里，逐字不变
+        # 认不上哪一页、读不出一行就照旧交回空的
         from bll.parsers import format_sheet
 
         got = format_sheet.read_book(book, path)
         if got.blocks:
             result.sheets = got.sheets()
-            chains = []                 # 换成了照单据格式读的那几张：对账照一张一张来
             result.project_name = result.project_name or got.first("project")
             # 逐行读出了单价就是带价版（旗滨「汇总」那一列补进来的，2026-12-07）
             result.has_price = result.has_price or any(ln.unit_price is not None for ln in got.lines)
@@ -405,27 +231,8 @@ def parse_material_list(path: str, *, with_unsized: bool = False, all_fees: bool
     warn = _uncached_formula_warning(path, result, unsized)
     if warn:
         result.warnings.append(warn)
-    result.warnings.extend(_total_mismatch_warnings(result, unsized, chains or None))
+    result.warnings.extend(_total_mismatch_warnings(result, unsized))
     return result
-
-
-def _continued(sheet: xlrd.sheet.Sheet, cols: dict[str, int]) -> tuple[MaterialSheet, bool] | None:
-    """上一张工作表的料单接到这一张（2026-12-07 用户第 10 条）：这一张自己找不到表头、又不像厂里的逐片表体，
-    照上一张表头的列从第一行读；读出来没有一行写全了宽高的不算（只是恰好对得上列的另一张表）。"""
-    from bll.parsers.piece_table import find_piece_table
-
-    if not cols or sheet.ncols <= max(cols.get("glass_no", 0), cols.get("seq", 0)):
-        return None
-    try:
-        if find_piece_table(sheet) is not None:
-            return None
-    except Exception:  # noqa: BLE001 - 认不出就照接着读的路试
-        pass
-    # 不再按公式认单价列（那一步要看表头那一行哪一列空着，接着读的这一张第一行是明细）：上一张认出的单价列已经在 cols 里
-    parsed = _parse_sheet(sheet, "", cols_from=cols)
-    if parsed is None or not any(ln.width_mm is not None and ln.height_mm is not None for ln in parsed[0].lines):
-        return None
-    return parsed
 
 
 def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
@@ -433,7 +240,7 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
                        all_fees: bool = False) -> tuple[MaterialSheet, bool] | None:
     """兜底：按「逐片明细表体」读一张表（厂里自己开的订单 / 加工承揽合同版式）。
 
-    2026-09-07 补：`_find_header` 认的是**客户料单**版式（表头必须有「玻璃编号」）。
+    2026-09-07 补：原先客户料单那条读法认的表头必须有「玻璃编号」（2026-12-15 起客户料单归 `column_map`）。
     厂里自己开给客户的「锦绣前程玻璃有限责任公司订单」表头只写「编号」、明细行连序号
     都不填，整张表因此被判「不是料单」，真实单据 `26.8.17廊坊顺捷.xls` 一行都读不出来。
     版式细节与判据见 `bll/parsers/xls_piece_table.py` 文件头。
@@ -506,8 +313,7 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
     return ms, table.has_price
 
 
-def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None = None,
-                             chains: list[list[MaterialSheet]] | None = None) -> list[str]:
+def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None = None) -> list[str]:
     """逐行面积/数量合不上表内「合计」时如实提醒——静默丢行的最后一道岗。
 
     2026-09-07 踩到：`26.8.19北京米兰之窗…xls` 有一行的尺寸格是**文本**而不是数字，
@@ -518,29 +324,22 @@ def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None =
     排在合计下面的（合计不管它们）与没写面积的不拿来对账；合计上面写了面积的照算（2026-11-09 复核 sheets-8：
     只排除这几行，不再按「宽高面积都空」判）。缺省没有这种行，判法与改动之前逐字一样。
 
-    `chains`（2026-12-07）：一张表接着几张工作表写的那几串（`parse_material_list` 认的）。一串里只有最后一张写着「合计」的，
-    那个合计管整串，拿整串的行对；别的照旧一张一张对。不给 = 一张一串（与改动之前一样）。
+    一张表接着几张工作表写、合计只写在最后一张上的（2026-12-07），是客户料单的写法，归 `column_map` 读（读成一张、合计管整串）；
+    这里一张一张对（2026-12-15 客户料单那条路搬走，原先的 `chains` 随之删了）。
     """
     unsized = unsized or {}
     out: list[str] = []
-    for chain in chains or [[s] for s in ml.sheets]:
-        held = [s for s in chain if s.total_area_m2 is not None]
-        if not held:
+    for sheet in ml.sheets:
+        if sheet.total_area_m2 is None:
             continue
-        if len(chain) > 1 and len(held) == 1 and held[0] is chain[-1]:
-            groups = [(chain, chain[-1])]
-        else:
-            groups = [([s], s) for s in held]
-        for sheets, holder in groups:
-            lines = [ln for s in sheets for ln in s.lines
-                     if not (id(ln) in unsized and (unsized[id(ln)] or ln.total_area_m2 is None))]
-            got = [ln.total_area_m2 for ln in lines if ln.total_area_m2 is not None]
-            if len(got) != len(lines) or not got:
-                continue
-            if abs(sum(got) - holder.total_area_m2) > 0.01:
-                names = "".join(f"「{s.sheet_name}」" for s in sheets)
-                out.append(f"{names}逐行面积合计 {sum(got):.4f} ㎡，"
-                           f"与表内「合计」{holder.total_area_m2:.4f} ㎡ 对不上。")   # 2026-10-15「请人工核对…」删了
+        lines = [ln for ln in sheet.lines
+                 if not (id(ln) in unsized and (unsized[id(ln)] or ln.total_area_m2 is None))]
+        got = [ln.total_area_m2 for ln in lines if ln.total_area_m2 is not None]
+        if len(got) != len(lines) or not got:
+            continue
+        if abs(sum(got) - sheet.total_area_m2) > 0.01:
+            out.append(f"「{sheet.sheet_name}」逐行面积合计 {sum(got):.4f} ㎡，"
+                       f"与表内「合计」{sheet.total_area_m2:.4f} ㎡ 对不上。")   # 2026-10-15「请人工核对…」删了
     return out
 
 

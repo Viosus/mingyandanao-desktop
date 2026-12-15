@@ -15,7 +15,7 @@
 
 二、非玻璃（`probe_non_glass`）
 - 文字读法：上面那几处直接喂「3mm铝单板」「副框」「木箱」这类条目；镜子、调光玻璃、防火玻璃当对照组。
-- 料单：造一份混着非玻璃行的 xlsx，走 parse_material_list、报价 items_from_sources、工艺审核 judge。
+- 料单：造一份混着非玻璃行的 xlsx，走 `column_map.read_material`（只照固定版式与记下的表头读，不问模型）、报价 items_from_sources、工艺审核 judge。
 - 粘贴的规格：报价 parse_pasted。
 - 图纸：造一份 DXF（矩形 + 编号 + 材料字），走 open_drawing_full，看 pieces / features 把哪几块当成了玻璃。
 
@@ -102,7 +102,7 @@ def names_from_standards() -> list[tuple[str, str]]:
 
 
 def names_from_sheets(limit_files: int = 80) -> list[tuple[str, str]]:
-    from bll.parsers.xls_material import parse_material_list
+    from bll.formats import column_map
 
     roots = [ROOT / "samples", ROOT / "docs" / "比对组", ROOT / "docs" / "大公司"]
     files: list[Path] = []
@@ -112,9 +112,9 @@ def names_from_sheets(limit_files: int = 80) -> list[tuple[str, str]]:
                       and "回放" not in p.parts and not p.name.startswith("~$")]
     out: list[tuple[str, str]] = []
     for p in files[:limit_files]:
-        try:
-            ml = parse_material_list(str(p))
-        except Exception:  # noqa: BLE001 - 认不出的表跳过
+        with column_map.without_model():                 # 零联网：客户的表头没记过的这里读不出，跳过
+            ml = column_map.read_material(p).ml
+        if ml is None:
             continue
         for sh in ml.sheets:
             for ln in sh.lines:
@@ -988,26 +988,29 @@ def _make_sheet(path: Path) -> list[tuple[str, bool]]:
 
 
 def probe_non_glass_sheet(work: Path) -> dict:
+    from bll.formats import column_map
     from bll.inbox import capability
-    from bll.parsers.xls_material import parse_material_list
     from bll.quote import inputs
 
     path = work / "混着非玻璃的料单.xlsx"
     truth = dict(_make_sheet(path))
     out: dict = {"文件": str(path)}
-    ml = parse_material_list(str(path))
-    lines = [ln for sh in ml.sheets for ln in sh.lines]
+    with column_map.without_model():
+        ml = column_map.read_material(path).ml
+    lines = [ln for sh in (ml.sheets if ml is not None else []) for ln in sh.lines]
     out["料单读法"] = [{"编号": ln.glass_no, "配置": ln.product_config, "宽": ln.width_mm, "高": ln.height_mm,
                     "数量": ln.qty, "是玻璃": truth.get(ln.product_config)} for ln in lines]
     try:
         from bll.formats import content as content_mod, sheet_facts
 
-        facts = sheet_facts.collect(content_mod.read_content(path))
+        with column_map.without_model():         # 零联网（整理那条读法也经 column_map）
+            facts = sheet_facts.collect(content_mod.read_content(path))
         out["转合同时程序直接读的逐片"] = [{"编号": r.get("glass_no"), "配置": r.get("product_config"),
                                     "是玻璃": truth.get(r.get("product_config"))} for r in (facts.rows or [])]
     except Exception as exc:  # noqa: BLE001
         out["转合同时程序直接读的逐片"] = f"抛了 {type(exc).__name__}: {exc}"
-    items, said = inputs.items_from_sources([str(path)])
+    with column_map.without_model():
+        items, said = inputs.items_from_sources([str(path)])
     out["报价条目"] = [{"配置": it.config, "宽": str(it.width_mm), "高": str(it.height_mm), "数量": it.qty,
                     "是玻璃": truth.get(it.config)} for it in items]
     out["报价说"] = said[:6]

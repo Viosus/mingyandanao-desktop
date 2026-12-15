@@ -92,8 +92,11 @@ def backfill_material_notes(conn: sqlite3.Connection) -> dict:
     这台机器上的料单都被重新解析一遍。现在只认老料单：这一列是 08-29 用 ALTER 补上的，
     老行留着的是列的缺省值 `'[]'`，而现在的代码从来不写 `'[]'`。补过一遍、确实没有备注的，
     改写成空串（与新导入的料单同一个写法），下一次就不再碰它；原件找不到的照旧留着、照旧计数。
+
+    2026-12-15 起读法经 `bll/formats/column_map`（与导入同一份）：客户的表头没记过的问一次模型；没问成的这一份照「找不到」计、
+    留着 `'[]'` 下次再补。认过的表头记在 `conn` 上、随这一批一起提交。
     """
-    from bll.parsers.xls_material import parse_material_list
+    from bll.formats import column_map
 
     rows = conn.execute(
         "SELECT ml.id, f.src_path, f.archive_path FROM material_lists ml"
@@ -111,12 +114,11 @@ def backfill_material_notes(conn: sqlite3.Connection) -> dict:
         if not path:
             missing += 1
             continue
-        try:
-            ml = parse_material_list(path)
-        except Exception:  # noqa: BLE001 - 单份读不了不该拖垮整批
+        got = column_map.read_material(path, conn=conn)       # 永不抛
+        if got.ml is None and got.unasked:
             missing += 1
             continue
-        notes = {s.sheet_name: list(s.notes) for s in ml.sheets if s.notes}
+        notes = {s.sheet_name: list(s.notes) for s in (got.ml.sheets if got.ml is not None else []) if s.notes}
         if not notes:
             no_notes += 1
             writes.append((int(row["id"]), ""))       # 补过了、确实没有：下次不再重读

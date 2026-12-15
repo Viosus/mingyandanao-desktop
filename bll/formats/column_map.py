@@ -6,13 +6,15 @@
 原先程序读客户料单按一张词表找列（`bll/parsers/xls_material._HEADER_KEYS`：「宽度」打头的是宽……），每碰上一种新写法
 就往词表里加一个词；12-03 比对组组12（「宽度(L)/mm」读不出）加了「接管前先自检、读歪了问模型对列」，却只做进了整理；
 解析入库（资源页导入、明言AI 解析入库、助手自己跑）照旧按词表读、不自检——12-15 助手真跑一份表头写「宽(mm)」「高(mm)」的
-下单表，宽高全空、丢一行照样入库。用户拍板（问过，别再问）：**分两笔，这一笔先换解析入库与整理**（核对、报价、备注回填
-第二笔换）；**同一种表头对过一次记下来，只问一次**。
+下单表，宽高全空、丢一行照样入库。用户拍板（问过，别再问）：**分两笔，先换解析入库与整理**（第一笔 900fecce），
+**第二笔换核对框、合同逐片、备注回填、报价、整理页料单表**，词表随之删了（用户「继续」，2026-12-15）；
+**同一种表头对过一次记下来，只问一次**。
 
 怎么读（`read_material`）
 ------------------------
 0. **固定版式照列位读**：厂里自己开的逐片表体（`parsers/piece_table`）、知识库「单据格式」认得出的（`parsers/format_sheet`）
-   ——`xls_material.parse_material_list(fixed_only=True)`。读出来过了自检就用，不问模型。
+   ——`xls_material.parse_material_list`（有一张像客户料单的它整份交回空的）。读出来过了自检就用，不问模型。
+   `with_unsized`（只有核对框这么传）：判自检照普通读法，交出去的是连宽高空着的行也收的那一份（同 `parse_material_list`）。
 1. **记得的先用**：每张表前 30 行里有一行（或上下两行合起来）逐字是记过的表头，照记下的列读，不问模型（`_recall`）。
 2. **没记过的问一次模型**（`COLUMNS_PROMPT`）：每张表前 30 行、一格最多 40 个字；模型只说表头在第几行、每一样那一列的
    表头原文，不抄数、不算（铁律 1）。缺省问法 `ask_model`（零联网的测试在 conftest 里换成替身 `tests/probes_column_map`）。
@@ -27,6 +29,11 @@
    记得的那一份读不成或没过 → 再问一次模型；问来的过了自检才记下（`_remember`）。
 5. 都不成交回读得最全的那一份（`Reading.problem` 说哪儿没过，由调用方定用不用）或没读成的原因（`Reading.why`）：
    整理照旧由模型整份读；解析入库照实说。连不上模型、又没记过：照实说（`Reading.unasked`），**不退回词表**。
+   给人看的原因只放事实（`Reading.told`：没问成模型的原因、打不开、宽高全是没算好值的公式格），对列的细节只进日志。
+
+不许问模型的地方（`without_model()` 里、或 `model=False`）只走第 0、1 步：按订单文件夹报价（2026-12 拍板「文件夹里的文件
+直接读、不叫模型」，客户的表导入那一下已经认过、记下了）、合同表体的逐片明细（厂里开的固定版式，不为每一份尺寸档合同问一次）、
+零联网的探针工具。
 
 记在哪
 ------
@@ -43,6 +50,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,6 +68,10 @@ _MIN_SIDE_MM = 20
 _NOTE_CONT_RE = re.compile(r"^\d+、")
 _WS_RE = re.compile(r"[\s　]+")
 _NOT_FOUND = "这份表格里没认出逐片明细"
+#: 一张工作表都打不开（`read_grids` 交回空的）：调用方拿它认「打不开」与「打开了没认出」
+UNREADABLE = "这份表格打不开或读不了（文件损坏、加了密，或者不是表格）"
+#: `without_model()` 里这一个线程上不问模型（同 `sheet_pick` 的写法：线程各管各的）
+_LOCAL = threading.local()
 
 COLUMNS_PROMPT = """下面是一份 Excel（{name}）每张工作表的前几行。每一行开头是行号，格子之间用「 | 」隔开。
 
@@ -97,6 +109,9 @@ class Reading:
     recalled: bool = False
     asked: bool = False
     unasked: bool = False
+    #: 没读成时给人看的那一句原因，只放事实（没问成模型的原因、打不开、公式格没有算好的值）；空 = 没什么可说的
+    #: （`why` 里还有「某一列整列是空的」这类对列的细节，只进日志）。调用方照说
+    told: str = ""
     #: 读成的那几种表头（记下来用）：[(表头那一两行, 列名, 工作表名)]
     seen: list = field(default_factory=list, repr=False)
 
@@ -396,7 +411,7 @@ def _settle_area(lines, col_at: dict) -> dict:
 
 
 def _tail(sheet, body, col_at: dict) -> None:
-    """表体里的合计行（片数、面积）与表尾「备注」（续行「2、…」）；见「技术要求」就停（同 `xls_material._parse_sheet`）。"""
+    """表体里的合计行（片数、面积）与表尾「备注」（续行「2、…」）；见「技术要求」就停（原先客户料单那条读法的口径）。"""
     for row in body:
         texts = [str(c or "").strip() for c in row if str(c or "").strip()]
         if not texts:
@@ -537,48 +552,129 @@ def _read(path: Path, grids, maps: list[dict]) -> Reading:
     return Reading(ml=ml, problem=material_problem(ml), seen=seen)
 
 
-def _grids(path: Path, fmt: str = "") -> list:
-    """这份表每张工作表的格子（文件框里没勾的那几张不要、整张空的不要）。读不出交空的。"""
+def _grids(path: Path, fmt: str = "") -> list | None:
+    """这份表每张工作表的格子（文件框里没勾的那几张不要、整张空的不要）。打不开交 None。
+    `fmt` 没给就按内容判（`sniff.sheet_format`：云端取回的文件没有后缀、改过名的表照读）。"""
     from bll.check.table_read import read_grids
 
+    if not fmt:
+        from bll.formats.sniff import sheet_format
+
+        try:
+            fmt = sheet_format(path)
+        except Exception:  # noqa: BLE001 - 判不出照后缀读
+            fmt = ""
     got = read_grids(path, fmt=fmt)          # 不抛：读不出交 []
+    if not got:
+        return None
     return [(str(g[0]), g[1]) for g in got if any(any(str(c or "").strip() for c in row) for row in g[1])]
 
 
-def _fixed(path: Path, all_fees: bool) -> Reading | None:
-    """固定版式（厂里自己开的逐片表体、知识库「单据格式」认得出的）照列位读；不是这种版式交 None。"""
+def _fixed(path: Path, all_fees: bool, with_unsized: bool = False) -> Reading | None:
+    """固定版式（厂里自己开的逐片表体、知识库「单据格式」认得出的）照列位读；不是这种版式交 None。
+    `with_unsized`：自检照普通读法判，交出去的是连宽高空着的行也收的那一份（再读一遍，同原先核对框的做法）。
+    每一行宽、高、数量都读出来了就算读对了：合计对不上是原件的事（`parse_material_list` 已经写进 `warnings`），不拿它去问模型——
+    问了也改不了原件，模型那一份少认一列面积反倒「过了自检」（2026-12-15 第二笔，整理页那张订单表 8.90 那一格）。"""
     from bll.parsers.xls_material import parse_material_list
 
     try:
-        ml = parse_material_list(str(path), all_fees=all_fees, fixed_only=True)
+        ml = parse_material_list(str(path), all_fees=all_fees)
+        if not any(s.lines for s in ml.sheets):
+            return None
+        problem = material_problem(ml)
+        if problem and _whole_lines(ml) == sum(len(s.lines) for s in ml.sheets):
+            problem = ""
+        if with_unsized:
+            again = parse_material_list(str(path), all_fees=all_fees, with_unsized=True)
+            if any(s.lines for s in again.sheets):
+                ml = again
     except Exception as exc:  # noqa: BLE001 - CSV、打不开：不是固定版式
         print(f"[column_map] {path.name} 不按固定版式读: {exc!r}", file=sys.stderr, flush=True)
         return None
-    if not any(s.lines for s in ml.sheets):
-        return None
-    return Reading(ml=ml, problem=material_problem(ml), fixed=True)
+    return Reading(ml=ml, problem=problem, fixed=True)
+
+
+def _uncached_formulas(path: Path) -> int:
+    """xlsx 里公式格没有算好的值（程序生成、没被 Excel 存过）的有几格；不是 xlsx、读不了交 0。
+    一行都没读成时拿它说原因：宽高全是这种格子，读出来整列是空的（同 `xls_material._uncached_formula_warning` 那个坑）。"""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"PK\x03\x04":
+                return 0
+        from openpyxl import load_workbook
+
+        from bll.formats.sheet_pick import keep
+
+        wf = load_workbook(str(path), read_only=True, data_only=False)
+        wv = load_workbook(str(path), read_only=True, data_only=True)
+    except Exception:  # noqa: BLE001 - 判不了就不说
+        return 0
+    n = 0
+    try:
+        for ws in wf.worksheets:
+            if not keep(path, ws.title) or ws.title not in wv.sheetnames:
+                continue
+            for rf, rv in zip(ws.iter_rows(), wv[ws.title].iter_rows()):
+                n += sum(1 for cf, cv in zip(rf, rv) if cf.data_type == "f" and cv.value is None)
+    except Exception:  # noqa: BLE001
+        return 0
+    finally:
+        wf.close()
+        wv.close()
+    return n
+
+
+def _given_up(path: Path, tried: list[Reading], got: Reading) -> Reading:
+    """几种读法都没过自检：交读得最全的那一份；一行都没读全的不交读出来的东西（`ml` 空着），公式格没有算好的值就照实说是它
+    （`told`）。"""
+    best = _best(tried)
+    if best is not None:
+        return best
+    if got.ml is not None:
+        got = Reading(why=got.problem or got.why or _NOT_FOUND, recalled=got.recalled, asked=got.asked,
+                      unasked=got.unasked, told=got.told)
+    n = _uncached_formulas(path)
+    if n:
+        got.why = got.told = f"这份表里有 {n} 个公式格没有算好的值，读出来是空的。"
+    return got
 
 
 def _best(tried: list[Reading]) -> Reading | None:
-    """几种读法都没过自检：交宽高数量读全了的行最多的那一份（一样多的照先后：固定版式、记下的、问来的）。"""
-    got = [r for r in tried if r.ml is not None]
+    """几种读法都没过自检：交宽高数量读全了的行最多的那一份（一样多的照先后：固定版式、记下的、问来的）。
+    照列读的（记下的、问来的）一行读全了的都没有，不算读出来了（宽是 1、2 这种小表照列读出来的，2026-12-15 第二笔核对框
+    那两张小表）；固定版式照列位读、照留（组2 那份合同两片玻璃原件上数量空着）。"""
+    got = [r for r in tried if r.ml is not None and (r.fixed or _whole_lines(r.ml) > 0)]
     return max(got, key=lambda r: _whole_lines(r.ml)) if got else None
 
 
-def read_material(path, *, ask=None, conn=None, fmt: str = "", all_fees: bool = False) -> Reading:
-    """读一份客户的 Excel 料单（见文件头「怎么读」）。`ask(提示词) -> dict`：问模型的办法，不给用 `ask_model`（会打网，
+@contextlib.contextmanager
+def without_model():
+    """这一段里（这一个线程上）`read_material` 不问模型：只照固定版式与记下的表头读（见文件头「不许问模型的地方」）。"""
+    before = getattr(_LOCAL, "off", False)
+    _LOCAL.off = True
+    try:
+        yield
+    finally:
+        _LOCAL.off = before
+
+
+def read_material(path, *, ask=None, conn=None, fmt: str = "", all_fees: bool = False, with_unsized: bool = False,
+                  model: bool = True) -> Reading:
+    """读一份 Excel 料单（见文件头「怎么读」）。`ask(提示词) -> dict`：问模型的办法，不给用 `ask_model`（会打网，
     只在后台线程里调）；`conn`：记下的表头在哪个库（不给就自己开一条）；`fmt`：按内容判出来的格式（云端取回的文件可能
-    没有后缀）；`all_fees`：固定版式的附加计费照新认法读（同 `parse_material_list`）。永不抛。"""
+    没有后缀）；`all_fees` / `with_unsized`：固定版式的读法（同 `parse_material_list`）；`model=False`（或在 `without_model()`
+    里）：没记过的表头不问模型，照实说没读成（`Reading.unasked`）。永不抛。"""
     p = Path(path)
     tried: list[Reading] = []
-    fixed = _fixed(p, all_fees)
+    fixed = _fixed(p, all_fees, with_unsized)
     if fixed is not None:
         if fixed.ok:
             return fixed
         tried.append(fixed)
     grids = _grids(p, fmt)
     if not grids:
-        return _best(tried) or Reading(why="这份表格里没有格子")
+        return _best(tried) or (Reading(why=UNREADABLE, told=UNREADABLE) if grids is None
+                                else Reading(why="这份表格里没有格子"))
     maps = _recall(_memory(conn), grids)
     if maps:
         got = _read(p, grids, maps)
@@ -586,12 +682,14 @@ def read_material(path, *, ask=None, conn=None, fmt: str = "", all_fees: bool = 
         if got.ok:
             return got
         tried.append(got)
+    if not model or getattr(_LOCAL, "off", False):
+        return _given_up(p, tried, Reading(why=_NOT_FOUND, unasked=True))
     try:
         answer = (ask if ask is not None else ask_model)(_prompt(p.name, grids))
     except Exception as exc:  # noqa: BLE001 - 没问成：有读出来的交读得最全的，没有照实说
         why = str(exc) if isinstance(exc, AskFailed) and str(exc) else "没问成模型"
         print(f"[column_map] {p.name} 对列没问成: {exc!r}", file=sys.stderr, flush=True)
-        return _best(tried) or Reading(why=why, unasked=True)
+        return _best(tried) or Reading(why=why, unasked=True, told=why)
     maps = _maps_from_answer(answer, grids)
     got = _read(p, grids, maps) if maps else Reading(why=_NOT_FOUND)
     got.asked = True
@@ -599,8 +697,8 @@ def read_material(path, *, ask=None, conn=None, fmt: str = "", all_fees: bool = 
         _remember(conn, got.seen)
         return got
     tried.append(got)
-    return _best(tried) or got
+    return _given_up(p, tried, got)
 
 
-__all__ = ["FORM_PREFIX", "ROLES", "COLUMNS_PROMPT", "AskFailed", "Reading", "material_problem", "ask_model",
-           "read_material"]
+__all__ = ["FORM_PREFIX", "ROLES", "COLUMNS_PROMPT", "UNREADABLE", "AskFailed", "Reading", "material_problem",
+           "ask_model", "read_material", "without_model"]

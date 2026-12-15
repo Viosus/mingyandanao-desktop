@@ -3,7 +3,8 @@
 
 **2026-10-26 用户「整理界面的『按料单识别』按键和功能都删掉弃用」**：中栏那颗「按料单识别」（把手写 / 拍照 /
 扫描件交给视觉模型认成玻璃料单表）连同它的后台线程整条删了。下面那几段说「识别」的留档讲的是它，读的时候
-换成「Excel 料单逐格读出来的那张表」——料单表从此只有这一种来源（`_read_sheet_path`，零模型）；扫描件、
+换成「Excel 料单逐格读出来的那张表」——料单表从此只有这一种来源（`_read_sheet_path`，数逐格取自原件；2026-12-15 起
+客户的表头没记过的问一次模型认列，在后台读）；扫描件、
 图片转 Excel / PDF / Word / 提取文字照旧走 qwen 整理那条路，转 DXF 的描图底 / 自动描线照旧。核对框里那条
 「抄出来的字像料单再按料单识别一遍」是核对自己的（`bll/check/from_files`），不在这一页，没动。
 
@@ -630,6 +631,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._table_data = None          # 当前的 ScanTable
         #: Excel 逐格读出来的那一张（`_read_sheet_path`）；改一格之后复检按哪条路跑看 `_table_verbatim`
         self._sheet_table = None
+        #: 第几次后台读 Excel 料单表（`_read_sheet_path`）：读完时已经不是最近那一次就不摆
+        self._sheet_reads = 0
         #: 眼睛的整理小窗借着这几件没有（2026-09-27 #16）。2026-09-28 铁律 12 之后两副面孔的字
         #: 一样（整页上也不写说明了），这个标志只剩「借没借」这一层意思，给壳层与用例看。
         self._compact = False
@@ -1126,7 +1129,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return said
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
-            # Excel / CSV 是逐格读出来的（代码解析，毫秒级、零 token），落框就读没有代价
+            # Excel / CSV 是逐格读出来的，落框就读（2026-12-15 起在后台：没记过的客户表头问一次模型认列）
             return self._read_sheet_path(path, shown)
         self._source_path = path
         self._table_data = None
@@ -3131,39 +3134,67 @@ class FormatActivity(PageDragFeedback, PageActivity):
             conn.close()
 
     def _read_sheet_path(self, path: str, shown: str = "") -> str:
-        """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。
+        """Excel 料单 / 合同表体 → 识别表（数逐格取自原件；bll/parsers/sheet_scan）。
 
         2026-09-16 用户「xls 需要能提取内容啊，需要能从 xls 转格式啊」。值是逐格读出来的原文，
         没问题的行已在 bll 里勾上；有问题的行（编号重复、算术对不上）留给核对窗处理——
         全都没问题就不弹核对窗（`_reviewed_for` 直接记上），让人再逐行点一遍勾是把人当校验器用。
         这张表之后改一格，复检照这条路的口径跑（`_table_verbatim`，2026-10-04）。
+
+        2026-12-15 起读法经 `bll/formats/column_map`：没记过的客户表头要问一次模型（打网）、记下的表头在公司库里，
+        所以挪到后台（`upload_tasks.run_task`，界面线程上不连库、不调模型）。测试缝 `SYNC` 当场跑完、返回那一句；
+        真在线程上跑时返回空串，读完由 `on_done` 摆表、写提示条。读的时候框里换了文件（或同一份又放了一次）就不摆旧的。
         """
+        from activity import upload_tasks
+        from bll.formats import sheet_pick
         from bll.parsers.sheet_scan import read_sheet_table
 
         self._source_path = path
         self._table_data = None
+        self._sheet_table = None
         self._reviewed_for = ""
         self._photo.clear()
+        self._grid.setRowCount(0)
         self._show_source(path)
-        from bll.formats import sheet_pick
-
-        with sheet_pick.only(self._sheet_picks()):      # 只读框里勾上的那几张表（2026-10-21）
-            table = read_sheet_table(path)
-        self._sheet_table = table
-        self._table_data = table
-        self._fill_grid()
+        picks = self._sheet_picks()
         shown = shown or self._source_name or Path(path).name
-        if not table.rows:
-            said = f"{shown}：{table.note}"
-            self._hint.setText(said)
-            return said
-        # 只说读出了什么（2026-09-28 铁律 12 删掉了后面「在「转成什么格式」里选…点「确认转换」…」）。
-        # 有几行有问题 `table.note` 里已经写着（sheet_scan 的「自检 N 行有问题」），这里不再接一遍
-        said = f"{shown}：{table.note}"
-        if not any(r.issues for r in table.detail_rows):
-            self._reviewed_for = path
-        self._say_result(said)
-        return said
+        self._sheet_reads += 1
+        seq = self._sheet_reads
+        outcome: list[str] = []
+
+        def job(conn, _report):
+            with sheet_pick.only(picks):      # 只读框里勾上的那几张表（2026-10-21）
+                table = read_sheet_table(path, conn=conn)
+            conn.commit()                     # 认过的客户表头（`column_map`）随这一笔落库
+            return table, "", True
+
+        def on_done(table, said, ok):
+            try:
+                if seq != self._sheet_reads or self._source_path != path:
+                    return                    # 读的时候换了文件
+                if not ok or not hasattr(table, "rows"):
+                    text = f"{shown}：{said}" if said else ""
+                    self._hint.setText(text)
+                    outcome.append(text)
+                    return
+                self._sheet_table = table
+                self._table_data = table
+                self._fill_grid()
+                # 只说读出了什么（2026-09-28 铁律 12 删掉了后面「在「转成什么格式」里选…点「确认转换」…」）。
+                # 有几行有问题 `table.note` 里已经写着（sheet_scan 的「自检 N 行有问题」），这里不再接一遍
+                text = f"{shown}：{table.note}"
+                if not table.rows:
+                    self._hint.setText(text)
+                else:
+                    if not any(r.issues for r in table.detail_rows):
+                        self._reviewed_for = path
+                    self._say_result(text)
+                outcome.append(text)
+            except RuntimeError:
+                return                        # 页面已经没了（关主窗口时）
+
+        upload_tasks.run_task(self, job, label="正在读表", on_done=on_done, transfer=False, ask_on_quit=False)
+        return outcome[0] if outcome else ""
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS

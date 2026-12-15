@@ -378,8 +378,7 @@ def import_file(
                 return _import_wl_doc(conn, src, fmt, order_id, source_id, kind=wl_kind,
                                       customer=customer, progress=progress)
             unread: list[str] = []
-            sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True, by_model=True, conn=conn, fmt=fmt,
-                                         said=unread)
+            sniffed, parsed = _sniff_xls(src, doc_kind, all_fees=True, conn=conn, fmt=fmt, said=unread)
             if sniffed == "contract":
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
                                         order_id=order_id, progress=progress)
@@ -513,8 +512,8 @@ def _import_archive(conn, src: Path, *, order_id, customer: str, progress=None) 
 
 # ---------------------------------------------------------------- 判这是什么单据
 
-def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, by_model: bool = False, conn=None,
-               fmt: str = "", said: list | None = None) -> tuple[str, object]:
+def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, with_unsized: bool = False, model: bool = True,
+               conn=None, fmt: str = "", said: list | None = None) -> tuple[str, object]:
     """看**内容**判一份 xls 是合同还是料单。返回 (类型, 已解析对象)。
 
     为什么不能只看文件名（2026-08-28 踩过）：真实样例里那份加工承揽合同叫
@@ -528,13 +527,15 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, by_model: b
     `all_fees`（2026-11-24）：附加计费照新认法读（`bll/parsers/extra_rows`：不带「共计」的整笔运费、木箱…），
     导入、重解析与核对框读文件这么传；判合同还是料单看的价档、供方、逐片行两种读法一样。
 
-    `by_model`（2026-12-15，导入与重解析这么传）：料单的表头交给模型认、程序照它读（`bll/formats/column_map`：固定版式照列位读，
-    客户的表头照记下的读、没记过的问一次模型；同一种表头记在 `conn` 那个库里、随调用方那一笔落库）。读出来了没过自检的照样交回，
-    没过的那一句进 `warnings`；想问模型没问成又没读出的，原因放进 `said`。核对框（`check/from_files`）第二笔再换，缺省照旧按词表读。
+    料单一律经 `bll/formats/column_map`（2026-12-15，导入、重解析、核对框三处同一份）：固定版式照列位读，客户的表头照记下的读、
+    没记过的问一次模型（`model=False` 时不问：`tools/reparse_files.py`）；同一种表头记在 `conn` 那个库里、随调用方那一笔落库
+    （不给 `conn` 它自己开一条、自己提交）。读出来了没过自检的照样交回，没过的那一句进 `warnings`；想问模型没问成又没读出的，
+    原因（`Reading.told`：没问成模型的原因、宽高全是没算好值的公式格……）放进 `said`。
+    `with_unsized`：核对框连宽高空着的行也收（同 `parse_material_list`）。
     `fmt`：调用方按内容判出来的 xls / xlsx（云端取回的文件可能没有后缀）。
     """
+    from bll.formats import column_map
     from bll.parsers.xls_contract import parse_contract
-    from bll.parsers.xls_material import parse_material_list
 
     order = ["contract", "material_list"]
     if name_hint == "material_list":
@@ -547,20 +548,15 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, by_model: b
                 # 合同号 2026-10-23 起不读：认合同靠价档或「供方」那一格
                 if c.price_rows or (c.supplier or "").strip():
                     return "contract", c
-            elif by_model:
-                from bll.formats import column_map
-
-                got = column_map.read_material(src, conn=conn, fmt=fmt, all_fees=all_fees)
+            else:
+                got = column_map.read_material(src, conn=conn, fmt=fmt, all_fees=all_fees, with_unsized=with_unsized,
+                                               model=model)
                 if got.ml is not None and any(s.lines for s in got.ml.sheets):
                     if got.problem and not got.fixed:
                         got.ml.warnings.append(got.problem if got.problem.endswith("。") else got.problem + "。")
                     return "material_list", got.ml
-                if got.unasked and said is not None:
-                    said.append(got.why)
-            else:
-                ml = parse_material_list(src, all_fees=all_fees)
-                if any(s.lines for s in ml.sheets):
-                    return "material_list", ml
+                if got.told and said is not None:
+                    said.append(got.told)
         except ValueError:
             continue        # 这个解析器不认，换下一个
     return "", None
@@ -852,6 +848,8 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
     核对与提料单就没料可用。故同一份文件既存合同也存料单，共用一个 file_id、不重复归档。
 
     尺寸档合同读不出逐片明细（rows 为空），这里就什么都不做，行为与从前一致。
+    Excel 经 `column_map`（2026-12-15）：逐片表体是厂里开的固定版式（合同那条路读价档用的同一份 `piece_table`）照列位读，
+    客户的表头记过的照读；**不问模型**——不为每一份尺寸档合同多问一次。
     """
     try:
         if fmt.startswith("pdf"):
@@ -859,10 +857,12 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
 
             ml = parse_material_list_pdf(src)
         else:
-            from bll.parsers.xls_material import parse_material_list
+            from bll.formats import column_map
 
-            ml = parse_material_list(src)
+            ml = column_map.read_material(src, conn=conn, fmt=fmt, model=False).ml
     except Exception:  # noqa: BLE001 - 合同已经入库，明细读不出不该把整次导入拖黄
+        return 0
+    if ml is None:
         return 0
     n = sum(len(s.lines) for s in ml.sheets)
     if not n:

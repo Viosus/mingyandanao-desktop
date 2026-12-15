@@ -160,20 +160,23 @@ def _customer_list(tmp_path: Path, total: float) -> Path:
 
 
 def test_a_customer_list_carried_onto_a_second_sheet_is_read_in_full(tmp_path) -> None:
-    from bll.parsers import xls_material
+    """客户料单经 `column_map`（2026-12-15）：第二张没有表头、接着上一张写的，照上一张的列读、并进那一张；
+    合计写在第二张上、管的是两张——对得上就过自检。"""
+    from bll.formats import column_map
+    from tests.probes_column_map import answer
 
-    ml = xls_material.parse_material_list(str(_customer_list(tmp_path, 6.0)))
-    assert [(s.sheet_name, [ln.glass_no for ln in s.lines]) for s in ml.sheets] == \
-        [("1-玻璃单", ["BL-1", "BL-2"]), ("2", ["BL-3"])]
-    assert not [w for w in ml.warnings if "对不上" in w], "合计写在第二张上、管的是两张：对得上就不提醒"
+    got = column_map.read_material(_customer_list(tmp_path, 6.0), ask=answer)
+    assert [(s.sheet_name, [ln.glass_no for ln in s.lines]) for s in got.ml.sheets] == \
+        [("1-玻璃单", ["BL-1", "BL-2", "BL-3"])]
+    assert got.ok, got.problem
 
 
 def test_a_total_on_the_second_sheet_that_does_not_add_up_names_both_sheets(tmp_path) -> None:
-    from bll.parsers import xls_material
+    from bll.formats import column_map
+    from tests.probes_column_map import answer
 
-    ml = xls_material.parse_material_list(str(_customer_list(tmp_path, 9.0)))
-    bad = [w for w in ml.warnings if "对不上" in w]
-    assert bad == ["「1-玻璃单」「2」逐行面积合计 6.0000 ㎡，与表内「合计」9.0000 ㎡ 对不上。"]
+    got = column_map.read_material(_customer_list(tmp_path, 9.0), ask=answer)
+    assert got.problem == "「1-玻璃单」逐行面积 6 对不上合计 9"
 
 
 # ---------------------------------------------------------------- 合同的每一张工作表

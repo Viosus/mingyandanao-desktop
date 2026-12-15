@@ -4,7 +4,7 @@
     .venv\\Scripts\\python.exe tools\\import_samples.py [--db 路径]
 
 导入内容：
-    带价料单 + 提料分单（xls_material）、加工承揽合同（xls_contract）、
+    带价料单 + 提料分单（`bll/formats/column_map`：客户的表头没记过的问一次模型）、加工承揽合同（xls_contract）、
     ReportServer.pdf 380 张生产任务单（pdf_task_sheet），随后 run_checks 出核对报告。
 扫描版回传合同只登记档案不解析（电子原件就是合同 XLS，扫描件仅作签章凭证）。
 """
@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
 from bll.check.engine import CheckContext, run_checks  # noqa: E402
 from bll.parsers.pdf_task_sheet import parse_task_sheets  # noqa: E402
 from bll.parsers.xls_contract import parse_contract  # noqa: E402
-from bll.parsers.xls_material import parse_material_list  # noqa: E402
+from bll.formats import column_map  # noqa: E402
 from bll.store import db, stores  # noqa: E402
 
 SAMPLES = ROOT / "samples"
@@ -36,6 +36,14 @@ SPLIT_LIST = (
     / "T6-01 玻璃提料单-分单-0804.xls"
 )
 REPORT_PDF = SAMPLES / "ReportServer.pdf"
+
+
+def _material(conn, path: Path):
+    """客户料单经 `column_map`（与导入同一份读法）；没读出来就停下说原因。"""
+    got = column_map.read_material(path, conn=conn)
+    if got.ml is None:
+        raise SystemExit(f"{path.name} 没读出料单：{got.why}")
+    return got.ml
 
 
 def main() -> None:
@@ -57,13 +65,13 @@ def main() -> None:
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
     print(f"合同已入库：客户 {contract.customer or '未提供'}（价档 {len(contract.price_rows)} 行）")
 
-    priced = parse_material_list(PRICED_LIST)
+    priced = _material(conn, PRICED_LIST)
     fid = stores.register_file(conn, src_path=PRICED_LIST, kind="material_xls", order_id=order_id)
     stores.save_material_list(conn, priced, order_id=order_id, file_id=fid)
     n_lines = sum(len(s.lines) for s in priced.sheets)
     print(f"带价料单已入库：{len(priced.sheets)} 表 {n_lines} 行")
 
-    split = parse_material_list(SPLIT_LIST)
+    split = _material(conn, SPLIT_LIST)
     fid = stores.register_file(conn, src_path=SPLIT_LIST, kind="material_xls", order_id=order_id)
     stores.save_material_list(conn, split, order_id=order_id, file_id=fid)
     print(f"提料分单已入库：{len(split.sheets)} 表（无价版：{not split.has_price}）")

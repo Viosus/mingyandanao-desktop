@@ -1117,7 +1117,6 @@ def test_parser_warnings_are_joined_without_doubled_full_stops(monkeypatch):
     ml = _ml({"s": [("A-1", 1000.0, 2000.0, 1)]}, src="表.xlsx")
     ml.warnings = ["「s」表里 4 格是公式、没有缓存值（2 行的宽/高/面积因此缺失）。", "「s」表的合计对不上（1 片对 2 片）。"]
     monkeypatch.setattr(importer, "_sniff_xls", lambda path, kind, **_kw: ("material_list", ml))
-    monkeypatch.setattr(from_files, "_material_with_unsized", lambda path, parsed: parsed)
     box = Box(label="核对框 2")
     from_files._read_sheet(box, Path("表.xlsx"), "xlsx")
     note = box.files[-1].note
