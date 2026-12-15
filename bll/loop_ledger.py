@@ -28,6 +28,10 @@
 
 口径：时间一律北京时间（库里存的就是，`bll/clock`）；缺的里程碑空着不算 0（铁律 3）；用时只拿两头都有、后头不早于前头的单算，
 摆出 n；走到哪一步按走得最远的那一样算。
+
+绕路（2026-12-15 用户「可以计数绕路」）：人没走系统这一步、回到老办法的地方，**只认程序看得到的事实、按步骤数、不按人排**
+（同日拍的：不给人打满意度分，问人为什么另做）。判据只在 `DETOURS` 一份，底数与逐单表都照它。看不到的：订单助手「这一题没过去」
+只在内存里、不进库；整理页转了没存进本单的，对不到是哪一单。
 """
 
 from __future__ import annotations
@@ -66,6 +70,25 @@ STAGE_COMPLETE = "标了收齐、没出合同"
 STAGE_COLLECTING = "在收资料"
 STAGE_EMPTY = "没有客户资料"
 STAGES = (STAGE_PUSHED, STAGE_PUSHING, STAGE_MANUAL_NO, STAGE_FINAL, STAGE_COMPLETE, STAGE_COLLECTING, STAGE_EMPTY)
+
+#: 审单人手答了几项以上算「答得多」（绕路的第四样）
+MANY_ANSWERS = 10
+
+#: 绕路：(名字, 这一单算不算, 底数是哪些单)。名字就是底数与逐单表上的字
+DETOURS = (
+    ("已制合同是别处做的（单里没有整理产物、也不是助手放的）",
+     lambda x: x.finals > 0 and not x.final_by_format and not (x.assist_untouched or x.assist_edited),
+     lambda x: x.finals > 0),
+    ("系统里有已制合同、ERP 却是人手录的",
+     lambda x: x.finals > 0 and x.manual_no,
+     lambda x: x.finals > 0),
+    ("存了待录入单、没录完",
+     lambda x: x.erp_state in ("pending", "filled"),
+     lambda x: bool(x.erp_state)),
+    (f"审单人手答了 {MANY_ANSWERS} 项以上",
+     lambda x: x.answers >= MANY_ANSWERS,
+     lambda x: x.files > 0),
+)
 
 #: 各段用时：(名字, 前头那一样, 后头那一样)
 SPANS = (
@@ -128,6 +151,11 @@ class OrderLoop:
         return STAGE_EMPTY
 
     @property
+    def detours(self) -> list[str]:
+        """这一单占了哪几样绕路（`DETOURS` 的名字）。"""
+        return [name for name, hit, _base in DETOURS if hit(self)]
+
+    @property
     def untouched_to_contract(self) -> bool:
         """到已制合同之前人没改一格：每一份已制合同都是助手放的、一格没改，收件箱也没人答过。"""
         return self.finals > 0 and self.assist_untouched == self.finals and self.answers == 0
@@ -150,6 +178,7 @@ class Summary:
 
     since: str
     runs: FormatRuns | None = None
+    detours: list = field(default_factory=list)     # [(名字, 占了的单数, 底数)]
     with_converted: int = 0
     final_by_format: int = 0
     orders: int = 0
@@ -299,6 +328,8 @@ def summarize(loops: list[OrderLoop], since: str, runs: FormatRuns | None = None
     out = Summary(since=since, orders=len(loops), runs=runs)
     out.with_converted = sum(1 for x in loops if x.files and x.converted)
     out.final_by_format = sum(1 for x in loops if x.final_by_format)
+    out.detours = [(name, sum(1 for x in loops if base(x) and hit(x)), sum(1 for x in loops if base(x)))
+                   for name, hit, base in DETOURS]
     out.by_stage = {s: 0 for s in STAGES}
     for loop in loops:
         out.by_stage[loop.stage] += 1
@@ -330,6 +361,8 @@ def report_lines(s: Summary) -> list[str]:
     """给人看的底数，一行一句。"""
     lines = [f"回路账：{s.since} 及以后建的单，共 {s.orders} 单", "", "走到哪一步："]
     lines += [f"  {name}：{s.by_stage.get(name, 0)}" for name in STAGES]
+    lines += ["", "绕路（按单数 / 底数；哪几单看逐单表「绕路」那一列）："]
+    lines += [f"  {name}：{n} / {base}" for name, n, base in s.detours]
     lines += ["", f"已制合同 {s.finals} 份（{s.with_final} 单）："]
     by_people = s.finals - s.assist_untouched - s.assist_edited
     lines.append(f"  助手放的、人一格没改：{s.assist_untouched}")
@@ -378,6 +411,7 @@ COLUMNS = (
     ("更改记录条数", lambda x: x.log_rows),
     ("整理产物份数", lambda x: x.converted),
     ("合同是整理做的", lambda x: "是" if x.final_by_format else ""),
+    ("绕路", lambda x: "；".join(x.detours)),
 )
 
 

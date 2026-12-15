@@ -144,6 +144,28 @@ def test_summary_counts_steps_contracts_and_spans():
     assert "共 5 单" in text and "人自己放的：1" in text and "合同是用整理做的（同一单有整理产物、不晚于合同）：1 / 2" in text
 
 
+def test_detours_count_only_facts_against_their_own_base():
+    from datetime import datetime as dt
+
+    elsewhere = ll.OrderLoop(order_id=1, files=2, finals=1, first_final=dt(2026, 12, 2), order_no="JX1")
+    by_format = ll.OrderLoop(order_id=2, files=1, finals=1, first_final=dt(2026, 12, 2), converted=1,
+                             first_converted=dt(2026, 12, 1), erp_state="pending")
+    by_assist = ll.OrderLoop(order_id=3, files=1, finals=1, first_final=dt(2026, 12, 2), assist_edited=1, assist_edits=2,
+                             erp_state="done", order_no="JX3")
+    asked = ll.OrderLoop(order_id=4, files=3, answers=ll.MANY_ANSWERS)
+    no_final_with_no = ll.OrderLoop(order_id=5, files=1, order_no="JX5")       # 建文件夹就带着号：没合同，不算绕路
+    loops = [elsewhere, by_format, by_assist, asked, no_final_with_no]
+    names = [name for name, _hit, _base in ll.DETOURS]
+    assert elsewhere.detours == names[:2]
+    assert by_format.detours == [names[2]] and by_assist.detours == [] and asked.detours == [names[3]]
+    assert no_final_with_no.detours == []
+    s = ll.summarize(loops, "2026-12-01")
+    assert [(n, base) for _name, n, base in s.detours] == [(1, 3), (1, 3), (1, 2), (1, 5)]
+    rows = ll.table_rows(loops)
+    assert rows[0][-1] == "绕路" and rows[1][-1] == "；".join(names[:2])
+    assert f"{names[0]}：1 / 3" in "\n".join(ll.report_lines(s))
+
+
 def test_missing_ends_say_not_provided_and_table_has_no_customer():
     s = ll.summarize([ll.OrderLoop(order_id=1)], "2026-12-01")
     text = "\n".join(ll.report_lines(s))
