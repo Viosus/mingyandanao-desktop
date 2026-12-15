@@ -7,7 +7,9 @@
 **在哪看**（2026-12-15 用户：「今天做完了我作为开发者该在哪里看呢？」）：`build/loop_ledger/最新.md`，每跑一次就盖掉它；
 没算成也写进去（「没算成：原因」），不会让人对着一份旧的当新的看。每一份另按时刻留一对：`回路账_<时刻>.md`（底数）、
 `回路账_<时刻>.csv`（逐单，utf-8-sig，不放客户名，「绕路」那一列写着这一单占了哪几样）。`build/` gitignore 着。
-每周自动跑一遍：`tools/weekly_loop_ledger.bat`（开发机上的 Windows 计划任务叫它，照比对组周跑那样登记）。
+每周自动跑一遍：`tools/weekly_loop_ledger.bat`（开发机上的 Windows 计划任务「明言大脑-回路账每周」叫它，2026-12-15 登记）。
+桌面快捷入口「明言大脑 回路账」叫同一个批处理、带 `--show`：当场算一遍，再用记事本打开 `最新.md`
+（这台电脑上 .md 没有关联的程序，直接打开会弹「选择打开方式」）。
 
 数据盘根要是登录着、能连公司库的那一份；开发机上用户天天开的是 `D:/明之言ERPF系统_data`（仓库 app.yaml 指的那份登录过期过）。
 
@@ -62,14 +64,32 @@ def _failed(why: str) -> int:
     return 2
 
 
-def main() -> int:
-    from bll import clock
+def _show() -> None:
+    """用记事本打开 `最新.md`（成没成都打开：没算成时里面写着原因）。"""
+    import subprocess
 
+    try:
+        subprocess.Popen(["notepad.exe", str(LATEST)])
+    except OSError as exc:
+        print("没打开：", exc)
+
+
+def main() -> int:
     ap = argparse.ArgumentParser(description="回路账：连公司库只读地算一份底数")
     ap.add_argument("--data-root", default="", help="借哪一块数据盘根的登录（缺省照 app.yaml）")
     ap.add_argument("--since", default="", help="只算这一天及以后建的单（YYYY-MM-DD，缺省 90 天前）")
     ap.add_argument("--skip-machine", action="append", default=[], help="整理次数里剔掉这台电脑（开发机），可以给几次")
+    ap.add_argument("--show", action="store_true", help="算完用记事本打开 最新.md（桌面快捷入口用）")
     args = ap.parse_args()
+    code = _run(args)
+    if args.show and LATEST.is_file():
+        _show()
+    return code
+
+
+def _run(args) -> int:
+    from bll import clock
+
     if args.data_root:
         import bll.config as c
 
