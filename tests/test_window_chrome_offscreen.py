@@ -46,6 +46,7 @@ from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.widgets import window_chrome as wc  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -431,7 +432,7 @@ def _is(img: QImage, x: int, y: int, token: str) -> bool:
     return img.pixelColor(x, y).name().lower() == T.token(token).lower()
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_glyphs_are_painted_in_the_theme_colors(mode: str) -> None:
     theme.set_mode(mode)                      # conftest 跑完还回去
     caption = wc.CaptionButtons()
@@ -466,7 +467,7 @@ def test_glyphs_are_painted_in_the_theme_colors(mode: str) -> None:
         caption.close()
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_hover_and_press_backgrounds(mode: str) -> None:
     theme.set_mode(mode)
     caption = wc.CaptionButtons()
@@ -715,7 +716,7 @@ class _PlainWindow(QWidget):
     """同 PageWindow：QWidget 的子类、自己不打 WA_StyledBackground。"""
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_border_is_really_painted_on_a_plain_qwidget_window(mode: str) -> None:
     """复核实测：QWidget 的子类不打 WA_StyledBackground 时 QSS 的 border 一笔不画，
     边那一列露出来的是 bg.work。窗框开边时自己打上，这里按像素钉着。"""

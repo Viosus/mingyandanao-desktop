@@ -45,6 +45,7 @@ from bll.widgets import theme  # noqa: E402
 from tests.test_plain_text_ui import _PAGE_CLASSES  # noqa: E402
 from ui.widgets import press_feedback as pf  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -67,7 +68,7 @@ def _window_with_button(text: str = "确定"):
 
 # ================================================================ 接法
 
-@pytest.mark.parametrize(("module", "cls"), _PAGE_CLASSES)
+@every_row(("module", "cls"), _PAGE_CLASSES)
 def test_attach_wires_every_button_on_every_page(module: str, cls: str) -> None:
     """每一页：接过一遍之后没有一颗按钮是「既没接、也不是例外」的，而且接上的不止零颗。"""
     import importlib
@@ -217,7 +218,7 @@ def _top_icon_row(pixmap, icon: QColor):
     return None
 
 
-@pytest.mark.parametrize("mode", ("light", "dark"))
+@every_row("mode", ("light", "dark"))
 def test_a_painted_icon_button_sinks_its_icon_by_exactly_one_pixel(mode: str) -> None:
     """底不动、图标往下挪一格：抓两张图比图标最上面那一行在哪。"""
     from ui.widgets.line_icons import IconButton

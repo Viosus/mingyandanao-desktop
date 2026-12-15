@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from bll.sources import scanner  # noqa: E402
 from bll.sources.scanner import scan_folder, scan_uploaded, skip_patterns  # noqa: E402
+from tests.every_row import every_row
 
 #: 一份 DWG 的开头（按内容判档就是一张图纸，`.bak` 里装的就是这个）
 _DWG_HEAD = b"AC1032" + b"\x00" * 64
@@ -75,7 +76,7 @@ def test_uploaded_folders_skip_them_in_any_case_and_in_subfolders(tmp_path) -> N
     assert kept == ["子目录/加工图.dwg"], kept
 
 
-@pytest.mark.parametrize("name, skipped", [
+@every_row("name, skipped", [
     ("示范区平立面_0930.bak", True), ("A.BAK", True), ("x.Sv$", True), ("x.DWL2", True), ("x.dwl", True),
     ("x.dwl3", False), ("x.bakup", False), ("bak.dwg", False), ("Thumbs.db", True), ("thumbs.DB", True),
     ("~$天津武清区示范区.xlsx", True), ("x.tmp", True), ("x.TMP", True), ("x.tmpx", False),

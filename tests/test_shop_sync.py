@@ -29,6 +29,7 @@ from bll.auth.service import Identity  # noqa: E402
 from bll.shop import access, drawing_index, drawing_pages, ink, manifest as mf, marks, model, pages, refs  # noqa: E402
 from bll.shop import service, sheet_page, sources, store, sync, text  # noqa: E402
 from bll.store import db  # noqa: E402
+from tests.every_row import every_row
 
 FLOW = ["切割", "磨边", "钢化", "包装"]
 ORDER = "JX260801004"
@@ -296,7 +297,7 @@ def test_a_sheet_reopened_by_hand_is_not_closed_again_by_erp(conn, erp) -> None:
     assert store.get_sheet(conn, sheet.id).state == model.DONE
 
 
-@pytest.mark.parametrize("state,prev,extra,finished,want", [
+@every_row("state,prev,extra,finished,want", [
     (model.DRAFT, "", {}, None, model.DRAFT),
     (model.RELEASED, "", {}, True, model.DONE),
     (model.WITHDRAWN, "", {}, True, model.DONE),

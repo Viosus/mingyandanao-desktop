@@ -41,6 +41,7 @@ from schemas.order import (  # noqa: E402
     TaskLine,
     TaskSheet,
 )
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -126,7 +127,7 @@ def _batched_inserts():
     }
 
 
-@pytest.mark.parametrize("table", ["material_lines", "task_lines", "check_findings", "quote_lines"])
+@every_row("table", ["material_lines", "task_lines", "check_findings", "quote_lines"])
 def test_translated_insert_matches_pymysql_multirow_form(table):
     pymysql_cursors = pytest.importorskip("pymysql.cursors")
     text = _translated(_batched_inserts()[table])

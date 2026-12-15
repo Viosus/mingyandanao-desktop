@@ -18,6 +18,7 @@
    解析不出来（没有这一页）照电脑版把原因回给模型。
 5. **做出来的文件**（`file_ready`）：带 file_id 的交给导出产物那个接口下载（`/api/exports/files/{id}/content`，上没上云都认）；
    没有 file_id 的（依据表）在这个人名下记一个号，`GET /api/chat/files/{号}` 取——只认数据盘里的文件。
+   同一条路上交来的选项（`{"choices": …}`，2026-12-15 `ask_choices`）发成 `choices` 事件，浏览器摆成一排键。
 6. **对话按人分**：`bll/ai/chat_owner.py`（主人记在公司库里，2026-12-08 起电脑版、网页版同一份：同一个人两端看得见同一批对话）；别人的对话在这里一律当不在（404）。
 
 说出去的话一律来自 bll（电脑版同一份）或这里几句只说结果与原因的（铁律 12），给模型的那句（「已转到「X」页。」）不在射程里。
@@ -245,6 +246,11 @@ class Relay:
             self._emit({"k": "confirm", "card": card})
         elif kind == "ui_action":
             self._navigate(payload)
+        elif kind == "file_ready" and isinstance(payload, dict) and isinstance(payload.get("choices"), dict):
+            # 明言AI 问话时带的几颗选项（2026-12-15 `ask_choices`）：浏览器摆成一排键，点一颗当他的下一句发
+            got = payload["choices"]
+            self._emit({"k": "choices", "question": str(got.get("question") or ""),
+                        "options": [str(x) for x in got.get("options") or [] if str(x or "").strip()]})
         elif kind == "file_ready":
             self._emit({"k": "file", **self._file(payload)})
         elif kind == "notice":

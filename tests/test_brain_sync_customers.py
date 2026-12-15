@@ -68,6 +68,7 @@ from bll.brain.sync_customers import (  # noqa: E402
 )
 from bll.store import customers as store  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
+from tests.every_row import every_row
 
 BASE = "http://106.15.230.133/sales"
 TOKEN = "a" * 48
@@ -258,7 +259,7 @@ def test_no_primary_contact_means_contact_and_mobile_stay_empty() -> None:
     assert fields["customer_no"] == ""
 
 
-@pytest.mark.parametrize(("note", "want"), [
+@every_row(("note", "want"), [
     ("ERP编号 01862，月结 30 天", "01862"),
     ("月结 30 天；ERP 编号：A-12", "A-12"),
     ("月结 30 天", ""),
@@ -273,7 +274,7 @@ def test_norm_name_collapses_inner_whitespace_like_the_store_does() -> None:
     assert norm_name(None) == ""
 
 
-@pytest.mark.parametrize(("name", "core"), [
+@every_row(("name", "core"), [
     ("山东冠鲁百川幕墙有限公司", "冠鲁百川幕墙"),
     ("潍坊市冠鲁门窗有限公司", "冠鲁门窗"),
     ("信义玻璃（天津）有限公司", "信义玻璃"),
@@ -286,7 +287,7 @@ def test_core_name_strips_regions_and_legal_words(name, core) -> None:
     assert core_name(name, load_params()) == core
 
 
-@pytest.mark.parametrize(("name", "junk"), [
+@every_row(("name", "junk"), [
     ("000000", True), ("1", True), ("jxqc", True), ("测试", True), ("备片", True),
     ("【测试线索】锦绣前程-20260830202742", True), ("样品", True),
     ("山东冠鲁百川幕墙有限公司", False), ("北京赵瑞平", False),
@@ -1132,7 +1133,7 @@ def test_review_too_long_cells_are_dropped_from_a_whole_new_row(conn) -> None:
     assert "1 格太长没写" in r.message
 
 
-@pytest.mark.parametrize(("note", "want"), [
+@every_row(("note", "want"), [
     ("ERP编号 KH.001，月结", "KH.001"), ("ERP编号 01862/1", "01862/1"), ("ERP编号 KH_001", "KH_001"),
     ("ERP编号 01862.", "01862"),
 ])
@@ -1184,7 +1185,7 @@ def test_review_paging_does_not_stop_early_when_a_proxy_shrinks_pages(conn) -> N
     assert len(snap.server) == 7
 
 
-@pytest.mark.parametrize("ratio", [0.85, 0.6, 0.5, 0.4])
+@every_row("ratio", [0.85, 0.6, 0.5, 0.4])
 def test_review_candidate_search_by_index_matches_brute_force(ratio) -> None:
     """「像不像」先用索引挑、再逐对定——挑出来的要与两两全比逐对一样（一家都不许漏）。阈值是可配的（0～1），
     几档都钉住（第二轮复核 N1：原先只看两倍长以内的名字，阈值配到 0.5 以下就漏）。"""

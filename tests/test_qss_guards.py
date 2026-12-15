@@ -38,6 +38,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
+from tests.every_row import every_row
 
 STYLES = ROOT / "ui" / "styles"
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -143,7 +144,7 @@ def _styled_host(mode: str):
     return host
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_error_and_warn_notices_are_not_the_info_grey(mode: str) -> None:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QVBoxLayout
@@ -170,7 +171,7 @@ def test_error_and_warn_notices_are_not_the_info_grey(mode: str) -> None:
         theme.set_mode(before)
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_settings_nav_current_item_looks_different(mode: str) -> None:
     """三项同名：当前那一项与另两项像素不同，另两项彼此像素相同（对照组，证明差异只来自选中）。"""
     from PySide6.QtGui import QColor

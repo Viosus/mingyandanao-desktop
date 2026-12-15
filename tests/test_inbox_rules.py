@@ -17,6 +17,7 @@ from bll.inbox.config import inbox_settings
 from bll.knowledge.model import INBOX_SENTINEL, Page, is_inbox_rule
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db, legacy_checklist
 from tests.rules_fixtures import insert_rule
+from tests.every_row import every_row
 
 _WHO = "张浩雨（czzhy）"
 
@@ -131,7 +132,7 @@ def test_format_and_parse_round_trip_stays_word_for_word():
     assert policy.parse_body(policy.skeleton(), settings=settings)[0] is None
 
 
-@pytest.mark.parametrize("body, said", [
+@every_row("body, said", [
     ("规则\n项：封胶\n处理：不算缺\n客户：所有客户\n条件：无\n理由：x", "第 1 行不是以「收件规则」开头"),
     (_body("胶深"), "第 2 行「项」写的是「胶深」，收件清单里没有这一项"),
     (_body("封胶", action="无所谓"), "第 3 行「处理」写的是「无所谓」"),
@@ -288,7 +289,7 @@ def _evaluate_with(conn, oid, pol, settings=None):
     return res, missing_before, notes
 
 
-@pytest.mark.parametrize("make, before, after, excused", [
+@every_row("make, before, after, excused", [
     (_order_a, ["业务员姓名", "是否有返利", "是否异形", "钻铣 / 加工中心", "飞边", "封胶", "胶深（结构胶+铝隔条）"],
      [], 7),
     (_order_b, ["业务员姓名", "联系人电话", "是否有返利", "是否异形", "钻铣 / 加工中心"],
@@ -413,7 +414,7 @@ def test_partially_read_control_item_uses_the_groups_that_were_read():
     assert process.excused_kind == "rule" and process.partial_ok and process.required is None
 
 
-@pytest.mark.parametrize("transport_evs, answers, waiting", [
+@every_row("transport_evs, answers, waiting", [
     ([Evidence("transport", "我司送货（附位置）", kind=INFERRED, fallback=True, rule="原文提到「运至」")], {}, True),
     ([Evidence("transport", "客户自提", source="合同"), Evidence("transport", "我司送货", source="料单")], {}, True),
     ([], {"transport": {"mode": "fill", "value": "货拉拉", "by": "a@pc"}}, True),       # 对不上问卷选项

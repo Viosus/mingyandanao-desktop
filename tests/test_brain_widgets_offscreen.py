@@ -56,6 +56,7 @@ from tests.probes_brain import (  # noqa: E402
     trigger_action,
 )
 from tests import probes_brain as pb  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -621,7 +622,7 @@ def test_transcribing_card_says_progress_only() -> None:
     assert all("自动更新" not in pb.card_for(lst, m).note_text() for m in (13, 14))
 
 
-@pytest.mark.parametrize("status", ["analyzed", "failed"])
+@every_row("status", ["analyzed", "failed"])
 def test_rerun_button_shows_for_analyzed_and_failed_and_greys_while_busy(status: str) -> None:
     from ui.widgets.brain.visit_detail import RERUN_LABEL
 
@@ -665,7 +666,7 @@ def test_detail_keeps_the_data_origin_and_drops_the_advice() -> None:
     assert vd.DECISIONS_TITLE == "定下的事"
 
 
-@pytest.mark.parametrize("kw", [
+@every_row("kw", [
     {"status": "stopped"},
     {"status": "transcribing"},
     {"status": "recording", "has_audio": False, "ended_at": None},
@@ -764,7 +765,7 @@ def test_missing_debrief_adds_only_a_progress_line_while_the_key_is_grey() -> No
     assert not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
 
 
-@pytest.mark.parametrize("status", ["failed", "analyzed"])
+@every_row("status", ["failed", "analyzed"])
 def test_held_rerun_greys_the_key_and_says_it_may_still_be_running(status: str) -> None:
     """复核 #2 的 (3)：页面「不确定成没成」按住那几分钟，键灰着（不说为什么，铁律 12）；失败那一块 /
     纪要没生成那句接一句「可能还在跑」（事实，防同一场跑两轮）；放开之后回去。按住优先于 busy。"""
@@ -801,7 +802,7 @@ def test_held_rerun_greys_the_key_and_says_it_may_still_be_running(status: str) 
     assert b.isEnabled() and not any(RERUN_HELD_LINE in t for t in pb.visible_texts(d))
 
 
-@pytest.mark.parametrize("status", ["failed", "analyzed"])
+@every_row("status", ["failed", "analyzed"])
 def test_running_rerun_adds_a_progress_line_and_points_nowhere(status: str) -> None:
     """复核 #211 / #206：页面跑重新生成的那一两分钟里（只有 busy、没按住）键灰着，失败那一块、
     纪要没生成那句、复盘内容缺失那条接一句「正在重新生成复盘。」；别的场不受影响；跑完那句撤掉；页签不跳。"""
@@ -982,7 +983,7 @@ def test_detail_of_the_uploading_record_says_it_is_uploading() -> None:
     assert delete.isEnabled() and delete.toolTip() == ""
 
 
-@pytest.mark.parametrize("kw", [
+@every_row("kw", [
     {"status": "recording", "segment_kind": "phone", "parent_meeting_id": 70},
     {"status": "recording"},
     {"status": "stopped", "segment_kind": "phone", "parent_meeting_id": 70},
@@ -1154,7 +1155,7 @@ def _relayout() -> None:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
 
 
-@pytest.mark.parametrize("seq", ["no-relayout", "relayout-between", "relayout-after",
+@every_row("seq", ["no-relayout", "relayout-between", "relayout-after",
                                  "relayout-first-only", "shorter-first"])
 def test_back_to_back_set_meeting_keeps_the_scroll(seq: str) -> None:
     """复核 #39：改目的 / 性质时页面先换上写回来的那一场、再重取一遍，同一场接连摆两次。

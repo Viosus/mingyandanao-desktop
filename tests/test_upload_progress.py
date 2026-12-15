@@ -637,7 +637,8 @@ def test_chat_page_file_import_runs_off_the_gui_thread_and_writes_the_card_when_
     page._session_id = 5                                         # noqa: SLF001
     footer, seen = _ring_on(page)
     page.offer_files([str(src)])
-    card = page._drop_cards[str(src)]                            # noqa: SLF001
+    # 2026-12-14 起先挂在输入框上面那一格里，卡片放进来就建好、藏着，发出那一句时摆进消息列
+    card = next(e.card for e in page._tray_items[5] if e.path == str(src))   # noqa: SLF001
 
     def card_texts() -> list:
         return [lb.text() for lb in card.findChildren(QLabel) if lb.objectName() == "fileDropInfo"]

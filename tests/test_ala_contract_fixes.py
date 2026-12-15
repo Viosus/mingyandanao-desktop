@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from tests.every_row import every_row
 
 ALA_CONFIG = ("(8C半钢弯钢+3.04PVB(透明)+8QDE11-58(T)半钢弯钢)+16A黑色铝条(结)"
               "+(10C半钢弯钢+3.04PVB(透明)+10C半钢弯钢)")
@@ -93,7 +94,7 @@ def test_the_switch_comes_from_the_factory_profile(monkeypatch, jx_company):
     assert company.contract_wording(None, fetch=False)["order_date_today"] is True
 
 
-@pytest.mark.parametrize("value, ok", [(True, True), (False, True), ('"true"', False), ("1", False)])
+@every_row("value, ok", [(True, True), (False, True), ('"true"', False), ("1", False)])
 def test_the_provisioned_profile_only_takes_a_real_boolean(value, ok):
     from bll.auth.company_provision import validate_company_yaml
 
@@ -121,7 +122,7 @@ def test_an_aluminium_spacer_with_structural_sealant_is_insulated(monkeypatch):
 
 # ---------------------------------------------------------------- 不附明细的合同也贴固定话术
 
-@pytest.mark.parametrize("layout_key", ["contract", "contract_flat"])
+@every_row("layout_key", ["contract", "contract_flat"])
 def test_both_contract_layouts_get_the_fixed_wording(monkeypatch, layout_key):
     from bll.formats import ai_form
 

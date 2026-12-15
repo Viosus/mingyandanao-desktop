@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 import pytest  # noqa: E402
 
 from bll.store import changelog, db, order_ops  # noqa: E402
+from tests.every_row import every_row
 
 A, B, C, D, E = (f"JX26120100{i}" for i in range(1, 6))
 
@@ -91,7 +92,7 @@ def test_one_number_without_extras_goes_through_set_order_no_unchanged():
         order_ops.set_order_numbers(conn, 999, [A, B])
 
 
-@pytest.mark.parametrize("taken_as", ["primary", "extra", "legacy"])
+@every_row("taken_as", ["primary", "extra", "legacy"])
 def test_a_number_on_another_folder_changes_nothing(taken_as):
     conn = _conn()
     oid, _ = order_ops.create_order(conn, customer="甲", project_name="一号楼", order_no=A)

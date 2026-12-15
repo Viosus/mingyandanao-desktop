@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from ui.widgets import line_icons  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -35,7 +36,7 @@ def _ink(name: str, side: int = 48) -> int:
     return sum(1 for y in range(side) for x in range(side) if img.pixelColor(x, y).alpha() > 40)
 
 
-@pytest.mark.parametrize("name", ps.icon_names())
+@every_row("name", ps.icon_names())
 def test_every_icon_draws_something(name: str) -> None:
     ink = _ink(name)
     assert 20 < ink < 48 * 48 * 0.8, f"{name} 画出来 {ink} 个像素，不像一枚线条图标"

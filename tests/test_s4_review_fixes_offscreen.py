@@ -344,16 +344,23 @@ def test_chat_after_import_survives_a_deleted_card(monkeypatch, tmp_path) -> Non
         def set_result(self, said):
             raise RuntimeError("Internal C++ object already deleted")
 
+    from activity.chat_activity import _TrayEntry
+
     remembered: list = []
-    monkeypatch.setattr(page, "_remember_file", lambda result, path, **kw: remembered.append(path))
+    monkeypatch.setattr(page, "_remember_file_in",
+                        lambda session, result, path, **kw: remembered.append((session, path)) or [])
     monkeypatch.setattr(page, "notify_stage_changed", lambda: None)
     monkeypatch.setattr(page, "_scroll_to_bottom", lambda: None)
 
     class _Res:
         parsed = False
+        ok = True
 
-    page._after_file_import(_Gone(), str(tmp_path / "x.png"), _Res(), "已登记")   # noqa: SLF001
-    assert remembered == [str(tmp_path / "x.png")], "卡片没了也要把文件记下来"
+    page._session_id = 7                                            # noqa: SLF001
+    entry = _TrayEntry(key=1, path=str(tmp_path / "x.png"), name="x.png", session=7, card=_Gone(), sent=True)
+    page._after_file_import(entry, _Res(), "已登记")                # noqa: SLF001
+    assert remembered == [(7, str(tmp_path / "x.png"))], "卡片没了也要把文件记下来"
+    assert entry.card is None and entry.state == "done"
 
 
 def test_format_hint_returns_to_idle_after_the_last_file_is_removed(tmp_path) -> None:

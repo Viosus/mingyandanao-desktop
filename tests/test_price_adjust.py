@@ -38,6 +38,7 @@ from bll.pricing.price_adjust import (  # noqa: E402
 )
 from bll.pricing.wl_draft import build_draft_xlsx, new_price_rows, note_sentence  # noqa: E402
 from bll.quote_core.num import q  # noqa: E402
+from tests.every_row import every_row
 
 FIXTURE = ROOT / "tests" / "fixtures" / "price_adjust_ledger.yaml"
 SEED = ROOT / "docs" / "案例1-五局-正奇未来城" / "中融知识库种子" / "调价台账.yaml"
@@ -124,7 +125,7 @@ def test_parse_rejects_examples_mismatch():
         parse_adjust_config(cfg)
 
 
-@pytest.mark.parametrize("break_it", [
+@every_row("break_it", [
     lambda w: w["versions"].append("第八版"),
     lambda w: w["versions"][0].__setitem__("items", ["6L+12A+6弯弧"]),
     lambda w: w["versions"][2].__setitem__("formula", "照旧"),

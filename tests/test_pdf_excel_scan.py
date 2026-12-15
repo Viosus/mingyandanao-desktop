@@ -19,6 +19,7 @@ import pytest
 
 from bll.formats import pdf_excel as pe
 from bll.formats import pdf_excel_scan as S
+from tests.every_row import every_row
 
 IMG_W, IMG_H = 1700, 1200          # 「扫描件」那张图（横版）
 
@@ -397,7 +398,7 @@ def test_reading_lines_stops_when_asked() -> None:
     assert texts == {} and why == "已停下"
 
 
-@pytest.mark.parametrize("obj, want", [
+@every_row("obj, want", [
     ({"t": {"1": "甲", "2": "乙"}}, {0: "甲", 1: "乙"}),
     ({"t": ["甲", "乙"]}, {0: "甲", 1: "乙"}),
     ({"t": ["甲", "乙", "丙"]}, {}),                            # 条数对不上：不知道漏的是哪一行，一行都不认
@@ -408,7 +409,7 @@ def test_the_texts_are_taken_by_number_and_nothing_else(obj, want) -> None:
     assert S._texts_of(obj, 2) == want                        # noqa: SLF001
 
 
-@pytest.mark.parametrize("cfg, want", [
+@every_row("cfg, want", [
     ({"mock": True, "vision": {"base_url": "x", "model": "m", "api_key": "k"}}, "现在是演示模式，不调视觉模型。"),
     ({"vision": {"base_url": "", "model": "m", "api_key": "k"}}, "视觉模型没有配置。"),
     ({"vision": {"base_url": "https://x", "model": "m", "api_key": "TODO(plant)"}}, "视觉模型没有配密钥。"),
@@ -536,7 +537,7 @@ def test_specks_hardly_darker_than_the_paper_are_neither_read_nor_pasted(tmp_pat
     assert len(seen) == 10                                     # 只有那十行字送去认
 
 
-@pytest.mark.parametrize("text, w, h, want", [
+@every_row("text, w, h, want", [
     ("GL01a:8HS+20A+8HS+1.52PVB+8HS", 205.0, 10.0, True),     # 一长串西文：宽配得上
     ("安徽三麒建设有限公司", 120.0, 10.0, True),
     ("1", 4.0, 12.0, True),                                   # 窄字

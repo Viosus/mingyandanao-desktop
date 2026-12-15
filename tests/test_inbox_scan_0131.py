@@ -32,6 +32,7 @@ from bll.inbox import ai_read, facts_store, service  # noqa: E402
 from bll.inbox.config import INBOX_DEFAULTS, inbox_settings  # noqa: E402
 from tests.test_inbox_perf_round import _seven  # noqa: E402
 from tests.test_inbox_resources_offscreen import page  # noqa: E402,F401 - 同一个页面夹具
+from tests.every_row import every_row
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -145,7 +146,7 @@ def test_leftover_orders_are_queued_again_by_themselves(monkeypatch):
     assert not board.is_busy()
 
 
-@pytest.mark.parametrize("after_first", ["stop", "shutdown", "switch_db", "auto_off"])
+@every_row("after_first", ["stop", "shutdown", "switch_db", "auto_off"])
 def test_nothing_is_queued_again_after_stop_close_or_db_switch(monkeypatch, after_first):
     def script(n, w):
         w.scan_cfg = {"continue_after_s": 0}
@@ -229,7 +230,7 @@ def test_cooling_zero_means_no_cooling(monkeypatch):
 
 # ---------------------------------------------------------------- worker：只有一时没成才进冷却期
 
-@pytest.mark.parametrize("transient, expect", [(True, True), (False, False)])
+@every_row("transient, expect", [(True, True), (False, False)])
 def test_the_worker_reports_only_one_off_failures(tmp_path, monkeypatch, transient, expect):
     conn, oid, _loose = _seven(tmp_path)
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
@@ -361,7 +362,7 @@ def test_a_new_listing_while_a_round_runs_drops_that_rounds_leftover(monkeypatch
     assert rounds == [[1, 2, 3, 4], [7]]
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "很快", None])
+@every_row("bad", [float("nan"), float("inf"), "很快", None])
 def test_a_bad_setting_falls_back_to_the_default(monkeypatch, bad):
     board, _rounds = _board(monkeypatch, lambda n, w: None)
     board._scan_cfg = {"continue_after_s": bad, "retry_after_min": bad}      # noqa: SLF001

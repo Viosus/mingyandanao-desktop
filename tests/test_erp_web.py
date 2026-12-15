@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll import erp_web  # noqa: E402
+from tests.every_row import every_row
 
 URL = "https://erp.example.com/"
 
@@ -42,7 +43,7 @@ def calls(monkeypatch):
 
 # ---- 地址 ----
 
-@pytest.mark.parametrize("prof, want", [
+@every_row("prof, want", [
     ({}, ""),
     ({"erp": None}, ""),
     ({"erp": "https://x.example.com"}, ""),             # 不是一段就当没写
@@ -54,14 +55,14 @@ def test_the_address_only_comes_from_the_company_profile(prof, want) -> None:
     assert erp_web.configured_url(prof) == want
 
 
-@pytest.mark.parametrize("url", [
+@every_row("url", [
     "https://bjxx.lkderp.com/", "http://192.168.1.20:8080/erp", "https://erp.example.com/Index/doLogin?a=1&b=2",
 ])
 def test_ordinary_web_addresses_pass(url) -> None:
     assert erp_web.check_url(url) == ""
 
 
-@pytest.mark.parametrize("url", [
+@every_row("url", [
     "", "ftp://erp.example.com/", "file:///C:/Windows/system32/calc.exe", "javascript:alert(1)",
     "https://user:pw@erp.example.com/", "https://erp.example.com/a b", "https:///no-host",
     "--remote-debugging-port=9222", "erp.example.com", "https://erp.example.com/\n--x",
@@ -106,7 +107,7 @@ def test_the_command_is_an_argument_list_not_a_shell_line() -> None:
     assert isinstance(cmd, list) and cmd[1] == f"--app={url}"      # & 原样在一个参数里，不经过 shell
 
 
-@pytest.mark.parametrize("account, folder", [
+@every_row("account, folder", [
     ("czzyf", "czzyf"), ("本机", "本机"), ("未登录", "未登录"),
     ("a/b\\c:d", "a_b_c_d"), ("..", "本机"), ("", "本机"), ("..x", "x"),
 ])

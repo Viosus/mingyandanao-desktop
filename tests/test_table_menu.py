@@ -375,6 +375,7 @@ from PySide6.QtWidgets import QAbstractItemView, QTableWidgetItem, QWidget  # no
 from bll.widgets import card_text as _ct  # noqa: E402
 from ui.widgets.card_grid import CardGridView  # noqa: E402
 from ui.widgets.table_menu import install_card_menu  # noqa: E402
+from tests.every_row import every_row
 
 
 @pytest.fixture(autouse=True)
@@ -480,7 +481,7 @@ def _table_pos(table, r: int) -> QPoint:
     return table.visualItemRect(table.item(r, 0)).center()
 
 
-@pytest.mark.parametrize("kind", ["order", "file"])
+@every_row("kind", ["order", "file"])
 def test_card_and_row_menus_offer_the_same_items(kind: str) -> None:
     calls: list = []
     table, tmenu, grid, cmenu, rows = _pair(kind, calls)

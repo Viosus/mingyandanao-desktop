@@ -25,6 +25,7 @@ from bll.dwg.draw import examples, layout_check, public_format, standard, verify
 from bll.formats import redraw
 from schemas.sketch import SketchSpec
 from tests import draw_fixtures as fx
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parent.parent
 ZR_STANDARD = ROOT / "docs" / "绘图标准-中融玻璃" / "标准.json"
@@ -99,8 +100,8 @@ def test_two_holes_stacked_close_together_are_not_forced_into_one_row():
 
 # ---------------------------------------------------------------- 2～4. 排版
 
-@pytest.mark.parametrize("sname", sorted(_standards()))
-@pytest.mark.parametrize("name", examples.names())
+@every_row("sname", sorted(_standards()))
+@every_row("name", examples.names())
 def test_every_example_draws_without_layout_problems(sname, name):
     std = _standards()[sname]
     spec = examples.spec(name, std)
@@ -290,7 +291,7 @@ _FIXTURE_KNOWN = {("中融", "两片"): ["「φ12」和「1300」叠在一起"],
                   ("公共", "圆弧直弯"): ["「785」和「90°」叠在一起"]}
 
 
-@pytest.mark.parametrize("sname", sorted(_standards()))
+@every_row("sname", sorted(_standards()))
 def test_every_engine_fixture_has_no_overlaps_or_text_on_holes(sname):
     import inspect
     import re

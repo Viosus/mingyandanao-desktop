@@ -23,6 +23,7 @@ import pytest
 
 from bll.auth import provision
 from bll.auth.provision import install_private_file, login_and_provision
+from tests.every_row import every_row
 
 _SECRET = "secret-of-company-a"
 _BASE = "http://106.15.230.133"
@@ -134,7 +135,7 @@ def test_giving_up_leaves_no_temp_file_behind(cfg_dir, monkeypatch):
     assert not (cfg_dir / "auth.yaml.tmp").exists()
 
 
-@pytest.mark.parametrize("winerror, said", [
+@every_row("winerror, said", [
     (1392, "损坏"), (21, "没有准备好"), (23, "读写出错"), (1117, "读写出错"), (19, "只读"),
     (206, "路径太长"), (225, "杀毒软件"),
 ])

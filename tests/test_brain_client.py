@@ -23,6 +23,7 @@ from bll.brain.client import BrainClient
 from bll.brain.errors import BrainError
 from bll.brain.models import Attachment
 from bll.brain.settings import settings_from
+from tests.every_row import every_row
 
 BASE = "http://106.15.230.133/sales"
 TOKEN = "a" * 48
@@ -285,7 +286,7 @@ _TABLE = [
 ]
 
 
-@pytest.mark.parametrize(("status", "payload", "kind", "message", "login"), _TABLE)
+@every_row(("status", "payload", "kind", "message", "login"), _TABLE)
 def test_error_mapping_table(status, payload, kind, message, login) -> None:
     def respond(_r):
         if payload is None:
@@ -365,7 +366,7 @@ def _no_request_handler(r):
     raise AssertionError(f"不该发请求：{r.url}")
 
 
-@pytest.mark.parametrize(("base", "kind"), [
+@every_row(("base", "kind"), [
     ("", "not_configured"),
     ("TODO(plant)", "not_configured"),
     ("http://evil.example/sales", "bad_host"),
@@ -601,7 +602,7 @@ def test_downloaded_attachments_carry_the_mark_of_the_web() -> None:
         assert "ZoneId=3" in fh.read()
 
 
-@pytest.mark.parametrize(("filename", "kind", "mime", "ctype", "ext"), [
+@every_row(("filename", "kind", "mime", "ctype", "ext"), [
     ("料单.xlsx", "excel", None, "", "xlsx"),
     ("料单.XLSX", None, None, "", "xlsx"),                                  # 大小写不碍事
     ("料单", "excel", "application/vnd.ms-excel", "", "xls"),               # 没后缀：看 mime
@@ -785,7 +786,7 @@ def test_user_dirs_never_collide_on_case_or_sanitizing() -> None:
 
 # ── base_url 写坏（R3#8）与服务器原话（R3#7） ─────────────────────────────────
 
-@pytest.mark.parametrize("base", [
+@every_row("base", [
     "http://[::1", "http://evil.com\t@106.15.230.133/sales", "http://106.15.230.133/sa les",
     "http://evil.com@106.15.230.133/sales", "http://106.15.230.133:99999/sales",
     "ftp://106.15.230.133/sales", "106.15.230.133/sales",
@@ -1097,7 +1098,7 @@ class _StallingTransport(httpx.BaseTransport):
         self.closed.set()
 
 
-@pytest.mark.parametrize("read_all", [False, True], ids=["卡在发送上", "发完在等回话"])
+@every_row("read_all", [False, True], ids=["卡在发送上", "发完在等回话"])
 def test_a_stop_breaks_a_stalled_upload_within_about_a_second(tmp_path, read_all) -> None:
     """复核 #4 / #5：网络卡住时一次发送要等到写超时（upload_s，缺省 600 秒）才回来，读文件那一层根本
     没被问到，退出时窗口藏起来、进程隐身挂十分钟。守望线程每 0.2 秒看一次停不停，要停就关连接池。"""

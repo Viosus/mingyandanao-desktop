@@ -21,6 +21,7 @@ import pytest
 from bll.auth import caps, limits
 from bll.auth.service import Identity
 from bll.store import file_shares as fs
+from tests.every_row import every_row
 
 OUT = Identity("wx", "basic", "cloud", "jxqc", caps=(), limits=(limits.SHARED_ONLY,))
 OUT2 = Identity("wx2", "basic", "cloud", "jxqc", caps=(), limits=(limits.SHARED_ONLY,))
@@ -187,7 +188,7 @@ def test_outsourcer_cannot_write_or_chat(lib, as_user):
     limits.ensure_can_write()          # 员工不抛
 
 
-@pytest.mark.parametrize("ident, outsourcer, sharer", [
+@every_row("ident, outsourcer, sharer", [
     (OUT, True, False),
     (SHARER, False, True),
     (PLAIN, False, False),

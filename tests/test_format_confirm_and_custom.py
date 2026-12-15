@@ -21,6 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 from openpyxl import Workbook, load_workbook  # noqa: E402
+from tests.every_row import every_row
 
 
 def _blank_form(tmp_path: Path, name: str = "送货单空白.xlsx") -> Path:
@@ -294,7 +295,7 @@ def test_confirming_is_on_by_default_even_when_the_config_section_is_missing() -
         content_mod.load_formats_config = real
 
 
-@pytest.mark.parametrize("layout_key", ["contract", "order", "statement"])
+@every_row("layout_key", ["contract", "order", "statement"])
 def test_every_doc_layout_can_be_planned_and_rendered(tmp_path, monkeypatch, layout_key) -> None:
     """劈成两半之后，厂里那几种版式**每一种**都还走得通（别只验合同那一种）。"""
     from bll.formats.any_export import plan_doc_with_layout, render_plan

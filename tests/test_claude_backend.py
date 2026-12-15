@@ -24,6 +24,7 @@ import claude_backend as cb  # noqa: E402
 import run_compare_groups as rcg  # noqa: E402
 
 import bll.ai.llm_client as llm  # noqa: E402
+from tests.every_row import every_row
 
 
 def _png(size=(4, 3), fmt="PNG") -> bytes:
@@ -60,7 +61,7 @@ def test_request_keeps_order_and_drops_bailian_knobs():
     assert base64.b64decode(blocks[2]["source"]["data"]) == pdf
 
 
-@pytest.mark.parametrize("payload, said", [
+@every_row("payload, said", [
     ({"tools": [{"type": "function"}], "messages": []}, "工具"),
     ({"messages": [{"role": "user", "content": [{"type": "input_audio"}]}]}, "内容段"),
     ({"messages": [{"role": "user", "content": [{"type": "file", "file": {"file_data": _uri(b"x", "text/csv")}}]}]},
@@ -169,7 +170,7 @@ def test_installed_call_streams_pieces_and_returns_chat_result(monkeypatch):
     assert stopped.finish_reason == "stopped"
 
 
-@pytest.mark.parametrize("status, again", [(429, True), (529, True), (400, False)], ids=["限流", "过载", "参数"])
+@every_row("status, again", [(429, True), (529, True), (400, False)], ids=["限流", "过载", "参数"])
 def test_installed_call_turns_sdk_errors_into_llm_errors(monkeypatch, status, again):
     anthropic = pytest.importorskip("anthropic")
     import httpx
@@ -217,7 +218,7 @@ def test_golden_gate(tmp_path):
     assert cb.golden_only(ok, golden, rcg.load_groups(ok)) == ""
 
 
-@pytest.mark.parametrize("checked, where", [(True, "比对组"), (False, "黄金集")], ids=["清单不在黄金集", "没核过"])
+@every_row("checked, where", [(True, "比对组"), (False, "黄金集")], ids=["清单不在黄金集", "没核过"])
 def test_runner_refuses_before_sending_in_parent_and_child(monkeypatch, tmp_path, checked, where):
     monkeypatch.setattr(rcg, "GOLDEN_DIR", tmp_path / "黄金集")
     f = _groups_file(tmp_path / where, checked)

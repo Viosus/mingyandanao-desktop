@@ -41,6 +41,7 @@ from tests import probes_shop as ps  # noqa: E402
 from ui.widgets import shop_canvas  # noqa: E402
 from ui.widgets.shop_canvas import ShopCanvas  # noqa: E402
 from ui.widgets.shop_sheet_window import ShopSheetWindow  # noqa: E402
+from tests.every_row import every_row
 
 pytestmark = pytest.mark.usefixtures("no_slot_errors")
 
@@ -890,7 +891,7 @@ def test_show_sheet_asks_once_for_every_page_image_it_does_not_have(tmp_path) ->
         _settle_events()
 
 
-@pytest.mark.parametrize(("state", "sentence"), [(model.WITHDRAWN, text.WITHDRAWN), (model.DONE, text.DONE),
+@every_row(("state", "sentence"), [(model.WITHDRAWN, text.WITHDRAWN), (model.DONE, text.DONE),
                                                  (model.GONE, text.GONE)])
 def test_a_sheet_that_is_withdrawn_done_or_gone_is_locked_and_says_so(state: str, sentence: str) -> None:
     window = _window(_opened(state=state, writable=()))

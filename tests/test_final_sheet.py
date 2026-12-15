@@ -28,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.probes_pages import wait_workers  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -423,7 +424,7 @@ def test_merged_cells_under_the_header_are_split_before_writing(tmp_path) -> Non
     assert not got.merged_cells.ranges, "表头以下的合并区拆开了，第二行的项目名称写得进去"
 
 
-@pytest.mark.parametrize("text, value", [
+@every_row("text, value", [
     ("1,2", "1,2"), ("1,234", 1234), ("1,234.5", 1234.5), ("0001", "0001"), ("3.50", 3.5),
     ("12345678901234567890", "12345678901234567890"), ("-7", -7), ("1713*1163", "1713*1163"),
 ])

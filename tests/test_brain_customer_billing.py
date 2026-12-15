@@ -24,6 +24,7 @@ from bll.brain.drafts import CustomerDraft
 from bll.brain.errors import BrainError
 from bll.brain.models import Customer
 from bll.brain.settings import settings_from
+from tests.every_row import every_row
 
 BASE = "http://106.15.230.133/sales"
 TOKEN = "a" * 48
@@ -157,7 +158,7 @@ def test_开票申请预检与出Excel() -> None:
     assert "第 1 行的数量须为数字" in str(e.value)
 
 
-@pytest.mark.parametrize("header,want", [
+@every_row("header,want", [
     ("attachment; filename=\"a.xlsx\"; filename*=UTF-8''" + quote("开票申请.xlsx"), "开票申请.xlsx"),
     ('attachment; filename="plain.xlsx"', "plain.xlsx"),
     ("attachment; filename*=UTF-8''" + quote("..\\坏/名:字?.xlsx"), "名字.xlsx"),

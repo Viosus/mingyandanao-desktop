@@ -38,6 +38,7 @@ from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
 from bll.ai.tools import TOOLS, ToolSpec  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 from bll.store.dbapi import DbUnavailable  # noqa: E402
+from tests.every_row import every_row
 
 _TEXT = ("料单BL-503与BL-504在「1-玻璃单」和「4-南立面玻璃」各一行，尺寸数量单价逐字相同，"
          "多出8片/85.94㎡/31798.41元。合同的370元/㎡那一档写的正是含重复的189.30㎡。")
@@ -93,7 +94,7 @@ def _twin(text: str):
     return flow, plain
 
 
-@pytest.mark.parametrize("selectable", [True, False])
+@every_row("selectable", [True, False])
 def test_flow_label_heights_equal_qlabels_before_and_after_a_font_change(selectable) -> None:
     flow, plain = _twin(_TEXT * 4)
     if not selectable:

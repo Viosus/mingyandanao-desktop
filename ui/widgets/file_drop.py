@@ -39,6 +39,12 @@ PDF 选页（2026-10-24 用户「ai对话里需要有这个功能」）：PDF �
 `FileBatchBar`（同日同一条：「一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」）：一次放进来的那一批
 （拖一次、粘一次、加号选一次）下面一行，一颗「新建文件夹放入」，那一批都拿到编号了才点得动；点了弹新建订单文件夹那一扇，
 建好把这一批都归进去（`activity/save_to_folder.save_files`，判据同整理页 `to_folder.put_all_into_folder`），结果写在这一行。
+
+**先挂在输入框上面、能拿掉、一起收入文件夹（2026-12-14 用户：「放进会话的文件没法删除，也没法一起放进文件夹，默认应该是
+一次性放很多，然后一起放入。」）**：放进来的先挂在输入框上面那一格（`ui/widgets/chat_attach_tray.py`），发出下一句话时才随话
+摆成这里的卡片；那一批就是这一句话带的几份（分几次放的都算一批）。卡片右上角一个叉（`remove_requested`）：从这个对话里
+拿掉这一份（库里那一行不删）。`FileBatchBar` 那颗键改叫「收入文件夹」（同首页会话框），点了弹「追加进已有 / 新建文件夹」两项
+（`folder_requested(全局坐标)`，菜单在对话页）。
 """
 
 from __future__ import annotations
@@ -62,10 +68,9 @@ from ui.widgets.tips import data_tip
 
 #: 判读那一族（格式名、单据名、判档、一行数据）2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版同一份），
 #: 这里转引。卡片调的是本模块里的 `describe_file` 这个名字（用例 monkeypatch 它）
-from bll.widgets.chat_text import BATCH_NEW_FOLDER  # noqa: E402
 from bll.widgets.chat_text import describe_file  # noqa: E402
 from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
-from bll.widgets.format_text import SAVE_TO_FOLDER  # noqa: E402
+from bll.widgets.format_text import INTO_FOLDER, SAVE_TO_FOLDER  # noqa: E402
 
 
 #: 「核对项」那一格只给这几种（读起来不叫模型、不转 CAD）
@@ -106,6 +111,8 @@ class FileDropCard(QFrame):
     pages_changed = Signal()
     #: 「核对项」勾的变了（2026-11-04）
     check_changed = Signal()
+    #: 点了右上角那个叉（2026-12-14）：从这个对话里拿掉这一份
+    remove_requested = Signal()
 
     def __init__(self, path: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -122,10 +129,19 @@ class FileDropCard(QFrame):
         col.setContentsMargins(T.px(14), T.px(12), T.px(14), T.px(12))
         col.setSpacing(T.px(6))
 
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(T.px(4))
         name = QLabel(Path(path).name)
         name.setObjectName("fileDropName")
         name.setWordWrap(True)
-        col.addWidget(name)
+        head.addWidget(name, 1)
+        from ui.widgets.line_icons import IconButton
+
+        self._remove_btn = IconButton("close", "移除", size=T.px(28), icon_size=T.px(16))
+        self._remove_btn.clicked.connect(self.remove_requested)
+        head.addWidget(self._remove_btn, 0, Qt.AlignmentFlag.AlignTop)
+        col.addLayout(head)
 
         info = QLabel(detail)
         info.setObjectName("fileDropInfo")
@@ -216,6 +232,16 @@ class FileDropCard(QFrame):
     def set_result(self, text: str) -> None:
         """放完的结果写回卡片（同 `set_status`，留这个名字给收尾那几处读着顺）。"""
         self.set_status(text)
+
+    def menu_entries(self) -> list:
+        """这张卡片上那两格（选页、核对项）当右键菜单项交出去：[(名字, 点得动, 点了做什么)]。卡片还没摆出来（挂在输入框上面
+        那一格里，2026-12-14）时那一块右键用它。"""
+        out = []
+        if self._pages_btn is not None:
+            out.append((self._pages_text(), True, self._open_pages))
+        if self._check_btn is not None:
+            out.append((self._check_text(), self._catalog_worker is None, self._open_check))
+        return out
 
     def pages(self) -> list[int] | None:
         """选了哪几页（从 0 数、照原件先后）；整份 = None。"""
@@ -330,10 +356,10 @@ class FileDropCard(QFrame):
 
 
 class FileBatchBar(QFrame):
-    """一次放进来的那一批下面一行：「新建文件夹放入」+ 结果（见文件头）。只摆、不干活，点了发 `folder_requested`。"""
+    """随一句话发出去的那一批下面一行：「收入文件夹」+ 结果（见文件头）。只摆、不干活，点了发 `folder_requested(全局坐标)`。"""
 
-    #: 点了「新建文件夹放入」
-    folder_requested = Signal()
+    #: 点了「收入文件夹」：那颗键左下角的全局坐标（对话页在那儿弹「追加进已有 / 新建文件夹」）
+    folder_requested = Signal(object)
 
     def __init__(self, cards: list, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -349,7 +375,7 @@ class FileBatchBar(QFrame):
         self._said.hide()
         row.addWidget(self._said, 1)
         row.addStretch()
-        self._btn = QPushButton(BATCH_NEW_FOLDER)
+        self._btn = QPushButton(INTO_FOLDER)
         self._btn.setObjectName("fileBatchNewFolder")
         set_btn_role(self._btn, "outline")
         self._btn.setEnabled(False)                 # 这一批都拿到编号了才点得动（`set_ready`）
@@ -358,12 +384,16 @@ class FileBatchBar(QFrame):
         wire_button_cursors(self)
 
     def _click(self) -> None:
-        self._btn.setEnabled(False)                 # 同一批不放两回：跑完由页面 `finish` 放开或收起
-        self.folder_requested.emit()
+        btn = self._btn
+        self.folder_requested.emit(btn.mapToGlobal(btn.rect().bottomLeft()))
 
     def set_ready(self, ready: bool) -> None:
         """这一批都放完了（拿到编号的才放得进文件夹）：点得动。"""
         self._btn.setEnabled(bool(ready))
+
+    def set_busy(self, busy: bool) -> None:
+        """正在列文件夹 / 正在放：灰着，同一批不放两回（跑完由页面 `finish` 放开或收起）。"""
+        self._btn.setEnabled(not busy)
 
     def finish(self, ok: bool) -> None:
         """放进文件夹那一趟跑完：成了收起那颗键（这一批已经在那一单里了），没成照旧能再点。"""

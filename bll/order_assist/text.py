@@ -8,6 +8,9 @@ from __future__ import annotations
 
 #: 卡片的名字（读屏名、设置页那一行、功能目录那一项）
 CARD_NAME = "订单助手"
+#: 明言AI「模式切换」里那一项、点了弹的挑单窗（2026-12-14 用户第 1 条：「没有在ai会话界面直接进入订单助手的途径」）
+PICK_MENU = "订单助手…"
+PICK_CONFIRM = "打开"
 
 #: 四组的名字
 GROUP_ASK = "要向客户要的"

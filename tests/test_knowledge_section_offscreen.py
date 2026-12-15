@@ -29,6 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -225,7 +226,7 @@ def test_the_segmented_style_uses_only_existing_tokens() -> None:
     assert "#segmentedTabs QPushButton:checked" in load_base_stylesheet()   # 替换得出来、不抛
 
 
-@pytest.mark.parametrize("make", [_dict], ids=["dict"])
+@every_row("make", [_dict], ids=["dict"])
 def test_the_pages_still_fit_the_work_area(make) -> None:
     """页头多了一排四段：这一页的最小宽度仍要塞得进工作区的下限，否则一开明言AI 三栏互压。"""
     from activity.main_window import _WORK_MIN_W
@@ -236,7 +237,7 @@ def test_the_pages_still_fit_the_work_area(make) -> None:
     assert page.minimumSizeHint().width() <= _WORK_MIN_W, page.minimumSizeHint().width()
 
 
-@pytest.mark.parametrize("focus", ["pages", "industry"])
+@every_row("focus", ["pages", "industry"])
 def test_the_folder_split_fits_and_keeps_both_sides(focus) -> None:
     """公司知识 / 行业通识（2026-11-08）：列表换成左边文件夹树、右边标签下拉 + 表的横向分栏——两排工具栏不动，这一页照样
     塞得进工作区下限；左栏最窄 `T.px(120)`、开头 180，两边都拖不没（树上名字再长的那几种量在 test_kb_classify_offscreen）。"""

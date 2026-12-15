@@ -35,6 +35,7 @@ from tests.test_plain_text_ui import _pictograph_in  # noqa: E402
 from ui.assets import LOGO_DARK_PATH, LOGO_LIGHT_PATH, LOGO_PATH, logo_path  # noqa: E402
 from ui.widgets.brand_logo import COMPANY_NAME, BrandLogo, fitted_size  # noqa: E402
 from ui.widgets.sidebar import LOGO_HEIGHT, LOGO_MAX_WIDTH, Sidebar  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -77,7 +78,7 @@ def test_each_theme_gets_the_version_whose_text_shows_on_it() -> None:
     assert _grey_text_brightness(LOGO_PATH) < 100
 
 
-@pytest.mark.parametrize("aspect,max_w,max_h,expect", [
+@every_row("aspect,max_w,max_h,expect", [
     (2.0, 68, 32, (64.0, 32.0)),    # 顶到高度
     (2.7, 68, 32, (68.0, 68 / 2.7)),  # 顶到宽度
     (1.0, 10, 40, (10.0, 10.0)),
@@ -89,7 +90,7 @@ def test_fitted_size_keeps_the_aspect_and_stays_inside(aspect, max_w, max_h, exp
     assert abs(w / h - aspect) < 1e-9
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_the_logo_is_never_stretched(mode) -> None:
     theme.set_mode(mode)
     logo = BrandLogo()
@@ -118,7 +119,7 @@ def _render(widget) -> QImage:
     return img
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_the_logo_is_really_painted_smooth_and_only_inside_its_box(mode) -> None:
     """真画一次（2026-09-25 复核：原先 11 条用例没有一条画过它，画空白、画拉伸都照样全绿）。"""
     from PySide6.QtCore import Qt
@@ -220,7 +221,7 @@ def test_switching_theme_refits_the_logo_to_the_other_version() -> None:
     assert abs(dark[0] - dark[1] * _aspect(LOGO_DARK_PATH)) <= 1.5
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_changing_the_font_size_keeps_the_logo_inside_and_clear_of_the_wordmark(mode) -> None:
     """设置页换字号走的是 `refresh_theme`（2026-09-25 复核实测：原先只重摆那一行、不重设侧栏宽度，
     调到「特大」时 logo 压住「明言大脑」，图标轨上伸出侧栏被裁掉一截）。"""
@@ -248,7 +249,7 @@ def test_changing_the_font_size_keeps_the_logo_inside_and_clear_of_the_wordmark(
     bar.close()
 
 
-@pytest.mark.parametrize("rail", [False, True])
+@every_row("rail", [False, True])
 def test_switching_theme_does_not_shift_the_rest_of_the_sidebar(rail) -> None:
     """深浅两版一个顶到高度、一个顶到宽度，顶上那一行的高度不能跟着图走——
     否则换主题时搜索框和每一个导航项都上下跳 4～5 像素。"""

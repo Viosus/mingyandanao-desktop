@@ -59,11 +59,15 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
 
     keys = [m.key for m in work_modes.builtins()]
     # 2026-11-15 多一个「填设备参数」、2026-11-22 多一个「知识库引导」、2026-11-24 多一个「知识库维护」、
-    # 2026-12-06 多一个「价目表维护」，都排在维护模式前面；2026-12-12「订单助手」排在最后、不摆进「模式切换」
+    # 2026-12-06 多一个「价目表维护」，都排在维护模式前面；2026-12-12「订单助手」排在最后、不摆进「模式切换」；
+    # 2026-12-15「创建助手」排在它后面，也不摆进列表（由「创建助手…」开）
     assert keys == ["normal", "rule_learn", "plant", "kb_guide", "kb_maintain", "price_maintain", "maintenance",
-                    "order_flow"]
+                    "order_flow", "agent_build"]
     names = [m.name for m in work_modes.builtins()]
-    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "价目表维护", "维护模式", "订单助手"]
+    assert names == ["普通对话", "总结规则", "填设备参数", "知识库引导", "知识库维护", "价目表维护", "维护模式", "订单助手",
+                     "创建助手"]
+    build = work_modes.builtins()[8]
+    assert build.groups == ("agents",) and build.strong and not build.in_menu and "agents" in TOOL_GROUPS
     flow = work_modes.builtins()[7]
     assert flow.groups == ("orders",) and not flow.strong and not flow.in_menu and "orders" in TOOL_GROUPS
     assert all(m.in_menu for m in work_modes.builtins()[:7])
@@ -117,10 +121,10 @@ def test_rule_learn_instructions_come_from_their_own_prompt_section() -> None:
 def test_a_personal_mode_needs_a_login_and_only_its_owner_sees_it(conn, as_user) -> None:
     as_user(_who(username=""))
     ok, said, _m = work_modes.save(conn, name="出报价", instructions="先查价目表")
-    assert not ok and said == "没登录，存不了只给自己用的工作模式。"
+    assert not ok and said == "没登录，存不了只给自己用的助手。"
     as_user(_who(username="zhang"))
     ok, said, mode = work_modes.save(conn, name="出报价", instructions="先查价目表", groups=["pricing"])
-    assert ok and said == "已存下工作模式「出报价」。" and mode.key.startswith("custom:")
+    assert ok and said == "已存下助手「出报价」。" and mode.key.startswith("custom:")
     mine, why = work_modes.load_custom(conn)
     assert not why and [m.name for m in mine] == ["出报价"] and mine[0].owner == "zhang"
     as_user(_who(username="li"))
@@ -132,7 +136,7 @@ def test_a_personal_mode_needs_a_login_and_only_its_owner_sees_it(conn, as_user)
 def test_a_shared_mode_needs_the_rules_edit_cap(conn, as_user) -> None:
     as_user(_who(username="sales"))
     ok, said, _m = work_modes.save(conn, name="对账", instructions="逐笔对", shared=True)
-    assert not ok and said == "没有「维护 AI 规则」权限，公司共享的工作模式没存。"
+    assert not ok and said == "没有「维护 AI 规则」权限，公司共享的助手没存。"
     as_user(_who(caps.RULES_EDIT, username="boss"))
     ok, said, mode = work_modes.save(conn, name="对账", instructions="逐笔对", shared=True, strong=True)
     assert ok and mode.owner == ""
@@ -153,7 +157,9 @@ def test_validation_says_why_and_stores_nothing(conn, as_user) -> None:
         (dict(name="一" * 13, instructions="x"), "名称最多 12 个字，没存。"),
         (dict(name="空的"), "指令和打开的工具都是空的，没存。"),
         (dict(name="长的", instructions="字" * 2001), "指令最多 2000 个字，没存。"),
-        (dict(name="总结规则", instructions="x"), "已经有叫「总结规则」的工作模式了，没存。"),
+        (dict(name="总结规则", instructions="x"), "已经有叫「总结规则」的助手了，没存。"),
+        (dict(name="创建助手", instructions="x"), "已经有叫「创建助手」的助手了，没存。"),
+        (dict(name="短的", instructions="x", when="字" * 61), "「什么时候用」最多 60 个字，没存。"),
         (dict(name="怪组", groups=["nope"]), "没有这几组工具：nope，没存。"),
     )
     for kw, said in cases:
@@ -170,7 +176,8 @@ def test_limits_come_from_ai_routing_yaml(conn, as_user, monkeypatch) -> None:
     monkeypatch.setattr("bll.config.load_ai_routing_config",
                         lambda: {"work_modes": {"name_max": 3, "instructions_max": "坏的"}})
     conf = work_modes.settings()
-    assert conf == {"name_max": 3, "instructions_max": work_modes.DEFAULTS["instructions_max"]}
+    assert conf == {"name_max": 3, "instructions_max": work_modes.DEFAULTS["instructions_max"],
+                    "when_max": work_modes.DEFAULTS["when_max"]}
     assert work_modes.save(conn, name="四个字的", instructions="x")[1] == "名称最多 3 个字，没存。"
     # 模板与代码层缺省同值（升级上来的机器那份 yaml 没有这一段）
     import yaml
@@ -202,14 +209,14 @@ def test_edit_keeps_the_owner_and_delete_reverts_its_chats_to_normal(conn, as_us
     _ok, _said, mode = work_modes.save(conn, name="出报价", instructions="先查价目表")
     ok, said, edited = work_modes.save(conn, name="报价", instructions="照价目表算", groups=["pricing"],
                                        shared=True, db_id=mode.db_id)
-    assert ok and said == "已改好工作模式「报价」。"
+    assert ok and said == "已改好助手「报价」。"
     assert edited.owner == "zhang" and edited.key == mode.key, "改的时候归属不变、键不变"
     got = work_modes.resolve(conn, mode.key)
     assert got.name == "报价" and got.groups == ("pricing",)
-    assert work_modes.delete(conn, mode.db_id) == "已删除工作模式「报价」。"
+    assert work_modes.delete(conn, mode.db_id) == "已删除助手「报价」。"
     assert work_modes.resolve(conn, mode.key).key == "normal"
-    assert work_modes.delete(conn, mode.key) == "没有这个工作模式了。"
-    assert work_modes.delete(conn, "rule_learn") == "随程序发的工作模式删不了。"
+    assert work_modes.delete(conn, mode.key) == "没有这个助手了。"
+    assert work_modes.delete(conn, "rule_learn") == "随程序发的助手删不了。"
 
 
 # ---------------------------------------------------------------- 对话里：模式记在哪、怎么起作用
@@ -320,7 +327,9 @@ def test_a_custom_mode_reaches_the_prompt_and_its_groups(tmp_path, monkeypatch, 
     monkeypatch.setattr(cs, "chat", fake_chat)
     sid = svc.create_session(mode=mode.key)
     svc.run_turn(sid, "这一单多少钱", lambda *_a: None)
-    assert "【本对话的工作模式：出报价】\n报价先查价目表，再按面积算" in seen["system"]
+    # 2026-12-15 人建的叫「助手」：头一行程序写（名字、键、铁律照旧），下一行起是人写的做法
+    assert f"【本对话的助手：出报价（{mode.key}）】" in seen["system"]
+    assert "\n报价先查价目表，再按面积算" in seen["system"]
     assert "quote_preview" in seen["tools"]
 
     # 删了这个模式：那个对话照普通对话答
@@ -330,7 +339,7 @@ def test_a_custom_mode_reaches_the_prompt_and_its_groups(tmp_path, monkeypatch, 
     finally:
         c.close()
     svc.run_turn(sid, "这一单多少钱", lambda *_a: None)
-    assert "本对话的工作模式" not in seen["system"]
+    assert "本对话的助手" not in seen["system"]
 
 
 def test_the_router_takes_the_strong_reason() -> None:

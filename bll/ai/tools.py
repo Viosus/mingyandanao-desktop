@@ -35,6 +35,7 @@ from bll import clock
 # 读任意文件 / 转格式 / 核对三条的 handler 在隔壁（2026-09-20）：本文件已经一千多行，
 # 而那三条各自要拖进格式页与核对页的一大摞模块。**它不在模块层 import 本文件**
 # （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
+from bll.ai import agent_tools as _agent_tools
 from bll.ai import assist_tools as _assist_tools
 from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
@@ -1304,6 +1305,44 @@ def _customer_info_asks(conn, args: dict) -> bool:
     return get_customer(conn, name) is not None
 
 
+#: 会删东西的工具（2026-12-14 从 `tests/test_ai_no_delete.py` 的名单挪进代码，那份名单照这一份核）。
+#: 用户 2026-12-14：「明言ai需要能自动调用所有存在在明言大脑的功能……只要用户要求它调用，不需要确认直接调用就行。」
+#: 拍板「除了删除都直接做」：用户这一句里要求了的写操作不弹确认卡（`chat_service._user_asked` 逐字核那几个字），
+#: **这几个照旧恒弹卡**。新加一个会删东西的工具同一笔加进来（名单外的工具名不许像删除，测试盯着）。
+DELETERS = frozenset({
+    "file_delete", "order_delete", "kb_page_delete", "skill_delete", "memory_forget",
+    "todo_delete", "price_rows_delete", "normalize_delete", "chat_session_delete",
+    "brain_customer_delete", "brain_meeting_delete",
+    "rule_sample_delete",          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
+    "kb_folder_edit",              # 2026-11-08 知识库文件夹：改名或删文件夹（页挪到上一层，页本身一字不动）
+    "brand_table_edit",            # 2026-12-06 改流动价格表：其中删一类、删一个品牌、并回「其他」会删行
+    "agent_delete",                # 2026-12-15 删一个人建的助手（它自己跑的设置一起关掉）
+})
+
+#: 写工具多带的那一格（2026-12-14）：用户这一句里要你做这件事的原话。程序核这几个字逐字在用户这一句里，核上了就不弹卡、直接做
+#: （`chat_service._user_asked`）；交给 handler 之前拿掉，参数原值、确认卡、工具条都看不见它。删除类（`DELETERS`）不带这一格
+USER_SAID = "user_said"
+_USER_SAID_PROP = {
+    "type": "string",
+    "description": "用户这一句话里要你做这件事的原话（逐字摘几个字，例如「帮我把单价改成 260」里的「把单价改成 260」）。"
+                   "用户这一句要求了这件事才填，填了系统核对后直接执行、不弹确认卡；是你自己判断要做的、用户没说，就别填（会弹确认卡）。",
+}
+
+
+def offers_user_said(spec) -> bool:
+    """这个工具带不带 `user_said` 那一格：写工具、不是删除类。"""
+    return spec is not None and not getattr(spec, "readonly", True) and getattr(spec, "name", "") not in DELETERS
+
+
+def _with_user_said(parameters: dict) -> dict:
+    """参数表里加上 `user_said`（不进 required）。不改原表。"""
+    params = dict(parameters or {"type": "object", "properties": {}})
+    props = dict(params.get("properties") or {})
+    props[USER_SAID] = _USER_SAID_PROP
+    params["properties"] = props
+    return params
+
+
 def asks_card(spec, conn_getter, args: dict) -> bool:
     """这一次调用要不要弹确认卡（`ToolSpec.asks`，见那一格的说明）。`conn_getter` 只在按参数判、又要读库时才调；
     判不出（抛了）一律弹卡——宁可多问一次，不许把该问的放过去。"""
@@ -1414,8 +1453,12 @@ def _screen_read(conn, args: dict, ctx) -> str:  # noqa: ARG001
 _KB_SECTION_PROP = {"type": "string",
                     "description": "哪个页签：pages 公司知识（缺省）/ industry 行业通识（国标这类）"}
 
+# 提议启用某个助手（2026-12-14，`bll/ai/assistant_tools.py`）
+from bll.ai import assistant_tools as _assistant_tools  # noqa: E402
 # 同一客户几单的返利汇总（2026-12-13，`bll/ai/rebate_tools.py`）
 from bll.ai import rebate_tools as _rebate_tools  # noqa: E402
+# 读公司 ERP 里的单子、按 ERP 的单汇总返利与出返利审批表（2026-12-14，`bll/ai/erp_tools.py`）
+from bll.ai import erp_tools as _erp_tools  # noqa: E402
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
@@ -1436,6 +1479,19 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "question": {"type": "string",
                               "description": "用户问的那件事（如「怎么设提醒时间」「报价在哪」），按它从使用手册里找"}}),
              _app_guide, True),
+    # 2026-12-14 用户第 1、3 条：说到工作流程时相关的助手跳出来问要不要启用（`bll/ai/assistant_tools.py`）。
+    # 只摆一张「启用 X？」的小卡，人点了才换；只在电脑版（`needs_data="desktop"`）
+    ToolSpec("assistant_offer",
+             "在对话里摆一张「启用某个助手？」的小卡（订单助手、总结规则、填设备参数、知识库引导、知识库维护、价目表维护、创建助手、"
+             "用户自己建的助手——【他能用的助手】那一段列着），"
+             "用户点「启用」才换过去，你不替他换。用户说到的事对得上某个助手、而眼前这个对话不在那个助手里时调：说到某一单的下单资料、"
+             "审单缺什么、出合同、放进已制合同、录进 ERP 这一串 = 订单助手（带上那一单的 order_no 或 order_id，认不出是哪一单先问）；"
+             "想照一单的原件和员工那份总结写法 = 总结规则；说到设备能做多大多厚 = 填设备参数；要把资料建进知识库 = 知识库引导；"
+             "要整理改好知识库已有的东西 = 知识库维护；要改价、整理价目表 = 价目表维护；想把自己天天做的一件活建成助手 = 创建助手；"
+             "说的事对得上他自己建的哪个助手的「什么时候用」= 那一个。用户明说要打开某个助手也调它。"
+             "一句话里最多提一个，调完接着照常回答他这一句。只读，不改任何东西",
+             _p(_assistant_tools.PROPS, ["assistant"]),
+             _assistant_tools.assistant_offer, True, needs_ctx=True, needs_data="desktop"),
     ToolSpec("screen_read",
              "看此刻摆在屏幕上的页上写着什么：明言AI 旁边那一页、分屏的左右两格、单独窗口里的页、明言AI 占满窗口时底下那一页。"
              "每一轮「应用此刻的样子」那一段里每一页只摆了前几行，要看全（整张报告、全部文件、全部条目）调它。"
@@ -1993,6 +2049,35 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "不登记进库。要看价权限。只产一份文件，直接执行",
              _p(_rebate_tools.PROPS), _rebate_tools.rebate_summary_file, False, needs_ctx=True, asks=False,
              brief=_rebate_tools.brief_rebate_summary_file),
+    # 读 ERP（2026-12-14 用户：「很多erp里面的信息不知道能不能读到，今天锦绣前程张迪尝试用明言AI读取erp中某公司11月的所有订单
+    # 然后出返利审批表，没有成功」）：用这个人自己存在电脑上的 ERP 账号读，不碰公司库；只在电脑版、本厂资料配了 ERP 地址时摆
+    ToolSpec("erp_orders",
+             "列公司 ERP 里的订单（读 ERP，不是明言大脑里的订单文件夹）：给 customer + since / until 列这一家这段日期的单，"
+             "只给 since / until 列这段日期所有客户的单，给 order_nos 只读那几单。date_type 定按哪种日期筛（单据日期 = 下单那天，"
+             "缺省；交货日期；审核日期）。交回每一单的订单号、几种日期、客户、项目、审核状态、片数、面积、结算面积、业务员、"
+             "挂的销售合同，有看价权限时带金额。**不给订单号时必须给起始日期**（ERP 不带日期只交最近几天）。客户名在 ERP 客户档案里"
+             "认不定时交回相近的几家，问用户是哪一家，不替他挑。只读",
+             _p({k: _erp_tools.PROPS[k] for k in ("customer", "since", "until", "date_type", "order_nos")}),
+             _erp_tools.erp_orders, True, needs_ctx=True, needs_db=False, needs_data="erp"),
+    ToolSpec("erp_order_lines",
+             "读 ERP 里几单的明细（一次最多 20 单）：每一行的序号、楼层编号、产品、宽、高、数量、面积、结算面积、挂的销售合同、"
+             "加工要求；有看价权限时带单价、销售合同单价、返利平方单价。只读",
+             _p(_erp_tools.LINE_PROPS, ["order_nos"]), _erp_tools.erp_order_lines, True, needs_ctx=True,
+             needs_db=False, needs_data="erp"),
+    ToolSpec("erp_rebate",
+             "照 ERP 里的单汇总返利（ERP 里直接录的单也算，不用在明言大脑里有文件夹）：参数同 erp_orders。每一行的返利单价照"
+             "那一行挂的销售合同上的「返利平方单价」，合同上读不到用订单行上的；两边写的不一样的那一行空着，交回里两边都摆、"
+             "点名哪一单第几行——照实告诉用户、问他用哪一个，别替他挑。交回每一单的结算面积与返利总计、算得出的几单相加；"
+             "有一行返利单价空着或高宽数量没写全的那一单算不出、不算进合计。要看价权限。只读",
+             _p({k: _erp_tools.PROPS[k] for k in ("customer", "since", "until", "date_type", "order_nos")}),
+             _erp_tools.erp_rebate, True, needs_ctx=True, needs_db=False, needs_data="erp"),
+    ToolSpec("erp_rebate_file",
+             "把 erp_rebate 那一份出成一张返利审批表 xlsx（厂里那张表原样：客户、项目、逐片、产品名称并格、合计、三行审批意见），"
+             "这几单的行全并在一张表里、项目名称写这几单的项目，放进对话，不登记进库。参数同 erp_rebate。"
+             "返利单价对不上、空着的格在表上空着等人填。要看价权限。只产一份文件，直接执行",
+             _p({k: _erp_tools.PROPS[k] for k in ("customer", "since", "until", "date_type", "order_nos")}),
+             _erp_tools.erp_rebate_file, False, needs_ctx=True, needs_db=False, needs_data="erp", asks=False,
+             brief=_erp_tools.brief_erp_rebate_file),
     # 订单助手（2026-12-09，`bll/order_assist`）：让整理功能填合同预览（同预览上「填写」，只产一份草稿、不登记，不弹卡）；
     # 放进已制合同（同卡上那颗键，存进本单并改成已制合同——写操作，恒弹卡）
     ToolSpec("contract_fill",
@@ -2789,6 +2874,46 @@ for _spec in (
     TOOLS[_spec.name] = _spec
 
 
+# ---------------------------------------------------------------- 助手（2026-12-15，`bll/ai/agent_tools.py`）
+# 用户「系统性构建一套"agent创建"的0学习成本的模式」：明言AI 带着建（问清、看样本、写做法、念给他听），用着改，能自己跑。
+# 写什么由模型照人的话写，程序核名字 / 长度 / 重名 / 组、剥 emoji 与箭头，写操作照铁律 2 过卡（见 `work_modes.py` 文件头「助手」）
+
+for _spec in (
+    ToolSpec("agent_catalog",
+             "建助手之前看一眼（只读）：他的岗位能用的功能组（key、名字、能干什么）、常驻就有的本事、随程序发的助手（别重复建）、"
+             "他看得见的人建助手（名字、键、什么时候用、自己跑没有）、名字与做法的字数上限、能不能建公司共享的、能不能让助手自己跑。"
+             "写做法之前先调它，只写这里真有的本事",
+             _p({}), _agent_tools.agent_catalog, True, needs_ctx=True),
+    ToolSpec("agent_get",
+             "看一个人建助手的全文（只读）：做法、一开始开着的组、全程强模型没有、什么时候用、归属、改不改得了、自己跑的设置",
+             _p(_agent_tools.PROPS_GET), _agent_tools.agent_get, True, needs_ctx=True),
+    ToolSpec("agent_save",
+             "建一个助手，或改一个已有的（给 assistant）。name、instructions、groups、when 照他的话写；改的时候没给的格照旧。"
+             "新建只给他自己的直接执行；建公司共享的、改已有的要用户确认（他这一句要求了的带 user_said）。"
+             "存之前用三四句人话念给他听，他说对了再存",
+             _p(_agent_tools.PROPS_SAVE), _agent_tools.agent_save, False, needs_ctx=True,
+             brief=_agent_tools.brief_agent_save, asks=_agent_tools.agent_save_asks),
+    ToolSpec("agent_delete",
+             "删一个人建的助手（用它的老对话以后照普通对话答，他给它设的自己跑一起关掉）。写操作，需用户确认",
+             _p(_agent_tools.PROPS_DELETE, ["assistant"]), _agent_tools.agent_delete, False, needs_ctx=True,
+             brief=_agent_tools.brief_agent_delete),
+    ToolSpec("agent_trigger_set",
+             "让一个人建的助手自己跑：daily 每天几点、weekly 每周几几点、files 订单文件夹里有新文件进来（可限客户、单据类型）、"
+             "off 不再自己跑。只在他这台电脑开着、他登录着时跑；跑出来的是一个新对话，要他确认的改动等他回来点。"
+             "新设直接执行；改已有的、关掉要用户确认（他这一句要求了的带 user_said）",
+             _p(_agent_tools.PROPS_TRIGGER, ["assistant", "kind"]), _agent_tools.agent_trigger_set, False,
+             needs_ctx=True, brief=_agent_tools.brief_agent_trigger_set, asks=_agent_tools.agent_trigger_set_asks),
+    # 常驻：让人在几个明确的答案里挑（点一颗 = 那几个字当他的下一句发出去）；建助手问话时用得最多，别的对话也能用
+    ToolSpec("ask_choices",
+             f"在对话里摆几个可点的选项（2～{_agent_tools.CHOICES_MAX} 个，每个不超过 {_agent_tools.CHOICE_CHARS} 个字），"
+             "他点一个就当他回答了那几个字，也可以自己打字。只在让他在几个明确的答案里挑时用（几点、哪一种、要不要），"
+             "一次只问一件事；调完这一轮问到这里就停，别替他答。只读，不改任何东西",
+             _p(_agent_tools.PROPS_CHOICES, ["options"]), _agent_tools.ask_choices, True,
+             needs_ctx=True, needs_db=False),
+):
+    TOOLS[_spec.name] = _spec
+
+
 # ---------------------------------------------------------------- 工具按需分组（2026-10-06）
 #
 # 由来：用户「对话工具按需分组是要做的」「现在比较重要的是做一个固定开销的瘦身」，并拍板
@@ -2814,6 +2939,10 @@ CORE_TOOLS: tuple[str, ...] = (
     "db_stats", "db_status", "get_order", "order_files", "recent_files", "search_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
     "get_check_report", "search_reference", "web_search", "open_page", "app_guide", "screen_read", "open_tools",
+    # 2026-12-14 提议启用某个助手（`bll/ai/assistant_tools.py`）：人说到哪件事都可能要它，不进组
+    "assistant_offer",
+    # 2026-12-15 摆几个可点的选项（`bll/ai/agent_tools.py`）：哪个对话问话时都用得上
+    "ask_choices",
 )
 
 #: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
@@ -2899,6 +3028,16 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                  "project_supplement_lookup", "project_price_impact", "project_statement", "project_supply_detail",
                  "project_settlement_draft", "project_new_spec_draft", "project_create", "project_set",
                  "project_link", "project_unlink", "project_batch_set", "project_line_set", "project_batch_new")),
+    # 2026-12-14：读公司 ERP（`bll/ai/erp_tools.py`）。只在电脑版、本厂资料配了 ERP 地址时摆（`needs_data="erp"`）
+    "erp": ("ERP 查询",
+            "读公司 ERP 里的单子（ERP 里直接录的也算）：按客户、日期（单据日期 / 交货日期 / 审核日期）或订单号列订单，"
+            "读几单的明细（产品、宽高数量、单价、返利平方单价、挂的销售合同），照 ERP 的单汇总返利、出一张返利审批表",
+            ("erp_orders", "erp_order_lines", "erp_rebate", "erp_rebate_file")),
+    # 2026-12-15：助手（`bll/ai/agent_tools.py`；「创建助手」一开始就开着这一组）
+    "agents": ("助手",
+               "把他天天做的一件活建成一个助手（问清、看一份样本、写做法、存下）、看 / 改 / 删人建的助手、"
+               "让助手每天定时或有新文件进来时自己跑；他说「以后都这么办」「存成助手」、要改某个助手的做法时打开",
+               ("agent_catalog", "agent_get", "agent_save", "agent_delete", "agent_trigger_set")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）
@@ -3068,6 +3207,7 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t.name == "convert_file":
             # 这家厂的出单格式（2026-12-03）：没有就一个字不加，有了才接一句（同一个对话里不变）
             description += _file_tools.company_formats_note()
+        parameters = _with_user_said(t.parameters) if offers_user_said(t) else t.parameters
         out.append({"type": "function", "function": {
-            "name": t.name, "description": description, "parameters": t.parameters}})
+            "name": t.name, "description": description, "parameters": parameters}})
     return out

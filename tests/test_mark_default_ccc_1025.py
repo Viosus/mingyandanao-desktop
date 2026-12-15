@@ -20,11 +20,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.formats import wording_pass  # noqa: E402
+from tests.every_row import every_row
 
 CCC = "打CCC标+代码"
 
 
-@pytest.mark.parametrize("source, want", [
+@every_row("source, want", [
     ("加工要求：精磨四边，正常打标，木箱包装", True),
     ("钢化：打钢化标", True),
     ("钢化标", True),
@@ -79,7 +80,7 @@ def test_vet_lines_adds_the_ccc_mark_when_the_model_left_it_out() -> None:
     assert lines.count(f"钢化：{CCC}；") == 1 and not any(CCC in d for d in res.dropped), "本来就有的不再补"
 
 
-@pytest.mark.parametrize("source", ["印客户商标", "不打任何钢化标", "精磨四边 木箱"])
+@every_row("source", ["印客户商标", "不打任何钢化标", "精磨四边 木箱"])
 def test_vet_lines_does_not_add_ccc_for_customer_marks_no_mark_or_silence(source) -> None:
     res = wording_pass.Result()
     lines = wording_pass._vet_lines(["均质：全钢化做均质处理；"], source, [], res)                          # noqa: SLF001

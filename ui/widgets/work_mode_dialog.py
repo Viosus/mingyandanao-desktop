@@ -1,12 +1,15 @@
-"""「创建工作模式」/「改工作模式」那一扇窗（2026-10-16 明言AI 工作模式，`bll/ai/work_modes.py`）。
+"""「改助手」那一扇窗（2026-10-16 明言AI 工作模式，`bll/ai/work_modes.py`；2026-12-15 起人建的叫「助手」）。
 
 用户原话：「把总结规则做成ai会话的一个既定模式，以后会有更多的工作模式，所以你要把这个模式的开关设置成一个
 "模式切换"的按钮，按下以后会有工作模式的列表，以及创建工作模式。」
 
 纯界面：几格摆出来让人填，点「保存」交给调用方的 `on_save(草稿) -> (成没成, 那一句)`；成了就关窗，
 没成那一句写在窗底（`workModeSaid`，是结果），窗不关、填了的一个字不丢。存不存、能不能存由 bll 说了算。
-格子只有名字（铁律 12）：名称、指令、打开的工具（每组一个勾，名字取 `bll/ai/tools.TOOL_GROUPS` 的中文名）、
+格子只有名字（铁律 12）：名称、什么时候用、指令、打开的工具（每组一个勾，名字取 `bll/ai/tools.TOOL_GROUPS` 的中文名）、
 全程用强模型、归属（我自己 / 公司共享）。改的时候归属换不了（换了等于另建一个，`work_modes.save` 也不认）。
+
+2026-12-15 用户：「虽然确实有模式创建，但是没有ai指引，对用户来讲有门槛」，拍板「创建…」那张表单换成明言AI 带着建
+（「创建助手…」开一个「创建助手」对话），这扇窗只留在「改助手」里；多一格「什么时候用」（明言AI 照它提议启用）。
 QDialog 不是 QMessageBox（PySide2 + offscreen 上 QMessageBox.exec 必段错误，见 confirm_dialog.py 文件头），
 并进 `tools/win7_dialog_sweep.py`。
 """
@@ -34,15 +37,15 @@ from ui.styles.loader import set_btn_role, wire_button_cursors
 
 class WorkModeDialog(QDialog):
     """`groups`：[(组 key, 中文名)]，按工具表的先后。`initial`：改的时候那一个现在的样子
-    （name / instructions / groups / strong / shared），建的时候不给。"""
+    （name / when / instructions / groups / strong / shared），建的时候不给。"""
 
-    def __init__(self, parent: QWidget | None = None, *, groups, name_max: int = 12,
+    def __init__(self, parent: QWidget | None = None, *, groups, name_max: int = 12, when_max: int = 60,
                  can_mine: bool = True, can_share: bool = False, initial: dict | None = None,
                  on_save=None) -> None:
         super().__init__(parent)
         editing = initial is not None
         initial = dict(initial or {})
-        self.setWindowTitle("改工作模式" if editing else "创建工作模式")
+        self.setWindowTitle("改助手" if editing else "创建助手")
         self.setModal(True)
         self.setMinimumWidth(T.px(460))
         self._on_save = on_save
@@ -58,6 +61,12 @@ class WorkModeDialog(QDialog):
         self._name.setObjectName("workModeName")
         self._name.setMaxLength(max(1, int(name_max)))
         col.addWidget(self._name)
+
+        col.addWidget(QLabel("什么时候用"))
+        self._when = QLineEdit(str(initial.get("when") or ""))
+        self._when.setObjectName("workModeWhen")
+        self._when.setMaxLength(max(1, int(when_max)))
+        col.addWidget(self._when)
 
         col.addWidget(QLabel("指令"))
         self._text = QPlainTextEdit()
@@ -125,7 +134,8 @@ class WorkModeDialog(QDialog):
 
     def draft(self) -> dict:
         """窗里现在填的样子（交给 `work_modes.save` 的那几格）。"""
-        return {"name": self._name.text().strip(), "instructions": self._text.toPlainText().strip(),
+        return {"name": self._name.text().strip(), "when": self._when.text().strip(),
+                "instructions": self._text.toPlainText().strip(),
                 "groups": [k for k, box in self._group_boxes.items() if box.isChecked()],
                 "strong": self._strong.isChecked(), "shared": self._shared.isChecked()}
 

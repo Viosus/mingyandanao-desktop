@@ -18,6 +18,7 @@ from bll.ai import availability
 from bll.inbox import ai_read, answers, evidence, service
 from bll.inbox.checklist import MANUAL, MISSING
 from tests.test_inbox_perf_round import _round, _seven
+from tests.every_row import every_row
 
 
 def _missing_key(conn, oid) -> str:
@@ -31,7 +32,7 @@ def _status(res, key):
     return next(r.status for r in res.items if r.spec.key == key)
 
 
-@pytest.mark.parametrize("stored", [True, False], ids=["读后存下了东西", "一时没成只打记号"])
+@every_row("stored", [True, False], ids=["读后存下了东西", "一时没成只打记号"])
 def test_an_answer_typed_during_the_read_survives_the_rounds_last_result(tmp_path, monkeypatch, stored):
     conn, oid, _loose = _seven(tmp_path)
     key = _missing_key(conn, oid)

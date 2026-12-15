@@ -13,13 +13,14 @@ from bll.formats import glass_no_marks as gnm
 from bll.formats.frame_text import glass_base
 from bll.formats.row_guard import norm_no
 from bll.inbox.outsource_doc import no_tokens
+from tests.every_row import every_row
 
 
 def test_marks_are_ordered_and_joined_with_slashes() -> None:
     assert gnm.tidy("BL-01", add=["粘附框", "飞边", "图4", "3孔2夹", "异形"]) == "BL-01/异形/3孔2夹/图4/飞边/粘附框"
 
 
-@pytest.mark.parametrize("old,new", [
+@every_row("old,new", [
     ("B-1；异形", "B-1/异形"),
     ("DBL-03；飞边", "DBL-03/飞边"),
     ("B-BL-19；飞边；粘附框", "B-BL-19/飞边/粘附框"),
@@ -39,7 +40,7 @@ def test_a_number_with_its_own_slash_is_never_split() -> None:
     assert gnm.tidy("GS-03/MQ4-04") == "GS-03/MQ4-04", "没有记号的编号一个字不动"
 
 
-@pytest.mark.parametrize("old,new", [
+@every_row("old,new", [
     ("粘附框；BL-02", "BL-02/粘附框"),                 # 哈尔滨华腾那单写在前面的：挪到后面
     ("粘附框;BL-04;飞边", "BL-04/飞边/粘附框"),
     ("异形/GS-03/MQ4-04/2孔", "GS-03/MQ4-04/异形/2孔"),
@@ -70,7 +71,7 @@ def test_a_cell_of_marks_only_is_left_alone() -> None:
     assert gnm.tidy("异形") == "异形"
 
 
-@pytest.mark.parametrize("text,want", [
+@every_row("text,want", [
     ("异形，打孔3个", ["异形", "3孔"]),
     ("钻孔×2，门夹2个", ["2孔2夹"]),
     ("孔位见图", ["打孔"]),

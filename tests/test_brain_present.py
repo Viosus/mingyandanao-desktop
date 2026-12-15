@@ -10,6 +10,7 @@ import pytest
 
 from bll.brain import present as P
 from bll.brain.models import Customer, MeetingDetail, MeetingSummary, Recap
+from tests.every_row import every_row
 
 
 # ── 纯文字闸门 ─────────────────────────────────────────────────────────────
@@ -55,7 +56,7 @@ def test_month_key_and_when_label() -> None:
 
 # ── 状态与性质 ─────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize(("status", "label", "tone"), [
+@every_row(("status", "label", "tone"), [
     ("recording", "录音中", "accent"), ("stopped", "录音超时已停", "warn"),
     ("transcribing", "转写中", "neutral"), ("analyzed", "已复盘", "done"),
     ("failed", "失败", "error"), ("weird", "未知状态", "neutral"), ("", "未知状态", "neutral"),
@@ -304,7 +305,7 @@ def test_recording_length_only_for_a_finished_realtime_recording() -> None:
     assert P.duration_text(span["started_at"], span["ended_at"]) == "8 分 16 秒"
 
 
-@pytest.mark.parametrize(("value", "text"), [
+@every_row(("value", "text"), [
     (123456.5, "123456.5"), (603384.45, "603384.45"), (1234567.5, "1234567.5"),
     (1234.567, "1234.567"), (12345.67, "12345.67"), (19000.0, "19000"), (19000, "19000"),
     (0.1 + 0.2, "0.3"), (1e20, "100000000000000000000"), (-0.0, "0"),

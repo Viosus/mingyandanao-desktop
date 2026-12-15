@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 from bll.auth import service  # noqa: E402
 from bll.auth.tokens import sign_gls1  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _SECRET = "s3cret-not-real"
 
@@ -134,7 +135,7 @@ def test_the_account_panel_in_standalone_mode_says_full_access(app, monkeypatch)
 
 # ================================================================ 连库状态里的登录提示
 
-@pytest.mark.parametrize("has_template", [True, False])
+@every_row("has_template", [True, False])
 def test_connection_status_says_why_it_is_not_the_cloud_db_when_there_is_no_real_db_yaml(
         tmp_path, monkeypatch, has_template):
     """2026-09-12 起 db.yaml 随登录下发，连不上云库最常见的原因就是这台机器还没登录过。

@@ -34,6 +34,7 @@ from bll.erp_api.session import ErpSession  # noqa: E402
 from bll.knowledge import doc_formats  # noqa: E402
 from bll.store import db  # noqa: E402
 from tests.erp_fake import URL, FakeErp  # noqa: E402
+from tests.every_row import every_row
 
 QIBIN = ROOT / "docs" / "大公司" / "旗滨"
 PROF = {"erp": {"url": URL, "order_prefix": "JX", "requirements_join": "&",
@@ -95,7 +96,7 @@ def test_a_reading_can_take_the_nth_value_right_of_a_label() -> None:
     assert any("最多数到第" in b for b in bad)
 
 
-@pytest.mark.parametrize("merged", [True, False])
+@every_row("merged", [True, False])
 def test_the_qibin_page_reads_the_unlabelled_customer_and_the_order_notes(tmp_path, merged) -> None:
     from bll.parsers import format_sheet
 

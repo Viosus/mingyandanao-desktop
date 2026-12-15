@@ -22,6 +22,7 @@ from __future__ import annotations
 import pytest
 
 from bll.formats import price_fill, wording_pass
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- 面积印的是取整后的数
@@ -85,7 +86,7 @@ def test_the_prompt_no_longer_asks_for_any_order_number() -> None:
 
 # ---------------------------------------------------------------- 包装与提货那一行
 
-@pytest.mark.parametrize("source, want", [
+@every_row("source, want", [
     ("珍珠棉全密封箱，一件一个木箱，与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱包装"),
     ("铁架、裸片", "铁架+裸片"),
     ("以上报价为含税含运费到货价格", "裸片"),
@@ -96,7 +97,7 @@ def test_packaging_only_names_what_the_original_mentions(source, want) -> None:
     assert wording_pass.packaging_of(source) == want
 
 
-@pytest.mark.parametrize("line, source, want", [
+@every_row("line, source, want", [
     ("珍珠棉全密封箱，我司验货合格后装箱。", "珍珠棉全密封箱 一件一个木箱 送货新华强工厂", "珍珠棉+木箱包装。"),
     ("木箱，直发。", "直发木箱 珍珠棉全密封箱", "珍珠棉+木箱包装。"),
     ("珍珠棉+木箱，与前面订单一起送至新华强工厂。", "珍珠棉全密封箱 一件一个木箱 与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"),
@@ -209,7 +210,7 @@ def test_first_pass_text_gathers_what_the_model_copied() -> None:
 
 # ---------------------------------------------------------------- (结) / (透明) 由程序按原件补
 
-@pytest.mark.parametrize("config, context, want, added", [
+@every_row("config, context, want, added", [
     ("8超白+1.52PVB+8半钢化(双银XDTN0080Low-E)+12Ar+8+1.52PVB+8半钢化(超级节能膜)夹胶中空玻璃",
      "玻璃四边粗磨，间隔条连续折弯，用结构胶合片；结构胶深8mm",
      "8超白+1.52PVB+8半钢化(双银XDTN0080Low-E)+12Ar(结)+8+1.52PVB+8半钢化(超级节能膜)夹胶中空玻璃", ["(结)"]),

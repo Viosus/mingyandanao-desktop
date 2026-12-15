@@ -24,6 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -48,7 +49,7 @@ def _user_dir_is_sandboxed() -> None:
 
 # ---------------------------------------------------------------- 1 无穷大 / 写歪了
 
-@pytest.mark.parametrize("key", ["offset", "alert_hold_ms", "edge_snap", "bubble_leave_ms"])
+@every_row("key", ["offset", "alert_hold_ms", "edge_snap", "bubble_leave_ms"])
 def test_an_infinite_eye_value_falls_back_to_the_default(key) -> None:
     from ui.widgets.eye_assistant import EYE_DEFAULTS, eye_setting
 
@@ -251,7 +252,7 @@ def test_the_half_dock_follows_a_shrinking_available_area() -> None:
         _close(win)
 
 
-@pytest.mark.parametrize("size", [(1600, 860), (1366, 728)])
+@every_row("size", [(1600, 860), (1366, 728)])
 def test_the_compact_dock_never_covers_the_eye_on_a_small_screen(size) -> None:
     """小屏上眼睛上下都放不下小窗、钳回屏内时压在眼睛上：眼睛只剩 4px 一条露着，双击开半屏、
     右键都点不到了。改摆到眼睛旁边。"""

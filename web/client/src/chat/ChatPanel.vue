@@ -32,7 +32,7 @@ import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
   addLibraryFiles, cardMany, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
   newSession, offerFiles, offerProducts, openSession, renameSession, send, setDropCheck, setDropPages, showEarlier,
-  startKbGuide, startKbMaintain, startPriceMaintain, startRuleOptimize, stop, switchMode,
+  sendChoice, startAgentBuild, startKbGuide, startKbMaintain, startPriceMaintain, startRuleOptimize, stop, switchMode,
 } from './chatState'
 import BriefBlock from './BriefBlock.vue'
 import CheckItemsDialog from './CheckItemsDialog.vue'
@@ -275,6 +275,9 @@ function useTool(key: string) {
   } else if (key === 'kb_guide') {
     // 知识库引导（2026-11-22）：开一个「知识库引导」对话、替人发出头一句
     void startKbGuide()
+  } else if (key === 'agent_build') {
+    // 创建助手（2026-12-15）：开一个「创建助手」对话、替人发出头一句，明言AI 带着建
+    void startAgentBuild()
   } else if (key === 'kb_maintain') {
     // 知识库维护（2026-11-24）：开一个「知识库维护」对话，不替人发话
     void startKbMaintain()
@@ -305,7 +308,8 @@ function openModeMenu(ev: MouseEvent) {
     items.push({ key: `mode:${m.key}`, label: m.name, checked: m.key === chat.mode })
   }
   items.push({ key: 'sep', label: '', divider: true })
-  items.push({ key: 'create', label: zh.name.createMode, disabled: !chat.modes?.can_create })
+  // 「创建助手」（2026-12-15）由明言AI 带着建，建不了的人不摆（同电脑版）；那扇表单只留给「改助手」
+  if (chat.modes?.can_create) items.push({ key: 'create', label: zh.name.createMode })
   if (mine.length) {
     items.push({ key: 'edit', label: zh.name.editMode, children: mine.map((m) => ({ key: `edit:${m.key}`, label: m.name })) })
     items.push({ key: 'del', label: zh.name.deleteMode, children: mine.map((m) => ({ key: `del:${m.key}`, label: m.name })) })
@@ -313,7 +317,7 @@ function openModeMenu(ev: MouseEvent) {
   const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
   menu.value = { open: true, x: box.left, y: Math.max(8, box.top - 28 * items.length), items, on: (key) => {
     if (key.startsWith('mode:')) void pickMode(key.slice(5))
-    else if (key === 'create') modeDialog.value = { open: true, mode: null }
+    else if (key === 'create') void startAgentBuild()
     else if (key.startsWith('edit:')) modeDialog.value = { open: true, mode: mine.find((m) => m.key === key.slice(5)) || null }
     else if (key.startsWith('del:')) void removeMode(mine.find((m) => m.key === key.slice(4)) || null)
   } }
@@ -702,6 +706,13 @@ onBeforeUnmount(() => {
                 <p v-if="item.drop.result" class="file-said" data-kind="data">{{ item.drop.result }}</p>
                 <p v-if="item.drop.said" class="file-said" data-kind="data">{{ item.drop.said }}</p>
               </div>
+              <div v-else-if="item.kind === 'choices'" class="choices">
+                <p v-if="item.question" class="choices-question" data-kind="data">{{ item.question }}</p>
+                <div class="choices-row">
+                  <a-button v-for="o in item.options" :key="o" size="small" :disabled="item.retired"
+                            @click="sendChoice(item, o)">{{ o }}</a-button>
+                </div>
+              </div>
               <div v-else-if="item.kind === 'form'" class="form-link">
                 <a-button type="primary" @click="go('form', { form: 'contract' })">{{ zh.name.openContractForm }}</a-button>
               </div>
@@ -1008,6 +1019,26 @@ onBeforeUnmount(() => {
   word-break: break-word;
   font-family: inherit;
   color: var(--text-hint);
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-button);
+  background: var(--bg-card);
+}
+
+.choices-question {
+  margin: 0;
+}
+
+.choices-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .notice {

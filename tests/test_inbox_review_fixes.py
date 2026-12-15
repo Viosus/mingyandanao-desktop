@@ -16,6 +16,7 @@ from bll.inbox.checklist import (CONFLICT, INFERRED, MANUAL, MISSING, NOT_NEEDED
                                  RECEIVED)
 from bll.inbox.config import inbox_settings, plant_settings
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, add_task_sheet, item, new_db
+from tests.every_row import every_row
 
 
 def _order(tmp_path, requirements="", configs=(("6钢+12A+6钢", 1000, 2000),), notes=None):
@@ -46,7 +47,7 @@ def test_material_list_notes_stored_per_sheet_are_scanned(tmp_path):
     assert "1-玻璃单" not in item(res, "packaging").value
 
 
-@pytest.mark.parametrize("text, key, expected", [
+@every_row("text, key, expected", [
     ("钢化：不打3C标", "mark", "不打任何钢化标"),
     ("均质：无需均质处理", "heat_soak", "否"),
     ("本单价格不含返利", "rebate", "否"),
@@ -64,7 +65,7 @@ def test_not_argon_agrees_with_12a_instead_of_conflicting(tmp_path):
     assert gas.status != CONFLICT and "否" in gas.value
 
 
-@pytest.mark.parametrize("text, key", [
+@every_row("text, key", [
     ("1、反弯 R=3000", "temper"),                         # 反弯只说弯的方向，不当钢化说法（2026-10-21）
     ("1、防火玻璃 2、钢化打3C标", "mark"),                   # 防火玻璃不是马克选项
     ("如需代办运输运费另计", "transport"),                  # 条件句是固定话术
@@ -99,7 +100,7 @@ def test_unmapped_controller_makes_dependents_pending(tmp_path):
     assert addr.status == PENDING and "对不上问卷选项" in addr.note
 
 
-@pytest.mark.parametrize("value, option", [("其他（需提供图片）", "打客户自带标"), ("物流托运", "我司送货（附位置）"),
+@every_row("value, option", [("其他（需提供图片）", "打客户自带标"), ("物流托运", "我司送货（附位置）"),
                                            ("夹胶中空", "夹层中空"), ("夹胶", "夹层")])
 def test_new_synonyms(value, option):
     settings = inbox_settings()
@@ -108,7 +109,7 @@ def test_new_synonyms(value, option):
     assert checklist.match_option(specs[key], value, settings["synonyms"]) == option
 
 
-@pytest.mark.parametrize("raw, key, expected", [
+@every_row("raw, key, expected", [
     ("不充氩气", "gas", "否"), ("无需均质", "heat_soak", "否"), ("不需要钻孔", "cnc", "否"),
     ("是否均质：是", "heat_soak", "是"),
 ])
@@ -130,7 +131,7 @@ def test_packaging_longest_word_wins_and_form_wording_is_normalized(tmp_path):
     assert pack.status == RECEIVED and pack.value == "铁架裸片"
 
 
-@pytest.mark.parametrize("config, process, tempers", [
+@every_row("config, process, tempers", [
     ("8非钢化", "普通单片", ["不钢化"]),
     ("8未钢化+1.52PVB+8非钢化", "夹层", ["不钢化", "不钢化"]),
     ("6钢＋12A＋6钢", "中空", ["全钢", "全钢"]),
@@ -141,7 +142,7 @@ def test_glass_config_negated_temper_and_fullwidth(config, process, tempers):
     assert spec.process == process and [p.temper for p in spec.panes] == tempers
 
 
-@pytest.mark.parametrize("config", ["6钢+12A充氩气+6钢", "6钢+12A+6钢（充氩）"])
+@every_row("config", ["6钢+12A充氩气+6钢", "6钢+12A+6钢（充氩）"])
 def test_argon_written_elsewhere_in_the_config_counts(tmp_path, config):
     gas = item(_res(tmp_path, configs=((config, 1000, 2000),)), "gas")
     assert gas.value.startswith("氩气") and gas.status == RECEIVED

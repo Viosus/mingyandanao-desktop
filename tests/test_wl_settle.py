@@ -33,6 +33,7 @@ from bll.parsers.wl_settle import (  # noqa: E402
     save_rules,
     settlement_checklist,
 )
+from tests.every_row import every_row
 
 SEED_DIR = ROOT / "docs" / "案例1-五局-正奇未来城" / "中融知识库种子"
 SEED = SEED_DIR / "订单包规则.yaml"
@@ -165,7 +166,7 @@ def test_checklist_note_without_needs_or_basis():
 
 # ---------- 规则的写法：写的时候说不通就拒收 ----------
 
-@pytest.mark.parametrize("cfg,said", [
+@every_row("cfg,said", [
     ("不是字典", "「项: 值」"),
     ({"supplement_nos": ["221"], "colour": "红"}, "认不得的项：colour"),
     ({"supplement_nos": [221]}, "不是文字"),                          # YAML 里不加引号的编号

@@ -23,6 +23,7 @@ from bll.inbox.checklist import PARTIAL, Evidence
 from bll.inbox.config import inbox_settings
 from bll.knowledge.model import INBOX_SENTINEL, Page
 from tests.inbox_builders import add_file, add_material, add_order, item, new_db, legacy_checklist
+from tests.every_row import every_row
 
 _WHO = "张浩雨（czzhy）"
 
@@ -163,7 +164,7 @@ def test_waive_and_ask_are_logged_with_the_action_old_clients_can_read(tmp_path,
 
 # ======================================================================= 原先没有用例走到的几支（复核行覆盖）
 
-@pytest.mark.parametrize("body, said", [
+@every_row("body, said", [
     (_body("封胶").replace("客户：所有客户\n", "客户：所有客户\n随便写一句\n"), "第 5 行不是「名字：值」的写法"),
     (_body("封胶").replace("处理：不算缺\n", "处理：不算缺\n处理：算缺\n"), "第 4 行又写了一次「处理」（第 3 行写过）"),
     (_body("封胶", customer="所有客户、某某门窗"), "第 4 行「客户」里既写了所有客户又写了客户名"),

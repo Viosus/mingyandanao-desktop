@@ -35,6 +35,7 @@ from bll.knowledge import listing, store  # noqa: E402
 from bll.knowledge.model import (INDUSTRY_DOC_KIND, REFERENCE_DOC_KIND, Page, auto_industry, is_industry,  # noqa: E402
                                  kind_zh, looks_like_standard, normalize, tag_industry, untag_industry,
                                  validate_keys)
+from tests.every_row import every_row
 
 GB_BODY = ("GB/T 99999-2025 钢化玻璃；2025-10-31 发布，2026-08-01 实施。\n"
            "### 6 要求 > 6.5 弯曲度\n钢化玻璃的弯曲度，弓形时应不超过 0.3%，波形时应不超过 0.2%。\n"
@@ -75,7 +76,7 @@ def as_user(monkeypatch):
 
 # ---------------------------------------------------------------- ① ② ③ 标签与判据
 
-@pytest.mark.parametrize("title", ["GB/T 15763.2-2025 建筑用安全玻璃 第2部分：钢化玻璃", "GB 46030-2025 安全技术要求",
+@every_row("title", ["GB/T 15763.2-2025 建筑用安全玻璃 第2部分：钢化玻璃", "GB 46030-2025 安全技术要求",
                                    "GB-T 11944-2025 中空玻璃", "GBT15763.3-2025", "ＧＢ／Ｔ 11944", "JC/T 2071-2011",
                                    "JGJ 113-2015 建筑玻璃应用技术规程", "T/CBMF 12-2016", "ASTM C1048-18",
                                    "EN 12150-1", "ISO 12543-2"])
@@ -83,7 +84,7 @@ def test_standard_numbers_are_recognised(title) -> None:
     assert looks_like_standard(title)
 
 
-@pytest.mark.parametrize("title", ["钢化工艺作业指导书（锦绣前程）", "Q/JXQC 001-2024 企业标准", "信义报价单",
+@every_row("title", ["钢化工艺作业指导书（锦绣前程）", "Q/JXQC 001-2024 企业标准", "信义报价单",
                                    "JXQC性能参数报告2021最新版", "深加工质量控制点(1)(1)", ""])
 def test_company_documents_are_not_standards(title) -> None:
     assert not looks_like_standard(title)

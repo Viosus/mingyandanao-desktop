@@ -31,6 +31,7 @@ from bll.store import db  # noqa: E402
 from bll.widgets import chat_text  # noqa: E402
 from tests.test_no_arrow_literals import _PICTO  # noqa: E402
 from tests.test_no_hints_ui import _is_name, _reminder_marker, _tail_marker  # noqa: E402
+from tests.every_row import every_row
 
 _CJK = re.compile("[一-鿿]")
 
@@ -341,7 +342,7 @@ def test_without_a_brief_the_arguments_are_laid_out_under_chinese_names():
     assert mixed["rows"][1]["value"] == "冠鲁"
 
 
-@pytest.mark.parametrize("args", [None, [], "x", 3, {"a": object()}], ids=["none", "list", "text", "int", "odd"])
+@every_row("args", [None, [], "x", 3, {"a": object()}], ids=["none", "list", "text", "int", "odd"])
 def test_payload_never_raises(args, monkeypatch):
     got = tool_brief.payload(None, "没有这个工具", args)
     assert set(got) == {"title", "said", "rows", "lines", "unit"}
@@ -373,7 +374,7 @@ def test_archived_keeps_the_first_lines_and_counts_the_rest():
     assert tool_brief.archived({"title": "删除待办", "said": "", "rows": [], "lines": [], "unit": "项"}) is None
 
 
-@pytest.mark.parametrize("raw", [
+@every_row("raw", [
     None, "一句话", ["said"], 3,
     {"said": 1}, {"said": "好。", "title": None}, {"said": "好。", "unit": 5},
     {"said": "好。", "rows": "不是一列"}, {"said": "好。", "rows": ["不是字典"]},
@@ -534,7 +535,7 @@ def test_every_tool_of_this_batch_has_typical_args_and_a_brief():
         assert not spec.readonly and spec.brief is not None and spec.preview is None, tool
 
 
-@pytest.mark.parametrize("tool", sorted(TYPICAL_ARGS))
+@every_row("tool", sorted(TYPICAL_ARGS))
 def test_the_sentence_reads_as_plain_chinese_on_an_empty_library(tool, tmp_path):
     """像样的参数、空库：那一句非空、句号结尾、不超过 200 字；上屏的字里没有参数名、工具英文名、内部编号写法、
     箭头，也没有「下一步」「提醒」的记号。"""
@@ -560,7 +561,7 @@ def test_the_sentence_reads_as_plain_chinese_on_an_empty_library(tool, tmp_path)
     json.dumps(got, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("tool", sorted(TYPICAL_ARGS))
+@every_row("tool", sorted(TYPICAL_ARGS))
 def test_empty_and_wrongly_typed_arguments_never_raise(tool, tmp_path):
     """`{}`、照声明交错了类型的两套参数、值全是 None：都不抛，交回的仍是一句字（说不清的写「没给」「没查到」）。"""
     props = (TOOLS[tool].parameters or {}).get("properties") or {}

@@ -30,6 +30,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from web.server import testing  # noqa: E402
+from tests.every_row import every_row
 
 HTTPS = "https://testserver"
 
@@ -109,7 +110,7 @@ def test_changing_the_password_clears_the_flag_and_logs_out_elsewhere():
         assert list(fake.sessions.values()).count("czls") == 1      # 账号服务那边只留着这一个会话
 
 
-@pytest.mark.parametrize("old, new, again, said", [
+@every_row("old, new, again, said", [
     ("wrong!", "abc12345", None, "原密码不对。"),
     ("pw", "12345", None, "新密码至少 6 位。"),
     ("pw", testing.INITIAL_PASSWORD, None, "新密码不能是初始密码。"),

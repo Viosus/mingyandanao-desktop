@@ -96,6 +96,8 @@ PAGES: tuple[Page, ...] = (
         ("chat.web", "联网查"),
         # 2026-12-09 订单助手：进订单文件夹时自动打开 AI 栏摆这一单的助手卡（门：`activity/order_assist_controller.py`）
         ("chat.assist", "订单助手"),
+        # 2026-12-15 人建的助手挂在定时、新文件上自己跑（门：壳层 `activity/agent_autorun.py` 起不起、`agent_trigger_set` 设不设得上）
+        ("chat.autorun", "助手自己跑"),
     )),
     Page("format", "整理", (
         ("format.xlsx", "转 Excel"),
@@ -190,6 +192,10 @@ GROUP_FEATURES: dict[str, str] = {
     "kb_guide": "kb",
     # 2026-12-13 项目文件夹：一份框架合同下面挂几批订单文件夹（资源页用不了的岗位，AI 也不替他算项目）
     "project": "orders.projects",
+    # 2026-12-14 读 ERP 里的单子、按 ERP 的单出返利审批表（侧栏「ERP」那一项用不了的岗位，AI 也不替他读 ERP）
+    "erp": "erp",
+    # 2026-12-15 助手：建、改、删人建的助手，设自己跑（「模式切换」用不了的岗位，AI 也不替他建）
+    "agents": "chat.modes",
 }
 
 #: 常驻工具里按功能管的几个（没进组的）

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.auth import limits  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.auth.tokens import sign_gls1, verify_gls1  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -59,7 +60,7 @@ def test_token_carries_limits_only_when_there_are_some():
     assert got["limits"] == (limits.CONFIRMED_ONLY,) and got["caps"] == ()
 
 
-@pytest.mark.parametrize("ident, want", [
+@every_row("ident, want", [
     (Identity("本机", "admin", "standalone", limits=(limits.CONFIRMED_ONLY,)), False),
     (Identity("", "basic", "cache", limits=(limits.CONFIRMED_ONLY,)), False),
     (Identity("boss", "admin", "cloud", "jxqc", limits=(limits.CONFIRMED_ONLY,)), False),

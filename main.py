@@ -279,11 +279,13 @@ def selftest_menu_targets(window) -> list:
         # 侧栏「待办」页那棵树的右键（2026-10-12）：改… / 清掉提醒时间 / 去会话记录 / 删除；空清单时几项都灰着
         ("待办页『右键』", getattr(window, "_pages", {}).get("todos"), "show_tree_menu"),
         # 明言AI 输入框那一排的「模式切换」（2026-10-16 工作模式）：普通对话 / 总结规则 / 维护模式 / 人建的，
-        # 下面「创建工作模式…」与改、删人建的两个子菜单
+        # 下面「创建助手…」（2026-12-15 起由明言AI 带着建）与「改助手」「删除助手」两个子菜单
         ("明言AI『模式切换』", getattr(window, "_pages", {}).get("chat"), "show_mode_menu"),
         # 明言AI 做出来的那份文件卡片上「存进文件夹」（2026-12-03）：存进本单 / 存进已有文件夹 / 新建文件夹；
         # 自检时没有卡片、没有当前单，不点任何一项
         ("明言AI『文件卡片存进文件夹』", getattr(window, "_pages", {}).get("chat"), "show_card_folder_menu"),
+        # 明言AI 输入框上面那一格「收入文件夹」（2026-12-14）：追加进已有 / 新建文件夹；自检时格里没有文件，不点任何一项
+        ("明言AI『收入文件夹』", getattr(window, "_pages", {}).get("chat"), "show_tray_folder_menu"),
         # 报价页「要报价的文件」框（2026-10-22 报价页收成两块）：从电脑上选… / 清空；框空着时「清空」灰着
         ("报价页『要报价的文件』", getattr(getattr(window, "_pages", {}).get("pricing"), "_workbench", None),
          "_show_box_menu"),
@@ -537,6 +539,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.rules import contract_learn as _contract_learn
 
     _contract_learn.AUTO = False
+    # 助手自己跑（2026-12-15）：自检 / 截图不起定时器、不开对话、不问模型
+    from activity import agent_autorun as _agent_autorun
+
+    _agent_autorun.AUTO = False
     # 订单助手（2026-12-09）：自检 / 截图不自动打开 AI 栏、不问模型要推荐
     from bll.order_assist import advise as _assist_advise
     from bll.order_assist import settings as _assist_settings
@@ -772,6 +778,12 @@ def main() -> None:
 
     window._learn_sched = ContractLearnScheduler(window)  # noqa: SLF001
     window._learn_sched.start()  # noqa: SLF001
+    # 助手自己跑（2026-12-15，`activity/agent_autorun.py`）：同上，只在真正启动这条路上起定时器；到点的定时、
+    # 进了新文件才起一条线程，开一个那个助手的对话照它的做法跑，要人确认的停下来等人回来
+    from activity.agent_autorun import AutorunScheduler
+
+    window._autorun_sched = AutorunScheduler(window)  # noqa: SLF001
+    window._autorun_sched.start()  # noqa: SLF001
     # 车间草稿本（2026-12-02，`activity/shop_board.py`）：排单的人开着程序时，定时用他本人的 ERP 账号把生产任务单同步进公司库。
     # 同上，只在真正启动这条路上起定时器；不是排单的人、这台电脑没存 ERP 账号时一条线程都不起
     window.shop_board().start()

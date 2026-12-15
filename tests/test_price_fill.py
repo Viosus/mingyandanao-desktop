@@ -21,6 +21,7 @@ import pytest
 
 from bll.formats import ai_form, price_fill
 from bll.formats.content import Content
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- 算法
@@ -37,7 +38,7 @@ def test_rounding_is_half_up_like_excel() -> None:
     assert price_fill.piece_area(1000, 1000, 0.00005) == 0.0001
 
 
-@pytest.mark.parametrize("args", [(None, 1782, 2), (6451, "", 2), (6451, 1782, 0), (6451, -1, 2), ("宽", 1, 1)])
+@every_row("args", [(None, 1782, 2), (6451, "", 2), (6451, 1782, 0), (6451, -1, 2), ("宽", 1, 1)])
 def test_area_needs_all_three_positive_numbers(args) -> None:
     assert price_fill.piece_area(*args) is None
 

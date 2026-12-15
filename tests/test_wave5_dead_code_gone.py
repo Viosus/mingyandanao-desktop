@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -249,7 +250,7 @@ GONE_FILES = (
 )
 
 
-@pytest.mark.parametrize("module, owner, name", GONE,
+@every_row("module, owner, name", GONE,
                          ids=[f"{m}.{o + '.' if o else ''}{n}" for m, o, n in GONE])
 def test_deleted_names_stay_deleted(module: str, owner: str, name: str) -> None:
     mod = importlib.import_module(module)
@@ -271,12 +272,12 @@ def _spec(module: str):
         return None
 
 
-@pytest.mark.parametrize("module", GONE_MODULES)
+@every_row("module", GONE_MODULES)
 def test_deleted_modules_stay_deleted(module: str) -> None:
     assert _spec(module) is None, f"{module} 又回来了"
 
 
-@pytest.mark.parametrize("rel", GONE_FILES)
+@every_row("rel", GONE_FILES)
 def test_deleted_files_stay_deleted(rel: str) -> None:
     assert not (ROOT / rel).exists(), f"{rel} 又回来了"
 

@@ -41,6 +41,7 @@ from bll.widgets import theme  # noqa: E402
 from ui.styles import loader  # noqa: E402
 from ui.widgets import formula_tree as ft  # noqa: E402
 from ui.widgets.formula_tree import FormulaTree  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -468,7 +469,7 @@ def test_clicking_the_chevron_toggles_and_enter_toggles_a_parent() -> None:
         _done(tree)
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_paints_in_both_themes_and_wraps_instead_of_truncating(mode: str) -> None:
     theme.set_mode(mode)
     tree = _tree(_view(overrides={"item:1:unit_price": "255"}), width=260)

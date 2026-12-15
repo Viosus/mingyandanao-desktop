@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
 from ui.widgets import eye_paint  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -92,7 +93,7 @@ def _luminance(hex_color: str) -> float:
 
 # ---------------------------------------------------------------- 1. token
 
-@pytest.mark.parametrize("mode", ["dark", "light"])
+@every_row("mode", ["dark", "light"])
 def test_eye_tokens_exist_with_the_decided_values(mode: str) -> None:
     t = theme.tokens(mode)
     for key, value in _EXPECTED[mode].items():
@@ -109,7 +110,7 @@ def test_eye_body_follows_the_accent() -> None:
     assert dark["eye.body"].lower() != dark["accent.primary"].lower(), "深色退了一档，别又改回主色那一档"
 
 
-@pytest.mark.parametrize("mode", ["dark", "light"])
+@every_row("mode", ["dark", "light"])
 def test_pupil_is_darker_than_the_sclera_in_both_themes(mode: str) -> None:
     t = theme.tokens(mode)
     assert _luminance(t["eye.pupil"]) < _luminance(t["eye.sclera"]) / 4, \
@@ -344,7 +345,7 @@ def test_not_windows_means_composition(monkeypatch) -> None:
     assert eye_paint.composition_enabled() is True
 
 
-@pytest.mark.parametrize("size", [44, 64])
+@every_row("size", [44, 64])
 def test_circle_mask_is_a_circle_of_that_size(size: int) -> None:
     region = eye_paint.circle_mask(size)
     assert region.boundingRect() == QRect(0, 0, size, size)

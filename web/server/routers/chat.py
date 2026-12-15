@@ -4,6 +4,7 @@
 - `GET  /api/chat/meta`：问候、示例问题、先摆几条记录、工作模式与「创建工作模式」那扇窗要的几样；
 - `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（主人是他的那些，`bll/ai/chat_owner`，电脑版建的也算）、开新对话；
 - `POST /api/chat/kb-guide`：开一个「知识库引导」对话、交回替人发的头一句（2026-11-22）；
+- `POST /api/chat/agent-build`：开一个「创建助手」对话、交回替人发的头一句（2026-12-15「助手」：明言AI 带着建）；
 - `POST /api/chat/kb-maintain`：开一个「知识库维护」对话，不替人发话（2026-11-24）；
 - `POST /api/chat/price-maintain`：开一个「价目表维护」对话，不替人发话（2026-12-06）；
 - `GET / PATCH / DELETE /api/chat/sessions/{sid}`：记录 + 模式 + 等确认的卡 + 在跑的任务 + 放进来的文件；改名；删；
@@ -84,7 +85,8 @@ def _mode_json(mode, me: str) -> dict:
 
     return {"key": mode.key, "name": mode.name, "builtin": mode.builtin, "shared": not mode.owner,
             "instructions": mode.instructions, "groups": list(mode.groups), "strong": bool(mode.strong),
-            "db_id": mode.db_id, "can_change": work_modes.can_change(mode, me)}
+            "when": str(getattr(mode, "when", "") or ""), "db_id": mode.db_id,
+            "can_change": work_modes.can_change(mode, me)}
 
 
 def _modes_payload(modes, why: str) -> dict:
@@ -93,8 +95,10 @@ def _modes_payload(modes, why: str) -> dict:
     me = work_modes.who()
     # 「订单助手」那种（2026-12-12）不摆进模式列表：它是电脑版进订单文件夹时开的（网页版还没有，29 号账本「待做」）
     shown = [m for m in (modes or work_modes.builtins()) if getattr(m, "in_menu", True)]
+    # `can_create`（2026-12-15）= 「创建助手」那一项摆不摆（明言AI 带着建，同电脑版 `work_modes.agent_build_allowed`；
+    # 建不了的人不摆，不是灰着）
     return {"modes": [_mode_json(m, me) for m in shown], "why": why or "",
-            "can_create": work_modes.can_create(), "can_share": work_modes.can_share(), "can_mine": bool(me)}
+            "can_create": work_modes.agent_build_allowed(), "can_share": work_modes.can_share(), "can_mine": bool(me)}
 
 
 def _names(modes) -> dict:
@@ -130,7 +134,7 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             # 确认卡与工具条上逐件那几行：先摆几条、点一次「另有 N 格」再补几条（2026-12-06，与电脑版同一份限值）
             "lines_shown": chat_text.LINES_SHOWN, "lines_page": chat_text.LINES_PAGE,
             "groups": [{"key": k, "label": entry[0]} for k, entry in TOOL_GROUPS.items()],
-            "name_max": conf["name_max"], "instructions_max": conf["instructions_max"],
+            "name_max": conf["name_max"], "instructions_max": conf["instructions_max"], "when_max": conf["when_max"],
             "maintenance_ready": bool(is_configured()),
             # 常用工具栏（2026-11-01 电脑版、11-02 网页版）：这个人此刻能用的那几样（看不到 AI 规则的人没有「优化转换规则」；
             # 岗位用不了「常用工具栏」（`chat.tools`）的一样都不摆）
@@ -165,6 +169,8 @@ class ModeBody(BaseModel):
     groups: list[str] = Field(default_factory=list)
     strong: bool = False
     shared: bool = False
+    #: 「什么时候用」（2026-12-15）；不给 = 改的时候照留
+    when: str | None = None
 
 
 @router.post("/chat/modes", dependencies=[Depends(require_feature("chat.modes"))])
@@ -173,7 +179,7 @@ def save_mode(body: ModeBody, user: WebUser = Depends(current_user)) -> dict:
 
     with open_conn() as conn:
         ok, said, _saved = work_modes.save(conn, name=body.name, instructions=body.instructions, groups=body.groups,
-                                           strong=body.strong, shared=body.shared, db_id=body.db_id)
+                                           strong=body.strong, shared=body.shared, db_id=body.db_id, when=body.when)
         modes, why = work_modes.available(conn)
     return {"ok": bool(ok), "result": said, **_modes_payload(modes, why)}
 
@@ -247,6 +253,27 @@ def kb_guide(request: Request, user: WebUser = Depends(current_user)) -> dict:
     except OSError as exc:
         raise bad_request(f"打不开数据库，没开始引导：{said(exc)}") from exc
     return {"id": sid, "mode": work_modes.KB_GUIDE, "title": title, "text": work_modes.KB_GUIDE_OPENING}
+
+
+@router.post("/chat/agent-build")
+def agent_build(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「创建助手」（2026-12-15；「模式切换」里「创建助手」与常用工具栏那一样，同电脑版 `ChatActivity.start_agent_build`）：
+    开一个「创建助手」模式的新对话，交回替人发的头一句（浏览器打开这个对话、照常发出去）——明言AI 一次问一件事、带着建。
+    建不了的人（没登录、岗位用不了「模式切换」）403、照实说一句。"""
+    from bll.ai import work_modes
+    from bll.errtext import said
+
+    why = work_modes.agent_build_refusal()
+    if why:
+        raise forbidden(why)
+    uc = _uc(request, user)
+    title = work_modes.kb_guide_session_title()
+    try:
+        sid = uc.service.create_session(mode=work_modes.AGENT_BUILD)
+        uc.service.rename_session(sid, title)
+    except OSError as exc:
+        raise bad_request(f"打不开数据库，没开始建助手：{said(exc)}") from exc
+    return {"id": sid, "mode": work_modes.AGENT_BUILD, "title": title, "text": work_modes.AGENT_BUILD_OPENING}
 
 
 @router.post("/chat/kb-maintain")

@@ -175,11 +175,13 @@ evidence_table: true
 #    工作模式的列表，以及创建工作模式」）──
 # 明言AI 输入框旁边「模式切换」里的工作模式（bll/ai/work_modes.py）。随程序发三个：普通对话、总结规则、维护模式；
 # 别的由人在「创建工作模式…」里建（存在公司库；「我自己」的只给自己用，「公司共享」的要「维护 AI 规则」权限）。
-# 下面两格只管人建的：名称最多几个字（明言AI 栏头上摆得下）、指令最多几个字（这个模式的对话每一轮都跟着发给模型）。
+# 下面几格只管人建的（2026-12-15 起界面上叫「助手」，明言AI 带着建）：名称最多几个字（明言AI 栏头上摆得下）、
+# 指令最多几个字（这个助手的对话每一轮都跟着发给模型）、「什么时候用」最多几个字（每一轮摆给模型，照它提议启用）。
 # 代码层有同样一份缺省（老机器上的 yaml 没有这一段）。
 work_modes:
   name_max: 12
   instructions_max: 2000
+  when_max: 60
 
 # ── agent 层（2026-11-08 用户问「我们现在的项目可以定义为 agent 嘛？」之后拍板「你直接做吧」，bll/agent/）──
 # 明言AI 那一层本来就是 agent（模型自己挑工具、绕几十轮、写操作过确认卡）；这一段是补的两样，都能单独关：
@@ -197,11 +199,23 @@ work_modes:
 #   最多几个字（不少于 600；超了先删不是他正在用的那几页的行，再缩审单详情与订单助手那一截，最后才删他正在用的那一页）、
 #   detail_chars 每一页给 screen_read 的那一份最多几个字、budget_ms 在界面线程上摘字最多花几毫秒（超了后面的页只交页名）。
 #   代码层同值（bll/agent/env.py 的 SCREEN_DEFAULT）；env_note 关着时屏幕上的字一个都不摘、不发，那个工具也只回没拿到。
+# autorun（2026-12-15 助手自己跑，bll/agent/autorun.py）：人建的助手挂在定时（每天 / 每周几几点）或「订单文件夹里有新文件进来」上，
+#   到点在这台电脑上自己开一个对话干活（只在开着、本人登录着时跑；要确认的写操作一项都不在后台做，等人回来点卡）。
+#   enabled 关掉 = 这台电脑上一个都不跑；poll_minutes 最长几分钟查一次新文件；files_settle_s 新文件进来后攒多少秒没有更新的再跑
+#   （一批文件一次跑完）；max_runs_per_day 每个助手每天最多跑几次（花的是模型的钱）；catchup_hours 关着机错过的定时，
+#   开机后几小时之内补跑一次（只补最近那一次）；max_files 一次最多交几份新文件。代码层同值（autorun.DEFAULTS）。
 # 代码层缺省都开（老机器上的 yaml 没有这一段）。
 agent:
   env_note: true
   proposals: true
   order_assist: true
+  autorun:
+    enabled: true
+    poll_minutes: 5
+    files_settle_s: 120
+    max_runs_per_day: 12
+    catchup_hours: 12
+    max_files: 20
   screen:
     pages_max: 4
     page_lines: 8

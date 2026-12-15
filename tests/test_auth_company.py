@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 from bll.auth import service  # noqa: E402
 from bll.auth.tokens import sign_gls1  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _SECRET = "s3cret-not-real"
 
@@ -126,7 +127,7 @@ def test_no_data_root_auth_yaml_means_never_provisioned_so_standalone_is_fine(tm
     assert service.current_identity(conf).via == "standalone"
 
 
-@pytest.mark.parametrize("bad", [
+@every_row("bad", [
     b": : : not yaml",                                              # 缩进 / 语法敲坏
     b"",                                                            # 0 字节（磁盘截断、备份软件占用）
     "enabled: true\n# 中文注释\n".encode("gbk")[:-3] + b"\xff",     # 记事本 GBK 另存 + 截断

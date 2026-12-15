@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from bll.onboarding import manual
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 MANUAL = ROOT / "docs" / "使用手册.md"
@@ -97,7 +98,7 @@ def test_the_real_manual_is_found_and_split_into_small_sections() -> None:
 
 # ---------------------------------------------------------------- 找节
 
-@pytest.mark.parametrize("question, must", [
+@every_row("question, must", [
     ("怎么设提醒", "提醒"),
     ("待办怎么设置提醒时间", "提醒"),
     ("报价在哪", "报价"),
@@ -121,7 +122,7 @@ def test_typical_questions_find_the_right_section_first(question: str, must: str
         f"「{question}」排第一的是「{found[0].path_text}」，前三：{[s.path_text for s in found]}")
 
 
-@pytest.mark.parametrize("question, chapter", [
+@every_row("question, chapter", [
     ("整理在哪", "整理"), ("核对怎么用", "核对"), ("待办在哪", "待办"), ("首页有什么", "首页"),
 ])
 def test_asking_where_a_page_is_brings_its_chapter_intro_first(question: str, chapter: str) -> None:
@@ -140,7 +141,7 @@ def test_a_lone_character_left_by_the_question_does_not_pull_in_unrelated_sectio
     assert all(s.path[0] == "核对" for s in manual.search("核对怎么用"))
 
 
-@pytest.mark.parametrize("question", ["今天天气怎么样", "帮我写一首诗", "股票明天涨不涨"])
+@every_row("question", ["今天天气怎么样", "帮我写一首诗", "股票明天涨不涨"])
 def test_unrelated_questions_find_nothing(question: str) -> None:
     assert manual.search(question) == []
     assert manual.answer_text(question) == ""

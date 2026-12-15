@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from tests.every_row import every_row
 
 CHAT = "15+瓷白+15双白玻夹胶，尺寸2558*858=1，精磨四边不钢化，350元一平方出厂。保定代丽 13800000000,7天。"
 SHORT = "15+瓷白+15双白玻夹胶"
@@ -46,7 +47,7 @@ def _obj(**over) -> dict:
 
 # ---------------------------------------------------------------- 出厂 = 自提
 
-@pytest.mark.parametrize("text, ok", [
+@every_row("text, ok", [
     ("350元一平方出厂。", True), ("含税出厂价", True), ("单价 350 元/㎡ 出厂", True), ("180/平方米出厂", True),
     ("出厂日期 2026-10-19", False), ("出厂检验合格", False), ("裸片 自提", False), ("", False), (None, False),
 ])
@@ -202,7 +203,7 @@ def test_a_negated_process_is_neither_filled_nor_asked():
 
 # ---------------------------------------------------------------- 配置闸门：夹胶简写
 
-@pytest.mark.parametrize("dst, ok", [
+@every_row("dst, ok", [
     (FULL, True),
     ("15mm白玻+PVB（瓷白）+15mm白玻", True),
     ("15mm超白+PVB（瓷白）+PVB（透明）+15mm超白", False),        # 添了原文里没有的玻璃颜色

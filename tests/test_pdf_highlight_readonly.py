@@ -25,6 +25,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.test_orders_workbench_offscreen import _minimal_pdf  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -118,7 +119,7 @@ def test_the_hit_count_is_only_trusted_after_the_search_finished(tmp_path) -> No
         dlg.done(0)
 
 
-@pytest.mark.parametrize("rel", ["ui/widgets/pdf_viewer.py", "ui/widgets/doc_viewer.py"])
+@every_row("rel", ["ui/widgets/pdf_viewer.py", "ui/widgets/doc_viewer.py"])
 def test_no_annotation_writing_api_is_used(rel: str) -> None:
     """盯着别有人把它改成往 PDF 里写注释（那会改掉客户回传的签章件）。查看器同样一份禁词。"""
     text = (ROOT / rel).read_text(encoding="utf-8")

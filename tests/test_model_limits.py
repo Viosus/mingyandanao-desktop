@@ -26,6 +26,7 @@ import yaml  # noqa: E402
 
 from bll.ai import llm_client  # noqa: E402
 from bll import model_limits as ml  # noqa: E402
+from tests.every_row import every_row
 
 TEMPLATE = ROOT / "config" / "model_limits.example.yaml"
 _REAL_CFG = {"text": {"base_url": "https://example.invalid/v1", "model": "qwen3.8-max", "api_key": "k"},
@@ -105,7 +106,7 @@ def test_a_normal_request_passes() -> None:
     assert ml.problem(_payload("中文" * 30000)) == ""
 
 
-@pytest.mark.parametrize("payload, said", [
+@every_row("payload, said", [
     (_payload("中" * 1100000), "内容太长"),
     (_payload(max_tokens=131073), "超过模型一次能写的 131072 个"),
     ({"model": "m", "messages": [{"role": "user", "content": [

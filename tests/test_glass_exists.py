@@ -20,6 +20,7 @@ import pytest  # noqa: E402
 
 from bll.inbox import custom_items, glass_exists, policy, service, view  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db  # noqa: E402
+from tests.every_row import every_row
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +34,7 @@ def _fresh():
 
 # ---------------------------------------------------------------- 一条配置
 
-@pytest.mark.parametrize("config, layer", [
+@every_row("config, layer", [
     ("21mm超白钢化", "21mm 的单片玻璃"),
     ("7mm", "7mm 的单片玻璃"),
     ("4.5mm钢化", "4.5mm 的单片玻璃"),
@@ -47,7 +48,7 @@ def test_a_spec_nobody_makes_is_named(config, layer) -> None:
     assert layer in layers and len(why) == len(layers)
 
 
-@pytest.mark.parametrize("config", [
+@every_row("config", [
     "22mm钢化", "25mm超白", "19mm超白钢化", "3mm", "6C+12Ar+6C", "10+12A+10", "6+27A+6", "6+30A+6",
     "8+1.52PVB+8", "6+1.5PVB+6", "6钢+0.76PVB+6钢", "12mm超白(平钢.均质)/3.04PVB/12mm超白(平钢.均质)",
     "12+12Ar+12L0W-E+12Ar+12L0W-E(暖边)", "15+瓷白+15双白玻夹胶",
@@ -56,7 +57,7 @@ def test_real_specs_pass(config) -> None:
     assert glass_exists.check_config(config) == ((), ())
 
 
-@pytest.mark.parametrize("config", [
+@every_row("config", [
     "21.52mm夹胶玻璃",     # 只有一片、写着夹胶：写的是总厚，拆不出每一片
     "8+1.52+8",            # 夹在中间、比最薄的玻璃还薄：没写名字的胶片（PVB 还是 SGP 认不出）
     "6+1.14+6",

@@ -33,6 +33,7 @@ import pytest  # noqa: E402
 
 from bll.formats import ai_form, form_check  # noqa: E402
 from bll.formats.excel_layouts import load_layout  # noqa: E402
+from tests.every_row import every_row
 
 #: 真值来自 samples 里青岛沐鑫那一单
 SRC = ("产品名称：5+24A+5\n"
@@ -264,7 +265,7 @@ def test_both_modules_share_one_placeholder_list() -> None:
 
 # ---------------------------------------------------------------- 提示词寻址
 
-@pytest.mark.parametrize("kw", [{}, {"files": 3}, {"drawing": True},
+@every_row("kw", [{}, {"files": 3}, {"drawing": True},
                                 {"files": 3, "drawing": True}, {"files": 3, "mixed": True}])
 def test_rule_numbers_are_unique_and_sequential(kw) -> None:
     """2026-09-23 实测：多份那组与图纸那组都从「7.」起编，两份图纸一起转时同时在场，

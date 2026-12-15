@@ -28,6 +28,7 @@ from bll.check.rules import check_contract_vs_material  # noqa: E402
 from bll.parsers import extra_rows as er  # noqa: E402
 from schemas.order import (Contract, ContractExtraRow, ContractPriceRow, MaterialLine,  # noqa: E402
                            MaterialList, MaterialSheet)
+from tests.every_row import every_row
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -52,7 +53,7 @@ def test_the_legacy_row_is_still_read_the_old_way() -> None:
     assert er.read_fee_row("木箱", price_text="300元/个", amount=600.0) is None
 
 
-@pytest.mark.parametrize("name, kw, bucket, got", [
+@every_row("name, kw, bucket, got", [
     ("运费", {"amount": 7500.0}, "more", (None, "", None, 7500.0)),
     ("木箱", {"price_text": "300元/个", "amount": 600.0, "qty": 2}, "more", (2.0, "个", 300.0, 600.0)),
     ("J弯调弧共4个", {"price_text": "500元/个"}, "unpriced", (4.0, "个", 500.0, None)),
@@ -65,7 +66,7 @@ def test_new_fee_rows_are_read_when_asked(name, kw, bucket, got) -> None:
     assert b == bucket and (row.qty, row.unit, row.unit_price, row.amount) == got
 
 
-@pytest.mark.parametrize("name, kw", [
+@every_row("name, kw", [
     ("含税含运费到北京", {"amount": 100.0}),
     ("运费另计", {"amount": 100.0}),
     ("装箱要求：木箱包装", {"amount": 100.0}),

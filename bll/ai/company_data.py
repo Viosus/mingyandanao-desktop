@@ -50,12 +50,33 @@ def _has_project(conn) -> bool:
     return has_project(conn)
 
 
+def _has_erp(conn) -> bool:  # noqa: ARG001 - 不看库：看的是这里是不是电脑版、本厂资料里有没有 ERP 地址
+    """明言AI 读得了 ERP 没有（2026-12-14「ERP」那一组）：电脑版（没绑网页请求上下文——员工自己的 ERP 账号只存在本人电脑上）
+    而且本厂资料里写了 ERP 地址。不是公司库里的数据，但同样「这家厂有才摆」，借这一份的缓存与拦法。"""
+    from bll import context
+    from bll.erp_web import configured_url
+
+    return context.current() is None and bool(configured_url())
+
+
+def _is_desktop(conn) -> bool:  # noqa: ARG001 - 不看库：看的是这里是不是电脑版
+    """电脑版（没绑网页请求上下文）：「提议启用助手」那张卡、订单助手卡只在电脑版有（2026-12-14）。"""
+    from bll import context
+
+    return context.current() is None
+
+
 #: 数据键 → (看这个库里有没有的函数, 这一类叫什么)
 KEYS: Dict[str, Tuple[Callable, str]] = {
     "price_adjust": (_has_ledger, "联动调价台账"),
     "order_package": (_has_rules, "订单包规则"),
     "project": (_has_project, "项目文件夹"),
+    "erp": (_has_erp, "ERP 地址"),
+    "desktop": (_is_desktop, "电脑版"),
 }
+#: 被拦下时不照「公司库里没有…」说的那几类（不是公司库里的数据）
+_MISSING_SAID: Dict[str, str] = {"erp": "这里读不了 ERP（网页版，或本厂资料里没有 ERP 地址）",
+                                  "desktop": "网页版没有助手的卡"}
 
 #: 库的短名 → (查过的时刻；None = 上一次有一类没查成、下一轮再查, 有的那几类, 没查成过的那几类)
 _CACHE: Dict[str, Tuple[Optional[float], FrozenSet[str], FrozenSet[str]]] = {}
@@ -116,6 +137,8 @@ def why_not(name: str) -> str:
         return ""
     thing = KEYS[name][1] if name in KEYS else name
     got = _entry()
+    if name in _MISSING_SAID and (got is None or name not in got[2]):
+        return _MISSING_SAID[name]
     if got is None or name in got[2]:
         return f"没查成公司库里有没有{thing}"
     return f"公司库里没有{thing}"

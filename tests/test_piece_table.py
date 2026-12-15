@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 from bll.parsers.piece_table import merge_piece_rows  # noqa: E402
 from bll.parsers.xls_contract import parse_contract  # noqa: E402
 from bll.parsers.xls_material import parse_material_list  # noqa: E402
+from tests.every_row import every_row
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -418,7 +419,7 @@ def test_bending_radius_cell_forms(tmp_path):
             assert row["curved"] is False and "\n" not in row["glass_no"], row
 
 
-@pytest.mark.parametrize("header", ["半径", "弯钢半径", "弯弧半径", "弯曲半径", "曲率半径", "弯钢半径(mm)", "弯弧半径（mm）",
+@every_row("header", ["半径", "弯钢半径", "弯弧半径", "弯曲半径", "曲率半径", "弯钢半径(mm)", "弯弧半径（mm）",
                                     "半径(mm)", "半径R(mm)", "曲率半径R", "弯钢半径mm", "半径值", "半径大小"])
 def test_bending_radius_headers(tmp_path, header):
     """复核 sheets-10：表头去掉括号里的单位、结尾的 mm / R 再认——「弯钢半径(mm)」原先整列不认。
@@ -427,7 +428,7 @@ def test_bending_radius_headers(tmp_path, header):
     assert [ln.radius_mm for ln in parse_material_list(str(path)).sheets[0].lines] == [1578.0, 900.0]
 
 
-@pytest.mark.parametrize("header", ["圆角半径", "倒角半径", "孔半径", "R角半径", "R(mm)", "弧长", "角半径", "转角半径",
+@every_row("header", ["圆角半径", "倒角半径", "孔半径", "R角半径", "R(mm)", "弧长", "角半径", "转角半径",
                                     "半径（圆角）", "R角"])
 def test_corner_and_hole_radius_columns_are_not_bending_radius(tmp_path, header):
     """复核 checkui-8：「圆角半径」那一列（淋浴房 50、30）原先被读成弯钢半径——编号写成「LY-1」下一行「R50」、标成弯玻璃，
@@ -521,7 +522,7 @@ def test_config_cell_words_still_drop_summary_rows(tmp_path):
     assert _nos(parse_material_list(str(path), with_unsized=True)) == ["BL-1", "BL-2"]
 
 
-@pytest.mark.parametrize("label", ["1F", "12F", "B1F", "第1批", "第2层", "备片2", "备用1", "样片3", "2层", "3区", "12樘",
+@every_row("label", ["1F", "12F", "B1F", "第1批", "第2层", "备片2", "备用1", "样片3", "2层", "3区", "12樘",
                                    "2号楼", "1#楼", "２＃栋",
                                    # 2026-11-09 第三轮补的几种写法
                                    "第1批次", "第2批次", "第1层次", "B1层", "地下1层", "-1F", "1-3层", "1~3层", "1～3层",
@@ -599,7 +600,7 @@ def test_a_one_size_row_is_not_counted_as_an_uncached_formula(tmp_path):
 
 # ---------------------------------------------------------------- 2026-11-09 第三轮（复核 sheets2 新问题 1、2、3、5）
 
-@pytest.mark.parametrize("label", ["F1", "1F-01", "2号A", "B1", "1上", "1下", "3左", "2右", "1内", "1外", "1东侧", "2号"])
+@every_row("label", ["F1", "1F-01", "2号A", "B1", "1上", "1下", "3左", "2右", "1内", "1外", "1东侧", "2号"])
 def test_position_and_floor_like_numbers_are_still_pieces(tmp_path, label):
     """「1上」「1下」「3左」「1东侧」这种方位写法是真编号（第二轮第一条正则把它们当「数字 + 一两个字」的分组挡掉了），
     「F1」「1F-01」「2号A」「B1」「2号」照旧收。"""

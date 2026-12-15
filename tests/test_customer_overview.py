@@ -33,6 +33,7 @@ def _list_files(conn, f, *, limit=None):
     orders = _co._orders(conn, f) if f.order_ids is not None else []
     return _co._files(conn, f, orders, limit or _co.file_limit())
 from bll.store.order_filter import LedgerFilter  # noqa: E402
+from tests.every_row import every_row
 
 
 def _seed(conn):
@@ -339,7 +340,7 @@ def test_list_files_passes_mtime_and_matches_build_overview():
     conn.close()
 
 
-@pytest.mark.parametrize("branch", _VIA_DOCUMENTS)
+@every_row("branch", _VIA_DOCUMENTS)
 def test_order_label_follows_the_union_inside_the_folder(branch):
     """只经任务单 / 料单 / 合同（原件或回传扫描件）挂进 JX-9 的文件，自己的 files.order_id 是空的。
     它在 JX-9 的文件夹里列着，「所属订单」那一格就得写 JX-9——2026-09-24 以前写的是空串，
@@ -361,7 +362,7 @@ def test_order_label_follows_the_union_inside_the_folder(branch):
     conn.close()
 
 
-@pytest.mark.parametrize("branch", _VIA_DOCUMENTS)
+@every_row("branch", _VIA_DOCUMENTS)
 def test_a_document_that_is_not_in_any_order_does_not_lend_one(branch):
     """解析出来的单据本身还没挂单时，它的来源文件照样哪一单都不属于——不许凭空写一单。"""
     conn, _oid, file = _one_order_db()

@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+from tests.every_row import every_row
 
 SRC = "15+2.28PVB+15+16Ar+15+2.28PVB+15（全超白）"
 STAFF = "15mm超白钢化+2.28PVB(透明)+15mm超白钢化+16Ar(结)+15mm超白钢化+2.28PVB(透明)+15mm超白钢化"
@@ -37,7 +38,7 @@ def test_canonical_config_writes_what_the_staff_wrote():
     assert any("钢化" in n for n in notes) and any("透明" in n for n in notes)
 
 
-@pytest.mark.parametrize("src, ctx, temper, film, want", [
+@every_row("src, ctx, temper, film, want", [
     # 没配本厂缺省：只补 mm、「全超白」写进每一片——mm 每次都在
     (SRC, "", "", "", "15mm超白+2.28PVB+15mm超白+16Ar+15mm超白+2.28PVB+15mm超白"),
     ("19厘超白", "", "钢化", "", "19mm超白"),                                          # 单片不是夹胶 / 中空：不补钢化
@@ -82,7 +83,7 @@ def test_a_rejected_rewrite_still_gets_the_mm():
     assert any("按本厂缺省" in s for s in said)
 
 
-@pytest.mark.parametrize("model", [
+@every_row("model", [
     "15mm超白+2.28PVB+15mm超白+16Ar(结)+15mm超白+2.28PVB+15mm超白",                       # 缺省交给程序补
     "15mm超白钢化+2.28PVB(透明)+15mm超白钢化+16Ar(结)+15mm超白钢化+2.28PVB(透明)+15mm超白钢化",  # 模型自己写了缺省
 ])
@@ -148,7 +149,7 @@ def test_config_defaults_come_from_the_factory_rules_not_the_program():
     assert program.config_defaults(odd) == none
 
 
-@pytest.mark.parametrize("params, ok", [
+@every_row("params, ok", [
     ({"part": "钢化程度", "value": "钢化"}, True),
     ({"part": "钢化程度", "value": "半钢化"}, True),
     ({"part": "胶片颜色", "value": "透明"}, True),
@@ -190,7 +191,7 @@ SRC_PLAIN = "8Low-E+1.52PVB+8"
 STAFF_PLAIN = "8mm超白Low-E钢化+1.52PVB(透明)+8mm超白钢化"
 
 
-@pytest.mark.parametrize("src, ctx, want", [
+@every_row("src, ctx, want", [
     (SRC_PLAIN, "", STAFF_PLAIN),                                                  # 一片都没写颜色：每片 mm 后面写超白
     ("6+12A+6", "", "6mm超白钢化+12A+6mm超白钢化"),
     ("19厘", "", "19mm超白"),                                                      # 单片：颜色照补，钢化不补（不是夹胶 / 中空）
@@ -224,7 +225,7 @@ def test_without_the_rule_nothing_is_added():
     assert canonical_config(SRC_PLAIN, "", temper="钢化", film_color="透明")[0] == "8mmLow-E钢化+1.52PVB(透明)+8mm钢化"
 
 
-@pytest.mark.parametrize("model", [
+@every_row("model", [
     "8mmLow-E钢化+1.52PVB(透明)+8mm钢化",                   # 模型没写颜色：程序补
     STAFF_PLAIN,                                            # 模型照规则写了超白：和程序写好的那一份对得上，收下
     "8mm白玻Low-E钢化+1.52PVB(透明)+8mm白玻钢化",           # 模型写错成白玻：不采用，印程序写好的那一份
@@ -289,7 +290,7 @@ def test_film_wrap_is_packaging():
     assert w.packaging_of("没提包装") == "裸片"
 
 
-@pytest.mark.parametrize("line, want", [
+@every_row("line, want", [
     ("中空：充氩气，双面贴膜结构胶；", "中空：充氩气，结构胶；"),
     ("中空：折弯铝条，黑色结构胶，16Ar；飞边见图纸，飞边涂黑；", "中空：折弯铝条，黑色结构胶，充氩气；飞边见图纸，飞边涂黑；"),
     ("中空：12A，黑色结构胶；", "中空：黑色结构胶；"),
@@ -317,7 +318,7 @@ R31 = ("rule:31", "when_missing", {"name": "结构胶", "detect": ["结构胶", 
 ITEMS = [{"product_config": STAFF}]
 
 
-@pytest.mark.parametrize("req, src, want", [
+@every_row("req, src, want", [
     ("精磨四边。\n中空：充氩气，结构胶；", HAND, "中空：折弯铝条，黑色结构胶，充氩气；"),
     ("精磨四边。\n中空：铝条，黑色结构胶，充氩气；", HAND, "中空：折弯铝条，黑色结构胶，充氩气；"),
     ("中空：充氩气，黑色结构胶；飞边见图纸，飞边涂黑；", "结构胶", "中空：折弯铝条，黑色结构胶，充氩气；飞边见图纸，飞边涂黑；"),

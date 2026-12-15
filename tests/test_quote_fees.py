@@ -15,6 +15,7 @@ from bll.quote_core import cost, fees, layers
 from bll.quote_core.build import build_ledger
 from bll.quote_core.model import QuoteItem, QuoteParams, Tables
 from tests import quote_mat
+from tests.every_row import every_row
 
 PARAMS = {
     "enabled": True, "density_t_per_m3": 2.5, "breakage_rate": 0.97,
@@ -136,7 +137,7 @@ def test_half_bent_tempered_is_not_priced_as_full_tempered() -> None:
 
 # ---------------------------------------------------------------- PVB 按 0.38mm 一层
 
-@pytest.mark.parametrize("film,layers_n", [("0.76", 2), ("1.14", 3), ("1.52", 4), ("1.9", 5), ("2.28", 6), ("3.04", 8)])
+@every_row("film,layers_n", [("0.76", 2), ("1.14", 3), ("1.52", 4), ("1.9", 5), ("2.28", 6), ("3.04", 8)])
 def test_pvb_is_charged_per_038mm_layer(film, layers_n) -> None:
     led = _ledger([_item(config=f"8超白+{film}PVB+8超白")])
     assert _f(_unit(led).value) == pytest.approx(round(PANE8 * 2 + 20 * layers_n, 2), abs=0.02)

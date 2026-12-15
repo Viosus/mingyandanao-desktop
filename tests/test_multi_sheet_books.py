@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -258,7 +259,7 @@ _REAL = [
 ]
 
 
-@pytest.mark.parametrize("name,material,contract", _REAL, ids=[r[0].rsplit("/", 1)[-1] for r in _REAL])
+@every_row("name,material,contract", _REAL, ids=[r[0].rsplit("/", 1)[-1] for r in _REAL])
 def test_real_workbooks_read_in_full(name, material, contract) -> None:
     from bll.knowledge import doc_formats
     from bll.parsers import xls_material

@@ -40,6 +40,7 @@ from tests import probes_shell as ps  # noqa: E402
 from ui.widgets import eye_assistant as eye_mod  # noqa: E402
 from ui.widgets import eye_paint  # noqa: E402
 from ui.widgets.eye_assistant import EYE_DEFAULTS, EyeAssistant, eye_setting  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -194,8 +195,8 @@ def test_badge_sits_at_the_top_right_and_flips_to_the_inside_when_the_eye_hugs_t
     assert reach < R < reach + big
 
 
-@pytest.mark.parametrize("kind", ["bang", "question"])
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("kind", ["bang", "question"])
+@every_row("mode", ["light", "dark"])
 def test_badge_is_a_red_disc_with_a_pale_mark_and_a_halo(kind: str, mode: str) -> None:
     tk = theme.tokens(mode)
     img = _paint(lambda p: eye_paint.paint_badge(p, QPointF(30, 30), 16.0, kind, tk), 60, 60)

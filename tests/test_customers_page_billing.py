@@ -31,6 +31,7 @@ from bll.brain.models import Customer  # noqa: E402
 from tests import probes_brain as pb  # noqa: E402
 from tests.test_customers_page_offscreen import FakeBrain, _enter, _open, _page  # noqa: E402
 from ui.widgets.brain.invoice_dialogs import InvoiceRequestDialog, LicenseReadDialog  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 LICENSE = {"file_name": "执照.jpg", "content_type": "image/jpeg", "size_bytes": 10,
@@ -246,12 +247,12 @@ def test_明细窗_认不出的格说是哪一格_一行不填也能出() -> Non
     assert dlg.add_row() == 1 and dlg.add_row() == -1, "到上限不再加"
 
 
-@pytest.mark.parametrize("raw,want", [("13", 0.13), ("13%", 0.13), ("0.13", 0.13), ("", None), ("0", 0.0)])
+@every_row("raw,want", [("13", 0.13), ("13%", 0.13), ("0.13", 0.13), ("", None), ("0", 0.0)])
 def test_税率认法(raw, want) -> None:
     assert IF.parse_tax_rate(raw) == want
 
 
-@pytest.mark.parametrize("raw", ["abc", "-1", "100", "1e999"])
+@every_row("raw", ["abc", "-1", "100", "1e999"])
 def test_税率认不出(raw) -> None:
     with pytest.raises(ValueError):
         IF.parse_tax_rate(raw)

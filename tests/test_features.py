@@ -25,6 +25,7 @@ from bll.auth import access_admin, features
 from bll.auth.access_admin import Member, Role
 from bll.auth.service import Identity
 from bll.auth.tokens import sign_gls1, verify_gls1
+from tests.every_row import every_row
 
 _SECRET = "company-secret-not-real"
 
@@ -57,7 +58,7 @@ def test_the_catalog_is_two_levels_with_well_formed_unique_keys():
     assert features.ALWAYS == {"settings"}
 
 
-@pytest.mark.parametrize("key, ok", [
+@every_row("key, ok", [
     ("*", True), ("orders", True), ("orders.export", True), ("orders.*", True),
     ("Orders", False), ("orders.", False), ("orders..x", False), (".x", False), ("orders.Export", False),
     ("a b", False), ("", False), (None, False), ("orders.export.x", False),

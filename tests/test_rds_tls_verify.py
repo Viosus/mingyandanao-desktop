@@ -15,6 +15,7 @@ import threading
 import pytest
 
 from bll.store import dbapi, rds_ca
+from tests.every_row import every_row
 
 RDS = "rm-2zer4wo1r185lv7i3ko.mysql.rds.aliyuncs.com"
 TEST_HOST = "rm-test.mysql.rds.aliyuncs.com"
@@ -31,7 +32,7 @@ def _fingerprint(pem: str) -> str:
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
-@pytest.mark.parametrize("name", sorted(FINGERPRINTS))
+@every_row("name", sorted(FINGERPRINTS))
 def test_the_pinned_region_cas_are_the_ones_we_checked(name):
     assert _fingerprint(getattr(rds_ca, name)) == FINGERPRINTS[name]
     assert getattr(rds_ca, name) in rds_ca.PINNED

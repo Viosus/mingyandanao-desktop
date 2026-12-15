@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -51,7 +52,7 @@ def _render(mod_name: str, fn_name: str, tmp_path: Path, name: str, **kw):
     return fn(data, values, out_path=tmp_path / f"{name}.xlsx", **kw)
 
 
-@pytest.mark.parametrize("mod,fn,zh", RENDERERS)
+@every_row("mod,fn,zh", RENDERERS)
 def test_a_half_filled_document_still_comes_out(tmp_path, mod, fn, zh) -> None:
     """一行明细都没有，也要出一份——抬头那几格是模型真读出来的，不该跟着作废。"""
     out, missing, note = _render(mod, fn, tmp_path, zh, allow_empty=True)
@@ -70,7 +71,7 @@ def test_a_half_filled_document_still_comes_out(tmp_path, mod, fn, zh) -> None:
     assert "河北金昌达玻璃制品有限公司" in said, "读出来的抬头要落到纸上"
 
 
-@pytest.mark.parametrize("mod,fn,zh", RENDERERS)
+@every_row("mod,fn,zh", RENDERERS)
 def test_the_empty_cells_stay_empty(tmp_path, mod, fn, zh) -> None:
     """**半成品不等于编数**：没有的格子一个 0 都不许写（铁律 3）。"""
     from openpyxl import load_workbook
@@ -85,7 +86,7 @@ def test_the_empty_cells_stay_empty(tmp_path, mod, fn, zh) -> None:
     assert 0 not in nums, f"表体空着的时候写了 0：{nums}"
 
 
-@pytest.mark.parametrize("mod,fn,zh", RENDERERS)
+@every_row("mod,fn,zh", RENDERERS)
 def test_the_order_page_gate_is_untouched(tmp_path, mod, fn, zh) -> None:
     """**接单页那条路照旧拦住**：那边没有明细是「这一单还不能出单据」，
     不是「这份文件没读全」。两回事，所以 `allow_empty` 缺省 False。"""

@@ -12,6 +12,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "web" / "deploy"
@@ -22,7 +23,7 @@ def _companies_in_map() -> list[str]:
     return [sid for sid in re.findall(r"^\s*([a-z][a-z0-9_]*)\s+\d+;", text, re.M) if sid != "default"]
 
 
-@pytest.mark.parametrize("unit", ["brain-web@.service", "brain-web-backup@.service"])
+@every_row("unit", ["brain-web@.service", "brain-web-backup@.service"])
 def test_both_units_see_only_their_own_company(unit):
     text = (DEPLOY / unit).read_text(encoding="utf-8")
     lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]

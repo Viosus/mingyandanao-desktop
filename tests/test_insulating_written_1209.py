@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from bll.rules import program
+from tests.every_row import every_row
 
 R31 = ("rule:31", "when_missing", {"name": "结构胶", "detect": ["结构胶", "硅酮", "密封胶"], "value": "黑色结构胶",
                                    "mode": "fill", "when": "insulated"})
@@ -37,7 +38,7 @@ def test_both_ways_the_model_answered_end_up_the_same() -> None:
         == ["中空：折弯铝条，黑色结构胶，充氩气；"]
 
 
-@pytest.mark.parametrize("req", [
+@every_row("req", [
     "中空：折弯铝条，灰色硅酮胶，充氩气；",          # 中空那一行里写着
     "中空：折弯铝条，充氩气；\n结构胶：灰色结构胶；",  # 开头名字就是它
     "中空：折弯铝条，充氩气；\n用灰色结构胶",          # 哪一行写着名字本身

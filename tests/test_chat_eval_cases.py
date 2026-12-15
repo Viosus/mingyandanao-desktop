@@ -19,11 +19,12 @@ for p in (ROOT, ROOT / "tools"):
 
 import chat_eval_cases as cases  # noqa: E402
 import run_chat_eval as runner  # noqa: E402
+from tests.every_row import every_row
 
 FAST = [k for k, c in cases.CASES.items() if not c.slow]
 
 
-@pytest.mark.parametrize("key", FAST)
+@every_row("key", FAST)
 def test_each_case_seeds_an_empty_db_and_does_not_pass_without_the_model(key, tmp_path, monkeypatch):
     from bll.store import db
 

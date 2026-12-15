@@ -36,6 +36,7 @@ from bll.dwg.numbering_plan import (                             # noqa: E402
 )
 from schemas.dwg import GlassPiece, NumberingPlanSpec            # noqa: E402
 from schemas.order import MaterialLine                           # noqa: E402
+from tests.every_row import every_row
 
 GEN_AT = "2026-08-27"          # 固定生成日期：测试必须可复现，不许模块里取系统时间
 TITLE_TEXT_COUNT = 5           # 标题栏恒 5 行：标题/图号/比例/日期/统计
@@ -236,7 +237,7 @@ def test_columns_one_per_row(tmp_path: Path):
     assert _rows_of(msp) == [1, 1, 1]
 
 
-@pytest.mark.parametrize("count", [1, 2, 4, 9, 13, 30])
+@every_row("count", [1, 2, 4, 9, 13, 30])
 def test_auto_columns_layout_never_overlaps(tmp_path: Path, count: int):
     # 故意混大小片：小片不能被大片的格位吃掉
     pieces = [

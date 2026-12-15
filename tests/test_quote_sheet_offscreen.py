@@ -22,6 +22,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QThread  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.formats import convert_queue as fq  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 FLAT = "6mm超白钢化+12A+6mm超白钢化"
@@ -88,7 +89,7 @@ def _options(page) -> list:
     return [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]
 
 
-@pytest.mark.parametrize("target,key,suffix,label", [("xlsx", "quote", ".xlsx", "Excel（报价单）"),
+@every_row("target,key,suffix,label", [("xlsx", "quote", ".xlsx", "Excel（报价单）"),
                                                      ("docx", "quote_word", ".docx", "Word（报价单）")])
 def test_the_format_page_turns_a_file_into_a_quote(monkeypatch, tmp_path, target, key, suffix, label) -> None:
     page = _page(monkeypatch, tmp_path)

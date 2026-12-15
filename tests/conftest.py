@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import itertools
+import re
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,33 @@ REAL_DATA_ROOT_FN = None
 
 #: 同理，另外两个被会话级兜底换掉的原函数（`bll.config.user_config_dir`、`bll.store.db.default_db_path`）
 REAL_FNS: dict = {}
+
+#: 每条用例的隔离目录按进程内序号建（`_fresh_dir`）
+_DIR_SEQ = itertools.count()
+
+
+def _fresh_dir(tmp_path_factory, name: str) -> Path:
+    """建一个这条用例专用的空目录（2026-12-14）。
+
+    `tmp_path_factory.mktemp` 每建一个目录都把整个 basetemp 扫一遍找最大序号，而下面的 autouse 夹具每条用例
+    要建九个：一个 worker 跑到第两千条时 basetemp 下已有一万八千个目录，每条用例光建目录就要 0.1 秒，
+    全套一半的耗时花在这儿（实测第 0 条 4 毫秒、第 2000 条 107 毫秒）。这里改成进程内序号、建在 basetemp
+    下的 `iso/` 里，O(1)；每条用例照旧拿到一个全新的空目录，隔离不变。"""
+    root = tmp_path_factory.getbasetemp() / "iso"
+    while True:
+        path = root / f"{name}{next(_DIR_SEQ)}"
+        try:
+            path.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return path
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory, request) -> Path:
+    """同 pytest 自带的 `tmp_path`（这条用例一个空目录，名字取用例名前 30 个字），只是不扫 basetemp（见 `_fresh_dir`）。
+    `_isolate_knowledge_files` 每条用例都要它，原样用自带的那份，全套每条都多付一次扫目录。"""
+    return _fresh_dir(tmp_path_factory, re.sub(r"[\W]", "_", request.node.name)[:30])
 
 
 def pytest_configure(config):
@@ -204,6 +233,11 @@ def pytest_configure(config):
     from bll.rules import contract_learn as _contract_learn
 
     _contract_learn.AUTO = False
+    # 助手自己跑（2026-12-15）：测试全程不起定时器、不开对话、不问模型（要测的用例直接调 `autorun.sweep` 并传假服务 /
+    # 自己把 `agent_autorun.AUTO` 打开）
+    from activity import agent_autorun as _agent_autorun
+
+    _agent_autorun.AUTO = False
     # 收件齐了后台先转合同草稿（2026-10-21）：测试全程不排、不问模型（要测的用例自己打开 `contract_draft.AUTO`）
     from bll.formats import contract_draft as _contract_draft
 
@@ -301,7 +335,7 @@ def _isolate_user_config(tmp_path_factory, monkeypatch):
     """把可写配置目录指到临时路径，隔离掉对真实 ui.yaml 的写入。"""
     import bll.config as cfg_mod
 
-    sandbox = tmp_path_factory.mktemp("user_config")
+    sandbox = _fresh_dir(tmp_path_factory, "user_config")
     monkeypatch.setattr(cfg_mod, "user_config_dir", lambda: Path(sandbox))
     yield
 
@@ -322,7 +356,7 @@ def _isolate_real_database(tmp_path_factory, monkeypatch):
     """
     import bll.store.db as db_mod
 
-    sandbox = tmp_path_factory.mktemp("real_db")
+    sandbox = _fresh_dir(tmp_path_factory, "real_db")
     monkeypatch.setattr(db_mod, "default_db_path", lambda: Path(sandbox) / "erpf.db")
     monkeypatch.setattr(db_mod, "load_db_config", lambda: {"engine": "sqlite"})
     yield
@@ -344,7 +378,7 @@ def _isolate_blob_cache(tmp_path_factory, monkeypatch):
     """
     import bll.store.blobs as blobs_mod
 
-    sandbox = tmp_path_factory.mktemp("blob_cache")
+    sandbox = _fresh_dir(tmp_path_factory, "blob_cache")
 
     def _fake_root(cfg=None):
         bucket = blobs_mod._safe_seg(getattr(cfg, "bucket", "")) or "_unconfigured"
@@ -365,7 +399,7 @@ def _isolate_convert_log(tmp_path_factory, monkeypatch):
     """
     from bll.formats import convert_log
 
-    sandbox = tmp_path_factory.mktemp("convert_log")
+    sandbox = _fresh_dir(tmp_path_factory, "convert_log")
     monkeypatch.setattr(convert_log, "log_path", lambda: Path(sandbox) / convert_log.LOG_NAME)
     yield
 
@@ -416,7 +450,7 @@ def _isolate_brain_cache(tmp_path_factory, monkeypatch):
     """
     from bll.brain import cache as brain_cache
 
-    sandbox = tmp_path_factory.mktemp("brain_cache")
+    sandbox = _fresh_dir(tmp_path_factory, "brain_cache")
     monkeypatch.setattr(brain_cache, "_root", lambda: Path(sandbox))
     yield
 
@@ -438,7 +472,7 @@ def _isolate_data_root(tmp_path_factory, monkeypatch):
     """
     import bll.config as cfg_mod
 
-    sandbox = Path(tmp_path_factory.mktemp("data_root"))
+    sandbox = Path(_fresh_dir(tmp_path_factory, "data_root"))
     monkeypatch.setattr(cfg_mod, "_data_root", lambda: sandbox)
     yield
 
@@ -640,7 +674,7 @@ def _isolate_todos_file(tmp_path_factory, monkeypatch):
     """
     from bll.todos import local_store
 
-    sandbox = tmp_path_factory.mktemp("todos")
+    sandbox = _fresh_dir(tmp_path_factory, "todos")
     monkeypatch.setattr(local_store, "path", lambda: Path(sandbox) / local_store.FILE_NAME)
     # 服务器上的待办在这台电脑上弹过没有（2026-11-05 三端互通）：同一个沙箱
     from bll.todos import notified
@@ -659,7 +693,7 @@ def _isolate_inbox_cache(tmp_path_factory, monkeypatch):
     """
     from bll.inbox import facts_store
 
-    sandbox = tmp_path_factory.mktemp("inbox_cache")
+    sandbox = _fresh_dir(tmp_path_factory, "inbox_cache")
     monkeypatch.setattr(facts_store, "cache_dir", lambda: Path(sandbox))
     facts_store.reset_probe()
     # 调度的两个测试缝（同 upload_tasks.SYNC）：资源页刷新后缺省不自动排（几十条既有的资源页用例

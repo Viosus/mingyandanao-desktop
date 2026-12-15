@@ -28,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bll import clock  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
+from tests.every_row import every_row
 
 
 def _list_files(conn, f, *, limit=None):
@@ -136,7 +137,7 @@ def test_month_headers_this_year_other_year_and_missing() -> None:
     assert ct.month_header("", TODAY) == "日期未提供"
 
 
-@pytest.mark.parametrize(("raw", "key"), [
+@every_row(("raw", "key"), [
     ("2026-09-16", "2026-09"), ("2026.9.3", "2026-09"), ("2026/09/03 10:00", "2026-09"),
     ("2026年9月", "2026-09"), ("2026年9月3日", "2026-09"), ("20260903", "2026-09"),
     (datetime(2025, 1, 2, 3, 4), "2025-01"), ("2026-13-01", ""), ("随便写的", ""),
@@ -365,7 +366,7 @@ def test_an_unknown_doc_kind_says_the_same_words_in_table_card_and_copy() -> Non
     assert page._files_table.item(0, 1).text() == ct.file_values(row)[1]   # noqa: SLF001
 
 
-@pytest.mark.parametrize(("row", "said"), [
+@every_row(("row", "said"), [
     # 别处照老写法 `DOC_KIND_ZH.get(码, 码)` 拼的行：那一格装的就是码本身
     ({"doc_kind": "plugin_new_kind", "doc_kind_zh": "plugin_new_kind"}, "未知类型"),
     ({"doc_kind": "customer_source", "doc_kind_zh": "customer_source"}, "客户来件"),

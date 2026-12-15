@@ -18,6 +18,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- 1. 差得少才照图纸
@@ -140,7 +141,7 @@ def test_build_does_not_backfill_the_old_deposit():
 
 # ---------------------------------------------------------------- 3. 提货那道闸
 
-@pytest.mark.parametrize("source, mode, kept", [
+@every_row("source, mode, kept", [
     ("送货地址：\n530不含税 / 不含运费。胡荣广", "乙方送货", False),     # 只有空标签与不含运费
     ("送货地址：天津西青", "乙方送货", True),
     ("含税含运，木箱", "代办运输", True),
@@ -206,7 +207,7 @@ def test_a_not_a_place_delivery_spot_is_not_printed():
     assert wording_pass.not_a_place("够一车送货") and not wording_pass.not_a_place("佛山市")
 
 
-@pytest.mark.parametrize("source, mode, want", [
+@every_row("source, mode, want", [
     ("含税含运费，木箱包装", "代办运输", "木箱包装，送货。"),
     ("含税含运费，木箱包装", "", "木箱包装。"),                  # 没勾就不补
     ("出厂价，木箱", "甲方自提", "木箱包装，自提。"),
@@ -231,7 +232,7 @@ def test_the_vet_lines_call_site_passes_the_mode():
 
 # ---------------------------------------------------------------- 5. 产品名称字序、工地不是项目名
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("8mm超白半钢化双银Low-E+12Ar+8mm超白半钢化无银Low-e", "8mm超白双银Low-E半钢化+12Ar+8mm超白无银Low-e半钢化"),
     ("8mm超白弯半钢化无银Low-e", "8mm超白无银Low-e弯半钢化"),
     ("8mm超白双银Low-E钢化+12Ar+8mm超白钢化", "8mm超白双银Low-E钢化+12Ar+8mm超白钢化"),
@@ -255,7 +256,7 @@ def test_an_accepted_rewrite_gets_the_coating_order_too():
     assert rows[0]["product_config"] == "8mm超白双银Low-E钢化+12Ar+8mm超白无银Low-e钢化"
 
 
-@pytest.mark.parametrize("source", ["19超白钢化\n精磨边\n天津工地\n", ""])
+@every_row("source", ["19超白钢化\n精磨边\n天津工地\n", ""])
 def test_a_worksite_is_not_a_project_name(source):
     from bll.formats import form_check
 

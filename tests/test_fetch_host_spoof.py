@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from bll.store import blobs
+from tests.every_row import every_row
 
 _GOOD = "oceanjacy-big-event.oss-cn-beijing.aliyuncs.com"
 
@@ -30,7 +31,7 @@ def _allow_only_good(monkeypatch):
     monkeypatch.setattr(httpx, "get", _never)
 
 
-@pytest.mark.parametrize("url", [
+@every_row("url", [
     f"https://{_GOOD}.evil.com/a.pdf",          # 后缀伪装
     f"https://evil-{_GOOD}/a.pdf",              # 前缀粘连
     f"https://x{_GOOD}/a.pdf",                  # 前面多一个字

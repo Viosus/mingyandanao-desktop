@@ -17,6 +17,7 @@ from bll.dwg.draw import emit, geometry as g, hardware, standard, verify
 from bll.dwg.draw.resolve import resolve
 from bll.dwg.draw.standard import Std
 from tests import draw_fixtures as fx
+from tests.every_row import every_row
 
 STD = fx.standard()
 
@@ -278,7 +279,7 @@ def test_countersunk_pair_opens_the_cone_on_a_only_and_spaces_each_row_of_holes(
 
 # ---------------------------------------------------------------- 写 DXF、自检
 
-@pytest.mark.parametrize("name", sorted(fx.SPECS))
+@every_row("name", sorted(fx.SPECS))
 def test_every_fixture_draws_and_passes_its_own_check(name):
     doc, built = _doc(name)
     assert verify.check(doc, built) == []

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from bll import company_logo
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 WORD_TEMPLATES = ("大合同.docx", "工程玻璃定作加工合同.docx")
@@ -46,7 +47,7 @@ def _image_of(doc, drawing) -> bytes:
     return doc.part.related_parts[blip.get(qn("r:embed"))].blob
 
 
-@pytest.mark.parametrize("name", WORD_TEMPLATES)
+@every_row("name", WORD_TEMPLATES)
 def test_shipped_word_templates_carry_only_the_blank_placeholder(name):
     doc, pics = _pictures(ROOT / "templates" / name)
     assert pics, "logo 的位置还在（换成占位图，不是删掉框）"
@@ -59,14 +60,14 @@ def test_shipped_word_templates_carry_only_the_blank_placeholder(name):
     assert big == [], f"模板里不许再有厂家的图：{big}"
 
 
-@pytest.mark.parametrize("name", WORD_TEMPLATES)
+@every_row("name", WORD_TEMPLATES)
 def test_without_a_logo_the_picture_is_removed(name):
     doc, _pics = _pictures(ROOT / "templates" / name)
     assert company_logo.apply(doc, {"name": "某某玻璃有限公司"}) is False
     assert company_logo._picture_drawings(doc.element) == []
 
 
-@pytest.mark.parametrize("name", WORD_TEMPLATES)
+@every_row("name", WORD_TEMPLATES)
 def test_with_a_logo_it_is_placed_and_keeps_its_aspect(name):
     from docx.oxml.ns import qn
 

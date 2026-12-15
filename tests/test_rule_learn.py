@@ -24,6 +24,7 @@ import pytest
 
 from bll.knowledge.model import Page
 from bll.rules import contract_diff, drafts, leak_check, samples, trial
+from tests.every_row import every_row
 
 SOURCE = ("下单资料\n需方：某某门窗\n加工要求：钢化白色釉料，精磨四边。\n"
           "A-01 8mm超白钢化 宽1200 高2400 数量2\nA-02 8mm超白钢化 宽1000 高2000 数量1\n")
@@ -369,7 +370,7 @@ def _dated(tmp_path, day: str, *, made_on: str | None = None):
     return human, machine
 
 
-@pytest.mark.parametrize("day,made_on,program", [
+@every_row("day,made_on,program", [
     ("2026 年 11月 02日", None, True),              # 今天转的
     ("2026-10-27", "2026-10-27", True),              # 早先转出来的那一份：开单当天就是它写成那一天
     ("2026-10-29", "2026-10-27", False),             # 两天都不是：照差异报

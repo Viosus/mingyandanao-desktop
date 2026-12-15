@@ -25,6 +25,7 @@ from bll.formats import sheet_facts as sf
 from bll.inbox import glass_spec
 from bll.quote_core import glass_name as gn
 from bll.quote_core.layers import parse_layers, thickness_sequence
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,12 +60,12 @@ SAME = [
 ]
 
 
-@pytest.mark.parametrize("base,variant", [(b, v) for b, vs in SAME for v in vs])
+@every_row("base,variant", [(b, v) for b, vs in SAME for v in vs])
 def test_another_way_of_writing_reads_the_same(base, variant) -> None:
     assert shape(variant) == shape(base), (base, variant)
 
 
-@pytest.mark.parametrize("base,variant", [(b, v) for b, vs in SAME for v in vs])
+@every_row("base,variant", [(b, v) for b, vs in SAME for v in vs])
 def test_every_reader_agrees_on_another_way_of_writing(base, variant) -> None:
     """报价、审单、几玻几腔、加工要求的叫法、厚度指纹：换了写法结论一样。"""
     a, b = parse_layers(base), parse_layers(variant)
@@ -98,7 +99,7 @@ def test_writing_the_name_reads_the_same_way() -> None:
     assert out == "6mm超白钢化+12A+6mm超白钢化"
 
 
-@pytest.mark.parametrize("src,dst", [
+@every_row("src,dst", [
     ("19mm超白钢化玻璃+15A+19mm超白钢化玻璃", "19mm超白钢化+15A+19mm超白钢化"),
     ("19mm超白钢化+15A充氩+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),
     ("19mm超白钢化+15mm氩气+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),
@@ -108,7 +109,7 @@ def test_the_config_gate_takes_the_same_glass_written_another_way(src, dst) -> N
     assert sf._config_safe(src, dst, src) == ""
 
 
-@pytest.mark.parametrize("src,dst", [
+@every_row("src,dst", [
     ("19mm超白钢化+15A+19mm超白钢化", "19mm超白钢化+15Ar+19mm超白钢化"),      # 没写充氩，不许添
     ("19mm超白钢化+15A+19mm超白钢化", "19mm超白半钢化+15A+19mm超白钢化"),     # 钢化程度
     ("19mm超白钢化+15A+19mm超白钢化", "19mm超白钢化+12A+19mm超白钢化"),       # 数字
@@ -125,7 +126,7 @@ NOT_GLASS = ["3mm铝单板", "4mm铝塑板", "20mm蜂窝铝板", "6063铝合金�
 GLASS = ["6mm超白钢化", "5mm银镜", "19mm单片防火玻璃", "8mm磨砂玻璃", "6+1.52PVB调光膜+6", "6mm超白钢化+12A不锈钢间隔条+6"]
 
 
-@pytest.mark.parametrize("text", NOT_GLASS)
+@every_row("text", NOT_GLASS)
 def test_what_is_not_glass_is_not_read_as_glass(text) -> None:
     assert gn.parse(text).not_glass, text
     assert glass_spec.read(text).not_glass, text
@@ -134,7 +135,7 @@ def test_what_is_not_glass_is_not_read_as_glass(text) -> None:
     assert "mm" not in out.replace(text, "") and out.startswith(text.split("mm")[0]), out   # 不给它补 mm、补颜色
 
 
-@pytest.mark.parametrize("text", GLASS)
+@every_row("text", GLASS)
 def test_glass_stays_glass(text) -> None:
     assert not gn.parse(text).not_glass and gn.parse(text).panes, text
 
@@ -147,7 +148,7 @@ def test_not_glass_rows_are_not_asked_about_processing() -> None:
 
 # ---------------------------------------------------------------- 3. 拆不出照实说
 
-@pytest.mark.parametrize("text", ["10*2", "926*3332*15mm=2件", "125R"])
+@every_row("text", ["10*2", "926*3332*15mm=2件", "125R"])
 def test_what_cannot_be_split_is_said(text) -> None:
     name = gn.parse(text)
     assert not name.readable and name.problems, text
@@ -240,7 +241,7 @@ GONE = {
 }
 
 
-@pytest.mark.parametrize("module", sorted(GONE))
+@every_row("module", sorted(GONE))
 def test_the_old_readers_stay_gone(module) -> None:
     import importlib
 

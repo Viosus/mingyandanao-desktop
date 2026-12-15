@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from bll.formats import pdf_excel as pe
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "samples" / "26.8.17金昌达合同带料钢均质夹胶.pdf"
@@ -276,7 +277,7 @@ def test_the_product_is_registered_as_converted_not_export(tmp_path) -> None:
 
 # ---------------------------------------------------------------- 字体名、数字
 
-@pytest.mark.parametrize("raw, want", [
+@every_row("raw, want", [
     ("LNUHNF+SimSun", ("宋体", False, False)),
     ("ESHXQI+TimesNewRomanPS-BoldMT", ("Times New Roman", True, False)),
     ("WIZZPW+KaiTi_GB2312", ("楷体", False, False)),
@@ -299,7 +300,7 @@ def test_font_map_in_the_config_adds_and_overrides(monkeypatch) -> None:
     assert pe.excel_font("FZXiaoBiaoSong-B05S", fonts)[0] == "方正小标宋"
 
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ("610.00", (610.0, "0.00")),
     ("7920", (7920, "General")),           # 整数照厂里 Excel 的样子用常规格式
     ("12.6852", (12.6852, "0.0000")),

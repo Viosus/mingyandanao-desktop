@@ -4,6 +4,9 @@
 
 ## 这块是什么
 
+另一半是**读**（2026-12-14）：明言AI「ERP 查询」那一组用同一个本人账号读 ERP 里的订单（按客户、日期范围、订单号）、明细、挂的销售合同，
+照 ERP 的单汇总返利、出一张返利审批表（`bll/erp_api/orders_read.py`、`bll/erp_rebate.py`、`bll/ai/erp_tools.py`，见口径 30）。
+
 员工用自己的 ERP 账号（LKD，ASP.NET + ExtJS 5）在电脑版里把「已制合同」里的合同（一份，或几份合成一张）录成 ERP 销售订单：对客户 / 项目 / 产品 / 销售合同、取号建单、录明细、附加计费、工序、审核，录完把 JX 号写回文件夹。代码全在 `bll/erp_api/`（纯 bll）。入口：资源页文件夹「已制合同」右键「录进 ERP…」与文件夹那一行「录进 ERP」、明言AI 的 `erp_push`、订单助手卡（最后一题）。网页版没有直连 ERP。与浏览器扩展那条（28 号）无关，那条已弃用。
 
 ## 文件地图
@@ -37,6 +40,10 @@
 | `activity/erp_push_flow.py` | `ErpPushFlow`（`start` / `go` / `push_ask` / `approve_go` / `queue`），各入口共用；`activity/erp_gone_check.py` 后台核单在不在 |
 | `activity/orders_activity.py` | 资源页入口 `push_folder_to_erp`、`push_finals_to_erp`（右键）、`_erp_push_pick`、`_erp_push_merged`、`_erp_push_gate`、`erp_push_order` |
 | `tools/erp_dict_probe.py` | ERP 字典只读探查（全 GET） |
+| `bll/erp_api/orders_read.py` | 读 ERP 订单（2026-12-14）：`find_customer`（ERP 客户档案里认，恰好一家才算）、`list_orders`（客户 + 日期范围 / 只日期 / 订单号，本地逐行再核）、`order_lines`、`contract_lines`、`placed_zh`、`date_type_of` |
+| `bll/erp_rebate.py` | 照 ERP 的单汇总返利：`collect`（每行返利单价照销售合同那一行、两边不一样空着点名）、`merged_form`（并成一张）、`export`（不登记）、`to_json` / `said_of` |
+| `bll/ai/erp_tools.py` | 明言AI「ERP 查询」组：`erp_orders`、`erp_order_lines`、`erp_rebate`（只读）、`erp_rebate_file`（出一张返利审批表、不弹卡） |
+| `tools/erp_order_probe.py` | ERP 订单清单只读探查（全 GET、不印值、口令只经环境变量） |
 | `tests/erp_fake.py` | 假 ERP（测试零联网） |
 
 ## 数据怎么流
@@ -65,6 +72,11 @@ ERP 接口与字段事实（真 ERP 探出来的）：
 - 工艺流程：尺寸确认之后才有 `/SellOrder/SOWip`；工艺确认之后改不了；工序字典 `/BaseItem/ProDict`（先后 FLine：切割 10 < 磨边 28 < 打孔 80 < 彩釉 100 < 钢化 160 < 均质 170 < 外协镀膜 175 < 夹层合片 201 < 中空 300 < 包装 400；防火 / 来料 / 外协夹胶等是 0）。彩釉、均质、外协镀膜跟着产品走（层名带字样），逐片手加的多是打孔、外协中空、夹层下架、包装。
 - 生产任务单 `.1` / `.2`：订单审到生效时 ERP 自己按「产品 + 工艺流程」分组生成，`/ProduceTask/List?sodjno=` 读；明言大脑订单号写不带 `.n` 的订单号本身。
 - 客户档案 `/Customer/List?Placed=T` 一次全部（不理 limit）：联系人 `Linkman`、电话 `FTel` / `Fax`、`FProvince` / `FCITY` / `FREGION`、物流区域 `FSort`、业务员 `BPName`、统计分类 `FCat`、`IsHT` 合同户、`IsCountAR` 账款按项目。项目地区 `/Province/ListByParent`（名字连起来如「河北省沧州市青县」）。
+- 读订单（2026-12-14 `tools/erp_order_probe.py` 只读探两趟）：`/SellOrder/List` 按客户 `CTName` / `ctname` / `CTNo` 服务端能筛；按日期是前端检索栏
+  `dstart` / `dend`（YYYY-MM-DD），`datetype` 取 ''（单据日期）/ 'jh'（交货日期）/ 'tg'（审核日期）；**带日期范围一次交回全部行、不翻页**（limit 不认，
+  锦绣前程 11 月整月 334 行）；不带日期 ERP 只给最近几天 30 行；新的在前，没有 total。表头另有 `TGDate`、`SumNum`、`SumMJ`、`ZJSMJ`、`BizOpName`、`TransNo`。
+  订单明细上 `Price`（订单单价）、`PFPrice`（挂上的销售合同价）、`FLPrice`（返利平方单价）、`TransNo` / `TransID`（S 号 / 合同明细 `LID`）都在；
+  探到的那一行订单行 FLPrice 与合同行一样，Price 与 PFPrice 不一样或一边空。`/SaleSoCtrl/List` 的 CTName 服务端筛不了。
 - 字典：胶深（生产字典，菜单 2006）、包装 / 运输 / 其他费用（销售字典，菜单 2007）读 `/DataDict/List1?ext=dd|sd`（Placed 空 = 全部），加一条 = `MaxCode`（parentcode 字典类别）→ `ExistCode` → `/DataDict/Add`（新条停用）→ `/DataDict/Edit` Placed T。
 
 ## 不能退回去的口径
@@ -105,9 +117,19 @@ ERP 接口与字段事实（真 ERP 探出来的）：
 28. 测试、自检零联网（`session.block_network`），用例只用假 ERP；扩展端录入（`ERP_ASSISTANT_AUTO_ENTER`）缺省关。
 29. 几份已制合同一起录：挑几份时人定合成一张还是各录一张（缺省一个都不勾）；合成一张的那几份宽松地读、合起来再核内容全不全，表头写得不一样的空着问人、两边都摆、一个不预选；一张记在第一份那一行（`final_ids`），有了号那几份都算它的（`_holder`），**只许同样那几份接着录**（`plan_group`），只一份单独录到一半的可以再合进几份接着录那一张；各录一张录成一项才起下一项（2026-12-14）。
 
+30. 明言AI 读 ERP（2026-12-14，用户：「很多erp里面的信息不知道能不能读到，今天锦绣前程张迪尝试用明言AI读取erp中某公司11月的所有订单然后出返利审批表，
+    没有成功」）：「ERP 查询」组四个工具，`needs_db=False`、`needs_data="erp"`（`company_data._has_erp`：电脑版、本厂资料有 ERP 地址才摆）、组归
+    `features.GROUP_FEATURES["erp"]`（侧栏「ERP」那一项）。别退回去：客户先在 ERP 客户档案里认，几家 / 没有交相近的几家问人、不替人挑，认定了按
+    `CTNo` 筛；**服务端筛过的本地逐行再核**（客户编号、那一种日期在范围里），对不上的丢、记个数；不给日期范围又不给订单号不读（ERP 不带日期只给最近几天），
+    范围超过 366 天不读；返利单价照销售合同那一行的 `FLPrice`（0 也算答案），读不到用订单行的，**两边不一样那一行空着、两边都摆、点名哪单第几行**；
+    没挂合同的行订单行上大于 0 才算（0 多半是缺省）；合同单价照订单 `Price`（空 / 0 用 `PFPrice`），两个不一样照 Price 并点名；结算面积、返利总计只用
+    `rebate_form.area` / `rebate_total`；一单有一行算不出不算进合计；返利审批表**所有单并成一张**（用户拍板），项目名称几个项目用「、」连、照时间先后，
+    行按产品第一次出现的先后排（同一种并一格），落 exports、不登记；返利两个工具先过 `rebate_summary._gate`（`orders.rebate` + 看价），过不了一个请求都不发；
+    清单与明细没看价权限不交金额单价返利。没在真 ERP 上跑过工具本身（只读探过接口）、没用真模型问过。
+
 ## 改它要跑的测试
 
-`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
+`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
 
 ## 已知没做 / 没验过
 

@@ -40,6 +40,7 @@ from bll.projects.pricing import P_CHARGE, P_SPARE, P_SPEC, money  # noqa: E402
 from bll.sources import importer  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 from bll.store import order_ops  # noqa: E402
+from tests.every_row import every_row
 
 LEDGER_YAML = ROOT / "tests" / "fixtures" / "price_adjust_ledger.yaml"
 CUSTOMER = "某某建设装饰有限公司"
@@ -133,7 +134,7 @@ def _view(conn):
 # ---------------------------------------------------------------- 纯函数
 
 
-@pytest.mark.parametrize("path, want", [
+@every_row("path, want", [
     (r"C:\x\ZQWL-BLT509 2B#弯弧玻璃提料20251021\提料单.xlsx", date(2025, 10, 21)),
     ("/x/ZQWL-BLT514 2C#玻璃提料2025.12.16/a.xls", date(2025, 12, 16)),
     ("/data/cache/archives/" + "ab" * 32 + "/ZQWL-BLT902 20251213/a.xls", date(2025, 12, 13)),

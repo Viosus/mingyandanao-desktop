@@ -16,6 +16,7 @@ from bll.dwg.frame_strips import FrameFigure, read_frame_strips
 from bll.formats import ai_form, frame_text, price_fill
 from bll.formats.ai_form import FormResult
 from bll.formats.frame_text import FrameHints, FramePrice
+from tests.every_row import every_row
 
 #: 井字峪S8 那一单的逐片（编号 / 高 / 宽 / 片数），用户确认副框 153 米
 JZY = [("S8-19-B01", 4163, 2110, 12), ("S8-19-B02", 4263, 1727, 11), ("S8-19-B03", 4263, 1803, 10),
@@ -29,7 +30,7 @@ def _items(rows, mark: str = "；粘附框"):
 
 # ---------------------------------------------------------------- 认价
 
-@pytest.mark.parametrize("text, value", [
+@every_row("text, value", [
     ("友玻粘附框你还没给他报价\n四十五一米", 45.0),          # 那一单：中文数字、价在下一条消息里
     ("粘附框45元/米", 45.0),
     ("粘附框，45块钱一米", 45.0),
@@ -46,7 +47,7 @@ def test_the_frame_price_is_read_however_the_chat_says_it(text, value) -> None:
     assert got.value == value and not got.ambiguous
 
 
-@pytest.mark.parametrize("text", [
+@every_row("text", [
     "还需要粘副框\n附框您那边提供吗\n是的",                     # 提到了，没报价
     "粘副框四十一米",                                        # 四十一米长，还是四十一米一米：说不清
     "粘附框一米四五",                                        # 一米四五是长度
@@ -70,7 +71,7 @@ def test_chinese_numerals() -> None:
 
 # ---------------------------------------------------------------- 认边
 
-@pytest.mark.parametrize("line, key", [
+@every_row("line, key", [
     ("副框四周都粘", "perimeter"),
     ("粘附框上下两边", "w2"),
     ("粘附框双宽", "w2"),
@@ -177,7 +178,7 @@ def test_rows_not_matched_follow_the_figure_the_frame_lines_name() -> None:
     assert per is not None and set(per.values()) == {"w2"}
 
 
-@pytest.mark.parametrize("figs, lines", [
+@every_row("figs, lines", [
     ([_fig("BL-Z101", 2, 0), _fig("BL-Z103A", 0, 1)], ["粘附框四十五一米"]),            # 没点名、图又画得不一样
     ([_fig("BL-Z101", 2, 0)], ["粘附框四十五一米"]),                                   # 图上没写副框、也没人点它的名
     ([_fig("BL-Z101", 2, 0), _fig("BL-Z103A", 0, 1)], ["粘附框见图BL-Z101", "粘附框见图BL-Z103A"]),   # 点了两张、对不上行
@@ -202,7 +203,7 @@ def _hints(**kw):
     return FrameHints(**base)
 
 
-@pytest.mark.parametrize("extras", [
+@every_row("extras", [
     [{"name": "粘附框", "unit": "米", "unit_price": 45}],      # 模型交了这一行
     [],                                                        # 模型漏了：程序照原文补
 ])

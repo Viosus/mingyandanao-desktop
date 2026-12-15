@@ -40,6 +40,7 @@ from bll.ai import chat_service as cs  # noqa: E402
 from bll.ai.chat_service import ChatService  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
 from bll.store.dbapi import DbUnavailable  # noqa: E402
+from tests.every_row import every_row
 
 _TEXT = "料单BL-503与BL-504在「1-玻璃单」和「4-南立面玻璃」各一行，尺寸数量单价逐字相同。"
 
@@ -121,7 +122,7 @@ def test_default_is_40_in_code_and_template() -> None:
     assert template["chat"]["history_render_turns"] == chat_text.HISTORY_RENDER_DEFAULT, "代码缺省与模板两份不一样"
 
 
-@pytest.mark.parametrize("chat, expected", [
+@every_row("chat, expected", [
     (None, 40),                                   # 装过的老机器：整段 chat 都没有
     ({"dock_width": 420}, 40),                    # 有 chat 段、没有这一格
     ({"history_render_turns": 25}, 25),
@@ -439,7 +440,7 @@ def test_streaming_does_not_yank_the_view_after_earlier_click(tmp_path, monkeypa
     page.close()
 
 
-@pytest.mark.parametrize("bad", ["{not json", "null", '{"a": 1}', "[1, 2]", '"字"'])
+@every_row("bad", ["{not json", "null", '{"a": 1}', "[1, 2]", '"字"'])
 def test_a_broken_tool_record_does_not_block_the_history(bad, monkeypatch) -> None:
     """某一条的 tool_calls_json 坏了：那一条照样摆出来、工具条换成一句说明，
     「更早的对话」照样点得动，前后的记录一条都不丢（复核 #3：原先点一下抛异常、键点不动）。"""

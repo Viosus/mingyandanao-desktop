@@ -308,9 +308,10 @@ def test_chat_page_keys_follow_their_keys(win, as_user):
     chat._set_busy(True)                                                            # noqa: SLF001
     chat._set_busy(False)                                                           # noqa: SLF001
     assert chat._mode_btn.isHidden(), "回答完也不摆"                                    # noqa: SLF001
-    before = len(chat._drop_cards)                                                  # noqa: SLF001
+    before = sum(len(v) for v in chat._tray_items.values())                         # noqa: SLF001
     chat.offer_files([r"C:\x\料单.xls"])
-    assert len(chat._drop_cards) == before, "一张卡都不出"                              # noqa: SLF001
+    assert sum(len(v) for v in chat._tray_items.values()) == before, "一份都不收"       # noqa: SLF001
+    assert chat._tray.isHidden()                                                    # noqa: SLF001
     chat._toggle_tools()                                                            # noqa: SLF001
     assert chat._tools_bar.isHidden()                                               # noqa: SLF001
     chat.show_mode_menu()

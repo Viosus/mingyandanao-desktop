@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 from tests import probes_shell as ps
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -249,7 +250,7 @@ def test_the_format_panel_borrows_and_gives_everything_back() -> None:
         assert _seat(widget) == before[id(widget)], "借走的没还回原来那一格"
 
 
-@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+@every_row("mode_before", _CHAT_MODES)
 def test_the_chat_panel_borrows_the_whole_page_and_restores_the_splitter(mode_before) -> None:
     """对话页整页借进小浮层，分栏结构一动不动；收浮层时照借之前的样子摆回去。
 
@@ -502,7 +503,7 @@ def test_the_new_surfaces_are_plain_text() -> None:
             assert marker not in text, f"界面文字里有 Markdown 记号 {marker!r}: {text!r}"
 
 
-@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+@every_row("mode_before", _CHAT_MODES)
 def test_expanding_the_chat_column_while_it_is_docked_really_expands_it(mode_before) -> None:
     """对话浮着的时候，明言AI 开关没按下（右边的栏收着）——按下去必须真的看见对话。
     （原先判的是悬停写着「打开」；2026-09-28 铁律 12 起悬停只是名字，开没开由按下态说。）
@@ -910,7 +911,7 @@ def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:
     assert page._debounce.isActive(), "收起浮层之后没人管这几份文件了"  # noqa: SLF001
 
 
-@pytest.mark.parametrize("mode_before", _CHAT_MODES)
+@every_row("mode_before", _CHAT_MODES)
 def test_navigating_while_the_chat_floats_is_not_swallowed(mode_before) -> None:
     """对话浮着的时候切去别的页面，收浮层时只补对话那一格，人切去的那一页要还摆在眼前。
 
@@ -992,7 +993,7 @@ def test_the_file_list_inside_a_borrowed_box_is_actually_visible(tmp_path) -> No
     assert last.bottom() <= lst.height(), "最后一行落在可视区外面"
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.15, 1.3])
+@every_row("scale", [1.0, 1.15, 1.3])
 def test_four_files_fit_in_the_format_box_without_scrolling(tmp_path, scale) -> None:
     """2026-12-07 用户：「明言小眼睛的小整理界面现在在文件框里默认显示两个文件，看起来不方便，
     要改到起码能显示四个文件」。三档字号下放四份，清单里四行都在可视区里、不用在框里滚。"""

@@ -16,6 +16,7 @@ import pytest
 from bll.dwg.detail_frames import read_details
 from bll.dwg.features import DETAIL_TITLE, FeatureIndex, Figure, merge_details
 from tests import detail_drawings as dd
+from tests.every_row import every_row
 
 
 def _only(idx):
@@ -1079,7 +1080,7 @@ def _merged(doc):
     return merge_details(read_features(doc), read_details(doc))
 
 
-@pytest.mark.parametrize("heads, vals, label", [
+@every_row("heads, vals, label", [
     (("编号", "名称", "数量"), ("XM-2026-01", "某工程", "1"), "图签"),
     (("编号", "名称", "规格", "数量"), ("C1", "铝合金窗", "6mm", "2"), "材料表"),
 ])

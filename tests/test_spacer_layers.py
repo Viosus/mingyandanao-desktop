@@ -16,6 +16,7 @@ from bll.formats import req_assemble
 from bll.formats import sheet_facts as sf
 from bll.quote_core.glass_name import is_spacer_segment
 from bll.quote_core.layers import parse_layers
+from tests.every_row import every_row
 
 SPACERS = ["9mm铝条氩气", "9A", "9Ar", "9ar", "12mm暖边", "12Ar暖边(结)", "16A黑铝(结)", "9mm中空", "12mm铝隔条",
            "12空气", "12 mm A"]
@@ -23,14 +24,14 @@ GLASS = ["6mm超白钢化", "8mm超白双银Low-E钢化", "10mm白玻", "6超白
 FILMS = ["1.52PVB", "2.28SGP(透明)", "0.76胶片"]
 
 
-@pytest.mark.parametrize("seg", SPACERS)
+@every_row("seg", SPACERS)
 def test_spacer_segments_are_spacers(seg) -> None:
     assert is_spacer_segment(seg), seg
     assert erp_match.is_gas(seg), seg
     assert kind_of(seg) == "中空", seg
 
 
-@pytest.mark.parametrize("seg", GLASS + FILMS)
+@every_row("seg", GLASS + FILMS)
 def test_glass_and_films_are_not_spacers(seg) -> None:
     assert not is_spacer_segment(seg), seg
     assert not erp_match.is_gas(seg), seg

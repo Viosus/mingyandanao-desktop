@@ -27,6 +27,9 @@ TOOL_NAME_ZH = {
     "open_order": "定位订单",
     "erp_push": "录进 ERP",
     "rebate_summary": "汇总返利", "rebate_summary_file": "出返利汇总表",
+    # 读公司 ERP（2026-12-14，`bll/ai/erp_tools.py`）
+    "erp_orders": "查 ERP 里的订单", "erp_order_lines": "读 ERP 订单明细",
+    "erp_rebate": "照 ERP 汇总返利", "erp_rebate_file": "照 ERP 出返利审批表",
     "open_form": "打开表单",
     "focus_dict": "定位词典",
     "db_stats": "统计库存量", "query_task_sheets": "查任务单",
@@ -52,6 +55,7 @@ TOOL_NAME_ZH = {
     # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
     "db_status": "查连的是哪个库",
     "app_guide": "查功能用法",
+    "assistant_offer": "提议启用助手",
     "screen_read": "看屏幕上的页面",
     "web_search": "联网查",
     "create_order": "新建订单",
@@ -117,6 +121,9 @@ TOOL_NAME_ZH = {
     "plant_params": "查设备参数", "plant_answer": "记设备参数", "plant_backtest": "拿完单回测设备参数",
     # 2026-11-22：知识库引导（`bll/ai/kb_guide_tools.py`）
     "kb_guide_status": "看知识库还缺什么", "kb_guide_put": "放进知识库", "kb_guide_mark": "记知识库引导的进度",
+    # 2026-12-15：助手（`bll/ai/agent_tools.py`）
+    "agent_catalog": "看能建什么样的助手", "agent_get": "看一个助手的做法", "agent_save": "存助手",
+    "agent_delete": "删除助手", "agent_trigger_set": "设助手自己跑", "ask_choices": "摆几个选项",
 }
 
 

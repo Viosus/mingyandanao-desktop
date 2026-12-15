@@ -7,8 +7,9 @@
 ① 放进来就登记上云拿编号（原先卡片上「让 AI 读 / 解析入库… / 取消」三颗键撤了），不解析、不挂单；
 ② 一份接一份地放（`_register_queue`），不一份一条线程同时起；登记的结果记在放文件时那个会话名下；
 ③ 正在退出时排着的不再起；
-④ 每一批（一份也算）下面一行「新建文件夹放入」：都放完了才点得动，点了一次建一单、这一批都归进去（压缩包是里面每一份），
-   成了收起那颗键；一份都没放成收起整行；岗位不能新建文件夹的不摆；
+④ （2026-12-14 改）放进来的先挂在输入框上面那一格：分几次放的攒在一起，叉能拿掉（排着的不传、放进对话的从名单拿掉），
+   一颗「收入文件夹」（追加进已有 / 新建文件夹）都放完了才点得动、一起放进一个文件夹（压缩包是里面每一份），放进去照留在格里；
+   发出那一句时随话摆进消息列，下面一行同一颗键；岗位用不了导入资料的不摆那颗键；
 ⑤ 卡片判档照旧按内容（sniff）。
 原先这里的「解析入库之后自动核对」那几条（`test_chat_parse_relay_offscreen.py`）随「解析入库…」一起撤了。
 """
@@ -132,7 +133,7 @@ def test_files_are_put_in_one_after_another_on_a_worker_thread(app, monkeypatch,
     import time
 
     from activity import upload_tasks
-    from ui.widgets.file_drop import FileDropCard
+    from ui.widgets.chat_attach_tray import TrayChip
 
     monkeypatch.setattr(upload_tasks, "SYNC", False)
     _temp_db(monkeypatch, tmp_path)
@@ -156,8 +157,8 @@ def test_files_are_put_in_one_after_another_on_a_worker_thread(app, monkeypatch,
     page = _page()
     paths = [_file(tmp_path, f"{i}.xls") for i in range(4)]
     page.offer_files(paths)
-    cards = page.findChildren(FileDropCard)
-    assert [c._status.text() for c in cards][1:] == ["等着放进对话"] * 3   # noqa: SLF001
+    chips = [c for c in page._tray.findChildren(TrayChip)]        # noqa: SLF001 - 2026-12-14 起先挂在输入框上面那一格
+    assert [c._status.text() for c in chips][1:] == ["等着放进对话"] * 3   # noqa: SLF001
     _wait_idle(app, lambda: not page._register_queue and not page._register_busy   # noqa: SLF001
                and not upload_tasks.live_tasks())
 
@@ -220,7 +221,11 @@ def test_queued_files_do_not_start_once_the_window_is_quitting(app, monkeypatch,
     assert page._imports_in_flight.get(3) == 0                   # noqa: SLF001
 
 
-# ---------------------------------------------------------------- ④ 新建文件夹放入
+# ---------------------------------------------------------------- ④ 先挂在输入框上面、能拿掉、一起收入文件夹（2026-12-14）
+#
+# 用户 2026-12-14：「放进会话的文件没法删除，也没法一起放进文件夹，默认应该是一次性放很多，然后一起放入。」
+# 原先每放一次一批、一批下面一颗「新建文件夹放入」；现在放进来的先挂在输入框上面那一格（`AttachTray`），分几次放的都攒在一起，
+# 一颗「收入文件夹」（追加进已有 / 新建文件夹）把这几份一起放进一个文件夹；发出那一句时随话摆进消息列，下面一行同一颗键。
 
 def _fake_put(monkeypatch, calls: list, *, ok: bool = True):
     from bll.formats import to_folder
@@ -239,7 +244,18 @@ def _answer_new_folder(monkeypatch, fields: dict | None):
     monkeypatch.setattr(save_to_folder, "_ask_new_folder", lambda page, customers: fields)
 
 
-def test_each_drop_gets_one_new_folder_bar_even_for_a_single_file(tmp_path, monkeypatch):
+def _tray_button(page) -> QPushButton:
+    return page._tray.findChild(QPushButton, "trayIntoFolder")    # noqa: SLF001
+
+
+def _chips(page) -> list:
+    from ui.widgets.chat_attach_tray import TrayChip
+
+    return [c for c in page._tray.findChildren(TrayChip) if c.parent() is not None]   # noqa: SLF001
+
+
+def test_drops_in_several_goes_wait_together_above_the_input(tmp_path, monkeypatch):
+    """分两次放的三份都挂在输入框上面那一格里，一颗「收入文件夹」；还没发出去，消息列里没有卡片、也没有那一行。"""
     _temp_db(monkeypatch, tmp_path)
     fake, _seen = _counter_import()
     monkeypatch.setattr(importer, "import_file", fake)
@@ -247,13 +263,15 @@ def test_each_drop_gets_one_new_folder_bar_even_for_a_single_file(tmp_path, monk
     page.offer_files([_file(tmp_path, "甲.xls")])
     page.offer_files([_file(tmp_path, "乙.xls"), _file(tmp_path, "丙.xls")])
 
-    bars = _bars(page)
-    assert len(bars) == 2
-    assert [len(b.cards) for b in bars] == [1, 2]
-    assert all(_bar_button(b).text() == "新建文件夹放入" and _bar_button(b).isEnabled() for b in bars)
+    assert [c.name() for c in _chips(page)] == ["甲.xls", "乙.xls", "丙.xls"]
+    assert not page._tray.isHidden()                             # noqa: SLF001
+    btn = _tray_button(page)
+    assert btn.text() == "收入文件夹" and btn.isEnabled() and not btn.isHidden()
+    assert _bars(page) == [], "还没发出去就摆了那一行"
+    assert all(r["batch"] for r in page.context_files()), "分几次放的不是同一批"
 
 
-def test_the_bar_waits_until_the_whole_batch_is_in(app, monkeypatch, tmp_path, no_slot_errors):
+def test_the_folder_button_waits_until_every_file_is_in(app, monkeypatch, tmp_path, no_slot_errors):
     from activity import upload_tasks
 
     monkeypatch.setattr(upload_tasks, "SYNC", False)
@@ -268,15 +286,14 @@ def test_the_bar_waits_until_the_whole_batch_is_in(app, monkeypatch, tmp_path, n
     monkeypatch.setattr(importer, "import_file", gated)
     page = _page()
     page.offer_files([_file(tmp_path, "a.xls"), _file(tmp_path, "b.xls")])
-    btn = _bar_button(_bars(page)[0])
-    assert not btn.isEnabled(), "还在传就点得动了"
+    assert not _tray_button(page).isEnabled(), "还在传就点得动了"
     gate.set()
     _wait_idle(app, lambda: not page._register_busy and not page._register_queue   # noqa: SLF001
                and not upload_tasks.live_tasks())
-    assert btn.isEnabled()
+    assert _tray_button(page).isEnabled()
 
 
-def test_new_folder_puts_the_whole_batch_into_one_new_order(tmp_path, monkeypatch):
+def test_new_folder_puts_every_waiting_file_into_one_new_order(tmp_path, monkeypatch):
     _temp_db(monkeypatch, tmp_path)
     fake, _seen = _counter_import(61)
     monkeypatch.setattr(importer, "import_file", fake)
@@ -285,19 +302,44 @@ def test_new_folder_puts_the_whole_batch_into_one_new_order(tmp_path, monkeypatc
     fields = {"customer": "山东冠鲁", "order_no": "", "project_name": "一期", "order_date": "", "delivery_date": ""}
     _answer_new_folder(monkeypatch, fields)
     page = _page()
-    a, b = _file(tmp_path, "合同.xls"), _file(tmp_path, "料单.xls")
-    page.offer_files([a, b])
-    bar = _bars(page)[0]
+    page.offer_files([_file(tmp_path, "合同.xls")])
+    page.offer_files([_file(tmp_path, "料单.xls")])
 
-    said = page._on_batch_folder(bar)                            # noqa: SLF001
+    said = page._tray_into_folder("new")                         # noqa: SLF001
 
     assert calls == [{"ids": [61, 62], "names": ["合同.xls", "料单.xls"], "made": [],
                       "new_order": fields, "order_id": None}]
-    assert "放进 2 份文件" in said and bar._said.text() == said  # noqa: SLF001
-    assert _bar_button(bar).isHidden(), "放成了那颗键还在（同一批放两回）"
+    assert "放进 2 份文件" in said and page._tray._said.text() == said   # noqa: SLF001
+    assert len(_chips(page)) == 2, "放进文件夹之后照留在格里（人可能接着问这几份）"
 
 
-def test_cancelling_the_new_folder_puts_nothing_and_the_button_comes_back(tmp_path, monkeypatch):
+def test_into_an_existing_folder_puts_them_into_the_picked_order(tmp_path, monkeypatch):
+    from activity import save_to_folder
+
+    _temp_db(monkeypatch, tmp_path)
+    fake, _seen = _counter_import(61)
+    monkeypatch.setattr(importer, "import_file", fake)
+    calls: list = []
+    _fake_put(monkeypatch, calls)
+    monkeypatch.setattr(save_to_folder, "_ask_folder", lambda page, orders: 9)
+    page = _page()
+    page.offer_files([_file(tmp_path, "合同.xls"), _file(tmp_path, "料单.xls")])
+    page._tray_into_folder("existing")                           # noqa: SLF001
+    assert calls and calls[0]["order_id"] == 9 and calls[0]["ids"] == [61, 62]
+
+
+def test_the_menu_has_existing_and_new_and_new_only_when_allowed(tmp_path, monkeypatch):
+    from bll.formats import to_folder
+
+    _temp_db(monkeypatch, tmp_path)
+    page = _page()
+    names = [a.text() for a in page.show_tray_folder_menu().actions()]
+    assert names == ["追加进已有", "新建文件夹"]
+    monkeypatch.setattr(to_folder, "can_new_folder", lambda ident=None: False)
+    assert [a.text() for a in page.show_tray_folder_menu().actions()] == ["追加进已有"]
+
+
+def test_cancelling_puts_nothing_and_the_button_comes_back(tmp_path, monkeypatch):
     _temp_db(monkeypatch, tmp_path)
     fake, _seen = _counter_import()
     monkeypatch.setattr(importer, "import_file", fake)
@@ -306,12 +348,11 @@ def test_cancelling_the_new_folder_puts_nothing_and_the_button_comes_back(tmp_pa
     _answer_new_folder(monkeypatch, None)
     page = _page()
     page.offer_files([_file(tmp_path, "甲.xls")])
-    bar = _bars(page)[0]
-    _bar_button(bar).click()
+    page._tray_into_folder("new")                                # noqa: SLF001
 
     assert calls == []
-    assert bar._said.text() == "没有存进文件夹。"                # noqa: SLF001
-    assert _bar_button(bar).isEnabled() and not _bar_button(bar).isHidden()
+    assert page._tray._said.text() == "没有存进文件夹。"          # noqa: SLF001
+    assert _tray_button(page).isEnabled()
 
 
 def test_a_failed_put_leaves_the_button_usable(tmp_path, monkeypatch):
@@ -323,15 +364,14 @@ def test_a_failed_put_leaves_the_button_usable(tmp_path, monkeypatch):
     _answer_new_folder(monkeypatch, {"customer": "甲"})
     page = _page()
     page.offer_files([_file(tmp_path, "甲.xls")])
-    bar = _bars(page)[0]
-    _bar_button(bar).click()
+    page._tray_into_folder("new")                                # noqa: SLF001
 
-    assert len(calls) == 1 and "新建没成" in bar._said.text()    # noqa: SLF001
-    assert _bar_button(bar).isEnabled()
+    assert len(calls) == 1 and "新建没成" in page._tray._said.text()   # noqa: SLF001
+    assert _tray_button(page).isEnabled()
 
 
-def test_an_archive_card_puts_every_member(tmp_path, monkeypatch):
-    """压缩包登记时拆成里面每一份（`importer._import_archive`）：新建文件夹放进去的是里面每一份。"""
+def test_an_archive_puts_every_member(tmp_path, monkeypatch):
+    """压缩包登记时拆成里面每一份（`importer._import_archive`）：收入文件夹放进去的是里面每一份。"""
     _temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(importer, "import_file",
                         lambda conn, path, **kw: ImportResult(True, 71, "拆开登记了 2 份。",
@@ -341,31 +381,117 @@ def test_an_archive_card_puts_every_member(tmp_path, monkeypatch):
     _answer_new_folder(monkeypatch, {"customer": "甲"})
     page = _page()
     page.offer_files([_file(tmp_path, "下单资料.zip", b"PK\x03\x04")])
-    page._on_batch_folder(_bars(page)[0])                        # noqa: SLF001
+    page._tray_into_folder("new")                                # noqa: SLF001
 
     assert calls[0]["ids"] == [71, 72] and calls[0]["names"] == ["甲.xls", "乙.pdf"]
 
 
-def test_nothing_put_in_means_no_bar(tmp_path, monkeypatch):
-    """一份都没放成（没有编号）：那一行收起，没东西可放。"""
+def test_nothing_put_in_means_nothing_to_file(tmp_path, monkeypatch):
+    """一份都没放成（没有编号）：那颗键点不动，那一块写原因。"""
     _temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(importer, "import_file", lambda conn, path, **kw: ImportResult(False, None, "坏了。"))
     page = _page()
     page.offer_files([_file(tmp_path, "甲.xls")])
-    assert _bars(page)[0].isHidden()
+    assert not _tray_button(page).isEnabled()
+    assert _chips(page)[0]._status.text()                        # noqa: SLF001
 
 
-def test_no_bar_for_someone_who_cannot_make_folders(tmp_path, monkeypatch):
-    from bll.formats import to_folder
+def test_the_cross_takes_a_file_back_out_of_the_conversation(tmp_path, monkeypatch):
+    """叉：放进对话的从这个对话的文件名单里拿掉（模型看不见它了），那张藏着的卡片一起扔掉；库里那一行不删。"""
+    _temp_db(monkeypatch, tmp_path)
+    fake, _seen = _counter_import(81)
+    monkeypatch.setattr(importer, "import_file", fake)
+    page = _page()
+    page.offer_files([_file(tmp_path, "甲.xls"), _file(tmp_path, "乙.xls")])
+    first = page._tray_items[3][0]                               # noqa: SLF001
+
+    page._on_tray_remove(first.key)                              # noqa: SLF001
+
+    assert [c.name() for c in _chips(page)] == ["乙.xls"]
+    assert [r["file_id"] for r in page.context_files()] == [82]
+    assert first.card is None
+
+
+def test_the_cross_on_a_queued_file_means_it_is_never_put_in(app, monkeypatch, tmp_path, no_slot_errors):
+    from activity import upload_tasks
+
+    monkeypatch.setattr(upload_tasks, "SYNC", False)
+    _temp_db(monkeypatch, tmp_path)
+    gate = threading.Event()
+    ran: list = []
+
+    def gated(conn, path, **kw):
+        gate.wait(5)
+        ran.append(Path(path).name)
+        return ImportResult(True, 91 + len(ran), "登记了。")
+
+    monkeypatch.setattr(importer, "import_file", gated)
+    page = _page()
+    page.offer_files([_file(tmp_path, "a.xls"), _file(tmp_path, "b.xls")])
+    page._on_tray_remove(page._tray_items[3][1].key)             # noqa: SLF001 - b 还排着
+    gate.set()
+    _wait_idle(app, lambda: not page._register_busy and not page._register_queue   # noqa: SLF001
+               and not upload_tasks.live_tasks())
+    assert ran == ["a.xls"]
+    assert page._imports_in_flight.get(3) == 0                   # noqa: SLF001
+
+
+def test_sending_moves_the_waiting_files_into_the_conversation(tmp_path, monkeypatch):
+    """发出那一句：那一格里的几份摆进消息列（本机文件一份一张卡片、库里的文件一行），下面一行「收入文件夹」，那一格清空。
+    消息列里卡片上的叉同样从对话里拿掉这一份。"""
+    from ui.widgets.file_drop import FileDropCard
+
+    _temp_db(monkeypatch, tmp_path)
+    fake, _seen = _counter_import(31)
+    monkeypatch.setattr(importer, "import_file", fake)
+    page = _page()
+    page.offer_files([_file(tmp_path, "甲.xls"), _file(tmp_path, "乙.xls")])
+    page.on_library_files_dropped([{"id": 7, "name": "老合同.pdf"}])
+    assert len(_chips(page)) == 3
+
+    page._attach_tray(3)                                         # noqa: SLF001
+
+    assert page._tray.isHidden() and _chips(page) == []          # noqa: SLF001
+    shown = [page._messages.itemAt(i).widget() for i in range(page._messages.count())]   # noqa: SLF001
+    cards = [w for w in shown if isinstance(w, FileDropCard)]
+    assert [c.path().rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for c in cards] == ["甲.xls", "乙.xls"]
+    bars = _bars(page)
+    assert len(bars) == 1 and len(bars[0].entries) == 3
+    assert bars[0].findChild(QPushButton, "fileBatchNewFolder").text() == "收入文件夹"
+    assert {r["file_id"] for r in page.context_files()} == {31, 32, 7}
+
+    cards[0].remove_requested.emit()
+    assert {r["file_id"] for r in page.context_files()} == {32, 7}
+
+
+def test_waiting_files_belong_to_the_conversation_they_were_dropped_in(tmp_path, monkeypatch):
+    """换个对话：那一格照那个对话重摆（这一个的不摆到那一个里）；回来还在。挂着没发的文件时不算「对话闲着」。"""
+    _temp_db(monkeypatch, tmp_path)
+    fake, _seen = _counter_import()
+    monkeypatch.setattr(importer, "import_file", fake)
+    page = _page()
+    page.offer_files([_file(tmp_path, "甲.xls")])
+    assert not page.assist_idle()
+    page._session_id = 4                                         # noqa: SLF001
+    page._render_tray()                                          # noqa: SLF001
+    assert _chips(page) == [] and page._tray.isHidden()          # noqa: SLF001
+    page._session_id = 3                                         # noqa: SLF001
+    page._render_tray()                                          # noqa: SLF001
+    assert [c.name() for c in _chips(page)] == ["甲.xls"]
+
+
+def test_no_folder_button_for_someone_who_cannot_import(tmp_path, monkeypatch):
+    from bll.auth import features
 
     _temp_db(monkeypatch, tmp_path)
     fake, _seen = _counter_import()
     monkeypatch.setattr(importer, "import_file", fake)
-    monkeypatch.setattr(to_folder, "can_new_folder", lambda ident=None: False)
+    real = features.allowed
+    monkeypatch.setattr(features, "allowed", lambda key, *a, **k: False if key == "orders.import" else real(key, *a, **k))
     page = _page()
     page.offer_files([_file(tmp_path, "甲.xls")])
-    assert _bars(page) == []
-    assert page.context_files(), "放不了文件夹也照样放进对话"
+    assert _tray_button(page).isHidden()
+    assert page.context_files(), "收不了文件夹也照样放进对话"
 
 
 # ---------------------------------------------------------------- ⑤ 判档

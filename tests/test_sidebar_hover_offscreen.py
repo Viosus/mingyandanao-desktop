@@ -44,6 +44,7 @@ from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.widgets.sidebar import SIDEBAR_WIDTH, TIMING_DEFAULT, Sidebar  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -319,7 +320,7 @@ def test_the_words_fade_in_at_the_end_of_expanding_and_fade_out_as_collapsing_st
     assert bar._wordmark.isHidden() and ps.reveal(bar) == 0.0                      # noqa: SLF001
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.15, 1.3])
+@every_row("scale", [1.0, 1.15, 1.3])
 def test_icons_do_not_move_between_rail_and_expanded(scale) -> None:
     """2026-10-12 第 3 条（用户「图标上下错位」）：每个导航键的图标、搜索框的放大镜、头像、logo 的左上角 x、
     每一项的 y，图标轨与展开态**逐像素相同**，动画停在半路（约 150 宽）时也一样——原先头行 28 → 32（+4）、

@@ -8,6 +8,7 @@ import ezdxf
 import pytest
 
 from bll.dwg import features
+from tests.every_row import every_row
 
 
 def _dim(msp, base, p1, p2, *, angle=0):
@@ -144,7 +145,7 @@ def test_labels_outside_the_outline_are_taken_only_when_close_and_params_come_fr
     assert far.figures[0].glass_no == ""
 
 
-@pytest.mark.parametrize("a, b", [("py-7A", "PY-7A"), ("py－1", "py-1"), ("BL 101", "BL101")])
+@every_row("a, b", [("py-7A", "PY-7A"), ("py－1", "py-1"), ("BL 101", "BL101")])
 def test_norm_no_matches_the_same_label_written_differently(a, b):
     assert features.norm_no(a) == features.norm_no(b)
 
@@ -249,7 +250,7 @@ def test_a_short_model_written_extra_name_becomes_the_factory_wording():
     assert [(e["qty"], e["unit_price"]) for e in obj["extras"]] == [(11, "5"), (2, "10")]
 
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ("165元，孔5元一个，门夹10元一个，税金运费", (165.0, "165元，孔5元一个，门夹10元一个，税金运费")),
     ("19mm超白钢化，180/平方米，含税含运送至天津", (180.0, "19mm超白钢化，180/平方米，含税含运送至天津")),
     ("350元一平方出厂。保定代丽", (350.0, "350元一平方出厂。保定代丽")),

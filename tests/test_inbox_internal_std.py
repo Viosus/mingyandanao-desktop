@@ -33,6 +33,7 @@ from bll.knowledge.model import (INTERNAL_DOC_KIND, REFERENCE_DOC_KIND, Page, au
                                  is_industry, is_internal_standard, kind_zh, looks_like_internal, tag_internal,
                                  untag_internal, validate_keys)
 from tests.inbox_builders import add_file, add_order, new_db  # noqa: E402
+from tests.every_row import every_row
 
 STD_BODY = ("一、目的:为确保产品质量,特制定相应的质量检验标准。\n"
             "A类适用家装(豪宅)以及外贸、重要类工程项目;B类适用一般工程项目;客户有特殊(质量)要求时按客户要求。\n"
@@ -341,12 +342,12 @@ def test_the_reader_prompt_asks_for_quality_without_naming_one_industry() -> Non
 
 # ---------------------------------------------------------------- 知识库那一侧
 
-@pytest.mark.parametrize("title", ["（青县）内控质量标准-20261105(1)", "内控检验规范", "锦绣前程内控标准"])
+@every_row("title", ["（青县）内控质量标准-20261105(1)", "内控检验规范", "锦绣前程内控标准"])
 def test_internal_titles_are_recognised(title) -> None:
     assert looks_like_internal(title)
 
 
-@pytest.mark.parametrize("title", ["钢化工艺作业指导书", "GB/T 11944-2025 中空玻璃", "内控流程", "质量标准"])
+@every_row("title", ["钢化工艺作业指导书", "GB/T 11944-2025 中空玻璃", "内控流程", "质量标准"])
 def test_other_titles_are_not(title) -> None:
     assert not looks_like_internal(title)
 

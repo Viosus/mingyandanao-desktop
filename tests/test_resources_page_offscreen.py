@@ -28,6 +28,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 from tests.probes_pages import file_view_mode, select_order  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -571,7 +572,7 @@ _EVERY_FOCUS = ("orders", "files", "drawings", "overview", "summary", "log", "ch
                 "folder", "scope", "filter")
 
 
-@pytest.mark.parametrize("focus", _EVERY_FOCUS)
+@every_row("focus", _EVERY_FOCUS)
 def test_every_focus_key_lands_somewhere_and_says_so(monkeypatch, tmp_path, focus) -> None:
     """旧的 focus 词一个都不许丢（AI 契约），新的 folder / scope / filter 各有去处。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
@@ -600,7 +601,7 @@ def test_every_focus_key_lands_somewhere_and_says_so(monkeypatch, tmp_path, focu
         assert not page._filters_collapsed and "检索栏" in said   # noqa: SLF001
 
 
-@pytest.mark.parametrize("focus", ("files", "summary", "log"))
+@every_row("focus", ("files", "summary", "log"))
 def test_folder_sections_without_a_current_order_fall_back_to_the_scope_view(
         monkeypatch, tmp_path, focus) -> None:
     page, _ids, _ = _page(monkeypatch, tmp_path)

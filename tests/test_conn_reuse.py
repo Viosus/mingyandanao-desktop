@@ -20,6 +20,7 @@ import pytest
 pymysql = pytest.importorskip("pymysql")
 
 from bll.store import conn_reuse, db, dbapi  # noqa: E402
+from tests.every_row import every_row
 
 CFG = {"engine": "mysql", "host": "rds.example", "port": 3306, "user": "erpf_app",
        "password": "s3cret", "database": "jxq", "connect_timeout_s": 8}
@@ -413,7 +414,7 @@ def test_knobs_at_zero_switch_both_features_off(env):
     assert len(env.opened) == 3
 
 
-@pytest.mark.parametrize("raw, want", [
+@every_row("raw, want", [
     (None, (60.0, 10.0)),
     ({}, (60.0, 10.0)),
     ({"reuse_idle_s": "abc", "fail_fast_s": -1}, (60.0, 10.0)),

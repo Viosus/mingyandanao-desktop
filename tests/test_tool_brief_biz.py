@@ -36,6 +36,7 @@ from bll.store import db  # noqa: E402
 from tests import quote_mat  # noqa: E402
 from tests.test_no_arrow_literals import _PICTO  # noqa: E402
 from tests.test_no_hints_ui import _is_name, _reminder_marker, _tail_marker  # noqa: E402
+from tests.every_row import every_row
 
 TODAY = _dt.date(2026, 12, 2)
 _CJK = re.compile("[一-鿿]")
@@ -167,7 +168,7 @@ def _texts(brief: Brief) -> list:
 
 # ---------------------------------------------------------------- 每一个都有自己的那一句
 
-@pytest.mark.parametrize("tool", MINE)
+@every_row("tool", MINE)
 def test_each_tool_has_its_own_brief_and_no_old_preview(tool):
     spec = TOOLS[tool]
     assert callable(spec.brief), f"{tool} 还没有自己的那一句"

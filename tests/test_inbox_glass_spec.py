@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 
 from bll.inbox.glass_spec import read
+from tests.every_row import every_row
 
 
-@pytest.mark.parametrize("config, process", [
+@every_row("config, process", [
     ("6钢", "钢化单片"),
     ("6mm", "普通单片"),
     ("6半钢", "钢化单片"),

@@ -23,6 +23,7 @@ import pytest
 from bll.auth import caps
 from bll.auth.service import Identity
 from bll.auth.tokens import sign_gls1, verify_gls1
+from tests.every_row import every_row
 
 _SECRET = "company-secret-not-real"
 _BASE = "http://106.15.230.133"
@@ -45,7 +46,7 @@ def test_old_tokens_have_no_caps_and_new_ones_do():
 
 # ---------------------------------------------------------------- 判据
 
-@pytest.mark.parametrize("ident, want", [
+@every_row("ident, want", [
     (Identity("本机", "admin", "standalone"), set(caps.CAPS)),
     (Identity("", "basic", "cache"), set()),
     (Identity("boss", "admin", "cloud", "jxqc", caps=None), set(caps.CAPS)),

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -135,7 +136,7 @@ def _fresh_dist(variant: str) -> Path:
     return dist
 
 
-@pytest.mark.parametrize("variant", sorted(_DISTS))
+@every_row("variant", sorted(_DISTS))
 def test_built_package_has_no_api_key(variant) -> None:
     """已构建的包里不许出现真配置与任何 API Key（2026-08-27 事故）。判据在 verify_dist，只此一份。"""
     from tools import verify_dist
@@ -158,7 +159,7 @@ def test_nothing_under_dist_has_a_key() -> None:
     assert not verify_dist.key_leaks(ROOT / "dist"), "dist/ 下有文件含 API Key"
 
 
-@pytest.mark.parametrize("variant", sorted(_DISTS))
+@every_row("variant", sorted(_DISTS))
 def test_built_package_has_all_templates(variant) -> None:
     """已构建的包里模板、提示词、单据原版要齐（两个变体都查）。判据在 verify_dist，只此一份。"""
     from tools import verify_dist
@@ -603,7 +604,7 @@ def _dropped(name: str, lits: dict) -> bool:
     return any(fnmatch.fnmatchcase(name, p) for p in _drop_patterns(lits))
 
 
-@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+@every_row("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
 def test_spec_excludes_dev_packages_and_unused_extras(spec) -> None:
     lits = _spec_literals(spec)
     assert isinstance(_analysis_kw(spec, "excludes"), ast.Name), f"{spec.name}：excludes 要用上面那张 _EXCLUDES"
@@ -618,7 +619,7 @@ def test_spec_excludes_dev_packages_and_unused_extras(spec) -> None:
         assert "cffi._shimmed_dist_utils" in excludes, "Win7 的 setuptools 是从 cffi 的 distutils 垫片进来的"
 
 
-@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+@every_row("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
 def test_every_string_registered_renderer_is_a_hidden_import(spec) -> None:
     """整理页按字符串挑文书渲染器（importlib），PyInstaller 看不见——每一个都得点名进包（F1-5）。"""
     from bll.formats import any_export
@@ -630,7 +631,7 @@ def test_every_string_registered_renderer_is_a_hidden_import(spec) -> None:
     assert not missing, f"{spec.name} 的 hiddenimports 少了这些按字符串挑的渲染器：{missing}"
 
 
-@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+@every_row("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
 def test_slim_filters_drop_the_planned_files(spec) -> None:
     lits = _spec_literals(spec)
     qt = "pyside6" if spec is SPEC else "pyside2"
@@ -649,7 +650,7 @@ def test_slim_filters_drop_the_planned_files(spec) -> None:
     assert not kept, f"{spec.name} 的瘦身过滤器漏了：{kept}"
 
 
-@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+@every_row("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
 def test_slim_filters_keep_what_the_app_loads(spec) -> None:
     """删多了比删少了糟：装得上、开得了，点到某处才炸。"""
     lits = _spec_literals(spec)
@@ -685,7 +686,7 @@ def _slim_function(spec: Path):
     return ns["_slim"]
 
 
-@pytest.mark.parametrize("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
+@every_row("spec", [SPEC, WIN7_SPEC], ids=["win10", "win7"])
 def test_slim_normalises_backslashes_and_fails_loudly_when_a_pattern_misses(spec, capsys) -> None:
     slim = _slim_function(spec)
     groups = [("视频插件", True, ["cv2/opencv_videoio_ffmpeg*.dll"]),
@@ -767,7 +768,7 @@ def _deleted_by(entries: list, rel: str) -> bool:
     return False
 
 
-@pytest.mark.parametrize("spec,iss", [(SPEC, ISS), (WIN7_SPEC, ISS_WIN7)], ids=["win10", "win7"])
+@every_row("spec,iss", [(SPEC, ISS), (WIN7_SPEC, ISS_WIN7)], ids=["win10", "win7"])
 def test_installer_deletes_what_the_spec_stopped_shipping(spec, iss) -> None:
     """覆盖安装不会删旧文件：spec 里每一条过滤，安装脚本都得有一条点名删掉老机器上的那份。"""
     entries = _install_delete(iss)
@@ -785,7 +786,7 @@ def test_installer_deletes_what_the_spec_stopped_shipping(spec, iss) -> None:
         assert _deleted_by(entries, rel), f"{iss.name} 没删 {rel}"
 
 
-@pytest.mark.parametrize("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
+@every_row("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
 def test_installer_never_deletes_config_or_what_is_still_shipped(iss) -> None:
     """_internal\\config 里是现场生成的真配置（带 key）：绝不整个删 _internal，也不碰 config。"""
     entries = _install_delete(iss)
@@ -809,7 +810,7 @@ def test_installer_never_deletes_config_or_what_is_still_shipped(iss) -> None:
     assert not hit, f"{iss.name} 会删掉还要用的文件：{hit}"
 
 
-@pytest.mark.parametrize("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
+@every_row("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
 def test_installer_replaces_every_program_file_regardless_of_version(iss) -> None:
     """程序文件那一行必须带 ignoreversion（2026-10-23 1.4.0 自动更新后起不来）。
 
@@ -874,7 +875,7 @@ _SPEC_STEPS = {
 }
 
 
-@pytest.mark.parametrize("spec", [ROOT / "ERPF.spec", WIN7_SPEC], ids=lambda p: p.name)
+@every_row("spec", [ROOT / "ERPF.spec", WIN7_SPEC], ids=lambda p: p.name)
 def test_both_specs_carry_the_same_build_steps(spec) -> None:
     src = spec.read_text(encoding="utf-8")
     for step, marks in _SPEC_STEPS.items():

@@ -26,6 +26,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from bll.ai import file_tools                                    # noqa: E402
 from bll.ai.tools import TOOLS                                   # noqa: E402
 from bll.store import db                                         # noqa: E402
+from tests.every_row import every_row
 
 
 def ToolContext(**kw):                                              # noqa: N802
@@ -70,7 +71,7 @@ def _serve(monkeypatch, path) -> None:
 
 # ---------------------------------------------------------------- 页码怎么写
 
-@pytest.mark.parametrize("spec, want", [
+@every_row("spec, want", [
     ("3", [2]),
     ("2-5", [1, 2, 3, 4]),
     ("第2～3页", [1, 2]),
@@ -86,7 +87,7 @@ def test_page_numbers_are_read_the_ways_people_write_them(spec, want):
     assert file_tools.parse_pages(spec) == want
 
 
-@pytest.mark.parametrize("spec", ["abc", "0", "5-2", "第三页", "1-99999"])
+@every_row("spec", ["abc", "0", "5-2", "第三页", "1-99999"])
 def test_page_numbers_that_do_not_parse_are_refused_not_guessed(spec):
     with pytest.raises(ValueError):
         file_tools.parse_pages(spec)

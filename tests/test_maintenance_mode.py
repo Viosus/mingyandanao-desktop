@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 import bll.ai.chat_service as cs  # noqa: E402
 from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
 from bll.store import db  # noqa: E402
+from tests.every_row import every_row
 
 
 class Events:
@@ -88,7 +89,7 @@ def test_wrong_passphrase_is_rejected(monkeypatch) -> None:
     assert verify_passphrase("对的口令")[0]
 
 
-@pytest.mark.parametrize("stored, cause", [
+@every_row("stored, cause", [
     ("", "还没有配置维护口令"),
     ("不是哈希", "格式不对"),
     ("pbkdf2_sha256$x$zz$zz", "读不出来"),

@@ -13,9 +13,10 @@ import pytest
 
 from bll.inbox import capability, process_review, service
 from bll.widgets import card_text as ct
+from tests.every_row import every_row
 
 
-@pytest.mark.parametrize("chip, badge", [
+@every_row("chip, badge", [
     ("缺 3 项", "缺3"), ("缺 99 项", "缺99"), ("缺 100 项", "缺99+"), ("有冲突 2 项", "冲突2"),
     ("外协 4 片", "外协4"), ("外协 2 种", "外协2"), ("外协 5 行", "外协5"), ("需外协", "需外协"),
     ("待确认 1 项", "待确认1"), ("异形 / 钻铣没问到", "没问到"), ("钻铣没问到", "没问到"),

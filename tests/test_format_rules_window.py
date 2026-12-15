@@ -38,6 +38,7 @@ from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
 from tests.probes_pages import carried_count, refresh_skills  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -208,7 +209,7 @@ def _old_rule_pick(ctx, pages):
     return [r[2] for r in rules], hits
 
 
-@pytest.mark.parametrize("ctx_kw", _CONTEXTS)
+@every_row("ctx_kw", _CONTEXTS)
 def test_rules_for_is_the_same_pick_as_assemble_and_assemble_did_not_change(ctx_kw) -> None:
     from bll.knowledge.assemble import Context, assemble, rules_for
     from bll.knowledge.sources import load_shipped

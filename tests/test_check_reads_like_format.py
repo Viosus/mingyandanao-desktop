@@ -28,6 +28,7 @@ import pytest  # noqa: E402
 from bll.check import ai_review, box_content, from_files  # noqa: E402
 from bll.check.cross_box import index_box  # noqa: E402
 from bll.check.from_files import Box, BoxFile, read_box  # noqa: E402
+from tests.every_row import every_row
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +116,7 @@ def test_a_word_table_without_piece_columns_is_compared_as_a_plain_table(tmp_pat
 
 # ---------------------------------------------------------------- 3. AI 核对看得到的字
 
-@pytest.mark.parametrize("name,body", [
+@every_row("name,body", [
     ("记录.txt", "交期 9 月 30 日\n加两片\n"),
     ("数据.json", '{"片数": 194, "交期": "9-30"}'),
 ])

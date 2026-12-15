@@ -12,6 +12,8 @@
 - 维护模式先验口令；正在回答时换不了；
 - 「开始新对话」接着用眼前的模式，维护模式除外；
 - 建、改、删人建的模式走对话页那扇窗与确认小窗，删了的模式那个对话的面板头不再摆它。
+- 2026-12-15 人建的叫「助手」：「创建工作模式…」那张表单换成「创建助手…」（明言AI 带着建，`tests/test_agent_build_offscreen.py`），
+  建不了的人不摆这一项；表单只留在「改助手」里。
 """
 
 from __future__ import annotations
@@ -115,6 +117,7 @@ def test_the_switch_lives_in_the_input_row_and_the_old_maintenance_button_is_gon
 
 
 def test_the_menu_lists_the_modes_with_the_current_one_checked(page, monkeypatch) -> None:
+    from bll.ai import work_modes
     from bll.store import db
 
     calls = []
@@ -126,8 +129,14 @@ def test_the_menu_lists_the_modes_with_the_current_one_checked(page, monkeypatch
     assert items[:7] == [("普通对话", True, True), ("总结规则", False, True), ("填设备参数", False, True),
                          ("知识库引导", False, True), ("知识库维护", False, True), ("价目表维护", False, True),
                          ("维护模式", False, True)]
-    assert items[7] == "—" and items[8] == ("创建工作模式…", False, True)
-    assert len(items) == 9, "没有人建的模式时没有改 / 删那两个子菜单"
+    # 2026-12-14 用户第 1 条：用得了订单助手的人多一项「订单助手…」（挑一单进去，tests/test_assistant_offer_1214.py）
+    flow = [("订单助手…", False, True)] if work_modes.order_flow_allowed() else []
+    assert items[7] == "—" and items[8:8 + len(flow)] == flow
+    rest = items[8 + len(flow):]
+    if flow:
+        assert rest[0] == "—"
+        rest = rest[1:]
+    assert rest == [("创建助手…", False, True)], "没有人建的模式时没有改 / 删那两个子菜单"
 
 
 def test_switching_records_the_mode_and_shows_it(page) -> None:
@@ -216,7 +225,7 @@ def test_opening_a_conversation_with_history_shows_its_mode(page) -> None:
 # ---------------------------------------------------------------- 建、改、删人建的
 
 class _FakeDialog:
-    """代替「创建工作模式」那扇窗：exec 时照填好的草稿点一次保存。"""
+    """代替「改助手」那扇窗：exec 时照填好的草稿点一次保存。"""
 
     def __init__(self, draft, on_save):
         self.draft, self.on_save, self.saved = draft, on_save, ""
@@ -231,25 +240,29 @@ class _FakeDialog:
 
 
 def test_create_edit_and_delete_a_mode_from_the_menu(page, monkeypatch) -> None:
-    draft = {"name": "出报价", "instructions": "先查价目表", "groups": ["pricing"], "strong": False,
-             "shared": False}
-    monkeypatch.setattr(page, "_mode_dialog", lambda initial=None, on_save=None: _FakeDialog(draft, on_save))
-    page._create_mode()                                            # noqa: SLF001
-    assert page._hint.text() == "已存下工作模式「出报价」。"         # noqa: SLF001
+    # 建的那条路 2026-12-15 起是明言AI 带着建（agent_save），这里直接在库里建一个，再从菜单改、删
+    ok, _said, _mode = page._service.save_work_mode(name="出报价", instructions="先查价目表",  # noqa: SLF001
+                                                    groups=["pricing"])
+    assert ok
+    page._reload_modes()                                           # noqa: SLF001
     items = _shown(page)
     assert ("出报价", False, True) in items
-    assert ("改工作模式", ["出报价"]) in items and ("删除工作模式", ["出报价"]) in items
+    assert ("改助手", ["出报价"]) in items and ("删除助手", ["出报价"]) in items
 
     key = next(m.key for m in page._modes if m.name == "出报价")    # noqa: SLF001
     page._switch_mode(key)                                         # noqa: SLF001
     assert _row_text(page).startswith("出报价 · ")
 
     mode = next(m for m in page._modes if m.name == "出报价")       # noqa: SLF001
-    draft = {"name": "报价", "instructions": "照价目表算", "groups": ["pricing"], "strong": True,
-             "shared": False}
-    monkeypatch.setattr(page, "_mode_dialog", lambda initial=None, on_save=None: _FakeDialog(draft, on_save))
+    draft = {"name": "报价", "when": "要报价的时候", "instructions": "照价目表算", "groups": ["pricing"],
+             "strong": True, "shared": False}
+    seen = {}
+    monkeypatch.setattr(page, "_mode_dialog",
+                        lambda initial=None, on_save=None: seen.update(initial=initial) or _FakeDialog(draft, on_save))
     page._edit_mode(mode)                                          # noqa: SLF001
-    assert page._hint.text() == "已改好工作模式「报价」。"           # noqa: SLF001
+    assert seen["initial"]["name"] == "出报价" and seen["initial"]["when"] == ""
+    assert page._hint.text() == "已改好助手「报价」。"               # noqa: SLF001
+    assert next(m for m in page._modes if m.name == "报价").when == "要报价的时候"  # noqa: SLF001
     assert _row_text(page).startswith("报价 · ") and page._header._mode_name._full == "报价"  # noqa: SLF001
 
     class _Yes:
@@ -259,7 +272,7 @@ def test_create_edit_and_delete_a_mode_from_the_menu(page, monkeypatch) -> None:
     asked = []
     monkeypatch.setattr(page, "_mode_delete_confirm", lambda name: asked.append(name) or _Yes())
     page._delete_mode(next(m for m in page._modes if m.name == "报价"))  # noqa: SLF001
-    assert asked == ["报价"] and page._hint.text() == "已删除工作模式「报价」。"  # noqa: SLF001
+    assert asked == ["报价"] and page._hint.text() == "已删除助手「报价」。"  # noqa: SLF001
     assert page._header._mode_name.isHidden(), "删了的模式不再摆在面板头上"  # noqa: SLF001
     assert not _row_text(page).startswith("报价")
 
@@ -288,17 +301,18 @@ def test_editing_cannot_move_a_mode_between_mine_and_shared() -> None:
     dlg = WorkModeDialog(None, groups=[("pricing", "报价与价目表")], can_mine=True, can_share=True,
                          initial={"name": "对账", "instructions": "逐笔", "groups": ["pricing"], "shared": True})
     try:
-        assert dlg.windowTitle() == "改工作模式"
+        assert dlg.windowTitle() == "改助手"
         assert dlg._shared.isChecked() and not dlg._shared.isEnabled() and not dlg._mine.isEnabled()  # noqa: SLF001
         assert dlg.draft()["groups"] == ["pricing"]
     finally:
         dlg.deleteLater()
 
 
-def test_create_is_greyed_when_neither_mine_nor_shared_is_possible(page, as_user) -> None:
+def test_create_is_not_offered_when_neither_mine_nor_shared_is_possible(page, as_user) -> None:
+    # 2026-12-15 起用不了的不摆（原先灰着）：建不了助手的人菜单里没有「创建助手…」
     as_user(_who(username=""))
     items = _shown(page)
-    assert ("创建工作模式…", False, False) in items
+    assert not any(isinstance(i, tuple) and i[0] == "创建助手…" for i in items), items
 
 
 def test_the_header_elides_a_long_mode_name_and_keeps_it_in_the_data_tip() -> None:

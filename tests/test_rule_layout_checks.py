@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -80,7 +81,7 @@ def _page(layout, **kw):
 
 # ---------------------------------------------------------------- 写法
 
-@pytest.mark.parametrize("given, norm, legacy, zh", [
+@every_row("given, norm, legacy, zh", [
     ("any", "any", "any", "都适用"),
     ("", "any", "any", "都适用"),
     ("forms", "forms", "forms", "各种单据"),

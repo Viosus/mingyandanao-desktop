@@ -9,6 +9,7 @@ import pytest
 
 from bll.dwg import shapes
 from bll.dwg.shapes import arc, chain, describe, line
+from tests.every_row import every_row
 
 
 def arc_from_angles(center, radius, start_deg, end_deg):
@@ -248,7 +249,7 @@ def test_four_fitted_quarters_make_a_circle_and_rounding_drops_the_false_decimal
 
 # ---------------------------------------------------------------- 宽1 宽2… 高1 高2…（2026-11-24）
 
-@pytest.mark.parametrize("pts, widths, heights", [
+@every_row("pts, widths, heights", [
     # 矩形：上下两条一样长、左右两条一样长——照旧一个宽一个高
     ([(0, 0), (1200, 0), (1200, 2000), (0, 2000)], [], []),
     # 比对组3 FX-40：右下角 115×5 的缺口（上沿整条 926、下沿 811；左边整条 3332、右边 3327）

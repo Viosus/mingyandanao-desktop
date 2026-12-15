@@ -90,6 +90,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from tests import hint_allowlist as allow  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -861,7 +862,7 @@ def _settle() -> None:
     _app.processEvents()
 
 
-@pytest.mark.parametrize(("module", "cls"), _PAGES, ids=[c for _m, c in _PAGES])
+@every_row(("module", "cls"), _PAGES, ids=[c for _m, c in _PAGES])
 def test_page_carries_no_hints(module: str, cls: str) -> None:
     page = _build_or_skip(lambda: getattr(importlib.import_module(module), cls)())
     try:
@@ -1052,7 +1053,7 @@ def _dialog_builders() -> tuple:
 _DIALOGS = _dialog_builders()
 
 
-@pytest.mark.parametrize(("name", "build"), _DIALOGS, ids=[n for n, _b in _DIALOGS])
+@every_row(("name", "build"), _DIALOGS, ids=[n for n, _b in _DIALOGS])
 def test_dialog_carries_no_hints(name: str, build, tmp_path) -> None:
     dialog = _build_or_skip(lambda: build(tmp_path))
     try:

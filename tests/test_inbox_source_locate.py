@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.inbox import source_locate as sl  # noqa: E402
+from tests.every_row import every_row
 
 
 def _pdf(path: Path, pages: list[list[str]]) -> Path:
@@ -91,7 +92,7 @@ def test_a_sheet_quote_lands_on_its_sheet_and_row(tmp_path) -> None:
     assert spot.kind == "sheet" and spot.sheet == "料单" and spot.row == 5 and spot.found
 
 
-@pytest.mark.parametrize("name, data, kind", [
+@every_row("name, data, kind", [
     ("a.csv", "编号,宽,高\nBL-1,1000,2000\n".encode("utf-8"), "csv"),
     ("a.bin", b"\x00\x01\x02 not a known kind", "other"),
 ])

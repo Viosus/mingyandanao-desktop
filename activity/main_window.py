@@ -3349,6 +3349,10 @@ class MainWindow(QMainWindow):
         learn = getattr(self, "_learn_sched", None)
         if learn is not None:
             learn.stop()
+        # 助手自己跑（2026-12-15）同理：不再看、不再起；在跑的那一轮由 stop_child_threads 请停、等停
+        autorun = getattr(self, "_autorun_sched", None)
+        if autorun is not None:
+            autorun.stop()
         # 车间草稿本的同步（2026-12-02）：不再定时、不再排队；在跑的那一条请它停（顺手断掉等着的 ERP 请求），下面等它停
         shop = getattr(self, "_shop_board", None)
         if shop is not None:

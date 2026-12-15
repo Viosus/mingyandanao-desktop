@@ -30,6 +30,7 @@ from bll.order_assist.card import Card  # noqa: E402
 from bll.widgets import chat_text  # noqa: E402
 from bll.widgets import theme as T  # noqa: E402
 from ui.widgets.order_assist_card import OrderAssistCard  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -169,7 +170,7 @@ def test_the_code_default_and_the_template_agree():
         assert chat.get(key) == value, f"ui.example.yaml 的 chat.{key} 与代码缺省不一样"
 
 
-@pytest.mark.parametrize(("raw", "want"), [
+@every_row(("raw", "want"), [
     ({"assist_share": 0.4}, 0.4),
     ({"assist_share": "很多"}, 0.55),
     ({"assist_share": 3}, 0.85),

@@ -36,6 +36,7 @@ from bll.inbox.custom_items import CustomItem, StopItem  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db  # noqa: E402
 from tests.rules_fixtures import insert_rule  # noqa: E402
+from tests.every_row import every_row
 
 _WHO = "张浩雨（czzhy）"
 
@@ -147,7 +148,7 @@ def test_a_stop_round_trips_and_only_names_shipped_items():
     assert bad and "只能再写" in bad[0]
 
 
-@pytest.mark.parametrize(("body", "said"), [
+@every_row(("body", "said"), [
     (_item_body(kind=None), "只认"),                              # 类型写成「None」
     (_item_body(options="现金"), "至少要写两个"),
     (_item_body(name="封胶"), "重名"),                             # 和随程序发的「封胶」重名

@@ -38,14 +38,17 @@ EXAMPLE_QUESTIONS = (
 #: 2026-11-22 加「知识库引导」：开一个「知识库引导」模式的新对话，明言AI 一类一类问该放什么（`bll/ai/work_modes.KB_GUIDE`）
 #: 2026-11-24 加「知识库维护」：开一个「知识库维护」模式的新对话、不替人发话（`bll/ai/work_modes.KB_MAINTAIN`）
 #: 2026-12-06 加「价目表维护」：开一个「价目表维护」模式的新对话、不替人发话（`bll/ai/work_modes.PRICE_MAINTAIN`）
+#: 2026-12-15 加「创建助手」：开一个「创建助手」模式的新对话，明言AI 带着把他的一件活建成助手（`bll/ai/work_modes.AGENT_BUILD`）
 CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"), ("kb_guide", "知识库引导", "book"),
-              ("kb_maintain", "知识库维护", "edit"), ("price_maintain", "价目表维护", "tag"))
+              ("kb_maintain", "知识库维护", "edit"), ("agent_build", "创建助手", "plus"),
+              ("price_maintain", "价目表维护", "tag"))
 
 
 def chat_tools() -> list[tuple[str, str, str]]:
     """这个人此刻能用的那几样：看不到 AI 规则的人（2026-11-01 权限管理）「优化转换规则」不摆；看不到公司知识库、
     岗位用不了知识库的人「知识库引导」不摆（`work_modes.kb_guide_allowed`）。判不出来照旧摆着。
-    「价目表维护」只给岗位用得了价目表、又有「维护价格」的人（`work_modes.price_maintain_allowed`）：**判不出不摆**（价钱 fail closed）。"""
+    「价目表维护」只给岗位用得了价目表、又有「维护价格」的人（`work_modes.price_maintain_allowed`）：**判不出不摆**（价钱 fail closed）。
+    「创建助手」只给建得了助手的人（`work_modes.agent_build_allowed`，判不出不摆）。"""
     try:
         from bll.auth import limits
 
@@ -65,8 +68,15 @@ def chat_tools() -> list[tuple[str, str, str]]:
         price_ok = _modes.price_maintain_allowed()
     except Exception:  # noqa: BLE001 - 判不出不摆
         price_ok = False
+    try:
+        from bll.ai import work_modes as _build
+
+        build_ok = _build.agent_build_allowed()
+    except Exception:  # noqa: BLE001 - 判不出不摆
+        build_ok = False
     return [t for t in CHAT_TOOLS if (t[0] != "rule_optimize" or rules_ok) and (t[0] != "kb_guide" or guide_ok)
-            and (t[0] != "kb_maintain" or maintain_ok) and (t[0] != "price_maintain" or price_ok)]
+            and (t[0] != "kb_maintain" or maintain_ok) and (t[0] != "price_maintain" or price_ok)
+            and (t[0] != "agent_build" or build_ok)]
 
 
 def session_label(title: str, mode: str, names: dict | None = None) -> str:
@@ -380,8 +390,6 @@ def pdf_pages(path: str | Path) -> int:
 #: 电脑版卡片上「让 AI 读 / 解析入库… / 取消」三颗键撤了，`ui/widgets/file_drop.py` 文件头）
 DROP_QUEUED = "等着放进对话"
 DROP_RUNNING = "正在放进对话"
-#: 一次放进来的那一批下面那颗键（同日同一条：「一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」）
-BATCH_NEW_FOLDER = "新建文件夹放入"
 
 
 def import_said(conn, result, action: str, asked_order_id, where_said: str) -> str:

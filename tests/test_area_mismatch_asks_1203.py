@@ -24,11 +24,12 @@ import pytest
 
 from bll.formats import ai_form, price_fill
 from bll.formats.content import Content
+from tests.every_row import every_row
 
 # ---------------------------------------------------------------- 判据
 
 
-@pytest.mark.parametrize("shown,dims", [
+@every_row("shown,dims", [
     (7.85, (2655, 2957, 1)),            # 原件两位小数，没取整是 7.850835
     (7.8508, (2655, 2957, 1)),
     (76, (1234, 1234, 50)),             # 一片写 1.52、再乘 50 片

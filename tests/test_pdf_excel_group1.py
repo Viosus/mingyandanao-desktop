@@ -18,6 +18,7 @@ import pytest
 
 from bll.formats import pdf_excel as pe
 from bll.formats import pdf_excel_scan as S
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- 线
@@ -103,7 +104,7 @@ def test_sizes_are_snapped_across_the_pages_of_one_document() -> None:
 
 # ---------------------------------------------------------------- 认出来的字
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ("贴标方式: 在统一位置贴带有编号与规格的标签。", "贴标方式：在统一位置贴带有编号与规格的标签。"),
     ("装箱要求: 木箱包装。附箱卡, 注明内装玻璃编号及规格。", "装箱要求：木箱包装。附箱卡，注明内装玻璃编号及规格。"),
     ("发货地址: 信义玻璃(天津)有限公司", "发货地址：信义玻璃（天津）有限公司"),
@@ -227,7 +228,7 @@ def test_the_page_number_becomes_the_excel_footer(tmp_path) -> None:
     wb.save(path)
 
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ("第 2 页，共 5 页", "第 &P 页，共 &N 页"),
     ("第3页", "第&P页"),
     ("共5页 第2页", "共&N页 第&P页"),
@@ -296,7 +297,7 @@ def test_whole_numbers_are_written_in_general_format() -> None:
 
 # ---------------------------------------------------------------- 第二轮（2026-11-03 用户：「还没解决的你想办法解决」）
 
-@pytest.mark.parametrize("size, want", [
+@every_row("size, want", [
     (8.6, 9.0), (9.4, 9.0), (18.9, 18.0), (15.3, 15.0), (10.4, 10.5), (13.5, 14.0), (12.7, 12.0), (31.0, 31.0),
 ])
 def test_measured_sizes_go_to_the_nearest_common_size(size, want) -> None:

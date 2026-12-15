@@ -33,6 +33,7 @@ from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QTableWidget, QTableWidgetItem, QWidget  # noqa: E402
 
 from tests import probes_pages as pp  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -298,7 +299,7 @@ def _action(menu, text: str):
     return next((a for a in menu.actions() if a.text() == text), None)
 
 
-@pytest.mark.parametrize("kind,row", [
+@every_row("kind,row", [
     ("kb_entry", {"id": 1, "title": "精磨"}),
     ("price_rule", {"id": 2}),
     ("knowledge_page", {"id": 3, "title": "国标"}),

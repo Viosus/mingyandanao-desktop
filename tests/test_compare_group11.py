@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.every_row import every_row
 
 CFG_A = "15mm超白钢化+PVB（透明）+15mm超白钢化"
 CFG_B = "8mm超白钢化+PVB（透明）+8mm超白钢化+16A黑铝+12mm超白钢化"
@@ -221,7 +222,7 @@ def test_frame_and_lump_extras_are_not_asked_here():
 
 # ---------------------------------------------------------------- 产品名称：程序写得准的那几样
 
-@pytest.mark.parametrize(("src", "want"), [
+@every_row(("src", "want"), [
     ("15+pvb+15双超白钢化夹胶", "15mm超白钢化+PVB(透明)+15mm超白钢化"),
     ("8+pvb+8+16A黑铝+12全超白钢化夹胶中空", "8mm超白钢化+PVB(透明)+8mm超白钢化+16A黑铝+12mm超白钢化"),
     ("15mm超白钢化+PVB+15mm超白钢化", "15mm超白钢化+PVB(透明)+15mm超白钢化"),

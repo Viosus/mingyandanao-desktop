@@ -11,6 +11,7 @@ import pytest
 
 from bll.formats import company_templates as ct
 from bll.store import oss
+from tests.every_row import every_row
 
 
 class FakeOss:
@@ -58,7 +59,7 @@ def test_the_rule_type_is_registered_and_checked_here():
     assert "照加工承揽合同填" in program.summary(ct.TYPE_CODE, _params())
 
 
-@pytest.mark.parametrize("params, word", [
+@every_row("params, word", [
     ({"key": "nope"}, "键不对"),
     ({"key": "tpl-0123abcd", "base": "contract", "file": _ref().to_dict()}, "要有名字"),
     ({"key": "tpl-0123abcd", "name": "x", "base": "盘子", "file": _ref().to_dict()}, "照哪种单据"),

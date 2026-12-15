@@ -31,11 +31,12 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bll.numfmt import cell_text, clean_text, fmt_num, parse_num  # noqa: E402
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- numfmt 本身
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ("6451", 6451.0), ("6,451", 6451.0), ("6，451", 6451.0), ("1,234.5", 1234.5), ("1，234.5", 1234.5),
     ("６４５１", 6451.0), ("１２３４．５", 1234.5), (" 5 ", 5.0), ("-3.5", -3.5), ("1e3", 1000.0),
     (3, 3.0), (2.5, 2.5),
@@ -44,7 +45,7 @@ def test_parse_num_reads_both_commas_and_fullwidth(text, want) -> None:
     assert parse_num(text) == want
 
 
-@pytest.mark.parametrize("text", [
+@every_row("text", [
     None, "", "  ", "abc", "一千", "nan", "NaN", "inf", "-inf", "Infinity", "1_000", True, False,
     float("nan"), float("inf"), 10 ** 400, "1e400",
 ])
@@ -52,7 +53,7 @@ def test_parse_num_says_none_rather_than_guessing(text) -> None:
     assert parse_num(text) is None
 
 
-@pytest.mark.parametrize("text", ["12²", "⑫", "①", "⒈5", "½", "12㎡", "Ⅻ"])
+@every_row("text", ["12²", "⑫", "①", "⒈5", "½", "12㎡", "Ⅻ"])
 def test_superscripts_and_circled_numbers_are_not_numbers(text) -> None:
     """只折全角 / 半角形式，不做整套 NFKC（2026-10-04 复核）：NFKC 会把「12²」读成 122、「⑫」读成 12、
     「①」读成 1、「⒈5」读成 1.5——第一版就是这么读的，老的十几份读法一份都不认。"""
@@ -83,7 +84,7 @@ def test_clean_text_is_the_same_normalisation_parse_num_uses() -> None:
         assert parse_num(raw) == float(clean_text(raw))
 
 
-@pytest.mark.parametrize("value, dec, want", [
+@every_row("value, dec, want", [
     (622384.45, 3, "622384.45"), (622384.0, 3, "622384"), (1234567.89, 3, "1234567.89"),
     (98765432.1, 3, "98765432.1"), (99999.99, 4, "99999.99"), (22.9914, 4, "22.9914"),
     (22.9914, 3, "22.991"), (22.9914, 2, "22.99"), (19000.0, 3, "19000"), (2, 3, "2"),
@@ -100,7 +101,7 @@ def test_fmt_num_missing_and_non_finite_are_empty() -> None:
     assert fmt_num(None, 3) == "" and fmt_num(float("nan"), 3) == "" and fmt_num(float("inf")) == ""
 
 
-@pytest.mark.parametrize("value, want", [
+@every_row("value, want", [
     (1283.8600000000001, "1283.86"), (4653.799999999999, "4653.8"), (0.30000000000000004, "0.3"),
     (8.0789968, "8.0789968"), (105.79572399999999, "105.795724"), (1626.0, "1626"), (1e-07, "0.0000001"),
     (1.5e20, "150000000000000000000"), (-0.0, "0"), (12, "12"), (True, "True"), (None, ""),

@@ -27,6 +27,7 @@ from bll.brain.client import BrainClient
 from bll.brain.errors import BrainError
 from bll.brain.models import MeetingDetail
 from bll.brain.settings import settings_from
+from tests.every_row import every_row
 
 _WAV_HEAD = b"RIFF\x24\x08\x00\x00WAVEfmt "
 
@@ -569,7 +570,7 @@ def test_the_servers_two_hour_gate_is_told_as_an_upload_that_took_too_long(tmp_p
         upload.UPLOAD_OVERRAN_MSG.format(limit="")
 
 
-@pytest.mark.parametrize(("exc_type", "tail"), [
+@every_row(("exc_type", "tail"), [
     (httpx.ReadError, True), (httpx.RemoteProtocolError, True), (httpx.ReadTimeout, True),
     (httpx.ConnectError, False), (httpx.ConnectTimeout, False)])
 def test_a_lost_create_reply_warns_only_when_the_request_may_have_arrived(tmp_path, exc_type,

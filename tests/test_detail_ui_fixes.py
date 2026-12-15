@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from tests.test_pdfium_guard_audit import _check as _check_audit, audit  # noqa: E402,F401  （运行时守门：pdfium 每一句都在锁里）
+from tests.every_row import every_row
 
 WUQING = ROOT / "docs" / "比对组" / "天津武清区示范区"
 WUQING_PDF = WUQING / "武清区示范区第一批东立面，下沉庭院.pdf"
@@ -131,7 +132,7 @@ def _no_pdfplumber(monkeypatch) -> None:
     monkeypatch.setattr(pdfplumber, "open", boom)
 
 
-@pytest.mark.parametrize("split_qty", [False, True])
+@every_row("split_qty", [False, True])
 def test_a_size_table_printed_to_pdf_reads_as_a_document_not_a_drawing(tmp_path, monkeypatch, split_qty) -> None:
     from bll.dwg.pdf_classify import classify_pdf
     from bll.formats.sniff import sniff
@@ -182,7 +183,7 @@ def test_without_a_total_anywhere_it_stays_a_drawing(tmp_path) -> None:
     assert legacy_kind(sniff(pdf), pdf) == "pdf_vector"
 
 
-@pytest.mark.parametrize("rows", [4, 20])
+@every_row("rows", [4, 20])
 def test_a_drawing_with_a_schedule_in_the_corner_stays_a_drawing(tmp_path, rows) -> None:
     """图纸角上一张带合计的小明细表：图上别的标注占了大半行，这一页主要不是那张表——照旧是图纸。"""
     from bll.formats.sniff import sniff

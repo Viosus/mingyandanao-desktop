@@ -111,8 +111,8 @@ def test_dropping_a_file_registers_it_but_never_parses(tmp_path, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0
     conn.close()
     card = page.findChildren(FileDropCard)[-1]
-    assert "#" in card._status.text()                       # noqa: SLF001 - 结果里有编号
-    assert str(f) not in page._drop_cards                   # noqa: SLF001 - 放完了
+    assert "#" in card._status.text()                       # noqa: SLF001 - 结果里有编号（卡片放进来就建好、藏着）
+    assert not page._register_queue and not page._register_busy   # noqa: SLF001 - 放完了
 
 
 def test_the_file_button_picks_from_disk_and_the_banner_is_gone(monkeypatch):

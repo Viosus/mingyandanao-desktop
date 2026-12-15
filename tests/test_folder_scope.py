@@ -26,6 +26,7 @@ from bll.auth import caps, limits
 from bll.auth.service import Identity
 from bll.auth.tokens import sign_gls1, verify_gls1
 from bll.store import folder_people as fp
+from tests.every_row import every_row
 
 _SECRET = "company-secret-not-real"
 SELF_ONLY = Identity("czzhy", "pro", "cloud", "jxqc", caps=(), scope=("u:czzhy=张浩雨",))
@@ -46,7 +47,7 @@ def as_user(monkeypatch):
 
 # ---------------------------------------------------------------- 认人
 
-@pytest.mark.parametrize("actor, want", [
+@every_row("actor, want", [
     ("czzhy@liniuniuの电脑", ["u:czzhy"]),
     ("czzhy@网页", ["u:czzhy"]),
     ("张浩雨（czzhy）-erp-extension", ["u:czzhy", "n:张浩雨"]),

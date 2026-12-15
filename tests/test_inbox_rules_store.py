@@ -41,6 +41,7 @@ from bll.knowledge.model import INBOX_SENTINEL, Page  # noqa: E402
 from bll.rules import store  # noqa: E402
 from bll.store import changelog  # noqa: E402
 from tests.rules_fixtures import insert_rule  # noqa: E402
+from tests.every_row import every_row
 
 _WHO = "李群（czlq）"
 
@@ -428,7 +429,7 @@ def _never_prompted_pages() -> list[Page]:
     ]
 
 
-@pytest.mark.parametrize("ctx", [
+@every_row("ctx", [
     A.Context(feature="chat", owner=""), A.Context(feature="chat", mode="maintenance", owner=""),
     A.Context(feature="format", layout="contract", owner=""), A.Context(feature="check", owner=""),
     A.Context(feature="scan", owner=""), A.Context(feature="inbox", owner=""),

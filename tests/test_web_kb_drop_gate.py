@@ -26,6 +26,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from web.server import testing  # noqa: E402
+from tests.every_row import every_row
 
 HTTPS = "https://testserver"
 
@@ -68,7 +69,7 @@ def _seed_hidden_file() -> int:
         conn.close()
 
 
-@pytest.mark.parametrize("url", ["/api/knowledge/drop/ask", "/api/knowledge/drop"])
+@every_row("url", ["/api/knowledge/drop/ask", "/api/knowledge/drop"])
 def test_an_account_that_cannot_see_the_knowledge_base_cannot_drop_files_into_it(url):
     from bll.auth import limits
 
@@ -96,7 +97,7 @@ def test_drop_refuses_library_files_the_account_cannot_see_and_starts_nothing():
     assert not [j for j in jobs if j.kind == "knowledge_drop"], "看不见的文件一份都不该交给后台去读"
 
 
-@pytest.mark.parametrize("method,url,body", [
+@every_row("method,url,body", [
     ("post", "/api/knowledge/save", {"tab": "pages", "fields": {"title": "试一页"}}),
     ("post", "/api/knowledge/confirm", {"tab": "pages", "ids": ["db:1"]}),
     ("post", "/api/knowledge/delete", {"tab": "pages", "ids": ["db:1"], "confirm": True}),

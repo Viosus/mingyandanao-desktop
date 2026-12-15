@@ -273,7 +273,11 @@ def test_a_tool_that_needs_no_db_runs_while_the_db_is_unreachable(tmp_path, monk
 _NO_DB = {"web_search", "screen_read", "todo_list", "todo_add", "todo_update", "todo_delete",
           "brain_customers", "brain_customer", "brain_meetings", "brain_meeting",
           "brain_customer_delete", "brain_meeting_delete",
-          "brain_customer_create", "brain_customer_update"}
+          "brain_customer_create", "brain_customer_update",
+          # 2026-12-14 读 ERP（`bll/ai/erp_tools.py`）：读的是 ERP，不开库连接
+          "erp_orders", "erp_order_lines", "erp_rebate", "erp_rebate_file",
+          # 2026-12-15 摆选项（`bll/ai/agent_tools.ask_choices`）：只往对话里交几个选项
+          "ask_choices"}
 
 
 def test_tool_spec_default_still_needs_the_db() -> None:
@@ -297,8 +301,8 @@ def test_web_search_is_resident_readonly_and_has_a_chinese_name() -> None:
     assert "联网查" in tools.TOOLS["open_tools"].description
     assert ToolStrip._NAME_ZH["web_search"] == "联网查"                      # noqa: SLF001
     # 15（2026-10-06）− kb_search（10-08 删）+ app_guide（10-11）+ web_search（10-12）+ search_files（10-14）
-    # + screen_read（12-12）= 18；文档里「常驻 N 个」照这个数
-    assert len(tools.CORE_TOOLS) == 18
+    # + screen_read（12-12）+ assistant_offer（12-14）+ ask_choices（12-15）= 20；文档里「常驻 N 个」照这个数
+    assert len(tools.CORE_TOOLS) == 20
 
 
 # ---------------------------------------------------------------- 提示词

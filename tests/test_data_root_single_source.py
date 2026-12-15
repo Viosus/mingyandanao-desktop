@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -357,7 +358,7 @@ def test_yaml_falls_back_to_the_pure_python_loader(tmp_path, monkeypatch) -> Non
     assert cfg_mod._read_yaml_file(f) == {"a": 1, "b": ["甲", "乙"]}       # noqa: SLF001
 
 
-@pytest.mark.parametrize("bad", [b": : : not yaml", b"", b"- 1\n- 2\n", b"enabled:\n"])
+@every_row("bad", [b": : : not yaml", b"", b"- 1\n- 2\n", b"enabled:\n"])
 def test_auth_still_treats_an_unreadable_data_disk_auth_yaml_as_broken(tmp_path, monkeypatch, bad) -> None:
     """账号配置借 `_read_yaml_file` 之后，「下发过但读不出」照旧按未登录处理，不退回单机 admin。"""
     import bll.config as cfg_mod
@@ -396,7 +397,7 @@ def test_where_libyaml_and_the_pure_loader_differ_is_pinned() -> None:
     assert yaml.load(head_bom, Loader=yaml.SafeLoader) == yaml.load(head_bom, Loader=yaml.CSafeLoader) == {"a": 1}
 
 
-@pytest.mark.parametrize("text", [f"enabled:{_TAB}\n", f"enabled:{_TAB}yes please\n",
+@every_row("text", [f"enabled:{_TAB}\n", f"enabled:{_TAB}yes please\n",
                                   f"enabled: true{_TAB}\nbase_url:{_TAB}\n"])
 def test_a_tabbed_data_disk_auth_yaml_still_needs_a_bool_enabled(tmp_path, monkeypatch, text) -> None:
     """libyaml 对 Tab 更宽：原先整份判坏的 auth.yaml 现在读得出来——读出来之后照旧要过「enabled 是布尔」

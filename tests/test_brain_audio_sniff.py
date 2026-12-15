@@ -15,6 +15,7 @@ import pytest
 
 from bll.brain import audio_sniff
 from bll.brain.audio_sniff import sniff_container
+from tests.every_row import every_row
 
 SERVER_AUDIO_FILES = Path("D:/明之言明言大脑（销售用app）/server/audio_files.py")
 
@@ -33,7 +34,7 @@ _MP3_FRAME = b"\xff\xfb\x90\x64\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 _MP3_FRAME_MPEG2 = b"\xff\xf3\x48\xc4\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 
 
-@pytest.mark.parametrize(("head", "want"), [
+@every_row(("head", "want"), [
     (_WAV, "wav"),
     (_M4A, "m4a"),
     (_3GP, "m4a"),                 # 安卓的通话录音：服务器按 ftyp 认成 m4a 照收，后缀清单会把它挡在外面
@@ -57,7 +58,7 @@ def test_ftyp_is_looked_for_at_offset_4_not_0() -> None:
     assert sniff_container(b"\x00\x00\x00\x1cftypisom") == "m4a"
 
 
-@pytest.mark.parametrize("head", [
+@every_row("head", [
     b"",
     b"\xff",                        # 只有一个字节：不许越界
     b"RIFF\x00\x00\x00\x00WAV",     # 15 字节以内、WAVE 没写全

@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 import pytest
+from tests.every_row import every_row
 
 
-@pytest.mark.parametrize("text, price", [
+@every_row("text, price", [
     ("8low-e+8夹胶，530不含税。某某", 530.0),
     ("350元一平方出厂", 350.0),
     ("单价530含税含运", 530.0),
@@ -25,14 +26,14 @@ def test_a_price_without_yuan_is_still_the_glass_price(text, price) -> None:
     assert got == price and line
 
 
-@pytest.mark.parametrize("text", ["合计4160不含税", "13%含税", "定金 2000 含税"])
+@every_row("text", ["合计4160不含税", "13%含税", "定金 2000 含税"])
 def test_totals_and_tax_rates_are_not_glass_prices(text) -> None:
     from bll.formats.ai_form import flat_glass_price
 
     assert flat_glass_price(text) == (None, "")
 
 
-@pytest.mark.parametrize("text, ships", [
+@every_row("text, ships", [
     ("送货地址：\n电话：", False),
     ("送货地址：", False),
     ("530不含运费", False),

@@ -30,6 +30,7 @@ from bll.auth.tokens import (
     sign_gls1,
     verify_gls1,
 )
+from tests.every_row import every_row
 
 SECRET = "test-secret-\u4e2d\u6587"
 
@@ -292,7 +293,7 @@ def test_login_success_saves_credential(tmp_path, monkeypatch) -> None:
     assert svc.current_identity(cfg).username == "张三"
 
 
-@pytest.mark.parametrize("status", [400, 401, 403])
+@every_row("status", [400, 401, 403])
 def test_login_bad_password_chinese(tmp_path, monkeypatch, status) -> None:
     cfg = _cfg(tmp_path)
     monkeypatch.setattr(svc.httpx, "post", lambda url, **kw: _Resp(status))

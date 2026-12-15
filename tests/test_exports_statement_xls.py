@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -165,7 +166,7 @@ def test_money_reads_like_the_real_statements() -> None:
 
 # ---------------------------------------------------------------- 出得来、长得对
 
-@pytest.mark.parametrize("key,func,ncols", [
+@every_row("key,func,ncols", [
     ("statement", "render_statement_sheet", 8),
     ("statement_plain", "render_statement_plain_sheet", 7),
 ])

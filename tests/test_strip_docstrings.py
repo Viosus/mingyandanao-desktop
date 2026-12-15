@@ -13,6 +13,7 @@ import pytest
 
 from tools import strip_docstrings as sd
 from tools import verify_dist as vd
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,7 +95,7 @@ def test_strip_code_cache_only_touches_our_packages(tmp_path):
     assert vd._docstrings_in(cache["bll.x"]) == 0
 
 
-@pytest.mark.parametrize("text", [
+@every_row("text", [
     "LTAI5tFakeFakeFake1234",
     'password: "s3cretValue"',
     "  access_key_secret: abcdEFGH1234",
@@ -104,7 +105,7 @@ def test_key_shapes_are_caught(text):
     assert vd.KEY_RE.search(text)
 
 
-@pytest.mark.parametrize("text", [
+@every_row("text", [
     'password: "TODO(plant)"',
     "cloud_secret: TODO(plant)",
     'api_key: ""',

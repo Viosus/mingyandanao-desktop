@@ -64,6 +64,8 @@ FIELD_ZH = {
 
 #: 参数专用的名字（压在 `FIELD_ZH` 上面：同一个词当参数时的叫法）
 ARG_ZH = {
+    # 提议启用助手（2026-12-14，`bll/ai/assistant_tools.py`）
+    "assistant": "助手",
     # 文件与订单
     "file_id": "文件", "file_ids": "文件", "human_file_id": "员工开的那份", "machine_file_id": "转出的那份",
     "original_file_ids": "原件", "compare_with": "对着核的文件", "trial_file": "试转的那份",
@@ -127,6 +129,9 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     # 同一客户几单的返利汇总（2026-12-13，`bll/ai/rebate_tools.py`）
     "rebate_summary": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
     "rebate_summary_file": {"customer": "客户", "since": "下单日期从", "until": "下单日期到"},
+    # 读公司 ERP（2026-12-14，`bll/ai/erp_tools.py`）：since / until 按 date_type 那一种日期
+    **{name: {"customer": "客户", "since": "日期从", "until": "日期到", "date_type": "按哪种日期"}
+       for name in ("erp_orders", "erp_rebate", "erp_rebate_file")},
     # 录进 ERP 几份一起录（2026-12-14）：合成一张还是各录一张
     "erp_push": {"file_ids": "哪几份", "merge": "合成一张"},
     "inbox_answer": {"answers": "要记的几项", "answers.key": "哪一项", "answers.action": "怎么记",
@@ -174,6 +179,12 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     "compose_remark": {"entries.text": "内容"},
     "brain_customer_create": {"contacts.name": "姓名"},
     "brain_customer_update": {"add_contacts.name": "姓名"},
+    # 助手（2026-12-15，`bll/ai/agent_tools.py`）
+    "agent_save": {"name": "名字", "instructions": "做法", "groups": "一开始开着", "strong": "全程强模型",
+                   "when": "什么时候用", "shared": "公司共享", "example_file_ids": "样本文件"},
+    "agent_trigger_set": {"kind": "怎么跑", "at": "几点", "weekdays": "周几", "customer": "客户",
+                          "doc_kind": "单据类型"},
+    "ask_choices": {"question": "问的是", "options": "选项"},
     "inbox_rule_save": {"kind": "种类", "item": "哪一项", "action": "怎么办", "customers": "哪几家客户",
                         "conds": "条件", "reason": "理由", "name": "名字", "options": "选项", "required": "必填",
                         "when": "什么时候", "hint": "说明", "ref": "哪一条", "also_waive": "同时不算缺",
@@ -181,7 +192,8 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
 }
 
 #: 值是文件编号的那几格
-_FILE_KEYS = frozenset({"file_id", "file_ids", "human_file_id", "machine_file_id", "original_file_ids", "compare_with"})
+_FILE_KEYS = frozenset({"file_id", "file_ids", "human_file_id", "machine_file_id", "original_file_ids", "compare_with",
+                        "example_file_ids"})
 #: 值是订单 id 的那几格
 _ORDER_KEYS = frozenset({"order_id", "order_ids"})
 #: 值是别的编号的那几格（写「编号 N」；`rule:12` 这类内部写法不上屏）
@@ -306,6 +318,13 @@ def _rule_type_zh(code: str) -> str:
     return TYPES.get(code, "")
 
 
+def _group_zh(code: str) -> str:
+    from bll.ai.tools import TOOL_GROUPS
+
+    entry = TOOL_GROUPS.get(code)
+    return entry[0] if entry else ""
+
+
 def _table(pairs: dict) -> Callable[[str], str]:
     return lambda code: pairs.get(code, "")
 
@@ -362,6 +381,9 @@ CODE_ZH: Dict[Tuple[str, str], Callable[[str], str]] = {
     ("assign_to_order", "kind"): _table({"file": "文件", "task_sheet": "任务单", "chat_message": "沟通记录"}),
     ("kb_folder_edit", "action"): _table({"rename": "改名", "delete": "删除"}),
     ("kb_guide_mark", "status"): _table({"none": "厂里没有", "later": "以后再说", "clear": "清掉记号"}),
+    ("agent_save", "groups"): _group_zh,
+    ("agent_trigger_set", "kind"): _table({"daily": "每天", "weekly": "每周", "files": "有新文件进来",
+                                           "off": "不再自己跑"}),
 }
 
 

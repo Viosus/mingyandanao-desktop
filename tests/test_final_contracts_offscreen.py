@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 from activity import inbox_board  # noqa: E402
 from bll.inbox import service  # noqa: E402
 from tests.test_plain_text_ui import _pictograph_in  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -200,7 +201,7 @@ def test_the_scheduler_starts_a_worker_only_when_due(monkeypatch) -> None:
     host.deleteLater()
 
 
-@pytest.mark.parametrize("flag", ["AUTO"])
+@every_row("flag", ["AUTO"])
 def test_tests_keep_the_daily_job_off(flag) -> None:
     from bll.rules import contract_learn
 

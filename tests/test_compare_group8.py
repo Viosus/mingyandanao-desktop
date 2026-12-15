@@ -16,6 +16,7 @@ import pytest
 
 from bll.formats import ai_form, frame_text, price_fill, sheet_facts
 from bll.formats.ai_form import FormResult
+from tests.every_row import every_row
 
 SRC = "12+12Ar+12L0W-E+12Ar+12L0W-E(暖边)\n三玻两腔中空钢化超白玻璃"
 HUMAN = "12mm超白L0W-E钢化+12Ar暖边(结)+12mm超白L0W-E钢化+12Ar暖边(结)+12mm超白钢化"
@@ -48,7 +49,7 @@ def test_the_description_tail_goes_into_every_pane_and_warm_edge_into_every_cavi
     assert got == "12mm超白钢化+12Ar暖边(结)+12mm超白L0W-E钢化+12Ar暖边(结)+12mm超白L0W-E钢化"
 
 
-@pytest.mark.parametrize("config", [
+@every_row("config", [
     "15mm超白钢化玻璃",            # 只有一片：不归这里
     "6+12A+6 中空均质玻璃",         # 截里有别的字（均质）：整截不动
 ])
@@ -69,7 +70,7 @@ def test_faces_from_outside_reads_the_coating_line() -> None:
     assert sheet_facts.faces_from_outside("精磨四边。") == []
 
 
-@pytest.mark.parametrize("config, faces, want, flipped", [
+@every_row("config, faces, want, flipped", [
     ("12mm超白钢化+12Ar暖边(结)+12mm超白L0W-E钢化+12Ar暖边(结)+12mm超白L0W-E钢化", [2, 4], HUMAN, True),
     (HUMAN, [2, 4], HUMAN, False),                                       # 已经对上：不动
     ("6+12A+6Low-E", [2], "6Low-E+12A+6", True),
@@ -92,7 +93,7 @@ def test_build_writes_the_product_name_like_the_staff_did() -> None:
 
 # ---------------------------------------------------------------- 中空那一行
 
-@pytest.mark.parametrize("line, want", [
+@every_row("line, want", [
     ("中空：暖边，飞边见图纸；", "中空：暖边条，充氩气；飞边见图纸；"),
     ("中空：暖边铝条，黑色结构胶，充氩气；飞边见图纸；", "中空：暖边条，黑色结构胶，充氩气；飞边见图纸；"),
     ("中空：黑色暖边，黑色结构胶；", "中空：黑色暖边条，黑色结构胶，充氩气；"),
@@ -119,7 +120,7 @@ def test_sealant_mentioned_without_colour_still_gets_the_factory_default() -> No
     assert "中空：暖边条，黑色结构胶，充氩气；" in got.requirements.splitlines()
 
 
-@pytest.mark.parametrize("src", ["中空用灰色结构胶", "结构胶灰色", "透明硅酮结构胶"])
+@every_row("src", ["中空用灰色结构胶", "结构胶灰色", "透明硅酮结构胶"])
 def test_sealant_with_a_colour_in_the_source_is_not_overwritten(src) -> None:
     from bll.rules import program
 
@@ -151,7 +152,7 @@ def test_excerpt_keeps_the_chat_lines_about_faces_and_the_frame() -> None:
 
 # ---------------------------------------------------------------- 编号
 
-@pytest.mark.parametrize("no, frame, want", [
+@every_row("no, frame, want", [
     ("B-BL-19；飞边", True, "B-BL-19/飞边/粘附框"),       # 2026-12-07 起分隔一律用「/」，老的「；」照认
     ("N-BL-06", True, "N-BL-06/粘附框"),
     ("粘附框；BL-02", False, "BL-02/粘附框"),          # 华腾那单写在前面的：挪到后面（用户拍板「接在后面」）

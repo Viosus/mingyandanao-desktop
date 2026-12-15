@@ -24,6 +24,7 @@ from bll.erp_api.session import ErpSession  # noqa: E402
 from bll.erp_api.settings import DEFAULTS, order_settings  # noqa: E402
 from bll.widgets import erp_text  # noqa: E402
 from tests.erp_fake import FakeErp, URL  # noqa: E402
+from tests.every_row import every_row
 
 PROF = {"erp": {"url": URL, "order_prefix": "JX", "requirements_join": "&",
                 "order_defaults": {"SoType": "001", "SoTypeName": "普通订单", "SoType2": "内销", "OursNo": "01",
@@ -75,7 +76,7 @@ def _parts(plan) -> list:
 
 # ---------------------------------------------------------------- 楼层编号的前缀
 
-@pytest.mark.parametrize("no, want", [
+@every_row("no, want", [
     ("BL-01/异形", "BL"),                    # 先去掉编号后面的记号
     ("BL-01/异形/3孔2夹/图4", "BL"),
     ("1F-A-01", "1F-A"),

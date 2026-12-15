@@ -27,7 +27,13 @@ _DELETERS = {"file_delete", "order_delete", "kb_page_delete", "skill_delete", "m
              "brain_customer_delete", "brain_meeting_delete",
              "rule_sample_delete",          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
              "kb_folder_edit",              # 2026-11-08 知识库文件夹：改名或删文件夹（页挪到上一层，页本身一字不动）
-             "brand_table_edit"}            # 2026-12-06 改流动价格表：其中删一类、删一个品牌、并回「其他」会删行
+             "brand_table_edit",            # 2026-12-06 改流动价格表：其中删一类、删一个品牌、并回「其他」会删行
+             "agent_delete"}                # 2026-12-15 删一个人建的助手（它自己跑的设置一起关掉）
+
+
+def test_the_code_side_list_is_this_list():
+    """2026-12-14 用户要求了的写操作免确认卡，删除类照旧恒弹卡：程序认的是 `tools.DELETERS`，必须与这份名单一字不差。"""
+    assert set(tools.DELETERS) == _DELETERS
 
 
 def test_tools_module_never_imports_deletes():

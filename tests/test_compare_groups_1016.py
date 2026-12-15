@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -60,7 +61,7 @@ def _cell(fmt: str, value=1175.0):
     return book, SimpleNamespace(ctype=2, value=value, xf_index=0)
 
 
-@pytest.mark.parametrize("fmt,label", [
+@every_row("fmt,label", [
     ("[$单价:-0804]0.00;[$单价:-0804]\\-0.00", "单价:"),
     ('"单价："0.00', "单价："),
     ("[$¥-804]#,##0.00", ""),          # 货币符号不是说明字
@@ -155,7 +156,7 @@ def test_the_unit_price_written_on_the_subtotal_row_goes_to_its_group() -> None:
 
 # ---------------------------------------------------------------- 3. 提货方式那道闸门
 
-@pytest.mark.parametrize("source,mode,kept", [
+@every_row("source,mode,kept", [
     ("19mm超白钢化，180/平方米，含税含运送至天津", "代办运输", True),
     ("15超白钢化彩釉370元一平方含税出厂价，低温釉方式做", "自提", True),
     ("木箱包装，工厂装柜", "自提", True),
@@ -276,7 +277,7 @@ def test_inserted_lines_follow_the_process_order() -> None:
 CTX = "委外说明：15厘/3.04透明PVB/15厘双超白双半钢"
 
 
-@pytest.mark.parametrize("src,dst,ok", [
+@every_row("src,dst,ok", [
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04PVB(透明)+15mm超白半钢化", True),
     ("15mm超白(平钢.贴膜)/3.04PVB/15mm超白(平钢.贴膜)", "15mm超白钢化+3.04PVB(透明)+15mm超白钢化", True),
     ("(8C半钢弯钢+3.04PVB(透明)+8QDE11-58(T)半钢弯钢)+16A黑色铝条(结)",
@@ -314,7 +315,7 @@ def test_an_invented_colour_is_taken_off_the_rewrite() -> None:
     assert rows[0]["product_config"] == "6mm钢化" and any("原件没写的颜色「超白」去掉了" in x for x in said), said
 
 
-@pytest.mark.parametrize("src,dst,kept", [
+@every_row("src,dst,kept", [
     ("6超白钢", "6mm超白钢化（钢化）", "6mm超白钢化"),                                                    # 括号里添了字：那一截去掉，别的照收
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04PVB(灰色)+15mm超白半钢化",
      "15mm超白半钢化+3.04PVB(透明)+15mm超白半钢化"),    # 原件没写「灰色」那一截去掉；委外说明写了「透明PVB」，(透明) 由程序补（2026-10-19 组6）

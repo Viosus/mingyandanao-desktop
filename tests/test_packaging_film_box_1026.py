@@ -16,9 +16,10 @@ import pytest
 
 from bll.formats import ai_form, rule_review
 from bll.formats import wording_pass as w
+from tests.every_row import every_row
 
 
-@pytest.mark.parametrize("source, want", [
+@every_row("source, want", [
     ("木箱 工厂装柜", "木箱包装"),
     ("出口包装，用适合海运的胶合板木箱", "木箱包装"),
     ("珍珠棉全密封箱，我司验货合格后装箱", "珍珠棉+木箱包装"),
@@ -58,7 +59,7 @@ def test_the_box_words_come_from_the_config() -> None:
     assert set(w.box_words()) == {"木箱", "纸箱", "铁箱"}, "没配就是代码层缺省（升级机器读不到新增配置那个坑）"
 
 
-@pytest.mark.parametrize("line, want", [
+@every_row("line, want", [
     ("中空：充氩气，双面贴膜结构胶；", "中空：充氩气，结构胶；"),
     ("钢化：打CCC标+代码，贴保护膜；", "钢化：打CCC标+代码；"),
     ("膜系QDE11-58，膜面在室外看第二面；室外面贴保护膜", "膜系QDE11-58，膜面在室外看第二面；"),
@@ -83,7 +84,7 @@ def test_the_fixed_phrases_go_before_a_packaging_line_without_delivery() -> None
     assert ai_form._PACK_LINE_RE.search("双面贴膜。") and ai_form._PACK_LINE_RE.search("木箱包装。")   # noqa: SLF001
 
 
-@pytest.mark.parametrize("line, source, ok", [
+@every_row("line, source, ok", [
     ("木箱包装，自提。", "木箱 自提", True),
     ("双面贴膜+珍珠棉+木箱包装，送货。", "珍珠棉全密封箱 双面整版贴客供保护膜 送货", True),
     ("纸箱包装。", "木箱", False),

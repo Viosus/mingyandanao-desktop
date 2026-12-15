@@ -35,6 +35,7 @@ import bll.ai.chat_service as cs  # noqa: E402
 from bll.ai import evidence_table as ev  # noqa: E402
 from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
 from bll.store import db  # noqa: E402
+from tests.every_row import every_row
 
 _NAME_RE = re.compile(r"依据_\d{8}_\d{6}(_\d+)?\.xlsx\Z")
 
@@ -243,7 +244,7 @@ def _two_sheet_turn(svc, monkeypatch, events):
     return sid
 
 
-@pytest.mark.parametrize("value", [False, "off", "关", 0])
+@every_row("value", [False, "off", "关", 0])
 def test_switched_off_no_card(tmp_path, monkeypatch, value):
     import bll.config as cfg
 

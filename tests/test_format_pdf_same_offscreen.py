@@ -14,6 +14,7 @@ from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -37,7 +38,7 @@ def _page(monkeypatch, kinds: dict, *, table: bool = False):
     return page
 
 
-@pytest.mark.parametrize("kind", ["pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked"])
+@every_row("kind", ["pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked"])
 def test_the_option_sits_right_after_unspecified_for_any_pdf(monkeypatch, kind) -> None:
     page = _page(monkeypatch, {"合同.pdf": kind})
     try:
@@ -47,7 +48,7 @@ def test_the_option_sits_right_after_unspecified_for_any_pdf(monkeypatch, kind) 
         page.deleteLater()
 
 
-@pytest.mark.parametrize("kinds, target", [
+@every_row("kinds, target", [
     ({"表.xls": "sheet"}, "xlsx"),
     ({"图.dwg": "drawing"}, "xlsx"),
     ({"照片.png": "image"}, "xlsx"),

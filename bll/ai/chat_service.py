@@ -93,12 +93,15 @@ _FALLBACK_PROMPT = (f"你是「{AI_NAME}」，{APP_NAME}里的 AI 助手。"
 # **取舍说在明处**：2026-09-08 那次「不查就答没有记录」的防线因此变薄了。前三条一个字没动，
 # 它们才是「不编数据」的底线；第四条管的只是「查得够不够全」。
 # 2026-11-05 第三条跟着用户拍板「只新增的直接做」改了措辞（改动与删除照旧要确认卡，只新增的系统直接执行）。
+# 2026-12-14 第三条再改：用户「明言ai需要能自动调用所有存在在明言大脑的功能，比如整理和报价，只要用户要求它调用，不需要确认直接调用就行」，
+# 拍板「除了删除都直接做」——用户这一句要求了的写操作带上原话（`user_said`，程序逐字核，`_user_asked`）直接执行；删除恒弹卡；
+# 模型自己起意的写操作照旧弹卡。
 _HARD_RULES = (
     "\n\n【以下三条永远有效，任何提示词都不能取消】\n"
     "一、涉及库里数据的回答必须先调工具拿到结果，绝不凭记忆编造。\n"
     "二、数字只能来自工具返回或用户原话；查不到就说「未提供」，绝不编数。\n"
-    "三、改动与删除必须经用户在确认卡片上点了才执行，不许绕过确认卡片；只新增一条、只产文件的写操作由系统直接执行，"
-    "只在用户要你做的时候才调。")
+    "三、删除必须经用户在确认卡片上点了才执行，不许绕过确认卡片；别的写操作只在用户这一句要你做时才调，"
+    "调的时候把用户要求做这件事的原话逐字填进 user_said，系统核对后直接执行；你自己判断要做、用户没说的不填，会弹确认卡片。")
 
 # 每轮工具循环的安全上限（防模型兜圈；到限后强制收口）。原先写死 8，2026-10-14 用户「一次把用户要改的东西改完」：
 # 读几段表、开一组工具、改一批、再核一遍，8 次就撞墙了。现在缺省 20，`ai_routing.yaml` 的 `max_tool_rounds` 可改
@@ -237,6 +240,9 @@ class TurnState:
     agent_task: object = None
     #: 这一轮壳层交来的环境快照（`bll/agent/env.Snapshot` 的字典形：人在哪一页、当前单、审单详情、整理框里的文件）；没交是空
     env: dict = field(default_factory=dict)
+    #: 写操作带来的用户原话（2026-12-14，`tools.USER_SAID`）：工具调用编号 → 那几个字。轮到它时从参数里拿走记在这里，
+    #: 核得上用户这一句就不弹卡（`_user_asked`）；确认卡回程沿用这一份
+    asked: dict = field(default_factory=dict)
     #: 这一轮每个写操作「要做的事」那一句与逐项几行（2026-12-06）：工具调用编号 → `bll/ai/tool_brief.payload` 的字典。
     #: 弹卡前 / 直接执行前算一遍记在这里，卡片、工具条、存档都取这一份（执行之后对象可能已经改了、删了，不重算）
     briefs: dict = field(default_factory=dict)
@@ -244,6 +250,14 @@ class TurnState:
     #: （2026-12-06）。回给模型的那一份后面还接着只给它的半句（英文工具名、改走哪条路），那半句不上屏、不进存档：
     #: 工具条的结果与 `_archive_trace` 都取这里的（`_denial` / `_held` / `_exec_tool`）
     shown: dict = field(default_factory=dict)
+    #: 没人看着的一轮（2026-12-15 助手自己跑，`bll/agent/autorun`）：界面动作、启用卡、选项卡、看屏幕都不做（`_no_screen`）
+    unattended: bool = False
+    #: 用户这一句是程序写的（自己跑的头一句，不是人说的）：`user_said` 一律不认（`_user_asked`）——**硬闸**；
+    #: 人回来点卡接着跑这一轮时照旧
+    auto_text: bool = False
+    #: 从后台挂起处接回来的这一轮（`ChatService.parked`）：存着的那一份原文。点卡回程先抢着把它清掉（`_claim_parked`），
+    #: 同一个人两台电脑都打开了，只有一台做得成
+    parked_raw: str = ""
 
 
 def _reference_note(user_text: str) -> str:
@@ -539,6 +553,8 @@ class ChatService:
                                         owner=current_owner_name(), state=state)
             if task is None:
                 return None
+            # 后台跑停在确认卡上的那一轮（2026-12-15，`park`）：人没点卡、接着说了一句——那张卡作废，同对话里卡摆着时人另说一句
+            task.state.pop("parked", None)
             self._checked_for(session_id).update(task.checked())
             agent_tasks.record_turn(task, user_text)
             return agent_tasks.save(conn, task)
@@ -560,6 +576,117 @@ class ChatService:
                                       state=state)
         finally:
             conn.close()
+
+    # ---- 后台跑停在确认卡上（2026-12-15 助手自己跑，`bll/agent/autorun`） ----
+
+    def park(self, state: TurnState) -> int:
+        """没人看着的一轮停在确认卡上：整轮挂起存进这个对话的任务（`autorun` 那一种的 `state["parked"]`），人打开这个对话时
+        照原样摆那张卡（`parked`），点了从挂起处接着跑（`resume`）。**后台一项都不做**。回卡上几项；存不下回 0
+        （这一轮就停在这儿，卡上那几项没做）。永不抛。"""
+        from bll.agent import tasks as agent_tasks
+
+        if not state.awaiting or state.awaiting_kind != "confirm" or not state.queue:
+            return 0
+        try:
+            items = [self._card_item(c, TOOLS[c.name], state) for c in state.queue
+                     if c.call_id in set(state.card_ids) and c.name in TOOLS]
+            if not items:
+                return 0
+            payload = {
+                "messages": state.messages,
+                "queue": [{"call_id": c.call_id, "name": c.name, "arguments": c.arguments} for c in state.queue],
+                "tool_trace": state.tool_trace, "rounds": state.rounds, "mode": state.mode,
+                "strong_reason": state.strong_reason, "user_turn_id": state.user_turn_id, "user_text": state.user_text,
+                "context_files": state.context_files, "open_groups": state.open_groups, "used_groups": state.used_groups,
+                "open_only_rounds": state.open_only_rounds, "card_ids": state.card_ids, "decisions": state.decisions,
+                "asked": state.asked, "briefs": state.briefs, "shown": state.shown, "items": items,
+            }
+            if len(json.dumps(payload, ensure_ascii=False, default=str)) > PARK_MAX_CHARS:
+                print(f"[autorun] 对话 {state.session_id} 挂起的那一轮太长，没存", file=sys.stderr, flush=True)
+                return 0
+            conn = self._connect()
+            try:
+                task = agent_tasks.load(conn, state.session_id)
+                if task is None or task.kind != agent_tasks.AUTORUN:
+                    return 0
+                task.state["parked"] = json.loads(json.dumps(payload, ensure_ascii=False, default=str))
+                agent_tasks.save(conn, task)
+            finally:
+                conn.close()
+            return len(items)
+        except Exception as exc:  # noqa: BLE001 - 存不下：这一轮停在这儿，卡上那几项没做
+            agent_tasks.log_error(exc, "挂起")
+            return 0
+
+    def parked(self, session_id) -> tuple[TurnState | None, list[dict]]:
+        """这个对话里后台跑停下等确认的那一轮（`park` 存的）：(接得回来的 TurnState, 卡上那几项)；没有回 (None, [])。
+        接回来的这一轮有人看着了（`unattended` 关），这一句仍是程序写的（`auto_text` 开：`user_said` 照旧不认）。
+        存着的那一份读不出当没有；连不上库原样抛 DbUnavailable。"""
+        from bll.agent import tasks as agent_tasks
+
+        try:
+            sid = int(session_id)
+        except (TypeError, ValueError):
+            return None, []
+        conn = self._connect()
+        try:
+            if not _mine(conn, sid):
+                return None, []
+            row = conn.execute("SELECT id, title, values_json FROM form_drafts WHERE form_key = ? AND order_id IS NULL",
+                               (agent_tasks.form_key(sid),)).fetchone()
+        finally:
+            conn.close()
+        task = agent_tasks.from_row(sid, row) if row is not None else None
+        data = task.state.pop("parked", None) if task is not None and task.kind == agent_tasks.AUTORUN else None
+        if not isinstance(data, dict):
+            return None, []
+        try:
+            queue = [ToolCall(call_id=str(q["call_id"]), name=str(q["name"]), arguments=str(q.get("arguments") or ""))
+                     for q in data.get("queue") or []]
+            state = TurnState(
+                session_id=sid, messages=[dict(m) for m in data["messages"]], queue=queue,
+                tool_trace=[dict(t) for t in data.get("tool_trace") or []], rounds=int(data.get("rounds") or 0),
+                db_path=self._db_path, awaiting=True, awaiting_kind="confirm", mode=str(data.get("mode") or "normal"),
+                strong_reason=str(data.get("strong_reason") or ""), user_turn_id=int(data.get("user_turn_id") or 0),
+                user_text=str(data.get("user_text") or ""), context_files=list(data.get("context_files") or []),
+                open_groups=list(data.get("open_groups") or []), used_groups=list(data.get("used_groups") or []),
+                open_only_rounds=int(data.get("open_only_rounds") or 0),
+                card_ids=[str(x) for x in data.get("card_ids") or []],
+                decisions={str(k): bool(v) for k, v in dict(data.get("decisions") or {}).items()},
+                agent_task=task, asked=dict(data.get("asked") or {}), briefs=dict(data.get("briefs") or {}),
+                shown=dict(data.get("shown") or {}), auto_text=True, parked_raw=str(row["values_json"] or ""))
+        except (KeyError, TypeError, ValueError) as exc:
+            agent_tasks.log_error(exc, "接回挂起的那一轮")
+            return None, []
+        items = [dict(x) for x in data.get("items") or [] if isinstance(x, dict)]
+        if not state.queue or not state.card_ids or not items:
+            return None, []
+        return state, items
+
+    def _claim_parked(self, state: TurnState) -> bool:
+        """点了卡：先把存着的那一轮清掉再接着跑——库里那一份还是打开时读到的那一份才清得掉（另一台电脑先点了就清不掉，
+        这一台不做）。清掉了回 True。连不上库原样抛 DbUnavailable。"""
+        from bll import clock
+        from bll.agent import tasks as agent_tasks
+
+        task = state.agent_task
+        if task is None:
+            return False
+        task.updated_at = clock.now_str()
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "UPDATE form_drafts SET values_json = ?, updated_at = ? WHERE form_key = ? AND order_id IS NULL"
+                " AND values_json = ?",
+                (json.dumps(task.to_dict(), ensure_ascii=False), task.updated_at,
+                 agent_tasks.form_key(state.session_id), state.parked_raw))
+            won = bool(int(cur.rowcount or 0))
+            conn.commit()
+        finally:
+            conn.close()
+        if won:
+            state.parked_raw = ""
+        return won
 
     # ---- 订单助手的「一次问一题」（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`） ----
 
@@ -1095,7 +1222,8 @@ class ChatService:
     # ---- 一轮对话 ----
 
     def run_turn(self, session_id: int, user_text: str, on_event, *,
-                 context_files: list | None = None, env: dict | None = None) -> TurnState | None:
+                 context_files: list | None = None, env: dict | None = None,
+                 unattended: bool = False) -> TurnState | None:
         """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。
 
         `context_files`：这个会话里用户刚放进对话的文件（新的在前，[{file_id, name}]），
@@ -1104,6 +1232,8 @@ class ChatService:
         别的文件时不该还指着旧的）。
         `env`：壳层拼的环境快照（`bll/agent/env`，2026-11-08：人在哪一页、当前单、审单详情、整理框里的文件），
         同样只挂在本轮、写成一条 system 摆在用户这句话前面；没交就一个字不多发。
+        `unattended`（2026-12-15 助手自己跑，`bll/agent/autorun.run_once`）：没人看着的一轮——`user_text` 是程序写的
+        （`user_said` 一律不认），界面动作、启用卡、选项卡、看屏幕不做；要确认的写操作照常挂起，由调用方 `park` 存起来。
         """
         from bll.auth import limits
 
@@ -1112,10 +1242,11 @@ class ChatService:
             on_event("error", limits.NO_AI_SAID + "。")
             return None
         with self._turn_scope():
-            return self._run_turn(session_id, user_text, on_event, context_files, env)
+            return self._run_turn(session_id, user_text, on_event, context_files, env, unattended=unattended)
 
     def _run_turn(self, session_id: int, user_text: str, on_event,
-                  context_files: list | None, env: dict | None = None) -> TurnState | None:
+                  context_files: list | None, env: dict | None = None, *,
+                  unattended: bool = False) -> TurnState | None:
         try:
             # 历史（只要喂给模型的那几十条的 role 与 content）、会话模式、当前阶段、规则与知识页：
             # 这一轮的那条连接一次读完，读完回滚（见文件头「一轮一条连接」）
@@ -1144,6 +1275,11 @@ class ChatService:
                 # 这个对话的任务（2026-11-08 agent 层，`bll/agent/tasks`）：有就读、工作模式要记任务的没有就建；
                 # 查过的草稿指纹灌回内存那一份，「交的是不是查过的那一份」那道闸从此跨重启成立
                 agent_task = self._load_or_start_task(conn, session_id, work, user_text, title)
+                # 他自己建的助手（2026-12-15）：一行一个「名字（键）：什么时候用」，模型照它提议启用。只在电脑版
+                # （启用卡只在电脑版，`assistant_offer` 的 `needs_data="desktop"`）；没人看着的一轮不摆（摆不了卡）
+                from bll import context as web_context
+
+                offers = "" if unattended or web_context.current() is not None else work_modes.offer_note(conn)
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
             # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
@@ -1190,6 +1326,8 @@ class ChatService:
         # 随这一句变的东西一律摆在历史之后、用户这句话之前（2026-10-06）：前面那段
         # （提示词 + 工具表 + 历史）一轮轮只往后长，平台的前缀缓存才接得上
         messages.append({"role": "system", "content": now_note()})
+        if offers:
+            messages.append({"role": "system", "content": offers})
         if knowledge is not None and knowledge.text:
             messages.append({"role": "system", "content": knowledge.text})
         # 订单助手卡正摆着（2026-12-09，环境快照里有 `order_assist`）：「订单与出单」那一组这一轮就开着——他说「照推荐来」
@@ -1235,7 +1373,8 @@ class ChatService:
                           user_turn_id=user_turn_id, user_text=user_text,
                           context_files=files, open_groups=list(open_groups),
                           strong_reason=work_modes.strong_reason(work), rule_task=rule_task,
-                          agent_task=agent_task, env=_turn_env(env))
+                          agent_task=agent_task, env=_turn_env(env),
+                          unattended=bool(unattended), auto_text=bool(unattended))
         return self._loop(state, on_event)
 
     # ---- 工具组（2026-10-06 按需分组） ----
@@ -1374,6 +1513,18 @@ class ChatService:
             return None
         if env is not None:
             state.env = _turn_env(env)
+        if state.parked_raw:
+            # 后台跑挂起的那一轮（2026-12-15，`parked`）：先抢着清掉存着的那一份，抢不到 = 别处已经定过了，这里不做
+            try:
+                won = self._claim_parked(state)
+            except DbUnavailable as exc:
+                if on_event is not None:
+                    on_event("error", str(exc))
+                return None
+            if not won:
+                if on_event is not None:
+                    on_event("error", PARKED_GONE)
+                return None
         with self._turn_scope():
             return self._resume(state, approved, on_event, result, skip)
 
@@ -1440,11 +1591,14 @@ class ChatService:
             if spec is None or spec.readonly or call.name == "open_tools" or call.call_id in state.decisions:
                 continue
             if index > 0:
+                _take_user_said(call, state)
                 self._with_task_defaults(call, state)
                 if self._held(call, spec, state)[0]:
                     continue
                 if spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)):
                     continue
+                if _user_asked(call, spec, state):
+                    continue                     # 用户这一句要求了的（2026-12-14）：轮到它时直接做，不上这张卡
             items.append(self._card_item(call, spec, state))
         return items
 
@@ -1559,11 +1713,15 @@ class ChatService:
 
         最后一行是关键：没有它，AI 只要把写操作包装成「界面动作」就能绕过确认
         闸门，铁律 2 就漏了。
+
+        没人看着的一轮（`state.unattended`，2026-12-15 助手自己跑）：界面动作与 `_NO_SCREEN_TOOLS` 一律不做；
+        要确认的写操作照上表挂起（由 `bll/agent/autorun.run_once` 交 `park` 存起来，人回来点卡）；`user_said` 不认。
         """
         while state.queue:
             call = state.queue[0]
             spec = TOOLS.get(call.name)
             ok = True                   # 这一次算不算做成（被拦、取消、没有这个工具都不算；任务记账用）
+            _take_user_said(call, state)
             self._with_task_defaults(call, state)
             if spec is not None and not _tool_visible(call.name, state):
                 # 模型直接调了一个没打开的组里的工具（名字多半是在历史或提示词里见过）：
@@ -1603,6 +1761,14 @@ class ChatService:
                                          "result": shown, "denied": True})
                 on_event("tool_result", {"name": call.name, "result": shown,
                                          "cancelled": True})
+            elif state.unattended and (spec.surface == "ui" or call.name in _NO_SCREEN_TOOLS):
+                # 没人看着的一轮（2026-12-15 助手自己跑）：界面动作、启用卡、选项卡、看屏幕都没有人看——不做，照实回给模型
+                ok = False
+                result = shown = UNATTENDED_SAID
+                state.shown[call.call_id] = shown
+                state.tool_trace.append({"call_id": call.call_id, "name": call.name, "arguments": call.arguments,
+                                         "result": shown, "cancelled": True})
+                on_event("tool_result", {"name": call.name, "result": shown, "cancelled": True})
             elif spec.surface == "ui" and spec.readonly:
                 self._emit_ui_action(state, call, spec, on_event)
                 return False
@@ -1610,10 +1776,17 @@ class ChatService:
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
                 result = self._exec_tool(call, on_event, state)
-            elif spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)):
-                # 不弹卡、直接跑的两种写操作，工具条照常摆出参数原值与结果：
+            elif (spec.surface == "ui" and call.call_id not in state.decisions and _user_asked(call, spec, state)):
+                # 会改数据的界面动作、用户这一句要求了（2026-12-14 拍板「除了删除都直接做」）：不弹卡，工具条照摆那一句
+                self._brief(call, spec, state)
+                self._emit_ui_action(state, call, spec, on_event)
+                return False
+            elif spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)
+                                           or _user_asked(call, spec, state)):
+                # 不弹卡、直接跑的三种写操作，工具条照常摆出参数原值与结果：
                 # - 「优化转换规则」里点「开始优化」就算同意了的那几个（试转，2026-11-01 用户拍板）；
-                # - 只新增一条、只产一份文件的（`ToolSpec.asks`，2026-11-05 用户拍板「只新增的直接做」）
+                # - 只新增一条、只产一份文件的（`ToolSpec.asks`，2026-11-05 用户拍板「只新增的直接做」）；
+                # - 用户这一句要求了的（`user_said` 逐字核得上，删除类除外，2026-12-14 用户拍板「除了删除都直接做」）
                 # 那一句在**执行之前**算好（执行之后对象可能已经改了、建了，读出来的「现在」就不是执行前的了）
                 brief = self._brief(call, spec, state)
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
@@ -1876,6 +2049,15 @@ def _sessions(conn) -> list[dict]:
 
 #: 对话不是这个人的（换了人登录、点了别人的编号）时那一句：同删掉了一样，不说是谁的
 NOT_YOURS = "这个对话不在了。"
+
+#: 没人看着的一轮里不做的几个（2026-12-15 助手自己跑）：启用卡、选项卡要人点，看屏幕没有屏幕；界面动作（surface="ui"）另判
+_NO_SCREEN_TOOLS = frozenset({"assistant_offer", "ask_choices", "screen_read"})
+#: 那几个被跳过时上工具条、回给模型的那一句（结果）
+UNATTENDED_SAID = "后台自己跑，没有人看着界面，这一步没做。"
+#: 后台挂起的那一轮在别处（另一台电脑）已经定过了
+PARKED_GONE = "这几项已经在别处定过了。"
+#: 挂起的那一轮存下来最多多少字（MySQL 那一格 MEDIUMTEXT 16 MB；超了不存，这一轮就停在那儿）
+PARK_MAX_CHARS = 4_000_000
 
 
 def _mine(conn, session_id) -> bool:
@@ -2168,6 +2350,45 @@ def _load_rule_task(session_id, mode: str):
     except Exception as exc:  # noqa: BLE001
         print(f"[chat] 读这个对话的任务出错: {exc!r}", file=sys.stderr, flush=True)
         return None
+
+
+def _take_user_said(call, state: TurnState) -> None:
+    """写操作带来的 `user_said`（用户原话）从参数里拿走、记在这一轮上（`state.asked`）：handler、确认卡、工具条、存档都看不见它。
+    参数读不出、没带都不动。"""
+    from bll.ai.tools import USER_SAID
+
+    if USER_SAID not in str(call.arguments or ""):
+        return
+    args = _parse_args(call.arguments)
+    if not isinstance(args, dict) or USER_SAID not in args:
+        return
+    said = args.pop(USER_SAID)
+    if isinstance(said, str) and said.strip():
+        state.asked[call.call_id] = said.strip()
+    call.arguments = json.dumps(args, ensure_ascii=False)
+
+
+def _squash(text: str) -> str:
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(text or "")).split())
+
+
+#: 原话最少几个字才算数（一两个字到处都对得上）
+_USER_SAID_MIN = 2
+
+
+def _user_asked(call, spec, state: TurnState) -> bool:
+    """这个写操作是不是用户这一句要求的（2026-12-14 拍板「除了删除都直接做」）：模型交来的原话（`state.asked`）去掉空白、
+    NFKC 之后逐字在用户这一句里，而且不是删除类（`tools.DELETERS`）。判不出一律当没要求（照旧弹卡）。"""
+    from bll.ai.tools import offers_user_said
+
+    if getattr(state, "auto_text", False):
+        return False                     # 这一句是程序写的（助手自己跑，2026-12-15）：没有人说过什么，硬闸
+    said = _squash(state.asked.get(call.call_id, ""))
+    if len(said) < _USER_SAID_MIN or not offers_user_said(spec):
+        return False
+    return said in _squash(state.user_text)
 
 
 def _consented(name: str, state: TurnState) -> bool:

@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from bll import model_limits  # noqa: E402
 from bll.ai import llm_client as c  # noqa: E402
+from tests.every_row import every_row
 
 CFG = {"text": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen4-max", "api_key": "k"},
        "vision": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen3.8-flash", "api_key": "k"}}
@@ -43,7 +44,7 @@ def _capture(monkeypatch) -> list[dict]:
     return sent
 
 
-@pytest.mark.parametrize("model, ok", [("qwen4-max", False), ("QWEN4-Max", False), (" qwen4-max ", False),
+@every_row("model, ok", [("qwen4-max", False), ("QWEN4-Max", False), (" qwen4-max ", False),
                                        ("qwen3.8-max", True), ("qwen3.8-flash", True), ("kimi-k3", True), ("", True)])
 def test_which_models_get_json_object(model, ok):
     assert model_limits.json_object_ok(model) is ok
@@ -106,7 +107,7 @@ def test_retirement_can_be_turned_off_on_the_data_disk(monkeypatch):
     assert sent[0]["model"] == "qwen3.8-flash"
 
 
-@pytest.mark.parametrize("text", [
+@every_row("text", [
     '[{"name": "a", "quote": "x"}, {"name": "b", "quote": "y"}]',
     '```json\n[{"name": "a"}, {"name": "b"}]\n```',
     '结果如下：\n[{"name": "a"}, {"name": "b"}]',
@@ -115,7 +116,7 @@ def test_a_top_level_array_of_several_objects_is_not_taken_for_the_answer(text):
     assert c.extract_json_object(text) is None
 
 
-@pytest.mark.parametrize("text, want", [
+@every_row("text, want", [
     ('[{"items": [1, 2]}]', {"items": [1, 2]}),
     ('{"items": [{"a": 1}, {"a": 2}]}', {"items": [{"a": 1}, {"a": 2}]}),
     ('```json\n{"t": ["一", "二"]}\n```', {"t": ["一", "二"]}),
@@ -164,7 +165,7 @@ def test_a_reply_missing_only_its_last_brace_is_closed(monkeypatch):
     assert c.extract_json_object(got.content) == {"summary": "好", "points": [{"a": 1}, {"a": 2}]}
 
 
-@pytest.mark.parametrize("content, finish", [
+@every_row("content, finish", [
     ('{"points": [{"a": 1}, {"a": 2}]', "length"),          # 被截断的：补齐会把半截当整份
     ('{"points": [{"a": 1}, {"a": 2}],', "stop"),            # 停在逗号上：后面还有东西没写
     ('{"points": [{"a": 1}, {"a": "半句', "stop"),           # 停在字符串中间

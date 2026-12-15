@@ -24,6 +24,7 @@ from bll.auth import service  # noqa: E402
 from bll.auth.auth_provision import base_url_allowed, validate_auth_yaml  # noqa: E402
 from bll.auth.provision import login_and_provision, refresh_provision  # noqa: E402
 from bll.auth.tokens import sign_gls1  # noqa: E402
+from tests.every_row import every_row
 
 _SECRET = "company-secret-not-real"
 _BASE = "http://106.15.230.133"
@@ -226,7 +227,7 @@ def test_login_relays_the_servers_reason_when_the_account_is_disabled(tmp_path, 
 
 # ================================================================ 校验器的边角
 
-@pytest.mark.parametrize("value", [".nan", ".inf", "true", "false"])
+@every_row("value", [".nan", ".inf", "true", "false"])
 def test_clamp_rejects_nan_inf_and_booleans(value):
     """`.nan` 能过两道比较然后在 `timedelta(seconds=nan)` 处抛；`true` 是 1 秒。都不是数字，拒。"""
     cfg, why = validate_auth_yaml(_auth_yaml() + f"cache_ttl_s: {value}\n")

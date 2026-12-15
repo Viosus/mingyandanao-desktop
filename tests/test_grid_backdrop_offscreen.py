@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout  # noqa: E402
 from activity._base import PAGE_BORDER_PX, PageActivity  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from ui.widgets import grid_backdrop as gb  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -108,7 +109,7 @@ def _tokens(mode: str) -> dict:
 
 # ---------------------------------------------------------------- 1. token 与配置
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_both_themes_define_the_two_grid_tokens(mode: str) -> None:
     t = theme.tokens(mode)
     assert t["grid.line"] != t["grid.lineSoft"] != t["bg.work"], mode
@@ -126,7 +127,7 @@ def test_code_default_equals_the_template() -> None:
     assert load_ui_template().get("backdrop") == gb.GRID_BACKDROP_DEFAULT
 
 
-@pytest.mark.parametrize("raw, want", [
+@every_row("raw, want", [
     ({"grid": True, "cell_px": 24}, (True, 24)),
     ({"grid": False, "cell_px": 5}, (False, 12)),
     ({"grid": "yes", "cell_px": 999}, (False, 64)),        # 只有 true 才算开
@@ -164,7 +165,7 @@ def test_config_is_cached_for_a_moment_and_reset_drops_it(monkeypatch) -> None:
 
 # ---------------------------------------------------------------- 2. 贴图
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_tile_pixels_follow_mihoyo(mode: str) -> None:
     theme.set_mode(mode)
     c = _tokens(mode)
@@ -218,7 +219,7 @@ def test_a_tiny_cell_keeps_the_caps_apart() -> None:
 
 # ---------------------------------------------------------------- 3. 真页根
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_page_root_shows_the_grid_inside_but_not_on_the_border(mode: str) -> None:
     c = _tokens(mode)
     img = _grab(_Page(), mode)
@@ -305,7 +306,7 @@ def test_the_home_page_shows_grid_lines_in_its_white_space() -> None:
 
 # ---------------------------------------------------------------- 4. 卡片实底不透
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_card_interior_inside_a_grid_page_is_still_bg_card(mode: str) -> None:
     from tests.test_card_grid_offscreen import _body_point, _items
     from ui.widgets.card_grid import CardGridView

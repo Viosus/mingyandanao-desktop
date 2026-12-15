@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 
 from bll import company  # noqa: E402
 from bll.auth.company_provision import company_matches, validate_company_yaml  # noqa: E402
+from tests.every_row import every_row
 
 _BASE = "http://106.15.230.133"
 _OK = ('server_id: "jxqc"\nname: "某某玻璃科技有限公司"\naddress: "某省某市"\nphone: "010-1234567"\n'
@@ -49,7 +50,7 @@ def test_a_good_profile_passes_and_the_company_must_match():
     assert company_matches({"name": "x"}, "jxqc")[0] and company_matches(parsed, "")[0]
 
 
-@pytest.mark.parametrize("text, word", [
+@every_row("text, word", [
     ("- 不是清单\n", "清单"),
     ("name: \"\"\n", "厂名"),
     ("name: \"TODO(plant) 公司全称\"\n", "厂名"),

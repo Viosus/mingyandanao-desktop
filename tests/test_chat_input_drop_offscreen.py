@@ -134,8 +134,9 @@ def test_a_real_drop_event_on_the_box_goes_the_same_way(tmp_path) -> None:
 # ---------------------------------------------------------------- 对话页
 
 def test_a_drop_on_the_chat_input_makes_a_card_and_turns_the_light_off(tmp_path) -> None:
+    """2026-12-14 起落在输入框上的文件先挂在输入框上面那一格（`AttachTray`），发出那一句时才摆进消息列。"""
     from activity.chat_activity import ChatActivity
-    from ui.widgets.file_drop import FileDropCard
+    from ui.widgets.chat_attach_tray import TrayChip
 
     page = ChatActivity()
     page._exec_dialogs = False                                   # noqa: SLF001
@@ -149,10 +150,10 @@ def test_a_drop_on_the_chat_input_makes_a_card_and_turns_the_light_off(tmp_path)
     mime = _file_mime(f)
     _drop(page._input, mime)                                     # noqa: SLF001
 
-    cards = [page._messages.itemAt(i).widget() for i in range(page._messages.count())]  # noqa: SLF001
-    cards = [w for w in cards if isinstance(w, FileDropCard)]
-    assert len(cards) == 1, "文件落在输入框上没出卡片"
-    assert _norm([cards[0].path()]) == [f]
+    chips = page._tray.findChildren(TrayChip)                     # noqa: SLF001
+    assert len(chips) == 1 and not page._tray.isHidden(), "文件落在输入框上没挂上"  # noqa: SLF001
+    entries = [e for rows in page._tray_items.values() for e in rows]   # noqa: SLF001
+    assert _norm([entries[0].path]) == [f]
     assert page._input.toPlainText() == "", "路径被插进了正文"     # noqa: SLF001
     assert page.property("dragOver") == "false", "文件收下了灯还亮着"
     assert not page._drag_off_timer().isActive(), "灯是延迟灭的——文件已经到手，该当场灭"  # noqa: SLF001

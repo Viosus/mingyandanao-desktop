@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.widgets import theme
+from tests.every_row import every_row
 
 STYLES = ROOT / "ui" / "styles"
 _TOKEN_RE = re.compile(r"@\{([a-zA-Z][\w.]*)(?:\|(lighten|darken):(\d{1,3}))?\}")
@@ -228,7 +229,7 @@ CONTRAST_PAIRS = [
 ]
 
 
-@pytest.mark.parametrize("mode", ["dark", "light"])
+@every_row("mode", ["dark", "light"])
 def test_contrast_pairs(mode: str) -> None:
     """两套主题的关键配对都要达标——这条锁死用户第 14 条的反馈。"""
     tokens = theme.tokens(mode)
@@ -249,7 +250,7 @@ def test_contrast_helper_is_correct() -> None:
     assert abs(contrast("#808080", "#808080") - 1.0) < 0.01
 
 
-@pytest.mark.parametrize("mode", ["dark", "light"])
+@every_row("mode", ["dark", "light"])
 def test_alternate_table_rows_are_visibly_different(mode: str) -> None:
     """斑马行要肉眼分得开（2026-10-12 第 8 条）：`table.row` 与 `table.rowAlt` 不许同色，亮度差也得够看
     （浅色原先 #FFFFFF 对 #FAFAFB 只差 1.03:1，等于没有）。两个都不许低于 1.03。"""

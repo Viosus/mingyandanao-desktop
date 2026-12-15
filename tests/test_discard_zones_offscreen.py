@@ -33,6 +33,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from ui.widgets.discard_zones import BOX_MIME, ZONE_TEXT, DiscardZones  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -171,7 +172,7 @@ def _contrast(fg: str, bg: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-@pytest.mark.parametrize("mode", ["dark", "light"])
+@every_row("mode", ["dark", "light"])
 def test_the_zone_colours_pass_contrast_in_both_themes(mode: str) -> None:
     t = theme.tokens(mode)
     assert "state.errorSoft" in t, "新 token 两套主题都要有（test_theme_tokens 也盯着）"

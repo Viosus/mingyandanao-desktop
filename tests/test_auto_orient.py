@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 from bll.formats import auto_orient  # noqa: E402
 from bll.formats import pdf_excel_scan as scan  # noqa: E402
+from tests.every_row import every_row
 
 
 def _text_pdf(path: Path, angles=(0,)) -> Path:
@@ -123,7 +124,7 @@ def test_text_pages_in_four_directions_are_all_turned_upright(tmp_path):
     assert _sha(src) == before                                # 原件一个字节不动
 
 
-@pytest.mark.parametrize("rotation", [90, 180, 270])
+@every_row("rotation", [90, 180, 270])
 def test_a_wrong_page_rotation_is_undone(tmp_path, rotation):
     src = _set_rotation(_text_pdf(tmp_path / "正的.pdf"), tmp_path / f"转了{rotation}.pdf", rotation)
     turns, _unsure, _total = auto_orient.text_turns(src)

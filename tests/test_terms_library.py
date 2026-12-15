@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
 import pytest  # noqa: E402
 
 from bll.terms import library as terms  # noqa: E402
+from tests.every_row import every_row
 
 XINYI_DOC = "信义 外协产品加工单\n厚度 15Y0(CH)GM(XD68118-00-T)_J"
 
@@ -236,7 +237,7 @@ def test_the_inbox_reads_a_known_coating_code_as_its_coating() -> None:
     assert not plain.unreadable and plain.panes[0].coat == ""
 
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("6CH XETN0080-T#2+12A+6CH", "6mm超白单银Low-E+12A+6mm超白"),
     ("8XDTN0080钢化+12A+8钢化", "8mm双银Low-E钢化+12A+8mm钢化"),
     ("8mm超白(XETB0070)钢化+1.52PVB+8mm超白钢化", "8mm超白单银Low-E钢化+1.52PVB+8mm超白钢化"),

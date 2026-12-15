@@ -155,7 +155,8 @@ def test_the_tools_are_hidden_until_the_database_has_the_data(conn, editor, monk
     company_data.refresh(conn)
     assert not set(LEDGER_TOOLS) & _names(), "记下的还没过期：不重查"
     monkeypatch.setattr(company_data, "TTL_S", 0)
-    assert company_data.refresh(conn) == {"price_adjust", "order_package"}
+    # 「desktop」「erp」不是公司库里的数据（看的是电脑版、本厂资料里的 ERP 地址，2026-12-14），这里只比库里那几类
+    assert company_data.refresh(conn) - {"desktop", "erp"} == {"price_adjust", "order_package"}
     assert set(LEDGER_TOOLS + PACKAGE_TOOLS) <= _names()
     assert _denial(TOOLS["price_lookup"], TurnState(session_id=1, messages=[])) == ("", "")
     # 维护价格那一道照旧：没有的人看不见「加一版」，别的照常

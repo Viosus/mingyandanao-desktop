@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.every_row import every_row
 
 JX_WORDS = [
     ("rule:900", "config_word", {"find": "C", "replace": "超白", "where": "after_thickness"}),
@@ -16,7 +17,7 @@ NO_NUMBERS = [("rule:902", "req_numbering", {"how": "none"})]
 
 # ---------------------------------------------------------------- 产品名称：层分隔、外括号、彩釉、膜系号
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     # 「/」写「+」（原先照原样留着，随包规则却写着「程序已经照着做」）
     ("12mm超白(半钢)/3.04PVB/12mm超白(半钢)", "12mm超白(半钢)+3.04PVB+12mm超白(半钢)"),
     ("12mm超白 ／ 3.04PVB ／ 12mm超白", "12mm超白+3.04PVB+12mm超白"),
@@ -42,7 +43,7 @@ def test_a_bracketed_laminate_gets_mm_on_every_pane():
     assert got == "6mm超白钢化+1.52PVB(透明)+6mm超白钢化+12A+6mm超白钢化"
 
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("15超白钢化彩釉", "15mm超白钢化"),
     ("15超白低温边部彩釉钢化+12A+15超白钢化", "15mm超白钢化+12A+15mm超白钢化"),
     ("10超白钢化丝印", "10mm超白钢化"),
@@ -89,7 +90,7 @@ def test_config_word_rules_validate_render_and_collect():
                             {"find": "黑色铝条", "replace": "黑铝", "where": "anywhere"}]
 
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("6C双银Low-E钢+12A黑色铝条(结)+6C钢", "6mm超白双银Low-E钢化+12A黑铝(结)+6mm超白钢化"),
     ("8C半钢弯钢+3.04PVB(透明)+8C半钢弯钢", "8mm超白半钢弯钢+3.04PVB(透明)+8mm超白半钢弯钢"),
     # 「C」只认厚度后面紧跟着的：别处的 C、字母串里的 C 不动
@@ -173,7 +174,7 @@ def test_the_laminate_line_is_written_from_the_product_names():
     assert ai_form._laminate_line("精磨四边。", no_film) == "精磨四边。"
 
 
-@pytest.mark.parametrize("counts, want", [
+@every_row("counts, want", [
     ([36, 8], "打孔、开夹见图纸。"),
     ([4, 0], "打孔见图纸。"),
     ([0, 2], "开夹见图纸。"),

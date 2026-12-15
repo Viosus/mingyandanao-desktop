@@ -34,6 +34,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsRectItem
 
 from tests import pdfium_samples as S  # noqa: E402
 from tests import probes_viewer as pv  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -516,7 +517,7 @@ def test_review_dialog_photo_viewer_has_rotate_zoom_and_pen_and_opens_maximized(
         _settle()
 
 
-@pytest.mark.parametrize("kind", ["image", "pdf"])
+@every_row("kind", ["image", "pdf"])
 def test_dialogs_open_maximized_by_default(tmp_path, kind) -> None:
     from ui.widgets.doc_viewer import DocPreviewDialog
 

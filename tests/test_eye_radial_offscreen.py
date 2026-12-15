@@ -66,6 +66,7 @@ from ui.widgets.eye_bubbles import (  # noqa: E402
 )
 from ui.widgets.eye_geometry import FAN_TURN_DEGREES, radial_layout, ring_radius  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -129,7 +130,7 @@ def test_four_chips_sit_on_a_120_degree_arc_evenly_spaced_left_to_right_and_apar
     assert xs == sorted(xs), "顺序要从左到右（明言AI 在最左）"
 
 
-@pytest.mark.parametrize("chip, radius, spacing", [(40, 50, 4), (50, 62, 5), (60, 75, 6), (40, 40, 4), (40, 200, 4)])
+@every_row("chip, radius, spacing", [(40, 50, 4), (50, 62, 5), (60, 75, 6), (40, 40, 4), (40, 200, 4)])
 def test_adjacent_chips_keep_the_asked_spacing_at_any_size(chip: int, radius: int, spacing: int) -> None:
     """留不下 `spacing` 就加大半径；本来就够的半径不动；哪种字号都不许压。"""
     anchor = QPoint(800, 600)
@@ -158,7 +159,7 @@ def test_the_fan_flips_below_when_there_is_no_room_above() -> None:
     assert AREA.contains(rect)
 
 
-@pytest.mark.parametrize("side", ["left", "right"])
+@every_row("side", ["left", "right"])
 def test_near_a_side_edge_the_fan_turns_inward_by_thirty_degrees(side: str) -> None:
     """锚点离边 70 像素（半径已加大到 RING）：不转的扇面伸出可用区，往里转 30 度之后正好放得下
     ——所以这一条只有「转」在起作用、没有钳位平移，角度可以逐颗核。"""
@@ -210,7 +211,7 @@ def test_the_window_is_the_bounding_box_plus_pad_and_holds_every_circle() -> Non
     assert rect.y() + rect.height() == max(c.y() for c in centres) + (CHIP - lo) + PAD
 
 
-@pytest.mark.parametrize("area", [AREA, LEFT_OF, QRect(200, -900, 1600, 900)])
+@every_row("area", [AREA, LEFT_OF, QRect(200, -900, 1600, 900)])
 def test_every_anchor_on_the_screen_keeps_the_window_inside_and_off_the_eye(area: QRect) -> None:
     """拿几百个锚点扫遍整块屏（含四个角与贴死边的）：窗口在可用区里，一颗都不压眼睛。"""
     step = 61
@@ -230,7 +231,7 @@ def test_every_anchor_on_the_screen_keeps_the_window_inside_and_off_the_eye(area
                 assert _dist(a, b) >= CHIP - 0.5, f"锚点 {anchor} 上相邻两颗压在一起：{a} {b}"
 
 
-@pytest.mark.parametrize("count", [0, 1, 2, 3, 5])
+@every_row("count", [0, 1, 2, 3, 5])
 def test_other_counts_do_not_break_the_arithmetic(count: int) -> None:
     anchor = QPoint(800, 600)
     rect, centres = radial_layout(AREA, anchor, count, CHIP, RADIUS, PAD)

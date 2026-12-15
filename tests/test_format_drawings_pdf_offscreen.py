@@ -31,6 +31,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from tests.probes_pages import wait_workers  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -239,7 +240,7 @@ class _FakeChoice:
         pass
 
 
-@pytest.mark.parametrize(("pick", "products"), (("split", 2), ("merge", 1)))
+@every_row(("pick", "products"), (("split", 2), ("merge", 1)))
 def test_the_page_asks_then_converts_in_the_background(tmp_path, monkeypatch, pick, products) -> None:
     import activity.format_activity as fa
 

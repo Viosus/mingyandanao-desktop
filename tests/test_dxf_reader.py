@@ -26,6 +26,7 @@ from bll.dwg.dxf_reader import (
     read_dxf,
 )
 from bll.dwg.thumbnails import extract_dwg_thumbnail
+from tests.every_row import every_row
 
 SAMPLES = ROOT / "samples"
 DWG_DIR = SAMPLES / "T6-01 玻璃提料单-0804" / "T6-01 玻璃提料单-0804"
@@ -151,7 +152,7 @@ def test_read_dxf_collects_drawing_nos(tmp_path: Path) -> None:
 # ── 图号识别 ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
+@every_row(
     "text, expected",
     [
         ("图号：BLJG-201", ["BLJG-201"]),
@@ -198,7 +199,7 @@ def test_drawing_no_re_is_reusable_constant() -> None:
 # ── DWG 缩略图（真实样例）─────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
+@every_row(
     "sample, expected_size",
     [
         (DWG_PNG_SAMPLE, (256, 112)),   # 内嵌就是 PNG，原样落盘
@@ -236,7 +237,7 @@ def test_extract_dwg_thumbnail_returns_none_for_missing_file(tmp_path: Path) -> 
 # ── read_drawing 分发 ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
+@every_row(
     "sample, version",
     [(DWG_PNG_SAMPLE, "AC1032"), (DWG_BMP_SAMPLE, "AC1024")],
 )

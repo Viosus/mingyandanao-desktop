@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -36,7 +37,7 @@ _FULL = {"text": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1
 _ON = {"ai_review": {"enabled": True}}
 
 
-@pytest.mark.parametrize("cfg, rules, want_ok, want_words", [
+@every_row("cfg, rules, want_ok, want_words", [
     (_FULL, {"ai_review": {"enabled": False}}, False, "被关掉了"),
     ({"mock": True, **_FULL}, _ON, False, "演示（mock）"),
     ({"text": {"model": "qwen3.8-max", "api_key": "sk-real"}}, _ON, False, "base_url / model"),

@@ -30,6 +30,7 @@ from bll.widgets import theme  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
 from ui.styles import loader  # noqa: E402
 from ui.widgets.details_table import KEY_MAX_W, ROW_H, DetailsTable, _pad  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -276,7 +277,7 @@ def test_the_stylesheet_is_registered_and_base_uses_the_alt_row_token() -> None:
     assert "alternate-background-color: @{bg.panel}" not in block
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_alternating_rows_are_really_two_colours(mode: str) -> None:
     """真拿样式表铺一次、读像素：第 0 行与第 1 行的底色不一样（浅色主题原先两行都是白）。"""
     from PySide6.QtCore import QPoint

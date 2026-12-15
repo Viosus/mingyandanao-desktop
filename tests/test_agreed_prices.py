@@ -27,6 +27,7 @@ from bll.pricing import brand_table as bt
 from bll.pricing import company_params as cp
 from bll.pricing import cost_model as cm
 from bll.store import db
+from tests.every_row import every_row
 
 TODAY = _dt.date(2026, 12, 6)
 
@@ -133,7 +134,7 @@ def test_no_book_at_all_means_nothing_in_use(conn):
 
 # ---------------------------------------------------------------- 每条读成一句话
 
-@pytest.mark.parametrize("row, want", [
+@every_row("row, want", [
     ({"product_config": "6超白钢化+12A+6超白钢化", "unit_price": 380.0}, "6超白钢化+12A+6超白钢化：380 元/㎡"),
     ({"config_pattern": "钢化", "unit_price": 128}, "配置里有「钢化」的：128 元/㎡"),
     ({"product_config": "老写法", "config_pattern": re.escape("6+12A"), "unit_price": 128},
@@ -157,7 +158,7 @@ def _r(kind="per_m2", amount=5, cond=None, **more) -> dict:
     return {"kind": kind, "amount": amount, "condition_json": json.dumps(cond or {}, ensure_ascii=False), **more}
 
 
-@pytest.mark.parametrize("row, want", [
+@every_row("row, want", [
     (_r(), "每一行：每㎡加 5 元"),
     (_r("fixed", 200), "整单加 200 元（只收一次）"),
     (_r("per_hole", 5, {"remark_contains": ["打孔"]}), "备注或配置里有「打孔」：每孔加 5 元"),

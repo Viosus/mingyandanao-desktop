@@ -17,6 +17,7 @@ import pytest
 
 from bll.formats import ai_form, price_fill
 from bll.formats.ai_form import FormResult
+from tests.every_row import every_row
 
 #: 哈尔滨华腾那一单员工合同的逐片（编号 / 高 / 宽 / 片数）
 HARBIN = [("粘附框；BL-02", 2388, 2246, 8), ("粘附框；BL-01", 5902, 2246, 8), ("粘附框；BL-05", 2388, 2602, 2),
@@ -73,7 +74,7 @@ def test_a_frame_price_in_the_source_adds_the_row_the_model_missed() -> None:
     assert extras == [], "原文没按米报副框的价：不补"
 
 
-@pytest.mark.parametrize("row", [
+@every_row("row", [
     _frame_row(qty=156.55),                    # 原文写了多少米：照原文
     _frame_row(amount=2348.25),                # 原文写了金额：不重算
     _frame_row(unit="个"),                     # 按个收的不算周长

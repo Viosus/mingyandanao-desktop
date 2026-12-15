@@ -18,6 +18,7 @@ import ezdxf
 import pytest
 
 from bll.dwg import features, glass_no, pieces
+from tests.every_row import every_row
 
 
 def _dim(msp, base, p1, p2, *, angle=0):
@@ -157,7 +158,7 @@ def test_glass_no_defaults_equal_the_template():
     assert tpl["features"]["title_stop_words"] == features._DEFAULTS["title_stop_words"]  # noqa: SLF001
 
 
-@pytest.mark.parametrize("text,strong,outline,form", [
+@every_row("text,strong,outline,form", [
     ("BL-101", True, True, True), ("py-1", False, True, True), ("GL01b-02-13", False, True, True),
     ("C1", False, False, True), ("CC-J01", False, False, False), ("JG-BL-001", False, False, False),
 ])

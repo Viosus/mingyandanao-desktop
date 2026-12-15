@@ -44,6 +44,7 @@ from bll.check.from_files import Box, BoxFile, read_box, run_box_check
 from schemas.order import CheckFinding, MaterialLine, MaterialList, MaterialSheet, TaskLine, TaskSheet
 from tests import detail_drawings as dd
 from tests.test_detail_check_and_takeoff import INS, LAM, _drawing, _good_rows, _report, _sheet
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -937,7 +938,7 @@ def test_coverage_says_how_many_pieces_had_their_radius_compared(tmp_path):
 
 # ---------------------------------------------------------------- 口径 7：只写了宽或只写了高
 
-@pytest.mark.parametrize("w, h, said", [(1000.0, None, "没写高"), (None, 2000.0, "没写宽"), (None, None, "没写宽高")])
+@every_row("w, h, said", [(1000.0, None, "没写高"), (None, 2000.0, "没写宽"), (None, None, "没写宽高")])
 def test_a_half_written_size_names_what_is_missing(w, h, said):
     a = _box("核对框 1", mls=[_ml({"s": [("BL-1", 1000.0, 2000.0, 1)]}, src="图.xlsx")])
     b = _box("核对框 2", mls=[_ml({"s": [("BL-1", w, h, 1)]})])
@@ -961,7 +962,7 @@ def test_both_sides_half_written_are_said_as_not_fully_written():
 
 # ---------------------------------------------------------------- 只写了一格的行，写了的那一格照比
 
-@pytest.mark.parametrize("w, h, said", [(1210.0, None, "没写高、宽是 1210"), (None, 2500.0, "没写宽、高是 2500")])
+@every_row("w, h, said", [(1210.0, None, "没写高、宽是 1210"), (None, 2500.0, "没写宽、高是 2500")])
 def test_a_half_written_size_that_is_wrong_says_the_written_number(w, h, said):
     """宽写成 1210、高空着（容差 1 mm）：原先只说「没写高」，和宽写对时一字不差；现在把写着的数说出来，级别跟这条规则走。"""
     a = _box("核对框 1", mls=[_ml({"s": [("BL-2", 1200.0, 2400.0, 1)]}, src="图.xlsx")])
@@ -1026,7 +1027,7 @@ def test_both_sides_half_written_with_different_widths_are_reported():
     assert "两边都没写全宽高、只比了数量的" not in pocket["box-piece-diff"]["note"], pocket["box-piece-diff"]
 
 
-@pytest.mark.parametrize("w2, want", [
+@every_row("w2, want", [
     (1210.0, "这 1 个编号「核对框 1」「核对框 2」里都有，比了数量（有一边只写了宽或高，只比了写着的那一格）。"),
     (None, "这 1 个编号「核对框 1」「核对框 2」里都有，比了数量（有一边没有宽高，尺寸没比）。"),
 ])
@@ -1064,7 +1065,7 @@ def _fake_pdf_reading(monkeypatch, *, drawing_nos=(), images=()):
     monkeypatch.setattr(box_content, "split_grids", lambda grids, *, source: (ml, [], "料单 70 行"))
 
 
-@pytest.mark.parametrize("lead, nos, want", [
+@every_row("lead, nos, want", [
     ("", (), "料单 70 行。"),
     ("按生产任务单读出 2 张，但一行明细都没有，不当任务单用；", (), "按生产任务单读出 2 张，但一行明细都没有，不当任务单用；料单 70 行。"),
     ("", ("WS3-101", "WS3-102"), "料单 70 行；文字里有 2 个图号。"),

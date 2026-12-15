@@ -20,11 +20,12 @@ from bll import errtext
 from bll.auth import service
 from bll.auth.auth_provision import base_url_allowed, secure_url
 from bll.brain.settings import settings_from
+from tests.every_row import every_row
 
 HOST = "106.15.230.133"
 
 
-@pytest.mark.parametrize("given,want", [
+@every_row("given,want", [
     (f"http://{HOST}", f"https://{HOST}"),
     (f"http://{HOST}/", f"https://{HOST}/"),
     (f"http://{HOST}:80/sales", f"https://{HOST}/sales"),
@@ -45,14 +46,14 @@ def test_the_upgraded_address_still_passes_the_whitelist():
     assert base_url_allowed(secure_url(f"http://{HOST}"))
 
 
-@pytest.mark.parametrize("host", ["mingyandanao.com", "www.mingyandanao.com"])
+@every_row("host", ["mingyandanao.com", "www.mingyandanao.com"])
 def test_the_brain_domain_is_https_and_allowed(host):
     """2026-12-12：明言大脑的备案域名先进白名单、发一版，备案号下来再切服务器配置。"""
     assert secure_url(f"http://{host}/sales") == f"https://{host}/sales"
     assert base_url_allowed(f"https://{host}")
 
 
-@pytest.mark.parametrize("url", [
+@every_row("url", [
     "https://api.mingyandanao.com",          # 子域名不认：App 备案只报了光秃秃的域名
     "https://mingyandanao.com.evil.test",    # 冒充：域名后面再接一截
     "https://evilmingyandanao.com",          # 冒充：前面粘一截

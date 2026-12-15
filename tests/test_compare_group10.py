@@ -17,6 +17,7 @@ import pytest
 
 from bll.formats import ai_form, sheet_facts
 from bll.formats.ai_form import FormResult
+from tests.every_row import every_row
 
 GLUE = "含税含运费到北京、胶深18mm（不包含铝隔条）"
 SOAK = "12超白钢化均质#2+15AR+8超白钢化均质+125R+12超白钢化均质"
@@ -116,7 +117,7 @@ def test_our_own_glass_takeoff_sheet_is_still_left_to_the_model(tmp_path) -> Non
     assert not any(s.lines for s in parse_material_list(str(path)).sheets)
 
 
-@pytest.mark.parametrize("head, want", [
+@every_row("head, want", [
     ("高（mm）", "height_mm"), ("高(mm)", "height_mm"), ("高H", "height_mm"), ("高", "height_mm"),
     ("宽（mm）", "width_mm"), ("宽W(mm)", "width_mm"), ("宽度W（mm）", "width_mm"),
     ("宽边", None), ("高差", None), ("高温", None),
@@ -140,7 +141,7 @@ def test_glue_depth_means_structural_sealant() -> None:
     assert got == "19mm超白钢化+15Ar(结)+19mm超白钢化" and added == ["(结)"]
 
 
-@pytest.mark.parametrize("src, want", [
+@every_row("src, want", [
     ("19超白+15AR+19超白钢化中空", "19mm超白钢化+15Ar(结)+19mm超白钢化"),
     ("12+12AR+12超白钢化中空玻璃", "12mm超白钢化+12Ar(结)+12mm超白钢化"),
     ("12超白钢化均质#2+15AR+8超白钢化均质+12AR+12超白钢化均质",
@@ -184,7 +185,7 @@ GROUP10 = ["19mm超白钢化+15Ar(结)+19mm超白钢化", "12mm超白钢化+15Ar
            "12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+12Ar(结)+12mm超白钢化均质", "12mm超白钢化+12Ar(结)+12mm超白钢化"]
 
 
-@pytest.mark.parametrize("configs, want", [
+@every_row("configs, want", [
     (GROUP10, "三玻两腔的玻璃均质处理"),
     (["8mm白玻弯半钢化+3.04PVB(透明)+8mm白玻弯半钢化+16A黑铝(结)+10mm白玻弯钢化均质"], "10mm全钢化做均质处理"),
     (["10mm超白钢化均质+1.52SGP(透明)+10mm超白钢化均质"], "10mm全钢化做均质处理"),
@@ -207,7 +208,7 @@ def test_heat_soak_text(configs, want) -> None:
     assert sheet_facts.heat_soak_text(configs) == want
 
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+125R+12mm超白钢化均质", "三玻两腔"),
     ("12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+12Ar(结)+12mm超白钢化均质", "三玻两腔"),
     ("12mm超白钢化+10*2+12mm超白钢化+12A+6mm钢化", ""),        # 「10*2」几片连着写：不当中空层
@@ -225,7 +226,7 @@ def _items(configs=GROUP10):
             for i, c in enumerate(configs)]
 
 
-@pytest.mark.parametrize("req, want", [
+@every_row("req, want", [
     ("精磨四边。\n钢化：打CCC标+代码；\n中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；",
      "精磨四边。\n钢化：打CCC标+代码；\n均质：三玻两腔的玻璃均质处理；\n中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；"),
     ("精磨四边。\n均质：12mm全钢化做均质处理；\n中空：折弯铝条；",
@@ -244,7 +245,7 @@ def test_heat_soak_line_is_left_alone_when_the_program_cannot_tell() -> None:
     assert ai_form._heat_soak_line("精磨四边。", _items(GROUP10[:2])) == "精磨四边。"          # noqa: SLF001
 
 
-@pytest.mark.parametrize("req, want", [
+@every_row("req, want", [
     # 2026-11-02 真跑第三遍：模型写了两行「中空：」，后一行说的前一行都有了——后一行拿掉
     ("精磨四边。\n中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；\n中空：充氩气，胶深18mm；\n此单价含税含运费。",
      "精磨四边。\n中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；\n此单价含税含运费。"),
@@ -269,7 +270,7 @@ def test_heat_soak_line_with_the_unreadable_cavity_of_group10() -> None:
 
 # ---------------------------------------------------------------- 粘附框谁提供：原件没说就不写
 
-@pytest.mark.parametrize("line, src, want", [
+@every_row("line, src, want", [
     ("中空：折弯铝条，黑色结构胶，胶深18mm，充氩气，粘附框由客户提供；", "副框编号 长度 数量\n" + GLUE,
      "中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；"),
     # 原文带着「暖边」：原件一个暖边字都没有时暖边条本身也会被拿掉（2026-11-14 武清），这几条测的是粘附框
@@ -293,7 +294,7 @@ R31 = ("rule:31", "when_missing", {"name": "结构胶", "detect": ["结构胶", 
                                    "mode": "fill", "when": "insulated"})
 
 
-@pytest.mark.parametrize("config, want", [
+@every_row("config, want", [
     ("8mm超白钢化+1.9PVB(透明)+8mm超白双银Low-E钢化+16A+15mm超白钢化", True),
     ("6mm钢化+12Ar+6mm钢化", True),
     ("6mm钢化+16A黑铝(结)+6mm钢化", True),
@@ -314,7 +315,7 @@ def test_factory_defaults_for_an_air_cavity_without_the_word_insulated() -> None
 
 # ---------------------------------------------------------------- 中空那一行的宽度、重复的中空行、没有夹胶的「夹层：」（2026-11-02 真跑）
 
-@pytest.mark.parametrize("req, want", [
+@every_row("req, want", [
     ("精磨四边。\n中空：15Ar铝条，胶深18mm，充氩气；", "精磨四边。\n中空：铝条，胶深18mm，充氩气；"),
     ("中空：16Ar，黑色结构胶；", "中空：黑色结构胶；"),
     ("中空：12A暖边条，黑色结构胶；飞边见图纸；", "中空：暖边条，黑色结构胶；飞边见图纸；"),
@@ -337,7 +338,7 @@ def test_two_insulating_lines_per_product_become_the_staff_line() -> None:
     assert [ln for ln in lines if ln.startswith("中空")] == ["中空：折弯铝条，黑色结构胶，胶深18mm，充氩气；"]
 
 
-@pytest.mark.parametrize("configs, source, kept", [
+@every_row("configs, source, kept", [
     (GROUP10, GLUE, False),                                                   # 四种中空玻璃、没有夹胶：拿掉
     (GROUP10 + ["8mm超白钢化+1.52PVB(透明)+8mm超白钢化"], GLUE, True),        # 有一种夹胶：留着
     (GROUP10, GLUE + "，中间夹PVB", True),                                     # 原文提到胶片：留着
@@ -485,7 +486,7 @@ def test_without_source_text_only_the_priceless_rows_go() -> None:
     assert out.data["contract_extras"][0]["qty"] == 156.55
 
 
-@pytest.mark.parametrize("text, value, want", [
+@every_row("text, value, want", [
     ("粘附框共计156.55米", 156.55, True), ("156.55 m", 156.55, True), ("30延米", 30, True),
     ("长度5990毫米", 5990, False), ("12平方米", 12, False), ("156.55mm", 156.55, False), ("156.55m²", 156.55, False),
     ("1 5990 8", 8, False),

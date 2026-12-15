@@ -23,6 +23,7 @@ from bll import avatar
 from bll.auth import service
 from bll.auth.tokens import sign_gls1
 from tests import probes_shell as ps
+from tests.every_row import every_row
 
 _SECRET = "s3cret-not-real"
 
@@ -155,7 +156,7 @@ def test_shown_name_is_the_real_name_not_the_login(tmp_path) -> None:
     assert service.shown_name(cfg=cfg) == "张浩雨"
 
 
-@pytest.mark.parametrize("kw", [{"name": None}, {"name": "  "}, {"cred_username": "别人"}])
+@every_row("kw", [{"name": None}, {"name": "  "}, {"cred_username": "别人"}])
 def test_shown_name_falls_back_to_the_login_without_a_name_of_this_person(tmp_path, kw) -> None:
     """凭证里没记下姓名（老凭证、账号服务没填），或凭证上的账号不是这个人：退回登录账号，不认错人。"""
     cfg = _cloud(tmp_path, **kw)

@@ -1194,9 +1194,10 @@ def main() -> int:
         cases.append(("对话页 删除对话（确认框）",
                       lambda: chat._delete_confirm("示例对话", 3).exec()))     # noqa: SLF001
     if chat is not None and hasattr(chat, "_mode_dialog"):
-        # 明言AI「模式切换」里的「创建工作模式…」（2026-10-16，QDialog）与删人建模式前那扇确认小窗
-        cases.append(("对话页 创建工作模式", lambda: chat._mode_dialog().exec()))          # noqa: SLF001
-        cases.append(("对话页 删除工作模式（确认框）",
+        # 明言AI「模式切换」里「改助手」那扇窗（2026-10-16 起，QDialog；2026-12-15 人建的改叫「助手」，建改由明言AI 带着，
+        # 这扇只留给改）与删助手前那扇确认小窗
+        cases.append(("对话页 改助手", lambda: chat._mode_dialog().exec()))                # noqa: SLF001
+        cases.append(("对话页 删除助手（确认框）",
                       lambda: chat._mode_delete_confirm("示例模式").exec()))              # noqa: SLF001
     if chat is not None and hasattr(chat, "_rule_optimize_dialog"):
         # 明言AI 常用工具栏「优化转换规则」那扇窗（2026-11-01，QDialog：两个文件框 + 改哪几类规则）

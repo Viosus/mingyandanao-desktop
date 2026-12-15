@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.store import blobs, oss  # noqa: E402
+from tests.every_row import every_row
 
 _CFG = {
     "enabled": True,
@@ -45,7 +46,7 @@ def _client(handler) -> oss.OssClient:
 
 # ---------------------------------------------------------------- endpoint 白名单
 
-@pytest.mark.parametrize("endpoint, ok", [
+@every_row("endpoint, ok", [
     ("oss-cn-beijing.aliyuncs.com", True),
     ("oss-cn-hangzhou-internal.aliyuncs.com", True),
     ("oss-cn-beijing.aliyuncs.com.evil.com", False),   # 后缀拼接绕过

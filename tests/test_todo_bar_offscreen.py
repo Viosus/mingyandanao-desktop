@@ -40,6 +40,7 @@ from ui.widgets import todo_bar as tb  # noqa: E402
 from ui.widgets.todo_bar import TodoBar  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 from tests import probes_brain as pb  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -620,7 +621,7 @@ def test_the_code_default_and_the_template_agree_on_todos() -> None:
     assert (tb.VISIBLE_ROWS, tb.MAX_ROWS) == (HOME_DEFAULT["todos"]["visible_rows"], HOME_DEFAULT["todos"]["max_rows"])
 
 
-@pytest.mark.parametrize(("raw", "want"), [
+@every_row(("raw", "want"), [
     ({"collapsed": False}, (8, 100)),                                   # 老机器那份只有 collapsed
     ({"visible_rows": 12, "max_rows": 40}, (12, 40)),
     ({"visible_rows": "很多", "max_rows": True}, (8, 100)),

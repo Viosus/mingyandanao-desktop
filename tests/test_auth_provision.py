@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from bll.auth.auth_provision import validate_auth_yaml  # noqa: E402
 from bll.auth.provision import login_and_provision  # noqa: E402
+from tests.every_row import every_row
 
 _SECRET = "company-secret-not-real"
 _BASE = "http://106.15.230.133"
@@ -63,7 +64,7 @@ def test_a_real_config_is_accepted():
     assert cfg is not None and why == ""
 
 
-@pytest.mark.parametrize("text", ["不是配置", "[1, 2, 3]", ": : :"])
+@every_row("text", ["不是配置", "[1, 2, 3]", ": : :"])
 def test_junk_is_refused(text):
     cfg, why = validate_auth_yaml(text)
     assert cfg is None and why
@@ -85,13 +86,13 @@ def test_a_config_without_server_id_is_refused():
     assert cfg is None and "公司" in why
 
 
-@pytest.mark.parametrize("secret", ["", "TODO(plant)", "TODO"])
+@every_row("secret", ["", "TODO(plant)", "TODO"])
 def test_a_placeholder_secret_is_refused(secret):
     cfg, why = validate_auth_yaml(_auth_yaml(cloud_secret=secret))
     assert cfg is None and "cloud_secret" in why
 
 
-@pytest.mark.parametrize("key", ["maintenance", "credential_path"])
+@every_row("key", ["maintenance", "credential_path"])
 def test_local_only_keys_are_refused(key):
     """服务器不该有替客户端换维护口令、或指挥它往任意路径写文件的权。"""
     cfg, why = validate_auth_yaml(_auth_yaml() + f"{key}: something\n")
@@ -112,7 +113,7 @@ def test_the_allowlist_is_in_code_not_in_the_config():
     assert mod._ALLOWED_HOST_SUFFIXES == ()                               # noqa: SLF001
 
 
-@pytest.mark.parametrize("ttl", [0, -1, "很久", None])
+@every_row("ttl", [0, -1, "很久", None])
 def test_a_cache_ttl_that_disables_the_gate_is_refused(ttl):
     """`cache_ttl_s: 0` 是**哨兵值**：`service._cache_still_valid` 见到 <= 0 就直接放行。
 

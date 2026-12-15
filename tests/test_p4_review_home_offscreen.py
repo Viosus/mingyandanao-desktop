@@ -36,6 +36,7 @@ from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 from tests.probes_pages import wait_workers  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -371,7 +372,7 @@ def test_enter_with_nothing_highlighted_does_nothing() -> None:
 
 # ---------------------------------------------------------------- #6 首页数字项写坏了也建得起来
 
-@pytest.mark.parametrize("width, lines, want_width, want_lines", [
+@every_row("width, lines, want_width, want_lines", [
     ("1120px", "六", 1120, 6),
     (10 ** 12, 10 ** 12, 4000, 20),
     (-5, -5, 600, 2),

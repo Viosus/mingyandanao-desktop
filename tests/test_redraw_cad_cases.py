@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "docs" / "中融画图"
@@ -53,7 +54,7 @@ def _human(path: Path) -> Counter:
     return vals
 
 
-@pytest.mark.parametrize("src", sorted(SOURCES))
+@every_row("src", sorted(SOURCES))
 def test_each_piece_draws_the_same_numbers_as_the_human_split(src):
     from bll.dwg import draw, public_cad
     from bll.dwg.draw import standard

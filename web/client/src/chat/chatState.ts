@@ -291,6 +291,8 @@ export async function send(text?: string): Promise<string> {
   }
   if (text === undefined) chat.input = ''
   chat.hint = ''
+  // 他往下说了一句：之前摆的选项都灰掉，点不了老问题（同电脑版 `_retire_choices`）
+  for (const item of chat.items) if (item.kind === 'choices') item.retired = true
   const mine = nextUid()
   chat.items.push({ kind: 'msg', uid: mine, role: 'user', text: said })
   // 放进来还没点的文件卡片按「让 AI 读」处理，正在传的等它传完再发（同电脑版 `_send`）
@@ -435,6 +437,13 @@ function onEvent(ev: ChatEvent): void {
       chat.items.push({ kind: 'product', uid: nextUid(), name: ev.name || '', note: ev.note || '',
         file_id: ev.file_id ?? null, token: ev.token || '', preview: ev.preview || 'download' })
       return
+    case 'choices': {
+      const options = (ev.options || []).filter((o) => o.trim())
+      if (!options.length) return
+      discardEmptyBlock()
+      chat.items.push({ kind: 'choices', uid: nextUid(), question: ev.question || '', options, retired: false })
+      return
+    }
     case 'notice':
       chat.items.push({ kind: 'notice', uid: nextUid(), text: ev.text || '', tone: 'warn' })
       return
@@ -735,6 +744,32 @@ export async function startKbGuide(): Promise<string> {
   await openSession(got.id, { force: true })
   if (chat.current !== got.id) return chat.hint
   return send(got.text)
+}
+
+/** 「创建助手」（2026-12-15；「模式切换」里那一项与常用工具栏那一样，同电脑版 `ChatActivity.start_agent_build`）：服务端开一个
+ *  「创建助手」模式的新对话、交回替人发的头一句，这里打开那个对话、发出那一句——明言AI 一次问一件事、带着建。
+ *  回空串 = 发出去了，否则是为什么没开始。 */
+export async function startAgentBuild(): Promise<string> {
+  chat.panelOpen = true
+  if (chat.busy) return refuse(zh.result.busyNotSent)
+  if (chat.items.some((i) => i.kind === 'card' && i.state === 'waiting')) return refuse(zh.result.waitingNotSent)
+  if (chat.input.trim()) return refuse(zh.result.halfTyped)
+  let got: { id: number; text: string }
+  try {
+    got = await api('chat/agent-build', { method: 'POST' })
+  } catch (err) {
+    return refuse(errorText(err))
+  }
+  await loadSessions()
+  await openSession(got.id, { force: true })
+  if (chat.current !== got.id) return chat.hint
+  return send(got.text)
+}
+
+/** 点了一颗选项：那几个字当他的下一句发出去（对话框里打了一半的字照留，`send(text)` 不碰输入框）。灰掉的不发。 */
+export function sendChoice(item: Extract<ChatItem, { kind: 'choices' }>, option: string): Promise<string> {
+  if (item.retired) return Promise.resolve('')
+  return send(option)
 }
 
 /** 「知识库维护」（2026-11-24；知识库页的「AI 维护」与常用工具栏那一样，同电脑版 `ChatActivity.start_kb_maintain`）：

@@ -17,6 +17,14 @@ llm mock=true 时全流程可离线演示。
 「开始新对话」接着用眼前的模式（维护模式除外——每一次都要验口令）。原先对话历史那一栏里的「维护模式对话…」
 那颗键随之拿掉，维护模式挪进了这个列表。人建模式的列表进对话页时读一次（`_reload_sessions`），弹菜单之前不连库。
 
+助手（2026-12-15 用户：「现在的明言大脑里没法由用户自己创造一个符合自己工作流的agent，虽然确实有模式创建，但是没有ai指引，
+对用户来讲有门槛」，见 `bll/ai/work_modes.py` 文件头「助手」）：人建的工作模式界面上叫「助手」。「模式切换」里「创建工作模式…」
+那张表单换成「创建助手…」（`start_agent_build`：开一个「创建助手」对话、替人发出头一句，明言AI 一次问一件事带着建），
+表单只留在「改助手」里（多一格「什么时候用」）；常用工具栏也有「创建助手」。明言AI 问话时带的可点选项（`ask_choices`）
+经 `_on_file_ready` 摆成 `ui/widgets/choice_card.ChoiceCard`，点一颗 = 那几个字当他的下一句发出去（`send_choice`），
+他之后发出任何一句那张卡就灰掉。助手自己跑（`bll/agent/autorun`）停在确认卡上的那一轮，打开那个对话时照原样摆出那张卡
+（`_show_parked`），点了从挂起处接着跑。
+
 右边那一列（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」）：对话历史与功能栏
 **竖着叠在消息流右侧同一列里**（`#chatRightColumn`，最宽取功能栏那份 `PANEL_WIDTH`）——
 上半是对话历史（开始新对话 / 列表），下半是功能栏；两样各有各的开关
@@ -48,6 +56,7 @@ llm mock=true 时全流程可离线演示。
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
@@ -137,6 +146,31 @@ _COL_MIN_W = 160
 _NOW_SESSION = object()
 
 
+@dataclass
+class _TrayEntry:
+    """输入框上面那一格里的一份文件（2026-12-14，`ui/widgets/chat_attach_tray.py`）：放进来那一刻建，发出那一句话时随话摆进消息列。
+
+    `got` 是登记成了拿到的 [(文件编号, 名字)]（压缩包是里面每一份）；`removed` = 人点了叉；`sent` = 已经随一句话发出去了。
+    `flight` 是排进登记那一列时记的会话（在传的份数按它记）；`pending` 是登记成了而当时还没有会话的那一份结果（发出去那一刻再记）。"""
+    key: int
+    path: str
+    name: str
+    session: object
+    state: str = "queued"           # queued / running / done / failed
+    got: list = field(default_factory=list)
+    said: str = ""
+    removed: bool = False
+    sent: bool = False
+    library: bool = False
+    card: object = None
+    bar: object = None
+    flight: object = None
+    pending: object = None
+
+    def busy(self) -> bool:
+        return not self.removed and self.state in ("queued", "running")
+
+
 def _quitting() -> bool:
     """壳层已经在退出（`brain_tasks.begin_quit`，关窗那一刻打开）。"""
     try:
@@ -192,6 +226,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._modes: list = []
         #: 人建的那几个读不出来时那一句（弹「模式切换」时写在提示条上）
         self._modes_why = ""
+        #: 眼前这个对话里还点得了的选项卡（`_show_choices`；他发出下一句就灰掉）
+        self._choice_cards: list = []
         self._empty_hint: EmptyHint | None = None
         self._live_tools: dict[str, ToolStrip] = {}
         #: 这个对话里还没摆出来的那段较早的记录（按先后，`_show_session` 只摆最后几条，见
@@ -226,11 +262,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 按岗位开门关门（2026-11-02，`bll/auth/features`）：加号 / 拖文件、「模式切换」、「常用工具」
         self._apply_features()
         self._compact = False
-        #: 放进来还没放完的文件卡片 {路径: 卡片}
-        self._drop_cards: dict = {}
-        #: 放进来的文件一份接一份登记上云（2026-12-13 放进来就读）：[(卡片, 路径, 会话, 那一批的那一行)]，眼下有没有一份在跑。
+        #: 放进来的文件一份接一份登记上云（2026-12-13 放进来就读）：[`_TrayEntry`]，眼下有没有一份在跑。
         #: 不一份一条线程同时起：一次拖几十份就是几十条线程、几十个库连接
         self._register_queue: list = []
+        #: 输入框上面那一格待发的文件（2026-12-14）：{会话: [`_TrayEntry`]}；发出那一句时随话摆进消息列（`sent`），
+        #: 在传的、发过的照样留在列里（发消息时等它们传完、卡片跟着改结果），跑完又发过的下一次发消息时清掉
+        self._tray_items: dict = {}
+        self._tray_seq = 0
+        #: 「收入文件夹」正在列文件夹 / 正在放（同一批不放两回）
+        self._tray_packing = False
         self._register_busy = False
         #: 每个会话里用户放进对话、已经拿到 file_id 的文件 {session_id: [{file_id, name, seq}, …]}，
         #: 先放的在前。每一轮发给对话服务，工具不传编号时默认只用**最近那一批**（2026-09-23 用户
@@ -240,8 +280,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._session_files: dict = {}
         #: 每个会话发过几句话 {session_id: n}（给 seq 用，同上一起落盘）
         self._session_sends: dict = {}
-        #: 每张文件卡片放在哪个会话 {路径: session_id}
-        self._card_session: dict = {}
         #: 每个会话里正在导入、还没拿到编号的文件份数 {session_id: n}
         self._imports_in_flight: dict = {}
         #: 等文件放好再发的那句话 {session_id: 文字}（发的时候还有文件在传，2026-10-14）
@@ -655,6 +693,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             mark_anchor(optimize_key, "rule_optimize")
         self._sync_rule_entries()           # 看不到 AI 规则的人不摆「优化转换规则」（2026-11-01）
         cv.addWidget(self._tools_bar)
+        # 待发的文件（2026-12-14，`ui/widgets/chat_attach_tray.py`）：放进来的先挂在输入框上面，叉能拿掉、一起收入文件夹，
+        # 发出下一句话时随话摆进消息列；一份都没有时整格藏着
+        from ui.widgets.chat_attach_tray import AttachTray
+
+        self._tray = AttachTray()
+        self._tray.removed.connect(self._on_tray_remove)
+        self._tray.folder_requested.connect(self.show_tray_folder_menu)
+        self._tray.notice.connect(lambda said: self._hint.setText(said))
+        cv.addWidget(self._tray)
         cv.addWidget(self._input)
 
         action_row = QHBoxLayout()
@@ -828,6 +875,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._select_session_row(target)
         self._show_session(target, entry["history"], entry["mode"], entry["history_error"])
 
+    def add_autorun_session(self, session_id: int, title: str, mode: str) -> None:
+        """助手自己跑出了一个新对话（2026-12-15，`activity/agent_autorun`）：列表最上面添一行，**不重开眼前的对话**
+        （人可能正看着别的对话）。这一页还没打开过就不管：打开时现读。"""
+        if self._service is None:
+            return
+        for row in range(self._session_list.count()):
+            if self._session_list.item(row).data(Qt.ItemDataRole.UserRole) == session_id:
+                return
+        item = QListWidgetItem(_session_label(title, mode, self._mode_names()))
+        item.setData(Qt.ItemDataRole.UserRole, session_id)
+        item.setData(Qt.ItemDataRole.UserRole + 1, mode)
+        item.setData(Qt.ItemDataRole.UserRole + 2, title)
+        self._session_list.insertItem(0, item)
+
     def _select_session_row(self, session_id) -> bool:
         """在历史列表里把某个会话选中。返回找没找到这一行。"""
         if session_id is None:
@@ -911,10 +972,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return None
 
     def show_mode_menu(self) -> None:
-        """「模式切换」：工作模式的列表（眼前这个对话用的那个勾着），下面「创建工作模式…」与改、删人建的。
+        """「模式切换」：工作模式的列表（眼前这个对话用的那个勾着），下面「创建助手…」与改、删人建的（2026-12-15 起叫「助手」）。
 
         **弹之前不连库**：人建的那几个是进对话页 / 重列会话时一起读好的（`sessions_with_history`）。
-        菜单项只有名字（铁律 12）；创建不了时那一项灰着、不说为什么。岗位用不了「模式切换」的（2026-11-02）只说一句。"""
+        菜单项只有名字（铁律 12）；建不了助手的人不摆「创建助手…」。岗位用不了「模式切换」的（2026-11-02）只说一句。"""
         from bll.ai import work_modes
 
         if not getattr(self, "_modes_allowed", True):
@@ -934,16 +995,23 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             act = menu.addAction(mode.name, lambda key=mode.key: self._switch_mode(key))
             act.setCheckable(True)
             act.setChecked(mode.key == self._mode)
+        # 「订单助手…」（2026-12-14 用户第 1 条：「没有在ai会话界面直接进入订单助手的途径」）：挑一单，进那一单的文件夹与它的订单助手对话
+        if work_modes.order_flow_allowed():
+            from bll.order_assist import text as assist_text
+
+            menu.addSeparator()
+            menu.addAction(assist_text.PICK_MENU, self.pick_order_for_assist)
         menu.addSeparator()
-        create = menu.addAction("创建工作模式…", self._create_mode)
-        create.setEnabled(work_modes.can_create())
+        # 「创建助手…」（2026-12-15）：原先那张「创建工作模式…」表单换成明言AI 带着建；建不了的人不摆（用不了的不摆，不是灰着）
+        if work_modes.agent_build_allowed():
+            menu.addAction(f"{work_modes.AGENT_BUILD_TITLE}…", self.start_agent_build)
         me = work_modes.who()
         mine = [m for m in custom if work_modes.can_change(m, me)]
         if mine:
-            edit_menu = menu.addMenu("改工作模式")
+            edit_menu = menu.addMenu("改助手")
             for mode in mine:
                 edit_menu.addAction(mode.name, lambda m=mode: self._edit_mode(m))
-            delete_menu = menu.addMenu("删除工作模式")
+            delete_menu = menu.addMenu("删除助手")
             for mode in mine:
                 delete_menu.addAction(mode.name, lambda m=mode: self._delete_mode(m))
         # 键在页面最底下那一排：菜单摆在键的上面（摆不下 Qt 自己挪）
@@ -1010,32 +1078,31 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return True
 
     def _mode_dialog(self, initial: dict | None = None, on_save=None):
-        """「创建工作模式」/「改工作模式」那一扇窗。拆出来是给 `tools/win7_dialog_sweep.py` 真 exec 一遍用的。"""
+        """「改助手」那一扇窗（2026-12-15 起建的那条路是「创建助手…」，这扇窗只用来改）。拆出来是给
+        `tools/win7_dialog_sweep.py` 真 exec 一遍用的。"""
         from bll.ai import tools as tools_mod
         from bll.ai import work_modes
         from ui.widgets.work_mode_dialog import WorkModeDialog
 
+        conf = work_modes.settings()
         groups = [(key, entry[0]) for key, entry in tools_mod.TOOL_GROUPS.items()]
-        return WorkModeDialog(self, groups=groups, name_max=work_modes.settings()["name_max"],
+        return WorkModeDialog(self, groups=groups, name_max=conf["name_max"], when_max=conf["when_max"],
                               can_mine=bool(work_modes.who()), can_share=work_modes.can_share(),
                               initial=initial, on_save=on_save)
-
-    def _create_mode(self) -> None:
-        self._open_mode_dialog(None)
 
     def _edit_mode(self, mode) -> None:
         self._open_mode_dialog(mode)
 
     def _open_mode_dialog(self, mode) -> None:
-        """建（`mode` 空）或改一个人建的工作模式。存成了重读一遍列表，那一句写在提示条上。"""
+        """改一个人建的助手（`mode` 空 = 建一个，现在只有 Win7 弹窗关那条路这么开）。存成了重读一遍列表，那一句写在提示条上。"""
         if self._service is None:
             self._init_service()
         if self._service is None or not self._exec_dialogs:
             return
         db_id = None if mode is None else mode.db_id
         initial = None if mode is None else {
-            "name": mode.name, "instructions": mode.instructions, "groups": list(mode.groups),
-            "strong": mode.strong, "shared": not mode.owner}
+            "name": mode.name, "when": getattr(mode, "when", ""), "instructions": mode.instructions,
+            "groups": list(mode.groups), "strong": mode.strong, "shared": not mode.owner}
 
         def on_save(draft: dict) -> tuple[bool, str]:
             try:
@@ -1056,11 +1123,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._hint.setText(said)
 
     def _mode_delete_confirm(self, name: str):
-        """删人建的工作模式前那扇确认小窗（拆出来同 `_delete_confirm`：给 Win7 弹窗关真 exec 用）。
+        """删人建的助手前那扇确认小窗（拆出来同 `_delete_confirm`：给 Win7 弹窗关真 exec 用）。
         正文只有问题 + 对象名（铁律 12）。"""
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        return ConfirmDialog(self, "删除工作模式", f"删除工作模式「{name}」？",
+        return ConfirmDialog(self, "删除助手", f"删除助手「{name}」？",
                              confirm_text="删除", danger=True)
 
     def _delete_mode(self, mode) -> None:
@@ -1081,7 +1148,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         try:
             modes, why = self._service.work_modes()
         except OSError as exc:
-            self._modes_why = f"自己建的工作模式读不出来：{errtext.said(exc)}"
+            self._modes_why = f"自己建的助手读不出来：{errtext.said(exc)}"
             return
         self._modes, self._modes_why = list(modes), why
         self._relabel_rows()
@@ -1119,6 +1186,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._mode = str(mode or "normal")
         self._sync_mode_label()
         self._clear_messages()
+        # 输入框上面那一格照这个会话重摆（2026-12-14：待发的文件按会话记）
+        self._render_tray()
         self.flow_changed.emit()
         # 消息区已经清空了，历史读不出来（没登录时 db.connect() 抛 DbUnavailable）必须在流里
         # 说一句，否则人看到的是一片空白、以为这个会话本来就是空的（2026-09-15）
@@ -1140,7 +1209,27 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             for widget in self._turn_widgets(turn):
                 self._messages.addWidget(widget)
         self._sync_earlier_btn()
+        self._show_parked(session_id)
         self._scroll_to_bottom()
+
+    def _show_parked(self, session_id: int) -> None:
+        """助手自己跑停在确认卡上的那一轮（2026-12-15，`ChatService.parked`）：照原样摆出那张卡，点了从挂起处接着跑
+        （`_on_confirm_decided` 同一条路）。只有人建的助手的对话会有；读不出当没有（不拦打开对话）。"""
+        if self._service is None or not str(self._mode).startswith("custom:") or self._worker is not None:
+            return
+        try:
+            state, items = self._service.parked(session_id)
+        except OSError as exc:
+            import sys
+
+            print(f"[chat] 后台挂起的那一轮没读出来: {exc!r}", file=sys.stderr, flush=True)
+            return
+        if state is None or not items:
+            return
+        first = items[0]
+        self._on_confirm_required({"name": first.get("name"), "arguments": first.get("arguments"),
+                                   "title": first.get("title"), "brief": first.get("brief"), "items": items})
+        self._suspended = state
 
     @staticmethod
     def _turn_widgets(turn: dict) -> list[QWidget]:
@@ -1285,6 +1374,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._live_tools.clear()
         self._current_block = None
         self._last_confirm_card = None
+        self._choice_cards = []
         self._flush_timer.stop()
         self._chunk_buffer.clear()
         while self._messages.count() > 0:
@@ -1513,8 +1603,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         框里没有没发的字、没有等人点的确认卡。只看、不写提示、不挪光标（`refusal_reason` 会写那两样）。"""
         if self._worker is not None or self._session_id in self._held_send:
             return False
-        if self._input.toPlainText().strip():
-            return False
+        if self._input.toPlainText().strip() or self._tray_entries():
+            return False                     # 框里有没发的字、输入框上面挂着没发的文件（2026-12-14）：人正写着
         return getattr(self, "_last_confirm_card", None) is None
 
     def show_hint(self, said: str) -> None:
@@ -1638,6 +1728,148 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return reason if auto else self._refuse(reason)
         return ""
 
+    # ---------------- 从对话里进订单助手、提议启用助手（2026-12-14 用户第 1、3 条） ----------------
+
+    def pick_order_for_assist(self) -> str:
+        """「模式切换」里点了「订单助手…」：后台列这个人看得见的订单文件夹，回来弹挑单那一扇，挑了就进那一单（`open_order_assist`）。
+        返回当场能说的那一句（列着的时候是空串）。"""
+        from activity import upload_tasks
+        from bll.order_assist import text as assist_text
+
+        why = self._busy_refusal("没打开订单助手")
+        if why:
+            return why
+
+        def job(conn, _report):
+            from bll.store import order_ops
+
+            return order_ops.orders_for_selector(conn, []), "", True
+
+        outcome: list = []
+
+        def on_done(orders, said, ok):
+            if not ok or not isinstance(orders, list):
+                outcome.append(self._refuse(str(said or "") or "订单文件夹没列出来，没打开订单助手。"))
+                return
+            oid = self._ask_order(orders, title=assist_text.CARD_NAME, confirm=assist_text.PICK_CONFIRM)
+            outcome.append(self.open_order_assist(oid) if oid is not None else "")
+
+        upload_tasks.run_task(self, job, label="正在列订单文件夹", on_done=on_done, transfer=False, ask_on_quit=False)
+        return outcome[0] if outcome else ""
+
+    def _ask_order(self, orders: list, *, title: str, confirm: str) -> int | None:
+        """挑一单（`OrderPickerDialog`）；取消、离屏用例回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog(orders, self.dialog_parent(), title=title, confirm_text=confirm)
+        try:
+            if not dlg.exec():
+                return None
+            try:
+                return int((dlg.chosen() or {})["id"])
+            except (KeyError, TypeError, ValueError):
+                return None
+        finally:
+            dlg.deleteLater()
+
+    def open_order_assist(self, order_id, title: str = "") -> str:
+        """进这一单的订单助手：换到这一单的订单助手对话（`enter_order_flow`，人点的、不看眼前对话有没有话），再把这一单的文件夹
+        开在左边（订单助手卡跟着资源页打开的那个文件夹拼，`activity/order_assist_controller.py`）。回空串 = 进了，否则是原因。"""
+        why = self.enter_order_flow(order_id, title)
+        if why:
+            return why
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return "没有这一单。"
+        self.request_navigate("orders", {"order_id": oid})
+        return ""
+
+    def _show_offer(self, offer: dict) -> None:
+        """明言AI 提议启用某个助手：摆一张「启用 X？」的小卡（`ui/widgets/assistant_offer.py`）。眼前已经是它就不摆。"""
+        from bll.ai import work_modes
+        from ui.widgets.assistant_offer import AssistantOfferCard
+
+        kind = str(offer.get("kind") or "")
+        if kind == work_modes.ORDER_FLOW:
+            try:
+                if self.flow_order() == int(offer.get("order_id")):
+                    return
+            except (TypeError, ValueError):
+                return
+        elif kind == self._mode:
+            return
+        card = AssistantOfferCard(offer)
+        card.accepted.connect(lambda o, c=card: self._accept_offer(c, o))
+        self._add(card)
+        self._scroll_to_bottom()
+
+    def _show_choices(self, choices: dict) -> None:
+        """明言AI 问话时带的几颗选项（`ui/widgets/choice_card.py`）：点一颗 = 那几个字当他的下一句发出去。"""
+        from ui.widgets.choice_card import ChoiceCard
+
+        options = [str(x) for x in (choices.get("options") or []) if str(x or "").strip()]
+        if not options:
+            return
+        card = ChoiceCard(str(choices.get("question") or ""), options)
+        card.chosen.connect(self.send_choice)
+        self._choice_cards.append(card)
+        self._add(card)
+        self._scroll_to_bottom()
+
+    def send_choice(self, text: str) -> str:
+        """点了一颗选项：那几个字当他的下一句发出去（对话框里打了一半的字照留）。回空串 = 发出去了，否则是原因。"""
+        text = " ".join(str(text or "").split())
+        if not text:
+            return ""
+        why = self._busy_refusal("没发出去")
+        if why:
+            return why
+        draft = self._input.toPlainText()
+        self._input.setPlainText(text)
+        self._send()
+        if self._input.toPlainText().strip() == text:
+            # 没发出去（开不了对话之类，原因 `_send` 已经写在提示条上）：选项的字别留在框里
+            self._input.setPlainText(draft)
+            return self._hint.text() or "没发出去。"
+        if draft.strip():
+            self._input.setPlainText(draft)
+            self._autosize_input()
+        return ""
+
+    def _retire_choices(self) -> None:
+        """他往下说了一句：之前摆的选项都灰掉（点不了老问题）。"""
+        for card in self._choice_cards:
+            try:
+                card.retire()
+            except RuntimeError:
+                pass                                   # 随换对话一起清掉了
+        self._choice_cards = []
+
+    def _accept_offer(self, card, offer: dict) -> str:
+        """那张小卡上点了「启用」：订单助手进那一单（`open_order_assist`），别的助手把眼前这个对话换过去（同「模式切换」）。
+        结果写在卡上那一行（成了收起两颗键）。回那一句。"""
+        from bll.ai import work_modes
+
+        kind = str(offer.get("kind") or "")
+        name = str(offer.get("name") or "")
+        if kind == work_modes.ORDER_FLOW:
+            why = self.open_order_assist(offer.get("order_id"), "")
+        else:
+            why = self._busy_refusal(f"没换到「{name}」")
+            if not why:
+                self._switch_mode(kind)
+                if self._mode != kind:
+                    why = self._hint.text() or f"没换到「{name}」。"
+        said = why or f"已启用{name}。"
+        try:
+            card.show_said(said, done=not why)
+        except RuntimeError:
+            pass                                       # 换到订单助手对话时这张卡随原来那个对话的消息列一起清掉了
+        return said
+
     def record_flow_line(self, line: str) -> str:
         """人在卡上点了一下：记一行「订单助手：…」进眼前这个对话、摆在消息列最后（不问模型）。
         回空串 = 记上了，否则是没记上的原因（同时写在底下那行提示里）。"""
@@ -1670,15 +1902,25 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return
         if self._ensure_session():          # 连不上库开不了对话：原因写在提示条上、字留在框里（原先一声不吭）
             return
+        from bll.agent import autorun
+
+        if autorun.is_running(self._session_id):
+            # 助手正在后台自己跑这一个对话（2026-12-15）：两轮同时写一个对话会搅在一起，字留在框里
+            self._refuse("这个对话助手还在自己跑。")
+            return
         self._input.clear()
         self._autosize_input()
+        self._retire_choices()
         self._drop_empty_hint()
         self._add(MessageBlock("user", text))
+        # 输入框上面那一格待发的文件随这一句摆进消息列（2026-12-14）：这几份就是这一句话带的那一批
+        session = self._session_id
+        self._adopt_tray()
+        self._attach_tray(session)
         # 放进来的文件还在登记上云的，等它们放完再发（2026-10-14 用户「正确读取用户最近发的文件」）：
         # 原先发消息那一刻没拿到编号的文件一律不算进去，模型不知道有它，只能去全库最近登记的文件里猜。
-        # 2026-12-13 起文件放进来就读（卡片上没有键了），排着的也算在 `_imports_in_flight` 里
-        session = self._session_id
-        if self._imports_in_flight.get(session, 0) > 0:
+        # 2026-12-13 起文件放进来就读（卡片上没有键了），排着的、在传的都等（拿掉的不等）
+        if self._tray_busy(session):
             self._held_send[session] = text
             self._set_busy(True)
             self._busy_hint.setText("正在放进对话的文件还没传完，传完就发。")
@@ -1931,6 +2173,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         self._flush_chunks()
         self._discard_empty_block()
+        if isinstance(payload.get("offer"), dict):
+            # 「启用某个助手？」那张小卡（2026-12-14，`bll/ai/assistant_tools.py`）：同一条路交来，不是文件
+            self._show_offer(dict(payload["offer"]))
+            return
+        if isinstance(payload.get("choices"), dict):
+            # 几颗可点的选项（2026-12-15，`ask_choices`）：同一条路交来，不是文件
+            self._show_choices(dict(payload["choices"]))
+            return
         name = str(payload.get("name") or "").strip() or "（无文件名）"
         fid = payload.get("file_id")
         file_id = int(fid) if isinstance(fid, int) else None
@@ -2022,7 +2272,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return 0
         files = self._files_of(self._session_id)
         seq = self._session_sends.get(self._session_id, 0)
-        names = []
+        added = 0
         for r in rows or ():
             try:
                 fid = int(r.get("id"))
@@ -2031,13 +2281,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             name = str(r.get("name") or "") or f"文件 #{fid}"
             files[:] = [f for f in files if f.get("file_id") != fid]
             files.append({"file_id": fid, "name": name, "seq": seq})
-            names.append(f"{name}（文件编号 #{fid}）")
-        if names:
+            # 2026-12-14 起也挂在输入框上面那一格里（同本机文件）：叉能拿掉、能一起收入文件夹，发出那一句时随话摆进消息列
+            entry = self._new_tray_entry("", name, library=True)
+            entry.state, entry.got = "done", [(fid, name)]
+            self._tray.add(entry.key, name, file_id=fid)
+            added += 1
+        if added:
             self._save_files(self._session_id)
-            self._drop_empty_hint()
-            self._add(NoticeLine("已放进对话：" + "、".join(names)))
-            self._scroll_to_bottom()
-        return len(names)
+            self._sync_tray_folder()
+        return added
 
     def paste_files(self, rows: list[dict], paths: list[str]) -> str:
         """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：库里的文件记成这一回的文件，
@@ -2069,76 +2321,265 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         2026-12-13 用户：「往AI对话框里面放文件的逻辑要和claude code类似，放进去就默认让ai读了，不需要用户去确认，
         也不需要确认要不要存进哪一个库，后续agent来存就行。一次性放入的文件不管有多少个都要提供新建文件夹然后放入的快捷功能」。
         原先卡片上三颗键（让 AI 读 / 解析入库… / 取消）要人点；现在一收下就排进 `_register_queue` 照原先「让 AI 读」那件事做
-        （登记 + 上云 + 拿编号，不解析、不挂单），一份接一份。这一次放进来的这一批下面摆一行「新建文件夹放入」
-        （`FileBatchBar`；岗位不能新建文件夹或导入资料的不摆）。"""
+        （登记 + 上云 + 拿编号，不解析、不挂单），一份接一份。
+
+        2026-12-14 用户：「放进会话的文件没法删除，也没法一起放进文件夹，默认应该是一次性放很多，然后一起放入。」放进来的先挂在
+        输入框上面那一格（`AttachTray`，一份一块、带叉），分几次放的都攒在那里，那一格下面一颗「收入文件夹」（追加进已有 / 新建文件夹）
+        把这几份一起放进一个文件夹；发出下一句话时这几份随话摆进消息列（`_attach_tray`），卡片照旧。登记照旧当场开始，不等人点。"""
         from bll.widgets import chat_text
-        from ui.widgets.file_drop import FileBatchBar, FileDropCard
+        from ui.widgets.file_drop import FileDropCard
 
         if paths and not self._files_allowed():
             self._say_files_refused()
             return
-        self._drop_empty_hint()
-        batch: list = []
         for path in paths:
-            card = FileDropCard(path)
+            entry = self._new_tray_entry(str(path), Path(str(path)).name)
+            # 那张卡片现在就建好、先藏着（挂在这一页底下）：发出去之前块上右键就能选页、勾核对项，选的记在卡片上，
+            # 登记成了照它记进文件名单；发出那一句时摆进消息列（`_attach_tray`）
+            card = FileDropCard(entry.path, self)
+            card.hide()
             card.pages_changed.connect(lambda c=card: self._on_card_pages(c))
             # 卡片上「核对项」勾的变了（2026-11-04）：同选页，名单里那一条跟着改
             card.check_changed.connect(lambda c=card: self._on_card_pages(c))
+            card.remove_requested.connect(lambda c=card, en=entry: self._on_card_remove(c, en))
             card.set_status(chat_text.DROP_QUEUED)
-            self._add(card)
-            self._drop_cards[path] = card
-            self._card_session[path] = self._session_id
-            batch.append((card, path))
-        bar = None
-        if batch and self._batch_folder_allowed():
-            bar = FileBatchBar([c for c, _p in batch])
-            bar.folder_requested.connect(lambda b=bar: self._on_batch_folder(b))
-            self._add(bar)
-        for card, path in batch:
-            self._queue_register(card, path, bar)
-        self._scroll_to_bottom()
+            entry.card = card
+            self._tray.add(entry.key, entry.name, path=entry.path, status=chat_text.DROP_QUEUED,
+                           actions=card.menu_entries)
+            self._queue_register(entry)
+        self._sync_tray_folder()
+
+    def _new_tray_entry(self, path: str, name: str, *, library: bool = False) -> _TrayEntry:
+        """记一份待发的文件（挂在眼前这个会话名下；还没有会话的记在 None 名下，`_render_tray` 一有会话就认过去）。"""
+        self._tray_seq += 1
+        entry = _TrayEntry(key=self._tray_seq, path=path, name=name, session=self._session_id, library=library)
+        self._tray_items.setdefault(self._session_id, []).append(entry)
+        return entry
+
+    def _tray_entries(self, session=_NOW_SESSION, *, waiting: bool = True) -> list:
+        """这个会话还挂在输入框上面那一格里的几份（没拿掉、没发出去）；`waiting=False` 时连发出去了还在传的也算上。"""
+        if session is _NOW_SESSION:
+            session = self._session_id
+        rows = [e for e in self._tray_items.get(session, []) if not e.removed]
+        return [e for e in rows if not e.sent] if waiting else [e for e in rows if not e.sent or e.busy()]
+
+    def _tray_busy(self, session) -> bool:
+        """这个会话里还有放进来没传完的（挂着的、随话发出去了还在传的都算）：发消息要等它们。"""
+        return any(e.busy() for e in self._tray_items.get(session, []))
+
+    def _entry_of(self, key: int):
+        for rows in self._tray_items.values():
+            for e in rows:
+                if e.key == key:
+                    return e
+        return None
+
+    def _render_tray(self) -> None:
+        """照眼前这个会话重摆输入框上面那一格（换了会话、换了人）。还没有会话时放进来的那几份，一有会话就认到它名下。"""
+        from bll.widgets import chat_text
+
+        self._adopt_tray()
+        self._tray.clear()
+        for e in self._tray_entries():
+            status = {"queued": chat_text.DROP_QUEUED, "running": chat_text.DROP_RUNNING}.get(e.state, "")
+            if e.state == "failed":
+                status = e.said
+            actions = getattr(e.card, "menu_entries", None) if e.card is not None else None
+            self._tray.add(e.key, e.name, path=e.path, file_id=e.got[0][0] if e.library and e.got else None,
+                           status=status, actions=actions)
+        self._sync_tray_folder()
+
+    def _adopt_tray(self) -> None:
+        """还没有会话时放进来的那几份，一有会话就认到它名下（登记成了而当时没处记的那一份这时记进去）。"""
+        sid = self._session_id
+        if sid is None or not self._tray_items.get(None):
+            return
+        for e in self._tray_items.pop(None):
+            e.session = sid
+            self._tray_items.setdefault(sid, []).append(e)
+            if e.pending is not None and not e.removed:
+                result, e.pending = e.pending, None
+                e.got = self._remember_file_in(sid, result, e.path, card=e.card)
+            if e.flight is None and e.busy():
+                # 在传的份数原先记在「没有会话」名下：挪到这个会话名下（发消息时按会话等）
+                self._imports_in_flight[None] = max(0, self._imports_in_flight.get(None, 0) - 1)
+                self._imports_in_flight[sid] = self._imports_in_flight.get(sid, 0) + 1
+                e.flight = sid
+
+    def _sync_tray_folder(self) -> None:
+        """「收入文件夹」点不点得动：那一格里的都传完了、有拿到编号的、没在放。"""
+        rows = self._tray_entries()
+        ready = bool(rows) and not any(e.busy() for e in rows) and any(e.got for e in rows)
+        self._tray.set_folder_ready(ready)
+        self._tray.set_folder_busy(self._tray_packing)
+
+    def _on_tray_remove(self, key: int) -> None:
+        """点了那一格里某一块的叉：从这个对话里拿掉（还在排着的不传了；放进对话的从文件名单里拿掉；库里那一行不删）。"""
+        entry = self._entry_of(key)
+        self._tray.remove(key)
+        if entry is not None:
+            self._drop_entry(entry)
+            if not entry.sent:                       # 还没摆进消息列的那张卡片一起扔掉
+                self._drop_card(entry.card)
+                entry.card = None
+        self._sync_tray_folder()
+
+    def _drop_entry(self, entry: _TrayEntry) -> None:
+        """拿掉一份（那一格里的叉、消息列里卡片上的叉都走这里）。"""
+        if entry.removed:
+            return
+        was_queued = entry.state == "queued"
+        entry.removed = True
+        if was_queued and entry in self._register_queue:
+            self._register_queue.remove(entry)
+            self._imports_in_flight[entry.flight] = max(0, self._imports_in_flight.get(entry.flight, 0) - 1)
+        fids = {int(fid) for fid, _name in entry.got}
+        session = entry.session
+        if fids and session is not None:
+            rows = self._files_of(session)
+            rows[:] = [r for r in rows if r.get("file_id") not in fids]
+            self._save_files(session)
+        self._batch_settled(entry.bar)
+        if session is not None:
+            self._release_held_send(session)
+
+    def show_tray_folder_menu(self, pos=None):
+        """「收入文件夹」那两项：追加进已有 / 新建文件夹（同首页会话框那一颗）。**进了 `main.py --selftest` 的菜单闸门**。
+        离屏用例只建不弹（建出来就算数）。"""
+        return self._folder_menu(lambda how: self._tray_into_folder(how), pos, anchor=self._tray)
+
+    def _folder_menu(self, act, pos, *, anchor):
+        from PySide6.QtWidgets import QMenu
+
+        from bll.formats.to_folder import can_new_folder
+        from bll.widgets import format_text as ft
+
+        menu = QMenu(self.dialog_parent())
+        menu.addAction(ft.INTO_EXISTING).triggered.connect(lambda _=False: act("existing"))
+        if can_new_folder():
+            menu.addAction(ft.TO_FOLDER_NEW).triggered.connect(lambda _=False: act("new"))
+        if self._exec_dialogs:
+            menu.exec(pos if pos is not None else anchor.mapToGlobal(anchor.rect().bottomLeft()))
+            menu.deleteLater()
+        return menu
+
+    @staticmethod
+    def _folder_items(entries) -> list:
+        """几份 → `save_to_folder.save_files` 要的那几项：拿到编号的才放（没放成的那几份块上写着原因）；压缩包是里面每一份。"""
+        items = []
+        for e in entries:
+            if e.removed:
+                continue
+            items.extend({"path": e.path, "name": name, "file_id": int(fid)} for fid, name in e.got)
+        return items
+
+    def _tray_into_folder(self, how: str) -> str:
+        """「收入文件夹」点了一项：那一格里拿到编号的几份一起放进同一个文件夹（`save_to_folder.save_files`，判据同整理页）。
+        放进去之后照留在格里（人可能接着要问明言AI 这几份，同首页会话框）。返回那一句。"""
+        from activity import save_to_folder
+
+        if self._tray_packing:
+            return ""
+        self._tray_packing = True
+        self._sync_tray_folder()
+
+        def saved(_ok: bool) -> None:
+            self._tray_packing = False
+            self._sync_tray_folder()
+
+        return save_to_folder.save_files(self, how, self._folder_items(self._tray_entries()),
+                                         say=self._tray.show_said, on_saved=saved)
 
     @staticmethod
     def _batch_folder_allowed() -> bool:
-        """「新建文件夹放入」摆不摆：能新建文件夹（`to_folder.can_new_folder`）、又用得了「导入资料」（同首页「收入文件夹」）。"""
+        """发出去那一批下面「收入文件夹」摆不摆：用得了「导入资料」（同首页会话框那一颗）。"""
         from bll.auth import features
-        from bll.formats.to_folder import can_new_folder
 
-        return features.allowed("orders.import") and can_new_folder()
+        return features.allowed("orders.import")
 
-    def _on_batch_folder(self, bar) -> str:
-        """那一批下面点了「新建文件夹放入」：拿到编号的那几份一起放进新建的那一单（`save_to_folder.save_files`）。返回那一句。"""
+    def show_batch_folder_menu(self, bar, pos=None):
+        """发出去那一批下面「收入文件夹」那两项（同输入框上面那一格）。"""
+        return self._folder_menu(lambda how: self._on_batch_folder(bar, how), pos, anchor=bar)
+
+    def _on_batch_folder(self, bar, how: str = "new") -> str:
+        """那一批下面「收入文件夹」点了一项：拿到编号的那几份一起放进那一单（`save_to_folder.save_files`）。返回那一句。"""
         from activity import save_to_folder
 
-        items = []
-        for card in bar.cards:
-            try:
-                path = card.path()
-                got = list(card.files_got)
-            except RuntimeError:                 # 卡片随会话切换被删了
-                continue
-            # 拿到编号的才放（放没成的那几份卡片上写着原因）；压缩包是里面每一份
-            items.extend({"path": path, "name": name, "file_id": int(fid)} for fid, name in got)
-        return save_to_folder.save_files(self, "new", items, say=bar.show_said, on_saved=bar.finish)
+        bar.set_busy(True)
+        return save_to_folder.save_files(self, how, self._folder_items(getattr(bar, "entries", ())),
+                                         say=bar.show_said, on_saved=bar.finish)
 
-    def _remember_file(self, result, path: str, card=None) -> None:
-        """这份文件在本会话里拿到了 file_id：记下来，下一轮发给对话服务当缺省（2026-09-23）。
+    def _attach_tray(self, session) -> None:
+        """发出一句话：那一格里的几份随话摆进消息列（本机文件一份一张卡片、库里的文件一行），下面一行「收入文件夹」，那一格清空。
+        还在传的卡片上写着到哪了，传完 `_after_file_import` 改成结果。"""
+        from ui.widgets.file_drop import FileBatchBar
+
+        rows = self._tray_items.get(session, [])
+        rows[:] = [e for e in rows if not e.removed and (not e.sent or e.busy())]      # 发过又传完的这一回不用再记
+        entries = [e for e in rows if not e.sent]
+        if not entries:
+            return
+        library = []
+        cards = []
+        for e in entries:
+            e.sent = True
+            self._tray.remove(e.key)
+            if e.library:
+                library.extend(f"{name}（文件编号 #{fid}）" for fid, name in e.got)
+                continue
+            card = e.card
+            try:
+                self._add(card)
+                card.show()
+            except (RuntimeError, AttributeError):       # 卡片没了（换人时随这一页清掉）：这一份只是不摆
+                e.card = None
+                continue
+            cards.append(card)
+        if library:
+            self._add(NoticeLine("已放进对话：" + "、".join(library)))
+        if self._batch_folder_allowed():
+            bar = FileBatchBar(cards)
+            bar.entries = list(entries)
+            for e in entries:
+                e.bar = bar
+            bar.folder_requested.connect(lambda pos, b=bar: self.show_batch_folder_menu(b, pos))
+            self._add(bar)
+            self._batch_settled(bar)
+        self._tray.show_said("")
+        self._sync_tray_folder()
+
+    def _on_card_remove(self, card, entry: _TrayEntry) -> None:
+        """消息列里那张文件卡片上点了叉：从这个对话里拿掉这一份（同那一格里的叉），卡片收起。"""
+        self._drop_entry(entry)
+        self._tray.remove(entry.key)
+        self._sync_tray_folder()
+        self._drop_card(card)
+        entry.card = None
+
+    @staticmethod
+    def _drop_card(card) -> None:
+        if card is None:
+            return
+        try:
+            card.setParent(None)
+            card.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _remember_file_in(self, session, result, path: str, card=None) -> list:
+        """这份文件在本会话里拿到了 file_id：记下来，下一轮发给对话服务当缺省（2026-09-23）。记在**放文件时**那个会话名下
+        （传的这几秒里人可能换了会话，2026-10-04 复核）。回记下的 [(文件编号, 名字)]（压缩包是里面每一份；没记回 []）。
 
         只记**拿到编号的**（登记成了、或解析入库成了）；取消的、导入失败的没有编号，
         模型也读不了它。同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。
-        """
-        self._remember_file_in(self._session_id, result, path, card=card)
-
-    def _remember_file_in(self, session, result, path: str, card=None) -> None:
-        """同 `_remember_file`，记在**放文件时**那个会话名下（传的这几秒里人可能换了会话，2026-10-04 复核）。
 
         `card`：那张文件卡片。PDF 在卡片上选了页（2026-10-24）就连那几页一起记，并在卡片上记下
         (会话, 文件编号)——之后人在卡片上再改选页，名单里这一条跟着改（`_on_card_pages`）。"""
         if session is None or not getattr(result, "ok", False):
-            return
+            return []
         fid = getattr(result, "file_id", None)
         if not fid:
-            return
+            return []
         from bll.widgets.chat_text import remember_row
 
         many = list(getattr(result, "file_ids", None) or [])
@@ -2154,7 +2595,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 got.append((int(one), shown))
             self._save_files(session)
             self._card_got(card, got)
-            return
+            return got
 
         remember_row(self._files_of(session), int(fid), Path(path).name,
                      self._session_sends.get(session, 0), self._card_page_pick(card),
@@ -2166,6 +2607,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             except (AttributeError, RuntimeError, TypeError):
                 pass
         self._card_got(card, [(int(fid), Path(path).name)])
+        return [(int(fid), Path(path).name)]
 
     @staticmethod
     def _card_got(card, got: list) -> None:
@@ -2294,9 +2736,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._resume_request = None
         self._last_confirm_card = None
         self._current_block = None
-        for book in (self._session_files, self._session_sends, self._card_session, self._imports_in_flight,
-                     self._held_send, self._file_roles, self._form_cards):
+        for rows in self._tray_items.values():       # 上一个人挂着没发的文件：藏着的卡片一起扔掉
+            for e in rows:
+                if not e.sent:
+                    self._drop_card(e.card)
+                    e.card = None
+        for book in (self._session_files, self._session_sends, self._imports_in_flight,
+                     self._held_send, self._file_roles, self._form_cards, self._tray_items):
             book.clear()
+        self._tray.clear()
         self._clear_messages()
         self._session_list.clear()
         self._input.clear()
@@ -2329,6 +2777,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         files_ok = features.allowed("chat.files")
         self._file_btn.setVisible(files_ok)
         self._input.set_takes_files(files_ok)
+        # 「收入文件夹」跟着资源页「导入资料」那一把（同首页会话框那一颗，2026-12-14）
+        self._tray.set_folder_allowed(files_ok and features.allowed("orders.import"))
         self._modes_allowed = features.allowed("chat.modes")
         busy = not self._stop_btn.isHidden()        # 回答的时候「模式切换」本来就让位给转圈（`_set_busy`）
         self._mode_btn.setVisible(self._modes_allowed and not busy)
@@ -2375,6 +2825,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 price.setVisible(bool(work_modes.price_maintain_allowed()))
             except Exception:  # noqa: BLE001
                 price.setVisible(False)
+        # 「创建助手」（2026-12-15）：判据 `work_modes.agent_build_allowed`；判不出按没有
+        build = self._tools_bar.button("agent_build") if getattr(self, "_tools_bar", None) is not None else None
+        if build is not None:
+            try:
+                from bll.ai import work_modes
+
+                build.setVisible(bool(work_modes.agent_build_allowed()))
+            except Exception:  # noqa: BLE001
+                build.setVisible(False)
 
     def use_tool(self, key: str) -> str:
         """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
@@ -2388,6 +2847,40 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return self.start_kb_maintain()
         if key == "price_maintain":
             return self.start_price_maintain()
+        if key == "agent_build":
+            return self.start_agent_build()
+        return ""
+
+    def start_agent_build(self) -> str:
+        """「创建助手」（2026-12-15；「模式切换」里「创建助手…」、常用工具栏那一样、启用卡）：开一个「创建助手」模式的新对话，
+        替人发出头一句（`work_modes.AGENT_BUILD_OPENING`）——明言AI 一次问一件事、带着把他的一件活建成助手。
+        返回空串 = 发出去了，否则是为什么没开始（同时写在底下那行提示里）。"""
+        from bll.ai import work_modes
+
+        why = work_modes.agent_build_refusal()
+        if why:
+            return self._refuse(why)
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没开始建助手。")
+        why = self._busy_refusal("没开始建助手")
+        if why:
+            return why
+        if self._input.toPlainText().strip():
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，没开始建助手。")
+        try:
+            sid = self._service.create_session(mode=work_modes.AGENT_BUILD)
+            self._service.rename_session(sid, work_modes.kb_guide_session_title())
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，没开始建助手：{errtext.said(exc)}")
+        self._session_titled = True
+        self._reload_sessions(select_id=sid)
+        if self._session_id != sid:
+            return self._refuse("新对话没打开，没开始建助手。")
+        self._input.setPlainText(work_modes.AGENT_BUILD_OPENING)
+        self._send()
         return ""
 
     def start_kb_maintain(self) -> str:
@@ -2602,12 +3095,22 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if paths:
             self.offer_files(paths)
 
-    def _queue_register(self, card, path: str, bar=None) -> None:
+    def _queue_register(self, entry: _TrayEntry) -> None:
         """排进「放进对话」那一列（界面线程）：这个会话算一份在传的（发消息时等它），轮到了再登记上云。"""
-        session = self._session_id
-        self._imports_in_flight[session] = self._imports_in_flight.get(session, 0) + 1
-        self._register_queue.append((card, path, session, bar))
+        entry.flight = entry.session
+        self._imports_in_flight[entry.flight] = self._imports_in_flight.get(entry.flight, 0) + 1
+        self._register_queue.append(entry)
         self._next_register()
+
+    def _set_entry_status(self, entry: _TrayEntry, text: str) -> None:
+        """一份到哪了 / 结果：那一格里那一块（还挂着、又是眼前这个会话的）与消息列里那张卡片（发出去了）都写上。"""
+        if not entry.sent and entry.session == self._session_id:
+            self._tray.set_status(entry.key, text)
+        if entry.card is not None:
+            try:
+                entry.card.set_status(text)
+            except RuntimeError:                     # 卡片随会话切换被删了：照样放，编号记在放的那个会话名下
+                entry.card = None
 
     def _next_register(self) -> None:
         """眼下没在放、列里还有：放下一份（界面线程）。
@@ -2623,18 +3126,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         from bll.widgets import chat_text
 
         if _quitting():
-            for _c, _p, sid, _b in self._register_queue:
-                self._imports_in_flight[sid] = max(0, self._imports_in_flight.get(sid, 0) - 1)
+            for e in self._register_queue:
+                self._imports_in_flight[e.flight] = max(0, self._imports_in_flight.get(e.flight, 0) - 1)
             self._register_queue.clear()
             return
-        card, path, session, bar = self._register_queue.pop(0)
+        entry = self._register_queue.pop(0)
         self._register_busy = True
-        try:
-            card.set_status(chat_text.DROP_RUNNING)
-        except RuntimeError:                         # 卡片随会话切换被删了：照样放，编号记在放的那个会话名下
-            pass
+        entry.state = "running"
+        self._set_entry_status(entry, chat_text.DROP_RUNNING)
         use_log.record("import", where=self.page_title, files=1)
-        name = Path(path).name
+        path, name = entry.path, entry.name
 
         def job(conn, report):
             fn = importer.import_file            # 调用那一刻才取，用例 monkeypatch 得进来
@@ -2647,14 +3148,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         def on_done(result, said, _ok):
             self._register_busy = False
-            if self._drop_cards.get(path) is card:       # 同一份放了两回：后放的那张还排着，别把它也拿掉
-                self._drop_cards.pop(path, None)
-            self._imports_in_flight[session] = max(0, self._imports_in_flight.get(session, 0) - 1)
+            self._imports_in_flight[entry.flight] = max(0, self._imports_in_flight.get(entry.flight, 0) - 1)
             # 没跑成时 `result` 是 `[]`（`run_task` 的口径）——只把原因写上卡片
-            self._after_file_import(card, path, result if not isinstance(result, list) else None, said,
-                                    session=session)
-            self._batch_settled(bar)
-            self._release_held_send(session)
+            self._after_file_import(entry, result if not isinstance(result, list) else None, said)
+            self._batch_settled(entry.bar)
+            self._sync_tray_folder()
+            if entry.session is not None:
+                self._release_held_send(entry.session)
             self._next_register()
 
         try:
@@ -2662,50 +3162,60 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         except Exception:
             # 起都没起来：别让「正在放」一直挂着，后面排着的从此一份都不放
             self._register_busy = False
-            self._imports_in_flight[session] = max(0, self._imports_in_flight.get(session, 0) - 1)
+            entry.state = "failed"
+            self._imports_in_flight[entry.flight] = max(0, self._imports_in_flight.get(entry.flight, 0) - 1)
             raise
 
     def _batch_settled(self, bar) -> None:
-        """这一批放完一份：都放完了、有拿到编号的，「新建文件夹放入」点得动；一份都没拿到编号就收起那一行（没东西可放）。"""
+        """发出去那一批放完一份：都放完了、有拿到编号的，「收入文件夹」点得动；一份都没拿到编号（或都拿掉了）就收起那一行。"""
         if bar is None:
             return
         try:
-            cards = list(bar.cards)
-            waiting = {id(entry[0]) for entry in self._register_queue}
-            if any(id(c) in waiting for c in cards):
+            entries = [e for e in getattr(bar, "entries", ()) if not e.removed]
+            if any(e.busy() for e in entries):
                 return
-            if any(getattr(c, "files_got", None) for c in cards):
+            if any(e.got for e in entries):
                 bar.set_ready(True)
             else:
                 bar.hide()
         except RuntimeError:                         # 那一行随会话切换被删了
             pass
 
-    def _after_file_import(self, card, path: str, result, said: str, session=_NOW_SESSION) -> None:
+    def _after_file_import(self, entry: _TrayEntry, result, said: str) -> None:
         """放进对话这份文件跑完的收尾（界面线程）。`result` 为 None = 没跑成（`said` 是中文原因）。
 
-        `session` 是按键那一刻的会话（没传 = 当下这个）：文件编号记在它名下，接力核对的结果也只摆进它
-        ——人在传的这几秒里换了会话，不许把 A 会话的文件和核对结果摆进 B（2026-10-04 复核）。
+        编号记在放进来时那个会话名下（`entry.session`）——人在传的这几秒里换了会话，不许把 A 会话的文件摆进 B（2026-10-04 复核）；
+        放进来时还没有会话的，眼下有了就认眼下这个，还没有就先留着（`pending`，`_render_tray` 一有会话就记）。
+        传的时候人点了叉（`removed`）：一样都不记。
         """
-        if session is _NOW_SESSION or session is None:
-            # 按键时还没有会话（新会话第一句之前）：照老规矩认当下这个
-            session = self._session_id
-        moved = session != self._session_id
-        if card is not None:
-            # 导入挪到线程上之后（2026-09-27 #13b）人可能在传的这几秒里切了会话——`_clear_messages`
-            # 已把那张卡片 deleteLater 了，再碰它就是 RuntimeError；卡片没了不影响入库已经成了这件事，
-            # 后面记文件、通知阶段条、接力核对照做，别让一张没了的卡片把这些都吞掉
+        entry.said = str(said or "")
+        ok = result is not None and bool(getattr(result, "ok", False))
+        entry.state = "done" if ok else "failed"
+        if entry.removed:
+            return
+        # 放成了那一块上不再写字（块在就是放好了）；没放成写原因。消息列里的卡片照旧写结果
+        if not entry.sent and entry.session == self._session_id:
+            self._tray.set_status(entry.key, "" if ok else entry.said)
+        if entry.card is not None:
             try:
-                card.set_result(said)
+                entry.card.set_result(entry.said)
             except RuntimeError:
-                pass
+                entry.card = None
         if result is None:
             self._scroll_to_bottom()
             return
-        if moved:
-            self._remember_file_in(session, result, path, card=card)
+        session = entry.session
+        if session is None and self._session_id is not None:
+            # 按键时还没有会话（新会话第一句之前）：照老规矩认当下这个
+            session = entry.session = self._session_id
+            self._tray_items.setdefault(session, []).append(entry)
+            rows = self._tray_items.get(None, [])
+            if entry in rows:
+                rows.remove(entry)
+        if session is None:
+            entry.pending = result
         else:
-            self._remember_file(result, path, card=card)
+            entry.got = self._remember_file_in(session, result, entry.path, card=entry.card)
         # 登记了一份文件，阶段完成度可能变（接单那步就是看有没有单据）
         self.notify_stage_changed()
         # 解析入库之后的自动核对 → 报价试算（v0.4 第 4 条）随卡片上「解析入库…」一起撤了（2026-12-13，见 `offer_files`）：
@@ -2713,9 +3223,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._scroll_to_bottom()
 
     def _release_held_send(self, session) -> None:
-        """等文件传完再发的那一句：这个会话里的文件都传完了（成没成都算完）就发出去。
+        """等文件传完再发的那一句：这个会话里的文件都传完了（成没成都算完、拿掉的不等）就发出去。
         人这时换到了别的会话就不发（那一句已经上过屏、没有回答，人回来看得到）。"""
-        if self._imports_in_flight.get(session, 0) > 0:
+        if self._tray_busy(session):
             return
         text = self._held_send.pop(session, None)
         if text is None or session != self._session_id:

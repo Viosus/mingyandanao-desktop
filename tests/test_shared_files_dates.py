@@ -30,6 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from bll.store import db  # noqa: E402
+from tests.every_row import every_row
 
 #: 本系统出的四种产物：缺省（列表层、两扇挑文件的窗、AI）不列；资源页文件夹 2026-11-21 起列
 #: （`FOLDER_SKIP_KINDS` 只把已制合同留给专门那一页签），AI 与面板有意列
@@ -455,7 +456,7 @@ _DATE_TABLE = (
 )
 
 
-@pytest.mark.parametrize("raw, four, two", _DATE_TABLE)
+@every_row("raw, four, two", _DATE_TABLE)
 def test_one_date_table_reads_the_same_through_every_caller(raw, four, two) -> None:
     from bll import dates
     from bll.formats.ai_form import _norm_date

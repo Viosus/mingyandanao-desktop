@@ -22,6 +22,7 @@ from bll.ai.chat_service import ChatService  # noqa: E402
 from bll.ai.llm_client import ChatResult, ToolCall  # noqa: E402
 from bll.ai.tools import TOOLS, ToolSpec  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
+from tests.every_row import every_row
 
 
 class Events:
@@ -232,7 +233,7 @@ def test_ui_tools_declared_consistently():
             assert not spec.ui_action, f"{spec.name} 不是界面动作却写了 ui_action"
 
 
-@pytest.mark.parametrize("name", ["open_page", "show_check_errors", "open_order", "focus_dict"])
+@every_row("name", ["open_page", "show_check_errors", "open_order", "focus_dict"])
 def test_ui_tools_registered(name):
     assert name in TOOLS
     assert TOOLS[name].surface == "ui"

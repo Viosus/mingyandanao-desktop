@@ -24,6 +24,7 @@ import pytest  # noqa: E402
 from bll.parsers.scan_selfcheck import selfcheck  # noqa: E402
 from bll.parsers.scan_table import ScanCell, ScanRow, ScanTable  # noqa: E402
 from bll.store import db as db_mod  # noqa: E402
+from tests.every_row import every_row
 
 
 def _row(index: int, *, total: bool = False, **cells) -> ScanRow:
@@ -358,7 +359,7 @@ def _rule_flags(w: float, h: float, piece: float, qty: int, total: float) -> boo
     return bool(check_area_formula(ctx, dict(tpl["rules"]["area-formula"])))
 
 
-@pytest.mark.parametrize("w, h, piece, qty, total", [
+@every_row("w, h, piece, qty, total", [
     (2000, 2000, 4.03, 1, 4.03), (1500, 1200, 1.81, 1, 1.81), (600, 400, 0.25, 1, 0.25),
     (1234, 1234, 1.52, 1, 1.52), (1234, 1234, 1.523, 1, 1.523), (3000, 2400, 7.25, 1, 7.25),
     (2000, 2000, 4.0, 3, 12.1), (2000, 2000, 4.0, 3, 12.0), (1000, 2000, 2.0, 3, 6.0),
@@ -430,7 +431,7 @@ def _no_piece_row(w, h, qty, total) -> ScanRow:
                 qty=str(qty), total_area_m2=text(total))
 
 
-@pytest.mark.parametrize("w, h, qty", [(1234, 1234, 50), (1111, 1111, 40), (1500, 1333, 30)])
+@every_row("w, h, qty", [(1234, 1234, 50), (1111, 1111, 40), (1500, 1333, 30)])
 def test_a_row_the_rule_accepts_also_passes_without_its_piece_column(w, h, qty):
     """客户料单按 3 位小数写单件（核对规则自己的「料单 3 位小数口径」）：1234×1234 写 1.523、50 片、
     行总面积 76.15，核对规则放过。ERPF 从它导出的订单只有「平方米」= 行总面积、没有单件那一列；读回格式页，
@@ -444,7 +445,7 @@ def test_a_row_the_rule_accepts_also_passes_without_its_piece_column(w, h, qty):
     assert row.issues == [], row.issues
 
 
-@pytest.mark.parametrize("w, h, qty, total", [
+@every_row("w, h, qty, total", [
     (1234, 1234, 50, 76.15), (1111, 1111, 40, 49.36), (2000, 2000, 3, 12.012),
     (3130, 1415, 2, 8.90), (2000, 2000, 3, 12.1), (2000, 2000, 3, 12.02), (1111, 1111, 40, 49.30),
 ])
@@ -477,7 +478,7 @@ def test_area_formula_code_defaults_are_the_template_values():
     assert AREA_FORMULA_DEFAULTS == {k: tpl[k] for k in AREA_FORMULA_DEFAULTS}
 
 
-@pytest.mark.parametrize("cfg", [["x"], "写坏了", {"scan": ["x"]}, {"rules": ["x"]},
+@every_row("cfg", [["x"], "写坏了", {"scan": ["x"]}, {"rules": ["x"]},
                                  {"rules": {"area-formula": ["x"]}}])
 def test_a_broken_config_falls_back_instead_of_raising(monkeypatch, cfg):
     """check_rules.yaml 哪一层写坏了（不是字典），自检按代码缺省照查，不整个抛异常（2026-10-04 复核：
@@ -490,7 +491,7 @@ def test_a_broken_config_falls_back_instead_of_raising(monkeypatch, cfg):
     assert any("单件面积对不上" in t for t in issues), issues                                    # 0.001 缺省
 
 
-@pytest.mark.parametrize("key, raw", [
+@every_row("key, raw", [
     ("width_mm", "6451．5"), ("width_mm", "１２３４．５"), ("width_mm", "1234.5"), ("width_mm", "1，234"),
     ("width_mm", "１２３４"), ("height_mm", "1999．9"), ("qty", "3．0"), ("qty", "３"), ("qty", "3"),
 ])

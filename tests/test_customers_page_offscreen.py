@@ -91,6 +91,7 @@ from tests.probes_brain import (  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 from tests.probes_pages import history_view, is_locked  # noqa: E402
 from tests import probes_brain as pb  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -1220,7 +1221,7 @@ def _leaves_on_navigate(page):
     page.navigate.connect(lambda key, _params: page.on_leave() if key != page.page_key else None)
 
 
-@pytest.mark.parametrize("while_saving", [True, False])
+@every_row("while_saving", [True, False])
 def test_b4_offer_survives_a_linked_create_that_jumps_to_meetings(while_saving) -> None:
     """复核缺口：正在「为记录 #7 建档」（存的途中 / 草稿没存）又来一次「为记录 #9 建档」被挡下；
     #7 存好、关联成功、跳去「会话记录」。原先跳之前 `_leave_detail` 就把 #9 那一次取走、说给马上要
@@ -1964,7 +1965,7 @@ def _lying_list(fake, *, total):
     fake.list_customers = lying
 
 
-@pytest.mark.parametrize("case", ["incomplete", "no_created_at"])
+@every_row("case", ["incomplete", "no_created_at"])
 def test_c11_a_check_that_cannot_tell_does_not_trap_the_save(case) -> None:
     """核验 new_problems 2：「刷新列表」的结论是「没能确认」「看不出是不是刚才那一次」时，标志停在
     「不确定」，之后每次点保存都只是再查一遍、永远发不出新建——而那句话写的是「再决定要不要重存」。

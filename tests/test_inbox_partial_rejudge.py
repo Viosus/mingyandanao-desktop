@@ -29,11 +29,12 @@ from bll.inbox.capability import OK, OUTSOURCE, UNKNOWN  # noqa: E402
 from tests.test_inbox_capability_ai import (  # noqa: E402
     _ANSWER, _board_round, _evaluate, _install, _order, _pages,
 )
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- 产品名
 
-@pytest.mark.parametrize("value, file_name, want", [
+@every_row("value, file_name, want", [
     ("西安miumiu.pdf", "西安miumiu.pdf", ""),
     ("西安miumiu", "西安miumiu.pdf", ""),                 # 正是这份文件的名字（去掉后缀）
     ("下单资料-青岛沐鑫家居9.16.PDF", "别的.pdf", ""),       # 带文件后缀的一律不算

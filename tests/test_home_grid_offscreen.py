@@ -45,6 +45,7 @@ from ui.widgets.card_grid import CardGridView, CardListModel  # noqa: E402
 from ui.widgets.table_menu import RowMenu, install_card_menu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 from tests.probes_pages import folder_grid  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -504,7 +505,7 @@ def test_four_per_row_at_the_column_max_width(home) -> None:
     assert grid.config()["max_columns"] == 4, "网格自己的配置里也是四张，不只是算出来的"
 
 
-@pytest.mark.parametrize("value, want", [(3, 3), ("六", 4), (99, 6)])
+@every_row("value, want", [(3, 3), ("六", 4), (99, 6)])
 def test_folder_columns_come_from_the_home_section(monkeypatch, value, want) -> None:
     """一行几张由 `home.folder_max_columns` 说了算；写坏了退回 4；写大了封顶仍是「放得下几张」。"""
     import bll.config as bc

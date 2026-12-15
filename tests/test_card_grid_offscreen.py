@@ -39,6 +39,7 @@ from bll.widgets.theme import T  # noqa: E402
 from ui.widgets import card_grid as cg  # noqa: E402
 from ui.widgets.card_grid import ROLE_ITEM, CardDelegate, CardGridView  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -150,7 +151,7 @@ def test_config_is_clamped_and_bad_values_fall_back(monkeypatch) -> None:
 
 # ---------------------------------------------------------------- 每行几张
 
-@pytest.mark.parametrize(("width", "cols"), [(1120, 6), (640, 3), (480, 2), (300, 1)])
+@every_row(("width", "cols"), [(1120, 6), (640, 3), (480, 2), (300, 1)])
 def test_column_counts(width: int, cols: int) -> None:
     view = _grid(width, items=_items(september=14))
     assert view.columns() == cols
@@ -171,7 +172,7 @@ def test_never_more_than_max_columns(monkeypatch) -> None:
     assert max(len(v) for v in tops.values()) == 4
 
 
-@pytest.mark.parametrize("width", [1120, 777, 640, 481, 300, 200])
+@every_row("width", [1120, 777, 640, 481, 300, 200])
 def test_no_card_extends_past_the_viewport(width: int) -> None:
     """卡片多到出竖滚动条时，最右那一列也完整落在视区里（见模块文件头第 1 条）。"""
     view = _grid(width, 400, items=_items(september=40, august=10))

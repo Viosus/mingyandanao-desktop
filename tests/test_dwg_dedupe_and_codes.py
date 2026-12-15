@@ -18,11 +18,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.dwg.dxf_reader import strip_text_codes  # noqa: E402
+from tests.every_row import every_row
 
 
 # ---------------------------------------------------------------- B8 格式码
 
-@pytest.mark.parametrize(("raw", "want"), [
+@every_row(("raw", "want"), [
     ("%%u外视面%%u", "外视面"),          # 下划线开关：排版记号，去掉
     ("%%o上划线%%o", "上划线"),
     ("%%k删除线%%k", "删除线"),

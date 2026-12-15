@@ -28,6 +28,7 @@ from bll.inbox import answers, custom_items, policy, service  # noqa: E402
 from bll.inbox.checklist import INFERRED, Tally  # noqa: E402
 from bll.widgets import theme  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db  # noqa: E402
+from tests.every_row import every_row
 
 _ACTOR = "czac@PC-1"
 
@@ -149,7 +150,7 @@ def _is_green(hex_color: str) -> bool:
     return g > r + 40 and g > b + 30
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_state_minor_is_a_green_that_reads_on_the_card(mode):
     t = theme.tokens(mode)
     assert _is_green(t["state.minor"])

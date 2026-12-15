@@ -22,6 +22,7 @@ from bll.dwg import redraw_review as rv
 from bll.dwg import sketch_read as sr
 from bll.formats import twice
 from tests import draw_fixtures as fx
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 STD = fx.standard()
@@ -192,7 +193,7 @@ def test_no_outline_read_gives_a_blank_table_and_one_reason(monkeypatch):
     assert got.spec.model_dump() == BLANK and got.flags
 
 
-@pytest.mark.parametrize("text, value", [
+@every_row("text, value", [
     ("1200", 1200.0), ("φ12", 12.0), ("Φ12", 12.0), ("Ø 12", 12.0), ("⌀12.5", 12.5), ("R80", 80.0), ("r80", 80.0),
     ("SR50", 50.0), ("R=80", 80.0), ("4-φ12", 12.0), ("4×Φ12.5", 12.5), ("2-R50", 50.0), ("4个φ12", 12.0),
     ("φ12孔", 12.0), ("直径12", 12.0), ("1200mm", 1200.0), ("φ12 mm", 12.0), ("１２００", 1200.0), ("1,200", 1200.0),
@@ -366,7 +367,7 @@ def test_a_section_sketch_is_kept_only_with_spec_lines_from_the_table(monkeypatc
     assert any("分面示意里没有一片的规格" in f for f in got.flags)
 
 
-@pytest.mark.parametrize("name", ["光板", "四边形", "顶点异形"])
+@every_row("name", ["光板", "四边形", "顶点异形"])
 def test_edges_and_corners_are_the_ones_the_review_window_offers(name):
     spec = fx.spec(name)
     shape = sr._Shape.of(spec.outline)                        # noqa: SLF001
@@ -541,7 +542,7 @@ def _chat(monkeypatch, result=None, *, error=None, seen=None) -> None:
     monkeypatch.setattr(llm_client, "chat", fake)
 
 
-@pytest.mark.parametrize("result, said, stopped", [
+@every_row("result, said, stopped", [
     (ChatResult(content='{"seen": [{"id": "n1", "te', finish_reason="length"), sr.SAID_TRUNCATED, False),
     (ChatResult(content="这张图我看不清。", finish_reason="stop"), sr.SAID_NOT_JSON, False),
     (ChatResult(content='[{"id": "n1"}, {"id": "n2"}]', finish_reason="stop"), sr.SAID_NOT_JSON, False),

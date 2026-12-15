@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "config" / "brain.example.yaml"
@@ -56,7 +57,7 @@ def test_load_settings_reads_the_brain_yaml_through_bll_config(monkeypatch) -> N
     assert s.meeting_page_size == 50            # 没写的照缺省
 
 
-@pytest.mark.parametrize("bad", [True, False, 0, -3, "50", None, 2.5, float("nan"),
+@every_row("bad", [True, False, 0, -3, "50", None, 2.5, float("nan"),
                                  float("inf"), [50], {"n": 50}])
 def test_bad_page_size_falls_back(bad, capsys) -> None:
     from bll.brain.settings import settings_from
@@ -66,7 +67,7 @@ def test_bad_page_size_falls_back(bad, capsys) -> None:
     assert "page_size" in capsys.readouterr().err        # 记了一行，说清是哪一格
 
 
-@pytest.mark.parametrize("bad", [True, 0, -1, "20", float("nan"), float("inf"), None])
+@every_row("bad", [True, 0, -1, "20", float("nan"), float("inf"), None])
 def test_bad_timeout_falls_back(bad) -> None:
     from bll.brain.settings import settings_from
 
@@ -188,7 +189,7 @@ def test_every_numeric_key_has_an_upper_bound() -> None:
     assert ("customers", "recap_meetings") in _UPPER
 
 
-@pytest.mark.parametrize(("section", "key", "field"), _NUMERIC_KEYS)
+@every_row(("section", "key", "field"), _NUMERIC_KEYS)
 def test_too_big_falls_back_to_the_default(section, key, field, capsys) -> None:
     from bll.brain.settings import _UPPER, defaults, settings_from
 

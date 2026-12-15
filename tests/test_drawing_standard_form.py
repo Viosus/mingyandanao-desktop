@@ -24,6 +24,7 @@ from bll.dwg.draw import company, examples, hardware, standard, verify
 from bll.dwg.draw import standard_form as form
 from bll.dwg.draw.picture import picture_of
 from tests import draw_fixtures as fx
+from tests.every_row import every_row
 
 STD = standard.merged(fx.standard())
 
@@ -70,7 +71,7 @@ def test_choices_and_shown_values():
 
 # ---------------------------------------------------------------- 改一格
 
-@pytest.mark.parametrize("path, raw, want", [
+@every_row("path, raw, want", [
     ("dim.tick", "30", 30.0),
     ("dim.tick", " ３０.５ ", 30.5),                  # 全角数字、两头的空白
     ("layout.pair_gap", "1.2", 1.2),
@@ -94,7 +95,7 @@ def test_a_good_value_lands(path, raw, want):
     assert standard.get(STD, path) != want or path == "notes.mark_corner"     # 交回的是新的一份，原来那份没动
 
 
-@pytest.mark.parametrize("path, raw, part", [
+@every_row("path, raw, part", [
     ("dim.tick", "abc", "起止符号大小要是一个数"),
     ("dim.tick", "", "起止符号大小要是一个数"),
     ("dim.tick", "9999", "起止符号大小要在 0.1 到 300 之间"),
@@ -321,7 +322,7 @@ def _draw(name: str, std: dict):
     return built
 
 
-@pytest.mark.parametrize("label, std", [("中性夹具", fx.standard()), ("中性基线", standard.BASELINE)])
+@every_row("label, std", [("中性夹具", fx.standard()), ("中性基线", standard.BASELINE)])
 def test_every_example_draws_and_passes_the_self_check(label, std):
     names = examples.names(std)
     assert names and names[0] == examples.HOLES
@@ -353,7 +354,7 @@ def test_examples_carry_the_words_of_this_standard():
     assert examples.spec(examples.HOLES, standard.BASELINE).front.v == ""
 
 
-@pytest.mark.parametrize("preset, example", [("样例夹", examples.CORNER_HW), ("样例锁", examples.CORNER_HW),
+@every_row("preset, example", [("样例夹", examples.CORNER_HW), ("样例锁", examples.CORNER_HW),
                                              ("样例蝶", examples.EDGE_HW), ("样例槽", examples.EDGE_HW)])
 def test_the_hardware_example_is_built_from_the_first_whole_preset(preset, example):
     std = fx.standard()

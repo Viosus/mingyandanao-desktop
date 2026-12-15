@@ -45,6 +45,7 @@ from ui.widgets.eye_geometry import (  # noqa: E402
     pick_area,
     snap_margin,
 )
+from tests.every_row import every_row
 
 EYE = QSize(64, 64)
 PRIMARY = QRect(0, 0, 1600, 900)
@@ -72,8 +73,8 @@ def _grid(area: QRect, size: QSize, steps: int = 7):
 # ---------------------------------------------------------------- 角与边距
 
 
-@pytest.mark.parametrize("area", SAME_SIZE_AREAS)
-@pytest.mark.parametrize("corner, rel", [
+@every_row("area", SAME_SIZE_AREAS)
+@every_row("corner, rel", [
     ("tl", (30, 40)),
     ("tr", (1600 - 64 - 30, 40)),
     ("bl", (30, 900 - 64 - 40)),
@@ -85,7 +86,7 @@ def test_each_corner_anchors_at_its_distance(area, corner, rel) -> None:
     assert (p.x(), p.y()) == (area.x() + rel[0], area.y() + rel[1])
 
 
-@pytest.mark.parametrize("corner", ["bl", "br", "tl", "tr"])
+@every_row("corner", ["bl", "br", "tl", "tr"])
 def test_margin_bigger_than_the_area_is_clamped_back_inside(corner) -> None:
     area = QRect(-1920, 100, 1920, 1080)
     p = anchor_pos(area, EYE, corner, (5000, 5000))
@@ -106,8 +107,8 @@ def test_something_bigger_than_the_area_is_pinned_top_left() -> None:
     assert clamp_pos(area, big, -10000, -10000) == area.topLeft()
 
 
-@pytest.mark.parametrize("area", [PRIMARY, LEFT_OF, QRect(300, -1080, 1920, 1080)])
-@pytest.mark.parametrize("fx, fy, corner", [
+@every_row("area", [PRIMARY, LEFT_OF, QRect(300, -1080, 1920, 1080)])
+@every_row("fx, fy, corner", [
     (0.1, 0.1, "tl"), (0.9, 0.1, "tr"), (0.1, 0.9, "bl"), (0.9, 0.9, "br"),
 ])
 def test_nearest_corner_for_each_quadrant(area, fx, fy, corner) -> None:
@@ -124,8 +125,8 @@ def test_nearest_corner_on_the_centre_line_is_bottom_right() -> None:
     assert nearest_corner(area, centred) == "br"
 
 
-@pytest.mark.parametrize("area", [PRIMARY, LEFT_OF, QRect(300, -1080, 1920, 1080)])
-@pytest.mark.parametrize("corner", ["bl", "br", "tl", "tr"])
+@every_row("area", [PRIMARY, LEFT_OF, QRect(300, -1080, 1920, 1080)])
+@every_row("corner", ["bl", "br", "tl", "tr"])
 def test_margin_for_and_anchor_pos_are_inverse(area, corner) -> None:
     for rect in _grid(area, EYE):
         margin = margin_for(area, rect, corner)
@@ -140,7 +141,7 @@ def test_margin_for_is_never_negative_even_off_the_area() -> None:
         assert mx >= 0 and my >= 0
 
 
-@pytest.mark.parametrize("x, snapped", [(11, 0), (12, 12), (13, 13), (0, 0), (-3, 0)])
+@every_row("x, snapped", [(11, 0), (12, 12), (13, 13), (0, 0), (-3, 0)])
 def test_snap_margin_threshold(x, snapped) -> None:
     """差 1 像素吸到边上，正好等于阈值不吸；竖向一格不动。"""
     assert snap_margin((x, 57), 12) == (snapped, 57)
@@ -151,7 +152,7 @@ def test_snap_zero_means_no_snapping() -> None:
     assert snap_margin((0, 5), 0) == (0, 5)
 
 
-@pytest.mark.parametrize("corner, edge", [
+@every_row("corner, edge", [
     ("bl", "left"), ("tl", "left"), ("br", "right"), ("tr", "right"), ("??", "right"),
 ])
 def test_edge_of_depends_on_the_corner(corner, edge) -> None:
@@ -159,7 +160,7 @@ def test_edge_of_depends_on_the_corner(corner, edge) -> None:
     assert edge_of(corner, (1, 200)) == ""
 
 
-@pytest.mark.parametrize("area", [PRIMARY, LEFT_OF])
+@every_row("area", [PRIMARY, LEFT_OF])
 def test_a_drop_near_the_right_edge_becomes_a_flush_tab(area) -> None:
     """松手流程：落点离右边 5 像素，吸成 0，画成贴右边的边签，摆回去正好贴边。"""
     dropped = QRect(area.x() + area.width() - EYE.width() - 5, area.y() + 300, 64, 64)
@@ -255,8 +256,8 @@ def test_above_or_below_goes_below_when_there_is_no_room_above() -> None:
     assert p.y() == anchor.y() + anchor.height() + 8
 
 
-@pytest.mark.parametrize("area", [PRIMARY, LEFT_OF, QRect(40, -700, 600, 400)])
-@pytest.mark.parametrize("size", [QSize(120, 200), QSize(400, 380)])
+@every_row("area", [PRIMARY, LEFT_OF, QRect(40, -700, 600, 400)])
+@every_row("size", [QSize(120, 200), QSize(400, 380)])
 def test_above_or_below_never_leaves_the_area(area, size) -> None:
     for anchor in _grid(area, EYE):
         assert _inside(area, above_or_below(area, anchor, size, 8, 4), size, 4)
@@ -289,8 +290,8 @@ def test_beside_takes_the_roomier_side_when_neither_fits() -> None:
     assert tail == "right" and _inside(area, p, size, 4)
 
 
-@pytest.mark.parametrize("area", [PRIMARY, LEFT_OF, QRect(40, -700, 600, 400)])
-@pytest.mark.parametrize("size", [QSize(300, 90), QSize(500, 300)])
+@every_row("area", [PRIMARY, LEFT_OF, QRect(40, -700, 600, 400)])
+@every_row("size", [QSize(300, 90), QSize(500, 300)])
 def test_beside_never_leaves_the_area(area, size) -> None:
     for anchor in _grid(area, EYE):
         p, tail = beside(area, anchor, size, 12, 4)

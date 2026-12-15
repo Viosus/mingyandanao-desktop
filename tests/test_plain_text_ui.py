@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QPushButton,
 )
 from tests import probes_shell as ps
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -134,7 +135,7 @@ def _offenders(pairs) -> list[str]:
     return out
 
 
-@pytest.mark.parametrize(("module", "cls"), _PAGE_CLASSES)
+@every_row(("module", "cls"), _PAGE_CLASSES)
 def test_page_text_is_plain(module: str, cls: str) -> None:
     import importlib
 
@@ -380,7 +381,7 @@ _DIALOG_BUILDERS = (
 )
 
 
-@pytest.mark.parametrize(("name", "build"), _DIALOG_BUILDERS, ids=[n for n, _b in _DIALOG_BUILDERS])
+@every_row(("name", "build"), _DIALOG_BUILDERS, ids=[n for n, _b in _DIALOG_BUILDERS])
 def test_dialog_text_is_plain(name: str, build, tmp_path) -> None:
     """页面清单扫不到的几扇现建现弹的窗与查看器：文字、悬停、读屏名、窗口标题、列表项一并扫。
     2026-09-26 文字键换图标键那一轮把四十来个标签放进了读屏名，这几扇窗里就有一批。"""

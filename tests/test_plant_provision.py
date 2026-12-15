@@ -25,6 +25,7 @@ from bll.inbox import capability
 from bll.inbox.config import plant_settings
 from bll.inbox.glass_spec import read
 from tests.test_auth_provision import _bundle_transport, home, quiet_validators  # noqa: F401 - 夹具
+from tests.every_row import every_row
 
 _BASE = "http://106.15.230.133"
 _PLANT = (
@@ -48,7 +49,7 @@ def test_a_well_formed_plant_file_is_accepted():
     assert parsed["equipment"]["waterjet"]["present"] == "没有"
 
 
-@pytest.mark.parametrize("text, word", [
+@every_row("text, word", [
     ("server_id: jxqc\n", "设备那一段"),
     ("- a\n- b\n", "字段: 值"),
     ("equipment:\n  cutting:\n    params:\n      max_long: {value: 22米}\n", "22米"),

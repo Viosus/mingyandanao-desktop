@@ -18,6 +18,7 @@ import pytest
 
 from bll.knowledge import doc_formats
 from bll.knowledge.model import FORMAT_DOC_KIND, FORMAT_KIND, Page, is_doc_format, normalize, validate_keys
+from tests.every_row import every_row
 
 CSG_BODY = """读法：
 - 认这种单据：南玻；生产加工单
@@ -102,7 +103,7 @@ def test_a_page_parses_into_recognition_words_and_labels():
     assert not fmt.matches("")
 
 
-@pytest.mark.parametrize("body, said", [
+@every_row("body, said", [
     ("没有那一段", "没有「读法：」"),
     ("读法：\n- 编号：标签\n- 宽×高：规格", "没写「认这种单据」"),
     ("读法：\n- 认这种单据：南玻\n- 编好：标签", "认不出"),
@@ -492,7 +493,7 @@ def test_a_blank_box_cell_means_the_same_box_as_the_row_above(tmp_path) -> None:
     assert got == [("BL-C01", "2608170249"), ("BL-C02", "2608170249"), ("BL-C02", ""), ("BL-C02", "2608140223")], got
 
 
-@pytest.mark.parametrize("header", [True, False], ids=["header_matches", "only_the_workbook_matches"])
+@every_row("header", [True, False], ids=["header_matches", "only_the_workbook_matches"])
 def test_a_workbook_already_imported_as_a_material_list_still_gets_its_format(tmp_path, monkeypatch, header) -> None:
     """导入时 `xls_material` 已经照单据格式把这份读成了料单（2026-12-02 复核）：审单详情读它时
     这一份算「解析过的」，交给模型的是库里那几段正文——原先按那几段认单据格式，认不上，说明不进提示词，

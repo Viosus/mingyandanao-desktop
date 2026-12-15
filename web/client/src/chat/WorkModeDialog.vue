@@ -1,5 +1,6 @@
-<!-- 「创建工作模式」/「改工作模式」那一扇（2026-10-27 网页版第 4 期），照电脑版 ui/widgets/work_mode_dialog.py：
-     名称、指令、打开的工具（逐组勾）、全程用强模型、归属（我自己 / 公司共享；改的时候归属不变、灰着）。
+<!-- 「改助手」那一扇（2026-10-27 网页版第 4 期，原「创建 / 改工作模式」），照电脑版 ui/widgets/work_mode_dialog.py：
+     名称、什么时候用（2026-12-15）、指令、打开的工具（逐组勾）、全程用强模型、归属（我自己 / 公司共享；改的时候归属不变、灰着）。
+     2026-12-15 人建的叫「助手」，建由明言AI 带着（「创建助手」），这一扇只从「改助手」打开。
      存不成的那一句写在窗底下、窗不关（同电脑版：on_save 回 False 时留着）；存成了关窗，那一句写在对话下面。 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -11,6 +12,7 @@ const props = defineProps<{ open: boolean; mode: WorkMode | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const name = ref('')
+const when = ref('')
 const instructions = ref('')
 const groups = ref<string[]>([])
 const strong = ref(false)
@@ -26,6 +28,7 @@ watch(() => [props.open, props.mode], () => {
   if (!props.open) return
   const m = props.mode
   name.value = m?.name || ''
+  when.value = m?.when || ''
   instructions.value = m?.instructions || ''
   groups.value = m ? [...m.groups] : []
   strong.value = !!m?.strong
@@ -37,7 +40,7 @@ async function save() {
   saving.value = true
   try {
     const got = await saveMode({ db_id: props.mode?.db_id ?? null, name: name.value, instructions: instructions.value,
-      groups: groups.value, strong: strong.value, shared: shared.value })
+      groups: groups.value, strong: strong.value, shared: shared.value, when: when.value })
     if (got.ok) emit('close')
     else said.value = got.said
   } finally {
@@ -52,6 +55,10 @@ async function save() {
     <label class="field">
       <span class="label">{{ zh.name.modeName }}</span>
       <a-input v-model:value="name" :maxlength="chat.meta?.name_max || 12" :aria-label="zh.name.modeName" />
+    </label>
+    <label class="field">
+      <span class="label">{{ zh.name.modeWhen }}</span>
+      <a-input v-model:value="when" :maxlength="chat.meta?.when_max || 60" :aria-label="zh.name.modeWhen" />
     </label>
     <label class="field">
       <span class="label">{{ zh.name.modeInstructions }}</span>

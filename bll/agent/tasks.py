@@ -49,8 +49,11 @@ SAID_MAX = 160
 #: 目标最多几个字
 GOAL_MAX = 400
 
-#: 哪几种工作模式要记任务（`bll/ai/work_modes` 的 key）
-TASKED_MODES = ("rule_learn", "plant", "kb_guide")
+#: 哪几种工作模式要记任务（`bll/ai/work_modes` 的 key）。2026-12-15 加「创建助手」：问到哪一步了，断了接着问
+TASKED_MODES = ("rule_learn", "plant", "kb_guide", "agent_build")
+#: 助手自己跑出来的对话（2026-12-15，`bll/agent/autorun.py`）：任务由跑之前那一下建（`ChatService.start_task`），
+#: state 记着是哪个触发、哪一次、交了哪几份文件；停在确认卡上时整轮挂起存在 `state["parked"]`（`ChatService.park`）
+AUTORUN = "autorun"
 #: 订单助手（2026-12-12 用户第 3 条，`bll/order_assist/flow.py`）：任务由进订单助手那一下建（`ChatService.start_task`，
 #: state 记着哪一单、跳过了哪几题、复制过追问没有），**不在第一轮里自动建**（不在 `TASKED_MODES` 里：没有那一单就没有这件任务）；
 #: 步骤是程序照这一单的阶段现排的，不在 `PLANS` 里——`note()` 只交他跳过了哪几题，别的在环境快照那一段里
@@ -77,6 +80,15 @@ PLANS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
          ("plant_answer",)),
         ("confirm", "把记下的数念一遍请用户确认（plant_params only_missing=false；只念一遍，他说对就接着回测）", ()),
         ("backtest", "plant_backtest 拿做完的单子回测，判成外协、要确认的逐条问是填错了还是本来就外协", ("plant_backtest",)),
+    ),
+    # 2026-12-15「创建助手」：先后只是给断了接着问用的，不限死——他一开始就把事说清了、拖了文件进来，直接跳到起草
+    "agent_build": (
+        ("job", "问清要它干什么：哪一件活、什么时候干、交出什么、哪几处必须问他（一次问一件，能列答案的用 ask_choices）",
+         ("agent_catalog",)),
+        ("sample", "看一份他平常处理的文件或做过的例子（没有就跳过）", ("read_file", "convert_file", "excel_read")),
+        ("save", "照他的话写好指令、挑好组、起名，念给他听，他说对了 agent_save 存下", ("agent_save",)),
+        ("run", "问要不要它自己跑（agent_trigger_set），再用 assistant_offer 摆启用卡请他拿真文件试",
+         ("agent_trigger_set", "assistant_offer")),
     ),
     # 2026-11-22「知识库引导」：哪一类有了、哪一类厂里说没有，记在知识库与引导自己那一行里（公司共享），
     # 任务只记这个对话走到了哪一步（今天放几类、明天接着放）
@@ -316,6 +328,8 @@ def note(task: Task) -> str:
         from bll.order_assist.flow import skipped_note
 
         return skipped_note(task.state)
+    if task.kind == AUTORUN:
+        return ""                    # 助手自己跑出来的对话（2026-12-15）：任务只记着是哪个触发、挂起的那一轮，不给模型看
     head = f"【任务 · {task.title or task.kind} · 第 {task.turns} 轮" + ("，上一轮已经做完" if task.done else "") + "】"
     lines = [head]
     if task.goal:

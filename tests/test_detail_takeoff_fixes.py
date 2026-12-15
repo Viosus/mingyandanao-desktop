@@ -37,6 +37,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from tests import detail_drawings as dd  # noqa: E402
 from tests.test_detail_check_and_takeoff import INS, LAM, _drawing  # noqa: E402
+from tests.every_row import every_row
 
 SGP = "12钢化+2.28SGP+12钢化+2.28SGP+12钢化全超白玻璃"
 
@@ -306,7 +307,7 @@ def test_the_result_sentence_carries_no_side_notes(tmp_path):
 
 # ---------------------------------------------------------------- takeoff-6：弯钢化
 
-@pytest.mark.parametrize("given, want", [
+@every_row("given, want", [
     ("6弯半钢化+12A+6弯半钢化", "6弯半钢化+12A+6弯半钢化"),
     ("6弯半钢化+12A+6钢化", "6弯半钢化+12A+6弯钢化"),
     ("6半钢化+12A+6钢化", "6弯半钢化+12A+6弯钢化"),
@@ -355,7 +356,7 @@ def _box(kinds: dict):
                        kinds=tuple(kinds.values()), layouts=[])
 
 
-@pytest.mark.parametrize("option", ["detail_takeoff", "glass_takeoff"])
+@every_row("option", ["detail_takeoff", "glass_takeoff"])
 def test_a_text_file_last_in_the_box_keeps_the_drawing_options(option):
     from bll.formats import planner
 

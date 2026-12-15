@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 
 from tools import publish_release as pr  # noqa: E402
 from tools import verify_dist as vd  # noqa: E402
+from tests.every_row import every_row
 
 _WEB = {"ssh_target": "root@example", "remote_dir": "/srv/erpf", "public_url": "http://example/erpf/"}
 _FAKE_KEY = "sk-" + "0123456789abcdef" * 2
@@ -150,7 +151,7 @@ def test_the_stamp_itself_is_not_part_of_the_manifest(tmp_path) -> None:
 
 # ---------------------------------------------------------------- 参数不按前缀猜
 
-@pytest.mark.parametrize("arg", ["--pr", "--prune-", "--a", "--allow", "--w", "--dry"])
+@every_row("arg", ["--pr", "--prune-", "--a", "--allow", "--w", "--dry"])
 def test_publish_release_does_not_expand_abbreviations(arg, monkeypatch, capsys) -> None:
     import bll.config
 
@@ -159,7 +160,7 @@ def test_publish_release_does_not_expand_abbreviations(arg, monkeypatch, capsys)
     assert pr.main([arg]) == 2
 
 
-@pytest.mark.parametrize("arg", ["--w", "--b", "--dry"])
+@every_row("arg", ["--w", "--b", "--dry"])
 def test_publish_resume_does_not_expand_abbreviations(arg) -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import publish_resume

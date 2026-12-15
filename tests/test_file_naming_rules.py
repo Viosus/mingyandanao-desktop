@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 from bll import naming  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
 from bll.rules import program  # noqa: E402
+from tests.every_row import every_row
 
 DAY = datetime(2026, 10, 31, 10, 23, 45)
 
@@ -75,7 +76,7 @@ def test_all_pieces():
     assert got == "20261031_261031_甲_乙_订单_JX261031001_102345"
 
 
-@pytest.mark.parametrize("pattern, word", [
+@every_row("pattern, word", [
     ("", "要写"),
     ("〈两位年月日〉", "至少要有"),
     ("〈两位年月日〉〈需方〉", "认不出"),

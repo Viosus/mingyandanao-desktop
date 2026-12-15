@@ -22,6 +22,7 @@ from bll.inbox import service  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
 from tests.test_inbox_resources_offscreen import page  # noqa: E402,F401 - 同一个页面夹具
 from ui.widgets.inbox_panel import InboxAnswerDialog, InboxPanel  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -228,7 +229,7 @@ def test_corner_badge_fits_a_narrow_card_and_the_date_keeps_its_width():
     assert geo.footer.width() == plain.footer.width()
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+@every_row("scale", [1.0, 1.5, 2.0])
 def test_corner_badge_never_overlaps_the_title_even_at_a_large_font_scale(scale):
     """字号放大之后角标伸进标题第一行：那一行连字带格子都让到角标左边（全套里排在改字号的用例后面时红过一次，2026-11-08）。"""
     from PySide6.QtCore import QRect

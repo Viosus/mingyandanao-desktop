@@ -42,6 +42,7 @@ from PySide6.QtGui import QColor, QContextMenuEvent, QMouseEvent, QPixmap  # noq
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -269,7 +270,7 @@ def _cancel_by_shell(strip, rec, far):
     assert strip.cancel_drag() is False, "没在拖了：再取消一次什么都不做"
 
 
-@pytest.mark.parametrize("how", [_cancel_by_escape, _cancel_by_lost_grab, _cancel_by_app_inactive,
+@every_row("how", [_cancel_by_escape, _cancel_by_lost_grab, _cancel_by_app_inactive,
                                  _cancel_by_removing_the_tab, _cancel_by_hiding, _cancel_by_shell],
                          ids=["esc", "lost-grab", "app-inactive", "tab-removed", "strip-hidden", "shell"])
 def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:

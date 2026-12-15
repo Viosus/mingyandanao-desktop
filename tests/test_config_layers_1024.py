@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.every_row import every_row
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -22,7 +23,7 @@ CTX = ("产品名称：8low*e+8夹胶-12Ar-12钢化夹胶中空\n"
        "加工要求和|暖边条 Lowe台玻80 充氩气 双面膜 夹胶用2.28胶片 夹胶室外（被涂黑）\n用信义单银80，不用台玻的。")
 
 
-@pytest.mark.parametrize("src, want", [
+@every_row("src, want", [
     (SRC, "8low-e+8夹胶+12Ar+12钢化夹胶中空"),
     ("6-12A-6", "6+12A+6"),
     ("6钢化 - 12A - 6钢化", "6钢化+12A+6钢化"),
@@ -42,7 +43,7 @@ def test_layers_are_joined_with_plus(src, want):
     assert layer_text(src) == want
 
 
-@pytest.mark.parametrize("src, want", [
+@every_row("src, want", [
     # 末尾「钢化夹胶中空」：钢化写进每一片、品种字样不另成一项（员工三片都写钢化）；两片夹胶中间缺的胶片程序不补
     (SRC, "8mmlow-e钢化+8mm夹胶钢化+12Ar+12mm钢化"),
     ("6+12A+6钢化中空", "6mm钢化+12A+6mm钢化"),
@@ -66,7 +67,7 @@ def test_every_glass_item_gets_mm(src, want):
         assert all("mm" in x for x in items[0::2]) and not any("mm" in x for x in items[1::2])
 
 
-@pytest.mark.parametrize("dst, why", [
+@every_row("dst, why", [
     # 员工那种写法（不带原件里没有的「超白」）：补了原件写了厚度的那层胶片，钢化照末尾「钢化夹胶中空」写进每一片，
     # 暖边取自原件说明「暖边条」
     ("8mm单银Low-E钢化+2.28PVB(透明)+8mm钢化+12Ar暖边+12mm钢化", ""),
@@ -124,7 +125,7 @@ def test_the_rewrite_lands_on_the_row():
     assert n == 0 and rows[0]["product_config"] == "8mmlow-e钢化+8mm夹胶钢化+12Ar暖边+12mm钢化"
 
 
-@pytest.mark.parametrize("config, ctx, want", [
+@every_row("config, ctx, want", [
     ("12Ar", "暖边条", "12Ar暖边"),
     ("12Ar(结)+6", "暖边条 结构胶", "12Ar暖边(结)+6"),
     ("16A黑铝(结)", "暖边", "16A黑铝(结)"),                       # 写了铝条的不加

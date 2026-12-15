@@ -30,6 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from tests import detail_drawings as dd  # noqa: E402
 from tests.test_pdfium_guard_audit import _check as _check_audit, audit  # noqa: E402,F401  （pdfium 每一句都在锁里）
+from tests.every_row import every_row
 
 WQ = ROOT / "docs" / "比对组" / "天津武清区示范区"
 WQ_PDF = WQ / "武清区示范区第一批东立面，下沉庭院.pdf"
@@ -332,7 +333,7 @@ def _numbering_drawing(path: Path, *, schedule_rows: int = 12, style: str = "hat
     return path
 
 
-@pytest.mark.parametrize("style", ["hatch", "dims"])
+@every_row("style", ["hatch", "dims"])
 def test_a_numbering_drawing_with_a_schedule_stays_a_drawing_and_keeps_its_outlines(tmp_path, style) -> None:
     """矢量内容大半在表外（轮廓、标注线）：照旧是图纸、照旧按轮廓读出 12 片（第一轮那一版把它认成表，0 片）。"""
     from bll.dwg.pdf_classify import classify_pdf

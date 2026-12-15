@@ -16,6 +16,11 @@
 另有子卡 P01；`Wiping` 逐道状态；照真 ERP 卡号倒着排、第一张出两行）与 `/StepCard/Line?djno=卡号`（这张卡在哪一行）。
 开关：`add_order`（直接摆一张订单进来；行上 `LCKNo` 给这一行的卡号，不给照片数顺着编）、`finish_task`、`drop_tasks`（反审）、
 `reissue`（号被发给另一张订单）、`fail_tasks_once`，外加几个属性（`hide_task_state`、`no_cards`、`task_ref_on_lines`、翻页那三个）。
+
+2026-12-14 补上明言AI 读 ERP 那一半（`bll/erp_api/orders_read.py`）：订单清单认检索栏那几格（`CTName` / `ctname` 按名字包含、
+`CTNo` 逐字、`dstart` / `dend` 按 `datetype` 那一种日期，带了就一次全交回、不翻页，同真 ERP）；`add_order` 的明细能带
+`FLPrice`（返利平方单价）/ `PFPrice`（销售合同价）/ `TransNo` / `TransID`（挂的销售合同与合同那一行的 LID）；`loose_filter`
+开着时清单不筛、全交回（测本地再核一遍）。
 """
 
 from __future__ import annotations
@@ -449,6 +454,7 @@ class FakeErp:
         self.task_page_cap = 0                    # 服务器自己一页最多给几条（0 = 照要的给）
         self.task_list_total = True               # 清单回不回 total
         self.next_djid = 20000
+        self.loose_filter = False                 # 订单清单按客户 / 日期筛时不筛、全交回（测读 ERP 那边本地再核一遍）
 
     # ---- 生产任务单（2026-12-02）的开关 ----
     def add_order(self, djno: str, lines: list, *, djid: int | None = None, ctno: str = "00031", ctname: str = "样品",
@@ -475,7 +481,9 @@ class FakeErp:
                     "ItemID": spec.get("ItemID", 186), "ItemName": spec.get("ItemName", "6mm白玻"),
                     "Item": spec.get("Item", ""), "Length": float(spec.get("Length", 0)),
                     "Width": float(spec.get("Width", 0)), "Num": num, "Price": float(spec.get("Price", 0.0)),
-                    "PFPrice": 0.0, "TransNo": "", "TransID": "", "FMemo": spec.get("FMemo", "")}
+                    "PFPrice": float(spec.get("PFPrice", 0.0)), "FLPrice": spec.get("FLPrice", 0.0),
+                    "TransNo": spec.get("TransNo", ""), "TransID": spec.get("TransID", ""),
+                    "FMemo": spec.get("FMemo", "")}
             self._recalc(line)
             if "ZMJ" in spec:
                 line["ZMJ"] = spec["ZMJ"]
@@ -660,6 +668,8 @@ class FakeErp:
             if params.get("DJNo"):
                 head = self.orders.get(params["DJNo"])
                 return self._json({"success": True, "records": [head] if head else []})
+            if any(params.get(k) for k in ("CTName", "ctname", "CTNo", "dstart", "dend")):
+                return self._json({"success": True, "records": self._filtered_orders(params)})
             # 不带单号：第一条照旧是那张样例单（录单时拿它的键补表头），后面是这个假 ERP 里的订单，新的在前
             rows = [{"DJNo": "JX261118001", "DJID": 1, "FHType": "自提", "ProjectName": "旧项目", "Needinv": 1}]
             rows += sorted(self.orders.values(), key=lambda h: str(h.get("DJDate") or ""), reverse=True)
@@ -1078,6 +1088,28 @@ class FakeErp:
         rows = self.item_lines.get(item_id) or PRODUCT_LAYERS.get(item_id) or []
         tags = tuple(r["ItemTag"] for r in sorted(rows, key=lambda r: r["FLine"]) if r.get("LayType") == "玻璃")
         return tags or ("A", "B")
+
+    def _filtered_orders(self, params: dict) -> list:
+        """订单清单按检索栏筛（2026-12-14 照真 ERP 探到的）：`CTName` / `ctname` 按名字**包含**、`CTNo` 逐字；`dstart` / `dend`
+        按 `datetype`（'' 单据日期、'jh' 交货日期、'tg' 审核日期）那一格；带日期时一次全交回、不翻页（limit 不认）；新的在前。
+        `loose_filter` 开着时照真 ERP 也许会的样子多交几张别家 / 范围外的（测本地再核一遍）。"""
+        key = {"": "DJDate", "jh": "JHDate", "tg": "TGDate"}.get(params.get("datetype", ""), "DJDate")
+        name = params.get("CTName") or params.get("ctname") or ""
+        rows = []
+        for head in self.orders.values():
+            if not self.loose_filter:
+                if name and name not in str(head.get("CTName") or ""):
+                    continue
+                if params.get("CTNo") and head.get("CTNo") != params["CTNo"]:
+                    continue
+                day = str(head.get(key) or "")[:10]
+                if params.get("dstart") and (not day or day < params["dstart"]):
+                    continue
+                if params.get("dend") and (not day or day > params["dend"]):
+                    continue
+            rows.append(head)
+        rows.sort(key=lambda h: str(h.get("DJDate") or ""), reverse=True)
+        return rows
 
     @staticmethod
     def _paged(rows: list, params: dict, cap: int = 0) -> list:

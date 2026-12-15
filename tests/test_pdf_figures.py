@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from bll.dwg import features, pdf_figures as pf
+from tests.every_row import every_row
 
 # 一个数字：七段（a 上、b 右上、c 右下、d 下、e 左下、f 左上、g 中）
 _SEGS = {"0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd", "6": "afgedc",
@@ -389,7 +390,7 @@ def test_the_pdf_reader_fills_the_content_and_its_features(tmp_path, stub_crop, 
     assert out.text.rstrip().endswith("N-1 B-1 N-2")
 
 
-@pytest.mark.parametrize("cells", [False, True], ids=["整条线", "一格一格"])
+@every_row("cells", [False, True], ids=["整条线", "一格一格"])
 def test_numbers_in_table_cells_are_not_glass_outlines(tmp_path, cells):
     """画满表格线的料单被判成矢量图纸：「BL-101」写在表格的格子里，四周挨着的格子没写编号——那不是一片玻璃，整个不出。
     表格线整条画过去的拼不成格子（一个编号都没有轮廓，这一页不当大样图）；一格一格画矩形的拼得成，由表格那道闸拦下、说一句。"""

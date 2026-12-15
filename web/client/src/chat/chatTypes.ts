@@ -28,6 +28,7 @@ export interface ChatMeta {
   groups: { key: string; label: string }[]
   name_max: number
   instructions_max: number
+  when_max?: number
   maintenance_ready: boolean
   /** 常用工具栏：这个人此刻能用的那几样（电脑版 bll/widgets/chat_text.CHAT_TOOLS） */
   tools: { key: string; label: string; icon: string }[]
@@ -52,6 +53,8 @@ export interface WorkMode {
   instructions: string
   groups: string[]
   strong: boolean
+  /** 什么时候用（2026-12-15「助手」） */
+  when?: string
   db_id: number | null
   can_change: boolean
 }
@@ -174,6 +177,9 @@ export type ChatItem =
       said?: string; saving?: boolean }
   | { kind: 'drop'; uid: number; drop: DropFile }
   | { kind: 'form'; uid: number }
+  /** 明言AI 问话时带的几颗选项（2026-12-15 `ask_choices`，电脑版 ui/widgets/choice_card.py）：点一颗当下一句发；
+   *  他往下说了任何一句就灰掉（`retired`） */
+  | { kind: 'choices'; uid: number; question: string; options: string[]; retired: boolean }
 
 /** 拖进对话的一份（电脑版 FileDropCard） */
 export interface DropFile {
@@ -221,6 +227,9 @@ export interface ChatEvent {
   file_id?: number | null
   token?: string
   preview?: string
+  /** 选项卡（`k: 'choices'`） */
+  question?: string
+  options?: string[]
 }
 
 export interface TurnResult {

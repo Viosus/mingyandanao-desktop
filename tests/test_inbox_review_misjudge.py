@@ -39,6 +39,7 @@ from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN, GroupVerdict, 
 from bll.inbox.config import inbox_settings  # noqa: E402
 from tests.inbox_builders import add_file, add_material, add_order, new_db  # noqa: E402
 from tests.test_inbox_process_review import _data, _record  # noqa: E402
+from tests.every_row import every_row
 
 #: 锦绣前程钢化作业指导书那一句（新华强那单模型拿它当依据）
 XHQ_QUOTE = "作业指导书（2025-05-10）另写着单室长不超过 18000、双室不超过 9000，超过 18000 的单子要跟车间确认"
@@ -91,7 +92,7 @@ def test_size_lines_given_as_the_name_keep_only_the_spec() -> None:
 
 # ---------------------------------------------------------------- 比大小说反了
 
-@pytest.mark.parametrize("why, quote, sizes, wrong", [
+@every_row("why, quote, sizes, wrong", [
     ("最长边6809超过双室钢化炉限制，需跟车间确认", XHQ_QUOTE, [6809, 2329, 2289], True),
     ("6809 超过 9000，要跟车间确认", "", [6809, 2329], True),
     ("短边2289小于平钢化炉最小宽400", "平钢化炉：长 400～22000，宽不超过 3600。", [6809, 2289], True),
@@ -170,7 +171,7 @@ def test_the_same_piece_in_several_files_is_one_row() -> None:
     assert rv.summary.startswith("2 片") or rv.total == 2
 
 
-@pytest.mark.parametrize("second, merged", [
+@every_row("second, merged", [
     (_piece("B", 2400, 1200, "6钢+12A+6钢", source="《二》"), True),
     (_piece("B", 1200, 2400, "6钢+12A+6钢", source="《一》"), False),           # 同一份文件里两行一样大：两片
     (_piece("B", 1200, 2400, "6钢+12A+6钢", qty="3", source="《二》"), False),  # 数量对不上

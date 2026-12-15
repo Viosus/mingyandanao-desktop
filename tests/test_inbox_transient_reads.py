@@ -24,6 +24,7 @@ from bll.inbox import ai_read, evidence
 from bll.inbox.config import inbox_settings
 from bll.store import blobs
 from tests.inbox_builders import add_file, add_order, new_db
+from tests.every_row import every_row
 
 
 def _png_bytes() -> bytes:
@@ -101,7 +102,7 @@ def test_read_one_marks_a_fetch_failure_as_transient(tmp_path, monkeypatch):
     assert ai_read.source_text(conn, data, f, settings=inbox_settings()) == ("", False, "取件网址打不开")
 
 
-@pytest.mark.parametrize("failure, transient", [
+@every_row("failure, transient", [
     ("connect", True),          # 连不上模型：一时的
     ("rejected", False),        # 模型回 400 拒收这份：重来多半一样（放行审：原先也当一时的、每轮整份重传）
     ("stopped", True),          # 按了停止：一时的
@@ -126,7 +127,7 @@ def test_extract_text_says_which_failures_are_transient(monkeypatch, failure, tr
     assert got.transient is transient
 
 
-@pytest.mark.parametrize("connect_fails, stored", [(True, False), (False, True)])
+@every_row("connect_fails, stored", [(True, False), (False, True)])
 def test_a_scan_the_model_could_not_be_reached_for_is_not_recorded(tmp_path, monkeypatch,
                                                                     connect_fails, stored):
     """图片 / 扫描件抄字那一步：连不上模型 → 不存、下一轮再读；模型回了乱码 → 照旧记成没读成（不每次都花钱重读）。"""
@@ -188,7 +189,7 @@ def test_a_scan_the_model_rejects_is_recorded_once_not_resent_every_round(tmp_pa
     assert len(calls) == n
 
 
-@pytest.mark.parametrize("retryable", [True, False])
+@every_row("retryable", [True, False])
 def test_ask_passes_the_errors_retryable_through(monkeypatch, retryable):
     """收件箱文字那一步（`ai_read.ask_parts`）照 `LlmError.retryable` 分，不再一律当一时的。"""
     def fake(messages, **kw):
@@ -242,8 +243,8 @@ class _Reply:
         self.srv.server_close()
 
 
-@pytest.mark.parametrize("stream", [False, True], ids=["once", "stream"])
-@pytest.mark.parametrize("status, body, retryable", [
+@every_row("stream", [False, True], ids=["once", "stream"])
+@every_row("status, body, retryable", [
     (400, '{"error": {"code": "Arrearage", "message": "Access denied, please make sure your account is in good standing."}}',
      True),
     (400, '{"error": {"code": "data_inspection_failed", "message": "Input data may contain inappropriate content."}}',

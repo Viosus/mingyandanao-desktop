@@ -43,6 +43,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests.every_row import every_row
 
 _app = QApplication.instance() or QApplication([])
 
@@ -992,7 +993,7 @@ def test_the_split_minimum_counts_the_1px_window_border(win) -> None:
         central.setContentsMargins(0, 0, 0, 0)
 
 
-@pytest.mark.parametrize("scale", [0.9, 1.0, 1.15, 1.3, 1.6])
+@every_row("scale", [0.9, 1.0, 1.15, 1.3, 1.6])
 def test_at_every_font_scale_splitting_never_widens_the_window(scale) -> None:
     """字号「小 / 大 / 特大」下：`can_put` 刚好放行的那个最窄的宽，分屏之后窗口一个像素都不变宽；
     缩到分屏时的下限，两格仍各 600（2026-09-28 复核：下限原先按字号放大、`can_put` 不放大，

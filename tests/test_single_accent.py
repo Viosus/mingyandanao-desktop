@@ -54,6 +54,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
+from tests.every_row import every_row
 
 STYLES = ROOT / "ui" / "styles"
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -174,8 +175,8 @@ def _is_green(hex_color: str) -> bool:
     return g > 110 and g > r + 40 and g > b + 30
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
-@pytest.mark.parametrize("role", ["primary", "outline"])
+@every_row("mode", ["light", "dark"])
+@every_row("role", ["primary", "outline"])
 def test_buttons_render_the_accent_even_with_no_theme_key_ancestor(role: str, mode: str) -> None:
     """阶段底栏「导入第一份单据」那枚按钮建在任何 themeKey 祖先之外，
     原先命中的是 base.qss 无前缀的缺省绿规则，12 页上都是绿——这条就是照着它写的。"""
@@ -196,7 +197,7 @@ def test_buttons_render_the_accent_even_with_no_theme_key_ancestor(role: str, mo
     host.close()
 
 
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@every_row("mode", ["light", "dark"])
 def test_page_title_is_not_green(mode: str) -> None:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel, QWidget
