@@ -41,12 +41,13 @@ def _log(conn, order_id, note=""):
 
 def _build():
     conn = db.connect()
-    for t in ("orders", "files", "form_drafts", "change_log"):
+    for t in ("orders", "files", "form_drafts", "change_log", "rule_usage"):
         conn.execute(f"DELETE FROM {t}")
-    # A：两份资料、助手放的已制合同一格没改、程序录完 ERP、收件箱没人答
+    # A：两份资料、整理转出来存进本单、助手放的已制合同一格没改、程序录完 ERP、收件箱没人答
     a = _order(conn, "2026-12-01 08:00:00")
     _file(conn, a, "2026-12-01 10:00:00")
     _file(conn, a, "2026-12-01 09:00:00")
+    _file(conn, a, "2026-12-02 08:50:00", "converted")
     fa = _file(conn, a, "2026-12-02 09:00:00", "contract_final")
     _file(conn, a, "2026-12-02 09:30:00", "export")
     _draft(conn, "final-origin", a, {str(fa): {"by": "assist", "edits": 0, "at": "2026-12-02 09:00"}})
@@ -75,9 +76,19 @@ def _build():
     fe = _file(conn, e, "2026-12-09 10:00:00", "contract_final")
     _draft(conn, "final-origin", e, {str(fe): {"by": "assist", "edits": 3, "at": "2026-12-09 10:00"}})
     _draft(conn, "erp-entry", e, {"status": "filled", "saved_at": "2026-12-09 11:00"})
+    _file(conn, e, "2026-12-09 12:00:00", "converted")          # 合同之后才转的：不算合同是整理做的
     # F：早于起点，不算
     f = _order(conn, "2026-10-01 08:00:00")
     _file(conn, f, "2026-10-01 09:00:00")
+    # 规则效果账：一次转换带了两条规则记两行；开发机那一次、起点之前那一次都不算
+    for at, machine, actor, layout, ref in (
+            ("2026-12-01 10:00:00", "PC-A", "甲", "contract_flat", "rule:1"),
+            ("2026-12-01 10:00:00", "PC-A", "甲", "contract_flat", "rule:2"),
+            ("2026-12-08 10:00:00", "PC-B", "乙", "order", "rule:3"),
+            ("2026-12-08 11:00:00", "DEV", "甲", "order", "rule:3"),
+            ("2026-10-01 10:00:00", "PC-A", "甲", "order", "rule:3")):
+        conn.execute("INSERT INTO rule_usage(at, machine, actor, feature, layout, ref, fp, checked, violated, fixed)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?)", (at, machine, actor, "format", layout, ref, "", 1, 0, 0))
     conn.commit()
     return conn, {"a": a, "b": b, "c": c, "d": d, "e": e, "f": f}
 
@@ -98,6 +109,20 @@ def test_each_order_lands_on_its_furthest_step_and_counts():
     assert d.stage == ll.STAGE_EMPTY and d.files == 0
     assert e.stage == ll.STAGE_PUSHING and (e.finals, e.assist_edited, e.assist_edits, e.assist_untouched) == (2, 1, 3, 0)
     assert not e.untouched_to_contract and not e.manual_no
+    assert a.converted == 1 and a.final_by_format and e.converted == 1 and not e.final_by_format
+
+
+def test_format_runs_fold_rule_rows_into_conversions():
+    conn, _ids = _build()
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        runs = ll.format_runs(conn, "2026-11-01", skip_machines=["DEV"])
+    finally:
+        conn.close()
+    assert (runs.total, runs.machines) == (2, 2)
+    assert runs.by_week == [("2026-11-30", 1), ("2026-12-07", 1)]
+    assert dict(runs.by_layout) == {"加工承揽合同（不附明细）": 1, "订单": 1}
+    assert dict(runs.by_actor) == {"甲": 1, "乙": 1}
 
 
 def test_summary_counts_steps_contracts_and_spans():
@@ -114,8 +139,9 @@ def test_summary_counts_steps_contracts_and_spans():
     assert spans["首份已制合同到程序录完 ERP"] == (1, 1.0)
     assert spans["首份资料到程序录完 ERP"] == (1, 2.0)
     assert spans["首份资料到标收齐"] == (1, 2.0)
+    assert (s.with_converted, s.final_by_format) == (2, 1)
     text = "\n".join(ll.report_lines(s))
-    assert "共 5 单" in text and "人自己放的：1" in text
+    assert "共 5 单" in text and "人自己放的：1" in text and "合同是用整理做的（同一单有整理产物、不晚于合同）：1 / 2" in text
 
 
 def test_missing_ends_say_not_provided_and_table_has_no_customer():

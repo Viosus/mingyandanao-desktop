@@ -9,8 +9,10 @@
 
 数据盘根要是登录着、能连公司库的那一份；开发机上用户天天开的是 `D:/明之言ERPF系统_data`（仓库 app.yaml 指的那份登录过期过）。
 
+整理转了几次那一段数的是各台电脑补传的规则效果账，开发机自己转的要用 `--skip-machine <电脑名>` 剔掉（可以给几次）。
+
 用法：
-    .venv\\Scripts\\python.exe -X utf8 tools\\loop_ledger.py --data-root D:/明之言ERPF系统_data
+    .venv\\Scripts\\python.exe -X utf8 tools\\loop_ledger.py --data-root D:/明之言ERPF系统_data --skip-machine <开发机名>
     .venv\\Scripts\\python.exe -X utf8 tools\\loop_ledger.py --data-root D:/明之言ERPF系统_data --since 2026-11-01
 """
 
@@ -35,6 +37,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="回路账：连公司库只读地算一份底数")
     ap.add_argument("--data-root", default="", help="借哪一块数据盘根的登录（缺省照 app.yaml）")
     ap.add_argument("--since", default="", help="只算这一天及以后建的单（YYYY-MM-DD，缺省 90 天前）")
+    ap.add_argument("--skip-machine", action="append", default=[], help="整理次数里剔掉这台电脑（开发机），可以给几次")
     args = ap.parse_args()
     if args.data_root:
         import bll.config as c
@@ -58,11 +61,12 @@ def main() -> int:
         conn.execute("SET SESSION TRANSACTION READ ONLY")
         print("库：", st.get("database"), "（只读）")
         loops = loop_ledger.collect(conn, since)
+        runs = loop_ledger.format_runs(conn, since, skip_machines=args.skip_machine)
     finally:
         conn.rollback()
         conn.close()
 
-    lines = loop_ledger.report_lines(loop_ledger.summarize(loops, since))
+    lines = loop_ledger.report_lines(loop_ledger.summarize(loops, since, runs))
     print("\n".join(lines))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = clock.stamp()

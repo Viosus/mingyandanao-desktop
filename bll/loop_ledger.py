@@ -18,6 +18,13 @@
   订单号有了却没有一行录完的 = 号是人手填的（在 ERP 里人自己录的，或建文件夹时就带着 JX 号），算「没走程序录」。
 - 人手动作：`change_log` 这一单的行数，不算 note「自动」的（`status_sync` 自动改状态记的那种）。
   actor 是「账号@机器」，分不出是人点的还是明言AI 替人做的，一起算。
+- 整理产物：`files.doc_kind = converted`（`any_export.DOC_KIND`，整理转出来存进本单的）。同一单有整理产物、最早一份不晚于
+  首份已制合同的，算「合同是用整理做的」。
+- 整理转了几次（2026-12-15 用户：「现在的整理功能的使用率还要查明」）：规则效果账 `rule_usage`（`bll/rules/usage`，各台电脑
+  把本机转换回执补传上来，一次转换里带了的每条规则一行）里 feature = format 的，**同一时刻、同一台电脑、同一个账号、同一种单据算一次**。
+  只数得到带了规则的那几种单据（合同、订单、对账单）；PDF 转 Excel、图纸这些不在里面；网页版服务端不补传，网页上转的也不在里面；
+  账号是补传那一刻登录着的人；开发机自己转的用 `skip_machines` 剔掉。2026-12-15 照数据看过：转换都落在早 8 点到晚 5 点，
+  看不出每天定时的后台任务混在里面。
 
 口径：时间一律北京时间（库里存的就是，`bll/clock`）；缺的里程碑空着不算 0（铁律 3）；用时只拿两头都有、后头不早于前头的单算，
 摆出 n；走到哪一步按走得最远的那一样算。
@@ -27,10 +34,14 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
+from bll.formats.any_export import _LAYOUT_ZH
+from bll.formats.any_export import DOC_KIND as _CONVERTED_KIND
 from bll.numfmt import fmt_num
+from bll.rules.store import USAGE
 from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS, FINAL_CONTRACT_KIND
 
 #: 一句 IN 最多几个参数（Win7 那套 SQLite 上限 999，常设规矩 ≤ 900）
@@ -86,6 +97,14 @@ class OrderLoop:
     erp_done: datetime | None = None
     erp_state: str = ""
     log_rows: int = 0
+    converted: int = 0
+    first_converted: datetime | None = None
+
+    @property
+    def final_by_format(self) -> bool:
+        """已制合同是用整理做的：同一单有整理产物，最早一份不晚于首份已制合同。"""
+        return (self.first_converted is not None and self.first_final is not None
+                and self.first_converted <= self.first_final)
 
     @property
     def manual_no(self) -> bool:
@@ -115,10 +134,24 @@ class OrderLoop:
 
 
 @dataclass
+class FormatRuns:
+    """整理转了几次（规则效果账折出来的，口径见文件头）。"""
+
+    total: int = 0
+    machines: int = 0
+    by_week: list = field(default_factory=list)     # [(那周周一 YYYY-MM-DD, 次数)]，按时间
+    by_layout: list = field(default_factory=list)   # [(单据中文名, 次数)]，多的在前
+    by_actor: list = field(default_factory=list)    # [(账号, 次数)]，多的在前
+
+
+@dataclass
 class Summary:
     """整批的底数。"""
 
     since: str
+    runs: FormatRuns | None = None
+    with_converted: int = 0
+    final_by_format: int = 0
     orders: int = 0
     by_stage: dict = field(default_factory=dict)
     finals: int = 0
@@ -195,6 +228,9 @@ def _read_files(conn, loops: dict, part: list[int], marks: str) -> None:
         if kind == FINAL_CONTRACT_KIND:
             loop.finals += 1
             loop.first_final = _earliest(loop.first_final, when)
+        elif kind == _CONVERTED_KIND:
+            loop.converted += 1
+            loop.first_converted = _earliest(loop.first_converted, when)
         elif kind not in _NOT_CUSTOMER_DOC_KINDS:
             loop.files += 1
             loop.first_file = _earliest(loop.first_file, when)
@@ -234,6 +270,23 @@ def _read_drafts(conn, loops: dict, part: list[int], marks: str) -> None:
         loops[order_id].erp_state = "done" if "done" in states else ("filled" if "filled" in states else "pending")
 
 
+def format_runs(conn, since: str, *, skip_machines=()) -> FormatRuns:
+    """`since` 当天及以后整理转了几次（规则效果账折算，口径见文件头）。只读。"""
+    skip = {str(m) for m in skip_machines}
+    runs = [r for r in conn.execute(f"SELECT DISTINCT at, machine, actor, layout FROM {USAGE}"
+                                    " WHERE feature = ? AND at >= ?", ("format", since)).fetchall()
+            if str(r["machine"] or "") not in skip]
+    weeks: Counter = Counter()
+    for r in runs:
+        when = _moment(r["at"])
+        if when is not None:
+            weeks[(when - timedelta(days=when.weekday())).strftime("%Y-%m-%d")] += 1
+    layouts = Counter(_LAYOUT_ZH.get(str(r["layout"] or ""), str(r["layout"] or "")) for r in runs)
+    return FormatRuns(total=len(runs), machines=len({str(r["machine"] or "") for r in runs}),
+                      by_week=sorted(weeks.items()), by_layout=layouts.most_common(),
+                      by_actor=Counter(str(r["actor"] or "") for r in runs).most_common())
+
+
 def _quantile(values: list[float], q: float) -> float | None:
     """最近秩分位数（q = 0.5 中位、0.75 四分之三）；空的回 None。"""
     if not values:
@@ -242,8 +295,10 @@ def _quantile(values: list[float], q: float) -> float | None:
     return got[max(0, math.ceil(q * len(got)) - 1)]
 
 
-def summarize(loops: list[OrderLoop], since: str) -> Summary:
-    out = Summary(since=since, orders=len(loops))
+def summarize(loops: list[OrderLoop], since: str, runs: FormatRuns | None = None) -> Summary:
+    out = Summary(since=since, orders=len(loops), runs=runs)
+    out.with_converted = sum(1 for x in loops if x.files and x.converted)
+    out.final_by_format = sum(1 for x in loops if x.final_by_format)
     out.by_stage = {s: 0 for s in STAGES}
     for loop in loops:
         out.by_stage[loop.stage] += 1
@@ -288,6 +343,15 @@ def report_lines(s: Summary) -> list[str]:
     lines.append(f"  更改记录条数（不含自动），中位：{logs}")
     lines += ["", "各段用时（中位 / 四分之三的单在这之内）："]
     lines += [f"  {name}：{_days(mid)} / {_days(p75)}（{n} 单）" for name, n, mid, p75 in s.spans]
+    lines += ["", "整理：",
+              f"  有客户资料的单里，存了整理产物的：{s.with_converted} / {s.with_files}",
+              f"  有已制合同的单里，合同是用整理做的（同一单有整理产物、不晚于合同）：{s.final_by_format} / {s.with_final}"]
+    if s.runs is not None:
+        r = s.runs
+        lines.append(f"  转了几次（合同、订单、对账单，按规则效果账；网页版转的不在里面）：{r.total} 次，{r.machines} 台电脑")
+        lines.append("  按周（那周周一）：" + "、".join(f"{w[5:]} {n}" for w, n in r.by_week))
+        lines.append("  按单据：" + "、".join(f"{name} {n}" for name, n in r.by_layout))
+        lines.append("  按账号：" + "、".join(f"{name or '未提供'} {n}" for name, n in r.by_actor))
     return lines
 
 
@@ -312,6 +376,8 @@ COLUMNS = (
     ("录ERP进度", lambda x: x.erp_state),
     ("订单号人手填", lambda x: "是" if x.manual_no else ""),
     ("更改记录条数", lambda x: x.log_rows),
+    ("整理产物份数", lambda x: x.converted),
+    ("合同是整理做的", lambda x: "是" if x.final_by_format else ""),
 )
 
 
