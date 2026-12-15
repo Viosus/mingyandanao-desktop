@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from bll.drawings import AnyDrawing  # noqa: E402
 from bll.parsers.registry import detect_format  # noqa: E402
-from bll.parsers.xls_material import parse_material_list  # noqa: E402
+from tests.probes_column_map import read as parse_material_list  # noqa: E402
 from tests.probes_column_map import read as read_customer  # noqa: E402 - 客户料单经 column_map（2026-12-15）
 
 openpyxl = pytest.importorskip("openpyxl")
@@ -153,6 +153,27 @@ def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
     want = "这份表里有 8 个公式格没有算好的值，读出来是空的。"
     assert column_map.read_material(p, ask=answer).told == want
     assert column_map.read_material(p, ask=answer, with_unsized=True).told == want
+
+
+def test_formulas_that_have_their_values_are_not_called_uncached(tmp) -> None:
+    """公式格都有算好的值、宽那一格写着「1555+1955」（梯形上下两边，组4 玻璃幕墙）：宽没读成数是原件写法，不是公式没值。
+    原先数的是全部公式格（有值的也数），这份表冒过「25 个公式格没有算好的值」那句假话（2026-12-15 真跑对照查出）。"""
+    from openpyxl import Workbook
+
+    from bll.xlsx_cache import fill_cached_values
+
+    p = tmp / "幕墙.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.append(["序号", "玻璃编码", "规格配置", "成品宽度(mm)", "成品高度(mm)", "数量（片）", "面积（㎡）"])
+    ws.append([1, "B-01", "超白玻璃", 2984, 2489, 1, "=D2*E2*F2/1000/1000"])
+    ws.append([2, "B-03", "超白玻璃", "1555+1955", 2489, 1, "=(1555+1955)/2*E3/1000000"])
+    wb.save(p)
+    assert fill_cached_values(p, {"Sheet1": {"G2": 7.427176, "G3": 4.368195}}) == 2
+    for kw in ({}, {"with_unsized": True}):
+        ml = parse_material_list(str(p), **kw)
+        assert not any("公式格" in w for w in ml.warnings), (kw, ml.warnings)
 
 
 def test_size_less_rows_read_for_the_check_are_not_called_uncached_formulas(tmp) -> None:

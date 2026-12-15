@@ -51,6 +51,8 @@ ALLOWED_UNREAD = {
 
 #: 墓碑：这些格子 2026-10-04 起不许再出现在模板里（叶子名太常见，上面那道判据管不住它们）。
 GONE = (
+    # 2026-12-15 第三笔：Excel 表里哪一行是没写宽高的玻璃交给模型认（`bll/formats/table_rows`），这一整段词表没人读了
+    ("check_rules", "unsized_rows"),
     # 2026-11-24 需方昵称那道闸收紧：词表换成只认单位名的 entity_words（老词表里的行业字让昵称漏过去）
     ("formats", "verify", "company_words"),
     # 2026-11-05 待办三端互通：会后待办不再逐家客户翻回看，一次 GET /api/todos 取全部

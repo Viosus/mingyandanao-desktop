@@ -20,7 +20,12 @@ key 的百炼账户欠费。用户问「欠费都是在哪里花的 token？」�
   用的本厂资料与规则快照，`meta.json` 记输入文件的指纹、几个开关、当时判成什么）。挑哪几盘收进回放库、进全套测试，见
   `tools/compare_replay.py`。`--no-record` 不录。
 - `--bless 目录`：把人核过的那一遍认定成标准（写 `docs/比对组/标准/<组>.json`，不调模型）；`--check 目录 [目录…]`：
-  拿现在的标准把存档里的几遍重判一次、出同一张稳定性表（不调模型；老存档没记硬数据的现从转出来的单据里读）。
+  拿现在的标准把存档里的几遍重判一次、出同一张稳定性表（不调模型；硬数据用存档里记着的那一份，老存档没记的才从转出来的单据里
+  不问模型地读）。
+- **主进程不问模型**（2026-12-16）：主进程没进沙箱、模型配置是这台数据盘上下发的那一份。第三笔起读 Excel 单据认表认行要问模型
+  （`bll/formats/column_map`），那天主进程汇总时把每一遍转出来的单据重读了一次，拿下发的那把 key 真问了 42 次——判分跟着变、
+  也违反「真跑只用测试 key」。现在硬数据只在子进程（沙箱、测试 key）里读一次、记进 `summary.json`，主进程只用记下的那份；
+  主进程一启动就把 `llm_client.chat` / `embed` / `_send` 换成直接抛的（`_parent_never_asks`），哪一处漏了也打不出去。
 每一遍每一组的判法另追加一行进 `dist_installer/比对组基准.jsonl`（发版闸门 `tools/eval_gate.py` 读它）。
 
 用法
@@ -63,6 +68,7 @@ key 的百炼账户欠费。用户问「欠费都是在哪里花的 token？」�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -423,10 +429,12 @@ def compare_plans(now: dict | None, before: dict | None) -> list[dict]:
 
 def plan_facts(run_dir: Path, key: str) -> list[tuple[int, dict | None, dict]] | None:
     """存档里这一组那一遍的每一份产物 → [(产物号, 硬数据, summary 里那一份的记录)]；这一组没跑成回 None。
-    转出来的那份 Excel 还在就**现读**（读法后来改过的——比如多认了没写金额的附加计费——老存档也照现在的读法判；
-    2026-11-24 之前的 summary 里本来也没记硬数据），没有 Excel 的（大合同是 Word）才用当时记下的那一份。
+    硬数据用 summary 里记着的那一份（子进程在沙箱里、拿测试 key 读的）；2026-11-24 之前的老存档没记，转出来的 Excel 还在就
+    **不问模型地**现读（`column_map.without_model()`，只照单据格式与记下的表头读）。原先是 Excel 在就一律现读（读法改过、老存档
+    也照现在的读法判），第三笔起读 Excel 要问模型、主进程又没进沙箱，2026-12-16 改成这样（见文件头「主进程不问模型」）。
     判分（`judged`）与归因（`tools/compare_blame.py`）共用这一份读法。"""
     import compare_facts
+    from bll.formats import column_map
 
     summary = _load_summary(run_dir, key)
     plans = (summary or {}).get("plans") or []
@@ -435,12 +443,11 @@ def plan_facts(run_dir: Path, key: str) -> list[tuple[int, dict | None, dict]] |
     out = []
     for i, plan in enumerate(plans):
         n = int(plan.get("n", i))
-        facts = None
+        facts = plan.get("facts")
         f = run_dir / key / f"ours_{n}.xlsx"
-        if f.is_file() and not plan.get("没出来"):
-            facts = compare_facts.facts_of_file(f)
-        if facts is None:
-            facts = plan.get("facts")
+        if facts is None and f.is_file() and not plan.get("没出来"):
+            with column_map.without_model():
+                facts = compare_facts.facts_of_file(f)
         out.append((n, facts, plan))
     return out
 
@@ -599,9 +606,11 @@ def _dump_expect(data: dict) -> str:
 
 
 def bless(run_dir: Path, keys: list[str], groups: dict[str, dict], expect_dir: Path) -> int:
-    """把人核过的那一遍认定成标准（每组一份 `<组>.json`）。产物没出全、读不出硬数据的那一组不认定。"""
+    """把人核过的那一遍认定成标准（每组一份 `<组>.json`）。产物没出全、读不出硬数据的那一组不认定。
+    硬数据同 `plan_facts`：记着的那一份为准，没记的不问模型地读。"""
     import compare_facts
     from bll import clock
+    from bll.formats import column_map
 
     done = 0
     for key in keys:
@@ -612,7 +621,8 @@ def bless(run_dir: Path, keys: list[str], groups: dict[str, dict], expect_dir: P
             got = plan.get("facts")
             f = run_dir / key / f"ours_{int(plan.get('n', i))}.xlsx"
             if got is None and f.is_file():
-                got = compare_facts.facts_of_file(f)
+                with column_map.without_model():
+                    got = compare_facts.facts_of_file(f)
             facts.append(got)
         name = groups.get(key, {}).get("name") or key
         if not facts or any(not x or not x.get("逐片") for x in facts):
@@ -689,6 +699,27 @@ def run_round(keys: list[str], out: Path, groups_file: str, flags: list[str], jo
     return failed
 
 
+@contextlib.contextmanager
+def _parent_never_asks():
+    """这一段里（主进程：没进沙箱，模型配置是这台数据盘上下发的那一份）问模型一律直接抛（见文件头「主进程不问模型」）；
+    出来时换回去（测试在同一个进程里调 `main`）。子进程不进这一段：子进程在 `run_child` 里换成测试 key 的沙箱。"""
+    from bll.ai import llm_client
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("比对组的主进程不问模型（只有沙箱里的子进程问）")
+
+    # `_send`：早先 `from llm_client import chat` 绑住了原函数的，到发请求那一步也拦下
+    names = ("chat", "embed", "_send")
+    before = {n: getattr(llm_client, n) for n in names}
+    for n in names:
+        setattr(llm_client, n, refuse)
+    try:
+        yield
+    finally:
+        for n, fn in before.items():
+            setattr(llm_client, n, fn)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="比对组真跑（沙箱、测试 key、打真模型）")
     ap.add_argument("--group", default="", help="只跑这几组（键或名字，逗号隔开），缺省全部")
@@ -721,6 +752,12 @@ def main(argv: list[str] | None = None) -> int:
                          models={"llm_text_model": args.llm_text_model, "vision_model": args.vision_model,
                                  "text_model": args.text_model or None}, llm_path=args.llm)
 
+    with _parent_never_asks():
+        return _parent_main(args, groups)
+
+
+def _parent_main(args, groups: dict[str, dict]) -> int:
+    """主进程：认定、重判、或起子进程一组一组跑再汇总（在 `_parent_never_asks` 里跑）。"""
     keys = pick_groups(groups, args.group)
     if args.bless:
         run_dir = Path(args.bless)

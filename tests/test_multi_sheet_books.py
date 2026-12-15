@@ -93,11 +93,11 @@ def test_without_a_summary_the_order_sheets_read_unpriced(tmp_path) -> None:
 
 def test_the_material_parser_takes_the_rows_and_says_it_is_priced(tmp_path, monkeypatch) -> None:
     from bll.knowledge import doc_formats
-    from bll.parsers import xls_material
+    from tests import probes_column_map
 
     fmt = _shipped_formats()["旗滨：生产加工单"]
     monkeypatch.setattr(doc_formats, "load", lambda: [fmt])
-    ml = xls_material.parse_material_list(str(_qibin_like(tmp_path)))
+    ml = probes_column_map.read(str(_qibin_like(tmp_path)))
     assert [s.sheet_name for s in ml.sheets] == ["M1", "M2"]
     assert sum(len(s.lines) for s in ml.sheets) == 3 and ml.has_price
     assert ml.project_name == "某某项目"
@@ -175,8 +175,10 @@ def test_a_total_on_the_second_sheet_that_does_not_add_up_names_both_sheets(tmp_
     from bll.formats import column_map
     from tests.probes_column_map import answer
 
-    got = column_map.read_material(_customer_list(tmp_path, 9.0), ask=answer)
-    assert got.problem == "「1-玻璃单」逐行面积 6 对不上合计 9"
+    got = column_map.read_material(_customer_list(tmp_path, 9.0), ask=answer, ask_rows=answer)
+    # 第三笔：每一行都读全了、只是合计对不上——那是原件的事，照实写进 warnings，读法照样算过了
+    assert got.ok and got.problem == ""
+    assert any(w.startswith("「1-玻璃单」逐行面积 6 对不上合计 9") for w in got.ml.warnings)
 
 
 # ---------------------------------------------------------------- 合同的每一张工作表
@@ -265,15 +267,15 @@ _REAL = [
 @every_row("name,material,contract", _REAL, ids=[r[0].rsplit("/", 1)[-1] for r in _REAL])
 def test_real_workbooks_read_in_full(name, material, contract) -> None:
     from bll.knowledge import doc_formats
-    from bll.parsers import xls_material
     from bll.rules import contract_diff
+    from tests import probes_column_map
 
     path = ROOT / name
     if not path.exists():
         pytest.skip("真样本不在这台电脑上（不进 git）")
     doc_formats.clear_cache()
     if material is not None:
-        ml = xls_material.parse_material_list(str(path))
+        ml = probes_column_map.read(str(path))
         lines = [ln for s in ml.sheets for ln in s.lines]
         assert [len(ml.sheets), len(lines), sum(ln.qty or 0 for ln in lines), ml.has_price,
                 sum(1 for ln in lines if ln.unit_price is not None)] == material

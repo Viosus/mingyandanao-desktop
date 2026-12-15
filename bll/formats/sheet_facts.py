@@ -1,4 +1,4 @@
-"""原件里**程序能直接读的**那几份 Excel：逐片明细与合同上的钱，不经模型。
+"""原件里**程序能直接读的**那几份 Excel：逐片明细与合同上的钱，数由程序从格子里取，不经模型抄。
 
 由来（2026-09-28）：第一次用真模型量「转格式到底忘了哪条」，冠鲁那一单（按价档签的
 加工承揽合同 + 带价料单，两份都是 xls）三遍都只交回 73 行——料单里 BL-503 / BL-504
@@ -8,8 +8,8 @@
 
 两件事，都只取原件上写着的：
 
-1. **逐片明细**：`xls_material.parse_material_list`（导入与核对框用的同一个解析器，
-   客户料单与厂里自己开的逐片表体都认）。几份料单是同一批货的两种写法（带价版 + 下车间分单）
+1. **逐片明细**：`column_map.read_material`（导入与核对框用的同一个读法，客户料单与厂里自己开的逐片表体都认；
+   2026-12-15 起哪一列、哪一行是什么由模型认——表头记下来只问一次、不是一片玻璃的那几行每份问一次——数由程序从格子里取）。几份料单是同一批货的两种写法（带价版 + 下车间分单）
    就只留一份（`check.from_db.dedupe_material_views`，判据是逐行编号 + 宽 + 高 + 数量）；
    写的不是同一批就按文件顺序并起来并说一声，**一行都不替人删**。
    每行金额只取原件写着的（厂里开的逐片表体才有「金额」列）；客户料单没有这一列就空着，
@@ -32,7 +32,7 @@ Excel」；PDF 那边只拿它读出的行数给落地前那道行数提醒当�
 「原文 → 写成」，**只许比原文多出 `config_names.allowed_inserts` 那几个字**（缺省 mm、化），
 数字、层数、加号、括号、别的字一个都不许动，多出别的就不采用、照原文印（`apply_config_names`）。
 
-纯 bll、零 Qt、零模型、不落库。
+纯 bll、零 Qt、不落库；问模型只问「哪一列、哪一行是什么」（`column_map` / `table_rows`），不让它抄数。
 
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——notes 里「没有让模型再读一遍」
 「模型想写成」这种讲模型的说法、「请对着原件…」的半句删了；说的事实一个不少。
@@ -118,6 +118,12 @@ def _read_material(p: Path, facts: SheetFacts, ask=None):
     got = column_map.read_material(p, ask=ask)
     if not got.ok:
         print(f"[sheet_facts] {p.name}：程序读的逐片不接管（{got.problem or got.why}）", file=sys.stderr, flush=True)
+        return None
+    missing = column_map.missing_pieces(got)
+    if missing:
+        # 程序读的那一份可能少了几片（宽高写成了字、对不上合计、有几行没认出又没合计可对）：接管就悄悄少了几片
+        # （比对组组10 2026-11-01、组12 2026-12-03 用户拍板、组4 2026-12-16），判据只在 `column_map.missing_pieces`
+        print(f"[sheet_facts] {p.name}：程序读的逐片不接管（{missing}）", file=sys.stderr, flush=True)
         return None
     ml = got.ml
     ml.source_file = p.name
@@ -302,11 +308,12 @@ def _take_rows(lists: list, facts: SheetFacts) -> None:
 
 # ---------------------------------------------------------------- 合同上的钱
 
-def _read_contract(p: Path):
+def _read_contract(p: Path, ask=None):
+    """当合同再读一遍（同一张表认表那一问是同一句，这个进程里不再问第二次）。`ask` 同 `collect`。"""
     from bll.parsers.xls_contract import parse_contract
 
     try:
-        c = parse_contract(str(p))
+        c = parse_contract(str(p), ask=ask)
     except Exception:  # noqa: BLE001 - 料单、别的表：不是合同，本来就读不出
         return None
     if not (c.price_rows or c.total_amount is not None):
@@ -359,7 +366,7 @@ def collect(content, *, ask=None) -> SheetFacts:
             ml = _read_material(p, facts, ask=ask)
             if ml is not None:
                 lists.append(ml)
-            c = _read_contract(p)
+            c = _read_contract(p, ask=ask)
             if c is not None:
                 contracts.append((p.name, c))
         _take_rows(lists, facts)

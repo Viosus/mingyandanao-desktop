@@ -101,7 +101,7 @@ def _outsourcing_sheet(path: Path) -> Path:
 
 
 def test_outsourcing_sheet_reads_one_piece_with_its_quantity_and_config(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     ml = parse_material_list(str(_outsourcing_sheet(tmp_path / "委外单.xlsx")))
     lines = [line for sheet in ml.sheets for line in sheet.lines]
@@ -110,48 +110,6 @@ def test_outsourcing_sheet_reads_one_piece_with_its_quantity_and_config(tmp_path
     assert line.glass_no == "1000.001.1"
     assert (line.width_mm, line.height_mm, line.qty) == (3000.0, 2000.0, 2)
     assert line.product_config == "15mm超白(半钢)/3.04PVB/15mm超白(半钢)"
-
-
-class _FakeSheet:
-    """xlrd 的工作表只要这几样：ncols、cell(r, c)、book（带格式信息）。"""
-
-    def __init__(self, cells: list[tuple[int, object, str]]):
-        fmts = [f for _ctype, _value, f in cells]
-        self.book = SimpleNamespace(
-            xf_list=[SimpleNamespace(format_key=i) for i in range(len(fmts))],
-            format_map={i: SimpleNamespace(format_str=f) for i, f in enumerate(fmts)})
-        self._cells = [SimpleNamespace(ctype=ctype, value=value, xf_index=i)
-                       for i, (ctype, value, _f) in enumerate(cells)]
-        self.ncols = len(cells)
-
-    def cell(self, _r: int, c: int):
-        return self._cells[c]
-
-
-def _subtotal_sheet() -> _FakeSheet:
-    return _FakeSheet([(1, "小计", "General"), (2, 1.0, "#"), (2, 15.737931, "0.00"),
-                       (2, 1175.0, "[$单价:-0804]0.00;[$单价:-0804]\\-0.00"),
-                       (2, 18492.0689, "[$金额:-0804]0.00;[$金额:-0804]\\-0.00"),
-                       (2, 900.0, "[$附费:-0804]0.00;[$附费:-0804]\\-0.00")])
-
-
-def test_the_unit_price_written_on_the_subtotal_row_goes_to_its_group() -> None:
-    from bll.parsers.piece_table import PieceRow, PieceTable, _read_subtotal_row
-
-    one = [PieceRow(product_config="x", glass_no="a", width_mm=7029, height_mm=2239, qty=1)]
-    _read_subtotal_row(_subtotal_sheet(), 0, one)
-    assert one[0].unit_price == 1175.0
-    assert one[0].amount == 18492.0689, "一行的组，小计的金额就是这一行的"
-    assert PieceTable(rows=one).has_price, "单价写在小计行也算带价"
-
-    two = [PieceRow(product_config="x", glass_no=g, width_mm=1, height_mm=1, qty=1) for g in ("a", "b")]
-    _read_subtotal_row(_subtotal_sheet(), 0, two)
-    assert [r.unit_price for r in two] == [1175.0, 1175.0]
-    assert [r.amount for r in two] == [None, None], "几行的组，小计金额是合起来的，不分给哪一行"
-
-    priced = [PieceRow(product_config="x", glass_no="a", width_mm=1, height_mm=1, qty=1, unit_price=99.0)]
-    _read_subtotal_row(_subtotal_sheet(), 0, priced)
-    assert priced[0].unit_price == 99.0, "行上写着的单价不改"
 
 
 # ---------------------------------------------------------------- 3. 提货方式那道闸门

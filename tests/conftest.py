@@ -609,6 +609,20 @@ def _close_qt_windows_before_exit():
     app.processEvents()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _column_map_probe_for_module_fixtures():
+    """认表、认行的替身整个会话都换上（2026-12-15 第三笔）：厂里的合同、订单也问模型认表头了，`scope="module"` 的夹具
+    （读一次样例合同给一整份用例用的那几处）比逐用例的 `_never_call_the_real_model` 先跑，不在这里换就读成空的。
+    逐用例那一道照留（用例自己打桩后由它复位）。"""
+    from bll.formats import column_map
+    from tests import probes_column_map
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(column_map, "ask_model", probes_column_map.answer)
+    yield
+    mp.undo()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_knowledge_files(monkeypatch, tmp_path):
     """公司知识层落在数据盘上的两份文件（快照 `knowledge/pages.json`、回执 `知识引用记录.log`）

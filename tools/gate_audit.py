@@ -142,6 +142,10 @@ GATES: list[dict] = [
          noop=_none, acted=("mut", ["obj"])),
     dict(key="check_not_self", name="核对·需方填成本厂", kind="清", target="bll.formats.form_check:_check_not_self",
          noop=_none, acted=("mut", ["obj"])),
+    # ---- 程序读的料单接不接管（sheet_facts，判据在 column_map）
+    dict(key="missing_pieces", name="接管前少没少收（宽高没写全 / 对不上合计 / 有没认出的行）", kind="拒",
+         target="bll.formats.column_map:missing_pieces", noop=_empty_str, acted=("ret",),
+         note="2026-12-16 组4 第二遍：认行漏列 10 片梯形，程序照样接管了剩下 19 行"),
     # ---- 产品名称（sheet_facts）
     dict(key="config_safe", name="配置名那道闸（模型改写的产品名称不收）", kind="拒", target="bll.formats.sheet_facts:_config_safe",
          noop=_empty_str, acted=("ret",)),
@@ -503,7 +507,7 @@ def _child(tape_dir: Path, work: Path, gate_keys: list[str]) -> dict:
     tempfile.tempdir = str(tmp)
 
     from bll.ai import llm_client
-    from bll.formats import parsex, twice
+    from bll.formats import column_map, parsex, twice
     from bll.rules import contract_diff
 
     gates = {gt["key"]: gt for gt in GATES}
@@ -539,6 +543,7 @@ def _child(tape_dir: Path, work: Path, gate_keys: list[str]) -> dict:
         twice.reset_unavailable()
         llm_client.reset_param_memo()
         parsex.forget()
+        p.set(column_map, "_ASKED", {})        # 认表认行的进程内记忆：每个变体从这一盘自己的回答起（同 compare_replay.replay）
         p.set(parsex, "_BLOCKED", "" if tape.get("文档解析") else "回放的这一盘里没有文档解析的结果。")
         player = llm_cassette.Player(tape)
         player.install(p.set)

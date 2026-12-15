@@ -45,7 +45,9 @@ def test_a_complete_reading_passes():
 def test_missing_width_height_or_qty_fails():
     assert "宽或高" in column_map.material_problem(_ml(_line(w=None)))
     assert "宽或高" in column_map.material_problem(_ml(_line(h=1)))          # 宽 1 毫米：把数量读成了宽
-    assert "数量" in column_map.material_problem(_ml(_line(q=None)))
+    assert "数量" in column_map.material_problem(_ml(_line(q=2), _line(q=None)))
+    # 每一行数量都空着：原件没写（组2 那份合同只写面积），不算读错
+    assert column_map.material_problem(_ml(_line(q=None), _line(q=None))) == ""
 
 
 def test_totals_area_first_then_pieces():
@@ -161,3 +163,29 @@ def test_a_header_the_word_table_never_knew_is_read_and_remembered(tmp_path):
                                 ask=ask)
     assert len(asked) == 1                                   # 记下了，第二份没再问
     assert [(r["glass_no"], r["qty"]) for r in again.rows] == [("N-2", 2), ("N-3", 1)]
+
+
+def test_rows_the_model_did_not_place_keep_the_program_from_taking_over(tmp_path, monkeypatch):
+    """认行那一问漏了几行（宽写成「1555+1955」的梯形玻璃）：程序读的逐片少了这几片，不接管，照旧由模型整份读。
+    2026-12-16 比对组真跑组4 第二遍：10 片梯形模型没列，程序接管了剩下 19 行、说「一行不删、一行不改」，少了 10 片
+    （原先只拦模型说了是「宽高没写全的玻璃」的那几片，`column_map.dropped_pieces`）。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["玻璃编码", "成品宽度(mm)", "成品高度(mm)", "数量（片）"])
+    ws.append(["B-XY-01", 2984, 2489, 1])
+    ws.append(["B-XY-03", "1555+1955", 2489, 1])
+    ws.append(["合计", None, None, 2])
+    p = tmp_path / "玻璃幕墙.xlsx"
+    wb.save(p)
+    table = {"tables": [{"sheet": "Sheet", "header_row": 1,
+                         "columns": {"glass_no": "玻璃编码", "width_mm": "成品宽度(mm)", "height_mm": "成品高度(mm)",
+                                     "qty": "数量（片）"}}]}
+
+    def model(rows):
+        return lambda prompt: {"items": rows} if "不是一片玻璃" in prompt else table
+
+    monkeypatch.setattr(column_map, "ask_model", model([{"sheet": "Sheet", "row": 4, "kind": "total", "qty": "D"}]))
+    assert not sheet_facts.collect(_Content(p)).has_rows
+    placed = [{"sheet": "Sheet", "row": 3, "kind": "unsized"}, {"sheet": "Sheet", "row": 4, "kind": "total", "qty": "D"}]
+    monkeypatch.setattr(column_map, "ask_model", model(placed))
+    assert not sheet_facts.collect(_Content(tmp_path / "玻璃幕墙.xlsx")).has_rows      # 说了是没写全的：原先就不接管

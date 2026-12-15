@@ -377,16 +377,18 @@ def test_tier_and_extra_rows_span_the_empty_size_columns(out_dir):
 
 
 def test_generated_contract_can_be_read_back_by_our_own_parser(out_dir):
-    """自己出的单据自己还能读回来——用的就是导入用的那套解析器，不是另写一份。"""
-    from bll.parsers.piece_table import find_piece_table
+    """自己出的单据自己还能读回来——用的就是导入用的那套读法（`column_map` 认表头、`table_rows` 认行），不是另写一份。"""
+    from bll.formats import column_map
+    from bll.formats.table_rows import piece_table
 
     conn = db.connect(":memory:")
     oid = _seed(conn)
     path, _missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
     conn.close()
 
-    table = find_piece_table(xlrd.open_workbook(str(path)).sheet_by_index(0))
-    assert table is not None, "自己出的加工承揽合同，自己的解析器认不出来"
+    got = column_map.read_material(path, tiers=True)
+    assert got.reads, "自己出的加工承揽合同，自己的读法认不出来"
+    table = piece_table(got.reads[0])
     assert len(table.rows) == len(_LINES)
     assert [r.product_config for r in table.rows] == [line[0] for line in _LINES]
     assert [r.height_mm for r in table.rows] == [float(line[1]) for line in _LINES]

@@ -4,6 +4,9 @@
 起因是助手真跑时一份表头写「宽(mm)」「高(mm)」的下单表，导入按词表读、宽高全空照样入库。用户拍板：先换解析入库与整理；
 同一种表头对过一次记下来只问一次。这里钉解析入库那一头与记性；整理那一头在 `tests/test_sheet_facts_selfcheck.py`。
 第二笔（同日，用户「继续」）：核对框、合同逐片、备注回填、报价、整理页料单表也走它，`xls_material` 的客户词表删了——钉在文件后半。
+第三笔（同日，用户「能让模型判的，就让模型判…只是算数方面要程序」，答「没见过的也问」）：厂里自己开的订单与合同也问模型认表头
+（固定版式只剩知识库里的单据格式），合同逐片、按订单文件夹报价碰上没记过的表头也问一次；不是一片玻璃的那几行问模型认
+（`table_rows`，钉在 `tests/test_table_rows.py`）。
 测试里模型的回答是 `tests/probes_column_map` 那个替身（conftest 缺省换上），要别的回答的用例自己打桩。数据全是现造的。
 """
 
@@ -44,7 +47,7 @@ def _order(path: Path, rows=((1, "C1", "6+12A+6", 1200, 1500, 2, 3.6), (2, "C2",
 
 
 class _Counting:
-    """数模型被问了几次；回答照替身。"""
+    """数模型被问了几次；回答照替身。`tables`：认表那一问（哪一列是什么）；认行那一问（`table_rows`）每份问一次，不在这里数。"""
 
     def __init__(self, answer=probes_column_map.answer):
         self.prompts: list[str] = []
@@ -53,6 +56,10 @@ class _Counting:
     def __call__(self, prompt: str) -> dict:
         self.prompts.append(prompt)
         return self.answer(prompt)
+
+    @property
+    def tables(self) -> list[str]:
+        return [p for p in self.prompts if "不是一片玻璃" not in p]      # 认行那一问的说法（同替身怎么分两问）
 
 
 @pytest.fixture
@@ -77,16 +84,15 @@ def _memory(conn) -> list[dict]:
 # ---------------------------------------------------------------- 解析入库
 
 def test_import_reads_a_header_the_word_table_missed(tmp_path, conn, monkeypatch):
-    from bll.parsers.xls_material import parse_material_list
+    from bll.parsers.xls_material import read_by_formats
     from bll.sources.importer import import_file
 
     p = _order(tmp_path / "下单表.xlsx")
-    old = parse_material_list(str(p))
-    assert not old.sheets                     # 前提：料单解析器只读固定版式，客户的表整份交给 column_map（第二笔）
+    assert not read_by_formats(p).sheets      # 前提：料单解析器只读单据格式，别的表整份交给 column_map（第三笔）
     asked = _Counting()
     monkeypatch.setattr(column_map, "ask_model", asked)
     res = import_file(conn, p)
-    assert res.parsed and len(asked.prompts) == 1 and "宽(mm)" in asked.prompts[0]
+    assert res.parsed and len(asked.tables) == 1 and "宽(mm)" in asked.tables[0]
     assert _lines(conn) == [("C1", 1200, 1500, 2), ("C2", 900, 1500, 1)]
 
 
@@ -98,7 +104,7 @@ def test_the_same_header_is_asked_once(tmp_path, conn, monkeypatch):
     assert import_file(conn, _order(tmp_path / "第一批.xlsx")).parsed
     second = _order(tmp_path / "第二批.xlsx", rows=((1, "D1", "8+12A+8", 1000, 2000, 3, 6.0),), total=(3, 6.0))
     assert import_file(conn, second).parsed
-    assert len(asked.prompts) == 1                           # 第二份照记下的读
+    assert len(asked.tables) == 1                            # 第二份照记下的读
     remembered = _memory(conn)
     assert len(remembered) == 1 and remembered[0]["columns"]["width_mm"] == "宽(mm)"
     assert ("D1", 1000, 2000, 3) in _lines(conn)
@@ -183,21 +189,25 @@ ORDER_SHEET = Path(__file__).resolve().parents[1] / "samples" / "26.8.17廊坊�
 
 
 @pytest.mark.skipif(not ORDER_SHEET.is_file(), reason="本机无廊坊顺捷订单样例")
-def test_the_factory_own_order_is_read_by_its_fixed_layout(conn):
+def test_the_factory_own_order_is_asked_once_and_remembered(conn):
+    """厂里自己开的订单不再有一套固定的列位读法（第三笔）：认表头问一次、记下来，下一份同一种表头照记下的读。"""
     asked = _Counting()
     got = column_map.read_material(ORDER_SHEET, ask=asked, conn=conn)
-    assert got.ok and got.fixed and asked.prompts == []
+    assert got.ok and got.asked and not got.fixed and len(asked.tables) == 1
+    assert sum(len(s.lines) for s in got.ml.sheets) > 0
+    again = column_map.read_material(ORDER_SHEET, ask=_Counting(), conn=conn)
+    assert again.ok and again.recalled
 
 
 # ---------------------------------------------------------------- 第二笔：核对框、合同逐片、备注回填、报价、整理页料单表
 
 def test_the_fixed_layout_parser_no_longer_reads_a_customer_list(tmp_path):
-    """词表删了：像客户料单（「序号」+「玻璃编号」）的表，料单解析器整份交回空的，不让逐片表体那一套去读它。"""
-    from bll.parsers.xls_material import parse_material_list
+    """词表删了：像客户料单（「序号」+「玻璃编号」）的表，料单解析器（只剩单据格式）整份交回空的，交给 column_map 认。"""
+    from bll.parsers.xls_material import read_by_formats
 
     head = ["序号", "玻璃编号", "玻璃配置", "宽度W", "高度H", "数量", "单件面积", "总面积"]
     p = _book(tmp_path / "料单.xlsx", {"1": [["采购订单(玻璃)"], head, [1, "A-01", "8超白", 1000, 2000, 2, 2.0, 4.0]]})
-    assert parse_material_list(str(p)).sheets == []
+    assert read_by_formats(p).sheets == []
     assert probes_column_map.read(p).sheets[0].lines[0].glass_no == "A-01"
 
 
@@ -215,9 +225,9 @@ def test_without_model_only_the_remembered_headers_are_read(tmp_path, conn):
     assert again.ok and again.recalled and len(asked.prompts) == 1
 
 
-def test_a_fixed_layout_whose_total_does_not_add_up_is_not_sent_to_the_model(tmp_path, conn):
-    """厂里的订单每一行宽高数量都读出来了、只是合计对不上：那是原件的事（进 warnings），不问模型——问来的少认一列面积
-    反倒「过了自检」（整理页料单表那张 8.90 的订单）。"""
+def test_a_total_that_does_not_add_up_is_said_not_refused(tmp_path, conn):
+    """每一行宽高数量都读出来了、只是合计对不上：那是原件的事（进 warnings），读法照样算过了、照样记下——不然再问一次，
+    问来的少认一列面积反倒「过了自检」（整理页料单表那张 8.90 的订单，第三笔起厂里的订单也问模型认表头）。"""
     from tests.test_piece_table import _order_sheet
 
     path = _order_sheet(tmp_path / "订单.xlsx")
@@ -226,9 +236,10 @@ def test_a_fixed_layout_whose_total_does_not_add_up_is_not_sent_to_the_model(tmp
     wb.save(path)
     asked = _Counting()
     got = column_map.read_material(path, ask=asked, conn=conn)
-    assert got.fixed and got.ok and asked.prompts == []
+    assert got.ok and got.asked and len(asked.tables) == 1
     assert got.ml.sheets[0].lines[0].total_area_m2 == 8.90
     assert any("对不上" in w for w in got.ml.warnings)
+    assert len(_memory(conn)) == 1
 
 
 def test_a_reading_without_one_whole_row_is_not_a_material_list(tmp_path, conn):
@@ -259,27 +270,31 @@ def test_the_check_box_reads_a_customer_header_and_retries_when_the_model_was_no
     assert "模型" not in box.files[-1].note and "AI" not in box.files[-1].note
 
 
-def test_the_quote_folder_path_does_not_ask(tmp_path, monkeypatch):
-    """按订单文件夹报价（`allow_model=False`）：客户 Excel 的表头只照记下的读，核对框那一套也不问。"""
+def test_the_quote_folder_path_asks_an_unseen_header_once(tmp_path, monkeypatch):
+    """按订单文件夹报价（`allow_model=False`，扫描件抄字照旧不叫模型）：没记过的表头也问一次模型认（第三笔，用户「没见过的也问」），
+    同一份提示词这个进程里不问第二次。"""
     from bll.quote.inputs import items_from_sources
 
     asked = _Counting()
     monkeypatch.setattr(column_map, "ask_model", asked)
     p = _order(tmp_path / "下单表.xlsx")
     items, _said = items_from_sources([str(p)], allow_model=False)
-    assert asked.prompts == []
+    assert len(asked.tables) == 1 and [i.glass_no for i in items] == ["C1", "C2"]
     items, _said = items_from_sources([str(p)])
-    assert len(asked.prompts) == 1 and [i.glass_no for i in items] == ["C1", "C2"]
+    assert len(asked.tables) == 1 and [i.glass_no for i in items] == ["C1", "C2"]
 
 
-def test_contract_pieces_do_not_ask(tmp_path, conn, monkeypatch):
-    """合同表体的逐片明细只照固定版式与记下的表头读：不为每一份尺寸档合同问一次模型。"""
+def test_contract_pieces_ask_an_unseen_header_once(tmp_path, conn, monkeypatch):
+    """合同表体的逐片明细：没记过的表头也问一次模型（第三笔，用户「没见过的也问」）；记下了，下一份同一种表头不再问。"""
     from bll.sources.importer import save_contract_pieces
 
     asked = _Counting()
     monkeypatch.setattr(column_map, "ask_model", asked)
-    assert save_contract_pieces(conn, _order(tmp_path / "合同.xlsx"), "xlsx", None, None) == 0
-    assert asked.prompts == []
+    assert save_contract_pieces(conn, _order(tmp_path / "合同.xlsx"), "xlsx", None, None) == 2
+    assert len(asked.tables) == 1
+    second = _order(tmp_path / "合同二.xlsx", rows=((1, "D1", "8+12A+8", 1000, 2000, 3, 6.0),), total=(3, 6.0))
+    assert save_contract_pieces(conn, second, "xlsx", None, None) == 1
+    assert len(asked.tables) == 1
 
 
 def test_the_format_page_drops_a_read_that_finished_after_the_file_changed(tmp_path, monkeypatch):

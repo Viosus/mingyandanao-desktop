@@ -118,27 +118,18 @@ def _with_all_fees(path, extras: list[dict]) -> list[dict]:
     """附加计费补全：`read_contract` 只认「××共计N个 | 300元/个」那一种（ERP 录入要它窄），而程序印出来的还有
     「木箱 | 900元/个」（没写几个、金额空着，等人在确认窗里填）与整笔的「运费 | 1000」。这两种不读进来，
     「该问人的那一行模型替人填了个数」就看不出来（2026-11-24 基准那一轮：组2 同一份原件，一遍木箱金额空着、一遍印了 900）。
-    读法是核对那一份（`find_piece_table(all_fees=True)`）；只认 Excel，读不出照原样交回。"""
+    读法是核对那一份（`column_map.read_material(all_fees=True)`，2026-12-15 第三笔起哪一行是附加计费由模型认）；只认 Excel，
+    读不出照原样交回。"""
     if str(path).lower().endswith(".pdf"):
         return extras
-    try:
-        import xlrd
+    from bll.formats import column_map
+    from bll.formats.table_rows import piece_table
+    from bll.parsers.extra_rows import fee_key
 
-        from bll.parsers.extra_rows import fee_key
-        from bll.parsers.piece_table import find_piece_table
-
-        book = xlrd.open_workbook(str(path))
-    except Exception:  # noqa: BLE001 - 补不全就照原来那几行
-        return extras
     seen = {fee_key(e.get("名目")) for e in extras}
     out = list(extras)
-    for i in range(book.nsheets):
-        try:
-            table = find_piece_table(book.sheet_by_index(i), all_fees=True)
-        except Exception:  # noqa: BLE001 - 一张表读不出就看下一张
-            continue
-        if table is None:
-            continue
+    for sr in column_map.read_material(str(path), all_fees=True, tiers=True).reads:
+        table = piece_table(sr, all_fees=True)
         for e in list(table.more_extras) + list(table.unpriced_extras):
             key = fee_key(e.name)
             if not str(e.name or "").strip() or key in seen:

@@ -150,7 +150,8 @@ def test_contract_default_reading_is_unchanged_and_all_fees_reads_the_rest(tmp_p
 
     p = _contract_with_fees(tmp_path / "合同.xlsx")
     plain = parse_contract(str(p))
-    assert [e.name for e in plain.extra_rows] == ["调弧共计3个"] and plain.unpriced_extras == []
+    # 第三笔：缺省读法收数量、单价都读得出的那几行（木箱 2 个 × 300元/个 原先因名目里没有「共计」不收）；只写金额的整笔运费照旧不收
+    assert [e.name for e in plain.extra_rows] == ["调弧共计3个", "木箱"] and plain.unpriced_extras == []
     full = parse_contract(str(p), all_fees=True)
     assert [(e.name, e.amount) for e in full.extra_rows] == [("调弧共计3个", 900.0), ("运费", 500.0), ("木箱", 600.0)]
     assert [(e.name, e.unit_price) for e in full.unpriced_extras] == [("副框", 45.0)]
@@ -167,7 +168,7 @@ def test_erp_reading_of_a_contract_does_not_gain_rows(tmp_path) -> None:
 
 
 def test_order_money_is_read_into_the_sheet(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     p = _order_with_fees(tmp_path / "订单.xlsx")
     plain = parse_material_list(str(p))
@@ -177,7 +178,7 @@ def test_order_money_is_read_into_the_sheet(tmp_path) -> None:
     s = full.sheets[0]
     assert [(e.name, e.amount) for e in s.extras] == [("运费", 500.0), ("木箱", 600.0)]
     assert (s.total_amount, s.deposit, s.balance_due) == (2300.0, 1000.0, 1300.0)
-    assert plain.sheets[0].extras == []
+    assert [(e.name, e.amount) for e in plain.sheets[0].extras] == [("木箱", 600.0)]     # 数量、单价都读得出：缺省也收（第三笔）
 
 
 @real_g2
@@ -374,7 +375,7 @@ def test_the_outsource_orders_of_group2_against_their_contracts() -> None:
 
     main._isolate_db_for_selftest()
     from bll.check.from_files import read_box
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     plain = parse_material_list(str(OUT_72))
     full = parse_material_list(str(OUT_72), all_fees=True)

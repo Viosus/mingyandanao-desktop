@@ -460,12 +460,11 @@ _DATE_TABLE = (
 def test_one_date_table_reads_the_same_through_every_caller(raw, four, two) -> None:
     from bll import dates
     from bll.formats.ai_form import _norm_date
-    from bll.parsers import pdf_contract, pdf_task_sheet, xls_contract
+    from bll.parsers import pdf_contract, pdf_task_sheet
 
     assert dates.iso(dates.parse(raw)) == (four or "")
     assert dates.iso(dates.parse(raw, two_digit_year=True)) == (two or "")
-    # 合同：认不出写空串（xls 与 pdf 原先逐字抄了同一条只认「年月日」的正则）
-    assert xls_contract._iso_date(raw) == (four or "")                     # noqa: SLF001
+    # 合同：认不出写空串（xls 与 pdf 原先逐字抄了同一条只认「年月日」的正则；xls 合同 2026-12-15 起直接照上面第一条读）
     assert pdf_contract._iso_date(raw) == (four or "")                     # noqa: SLF001
     # 任务单：认不出按原文如实保留
     assert pdf_task_sheet._iso_date(raw) == (four or raw.strip())          # noqa: SLF001

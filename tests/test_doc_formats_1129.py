@@ -255,17 +255,22 @@ def test_height_first_cells_are_split_the_other_way(tmp_path):
     assert len(lines) == 2
 
 
-def test_the_material_parser_falls_back_to_the_format_reader(tmp_path):
-    """原来两种料单读法一行都读不出时才照单据格式读；整理、核对、报价、导入读料单走的都是这一个函数。"""
-    from bll.parsers.xls_material import parse_material_list
+def test_the_format_reader_goes_first(tmp_path):
+    """单据格式（厂里自己写进知识库的读法）先读，认上了就照它（第三笔起它是唯一的固定版式）；没认上的照单据格式一行都没有、
+    不猜，交给 `column_map` 问模型认表头。整理、核对、报价、导入读料单走的都是 `column_map.read_material` 这一个入口。"""
+    from bll.formats import column_map
+    from bll.parsers.xls_material import read_by_formats
 
     doc_formats.clear_cache()
-    ml = parse_material_list(str(_workbook(tmp_path)))            # 随程序发的那一页认得上
+    ml = read_by_formats(str(_workbook(tmp_path)))               # 随程序发的那一页认得上
     assert [len(s.lines) for s in ml.sheets] == [3]
     assert ml.project_name == "某某广场幕墙"
     assert any("同一批货" in w for w in ml.warnings)
-    other = parse_material_list(str(_workbook(tmp_path, company="某某玻璃有限公司", name="b.xlsx")))
-    assert not any(s.lines for s in other.sheets)                 # 没认上：照旧一行都没有，不猜
+    asked: list[str] = []
+    got = column_map.read_material(_workbook(tmp_path, name="a2.xlsx"), ask=lambda q: asked.append(q) or {})
+    assert got.fixed and asked == []
+    other = read_by_formats(str(_workbook(tmp_path, company="某某玻璃有限公司", name="b.xlsx")))
+    assert not any(s.lines for s in other.sheets)                 # 没认上：照单据格式一行都没有，不猜
 
 
 def test_unpicked_sheets_are_not_read(tmp_path):
@@ -453,7 +458,7 @@ def test_an_unconfirmed_edit_does_not_switch_the_shipped_page_off() -> None:
 def test_box_numbers_are_written_and_read_back_in_one_place(tmp_path) -> None:
     """箱号记进备注、再从备注里读回来，写与读只此一处（核对的重复提醒与整理页自检靠它分清一箱一行）。"""
     from bll.parsers import format_sheet
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     assert format_sheet.box_of("层一R：2550；弓高：67；箱号 2611090969") == "2611090969"
     assert format_sheet.box_of("箱号 ２６１１０９０９６９；加急") == "2611090969", "全角折成半角"
@@ -470,7 +475,7 @@ def test_a_blank_box_cell_means_the_same_box_as_the_row_above(tmp_path) -> None:
     from openpyxl import Workbook
 
     from bll.parsers import format_sheet
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     head = ["箱号", "序号", "产品规格", "标签", "图号", "片数", "分组", "说明"]
     wb = Workbook()
@@ -502,7 +507,7 @@ def test_a_workbook_already_imported_as_a_material_list_still_gets_its_format(tm
     from bll.ai import availability, llm_client
     from bll.inbox import ai_read, service
     from bll.inbox.checklist import RECEIVED
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
     from bll.store import stores
     from tests.inbox_builders import item
 

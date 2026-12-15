@@ -7,7 +7,7 @@
 
 锁住的：
 - `bll/formats/sheet_pick`：只在 `only` 的 with 里、只在这条线程上生效；没点名的文件照全读；工作簿表名只看文件头读得出；
-  读工作簿的几处（`read_grids` / `read_tables` / `parse_material_list` / `parse_contract` / 自定义版式）都照它；
+  读工作簿的几处（`read_grids` / `read_tables` / `column_map.read_material` / `parse_contract` / 自定义版式）都照它；
 - xls 合并格里藏着的、与左上那一格逐字相同的重复值读成空（订货明细组1：同一段订单说明在合并区里写了 45 遍）；
 - `pdf_rotate.pages_copy`：照原件先后、叫原来的名字、选全了不生副本、坏文件退回原件并说清；
 - 文件框：多于一张表的工作簿、多于一页的 PDF（开了选页的框）文件名下面多一格；勾选变了发 `picks_changed`；

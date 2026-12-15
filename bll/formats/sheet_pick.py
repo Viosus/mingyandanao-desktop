@@ -4,7 +4,7 @@
 默认是所有sheet。」——整理页、核对框、眼睛的「新建订单文件夹」那几个文件框一律有（`ui/widgets/check_drop_box.py`）。
 
 **怎么让下游只读勾上的那几张**：读工作簿的地方不止一处（`table_read.read_grids / read_tables`、
-`xls_material.parse_material_list`、`xls_contract.parse_contract`、自定义版式 `custom_form`），一路往下传参数要改
+`column_map.read_material`（原 `xls_material.parse_material_list`）、`xls_contract.parse_contract`、自定义版式 `custom_form`），一路往下传参数要改
 十几个签名，而且漏一处就是「勾了不管用」而一句话都不说。所以照规则草稿 `drafts.drafted` 那个办法：调用方（页面的后台
 线程、核对框的 `read_box`）在干活之前 `with sheet_pick.only({路径: [勾的那几张]}):`，读工作簿的那几处问一句
 `keep(路径, 表名)`。**只在这条线程、这个 with 里头生效**：收件箱、资源页导入这些别的路不受影响，同一份文件放在两个框里

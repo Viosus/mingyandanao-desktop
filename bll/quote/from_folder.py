@@ -18,7 +18,8 @@
    **同一批玻璃只算一份**（`_dedupe_groups`：两批的「编号 + 宽 + 高」一半以上对得上就是同一批，留原件上照抄的、行多的那一批），
    不是同一批的并起来。生产任务单行出处「原件」，模型读的出处「审单」，要人勾。
 5. **文件夹里的文件直接读**（前面都没有时；`fetch=True` 才取件）：程序读得了的那几种（Excel、Word、文字版 PDF、CSV……）
-   按报价自己的读法读，**不叫模型**（扫描件、图片审单没读过就不读，说一句）；几份之间同样按批去重。
+   按报价自己的读法读；扫描件、图片**不叫模型**抄字（审单没读过就不读，说一句）；Excel 的表头与行照导入那一份认
+   （`column_map`：记过的照读，没记过的问一次、记下来——2026-12-15 第三笔用户「没见过的也问」）；几份之间同样按批去重。
 
 文件夹里的图纸（DWG / DXF）**另读、只并孔与门夹**（`inputs.merge_drawings(keep_alone=False)`）：编号对上料单那几行的，
 孔、缺口、门夹、孔径、形状、弯弧半径料单没写才取图纸的；图纸上别的编号**不算进来**（文件夹里的立面图常常画着整栋楼），
@@ -329,7 +330,7 @@ def _folder_files(conn, order_id: int) -> list[dict]:
 
 def _from_files(conn, rows: list[dict], *, should_stop=None, problems: list[str]
                 ) -> list[tuple[str, list[QuoteItem]]]:
-    """文件夹里程序读得了的那几份（不含图纸），一份一批。不叫模型。"""
+    """文件夹里程序读得了的那几份（不含图纸），一份一批。扫描件、图片不叫模型抄字（Excel 认表照 `column_map`）。"""
     from bll.ai.tools import name_of
     from bll.quote.inputs import items_from_sources
 

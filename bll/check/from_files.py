@@ -24,8 +24,9 @@ AI 辅助，能用模块用模块」。
    认列、比文字的意思，再回到本模块的 `run_box_check` 算数；不可用才是纯模块那一趟。
    本模块与 `cross_box.py` 自己一行模型代码都没有，源码扫描测试钉着。
    **客户 Excel 的表头**（2026-12-15 用户「宽和高的这些表头……模型一定是读的明白语义的，就不用管词语对应了」）：
-   料单经 `bll/formats/column_map`（与导入、整理同一份）——固定版式照列位读，客户的表头照记下的读、没记过的问一次模型
-   认列、数由程序照列取；认过的表头记进公司库 `form_drafts`（`colmap:` 一种表头一行，不是单据、不挂单），同一种只问一次。
+   料单、合同逐片经 `bll/formats/column_map`（与导入、整理同一份）——表头照记下的读、没记过的问一次模型认列，哪一行是什么
+   也问模型（2026-12-15 第三笔），数由程序照列取；认过的表头记进公司库 `form_drafts`（`colmap:` 一种表头一行，不是单据、
+   不挂单），同一种只问一次。
    没问成模型又没记过的那份退到通用表格比、`BoxFile.retry` 标着（读取备忘不记，下一次重读）。
    **另一个例外是扫描件与图片**（2026-09-23 用户：「核对功能不应该受到文件本身的 tag 的
    影响……不能因为给的是 pdf 或者 png 文件就不读其中文字了，而是什么格式都要读内容，
@@ -1256,8 +1257,8 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path |
         else:
             from bll.formats import column_map
 
-            # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）；不问模型，同导入（`save_contract_pieces`）
-            ml = column_map.read_material(path, fmt=fmt, all_fees=True, with_unsized=True, model=False).ml
+            # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）；没记过的表头也问一次（2026-12-15 第三笔）
+            ml = column_map.read_material(path, fmt=fmt, all_fees=True, with_unsized=True).ml
     except Exception:  # noqa: BLE001 - 合同本身已经读到了，明细读不出不该整份作废
         return 0
     if ml is None:

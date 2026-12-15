@@ -45,7 +45,7 @@ ai_form、明言大脑 present 2026-09-25 R1#5），每多写一个小函数就�
 核对报告 `check/rules._fmt`、`formats/ai_form`（`_num` / `_fmt`）、`form_check`、`sheet_facts`、
 Word 合同 `exports_contract._fmt`、对账单 `exports_statement_xls`、立面图 `dwg/elevation._fmt`、
 存成料单 `formats/to_order`、识别表自检 `parsers/scan_selfcheck`；格子转文字 `check/table_read`、
-`parsers/sheet_scan`、`xls_material`、`piece_table`。
+`parsers/sheet_scan`、`xls_material`、`piece_table`（2026-12-15 第三笔起 Excel 逐片由 `formats/table_rows` 读，同经这里）。
 同日合并那一笔（各路的交接）又换过来几处：转 DXF 编号图的 `parsers/scan_table.ScanRow.number`、
 通用表格比对 `check/generic_diff._num`、表单预填 `forms._num`（4 位）；写 `%g` 的残余
 `dwg/pieces`（14 处）、`check/cross_box._sizes_text`、`dwg/service` 的自动读取上限也都换成了 `fmt_num`。
@@ -67,6 +67,7 @@ Word 合同 `exports_contract._fmt`、对账单 `exports_statement_xls`、立面
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
 
@@ -120,6 +121,54 @@ def parse_num(text) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return got if math.isfinite(got) else None
+
+
+#: `num_and_unit` 认的写法：数前面那一段（「约」「R」「R=」）、数后面的单位
+_LEAD_LABEL_RE = re.compile(r"^[^\d]*[：:]")
+_ABOUT_RE = re.compile(r"^(?:约|大约)")
+_RADIUS_MARK_RE = re.compile(r"^[Rr][=:：]?")
+_NUM_HEAD_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(.*)$")
+_UNIT_RE = re.compile(r"^[^\d/]{0,4}$")
+
+
+def num_and_unit(text) -> tuple[float | None, str]:
+    """一格里带字的那一个数和它的单位（2026-12-15 表格语义交给模型之后：模型只指是哪一格，数由这里读）。
+
+    认的样子：前面可以有一段以冒号结尾、不带数字的名字（「单价:1175」「预付定金：19000」，委外单小计行显示格式里的名字），
+    可以有「约」「R」「R=」（「约1200」「R1578」）；后面可以跟单位（「1200mm」「3个」「156.55米」）或「元/单位」「/单位」
+    （「300元/个」交 (300, "个")）。整格只认一个数：「12mm切边共计3米」这种两个数的交 (None, "")——哪个是数量由模型指那一截字，
+    不由这里猜。读不出交 (None, "")。数字照 `clean_text` 归一（全角、千分位）。"""
+    s = clean_text(text).replace(" ", "").replace("　", "")
+    if not s:
+        return None, ""
+    s = _LEAD_LABEL_RE.sub("", s, count=1)
+    s = _RADIUS_MARK_RE.sub("", _ABOUT_RE.sub("", s, count=1), count=1)
+    m = _NUM_HEAD_RE.match(s)
+    if m is None:
+        return None, ""
+    rest = m.group(2)
+    if rest.startswith("元/"):
+        rest = rest[2:]
+    elif rest.startswith("/"):
+        rest = rest[1:]
+    if not _UNIT_RE.match(rest):
+        return None, ""
+    got = parse_num(m.group(1))
+    return (got, rest) if got is not None else (None, "")
+
+
+#: 一格里第一个「A×B」（乘号几种写法；后面可以还有字：「1169*4044 R≥4000」）。宽高写在同一格的那一列只经它读
+#: （`size_pair`；`quote/grid_items` 认那一列也用它）
+SIZE_PAIR_RE = re.compile(r"(?<![0-9.])(\d+(?:\.\d+)?)\s*(?:mm)?\s*[×xX*＊]\s*(\d+(?:\.\d+)?)")
+
+
+def size_pair(text) -> tuple[float, float] | None:
+    """一格里写着的「A×B」两个数，照写的先后交 (A, B)（哪个是宽由表头或本厂规则定，不在这里猜）；没有或有一个不大于 0 交 None。"""
+    m = SIZE_PAIR_RE.search(clean_text(text).translate(str.maketrans("＊×", "**")))
+    if m is None:
+        return None
+    a, b = parse_num(m.group(1)), parse_num(m.group(2))
+    return (a, b) if a and b and a > 0 and b > 0 else None
 
 
 def _faithful(num: float) -> str:

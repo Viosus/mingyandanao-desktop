@@ -36,6 +36,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from bll.numfmt import SIZE_PAIR_RE
 from bll.quote_core.model import QuoteItem, Source
 from bll.quote_core.num import D
 
@@ -71,8 +72,8 @@ _BRACKET_RE = re.compile(r"[（(\[【][^）)\]】]*[）)\]】]")
 _TAIL_UNIT_RE = re.compile(r"(?:mm|MM|毫米|㎡|m2|M2|元|个)$")
 _HAN_RE = re.compile(r"[一-鿿]")
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
-#: 一格里第一个「A×B」（同 `inputs._SIZE_RE` 的乘号写法，不要求后面没东西：「1169*4044 R≥4000」）
-_PAIR_RE = re.compile(r"(?<![0-9.])(\d+(?:\.\d+)?)\s*(?:mm)?\s*[×xX*＊]\s*(\d+(?:\.\d+)?)")
+#: 一格里第一个「A×B」（`numfmt.SIZE_PAIR_RE`，表格读法那一边同一个；不要求后面没东西：「1169*4044 R≥4000」）
+_PAIR_RE = SIZE_PAIR_RE
 #: 「1555+1955」：一格里用加号连着的几个尺寸
 _PLUS_RE = re.compile(r"^\s*\d+(?:\.\d+)?(?:\s*[+＋]\s*\d+(?:\.\d+)?)+\s*$")
 #: 表头最多往下找几行

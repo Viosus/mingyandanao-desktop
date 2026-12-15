@@ -33,7 +33,7 @@ from bll.numfmt import parse_num
 from bll.parsers.scan_table import COLUMNS, ScanTable
 from schemas.order import MaterialLine, MaterialList, MaterialSheet
 
-#: 落盘表头：序号列在前（xls_material 认料单要看到「序号」与「玻璃编号」），其余同识别表
+#: 落盘表头：序号列在前（读回来时「序号」「玻璃编号」那一行是表头），其余同识别表
 SHEET_COLUMNS = (("seq", "序号"), *COLUMNS)
 
 

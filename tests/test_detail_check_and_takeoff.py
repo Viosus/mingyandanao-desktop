@@ -63,7 +63,7 @@ def _good_rows():
 # ---------------------------------------------------------------- 料单读法
 
 def test_bending_radius_column_and_size_less_rows_below_the_total_are_read(tmp_path):
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     path = _sheet(tmp_path, _good_rows(), s_rows=[(f"{LAM}S弧", "栏杆-05", None, None, None, 1, None)])
     # 没写宽高的行只给核对用（2026-11-09 复核约定 A：`with_unsized=True` 只有核对框这么读），缺省读法不收
@@ -80,7 +80,7 @@ def test_bending_radius_column_and_size_less_rows_below_the_total_are_read(tmp_p
 
 
 def test_size_less_rows_that_are_not_pieces_are_not_taken(tmp_path):
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     path = _sheet(tmp_path, _good_rows(), s_rows=[("备注", "单价另议", None, None, None, 1, None),
                                                   (None, "运费共计", None, None, None, 1, None)])
@@ -89,16 +89,15 @@ def test_size_less_rows_that_are_not_pieces_are_not_taken(tmp_path):
 
 
 def test_contract_rows_stay_untouched_by_the_size_less_rows(tmp_path):
-    """`PieceTable.rows`（合同、价档、单据渲染读它）不收没写尺寸的那几行，只进 `unsized`。"""
-    import xlrd  # noqa: F401 - piece_table 用 xlrd 的表
-
-    from bll.parsers.piece_table import find_piece_table
-    from bll.check.table_read import _xls_open
+    """`PieceTable.rows`（合同、价档、单据渲染读它）不收没写尺寸的那几行，只进 `SheetRead.unsized`。"""
+    from bll.formats import column_map
+    from bll.formats.table_rows import piece_table
+    from tests.probes_column_map import answer
 
     path = _sheet(tmp_path, _good_rows(), s_rows=[(f"{LAM}S弧", "栏杆-05", None, None, None, 1, None)])
-    table = find_piece_table(_xls_open(path).sheets()[0])
-    assert [r.glass_no for r in table.rows] == ["立面玻璃1", "栏杆玻璃28", "栏杆玻璃11；异形"]
-    assert [r.glass_no for r in table.unsized] == ["栏杆-05"]
+    sr = column_map.read_material(path, ask=answer, ask_rows=answer, tiers=True).reads[0]
+    assert [r.glass_no for r in piece_table(sr).rows] == ["立面玻璃1", "栏杆玻璃28", "栏杆玻璃11；异形"]
+    assert [u[0].glass_no for u in sr.unsized] == ["栏杆-05"]
 
 
 # ---------------------------------------------------------------- 核对

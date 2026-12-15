@@ -49,7 +49,7 @@ def _outsourcing(path: Path, *, no: str = "W0000-0001", mark: str = "12610000000
 # ---------------------------------------------------------------- 5A 编号先取「标识」
 
 def _glass_nos(path: Path) -> list[str]:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     ml = parse_material_list(str(path))
     return [line.glass_no for sheet in ml.sheets for line in sheet.lines]

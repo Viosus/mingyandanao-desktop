@@ -43,7 +43,7 @@ def _quote_book(path: Path) -> Path:
 
 
 def test_a_quote_sheet_reads_position_as_glass_no_and_takes_the_contract_price(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     ml = parse_material_list(str(_quote_book(tmp_path / "报价单.xlsx")))
     lines = [line for sheet in ml.sheets for line in sheet.lines]

@@ -172,7 +172,7 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
     `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""
     from bll.formats.row_guard import DELETE_MARK_RE, _TOTAL_RE, _first_num  # noqa: PLC2701
     from bll.parsers.extra_rows import fee_like
-    from bll.parsers.piece_table import side_cols
+    from bll.formats.table_rows import side_cols
     from schemas.order import MaterialLine, MaterialSheet
 
     if head is None:
@@ -192,7 +192,7 @@ def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = "
         return str(row[col]).strip() if col is not None and col < len(row) else ""
 
     def side(row, key):
-        """宽 / 高：表头写着「宽1、宽2…」时取几格里最大的（`piece_table.side_cols`，2026-11-24），别的就是那一格。"""
+        """宽 / 高：表头写着「宽1、宽2…」时取几格里最大的（`table_rows.side_cols`，2026-11-24），别的就是那一格。"""
         nums = [v for c in side_cols(cols, key) if c < len(row) and (v := _first_num(str(row[c]).strip())) is not None]
         return max(nums) if nums else None
 

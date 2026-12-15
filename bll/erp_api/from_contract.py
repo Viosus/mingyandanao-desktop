@@ -311,19 +311,21 @@ def read_final(path, name: str = "", *, should_stop=None, partial: bool = False)
 
 def _from_document(path: str, shown: str, *, should_stop=None, partial: bool = False):
     """不是压缩包、不是图片的那一份：(待录入单, 话, 读法读出来的 ContractDoc)。"""
-    from bll.rules.contract_diff import TABLE_READ, as_workbook, read_contract
+    from bll.rules.contract_diff import as_workbook, read_contract
 
-    doc = read_contract(path, shown)
-    scanned = False
     is_pdf = _is_pdf(path)
-    if (not doc.pieces or getattr(doc, "read_by", "") == TABLE_READ) and not is_pdf:
-        # 大厂自己的生产加工单（旗滨、南玻）合同读法读不出逐片：照知识库「单据格式」读（2026-12-07 第 5 条）；
-        # 合同读法只是按表头认出来的（认不出版式那一道，2026-12-12），单据格式认得出就以它为准（它知道需方写在哪）；
-        # Word 里的表同样摆成工作簿再认
+    if not is_pdf:
+        # 知识库「单据格式」认得出的（大厂自己的生产加工单：旗滨、南玻，2026-12-07 第 5 条）先照它读、以它为准——厂里写的读法
+        # 知道需方写在哪（2026-12-12「单据格式认得出就以它为准」）；Word 里的表同样摆成工作簿再认。原先只在合同读法读不出逐片、
+        # 或只是按表头认出来的时候才看；2026-12-15 第三笔起 Excel 的表一律由模型认表头与行，合同读法读得出逐片不再说明它是
+        # 厂里自己的版式（旗滨那份的「汇总」表照样读得出逐片，需方却只有单据格式知道），所以先看单据格式（同 `column_map`
+        # 第 0 步），认上了也省下合同读法问模型的那两问
         with as_workbook(path, shown) as (book, _why):
             got = _format_draft(book, shown, **_partial_kw(partial)) if book else None
         if got is not None:
-            return got[0], got[1], doc
+            return got[0], got[1], None
+    doc = read_contract(path, shown)
+    scanned = False
     if not doc.ok or not doc.pieces:
         if is_pdf:
             # PDF 自己的字读不出逐片（扫描件、厂里合同以外的单据）：排成 Excel 再读（不认抬头，2026-11-24）；

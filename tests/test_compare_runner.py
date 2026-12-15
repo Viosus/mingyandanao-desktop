@@ -103,6 +103,38 @@ def test_an_old_archive_without_recorded_facts_is_read_from_its_workbook(tmp_pat
     assert rcg.judged(tmp_path / "老存档", "ga", {"expect": expect})[0]["判"] == cf.WRONG
 
 
+def test_the_parent_judges_by_the_recorded_facts_and_never_asks_the_model(tmp_path, monkeypatch) -> None:
+    """2026-12-16：第三笔起读 Excel 单据要问模型，主进程汇总时重读转出来的单据，拿这台数据盘上下发的 key 真问了 42 次。
+    记着硬数据的就用记着的（子进程在沙箱里拿测试 key 读的）；没记的老存档也不问模型地读；主进程里问模型直接抛。"""
+    from bll.ai import llm_client
+    from bll.formats import column_map
+
+    openpyxl = pytest.importorskip("openpyxl")
+    asked = []
+    monkeypatch.setattr(column_map, "ask_model", lambda prompt: asked.append(prompt) or {})
+    wb = openpyxl.Workbook()
+    for row in (["客户随手写的表"], ["编号", "宽", "高", "数量", "单价"], ["A-1", 1000, 2000, 2, 300]):
+        wb.active.append(row)
+    run = _run(tmp_path, "r1", {"ga": [_facts(price=570)]})
+    wb.save(run / "ga" / "ours_0.xlsx")
+    got = rcg.plan_facts(run, "ga")
+    assert got[0][1]["逐片"][0]["单价"] == 570, "记着的那一份为准，转出来的单据不重读"
+    gdir = tmp_path / "老存档" / "ga"
+    gdir.mkdir(parents=True)
+    wb.save(gdir / "ours_0.xlsx")
+    (gdir / "summary.json").write_text(json.dumps({"plans": [{"n": 0, "diff": []}]}), encoding="utf-8")
+    rcg.plan_facts(tmp_path / "老存档", "ga")
+    assert asked == [], "没记硬数据的老存档也不问模型"
+
+    before = llm_client.chat
+    with rcg._parent_never_asks():  # noqa: SLF001
+        with pytest.raises(RuntimeError, match="主进程不问模型"):
+            llm_client.chat([{"role": "user", "content": "x"}])
+        with pytest.raises(RuntimeError):
+            llm_client._send(None, None, stream=False, watch=None, should_stop=None)  # noqa: SLF001
+    assert llm_client.chat is before, "出来时换回去（测试在同一个进程里调 main）"
+
+
 def test_the_stability_table_counts_rounds_shapes_and_each_problem(tmp_path, capsys) -> None:
     groups = {"ga": {"name": "甲组", "expect": [cf.bless(_facts())]}, "gb": {"name": "乙组", "expect": [cf.bless(_facts())]}}
     runs = [_run(tmp_path, "第1遍", {"ga": [_facts()], "gb": [_facts()]}),

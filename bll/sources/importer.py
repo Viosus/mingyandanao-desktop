@@ -43,6 +43,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import threading
@@ -531,7 +532,7 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, with_unsize
     没记过的问一次模型（`model=False` 时不问：`tools/reparse_files.py`）；同一种表头记在 `conn` 那个库里、随调用方那一笔落库
     （不给 `conn` 它自己开一条、自己提交）。读出来了没过自检的照样交回，没过的那一句进 `warnings`；想问模型没问成又没读出的，
     原因（`Reading.told`：没问成模型的原因、宽高全是没算好值的公式格……）放进 `said`。
-    `with_unsized`：核对框连宽高空着的行也收（同 `parse_material_list`）。
+    `with_unsized`：核对框连宽高空着的行也收（`column_map.read_material` 同名参数）。
     `fmt`：调用方按内容判出来的 xls / xlsx（云端取回的文件可能没有后缀）。
     """
     from bll.formats import column_map
@@ -544,7 +545,9 @@ def _sniff_xls(src: Path, name_hint: str, *, all_fees: bool = False, with_unsize
     for kind in order:
         try:
             if kind == "contract":
-                c = parse_contract(src, all_fees=all_fees)
+                # `model=False`（批量重解析）合同那一读也不问模型（认表、认行都在 `column_map` 里）
+                with contextlib.nullcontext() if model else column_map.without_model():
+                    c = parse_contract(src, all_fees=all_fees, conn=conn)
                 # 合同号 2026-10-23 起不读：认合同靠价档或「供方」那一格
                 if c.price_rows or (c.supplier or "").strip():
                     return "contract", c
@@ -848,8 +851,8 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
     核对与提料单就没料可用。故同一份文件既存合同也存料单，共用一个 file_id、不重复归档。
 
     尺寸档合同读不出逐片明细（rows 为空），这里就什么都不做，行为与从前一致。
-    Excel 经 `column_map`（2026-12-15）：逐片表体是厂里开的固定版式（合同那条路读价档用的同一份 `piece_table`）照列位读，
-    客户的表头记过的照读；**不问模型**——不为每一份尺寸档合同多问一次。
+    Excel 经 `column_map`（2026-12-15）：表头记过的照读，没记过的问一次模型、记下来（第三笔，用户「没见过的也问」）；
+    合同那一读刚问过的这里不再花钱（同一份提示词这个进程里只问一次）。
     """
     try:
         if fmt.startswith("pdf"):
@@ -859,7 +862,7 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
         else:
             from bll.formats import column_map
 
-            ml = column_map.read_material(src, conn=conn, fmt=fmt, model=False).ml
+            ml = column_map.read_material(src, conn=conn, fmt=fmt).ml
     except Exception:  # noqa: BLE001 - 合同已经入库，明细读不出不该把整次导入拖黄
         return 0
     if ml is None:

@@ -6,7 +6,8 @@
 
 读法只用现成的两个解析器（对得上「自己出的合同自己的导入解析器还认得出」那条往返测试）：
 - 抬头、加工要求整段、合计、定金余款：`bll/parsers/xls_contract.parse_contract`（xlrd 1.2，.xls 与 .xlsx 都认）；
-- 逐片：`bll/parsers/piece_table.find_piece_table`，每张工作表都看，取有宽高的那一张（附明细的合同逐片在第二张）。
+- 逐片：`bll/formats/column_map.read_material`（2026-12-15 起哪一列、哪一行是什么交给模型认，程序照它取数），
+  每张工作表都看，取有宽高的那一张（附明细的合同逐片在第二张）。
 
 比法：
 - 抬头那几格逐格比（日期按 ISO 比，写法不同不算不一样）；
@@ -24,7 +25,7 @@
 **只摆事实不下结论**：哪一处该写成规则、哪一处是员工自己知道的、哪一处归程序管，交给模型判（`PROGRAM_FACTS` 一并交回）。
 
 **不只认合同（2026-11-01「优化转换规则」：用户要能选改哪一类单据的规则）**：订单、对账单、订货明细也用这一套读——
-逐片本来就按表头文字认（`find_piece_table`，几种单据同一个读法）；抬头按标签认的那一步多认几种叫法
+逐片本来就按表头认（几种单据同一个读法，2026-12-15 起表头交给模型认、`column_map.read_material`）；抬头按标签认的那一步多认几种叫法
 （客户名称 / 订货日期 / 交货日期…，`_HEAD_LABELS`），日期按 ISO 比；订货明细的加工要求在「备注」那一栏下面
 （`_requirements_under`）；程序写出来的对账单面积、金额、合计是公式、文件里不存算好的值（`_formula_gaps`），
 那几格一边没有值时不算不一样、在说明里写一句（另一边是员工用 Excel 存的、有值）。模块名与工具名照旧叫 contract_diff。
@@ -371,31 +372,26 @@ def _read_archive(path: str, doc: ContractDoc) -> ContractDoc:
 def _read_book(doc: ContractDoc) -> None:
     """一份 xlrd 打得开的工作簿（`doc.path`）读成合同。读不出在 notes 里说。"""
     path = doc.path
-    try:
-        import xlrd
+    from bll.formats import column_map
+    from bll.formats.table_rows import piece_table
+    from bll.parsers.xls_contract import parse_contract
 
-        from bll.parsers.piece_table import find_piece_table
-        from bll.parsers.xls_contract import parse_contract
-
-        contract = parse_contract(path)
-        book = xlrd.open_workbook(path)
-    except Exception as exc:  # noqa: BLE001 - 读不出就说读不出，不让调用方崩
-        from bll import errtext
-
-        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}）。")
+    # 哪一列、哪一行是什么只经 `column_map`（2026-12-15 第三笔：模型认、程序照它取数；同一份表这个进程里只问一次，
+    # 下面 `parse_contract` 再读一遍不再花钱）
+    got = column_map.read_material(path, tiers=True)
+    if got.why == column_map.UNREADABLE:
+        doc.notes.append(f"「{doc.name}」打不开或读不了（文件损坏、加了密，或者不是表格）。")
         return
+    contract = parse_contract(path)
     doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
     doc.requirements, doc.numbered = _requirements(contract.requirements_text)
     # 每一张写着逐片尺寸的工作表都算（2026-12-07 用户第 10 条：多工作表的单据要读全；原先只留行数最多的那一张）：
     # 后一张每一行（编号 + 高 + 宽 + 数量）前面都见过的是同一批货的另一种写法（合同那张逐片列了、明细又列一遍），不再算
     taken: list = []
     seen_rows: Counter = Counter()
-    for i in range(book.nsheets):
-        try:
-            table = find_piece_table(book.sheet_by_index(i))
-        except Exception:  # noqa: BLE001 - 一张表读不出就看下一张
-            continue
-        if table is None or not table.rows:
+    for sr in got.reads:
+        table = piece_table(sr)
+        if not table.rows:
             continue
         sized = [r for r in table.rows if r.height_mm is not None or r.width_mm is not None]
         if not sized:
@@ -454,10 +450,6 @@ def _read_book(doc: ContractDoc) -> None:
             doc.products = list(dict.fromkeys(x for x in [p.product for p in got] + list(doc.products)
                                               if str(x or "").strip()))
     _fill_by_arithmetic(doc)
-    try:
-        book.release_resources()
-    except Exception:  # noqa: BLE001 - 收不掉不要紧
-        pass
     doc.ok = True
 
 
@@ -600,7 +592,8 @@ def _pieces_from_cells(path: str) -> list[Piece]:
 
 # ---------------------------------------------------------------- 按表头认（认不出版式的那一道，2026-12-12）
 #
-# 用户：「确认一下是否任何模板的合同都能读取，而不是只能读几种」。上面两道（`find_piece_table` 认厂里那几种表头、
+# 用户：「确认一下是否任何模板的合同都能读取，而不是只能读几种」。上面两道（当时的 `piece_table.find_piece_table` 认厂里那几种表头，
+# 2026-12-15 起 Excel 换成模型认表头的 `column_map.read_material`；
 # `_pieces_from_cells` 认照原样排版抄出来的表）都要一列「编号」、高宽分两列；别家的模板、Word 大合同（「序号 | 产品结构配置 |
 # 产品尺寸范围 1600*9000 | 数量 | 单价 | 总价」）一行都读不出。这一道借报价那一份按表头认列的读法（`bll/quote/grid_items.read_table`：
 # 几十种表头叫法、尺寸合在一格、配置往下带、合计小计不算——同一张表怎么读只此一份），只在这里多认价钱那两列。

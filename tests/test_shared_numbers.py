@@ -293,7 +293,7 @@ def test_extra_charge_notes_keep_their_digits(tmp_path) -> None:
     1234567 个说成 1.23457e+06 个、1234.5678 元/个说成 1234.57 元/个。断言落在括号里——名字
     「粘附框共计1234.567米」本身就带着原文，只查子串「1234.567米」老代码上也过（2026-10-04 复核指出）。"""
     openpyxl = pytest.importorskip("openpyxl")
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     wb = openpyxl.Workbook()
     ws = wb.active

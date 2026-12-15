@@ -17,8 +17,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from bll.parsers.xls_contract import parse_contract          # noqa: E402
-from bll.parsers.xls_material import parse_material_list     # noqa: E402
+from tests.probes_column_map import read_contract            # noqa: E402
+from tests.probes_column_map import read as parse_material_list     # noqa: E402
 from tests.probes_column_map import read as read_customer     # noqa: E402 - 客户料单经 column_map（2026-12-15）
 
 PRICED_XLS = ROOT / "samples" / "26.8.13山东冠鲁歇甲城料单带单价.xls"
@@ -41,7 +41,7 @@ def noprice():
 
 @pytest.fixture(scope="module")
 def contract():
-    return parse_contract(str(CONTRACT_XLS))
+    return read_contract(str(CONTRACT_XLS))
 
 
 # ---------- 带价料单 ----------

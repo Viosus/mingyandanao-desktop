@@ -137,11 +137,14 @@ def replay(tape_dir: Path, work: Path, *, patch=setattr, expect: list | None = N
         patch(clock, "now", lambda: recorded)
     # 进程里记着的几样先清掉（上一盘留下的「这个模型没开通」「这份文件解析过了」不许带到这一盘）
     from bll.ai import llm_client
-    from bll.formats import parsex, twice
+    from bll.formats import column_map, parsex, twice
 
     twice.reset_unavailable()
     llm_client.reset_param_memo()
     parsex.forget()
+    # 认表认行「同一份提示词这个进程里只问一次」：同一组几盘的输入一样、问话一样，不清的话后一盘拿的是前一盘的回答
+    # （全套里一个进程连放好几盘，2026-12-16 第三笔收进同一组两遍答得不一样的盘才撞出来）
+    patch(column_map, "_ASKED", {})
     # 文档解析服务：这一盘录过它的结果才放行（放的是录下来的那一份，`Player` 换掉了真交出去的那一步）；没录过就照「用不了」走
     patch(parsex, "_BLOCKED", "" if tape.get("文档解析") else "回放的这一盘里没有文档解析的结果。")
     player = llm_cassette.Player(tape)

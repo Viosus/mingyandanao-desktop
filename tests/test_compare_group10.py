@@ -49,7 +49,7 @@ def _summary_sheet(path, *, header=None, rows=None, merged=True):
 # ---------------------------------------------------------------- 程序直接读下单汇总
 
 def test_the_order_summary_is_read_by_the_program(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     ml = parse_material_list(str(_summary_sheet(tmp_path / "汇总.xlsx")))
     lines = [ln for s in ml.sheets for ln in s.lines]
@@ -60,7 +60,7 @@ def test_the_order_summary_is_read_by_the_program(tmp_path) -> None:
 
 
 def test_without_merged_cells_an_empty_config_is_not_guessed(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     ml = parse_material_list(str(_summary_sheet(tmp_path / "汇总.xlsx", merged=False)))
     lines = [ln for s in ml.sheets for ln in s.lines]
@@ -69,7 +69,7 @@ def test_without_merged_cells_an_empty_config_is_not_guessed(tmp_path) -> None:
 
 
 def test_the_actual_price_column_is_used_only_without_a_contract_price(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     header = ["玻璃配置", "宽（mm）", "高（mm）", "数量（块）", "使用部位", "实际价"]
     rows = [["6+12A+6", 1000, 2000, 1, "一层", 199]]
@@ -78,7 +78,7 @@ def test_the_actual_price_column_is_used_only_without_a_contract_price(tmp_path)
 
 
 def test_a_real_number_column_still_wins_over_the_position(tmp_path) -> None:
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import read as parse_material_list
 
     header = ["编号", "玻璃配置", "宽（mm）", "高（mm）", "数量（块）", "使用部位"]
     rows = [["BL-01", "6+12A+6", 1000, 2000, 1, "一层"]]
@@ -86,15 +86,16 @@ def test_a_real_number_column_still_wins_over_the_position(tmp_path) -> None:
     assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["BL-01"]
 
 
-def test_a_sheet_without_a_config_column_is_still_left_to_the_model(tmp_path) -> None:
-    """组8 的料单（「材料编号 | 规格型号 | 宽（W）| 高（H）」）：新认的单字宽高读得出尺寸，但没有「玻璃配置」那一列，
-    读出来的逐片一行都没有产品名称——照旧不由程序读。"""
-    from bll.parsers.xls_material import parse_material_list
+def test_a_sheet_whose_config_column_is_named_otherwise(tmp_path) -> None:
+    """组8 的料单（「材料编号 | 规格型号 | 宽（W）| 高（H）」）：原先词表认不出「规格型号」是玻璃配置，读出来一行产品名称都没有，
+    只好整份交给模型（2026-11-01 组10 那条「只认带玻璃配置列的表」）。第三笔起哪一列是配置由模型认，照读、配置照抄；
+    那条闸是给词表读法的，跟着词表一起删了。"""
+    from tests.probes_column_map import read as parse_material_list
 
     header = ["序号", "材料编号", "规格型号", "宽（W）", "高（H）", "数量", "面积"]
     rows = [[1, "N-BL-06", "12+12Ar+12", 1784, 5719, 1, 10.2]]
     ml = parse_material_list(str(_summary_sheet(tmp_path / "料单.xlsx", header=header, rows=rows, merged=False)))
-    assert not any(s.lines for s in ml.sheets)
+    assert [(ln.glass_no, ln.product_config) for s in ml.sheets for ln in s.lines] == [("N-BL-06", "12+12Ar+12")]
     header = ["玻璃配置", "宽度", "高度", "数量（块）", "使用部位"]
     rows = [["6+12A+6", 1000, 2000, 1, "一层"]]
     ml = parse_material_list(str(_summary_sheet(tmp_path / "汇总2.xlsx", header=header, rows=rows, merged=False)))
@@ -102,19 +103,38 @@ def test_a_sheet_without_a_config_column_is_still_left_to_the_model(tmp_path) ->
     header = ["使用部位", "宽度", "高度", "数量"]
     ml = parse_material_list(str(_summary_sheet(tmp_path / "汇总3.xlsx", header=header,
                                                 rows=[["一层", 1000, 2000, 1]], merged=False)))
-    assert not any(s.lines for s in ml.sheets), "「使用部位」当编号也只认带配置列的表"
+    assert [(ln.glass_no, ln.product_config) for s in ml.sheets for ln in s.lines] == [("一层", "")]   # 原件没写，不猜
 
 
-def test_our_own_glass_takeoff_sheet_is_still_left_to_the_model(tmp_path) -> None:
-    """程序自己出的「玻璃尺寸统计」表头是「部位」，宽高写「缺数据」的行程序读表会悄悄丢掉：光秃秃的「部位」不当编号认。"""
+def test_our_own_glass_takeoff_sheet_is_still_left_to_the_model(tmp_path, monkeypatch) -> None:
+    """程序自己出的「玻璃尺寸统计」表头是「部位」（写的是栏板玻璃、门扇玻璃这种类别，不当编号，提示词规矩 3），
+    宽高写「缺数据」的那一片缺省读法不收：照实说少收了几片，整理页不拿程序读的这一份接管（不然悄悄少一片）。"""
+    from bll.formats import column_map, sheet_facts
     from bll.formats.glass_takeoff import _DETAIL_COLS  # noqa: PLC2701
-    from bll.parsers.xls_material import parse_material_list
+    from tests.probes_column_map import answer
+    from tests.test_sheet_facts_selfcheck import _Content
 
     assert "部位" in _DETAIL_COLS
     rows = [[1, "LM-01", "西立面", "栏板玻璃", "8+1.52PVB+8", 740, 2020, 2],
             [2, "LM-01", "西立面", "门扇玻璃", "8+1.52PVB+8", "缺数据", 2020, 1]]
     path = _summary_sheet(tmp_path / "统计.xlsx", header=list(_DETAIL_COLS)[:8], rows=rows, merged=False)
-    assert not any(s.lines for s in parse_material_list(str(path)).sheets)
+    table = {"tables": [{"sheet": "汇总", "header_row": 1, "columns": {   # 模型照提示词认的样子：「部位」不当编号
+        "seq": "序号", "drawing_no": "图号", "product_config": "玻璃配置", "width_mm": "宽 W(mm)", "height_mm": "高 H(mm)",
+        "qty": "数量(块)"}}]}
+    unsized = {"items": [{"sheet": "汇总", "row": 3, "kind": "unsized"}]}
+
+    def model(prompt: str) -> dict:
+        return unsized if "不是一片玻璃" in prompt else table
+
+    got = column_map.read_material(path, ask=model, ask_rows=model)
+    assert got.ok
+    assert [(ln.glass_no, ln.drawing_no, ln.width_mm) for s in got.ml.sheets for ln in s.lines] == [("", "LM-01", 740.0)]
+    assert "表里有 1 片玻璃宽高没写成数，没收进来。" in got.ml.warnings
+    wide = column_map.read_material(path, ask=model, ask_rows=model, with_unsized=True)
+    assert [ln.width_mm for s in wide.ml.sheets for ln in s.lines] == [740.0, None]
+    monkeypatch.setattr(column_map, "ask_model", model)
+    assert not sheet_facts.collect(_Content(path)).has_rows
+    assert not sheet_facts.collect(_Content(path), ask=answer).has_rows       # 替身认不出没有编号列的表：也不接管
 
 
 @every_row("head, want", [

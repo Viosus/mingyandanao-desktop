@@ -72,15 +72,17 @@ def test_a_sheet_formatted_out_to_column_200_reports_its_real_width(tmp_path) ->
 
     from bll.check.table_read import read_tables
 
+    # 不是玻璃明细的一张表（是玻璃明细的就读成料单了，说的是片数不是列数；2026-12-15 第三笔起「玻璃编码 | 宽 | 高」
+    # 这种表由模型认成料单——整张表数量都空着算原件没写）
     wb = Workbook()
     ws = wb.active
-    ws.append(["序号", "玻璃编码", "成品宽度(mm)", "成品高度(mm)"])
-    ws.append(["1", "A-1", "1000", "2000"])
+    ws.append(["日期", "客户", "地址", "电话"])
+    ws.append(["2026-12-01", "甲公司", "北京", "010-1234"])
     ws.cell(row=1, column=200).font = Font(bold=True)        # 设过格式、没有值：openpyxl 的 max_column 就成了 200
     p = tmp_path / "幕墙.xlsx"
     wb.save(str(p))
     table = read_tables(p)[0]
-    assert table.headers == ["序号", "玻璃编码", "成品宽度(mm)", "成品高度(mm)"]
+    assert table.headers == ["日期", "客户", "地址", "电话"]
     box = read_box([str(p)], label="核对框 1")
     assert "4 列 1 行" in box.files[0].note and "200 列" not in box.files[0].note
 

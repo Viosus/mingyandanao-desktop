@@ -242,16 +242,18 @@ def test_preparer_is_never_a_login_id_or_the_word_for_this_machine(out_dir, monk
 
 
 def test_generated_order_can_be_read_back_by_our_own_parser(out_dir):
-    """自己出的订单自己还能读回来——`bll/parsers/piece_table` 本来就认这张表。"""
-    from bll.parsers.piece_table import find_piece_table
+    """自己出的订单自己还能读回来——用的就是导入用的那套读法（`column_map` 认表头、`table_rows` 认行）。"""
+    from bll.formats import column_map
+    from bll.formats.table_rows import piece_table
 
     conn = db.connect(":memory:")
     oid = _seed(conn)
     path, _missing, _note = exports_order_xls.render_order_xlsx(conn, oid, _VALUES)
     conn.close()
 
-    table = find_piece_table(xlrd.open_workbook(str(path)).sheet_by_index(0))
-    assert table is not None, "自己出的订单，自己的解析器认不出来"
+    got = column_map.read_material(path, tiers=True)
+    assert got.reads, "自己出的订单，自己的读法认不出来"
+    table = piece_table(got.reads[0])
     assert len(table.rows) == len(_LINES)
     assert [r.product_config for r in table.rows] == [line[0] for line in _LINES]
     assert [r.height_mm for r in table.rows] == [float(line[1]) for line in _LINES]
