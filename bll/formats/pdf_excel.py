@@ -348,6 +348,7 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
     import pypdfium2.raw as raw
 
     from bll import pdfium_guard
+    from bll.formats.content import char_code
 
     grab = PageGrab()
     raw_chars: list = []
@@ -387,7 +388,9 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
             for j in range(count):
                 if raw.FPDFText_IsGenerated(text_page, j) == 1:
                     continue                    # pdfium 自己补的空格与换行，不是页上的字
-                code = int(raw.FPDFText_GetUnicode(text_page, j))
+                # 行尾断字的「-」pdfium 取出来是 0x02：`char_code` 照 pdfium 自己的断字标记给「-」（2026-12-14，
+                # 原先落进下面「控制字符」那一支、裁图让模型认；生产任务单 PDF「HNMK-HDMLC20…」就是它）
+                code = char_code(raw, text_page, j)
                 if code in (0xFFFE, 0xFFFF) or code in (10, 13):
                     continue
                 blind = False
@@ -395,8 +398,8 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
                     code = 32                   # 制表符当空格
                 elif code < 32 or 0x7F <= code < 0xA0:
                     # 控制字符：字体没有字码对照表（ToUnicode）时抽出来就是它，不是页上那个字（写进 Excel 还会
-                    # 整份存不下）。生产任务单 PDF 实见 \x02，页上画的是折行处的「-」（「HNMK-HDMLC20…」）——
-                    # 原先丢掉、编号拼错了。位置、字体照记下来（ch 空着），读完整份之后照图认（`_read_blind`）
+                    # 整份存不下）。原先丢掉过一次、编号拼错了（生产任务单 PDF 实见的 \x02 是行尾断字，
+                    # 2026-12-14 起上面 `char_code` 直接认成「-」）。位置、字体照记下来（ch 空着），读完整份之后照图认（`_read_blind`）
                     blind = True
                 if not raw.FPDFText_GetLooseCharBox(text_page, j, ctypes.byref(rect)):
                     continue

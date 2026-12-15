@@ -136,10 +136,12 @@ def _pdf_pages(path: Path) -> list[str]:
     """逐页抽文字层。**每一次碰 pdfium 都在 `pdfium_guard.held()` 里，一页一段、当场显式关**
     （2026-10-04 erpf-39 复核实测：PDFium 不是线程安全的，两个线程同时开 / 读 / 关 PDF 进程当场没了，
     日志一个字不留；知识库「从文件导入」在界面线程上调这里，同时收件箱 / 核对框后台在读 PDF 就会撞上）。
-    一段里只做 pdfium 的事：不发信号、不调回调、不拿别的锁（见 `bll/pdfium_guard.py` 文件头）。"""
+    一段里只做 pdfium 的事：不发信号、不调回调、不拿别的锁（见 `bll/pdfium_guard.py` 文件头）。
+    行尾断字记号换回「-」（`content.page_text`，2026-12-14：原先 U+FFFE 照原样存进了库）。"""
     import pypdfium2 as pdfium
 
     from bll import pdfium_guard
+    from bll.formats.content import page_text
 
     with pdfium_guard.held():
         doc = pdfium.PdfDocument(str(path))
@@ -153,7 +155,7 @@ def _pdf_pages(path: Path) -> list[str]:
                 try:
                     tp = page.get_textpage()
                     try:
-                        out.append(tp.get_text_range())
+                        out.append(page_text(tp))
                     finally:
                         tp.close()
                 finally:

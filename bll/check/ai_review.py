@@ -420,7 +420,8 @@ def _grid_views(v: FileView, grids, max_rows: int, max_cols: int) -> None:
 def _pdf_head_text(path: str, max_chars: int) -> tuple[str, int, int]:
     """PDF 正文的前 `max_chars` 字（pdfium，抽够就停）。返回 (文字, 总页数, 抽了几页)。读不了返回空文字。
 
-    行的整理与读图那条（`drawings._open_pdf_text`）一样：去空行、行尾断字记号 U+FFFE 换回「-」。
+    行的整理与读图那条（`drawings._open_pdf_text`）一样：去空行；行尾断字记号 U+FFFE 在 `_pdf_text_pages` 里已经换回「-」
+    （`content.page_text`，2026-12-14 收成一处）。
     """
     try:
         from bll.drawings import _drawing_text_max_pages  # noqa: PLC2701 - 同仓，共用同一个页数上限
@@ -433,8 +434,7 @@ def _pdf_head_text(path: str, max_chars: int) -> tuple[str, int, int]:
         return "", 0, 0
     if why:
         return "", total, 0
-    lines = [ln.strip() for _i, t in pages for ln in t.replace("\ufffe", "-").splitlines()
-             if ln.strip()]
+    lines = [ln.strip() for _i, t in pages for ln in t.splitlines() if ln.strip()]
     return "\n".join(lines), total, len(pages)
 
 

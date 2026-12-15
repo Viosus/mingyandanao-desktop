@@ -206,6 +206,7 @@ def _pdf_page_one_kind_read(p: Path) -> str:
         import pypdfium2 as pdfium
 
         from bll import pdfium_guard
+        from bll.formats.content import page_text
 
         # 开、抽第 1 页、关是锁里的一段（bll/pdfium_guard；对话页放文件判档在界面线程上走到这里）
         with pdfium_guard.held():
@@ -216,7 +217,7 @@ def _pdf_page_one_kind_read(p: Path) -> str:
                 page = doc[0]
                 textpage = page.get_textpage()
                 try:
-                    text = re.sub(r"\s+", "", textpage.get_text_range() or "")
+                    text = re.sub(r"\s+", "", page_text(textpage))
                     titled = _titled_document(text)
                     if not titled and _piece_list_words(text):
                         grab = _grab_piece_list(doc, page, textpage, text)
@@ -315,13 +316,14 @@ def _grab_piece_list(doc, page, textpage, first: str) -> dict | None:
 
     from bll import pdfium_guard
     from bll.dwg.pdf_vector import _rotate_page  # noqa: PLC2701 - 同仓，/Rotate 的转法只此一份
+    from bll.formats.content import char_code, page_text
 
     total = _PIECE_TOTAL_WORD in first
     if not total and len(doc) > 1:
         last = doc[len(doc) - 1]
         tail = last.get_textpage()
         try:
-            total = _PIECE_TOTAL_WORD in re.sub(r"\s+", "", tail.get_text_range() or "")
+            total = _PIECE_TOTAL_WORD in re.sub(r"\s+", "", page_text(tail))
         finally:
             tail.close()
             last.close()
@@ -340,7 +342,7 @@ def _grab_piece_list(doc, page, textpage, first: str) -> dict | None:
         if raw.FPDFText_IsGenerated(textpage.raw, i) == 1:
             chars.append(None)                          # pdfium 补的空格 / 换行：两段文字对象之间，当一格的边界
             continue
-        code = int(raw.FPDFText_GetUnicode(textpage.raw, i) or 0)
+        code = char_code(raw, textpage.raw, i)          # 行尾断字的「-」照「-」认（content._PDFIUM_HYPHEN）
         if not code:
             continue
         ch = chr(code)

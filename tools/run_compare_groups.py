@@ -54,6 +54,8 @@ key 的百炼账户欠费。用户问「欠费都是在哪里花的 token？」�
 - `--snapshot-patch 名字`：沙箱里那份规则快照先照 `tools/<名字>.py` 的 `patch_snapshot(pages)` 改过再跑——还没写进公司库的
   规则改动先在沙箱里量。
 - 模型配置只认 `<data_root>/config/llm.test.yaml`（测试那把 key，2026-10-24 拍板）；真数据盘一个字节不写。
+  `--llm 路径` 明给一份（2026-12-14 用户：「用中融的 api 跑」，同 `run_chat_eval --llm`）：只读进内存，各组 `summary.json` 记着用的哪份；
+  那份的模型名与测试那份不一样时记进基准的「另说」（发版闸门不认），只换 key 不算另说。
 - 本厂资料与规则快照一律是测试那一家的（`measure_doc_fill.TEST_COMPANY`，2026-11-17 用户：「所有的测试以锦绣前程这边的
   结果为准」）：这台电脑登录着哪一家都一样，登录着别家时用留底 `docs/比对组/测试用本厂资料/`（`measure_doc_fill._test_materials`）。
 """
@@ -285,7 +287,7 @@ def save_tape(folder: Path, key: str, spec: dict, tape: dict, summary: dict, *, 
 # ---------------------------------------------------------------- 一组（子进程里跑）
 
 def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch: str,
-              models: dict | None = None, record: bool = True, claude: bool = False) -> int:
+              models: dict | None = None, record: bool = True, claude: bool = False, llm_path: str = "") -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     log = open(out_dir / "run.txt", "w", encoding="utf-8")
 
@@ -313,7 +315,9 @@ def run_child(key: str, spec: dict, out_dir: Path, *, once: bool, snapshot_patch
             # 每一段都写成 Claude 的名字：回执估钱、录回放、报告里认得出是谁答的（真发出去的请求由 claude_backend 翻）
             models = dict.fromkeys(("llm_text_model", "vision_model", "text_model", "second_model"), claude_backend.MODEL)
         sandbox = mdf._sandbox(source_first=False, twice_on=not once, materials=golden_materials(spec),  # noqa: SLF001
-                               **models)
+                               llm_path=llm_path or None, **models)
+        if llm_path:
+            summary["模型配置"] = str(llm_path)
         if client is not None:
             claude_backend.install(client)              # 录回放的 Recorder 在它之后装，才录得到 Claude 的回答
             summary["对照模型"] = f"{claude_backend.MODEL}（effort {claude_backend.EFFORT}）"
@@ -638,6 +642,24 @@ def _not_golden(groups_file: str, specs: dict[str, dict]) -> bool:
     return bool(why)
 
 
+def _other_models(picked: Path, test_key: Path) -> str:
+    """`--llm` 给的那份与测试那份的模型名（text / vision 两段）不一样时，回一句记进基准的「另说」（发版闸门不认）；
+    只换了 key 回空串。只读模型名，key 一个字都不碰。读不出照「不一样」说。"""
+    import yaml
+
+    def models(path: Path) -> tuple:
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        except (OSError, yaml.YAMLError):
+            return ("?",)
+        return tuple(str((data.get(seg) or {}).get("model") or "") for seg in ("text", "vision"))
+
+    want, got = models(test_key), models(picked)
+    if test_key.is_file() and want == got and "?" not in got:
+        return ""
+    return f"模型配置用 {picked.name}（模型 {' / '.join(got)}，与测试那份不同）"
+
+
 def run_round(keys: list[str], out: Path, groups_file: str, flags: list[str], jobs: int) -> list[str]:
     """一遍：每一组一个子进程、`jobs` 组并着跑。回没跑成的那几组。"""
     queue, running, failed = list(keys), [], []
@@ -681,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vision-model", default="", help="看图那一段换哪个模型")
     ap.add_argument("--text-model", default="", help="formats.yaml 的 model.text（整理成文 / 订货明细 / 图纸第一层）换哪个模型")
     ap.add_argument("--no-record", action="store_true", help="不录模型的回答（缺省每一遍都录一盘在 <组>/回放/）")
+    ap.add_argument("--llm", default="", help="模型配置 yaml（缺省 <data_root>/config/llm.test.yaml）；只读进内存")
     ap.add_argument("--claude", action="store_true",
                     help="每一次问模型都换成 Claude 最强那一档（tools/claude_backend.py）；只许跑黄金集里仿制核过的组")
     ap.add_argument("--check", nargs="*", default=None, metavar="目录",
@@ -696,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_child(args.child, groups[args.child], Path(args.out), once=args.once,
                          snapshot_patch=args.snapshot_patch, record=not args.no_record, claude=args.claude,
                          models={"llm_text_model": args.llm_text_model, "vision_model": args.vision_model,
-                                 "text_model": args.text_model or None})
+                                 "text_model": args.text_model or None}, llm_path=args.llm)
 
     keys = pick_groups(groups, args.group)
     if args.bless:
@@ -730,9 +753,14 @@ def main(argv: list[str] | None = None) -> int:
     from bll.config import data_root
 
     test_key = data_root() / "config" / "llm.test.yaml"
-    if not test_key.is_file():
+    if args.llm:
+        if not Path(args.llm).is_file():
+            print(f"--llm 给的模型配置不在：{args.llm}")
+            return 2
+    elif not test_key.is_file():
         print(f"真跑一律走测试那把 key（{test_key}），这台机器上没有这份文件。")
         return 2
+    other_models = _other_models(Path(args.llm), test_key) if args.llm else ""
     repeat = max(1, int(args.repeat))
     out = Path(args.out) if args.out else OUT_ROOT / (clock.stamp() + ("-once" if args.once else "")
                                                       + ("-claude" if args.claude else ""))
@@ -743,6 +771,7 @@ def main(argv: list[str] | None = None) -> int:
     flags = (["--once"] if args.once else []) + (["--snapshot-patch", args.snapshot_patch] if args.snapshot_patch else [])
     flags += ["--no-record"] if args.no_record else []
     flags += ["--claude"] if args.claude else []
+    flags += ["--llm", args.llm] if args.llm else []
     for opt, value in (("--llm-text-model", args.llm_text_model), ("--vision-model", args.vision_model),
                        ("--text-model", args.text_model)):
         if value:
@@ -763,7 +792,8 @@ def main(argv: list[str] | None = None) -> int:
     (out / "稳定性.json").write_text(json.dumps({k: {str(n): r for n, r in v.items()} for k, v in table.items()},
                                               ensure_ascii=False, indent=1), encoding="utf-8")
     note = "；".join(x for x in (f"规则快照照 {args.snapshot_patch} 改过" if args.snapshot_patch else "",
-                                "换过模型" if (args.llm_text_model or args.vision_model or args.text_model) else "") if x)
+                                "换过模型" if (args.llm_text_model or args.vision_model or args.text_model) else "",
+                                other_models) if x)
     if Path(args.groups_file).resolve() == GROUP_FILE.resolve():
         append_baseline(keys, groups, round_dirs, once=args.once, note=note)   # 发版闸门只认比对组那份清单
     if failed:

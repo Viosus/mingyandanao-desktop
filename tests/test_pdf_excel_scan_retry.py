@@ -376,20 +376,23 @@ def test_without_the_model_the_char_is_pasted_as_a_picture_and_not_reported(tmp_
 
 @pytest.mark.skipif(not REPORT.is_file(), reason="samples/ 里没有 ReportServer.pdf（真实客户单据不进 git）")
 def test_the_hyphens_in_the_production_order_pdf_come_back(monkeypatch) -> None:
-    """生产任务单 PDF 第 105 页「HNMK-HDMLC20…」折行处那个「-」字码是 \\x02：原先丢掉，编号拼成「HNMKHDMLC20」。"""
+    """生产任务单 PDF 第 105 页「HNMK-HDMLC20…」折行处那个「-」字码是 \\x02：原先丢掉，编号拼成「HNMKHDMLC20」；
+    后来裁图让模型认。2026-12-14 起照 pdfium 自己的断字标记直接认成「-」（`content.char_code`），不再问模型。"""
     import pypdfium2 as pdfium
 
     params = pe.load_params()
     doc = pdfium.PdfDocument(str(REPORT))
     grab = pe._read_page(doc, 104, params)                                     # noqa: SLF001
     doc.close()
-    assert len(grab.blind) == 1 and "".join(c.ch for c in grab.chars).count("HNMK") == 1
-    monkeypatch.setattr(S, "vision_unready", lambda: "")
-    monkeypatch.setattr(S, "read_lines", lambda rgb, boxes, batch, should_stop=None, **kw:
-                        ({k: "HNMK-" for k in range(len(boxes))}, ""))
+    assert grab.blind == [], "行尾断字的「-」不该再当认不出的字"
+    assert "".join(c.ch for c in grab.chars).count("HNMK-") == 1
+
+    def no_model(*_a, **_k):
+        raise AssertionError("行尾断字的「-」不该再裁图问模型")
+
+    monkeypatch.setattr(S, "read_lines", no_model)
     pages = [pe.PageGrab() for _ in range(104)] + [grab]
     assert pe._read_blind(REPORT, pages, params) is False                      # noqa: SLF001
-    assert grab.blind == [] and grab.blind_read == 1
     wb, _stats = pe.build_workbook([grab], params)
     values = [str(c.value) for row in wb.active.iter_rows() for c in row if c.value is not None]
     assert any(v.startswith("HNMK-") for v in values), values

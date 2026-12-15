@@ -141,3 +141,19 @@ def test_keys_are_scrubbed_from_the_model_config_kept_with_a_tape() -> None:
     got = rcg._without_keys(cfg)  # noqa: SLF001
     assert "sk-secret" not in json.dumps(got, ensure_ascii=False) and got["text"]["model"] == "m"
     assert got["extra"][0]["name"] == "n" and got["extra"][0]["access_token"] != "t"
+
+
+def test_a_given_model_config_with_the_same_models_is_not_a_different_run(tmp_path) -> None:
+    """`--llm` 换一份模型配置（2026-12-14 用户：「用中融的 api 跑」）：只换 key 不算「另说」，模型名不一样才记（发版闸门不认）。"""
+    test_key = tmp_path / "llm.test.yaml"
+    test_key.write_text("text: {model: qwen4-max, api_key: sk-a}\nvision: {model: qwen4-max, api_key: sk-a}\n", encoding="utf-8")
+    same = tmp_path / "llm.yaml"
+    same.write_text("text: {model: qwen4-max, api_key: sk-b}\nvision: {model: qwen4-max, api_key: sk-b}\n", encoding="utf-8")
+    other = tmp_path / "other.yaml"
+    other.write_text("text: {model: qwen-x, api_key: sk-c}\nvision: {model: qwen4-max, api_key: sk-c}\n", encoding="utf-8")
+    assert rcg._other_models(same, test_key) == ""  # noqa: SLF001
+    said = rcg._other_models(other, test_key)  # noqa: SLF001
+    assert "other.yaml" in said and "qwen-x" in said and "sk-" not in said
+    groups = tmp_path / "清单.json"
+    groups.write_text(json.dumps({"groups": {"g1": {"name": "组1"}}}, ensure_ascii=False), encoding="utf-8")
+    assert rcg.main(["--llm", str(tmp_path / "gone.yaml"), "--groups-file", str(groups), "--once"]) == 2

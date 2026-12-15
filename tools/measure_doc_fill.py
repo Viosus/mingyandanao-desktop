@@ -623,7 +623,8 @@ def set_up_sandbox(sandbox: Path, *, company: Path | None, snapshot: Path | None
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
              twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
              text_model: str | None = None, vision_model: str = "", any_company: bool = False,
-             llm_text_model: str = "", materials: tuple[Path, Path, str] | None = None) -> Path:
+             llm_text_model: str = "", materials: tuple[Path, Path, str] | None = None,
+             llm_path: str | Path | None = None) -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
@@ -634,6 +635,8 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
 
     模型配置读 `<data_root>/config/llm.test.yaml`（测试那把 key，`TEST_LLM_NAME`）；没有这份就停下说清，
     `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。
+    `llm_path`：明给一份模型配置（2026-12-14 用户：比对组「用中融的 api 跑」，同 `run_chat_eval --llm`）；只换 key 与模型那一段，
+    本厂资料与规则照旧是测试那一家的，那份文件只读进内存、不落盘。
 
     `materials=(company.yaml, pages.json, 叫什么)`：本厂资料与规则快照用这两份、不走 `_test_materials`——黄金集用它仿制过的那一套
     （2026-12-14：真的那套里有客户名、员工名、电话、报价，发给 Claude 之前要换掉；qwen 那一边也用同一套，两边才比得了）。"""
@@ -645,7 +648,11 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
 
     real_root = cfg_mod.data_root()
     test_llm = real_root / "config" / TEST_LLM_NAME
-    if shared_key:
+    if llm_path:
+        picked = Path(llm_path)
+        if not picked.is_file():
+            raise SystemExit(f"给的模型配置不在：{picked}")
+    elif shared_key:
         picked = real_root / "config" / "llm.yaml"
     elif test_llm.is_file():
         picked = test_llm
@@ -657,7 +664,7 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
         real_llm["vision"]["model"] = vision_model          # 看图那一段换哪个模型（对比用；base_url 与 key 不动）
     if llm_text_model and isinstance(real_llm.get("text"), dict):
         real_llm["text"]["model"] = llm_text_model          # 文本那一段换哪个模型（2026-11-17 qwen3.8-max 对 qwen4-max 用）
-    print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else "")
+    print(f"模型配置：{picked if llm_path else picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else "")
           + (f"（文本换成 {llm_text_model}）" if llm_text_model else ""), flush=True)
     global MATERIALS
     company_src, real_snap, MATERIALS = materials or _test_materials(real_root, any_company=any_company)

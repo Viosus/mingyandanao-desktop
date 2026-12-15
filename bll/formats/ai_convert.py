@@ -249,6 +249,13 @@ HANDWRITTEN_MARKS = ("手写或画上去的记号也要抄：三角、圆圈、�
                      "字是红色、蓝色或别的颜色、加粗、底色不一样，都不是记号，照常抄、不写括号；"
                      "只有一道线从字上穿过去才算划掉；")
 
+#: 抄字时每一条前面的编号（2026-12-14 用户：「pdf 上的编号，比如 1.、a. 抄出来会有千奇百怪的格式，或者自己占一行」）。
+#: 回放库里看得到的样子：同一份资质页几次抄出来分别是「（1）」「(1)」，单独占一行。编号怎么写是抄字这一步定的，就在这里说；
+#: 编号是什么意思、要不要改成本厂的写法，是后面几步（规则、写法整理）的事，这里只管照抄。
+#: 只写在抄字的两份提示词里（整份 PDF 直发、看图），同 `HANDWRITTEN_MARKS`。
+LIST_NUMBERS = ("每一条前面的编号（「1.」「a.」「(1)」「①」「一、」这类）照原件上的样子抄：数字、字母、点、括号、顿号都不改写，"
+                "原件上没有编号的不要自己加；编号和它后面那句写在同一行，不要单独占一行；")
+
 
 #: 抄出来的字少到「每页这么多个（去掉空白）」以下就当没抄好（2026-11-08）：先换强一档的千问重抄，还短再交给文档解析服务，
 #: 都短就照最长那份（有的图本来就只有几个字，不判成没读出）。锦绣前程桶里一张手写草图，flash 一次只交回「1.2.TI」6 个字
@@ -394,7 +401,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         obj, err, transient = _ask_text_x(
             "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
-            + HANDWRITTEN_MARKS +
+            + HANDWRITTEN_MARKS + LIST_NUMBERS +
             "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
             "只输出一个 JSON 对象：" + _TEXT_REPLY,
             cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
@@ -444,7 +451,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
 
     head = ("请把图上能看到的全部文字逐字抄录下来，按图上的阅读顺序、一行一行写；"
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
-            + HANDWRITTEN_MARKS +
+            + HANDWRITTEN_MARKS + LIST_NUMBERS +
             "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
             "只输出一个 JSON 对象：" + _TEXT_REPLY)
     images = list(content.images)

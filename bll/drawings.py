@@ -393,7 +393,8 @@ def _open_pdf_text(src: Path, *, refuse_over: int = 0, fmt: str = "pdf_text") ->
     页数上限见 `_drawing_text_max_pages`，超了如实说只读了前几页。
     （没给 `fmt` 的调用方——按库里那一单核对的图纸、AI 核对的读件——判档那一步仍走 `detect_format`，
     它对第 1 页用 pdfplumber；那一半归「两套判档并成一套」那件事，不在这里。）
-    pdfium 把行尾断字的连字符记成 U+FFFE（不是字符），换回「-」，与原先读出来的一样。
+    pdfium 把行尾断字的连字符记成 U+FFFE（不是字符），换回「-」，与原先读出来的一样——2026-12-14 起在共用的
+    `_pdf_text_pages`（`content.page_text`）里换，这里不另换。
     矢量图纸 PDF（`fmt="pdf_vector"`）也走这里：图上的字多半是真文字，pdfium 一样抽得出图号。
 
     `refuse_over > 0`（「自动」那几条路，见 `auto_read_limits`）：页数超过它就整份不读、说一句，
@@ -422,8 +423,7 @@ def _open_pdf_text(src: Path, *, refuse_over: int = 0, fmt: str = "pdf_text") ->
         out.note = why
         return out
     out.page_count = total
-    texts = [line.strip() for _i, text in pages
-             for line in text.replace("\ufffe", "-").splitlines() if line.strip()]
+    texts = [line.strip() for _i, text in pages for line in text.splitlines() if line.strip()]
     out.texts = texts
     out.drawing_nos = _find_drawing_nos(texts)
     out.readable = bool(texts)

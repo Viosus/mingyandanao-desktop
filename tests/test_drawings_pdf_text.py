@@ -54,13 +54,12 @@ def test_empty_capped_pdf_says_the_rest_was_not_read(tmp_path, monkeypatch):
     assert "没读出内容" in out.note and "只读了前 2 页" in out.note, "别把没读的那几页说成没有字"
 
 
-def test_line_end_hyphen_marker_becomes_a_hyphen(tmp_path, monkeypatch):
-    from bll.formats import content
-
-    monkeypatch.setattr(content, "_pdf_text_pages",
-                        lambda p, cap: ([(1, "GL01b-01-07/SQZS￾LWDBL-05\r\nBL-2")], 1, ""))
-    out = drawings.open_any_drawing(_pdf_with_text(tmp_path, [["x"]]), fmt="pdf_text")
-    assert "GL01b-01-07/SQZS-LWDBL-05" in out.texts and not any("￾" in t for t in out.texts)
+def test_line_end_hyphen_marker_becomes_a_hyphen(tmp_path):
+    """真 PDF：编号折在「-」后面，pdfium 自己把两行接上、把「-」记成 U+FFFE；共用的抽字那一处（`content.page_text`）
+    换回「-」，读图号这条不另换（2026-12-14 收成一处）。"""
+    path = _pdf_with_text(tmp_path, [["GL01b-01-07/SQZS-", "LWDBL-05", "BL-2"]])
+    out = drawings.open_any_drawing(path, fmt="pdf_text")
+    assert "GL01b-01-07/SQZS-LWDBL-05" in out.texts and not any("\ufffe" in t for t in out.texts)
 
 
 def test_a_broken_page_is_reported_not_raised(tmp_path, monkeypatch):

@@ -1282,6 +1282,30 @@ def _page_list(nums: list[int]) -> str:
     return "、".join(str(n) for n in nums[:8]) + f" 等共 {len(nums)}"
 
 
+#: pdfium 认出的**行尾断字**（2026-12-14 实测）：一行末尾紧贴在字母 / 数字后面的「-」、下一行接着写，pdfium 抽整页文字时
+#: **自己把两行接上**，只把那个「-」记成 U+FFFE（逐字取码时是 0x02，`FPDFText_IsHyphen` 为真）。本行业里这样折行的几乎全是
+#: 编号与图号——samples/ReportServer.pdf 380 页里 87 处，一处不例外：「GL01b-01-07/SQZS-」下一行「LWDBL-05」、
+#: 「图号：BLJG-GLV-」下一行「02-a」、「HNMK-」下一行「HDMLC20260723001」——页上印的就是「-」，所以一律换回「-」
+#: （换成空串编号就拼错了，同 `pdf_excel` 那条「HNMKHDMLC20」）。
+#: 原先只有读图号（`drawings`）与 AI 核对（`check/ai_review`）各自换了一次：整理 / 明言AI / AI审单 / 核对框交给模型的是那个记号本身，
+#: 国标导入照原样存进库，照原样排版逐字取到 0x02 还要裁图让模型认。**只此一份**：取整页文字走 `page_text`、逐字取码走 `char_code`；
+#: pdfplumber 划的表里同样的折行照同一个口径接（`_cell_text`）。
+_PDFIUM_HYPHEN = "\ufffe"
+
+
+def page_text(textpage) -> str:
+    """pdfium 一页的文字（`get_text_range`），行尾断字记号换回「-」（见 `_PDFIUM_HYPHEN`）。调用方拿着 pdfium 锁。"""
+    return (textpage.get_text_range() or "").replace(_PDFIUM_HYPHEN, "-")
+
+
+def char_code(raw, textpage_raw, index: int) -> int:
+    """pdfium 逐字取码（`FPDFText_GetUnicode`）；行尾断字的那个「-」（取出来是 0x02）给 0x2D（见 `_PDFIUM_HYPHEN`）。
+    `raw` 是 `pypdfium2.raw`，`textpage_raw` 是文字页的句柄；调用方拿着 pdfium 锁。"""
+    if raw.FPDFText_IsHyphen(textpage_raw, index) == 1:
+        return 0x2D
+    return int(raw.FPDFText_GetUnicode(textpage_raw, index) or 0)
+
+
 def _pdf_text_pages(p: Path, max_pages: int,
                     max_chars: int = 0) -> tuple[list[tuple[int, str]], int, str]:
     """逐页抽文字层。返回 ([(页码, 文字)], 总页数, 读不了的中文原因)。
@@ -1317,7 +1341,7 @@ def _pdf_text_pages(p: Path, max_pages: int,
                 try:
                     tp = page.get_textpage()
                     try:
-                        text = tp.get_text_range() or ""
+                        text = page_text(tp)
                     finally:
                         tp.close()
                 finally:
@@ -1435,8 +1459,7 @@ def _pdf_tables(p: Path, cfg: dict,
                     tilted[i] = how
                     continue
                 for raw in _page_tables(page, i, clips):
-                    grid = [[("" if c is None else str(c).replace("\n", " ").strip())
-                             for c in row] for row in raw]
+                    grid = [[_cell_text(c) for c in row] for row in raw]
                     grid = [r for r in grid if any(c for c in r)]
                     if len(grid) >= 2 and len(grid[0]) >= 2:
                         out.setdefault(i, []).append(grid)
@@ -1446,6 +1469,19 @@ def _pdf_tables(p: Path, cfg: dict,
     finally:
         clips.close()
     return out, tilted
+
+
+def _cell_text(cell) -> str:
+    """pdfplumber 交回的一格 → 一行字。格里折了行原先一律换成空格，折到下一行的编号中间就多一个空格
+    （2026-12-14 ReportServer.pdf：「GL01b-01-07/SQZS- LWDBL-05」「图号：BLJG-GLV- 02-a」，这几张表是标着「以这一份为准」
+    交给模型的）。行尾是紧贴在字母 / 数字后面的「-」、下一行以字母 / 数字起头的，照 pdfium 认行尾断字的口径
+    （`_PDFIUM_HYPHEN`）直接接上；别的折行照旧换成空格。"""
+    import re
+
+    if cell is None:
+        return ""
+    text = re.sub(r"(?<=[0-9A-Za-z])-[ \t]*\n[ \t]*(?=[0-9A-Za-z])", "-", str(cell))
+    return text.replace("\n", " ").strip()
 
 
 # ---- 被裁进一格的字（2026-11-09 武清员工尺寸表，第二轮 pdf2）
@@ -1651,7 +1687,7 @@ class _CellClips:
                             pdfium_guard.breathe()
                         if raw.FPDFText_IsGenerated(textpage.raw, i) == 1:
                             continue
-                        code = int(raw.FPDFText_GetUnicode(textpage.raw, i) or 0)
+                        code = char_code(raw, textpage.raw, i)
                         if not code or chr(code).isspace():
                             continue
                         if not raw.FPDFText_GetCharOrigin(textpage.raw, i, ctypes.byref(x), ctypes.byref(y)):

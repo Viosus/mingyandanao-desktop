@@ -406,12 +406,14 @@ def page_tokens(text) -> list:
 
 def _pdf_texts(p: Path, with_text: bool, should_stop) -> tuple:
     """逐页抽文字层：([每一页的文字…], 读不了的那一句)。`with_text=False` 只数页数（每页一个空串）。
-    读不了、停了：第一格是 None。pdfium 不是线程安全的（`bll/pdfium_guard`）：开、每一页、关各在锁里一段。"""
+    读不了、停了：第一格是 None。pdfium 不是线程安全的（`bll/pdfium_guard`）：开、每一页、关各在锁里一段。
+    行尾断字记号换回「-」（`content.page_text`，2026-12-14：折到下一行的编号原先读成「BLJG」+ 记号 +「201」）。"""
     try:
         import pypdfium2 as pdfium
     except ImportError:
         return None, NO_PDFIUM
     from bll import pdfium_guard
+    from bll.formats.content import page_text
 
     open_exc = None
     with pdfium_guard.held():
@@ -439,7 +441,7 @@ def _pdf_texts(p: Path, with_text: bool, should_stop) -> tuple:
                     try:
                         tp = page.get_textpage()
                         try:
-                            text = tp.get_text_range() or ""
+                            text = page_text(tp)
                         finally:
                             tp.close()
                     finally:

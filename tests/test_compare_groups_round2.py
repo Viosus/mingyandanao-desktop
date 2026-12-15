@@ -220,6 +220,9 @@ def test_both_transcription_prompts_ask_for_handwritten_marks(monkeypatch) -> No
     assert len(prompts) == 2
     assert all(ai_convert.HANDWRITTEN_MARKS in p for p in prompts)
     assert "三角" in ai_convert.HANDWRITTEN_MARKS
+    # 2026-12-14：条目编号照原件的样子抄、和后面那句同一行（用户：「1.、a. 抄出来千奇百怪，或者自己占一行」）
+    assert all(ai_convert.LIST_NUMBERS in p for p in prompts)
+    assert "同一行" in ai_convert.LIST_NUMBERS and "1." in ai_convert.LIST_NUMBERS
 
 
 # ---------------------------------------------------------------- 3A 样本带临时信息、全部回归
