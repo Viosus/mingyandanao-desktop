@@ -1,0 +1,327 @@
+# -*- coding: utf-8 -*-
+"""回路账：一单从资料进来、标收齐、出已制合同、录进 ERP，各走到哪一步、花了多久、人碰了几次（2026-12-15）。
+
+由来：2026-12-15 用户定方针「回路挪到服务器上自己转、人只处理对不上的」，路线（`docs/claude/路线.md`）第 0 段第 2 条：
+第 1 段上线之前先拿现有记录算一份底数，不然后面每一段都说不清值不值。用户当天「可以开始了」。
+
+只读：本模块只发 SELECT，一行不写；命令行入口 `tools/loop_ledger.py` 连库之后还把会话设成只读，写语句会被库拒掉。
+零 DDL、不加新记录——全是现成的几样：
+
+- 建单：`orders.created_at`。
+- 客户资料：`files` 里 `doc_kind` 不在 `customer_overview._NOT_CUSTOMER_DOC_KINDS` 的（空的也算）；取最早登记的那一份。
+- 标收齐：`form_drafts("order-status")` 的 `first_complete_at`（`bll/inbox/status_sync`）。
+- 收件箱人工答：`form_drafts("inbox")` 里 mode 是 fill / confirm / waive / ask 的格数（`bll/inbox/answers`）。
+- 已制合同：`files.doc_kind = contract_final`，取最早登记的那一份。**用的是登记时间**：先登记、后来才改成已制合同的会偏早。
+- 合同来历：`form_drafts("final-origin")` 的 `{文件编号: {by: assist, edits}}`（`bll/order_assist/finalize`）；
+  没有记录的 = 人自己放进已制合同的。
+- 录进 ERP：`form_drafts("erp-entry")` 与 `erp-entry:<文件编号>` 那几行（`bll/erp_entry`）的 status / saved_at / done_at。
+  订单号有了却没有一行录完的 = 号是人手填的（在 ERP 里人自己录的，或建文件夹时就带着 JX 号），算「没走程序录」。
+- 人手动作：`change_log` 这一单的行数，不算 note「自动」的（`status_sync` 自动改状态记的那种）。
+  actor 是「账号@机器」，分不出是人点的还是明言AI 替人做的，一起算。
+
+口径：时间一律北京时间（库里存的就是，`bll/clock`）；缺的里程碑空着不算 0（铁律 3）；用时只拿两头都有、后头不早于前头的单算，
+摆出 n；走到哪一步按走得最远的那一样算。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+from bll.numfmt import fmt_num
+from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS, FINAL_CONTRACT_KIND
+
+#: 一句 IN 最多几个参数（Win7 那套 SQLite 上限 999，常设规矩 ≤ 900）
+_CHUNK = 900
+
+_STATUS_FORM = "order-status"
+_INBOX_FORM = "inbox"
+_ORIGIN_FORM = "final-origin"
+_ERP_FORM = "erp-entry"
+_ERP_PREFIX = "erp-entry:"
+#: 收件箱里人动过的那几种格（`bll/inbox/answers` 的四种 mode）
+_HUMAN_MODES = ("fill", "confirm", "waive", "ask")
+#: `status_sync` 自动改状态时更改记录的备注
+_AUTO_NOTE = "自动"
+
+#: 走到哪一步：从远到近，一单按走得最远的那一样归
+STAGE_PUSHED = "程序录进了 ERP"
+STAGE_PUSHING = "程序录 ERP 到一半"
+STAGE_MANUAL_NO = "订单号是人手填的"
+STAGE_FINAL = "出了已制合同、没录 ERP"
+STAGE_COMPLETE = "标了收齐、没出合同"
+STAGE_COLLECTING = "在收资料"
+STAGE_EMPTY = "没有客户资料"
+STAGES = (STAGE_PUSHED, STAGE_PUSHING, STAGE_MANUAL_NO, STAGE_FINAL, STAGE_COMPLETE, STAGE_COLLECTING, STAGE_EMPTY)
+
+#: 各段用时：(名字, 前头那一样, 后头那一样)
+SPANS = (
+    ("首份资料到标收齐", "first_file", "complete"),
+    ("首份资料到首份已制合同", "first_file", "first_final"),
+    ("首份已制合同到程序录完 ERP", "first_final", "erp_done"),
+    ("首份资料到程序录完 ERP", "first_file", "erp_done"),
+)
+
+
+@dataclass
+class OrderLoop:
+    """一单的回路账（一个文件夹一行）。"""
+
+    order_id: int
+    order_no: str = ""
+    status: str = ""
+    created: datetime | None = None
+    first_file: datetime | None = None
+    files: int = 0
+    complete: datetime | None = None
+    answers: int = 0
+    first_final: datetime | None = None
+    finals: int = 0
+    assist_untouched: int = 0
+    assist_edited: int = 0
+    assist_edits: int = 0
+    erp_saved: datetime | None = None
+    erp_done: datetime | None = None
+    erp_state: str = ""
+    log_rows: int = 0
+
+    @property
+    def manual_no(self) -> bool:
+        """有订单号、却没有一行是程序录完的。"""
+        return bool(self.order_no) and self.erp_state != "done"
+
+    @property
+    def stage(self) -> str:
+        if self.erp_state == "done":
+            return STAGE_PUSHED
+        if self.erp_state == "filled":
+            return STAGE_PUSHING
+        if self.manual_no:
+            return STAGE_MANUAL_NO
+        if self.finals:
+            return STAGE_FINAL
+        if self.complete is not None:
+            return STAGE_COMPLETE
+        if self.files:
+            return STAGE_COLLECTING
+        return STAGE_EMPTY
+
+    @property
+    def untouched_to_contract(self) -> bool:
+        """到已制合同之前人没改一格：每一份已制合同都是助手放的、一格没改，收件箱也没人答过。"""
+        return self.finals > 0 and self.assist_untouched == self.finals and self.answers == 0
+
+
+@dataclass
+class Summary:
+    """整批的底数。"""
+
+    since: str
+    orders: int = 0
+    by_stage: dict = field(default_factory=dict)
+    finals: int = 0
+    assist_untouched: int = 0
+    assist_edited: int = 0
+    assist_edits: int = 0
+    untouched_to_contract: int = 0
+    with_final: int = 0
+    answers_median: float | None = None
+    log_median: float | None = None
+    with_files: int = 0
+    spans: list = field(default_factory=list)      # [(名字, n, 中位天数, 75% 天数)]
+
+
+def _moment(value) -> datetime | None:
+    """库里的时间（字串或 datetime）→ datetime；读不出 None。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    text = str(value).strip().replace("T", " ")[:19]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _earliest(*values) -> datetime | None:
+    got = [v for v in values if v is not None]
+    return min(got) if got else None
+
+
+def _json(text) -> dict:
+    try:
+        got = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _chunks(ids: list[int]):
+    for i in range(0, len(ids), _CHUNK):
+        yield ids[i:i + _CHUNK]
+
+
+def collect(conn, since: str) -> list[OrderLoop]:
+    """`since`（YYYY-MM-DD）当天及以后建的单，一单一行。只读。"""
+    rows = conn.execute("SELECT id, order_no, status, created_at FROM orders WHERE created_at >= ? ORDER BY id",
+                        (since,)).fetchall()
+    loops = {int(r["id"]): OrderLoop(order_id=int(r["id"]), order_no=str(r["order_no"] or "").strip(),
+                                     status=str(r["status"] or ""), created=_moment(r["created_at"]))
+             for r in rows}
+    ids = list(loops)
+    for part in _chunks(ids):
+        marks = ",".join("?" * len(part))
+        _read_files(conn, loops, part, marks)
+        _read_drafts(conn, loops, part, marks)
+        for r in conn.execute(f"SELECT order_id, COUNT(*) AS n FROM change_log WHERE order_id IN ({marks})"
+                              " AND (note IS NULL OR note <> ?) GROUP BY order_id", (*part, _AUTO_NOTE)).fetchall():
+            loops[int(r["order_id"])].log_rows = int(r["n"] or 0)
+    return list(loops.values())
+
+
+def _read_files(conn, loops: dict, part: list[int], marks: str) -> None:
+    for r in conn.execute(f"SELECT order_id, doc_kind, created_at FROM files WHERE order_id IN ({marks})",
+                          tuple(part)).fetchall():
+        loop = loops[int(r["order_id"])]
+        kind = str(r["doc_kind"] or "")
+        when = _moment(r["created_at"])
+        if kind == FINAL_CONTRACT_KIND:
+            loop.finals += 1
+            loop.first_final = _earliest(loop.first_final, when)
+        elif kind not in _NOT_CUSTOMER_DOC_KINDS:
+            loop.files += 1
+            loop.first_file = _earliest(loop.first_file, when)
+
+
+def _read_drafts(conn, loops: dict, part: list[int], marks: str) -> None:
+    keys = (_STATUS_FORM, _INBOX_FORM, _ORIGIN_FORM, _ERP_FORM)
+    sql = (f"SELECT form_key, order_id, values_json FROM form_drafts WHERE order_id IN ({marks})"
+           " AND (form_key IN (?, ?, ?, ?) OR SUBSTR(form_key, 1, 10) = ?)")
+    erp_states: dict[int, list[str]] = {}
+    for r in conn.execute(sql, (*part, *keys, _ERP_PREFIX)).fetchall():
+        loop = loops[int(r["order_id"])]
+        key = str(r["form_key"] or "")
+        values = _json(r["values_json"])
+        if key == _STATUS_FORM:
+            loop.complete = _moment(values.get("first_complete_at") or values.get("complete_at"))
+        elif key == _INBOX_FORM:
+            loop.answers = sum(1 for cell in values.values()
+                               if isinstance(cell, dict) and cell.get("mode") in _HUMAN_MODES)
+        elif key == _ORIGIN_FORM:
+            for origin in values.values():
+                if not isinstance(origin, dict) or origin.get("by") != "assist":
+                    continue
+                edits = int(origin.get("edits") or 0)
+                if edits:
+                    loop.assist_edited += 1
+                    loop.assist_edits += edits
+                else:
+                    loop.assist_untouched += 1
+        else:
+            erp_states.setdefault(loop.order_id, []).append(str(values.get("status") or "pending"))
+            loop.erp_saved = _earliest(loop.erp_saved, _moment(values.get("saved_at")))
+            if values.get("status") == "done":
+                loop.erp_done = _earliest(loop.erp_done, _moment(values.get("done_at")))
+    for order_id, states in erp_states.items():
+        # 几份已制合同各一行：有一行录完就算这一单程序录过 ERP；不然有一行录到一半就算到一半
+        loops[order_id].erp_state = "done" if "done" in states else ("filled" if "filled" in states else "pending")
+
+
+def _quantile(values: list[float], q: float) -> float | None:
+    """最近秩分位数（q = 0.5 中位、0.75 四分之三）；空的回 None。"""
+    if not values:
+        return None
+    got = sorted(values)
+    return got[max(0, math.ceil(q * len(got)) - 1)]
+
+
+def summarize(loops: list[OrderLoop], since: str) -> Summary:
+    out = Summary(since=since, orders=len(loops))
+    out.by_stage = {s: 0 for s in STAGES}
+    for loop in loops:
+        out.by_stage[loop.stage] += 1
+    out.finals = sum(x.finals for x in loops)
+    out.assist_untouched = sum(x.assist_untouched for x in loops)
+    out.assist_edited = sum(x.assist_edited for x in loops)
+    out.assist_edits = sum(x.assist_edits for x in loops)
+    out.with_final = sum(1 for x in loops if x.finals)
+    out.untouched_to_contract = sum(1 for x in loops if x.untouched_to_contract)
+    with_files = [x for x in loops if x.files]
+    out.with_files = len(with_files)
+    out.answers_median = _quantile([float(x.answers) for x in with_files], 0.5)
+    out.log_median = _quantile([float(x.log_rows) for x in with_files], 0.5)
+    for name, start, end in SPANS:
+        days = []
+        for loop in loops:
+            a, b = getattr(loop, start), getattr(loop, end)
+            if a is not None and b is not None and b >= a:
+                days.append((b - a).total_seconds() / 86400)
+        out.spans.append((name, len(days), _quantile(days, 0.5), _quantile(days, 0.75)))
+    return out
+
+
+def _days(value: float | None) -> str:
+    return "未提供" if value is None else f"{fmt_num(value, 1)} 天"
+
+
+def report_lines(s: Summary) -> list[str]:
+    """给人看的底数，一行一句。"""
+    lines = [f"回路账：{s.since} 及以后建的单，共 {s.orders} 单", "", "走到哪一步："]
+    lines += [f"  {name}：{s.by_stage.get(name, 0)}" for name in STAGES]
+    lines += ["", f"已制合同 {s.finals} 份（{s.with_final} 单）："]
+    by_people = s.finals - s.assist_untouched - s.assist_edited
+    lines.append(f"  助手放的、人一格没改：{s.assist_untouched}")
+    lines.append(f"  助手放的、人改过：{s.assist_edited}（一共改了 {s.assist_edits} 格）")
+    lines.append(f"  人自己放的：{by_people}")
+    lines.append(f"  到合同之前人没改一格的单：{s.untouched_to_contract} / {s.with_final}")
+    lines += ["", f"有客户资料的 {s.with_files} 单："]
+    answers = "未提供" if s.answers_median is None else fmt_num(s.answers_median, 1)
+    logs = "未提供" if s.log_median is None else fmt_num(s.log_median, 1)
+    lines.append(f"  收件箱人工答的格数，中位：{answers}")
+    lines.append(f"  更改记录条数（不含自动），中位：{logs}")
+    lines += ["", "各段用时（中位 / 四分之三的单在这之内）："]
+    lines += [f"  {name}：{_days(mid)} / {_days(p75)}（{n} 单）" for name, n, mid, p75 in s.spans]
+    return lines
+
+
+#: 逐单表的表头与取值（不放客户名：这份表落在开发机的 build/ 里）
+COLUMNS = (
+    ("文件夹编号", lambda x: x.order_id),
+    ("订单号", lambda x: x.order_no),
+    ("状态", lambda x: x.status),
+    ("走到哪一步", lambda x: x.stage),
+    ("建单", lambda x: x.created),
+    ("首份资料", lambda x: x.first_file),
+    ("资料份数", lambda x: x.files),
+    ("标收齐", lambda x: x.complete),
+    ("收件箱人工答", lambda x: x.answers),
+    ("首份已制合同", lambda x: x.first_final),
+    ("已制合同份数", lambda x: x.finals),
+    ("助手放没改", lambda x: x.assist_untouched),
+    ("助手放改过", lambda x: x.assist_edited),
+    ("助手合同改了几格", lambda x: x.assist_edits),
+    ("存待录入单", lambda x: x.erp_saved),
+    ("程序录完ERP", lambda x: x.erp_done),
+    ("录ERP进度", lambda x: x.erp_state),
+    ("订单号人手填", lambda x: "是" if x.manual_no else ""),
+    ("更改记录条数", lambda x: x.log_rows),
+)
+
+
+def table_rows(loops: list[OrderLoop]) -> list[list[str]]:
+    """逐单表：第一行表头，时间写到分钟，缺的空着。"""
+    def cell(v) -> str:
+        if v is None:
+            return ""
+        if isinstance(v, datetime):
+            return v.strftime("%Y-%m-%d %H:%M")
+        return str(v)
+
+    return [[name for name, _ in COLUMNS]] + [[cell(get(x)) for _, get in COLUMNS] for x in loops]
