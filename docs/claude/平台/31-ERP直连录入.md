@@ -44,6 +44,7 @@
 | `bll/erp_rebate.py` | 照 ERP 的单汇总返利：`collect`（每行返利单价照销售合同那一行、两边不一样空着点名）、`merged_form`（并成一张）、`export`（不登记）、`to_json` / `said_of` |
 | `bll/ai/erp_tools.py` | 明言AI「ERP 查询」组：`erp_orders`、`erp_order_lines`、`erp_rebate`（只读）、`erp_rebate_file`（出一张返利审批表、不弹卡） |
 | `tools/erp_order_probe.py` | ERP 订单清单只读探查（全 GET、不印值、口令只经环境变量） |
+| `tools/erp_lookup_probe.py` | 按号查单查不查得到老单的只读探查（2026-12-15；挑四段年纪的单照各处原样按号查、查不到试按号 + 日期范围；车间近 30 天清单对比；全 GET、只印单号与几天前，`tests/test_erp_lookup_probe.py`） |
 | `tests/erp_fake.py` | 假 ERP（测试零联网） |
 
 ## 数据怎么流
@@ -137,7 +138,7 @@ ERP 接口与字段事实（真 ERP 探出来的）：
 
 ## 改它要跑的测试
 
-`tests/test_erp_audit_1215.py`、`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
+`tests/test_erp_audit_1215.py`、`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_lookup_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
 
 ## 已知没做 / 没验过
 
@@ -149,7 +150,7 @@ ERP 接口与字段事实（真 ERP 探出来的）：
 - 2026-12-15 排查查出、还没改的（等真 ERP 核实或用户定）：
   - **按号查单 `/SellOrder/List?DJNo=` 不带日期范围**（`gone.find_gone`、`order_push._existing`、`approve.head`、`orders_read` 按号、车间 `order_head`），
     只在当天 / 隔天的单上用过；12-14 探到不带日期 ERP 只给最近几天。要是按号查也套这个窗口：删单核对会清掉老单还有效的号、下次录建出重单，
-    接着录会悄悄另取号。拿一张两三周前的 JX 号只读查一次就能定。
+    接着录会悄悄另取号。拿一张两三周前的 JX 号只读查一次就能定：`tools/erp_lookup_probe.py`（写好了，等用户在场时拿本人账号跑）。
   - 已经录进 ERP 的单表头结算方式都是「现金」（上一条修之前），要不要改回去等用户定。表头不照客户档案带 `DJJSType`（结算方式）、`MinMJ`、`DiscdRate`、
     `FSaved`（是否开票）、`IsQrcode` 等（ERP 自己的窗口选了客户就带），`MinMJ` / `DiscdRate` 会改 ERP 算的结算面积与金额。
   - 表头写完只核单在不在：加工要求、交货日期、编号、包装、运输、送货地址没回读（编号 12-09 丢过一次）；明细加工费的个数、销售合同明细的提成点 / 返利单价也没回读。
