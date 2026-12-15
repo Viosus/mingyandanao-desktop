@@ -534,13 +534,25 @@ class OrderAssistController(QObject):
 
     def _on_erp_said(self, text: str) -> None:
         """录进 ERP 那一串说了一句（`ErpPushFlow.say`）：点过「录进 ERP」那一笔换成这一句（后台没成时卡上照它说为什么），
-        再排一次重摆（读 ERP 没成时原先卡上一直摆着「正在读 ERP」——没有人叫它重摆）。"""
+        再排一次重摆（读 ERP 没成时原先卡上一直摆着「正在读 ERP」——没有人叫它重摆）。
+
+        **录成了（`order_push.pushed`）那一笔就扔掉**、那一句（带 JX 号）在对话里记一行（2026-12-15 排查）：文件夹里还有一份
+        已制合同没录时，卡上接着摆「录进 ERP？」问下一份——同一样，原先当成这一下没过去，卡上与对话里都说「上一次点了
+        「录进 ERP」，没做成」，录成的 JX 号只在资源页提示条上闪一下；人以为没录上，再去 ERP 里手录一遍就是重单。"""
+        from bll.erp_api import order_push
         from bll.order_assist import flow
 
         oid = self._oid
-        att = (self._attempts.get(oid) or {}).get(("act", flow.STEP_ERP)) if oid is not None else None
-        if att is not None and str(text or "").strip():
-            att.said = str(text)
+        slot = ("act", flow.STEP_ERP)
+        atts = self._attempts.get(oid) if oid is not None else None
+        att = atts.get(slot) if atts else None
+        said = str(text or "").strip()
+        if att is not None and said:
+            if order_push.pushed(said):
+                del atts[slot]
+                self._record(flow.with_said(att.shown, said))
+            else:
+                att.said = said
         self._refresh_later()
 
     def _on_async_said(self, text: str) -> None:

@@ -127,9 +127,17 @@ ERP 接口与字段事实（真 ERP 探出来的）：
     行按产品第一次出现的先后排（同一种并一格），落 exports、不登记；返利两个工具先过 `rebate_summary._gate`（`orders.rebate` + 看价），过不了一个请求都不发；
     清单与明细没看价权限不交金额单价返利。没在真 ERP 上跑过工具本身（只读探过接口）、没用真模型问过。
 
+31. ERP 交互排查（2026-12-15，用户：「借此机会，排查一下erp交互相关的问题，重点考察订单号返回对应、任务单在车间中的对应和写入时的格式不符引起的录入失败」；
+    第一批「先做第一批」，`tests/test_erp_audit_1215.py`）。别退回去：读 ERP 前端模型脚本先去掉 `//` 与 `/* */` 注释（`order_push._drop_js_comments`，
+    引号里的照留）——订单模型里注释掉的 `defaultValue: '现金'`（结算方式）、`'001'`、`'产品'`（统计分类）原先当缺省交了，每一单都是「现金」，
+    `//calculate:` 又让 `IsQrcode` 整个丢了；12-08 抓的 17 份模型比过，只变了这几格与客户的 `FCtry`（本厂资料 `customer_defaults` 自己写着「中国」）。
+    ERP 说没成的原因认 `error` / `msg` / `message` / `Message` / `errmsg`（`session._WHY_KEYS`）；回 4xx / 5xx、回来的不是数据、没成又没写原因，
+    ERP 回话的要点（去标签与脚本、截 300 字，`session._gist`）记进运行记录，交上去的参数一律不记，给人看的那一句不变。
+    录成了的那一句开头只此一份 `order_push.PUSHED`，认它用 `pushed`（订单助手据此扔掉点过的那一笔、把 JX 号记进对话，见 24 号）。
+
 ## 改它要跑的测试
 
-`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
+`tests/test_erp_audit_1215.py`、`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
 
 ## 已知没做 / 没验过
 
@@ -138,3 +146,17 @@ ERP 接口与字段事实（真 ERP 探出来的）：
 - 合同固定话术（质量符合国标、含税、付清余款）仍跟着进 ERP 加工要求，要不要缺省去掉等用户定。
 - 还读不了：只有价档没有逐片的合同、产品名称写在跨好几行大格子里的照片、按最低计费面积收的行算式不通那几格（空着）、外协单。
 - 插件服务只认 `orders.order_no`（插件已弃用，不跟）；网页版无直连 ERP。
+- 2026-12-15 排查查出、还没改的（等真 ERP 核实或用户定）：
+  - **按号查单 `/SellOrder/List?DJNo=` 不带日期范围**（`gone.find_gone`、`order_push._existing`、`approve.head`、`orders_read` 按号、车间 `order_head`），
+    只在当天 / 隔天的单上用过；12-14 探到不带日期 ERP 只给最近几天。要是按号查也套这个窗口：删单核对会清掉老单还有效的号、下次录建出重单，
+    接着录会悄悄另取号。拿一张两三周前的 JX 号只读查一次就能定。
+  - 已经录进 ERP 的单表头结算方式都是「现金」（上一条修之前），要不要改回去等用户定。表头不照客户档案带 `DJJSType`（结算方式）、`MinMJ`、`DiscdRate`、
+    `FSaved`（是否开票）、`IsQrcode` 等（ERP 自己的窗口选了客户就带），`MinMJ` / `DiscdRate` 会改 ERP 算的结算面积与金额。
+  - 表头写完只核单在不在：加工要求、交货日期、编号、包装、运输、送货地址没回读（编号 12-09 丢过一次）；明细加工费的个数、销售合同明细的提成点 / 返利单价也没回读。
+    提成点、返利单价写成「3%」照交；数量 2.5、-1 不拦；一行加工要求里的 `&` 到 ERP 成了换行。
+  - ERP 回空内容算成功、回 `{"error": …}` 不带 `success` 也算成功；任何 302 都当登录过期、重登后把写请求再交一次。
+  - 单号被 ERP 重发、老文件夹还挂着这个号：新单的号写不回去，按号找单找到老文件夹。
+  - 一份合同分几单、第一单成了第二单没成：第一单的号不写回；有人在 ERP 里把第一单审了，之后每次重录都停在「已经审核过」，第二单录不进去。
+  - 删单核对清掉号之后，`forget_numbers` 留下的销售合同号、新建客户在 `save()` 里被丢掉，下次录又建一张合同或说客户已有。
+  - 销售合同接着用只认号 + 客户；录的过程中抛的不是 `ErpError`（写库那几步）只说「正在录进 ERP时出错了」、不带 JX 号。
+  - 测试用的假 ERP 什么都收、永远回规整的成功：不拦小数数量、超长、空单价，不回错误页 / 空内容 / 跳转。

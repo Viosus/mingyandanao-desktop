@@ -568,8 +568,18 @@ def kb_readonly_refusal(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _precheck_excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
-    """弹确认卡之前（`ToolSpec.precheck`）：知识库原件拦在卡片之前，别让人确认一张一定改不成的卡（2026-11-08）。"""
-    return kb_readonly_refusal(conn, args)
+    """弹确认卡之前（`ToolSpec.precheck`）：别让人确认一张一定改不成的卡。知识库原件（2026-11-08）；
+    要写的格落在合并格中间（2026-12-15，锦绣前程把合计写进「合计金额」那块 A27:B27 的 B27，点了两次确认都没成）——
+    这一句回给模型，它照着换一格再交。取件与确认卡上摆原值那一步同一条（`_library_file`），看不见的不取。"""
+    refused = kb_readonly_refusal(conn, args)
+    if refused:
+        return refused
+    path, _note, _fid = _library_file(conn, args)
+    if not path:
+        return ""
+    from bll.excel.session import merged_refusal
+
+    return merged_refusal(path, str(args.get("sheet") or ""), args.get("cells"))
 
 
 def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:

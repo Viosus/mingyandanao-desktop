@@ -531,7 +531,8 @@ def test_scope_puts_released_orders_first_and_caps_the_rest(conn, erp, monkeypat
     monkeypatch.setattr(erp_tasks, "recent_orders", lambda _s, _d: ["JX260801009", "JX260801002"])
     conf = shop_config.settings({"sync": {"max_orders": 2}})
     got = sync.scope(conn, object(), conf=conf, extra=["jx260801008 "])
-    assert got == ["JX260801008", "JX260801003", "JX260801001", "JX260801002"]
+    # 本机还没有的 JX260801009（新审的）排在待下发的前面（2026-12-15：原先它被待下发的挤出去，永远进不来）
+    assert got == ["JX260801008", "JX260801003", "JX260801009", "JX260801001"]
 
 
 def test_a_run_stops_after_two_orders_in_a_row_cannot_be_read(conn, erp, monkeypatch) -> None:

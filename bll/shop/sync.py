@@ -761,7 +761,12 @@ def rematch_order(conn, order_no: str, *, by: str = "", should_stop=None, progre
 
 def scope(conn, session=None, *, conf=None, extra=()) -> list:
     """这一轮要同步的订单号，照先后：手输的 → 已下发 / 撤回的单所在的订单（工人正看着的，恒在）
-    → 待下发的单所在的订单 → ERP 里近 N 天动过的订单。后两样合起来最多 `sync.max_orders` 张。"""
+    → ERP 里近 N 天动过、本机还没有它的任务单的订单（新审的）→ 待下发的单所在的订单（最久没同步的先）
+    → 其余近 N 天动过的订单。手输与已下发 / 撤回之外最多 `sync.max_orders` 张。
+
+    2026-12-15 排查：原先待下发的照排序（最老的先）排在近几天的订单前面，没下发、ERP 里又没做完的单攒过 `max_orders`
+    （缺省 40，四天左右的量）之后，新审的订单一张都进不来，只有排单人手输单号才看得到；待下发的也总是最老那 40 张被同步，
+    后面的轮不到。现在新审的先给；待下发的按 `synced_at` 轮着来，每一轮同步过的排到后面去。"""
     conf = conf or shop_config.settings()
     out: list = []
 
@@ -772,25 +777,28 @@ def scope(conn, session=None, *, conf=None, extra=()) -> list:
 
     for no in extra or ():
         add(no)
-    sheets = [s for s in store.list_sheets(conn, states=(model.RELEASED, model.WITHDRAWN, model.DRAFT))
-              if not s.order_uid.startswith(LOCAL_UID)]
+    sheets = [s for s in store.list_sheets(conn) if not s.order_uid.startswith(LOCAL_UID)]
     for sheet in sheets:
-        if sheet.state != model.DRAFT:
+        if sheet.state in (model.RELEASED, model.WITHDRAWN):
             add(sheet.order_no)
     fixed = len(out)
-    for sheet in sheets:
-        if sheet.state == model.DRAFT:
-            add(sheet.order_no)
+    recent: list = []
     if session is not None:
         from bll.erp_api import tasks as erp_tasks
 
         try:
-            recent = erp_tasks.recent_orders(session, conf["sync"]["recent_days"])
+            recent = list(erp_tasks.recent_orders(session, conf["sync"]["recent_days"]) or ())
         except Exception as exc:  # noqa: BLE001 - 列不出近几天的订单不拦已经在排的那几张
             _LOG.warning("车间：列不出近几天的订单：%s: %s", type(exc).__name__, exc)
             recent = []
-        for no in recent or ():
+    known = {model.clean_no(s.order_no) for s in sheets}
+    for no in recent:
+        if model.clean_no(no) not in known:
             add(no)
+    for sheet in sorted((s for s in sheets if s.state == model.DRAFT), key=lambda s: s.synced_at or ""):
+        add(sheet.order_no)
+    for no in recent:
+        add(no)
     return out[:fixed + int(conf["sync"]["max_orders"])]
 
 

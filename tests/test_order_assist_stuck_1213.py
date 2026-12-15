@@ -333,6 +333,34 @@ def test_a_push_that_fails_in_the_background_says_why_when_the_question_comes_ba
     assert went == [("settings", {"focus": "account"})]
 
 
+def test_a_push_that_went_through_is_not_called_stuck_and_its_number_goes_into_the_chat(erp_rig, monkeypatch):
+    """2026-12-15 排查：文件夹里还有一份已制合同没录时，录成了卡上接着摆「录进 ERP？」问下一份——同一样，原先当成这一下
+    没过去，卡上与对话里都说「上一次点了「录进 ERP」，没做成」，录成的 JX 号对话里也没有；人以为没录上，再去 ERP 手录就是重单。"""
+    from tests.test_order_flow_offscreen import _click, _qcard
+    from ui.widgets.question_card import FlowAnswerLine
+
+    r = erp_rig
+    said = "已录进 ERP：JX261215001，3 行。已审核到生效。"
+    monkeypatch.setattr(r.orders, "_erp_push_usable", lambda: True, raising=False)   # 本厂资料里有 ERP 地址
+    from bll import erp_entry
+
+    monkeypatch.setattr(erp_entry, "finals_left", lambda *_a, **_k: 1)              # 还有一份已制合同没录
+    _hand_over(r)
+    pusher = r.orders.erp_flow()
+    monkeypatch.setattr(pusher, "go", lambda plan: pusher.say(said))   # 后台录成了：录那一串说那一句
+    from tests.test_erp_ask_offscreen_1213 import _option
+
+    _click(_option(r, T.ERP_GO))
+    QApplication.processEvents()
+    QApplication.processEvents()
+    q = _qcard(r).question()
+    assert flow.slot_of(q) == ("act", flow.STEP_ERP), "还有一份没录：接着问「录进 ERP？」"
+    assert _block(_qcard(r)) is None, "录成了不是「没过去」"
+    lines = [w.text() for w in r.chat.findChildren(FlowAnswerLine, "flowAnswer")]
+    assert not any(stuck.is_stuck_line(t) for t in lines), lines
+    assert any("JX261215001" in t for t in lines), lines
+
+
 def test_ask_ai_sends_the_question_and_the_reason(erp_rig, monkeypatch):
     from tests.test_order_flow_offscreen import _click, _qcard
 

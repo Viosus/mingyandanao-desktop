@@ -134,11 +134,37 @@ def read_timeout(value) -> float:
 
 
 def _log(text: str) -> None:
-    """记一行到 stderr（装出来的程序进运行记录）。只许是路径与用时，绝不带参数（口令在登录那一步的参数里）。"""
+    """记一行到 stderr（装出来的程序进运行记录）。只许是路径、用时与 ERP 回话的要点（`_gist`），
+    绝不带交上去的参数（口令在登录那一步的参数里）。"""
     try:
         print(f"[erp] {text}", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001 - 记不下来不碍事
         pass
+
+
+#: 出错时记进运行记录的那一段 ERP 回话最多几个字
+GIST_CHARS = 300
+_SCRIPT_RE = re.compile(r"(?is)<(script|style)\b.*?</\1\s*>")
+_TAG_RE = re.compile(r"<[^>]+>")
+#: ERP 说没成时原因写在哪一格（先后照 ERP 前端各处读的：`error`、`msg`、`message`、审核那几个的 `errmsg`）
+_WHY_KEYS = ("error", "msg", "message", "Message", "errmsg")
+
+
+def _gist(text) -> str:
+    """ERP 回话的要点：去掉网页标签与脚本、并掉空白、截到 `GIST_CHARS` 字。
+
+    2026-12-15 排查「写入时格式不符引起的录入失败」：ERP 回 500 错误页、回来的不是数据时，人只看到「ERP 回了 500。」
+    「ERP 回来的不是数据。」，错误页里 ERP 自己写的那句原因（字段格式不对、字段太长……）哪儿都没留下，事后查不了。
+    给人看的那一句不变（错误页多是英文的异常原文，铁律 6），要点只进运行记录。"""
+    t = _SCRIPT_RE.sub(" ", str(text or ""))
+    return " ".join(_TAG_RE.sub(" ", t).split())[:GIST_CHARS]
+
+
+def _where(resp) -> str:
+    try:
+        return f"{resp.request.method} {resp.request.url.path}"
+    except Exception:  # noqa: BLE001 - 手造的回话没有 request
+        return ""
 
 
 class ErpError(Exception):
@@ -280,6 +306,7 @@ class ErpSession:
             self.login()
             return self._request(method, path, retry=False, extra_headers=extra_headers, **kw)
         if resp.status_code >= 400:
+            _log(f"{method} {path} 回了 {resp.status_code}：{_gist(resp.text)}")
             raise ErpError(f"ERP 回了 {resp.status_code}。", code="http")
         return resp
 
@@ -291,13 +318,21 @@ class ErpSession:
         try:
             return json.loads(text)
         except ValueError as exc:
+            _log(f"{_where(resp)} 回来的不是数据：{_gist(text)}")
             raise ErpError(NOT_DATA, code="data") from exc
 
     @staticmethod
     def _checked(data):
-        """ERP 自己说没成（`success: false`）的，照它的原话抛出来。"""
+        """ERP 自己说没成（`success: false`）的，照它的原话抛出来。原因认 `_WHY_KEYS` 那几格
+        （2026-12-15：原先只认 error / msg，ERP 写在 `message` 里的原因丢了，人只看到「ERP 说没成。」）；
+        一格都没写的把整份回话的要点记进运行记录。"""
         if isinstance(data, dict) and data.get("success") is False:
-            why = str(data.get("error") or data.get("msg") or "").strip()
+            why = next((str(data[k]).strip() for k in _WHY_KEYS
+                        if data.get(k) not in (None, "") and str(data[k]).strip()), "")
+            if why:
+                _log(f"ERP 说没成：{why[:GIST_CHARS]}")
+            else:
+                _log(f"ERP 说没成、没写原因：{_gist(json.dumps(data, ensure_ascii=False))}")
             raise ErpError(f"ERP 说：{why}" if why else "ERP 说没成。", code="refused")
         return data
 

@@ -405,6 +405,11 @@ def answer_line(q: Question, plan: dict, said: str = "") -> str:
         return f"{q.item_label}：{shown}"
     if q.step == STEP_ERP and q.item_label:          # 录进 ERP 那一步的一题（2026-12-13）：「客户：某某」
         shown = f"{q.item_label}：{shown}"
+    return with_said(shown, said)
+
+
+def with_said(shown: str, said: str = "") -> str:
+    """「点的那一样（结果）」：结果去掉句号、超过 `SAID_MAX` 截短。后台做完才有结果的（录进 ERP）也照这个样子记。"""
     said = _clean(said).rstrip("。")
     if said and len(said) > SAID_MAX:
         said = said[:SAID_MAX - 1] + "…"

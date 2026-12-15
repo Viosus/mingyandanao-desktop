@@ -54,6 +54,15 @@ from bll.erp_api.settings import NO_DEFAULTS, order_settings
 from bll.numfmt import fmt_num, parse_num
 
 MODEL_PATH = "/app/model/SellOrder.js"
+#: 录成了的那一句的开头（`push_for_order` 交回的「已录进 ERP：JX…」「已录进 ERP，分成 N 单：…」）。认「录成了没有」只用 `pushed`
+PUSHED = "已录进 ERP"
+
+
+def pushed(said) -> bool:
+    """录进 ERP 那一串说的这一句是不是「录成了」（2026-12-15：订单助手据此扔掉点过的那一笔、把 JX 号记进对话）。"""
+    return str(said or "").strip().startswith(PUSHED)
+
+
 _FIELD_SPLIT = re.compile(r"\}\s*,\s*\{")
 _NAME = re.compile(r"name\s*:\s*'([A-Za-z0-9_]+)'")
 _TYPE = re.compile(r"type\s*:\s*'([a-z]+)'")
@@ -1498,9 +1507,45 @@ def set_requirements(plan: Plan, lines, *, session=None) -> bool:
 
 
 # ---- 表头 ----
+def _drop_js_comments(js: str) -> str:
+    """去掉脚本里的 `//` 与 `/* */` 注释（引号里的照留）。
+
+    2026-12-15 排查：ERP 订单模型里被注释掉的 `// defaultValue: '现金'`（结算方式）、`'001'`（订单类型）、
+    `//defaultValue:'产品'`（统计分类）原先都被当成缺省值交上去——本厂资料没配结算方式，录进去的每一单都成了「现金」，
+    ERP 自己的窗口这一格是空着或照客户档案带；`//calculate:` 那一行又让 `IsQrcode` 整个字段被当成算出来的丢掉。"""
+    out: list[str] = []
+    i, n, quote = 0, len(js), ""
+    while i < n:
+        ch = js[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(js[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+        elif js.startswith("//", i):
+            end = js.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif js.startswith("/*", i):
+            end = js.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def model_fields(js: str) -> dict:
     """从 ERP 前端模型脚本读出 {字段: 缺省值}（calculate 字段不要）。读不出回 {}。
-    没有 proxy 的模型（产品的层 BaseItemDtl）读到 identityField 为止。"""
+    没有 proxy 的模型（产品的层 BaseItemDtl）读到 identityField 为止。注释掉的写法不算（`_drop_js_comments`）。"""
+    js = _drop_js_comments(js or "")
     start = js.find("fields")
     end = js.find("proxy", start) if start >= 0 else -1
     if end < 0 and start >= 0:
@@ -2452,7 +2497,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
                          **{k: (r.get("header") or {}).get(k) for k in _SUM_KEYS}} for r in results]
     back = erp_entry.mark_done(conn, order_id, result["djno"], erp, **which)
     if multi:
-        said = f"已录进 ERP，分成 {len(results)} 单：" + "、".join(f"{r['djno']}（{r['lines']} 行）" for r in results)
+        said = f"{PUSHED}，分成 {len(results)} 单：" + "、".join(f"{r['djno']}（{r['lines']} 行）" for r in results)
         lost = [r["djno"] for r in results[1:]
                 if not order_ops.add_order_no(conn, order_id, r["djno"], note="明言大脑直连 ERP 录入（一份合同分几单）")]
         kept = [r["djno"] for r in results[1:] if r["djno"] not in lost]
@@ -2461,7 +2506,7 @@ def push_for_order(conn, order_id, session, plan: Plan, *, progress=None, should
         if lost:
             back += f"{'、'.join(lost)} 没记上这一单：这个号在别的单上。"
     else:
-        said = f"已录进 ERP：{result['djno']}，{result['lines']} 行"
+        said = f"{PUSHED}：{result['djno']}，{result['lines']} 行"
     for r in results:
         if r.get("reissued"):
             said += f"，上一次录的 {r['reissued']} 在 ERP 里已经不在了（这个号现在是别的单），这次另录成 {r['djno']}"

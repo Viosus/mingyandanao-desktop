@@ -659,6 +659,57 @@ def backup_path_of(path: str | Path) -> Path:
     return p.with_name(f"{p.stem}.{stamp}.bak{p.suffix}")
 
 
+def _merged_said(ws, targets) -> str:
+    """要写的格落在合并格里、又不是合并区左上角那一格时说的那一句；都写得进去回空串。
+
+    合并格只有左上角那一格存得住值，别的格是 openpyxl 的 `MergedCell`，一赋值就抛 AttributeError——
+    `errtext.said` 认不出，人看到的是「出了意外错误」。2026-12-15 锦绣前程：订单模板表尾「合计金额」占着
+    A:B 两格（A27:B27），AI 把合计写进 B27，两张确认卡都这么失败；该写的是右边的 C27。
+    **不替人挪到左上角**：左上角那一格多半是标签（「合计金额」），挪过去就把标签盖掉了。"""
+    merged = getattr(ws, "merged_cells", None)
+    spans = list(merged.ranges) if merged is not None else []
+    if not spans:
+        return ""
+    from openpyxl.utils import get_column_letter
+
+    hits: list[str] = []
+    for row, col in targets:
+        for rng in spans:
+            if (rng.min_row <= row <= rng.max_row and rng.min_col <= col <= rng.max_col
+                    and (row, col) != (rng.min_row, rng.min_col)):
+                hits.append(f"{get_column_letter(col)}{row} 在合并格 {rng.coord} 里")
+                break
+    if not hits:
+        return ""
+    return f"{'、'.join(hits[:5])}{'等' if len(hits) > 5 else ''}，写不进去，一格都没改。"
+
+
+def merged_refusal(path: str | Path, sheet: str, cells) -> str:
+    """弹确认卡之前看一眼：这一批里有落在合并格中间的格，回 `_merged_said` 那一句；读不出、地址不对都回空串
+    （交给 `write_cells` 照它自己的判据说）。AI 工具 `excel_set_cells` 的 precheck 用（2026-12-15）。"""
+    targets = [pos for c in (cells if isinstance(cells, list) else [])
+               if isinstance(c, dict) and (pos := parse_cell(str(c.get("cell") or "")))]
+    if not targets or Path(str(path)).suffix.lower() == ".xls":
+        return ""
+    try:
+        info, _said = inspect_book(path)
+        if info is None:
+            return ""
+        name = (sheet or "").strip() or info["sheets"][0]
+        if name not in info["sheets"]:
+            return ""
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path), data_only=False)      # 只读模式下没有合并区
+        try:
+            return _merged_said(wb[name], targets)
+        finally:
+            wb.close()
+    except Exception as exc:  # noqa: BLE001 - 只是弹卡前多看一眼，看不了交给写的那一步
+        _log(f"弹卡前看合并格没成: {exc!r}")
+        return ""
+
+
 def set_cells(path: str | Path, sheet: str,
               cells: list[dict]) -> tuple[bool, str]:
     """AI 工具用的批量改格：一次最多 `max_cells_per_write()` 格（缺省 5000），其余同 `write_cells`。"""
@@ -698,7 +749,25 @@ def write_cells(path: str | Path, sheet: str,
             return False, f"「{c.get('cell')}」不是有效的单元格地址（要像 D5 这样写）。"
         parsed.append((pos[0], pos[1], c.get("value")))
 
+    # 先在内存里改完，**全改得进去才备份、才存盘**（2026-12-15）：原先先备份、再一格一格赋值、再存，
+    # 赋值那一步抛的（合并格中间那一格）也报「写入失败……文件可能处于半截状态」，其实文件一个字节没动，
+    # 还白留一份 .bak。现在只有存盘那一步出的错才说「可能半截」。
     p = Path(str(path))
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), data_only=False)
+        ws = wb[sheet]
+        refused = _merged_said(ws, [(row, col) for row, col, _value in parsed])
+        if refused:
+            wb.close()
+            return False, refused
+        for row, col, value in parsed:
+            # 不走 `ws.cell(..., value=None)`：openpyxl 对 None 什么都不设，清空一格得显式赋 None
+            ws.cell(row=row, column=col).value = value
+    except Exception as exc:  # noqa: BLE001 - 还没碰文件
+        return False, f"没写成（{errtext.said(exc)}），一格都没改。"
+
     backup = backup_path_of(p)
     try:
         shutil.copy2(p, backup)
@@ -706,13 +775,6 @@ def write_cells(path: str | Path, sheet: str,
         return False, f"备份不了原件（{errtext.said(exc)}），为安全起见没有动它。"
 
     try:
-        from openpyxl import load_workbook
-
-        wb = load_workbook(str(p), data_only=False)
-        ws = wb[sheet]
-        for row, col, value in parsed:
-            # 不走 `ws.cell(..., value=None)`：openpyxl 对 None 什么都不设，清空一格得显式赋 None
-            ws.cell(row=row, column=col).value = value
         wb.save(str(p))
         wb.close()
     except Exception as exc:  # noqa: BLE001 - 写坏了如实报，备份还在
