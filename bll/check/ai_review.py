@@ -27,6 +27,8 @@
    「这张表是料单、编号在『编号』列、宽在『玻璃宽』列」，模块就照这个映射把格子读成
    料单行，然后**现有的规则原样跑**——面积、价档、片数、重复编号全由规则算。映射先过
    确定性校验（列名要真的在表头里、数字列要真的是数字），过不了就不照做并说为什么。
+   照映射读的那一步与 Excel 同一路（`column_map.read_grids(maps=…)`：不再问认表，哪一行是合计、分组、附加计费、
+   表到这里完了交认行那一问；2026-12-16 第四笔 B1 补，原先这里按「合计 / 产品名称 / 技术要求」和附加计费词认行）。
 4. **AI 不能推翻模块读出来的东西**：模块自己认出的料单 / 合同 / 任务单一行不动；AI 只能
    给模块**没认出来**的表补认法，认法不一致时**说一句**（info 级）。规则 > AI（铁律 1）：
    AI 判错一次是报告里多一条发现，规则判错一次是放错单。
@@ -68,7 +70,6 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.parsers.extra_rows import fee_like
 from schemas.order import (
     CheckFinding,
     CheckReport,
@@ -120,8 +121,6 @@ TABLE_ROLES = ("piece_list", "price_tiers", "other")
 COLUMN_ROLES = ("glass_no", "width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2",
                 "unit_price", "amount", "product_config", "drawing_no", "frame_drawing_no",
                 "remark")
-NUMERIC_ROLES = frozenset({"width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2",
-                           "unit_price", "amount"})
 _REQUIRED_ROLES = ("glass_no", "width_mm", "height_mm")
 ROLE_ZH = {
     "glass_no": "玻璃编号", "width_mm": "宽", "height_mm": "高", "qty": "数量",
@@ -134,15 +133,6 @@ VERDICT_ZH = {
     "same": "是一个意思", "broader": "更笼统", "narrower": "更具体", "differ": "不是一回事",
 }
 
-#: 数字列校验：非空格子里至少这么大比例能解析成数字，才信 AI 说的「这一列是宽/高/数量」
-_MIN_NUMERIC_SHARE = 0.6
-#: 找表头最多往下看几行
-_HEADER_SCAN = 40
-_TOTAL_WORDS = ("合计", "总计", "小计")
-#: 表体到这儿就完了（原料单读取器 `xls_material._parse_sheet`「见技术要求即停」；Excel 那条路 2026-12-15 起由模型说「表到这里结束」）：下面是设计 / 校对 / 日期那几行，
-#: 日期「2026.07.27」落在宽那一列，四行的小表就过不了「六成是数」（2026-12-15 冠鲁料单第 4 张）
-_END_WORDS = ("技术要求",)
-_GROUP_PREFIX = "产品名称"
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _CELL_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _WS_RE = re.compile(r"[\s　]+")
@@ -751,12 +741,6 @@ def _num(text) -> float | None:
     return float(s)
 
 
-def _cell(row: list, ci: int | None) -> str:
-    if ci is None or ci < 0 or ci >= len(row):
-        return ""
-    return str(row[ci] or "").strip()
-
-
 def _header_cells(grid: list[list[str]], r: int, span: int) -> list[str]:
     """表头那一（两）行合成一行：两行表头时下一行有字取下一行、没字取上一行（「规格尺寸」下面分「宽度 W / 高度 H」）。"""
     top = [_compact(c) for c in grid[r]]
@@ -767,124 +751,33 @@ def _header_cells(grid: list[list[str]], r: int, span: int) -> list[str]:
     return [(bottom[i] if i < len(bottom) and bottom[i] else (top[i] if i < len(top) else "")) for i in range(n)]
 
 
-def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> tuple[int, int] | None:
-    """表头在第几行（0 起）、占几行：AI 说的那一行先看，不对就往下扫。判据只有一条：
-    编号、宽、高三个列名都得逐字在那一行里；一行凑不齐再看「这一行 + 下一行」合成的两行表头。
-    一行就凑齐了、下一行在这几列上又写了一遍表头（「宽度W」下面一行「宽度 W」）的，也是两行表头——
-    不然那一行当成了明细，一行的小表就过不了「六成是数」（2026-12-15）。"""
-    wanted = [_compact(cols[r]) for r in _REQUIRED_ROLES if cols.get(r)]
-
-    def ok(r: int, span: int) -> bool:
-        cells = _header_cells(grid, r, span)
-        return all(w in cells for w in wanted)
-
-    def repeated_below(r: int) -> bool:
-        top = _header_cells(grid, r, 1)
-        below = grid[r + 1] if r + 1 < len(grid) else []
-        return ok(r, 2) and any(_cell(below, top.index(w)) for w in wanted)
-
-    order: list[int] = []
-    if 1 <= preferred <= len(grid):
-        order.append(preferred - 1)
-    order.extend(r for r in range(min(len(grid), _HEADER_SCAN)) if r not in order)
-    for span in (1, 2):
-        for r in order:
-            if span == 2 and r + 1 >= len(grid):
-                continue
-            if ok(r, span):
-                return (r, 2) if span == 1 and repeated_below(r) else (r, span)
-    return None
-
-
-def locate_columns(grid: list[list[str]], cols: dict, preferred: int = 0) -> tuple[int, int, dict[str, int]] | None:
-    """照列名定表头：(表头在第几行（0 起）, 占几行, 每一样在第几列)；编号、宽、高三个列名凑不齐回 None。
-    列名要逐字在表头里（去空白比）；选填的那几样对不上就当没有。`build_material_list` 与整理 / 解析入库的
-    `bll/formats/column_map`（2026-12-15）共用这一份。"""
-    found = _find_header_row(grid, cols, preferred=preferred)
-    if found is None:
-        return None
-    header_idx, span = found
-    header = _header_cells(grid, header_idx, span)
-    col_at: dict[str, int] = {}
-    for role, name in cols.items():
-        try:
-            col_at[role] = header.index(_compact(name))
-        except ValueError:
-            continue            # 选填的列名对不上就当没映射，不算错
-    return header_idx, span, col_at
-
-
 def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = "",
                         source: str = "") -> tuple[MaterialList | None, str]:
     """按 AI 给的列映射把格子读成料单。返回 (料单 | None, 用了什么映射 / 为什么没照做)。
 
-    **每一步都是确定性校验，不信任映射本身**：列名要逐字在表头里、宽高数量单价这些
-    列非空格子里至少六成得是数字。任一条不过就不读——按错的列算出来的「面积不平」
-    比不算糟得多。合计 / 小计行与「产品名称：」分组行按料单读取器同一套口径认。
+    照映射读的那一步与 Excel 同一路（`column_map.read_grids(maps=…)`，2026-12-16 第四笔 B1 补）：不再问认表；哪一行是合计、
+    分组、附加计费、表到这里完了交认行那一问（原先这里按「合计 / 总计 / 小计」「产品名称」「技术要求」和附加计费词认）。
+    **每一步都是确定性校验，不信任映射本身**：列名要逐字在表头里、宽高数量单价这些列非空格子里至少六成得是数
+    （`column_map._locate` / `_numeric`）。任一条不过就不读——按错的列算出来的「面积不平」比不算糟得多。
     """
-    cols = dict(mapping.get("columns") or {})
+    from bll.formats import column_map
+
+    cols = {k: v for k, v in dict(mapping.get("columns") or {}).items() if k in COLUMN_ROLES and v}
     for need in _REQUIRED_ROLES:
         if not cols.get(need):
             return None, f"缺「{ROLE_ZH[need]}」这一列的映射，至少要有编号、宽、高三列才算逐片明细"
-    found = locate_columns(grid, cols, preferred=int(mapping.get("header_row") or 0))
-    if found is None:
-        names = "、".join(f"「{cols[r]}」" for r in _REQUIRED_ROLES)
-        return None, f"表头里找不到 AI 说的列名（{names}）"
-    header_idx, span, col_at = found
-    body = grid[header_idx + span:]
-    for at, row in enumerate(body):
-        first = next((_compact(c) for c in row if str(c or "").strip()), "")
-        if first.startswith(_END_WORDS):
-            body = body[:at]
-            break
-    for role in [r for r in col_at if r in NUMERIC_ROLES]:
-        filled = [x for x in (_cell(row, col_at[role]) for row in body) if x]
-        nums = [x for x in filled if _num(x) is not None]
-        if not filled:
-            if role in _REQUIRED_ROLES:
-                return None, f"「{cols[role]}」列整列是空的，不像{ROLE_ZH[role]}"
-            col_at.pop(role)
-            continue
-        if len(nums) < _MIN_NUMERIC_SHARE * len(filled):
-            return None, (f"「{cols[role]}」列 {len(filled)} 格里只有 {len(nums)} 格是数字，"
-                          f"不像{ROLE_ZH[role]}")
-
-    lines: list[MaterialLine] = []
-    group_config = ""
-    for offset, row in enumerate(body):
-        cells = [str(c or "").strip() for c in row]
-        if not any(cells):
-            continue
-        if any(c.startswith(_TOTAL_WORDS) for c in cells):
-            continue
-        group = next((c for c in cells if c.startswith(_GROUP_PREFIX)), "")
-        if group:
-            group_config = group.split("：", 1)[-1].split(":", 1)[-1].strip()
-            continue
-        glass_no = _cell(row, col_at.get("glass_no"))
-        w = _num(_cell(row, col_at.get("width_mm")))
-        h = _num(_cell(row, col_at.get("height_mm")))
-        if not glass_no and w is None and h is None:
-            continue
-        if w is None and h is None and fee_like(glass_no):
-            continue            # 「木箱2个」「运费」是附加计费，不是一片玻璃（2026-11-24，`extra_rows.fee_like`）
-        qty_f = _num(_cell(row, col_at.get("qty")))
-        qty = int(qty_f) if qty_f is not None and float(qty_f).is_integer() else None
-        lines.append(MaterialLine(
-            seq=header_idx + span + 1 + offset, glass_no=glass_no, width_mm=w, height_mm=h, qty=qty,
-            piece_area_m2=_num(_cell(row, col_at.get("piece_area_m2"))),
-            total_area_m2=_num(_cell(row, col_at.get("total_area_m2"))),
-            unit_price=_num(_cell(row, col_at.get("unit_price"))),
-            product_config=_cell(row, col_at.get("product_config")) or group_config,
-            drawing_no=_cell(row, col_at.get("drawing_no")),
-            frame_drawing_no=_cell(row, col_at.get("frame_drawing_no")),
-            remark=_cell(row, col_at.get("remark"))))
-    if not lines:
-        return None, "按这个映射一行明细都读不出来"
-    has_price = "unit_price" in col_at and any(ln.unit_price is not None for ln in lines)
-    ml = MaterialList(source_file=source, project_name="", has_price=has_price,
-                      sheets=[MaterialSheet(sheet_name=sheet, lines=lines)])
-    used = "、".join(f"{ROLE_ZH[r]}=「{cols[r]}」" for r in col_at)
+    try:
+        header_row = int(mapping.get("header_row") or 0)
+    except (TypeError, ValueError):
+        header_row = 0
+    got = column_map.read_grids(source or "表格", [(sheet, grid)],
+                                maps=[{"sheet": sheet, "header_row": header_row, "columns": cols}], all_fees=True)
+    ml = got.ml
+    if ml is None or not any(s.lines for s in ml.sheets):
+        why = got.why or "按这个映射一行明细都读不出来"
+        return None, why[len(sheet) + 2:] if why.startswith(f"「{sheet}」") else why   # 调用方那句已经说了是哪张表
+    ml.source_file = source
+    used = "、".join(f"{ROLE_ZH[r]}=「{cols[r]}」" for r in COLUMN_ROLES if r in cols)
     return ml, used
 
 

@@ -85,9 +85,8 @@ def test_rows_that_are_not_fees_are_refused(name, kw) -> None:
     assert er.read_fee_row(name, strict=False, **kw) is None, name
 
 
-def test_fee_like_and_fee_key() -> None:
-    assert er.fee_like("木箱2个") and er.fee_like("成品打孔共计36个")
-    assert not er.fee_like("BL-01") and not er.fee_like("运费另计")
+def test_fee_key() -> None:
+    # `fee_like`（没写宽高的一行像不像附加计费）2026-12-16 第四笔 B1 补删了：核对框、AI 核对认的表哪一行是附加计费交认行那一问
     syn = box_money.MONEY_DEFAULTS["synonyms"]
     assert er.fee_key("J弯调弧共4个", syn) == "调弧"
     assert er.fee_key("运输费", syn) == "运费" and er.fee_key("送货", syn) == "运费"

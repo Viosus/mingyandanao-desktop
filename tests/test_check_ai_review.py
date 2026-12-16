@@ -105,7 +105,9 @@ def test_a_mapping_that_points_width_at_a_text_column_is_refused(tmp_path) -> No
                           chat_fn=_fake(_mapping(width_mm="说明")))
     assert res.ok
     assert not box.material_lists and box.tables, "没过校验就一行都不读，通用表格原样留着"
-    assert any("没过校验" in n and "不像宽" in n for n in res.notes), res.notes
+    # 「宽」指到写字的那一列：数字列六成是数那一道（`column_map._numeric`）不过，一行明细都不读（2026-12-16 第四笔 B1 补起照
+    # `column_map.read_grids(maps=…)` 读，说法跟着它）
+    assert any("没过校验" in n and "一行明细都读不出来" in n for n in res.notes), res.notes
 
 
 def test_a_mapping_whose_column_names_are_not_in_the_header_is_refused(tmp_path) -> None:
@@ -114,7 +116,7 @@ def test_a_mapping_whose_column_names_are_not_in_the_header_is_refused(tmp_path)
     res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg=LLM,
                           chat_fn=_fake(_mapping(glass_no="编号")))
     assert res.ok and not box.material_lists
-    assert any("找不到 AI 说的列名" in n for n in res.notes), res.notes
+    assert any("没过校验" in n and "找不到说的那几个列名" in n for n in res.notes), res.notes
 
 
 def test_ai_cannot_override_what_the_module_already_read(tmp_path) -> None:

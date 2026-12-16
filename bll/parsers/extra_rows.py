@@ -168,15 +168,6 @@ def read_fee_row(name, *, price_text="", amount=None, qty=None, area=None, unit_
     return ("more" if amount is not None else "unpriced"), row
 
 
-def fee_like(name, params: dict | None = None) -> bool:
-    """没写宽高的一行像不像附加计费（扫描件、Word、AI 认的表里：「木箱2个」「成品打孔共计36个」不当一片玻璃）。"""
-    prm = params if params is not None else fee_params()
-    n = _bare(name)
-    if not _name_ok(n, prm):
-        return False
-    return any(w and w in n for w in prm["fee_words"]) or bool("共" in n and _QTY_RE.search(n))
-
-
 def fee_key(name, synonyms: dict | None = None) -> str:
     """两边对附加费名目用的写法：「成品打孔共计36个」→「打孔」，「运输费」→ 同义词归到「运费」。"""
     n = _bare(name)
