@@ -342,7 +342,9 @@ def test_extra_charge_rows_are_compared_even_without_a_price(tmp_path, monkeypat
     monkeypatch.setattr(ai_form, "_vet_frame_extras", lambda *_a, **_k: None)
     made = _contract(tmp_path, monkeypatch, "转出.xlsx", [dict(frame, qty=30), {"name": "副框", "qty": 8, "unit": "米"}])
     doc = contract_diff.read_contract(made)
-    assert [e["name"] for e in doc.extras] == ["粘附框共计30米", "副框共计8米"], doc.extras
+    # 有价那一行照转出时记着的读法读（2026-12-16 第四笔 A），名目是「共计」前那几个字（同真模型读回时交的）；没价那一行是
+    # `contract_diff` 自己从格子里补读的，照旧整格
+    assert [e["name"] for e in doc.extras] == ["粘附框", "副框共计8米"], doc.extras
     assert doc.head["delivery_date"] == "", "模板上没填的「年 月 日 （自收到定金之日起）…」是空着，不是一个值"
     result = contract_diff.diff_files(human, made)
     lines = contract_diff.difference_lines(result)

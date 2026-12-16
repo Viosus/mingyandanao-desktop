@@ -36,6 +36,7 @@ from pathlib import Path
 
 from bll import company
 from bll import exports_piece_sheet as sheet
+from bll.formats import own_reading
 from bll.exports_contract import find_template, require_price_permission
 from bll.exports_order import zh_date
 
@@ -56,6 +57,9 @@ _COL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("remark", ("备注",)),
 )
 _NEEDED = tuple(role for role, _words in _COL_RULES)
+#: 列角色 → 读法里的列（`column_map.ROLES`）：「产品名称」那一列是一片片的配置（同一种挨着的并成一格），「面积」是这一行的面积合计
+_READ_ROLES = {"name": "product_config", "glass_no": "glass_no", "height": "height_mm", "width": "width_mm", "qty": "qty",
+               "area": "total_area_m2", "unit_price": "unit_price", "amount": "amount", "remark": "remark"}
 _HEAD_SCAN_ROWS = 12
 _TOTAL_ANCHOR = "合计"
 
@@ -260,6 +264,10 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
             dst.row_dimensions[r].height = src.row_dimensions[r].height
 
     marks = sheet.preview_now()
+    # 自带读法（2026-12-16，`bll/formats/own_reading`）：认行提示词里委外单归「订单」
+    reading = own_reading.Marks("订单")
+    reading.table(dst, layout.head_row, layout.head_end - layout.head_row + 1,
+                  {own: cols[role] for role, own in _READ_ROLES.items() if role in cols})
     first_row = layout.body_row
     last_row = first_row + n_body - 1
     a_col, p_col, m_col = _letter(cols["area"]), _letter(cols["unit_price"]), _letter(cols["amount"])
@@ -285,6 +293,10 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
                 dst.merge_cells(start_row=r, start_column=cols["name"], end_row=r, end_column=cols["area"])
             if row["amount"] is not None:
                 amount_sum += float(row["amount"])
+            if row["name"]:
+                reading.item(dst, r, "fee", name=cols["name"],
+                             **({"unit_price": cols["unit_price"]} if row["price"] else {}),
+                             **({"amount": cols["amount"]} if row["amount"] is not None else {}))
             if marks is not None:
                 for part, role in zip(EXTRA_PARTS, ("name", "unit_price", "amount")):
                     marks.placeholders.append((dst, r, cols[role], [extra_key(slot, part)], []))
@@ -312,6 +324,8 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
         else:
             # 宽高数量没写全：面积、总价空着，不写公式——空格子在公式里当 0，会算出一个假面积
             sized = priced = False
+        if not (isinstance(row["height"], (int, float)) and isinstance(row["width"], (int, float))):
+            reading.item(dst, r, "unsized")
         if marks is not None:
             roles = ("glass_no", "height", "width", "qty", "unit_price")
             marks.body.append((dst, r, "piece", row["ref"], {role: cols[role] for role in roles},
@@ -333,6 +347,7 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
         if src.row_dimensions[r].height:
             dst.row_dimensions[r + offset].height = src.row_dimensions[r].height
     total_row = layout.total_row + offset
+    reading.item(dst, total_row, "total", qty=cols["qty"], area=cols["area"], amount=cols["amount"])
     qtys = [p["qty"] for p in pieces]
     total_qty = sheet.num_cell(sum(float(q) for q in qtys)) if qtys and all(q is not None for q in qtys) else None
     sheet._put_number(dst.cell(row=total_row, column=cols["qty"]), "qty", total_qty)  # noqa: SLF001
@@ -375,7 +390,7 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
     wb.remove(src)
     dst.title = title
 
-    blank = sheet.fill_placeholders(dst, filled)
+    blank = sheet.fill_placeholders(dst, filled, reading=reading)
     labels = {"outsourcer": "外协厂家", "outsource_process": "外协工序", "requirements": "备注"}
     blank_labels = [labels[k] for k in dict.fromkeys(blank) if k in labels]
     blank_labels += [label for key, label in (("order_date", "委托日期"), ("delivery_date", "交货日期"))
@@ -394,6 +409,7 @@ def render_outsource_sheet(data: dict, values: dict, *, out_path: str | Path | N
         out_path = fresh_path(Path(export_root()) / f"{file_stem(filled['outsourcer'])}.xlsx")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    reading.write(wb)
     wb.save(str(out))
     if cached:
         from bll.xlsx_cache import fill_cached_values

@@ -12,6 +12,8 @@
 
 怎么读（`read_material`）
 ------------------------
+-1. **自家导出的单据自带读法**（2026-12-16 用户选「导出时自带读法」）：合同 / 订单 / 对账单 / 外协单导出时把这两问的标准答案写进
+   文件属性（`bll/formats/own_reading`），核得上就照它读（下面第 2～5 步照旧跑），不问模型、不记表头；核不上照旧往下走。
 0. 知识库「单据格式」认得出的（`parsers/format_sheet`，厂里自己写的读法）照它读，过了自检就用（`_fixed`）。
 1. **认表**（哪一列是什么，同一种表头只问一次）：每张表前 30 行里有一行（或上下两行合起来）逐字是记过的表头，照记下的列读
    （`_recall`）；没记过的问一次模型（`COLUMNS_PROMPT`：每张表前 30 行、一格最多 40 个字；模型只说表头在第几行、每一样那一列的
@@ -148,6 +150,8 @@ class Reading:
     reads: list = field(default_factory=list, repr=False)
     #: 模型说这份是什么单据（认行那一问顺带说的，`table_rows.DOC_KINDS`）；没问、没说的空
     doc: str = ""
+    #: 照自家导出时记下的读法读的（`own_reading`，没问模型）
+    own: bool = False
 
     @property
     def ok(self) -> bool:
@@ -752,8 +756,10 @@ def _join(head, more) -> None:
     head.unknown += more.unknown
 
 
-def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, all_fees: bool = False, with_unsized: bool = False,
-          tiers: bool = False) -> Reading:
+def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=None, all_fees: bool = False,
+          with_unsized: bool = False, tiers: bool = False) -> Reading:
+    """照列、照行读（见文件头第 2～5 步）。认行：`rows_answer` 给了就照它（自家导出时记下的读法），不然 `rows_ask` 问模型，
+    两样都没有只读宽高写成数的行。"""
     from bll.formats import table_rows as tr
     from schemas.order import MaterialList
 
@@ -763,7 +769,9 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, all_fees: bool 
         return Reading(why="；".join(whys) or _NOT_FOUND)
     lays = [lay for chain in chains for lay in chain]
     items, doc = None, ""
-    if rows_ask is not None:
+    if rows_answer is not None:
+        items, doc = tr.parse_items(rows_answer, lays), tr.doc_of(rows_answer)
+    elif rows_ask is not None:
         items, _why, doc = tr.ask_items(path.name, lays, rows_ask)
     shown = tr.shown_rows(lays)
     reads, seen, keys = [], [], []
@@ -960,6 +968,23 @@ def _best(tried: list[Reading]) -> Reading | None:
     return max(got, key=lambda r: _whole_lines(r.ml)) if got else None
 
 
+def _own(path: Path, grids, **how) -> Reading | None:
+    """自家导出时记下的读法（`own_reading`）核得上就照它读（第 2～5 步照旧）；没记、核不上交 None。不记表头：表头是自家模板的。"""
+    from bll.formats import own_reading
+
+    got = own_reading.answers(path, grids)
+    if got is None:
+        return None
+    maps = _maps_from_answer(got[0], grids)
+    if not maps:
+        return None
+    read = _read(path, grids, maps, rows_answer=got[1], **how)
+    read.own = True
+    if not read.ok:
+        print(f"[column_map] {path.name} 照记着的读法读了没过自检：{read.problem or read.why}", file=sys.stderr, flush=True)
+    return read
+
+
 @contextlib.contextmanager
 def without_model():
     """这一段里（这一个线程上）`read_material` 不问模型：只照单据格式与记下的表头读，认行也不问（见文件头「不问模型的地方」）。"""
@@ -980,13 +1005,19 @@ def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", al
     `model=False`（或在 `without_model()` 里）：没记过的表头不问模型，照实说没读成（`Reading.unasked`），认行也不问。永不抛。"""
     p = Path(path)
     tried: list[Reading] = []
+    grids = _grids(p, fmt)
+    if grids:
+        own = _own(p, grids, all_fees=all_fees, with_unsized=with_unsized, tiers=tiers)
+        if own is not None:
+            if own.ok:
+                return own
+            tried.append(own)
     if not tiers:
         fixed = _fixed(p)
         if fixed is not None:
             if fixed.ok:
                 return fixed
             tried.append(fixed)
-    grids = _grids(p, fmt)
     if not grids:
         return _best(tried) or (Reading(why=UNREADABLE, told=UNREADABLE) if grids is None
                                 else Reading(why="这份表格里没有格子"))

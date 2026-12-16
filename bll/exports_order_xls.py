@@ -36,6 +36,7 @@ from pathlib import Path
 from bll import company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
+from bll.formats import own_reading
 from bll.exports_contract import find_template, require_price_permission
 from bll.exports_order import collect_order_sheet, zh_date
 
@@ -189,7 +190,8 @@ def render_order_sheet(data: dict, values: dict, *,
     # 抬头的厂名**一打开就先填**（2026-09-28，见 bll/company.py）
     company_filled = company.fill_workbook(wb)
     layout = sheet.locate(wb.active, what=_WHAT)
-    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
+    reading = own_reading.Marks("订单")                 # 自带读法（2026-12-16，`bll/formats/own_reading`）
+    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements, reading=reading)
     ws = wb.active
 
     total_amount, deposit, balance = money(data, values)
@@ -202,8 +204,9 @@ def render_order_sheet(data: dict, values: dict, *,
                 missing.append(f"{zh}（订单上那一格空着）")
             elif not sheet.write_after_label(ws, sum_row, label, value):
                 missing.append(f"{zh}（模板上找不到写数的格子）")
+        sheet.mark_after_labels(reading, ws, sum_row, {"deposit": "预付订金", "balance": "应付余额"})
 
-    blank = sheet.fill_placeholders(ws, filled)
+    blank = sheet.fill_placeholders(ws, filled, reading=reading)
     labels = {"customer": "客户名称", "order_date": "订货日期", "delivery_date": "交货日期",
               "salesman": "业务经理", "preparer": "制单人"}
     blank_labels: list[str] = []
@@ -224,6 +227,7 @@ def render_order_sheet(data: dict, values: dict, *,
                                           order_no=sheet.text_of(data.get("contract_no")))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    reading.write(wb)
     wb.save(str(out))
 
     pieces = sum(1 for r in body if r["kind"] == "piece")

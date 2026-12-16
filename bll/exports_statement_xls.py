@@ -41,6 +41,7 @@ from pathlib import Path
 from bll import clock, company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
+from bll.formats import own_reading
 from bll.exports_contract import find_template, require_price_permission
 from bll.exports_order import safe_part
 from bll.numfmt import fmt_num, parse_num
@@ -288,7 +289,8 @@ def _render(layout_key: str, data: dict, values: dict, *,
     company_filled = company.fill_workbook(wb)          # 本厂那几格（有的话）一打开就先填
     layout = sheet.locate(wb.active, what=zh, block=False)
     totals = {"qty": tally["qty"], "area": tally["area"], "amount": total_amount}
-    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals)
+    reading = own_reading.Marks("对账单")               # 自带读法（2026-12-16，`bll/formats/own_reading`）
+    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, reading=reading)
     ws = wb.active
 
     first, last = out_layout.group_row, out_layout.total_row - 1
@@ -305,6 +307,8 @@ def _render(layout_key: str, data: dict, values: dict, *,
         missing.append("已付定金（原文没写，结语里那半句不印）")
 
     said = summary_text(total_amount, deposit, balance)
+    summary_at = next(((cell.row, cell.column) for line in ws.iter_rows() for cell in line
+                       if isinstance(cell.value, str) and "{{summary}}" in cell.value), None)
     blank = sheet.fill_placeholders(ws, {
         # 供方就是本厂：本厂资料有厂名就用它；没有才用原件 / 库里读出来的那个（2026-09-28）
         "supplier": (company.display_name() or sheet.text_of(values.get("supplier"))
@@ -312,7 +316,14 @@ def _render(layout_key: str, data: dict, values: dict, *,
         "customer": sheet.text_of(values.get("customer")) or sheet.text_of(data.get("customer")),
         "statement_date": _statement_date(values, data),
         "summary": said,
-    })
+    }, reading=reading)
+    if summary_at and said:
+        # 结语里的合计、定金、余款（「本次对账单玻璃款共计986911.72元。已付定金200000元，还需支付货款786911.72元。」）：
+        # 记那一截。合计行是公式、文件里没存算好的值，读回来那几格是空的，合计就认结语里这一句
+        reading.item(ws, summary_at[0], "total", amount=(summary_at[1], yuan(total_amount), "共计"))
+        if deposit is not None and balance is not None:
+            reading.item(ws, summary_at[0], "deposit", cell=(summary_at[1], yuan(deposit), "已付定金"))
+            reading.item(ws, summary_at[0], "balance", cell=(summary_at[1], yuan(balance), "还需支付货款"))
     labels = {"supplier": "供方名称", "customer": "客户名称", "statement_date": "对账日期"}
     blank_labels = [labels[k] for k in blank if k in labels]
     if blank_labels:
@@ -335,6 +346,7 @@ def _render(layout_key: str, data: dict, values: dict, *,
             out_path = _exports.fresh_path(_exports.export_root() / f"对账单_{tag}_{no}_{clock.stamp()}.xlsx")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    reading.write(wb)
     wb.save(str(out))
 
     pieces = sum(1 for r in body if r.get("kind") == "piece")

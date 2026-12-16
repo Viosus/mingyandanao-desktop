@@ -29,6 +29,10 @@
    第二行被遮挡」）：那一行是整行合并 + 自动换行，行高却是从模板原样抄来的固定值，
    而真实配置动辄 60 个字。`fit_row_height` 按合并宽度算行数、把行高加够，
    短名字仍守模板那份高度（只加不减）。**以后凡是往合并格里写不定长的文字，都要过这一句。**
+
+自带读法（2026-12-16 用户选「导出时自带读法」）：`render_sheet` / `fill_placeholders` 收一个 `reading`
+（`bll/formats/own_reading.Marks`），边摆边记表头、每一行是哪一种（分组 / 尺寸档 / 附加计费 / 小计 / 合计）、抬头哪一格是什么，
+渲染器 `wb.save` 之前写进文件属性；读回来（`column_map.read_material`）核得上就照它读、不问模型。
 """
 
 from __future__ import annotations
@@ -177,7 +181,7 @@ def build_body_rows(data: dict) -> list[dict]:
                 rows.append({"kind": "group", "config": config, "orig": r.get("_orig_config", config)})
                 last_config = config
             rows.append({
-                "kind": "piece", "ref": r.get("_ref"), "glass_no": text_of(r.get("size_tier")),
+                "kind": "piece", "ref": r.get("_ref"), "glass_no": text_of(r.get("size_tier")), "tier": True,
                 "height": None, "width": None, "qty": None,
                 "area": num_cell(r.get("area_m2")),
                 "unit_price": num_cell(r.get("unit_price")),
@@ -211,10 +215,12 @@ def _extra_rows(data: dict) -> list[dict]:
         # 整笔收的那一项（运费 7500 元、1 项）：只写名字与金额，不写「共计1项」「7500元/项」
         # （2026-10-19 比对组组6 员工合同：「运费 | | 7500」；按米、按个计的照旧「粘附框共计156.55米 | 12元/米」）
         lump = unit in _LUMP_UNITS and (qty is None or qty == 1)
+        fee_name, fee_qty = name, ""
         if qty is not None and unit and "共计" not in name and not lump:
             name = f"{name}共计{qty}{unit}"
+            fee_qty = f"{qty}{unit}"
         out.append({
-            "kind": "extra", "glass_no": name,
+            "kind": "extra", "glass_no": name, "fee_name": fee_name, "fee_qty": fee_qty,
             "price_text": f"{price}元/{unit}" if price is not None and unit and not lump else "",
             "amount": num_cell(r.get("amount")),
         })
@@ -269,7 +275,7 @@ def build_summary_rows(data: dict) -> list[dict]:
             rows.append({"kind": "group", "config": g["config"]})
             last_config = g["config"]
         rows.append({
-            "kind": "piece", "glass_no": SEE_DETAIL,
+            "kind": "piece", "glass_no": SEE_DETAIL, "tier": True,
             "height": None, "width": None,
             "qty": None if g["qty_missing"] else num_cell(g["qty"]),
             "area": None if g["area_missing"] else num_cell(round(g["area"], 4)),
@@ -673,9 +679,54 @@ def _blank_like(src, dst) -> None:
     dst._style = copy(src._style)  # noqa: SLF001
 
 
+#: 模板的列角色 → 读法里的列（`column_map.ROLES`）：「面积」那一列是这一行的面积合计（宽 × 高 × 数量，含最低计费面积）
+_READ_ROLES = {"seq": "seq", "glass_no": "glass_no", "height": "height_mm", "width": "width_mm", "qty": "qty",
+               "area": "total_area_m2", "unit_price": "unit_price", "amount": "amount"}
+
+
+def header_rows(ws, layout: Layout) -> tuple[int, int]:
+    """表头从第几行起、占几行（订单、明细是两行表头）：「产品名称」上面三行里写着列名的那几行（同 `locate` 认列的那几个词）。"""
+    rows = [r for r in range(max(1, layout.group_row - 3), layout.group_row)
+            if any(c and any(w in squash(ws.cell(row=r, column=c).value) for w in words)
+                   for role, words in _COL_RULES for c in [layout.cols.get(role)])]
+    first = min(rows) if rows else layout.group_row - 1
+    return first, layout.group_row - first
+
+
+def _mark_row(reading, ws, r: int, data: dict, cols: dict) -> None:
+    """表体这一行记进读法：分组、小计、附加计费、尺寸档（汇总行）照种类记；一片玻璃宽高都写成数的不记（读的时候照列读），
+    宽高没写全的记成「没写全宽高的玻璃」。"""
+    kind = data.get("kind")
+    if kind == "group":
+        reading.item(ws, r, "group", config=1)
+    elif kind == "subtotal":
+        reading.item(ws, r, "subtotal", **({"amount": cols["amount"]} if "amount" in cols else {}))
+    elif kind == "extra":
+        name = text_of(data.get("glass_no"))
+        if not name:
+            return
+        # 名目记「共计」前那几个字（「粘附框共计30米」记「粘附框」）：真模型读回自家合同交的就是这样（组8 那几盘录音），
+        # 比对也按这几个字认（`fee_key`）
+        refs: dict = {"name": (1, text_of(data.get("fee_name")) or name)}
+        if data.get("fee_qty"):
+            refs["qty"] = (1, str(data["fee_qty"]), "共计")
+        if data.get("price_text") and "unit_price" in cols:
+            refs["unit_price"] = cols["unit_price"]
+        if data.get("amount") is not None and "amount" in cols:
+            refs["amount"] = cols["amount"]
+        reading.item(ws, r, "fee", **refs)
+    elif kind == "piece":
+        if data.get("tier"):
+            label = {"label": cols["glass_no"]} if "glass_no" in cols and text_of(data.get("glass_no")) else {}
+            reading.item(ws, r, "tier", **label)
+        elif not (isinstance(data.get("height"), (int, float)) and isinstance(data.get("width"), (int, float))):
+            reading.item(ws, r, "unsized")
+
+
 def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
-                 block_text: str = "") -> Layout:
+                 block_text: str = "", *, reading=None) -> Layout:
     """按 `body` 的行数重排表体，把结果写进一张新表并顶掉模板那张。返回**新表**的行列角色。
+    `reading`（`own_reading.Marks`）：记下表头、每一行是哪一种、合计行（见文件头「自带读法」）。
 
     为什么整表重排而不是 `insert_rows`：见模块文件头第 1 条。
     """
@@ -708,6 +759,9 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             dst.row_dimensions[r].height = src.row_dimensions[r].height
 
     marks = _PREVIEW.get()
+    if reading is not None:
+        first, span = header_rows(src, layout)
+        reading.table(dst, first, span, {_READ_ROLES[k]: c for k, c in cols.items() if k in _READ_ROLES})
     seq = 0
     for i in range(n_body):
         r = group_row + i
@@ -731,6 +785,8 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             dst.row_dimensions[r].height = src.row_dimensions[style_row].height
         if data is None:
             continue
+        if reading is not None:
+            _mark_row(reading, dst, r, data, cols)
         if kind == "group":
             said = GROUP_PREFIX + (data.get("config") or "")
             cell = dst.cell(row=r, column=1)
@@ -798,6 +854,8 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
     for role, key in (("qty", "qty"), ("area", "area"), ("amount", "amount")):
         if role in cols:
             _put_number(dst.cell(row=new_total, column=cols[role]), role, totals.get(key))
+    if reading is not None:
+        reading.item(dst, new_total, "total", **{role: cols[role] for role in ("qty", "area", "amount") if role in cols})
 
     def shift(row: int) -> int:
         if row <= group_row:
@@ -842,8 +900,14 @@ def _merge_through(ws, row: int, stop_col: int | None) -> None:
 
 # ---------------------------------------------------------------- 填值
 
-def fill_placeholders(ws, values: dict) -> list[str]:
-    """把整表的 `{{键}}` 换成值。空值换成空串（不留 `{{}}`）。返回空着的键。"""
+#: 占位符 → 读法里的抬头字段（`table_rows.FIELD_KINDS`）；日期那两样没有数字（「    年    月    日」）的不记
+_FIELD_OF = {"customer": "customer", "supplier": "supplier", "order_date": "order_date", "delivery_date": "delivery_date"}
+_PROJECT_LABEL = "项目名称："
+
+
+def fill_placeholders(ws, values: dict, *, reading=None) -> list[str]:
+    """把整表的 `{{键}}` 换成值。空值换成空串（不留 `{{}}`）。返回空着的键。
+    `reading`（`own_reading.Marks`）：抬头字段、加工要求（连同第一行的项目名称）、打了勾的提货方式落在哪一格记下来。"""
     blank: list[str] = []
     marks = _PREVIEW.get()
     said = marks.keys if marks is not None else {}
@@ -864,7 +928,31 @@ def fill_placeholders(ws, values: dict) -> list[str]:
                 cell.value = _PLACEHOLDER_RE.sub(repl, cell.value) or None
                 if marks is not None:
                     marks.placeholders.append((ws, cell.row, cell.column, keys, blank[before:]))
+                if reading is not None:
+                    _mark_fields(reading, ws, cell, keys, {k: str(said[k]) if k in said else text_of(values.get(k))
+                                                           for k in keys})
     return blank
+
+
+def _mark_fields(reading, ws, cell, keys: list, got: dict) -> None:
+    """一格占位符填完：抬头字段记那一截（填进去的值）；加工要求记整格、第一行的「项目名称：」记那一截；提货方式打了勾的记整格。
+    一张表同一种只记第一处（合同落款里又写了一遍需方）。"""
+    text = str(cell.value or "")
+    for key in keys:
+        value = str(got.get(key) or "").strip()
+        kind = _FIELD_OF.get(key)
+        if kind and value and not reading.has(ws, kind):
+            if kind.endswith("_date") and not re.search(r"\d", value):
+                continue
+            reading.item(ws, cell.row, kind, cell=(cell.column, value))
+        elif key == "requirements" and value and not reading.has(ws, "requirements"):
+            reading.item(ws, cell.row, "requirements", cell=cell.column)
+            line = value.split("\n", 1)[0].strip()
+            if line.startswith(_PROJECT_LABEL) and line[len(_PROJECT_LABEL):].strip():
+                reading.item(ws, cell.row, "project_name",
+                             cell=(cell.column, line[len(_PROJECT_LABEL):].strip(), _PROJECT_LABEL))
+        elif key in ("pickup_ship", "pickup_self") and "√" in text and not reading.has(ws, "pickup_method"):
+            reading.item(ws, cell.row, "pickup_method", cell=cell.column)
 
 
 def row_of(ws, anchor: str, *, start: int = 1) -> int:
@@ -877,6 +965,16 @@ def row_of(ws, anchor: str, *, start: int = 1) -> int:
         if squash(ws.cell(row=r, column=1).value).startswith(anchor):
             return r
     return 0
+
+
+def mark_after_labels(reading, ws, row: int, labels: dict) -> None:
+    """定金、余款这一行记进读法（`own_reading.Marks`）：{种类: 标签}，标签右边那一格写着数的才记。"""
+    if reading is None or not row:
+        return
+    for kind, label in labels.items():
+        cell = cell_after_label(ws, row, label)
+        if cell is not None and cell.value not in (None, ""):
+            reading.item(ws, row, kind, cell=cell.column)
 
 
 def cell_after_label(ws, row: int, label: str):

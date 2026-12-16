@@ -50,6 +50,7 @@ from pathlib import Path
 from bll import company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
+from bll.formats import own_reading
 from bll.exports_contract import (
     _DELIVERY_MODES,
     find_template,
@@ -237,7 +238,7 @@ def money_with_default(data: dict, values: dict) -> tuple[float | None, float | 
 def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
                          filled: dict, requirements: str,
                          deposit, balance, missing: list[str],
-                         company_filled: company.Filled | None = None) -> None:
+                         company_filled: company.Filled | None = None, reading=None) -> None:
     """把《订货明细》做成同一个工作簿的第二张表（合同 + 明细，一份文件两张纸）。
 
     版式 = `templates/明细.xlsx`（原版是 `docs/合同+明细.xls` 的第二张表）。
@@ -253,7 +254,7 @@ def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
     company.fill_workbook(src_wb, filled=company_filled)     # 抬头的厂名先填上再搬
     src = sheet.copy_sheet_into(wb, src_wb.active, _DETAIL_TITLE)
     layout = sheet.locate(src, what="明细")
-    out_layout = sheet.render_sheet(wb, src, layout, pieces, totals, block_text=requirements)
+    out_layout = sheet.render_sheet(wb, src, layout, pieces, totals, block_text=requirements, reading=reading)
     ws = wb[_DETAIL_TITLE]
 
     sum_row = sheet.row_of(ws, "合计金额", start=out_layout.total_row)
@@ -262,7 +263,8 @@ def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
                              ("预付定金", deposit), ("应付余额", balance)):
             if value is not None:
                 sheet.write_after_label(ws, sum_row, label, value)
-    blank = sheet.fill_placeholders(ws, filled)
+        sheet.mark_after_labels(reading, ws, sum_row, {"deposit": "预付定金", "balance": "应付余额"})
+    blank = sheet.fill_placeholders(ws, filled, reading=reading)
     labels = {"customer": "需方", "order_date": "订货时间", "delivery_date": "交货时间"}
     names = [labels[k] for k in blank if k in labels]
     if names:
@@ -411,7 +413,8 @@ def render_contract_sheet(data: dict, values: dict, *,
     company_filled = company.fill_workbook(wb)
     title = wb.active.title
     layout = sheet.locate(wb.active, what=_WHAT)
-    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
+    reading = own_reading.Marks("合同")                 # 自带读法（2026-12-16，`bll/formats/own_reading`）
+    out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements, reading=reading)
     ws = wb[title]
 
     deposit, balance, deposit_said = money_with_default(data, values)
@@ -425,10 +428,15 @@ def render_contract_sheet(data: dict, values: dict, *,
             missing.append("提(送)货前应结算货款（合计或定金缺一个，算不出来）")
         elif not sheet.write_after_label(ws, pay_row, "应结算货款", balance):
             missing.append("提(送)货前应结算货款（模板上找不到写数的格子）")
+        sheet.mark_after_labels(reading, ws, pay_row, {"deposit": "预付定金", "balance": "应结算货款"})
+        terms_row = sheet.row_of(ws, "备注", start=pay_row)
+        if terms_row:
+            reading.item(ws, terms_row, "terms", cell=1)
 
     formula_values = _write_formulas(ws, out_layout, pay_row, deposit, balance) if not with_detail else {}
 
-    blank = sheet.fill_placeholders(ws, filled)
+    blank = sheet.fill_placeholders(ws, filled, reading=reading)
+    reading.field_after_label(ws, "supplier", company.display_name(), before_row=sheet.header_rows(ws, out_layout)[0])
     labels = {
         "contract_no": "订单号", "customer": "需方", "order_date": "订货时间",
         "delivery_date": "交货时间", "customer_address": "需方地址", "customer_rep": "需方代表人",
@@ -445,7 +453,7 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     if with_detail:
         _append_detail_sheet(wb, detail_template, pieces, totals, filled, requirements,
-                             deposit, balance, missing, company_filled=company_filled)
+                             deposit, balance, missing, company_filled=company_filled, reading=reading)
     said = company_filled.note()
     if said:
         missing.append(said)
@@ -457,6 +465,7 @@ def render_contract_sheet(data: dict, values: dict, *,
                                           order_no=sheet.text_of(data.get("contract_no")))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    reading.write(wb)
     wb.save(str(out))
     if formula_values:
         # 公式格补上算好的值：手机 / 微信预览不算公式，不补那几格是空的（`bll/xlsx_cache` 文件头）
