@@ -324,3 +324,51 @@ def test_the_format_page_drops_a_read_that_finished_after_the_file_changed(tmp_p
     finally:
         c.close()
     assert page._table_data is None                                       # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 不是 Excel 的表（`read_grids`，2026-12-16 第四笔 B0）
+
+def _pdf_pages(first: str = "C1"):
+    """按版面划出来的 PDF 表：第 1 页有表头，第 2 页接着列、没表头，合计在第 2 页；另有一张签字的小表。"""
+    p1 = [["东湖示例幕墙 下单表"], _HEAD, ["1", first, "6+12A+6", "1200", "1500", "2", "3.6"],
+          ["2", "C2", "6+12A+6", "900", "1500", "1", "1.35"]]
+    p2 = [["3", "C3", "6+12A+6", "1000", "1600", "1", "1.6"], ["合计", "", "", "", "", "4", "6.55"]]
+    return [("第1页表1", p1), ("第2页表1", p2), ("第2页表2", [["签字", "日期"], ["张三", "2026-12-16"]])]
+
+
+def test_grids_from_a_pdf_are_read_like_a_sheet_and_the_header_is_remembered(conn, monkeypatch):
+    asked = _Counting()
+    monkeypatch.setattr(column_map, "ask_model", asked)
+    got = column_map.read_grids("D:/资料/下单表.pdf", _pdf_pages(), conn=conn)
+    assert got.ok, got.problem or got.why
+    assert [(ln.glass_no, ln.width_mm, ln.height_mm, ln.qty) for s in got.ml.sheets for ln in s.lines] == [
+        ("C1", 1200, 1500, 2), ("C2", 900, 1500, 1), ("C3", 1000, 1600, 1)]
+    assert got.sheets == ["第1页表1", "第2页表1"], "签字那张不是逐片，留给调用方当普通表格"
+    assert got.ml.source_file == "下单表.pdf"
+    assert len(asked.tables) == 1 and "【工作表 第1页表1】" in asked.tables[0]
+    again = column_map.read_grids("D:/资料/第二份.pdf", _pdf_pages(first="D1")[:2], conn=conn)
+    assert again.ok and again.recalled and len(asked.tables) == 1, "同一种表头的第二份照记下的读，续表不算没见过"
+    column_map.read_grids("D:/资料/第三份.pdf", _pdf_pages(first="E1"), conn=conn)
+    assert len(asked.tables) == 2, "签字那张没见过：照「没见过的也问」再问一次"
+
+
+def test_grids_whose_columns_the_caller_knows_are_not_asked_which_column(monkeypatch):
+    asked = _Counting()
+    monkeypatch.setattr(column_map, "ask_model", asked)
+    maps = [{"sheet": "第1页表1", "header_row": 2,
+             "columns": {"glass_no": "玻璃编号", "width_mm": "宽(mm)", "height_mm": "高(mm)", "qty": "数量"}}]
+    got = column_map.read_grids("下单表.pdf", _pdf_pages()[:2], maps=maps)
+    assert got.ok and not asked.tables, asked.tables
+    assert [ln.glass_no for s in got.ml.sheets for ln in s.lines] == ["C1", "C2", "C3"]
+
+
+def test_merged_cells_of_a_grid_come_from_the_caller():
+    grid = [_HEAD, ["1", "C1", "6+12A+6", "1200", "1500", "2", "3.6"], ["2", "C2", "", "900", "1500", "1", "1.35"]]
+    got = column_map.read_grids("表.docx", [("表格1", grid)], merged={"表格1": [(1, 3, 2, 3)]})
+    assert [ln.product_config for s in got.ml.sheets for ln in s.lines] == ["6+12A+6", "6+12A+6"]
+
+
+def test_grids_without_the_model_say_they_were_not_asked():
+    with column_map.without_model():
+        got = column_map.read_grids("下单表.pdf", _pdf_pages())
+    assert got.ml is None and got.unasked

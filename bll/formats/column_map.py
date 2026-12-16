@@ -37,6 +37,10 @@
 6. 都不成交回读得最全的那一份（`Reading.problem` 说哪儿没过，由调用方定用不用）或没读成的原因（`Reading.why`）。
    给人看的原因只放事实（`Reading.told`：没问成模型的原因、打不开、宽高全是没算好值的公式格），对列的细节只进日志。
 
+不是 Excel 的表（`read_grids`，2026-12-16 第四笔 B「第二步」）：PDF 里按版面划出的表、Word 的表、抄字切出的「|」表、照原样摆成格子的
+PDF 合同……调用方把格子交进来，同一路认表（记下的 / 问模型）、认行、照做、自检，只是不看单据格式与自带读法、不开文件（合并区由调用方给，
+公式单价那一步跳过）；AI 核对那一问已经说了哪一列是什么的（`maps`），不再问认表。
+
 合同（`tiers=True`，`parsers/xls_contract` 用）：表上只有尺寸档、没有一片片的玻璃也算读成；跳过第 0 步。每一张读出来的东西在
 `Reading.reads`（`table_rows.SheetRead`：逐片、附加计费、合计、定金余款、抬头字段、尺寸档），与 `ml.sheets` 一一对应。
 
@@ -96,11 +100,11 @@ _ASKED: dict = {}
 _ASKED_LOCK = threading.Lock()
 _ASKED_MAX = 64
 
-COLUMNS_PROMPT = """下面是一份表格（{name}）每张工作表的前几行。每一行开头是行号，格子之间用「 | 」隔开。
+COLUMNS_PROMPT = """下面是一份文件（{name}）里每张表的前几行。每一行开头是行号，格子之间用「 | 」隔开。
 
 找出玻璃明细表：每一行是一片（一种）玻璃（编号、宽、高、数量……），或者一档价（「3米以内」这种按尺寸分档、写着面积单价
 金额的行）。说出表头在第几行、每一样在哪一列。只输出一个 JSON 对象：
-{{"tables": [{{"sheet": "工作表名", "header_row": 表头的行号,
+{{"tables": [{{"sheet": "表名", "header_row": 表头的行号,
   "columns": {{"glass_no": "编号", "mark": "标识", "seq": "序号", "width_mm": "宽", "height_mm": "高",
               "size": "宽高写在同一格的那一列", "size_order": "宽高 或 高宽", "qty": "数量",
               "product_config": "玻璃配置 / 产品名称", "piece_area_m2": "单片面积", "total_area_m2": "这一行的面积合计",
@@ -117,7 +121,7 @@ COLUMNS_PROMPT = """下面是一份表格（{name}）每张工作表的前几行
    序号那一列就是编号（写进 glass_no，不写 seq）。写着玻璃类别的「部位」（栏板玻璃、窗玻璃）不当编号。表上另有「标识」列的写进 mark。
 4. 单价有几列并排的（合同价、实际价、客户价），写合同价那一列；没有合同价写单价那一列。
 5. 半径只认弯钢的（弯钢半径、弯弧半径、曲率半径、半径）；圆角、倒角、孔的半径不算。
-6. 几张工作表把同一批玻璃一片片又写了一遍的，只交一张；一张按尺寸档写价（合同那一张）、另一张写一片片明细的，两张都交。
+6. 几张表把同一批玻璃一片片又写了一遍的，只交一张；一张按尺寸档写价（合同那一张）、另一张写一片片明细的，两张都交。
 7. 这份表里没有玻璃明细（说明、条款）就交 {{"tables": []}}。
 8. 不要抄表里的数，不要算。
 
@@ -152,6 +156,8 @@ class Reading:
     doc: str = ""
     #: 照自家导出时记下的读法读的（`own_reading`，没问模型）
     own: bool = False
+    #: 读成逐片的那几张的表名（接在后面的续表、把同一批玻璃又写了一遍的那张也算）；调用方拿剩下的当普通表格（核对框）
+    sheets: list = field(default_factory=list, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -603,10 +609,25 @@ def _numeric(name: str, grid, header_idx: int, span: int, col_at: dict) -> tuple
 
 
 class _Book:
-    """xlrd 打开的那一份（合并区、公式里的单价要它）：要用时才开、一份表只开一次；打不开（CSV、网页表）就没有。"""
+    """xlrd 打开的那一份（合并区、公式里的单价要它）：要用时才开、一份表只开一次；打不开（CSV、网页表）就没有。
+    `merged` 给了 = 不是文件、是调用方交来的格子（`read_grids`）：不开文件，合并区照它 {表名: [(起行, 止行, 起列, 止列)]}。"""
 
-    def __init__(self, path: Path):
-        self.path, self._book, self._tried = path, None, False
+    def __init__(self, path: Path, merged: dict | None = None):
+        self.path, self._book, self._tried = path, None, merged is not None
+        self._merged = merged
+
+    @property
+    def is_file(self) -> bool:
+        return self._merged is None
+
+    def merged(self, name: str) -> list:
+        if self._merged is not None:
+            return list(self._merged.get(name) or [])
+        sh = self.sheet(name)
+        try:
+            return list(getattr(sh, "merged_cells", None) or []) if sh is not None else []
+        except Exception:  # noqa: BLE001
+            return []
 
     def sheet(self, name: str):
         if not self._tried:
@@ -632,11 +653,7 @@ def _merged(book: _Book, lay) -> list:
     ci = lay.col_at.get("product_config")
     if ci is None or not any(piece_like(row, lay.col_at) and not _cell(row, ci) for row in lay.grid):
         return []
-    sh = book.sheet(lay.name)
-    try:
-        return list(getattr(sh, "merged_cells", None) or []) if sh is not None else []
-    except Exception:  # noqa: BLE001
-        return []
+    return book.merged(lay.name)
 
 
 def _same_header_elsewhere(grids, maps: list[dict]) -> list[dict]:
@@ -757,13 +774,13 @@ def _join(head, more) -> None:
 
 
 def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=None, all_fees: bool = False,
-          with_unsized: bool = False, tiers: bool = False) -> Reading:
+          with_unsized: bool = False, tiers: bool = False, book: _Book | None = None) -> Reading:
     """照列、照行读（见文件头第 2～5 步）。认行：`rows_answer` 给了就照它（自家导出时记下的读法），不然 `rows_ask` 问模型，
     两样都没有只读宽高写成数的行。"""
     from bll.formats import table_rows as tr
     from schemas.order import MaterialList
 
-    book = _Book(path)
+    book = book if book is not None else _Book(path)
     chains, whys, by_sheet = _layouts(path, grids, maps, book)
     if not chains:
         return Reading(why="；".join(whys) or _NOT_FOUND)
@@ -774,7 +791,7 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
     elif rows_ask is not None:
         items, _why, doc = tr.ask_items(path.name, lays, rows_ask)
     shown = tr.shown_rows(lays)
-    reads, seen, keys = [], [], []
+    reads, seen, keys, used = [], [], [], []
     at: dict[int, list] = {}             # id(料单行) → 在表上哪一行（公式没算好值那句提醒逐行核）
     for chain in chains:
         lay = chain[0]
@@ -786,13 +803,16 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
                               also=[u[0] for sr in got for u in sr.unsized])
         head = got[0]
         _price_by_formula(book, lay, col_at, head.lines)
-        for more in got[1:]:
+        names = [lay.name]
+        for one, more in zip(chain[1:], got[1:]):
             if not any(ln.width_mm is not None and ln.height_mm is not None for ln in more.lines):
                 break
             _join(head, more)
+            names.append(one.name)
         if not head.lines and not (tiers and (head.tiers or head.fields)):
             whys.append(f"「{head.name}」照这几列一行明细都读不出来")
             continue
+        used += names
         key = sorted((str(ln.glass_no), ln.width_mm, ln.height_mm, ln.qty) for ln in head.lines)
         if head.lines and key in keys:
             continue                     # 同一批玻璃在另一张表里又写了一遍
@@ -820,7 +840,7 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
     # 公式格没算好值的那句提醒：几种读法一样数——宽高没写成数、排在合计上面的玻璃（缺省读法不收）也数，排在合计下面的不数
     counted = MaterialList(sheets=[tr.material_sheet(sr, with_unsized=True, all_fees=True) for sr in reads])
     warn = _uncached_formula_warning(str(path), counted, {id(u[0]): True for sr in reads for u in sr.unsized if u[2]},
-                                     rows_of=lambda ln: at.get(id(ln), []))
+                                     rows_of=lambda ln: at.get(id(ln), [])) if book.is_file else ""
     if warn:
         ml.warnings.append(warn)
     if has_lines and not problem:
@@ -832,7 +852,7 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
     left = 0 if with_unsized else dropped_pieces(reads)
     if left:
         ml.warnings.append(f"表里有 {left} 片玻璃宽高没写成数，没收进来。")
-    return Reading(ml=ml, problem=problem, seen=seen, reads=reads, doc=doc)
+    return Reading(ml=ml, problem=problem, seen=seen, reads=reads, doc=doc, sheets=used)
 
 
 def _sheet_for_totals(sr):
@@ -1021,9 +1041,50 @@ def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", al
     if not grids:
         return _best(tried) or (Reading(why=UNREADABLE, told=UNREADABLE) if grids is None
                                 else Reading(why="这份表格里没有格子"))
+    return _by_columns(p, grids, tried, _Book(p), ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
+                       with_unsized=with_unsized, model=model, tiers=tiers)
+
+
+def read_grids(name, grids, *, maps: list[dict] | None = None, merged: dict | None = None, ask=None, ask_rows=None,
+               conn=None, all_fees: bool = False, with_unsized: bool = False, model: bool = True,
+               tiers: bool = False) -> Reading:
+    """读调用方交来的格子（不是 Excel 的表，见文件头）：`name` 是这份文件（日志、问模型时说的名字，结果的 `source_file` 取它的
+    文件名）；`grids` = [(表名, 格子)]，表名要各不相同；`maps` 给了就照它认列（[{"sheet", "header_row", "columns"}]，
+    `columns` 同 `COLUMNS_PROMPT` 的写法），不问认表、不记；`merged` = {表名: 合并区}。其余同 `read_material`。永不抛。"""
+    p = Path(str(name or "") or "表格")
+    grids = [(str(n), g) for n, g in grids or [] if any(any(str(c or "").strip() for c in row) for row in g or [])]
+    if not grids:
+        return Reading(why="这份表格里没有格子")
+    book = _Book(p, merged=merged or {})
+    if maps is not None:
+        asking = model and not getattr(_LOCAL, "off", False)
+        return _read(p, grids, [m for m in maps if isinstance(m, dict) and m.get("sheet") in dict(grids)],
+                     rows_ask=(ask_rows if ask_rows is not None else ask_model) if asking else None,
+                     all_fees=all_fees, with_unsized=with_unsized, tiers=tiers, book=book)
+    return _by_columns(p, grids, [], book, ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
+                       with_unsized=with_unsized, model=model, tiers=tiers)
+
+
+def _bare_followers(p: Path, grids, maps: list[dict], book: _Book) -> set[str]:
+    """接在记下的那张后面、头一个不空的行就是一片玻璃的续表（PDF 第 2 页起不再印表头）：照那张的列读，不算没见过的表头
+    （2026-12-16 第四笔 B0）。自己有表头、只是写法不一样的那张不算（它头上那一行不是一片玻璃），照样问。"""
+    from bll.formats.table_rows import piece_like
+
+    out = set()
+    for chain in _layouts(p, grids, maps, book)[0]:
+        for lay in chain[1:]:
+            first = next((row for row in lay.grid if any(str(c or "").strip() for c in row)), None)
+            if first is not None and piece_like(first, lay.col_at):
+                out.add(lay.name)
+    return out
+
+
+def _by_columns(p: Path, grids, tried: list, book: _Book, *, ask, ask_rows, conn, all_fees: bool, with_unsized: bool,
+                model: bool, tiers: bool) -> Reading:
+    """照列读（文件头第 1～6 步）：记下的表头 → 没记过的问模型认表 → 认行、照做、自检。"""
     asking = model and not getattr(_LOCAL, "off", False)
     how = dict(rows_ask=(ask_rows if ask_rows is not None else ask_model) if asking else None,
-               all_fees=all_fees, with_unsized=with_unsized, tiers=tiers)
+               all_fees=all_fees, with_unsized=with_unsized, tiers=tiers, book=book)
     maps = _recall(_memory(conn), grids)
     if maps:
         # 记下的表头只盖住了几张、别的工作表的表头没见过：那几张照样问一次（用户「没见过的也问」；2026-12-15 真跑：
@@ -1031,6 +1092,7 @@ def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", al
         # 没盖住的那几张：只交那几张，模型看不见明细那张，「同一批玻璃又写了一遍的只交一张」就判不了（S1 的「按配置尺寸
         # 汇总」被当成又一张明细）；整本问跟没记过时那一问是同一份提示词，同一个进程里不重复花钱
         covered = {m["sheet"] for m in maps}
+        covered |= _bare_followers(p, grids, maps, book)
         rest = [(n, g) for n, g in grids if n not in covered]
         more: list[dict] = []
         if rest and asking:
@@ -1064,6 +1126,6 @@ def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", al
     return _given_up(p, tried, got)
 
 
-__all__ = ["FORM_PREFIX", "ROLES", "MULTI_ROLES", "SIZE_ORDERS", "COLUMNS_PROMPT", "UNREADABLE", "AskFailed", "Reading",
+__all__ = ["read_grids", "FORM_PREFIX", "ROLES", "MULTI_ROLES", "SIZE_ORDERS", "COLUMNS_PROMPT", "UNREADABLE", "AskFailed", "Reading",
            "material_problem", "ask_model", "ask_once", "read_material", "without_model", "dropped_pieces",
            "missing_pieces"]
