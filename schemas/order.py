@@ -33,6 +33,16 @@ class MaterialLine(BaseModel):
     #: 原件「半径」列写着的数（2026-10-19，客户报价单一列「半径」）：有数的是弯玻璃。**不落库**
     #: （`material_lines` 没有这一列，共库上也不能加），只给格式页程序读表出单据时用（`sheet_facts`）
     radius_mm: float | None = None
+    #: 配置是照认表那一问说的几列连起来的（厚度一列、品种一列，2026-12-16 第四笔 B2，`table_rows._joined_config`）。
+    #: **不落库**，只给报价标「程序推」（2026-12-07 拍板：拼出来的配置要人勾）
+    config_joined: bool = False
+    #: 模型说这一片宽高没写全、宽 / 高那一格写着字却读不成数时那一格的原文（「1555+1955」）。**不落库**，
+    #: 只给报价挑大的当宽、标「程序推」（2026-12-07 拍板，`quote/grid_items`）
+    width_text: str = ""
+    height_text: str = ""
+    #: 宽高写在同一格的，那一格里两个数以外写着的字（「3890×3270 R≥4000」里的「R≥4000」）。**不落库**，
+    #: 只给报价写进备注、认弯弧半径（2026-12-02 报价收 Word 表格那一条，`quote/grid_items`）
+    size_rest: str = ""
 
 
 class MaterialSheet(BaseModel):

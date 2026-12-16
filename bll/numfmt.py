@@ -186,6 +186,14 @@ def size_pair(text) -> tuple[float, float] | None:
     return (a, b) if a and b and a > 0 and b > 0 else None
 
 
+def size_rest(text) -> str:
+    """一格里「A×B」两个数以外写着的字（「3890×3270 R≥4000」里的「R≥4000」，2026-12-16 第四笔 B2：报价拿它认弯弧半径）；
+    没有「A×B」交整格。"""
+    s = clean_text(text)
+    m = SIZE_PAIR_RE.search(s.translate(str.maketrans("＊×", "**")))
+    return s.strip() if m is None else (s[:m.start()] + " " + s[m.end():]).strip()
+
+
 def _faithful(num: float) -> str:
     """一个有限浮点 → 不截小数的写法：15 位有效数字，去尾零，不出科学计数法。"""
     if num.is_integer() and abs(num) < _EXACT_INT:

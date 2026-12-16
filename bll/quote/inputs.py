@@ -714,179 +714,33 @@ def items_from_drawing(path) -> tuple[list[QuoteItem], list[str]]:
 
 # ---------------------------------------------------------------- Excel 料单（2026-10-22）
 
-def items_from_sheet(path, *, prefer_given_area: bool = False, conn=None) -> tuple[list[QuoteItem], list[str]]:
-    """一份 Excel 料单 → (每一行一条 QuoteItem, 要人看的那几句)。不抛。
+def items_from_sheet(path, *, prefer_given_area: bool = False, conn=None, fmt: str = ""
+                     ) -> tuple[list[QuoteItem], list[str]]:
+    """一份 Excel 料单（CSV、网页表格、Excel 2003 XML 表格同，`fmt` 是按内容判出来的格式）→ (每一行一条 QuoteItem, 要人看的那几句)。不抛。
 
     读法与导入、核对同一个（`bll/formats/column_map.read_material`，2026-12-15：表头记过的照读、没记过的问一次模型认列，
     哪一行是什么也问模型——数照样逐格取自原件；按订单文件夹报价那条路同样问，第三笔用户「没见过的也问」），文件框里勾了
     哪几张工作表照 `bll/formats/sheet_pick` 读（调用方在 `sheet_pick.only` 里调）。每一格都写在原件上，出处「原件」。
+    宽高没写全的那几片照样列上（2026-12-16 第四笔 B2：与表格那条路同一个口径，「1555+1955」挑大的当宽、标「程序推」，
+    见 `grid_items.items_from_material`）。
     `conn`：记下的表头在哪个库（不给就自己开一条）。
     `prefer_given_area`：area_first 口径（老算法）时传 True，原件写了单片面积就用原件的（同 `engine.items_from_lines`）。
     原件写着的单价与金额不用——价由价目表 / 成本模型算（这里只取规格）。
     """
     from bll.formats import column_map
+    from bll.quote.grid_items import items_from_material
 
     src = Path(str(path))
     name = src.name
-    got = column_map.read_material(src, conn=conn)     # 永不抛
+    got = column_map.read_material(src, conn=conn, fmt=fmt)     # 永不抛；宽高没写全的不收（只核对框收，复核 sheets-4 / sheets-7）
     ml = got.ml
     problems = [f"「{name}」：{w}" for w in ((ml.warnings if ml is not None else None) or [])]
     if ml is not None and got.problem and not got.fixed:
         problems.append(f"「{name}」：{got.problem.rstrip('。')}。")
-    items: list[QuoteItem] = []
-    for sheet in (ml.sheets if ml is not None else []):
-        for ln in sheet.lines:
-            n = len(items) + 1
-            w, h = D(ln.width_mm), D(ln.height_mm)
-            given = D(ln.piece_area_m2)
-            use_given = given is not None and (prefer_given_area or w is None or h is None)
-            qty = ln.qty if isinstance(ln.qty, int) and ln.qty > 0 else None
-            status = {}
-            for field_name, present in (("glass_no", bool(ln.glass_no)), ("config", bool(ln.product_config)),
-                                         ("width", w is not None), ("height", h is not None),
-                                         ("qty", qty is not None), ("area", use_given)):
-                if present:
-                    status[field_name] = FROM_TEXT
-            where = f"「{name}」{sheet.sheet_name} 第 {ln.seq} 行" if ln.seq else f"「{name}」第 {n} 行"
-            item = QuoteItem(
-                key=f"S{n}", glass_no=str(ln.glass_no or "").strip(), config=str(ln.product_config or "").strip(),
-                width_mm=w, height_mm=h, qty=qty, piece_area_m2=given if use_given else None,
-                remark=str(ln.remark or "").strip(),
-                source=Source("sheet", f"{name}#{n}", where), status=status)
-            items.append(fill_processes(item, process_text(item)))
+    items, said = items_from_material(ml, name=name, prefer_given_area=prefer_given_area)
+    problems.extend(said)
     if not items:
         problems.insert(0, f"「{name}」里没读出逐片明细。")
-    return items, problems
-
-
-# ---------------------------------------------------------------- Word 表格（2026-12-02）
-
-#: 认 Word 表的表头（去空白、去括号里的单位之后）：配置那一列、合在一格的尺寸、编号、数量、面积、备注
-_WORD_CONFIG_HEADS = ("产品名称", "玻璃配置", "产品配置", "配置", "品名", "规格型号", "产品规格", "名称", "产品")
-_WORD_SIZE_HEADS = ("尺寸", "规格尺寸", "规格")
-_WORD_NO_HEADS = ("编号", "玻璃编号", "位置", "标识", "序号")
-_WORD_QTY_HEADS = ("数量", "片数", "块数", "件数")
-_WORD_AREA_HEADS = ("面积", "平方米", "平方数", "平方")
-_WORD_REMARK_HEADS = ("备注", "加工要求", "说明")
-_WORD_TOTAL_RE = re.compile(r"合\s*计|总\s*计|小\s*计")
-
-
-def _head_word(cell) -> str:
-    s = re.sub(r"[\s（(][^）)]*[）)]", "", str(cell or "")).strip()
-    return re.sub(r"\s+", "", s)
-
-
-def _word_header(rows: list[list[str]]) -> tuple[int, dict] | None:
-    """(表头那一行, 列位)：要认得出配置那一列，外加合在一格的尺寸、或分开的宽与高。"""
-    from bll.parsers.piece_table import _map_header_cell
-
-    for r, row in enumerate(rows[:5]):
-        cols: dict[str, int] = {}
-        for c, cell in enumerate(row):
-            w = _head_word(cell)
-            if not w:
-                continue
-            if w in _WORD_CONFIG_HEADS and "config" not in cols:
-                cols["config"] = c
-            elif w in _WORD_SIZE_HEADS and "size" not in cols:
-                cols["size"] = c
-            elif w in _WORD_NO_HEADS and "no" not in cols:
-                cols["no"] = c
-            elif w.startswith(_WORD_QTY_HEADS) and "qty" not in cols:
-                cols["qty"] = c
-            elif w.startswith(_WORD_AREA_HEADS) and "area" not in cols:
-                cols["area"] = c
-            elif w in _WORD_REMARK_HEADS and "remark" not in cols:
-                cols["remark"] = c
-            else:
-                got: dict[str, int] = {}
-                _map_header_cell(w, got, c)
-                for name in ("width_mm", "height_mm"):
-                    if name in got and name not in cols:
-                        cols[name] = c
-        if "config" in cols and ("size" in cols or {"width_mm", "height_mm"} <= set(cols)):
-            return r, cols
-    return None
-
-
-def items_from_word(path, *, name: str = "") -> tuple[list[QuoteItem], list[str]]:
-    """一份 Word（.docx / 老版 .doc）里的表 → 条目（2026-12-02 用户拍板「收 Word 表格」：询价单、旧报价单）。零模型、不抛。
-
-    表头要认得出产品名称（配置）那一列和尺寸（合在一格的「3890×3270 R≥4000」，或分开的宽、高）；
-    **写着的单价、金额不采用**（同 Excel 料单：价由价目表 / 成本模型算）；有片数时面积照宽 × 高算，
-    没写片数、只写了这一行的总面积（信义报价单那种）就按总面积算（`total_area_m2`）。尺寸那一格的「R≥4000」、
-    备注里的孔径、门夹、贴膜这类照 `fill_processes` 认。"""
-    from bll import errtext
-    from bll.formats import content as content_mod
-
-    src = Path(str(path))
-    shown = name or src.name
-    try:
-        c = content_mod.read_content(src)
-    except Exception as exc:  # noqa: BLE001 - read_content 说好不抛；真抛了只说人话
-        log.exception("报价读 Word 失败：%s", src)
-        return [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
-    if not c.ok:
-        return [], [f"「{shown}」读不出来：{c.note or '没读出内容'}"]
-    items: list[QuoteItem] = []
-    problems: list[str] = []
-    seen_table = False
-    for tname, rows in c.grids:
-        head = _word_header([[str(x) for x in row] for row in rows])
-        if head is None:
-            continue
-        seen_table = True
-        r0, cols = head
-
-        def cell(row, key):
-            i = cols.get(key)
-            return str(row[i]).strip() if i is not None and i < len(row) else ""
-
-        for at, row in enumerate(rows[r0 + 1:], start=r0 + 2):
-            row = [str(x) for x in row]
-            config = cell(row, "config")
-            if not config or _WORD_TOTAL_RE.search(config) or _WORD_TOTAL_RE.search(" ".join(row[:2])):
-                continue
-            n = len(items) + 1
-            size_text = cell(row, "size").translate(_FW)
-            w = h = None
-            rest = ""
-            if size_text:
-                m = _SIZE_RE.search(size_text)
-                if m:
-                    w, h = D(m.group(1)), D(m.group(2))
-                    rest = (size_text[:m.start()] + " " + size_text[m.end():]).strip()   # 「R≥4000」这类留进备注
-                else:
-                    rest = size_text
-            else:
-                w, h = _f(cell(row, "width_mm")), _f(cell(row, "height_mm"))
-            qty = _int(cell(row, "qty")) if cell(row, "qty") else None
-            qty = qty if qty and qty > 0 else None
-            area = _f(cell(row, "area"))
-            status = {"config": FROM_TEXT}
-            if w is not None and h is not None:
-                status["width"] = status["height"] = FROM_TEXT
-            if qty is not None:
-                status["qty"] = FROM_TEXT
-            no = cell(row, "no")
-            item = QuoteItem(
-                key=f"W{n}", glass_no=no if no and _CODE_RE.match(no) else "", config=config,
-                width_mm=w, height_mm=h, qty=qty,
-                total_area_m2=area if (qty is None and area is not None and area > 0) else None,
-                remark=" ".join(x for x in (rest, cell(row, "remark")) if x),
-                source=Source("word", f"{shown}#{n}", f"「{shown}」{tname} 第 {at} 行"), status=status)
-            if item.total_area_m2 is not None:
-                item.status["area"] = FROM_TEXT
-            fill_processes(item, " ".join(x for x in (no, size_text, cell(row, "remark"), config) if x))
-            missing = [word for word, ok in (("尺寸", w is not None and h is not None),
-                                             ("片数或面积", item.qty is not None or item.total_area_m2 is not None)) if not ok]
-            if missing:
-                problems.append(f"「{shown}」第 {n} 条没读出{'、'.join(missing)}")
-            items.append(item)
-    if not seen_table:
-        problems.insert(0, f"「{shown}」里没认出带产品名称和尺寸的表。")
-    elif not items:
-        problems.insert(0, f"「{shown}」的表里没读出一条玻璃。")
     return items, problems
 
 
@@ -931,15 +785,18 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
               should_stop=None, ctx: list | None = None) -> tuple[list[QuoteItem], list[QuoteItem], list[str]]:
     """一份文件 → (料单 / 规格那一类条目, 图纸上读出的条目, 要人看的那几句)。读法按 `sniff` 的档，读不出就往下退：
 
-    1. 原来那几样：图纸 `items_from_drawing`、Excel `items_from_sheet`、Word `items_from_word`、文本 `parse_pasted`；
+    1. 原来那几样：图纸 `items_from_drawing`、Excel / CSV / 网页表格 `items_from_sheet`、文本 `parse_pasted`；
     2. 核对框那一套（`box_items.items_from_read_box`，`bll/check/from_files.read_box`）：合同 PDF 的逐片 / 价档、生产任务单 PDF、
-       打成 PDF 的料单、Word 的表、矢量图纸 PDF 上的玻璃、合同 Excel 的价档；扫描件与图片在这一步抄字（要模型）；
-    3. 通用表格（`grid_items`）：表头料单解析器不认的 Excel、CSV、网页表格，Word / PDF 上划出来的表；
+       打成 PDF 的料单、Word 的表（Word 里贴的截图在这一步抄字）、矢量图纸 PDF 上的玻璃、合同 Excel 的价档；扫描件与图片在这一步抄字（要模型）；
+    3. Word / PDF 上划出来的表（`grid_items.items_from_grids`，同 Excel 经 `column_map` 认表认行；2026-12-16 第四笔 B2 起报价
+       不再自己按表头词认，Word 表格那一套 `items_from_word` 也并进来了）；Excel、CSV 第 1 步读不出的，这一步照同一份表再认也是
+       同一个答案，不走；
     4. 整段文字当规格读（`parse_pasted`）：Word、PDF 上一行一行写着的「1200×1800 6+12A+6 20片」，只收尺寸、片数都读出的那几行。
     扫描件、图片先看审单读过没有（`box_items.items_from_inbox_cache`，不花模型）；`allow_model=False` 时审单没读过就不读，
-    PDF 也不走第 2 步（PDF 里夹着的扫描页那一步会抄字）。
+    PDF、Word 也不走第 2 步（夹着的扫描页、贴的截图那一步会抄字）——认表认行那两问照问（同 Excel，第三笔「没见过的也问」）。
     `ctx`：给一个 list 就往里记 (宽高可能只照书写先后写的那几条, 这份文件的字, 读出来的表)，读完一批由
-    `size_order.orient` 照本厂规则摆宽高（Excel 料单宽高分列写着，不记条目、只记表给「别处标了宽高」用；Word 表格不记）。"""
+    `size_order.orient` 照本厂规则摆宽高（经 `column_map` 读的表宽高照列认、合在一格的照本厂规则已经摆过，不记条目、
+    只记表给「别处标了宽高」用）。"""
     from bll.quote import box_items, grid_items
 
     def note(items_, text_="", grids_=()) -> None:
@@ -970,14 +827,13 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
         return items, [], said
     said: list[str] = []
     items: list[QuoteItem] = []
-    if kind == "sheet":
-        items, said = items_from_sheet(p, prefer_given_area=prefer_given_area, conn=conn)
+    if kind in ("sheet", "grid"):
+        fmt = _GRID_FMT.get(got.kind, "")
+        items, said = items_from_sheet(p, prefer_given_area=prefer_given_area, conn=conn, fmt=fmt)
         if items and ctx is not None:
             from bll.check.table_read import read_grids
 
-            note((), "", read_grids(str(p), fmt=_GRID_FMT.get(got.kind, "")))   # 宽高分列写着：只拿表认「标了宽高」
-    elif kind == "word":
-        items, said = items_from_word(p, name=shown)
+            note((), "", read_grids(str(p), fmt=fmt))   # 宽高照列认过：只拿表认「标了宽高」
     if items:
         return items, [], said
     first_said = list(said)
@@ -989,30 +845,29 @@ def _read_one(p: Path, shown: str, got, *, prefer_given_area: bool, conn=None, a
             if any(i.source is not None and i.source.kind == "drawing" for i in items):
                 return [], items, said
             return items, [], said
-    # 3. 通用表格
+    if kind in ("sheet", "grid"):
+        head = next((x for x in first_said if "没读出" in x or "没认出" in x), "")
+        return [], [], [head or f"「{shown}」里没读出逐片明细。"]
+    # 3. Word / PDF 上划出来的表
     grids: list = []
     text = ""
-    if kind in ("sheet", "grid"):
-        from bll.check.table_read import read_grids
+    try:
+        from bll.formats import content as content_mod
 
-        grids = read_grids(str(p), fmt=_GRID_FMT.get(got.kind, ""))
-    else:
-        try:
-            from bll.formats import content as content_mod
+        c = content_mod.read_content(p, known=got, automatic=True)
+    except Exception as exc:  # noqa: BLE001 - read_content 说好不抛；真抛了只说人话
+        from bll import errtext
 
-            c = content_mod.read_content(p, known=got, automatic=True)
-        except Exception as exc:  # noqa: BLE001 - read_content 说好不抛；真抛了只说人话
-            from bll import errtext
-
-            log.exception("报价读内容失败：%s", p)
-            return [], [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
-        if c.ok:
-            grids, text = list(c.grids or []), str(c.text or "")
+        log.exception("报价读内容失败：%s", p)
+        return [], [], [f"「{shown}」读不出来：{errtext.said(exc)}"]
+    if c.ok:
+        grids, text = list(c.grids or []), str(c.text or "")
     items, said = grid_items.items_from_grids(grids, name=shown)
+    first_said += said
     if items:
         from bll.quote import size_order
 
-        note(items, size_order.grid_text(grids) + "\n" + text, grids)
+        note((), size_order.grid_text(grids) + "\n" + text, grids)   # 宽高照列认过：只拿表与字认「标了宽高」
         return items, [], said
     # 4. 整段文字当规格（只收读得全的那几行：尺寸、片数都有的才算一条，别的段落不当规格）
     if text.strip() and kind in ("word", "pdf", "rtf"):

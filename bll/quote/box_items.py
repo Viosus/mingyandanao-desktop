@@ -14,7 +14,9 @@
   合同只有价档、没有逐片时，一档一条、按那一档的面积报（`total_area_m2`，备注写那一档）；图纸上读出的玻璃出处「图纸」。
   **扫描件、图片抄出来的**（`BoxFile.by_model`）每一格出处写「扫描件」/「图片」——报价页那一条要人勾过才算数
   （`service.NEEDS_LOOK`，同 2026-08-27「扫描件识别结果必须人工逐项核对」；界面上不说 AI 怎么干的活，出处只写是什么原件）。
-  抄出来的表程序认不出表头时，再按 `grid_items` 认一遍。
+  料单行换成条目经 `grid_items.items_from_material`（Excel、表格那两条读法同一个口径：拼出来的配置、「1555+1955」挑大的宽、
+  合并格往下带的配置标「程序推」）。配置写在「产品名称」列、拆成「种类 + 厚度」两列的，认表那一问就说了（2026-12-16 第四笔 B2，
+  原先核对框认表不认这两种，这里另照表头补一遍 `_fill_configs`，删了）。
 - `items_from_inbox_cache(conn, path, name)`：扫描件、图片先看**审单读过没有**——审单的读后记录按文件内容存在公司库
   （`inbox.facts_store`，键是文件的 sha256），这份内容别的单里读过，「尺寸」那几条直接拿来用（出处「审单」，要人勾），
   一个模型都不叫、一分钱不花。读过但没读出尺寸的不算（照旧往下读）。
@@ -36,7 +38,6 @@ FROM_DRAWING = "图纸"
 FROM_SCAN = "扫描件"
 FROM_IMAGE = "图片"
 FROM_AUDIT = "审单"
-GUESSED = "程序推"
 
 
 def _log(msg: str) -> None:
@@ -74,73 +75,10 @@ def _item(key: str, *, no="", config="", w=None, h=None, qty=None, remark="", ar
                      source=src, status=st)
 
 
-def _size_key(it: QuoteItem) -> tuple:
-    """(编号, 短边, 长边)：宽高两个方向都认。"""
-    import re
-
-    w = int(round(float(it.width_mm))) if it.width_mm is not None else None
-    h = int(round(float(it.height_mm))) if it.height_mm is not None else None
-    sides = sorted(v for v in (w, h) if v is not None)
-    return (re.sub(r"\s+", "", it.glass_no or "").upper(), *sides)
-
-
-def _fill_configs(items: list[QuoteItem], box, *, name: str, key_prefix: str, status: str) -> int:
-    """料单行没有配置的，照同一张表按表头再读一遍补上（2026-12-08 真跑撞到）。
-
-    核对框认表只把「配置 / 玻璃配置」那一列当配置（`piece_table._map_header_cell` 故意收得紧，核对页照它比），
-    扫描的下单资料写在「产品名称」那一列、信义外协单拆成「种类 + 厚度」两列，读出来的行一格配置都没有、报价算不出。
-    这里拿同一份文件的表交给 `grid_items` 认一遍，**同一张表**（表名一样）里编号与宽高（两个方向都认）对得上的才补：
-    料单那边与表这边这个编号尺寸的行数一样，按先后一行对一行（信义外协单同一个编号同一个尺寸常有两行——一樘中空的两片，
-    一片带膜系号一片不带）；行数不一样、配置又不止一种的不补（不猜）。拼出来的配置照它标「程序推」。回补了几行。"""
-    from bll.quote.grid_items import items_from_grid, with_headers
-
-    table: dict[tuple, list[QuoteItem]] = {}
-    for f in box.files:
-        for sheet, grid in with_headers(list(getattr(f, "grids", None) or [])):
-            got, _said = items_from_grid(grid, name=name, sheet=sheet, key_prefix=f"{key_prefix}c", status=status)
-            for g in got:
-                if g.config and g.width_mm is not None and g.height_mm is not None:
-                    table.setdefault((sheet, *_size_key(g)), []).append(g)
-    if not table:
-        return 0
-    lacking: dict[tuple, list[QuoteItem]] = {}
-    for it, sheet in _lacking_with_sheet(items, box):
-        lacking.setdefault((sheet, *_size_key(it)), []).append(it)
-    filled = 0
-    for key, mine in lacking.items():
-        theirs = table.get(key) or []
-        if not theirs:
-            continue
-        if len(theirs) == len(mine):
-            pairs = list(zip(mine, theirs))
-        elif len({g.config for g in theirs}) == 1:
-            pairs = [(it, theirs[0]) for it in mine]
-        else:
-            continue
-        for it, g in pairs:
-            it.config = g.config
-            it.status["config"] = g.status.get("config", status)
-            filled += 1
-    return filled
-
-
-def _lacking_with_sheet(items: list[QuoteItem], box):
-    """料单行按读出的先后对回它在哪一张表（`items_from_box` 一行一条、先后与 `box.material_lists` 一样）。"""
-    k = 0
-    for ml in box.material_lists or []:
-        for sheet in ml.sheets:
-            for _ln in sheet.lines:
-                if k >= len(items):
-                    return
-                it = items[k]
-                k += 1
-                if not it.config and it.width_mm is not None and it.height_mm is not None:
-                    yield it, str(sheet.sheet_name or "")
-
-
 def items_from_box(box, *, name: str, key_prefix: str = "B") -> tuple[list[QuoteItem], list[str]]:
     """`read_box` 读出来的一个框 → (条目, 要人看的那几句)。几样来源各算各的：料单行（含合同逐片）先，没有才用任务单行，
     都没有才用合同价档；图纸上的玻璃另算（调用方按编号并）。"""
+    from bll.quote.grid_items import items_from_material
     from bll.quote.inputs import fill_processes, process_text
 
     status = _status_of(box, name)
@@ -151,29 +89,10 @@ def items_from_box(box, *, name: str, key_prefix: str = "B") -> tuple[list[Quote
         items.append(fill_processes(item, process_text(item)))
 
     for ml in box.material_lists or []:
-        for sheet in ml.sheets:
-            last_cfg = ""
-            for ln in sheet.lines:
-                n = len(items) + 1
-                where = (f"「{name}」{sheet.sheet_name} 第 {ln.seq} 行" if ln.seq and sheet.sheet_name
-                         else f"「{name}」第 {n} 行")
-                given = D(ln.piece_area_m2)
-                cfg = str(ln.product_config or "").strip()
-                carried = not cfg and bool(last_cfg) and (ln.width_mm is not None or ln.height_mm is not None)
-                it = _item(f"{key_prefix}{n}", no=ln.glass_no, config=cfg or (last_cfg if carried else ""),
-                           w=ln.width_mm, h=ln.height_mm, qty=ln.qty, remark=ln.remark,
-                           src=Source("sheet", f"{name}#{key_prefix}{n}", where), status=status)
-                if carried:
-                    # 配置那一格是合并格（打成 PDF 的尺寸表只有每组第一行有字，2026-11-09 武清）：往下带、标「程序推」要人勾
-                    it.status["config"] = GUESSED
-                if cfg:
-                    last_cfg = cfg
-                if (it.width_mm is None or it.height_mm is None) and given is not None:
-                    it.piece_area_m2 = given
-                    it.status["area"] = status
-                add(it)
-    if items:
-        _fill_configs(items, box, name=name, key_prefix=key_prefix, status=status)
+        got, said = items_from_material(ml, name=name, key_prefix=key_prefix, status=status, carry=True,
+                                        start=len(items))
+        items.extend(got)
+        problems.extend(said)
     if not items:
         for ts in box.task_sheets or []:
             for ln in ts.lines:
@@ -191,18 +110,6 @@ def items_from_box(box, *, name: str, key_prefix: str = "B") -> tuple[list[Quote
                           src=Source("sheet", f"{name}#{key_prefix}{n}", f"「{name}」合同价档"), status=status))
         if items:
             problems.append(f"「{name}」只有合同价档、没有逐片尺寸，按每一档的面积报。")
-    if not items:
-        from bll.quote.grid_items import items_from_grids
-
-        for f in box.files:
-            grids = list(getattr(f, "grids", None) or [])
-            if grids:
-                got, said = items_from_grids(grids, name=name, key_prefix=key_prefix, status=status)
-                if got:
-                    for it in got:
-                        add(it)
-                    problems.extend(said)
-                    break
     return items, problems
 
 

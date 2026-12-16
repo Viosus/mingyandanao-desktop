@@ -24,8 +24,12 @@
 - 一片玻璃 = 模型没列出、宽高那一（几）格都是纯数（数后面可以跟抄字写进括号里的记号「2684（画了三角）」，`numfmt.mark_num`，`piece_like`）、排在合计 / 表尾上面的行；宽 / 高分几列写的取最大的
   （`side_cols`）。宽高写在同一格的（「规格(宽×高)」那一列写着「1200×800」）由认表那一问说先写的是哪一边（`SIZE_KEYS`，
   没说的照本厂「照书写先后」那条规则，见 `column_map._size_key`），程序照 `numfmt.size_pair` 拆两个数。编号：表上有「标识」列、那一格是字母或数字开头的取它，不然取编号列（2026-10-16 组2 用户拍板，
-  这是看那一格的样子，不是认字）。配置：这一格写了就是它，空着看是不是在合并格里（xlrd 给的合并区），再空着跟分组行。
-- 模型说「没写全宽高的玻璃」的那一行照列读，宽高那一格认带字的数（「约1200」「1200mm」，`numfmt.num_and_unit`）；排在合计
+  这是看那一格的样子，不是认字）。配置：这一格写了就是它，空着看是不是在合并格里（xlrd 给的合并区），再空着跟分组行；
+  认表那一问说配置分在几列写的（「厚度 | 规格配置」「种类 | 厚度」），照它说的先后连起来（`_joined_config`：前一截是光秃秃的
+  数、后一截不是数打头的，数后面补「mm」；已经包含在前面的那一截不重复），这一行记 `config_joined`（2026-12-16 第四笔 B2，
+  原先报价 `grid_items` 按「厚度」「种类」两个词拼，核对框读出来的行没配置、报价另照表头补一遍）。
+- 模型说「没写全宽高的玻璃」的那一行照列读，宽高那一格认带字的数（「约1200」「1200mm」，`numfmt.num_and_unit`），
+  还读不成数的那一格原文记在 `width_text` / `height_text`（「1555+1955」，报价挑大的当宽、标「程序推」）；排在合计
   下面的记着（`SheetRead.unsized` 第三格），只有核对框那一读收进料单（`with_unsized`）；宽高写全、排在合计下面（表头没再写一遍）
   的同样记成排在合计下面（组2 程序出的合同，第二张委外单接在第一个「总计」下面）。
 - 小计行写着的单价补给这一组没写单价的行，这一组只有一行时金额也给它（2026-10-16 组2 委外单；面积 × 单价对得上才给，`_agrees`）；
@@ -43,7 +47,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from bll.numfmt import mark_num, num_and_unit, size_pair
+from bll.numfmt import mark_num, num_and_unit, size_pair, size_rest
 
 #: 交给模型的行数上限：一张表、整份；一格最多几个字（只为认是什么，原文由程序取）：一片玻璃那种行、别的行
 _ROWS_PER_SHEET, _ROWS_TOTAL, _CELL_CHARS, _NOTE_CHARS = 400, 800, 60, 400
@@ -392,23 +396,48 @@ def _side(row, cols: list[int], *, lenient: bool) -> float | None:
     return max(vals) if vals else None
 
 
-def _sides(row, col_at: dict, *, lenient: bool) -> tuple[float | None, float | None]:
-    """(宽, 高)：分开的几列照读；宽高写在同一格的（「1200×800」，`SIZE_KEYS`）补上没读出来的那一边。"""
+def _sides(row, col_at: dict, *, lenient: bool) -> tuple[float | None, float | None, str]:
+    """(宽, 高, 同一格里两个数以外写着的字)：分开的几列照读；宽高写在同一格的（「1200×800」，`SIZE_KEYS`）补上没读出来的那一边。"""
     w = _side(row, side_cols(col_at, "width_mm"), lenient=lenient)
     h = _side(row, side_cols(col_at, "height_mm"), lenient=lenient)
+    rest = ""
     for key, width_first in SIZE_KEYS.items():
         if key in col_at and (w is None or h is None):
-            pair = size_pair(_cell(row, col_at[key]))
+            text = _cell(row, col_at[key])
+            pair = size_pair(text)
             if pair is not None:
                 pw, ph = pair if width_first else pair[::-1]
                 w, h = (pw if w is None else w), (ph if h is None else h)
-    return w, h
+                rest = size_rest(text)
+    return w, h, rest
 
 
 def side_cols(col_at: dict, base: str) -> list[int]:
     out = [col_at[base]] if base in col_at else []
     out += [c for k, c in sorted(col_at.items(), key=lambda kv: kv[1]) if k.startswith(base + "+")]
     return out
+
+
+def config_cols(col_at: dict) -> list[int]:
+    """配置那几列，照认表那一问说的先后（`column_map._locate` 照说的先后记进 `col_at`；不按列号排：「厚度」写在「规格配置」
+    右边，读起来却是「15mm超白玻璃」）。"""
+    return [c for k, c in col_at.items() if k == "product_config" or k.startswith("product_config+")]
+
+
+#: 光秃秃的数（配置那几列里单写着厚度的那一格：「15」）
+_BARE_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _joined_config(parts: list[str]) -> tuple[str, bool]:
+    """配置那几格照先后连起来 → (配置, 是不是连了两截以上)。前一截是光秃秃的数、后一截不是数打头的，数后面补「mm」
+    （「15」「超白玻璃」→「15mm超白玻璃」，同 2026-12-07 报价 `grid_items` 那一条）；已经在前面那一截里的不重复。"""
+    taken: list[str] = []
+    for part in parts:
+        if part and part not in "".join(taken):
+            taken.append(part)
+    if len(taken) > 1 and _BARE_NUM_RE.fullmatch(taken[0]) and not re.match(r"\s*\d", taken[1]):
+        taken[0] += "mm"
+    return "".join(taken), len(taken) > 1
 
 
 #: 「标识」那一格像编号：字母或数字开头（委外单上见过「/261007-J013-C2F1」这种斜杠开头的，不当编号）
@@ -438,22 +467,34 @@ def _line(lay: Layout, r: int, row, config: str, merged_cfg: dict, *, lenient: b
 
     mark = _cell(row, col_at.get("mark"))
     glass_no = mark if mark and _MARK_ID_RE.match(mark) else _cell(row, col_at.get("glass_no"))
-    own = _cell(row, col_at.get("product_config"))
-    if not own and r in merged_cfg:
-        own = _cell(lay.grid[merged_cfg[r]], col_at.get("product_config"))
+    parts = []
+    for ci in config_cols(col_at):
+        got = _cell(row, ci)
+        if not got and r in merged_cfg.get(ci, {}):
+            got = _cell(lay.grid[merged_cfg[ci][r]], ci)
+        parts.append(got)
+    own, joined = _joined_config(parts)
     qty = num("qty")
     radius = None
     if "radius_mm" in col_at:
         n, unit = num_and_unit(_cell(row, col_at["radius_mm"]))
         radius = n if n is not None and n > 0 and unit in _SIZE_UNITS else None
-    width, height = (None, None) if shifted else _sides(row, col_at, lenient=lenient)
+    width, height, rest = (None, None, "") if shifted else _sides(row, col_at, lenient=lenient)
+
+    def raw(value, base) -> str:
+        # 没写全宽高的那一片：宽 / 高没读成数、那一格却写着字的，原文记下（报价挑「1555+1955」里大的那个）
+        if not lenient or shifted or value is not None:
+            return ""
+        return " ".join(t for t in (_cell(row, ci) for ci in side_cols(col_at, base)) if t)
+
     return MaterialLine(
         seq=r + 1, glass_no=glass_no, product_config=own or config, width_mm=width, height_mm=height,
         qty=int(qty) if qty is not None and float(qty).is_integer() and qty > 0 else None,
         piece_area_m2=num("piece_area_m2"), total_area_m2=num("total_area_m2"), unit_price=num("unit_price"),
         amount=num("amount"), drawing_no=_cell(row, col_at.get("drawing_no")),
         frame_drawing_no=_cell(row, col_at.get("frame_drawing_no")), remark=_cell(row, col_at.get("remark")),
-        radius_mm=radius)
+        radius_mm=radius, config_joined=bool(own) and joined,
+        width_text=raw(width, "width_mm"), height_text=raw(height, "height_mm"), size_rest=rest)
 
 
 def _take_total(out: "SheetRead", item: Item, *, replace: bool) -> None:
@@ -500,7 +541,7 @@ def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None, gr
     """照列、照行读一张表（见文件头「程序照做」）。`items` 是 `ask_items` 交的（None = 没问成：只读宽高写成数的行）；
     `shown`：交给模型看了前几行（后面的行没认出是什么的照实数）；`group`：开头就管着的配置（续表接上一张的 `last_group`）。"""
     out = SheetRead(name=lay.name, has_price_col="unit_price" in lay.col_at)
-    merged_cfg = _merged_top(lay.merged, lay.col_at.get("product_config"))
+    merged_cfg = {ci: _merged_top(lay.merged, ci) for ci in config_cols(lay.col_at)}
     group_start, done, ended = 0, False, False
     # 合计之后表头又写了一遍（表分几段、每段各有合计，组5 那份报价单）：后面那一段接着读，下一个合计换掉这一个；合计紧跟着
     # 合计、中间没有一片玻璃的（「合计」下面「共计」）也是后面那个算。中间隔着玻璃、表头没重写的不换（组2 程序出的合同
@@ -584,7 +625,12 @@ def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None, gr
         if kinds & _NOT_PIECE or done:
             continue
         if piece_like(row, lay.col_at):
-            out.lines.append(_line(lay, r, row, group, merged_cfg, lenient=False))
+            ln = _line(lay, r, row, group, merged_cfg, lenient=False)
+            out.lines.append(ln)
+            if group and ln.product_config and ln.product_config != group:
+                # 这一行自己写着别的配置：分组行管到这里为止，下面那一格空着的不吃它（武清示范区 PDF 跨页切开的合并格，
+                # 2026-12-16 第四笔 B2 真跑）。空着就是空着，PDF、抄出来的表由报价往下带、标「程序推」
+                group = ""
         elif any(str(c or "").strip() for c in row):
             out.unknown += 1             # 没问模型、没交给模型看，或者模型没列（说它是一片玻璃）程序却读不出宽高的
     out.last_group = "" if done else group

@@ -68,6 +68,28 @@ def conn(tmp_path):
 
 # ---------------------------------------------------------------- 分组与小计
 
+def test_a_row_writing_its_own_config_ends_the_group_above_it():
+    """武清示范区那份 PDF（2026-12-16 第四笔 B2 真跑查出来的）：跨页的配置合并格被切开，第 2 页续表顶上那一行只印着上一组的配置，
+    认行那一问说它是分组行；下面「玻璃-04」自己那一格写着另一种配置，05～24 那一格空着（同一个合并格）。分组行只管到自己写了
+    别的配置的那一行为止：05 不吃上一组的配置，空着交往下带那一步（PDF、抄出来的表，报价标「程序推」）。"""
+    from bll.quote.grid_items import GUESSED, items_from_material
+
+    grid = [["配置", "编号", "宽", "高", "数量"],
+            ["12弯钢化+2.28SGP+12弯钢化", "", "", "", ""],
+            ["", "电梯-37", "298", "4182", "1"],
+            ["12钢化Low-e+12Ar+12钢化", "玻璃-04", "2968", "4665", "1"],
+            ["", "玻璃-05", "2968", "4665", "1"]]
+    model = _Model(1, [{"row": 2, "kind": "group", "config": "A"}], sheet="第2页表1")
+    maps = [{"sheet": "第2页表1", "header_row": 1,
+             "columns": {"product_config": "配置", "glass_no": "编号", "width_mm": "宽", "height_mm": "高", "qty": "数量"}}]
+    got = column_map.read_grids("下料单.pdf", [("第2页表1", grid)], maps=maps, ask_rows=model)
+    assert [(ln.glass_no, ln.product_config) for ln in _lines(got)] == [
+        ("电梯-37", "12弯钢化+2.28SGP+12弯钢化"), ("玻璃-04", "12钢化Low-e+12Ar+12钢化"), ("玻璃-05", "")]
+    items, _said = items_from_material(got.ml, name="下料单.pdf", carry=True)
+    assert [(it.glass_no, it.config, it.status.get("config")) for it in items][1:] == [
+        ("玻璃-04", "12钢化Low-e+12Ar+12钢化", "原件"), ("玻璃-05", "12钢化Low-e+12Ar+12钢化", GUESSED)]
+
+
 def test_the_subtotal_row_prices_its_group(tmp_path):
     """小计行写着的单价补给这一组没写单价的行；这一组只有一行时，小计的金额也是它的；行上写着的单价不改
     （原先 `piece_table._read_subtotal_row`，2026-10-16 组2 委外单：单价、金额只写在小计行、名字在格子里）。"""

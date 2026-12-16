@@ -1,9 +1,10 @@
 """报价页收 Word 表格、从原文读逐片加工费要的那几样（2026-12-02，docs/报价文件 那一批）。
 
 锁的事：
-- Word 询价单 / 旧报价单的表按表头读：配置、合在一格的「3890×3270 R≥4000」拆成宽高与半径、写着的单价不采用；
-  有片数照宽 × 高算，没写片数只写了总面积的按总面积算（`total_area_m2`）；合计行不算一条；
-- 认不出带产品名称和尺寸的表照实说；
+- Word 询价单 / 旧报价单的表照 Excel 那一套认表认行（2026-12-16 第四笔 B2：原先 `items_from_word` 按表头词认，换掉了；
+  测试替身的粗词认不出「尺寸」这种列名，认表那一问由用例自己答）：配置、合在一格的「3890×3270 R≥4000」拆成宽高与半径、
+  写着的单价不采用；有片数照宽 × 高算，没写片数只写了总面积的按总面积算（`total_area_m2`）；合计行不算一条；
+- 没有玻璃明细的 Word 照实说没读出；
 - 规格文字里「孔径20、30mm」的「30mm」不当玻璃厚度；孔数、孔径、门夹种类、圆角、八字边、飞边、副框、贴膜、形状、弯弧半径
   只从写明白的说法读，认不出空着；只写了几个夹没写种类的记「程序推」；
 - 原件给了的不覆盖（只往空格子里填）。
@@ -19,8 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bll.quote.inputs import (UNSUPPORTED, items_from_sources, items_from_word,  # noqa: E402
-                              parse_pasted)
+from bll.quote.inputs import UNSUPPORTED, items_from_sources, parse_pasted  # noqa: E402
 from bll.quote_core.model import QuoteItem  # noqa: E402
 from bll.quote_core.process_words import GUESSED, fill_item, hole_dias  # noqa: E402
 
@@ -39,6 +39,25 @@ def _docx(path: Path, rows: list[list[str]], *, before: str = "报价单") -> Pa
     return path
 
 
+def _columns(monkeypatch, columns: dict, rows: dict | None = None) -> None:
+    """认表那一问照这里给的答；认行那一问照替身，`rows` 给了就照它（{第几行: 是什么}）。"""
+    from bll.formats import column_map
+    from tests import probes_column_map as probe
+
+    def ask(prompt):
+        names = [name for name, _rows in probe._sheets(prompt)]
+        if "不是一片玻璃" in prompt:
+            if rows is None:
+                return probe.answer(prompt)
+            return {"doc": "报价单", "items": [{"sheet": s[0], "row": r, "kind": k} for s in probe._row_sheets(prompt)
+                                              for r, k in rows.items()]}
+        return {"tables": [{"sheet": name, "header_row": 1, "columns": columns} for name in names]}
+
+    monkeypatch.setattr(column_map, "ask_model", ask)
+
+
+XINYI_COLUMNS = {"product_config": "产品名称", "size": "尺寸（mm）", "size_order": "宽高", "total_area_m2": "面积（㎡）",
+                 "unit_price": "单价（元/㎡）", "remark": "备注"}
 XINYI_LIKE = [
     ["序号", "产品名称", "尺寸（mm）", "面积（㎡）", "单价（元/㎡）", "备注"],
     ["1", "12超白弯钢化+1.52PVB+12超白弯钢化", "3890×3270 R≥4000", "12.72", "739", ""],
@@ -47,10 +66,11 @@ XINYI_LIKE = [
 ]
 
 
-def test_a_word_quote_table_becomes_items_without_its_prices(tmp_path):
+def test_a_word_quote_table_becomes_items_without_its_prices(tmp_path, monkeypatch):
+    _columns(monkeypatch, XINYI_COLUMNS)
     p = _docx(tmp_path / "询价单.docx", XINYI_LIKE)
-    items, problems = items_from_word(p, name="询价单.docx")
-    assert problems == []
+    items, problems = items_from_sources([str(p)])
+    assert not any("没读出" in x for x in problems), problems
     assert len(items) == 2                                   # 合计那一行不算
     a, b = items
     assert a.config == "12超白弯钢化+1.52PVB+12超白弯钢化"
@@ -60,14 +80,16 @@ def test_a_word_quote_table_becomes_items_without_its_prices(tmp_path):
     assert "R≥4000" in a.remark
     assert b.film_sides == 2 and "覆膜" in b.processes
     assert all(not hasattr(i, "unit_price") or getattr(i, "unit_price", None) in (None, "") for i in items)
-    assert a.source.kind == "word" and "询价单.docx" in a.source.label
+    assert "询价单.docx" in a.source.label
 
 
-def test_a_word_table_with_quantities_uses_them(tmp_path):
+def test_a_word_table_with_quantities_uses_them(tmp_path, monkeypatch):
+    _columns(monkeypatch, {"product_config": "产品名称", "width_mm": "宽", "height_mm": "高", "qty": "数量",
+                           "remark": "备注"})
     rows = [["产品名称", "宽", "高", "数量", "备注"],
             ["6钢", "1200", "1800", "3", "打孔 2 个，孔径20mm"]]
-    items, problems = items_from_word(_docx(tmp_path / "a.docx", rows), name="a.docx")
-    assert problems == []
+    items, problems = items_from_sources([str(_docx(tmp_path / "a.docx", rows))])
+    assert not any("没读出" in x for x in problems), problems
     (it,) = items
     assert (it.width_mm, it.height_mm, it.qty) == (Decimal("1200"), Decimal("1800"), 3)
     assert it.total_area_m2 is None
@@ -76,19 +98,23 @@ def test_a_word_table_with_quantities_uses_them(tmp_path):
 
 def test_a_word_without_a_usable_table_says_so(tmp_path):
     p = _docx(tmp_path / "说明.docx", [["项目", "内容"], ["交期", "15天"]])
-    items, problems = items_from_word(p, name="说明.docx")
+    items, problems = items_from_sources([str(p)])
     assert items == []
-    assert problems == ["「说明.docx」里没认出带产品名称和尺寸的表。"]
+    assert problems == ["「说明.docx」里没读出逐片明细。"]
 
 
-def test_a_row_missing_its_size_is_named(tmp_path):
+def test_a_row_missing_its_size_is_named(tmp_path, monkeypatch):
+    """模型说第 2 行是一片没写全宽高的玻璃：照样列上（缺的格空着），按写着的面积报，说一句是哪一行。"""
+    _columns(monkeypatch, {"product_config": "产品名称", "size": "尺寸", "size_order": "宽高", "total_area_m2": "面积"},
+             rows={2: "unsized"})
     rows = [["产品名称", "尺寸", "面积"], ["6钢", "", "2.1"]]
-    items, problems = items_from_word(_docx(tmp_path / "b.docx", rows), name="b.docx")
-    assert len(items) == 1 and items[0].width_mm is None
-    assert problems == ["「b.docx」第 1 条没读出尺寸"]
+    items, problems = items_from_sources([str(_docx(tmp_path / "b.docx", rows))])
+    assert len(items) == 1 and items[0].width_mm is None and items[0].total_area_m2 == Decimal("2.1")
+    assert [x for x in problems if "没读出尺寸" in x] == ["「b.docx」表格1 第 1 行没读出尺寸"], problems
 
 
-def test_word_files_go_through_the_quote_page_sources(tmp_path):
+def test_word_files_go_through_the_quote_page_sources(tmp_path, monkeypatch):
+    _columns(monkeypatch, XINYI_COLUMNS)
     p = _docx(tmp_path / "旧报价单.docx", XINYI_LIKE)
     counts: dict = {}
     items, problems = items_from_sources([str(p)], counts=counts)

@@ -78,8 +78,9 @@ ROLES = ("glass_no", "mark", "seq", "width_mm", "height_mm", "size", "qty", "pro
          "total_area_m2", "unit_price", "amount", "drawing_no", "frame_drawing_no", "radius_mm", "remark")
 #: 宽高写在同一格的那一列（`size`）先写的是哪一边：模型照表头说（`columns` 里的 `size_order`，跟列名一起记下来）
 SIZE_ORDERS = {"宽高": "size_wh", "高宽": "size_hw"}
-#: 可以是几列的（「宽1」「宽2」分开写的异形片：几格里取最大的那个 = 外接框）
-MULTI_ROLES = ("width_mm", "height_mm")
+#: 可以是几列的：「宽1」「宽2」分开写的异形片（几格里取最大的那个 = 外接框）；配置分在几列写的（「厚度 | 规格配置」
+#: 「种类 | 厚度」，2026-12-16 第四笔 B2）照模型说的先后连起来（`table_rows._joined_config`）
+MULTI_ROLES = ("width_mm", "height_mm", "product_config")
 #: 是数的那几样：六成以上的格子读得出数才算认对了这一列（`_numeric`）
 _NUMERIC_ROLES = ("width_mm", "height_mm", "qty", "piece_area_m2", "total_area_m2", "unit_price", "amount")
 _MIN_NUMERIC_SHARE = 0.6
@@ -117,6 +118,7 @@ COLUMNS_PROMPT = """下面是一份文件（{name}）里每张表的前几行。
 2. 表头写着宽的是宽，写着高的是高（括号里的字母不算）；只写「长」没写高的，长就是高。宽、高分成几列写的（「宽1」「宽2」）
    写成一串：["宽1", "宽2"]。宽、高写在同一格里的（那一列写着「1200×800」）写进 "size"，表头说了先写宽的 "size_order"
    写 "宽高"、先写高的写 "高宽"，没说的不写 "size_order"。
+   玻璃配置分在几列写的（厚度一列、品种一列、工艺一列），照连起来读的先后写成一串：["厚度", "玻璃品种", "工艺"]。
 3. 编号写这一片玻璃编号的那一列；表上没有编号、有「位置」「使用部位」这种写着装在哪儿的列，拿它当编号；这两样都没有的，
    序号那一列就是编号（写进 glass_no，不写 seq）。写着玻璃类别的「部位」（栏板玻璃、窗玻璃）不当编号。表上另有「标识」列的写进 mark。
 4. 单价有几列并排的（合同价、实际价、客户价），写合同价那一列；没有合同价写单价那一列。
@@ -361,8 +363,9 @@ def _maps_from_answer(answer, grids) -> list[dict]:
             continue
         name = str(t.get("sheet") or "").strip()
         if name not in names:
-            name = names[0] if len(names) == 1 else ""
-        if not name or any(m["sheet"] == name for m in out):
+            name = names[0] if len(names) == 1 else None
+        # CSV、网页表格那一张没有表名（空串）：只有它一张时照样认（2026-12-16 第四笔 B2，报价的 CSV 改走这里时撞到）
+        if name is None or any(m["sheet"] == name for m in out):
             continue
         cols = _clean_cols(t.get("columns"))
         try:

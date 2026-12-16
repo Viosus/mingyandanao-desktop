@@ -1,8 +1,9 @@
 """报价读法加强（2026-12-07 用户：「报价功能里面有大量条目读不出来……加强功能本身的读取功能」）。
 
 锁的事：
-- 料单解析器不认的表头，报价按表头认列再读一遍（`bll/quote/grid_items.py`）：「材料编号 / 规格型号 / 宽（W）/ 高（H）」、
-  「玻璃编码 / 规格配置 + 厚度 / 成品宽度」（拼出来的配置、「1555+1955」挑出来的宽标「程序推」）、表头在第 6 行的信义外协单、
+- Word / PDF / 抄出来的表经 `column_map` 认表认行，读出来的照 `grid_items.items_from_material` 换成条目（2026-12-16 第四笔 B2：
+  原先报价自己按表头词认，`HEADS` 那一套换掉了）：「材料编号 / 规格型号 / 宽（W）/ 高（H）」、「玻璃编码 / 规格配置 + 厚度 / 成品宽度」
+  （配置分在两列写的模型说哪两列、程序照先后连，标「程序推」；「1555+1955」挑出来的宽标「程序推」）、表头在第 6 行的信义外协单、
   表头上面「产品名称：」那一行写着配置的旗滨生产加工单、两行表头；
 - 不当玻璃读的：价目表（「尺寸」那一列写的是「4米以内」）、落款（「批准人：」「付款方式 60000」）、合计行；
 - 合并格的配置往下带、标「程序推」；
@@ -31,6 +32,23 @@ def _grid(rows):
     return [[("" if c is None else str(c)) for c in r] for r in rows]
 
 
+def _read(rows, name, **kw):
+    return grid_items.items_from_grids([("表1", rows)], name=name, **kw)
+
+
+def _columns(monkeypatch, columns: dict) -> None:
+    """认表那一问照这里给的答（测试替身的粗词认不出「厚度」「产品规格」这种列名，也不会把配置写成一串）；认行那一问照替身。"""
+    from bll.formats import column_map
+    from tests import probes_column_map as probe
+
+    def ask(prompt):
+        if "不是一片玻璃" in prompt:
+            return probe.answer(prompt)
+        return {"tables": [{"sheet": name, "header_row": 1, "columns": columns} for name, _rows in probe._sheets(prompt)]}
+
+    monkeypatch.setattr(column_map, "ask_model", ask)
+
+
 # ================================================================ 通用表格
 
 
@@ -40,7 +58,7 @@ def test_youbo_style_header_material_no_spec_model_and_lettered_width():
         ["6", "N-BL-06", "12+12Ar+12Low-E", "1784", "5719", "1", "10.2", "副框粘接加工图三", "同封样", ""],
         ["9", "N-BL-09", "12+12Ar+12Low-E", "1864", "5719", "2", "21.3", "副框粘接加工图三", "同封样", "带飞边"],
     ])
-    items, problems = grid_items.items_from_grid(rows, name="友玻.xlsx")
+    items, problems = _read(rows, "友玻.xlsx")
     assert problems == []
     assert [(i.glass_no, i.config, i.width_mm, i.height_mm, i.qty) for i in items] == [
         ("N-BL-06", "12+12Ar+12Low-E", Decimal(1784), Decimal(5719), 1),
@@ -49,14 +67,21 @@ def test_youbo_style_header_material_no_spec_model_and_lettered_width():
     assert not any(service.needs_look(i) for i in items), "每一格都照抄原件"
 
 
-def test_thickness_column_joins_the_config_and_a_plus_width_takes_the_bigger_one():
+def test_thickness_column_joins_the_config_and_a_plus_width_takes_the_bigger_one(monkeypatch):
+    """配置分在「规格配置」「厚度」两列：模型说照「厚度、规格配置」的先后连，程序连成「15mm超白玻璃」、标「程序推」；
+    宽写成「1555+1955」的那一片模型说没写全宽高，报价挑大的当宽、标「程序推」、原文留在备注里（2026-12-07 拍板 ②）。"""
+    _columns(monkeypatch, {"glass_no": "玻璃编码", "product_config": ["厚度(mm)", "规格配置"], "width_mm": "成品宽度(mm)",
+                           "height_mm": "成品高度(mm)", "qty": "数量（片）", "total_area_m2": "面积（㎡）",
+                           "drawing_no": "加工图号", "remark": "备  注"})
     rows = _grid([
         ["序号", "玻璃编码", "规格配置", "厚度(mm)", "成品宽度(mm)", "成品高度(mm)", "数量（片）", "面积（㎡）", "加工图号", "备  注"],
         ["1", "B-XY-01", "超白玻璃", "15", "2984", "2489", "1", "7.43", "JG-BL-001", "北立面异形玻璃"],
+        ["2", "B-XY-02", "超白玻璃", "15", "2984", "2489", "1", "7.43", "JG-BL-001", "北立面异形玻璃"],
         ["3", "B-XY-03", "超白玻璃", "15", "1555+1955", "2489", "1", "4.37", "JG-BL-003", "北立面异形玻璃"],
+        ["4", "B-XY-04", "超白玻璃", "15", "2984", "2489", "1", "7.43", "JG-BL-001", "北立面异形玻璃"],
     ])
-    items, _ = grid_items.items_from_grid(rows, name="玻璃幕墙.xlsx")
-    one, three = items
+    items, _ = _read(rows, "玻璃幕墙.xlsx")
+    one, _two, three, _four = items
     assert one.config == "15mm超白玻璃" and one.status["config"] == "程序推"
     assert three.width_mm == Decimal(1955) and three.status["width"] == "程序推"
     assert three.remark.startswith("宽 1555+1955")
@@ -64,7 +89,10 @@ def test_thickness_column_joins_the_config_and_a_plus_width_takes_the_bigger_one
     assert service.needs_look(one), "拼出来的配置要人勾"
 
 
-def test_header_further_down_and_kind_column_appended():
+def test_header_further_down_and_kind_column_appended(monkeypatch):
+    _columns(monkeypatch, {"seq": "序号", "product_config": ["厚度", "种类"], "width_mm": "宽W", "height_mm": "高H",
+                           "qty": "片数", "total_area_m2": "面积", "glass_no": "编号", "drawing_no": "图号",
+                           "remark": "备注"})
     rows = _grid([
         ["", "", "", "某某玻璃（天津）有限公司"],
         ["", "", "", "外协订单明细表"],
@@ -75,12 +103,13 @@ def test_header_further_down_and_kind_column_appended():
         ["1", "钢化", "12超白单银", "2227", "2530", "1", "5.63", "BL-4#-C5-01", "JG-BL-C5-01", "", "天津", "回厂"],
         ["2", "钢化", "12超白单银", "3868", "2530", "17", "92.07", "BL-4#-C5-02", "JG-BL-C5-01", "", "天津", "回厂"],
     ])
-    items, _ = grid_items.items_from_grid(rows, name="外协订单.xlsx")
+    items, _ = _read(rows, "外协订单.xlsx")
     assert [(i.glass_no, i.config, i.qty) for i in items] == [
         ("BL-4#-C5-01", "12超白单银钢化", 1), ("BL-4#-C5-02", "12超白单银钢化", 17)]
 
 
-def test_label_row_above_the_header_carries_the_config():
+def test_label_row_above_the_header_carries_the_config(monkeypatch):
+    _columns(monkeypatch, {"seq": "序号", "size": "产品规格", "size_order": "宽高", "glass_no": "标签", "qty": "片数"})
     rows = _grid([
         ["生产加工单", "", "", "", "", ""],
         ["产品名称：", "", "8(C)WM#2+12Er+6(C)V", "", "", ""],
@@ -90,7 +119,7 @@ def test_label_row_above_the_header_carries_the_config():
         ["", "", "0006", "1019*2384", "DT-1", "1"],
         ["批准人：", "", "", "", "校对人：", ""],
     ])
-    items, _ = grid_items.items_from_grid(rows, name="生产加工单.xls")
+    items, _ = _read(rows, "生产加工单.xls")
     assert [(i.glass_no, i.width_mm, i.height_mm, i.config) for i in items] == [
         ("DT-21", Decimal(1018), Decimal(2384), "8(C)WM#2+12Er+6(C)V"),
         ("DT-1", Decimal(1019), Decimal(2384), "8(C)WM#2+12Er+6(C)V")], "落款那一行不算"
@@ -108,7 +137,7 @@ def test_two_row_header_and_group_rows_and_totals():
         ["3", "D1", "2000", "1000", "4", "8", ""],
         ["合计", "", "", "", "7", "13.67", ""],
     ])
-    items, _ = grid_items.items_from_grid(rows, name="订货明细.xls")
+    items, _ = _read(rows, "订货明细.xls")
     assert [(i.glass_no, i.config, i.width_mm, i.height_mm, i.qty) for i in items] == [
         ("C1", "6+12A+6钢化中空", Decimal(1200), Decimal(1800), 2),
         ("C2", "6+12A+6钢化中空", Decimal(900), Decimal(1500), 1),
@@ -121,14 +150,14 @@ def test_price_lists_and_contract_footers_are_not_read_as_glass():
         ["白玻", "河北南玻", "4米以内", "1150"],
         ["超白", "天津信义", "4-5米", "1700"],
     ])
-    assert grid_items.items_from_grid(price_list, name="报价.xlsx") == ([], [])
+    assert _read(price_list, "报价.xlsx") == ([], [])
     footer = _grid([
         ["编号", "高度H（mm）", "宽度W（mm）", "数 量/片", "面积/㎡"],
         ["4米以内具体尺寸见明细", "", "", "0", "0"],
         ["付款方式", "", "60000", "", ""],
         ["其中增值税金额：", "", "0", "", ""],
     ])
-    assert grid_items.items_from_grid(footer, name="合同.xls")[0] == []
+    assert _read(footer, "合同.xls")[0] == []
 
 
 def test_merged_config_cells_carry_down_marked_guessed():
@@ -138,7 +167,7 @@ def test_merged_config_cells_carry_down_marked_guessed():
         ["A2", "", "1100", "2000", "1"],
         ["A3", "8钢", "900", "900", "2"],
     ])
-    items, _ = grid_items.items_from_grid(rows, name="尺寸表.pdf")
+    items, _ = _read(rows, "尺寸表.pdf")
     assert [i.config for i in items] == ["6+12A+6", "6+12A+6", "8钢"]
     assert items[0].status["config"] == "原件" and items[1].status["config"] == "程序推"
 
@@ -222,39 +251,29 @@ def test_rows_transcribed_off_a_scan_are_marked_and_need_a_look(monkeypatch, tmp
     assert items[0].status["width"] == "图片" and service.needs_look(items[0])
 
 
-def test_rows_without_a_config_take_it_from_the_same_table_by_its_header():
+def test_configs_split_over_two_columns_come_joined_from_the_check_box_and_need_a_look(monkeypatch):
     """2026-12-08 真跑：扫描的下单资料把配置写在「产品名称」那一列、信义外协单拆成「种类 + 厚度」，核对框认表不认这两种，
-    读出来的行一格配置都没有。照同一张表按表头再认一遍补上；拼出来的标「程序推」，编号尺寸对不上、几种配置的不补。"""
-    from bll.check import from_files
-    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+    读出来的行一格配置都没有，报价另照表头补一遍（`_fill_configs`）。2026-12-16 第四笔 B2 起认表那一问就说配置在哪几列、
+    照什么先后连，核对框读出来的行带着配置；连起来的标「程序推」；第 2 页起不印表头的接着用上一页的列。"""
+    from bll.check import box_content, from_files
 
+    _columns(monkeypatch, {"seq": "序号", "product_config": ["厚度", "种类"], "width_mm": "宽", "height_mm": "高",
+                           "qty": "数量", "glass_no": "编号"})
+    grids = [("抄出的表 2", [["序号", "种类", "厚度", "宽", "高", "数量", "编号"],
+                          ["1", "钢化", "15Y0(CH)GM", "2765", "5640", "1", "6#-XB09"],
+                          ["2", "钢化", "12", "900", "800", "1", "Z1"]]),
+             ("抄出的表 3", [["3", "钢化", "15Y0(CH)GM", "2565", "5640", "1", "6#-XB11"],      # 第 2 页起不印表头
+                          ["4", "钢化", "15Y0(CH)GM", "2565", "5640", "1", "6#-XB12"]])]
+    ml, _tables, _said = box_content.split_grids(grids, source="下单资料.pdf")
     box = from_files.Box()
     box.files.append(from_files.BoxFile(path="下单资料.pdf", fmt="pdf_scan", doc_kind="material_list", read=True,
-                                        by_model=True, grids=[
-        ("抄出的表", [["序号", "产品名称", "编号", "宽度", "高度", "数量"],
-                     ["1", "15超白钢+18Ar暖边(结)+15超白钢", "C001", "6451", "1782", "2"]]),
-        ("抄出的表 2", [["序号", "种类", "厚度", "宽", "高", "数量", "编号"],
-                       ["1", "钢化", "15Y0(CH)GM", "2765", "5640", "1", "6#-XB09"],
-                       ["2", "钢化", "12", "900", "800", "1", "Z1"],
-                       ["3", "钢化", "15", "900", "800", "1", "Z1"]]),
-        ("抄出的表 3", [["4", "钢化", "15Y0(CH)GM", "2565", "5640", "1", "6#-XB11"]]),   # 第 2 页起不印表头
-    ]))
-    box.material_lists.append(MaterialList(sheets=[
-        MaterialSheet(sheet_name="抄出的表", lines=[
-            MaterialLine(seq=1, glass_no="C001", width_mm=6451, height_mm=1782, qty=2),
-            MaterialLine(seq=2, glass_no="Q9", width_mm=500, height_mm=500, qty=1)]),
-        MaterialSheet(sheet_name="抄出的表 2", lines=[
-            MaterialLine(seq=1, glass_no="6#-XB09", width_mm=2765, height_mm=5640, qty=1),
-            MaterialLine(seq=2, glass_no="Z1", width_mm=900, height_mm=800, qty=1)]),
-        MaterialSheet(sheet_name="抄出的表 3", lines=[
-            MaterialLine(seq=1, glass_no="6#-XB11", width_mm=5640, height_mm=2565, qty=1)])]))
+                                        by_model=True, grids=grids))
+    box.material_lists.append(ml)
     items, _problems = box_items.items_from_box(box, name="下单资料.pdf")
     got = {i.glass_no: (i.config, i.status.get("config")) for i in items}
-    assert got["C001"] == ("15超白钢+18Ar暖边(结)+15超白钢", "扫描件")
-    assert got["6#-XB09"] == ("15Y0(CH)GM钢化", "程序推")
-    assert got["Z1"] == ("", None)          # 表上同编号同尺寸两行、两种配置，料单只有一行：不猜
-    assert got["Q9"] == ("", None)          # 表上没有这一行
-    assert got["6#-XB11"] == ("15Y0(CH)GM钢化", "程序推")   # 接着用上一页的表头；宽高反着写也认
+    assert got == {"6#-XB09": ("15Y0(CH)GM钢化", "程序推"), "Z1": ("12mm钢化", "程序推"),
+                   "6#-XB11": ("15Y0(CH)GM钢化", "程序推"), "6#-XB12": ("15Y0(CH)GM钢化", "程序推")}
+    assert items[0].status["width"] == "扫描件"
 
 
 def test_the_new_provenances_all_need_a_look():
