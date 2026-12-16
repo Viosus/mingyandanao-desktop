@@ -1300,6 +1300,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().showEvent(event)
         self._ensure_choices()
+        self._check_company_data()
 
     def compact_parts(self) -> dict:
         """眼睛那个小浮层要借走的那几件，按它从上到下摆的顺序（2026-09-23）。
@@ -2026,7 +2027,50 @@ class FormatActivity(PageDragFeedback, PageActivity):
             final_sheet=lambda: self._final_sheet_plan() is not None,
             can_convert_pdf=self._can_convert_pdf,
             custom_kind=getattr(self, "_custom_kind", ""),
-            draw_standards=self._draw_standards())
+            draw_standards=self._draw_standards(),
+            wl_price=self._wl_price_offered())
+
+    @staticmethod
+    def _wl_price_offered() -> bool:
+        """「价格确认书（联动调价）」摆不摆：这家公司的库里有没有联动调价台账（`company_data`，照记下的那一份，不碰库）。"""
+        try:
+            from bll.ai import company_data
+
+            return company_data.offered("price_adjust")
+        except Exception:  # noqa: BLE001 - 判不出就不摆
+            return False
+
+    def _check_company_data(self) -> None:
+        """记下的「库里有哪几类数据」该再查了就在后台查一次（`company_data.refresh`，同明言AI 那几个只给有数据的厂摆的工具）；
+        查完「价格确认书（联动调价）」摆不摆变了才重摆第二个框。"""
+        if getattr(self, "_closing", False) or getattr(self, "_data_task", None) is not None:
+            return
+        try:
+            from bll.ai import company_data
+
+            if not company_data.due():
+                return
+        except Exception:  # noqa: BLE001
+            return
+        before = self._wl_price_offered()
+
+        def job(conn, _report):
+            return company_data.refresh(conn)
+
+        def on_done(_got, _said, _ok):
+            self._data_task = None
+            if getattr(self, "_closing", False) or self._wl_price_offered() == before:
+                return
+            self._fill_option_combo()
+            self._sync_convert_choices()
+
+        from activity import upload_tasks
+
+        self._data_task = True          # 测试缝 SYNC 里 on_done 在 run_task 返回之前就跑完了，先占上再看
+        task = upload_tasks.run_task(self, job, label="正在查公司库", on_done=on_done,
+                                     transfer=False, ask_on_quit=False)
+        if self._data_task is not None:
+            self._data_task = task
 
     @staticmethod
     def _draw_standards() -> frozenset:

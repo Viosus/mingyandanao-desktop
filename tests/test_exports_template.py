@@ -162,7 +162,73 @@ def test_preview_marks_the_body_and_the_fields(tmp_path):
     assert {"customer", "contract_no", "pickup_ship", "deposit"} <= keys
 
 
+def _drawing_template(path, roles):
+    wb = Workbook()
+    ws = wb.active
+    for i, role in enumerate(roles, start=1):
+        ws.cell(row=1, column=i, value=df.role(role).name)
+        ws.cell(row=2, column=i, value=f"{{{{row.{role}}}}}")
+    wb.save(str(path))
+    return path
+
+
+def _drawing_data():
+    items = [
+        {"product_config": "6mm钢化", "glass_no": "BL127/异形/图4", "height_mm": 1300, "width_mm": 1397, "qty": 1},
+        {"product_config": "6mm钢化", "glass_no": "BL128/图BL-Z101", "height_mm": 1300, "width_mm": 1397, "qty": 1},
+        {"product_config": "6mm钢化", "glass_no": "BL129", "height_mm": 1300, "width_mm": 1589, "qty": 1},
+        # 料单上单独记着图号的（订单库里的明细）：照它写，编号原样
+        {"product_config": "6mm钢化", "glass_no": "BL130", "height_mm": 1300, "width_mm": 1589, "qty": 1,
+         "drawing_no": "7", "remark": "磨圆角"},
+    ]
+    return {"customer": "某某幕墙", "items": items}
+
+
+def test_a_drawing_column_takes_the_drawing_mark_off_the_glass_number(tmp_path):
+    """2026-12-15 中融派尔 ERP 的导入表：楼层编号与图号各一列。编号后面的「/图4」挪进图号那一列，别的记号照留在编号里。"""
+    tpl = _drawing_template(tmp_path / "t.xlsx", ["glass_no", "width", "height", "qty", "drawing_no", "remark"])
+    out, _missing, _note = et.render(tpl, base="order", data=_drawing_data(), values={}, out_path=tmp_path / "o.xlsx")
+    got = _cells(load_workbook(str(out)).active)
+    assert [got.get((r, 1)) for r in (2, 3, 4, 5)] == ["BL127/异形", "BL128", "BL129", "BL130"]
+    assert [got.get((r, 5)) for r in (2, 3, 4, 5)] == ["4", "BL-Z101", None, "7"]
+    assert [got.get((r, 6)) for r in (2, 3, 4, 5)] == [None, None, None, "磨圆角"]     # 料单上这一片的备注
+    assert got[(2, 2)] == 1397 and got[(2, 3)] == 1300 and got[(2, 4)] == 1
+
+
+def test_without_a_drawing_column_the_glass_number_keeps_its_drawing_mark(tmp_path):
+    tpl = _drawing_template(tmp_path / "t.xlsx", ["glass_no", "width", "height", "qty"])
+    out, _missing, _note = et.render(tpl, base="order", data=_drawing_data(), values={}, out_path=tmp_path / "o.xlsx")
+    got = _cells(load_workbook(str(out)).active)
+    assert [got.get((r, 1)) for r in (2, 3, 4, 5)] == ["BL127/异形/图4", "BL128/图BL-Z101", "BL129", "BL130"]
+
+
+#: 中融派尔 ERP「派尔系统导入表格模版」的表头（54 列，一行一片；2026-12-15 用户给的空白模板）
+_PAIER_HEAD = (
+    "木箱号 序号 产品ID 产品名称 最低报价 单价 楼层编号 宽 高 数量 磨边等级 丝印3C 加工要求 图号 水切孔 钻孔 开口 磨圆角 "
+    "粘附框（一边） 粘附框（两边） 粘附框（三边） 粘附框（四边） 粘附框（开启扇） 开启扇护边封边注胶 单面贴膜 双面贴膜 卡槽 "
+    "实际单片面积 实际面积 结算单片面积 结算面积 金额 周长 打格条 备注 R 形状 示意图号 税率 税 胶深 磨边类型 磨边形状 磨边长度 "
+    "模板图号 ID DoubleInputState 大角 tst20 通用产品码 通用产品Id 预损量 使用备货量 破损不补量").split()
+
+
+def test_the_paier_import_table_is_read_with_its_drawing_column_and_no_piece_area_as_row_area():
+    from bll.formats import template_mark as tm
+
+    wb = Workbook()
+    ws = wb.active
+    for i, h in enumerate(_PAIER_HEAD, start=1):
+        ws.cell(row=1, column=i, value=h)
+    t = tm.propose(wb).table
+    got = {t.headers[c]: role for c, role in t.columns.items()}
+    assert {got.get(h) for h in ("实际单片面积", "结算单片面积")} == {None}       # 一片的面积不当这一行的面积合计
+    assert got["楼层编号"] == "glass_no" and got["图号"] == "drawing_no"
+    assert (got["宽"], got["高"], got["数量"]) == ("width", "height", "qty")
+    assert "示意图号" not in got and "模板图号" not in got
+
+
 def test_role_and_label_words_are_one_table():
+    assert df.role_for_header("图号") == "drawing_no" and df.role_for_header("玻璃加工图编号") == "drawing_no"
+    assert df.role_for_header("图号编号") == "glass_no" and df.role_for_header("宽（弧长）") == "width"
+    assert df.role_for_header("单片结算面积") == "" and df.role_for_header("面积(㎡)") == "area"
     assert df.role_for_header("宽度（mm）") == "width" and df.role_for_header("数 量") == "qty"
     assert df.role_for_header("片数") == "qty" and df.role_for_header("玻璃配置") == "product"
     assert df.field_for_label("需方：") == "customer" and df.field_for_label("地址：") == ""   # 两边都有的交给模型

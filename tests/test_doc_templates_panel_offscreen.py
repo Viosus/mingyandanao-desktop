@@ -114,8 +114,9 @@ def test_settings_has_the_group_and_reading_waits_until_it_shows():
     assert features.label_of("settings.doc_templates") == "出单格式"
     page.show_section(KEY)
     panel = page._doc_templates                             # noqa: SLF001
-    assert [r.key for r in panel._state.rows] == list(ct.BUILTIN)       # noqa: SLF001
+    assert [r.key for r in panel._state.rows] == [*ct.BUILTIN, *ct.HIDE_ONLY]   # noqa: SLF001
     assert _cells(panel, "order")[:3] == ["订单", "订单", tx.STATUS_BUILTIN]
+    assert _cells(panel, "detail")[:3] == ["订货明细", "订货明细", tx.STATUS_BUILTIN]   # 只能停用的接在后面（2026-12-15）
 
 
 def test_new_format_is_marked_and_goes_live_with_review_rights(tmp_path):

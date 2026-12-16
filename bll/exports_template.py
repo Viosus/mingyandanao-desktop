@@ -78,9 +78,24 @@ def _put(cell, template_text: str, values: dict, prefix: str) -> None:
     cell.value = _PH_RE.sub(repl, template_text) or None
 
 
-def _body_rows(source: list, has_group: bool) -> list:
+def _drawing_off(no) -> tuple:
+    """编号那一格里的图号挪出来：(去掉「/图4」之后的编号, 图号「4」)。没写图号的原样交回 (编号, None)。
+    记号的认法只此一处（`glass_no_marks`）；只拿掉图号那一样，别的记号（异形、孔夹…）照留在编号里。"""
+    from bll.formats import glass_no_marks as gnm
+
+    text = sheet.text_of(no)
+    drawings = [v for cat, v in gnm.split(text)[1] if cat == "drawing"]
+    if not drawings:
+        return no, None
+    number = drawings[0][1:].strip() if drawings[0].startswith("图") else drawings[0]
+    return gnm.tidy(text, drop=("drawing",)) or None, number or None
+
+
+def _body_rows(source: list, has_group: bool, *, drawing_col: bool = False) -> list:
     """表体要摆的行 [(种类, 值)]：种类 group / piece / extra。没有组头那一行时，产品名称写进每一片的「产品名称」那一列。
-    `source` 是 `build_body_rows`（逐片）或 `build_summary_rows`（按产品汇总）交回的那几行。"""
+    `source` 是 `build_body_rows`（逐片）或 `build_summary_rows`（按产品汇总）交回的那几行。
+    `drawing_col`：这张表有「图号」那一列——编号后面的「/图4」挪进那一列，不在编号里再写一遍（2026-12-15 中融派尔 ERP 导入表）；
+    料单上单独记着的图号优先。"""
     out = []
     config = ""
     orig = None
@@ -99,10 +114,17 @@ def _body_rows(source: list, has_group: bool) -> list:
             continue
         if kind == "piece":
             seq += 1
-            out.append(("piece", {"seq": seq, "glass_no": row.get("glass_no") or None, "product": config,
+            no = row.get("glass_no") or None
+            drawing = sheet.text_of(row.get("drawing_no")) or None
+            if drawing_col and not row.get("tier"):
+                no, mark = _drawing_off(no)
+                drawing = drawing or mark
+            out.append(("piece", {"seq": seq, "glass_no": no, "product": config,
                                   "width": row.get("width"), "height": row.get("height"), "qty": row.get("qty"),
                                   "area": row.get("area"), "unit_price": row.get("unit_price"),
-                                  "amount": row.get("amount"), "_ref": row.get("ref"), "_orig": orig}))
+                                  "amount": row.get("amount"), "drawing_no": drawing,
+                                  "remark": sheet.text_of(row.get("remark")) or None,
+                                  "_ref": row.get("ref"), "_orig": orig}))
     return out
 
 
@@ -137,7 +159,8 @@ def _fill_table(ws, first: int, group_row: int, source: list, *, prefix: str, pr
     group_shape = snapshot(ws, group_row) if group_row else None
     blocks = _block_cols(group_shape, row_shape)
     start = group_row or first
-    rows = _body_rows(source, group_shape is not None)
+    drawing_col = any(isinstance(v, str) and f"{prefix}drawing_no" in v for _c, v, _s in row_shape.cells)
+    rows = _body_rows(source, group_shape is not None, drawing_col=drawing_col)
     if not rows:
         rows = [("piece", {})]
     shapes = [group_shape if kind == "group" else row_shape for kind, _v in rows]

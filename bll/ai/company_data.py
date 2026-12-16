@@ -122,6 +122,12 @@ def refresh(conn) -> FrozenSet[str]:
     return result
 
 
+def due() -> bool:
+    """记下的那一份该不该再查（一次没查过、过期了、上一次有一类没查成）。不碰库（整理页露出来时问它，该查才在后台查）。"""
+    got = _entry()
+    return got is None or got[0] is None or time.monotonic() - got[0] >= TTL_S
+
+
 def offered(name: str) -> bool:
     """眼前这个库里有没有这一类数据（照记下的那一份；一次都没查过 = 没有）。不碰库。`name` 空 = 不要数据，恒有。"""
     if not name:

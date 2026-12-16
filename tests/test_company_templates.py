@@ -92,12 +92,25 @@ def test_names_come_from_one_place():
 
 def test_detail_and_quote_are_not_replaceable_in_phase_one():
     # 订货明细是模型整理成一张表、报价单一种产品一行（规格一串字、还有 Word）：通用填写器的逐片表体套不进去（2026-12-03 接线时定）
-    for key in ("detail", "quote", "quote_word", "big_contract"):
+    for key in ("quote", "quote_word", "big_contract"):
         assert not ct.is_builtin(key)
         assert "格式的键不对" in ct.validate_params(ct.make_params(key=key, file=_ref()))
+    # 订货明细只能停用（2026-12-15），换文件照旧不行
+    assert not ct.is_builtin("detail") and ct.is_hide_only("detail")
+    assert any("换不了文件" in b for b in ct.validate_params(ct.make_params(key="detail", hidden=True, file=_ref())))
     for base in ("detail", "outsource", "quote"):
         new = ct.make_params(key="tpl-0123abcd", name="x", base=base, file=_ref())
         assert any("照哪种单据" in b for b in ct.validate_params(new))
+
+
+def test_detail_can_only_be_turned_off():
+    # 2026-12-15 中融：转 Excel 里锦绣前程那几种全停，订货明细没有模板可换，只给停用 / 启用
+    assert ct.validate_params({"key": "detail", "hidden": True}) == []
+    assert any("只能停用" in b for b in ct.validate_params({"key": "detail"}))
+    assert any("改不了" in b for b in ct.validate_params({"key": "detail", "base": "order", "hidden": True}))
+    assert ct.display_name("detail") == "订货明细"
+    rec = ct.active(pages=[_page({"key": "detail", "hidden": True})])["detail"]
+    assert rec.hidden and not rec.replaced and rec.title == "订货明细"
 
 
 # ---------------------------------------------------------------- 只读快照
@@ -218,6 +231,33 @@ def test_submit_keeps_both_files_and_hiding_goes_through_the_same_record():
         assert ct.set_hidden(conn, "order", True)[0] and "order" in ct.hidden_keys()
         ok, said = ct.set_hidden(conn, "order", False, current={"key": "order", "hidden": True})
         assert ok and "order" not in ct.hidden_keys() and not ct.replaced("order")
+    finally:
+        conn.close()
+
+
+def test_detail_sits_after_the_builtins_and_only_turns_off_and_on():
+    from bll.formats import excel_layouts
+    from bll.widgets import doc_template_text as tx
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        st = ct.state(conn)
+        keys = [r.key for r in st.rows]
+        assert keys[:len(ct.BUILTIN) + 1] == [*ct.BUILTIN, "detail"]
+        row = st.row("detail")
+        assert row.title == "订货明细" and ct.row_actions(row) == {"disable"}
+        assert tx.status_of(row) == tx.STATUS_BUILTIN and tx.row_cells(row)[1] == "订货明细"
+        assert "detail" in excel_layouts.layout_titles()
+
+        assert ct.set_hidden(conn, "detail", True)[0] and "detail" in ct.hidden_keys()
+        assert "detail" not in excel_layouts.layout_titles()                  # 整理页「转 Excel」那一排不摆
+        assert "已经停用" in excel_layouts.load_layout("detail").why
+        row = ct.state(conn).row("detail")
+        assert ct.row_actions(row) == {"enable", "history"} and tx.status_of(row) == tx.STATUS_HIDDEN
+
+        ok, _said = ct.set_hidden(conn, "detail", False, current=dict(row.live))   # 启用 = 关掉这一条
+        assert ok and "detail" not in ct.hidden_keys() and "detail" in excel_layouts.layout_titles()
     finally:
         conn.close()
 

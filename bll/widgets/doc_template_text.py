@@ -71,7 +71,7 @@ def status_of(row) -> str:
     parts = []
     rec = row.record
     if rec is None:
-        parts.append(STATUS_BUILTIN if row.builtin else STATUS_HIDDEN)
+        parts.append(STATUS_BUILTIN if row.shipped else STATUS_HIDDEN)
     elif rec.hidden:
         parts.append(STATUS_HIDDEN)
     else:
@@ -86,7 +86,7 @@ def row_cells(row) -> tuple:
     from bll.formats import company_templates as ct
 
     params = row.live or row.pending or {}
-    base = ct.BUILTIN.get(row.key, str(params.get("base") or ""))
+    base = ct.shipped_base(row.key) or str(params.get("base") or "")
     base_zh = ct.BASES.get(base) or ct.builtin_title(base) if base else ct.BASES.get("", "")
     by = row.pending_by if row.pending is not None else row.live_by
     at = row.pending_at if row.pending is not None else row.live_at

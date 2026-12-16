@@ -95,6 +95,8 @@ ROLES = (
     Field("unit_price", "单价", ("单价", "单价(元)", "单价（元）", "单价(元/㎡)", "单价（元/㎡）", "价格")),
     Field("amount", "金额", ("金额", "总价", "金额(元)", "金额（元）", "小计", "合价")),
     Field("remark", "备注", ("备注", "说明", "要求")),
+    # 图号（2026-12-15，中融派尔 ERP 的导入表有单独一列「图号」）：有这一列的表，编号后面的「/图4」挪进这一列（`exports_template`）
+    Field("drawing_no", "图号", ("图号", "图纸号", "图纸编号", "加工图", "加工图号", "加工图编号", "玻璃加工图编号")),
 )
 
 #: 按产品汇总那一张表能有的列（`sum.`）
@@ -189,6 +191,10 @@ def role_for_header(text: str) -> str:
             return f.key
     if len(raw) > 16:
         return ""                           # 一大段字（印好的说明）不当表头
+    if "单片" in raw and any(w in raw for w in ("面积", "平方")):
+        # 「单片结算面积」「实际单片面积」是一片的面积；「面积」这一列写的是这一行的面积合计（宽 × 高 × 数量），
+        # 填进去就错了。认不出、交给人在标记窗里定（2026-12-15 中融派尔 ERP 的导入表）
+        return ""
     for key, words in _HEADER_CONTAINS:
         if any(w in raw for w in words):
             return key

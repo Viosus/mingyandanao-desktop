@@ -12,6 +12,7 @@
   参数：`{key, base, name, hidden, file:{sha, ext, size, name}, original:{sha, ext, size, name}}`。
 - **两种格式**：原有格式（`BUILTIN` 那几个键）能换成本厂的文件、还原成随程序发的（= 关掉这一条）、停用（第二个框不列）；
   本厂新建的键是 `tpl-<8 位>`，带「照哪种单据的规则填」（`base`）。大合同（Word）这一期不能换。
+  订货明细（`HIDE_ONLY`）没有模板可换，只能停用 / 启用（2026-12-15 中融把转 Excel 那几种全停）。
 - **文件**：模板文件（标记过、带占位的那一份）与原件按内容存进文件桶 `<key_prefix>tpl/<sha 前 2 位>/<sha><后缀>`
   （`oss.TPL_SUBDIR`，留在配置的前缀下——锦绣前程那把 RAM 密钥只许读写 `erpf/blobs/*`）；**不进 `files` 表**
   （不是业务文件，同车间页图 `bll/shop/pages.py`）。交的那台电脑留底 `<data_root>/tpl/files/…`，别的电脑取回来落
@@ -50,6 +51,10 @@ SLUG_PREFIX = "doc-template-"
 #: 规格是一串字（「1500×1000」）不是宽高两格、还有 Word 那一份——通用填写器的表体是逐片的，硬套进去就是印错。二期另做适配。
 BUILTIN = {"contract": "contract", "contract_flat": "contract", "order": "order",
            "statement": "statement", "statement_plain": "statement", "outsource": "outsource"}
+#: 只能停用的原有格式（2026-12-15 中融：「锦绣前程用到的中融都用不到」，转 Excel 那几种全停）：订货明细是模型整理成的一张表、
+#: 没有模板可换，设置页那一行只摆「停用 / 启用」（启用 = 关掉这一条，同还原）。老版本读到这个键认不出、整条跳过
+#: （`_confirmed` 过 `validate_params`），升级之前那几台照摆、不出错。
+HIDE_ONLY = {"detail": "detail"}
 #: 不在 `excel_layouts` 里的那一种的名字（同 `planner.OUTSOURCE_NAME`）
 _EXTRA_TITLES = {"outsource": "外协单"}
 #: 照哪种单据的规则填（新建格式选它）；空串 = 不照哪一种（只带「都适用」的与挂在它自己身上的规则）。
@@ -83,12 +88,27 @@ def is_builtin(key: str) -> bool:
     return str(key or "") in BUILTIN
 
 
+def is_hide_only(key: str) -> bool:
+    return str(key or "") in HIDE_ONLY
+
+
+def is_shipped(key: str) -> bool:
+    """随程序发的那几种（能换的 + 只能停用的）。"""
+    return is_builtin(key) or is_hide_only(key)
+
+
+def shipped_base(key: str) -> str:
+    """随程序发的那一种照哪种单据（不是随程序发的回空串）。"""
+    key = str(key or "")
+    return BUILTIN.get(key) or HIDE_ONLY.get(key) or ""
+
+
 def is_new_key(key: str) -> bool:
     return bool(NEW_KEY_RE.match(str(key or "")))
 
 
 def valid_key(key: str) -> bool:
-    return is_builtin(key) or is_new_key(key)
+    return is_shipped(key) or is_new_key(key)
 
 
 def new_key() -> str:
@@ -177,13 +197,13 @@ class Record:
 
     @property
     def title(self) -> str:
-        return self.name or (builtin_title(self.key) if self.builtin else self.key)
+        return self.name or (builtin_title(self.key) if is_shipped(self.key) else self.key)
 
 
 def record_from_params(params: dict, *, ref: str = "") -> Record:
     p = params if isinstance(params, dict) else {}
     key = str(p.get("key") or "")
-    base = BUILTIN.get(key, str(p.get("base") or ""))
+    base = shipped_base(key) or str(p.get("base") or "")
     return Record(key=key, base=base, name=str(p.get("name") or "").strip(), hidden=bool(p.get("hidden")),
                   file=FileRef.from_dict(p.get("file")), original=FileRef.from_dict(p.get("original")), ref=ref)
 
@@ -191,7 +211,7 @@ def record_from_params(params: dict, *, ref: str = "") -> Record:
 def make_params(*, key: str, name: str = "", base: str = "", hidden: bool = False,
                 file: FileRef | None = None, original: FileRef | None = None) -> dict:
     params: dict = {"key": str(key), "name": str(name or "").strip(), "hidden": bool(hidden)}
-    params["base"] = BUILTIN.get(str(key), str(base or ""))
+    params["base"] = shipped_base(key) or str(base or "")
     if file is not None:
         params["file"] = file.to_dict()
     if original is not None:
@@ -224,6 +244,14 @@ def validate_params(params: dict) -> list[str]:
     name = str(p.get("name") or "").strip()
     if len(name) > NAME_MAX:
         bad.append(f"名字最多 {NAME_MAX} 个字")
+    if is_hide_only(key):
+        if str(p.get("base") or HIDE_ONLY[key]) != HIDE_ONLY[key]:
+            bad.append("原有格式照哪种单据填改不了")
+        if not bool(p.get("hidden")):
+            bad.append(f"「{builtin_title(key)}」只能停用")
+        if p.get("file") is not None or p.get("original") is not None:
+            bad.append(f"「{builtin_title(key)}」换不了文件")
+        return bad
     if is_new_key(key):
         if not name:
             bad.append("新建的格式要有名字")
@@ -340,7 +368,7 @@ def display_name(key: str) -> str:
     rec = record_for(key)
     if rec is not None and rec.name:
         return rec.name
-    return builtin_title(key) if is_builtin(key) else str(key or "")
+    return builtin_title(key) if is_shipped(key) else str(key or "")
 
 
 # ---------------------------------------------------------------- 文件：交的那台电脑留底、文件桶、缓存
@@ -556,6 +584,11 @@ class Row:
         return is_builtin(self.key)
 
     @property
+    def shipped(self) -> bool:
+        """随程序发的那几种（含只能停用的订货明细）。"""
+        return is_shipped(self.key)
+
+    @property
     def record(self) -> Record | None:
         return record_from_params(self.live, ref=self.rule_ref) if self.live is not None and not self.closed else None
 
@@ -565,7 +598,7 @@ class Row:
         for params in (self.live if not self.closed else None, self.pending):
             if params and str(params.get("name") or "").strip():
                 return str(params.get("name")).strip()
-        return builtin_title(self.key) if self.builtin else self.key
+        return builtin_title(self.key) if self.shipped else self.key
 
 
 @dataclass
@@ -607,7 +640,7 @@ def state(conn) -> State:
             row.pending_ref = f"ver:{rule.pending.id}"
             row.pending_by, row.pending_at = rule.pending.created_by, rule.pending.created_at
         by_key[key] = row
-    for key in BUILTIN:
+    for key in (*BUILTIN, *HIDE_ONLY):
         out.rows.append(by_key.pop(key, None) or Row(key=key))
     out.rows += sorted(by_key.values(), key=lambda r: (r.title, r.key))
     return out
@@ -738,7 +771,7 @@ def set_hidden(conn, key: str, hidden: bool, *, current: dict | None = None) -> 
     """停用 / 启用一份格式。`current`：这一份现在生效的那一版参数（没有 = 原有格式还没换过）。"""
     params = dict(current or {"key": key})
     params["hidden"] = bool(hidden)
-    if not hidden and is_builtin(key) and not params.get("file"):
+    if not hidden and is_shipped(key) and not params.get("file"):
         return restore_said(conn, key)
     return save(conn, params, note="停用" if hidden else "启用")
 
@@ -764,6 +797,12 @@ def row_actions(row: "Row") -> set:
     out = set()
     rec = row.record
     hidden = bool(rec is not None and rec.hidden)
+    if is_hide_only(row.key):
+        # 只能停用的（订货明细）：停用 / 启用（启用 = 关掉这一条），没有文件可换、可改
+        out.add("enable" if hidden else "disable")
+        if row.rule_ref:
+            out.add("history")
+        return out
     has_file = file_of(row) is not None
     if row.builtin:
         out.add("replace")

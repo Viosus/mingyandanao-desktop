@@ -169,6 +169,9 @@ def build_body_rows(data: dict) -> list[dict]:
             "area": num_cell(it.get("area_m2")),
             "unit_price": num_cell(it.get("unit_price")),
             "amount": num_cell(it.get("amount")),
+            # 料单上这一片的图号与备注：原有的几张单据不用，出单格式里有「图号」「备注」那一列的表照它写（2026-12-15）
+            "drawing_no": text_of(it.get("drawing_no")),
+            "remark": text_of(it.get("remark")),
             # 程序按尺寸算的那几行没取整的面积与金额（`price_fill.EXACT_*`）：小计照它加（`with_subtotals`），
             # 同合同那一张的汇总行与合计一个口径（2026-11-14 武清：原先明细小计 56.5667、合同汇总 56.5669）
             "area_exact": _exact(it, "_area_exact", "area_m2"),

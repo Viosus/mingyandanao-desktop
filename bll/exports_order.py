@@ -255,7 +255,7 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
                                (int(order_id),)).fetchone()[0])
     lines = [dict(r) for r in conn.execute(
         "SELECT l.id, l.seq, l.glass_no, l.product_config, l.width_mm, l.height_mm, l.qty,"
-        " l.piece_area_m2, l.total_area_m2, l.unit_price, l.amount, l.remark"
+        " l.piece_area_m2, l.total_area_m2, l.unit_price, l.amount, l.remark, l.drawing_no"
         " FROM material_lines l JOIN material_lists ml ON ml.id = l.material_list_id"
         " WHERE ml.order_id = ? ORDER BY ml.id, l.id", (int(order_id),))]
     quote = quote_price_map(conn, order_id)
@@ -288,6 +288,8 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
             "qty": _num(ln.get("qty")), "area_m2": _num(area),
             "unit_price": _num(unit_price), "amount": _num(amount),
             "remark": str(ln.get("remark") or ""),
+            # 料单上单独记着的图号（出单格式里有「图号」那一列的表照它写，2026-12-15）
+            "drawing_no": str(ln.get("drawing_no") or ""),
         })
     # 没有料单明细时回落到合同价档（2026-09-06 用户：明细在合同模板与大合同模板里本来就有）
     contract_items, contract_extras, contract_totals = ([], [], {})

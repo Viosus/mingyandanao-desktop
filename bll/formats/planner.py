@@ -117,8 +117,13 @@ def outsource_hidden() -> bool:
 QUOTE = "quote"
 QUOTE_WORD = "quote_word"
 QUOTE_NAME = "报价单"
-#: 整理页自己派生的两种整份文书（不是厂里版式清单里的那几种）→ 只出哪一种文件
-_DERIVED = {OUTSOURCE: "xlsx", QUOTE: "xlsx", QUOTE_WORD: "docx"}
+#: 「价格确认书（联动调价）」（2026-12-15 用户：「调价通知书」「转excel和ai里有就行」）：框里的东西读出下单日期与原片价 B，
+#: 照公司库里的联动调价台账算、出草案（`bll/formats/wl_price_doc`）。只给库里有台账的厂摆（`Box.wl_price`）
+WL_PRICE = "wl_price"
+WL_PRICE_NAME = "价格确认书（联动调价）"
+WL_PRICE_SAID = "价格确认书不带规则。"
+#: 整理页自己派生的几种整份文书（不是厂里版式清单里的那几种）→ 只出哪一种文件
+_DERIVED = {OUTSOURCE: "xlsx", QUOTE: "xlsx", QUOTE_WORD: "docx", WL_PRICE: "xlsx"}
 
 #: 对内绘图（2026-12-02 手画图转绘，2026-12-10 改名升级）：照公司库里**对内**那份绘图标准重画一张 DXF。
 #: 框里是图片 / 扫描件 / PDF 图纸 / CAD 图纸（DWG、DXF），或者空着（空白起步）时摆；这家公司没配对内绘图标准时灰着
@@ -182,6 +187,8 @@ class Box:
       空 = 没定（只带「都适用」的规则）。
     - `draw_standards`（2026-12-02 起，2026-12-10 改成两份）：这家公司配了哪几份绘图标准（`bll/dwg/draw/company.ready`，
       frozenset of "in"/"out"）——「对内绘图」「对外绘图」亮不亮看它。
+    - `wl_price`（2026-12-15）：这家公司的库里有联动调价台账（`company_data` 的 `price_adjust`）——
+      「价格确认书（联动调价）」那一条摆不摆看它。
     """
 
     primary: str = ""
@@ -196,6 +203,7 @@ class Box:
     can_convert_pdf: Optional[Callable[[str], tuple]] = None
     custom_kind: str = ""
     draw_standards: frozenset = frozenset()
+    wl_price: bool = False
 
     @property
     def kind(self) -> str:
@@ -320,6 +328,8 @@ def options_for(box: Box, target: str) -> list:
             if not outsource_hidden():
                 out.append((OUTSOURCE, outsource_name(), True))
             out.append((QUOTE, QUOTE_NAME, True))
+            if box.wl_price:
+                out.append((WL_PRICE, WL_PRICE_NAME, True))
             out.append((CUSTOM_LAYOUT, "其他", True))
         elif target == "docx":
             out.append((QUOTE_WORD, QUOTE_NAME, True))
@@ -566,6 +576,8 @@ def doc_label(option: str) -> str:
         return f"Excel（{outsource_name()}）"
     if option in (QUOTE, QUOTE_WORD):
         return f"{'Word' if _DERIVED[option] == 'docx' else 'Excel'}（{QUOTE_NAME}）"
+    if option == WL_PRICE:
+        return f"Excel（{WL_PRICE_NAME}）"
     what = "Word" if doc_format(option) == "docx" else "Excel"
     return f"{what}（{layout_title(option)}）"
 
@@ -636,6 +648,9 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
         return none(PDF_SAME_SAID)
     if is_doc_layout(option):
         return uses(option)
+    if option == WL_PRICE:
+        # 只读下单日期与原片价 B，数全由程序照台账算：不带 AI 规则
+        return none(WL_PRICE_SAID)
     if option in _DERIVED:
         # 外协单、报价单照加工承揽合同那一条填（同一份规则），之后的挑片、并行、补价与派生不经过模型
         return uses("contract")

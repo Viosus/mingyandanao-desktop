@@ -279,6 +279,8 @@ OUTSOURCE_LAYOUT = "outsource"
 QUOTE_LAYOUT = "quote"
 QUOTE_WORD_LAYOUT = "quote_word"
 QUOTE_FORMATS = {QUOTE_LAYOUT: "xlsx", QUOTE_WORD_LAYOUT: "docx"}
+#: 价格确认书（联动调价，2026-12-15）：同 `planner.WL_PRICE`（用例钉着）
+WL_PRICE_LAYOUT = "wl_price"
 
 
 @dataclass
@@ -420,6 +422,8 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if layout_key in QUOTE_FORMATS:
         return _plan_quote(src, layout_key=layout_key, cfg=cfg, progress=progress, should_stop=should_stop,
                            notes=notes, reviewed=reviewed, scope=scope, order_no=order_no)
+    if layout_key == WL_PRICE_LAYOUT:
+        return _plan_wl_price(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes)
     if layout_key == "detail":
         # 订货明细（2026-11-13 用户：与转 excel-合同的工作流一致）：跑两遍 → 不一样的格子问人 → 落文件
         return _plan_table(src, cfg=cfg, progress=progress, should_stop=should_stop, notes=notes)
@@ -642,6 +646,32 @@ def _plan_quote(src, *, layout_key: str, **kwargs) -> DocPlan:
     plan.defaults = dict(defaults)
     plan.factory = dict(defaults)
     _apply_memory(plan, form, layout_key)
+    return plan
+
+
+def _plan_wl_price(src, *, cfg=None, progress=None, should_stop=None, notes=None) -> DocPlan:
+    """价格确认书（联动调价，2026-12-15，`bll/formats/wl_price_doc`）：过了闸才读框里的东西，模型只抄下单日期与原片价 B，
+    读不出的、几份台账挑哪一份在确认窗里问。`plan.form` 是读出来的那一份（`wl_price_doc.Reading`）。"""
+    from bll.formats import wl_price_doc as wl
+
+    plan = DocPlan(kind="wl_price", layout_key=WL_PRICE_LAYOUT, title=wl.NAME)
+    why = wl.gate()
+    if why:
+        plan.note = why
+        return plan
+    paths = _paths_of(src) if src else []
+    content = None
+    if paths or str(notes or "").strip():
+        content = read_contents(paths, notes=notes, should_stop=should_stop)
+        if progress is not None:
+            progress(f"已读出文件内容：{content.note or ''}")
+    reading, why = wl.plan(content, cfg=cfg, should_stop=should_stop)
+    if reading is None:
+        plan.note = why
+        return plan
+    plan.form = reading
+    plan.asks, plan.choices = wl.asks(reading)
+    plan.ok = True
     return plan
 
 
@@ -1059,6 +1089,11 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         return _render_outsource(plan, conn=conn, out_path=out_path, filled=filled, outsource=outsource)
     if plan.kind == "quote":
         return _render_quote(plan, conn=conn, out_path=out_path, filled=filled)
+    if plan.kind == "wl_price":
+        # 价格确认书草案不登记进库（同明言AI 的 `wl_price_draft`，2026-12-12 复核）
+        from bll.formats import wl_price_doc as wl
+
+        return wl.render(plan.form, conn=conn, out_path=out_path, filled=filled)
 
     import importlib
 
@@ -1298,7 +1333,7 @@ _LAYOUT_ZH = {"contract": "加工承揽合同（附明细表）",
               "order": "订单", "detail": "订货明细",
               "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）",
               "big_contract": "工程玻璃定作加工合同（大合同）", OUTSOURCE_LAYOUT: "外协单",
-              QUOTE_LAYOUT: "报价单", QUOTE_WORD_LAYOUT: "报价单"}
+              QUOTE_LAYOUT: "报价单", QUOTE_WORD_LAYOUT: "报价单", WL_PRICE_LAYOUT: "价格确认书（联动调价）"}
 
 
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",

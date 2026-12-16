@@ -509,6 +509,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/exports_big_contract.py",
     # 报价单（2026-11-28）：出完那一句（补了几种单价、几种空着、本厂资料缺哪几格）
     "bll/formats/quote_sheet.py", "bll/exports_quote_sheet.py",
+    # 价格确认书（联动调价，2026-12-15）：整理页出完那一句与做不成的原因
+    "bll/formats/wl_price_doc.py",
     # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
     "bll/update/service.py", "bll/update/client.py",
     # 侧栏「ERP」（2026-10-15）：打开成没成那一句进底栏
