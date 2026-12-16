@@ -130,8 +130,9 @@ def test_cached_values_produce_no_warning(tmp) -> None:
 def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
     """2026-11-09 复核 sheets-8：客户料单里宽、高、面积全是没缓存值的公式（宽高引别的表）——这几行宽高面积全空，
     那条提醒照样要说（第一版按「宽高面积都空」把它们当成「表上没写尺寸的玻璃」排除，提醒整个没了）。
-    核对框那一读（with_unsized=True）也一样。2026-12-15 起客户料单经 `column_map`：宽、高整列是空的读不成料单，
-    没读成的原因照实说是它（`Reading.told`，导入那句「只登记档案」、整理页料单表那一句都带着）。"""
+    2026-12-15 起客户料单经 `column_map`：宽、高整列是空的读不成料单，没读成的原因照实说是它（`Reading.told`，导入那句
+    「只登记档案」、整理页料单表那一句都带着）。核对框那一读（with_unsized=True）2026-12-16 第四笔 B1 起照收编号与数量
+    （宽高整列空着的表也收，组9 没填尺寸的合同截图），那条提醒照样在 `warnings` 里说。"""
     from bll.formats import column_map
     from tests.probes_column_map import answer
     from openpyxl import Workbook
@@ -152,7 +153,9 @@ def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
     wb.save(p)
     want = "这份表里有 8 个公式格没有算好的值，读出来是空的。"
     assert column_map.read_material(p, ask=answer).told == want
-    assert column_map.read_material(p, ask=answer, with_unsized=True).told == want
+    box = column_map.read_material(p, ask=answer, with_unsized=True)
+    assert [(ln.glass_no, ln.width_mm, ln.qty) for s in box.ml.sheets for ln in s.lines] == [("A-01", None, 2), ("A-02", None, 1)]
+    assert any(w.startswith(want.rstrip("。")) for w in box.ml.warnings), box.ml.warnings
 
 
 def test_formulas_that_have_their_values_are_not_called_uncached(tmp) -> None:

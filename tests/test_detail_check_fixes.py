@@ -1062,7 +1062,7 @@ def _fake_pdf_reading(monkeypatch, *, drawing_nos=(), images=()):
                         lambda *a, **k: SimpleNamespace(ok=True, text="x", grids=[("p1", [["a"]])], images=list(images)))
     monkeypatch.setattr(box_content, "usable_grids", lambda grids: list(grids))
     ml = _ml({"第 1 页": [(f"A-{i}", 1000.0, 2000.0, 1) for i in range(70)]}, src="尺寸表.pdf")
-    monkeypatch.setattr(box_content, "split_grids", lambda grids, *, source: (ml, [], "料单 70 行"))
+    monkeypatch.setattr(box_content, "split_grids", lambda grids, *, source, **_kw: (ml, [], "料单 70 行"))
 
 
 @every_row("lead, nos, want", [
@@ -1092,7 +1092,7 @@ def test_a_text_pdf_that_is_not_a_material_list_keeps_the_drawing_reader_note(mo
     monkeypatch.setattr(box_content, "read_content",
                         lambda *a, **k: SimpleNamespace(ok=True, text="x", grids=[], images=[]))
     monkeypatch.setattr(box_content, "usable_grids", lambda grids: list(grids))
-    monkeypatch.setattr(box_content, "split_grids", lambda grids, *, source: (None, [], ""))
+    monkeypatch.setattr(box_content, "split_grids", lambda grids, *, source, **_kw: (None, [], ""))
     box = Box(label="核对框 2")
     from_files._read_document_pdf(box, Path("说明.pdf"), Path("说明.pdf"), "pdf_text")
     assert box.files[-1].note == "这份 PDF 有文字层，读出 12 行、1 页。", box.files[-1].note

@@ -123,6 +123,21 @@ def parse_num(text) -> float | None:
     return got if math.isfinite(got) else None
 
 
+#: 抄字时把格子上手写、画上去的记号写在那一格的数后面的括号里（「1（√）」「2684（画了三角）」，随包规则
+#: 「改过的单子与手写记号」）：括号里不带数字才算记号（「1200(1180)」是两个数，不认）
+_MARK_TAIL_RE = re.compile(r"^(.*?\d)\s*[（(][^（()）\d]*[）)]$")
+
+
+def mark_num(text) -> float | None:
+    """一格里的数，后面可以跟一段括号里、不带数字的记号（抄字时把格子上的记号写成「1（√）」「2684（画了三角）」）；
+    别的同 `parse_num`。读一片玻璃的宽、高、数量、面积、单价、金额只经它（`table_rows`，2026-12-16 第四笔 B1）。"""
+    got = parse_num(text)
+    if got is not None or text is None or isinstance(text, (bool, int, float)):
+        return got
+    m = _MARK_TAIL_RE.match(clean_text(text))
+    return parse_num(m.group(1)) if m else None
+
+
 #: `num_and_unit` 认的写法：数前面那一段（「约」「R」「R=」）、数后面的单位
 _LEAD_LABEL_RE = re.compile(r"^[^\d]*[：:]")
 _ABOUT_RE = re.compile(r"^(?:约|大约)")

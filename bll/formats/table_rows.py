@@ -21,7 +21,7 @@
 
 程序照做（`read_layout`）
 -----------------------
-- 一片玻璃 = 模型没列出、宽高那一（几）格都是纯数（`numfmt.parse_num`，`piece_like`）、排在合计 / 表尾上面的行；宽 / 高分几列写的取最大的
+- 一片玻璃 = 模型没列出、宽高那一（几）格都是纯数（数后面可以跟抄字写进括号里的记号「2684（画了三角）」，`numfmt.mark_num`，`piece_like`）、排在合计 / 表尾上面的行；宽 / 高分几列写的取最大的
   （`side_cols`）。宽高写在同一格的（「规格(宽×高)」那一列写着「1200×800」）由认表那一问说先写的是哪一边（`SIZE_KEYS`，
   没说的照本厂「照书写先后」那条规则，见 `column_map._size_key`），程序照 `numfmt.size_pair` 拆两个数。编号：表上有「标识」列、那一格是字母或数字开头的取它，不然取编号列（2026-10-16 组2 用户拍板，
   这是看那一格的样子，不是认字）。配置：这一格写了就是它，空着看是不是在合并格里（xlrd 给的合并区），再空着跟分组行。
@@ -43,7 +43,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-from bll.numfmt import num_and_unit, parse_num, size_pair
+from bll.numfmt import mark_num, num_and_unit, size_pair
 
 #: 交给模型的行数上限：一张表、整份；一格最多几个字（只为认是什么，原文由程序取）：一片玻璃那种行、别的行
 _ROWS_PER_SHEET, _ROWS_TOTAL, _CELL_CHARS, _NOTE_CHARS = 400, 800, 60, 400
@@ -186,6 +186,8 @@ class SheetRead:
     #: 认行没问成时，宽高没都写成数、又不是空着的行有几行（没认出是什么）
     unknown: int = 0
     has_price_col: bool = False
+    #: 读到表尾时还管着的那一组配置（续表接着用：「产品名称：…」写在上一页最后、下一页接着是那一组的明细）
+    last_group: str = ""
 
 
 # ---------------------------------------------------------------- 列号
@@ -381,7 +383,7 @@ def _side(row, cols: list[int], *, lenient: bool) -> float | None:
         text = _cell(row, ci)
         if not text:
             continue
-        got = parse_num(text)
+        got = mark_num(text)
         if got is None and lenient:
             n, unit = num_and_unit(text)
             got = n if unit in _SIZE_UNITS else None
@@ -413,13 +415,26 @@ def side_cols(col_at: dict, base: str) -> list[int]:
 _MARK_ID_RE = re.compile(r"[0-9A-Za-z]")
 
 
+def _shifted(row, col_at: dict) -> bool:
+    """这一行的格子跟表头错了位（抄字时两格并成了一格：「BL-102 | 1200 × 1800 | 1」）：分开写的宽 / 高那一格里写着两个数，
+    或者宽、高、数量、单价那几列这一行根本没有那么多格（行尾少几格备注不算）。"""
+    sides = [*side_cols(col_at, "width_mm"), *side_cols(col_at, "height_mm")]
+    if any(size_pair(_cell(row, c)) is not None for c in sides):
+        return True
+    need = sides + [col_at[k] for k in ("qty", "unit_price") if k in col_at]
+    return bool(need) and max(need) >= len(row)
+
+
 def _line(lay: Layout, r: int, row, config: str, merged_cfg: dict, *, lenient: bool):
+    """一行 → 料单行。`lenient`（模型说是没写全宽高的玻璃那一行）：格子错了位的（`_shifted`）宽高数量单价一概不填、只留编号——
+    照填就是把数量当高度（铁律 3，同 2026-11-04 核对框读抄出来的表那一条）。"""
     from schemas.order import MaterialLine
 
     col_at = lay.col_at
+    shifted = lenient and _shifted(row, col_at)
 
     def num(role):
-        return parse_num(_cell(row, col_at.get(role))) if role in col_at else None
+        return mark_num(_cell(row, col_at.get(role))) if role in col_at and not shifted else None
 
     mark = _cell(row, col_at.get("mark"))
     glass_no = mark if mark and _MARK_ID_RE.match(mark) else _cell(row, col_at.get("glass_no"))
@@ -431,7 +446,7 @@ def _line(lay: Layout, r: int, row, config: str, merged_cfg: dict, *, lenient: b
     if "radius_mm" in col_at:
         n, unit = num_and_unit(_cell(row, col_at["radius_mm"]))
         radius = n if n is not None and n > 0 and unit in _SIZE_UNITS else None
-    width, height = _sides(row, col_at, lenient=lenient)
+    width, height = (None, None) if shifted else _sides(row, col_at, lenient=lenient)
     return MaterialLine(
         seq=r + 1, glass_no=glass_no, product_config=own or config, width_mm=width, height_mm=height,
         qty=int(qty) if qty is not None and float(qty).is_integer() and qty > 0 else None,
@@ -466,9 +481,10 @@ def _agrees(ln, amount) -> bool | None:
 
 
 def piece_like(row, col_at: dict) -> bool:
-    """宽、高那几格都写成纯数，或者宽高写在同一格的那一列写着「A×B」（一片玻璃的样子；是不是一片还看模型说没说它是别的）。"""
-    if (any(parse_num(_cell(row, c)) is not None for c in side_cols(col_at, "width_mm"))
-            and any(parse_num(_cell(row, c)) is not None for c in side_cols(col_at, "height_mm"))):
+    """宽、高那几格都写成纯数（数后面可以跟括号里的记号，`numfmt.mark_num`），或者宽高写在同一格的那一列写着「A×B」
+    （一片玻璃的样子；是不是一片还看模型说没说它是别的）。"""
+    if (any(mark_num(_cell(row, c)) is not None for c in side_cols(col_at, "width_mm"))
+            and any(mark_num(_cell(row, c)) is not None for c in side_cols(col_at, "height_mm"))):
         return True
     return any(size_pair(_cell(row, col_at[k])) is not None for k in SIZE_KEYS if k in col_at)
 
@@ -480,12 +496,12 @@ def _fee(item: Item) -> Fee:
     return Fee(name=item.refs.get("name", "").strip(), qty=q, unit=qu or pu, unit_price=p, amount=a)
 
 
-def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None) -> SheetRead:
+def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None, group: str = "") -> SheetRead:
     """照列、照行读一张表（见文件头「程序照做」）。`items` 是 `ask_items` 交的（None = 没问成：只读宽高写成数的行）；
-    `shown`：交给模型看了前几行（后面的行没认出是什么的照实数）。"""
+    `shown`：交给模型看了前几行（后面的行没认出是什么的照实数）；`group`：开头就管着的配置（续表接上一张的 `last_group`）。"""
     out = SheetRead(name=lay.name, has_price_col="unit_price" in lay.col_at)
     merged_cfg = _merged_top(lay.merged, lay.col_at.get("product_config"))
-    group, group_start, done, ended = "", 0, False, False
+    group_start, done, ended = 0, False, False
     # 合计之后表头又写了一遍（表分几段、每段各有合计，组5 那份报价单）：后面那一段接着读，下一个合计换掉这一个；合计紧跟着
     # 合计、中间没有一片玻璃的（「合计」下面「共计」）也是后面那个算。中间隔着玻璃、表头没重写的不换（组2 程序出的合同
     # 第二份委外单排在第一个「总计」下面，这一读本来就不收那几片，合计也就不换成它们的）
@@ -521,6 +537,8 @@ def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None) ->
             elif it.kind == "fee":
                 out.fees.append(_fee(it))
         if r < lay.body_start:
+            # 写在表头上面的分组行（「玻璃配置：…」在表头上面一行，组7 下料单截图、旗滨生产加工单）管下面的玻璃
+            group = next((_val(it, "config") for it in reversed(its) if it.kind == "group"), group)
             continue
         for it in its:
             if it.kind == "group":
@@ -569,6 +587,7 @@ def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None) ->
             out.lines.append(_line(lay, r, row, group, merged_cfg, lenient=False))
         elif any(str(c or "").strip() for c in row):
             out.unknown += 1             # 没问模型、没交给模型看，或者模型没列（说它是一片玻璃）程序却读不出宽高的
+    out.last_group = "" if done else group
     return out
 
 

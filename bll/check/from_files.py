@@ -743,7 +743,8 @@ def _read_visual(box: Box, path: Path, fmt: str) -> None:
     from bll.check import box_content
 
     grids = box_content.text_grids(text)
-    ml, tables, said = box_content.split_grids(grids, source=str(path))
+    unread: list[str] = []
+    ml, tables, said = box_content.split_grids(grids, source=str(path), unread=unread)
     if ml is not None:
         box.material_lists.append(ml)
         doc_kind = "material_list"
@@ -762,7 +763,7 @@ def _read_visual(box: Box, path: Path, fmt: str) -> None:
     if said:
         note += "　" + said + "。"
     box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind=doc_kind, read=True,
-                             by_model=True, text=text, grids=grids, note=note))
+                             by_model=True, text=text, grids=grids, note=note, retry=bool(unread)))
 
 
 def _read_sheet(box: Box, path: Path, fmt: str) -> None:
@@ -940,7 +941,9 @@ def _read_document_pdf(box: Box, path: Path, src: Path, fmt: str, *, lead: str =
         elif why:
             bf.retry = True
             said.append(f"没有文字层的 {len(c.images)} 页没读出内容：{why}")
-    ml, tables, got = box_content.split_grids(grids, source=str(path))
+    unread: list[str] = []
+    ml, tables, got = box_content.split_grids(grids, source=str(path), unread=unread)
+    bf.retry = bool(bf.retry or unread)
     if ml is not None:
         box.material_lists.append(ml)
         bf.doc_kind = "material_list"
@@ -1223,7 +1226,8 @@ def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
     grids = box_content.usable_grids(c.grids)
     if picked:
         grids += box_content.text_grids(picked)
-    ml, tables, said = box_content.split_grids(grids, source=str(path))
+    unread: list[str] = []
+    ml, tables, said = box_content.split_grids(grids, source=str(path), unread=unread)
     doc_kind = "text"
     if ml is not None:
         box.material_lists.append(ml)
@@ -1238,7 +1242,7 @@ def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
         + (f"；{len(c.images)} 张图片：{len(picked)} 字" if picked else "")
         + (f"；{len(c.images)} 张图片没读出内容：{why_not}" if c.images and why_not else "") + "。")
     bf.by_model = bool(picked)
-    bf.retry = bool(why_not)
+    bf.retry = bool(why_not or unread)
     box.files.append(bf)
 
 

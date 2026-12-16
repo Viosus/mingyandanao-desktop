@@ -222,7 +222,9 @@ def test_the_next_page_without_a_header_is_read_with_the_header_above() -> None:
 
 
 def test_a_headerless_table_is_not_glued_on_when_it_does_not_follow_a_piece_table() -> None:
-    """中间隔了别的表、列数不一样、读出来一行宽高都没有的，都不接着读（照旧当普通表格或不认）。"""
+    """中间隔了别的表、读出来一行宽高都没有的，都不接着读（照旧当普通表格或不认）。列数不一样、宽高那几格照上一张的列
+    读得出数的照接（2026-12-16 第四笔 B1：哪一行是不是这张表的玻璃由认行那一问判，列数不是判据——抄字把行尾空格丢了、
+    明细行多一格「BT11A」都是同一张表）。"""
     from bll.check import box_content
 
     p1 = _grid(_piece_rows(3))
@@ -231,10 +233,10 @@ def test_a_headerless_table_is_not_glued_on_when_it_does_not_follow_a_piece_tabl
     # 隔了一张别的表
     ml, _tables, _said = box_content.split_grids([("a", p1), ("b", other), ("c", cont)], source="x.pdf")
     assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["玻璃-01", "玻璃-02", "玻璃-03"]
-    # 列数不一样
+    # 列数不一样、宽高照上一张的列读得出数：接着读
     narrow = [r[:6] for r in cont]
     ml, _tables, _said = box_content.split_grids([("a", p1), ("c", narrow)], source="x.pdf")
-    assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["玻璃-01", "玻璃-02", "玻璃-03"]
+    assert [ln.glass_no for s in ml.sheets for ln in s.lines] == [f"玻璃-0{i}" for i in range(1, 6)]
     # 一样宽、却一行宽高都没有（落款、签字那种表）
     sign = [["", "签字", "", "", "", "", "", ""], ["", "日期 1", "", "", "", "", "", ""]]
     ml, _tables, _said = box_content.split_grids([("a", p1), ("d", sign)], source="x.pdf")

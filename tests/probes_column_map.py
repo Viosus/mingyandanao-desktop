@@ -24,7 +24,6 @@ _ROWS_HEAD_RE = re.compile(r"^【工作表 (.*?)】(?:表头在第 (\d+) 行|这
 _ZH_ROLE = {"宽×高": "size", "高×宽": "size", "编号": "glass_no", "标识": "mark", "序号": "seq", "宽": "width_mm", "高": "height_mm", "数量": "qty",
             "配置": "product_config", "单片面积": "piece_area_m2", "面积": "total_area_m2", "单价": "unit_price",
             "金额": "amount", "图号": "drawing_no", "副框图号": "frame_drawing_no", "半径": "radius_mm", "备注": "remark"}
-_NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def _sheets(prompt: str) -> list[tuple[str, list[list[str]]]]:
@@ -185,7 +184,10 @@ def _row_sheets(prompt: str) -> list[tuple[str, int, dict[str, list[int]], list[
 
 
 def _is_num(text: str | None) -> bool:
-    return bool(text) and bool(_NUM_RE.match(str(text).replace(",", "").strip()))
+    """同程序认一片玻璃的那几格（`numfmt.mark_num`：数后面可以跟抄字写进括号里的记号「1（√）」）。"""
+    from bll.numfmt import mark_num
+
+    return bool(text) and mark_num(text) is not None
 
 
 def _first(cols: dict, role: str) -> int | None:
@@ -296,6 +298,9 @@ def _unsized(cells: dict, cols: dict, *, sized_both: bool) -> bool:
         return False
     if any(p.search(no) for p in _NOT_UNSIZED_NO):
         return False
+    sides = cols.get("width_mm", []) + cols.get("height_mm", [])
+    if any(size_pair(cells.get(c) or "") is not None for c in sides):
+        return True                      # 抄字把「宽 × 高」并进了一格：是一片玻璃，宽高没照列写
     text = "".join(_compact(t) for c, t in cells.items() if c not in cols.get("width_mm", []) + cols.get("height_mm", []))
     if any(w in text for w in _NOT_UNSIZED_WORDS):
         return False
@@ -322,6 +327,10 @@ def _doc(sheets) -> str:
     return "料单"
 
 
+#: 分组行打头的几个字（写在表头上面的也是：组7 下料单截图「玻璃配置：…」）
+_GROUP_LEADS = ("产品名称", "玻璃配置：", "玻璃配置:")
+
+
 def _rows_answer(prompt: str) -> dict:
     items: list[dict] = []
     sheets = _row_sheets(prompt)
@@ -332,18 +341,18 @@ def _rows_answer(prompt: str) -> dict:
             if not cells:
                 continue
             _fields(name, r, cells, seen, items)
-            if header and r <= header:
-                _payment(name, r, cells, items)
-                continue
             first_c = min(cells)
             first = _compact(cells[first_c])
+            if header and r <= header and not (r < header and first.startswith(_GROUP_LEADS)):
+                _payment(name, r, cells, items)
+                continue
             w_ok, h_ok = _sized(cells, cols)
             clean = w_ok and h_ok
             if first.startswith("技术要求"):
                 items.append({"sheet": name, "row": r, "kind": "end"})
                 done = True
                 continue
-            if first.startswith("产品名称"):
+            if first.startswith(_GROUP_LEADS):
                 text = cells[first_c]
                 tail = re.split(r"[：:]", text, maxsplit=1)[-1].strip() if re.search(r"[：:]", text) else ""
                 if tail:

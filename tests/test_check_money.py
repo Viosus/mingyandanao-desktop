@@ -350,8 +350,8 @@ def test_a_fee_row_is_not_read_as_a_glass_piece() -> None:
 
     grid = [["编号", "宽度", "高度", "数量"], ["BL-01", "900", "1500", "1"], ["木箱2个", "", "", "2"],
             ["成品打孔共计36个", "", "", ""]]
-    sheet, _partial, _group = box_content._read_pieces(grid, sheet="明细")
-    assert [ln.glass_no for ln in sheet.lines] == ["BL-01"]
+    ml, _tables, _said = box_content.split_grids([("明细", grid)], source="明细.pdf")
+    assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["BL-01"]
 
 
 def test_a_generic_fee_is_compared_by_the_fee_total() -> None:

@@ -375,6 +375,25 @@ def test_a_cut_list_screenshot_with_the_config_above_the_header() -> None:
     assert got == [("DBL-01", 10402, 3230, 1, cfg), ("DBL-03", 9262, 3230, 1, cfg)]
 
 
+#: 组9 那张没填尺寸的合同截图，真模型抄出来的样子（截了几行）：宽高整列空着，分组行后面跟着「| 加工要求：」
+_NO_SIZE_CONTRACT = """编号 | 高度H（mm） | 宽度W（mm） | 数 量/片 | 面积/㎡ | 单价 元/㎡ | 金 额/元 | 提货方式： 代办运输 （ ） 自提 （√）
+产品名称：HS8+1.9pvb+HS8高透+16A+TP15 | 加工要求：
+B-1 | | | 1 | | 570.00 | | 精磨四边。
+N-1 | | | 4 | | 570.00 | | 钢化：打CCC标+代码；
+合 计 | | | 5 | | |
+"""
+
+
+def test_a_contract_screenshot_without_sizes_still_lists_its_glass() -> None:
+    """宽高整列空着的表核对框照收编号与数量（2026-12-16 第四笔 B1 真跑组9 撞到：换成 column_map 之后一片都没有了）；
+    分组行带的「| 加工要求：」切成另一格，不拖在配置后面。"""
+    ml, tables, said = box_content.split_grids(box_content.text_grids(_NO_SIZE_CONTRACT), source="合同.png")
+    assert ml is not None and not tables, said
+    got = [(ln.glass_no, ln.width_mm, ln.height_mm, ln.qty, ln.product_config) for s in ml.sheets for ln in s.lines]
+    assert got == [("B-1", None, None, 1, "HS8+1.9pvb+HS8高透+16A+TP15"), ("N-1", None, None, 4, "HS8+1.9pvb+HS8高透+16A+TP15")]
+    assert said == "料单 2 行（其中 2 行的宽高数量没读全）"
+
+
 def test_a_shape_after_the_glass_number_does_not_split_one_piece_in_two() -> None:
     from bll.check.rules import norm_glass_no
 

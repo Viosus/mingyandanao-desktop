@@ -10,8 +10,9 @@
 - `PieceRow` / `PieceTable` / `MergedRow` 与 `merge_piece_rows`（按「产品名称 + 单价」并成配置行）：XLS 与打印成 PDF 的同一份合同
   都用（PDF 那一路在 `bll/parsers/pdf_contract.py`）；
 - `_text` / `_num`：知识库「单据格式」那条读法（`format_sheet`）按格读数；
-- **第二步换完删**：PDF、图片、图纸里读出的表还按字认列的那几家（`check/box_content`、`formats/row_guard`、`dwg/drawing_tables`、
-  `parsers/registry`、`quote/inputs` 的 Word 表）还在 import 的 `_map_header_cell`、`POSITION_HEADERS`、半径那两条正则。
+- **第二步换完删**：PDF、图片、图纸里读出的表还按字认列的那几家（`formats/row_guard`、`dwg/drawing_tables`、
+  `parsers/registry`、`quote/inputs` 的 Word 表）还在 import 的 `_map_header_cell`、`POSITION_HEADERS`（核对框 2026-12-16 第四笔 B1
+  换成 `column_map.read_grids`，半径那两条正则随之删了）。
   别再往里加词：第二步一并交给模型（同 `column_map`）。
 """
 
@@ -174,13 +175,6 @@ def _num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
         if _NUMERIC_TEXT_RE.match(text):
             return float(text)
     return None
-
-
-#: 半径那一格写成字的样子（NFKC、去掉空白与千分位之后）：「R1578」「R=1578」「R:1578」「1578mm」「R1578mm」「约R1578」
-#: （2026-11-09 武清员工尺寸表写「R1578」；复核 sheets-10 补了带 mm、千分位、全角、「约」开头的写法）
-_RADIUS_TEXT_RE = re.compile(r"^约?(?:R[=:]?)?(\d+(?:\.\d+)?)(?:mm)?$", re.IGNORECASE)
-#: 「Φ1578」「φ1578」「Ø1578」写的是直径，不是弯钢半径（2026-11-09 复核 sheets-10）
-_DIAMETER_RE = re.compile(r"^约?[ΦφØø⌀]")
 
 
 #: 没有「编号」列时当编号的那一列（2026-10-19 比对组组5 客户报价单的「位置」；2026-11-01 比对组组10 下单汇总的「使用部位」，

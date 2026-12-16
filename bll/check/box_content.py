@@ -7,18 +7,22 @@
   `content._read_docx` / `_read_doc` 早就段落与表格分开读。现在 Word 的表照样能比：认得出编号、宽、高、数量的读成料单行，
   认不出的当普通表格（`split_grids`）。
 - **扫描件、图片抄出来的表只看第 1 页、还要再问一次模型**：抄字（整理页「提取文字」那一步）本来就把表按「|」隔开交回来，
-  原先再交给视觉模型按料单认一遍（只看第 1 页，一次几十秒）。现在先拿抄出来的表由程序认
-  （`text_grids` + `split_grids`，表头的认法同整理页补行那一道 `row_guard`），程序认不出、字又像逐片明细的才照旧再问一次。
+  原先再交给视觉模型按料单认一遍（只看第 1 页，一次几十秒）。现在先拿抄出来的表切成格子（`text_grids`）照列读
+  （`split_grids`），读不出、字又像逐片明细的才照旧再按料单认一遍。
 - **文字版 PDF 不是合同 / 任务单时，表格只当散文字**：整理页按版面划出来的表（`content._fill_pdf_text`）这里也用上。
 - **AI 核对看不到 .doc / txt / json / RTF 的字、看不到 Word 与 PDF 上的表、看不到图纸上整理好的玻璃清单**：
   每份文件给 AI 看的正文与表从此就是整理页读出来的那一份（`BoxFile.text` / `BoxFile.grids`，`ai_review._fill_view` 取用）。
 - 表格右边整列空着的几列裁掉（`table_read._trim_empty_columns`）、PDF 读之前先摆正、图纸上的玻璃参与逐片比对，在各自的模块里。
 - **同一张表的下一页没有表头**（2026-11-09 武清员工尺寸表打成的 PDF：第 1 页 44 行有表头，第 2 页那 26 行没有）：
-  `split_grids` 把紧跟着、列数一样、自己没有表头的那张接着用上一张的表头读，原先那一页落进普通表格、70 片只读出 44 片。
-  「弯钢半径」那一列也照读（认法同读 Excel 料单那一份）。
+  接着上一张的列读（`column_map` 的续表），原先那一页落进普通表格、70 片只读出 44 片。
 
-本模块零模型、只读、不碰库（同 `from_files` 的口径）；模型那几步（抄字、问方向、认图上描出来的尺寸）在 `from_files`
-的函数体里，源码扫描测试钉着。
+**哪一列、哪一行是什么交给 `column_map.read_grids`（2026-12-16 第四笔 B1）**：与核对框读 Excel 同一份——记下的表头照用、
+没见过的问一次模型认表，每一行是一片玻璃、分组、小计、合计、附加计费还是别的问一次认行，程序照答案取数、算数、核；
+附加计费与宽高没写全的玻璃一并收（同核对框读 Excel）。原先这里照表头词（编号、宽、高、数量、「玻璃宽」去掉修饰字）认列、
+照「合计」「木箱」这些字认行（用户 2026-12-15「能让模型判的，就让模型判」）。
+
+本模块只读、不碰库；问模型只经 `column_map`（函数体里 import），模型另外那几步（抄字、问方向、认图上描出来的尺寸）在
+`from_files` 的函数体里，源码扫描测试钉着。
 """
 
 from __future__ import annotations
@@ -58,14 +62,13 @@ def usable_grids(grids) -> list[tuple[str, list[list[str]]]]:
 #: 2026-11-05 真模型跑组4 那份扫描订货明细撞到的：照「不带竖线就是表结束」切，表头一块、每一组明细各一块，一张都认不出表头
 _GROUP_LINE_RE = re.compile(r"^\s*(?:产品名称|玻璃配置|产品配置|配置|品名)\s*[：:]\s*\S")
 _PIPE_RE = re.compile(r"[|｜]")
-#: 一格里写着「宽 × 高」两个数（抄字时两格并成了一格）
-_PAIR_IN_CELL_RE = re.compile(r"\d\s*[×xX*＊]\s*\d")
 
 
 def text_grids(text: str, *, prefix: str = "抄出的表") -> list[tuple[str, list[list[str]]]]:
     """抄出来的字里一段段「|」隔开的行 → 一张张表（读法同整理页补行那一道 `row_guard._text_tables`，多认一样分组行）。
 
-    分组行（「产品名称：…」，见 `_GROUP_LINE_RE`）留在表里、当一格一行，不把表切断；空行跳过。别的不带竖线的行照旧是表的结束。"""
+    分组行（「产品名称：…」，见 `_GROUP_LINE_RE`）留在表里、不把表切断，带竖线的照竖线切成几格（「产品名称：… | 加工要求：」
+    原先整行一格，配置后面拖着「| 加工要求：」，组9 截图）；空行跳过。别的不带竖线的行照旧是表的结束。"""
     tables: list[list[list[str]]] = []
     cur: list[list[str]] = []
     lead: list[str] = []            # 表前面紧挨着的分组行（「玻璃配置：…」写在表头上面，组7 下料单截图）
@@ -73,16 +76,17 @@ def text_grids(text: str, *, prefix: str = "抄出的表") -> list[tuple[str, li
         line = ln.strip()
         if len(_PIPE_RE.findall(line)) >= 2:
             if not cur and lead:
-                cur.extend([g] for g in lead)
+                cur.append(lead)
             lead = []
             cur.append([c.strip() for c in _PIPE_RE.split(line)])
         elif not line:
             continue
         elif _GROUP_LINE_RE.match(line):
+            cells = [c.strip() for c in _PIPE_RE.split(line)]
             if cur:
-                cur.append([line])
+                cur.append(cells)
             else:
-                lead = [line]
+                lead = cells
         elif cur:
             tables.append(cur)
             cur = []
@@ -94,200 +98,51 @@ def text_grids(text: str, *, prefix: str = "抄出的表") -> list[tuple[str, li
     return usable_grids((f"{prefix}{i}", t) for i, t in enumerate(tables, start=1))
 
 
-def _compact(text) -> str:
-    import unicodedata
-
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text if text is not None else "")))
-
-
-#: 表头前面常带的修饰字（「玻璃宽」「成品宽度(mm)」「下料高」），去掉之后再认（2026-11-05 真跑组7 下料单截图撞到）
-_HEAD_PREFIX_RE = re.compile(r"^(?:玻璃|成品|实际|下料)")
-
-
-def _map_cell(text: str, cols: dict, c: int) -> None:
-    """一格表头归到哪一列：先照整理页那一份认（`piece_table._map_header_cell`，那一份给整理页读 Excel 用、故意收得紧，这里不改它）；
-    认不出再去掉「玻璃 / 成品 / 实际 / 下料」这几个字认一次；「玻璃编码」「编码」当编号。只在核对框读抄出来的、Word / PDF 上的表时用。"""
-    from bll.parsers.piece_table import _map_header_cell  # noqa: PLC2701
-
-    before = len(cols)
-    _map_header_cell(text, cols, c)
-    if len(cols) != before:
-        return
-    bare = _HEAD_PREFIX_RE.sub("", text)
-    if bare and bare != text:
-        _map_header_cell(bare, cols, c)
-        if len(cols) != before:
-            return
-    if text.endswith("编码") and len(text) <= 6:
-        cols.setdefault("glass_no", c)
+def _unique(grids) -> list[tuple[str, list[list[str]]]]:
+    """表名各不相同（Word 的表与抄出来的表各自从 1 数，`column_map` 按表名认表）。"""
+    out, seen = [], set()
+    for name, grid in grids:
+        base, n = name or "表", 1
+        while name in seen or not name:
+            n += 1
+            name = f"{base}（{n}）"
+        seen.add(name)
+        out.append((name, grid))
+    return out
 
 
-def _header_of(grid: list[list[str]]):
-    """(明细从哪一行起, 编号那一列, 列位, 表头有几格)；认不出编号、高、宽、数量就 None。
-
-    认法同整理页补行那一道（`row_guard._header`，`piece_table._map_header_cell`），**多认一种两行的表头**：高度、宽度写在
-    下一行（压在合并的「规格」底下，厂里订货明细就这样——`piece_table._locate_header` 读 Excel 时也认这一种）。"""
-    from bll.parsers.piece_table import POSITION_HEADERS  # noqa: PLC2701
-
-    for r, row in enumerate(grid[:12]):
-        texts = [_compact(c) for c in row]
-        if not any(t.endswith(("编号", "编码")) or t in POSITION_HEADERS or t == "标识" for t in texts if t):
-            continue
-        cols: dict[str, int] = {}
-        for c, t in enumerate(texts):
-            if t:
-                _map_cell(t, cols, c)
-        width = len(row)
-        start = r + 1
-        if ("height_mm" not in cols or "width_mm" not in cols) and r + 1 < len(grid):
-            sub: dict[str, int] = {}
-            for c, t in enumerate(_compact(x) for x in grid[r + 1]):
-                if t:
-                    _map_cell(t, sub, c)
-            took = False
-            for key in ("height_mm", "width_mm"):
-                if key not in cols and key in sub:
-                    cols[key] = sub[key]
-                    took = True
-            if took:
-                start = r + 2
-                width = max(width, len(grid[r + 1]))
-        no_col = cols.get("mark", cols.get("glass_no", cols.get("glass_no_alt")))
-        if no_col is None or not {"height_mm", "width_mm", "qty"} <= set(cols):
-            continue
-        return start, no_col, cols, width
-    return None
-
-
-def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = ""):
-    """一张表里的逐片明细 → (MaterialSheet | None, 没读全的行数, 表尾那一组的配置)。
-
-    **一个格子不猜**：要用的那几格（编号、宽、高、数量、单价）有一格这一行里没有，或者宽、高那一格写着两个数
-    （抄字时两格并成了一格：「1200 × 1800」），这一行宽高数量一概不填、只留编号——照填就是把数量当高度；
-    读不出数的格子也空着（铁律 3）。行尾少几格（最后的「备注」空着没抄）不算对不上。
-    分组行「产品名称：…」给它下面那几行当配置（表上没有配置那一列时）。编号照原样留，比对时再归一。
-    表上有「弯钢半径」那一列的照读（「R1578」「R=1578」，认法同读 Excel 料单那一份，2026-11-09 武清员工尺寸表打成的 PDF）。
-
-    `head` 给了就照它读（同一张表的下一页：自己没有表头，接着用上一页的表头，见 `split_grids`），这时表从第 0 行起；
-    `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""
-    from bll.formats.row_guard import DELETE_MARK_RE, _TOTAL_RE, _first_num  # noqa: PLC2701
-    from bll.parsers.extra_rows import fee_like
-    from bll.formats.table_rows import side_cols
-    from schemas.order import MaterialLine, MaterialSheet
-
-    if head is None:
-        head = _header_of(grid)
-        if head is None:
-            return None, 0, group
-    start, no_col, cols, _width = head
-    need = [cols[k] for k in ("height_mm", "width_mm", "qty", "unit_price") if k in cols] + [no_col]
-    lines: list[MaterialLine] = []
-    partial = 0
-    for row in grid[:start]:
-        if len(row) == 1 and _GROUP_LINE_RE.match(str(row[0])):
-            group = re.split(r"[：:]", str(row[0]), maxsplit=1)[-1].strip()
-
-    def cell(row, key):
-        col = cols.get(key)
-        return str(row[col]).strip() if col is not None and col < len(row) else ""
-
-    def side(row, key):
-        """宽 / 高：表头写着「宽1、宽2…」时取几格里最大的（`table_rows.side_cols`，2026-11-24），别的就是那一格。"""
-        nums = [v for c in side_cols(cols, key) if c < len(row) and (v := _first_num(str(row[c]).strip())) is not None]
-        return max(nums) if nums else None
-
-    for row in grid[start:]:
-        if len(row) == 1 and _GROUP_LINE_RE.match(str(row[0])):
-            group = re.split(r"[：:]", str(row[0]), maxsplit=1)[-1].strip()
-            continue
-        raw_no = DELETE_MARK_RE.sub("", str(row[no_col]) if no_col < len(row) else "").strip()
-        if not raw_no or _TOTAL_RE.search("".join(str(c) for c in row[:2])):
-            continue
-        if not re.search(r"\d", raw_no):
-            continue
-        aligned = max(need) < len(row) and not any(
-            _PAIR_IN_CELL_RE.search(cell(row, k)) for k in ("height_mm", "width_mm"))
-        w = side(row, "width_mm") if aligned else None
-        h = side(row, "height_mm") if aligned else None
-        if w is None and h is None and fee_like(raw_no):
-            continue            # 「木箱2个」「成品打孔共计36个」是附加计费，不是一片玻璃（2026-11-24，`extra_rows.fee_like`）
-        q = _first_num(cell(row, "qty")) if aligned else None
-        price = _first_num(cell(row, "unit_price")) if aligned and "unit_price" in cols else None
-        if w is None or h is None or q is None:
-            partial += 1
-        config = DELETE_MARK_RE.sub("", cell(row, "config")).strip() if aligned and "config" in cols else ""
-        radius = _radius_text(cell(row, "radius")) if aligned and "radius" in cols else None
-        lines.append(MaterialLine(
-            seq=len(lines) + 1, glass_no=raw_no, product_config=config or group,
-            width_mm=w, height_mm=h, qty=int(q) if q is not None and float(q).is_integer() else None,
-            unit_price=price, radius_mm=radius))
-    if not lines:
-        return None, 0, group
-    return MaterialSheet(sheet_name=sheet, lines=lines), partial, group
-
-
-def _radius_text(text: str) -> float | None:
-    """「弯钢半径」那一格的字 → 半径（同读 Excel 料单的 `piece_table._radius`：「R1578」「R=1578」「1578mm」照认，
-    「Φ1578」是直径不认，0 和负数当没写）。"""
-    import unicodedata
-
-    from bll.parsers.piece_table import _DIAMETER_RE, _RADIUS_TEXT_RE  # noqa: PLC2701 - 认法只此一份
-
-    compact = re.sub(r"[,\s]", "", unicodedata.normalize("NFKC", str(text or "")))
-    if not compact or _DIAMETER_RE.match(compact):
-        return None
-    m = _RADIUS_TEXT_RE.match(compact)
-    got = float(m.group(1)) if m else None
-    return got if got is not None and got > 0 else None
-
-
-def split_grids(grids, *, source: str):
-    """几张表分成两种：认得出逐片明细的读成一份料单，认不出的当普通表格（按某一列对齐逐列比）。
+def split_grids(grids, *, source: str, unread: list | None = None):
+    """几张表分成两种：读得出逐片明细的读成一份料单，读不出的当普通表格（按某一列对齐逐列比）。
 
     返回 (MaterialList | None, [GenericTable], 一句中文)。同一张表只走一条路（同 AI 核对那一道「读成料单的那张表从普通表格里摘掉」）。
-
-    **同一张表的下一页**（2026-11-09 武清员工尺寸表打成的 PDF，第 2 页那 26 行没有表头）：紧跟在一张认出了逐片明细的表后面、
-    列数与它的表头一样、自己又认不出表头的那一张，接着用上一张的表头读（上一页最后那一组的「产品名称：…」也接着管）；
-    这样读出来一行宽高都没有的不算（只是恰好一样宽的另一张表），照旧当普通表格。原先这一页落进普通表格，70 片只读出 44 片。
-    「一样宽」比的是上一张表里最宽的那一行，不只是表头（2026-12-08 信义 7 页外协单：表头抄成 10 格、明细行末尾多一格「BT11A」
-    是 11 格，后几页 11 格接不上，328 片只读出第 1 页 43 片；同一份文件另一遍表头抄成 11 格就全接上了）。
+    照列读交 `column_map.read_grids`（文件头）：同一张表的下一页自己没有表头的接着上一张的列读（上一页最后那一组的配置也接着管），
+    把同一批玻璃又写了一遍的那张不重收。`unread` 给了：想问模型认表、没问成（连不上、没配）时把原因放进去——这一趟照普通表格比，
+    调用方标 `BoxFile.retry`（读取备忘不记，下一次重读；同核对框读 Excel）。
     """
-    from bll.check.table_read import _from_grid  # noqa: PLC2701 - 同仓，表头认法只此一份
-    from schemas.order import MaterialList
+    from bll.check.table_read import _from_grid  # noqa: PLC2701 - 同仓，普通表格的读法只此一份
+    from bll.formats import column_map
 
-    sheets = []
-    partial = 0
+    named = _unique(usable_grids(grids))
+    if not named:
+        return None, [], ""
+    got = column_map.read_grids(source, named, all_fees=True, with_unsized=True)
+    ml = got.ml
+    if ml is None and got.unasked and unread is not None:
+        unread.append(got.told or got.why)
+    used = set(got.sheets) if ml is not None else set()
     tables = []
-    prev = None          # 上一张读成逐片明细的表：(表头, 表尾那一组的配置, 那张表最宽一行几格)；中间隔了别的表就作废
-    for name, grid in usable_grids(grids):
-        head = _header_of(grid)
-        sheet = None
-        widest = max(len(r) for r in grid)
-        if head is not None:
-            sheet, short, group = _read_pieces(grid, sheet=name, head=head)
-        elif prev is not None and widest in (prev[0][3], prev[2]):
-            _start, no_col, cols, width = prev[0]
-            sheet, short, group = _read_pieces(grid, sheet=name, head=(0, no_col, cols, width), group=prev[1])
-            if sheet is not None and not any(ln.width_mm is not None and ln.height_mm is not None
-                                             for ln in sheet.lines):
-                sheet = None
-            head = prev[0]
-        if sheet is not None:
-            sheets.append(sheet)
-            partial += short
-            prev = (head, group, max(widest, prev[2] if prev is not None and head is prev[0] else 0))
+    for name, grid in named:
+        if name in used:
             continue
-        prev = None
         table = _from_grid(grid, source=source, sheet_name=name)
         if table.ok:
             tables.append(table)
-    ml = None
     bits = []
-    if sheets:
-        ml = MaterialList(source_file=source, sheets=sheets,
-                          has_price=any(ln.unit_price is not None for s in sheets for ln in s.lines))
-        n = sum(len(s.lines) for s in sheets)
-        bits.append(f"料单 {n} 行" + (f"（其中 {partial} 行的宽高数量没读全）" if partial else ""))
+    if ml is not None:
+        ml.source_file = source
+        lines = [ln for s in ml.sheets for ln in s.lines]
+        partial = sum(1 for ln in lines if ln.width_mm is None or ln.height_mm is None or ln.qty is None)
+        bits.append(f"料单 {len(lines)} 行" + (f"（其中 {partial} 行的宽高数量没读全）" if partial else ""))
     if tables:
         bits.append(f"普通表格 {len(tables)} 张")
     return ml, tables, "，".join(bits)

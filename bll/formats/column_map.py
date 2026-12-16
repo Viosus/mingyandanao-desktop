@@ -69,7 +69,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.numfmt import fmt_num, parse_num
+from bll.numfmt import fmt_num, mark_num
 
 #: `form_drafts.form_key` 的前缀（不许有下划线）
 FORM_PREFIX = "colmap:"
@@ -584,7 +584,7 @@ def _numeric(name: str, grid, header_idx: int, span: int, col_at: dict) -> tuple
         return dict(col_at), ""
     numeric_cols = [ci for role, ci in col_at.items() if role.split("+", 1)[0] in _NUMERIC_ROLES]
     block = [row for row in body[:at[-1] + 1]
-             if sum(1 for ci in numeric_cols if parse_num(_cell(row, ci)) is not None) >= 2]
+             if sum(1 for ci in numeric_cols if mark_num(_cell(row, ci)) is not None) >= 2]
     pieces = [body[i] for i in at]
     header = _header_cells(grid, header_idx, span)
     out = dict(col_at)
@@ -597,7 +597,7 @@ def _numeric(name: str, grid, header_idx: int, span: int, col_at: dict) -> tuple
         if not filled:
             out.pop(role)
             continue
-        nums = sum(1 for x in filled if parse_num(x) is not None)
+        nums = sum(1 for x in filled if mark_num(x) is not None)
         if nums >= _MIN_NUMERIC_SHARE * len(filled):
             continue
         why = f"「{_cell(header, ci)}」列 {len(filled)} 格里只有 {nums} 格是数"
@@ -795,7 +795,10 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
     at: dict[int, list] = {}             # id(料单行) → 在表上哪一行（公式没算好值那句提醒逐行核）
     for chain in chains:
         lay = chain[0]
-        got = [tr.read_layout(one, items, shown=shown.get(one.name)) for one in chain]
+        got: list = []
+        for one in chain:                # 续表接着上一张最后那一组的配置（「产品名称：…」写在上一页最后，B1 抄出的表）
+            got.append(tr.read_layout(one, items, shown=shown.get(one.name),
+                                      group=got[-1].last_group if got else ""))
         for one, sr in zip(chain, got):
             for ln in [*sr.lines, *(u[0] for u in sr.unsized)]:
                 at[id(ln)] = [(one.name, ln.seq - 1)]          # 这时 seq 还是表上第几行
@@ -809,7 +812,8 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
                 break
             _join(head, more)
             names.append(one.name)
-        if not head.lines and not (tiers and (head.tiers or head.fields)):
+        # 宽高整列空着、一片都没写全的表（客户回传的合同没填尺寸，组9 截图）：核对框那一读（`with_unsized`）照收编号与数量
+        if not head.lines and not (tiers and (head.tiers or head.fields)) and not (with_unsized and head.unsized):
             whys.append(f"「{head.name}」照这几列一行明细都读不出来")
             continue
         used += names
