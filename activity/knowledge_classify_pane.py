@@ -629,30 +629,21 @@ class KnowledgeClassifyPane(QObject):
         return prepare
 
     def _show_fetched(self, path: str, name: str, kind: str, sha: str, *, prepared=None) -> str:
-        from activity.file_fetch import dispose
+        from activity import file_preview
         from bll import files_open
         from bll.knowledge import originals
 
+        # PDF 与图片进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」，`activity/file_preview`）
         parent = self._dialog_parent()
         if kind == "pdf":
-            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+            from ui.widgets.pdf_viewer import available
 
             ok, _why = available()
             if ok:
-                dlg = PdfPreviewDialog(path, parent)
-                dlg.setWindowTitle(f"预览：{name}")
-                said = f"已预览 {name}" if dlg.ok else dlg.why_not
-                try:
-                    if self._exec_ok():
-                        dlg.exec()
-                finally:
-                    dlg.shutdown()
-                    dispose(dlg)
+                _ok, said, _note = file_preview.show_pdf(parent, path, name=name, exec_=self._exec_ok())
                 return said
         elif kind == "image":
-            from ui.widgets.image_viewer import show_image_dialog
-
-            _ok, said = show_image_dialog(parent, path, title=f"预览：{name}", exec_=self._exec_ok())
+            _ok, said = file_preview.show_image(parent, path, name=name, exec_=self._exec_ok())
             return said
         # 副本一般在后台线程里已经拷好了（`_copy_for`）；预处理没成、或 PDF 预览窗用不了（退回系统程序）才在这儿拷
         copy, why = (prepared if isinstance(prepared, tuple) and len(prepared) == 2

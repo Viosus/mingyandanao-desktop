@@ -90,6 +90,10 @@ class NewFolderPanel(QWidget):
         # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）：同 Ctrl+V，库里的文件不收（`library_handler` 没设）
         self._box.paste_handler = lambda rows, paths, image: (
             self.paste_image(image) if image is not None else self.paste_files(rows, paths))
+        # 双击一行 / 右键「预览」进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」）
+        from activity.file_preview import box_handler
+
+        self._box.preview_handler = box_handler(self)
         col.addWidget(self._box, 1)
 
         form = QFormLayout()

@@ -230,6 +230,10 @@ class AuditActivity(PageActivity):
         # 资源页复制 / 拖来的库里的文件、右键「粘贴」（2026-11-24 用户「在所有可以放文件的框里加上黏贴功能」）
         self._box.library_handler = self.take_library_files
         self._box.paste_handler = self._paste_into_box
+        # 双击一行 / 右键「预览」进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」）
+        from activity.file_preview import box_handler
+
+        self._box.preview_handler = box_handler(self)
         self._box.notice.connect(self._say)
         col.addWidget(self._box)
         row = QHBoxLayout()
@@ -652,20 +656,40 @@ class AuditActivity(PageActivity):
             self._check_list.addItem(item)
 
     def _open_check_line(self, item) -> None:
-        """双击报告里的一条：交给系统程序打开那一条说的那份文件（`locate.plan_for`，同核对页；框里的文件都在本机）。"""
+        """双击报告里的一条：打开那一条说的那份文件（`locate.plan_for`，同核对页；框里的文件都在本机）。
+        2026-12-16 起进右半屏那扇预览窗（用户「双击任何文件以后默认半屏预览」）：PDF 停到那一页、点亮那串字，图片点亮那一块，
+        表格 / 文字照样看；CAD 与认不出的照旧交给 CAD 程序 / 电脑上的程序（`activity/file_preview`）。"""
         idx = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if not isinstance(idx, int) or not 0 <= idx < len(self._check_rows):
             return
+        from activity import file_preview
         from bll.check import orchestrate
         from bll.check.locate import plan_for
-        from bll.files_open import open_file
 
         plan = plan_for(self._check_rows[idx], None, cfg=orchestrate.report_cfg())
         if not getattr(plan, "ok", False) or not getattr(plan, "path", ""):
             self._say(str(getattr(plan, "said", "") or ""))
             return
-        _ok, said = open_file(plan.path)
-        self._say(str(said or getattr(plan, "said", "") or ""))
+        head = str(getattr(plan, "said", "") or "")
+        exec_ = bool(getattr(self, "_exec_dialogs", True))
+        parent = self.dialog_parent()
+        said = ""
+        if plan.kind == "pdf":
+            def later(note: str, head=head) -> None:
+                self._say(head + note)
+
+            ok, _why, note = file_preview.show_pdf(parent, plan.path, page=plan.page, highlight=plan.highlight,
+                                                   rects=plan.rects, exec_=exec_, later=later)
+            if ok:
+                self._say(head + note)
+                return
+        elif plan.kind == "image":
+            ok, said = file_preview.show_image(parent, plan.path, rects=plan.rects, exec_=exec_)
+            if ok:
+                self._say(head or said)
+                return
+        said = file_preview.show_preview(parent, plan.path, exec_=exec_)
+        self._say(str(said or head))
 
     def clear_files(self) -> None:
         self._board.clear()

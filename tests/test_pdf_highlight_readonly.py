@@ -4,7 +4,8 @@
 2026-10-12 起不走 QtPdf：pdfium（`bll/formats/pdf_render`）把那串字找成矩形，画在 `ui/widgets/doc_viewer`
 的视图上，关掉窗口就没了。**别改成往 PDF 里写注释**——那是在改人家的原始单据，而核对看的往往是客户回传的
 签章件，改一下就说不清了（同 `custom_form` 那条「空白表上原有的字一个都不动」）。
-三份文件（预览窗、查看器、渲染器）全文扫禁词，预览前后 sha256 相同。
+四份文件（预览窗、查看器、渲染器、2026-12-16 的右半屏预览窗）全文扫禁词，预览前后 sha256 相同。
+2026-12-16 起各处 PDF 预览进右半屏那扇不模态的预览窗（`ui/widgets/half_preview.py`），那扇最大化的 `PdfPreviewDialog` 删了。
 """
 
 from __future__ import annotations
@@ -42,14 +43,23 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _pdf_window(pdf, *, page=None, highlight: str = ""):
+    """装着一份 PDF 的半屏预览窗（各处 PDF 预览进的就是它）；`done(0)` 照老用例的说法收窗。"""
+    from ui.widgets import half_preview
+
+    half_preview.close_all()
+    win = half_preview.preview_window(None)
+    win.show_pdf(pdf, page=page, highlight=highlight)
+    win.done = lambda _r: win.close()
+    return win
+
+
 def test_highlighting_never_touches_the_file(tmp_path) -> None:
     """**这条是用户点名的那一条**：开着高亮看一遍，文件字节必须一模一样。"""
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = tmp_path / "一页.pdf"
     _minimal_pdf(pdf)
     before = _sha(pdf)
-    dlg = PdfPreviewDialog(pdf, page=1, highlight="随便找点什么")
+    dlg = _pdf_window(pdf, page=1, highlight="随便找点什么")
     try:
         dlg.wait_for_highlight(2000)
         assert _sha(pdf) == before, "高亮把 PDF 改了——这正是用户点名不许的"
@@ -60,12 +70,10 @@ def test_highlighting_never_touches_the_file(tmp_path) -> None:
 @pytest.mark.skipif(not _REAL.is_file(), reason="samples 里那份真合同不在（不进 git）")
 def test_a_string_on_the_page_really_lights_up(tmp_path) -> None:
     """真合同上的合计金额要点得亮，文件一个字节不动（2026-10-15 起说辞里不再写「没有改这份 PDF」：界面上不留提醒）。"""
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = tmp_path / _REAL.name
     shutil.copy(_REAL, pdf)
     before = _sha(pdf)
-    dlg = PdfPreviewDialog(pdf, page=1, highlight="93395.15")
+    dlg = _pdf_window(pdf, page=1, highlight="93395.15")
     try:
         dlg.wait_for_highlight(5000)
         assert dlg.hits >= 1, "页面上明摆着的合计金额没点亮"
@@ -79,11 +87,9 @@ def test_a_string_on_the_page_really_lights_up(tmp_path) -> None:
 @pytest.mark.skipif(not _REAL.is_file(), reason="samples 里那份真合同不在（不进 git）")
 def test_not_found_says_so_instead_of_pretending(tmp_path) -> None:
     """找不到不是错误，但**不许假装点亮过**（同本仓反复记的「假成功」那一族）。"""
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = tmp_path / _REAL.name
     shutil.copy(_REAL, pdf)
-    dlg = PdfPreviewDialog(pdf, page=1, highlight="这串字根本不在里面ZZZ")
+    dlg = _pdf_window(pdf, page=1, highlight="这串字根本不在里面ZZZ")
     try:
         dlg.wait_for_highlight(5000)
         assert dlg.hits == 0
@@ -100,15 +106,13 @@ def test_the_hit_count_is_only_trusted_after_the_search_finished(tmp_path) -> No
     （或 `wait_for_highlight` 之后）才问；没找完之前 `highlight_note()` 只说「还没找完」。"""
     from reportlab.pdfgen import canvas
 
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = tmp_path / "一页.pdf"
     c = canvas.Canvas(str(pdf))
     for k in range(40):
         c.drawString(72, 780 - 18 * k, "BL-503 1654 x 2200")
     c.showPage()
     c.save()
-    dlg = PdfPreviewDialog(pdf, page=1, highlight="BL-503")
+    dlg = _pdf_window(pdf, page=1, highlight="BL-503")
     try:
         if not dlg.viewer.highlight_done():
             assert "还没找完" in dlg.highlight_note() and "点亮" not in dlg.highlight_note()
@@ -119,7 +123,7 @@ def test_the_hit_count_is_only_trusted_after_the_search_finished(tmp_path) -> No
         dlg.done(0)
 
 
-@every_row("rel", ["ui/widgets/pdf_viewer.py", "ui/widgets/doc_viewer.py"])
+@every_row("rel", ["ui/widgets/pdf_viewer.py", "ui/widgets/doc_viewer.py", "ui/widgets/half_preview.py"])
 def test_no_annotation_writing_api_is_used(rel: str) -> None:
     """盯着别有人把它改成往 PDF 里写注释（那会改掉客户回传的签章件）。查看器同样一份禁词。"""
     text = (ROOT / rel).read_text(encoding="utf-8")

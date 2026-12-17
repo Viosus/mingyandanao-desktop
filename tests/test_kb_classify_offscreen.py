@@ -920,25 +920,12 @@ def test_the_editor_previews_a_pdf_original_in_the_editor_window(page, monkeypat
     monkeypatch.setattr(blobs, "materialize", lambda conn, row, **kw: (str(cache), ""))
     seen: list = []
 
-    class _Fake:
-        ok, why_not = True, ""
+    # 2026-12-16 起 PDF 进右半屏那扇预览窗（`activity/file_preview.show_pdf`）
+    def _fake_show_pdf(parent, path, *, name="", **_kw):
+        seen.append((str(path), parent))
+        return True, f"已预览 {name}", ""
 
-        def __init__(self, path, parent=None, **_kw):
-            seen.append((str(path), parent))
-
-        def setWindowTitle(self, _t):  # noqa: N802 - 照 Qt 的名字
-            pass
-
-        def exec(self):
-            return 0
-
-        def shutdown(self):
-            pass
-
-        def deleteLater(self):  # noqa: N802
-            pass
-
-    monkeypatch.setattr(pdf_viewer, "PdfPreviewDialog", _Fake)
+    monkeypatch.setattr("activity.file_preview.show_pdf", _fake_show_pdf)
     monkeypatch.setattr(pdf_viewer, "available", lambda: (True, ""))
     state = _copy_spies(monkeypatch)
     _open_editor_on(panel, target)

@@ -61,14 +61,16 @@ def test_a_sheet_previews_read_only_with_one_tab_per_worksheet(tmp_path, opened)
     sheets = pk.sheets_of(path)
     assert [name for name, _cells in sheets] == ["料单", "汇总"]
     assert sheets[0][1][1][:3] == ["A-1", "1000", "2000"]
-    from ui.widgets.table_preview_dialog import TablePreviewDialog
+    # 2026-12-16 起进右半屏那扇预览窗（`ui/widgets/half_preview.py`），原先那扇模态的表格窗并进去了
+    from ui.widgets import half_preview
 
-    dlg = TablePreviewDialog("料单.xlsx", sheets, path=str(path))
-    assert dlg.tabs.count() == 2 and dlg.tables[0].item(1, 0).text() == "A-1"
-    assert dlg.tables[0].editTriggers() == dlg.tables[0].EditTrigger.NoEditTriggers
-    dlg.deleteLater()
     said = file_preview.show_preview(None, str(path), name="客户料单.xlsx", exec_=False)
     assert said == "已预览 客户料单.xlsx" and opened == []
+    win = half_preview.current()
+    assert win.kind() == "table" and win.tabs.count() == 2 and win.tables[0].item(1, 0).text() == "A-1"
+    assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == ["料单", "汇总"]
+    assert win.tables[0].editTriggers() == win.tables[0].EditTrigger.NoEditTriggers
+    half_preview.close_all()
 
 
 def test_text_previews_and_empty_or_missing_files_say_so(tmp_path, opened) -> None:

@@ -95,10 +95,13 @@ class _Owner(QWidget):
     pass
 
 
+_UNKNOWN_BYTES = bytes(range(256)) * 4                          # 认不出是什么的二进制
+
+
 def _fake_materialize(tmp_path, calls: list, *, gate: threading.Event | None = None,
-                      note: str = "已从云端取回 x.pdf。"):
+                      note: str = "已从云端取回 x.pdf。", data: bytes = b"x"):
     target = tmp_path / "取回的.bin"
-    target.write_bytes(b"x")
+    target.write_bytes(data)
 
     def fake(conn, row, **kw):
         calls.append(int(row["id"]))
@@ -236,7 +239,8 @@ def test_resources_preview_opens_no_connection_on_the_gui_thread(monkeypatch, tm
     page._confirm_dialogs = False                                  # noqa: SLF001
     monkeypatch.setattr(upload_tasks, "SYNC", False)
     calls: list = []
-    fake, target = _fake_materialize(tmp_path, calls)
+    # 认不出的二进制才交电脑程序；看得出是文本 / 表 / PDF 的进半屏预览（2026-12-16）
+    fake, target = _fake_materialize(tmp_path, calls, data=_UNKNOWN_BYTES)
     monkeypatch.setattr(blobs, "materialize", fake)
     opened: list = []
     monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)), (True, "已打开"))[1])
@@ -272,7 +276,7 @@ def test_deliver_double_click_opens_no_connection_on_the_gui_thread(monkeypatch,
     page._table.setItem(0, 0, item)                                             # noqa: SLF001
     monkeypatch.setattr(upload_tasks, "SYNC", False)
     calls: list = []
-    fake, target = _fake_materialize(tmp_path, calls, note="已从云端取回")
+    fake, target = _fake_materialize(tmp_path, calls, note="已从云端取回", data=_UNKNOWN_BYTES)
     monkeypatch.setattr(blobs, "materialize", fake)
     opened: list = []
     monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)), (True, "已打开"))[1])
@@ -473,9 +477,10 @@ def test_previews_leave_no_dialog_behind_after_a_real_exec(monkeypatch, tmp_path
 
 
 def test_pdf_preview_connects_no_self_capturing_lambdas() -> None:
-    src = (ROOT / "ui" / "widgets" / "pdf_viewer.py").read_text(encoding="utf-8")
-    code = "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
-    assert "connect(lambda" not in code
+    for rel in ("ui/widgets/pdf_viewer.py", "ui/widgets/half_preview.py"):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        code = "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
+        assert "connect(lambda" not in code, rel
 
 
 # ---------------------------------------------------------------- 同步到云端：一条 IN、零逐份

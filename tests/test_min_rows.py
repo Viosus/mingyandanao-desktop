@@ -59,7 +59,6 @@ GRANDFATHERED = {
     "activity/memory_panel.py::self.body",
     "activity/memory_panel.py::self.table",
     "activity/orders_activity.py::self._log_table",
-    "activity/orders_activity.py::view",
     "activity/outsource_activity.py::self._file_table",
     "activity/outsource_activity.py::self._folder_table",
     "activity/quote_files.py::self._table",

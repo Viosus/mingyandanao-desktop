@@ -6415,48 +6415,58 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         row = next((f for f in self._files if _as_id(f.get("id")) == int(file_id)), None)
         row = dict(row or {"id": int(file_id)})
         wanted = str(text or "")
+        excel_ok = self._feat.ok("orders.excel")
+
+        def find_and_read(path: str) -> tuple:
+            """后台线程上：找位置；进不了查看器、也不去 Excel 编辑页的那几种（Word、csv、没编辑权限的表）把要摆的读好。"""
+            from activity.file_preview import prepare
+
+            spot = locate(path, wanted)
+            kind = getattr(spot, "kind", "")
+            if kind in ("pdf", "scan", "image") or (kind == "sheet" and excel_ok):
+                return spot, None
+            return spot, prepare(path)
+
         # 同一份文件的两项连着双击：按（文件, 那一句）认是不是同一趟，不然第二项被当成「正在取」吞掉（2026-10-21 复核）
-        return fetch_then(self, row, lambda path, note, spot: self._show_source_spot(row, path, note, spot),
-                          say=self._hint.setText, prepare=lambda path: locate(path, wanted),
+        return fetch_then(self, row,
+                          lambda path, note, got: self._show_source_spot(
+                              row, path, note, *(got if isinstance(got, tuple) else (got, None))),
+                          say=self._hint.setText, prepare=find_and_read,
                           key=("inbox-locate", int(file_id), wanted))
 
-    def _show_source_spot(self, row: dict, path: str, note: str, spot) -> str:
-        """取回来、找好位置之后（界面线程）：按 `Spot` 打开。返回中文结果。"""
-        from activity.file_fetch import dispose
+    def _show_source_spot(self, row: dict, path: str, note: str, spot, prepared=None) -> str:
+        """取回来、找好位置之后（界面线程）：按 `Spot` 打开。返回中文结果。
+        `prepared`：表格 / 文字那几种在后台读好的内容（`activity/file_preview.prepare`），有就进半屏预览窗看。"""
+        from activity import file_preview
         from bll.files_open import open_file
         from bll.inbox.source_locate import Spot
 
         spot = spot if isinstance(spot, Spot) else Spot()
-        name = Path(path).name
+        name = str(row.get("file_name") or "") or Path(path).name
         said = ""
         if spot.kind in ("pdf", "scan"):
-            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+            from ui.widgets.pdf_viewer import available
 
             ok, why = available()
             if ok:
-                # `highlight` 只是看的时候亮着（画在视图上），这份 PDF 一个字节都不动（2026-09-20 那条）
-                dlg = PdfPreviewDialog(path, self.dialog_parent(), page=spot.page, highlight=spot.needle)
-                try:
-                    if dlg.ok:
-                        # 先 exec 再问点亮了几处：找字在线程里跑，模态循环转起来结果才回得来（同核对页 `_open_plan`）
-                        if self._exec_dialogs:
-                            dlg.exec()
-                        elif spot.needle:
-                            dlg.wait_for_highlight()
-                        at = f" 第 {spot.page} 页" if spot.page else ""
-                        said = f"已预览 {name}{at}。{dlg.highlight_note()}"
-                    else:
-                        said = dlg.why_not
-                finally:
-                    dlg.shutdown()
-                    dispose(dlg)
+                # `highlight` 只是看的时候亮着（画在视图上），这份 PDF 一个字节都不动（2026-09-20 那条）。
+                # 进右半屏那扇预览窗（2026-12-16）：窗不模态，点亮了几处等找字跑完再补写进提示条（`later`）
+                at = f" 第 {spot.page} 页" if spot.page else ""
+                head = f"{note} " if note else ""
+
+                def later(hl: str, head=head, name=name, at=at) -> None:
+                    self._hint.setText(f"{head}已预览 {name}{at}。{hl}".strip())
+
+                ok, why_not, hl = file_preview.show_pdf(self.dialog_parent(), path, name=name, page=spot.page,
+                                                        highlight=spot.needle, exec_=bool(self._exec_dialogs),
+                                                        later=later)
+                said = f"已预览 {name}{at}。{hl}" if ok else why_not
                 return f"{note} {said}".strip() if note else said
             _ok, opened = open_file(path)
             said = f"{why} {opened}"
         elif spot.kind == "image":
-            from ui.widgets.image_viewer import show_image_dialog
-
-            _ok, said = show_image_dialog(self.dialog_parent(), path, exec_=self._exec_dialogs)
+            _ok, said = file_preview.show_image(self.dialog_parent(), path, name=name,
+                                                exec_=bool(self._exec_dialogs))
         elif spot.kind == "sheet" and self._feat.ok("orders.excel"):
             # 这个岗位用不了「Excel 编辑」就不进编辑页，照下面那条交给电脑上的程序打开（2026-11-02）
             params = {"path": path, "file_id": row.get("id")}
@@ -6464,6 +6474,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 params.update(sheet=spot.sheet, row=spot.row)
             self.go("excel", params)
             said = f"已在 Excel 编辑页打开 {name}" + (f"，第 {spot.row} 行" if spot.row else "") + "。"
+        elif isinstance(prepared, tuple) and len(prepared) == 2:
+            # Word、csv、没编辑权限的表（2026-12-16）：进半屏预览窗看（读不出字的那一份由它交给系统程序）
+            said = file_preview.show_preview(self.dialog_parent(), path, name=name,
+                                             exec_=bool(self._exec_dialogs), prepared=prepared)
         else:
             _ok, said = open_file(path)
             if row.get("id") is not None:
@@ -7601,8 +7615,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return self._preview_file(row if isinstance(row, dict) else None)
 
     def _preview_file(self, row: dict | None) -> str:
-        """PDF / 图片在本窗口预览；Excel 去编辑页；Word 看文字；CAD 交给 CAD 通道；
-        其余用系统程序开。返回中文结果。
+        """双击 / 回车：PDF、图片、Word 进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」，
+        `activity/file_preview`，再双击别的在同一扇里换着看）；Excel 照旧去编辑页（用户同日拍板：这一支不改）；
+        CAD 交给 CAD 通道；按名字认不出的取回来看内容，是表格、文字、PDF、图片的照样进预览窗，别的用系统程序开。
+        返回中文结果。
 
         取件一律交给 `best_path`（→ `blobs.materialize`），本页不再自己判「本机有没有、
         该走哪条云端」。2026-09-12 去掉的那三段分支有个一直没人发现的顺序错误：
@@ -7617,106 +7633,68 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         row = dict(row)
         kind = str(row.get("preview_kind") or "other")
-        prepare = _docx_text_or_empty if kind == "docx" else None
+        if kind == "docx":
+            prepare = _docx_text_or_empty
+        elif kind == "other" or (kind == "excel" and not self._feat.ok("orders.excel")):
+            # 表格 / 文字在取件那条后台线程里就读好（界面线程上不解析大文件）
+            from activity.file_preview import prepare
+        else:
+            prepare = None
         return fetch_then(self, row, lambda path, note, extra: self._show_fetched(row, kind, path, note, extra),
                           say=self._hint.setText, prepare=prepare)
 
     def _show_fetched(self, row: dict, kind: str, path: str, note: str, extra=None) -> str:
         """取回来之后（界面线程）：按类型打开。返回中文结果（提示条由 `fetch_then` 写）。
 
-        预览窗用完一律 `deleteLater`（F6-5：原先每看一份 PDF 留下约 14 MB、每张手机照片约 48 MB 不还）；
-        PDF 那扇窗的 `ok / why_not` 在收之前读完。"""
-        from activity.file_fetch import dispose
+        PDF / 图片 / Word / 表格进右半屏那扇预览窗（2026-12-16，`activity/file_preview`）：窗不模态、换着看，
+        关窗时整扇收掉（F6-5 那条：原先每看一份 PDF 留下约 14 MB、每张手机照片约 48 MB 不还）。
+        名字用库里那份文件的名字（本机缓存那份按对象键命名，看不出是哪份）。"""
+        from activity import file_preview
         from bll.files_open import open_file, open_in_cad
 
-        name = Path(path).name
+        name = str(row.get("file_name") or "") or Path(path).name
+        exec_ = bool(self._exec_dialogs)
         if kind == "pdf":
-            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+            from ui.widgets.pdf_viewer import available
 
             ok, why = available()
             if ok:
-                # 窗自己最大化（2026-10-12 起走 doc_viewer：pdfium 渲页、能转能缩能画，不再是 QtPdf）
-                dlg = PdfPreviewDialog(path, self)
-                said = f"已预览 {name}" if dlg.ok else dlg.why_not
-                try:
-                    if self._exec_dialogs:
-                        dlg.exec()
-                finally:
-                    dlg.shutdown()          # 渲染线程不挂在窗底下，收窗之前先请它停
-                    dispose(dlg)
+                _ok, said, _note = file_preview.show_pdf(self, path, name=name, exec_=exec_)
             else:
                 _ok, said = open_file(path)
                 said = f"{why} {said}"
         elif kind == "image":
-            from ui.widgets.image_viewer import show_image_dialog
-
-            _ok, said = show_image_dialog(self, path, exec_=self._exec_dialogs)
+            _ok, said = file_preview.show_image(self, path, name=name, exec_=exec_)
         elif kind == "excel" and self._feat.ok("orders.excel"):
-            # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样
-            # （这个岗位用不了「Excel 编辑」就不进编辑页，照下面那条交给电脑上的程序打开，2026-11-02）
+            # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样；2026-12-16 用户拍板这一支照旧双击进编辑页
+            # （这个岗位用不了「Excel 编辑」就不进编辑页，照下面那条只读看格子，2026-11-02 / 12-16）
             self.go("excel", {"path": path, "file_id": row.get("id")})
-            said = f"已在 Excel 编辑页打开 {name}。"
+            said = f"已在 Excel 编辑页打开 {Path(path).name}。"
         elif kind == "docx":
-            said = self._preview_docx(path, text=extra)
+            said = self._preview_docx(path, name, text=extra)
         elif kind == "cad":
             _ok, said = open_in_cad(path)
         else:
-            _ok, said = open_file(path)
+            said = file_preview.show_preview(self, path, name=name, exec_=exec_,
+                                             prepared=extra if isinstance(extra, tuple) else None)
         return f"{note} {said}".strip() if note else said
 
-    def _preview_docx(self, path: str, text: str | None = None) -> str:
-        """Word 文字预览。`text` 是后台已经抽好的文字（`fetch_then` 的 prepare）；没给就当场抽。"""
+    def _preview_docx(self, path: str, name: str = "", text: str | None = None) -> str:
+        """Word 文字预览（进半屏预览窗）。`text` 是后台已经抽好的文字（`fetch_then` 的 prepare）；没给就当场抽。"""
         if text is None:
             text = _docx_text_or_empty(path)
-        from bll.widgets.viewer_text import docx_empty, docx_previewed, docx_title
+        from bll.widgets.viewer_text import docx_empty, docx_previewed
 
-        name = Path(path).name
+        name = name or Path(path).name
         if not text.strip():
             from bll.files_open import open_file
 
             _ok, said = open_file(path)
             return f"{docx_empty(name)}，已改用系统程序打开。{said}"
-        self._show_text_dialog(docx_title(name), text, path)
+        from activity import file_preview
+
+        file_preview.show_text(self, name, text, path=path, exec_=bool(self._exec_dialogs))
         return docx_previewed(name)
-
-    def _show_text_dialog(self, title: str, text: str, path: str = "") -> None:
-        from PySide6.QtWidgets import QDialog
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(title)
-        dlg.resize(820, 640)
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(8, 8, 8, 8)
-        view = QPlainTextEdit()
-        view.setReadOnly(True)
-        view.setPlainText(text)
-        lay.addWidget(view, stretch=1)
-        row = QHBoxLayout()
-        row.addStretch()
-        if path:
-            external = QPushButton("用系统程序打开")
-            set_btn_role(external, "ghost")
-
-            def _open() -> None:
-                from bll.files_open import open_file
-
-                open_file(path)
-
-            external.clicked.connect(_open)
-            row.addWidget(external)
-        close = QPushButton("关闭")
-        set_btn_role(close, "ghost")
-        close.clicked.connect(dlg.accept)
-        row.addWidget(close)
-        lay.addLayout(row)
-        wire_button_cursors(dlg)
-        try:
-            if self._exec_dialogs:
-                dlg.exec()
-        finally:
-            from activity.file_fetch import dispose
-
-            dispose(dlg)                    # 用完就收（F6-5），不挂在页面下面攒着
 
     def _open_file_row(self, row: dict | None) -> None:
         """「用电脑程序打开」：后台取件，取回来交给系统程序（2026-10-04 W05，`fetch_then`）。

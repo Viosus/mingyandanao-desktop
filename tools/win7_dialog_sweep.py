@@ -784,20 +784,32 @@ def _tiny_pdf(path, text: str = "BL-503"):
     return p
 
 
-def pdf_preview_entry(check, workdir):
-    """`PdfPreviewDialog`：接单页双击 PDF、核对页「跳到某页并点亮」两个真实入口共用的那扇窗。
+def _half_preview_shown(label: str):
+    """半屏预览窗（2026-12-16 起各处双击预览都进它，`ui/widgets/half_preview.py`）露没露面：露了回窗题，没露抛（不许空跑报绿）。"""
+    from ui.widgets import half_preview
 
-    **有 PDF 渲染库（pdfium，两份安装包都带着，2026-10-12 起 Win7 版也在应用内预览）**：走核对页 `_open_plan`
-    那条真入口（一份手搓的单页 PDF，停第 1 页、点亮「BL-503」），真 exec 到——返回的第三格是 True，
-    算进「点了 N 个模态入口」。
+    win = half_preview.current()
+    if win is None or win.isHidden():
+        raise RuntimeError(f"{label}没弹出来：核对页那条入口早退了，这一条是空跑。")
+    title = win.windowTitle()
+    if not title.startswith("预览："):
+        raise RuntimeError(f"弹出来的窗标题不是「预览：…」：{title}")
+    return title
+
+
+def pdf_preview_entry(check, workdir):
+    """PDF 预览：接单页双击 PDF、核对页「跳到某页并点亮」两个真实入口共用的那扇窗。
+
+    2026-12-16 起那扇窗是**不模态**的右半屏预览窗（`ui/widgets/half_preview.HalfPreview`，用户「双击任何文件以后默认半屏预览」）：
+    不 exec，露面就回来；这一条照样走核对页 `_open_plan` 真入口（一份手搓的单页 PDF，停第 1 页、点亮「BL-503」），
+    看它真露面（真 `show()`、渲染线程真起），再收掉（`close_all`：停线程、等到停）。仍算进「点了 N 个入口」——
+    Win7 上要查的是它一露面崩不崩。
     **缺渲染库**（pypdfium2 装不上 / 坏了）：两个入口走降级、不弹窗，退回系统程序打开。
-    这时不 exec、不算模态入口，但**要登记一行说明**（第三格 False，可调对象返回那一行），
-    而不是静默不登记——doc 21 点名的就是「名单里没有一行字说明这一点」。
-    降级那一半仍然把窗构造一遍：核对页真会构造它（`ok` 为假才退回系统程序），构造在 PySide2 上抛了就是真问题。
+    这时不露面、不算入口，但**要登记一行说明**（第三格 False，可调对象返回那一行），而不是静默不登记。
 
     两条路都**绝不替人打开外部程序**：预览没建起来时核对页会退回系统程序，这里临时把那两个
     出口换成抛错——走到那一步就是这一条失败，而不是在排查机器上弹出一个 Edge。
-    返回 (说明, 可调对象, 是不是模态入口)。
+    返回 (说明, 可调对象, 是不是算进入口)。
     """
     from pathlib import Path
 
@@ -809,57 +821,38 @@ def pdf_preview_entry(check, workdir):
 
     if not ok:
         def degraded() -> str:
-            parent = check.dialog_parent()
-            dlg = pdf_viewer.PdfPreviewDialog(pdf, parent, page=1, highlight="BL-503")
-            try:
-                if dlg.ok:
-                    raise RuntimeError("available() 说这台机器缺 PDF 渲染库，预览窗却建起来了。")
-                if "系统程序" not in dlg.why_not:
-                    raise RuntimeError(f"降级那句话没指去系统程序：「{dlg.why_not}」")
-            finally:
-                dlg.shutdown()
-                dlg.deleteLater()
+            from activity import file_preview
+
+            shown, why_not, _note = file_preview.show_pdf(check.dialog_parent(), pdf, page=1,
+                                                         highlight="BL-503", exec_=False)
+            if shown:
+                raise RuntimeError("available() 说这台机器缺 PDF 渲染库，预览窗却装上了。")
+            if "系统程序" not in why_not:
+                raise RuntimeError(f"降级那句话没指去系统程序：「{why_not}」")
             return ("缺 PDF 渲染库，走降级、不弹：两个入口都退回系统程序打开，"
-                    f"窗构造得出来、降级那句人话在——「{why}」")
+                    f"降级那句人话在——「{why}」")
 
         return label, degraded, False
 
     def run() -> None:
-        from PySide6.QtCore import QEvent, QObject
-        from PySide6.QtWidgets import QApplication
-
         import bll.files_open as files_open
         from bll.check.locate import LocatePlan
+        from ui.widgets import half_preview
 
         def refuse(*_a, **_k):
             raise RuntimeError("PDF 预览没建起来，走到了系统程序那条退路（排查不替人打开外部程序）。")
 
-        shown: list = []
-
-        class _Watch(QObject):
-            """窗是在入口里面建的，拿不到它本人——就在全应用上看「有没有一扇预览窗露出来」。
-            **不用定时器去瞄**：外面那三个关窗的定时器先到期的话，窗已经被关了才轮到瞄，
-            明明弹过也会判成空跑（实测撞到：入口里第一次 import 就要几十毫秒）。"""
-
-            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
-                if ev.type() == QEvent.Type.Show and isinstance(obj, pdf_viewer.PdfPreviewDialog):
-                    shown.append(obj.windowTitle())
-                return False
-
-        app = QApplication.instance()
-        watch = _Watch()
         saved = (files_open.open_at_page, files_open.open_file, check._exec_dialogs)  # noqa: SLF001
         files_open.open_at_page = files_open.open_file = refuse
         check._exec_dialogs = True                                   # noqa: SLF001
-        app.installEventFilter(watch)
+        half_preview.close_all()
         try:
             plan = LocatePlan(kind="pdf", path=str(pdf), page=1, highlight="BL-503",
                               depth="page", ok=True)
             check._open_plan(plan)                                   # noqa: SLF001
-            if not shown:
-                raise RuntimeError("PDF 预览窗没弹出来：核对页那条入口早退了，这一条是空跑。")
+            _half_preview_shown("PDF 预览窗")
         finally:
-            app.removeEventFilter(watch)
+            half_preview.close_all()
             files_open.open_at_page, files_open.open_file = saved[0], saved[1]
             check._exec_dialogs = saved[2]                           # noqa: SLF001
 
@@ -867,11 +860,10 @@ def pdf_preview_entry(check, workdir):
 
 
 def image_preview_entry(check, workdir):
-    """图片预览（接单页双击照片 / 核对页双击落在图片上的发现，2026-10-12 起走同一扇 `DocPreviewDialog`）。
+    """图片预览（接单页双击照片 / 核对页双击落在图片上的发现）：2026-12-16 起同一扇不模态的右半屏预览窗。
 
-    一张现画的 PNG，走核对页 `_open_plan(kind="image")` 那条真入口（`show_image_dialog`），真 exec 到；
-    窗没弹出来就抛（入口早退也算失败，不许空跑报绿）。**绝不替人打开外部程序**：预览没建起来时
-    `show_image_dialog` 会说读不出来、核对页不会退到系统程序，这里仍把那个出口换成抛错兜一道。
+    一张现画的 PNG，走核对页 `_open_plan(kind="image")` 那条真入口，看它真露面再收掉；
+    窗没露面就抛（入口早退也算失败，不许空跑报绿）。**绝不替人打开外部程序**：把那个出口换成抛错兜一道。
     返回 (说明, 可调对象)。
     """
     from pathlib import Path
@@ -879,13 +871,11 @@ def image_preview_entry(check, workdir):
     label = "图片预览（接单页双击图片 / 核对页跳到图片）"
 
     def run() -> None:
-        from PySide6.QtCore import QEvent, QObject
         from PySide6.QtGui import QColor, QImage
-        from PySide6.QtWidgets import QApplication
 
         import bll.files_open as files_open
         from bll.check.locate import LocatePlan
-        from ui.widgets.doc_viewer import DocPreviewDialog
+        from ui.widgets import half_preview
 
         png = Path(str(workdir)) / "win7_sweep" / "sweep_photo.png"
         png.parent.mkdir(parents=True, exist_ok=True)
@@ -896,29 +886,16 @@ def image_preview_entry(check, workdir):
         def refuse(*_a, **_k):
             raise RuntimeError("图片预览没建起来，走到了系统程序那条退路（排查不替人打开外部程序）。")
 
-        shown: list = []
-
-        class _Watch(QObject):
-            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
-                if ev.type() == QEvent.Type.Show and isinstance(obj, DocPreviewDialog):
-                    shown.append(obj.windowTitle())
-                return False
-
-        app = QApplication.instance()
-        watch = _Watch()
         saved = (files_open.open_file, check._exec_dialogs)          # noqa: SLF001
         files_open.open_file = refuse
         check._exec_dialogs = True                                   # noqa: SLF001
-        app.installEventFilter(watch)
+        half_preview.close_all()
         try:
             plan = LocatePlan(kind="image", path=str(png), depth="file", ok=True)
             check._open_plan(plan)                                   # noqa: SLF001
-            if not shown:
-                raise RuntimeError("图片预览窗没弹出来：核对页那条入口早退了，这一条是空跑。")
-            if not any(t.startswith("预览：") for t in shown):
-                raise RuntimeError(f"弹出来的窗标题不是「预览：…」：{shown}")
+            _half_preview_shown("图片预览窗")
         finally:
-            app.removeEventFilter(watch)
+            half_preview.close_all()
             files_open.open_file = saved[0]
             check._exec_dialogs = saved[1]                           # noqa: SLF001
 
@@ -1145,14 +1122,14 @@ def main() -> int:
     if fmt is not None and hasattr(fmt, "_ensure_reviewed"):
         cases.append(review_dialog_case(fmt))
 
-    # `PdfPreviewDialog`（同批补登记）：有渲染库（pdfium，两份包都带）就走核对页跳页点亮那条真入口、真 exec；
-    # 缺渲染库时两个入口**本来就不弹**——那时不算模态入口，但要在结果里登记一行说明，
+    # PDF 预览（同批补登记；2026-12-16 起是不模态的右半屏预览窗）：有渲染库（pdfium，两份包都带）就走核对页跳页点亮
+    # 那条真入口、看它真露面；缺渲染库时两个入口**本来就不弹**——那时不算入口，但要在结果里登记一行说明，
     # 别让人以为这扇窗被漏掉了。见上面 `pdf_preview_entry`。
     degraded = []
     if check is not None:
         pdf_label, pdf_fn, pdf_modal = pdf_preview_entry(check, sandbox)
         (cases if pdf_modal else degraded).append((pdf_label, pdf_fn))
-        # 图片走同一扇窗（2026-10-12）：不依赖渲染库，恒是模态入口
+        # 图片走同一扇窗（2026-10-12；2026-12-16 起不模态、右半屏）：不依赖渲染库，恒算一个入口
         cases.append(image_preview_entry(check, sandbox))
         # 核对框里「核对项」那一扇（2026-11-04 加，QDialog）。见 `check_items_case`
         cases.append(check_items_case(check, sandbox))

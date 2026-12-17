@@ -293,8 +293,9 @@ def _no_external_programs(monkeypatch) -> None:
     monkeypatch.setattr(files_open, "open_file", refuse)
 
 
-def test_dialog_sweep_pdf_preview_is_a_real_modal_where_qtpdf_exists(monkeypatch, tmp_path) -> None:
-    """有 PDF 渲染库（pdfium，两份包都带；2026-10-12 起 Win7 也有）：走核对页「跳到某页并点亮」那条真入口，真 exec 到。"""
+def test_dialog_sweep_pdf_preview_really_shows_where_pdfium_exists(monkeypatch, tmp_path) -> None:
+    """有 PDF 渲染库（pdfium，两份包都带；2026-10-12 起 Win7 也有）：走核对页「跳到某页并点亮」那条真入口，
+    看那扇右半屏预览窗真露面（2026-12-16 起不模态，不 exec），跑完收掉。"""
     import pytest
 
     from activity.main_window import MainWindow
@@ -310,9 +311,14 @@ def test_dialog_sweep_pdf_preview_is_a_real_modal_where_qtpdf_exists(monkeypatch
         check._exec_dialogs = False                                   # noqa: SLF001  排查自己会打开
         label, run, modal = sweep.pdf_preview_entry(check, tmp_path)
         assert modal and "PDF 预览" in label
-        with _CloseModals() as closer:
-            run()
-        assert any(t.startswith("预览：") for t in closer.seen), f"PDF 预览没有真弹出来：{closer.seen}"
+        shown: list = []
+        real = sweep._half_preview_shown                              # noqa: SLF001
+        monkeypatch.setattr(sweep, "_half_preview_shown", lambda what: shown.append(real(what)) or shown[-1])
+        run()
+        assert shown and shown[0].startswith("预览："), f"PDF 预览没有真露面：{shown}"
+        from ui.widgets import half_preview
+
+        assert half_preview.current() is None, "跑完那扇预览窗没收"
         assert check._exec_dialogs is False                           # noqa: SLF001  借完还原
     finally:
         win.close()
@@ -373,8 +379,9 @@ def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
     assert "custom_kind_case(" in body
 
 
-def test_dialog_sweep_image_preview_is_a_real_modal(monkeypatch, tmp_path) -> None:
-    """图片预览（2026-10-12 起走 `DocPreviewDialog`，不依赖渲染库）：走核对页 `_open_plan(kind="image")` 真入口，真 exec 到。"""
+def test_dialog_sweep_image_preview_really_shows(monkeypatch, tmp_path) -> None:
+    """图片预览（不依赖渲染库；2026-12-16 起进右半屏那扇不模态的预览窗）：走核对页 `_open_plan(kind="image")` 真入口，
+    看它真露面，跑完收掉。"""
     from activity.main_window import MainWindow
     from tools import win7_dialog_sweep as sweep
 
@@ -385,9 +392,14 @@ def test_dialog_sweep_image_preview_is_a_real_modal(monkeypatch, tmp_path) -> No
         check._exec_dialogs = False                                   # noqa: SLF001  排查自己会打开
         label, run = sweep.image_preview_entry(check, tmp_path)
         assert "图片预览" in label
-        with _CloseModals() as closer:
-            run()
-        assert any(t.startswith("预览：") for t in closer.seen), f"图片预览没有真弹出来：{closer.seen}"
+        shown: list = []
+        real = sweep._half_preview_shown                              # noqa: SLF001
+        monkeypatch.setattr(sweep, "_half_preview_shown", lambda what: shown.append(real(what)) or shown[-1])
+        run()
+        assert shown and shown[0].startswith("预览："), f"图片预览没有真露面：{shown}"
+        from ui.widgets import half_preview
+
+        assert half_preview.current() is None, "跑完那扇预览窗没收"
         assert check._exec_dialogs is False                           # noqa: SLF001  借完还原
     finally:
         win.close()

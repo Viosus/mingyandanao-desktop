@@ -998,7 +998,11 @@ def _extra_dialog_builders():
         page = canvas.Canvas(str(pdf))
         page.drawString(72, 720, "BL-503 1654 x 2200")
         page.save()
-        dlg = pdf_viewer.PdfPreviewDialog(pdf, None, page=1)
+        # 2026-12-16 起 PDF 预览是右半屏那扇不模态的窗（`ui/widgets/half_preview.py`）
+        from ui.widgets.half_preview import HalfPreview
+
+        dlg = HalfPreview(None)
+        dlg.show_pdf(pdf, page=1)
         from tests import probes_viewer as pv
 
         pv.wait_for_pages(dlg, 3000)      # 渲好第一页再扫：画笔那一排、页码那一格都在
@@ -1044,7 +1048,7 @@ def _extra_dialog_builders():
             ("NewOrderDialog", new_order), ("OrderNumbersDialog", order_numbers),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
-            ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview),
+            ("CustomerDialog", customer), ("HalfPreview", pdf_preview),
             ("DocPreviewDialog", doc_preview), ("CompareDialog", compare))
 
 

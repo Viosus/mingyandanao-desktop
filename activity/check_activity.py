@@ -622,6 +622,10 @@ class CheckActivity(PageActivity):
         # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）：右键哪个框就粘进哪个框
         box.paste_handler = lambda rows, paths, image, b=box: (
             self._paste_image_into(b, image) if image is not None else self._paste_into(b, rows, paths))
+        # 双击一行 / 右键「预览」进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」）
+        from activity.file_preview import box_handler
+
+        box.preview_handler = box_handler(self)
         self._boxes.append(box)
         # 插在末尾那根 stretch 之前——直接 addWidget 会排到 stretch 后面，看着像没加上
         self._box_row.insertWidget(self._box_row.count() - 1, box)
@@ -1843,31 +1847,24 @@ class CheckActivity(PageActivity):
             return ""
         if plan.kind == "pdf":
             # **任何 PDF 都进应用内预览**（2026-10-12 起；原先只有带页码的才进，不带页码的交给系统程序）：
-            # 预览窗撑满、能转、能缩、能画。缺渲染库（`ok` 为 False）才退外部——外部那条只有 Edge 认页码，
-            # 认不了就整份打开并把页码写进那句中文（`open_at_page` 里已有这套降级，不在这里重写）。
-            from ui.widgets.pdf_viewer import PdfPreviewDialog
+            # 2026-12-16 起进右半屏那扇预览窗（`activity/file_preview`，不模态、换着看），能转、能缩、能画。
+            # 缺渲染库 / 打不开才退外部——外部那条只有 Edge 认页码，认不了就整份打开并把页码写进那句中文
+            # （`open_at_page` 里已有这套降级，不在这里重写）。
+            # `highlight` 只是**看的时候**亮着（pdfium 找出矩形、画在视图上），这份 PDF 一个字节都不动（2026-09-20 用户点名）。
+            # **点亮了几处等找字跑完再说**：找字在线程里跑，当场问拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话——
+            # 窗不模态，跑完那一下把那半句补写进提示条（`later`）；离屏不露面时当场等它跑完。
+            from activity import file_preview
 
-            # `highlight` 只是**看的时候**亮着（pdfium 找出矩形、画在视图上），
-            # 这份 PDF 一个字节都不动（2026-09-20 用户点名）
-            from activity.file_fetch import dispose
+            said = str(getattr(plan, "said", "") or "")
 
-            dlg = PdfPreviewDialog(plan.path, self.dialog_parent(), page=plan.page,
-                                   highlight=plan.highlight, rects=plan.rects)
-            # 用完交给 Qt 收（2026-10-04 W11，F6-5）：原先每跳一次就在页面底下留一扇窗，到退出才还。
-            # **不用 WA_DeleteOnClose**：关窗那一刻就删，exec 之后再问 `highlight_note()` 就是问一个没了的对象。
-            # 收之前先 `shutdown()`：渲染线程不挂在窗底下，不请它停就被人删了窗，它要等一拍才自己发现
-            try:
-                if dlg.ok:
-                    # **先 exec 再问点亮了几处**：找字在线程里跑，模态循环转起来结果才回得来。
-                    # 反过来当场问，拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话。
-                    if self._exec_dialogs:
-                        dlg.exec()
-                    else:
-                        dlg.wait_for_highlight()    # 离屏：没有模态循环，自己等一下
-                    return dlg.highlight_note()
-            finally:
-                dlg.shutdown()
-                dispose(dlg)
+            def later(note: str, said=said) -> None:
+                self._hint.setText(said + note)
+
+            ok, _why, note = file_preview.show_pdf(self.dialog_parent(), plan.path, page=plan.page,
+                                                   highlight=plan.highlight, rects=plan.rects,
+                                                   exec_=bool(self._exec_dialogs), later=later)
+            if ok:
+                return note
             if plan.page:
                 ok, note = open_at_page(plan.path, plan.page)
             else:
@@ -1876,10 +1873,10 @@ class CheckActivity(PageActivity):
         if plan.kind == "image":
             # 照片 / 扫描图也在应用内看（2026-10-12 起；原先一律交给系统程序）：同一扇预览窗，能转能画。
             # 图纸逐处比对那一条带着位置（`plan.rects`，2026-12-14）：点亮不一样的那一块
-            from ui.widgets.image_viewer import show_image_dialog
+            from activity import file_preview
 
-            ok, note = show_image_dialog(self.dialog_parent(), plan.path, exec_=self._exec_dialogs,
-                                         rects=plan.rects)
+            ok, note = file_preview.show_image(self.dialog_parent(), plan.path, rects=plan.rects,
+                                               exec_=bool(self._exec_dialogs))
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
             # 2026-09-28 起交给电脑上的 CAD（同接单页的 `open_in_cad` 那条：COM → 文件关联 →

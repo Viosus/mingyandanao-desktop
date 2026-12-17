@@ -2186,6 +2186,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         file_id = int(fid) if isinstance(fid, int) else None
         path = str(payload.get("path") or "")
         card = FileResultCard(name, str(payload.get("note") or ""), file_id=file_id, path=path)
+        card.exec_preview = bool(self._exec_dialogs)     # 双击卡片进半屏预览窗（2026-12-16）；离屏只建不露面
         # 「存进文件夹」（2026-12-03：试转出来的那一份原先只在本机缓存，人没有办法把它放进云文件夹，`activity/save_to_folder.py`）
         card.folder_requested.connect(
             lambda pos, c=card, n=name, p=path, f=file_id: self.show_card_folder_menu(c, pos, name=n, path=p, file_id=f))

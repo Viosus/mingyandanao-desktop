@@ -254,8 +254,11 @@ class DeliverActivity(PageActivity):
 
         2026-10-04 卡顿与瘦身 W05：取件挪到后台线程（`activity/file_fetch.fetch_then`，与资源页
         双击、表格右键同一份），取回来再交给系统程序。
+        2026-12-16 起取回来进右半屏那扇预览窗（用户「双击任何文件以后默认半屏预览」，`activity/file_preview`）：
+        表格与文字在取件那条后台线程里就读好；CAD 与认不出的照旧交给 CAD 程序 / 系统程序。
         """
         from activity.file_fetch import fetch_then
+        from activity.file_preview import prepare
 
         i = item.row()
         if not (0 <= i < len(self._rows)):
@@ -264,14 +267,19 @@ class DeliverActivity(PageActivity):
         if row.get("id") is None:
             self._hint.setText("这一条没有带库里的编号，没法取件。")
             return
+        from bll.ai.tools import name_of            # 一条 files 行显示成什么名字只此一份（同上面填表那一格）
 
-        def ready(path: str, note: str, _extra) -> str:
-            from bll.files_open import open_file
+        name = str(name_of(row) or "")
 
-            _ok, said = open_file(path)
+        def ready(path: str, note: str, extra) -> str:
+            from activity.file_preview import show_preview
+
+            said = show_preview(self.dialog_parent(), path, name=name,
+                                exec_=bool(getattr(self, "_exec_dialogs", True)),
+                                prepared=extra if isinstance(extra, tuple) else None)
             return f"{note} {said}".strip() if note else said
 
-        fetch_then(self, row, ready, say=self._hint.setText)
+        fetch_then(self, row, ready, say=self._hint.setText, prepare=prepare)
 
     def _export_material(self, *, with_price: bool) -> str:
         from bll.exports_flow import material_said

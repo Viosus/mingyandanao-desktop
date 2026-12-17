@@ -431,6 +431,8 @@ class FileResultCard(QFrame):
 
     #: 点了「存进文件夹」：带那颗键左下角的全局坐标（菜单弹在那儿）
     folder_requested = Signal(object)
+    #: 双击预览时预览窗露不露面（对话页的 `_exec_dialogs` 交进来；离屏用例只建不露面）
+    exec_preview = True
 
     def __init__(self, name: str, note: str = "", *, file_id: int | None = None,
                  path: str = "", parent: QWidget | None = None) -> None:
@@ -478,25 +480,48 @@ class FileResultCard(QFrame):
         col.addWidget(self._said)
         wire_button_cursors(self)
 
+    def _local_path(self) -> tuple:
+        """(这份文件在本机的路径, 拿不到时那一句)：刚写出来的那条还在就用它，不在了按 file_id 取回。"""
+        path = self._path
+        if path and Path(path).exists():
+            return path, ""
+        if self._file_id is None:
+            return "", "这份文件已经不在了，也没有库里的编号可以重新取回。"
+        from bll.files_open import local_path_for
+
+        return local_path_for(int(self._file_id))
+
     def _open(self) -> str:
         """打开这份文件。返回那句中文（离屏测试拿它当返回值）。"""
         from bll.files_open import open_file
 
-        path = self._path
-        if not path or not Path(path).exists():
-            if self._file_id is None:
-                said = "这份文件已经不在了，也没有库里的编号可以重新取回。"
-                self._say(said)
-                return said
-            from bll.files_open import local_path_for
-
-            path, why = local_path_for(int(self._file_id))
-            if not path:
-                self._say(why)
-                return why
+        path, why = self._local_path()
+        if not path:
+            self._say(why)
+            return why
         _ok, said = open_file(path)
         self._say(said)
         return said
+
+    def preview(self) -> str:
+        """双击这张卡片：进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」，`activity/file_preview`；
+        CAD 与认不出的照旧交给 CAD 程序 / 电脑上的程序）。「打开」键照旧交给电脑上的程序。返回那句中文。"""
+        path, why = self._local_path()
+        if not path:
+            self._say(why)
+            return why
+        from activity.file_preview import show_preview
+
+        said = show_preview(self.window(), path, name=self._name or Path(path).name, exec_=self.exec_preview)
+        self._say(said)
+        return said
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.preview()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def _say(self, text: str) -> None:
         self._said.setText(text)

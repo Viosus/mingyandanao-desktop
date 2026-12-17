@@ -627,7 +627,10 @@ def test_pdf_preview_dialog_opens_in_app(tmp_path):
     （PySide2/Qt5.15）恒走降级路径：`available()` 报 False + 中文原因，
     调用方退回系统程序打开（2026-09-09）。两条路都得是好的，测试都认。
     """
-    from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+    # 2026-12-16 起进右半屏那扇不模态的预览窗（`activity/file_preview.show_pdf`），那扇最大化的 PdfPreviewDialog 删了
+    from activity import file_preview
+    from ui.widgets import half_preview
+    from ui.widgets.pdf_viewer import available
 
     ok, why = available()
     if not ok:
@@ -635,13 +638,15 @@ def test_pdf_preview_dialog_opens_in_app(tmp_path):
         return
     pdf = tmp_path / "合同.pdf"
     _minimal_pdf(pdf)
-    dlg = PdfPreviewDialog(pdf)
-    assert dlg.ok and dlg.page_count() == 1 and dlg.current_page() == 1
+    ok, said, _note = file_preview.show_pdf(None, pdf, exec_=False)
+    win = half_preview.current()
+    assert ok and said == "已预览 合同.pdf" and win.page_count() == 1 and win.current_page() == 1
 
     bad = tmp_path / "假的.pdf"
     bad.write_bytes(b"not a pdf")
-    dlg = PdfPreviewDialog(bad)
-    assert not dlg.ok and "读不出" in dlg.why_not
+    ok, why_not, _note = file_preview.show_pdf(None, bad, exec_=False)
+    assert not ok and "读不出" in why_not
+    half_preview.close_all()
 
 
 def test_preview_file_dispatch(monkeypatch, tmp_path):

@@ -82,8 +82,9 @@ Ctrl+A 全选、Delete 拿掉选中的、Esc 不选（选中着几份时 Esc 先
 
 **预览、发送到（2026-12-07 用户「整理需要有文件预览」「文件在应用里来回转」）**：框只开两个口子——`preview_handler(路径, 原名)`
 与 `send_handler(路径列表)`（交回几项 (名字, 点不点得动, 点了做什么)，写法同 `activity.save_as.add_entries`）。给了的框（整理页）
-右键一行在「另存为…」前面多「预览」（只一份时点得动）与「发送到 ▸ …」，双击一行就是预览（`_FileRow.opened`）；没给的框（核对页）
-右键与双击照旧。预览在哪儿看、发送到哪儿都是页面的事。
+右键一行在「另存为…」前面多「预览」（只一份时点得动）与「发送到 ▸ …」，双击一行就是预览（`_FileRow.opened`）；没给的框
+右键与双击照旧。2026-12-16 起每个文件框都给了 `preview_handler`（`activity/file_preview.box_handler`，进右半屏那扇预览窗，
+用户「双击任何文件以后默认半屏预览」），`send_handler` 照旧只有整理页给。预览在哪儿看、发送到哪儿都是页面的事。
 """
 
 from __future__ import annotations
@@ -1085,7 +1086,7 @@ class CheckDropBox(QFrame):
 
     def _front_actions(self, targets: list[str]) -> list:
         """右键一行摆在「另存为…」前面的几项（2026-12-07 第 9 条）：「预览」（只一份时点得动）、「发送到 ▸ …」。
-        页面没给 `preview_handler` / `send_handler` 的框（核对页）一项都不多。"""
+        页面没给 `preview_handler` / `send_handler` 的框一项都不多（2026-12-16 起每个框都给了预览，发送到只有整理页给）。"""
         out: list = []
         if callable(self.preview_handler):
             one = targets[0] if len(targets) == 1 else ""

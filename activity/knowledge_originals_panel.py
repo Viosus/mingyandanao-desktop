@@ -267,33 +267,23 @@ class OriginalsPanel(QWidget):
         return prepare
 
     def _show_fetched(self, path: str, name: str, kind: str, sha: str, *, prepared=None) -> str:
-        """取回来之后打开（同编辑小窗「打开」那一条：PDF 预览窗、图片查看器、别的系统程序）。"""
+        """取回来之后打开（同编辑小窗「打开」那一条：PDF 与图片进右半屏那扇预览窗——2026-12-16 用户
+        「双击任何文件以后默认半屏预览」，`activity/file_preview`——别的交给系统程序看临时只读副本）。"""
+        from activity import file_preview
         from bll import files_open
         from bll.knowledge import originals
 
         parent = self.window()
+        exec_ = bool(getattr(self.host, "_exec_dialogs", True))
         if kind == "pdf":
-            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+            from ui.widgets.pdf_viewer import available
 
             ok, _why = available()
             if ok:
-                dlg = PdfPreviewDialog(path, parent)
-                dlg.setWindowTitle(f"预览：{name}")
-                said = f"已预览 {name}" if dlg.ok else dlg.why_not
-                try:
-                    if getattr(self.host, "_exec_dialogs", True):
-                        dlg.exec()
-                finally:
-                    dlg.shutdown()
-                    from activity.file_fetch import dispose
-
-                    dispose(dlg)
+                _ok, said, _note = file_preview.show_pdf(parent, path, name=name, exec_=exec_)
                 return said
         elif kind == "image":
-            from ui.widgets.image_viewer import show_image_dialog
-
-            _ok, said = show_image_dialog(parent, path, title=f"预览：{name}",
-                                          exec_=bool(getattr(self.host, "_exec_dialogs", True)))
+            _ok, said = file_preview.show_image(parent, path, name=name, exec_=exec_)
             return said
         copy, why = (prepared if isinstance(prepared, tuple) and len(prepared) == 2
                      else originals.open_copy(path, name, sha=sha))

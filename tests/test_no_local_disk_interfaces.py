@@ -13,6 +13,7 @@ src_path/archive_path、连不上库就打开本机那份、云取不到就打�
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -161,26 +162,40 @@ def test_no_page_offers_a_local_folder_entry_any_more():
 def test_deliver_page_opens_exports_by_file_id(monkeypatch, tmp_path):
     """交付页双击原先 open_file(src_path)——行里明明带 id，改走按 id 取件。
     2026-10-04 起取件挪到后台线程里、直接走 `blobs.materialize`（不再经 `files_open.local_path_for`
-    在界面线程上连库），口径不变：按 file_id 取，不按 src_path。"""
+    在界面线程上连库），口径不变：按 file_id 取，不按 src_path。
+    2026-12-16 起取回来进右半屏那扇预览窗（「双击任何文件以后默认半屏预览」）：看的是取回来的那份，不是 src_path。"""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")      # 进程里头一个建 QApplication 的话别落在真桌面上
     pytest.importorskip("PySide6")
+    from openpyxl import Workbook
     from PySide6.QtWidgets import QApplication, QTableWidgetItem
 
     from activity.deliver_activity import DeliverActivity
+    from ui.widgets import half_preview
 
     _ = QApplication.instance() or QApplication([])
+    fetched = tmp_path / "x.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = "编号"
+    wb.save(str(fetched))
     page = DeliverActivity()
+    page._exec_dialogs = False                                          # noqa: SLF001
     page._rows = [{"id": 42, "src_path": "D:/别的机器/分单.xlsx"}]      # noqa: SLF001
     got: list[int] = []
     monkeypatch.setattr("bll.store.blobs.materialize",
-                        lambda conn, row, **kw: (got.append(int(row["id"])) or (str(tmp_path / "x.xlsx"), "已从云端取回")))
+                        lambda conn, row, **kw: (got.append(int(row["id"])) or (str(fetched), "已从云端取回")))
     opened: list[str] = []
     monkeypatch.setattr("bll.files_open.open_file", lambda p: (opened.append(str(p)) or (True, "已打开")))
     item = QTableWidgetItem("x")
     page._table.setRowCount(1)                                          # noqa: SLF001
     page._table.setItem(0, 0, item)                                     # noqa: SLF001
-    page._open_row(item)                                                # noqa: SLF001
-    assert got == [42] and opened == [str(tmp_path / "x.xlsx")]
-    assert "已从云端取回" in page._hint.text()                           # noqa: SLF001
+    try:
+        page._open_row(item)                                            # noqa: SLF001
+        win = half_preview.current()
+        assert got == [42] and opened == []
+        assert win is not None and win.kind() == "table" and win.path() == str(fetched)
+        assert "已从云端取回" in page._hint.text()                       # noqa: SLF001
+    finally:
+        half_preview.close_all()
 
 
 def test_excel_page_registers_a_picked_file_before_editing_it(monkeypatch, tmp_path):

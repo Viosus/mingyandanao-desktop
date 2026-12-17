@@ -3365,6 +3365,11 @@ class MainWindow(QMainWindow):
         update = getattr(self, "_update_ctl", None)
         if update is not None:
             update.stop()
+        # 半屏预览窗（2026-12-16）：渲染线程不挂在窗底下（`doc_viewer._WORKERS` 攥着），同一条理由先请它停、等到停，
+        # 再把那扇窗收掉——不然主窗口析构时连带删了它，线程还在跑就是 0xC0000409
+        from ui.widgets import half_preview
+
+        half_preview.close_all()
         # 兜底：窗口底下还有别的页面起的 QThread 在跑（会话记录、客户、Excel……任何一页的子线程），
         # 同一条理由请它停、等到停——漏一条就是退出时那一下闪退
         stop_child_threads(self)

@@ -1872,6 +1872,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 右键「粘贴」（2026-11-24）：只收本机文件（只当版式用一张 xlsx），库里的文件与截图不收
         self._tpl_box.takes_images = False
         self._tpl_box.paste_handler = lambda _rows, paths, _image: self._tpl_box.add_paths(paths)[1] if paths else ""
+        self._tpl_box.preview_handler = self._preview_file     # 双击一行进半屏预览窗（2026-12-16）
         self._tpl_box.changed.connect(self._on_custom_template_changed)
         self._tpl_box.notice.connect(lambda said: self._hint.setText(said))
         self._tpl_box.hide()

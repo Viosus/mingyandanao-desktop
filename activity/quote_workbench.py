@@ -118,6 +118,10 @@ class QuoteWorkbench(QFrame):
         self._box.notes_changed.connect(lambda: self._schedule_read(NOTES_DEBOUNCE_MS))
         self._box.library_handler = self.take_library_files
         self._box.paste_handler = self.paste_into_box     # 右键「粘贴」（2026-11-24 所有文件框都能粘贴）
+        # 双击一行 / 右键「预览」进右半屏那扇预览窗（2026-12-16 用户「双击任何文件以后默认半屏预览」）
+        from activity.file_preview import box_handler
+
+        self._box.preview_handler = box_handler(self._host)
         self._box.clicked.connect(self._show_box_menu)
         self._box.paste_failed.connect(self.said.emit)
         self._box.notice.connect(self.said.emit)    # 右键一份文件「另存为…」的结果（2026-10-26）

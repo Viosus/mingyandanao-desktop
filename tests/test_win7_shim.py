@@ -217,7 +217,7 @@ def test_pdf_fallback_says_it_in_chinese_without_leaking_the_exception() -> None
     """Win7 版一定走 PDF 降级路径，那句话是常态说辞，不许把英文异常与构建机路径摆给用户。"""
     src = (ROOT / "ui" / "widgets" / "pdf_viewer.py").read_text(encoding="utf-8")
     i = src.index("def available(")
-    body = src[i: src.index("class PdfPreviewDialog", i)]
+    body = src[i:]                     # 那扇最大化的 PdfPreviewDialog 2026-12-16 删了，available() 是文件里最后一段
     assert "改用系统程序打开" in body
     assert "{exc}" not in body, "异常原文只进日志，不进给用户看的那句话（铁律 6）"
     assert "file=sys.stderr" in body, "细节要留在日志里，不能一声不响地丢掉"

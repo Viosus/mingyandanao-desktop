@@ -368,15 +368,17 @@ def test_the_order_file_picker_is_freed(page, monkeypatch) -> None:
     assert len(page.findChildren(QDialog)) == before, "选文件那扇窗关了还留着"
 
 
-def _pdf_dialogs(page) -> list:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
+def _previews(page) -> list:
+    """页面底下攒着的预览窗（2026-12-16 起预览是右半屏那扇不模态的窗，不挂成页面的对话框）。"""
+    from ui.widgets.doc_viewer import DocPreviewDialog
 
-    return [w for w in page.findChildren(QDialog) if isinstance(w, PdfPreviewDialog)]
+    return [w for w in page.findChildren(QDialog) if isinstance(w, DocPreviewDialog)]
 
 
-def test_pdf_preview_is_freed_and_still_reports_the_highlight(page, tmp_path) -> None:
+def test_pdf_preview_reuses_one_window_and_still_reports_the_highlight(page, tmp_path) -> None:
     from bll.check.locate import LocatePlan
     from tests.test_orders_workbench_offscreen import _minimal_pdf
+    from ui.widgets import half_preview
     from ui.widgets.pdf_viewer import available
 
     if not available()[0]:
@@ -384,32 +386,71 @@ def test_pdf_preview_is_freed_and_still_reports_the_highlight(page, tmp_path) ->
     pdf = tmp_path / "一页.pdf"
     _minimal_pdf(pdf)
     plan = LocatePlan(kind="pdf", path=str(pdf), page=1, highlight="BL-503", depth="page", ok=True)
+    seen = []
     for _ in range(2):
         note = page._open_plan(plan)                                  # noqa: SLF001
-        assert "只停到了页" in note, note                             # 找不到如实说，问在收窗之前
+        assert "只停到了页" in note, note                             # 离屏：当场等找字跑完，找不到如实说
+        seen.append(half_preview.current())
+    assert seen[0] is not None and seen[0] is seen[1], "跳两次开了两扇预览窗"
+    assert seen[0].isHidden()                                         # 离屏只建不露面
+    assert seen[0].viewer._worker is None, "不露面的那一份渲染线程没停"  # noqa: SLF001
     _flush_deletes()
-    assert _pdf_dialogs(page) == [], "预览窗用完留在页面底下了"
+    assert _previews(page) == [], "页面底下留了模态预览窗"
+    half_preview.close_all()
+
+
+def test_pdf_highlight_note_reaches_the_hint_after_the_window_shows(page, tmp_path) -> None:
+    """真露面（离屏平台上）：窗不模态，当场回的是空，找字跑完那半句补写进提示条。"""
+    import time
+
+    from bll.check.locate import LocatePlan
+    from tests.test_orders_workbench_offscreen import _minimal_pdf
+    from ui.widgets import half_preview
+    from ui.widgets.pdf_viewer import available
+
+    if not available()[0]:
+        pytest.skip("这台机器缺 PDF 渲染库")
+    pdf = tmp_path / "一页.pdf"
+    _minimal_pdf(pdf)
+    plan = LocatePlan(kind="pdf", path=str(pdf), page=1, highlight="BL-503", depth="page", ok=True,
+                      said="跳到 BL-503。")
+    page._exec_dialogs = True                                         # noqa: SLF001
+    try:
+        assert page._open_plan(plan) == ""                            # noqa: SLF001
+        deadline = time.monotonic() + 5
+        while "只停到了页" not in page._hint.text() and time.monotonic() < deadline:   # noqa: SLF001
+            _app.processEvents()
+            time.sleep(0.01)
+        assert page._hint.text().startswith("跳到 BL-503。") and "只停到了页" in page._hint.text()  # noqa: SLF001
+        assert not half_preview.current().isHidden()
+    finally:
+        page._exec_dialogs = False                                    # noqa: SLF001
+        half_preview.close_all()
 
 
 def test_an_image_finding_opens_in_app_and_leaves_no_dialog(page, monkeypatch, tmp_path) -> None:
-    """`kind="image"` 的发现 2026-10-12 起在应用内预览（同一扇 DocPreviewDialog），不交给系统程序；用完不留。"""
+    """`kind="image"` 的发现 2026-10-12 起在应用内预览，不交给系统程序；2026-12-16 起进右半屏那扇窗、跳两次是同一扇。"""
     from PySide6.QtGui import QImage
 
     import bll.files_open as files_open
     from bll.check.locate import LocatePlan
-    from ui.widgets.doc_viewer import DocPreviewDialog
+    from ui.widgets import half_preview
 
     monkeypatch.setattr(files_open, "open_file",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("图片走到了系统程序那条路")))
     png = tmp_path / "照片.png"
     QImage(64, 48, QImage.Format.Format_RGB32).save(str(png))
     plan = LocatePlan(kind="image", path=str(png), depth="file", ok=True)
+    seen = []
     for _ in range(2):
         assert page._open_plan(plan) == ""                               # noqa: SLF001
+        seen.append(half_preview.current())
+    assert seen[0] is not None and seen[0] is seen[1] and seen[0].kind() == "image"
     _flush_deletes()
-    assert [w for w in page.findChildren(QDialog) if isinstance(w, DocPreviewDialog)] == []
+    assert _previews(page) == []
     missing = LocatePlan(kind="image", path=str(tmp_path / "没有.png"), depth="file", ok=True)
     assert "文件已经不在了" in page._open_plan(missing)                  # noqa: SLF001
+    half_preview.close_all()
 
 
 def test_a_pdf_finding_without_a_page_still_previews_in_app(page, monkeypatch, tmp_path) -> None:
@@ -417,6 +458,7 @@ def test_a_pdf_finding_without_a_page_still_previews_in_app(page, monkeypatch, t
     import bll.files_open as files_open
     from bll.check.locate import LocatePlan
     from tests.test_orders_workbench_offscreen import _minimal_pdf
+    from ui.widgets import half_preview
     from ui.widgets.pdf_viewer import available
 
     if not available()[0]:
@@ -427,8 +469,10 @@ def test_a_pdf_finding_without_a_page_still_previews_in_app(page, monkeypatch, t
     _minimal_pdf(pdf)
     plan = LocatePlan(kind="pdf", path=str(pdf), page=None, depth="file", ok=True)
     assert page._open_plan(plan) == ""                                   # noqa: SLF001
+    assert half_preview.current() is not None and half_preview.current().kind() == "pdf"
     _flush_deletes()
-    assert _pdf_dialogs(page) == []
+    assert _previews(page) == []
+    half_preview.close_all()
 
 
 def test_pdf_preview_is_freed_when_it_could_not_open(page, monkeypatch, tmp_path) -> None:
@@ -439,7 +483,7 @@ def test_pdf_preview_is_freed_when_it_could_not_open(page, monkeypatch, tmp_path
     plan = LocatePlan(kind="pdf", path=str(tmp_path / "不在了.pdf"), page=2, depth="page", ok=True)
     assert page._open_plan(plan) == ""                                # noqa: SLF001
     _flush_deletes()
-    assert _pdf_dialogs(page) == []
+    assert _previews(page) == []
 
 
 # ================================================================ 4. 跑完的线程交给 Qt 收

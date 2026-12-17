@@ -205,11 +205,13 @@ def test_docx_text_refuses_other_files_and_files_not_on_cloud(words):
 
 
 def test_the_desktop_word_preview_uses_the_same_reader(tmp_path):
-    """电脑版资源页的 Word 看文字转调 `viewer_text.docx_text_or_empty`（网页版同一份），那几句也取自 viewer_text。"""
+    """电脑版资源页的 Word 看文字转调 `viewer_text.docx_text_or_empty`（网页版同一份），那几句也取自 viewer_text。
+    2026-12-16 起 Word 进右半屏那扇预览窗，窗的标题由它照 `docx_title` 起（`ui/widgets/half_preview.py`）。"""
     from bll.widgets import viewer_text
 
     text = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
-    assert "docx_text_or_empty" in text and "docx_empty(" in text and "docx_title(" in text
+    assert "docx_text_or_empty" in text and "docx_empty(" in text
+    assert "docx_title(" in (ROOT / "ui" / "widgets" / "half_preview.py").read_text(encoding="utf-8")
     path = _docx(tmp_path / "a.docx", ["一行"])
     assert viewer_text.docx_text_or_empty(path) == "一行"
     assert viewer_text.docx_text_or_empty(tmp_path / "没有.docx") == ""

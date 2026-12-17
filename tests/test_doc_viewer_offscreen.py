@@ -7,9 +7,9 @@
 - 画一笔多一个 `QGraphicsPathItem`，线宽（场景单位）= 像素宽 / 视图比例，Ctrl+Z 撤一笔、「清除」清光；
 - 图片与 PDF 旋转 + 画笔 + 关闭之后 sha256 不变（文件一个字节不动）；
 - PDF：`page_count`、`wait_for_pages` 等到第一页、找字点亮（reportlab 造一页写 BL-503 → `hits == 1` 且一个矩形）、
-  LRU 有界、`done()` 之后渲染线程退了；
+  LRU 有界、关窗之后渲染线程退了（2026-12-16 起 PDF 走右半屏那扇预览窗 `HalfPreview`，那扇最大化的 `PdfPreviewDialog` 删了）；
 - 工具条上的字全是名字；`ui/ activity/` 下零 `QtPdf` import；手机照片按 EXIF 摆正；
-- `ImageViewer` / `show_image_dialog` 的老契约不变。
+- `ImageViewer` 的老契约不变；看图那三句（不在了 / 读不出 / 已预览）在半屏窗上照旧。
 """
 
 from __future__ import annotations
@@ -62,6 +62,17 @@ def _plain_dialog(title: str = "预览：图"):
     dlg = DocPreviewDialog(None, title=title)
     dlg.setWindowState(Qt.WindowState.WindowNoState)
     return dlg
+
+
+def _pdf_window(pdf, *, page=None, highlight: str = "", rects=()):
+    """装着一份 PDF 的半屏预览窗（2026-12-16 起各处 PDF 预览都进它）。`ok` / `why_not` 记在窗上好照老用例问。"""
+    from ui.widgets import half_preview
+
+    half_preview.close_all()
+    win = half_preview.preview_window(None)
+    ok, said = win.show_pdf(pdf, page=page, highlight=highlight, rects=rects)
+    win.ok, win.why_not = ok, ("" if ok else said)
+    return win
 
 
 def _one_hit_pdf(path: Path, text: str = "BL-503") -> Path:
@@ -215,7 +226,6 @@ def test_a_stroke_off_the_page_does_not_start() -> None:
 
 def test_image_and_pdf_stay_byte_identical_after_rotate_pen_and_close(tmp_path) -> None:
     from ui.widgets.doc_viewer import DocPreviewDialog
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
 
     png = tmp_path / "照片.png"
     QImage(300, 200, QImage.Format.Format_RGB32).save(str(png))
@@ -233,7 +243,7 @@ def test_image_and_pdf_stay_byte_identical_after_rotate_pen_and_close(tmp_path) 
     _stroke(view, view.viewport().rect().center(), view.viewport().rect().center() + QPoint(5, 5))
     dlg.done(0)
 
-    pdlg = PdfPreviewDialog(pdf, None, page=1, highlight="93395.15")
+    pdlg = _pdf_window(pdf, page=1, highlight="93395.15")
     assert pdlg.ok, pdlg.why_not
     assert pv.wait_for_pages(pdlg, 5000)
     pdlg.wait_for_highlight(5000)
@@ -244,7 +254,7 @@ def test_image_and_pdf_stay_byte_identical_after_rotate_pen_and_close(tmp_path) 
     pdlg.show()
     _app.processEvents()
     _stroke(pview, pview.viewport().rect().center(), pview.viewport().rect().center() + QPoint(5, 5))
-    pdlg.done(0)
+    pdlg.close()
     _settle()
     assert (_sha(png), _sha(pdf)) == before
 
@@ -252,10 +262,8 @@ def test_image_and_pdf_stay_byte_identical_after_rotate_pen_and_close(tmp_path) 
 # ================================================================ PDF
 
 def test_pdf_pages_render_in_the_background_and_the_highlight_is_counted(tmp_path) -> None:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = S.text_pdf(tmp_path / "三页.pdf", pages=3)
-    dlg = PdfPreviewDialog(pdf, None, page=2, highlight="93395.15")
+    dlg = _pdf_window(pdf, page=2, highlight="93395.15")
     try:
         assert dlg.ok and dlg.page_count() == 3
         assert dlg.windowTitle() == "预览：三页.pdf"
@@ -269,15 +277,13 @@ def test_pdf_pages_render_in_the_background_and_the_highlight_is_counted(tmp_pat
         assert "点亮" in dlg.highlight_note() and "没有改这份 PDF" not in dlg.highlight_note()
         assert pv.page_label_text(dlg.viewer) == "第 2 / 3 页"
     finally:
-        dlg.done(0)
+        dlg.close()
         _settle()
 
 
 def test_one_occurrence_gives_one_hit_and_one_rectangle(tmp_path) -> None:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = _one_hit_pdf(tmp_path / "一处.pdf")
-    dlg = PdfPreviewDialog(pdf, None, page=1, highlight="BL-503")
+    dlg = _pdf_window(pdf, page=1, highlight="BL-503")
     try:
         assert dlg.wait_for_highlight(5000) == 1 and dlg.hits == 1
         page = dlg.viewer.view().pages()[0]
@@ -285,14 +291,13 @@ def test_one_occurrence_gives_one_hit_and_one_rectangle(tmp_path) -> None:
         rect = page.highlights[0].rect()
         assert 60 < rect.x() < 90 and 100 < rect.y() < 140, rect     # 72pt 处写的字，页顶往下约 120pt
     finally:
-        dlg.done(0)
+        dlg.close()
         _settle()
 
 
 def test_given_rectangles_are_lit_on_the_image_and_on_the_pdf_page(tmp_path) -> None:
     """核对页图纸逐处比对那一条（2026-12-14）：双击时带着位置，图片按像素、PDF 按点直接点亮，不用找字。"""
     from ui.widgets.doc_viewer import DocPreviewDialog
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
 
     png = tmp_path / "图.png"
     QImage(400, 300, QImage.Format.Format_RGB32).save(str(png))
@@ -308,28 +313,26 @@ def test_given_rectangles_are_lit_on_the_image_and_on_the_pdf_page(tmp_path) -> 
         dlg.done(0)
         _settle()
     pdf = S.text_pdf(tmp_path / "三页.pdf", pages=3)
-    dlg = PdfPreviewDialog(pdf, None, page=2, rects=[(72.0, 100.0, 50.0, 12.0)])
+    dlg = _pdf_window(pdf, page=2, rects=[(72.0, 100.0, 50.0, 12.0)])
     try:
         assert dlg.ok and dlg.current_page() == 2
         pages = dlg.viewer.view().pages()
         assert [len(p.highlights) for p in pages] == [0, 1, 0]
         assert dlg.highlight_note() == ""            # 没有要找的字：不说找没找到
     finally:
-        dlg.done(0)
+        dlg.close()
         _settle()
 
 
 def test_not_found_is_said_only_after_the_search_finished(tmp_path) -> None:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = _one_hit_pdf(tmp_path / "一处.pdf")
-    dlg = PdfPreviewDialog(pdf, None, page=1, highlight="这串字不在ZZZ")
+    dlg = _pdf_window(pdf, page=1, highlight="这串字不在ZZZ")
     try:
         dlg.wait_for_highlight(5000)
         assert dlg.hits == 0 and dlg.viewer.highlight_done()
         assert "没在这份 PDF 里找到" in dlg.highlight_note() and "只停到了页" in dlg.highlight_note()
     finally:
-        dlg.done(0)
+        dlg.close()
         _settle()
 
 
@@ -360,14 +363,12 @@ def test_render_cache_stays_bounded(tmp_path, monkeypatch) -> None:
 
 
 def test_the_render_thread_is_gone_after_done(tmp_path) -> None:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = S.text_pdf(tmp_path / "一页.pdf", pages=1)
-    dlg = PdfPreviewDialog(pdf, None)
+    dlg = _pdf_window(pdf)
     assert pv.wait_for_pages(dlg, 5000)
     worker = pv.worker(dlg.viewer)
     assert worker is not None and worker.isRunning()
-    dlg.done(0)
+    dlg.close()
     assert worker.isFinished()
     assert pv.worker(dlg.viewer) is None
     _settle()
@@ -375,10 +376,8 @@ def test_the_render_thread_is_gone_after_done(tmp_path) -> None:
 
 def test_a_dialog_dropped_without_done_lets_its_thread_quit_on_its_own(tmp_path) -> None:
     """被人直接 deleteLater 掉的窗（没走 done / close）：线程在一拍之内发现主人没了就退出，不留一条跑着的 QThread。"""
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     pdf = S.text_pdf(tmp_path / "一页.pdf", pages=1)
-    dlg = PdfPreviewDialog(pdf, None)
+    dlg = _pdf_window(pdf)
     assert pv.wait_for_pages(dlg, 5000)
     worker = pv.worker(dlg.viewer)
     dlg.deleteLater()
@@ -392,17 +391,15 @@ def test_a_dialog_dropped_without_done_lets_its_thread_quit_on_its_own(tmp_path)
 
 
 def test_an_unreadable_pdf_says_why_and_offers_nothing_else(tmp_path) -> None:
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
-
     bad = tmp_path / "坏.pdf"
     bad.write_bytes(b"%PDF-1.4 nothing")
-    dlg = PdfPreviewDialog(bad, None, page=1, highlight="x")
+    dlg = _pdf_window(bad, page=1, highlight="x")
     try:
         assert not dlg.ok and "读不出" in dlg.why_not and dlg.page_count() == 0
         assert dlg.highlight_note() == "" and dlg.wait_for_highlight(10) == 0
         assert pv.hint_text(dlg.viewer) == dlg.why_not
     finally:
-        dlg.done(0)
+        dlg.close()
 
 
 # ================================================================ 文字与导入
@@ -435,7 +432,8 @@ def test_no_qtpdf_import_is_left_and_no_self_capturing_lambda_is_connected() -> 
             if re.search(r"^\s*(from|import)\s+PySide6\.QtPdf", text, re.M):
                 hits.append(p.relative_to(ROOT).as_posix())
     assert hits == [], f"QtPdf 2026-10-12 起退役：{hits}"
-    for rel in ("ui/widgets/doc_viewer.py", "ui/widgets/pdf_viewer.py", "ui/widgets/image_viewer.py"):
+    for rel in ("ui/widgets/doc_viewer.py", "ui/widgets/pdf_viewer.py", "ui/widgets/image_viewer.py",
+                "ui/widgets/half_preview.py"):
         src = (ROOT / rel).read_text(encoding="utf-8")
         code = "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
         assert "connect(lambda" not in code, rel
@@ -481,19 +479,22 @@ def test_image_viewer_keeps_its_old_api() -> None:
     v.close()
 
 
-def test_show_image_dialog_contract_is_unchanged(tmp_path) -> None:
-    from ui.widgets.image_viewer import show_image_dialog
+def test_image_preview_says_the_same_three_sentences(tmp_path) -> None:
+    """看图那三句照旧（2026-12-16 起在右半屏那扇预览窗上说，原先的 `show_image_dialog` 删了）。"""
+    from activity import file_preview
+    from ui.widgets import half_preview
 
-    ok, said = show_image_dialog(None, tmp_path / "没有.png", exec_=False)
+    ok, said = file_preview.show_image(None, tmp_path / "没有.png", exec_=False)
     assert not ok and said.startswith("文件已经不在了：")
     bad = tmp_path / "坏.png"
     bad.write_bytes(b"not an image")
-    ok, said = show_image_dialog(None, bad, exec_=False)
+    ok, said = file_preview.show_image(None, bad, exec_=False)
     assert not ok and "读不出 坏.png 的图像内容" in said
     png = tmp_path / "好.png"
     QImage(32, 24, QImage.Format.Format_RGB32).save(str(png))
-    ok, said = show_image_dialog(None, png, exec_=False)
+    ok, said = file_preview.show_image(None, png, exec_=False)
     assert ok and said == "已预览 好.png"
+    half_preview.close_all()
     _settle()
 
 

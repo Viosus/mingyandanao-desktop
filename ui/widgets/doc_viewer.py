@@ -868,6 +868,9 @@ class DocViewer(QWidget):
     close_requested = Signal()
     #: 「全屏查看」被点了
     fullscreen_requested = Signal()
+    #: 找字那一步跑完了（有要点亮的那一趟才发，一趟一次）。半屏预览窗不模态，调用方不能「exec 完再问」，
+    #: 靠它把「点亮了几处」那半句交回去（2026-12-16）
+    highlight_finished = Signal()
 
     def __init__(self, parent=None, *, tools=("pages", "rotate", "zoom", "pen"),
                  fullscreen: bool = False) -> None:
@@ -1147,24 +1150,39 @@ class DocViewer(QWidget):
 
     # ------------------------------------------------------------ 线程回来的
 
+    def _stale(self) -> bool:
+        """这一下是不是上一份文件的渲染线程排队回来的（2026-12-16 半屏预览窗换着看）：线程停了，
+        它停之前发出的信号照样排在事件队列里，送到时眼前已经是另一份——页号对不上、同一串字还会点亮到新文件上。
+        直接调（离屏用例）没有发信号的人，不算。"""
+        sender = self.sender()
+        return sender is not None and sender is not self._worker
+
     def _on_rendered(self, index: int, scale: float, image) -> None:
-        if not isinstance(image, QImage):
+        if not isinstance(image, QImage) or self._stale():
             return
         self._view.apply_render(int(index), float(scale), image)
         if not self._first_render and self._view.rendered_indexes():
             self._first_render = True
 
     def _on_found(self, index: int, needle: str, matches: int, rects) -> None:
-        if needle != self._hl_needle:
+        if needle != self._hl_needle or self._stale():
             return
+        was_pending = bool(self._hl_pending)
         self._hl_pending.discard(int(index))
         if matches:
             self.hits += int(matches)
             self._view.add_highlights(int(index), list(rects or []))
+        if was_pending and not self._hl_pending:
+            self.highlight_finished.emit()
 
     def _on_failed(self, why: str) -> None:
+        if self._stale():
+            return
+        was_pending = bool(self._hl_pending)
         self._hl_pending = set()
         self._hint.setText(str(why or "这份 PDF 渲染不出来。"))
+        if was_pending:
+            self.highlight_finished.emit()
 
     def _reset_highlight(self, needle: str) -> None:
         self._hl_needle = needle
