@@ -487,7 +487,7 @@ def _breach_line(b: Breach) -> str:
     return f"【{b.rule}】{where}{b.why}{ev}"
 
 
-def _fill_limit() -> int:
+def fill_limit() -> int:
     """填表那一步给模型的原文上限（`content` 的 `text.max_chars`，缺省 60000）。读不到按 0（不抬）。"""
     try:
         from bll.formats.content import _cfg as _content_cfg
@@ -592,7 +592,7 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         limit = DEFAULTS["source_chars"]
     # **复查看到的不少于填表看到的**（2026-10-06）：升级上来的机器上，装机那天铺的 formats.yaml 里
     # 还写着老的 30000（覆盖安装不改它），光改缺省救不了那些机器
-    limit = max(limit, _fill_limit())
+    limit = max(limit, fill_limit())
     scanned = pdf is not None and not str(source_text or "").strip()
     # 给复查看的那一份按上限截（留住临时信息）；**核改法、核引文用不截的全文**——
     # 补回 / 改回的那句在上限之外时，原先会被判成「原件里找不到」而不收

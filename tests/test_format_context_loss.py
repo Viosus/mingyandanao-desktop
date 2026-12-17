@@ -90,7 +90,7 @@ def test_an_old_30000_in_an_upgraded_yaml_is_lifted_to_the_fill_limit(monkeypatc
 
     monkeypatch.setattr(rule_review, "settings",
                         lambda cfg=None: {**rule_review.DEFAULTS, "source_chars": 30000, "fix": False})
-    monkeypatch.setattr(rule_review, "_fill_limit", lambda: 60000)
+    monkeypatch.setattr(rule_review, "fill_limit", lambda: 60000)
     seen = []
 
     def fake(messages, **kw):
@@ -136,7 +136,7 @@ def test_the_fix_step_gets_the_whole_explanation_and_checks_against_the_uncut_so
 
     monkeypatch.setattr(rule_review, "settings",
                         lambda cfg=None: {**rule_review.DEFAULTS, "source_chars": 60})
-    monkeypatch.setattr(rule_review, "_fill_limit", lambda: 0)
+    monkeypatch.setattr(rule_review, "fill_limit", lambda: 0)
     rule = Page(slug="r", title="免责条款照抄", body="原件里的免责条款一字不落抄进加工要求", kind="rule")
     obj, res = rule_review.run({"requirements": ""}, [rule], kind_zh="合同", source_text=source,
                                fill_messages=[{"role": "user", "content": "填表"}],

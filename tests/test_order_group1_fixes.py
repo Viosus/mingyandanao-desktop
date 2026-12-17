@@ -55,12 +55,4 @@ def test_the_delivery_check_for_songhuo_uses_the_stricter_reading() -> None:
     m = rx.search("裸片，送货。")
     assert not ok(m, "送货地址：\n530不含运费。某某") and ok(m, "送到工地，530元")
 
-
-def test_ccc_words_are_picked_for_the_requirements_excerpt() -> None:
-    from bll.formats import wording_pass
-
-    for word in ("3C", "CCC", "代码"):
-        assert word in wording_pass._REQ_WORDS                      # noqa: SLF001
-    got = wording_pass._excerpt("白色的3C加代码就行\n今天天气不错", wording_pass._REQ_WORDS,   # noqa: SLF001
-                                dict(wording_pass.DEFAULTS))
-    assert "3C加代码" in got and "天气" not in got
+# 2026-12-17 写法整理不再按关键词挑行（整份给模型），测挑行的用例删了：test_ccc_words_are_picked_for_the_requirements_excerpt。

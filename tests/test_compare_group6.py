@@ -125,14 +125,6 @@ def test_vet_lines_shapes_the_packaging_line_and_adds_it_when_missing() -> None:
     assert wording_pass._vet_lines([], "任何原文", [], wording_pass.Result()) == [], "一行都没有的不补"
 
 
-def test_the_excerpt_also_takes_address_lines() -> None:
-    source = "特玻 王五\n4万定金 打款发货\n山东省烟台市某区某某路8号\nLocation\n收货人电话 姜13400001234\n随便一行"
-    got = wording_pass._excerpt(source, wording_pass._REQ_WORDS, wording_pass.DEFAULTS, wording_pass._ADDRESS_RE)
-    assert "山东省烟台市某区某某路8号" in got and "收货人电话" in got and "随便一行" not in got
-    plain = wording_pass._excerpt(source, wording_pass._REQ_WORDS, wording_pass.DEFAULTS)
-    assert "山东省烟台市某区某某路8号" not in plain, "不带地址那一道时照旧只按关键词"
-
-
 # ---------------------------------------------------------------- 扫描件：按第一遍抄回的核
 
 class _Asks:
@@ -178,9 +170,9 @@ def test_a_scan_is_vetted_against_the_first_pass(monkeypatch) -> None:
                            facts=None, program_rules=[], layout_key="contract_flat", cfg={})
     assert res.ran and res.blind and res.receipt()["按第一遍抄回的核"] is True
     assert obj["items"][0]["product_config"] == "12mm超白钢化均质+3.04PVB(透明)+12mm超白钢化均质", "（透明）在第一遍抄回的委外说明里，收"
-    assert "3.04透明PVB" in asks.prompts[0] and "第一遍抄回的说明里和配置有关的几行" in asks.prompts[0]
+    assert "3.04透明PVB" in asks.prompts[0] and "【第一遍抄回的内容】" in asks.prompts[0]
     assert "看不到原件" in asks.prompts[1] and "一起送货新华强工厂" in asks.prompts[1]
-    assert "第一遍抄回的说明与备注里有关的几行" in asks.prompts[1]
+    assert "【第一遍抄回的说明与备注】" in asks.prompts[1]
     # 工序那几行一律分号收尾（2026-11-05 `req_assemble.merge_lines`，写法整理交回之后过一遍）
     assert obj["requirements"].splitlines() == ["钢化：打客户自带标；", "珍珠棉+木箱包装，送货。"],         "两行包装合成一行：包装认第一遍抄回的（珍珠棉、木箱），提货取核得上的「送货」；「送至杭州」原件没有这个地点"
 
@@ -316,16 +308,6 @@ def test_numbers_inside_a_decimal_are_not_counted_as_missing() -> None:
     assert lines[0] == "裸片。" or "18" in " ".join(res.dropped), "18 原件里没有，照旧拿掉"
 
 
-def test_address_lines_are_excerpted_before_the_cap_is_hit() -> None:
-    noisy = "\n".join(f"MQ4-{i:02d} 1.396 1.66 1 黑色铝条 2.317 钢化" for i in range(80))
-    source = noisy + "\n4万定金\n山东省烟台市某区某某路8号\nLocation"
-    got = wording_pass._excerpt(source, wording_pass._REQ_WORDS, {"source_lines": 60, "source_chars": 4000},
-                                wording_pass._ADDRESS_RE)
-    assert "山东省烟台市某区某某路8号" in got
-    assert got.splitlines()[0] == "山东省烟台市某区某某路8号", "地址那几行排在前面"
-    assert len(got.splitlines()) <= 60
-
-
 def test_a_film_brand_is_not_a_raw_glass_brand() -> None:
     source = "12厘/3.04透明PVB丽盛/12厘双超白双钢化均质，精磨双长直边，皇派专用蒙砂油印商标"
     assert "丽盛" in wording_pass._film_brands(source) and "信义" not in wording_pass._film_brands(source)
@@ -350,3 +332,5 @@ def test_the_prompt_asks_for_the_delivery_place() -> None:
     from bll.formats import ai_form
 
     assert "delivery_place" in ai_form._BODY_REST
+
+# 2026-12-17 写法整理不再按关键词挑行（整份给模型），测挑行的用例删了：test_the_excerpt_also_takes_address_lines、test_address_lines_are_excerpted_before_the_cap_is_hit。

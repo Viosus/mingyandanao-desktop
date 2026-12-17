@@ -10,7 +10,7 @@
 分工（铁律 1）：
 - **模型**只做两件改写：几种玻璃配置各写成本厂全称（`configs`）、加工要求按本厂的顺序与句式整理成一行一样（`requirements`）；
 - **程序**定哪些规则归这一步（`split_rules`：标题带「配置」的归配置，带「加工要求」的归加工要求，别的留给填表）、
-  摘原件里相关的几行给它看（`_excerpt`，按关键词挑、不整份发）、逐句核：
+  把原件整份给它看（给多少跟填表那一步一样；超长截文件尾巴、临时信息留着，`rule_review.clip_keep_notes`）、逐句核：
   · 配置改写过 `sheet_facts.apply_config_names` 那道闸（数字、层数、每片是哪种玻璃不许变；半径列有数的许写「弯」）；
   · 加工要求每一行：数字要在原文里、膜面「第几面」要是原文写过的面、膜系号要在原文里、「胶深 N」要原文写了、
     钢化行的「正弯 / 反弯」「打客户自带标」「CCC」要原文有依据，没依据的那一截拿掉（拿掉之后程序规则照旧问人）；
@@ -18,6 +18,10 @@
   · 磨边：原件没提异形的，按本厂补磨边的那条程序规则写（用户拍板 10：矩形默认精磨四边）；提到异形的，
     磨边那一行交给缺漏确认窗问人、预填模型整理的那一句（「如出现异形才提示」）。
 - 跑在落地前逐格核对之前：改过的配置照样过 `apply_config_names`，加工要求那一栏落地前核对本来不查数。
+
+2026-12-17 起原件整份给模型：用户「我严重怀疑把所有文字内容给模型读都比用程序读要准确」。盘点
+（`docs/claude/盘点-程序按字判意思-20261217.md`）查出这一步原先按关键词挑行，挑不中的行模型看不到
+（10-21「3C 加代码」、10-23「单边飞」、10-27 膜系与副框三次补词）；改成整份给。10-19 量过写法规则守不守得住与提示词长短无关。
 
 代价：每份多一到两次模型调用（配置、加工要求各一次；没有配置或没有加工要求的那一次不调）。
 这一步跑成了就不再跑复查改错那一轮（`replace_review`，缺省开）——复查 18 次只收下过 1 处改动，
@@ -40,9 +44,6 @@ DEFAULTS = {
     "layouts": ["contract", "contract_flat", "order", "big_contract"],
     #: 跑成了就不再跑复查改错那一轮
     "replace_review": True,
-    #: 摘给模型看的原件行数、字数上限
-    "source_lines": 60,
-    "source_chars": 4000,
     #: 送货地点里出现这几个词就不是地点（2026-10-23 比对组组2 派雅：委外单写「交货地点 够一车送货」，第一遍把「够一车送货」
     #: 当成送货地点，合同上印成「送至够一车送货」；员工写的是「送至佛山市」，地点是员工自己知道的）。只拿来认「不是地点」，
     #: 认中了这一行写「送货」（原件说了送货时），不编一个地点
@@ -57,21 +58,6 @@ DEFAULTS = {
     "box_default": "木箱",
     "not_box_words": ["邮箱", "信箱", "集装箱", "装箱单", "冰箱", "水箱", "电箱", "配电箱", "试验箱", "烘箱", "恒温箱"],
 }
-
-#: 配置、加工要求两步各挑原件里哪些行（按关键词，确定性）
-_CONFIG_WORDS = ("膜", "LOW-E", "LOWE", "Low-E", "low-e", "节能", "镀", "铝条", "暖边", "间隔条", "胶片", "PVB", "SGP",
-                 "配置", "规格", "透明", "颜色", "弯", "半径", "超白", "白玻", "钢化", "中空", "夹胶", "夹层")
-_REQ_WORDS = ("磨", "钢化", "均质", "中空", "夹胶", "夹层", "胶", "铝", "膜", "釉", "烤", "包装", "木箱", "铁架", "裸片",
-              "珍珠棉", "箱", "自提", "送", "运", "标", "质量", "含税", "定金", "余款", "工期", "交期", "附框", "U槽", "切割",
-              "原片", "打孔", "验货", "试验", "要求", "注",
-              # 「白色的3C加代码就行」这种钢化标的说法（2026-10-21 比对组订单组1：没摘进去，钢化那一行只写成「打CCC标」）
-              "3C", "3c", "CCC", "代码",
-              # 飞边、涂黑（2026-10-23 比对组组7：下料单备注「右侧竖向单边飞 / 边加涂黑（精磨 / 边）」抄出来折成三行，
-              # 「单边飞」那一行原先一个关键词都没有、没摘进去）
-              "飞", "涂黑",
-              # 膜系与副框（2026-10-27 比对组组8：料单表尾「双层超白LOWE，用南玻SUOWE-1,高透80」、聊天里「这副框到时候
-              # 我给你快递过去」「超白片是室内片」一个关键词都没有，膜系那一行写成光秃秃的号、粘附框由客户提供那半句没写）
-              "LOWE", "LOW-E", "Low-E", "low-e", "LowE", "L0W", "单银", "双银", "副框", "室内", "室外")
 
 #: 原件提到异形的说法（用户拍板 10：出现异形才提示磨边）
 #: 「三角」不单独算——组4 聊天里「画三角的是 15 厘」说的是手写记号，不是三角形玻璃
@@ -144,13 +130,6 @@ _PACK_LINE_RE = re.compile(r"珍珠棉|木箱|纸箱|铁箱|密封箱|铁架|裸
                            r"|^(?:双面|单面|室内面|室外面)?(?:整版)?(?:贴|覆)?(?:贴膜|保护膜)")
 _NOT_PACK_PREFIXES = ("膜", "镀", "钢化", "中空", "均质", "彩釉", "夹层", "夹胶", "原片", "项目名称", "彩")
 _NEGATE_BEFORE = "不无免非没"
-#: 原件里像地址、像送货说法的行也要摘给模型（2026-10-19 组5：聊天里那一行「山东省烟台市某区某某路8号」
-#: 一个关键词都没有，没摘进去，送货地点就没写）
-_ADDRESS_RE = re.compile(r"[省市区县镇乡].{0,14}(?:路|街|道|巷|号|园|开发区|工厂|厂)|送(?:货|到|至)|运(?:至|到|送)|交货地点|收货")
-#: 加工要求那一步摘句时先收的几种行（`_excerpt` 的 `extra_re`）：地址与送货说法、膜面在第几面、副框 / 附框、哪一片在室内。
-#: 它们常在原文末尾（聊天截图抄出来的字接在图纸几百行文字后面），按关键词挑的行一多就在封顶之前被挤掉；
-#: 聊天里一句话还常被折成两行（「肯定是第2面 / 和第4面从外边查」），后一行只有面号——2026-10-27 比对组组8
-_REQ_EXTRA_RE = re.compile(rf"(?:{_ADDRESS_RE.pattern})|第\s*[一二三四五六七八九十\d]+\s*面|副框|附框|室内片|室外片")
 
 
 def _delivery_checks():
@@ -312,8 +291,8 @@ _PLACE_LEAD_RE = re.compile(r"^(?:送货至|送货到|送至|送到|运至|运�
 def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str, str]:
     """包装与提货那一行按本厂写法定型（模型写了几行的合成一行：包装只认原件提到的那几样，提货取第一条核得上的说法）。
     **送到哪儿以第一遍交回的送货地点（`place`）为准**（要在原件里、不是本厂地址、不是自提）：第一遍看的是整份原件、
-    按规则「几份文件说法不一样时以聊天里最后说的为准」挑的；写法整理那一步只看摘出来的几行，会把开票资料上需方的注册地址
-    当成送货地点（2026-10-19 组5 第三次真跑）。模型写的「与前面订单一起送至…」留着前半句、地点换成它；「自提」「工厂装柜」
+    按规则「几份文件说法不一样时以聊天里最后说的为准」挑的；写法整理那一步（当时只看按关键词摘出来的几行）把开票资料上需方的注册地址
+    当成过送货地点（2026-10-19 组5 第三次真跑）。模型写的「与前面订单一起送至…」留着前半句、地点换成它；「自提」「工厂装柜」
     核得上的照旧。回 (定型之后的行, 说给人听的那句；空 = 和模型写的一个意思)。
     **模型那几行里一条提货说法都没核上、也没有送货地点时，按第一遍交回的提货方式（`mode`）补**（2026-10-23 用户拍板
     「送货地点与补『送货』」）：勾的送货、原件说了送货 → 「送货」；勾的自提、原件说了自提 → 「自提」（只说了装柜写「工厂装柜」）。
@@ -414,7 +393,7 @@ class Result:
     asks: list = field(default_factory=list)               # `program.Ask`：磨边（原件提到异形时）
     rules: list[str] = field(default_factory=list)         # 这一步带了哪几条规则（标题）
     flags: list[str] = field(default_factory=list)         # 要说给人听的
-    blind: bool = False                                    # 原文是空的（扫描件整份直发）：按第一遍抄回的内容摘句、核对
+    blind: bool = False                                    # 原文是空的（扫描件整份直发）：按第一遍抄回的内容给模型看、核对
 
     def receipt(self) -> dict:
         return {"跑了": self.ran, "调用": self.calls, "秒": self.seconds, "改了几种配置": self.config_changed,
@@ -475,41 +454,19 @@ def _render(pages) -> str:
     return render_rules(list(pages))
 
 
-# ---------------------------------------------------------------- 摘原件
+# ---------------------------------------------------------------- 给模型看的原件
 
-def _excerpt(source: str, words: tuple[str, ...], conf: dict, extra_re=None) -> str:
-    """原件里带这几个关键词的行（去重、保序、封顶；`extra_re` 对得上的行也算）。整份不发：这一步要的就是小上下文。"""
-    try:
-        max_lines, max_chars = int(conf.get("source_lines") or 60), int(conf.get("source_chars") or 4000)
-    except (TypeError, ValueError):
-        max_lines, max_chars = 60, 4000
-    seen: set[str] = set()
-    out: list[str] = []
-    size = 0
-    picked = []
-    for line in str(source or "").splitlines():
-        s = " ".join(line.split())
-        if not s or s in seen:
-            continue
-        extra = extra_re is not None and bool(extra_re.search(s))
-        if not (extra or any(w in s for w in words)):
-            continue
-        seen.add(s)
-        picked.append((extra, s[:300] if len(s) > 300 else s))
-    # `extra_re` 对得上的那几行（地址、送货说法）先收：它们常在原文末尾（聊天截图抄出来的字接在正文后面），
-    # 按关键词挑的行一多就在封顶之前把它们挤掉（2026-10-19 组5：聊天里的地址行没摘进去，送货地点就没写）
-    for extra, s in sorted(picked, key=lambda x: not x[0]):
-        if len(out) >= max_lines or size + len(s) > max_chars:
-            if extra:
-                continue
-            break
-        out.append(s)
-        size += len(s)
-    return "\n".join(out)
+def _source_for_model(text: str) -> str:
+    """原件整份给模型，给多少跟填表那一步一样；超长时截文件那一段的尾巴、临时信息留着（2026-12-17）。"""
+    # 局部 import：rule_review 在模块层 import 了本文件，顶层 import 会成环
+    from bll.formats.rule_review import clip_keep_notes, fill_limit
+
+    limit = fill_limit() or 60000
+    return clip_keep_notes(str(text or ""), limit)
 
 
 def first_pass_text(obj: dict, *, requirements: bool = True) -> str:
-    """扫描件整份直发时原文是空的：这一步摘句、核对都按**第一遍抄回的内容**——加工要求原句、说明段（`texts`）、
+    """扫描件整份直发时原文是空的：这一步给模型看、核对都按**第一遍抄回的内容**——加工要求原句、说明段（`texts`）、
     附加计费项、逐片的配置与编号、抬头那几格（2026-10-19 比对组组6：原先原文为空就一句都不核，
     配置那一步也看不到委外说明里的「3.04透明PVB」）。同抄图那条路的口径：核的是抄出来的那份字，不是原件。"""
     if not isinstance(obj, dict):
@@ -572,11 +529,11 @@ def _row_curved(row: dict) -> bool:
     return bool(_R_IN_NO_RE.search(no))
 
 
-def _config_prompt(keys: list[str], rules_text: str, excerpt: str, *, blind: bool = False) -> str:
+def _config_prompt(keys: list[str], rules_text: str, source: str, *, blind: bool = False) -> str:
     from bll.formats.sheet_facts import CURVED_MARK
 
     listed = "\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
-    label = "第一遍抄回的说明里和配置有关的几行" if blind else "原件里和配置有关的几行"
+    label = "第一遍抄回的内容" if blind else "原件"
     return (
         "把下面几种玻璃配置改写成本厂的写法。只输出一个 JSON 对象：\n"
         '{"configs": [{"原文": "照抄下面给你的那一行（连记号一起）", "写成": "改写之后的全称；不用改就原样写"}]}\n'
@@ -590,7 +547,7 @@ def _config_prompt(keys: list[str], rules_text: str, excerpt: str, *, blind: boo
         f"后面带着「{CURVED_MARK}」的那一种是弯玻璃（半径列有数），每一片写上「弯」（「半钢化」写「弯半钢化」），"
         "记号本身不写进去。\n"
         f"{rules_text}\n"
-        + (f"\n【{label}】\n{excerpt}\n" if excerpt else "")
+        + (f"\n【{label}】\n{source}\n" if source else "")
         + f"\n【要改写的配置】\n{listed}\n"
     )
 
@@ -630,14 +587,14 @@ _DECIDED_PART = ("\n【审单详情里人定的（以它为准）】\n{lines}\n"
                  "这几项照定下的写：原件里写着括号里那种说法的不照抄；定的是「否」「无」的那一项不写，也不写「无」。\n")
 
 
-def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str], fixed: list[str],
+def _req_prompt(current: str, rules_text: str, source: str, configs: list[str], fixed: list[str],
                 *, blind: bool = False, decided: str = "") -> str:
     cfg_lines = "\n".join(f"- {c}" for c in configs) if configs else "（没有）"
     fixed_lines = "、".join(f"「{x}」" for x in fixed) if fixed else ""
     # 扫描件整份直发那条路原文是空的：不挂 PDF（挂上一次十几分钟），只按第一遍抄回的改写法、一个字不添
     blind_note = ("原件是扫描件，你看不到原件：只按第一遍抄回的内容改写法与顺序，原件没有的一个字都不添。\n"
                   if blind else "")
-    label = "第一遍抄回的说明与备注里有关的几行" if blind else "原件里和加工要求有关的原句"
+    label = "第一遍抄回的说明与备注" if blind else "原件"
     multi = len(configs or []) >= 2
     shape = MULTI_SHAPE if multi else '{"requirements": ["一行一样", "一行一样"]}\n'
     return (
@@ -649,7 +606,7 @@ def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str],
         f"{rules_text}\n"
         f"\n【这份单据的玻璃配置（已按本厂写法）】\n{cfg_lines}\n"
         f"\n【第一遍逐字抄回的加工要求】\n{current or '（空）'}\n"
-        + (f"\n【{label}】\n{excerpt}\n" if excerpt else "")
+        + (f"\n【{label}】\n{source}\n" if source else "")
         + (_DECIDED_PART.format(lines=decided) if decided else "")
         + "\n【程序会自己贴、不用你写的几行】\n"
         + (f"{fixed_lines}；" if fixed_lines else "")
@@ -1098,18 +1055,17 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
     res = Result()
     if not isinstance(obj, dict):
         return res
-    conf = settings(cfg)
     fill, config_rules, req_rules = split_rules(rule_pages)
     res.rules = [p.title for p in config_rules + req_rules]
     started = time.perf_counter()
     source = str(source_text or "")
-    # 扫描件整份直发那条路原文是空的：这一步不挂 PDF，摘句与逐句核都按第一遍抄回的内容（`first_pass_text`）
+    # 扫描件整份直发那条路原文是空的：这一步不挂 PDF，给模型看与逐句核都按第一遍抄回的内容（`first_pass_text`）
     blind = not source.strip()
     res.blind = blind
     basis = first_pass_text(obj) if blind else source
     keys = _config_keys(obj, facts)
     if keys and config_rules:
-        prompt = _config_prompt(keys, _render(config_rules), _excerpt(basis, _CONFIG_WORDS, conf), blind=blind)
+        prompt = _config_prompt(keys, _render(config_rules), _source_for_model(basis), blind=blind)
         answer, err = _ask(prompt, cfg=llm_cfg, progress=progress, should_stop=should_stop)
         res.calls += 1
         if err:
@@ -1130,9 +1086,9 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
         else:
             configs = list(dict.fromkeys(str(r.get("product_config") or "").replace(CURVED_MARK, "")
                                          for r in obj.get("items") or [] if isinstance(r, dict) and r.get("product_config")))
-        # 扫描件：摘给模型的是第一遍抄回的说明段（加工要求原句本来就整段摆在上面，不再摘一遍）
+        # 扫描件：给模型看的是第一遍抄回的说明段（加工要求原句本来就整段摆在上面，不再给一遍）
         beside = first_pass_text(obj, requirements=False) if blind else source
-        prompt = _req_prompt(current, _render(req_rules), _excerpt(beside, _REQ_WORDS, conf, _REQ_EXTRA_RE),
+        prompt = _req_prompt(current, _render(req_rules), _source_for_model(beside),
                              configs, [c for c in _fixed_cores() if c], blind=blind, decided=decided_lines(source))
         answer, err = _ask(prompt, cfg=llm_cfg, progress=progress, should_stop=should_stop)
         res.calls += 1

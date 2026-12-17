@@ -135,21 +135,6 @@ def test_sealant_already_in_the_line_is_left_alone() -> None:
     assert program.apply([R31], req, FRAME_GLUE, [{"product_config": HUMAN}], "contract_flat").requirements == req
 
 
-# ---------------------------------------------------------------- 写法整理摘句
-
-def test_excerpt_keeps_the_chat_lines_about_faces_and_the_frame() -> None:
-    from bll.formats import wording_pass as w
-
-    drawing = "\n".join(f"副框粘接加工图{n}" for n in "一二三四五六七八九十") + "\n" + "\n".join(
-        f"{t}+12Ar+{t}L0W-E+12Ar+{t}L0W-E（暖边）三玻两腔中空钢化超白玻璃 第{t}张" for t in range(40))
-    chat = ("附框是您那边提供吗\n是的，这副框到时候我给你快递过去啊。\n超白是室内片是吗\n"
-            "如果特殊图纸没有特殊要求的，肯定是第2面\n和第4面从外边查\n对，超白片是室内片")
-    note = "双层超白LOWE，用南玻SUOWE-1,高透80"
-    got = w._excerpt(f"{note}\n{drawing}\n{chat}", w._REQ_WORDS, w.settings(), w._REQ_EXTRA_RE)  # noqa: SLF001
-    for line in ("和第4面从外边查", "是的，这副框到时候我给你快递过去啊。", "对，超白片是室内片", note):
-        assert line in got.splitlines(), line
-
-
 # ---------------------------------------------------------------- 编号
 
 @every_row("no, frame, want", [
@@ -269,3 +254,5 @@ def test_plan_asks_carry_the_frame_question_and_its_choices() -> None:
     form.frame_ask = (ai_form.FRAME_ASK, "副框米数", ["38.17（一条宽）"])
     asks = any_export._plan_asks(form, load_layout("contract_flat"))           # noqa: SLF001
     assert (ai_form.FRAME_ASK, "副框米数", "") in asks
+
+# 2026-12-17 写法整理不再按关键词挑行（整份给模型），测挑行的用例删了：test_excerpt_keeps_the_chat_lines_about_faces_and_the_frame。
