@@ -363,3 +363,24 @@ def test_the_factorys_own_account_never_lands_in_a_detail_row(monkeypatch) -> No
     assert rows[0][3] == "精磨四边；" and rows[1][3] == "" and rows[2][3] == "异形"
     monkeypatch.setattr(company, "profile", lambda: {})
     assert ai_convert.strip_own_marks([["x", "538012019988"]]) == 0, "本厂资料读不出就不拦"
+
+
+def test_a_transcribed_html_table_is_laid_out_with_its_merged_cells(monkeypatch) -> None:
+    """抄字的表格写成 HTML（2026-12-16 用户「表格抄成 HTML」）：表头「规 格」一格跨两列（下面分高度、宽度），原先抄成「|」只写一段，
+    表头比数据行少一格、数量往后全错一位（订单组1 两张截图）。现在照 colspan 展开，表头与数据行逐格对齐；问法里写着要 HTML。"""
+    from bll.formats.ai_convert import extract_text
+    from bll.formats.content import Content
+
+    seen: dict = {}
+    html = ('订单<table><tr><td>序号</td><td>编号</td><td colspan="2">规 格</td><td>数量（块）</td><td>金额</td></tr>'
+            '<tr><td></td><td></td><td>高度</td><td>宽度</td><td></td><td></td></tr>'
+            '<tr><td>1</td><td>一层客厅南</td><td>2655</td><td>2957</td><td>1</td><td>4160.94</td></tr></table>注：自提')
+    _stub_chat(monkeypatch, json.dumps({"text": html}, ensure_ascii=False), seen)
+    x = extract_text(Content(path="p.png", fmt="image", images=[b"\x89PNG"], ok=True))
+    rows = [ln.split("|") for ln in x.text.splitlines() if "|" in ln]
+    assert rows[0] == ["序号", "编号", "规 格", "", "数量（块）", "金额"]
+    assert rows[1] == ["", "", "高度", "宽度", "", ""], "行尾空格留着：每行一样宽、表不在半截断开"
+    assert rows[2] == ["1", "一层客厅南", "2655", "2957", "1", "4160.94"]
+    assert rows[0].index("数量（块）") == rows[2].index("1", 2)
+    assert x.text.startswith("订单") and x.text.endswith("注：自提")
+    assert "colspan" in json.dumps(seen["messages"], ensure_ascii=False)

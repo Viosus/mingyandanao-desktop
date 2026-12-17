@@ -237,6 +237,26 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
 
 # ---------------------------------------------------------------- 提取文字
 
+#: 抄字时表格怎么写（2026-12-16 用户「表格抄成 HTML」）：原先让模型写成「|」隔开的一行行字，一格横跨几列的（表头「规 格」下面分
+#: 「高度 / 宽度」）只能写成一段，表头比数据行少一格，程序按位置对列整体错一位（订单组1 两张截图次次如此：数量对到空处、行金额
+#: 读成单价）。HTML 的 colspan / rowspan 写得出合并格，抄回来当场照 `parsex.html_table_rows` 展开成对齐好的「|」行
+#: （`_tables_as_rows`），下游（核对框、整理补行、宽高先后、收件箱、整理页填表）照旧拿「|」行。
+TABLE_AS_HTML = ("一格横跨几列、几行的写 colspan / rowspan（表头「规格」下面分「高度」「宽度」两小列，「规格」那一格就写 colspan=\"2\"），"
+                 "空着的格也写一个空的 <td></td>；表格外面的字照常一行一行写；")
+_HTML_TABLE_RE = re.compile(r"<table\b.*?</table\s*>", re.I | re.S)
+
+
+def _tables_as_rows(text: str) -> str:
+    """抄回来的字里的 HTML 表格 → 一行一行「|」隔开的格（合并格的字记在左上那一格，被它盖住的格留空，同 ParseX 那条路）。
+    没有 HTML 表格的（模型照老写法写了「|」）原样交回。"""
+    if "<table" not in str(text or "").lower():
+        return str(text or "")
+    from bll.formats.parsex import html_table_rows
+
+    return _HTML_TABLE_RE.sub(lambda m: "\n" + "\n".join(html_table_rows(m.group(0), keep_width=True)) + "\n",
+                              str(text)).strip()
+
+
 #: 抄字时手写的记号也要抄出来（2026-10-16 比对组组4：订货明细上客户手画了三角，聊天里说「画三角是15厘，其余是10厘」，
 #: 员工照三角改了厚度；而视觉模型逐字抄录时把三角当成墨迹丢掉了，连压在三角底下的高度数字也一起丢了）。
 #: 记号写成字、跟在那一格后面，下一步填表的模型才看得见；记号本身是什么意思由聊天、临时信息、规则说，这里只管抄。
@@ -329,7 +349,7 @@ def _vision_text(head: str, images: list[bytes], *, cfg: dict | None, progress, 
                                             should_stop=should_stop, model=model)
         if err:
             return "", err, transient
-        texts.append(str((obj or {}).get("text") or "").strip())
+        texts.append(_tables_as_rows(str((obj or {}).get("text") or "").strip()))
     return "\n".join(t for t in texts if t).strip(), "", False
 
 
@@ -400,7 +420,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         # 同一份扫描合同，直发读对合同号，渲染成图那条把年份抄错了一年）
         obj, err, transient = _ask_text_x(
             "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
-            "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+            "表格写成 HTML 表格（<table><tr><td>…</td></tr></table>）：" + TABLE_AS_HTML + "看不清的字写「？」，"
             + HANDWRITTEN_MARKS + LIST_NUMBERS +
             "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
             "只输出一个 JSON 对象：" + _TEXT_REPLY,
@@ -408,7 +428,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         if err == _STOPPED:
             out.note, out.transient = err, True
             return out
-        text = "" if err else str((obj or {}).get("text") or "").strip()
+        text = "" if err else _tables_as_rows(str((obj or {}).get("text") or "").strip())
         if err or _too_short(text, content.pages, opts):
             # 千问这一次没成、或者只抄出几个字：整份交给文档解析服务再读一遍（2026-11-08，`parsex` 文件头）
             from bll.formats import parsex
@@ -450,7 +470,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         return out
 
     head = ("请把图上能看到的全部文字逐字抄录下来，按图上的阅读顺序、一行一行写；"
-            "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+            "表格写成 HTML 表格（<table><tr><td>…</td></tr></table>）：" + TABLE_AS_HTML + "看不清的字写「？」，"
             + HANDWRITTEN_MARKS + LIST_NUMBERS +
             "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
             "只输出一个 JSON 对象：" + _TEXT_REPLY)

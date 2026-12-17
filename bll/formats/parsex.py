@@ -572,8 +572,10 @@ class _TableParser(HTMLParser):
             self._cell.append(data)
 
 
-def html_table_rows(html: str) -> list[str]:
-    """一张 HTML 表 → 一行一行（格之间「|」，行尾空格去掉，全空的行不要）。"""
+def html_table_rows(html: str, *, keep_width: bool = False) -> list[str]:
+    """一张 HTML 表 → 一行一行（格之间「|」，行尾空格去掉，全空的行不要）。`keep_width`：行尾空格留着、每行一样宽
+    （千问抄字那一路，`ai_convert._tables_as_rows`：备注一格跨几行时下面那几行只剩序号，去掉行尾空格就成了不带竖线的一行、
+    把表切断，2026-12-16 订单组1 员工那张）。"""
     parser = _TableParser()
     try:
         parser.feed(str(html or ""))
@@ -582,10 +584,14 @@ def html_table_rows(html: str) -> list[str]:
         print(f"[parsex] 表格解不开: {exc!r}", file=sys.stderr, flush=True)
         return []
     out: list[str] = []
+    width = max((len(r) for r in parser.rows), default=0)
     for row in parser.rows:
         cells = list(row)
-        while cells and not cells[-1]:
-            cells.pop()
+        if keep_width:
+            cells += [""] * (width - len(cells))
+        else:
+            while cells and not cells[-1]:
+                cells.pop()
         if any(c for c in cells):
             out.append("|".join(cells))
     return out
