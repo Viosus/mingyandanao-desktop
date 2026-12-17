@@ -85,7 +85,7 @@ def test_an_archived_run_is_judged_against_the_current_standard(tmp_path, groups
     assert rcg.judged(crashed, "ga", spec) is None
 
 
-def test_an_old_archive_without_recorded_facts_is_read_from_its_workbook(tmp_path) -> None:
+def test_an_old_archive_without_recorded_facts_is_not_judged_right_without_the_model(tmp_path) -> None:
     openpyxl = pytest.importorskip("openpyxl")
     gdir = tmp_path / "老存档" / "ga"
     gdir.mkdir(parents=True)
@@ -97,10 +97,12 @@ def test_an_old_archive_without_recorded_facts_is_read_from_its_workbook(tmp_pat
         ws.append(row)
     wb.save(gdir / "ours_0.xlsx")
     (gdir / "summary.json").write_text(json.dumps({"plans": [{"n": 0, "diff": []}]}), encoding="utf-8")
-    expect = [{"逐片": [{"编号": "A-1", "高": 2000, "宽": 1000, "数量": 2, "单价": 300}], "合计金额": 1200}]
-    assert rcg.judged(tmp_path / "老存档", "ga", {"expect": expect})[0]["判"] == cf.OK
-    expect[0]["逐片"][0]["数量"] = 3
-    assert rcg.judged(tmp_path / "老存档", "ga", {"expect": expect})[0]["判"] == cf.WRONG
+    # 2026-12-16 第四笔 B3 起：不问模型、又没记过这种表头，读不出逐片（原先靠 `contract_diff` 按位置读六个数那一道，量过对真文件
+    # 一次没出力、删了）——2026-11-24 之前没记硬数据的老存档判不了「对」，照实不给对
+    expect = [{"逐片": [{"编号": "A-1", "高": 2000, "宽": 1000, "数量": 2, "单价": 300}]}]
+    got = rcg.plan_facts(tmp_path / "老存档", "ga")
+    assert got and not ((got[0][1] or {}).get("逐片"))
+    assert rcg.judged(tmp_path / "老存档", "ga", {"expect": expect})[0]["判"] != cf.OK
 
 
 def test_the_parent_judges_by_the_recorded_facts_and_never_asks_the_model(tmp_path, monkeypatch) -> None:

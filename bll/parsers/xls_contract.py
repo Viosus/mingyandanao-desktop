@@ -64,7 +64,11 @@ def parse_contract(path: str, *, all_fees: bool = False, ask=None, ask_rows=None
     # 委外单上写着「受托方：锦绣前程」，供方认得没错，可它不是我们的合同（2026-12-15 真跑组2）
     not_contract = bool(got.doc) and got.doc != "合同"
     contract.supplier = "" if not_contract else f.get("supplier", "")
-    contract.customer = f.get("customer", "")
+    # 需方是本厂自己的不收（「甲方：锦绣前程（盖章）」那种，本厂在别家模板上是甲方）：空着问人（程序核，判据在 `company.is_own_name`）
+    from bll import company
+
+    customer = f.get("customer", "")
+    contract.customer = "" if company.is_own_name(customer) else customer
     contract.order_date = dates.iso(dates.parse(f.get("order_date", "")))
     contract.delivery_date = dates.iso(dates.parse(f.get("delivery_date", "")))
     contract.pickup_method = _pickup(f.get("pickup_method", ""))
@@ -79,8 +83,17 @@ def parse_contract(path: str, *, all_fees: bool = False, ask=None, ask_rows=None
         contract.price_rows = [ContractPriceRow(product_config=m.product_config, size_tier="", area_m2=m.area_m2,
                                                 unit_price=m.unit_price, amount=m.amount)
                                for m in merge_piece_rows(piece_table(sr).rows)]
-    contract.extra_rows = [_extra(fee) for fee in sr.fees
+    # 附加计费每一张表都收（合同那张没写、写在明细那张的也收，2026-12-07 用户第 10 条；原先 `contract_diff._extras_from_cells`
+    # 按「××共计N米」补读，2026-12-16 第四笔 B3 删了挪到这里），同一个名目只收一次
+    fees, names = [], set()
+    for one in [sr] + [r for r in got.reads if r is not sr]:
+        for fee in one.fees:
+            key = "".join(str(fee.name or "").split())
+            if key and key not in names:
+                names.add(key)
+                fees.append(fee)
+    contract.extra_rows = [_extra(fee) for fee in fees
                            if fee.bucket == "priced" or (all_fees and fee.bucket == "more")]
     if all_fees:
-        contract.unpriced_extras = [_extra(fee) for fee in sr.fees if fee.bucket == "unpriced"]
+        contract.unpriced_extras = [_extra(fee) for fee in fees if fee.bucket == "unpriced"]
     return contract

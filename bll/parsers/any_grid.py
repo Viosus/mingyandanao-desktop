@@ -7,14 +7,14 @@
 的补读，全都只认 xlrd 打得开的 .xls / .xlsx。Word、RTF、网页表格改名的假 Excel、Excel 2003 XML、CSV 原先一律在
 `xlrd.open_workbook` 那一句抛错，交回「读不出来（出了意外错误），只能比 Excel 合同……」。
 
-这里把它们摆成同样的格子，交给 `write_book` 写成一份临时 .xlsx，合同读法照读：
+这里把它们摆成同样的格子，交给 `book_of` 摆成一份临时工作簿（调用方存成 .xlsx），合同读法照读：
 - Word（.docx）：正文按文档先后，一段一行（字在第一格），表格照行照格摆。**合并的格子只在左上角那一格写字**：python-docx 给
   合并格的每一格同一个 `w:tc`，照摆的话大合同「合计—(人民币)：RMB …」那一整句摆七遍、「备注」那一整栏摆十几遍；
 - 老版 Word（.doc / .wps）：`doc_io.read_doc` 的 blocks，同样摆法（没有合并信息，合并格只有第一格有字）；
 - RTF：一行一行，制表符分格；
 - 网页表格改名的假 Excel、Excel 2003 XML、CSV，以及 xlrd 打不开的 .xlsx：`table_read.read_grids`；纯文本一行一格。
 
-`write_book` 写的时候纯数字的格子写成数（合同读法里定金、价档、合计认的是数字格）；「007」这种前面带 0 的、带千分位的照字留着
+`book_of` 摆的时候纯数字的格子写成数（合同读法里定金、价档、合计认的是数字格）；「007」这种前面带 0 的、带千分位的照字留着
 （`piece_table` 自己认文字格里的数）。Excel 不收的控制字符去掉，一格最多 32767 个字。
 
 纯 bll、零 Qt、零模型，只写调用方给的那一个文件。
@@ -167,8 +167,9 @@ def _title(name: str, n: int, used: set) -> str:
     return title
 
 
-def write_book(sheets, out_path) -> Path:
-    """[(表名, 格子)] 写成一份 .xlsx（一张表一张工作表）。回写出来的路径。"""
+def book_of(sheets):
+    """[(表名, 格子)] 摆成一个 openpyxl 工作簿（一张表一张工作表，不存盘）。Word 大合同导出时照它记读法
+    （`own_reading.laid_out`，读回那一头 `contract_diff.as_workbook` 同一个摆法，2026-12-16）。"""
     from openpyxl import Workbook
 
     wb = Workbook()
@@ -183,6 +184,4 @@ def write_book(sheets, out_path) -> Path:
                     ws.cell(row=r, column=c, value=_value(text))
     if not wb.sheetnames:
         wb.create_sheet("正文")
-    out = Path(str(out_path))
-    wb.save(str(out))
-    return out
+    return wb

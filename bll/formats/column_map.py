@@ -569,7 +569,14 @@ def _size_key(order: str) -> str:
     from bll.quote.size_order import written_first
 
     first = written_first()
-    return {"width": "size_wh", "height": "size_hw"}.get(first, "")
+    got = {"width": "size_wh", "height": "size_hw"}.get(first, "")
+    guess = getattr(_LOCAL, "guess_size", None)
+    if not got and guess is not None:
+        # 录进 ERP 读合同那一读（`guessing_size_order`）：照书写先后摆成前宽后高、记下猜过（2026-12-12 拍板，12-16 用户
+        # 「录 ERP 照 12-12 先摆再核」）——录之前人逐行核对；整理、核对、报价照旧不猜
+        guess["used"] = True
+        return "size_wh"
+    return got
 
 
 def _numeric(name: str, grid, header_idx: int, span: int, col_at: dict) -> tuple[dict | None, str]:
@@ -1023,6 +1030,19 @@ def without_model():
         _LOCAL.off = before
 
 
+@contextlib.contextmanager
+def guessing_size_order():
+    """这一段里（这一个线程上）宽高写在同一格、表头没说先后、本厂也没定规则的那一列不扔：照书写先后摆成前宽后高，
+    交回的字典里 `used` 记着猜没猜过（调用方记成程序替人定的、录之前人逐行核对）。只有录进 ERP 读合同这么用。"""
+    before = getattr(_LOCAL, "guess_size", None)
+    holder = {"used": False}
+    _LOCAL.guess_size = holder
+    try:
+        yield holder
+    finally:
+        _LOCAL.guess_size = before
+
+
 def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", all_fees: bool = False,
                   with_unsized: bool = False, model: bool = True, tiers: bool = False) -> Reading:
     """读一份 Excel 表（见文件头「怎么读」）。`ask(提示词) -> dict`：认表问模型的办法、`ask_rows`：认行的，不给都用 `ask_model`
@@ -1070,6 +1090,20 @@ def read_grids(name, grids, *, maps: list[dict] | None = None, merged: dict | No
                      all_fees=all_fees, with_unsized=with_unsized, tiers=tiers, book=book)
     return _by_columns(p, grids, [], book, ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
                        with_unsized=with_unsized, model=model, tiers=tiers)
+
+
+def _heads_only(p: Path, grids, rows_ask) -> Reading:
+    """合同那一读（`tiers`）认表说没有玻璃明细表：整份交认行那一问，只收抬头（需方、日期、提货方式、加工要求……），逐片没有、
+    `why` 照旧是没认出明细。合同一份只有抬头、明细另一份（2026-12-14 录进 ERP 两份并成一张录）原先靠 `contract_diff._fill_from_cells`
+    按标签词补读，2026-12-16 第四笔 B3 那一道删了，挪到定义处。没问成、一样都没读出就是没认出。"""
+    from bll.formats import table_rows as tr
+
+    if rows_ask is None:
+        return Reading(why=_NOT_FOUND)
+    lays = [tr.Layout(name, grid, -1, 0, {}) for name, grid in grids]
+    items, _why, doc = tr.ask_items(p.name, lays, rows_ask)
+    reads = [sr for sr in (tr.read_layout(lay, items) for lay in lays) if sr.fields] if items else []
+    return Reading(why=_NOT_FOUND, reads=reads, doc=doc if reads else "")
 
 
 def _bare_followers(p: Path, grids, maps: list[dict], book: _Book) -> set[str]:
@@ -1124,7 +1158,12 @@ def _by_columns(p: Path, grids, tried: list, book: _Book, *, ask, ask_rows, conn
         print(f"[column_map] {p.name} 对列没问成: {exc!r}", file=sys.stderr, flush=True)
         return _best(tried) or Reading(why=why, unasked=True, told=why)
     maps = _maps_from_answer(answer, grids)
-    got = _read(p, grids, maps, **how) if maps else Reading(why=_NOT_FOUND)
+    if maps:
+        got = _read(p, grids, maps, **how)
+    elif tiers:
+        got = _heads_only(p, grids, how["rows_ask"])
+    else:
+        got = Reading(why=_NOT_FOUND)
     got.asked = True
     if got.ok:
         _remember(conn, got.seen)

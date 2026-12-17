@@ -210,6 +210,97 @@ def product_rows(data: dict) -> list[dict]:
     return rows
 
 
+# ---------------------------------------------------------------- 自带读法
+
+#: 产品表一行从左到右写了什么（`_fill_table` 的先后；第一格是序号）
+_ROW_KEYS = ("seq", "config", "size", "qty", "area", "unit_price", "amount")
+#: 那几样在认表答案里叫什么（尺寸一格「高*宽」：`size_hw`，见 `own_reading`）
+_ROLE_OF = {"config": "product_config", "size": "size_hw", "qty": "qty", "area": "total_area_m2",
+            "unit_price": "unit_price", "amount": "amount"}
+
+
+def _columns_by_values(cells: list[str], written: list[str]) -> dict[str, int]:
+    """照写进去的字从左往右认列（列号从 1 起）：合并格在格子里会重复出现，认过的不再认；写的是空串的那一样不认。"""
+    out: dict[str, int] = {}
+    j = 0
+    for ci, cell in enumerate(cells, start=1):
+        while j < len(written) and not written[j]:
+            j += 1
+        if j >= len(written):
+            break
+        if _same_text(cell, written[j]):
+            out[_ROW_KEYS[j]] = ci
+            j += 1
+    return out
+
+
+def _same_text(cell: str, written: str) -> bool:
+    """格子里的字与写进去的一样：逐字一样，或者都是数、数一样（「4.00」摆进工作簿再读出来是「4」）。"""
+    from bll.numfmt import parse_num
+
+    a, b = cell.strip(), written.strip()
+    if a == b:
+        return True
+    x, y = parse_num(a), parse_num(b)
+    return x is not None and y is not None and abs(x - y) < 1e-9
+
+
+def _stamp_reading(out: Path, rows: list[dict], filled: dict, ship, *, tiers: bool, extras: int) -> bool:
+    """大合同自带读法（2026-12-16 第四笔 B3，用户选「大合同也自带读法」）：照读回那一头的摆法摆成格子（`own_reading.laid_out`），
+    **照写进去的字**找到产品表（第一行明细：序号「1」、配置、尺寸……逐格对得上），记表头、各列、每一行是什么、合计、需方、
+    提货方式、加工要求，写进 docx 自己的属性（`own_reading.write_docx`，不放内容）。尺寸「高*宽」一格记成先高后宽。
+    找不到、写不进去都不碍出单（读的时候照旧问模型）。"""
+    from bll.formats import own_reading
+
+    if not rows:
+        return False
+    wb = own_reading.laid_out(out)
+    if wb is None:
+        return False
+    ws = wb.worksheets[0]
+    texts = {r: [own_reading._text(ws.cell(row=r, column=c).value)  # noqa: SLF001 - 读格子那一份写法
+                 for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)}
+    first = rows[0]
+    written = ["1"] + [str(first.get(k) or "") for k in _ROW_KEYS[1:]]
+    start, cols = 0, {}
+    for r, cells in texts.items():
+        got = _columns_by_values(cells, written)
+        if "seq" in got and "config" in got and len(got) >= len([w for w in written if w]):
+            start, cols = r, got
+            break
+    if not start or start < 2:
+        return False
+    marks = own_reading.Marks("合同")
+    roles = {_ROLE_OF[k]: c for k, c in cols.items() if k in _ROLE_OF}
+    if tiers:
+        roles.pop("size_hw", None)          # 价档那一格写的是「3米以内…」，不是尺寸
+    marks.table(ws, start - 1, 1, roles)
+    n_pieces = len(rows) - extras
+    for i, row in enumerate(rows):
+        r = start + i
+        if i >= n_pieces:
+            marks.item(ws, r, "fee", name=cols["config"], **({"amount": cols["amount"]} if row.get("amount") else {}))
+        elif tiers:
+            marks.item(ws, r, "group", config=cols["config"])
+            if "size" in cols:
+                marks.item(ws, r, "tier", label=cols["size"])
+    total = str(filled.get("total_amount") or "").strip()
+    end = start + len(rows)
+    if total and end in texts and total in texts[end][0]:
+        marks.item(ws, end, "total", amount=(1, total))
+    remark_col = max(cols.values()) + 1
+    remark = texts.get(start, [])[remark_col - 1] if remark_col <= len(texts.get(start, [])) else ""
+    if remark.strip():
+        marks.item(ws, start, "requirements", cell=remark_col)
+    marks.field_after_label(ws, "customer", str(filled.get("customer") or ""), before_row=start - 1)
+    word = {True: "送货", False: "自提"}.get(ship)
+    if word:
+        hit = next((r for r in range(end + 1, ws.max_row + 1) if "√" in texts[r][0] and word in texts[r][0]), 0)
+        if hit:
+            marks.item(ws, hit, "pickup_method", cell=(1, word))
+    return own_reading.write_docx(out, marks, wb)
+
+
 # ---------------------------------------------------------------- 加工要求 → 备注、包装
 
 def _pack_parts(line: str) -> list[str]:
@@ -652,6 +743,8 @@ def render_big_contract(data: dict, values: dict, *, out_path: str | Path | None
     out.parent.mkdir(parents=True, exist_ok=True)
     _wipe_doc_properties(doc)
     doc.save(str(out))
+    _stamp_reading(out, rows, filled, ship, tiers=bool(data.get("contract_items")),
+                   extras=len(data.get("contract_extras") or []))
 
     n_items = len(data.get("items") or []) if not data.get("contract_items") else len(data["contract_items"])
     note = f"已按模板「{template.name}」生成，产品表 {len(rows)} 行"

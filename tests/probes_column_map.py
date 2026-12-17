@@ -20,7 +20,7 @@ _SHEET_RE = re.compile(r"^【工作表 (.*)】$")
 _ROW_RE = re.compile(r"^(\d+) \| ?(.*)$")
 _WS_RE = re.compile(r"[\s　]+")
 #: 认行那一问每张表的抬头：表头在第几行（续表没有）、各列是什么
-_ROWS_HEAD_RE = re.compile(r"^【工作表 (.*?)】(?:表头在第 (\d+) 行|这张没有表头，各列同「.*?」)（(.*)）$")
+_ROWS_HEAD_RE = re.compile(r"^【工作表 (.*?)】(?:表头在第 (\d+) 行|这张没有表头，各列同「.*?」|这张没有玻璃明细表)（(.*)）$")
 _ZH_ROLE = {"宽×高": "size", "高×宽": "size", "编号": "glass_no", "标识": "mark", "序号": "seq", "宽": "width_mm", "高": "height_mm", "数量": "qty",
             "配置": "product_config", "单片面积": "piece_area_m2", "面积": "total_area_m2", "单价": "unit_price",
             "金额": "amount", "图号": "drawing_no", "副框图号": "frame_drawing_no", "半径": "radius_mm", "备注": "remark"}
@@ -75,7 +75,7 @@ def _role(cell: str) -> str:
         return "product_config"
     if "宽" in c and "高" in c:
         return "size"                    # 「规格(宽×高)」：宽高写在同一格
-    if "宽" in c:
+    if "弧长" in c or "宽" in c:         # 弯玻璃的宽 = 外面那一面的弧长
         return "width_mm"
     if "高" in c:
         return "height_mm"
@@ -202,7 +202,9 @@ def _sized(cells: dict, cols: dict) -> tuple[bool, bool]:
             any(_is_num(cells.get(c)) for c in cols.get("height_mm", [])))
 
 
-_FIELD_LEADS = (("供方", "supplier"), ("需方", "customer"), ("订货时间", "order_date"), ("订货日期", "order_date"),
+_FIELD_LEADS = (("供方", "supplier"), ("需方", "customer"), ("客户名称", "customer"), ("订货单位", "customer"),
+                ("购货单位", "customer"), ("定作方", "customer"), ("甲方", "customer"), ("客户", "customer"),
+                ("订货时间", "order_date"), ("订货日期", "order_date"), ("签订日期", "order_date"),
                 ("交货时间", "delivery_date"), ("交货日期", "delivery_date"), ("提货方式", "pickup_method"),
                 ("加工要求", "requirements"))
 _PROJECT_RE = re.compile(r"项目名称[：:]\s*(\S+)")
@@ -219,7 +221,8 @@ def _fields(name: str, r: int, cells: dict, seen: set, items: list) -> None:
     for c, t in sorted(cells.items()):
         k = _compact(t)
         for lead, kind in _FIELD_LEADS:
-            if k.startswith(lead) and kind not in seen and not (kind in ("supplier", "customer") and "单位" in k):
+            if (k.startswith(lead) and kind not in seen
+                    and not (kind in ("supplier", "customer") and "单位" in k and "单位" not in lead)):
                 seen.add(kind)
                 at = c
                 if kind == "pickup_method" and "√" not in t:      # 打了勾的那一项在右边另一格

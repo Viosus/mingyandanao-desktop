@@ -245,8 +245,13 @@ def rows_prompt(name: str, layouts: list[Layout]) -> str:
     for lay in layouts:
         if budget <= 0:
             break
-        head = (f"【工作表 {lay.name}】表头在第 {lay.header_idx + 1} 行（{_legend(lay.col_at)}）" if lay.header_idx >= 0
-                else f"【工作表 {lay.name}】这张没有表头，各列同「{lay.follows}」（{_legend(lay.col_at)}）")
+        if lay.header_idx >= 0:
+            head = f"【工作表 {lay.name}】表头在第 {lay.header_idx + 1} 行（{_legend(lay.col_at)}）"
+        elif lay.follows:
+            head = f"【工作表 {lay.name}】这张没有表头，各列同「{lay.follows}」（{_legend(lay.col_at)}）"
+        else:
+            # 合同那一读认表说没有玻璃明细表（只有抬头的合同，`column_map._heads_only`）：只要抬头那几样
+            head = f"【工作表 {lay.name}】这张没有玻璃明细表（只认抬头：供方、需方、日期、提货方式、项目名称、加工要求）"
         lines = [head]
         for r, row in enumerate(lay.grid[:min(_ROWS_PER_SHEET, budget)]):
             text = _row_text(row, _CELL_CHARS if piece_like(row, lay.col_at) else _NOTE_CHARS)

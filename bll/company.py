@@ -125,6 +125,20 @@ def bare(text) -> str:
     return re.sub(r"[\s\-－—_/·.]", "", unicodedata.normalize("NFKC", str(text or "")))
 
 
+def is_own_name(value) -> bool:
+    """这个名字是不是本厂自己（本厂资料的厂名包在里面，或者正是简称）。本厂资料读不出就当不是。
+    厂名后半截被章盖住、只认出前面一长截的（2026-12-12 照片实见「锦绣前程玻璃有限责」）也算：前缀至少占厂名六成。
+    原在 `contract_diff._own_company`（只管它按标签补读的需方），2026-12-16 第四笔 B3 挪来：读合同时模型说的需方也照它核
+    （`xls_contract.parse_contract`）。"""
+    got = bare(value)
+    if not got:
+        return False
+    names = own_marks(("name",))
+    shorts = own_marks(("short_name",))
+    return (any(n in got or (n.startswith(got) and len(got) >= max(4, 0.6 * len(n))) for n in names)
+            or got in shorts)
+
+
 def own_marks(fields=OWN_FIELDS, prof: dict | None = None) -> list[str]:
     """本厂资料里那几格去掉分隔符之后的样子（读不出就是空表；短于 4 个字的不要，免得误伤）。"""
     try:

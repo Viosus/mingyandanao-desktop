@@ -20,6 +20,11 @@
   插了行、改了合计那一行的字、换了一张表、属性版本认不得——都核不上。玻璃那几行不记：宽高数量改了照样读
   （读的是格子里的数，不是属性）；改出来合计对不上，由 `column_map` 的自检照旧说。
 - 文字的写法两头同一个函数（`check.table_read._text`，读格子那一份）；锚去空白后比，截段按原文比。
+- **Word 大合同**（2026-12-16 第四笔 B3，用户选「大合同也自带读法」）：读回时 Word 照 `any_grid` 摆成一张「正文」表再读
+  （`contract_diff.as_workbook`），写的那一头照同一个摆法先摆一遍（`laid_out`）、照写进去的字找到产品表那几行记
+  （`exports_big_contract._stamp_reading`），读法写进 docx 自己的 `docProps/custom.xml`（`write_docx`）；读回摆临时工作簿时
+  把它带过去（`carry`）。尺寸「1600*9000」写在同一格、先高后宽，记成 `size_hw` 那一列，交认表答案时写成 `size` + `size_order`
+  （原先 `contract_diff` 按大合同表头那两个词写死高×宽，没定「照书写先后」规则的厂读不出尺寸）。
 
 线程：读一次 zip 里一个小部件，不连库、不问模型。永不抛（读不了当没有）。
 """
@@ -82,7 +87,8 @@ class Marks:
         return next((s for s in self._sheets if s["ws"] is ws), None)
 
     def table(self, ws, header_row: int, span: int, cols: dict) -> None:
-        """这张表的表头在第几行、占几行，每一样在第几列（`column_map.ROLES` 的名字）。"""
+        """这张表的表头在第几行、占几行，每一样在第几列（`column_map.ROLES` 的名字；宽高写在同一格的那一列写
+        `size_hw`（先高后宽）/ `size_wh`，`table_rows.SIZE_KEYS`）。"""
         if self._sheet(ws) is None:
             self._sheets.append({"ws": ws, "header": (int(header_row), max(1, int(span))),
                                  "cols": {k: int(v) for k, v in cols.items() if v}, "rows": {}})
@@ -117,20 +123,18 @@ class Marks:
     def write(self, wb) -> bool:
         """记下的写进 `wb` 的自定义文档属性（`wb.save` 之前调）。写成了交 True；没记表头、写不进去交 False（照旧能读，只是要问模型）。"""
         try:
-            sheets = [self._dump(s) for s in self._sheets if s["ws"] in wb.worksheets]
-            if not sheets:
-                return False
-            from openpyxl.packaging.custom import StringProperty
-
-            props = wb.custom_doc_props
-            if PROP in props.names:
-                del props[PROP]
-            props.append(StringProperty(name=PROP, value=json.dumps(
-                {"v": VERSION, "doc": self.doc, "sheets": sheets}, ensure_ascii=False, separators=(",", ":"))))
-            return True
+            value = self.payload(wb)
+            return bool(value) and _set_prop(wb, value)
         except Exception as exc:  # noqa: BLE001 - 写不进去：照旧出单，读的时候问模型
             print(f"[own_reading] 读法没写进去: {exc!r}", file=sys.stderr, flush=True)
             return False
+
+    def payload(self, wb) -> str:
+        """记下的读法（属性的值，一段 JSON）；`wb` 里一张记过表头的都没有交空串。"""
+        sheets = [self._dump(s) for s in self._sheets if s["ws"] in wb.worksheets]
+        if not sheets:
+            return ""
+        return json.dumps({"v": VERSION, "doc": self.doc, "sheets": sheets}, ensure_ascii=False, separators=(",", ":"))
 
     def _dump(self, sheet: dict) -> dict:
         from bll.formats.table_rows import piece_like
@@ -191,6 +195,74 @@ class Marks:
             return None
         start = at + len(before)
         return [_letter(col), start, start + len(part), _h(raw)]
+
+
+def _set_prop(wb, value: str) -> bool:
+    from openpyxl.packaging.custom import StringProperty
+
+    props = wb.custom_doc_props
+    if PROP in props.names:
+        del props[PROP]
+    props.append(StringProperty(name=PROP, value=value))
+    return True
+
+
+# ---------------------------------------------------------------- Word：照读回那一头的摆法记、写进 docx
+
+def laid_out(path):
+    """一份 Word 照读回那一头同一个摆法（`any_grid.grids_of` → `book_of`）摆成的工作簿；读不出交 None。不抛。"""
+    try:
+        from bll.parsers import any_grid
+
+        sheets, _why = any_grid.grids_of(path, "docx")
+        return any_grid.book_of(sheets) if sheets else None
+    except Exception as exc:  # noqa: BLE001 - 摆不成：不记读法，读的时候问模型
+        print(f"[own_reading] Word 摆不成格子: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
+_CUSTOM_CT = "application/vnd.openxmlformats-officedocument.custom-properties+xml"
+_CUSTOM_RT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+
+
+def write_docx(path, marks: "Marks", wb) -> bool:
+    """`marks` 记的读法（照 `laid_out(path)` 那个工作簿记的）写进 docx 的 `docProps/custom.xml`。写成了交 True。不抛。"""
+    try:
+        value = marks.payload(wb)
+        if not value:
+            return False
+        from docx import Document
+        from docx.opc.packuri import PackURI
+        from docx.opc.part import Part
+        from xml.sax.saxutils import escape
+
+        doc = Document(str(path))
+        package = doc.part.package
+        for rel in list(package.rels.values()):
+            if rel.reltype == _CUSTOM_RT:
+                del package.rels[rel.rId]
+        blob = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+                'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+                '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="' + PROP + '">'
+                '<vt:lpwstr>' + escape(value) + '</vt:lpwstr></property></Properties>').encode("utf-8")
+        part = Part(PackURI("/" + _CUSTOM_PART), _CUSTOM_CT, blob, package)
+        package.relate_to(part, _CUSTOM_RT)
+        doc.save(str(path))
+        return True
+    except Exception as exc:  # noqa: BLE001 - 写不进去：照旧出单，读的时候问模型
+        print(f"[own_reading] 读法没写进 Word: {exc!r}", file=sys.stderr, flush=True)
+        return False
+
+
+def carry(src, wb) -> bool:
+    """`src`（Word 等摆成格子读的原件）记着读法的，带进摆出来的临时工作簿 `wb`（`contract_diff.as_workbook`）。不抛。"""
+    try:
+        value = _prop(Path(str(src)))
+        return bool(value) and _set_prop(wb, value)
+    except Exception as exc:  # noqa: BLE001 - 带不过去：照旧问模型
+        print(f"[own_reading] 读法没带进临时工作簿: {exc!r}", file=sys.stderr, flush=True)
+        return False
 
 
 # ---------------------------------------------------------------- 读
@@ -279,13 +351,20 @@ def _sheet_answers(sh: dict, by_name: dict):
         if ci is None:
             return f"「{name}」列号认不得"
         cols[role] = ci
+    from bll.formats.column_map import SIZE_ORDERS
+
+    order_of = {key: order for order, key in SIZE_ORDERS.items()}
     header = _header_cells(grid, hr - 1, span)
     columns = {}
     for role, ci in cols.items():
         text = header[ci] if ci < len(header) else ""
         if not text:
             return f"「{name}」{role} 那一列表头是空的"
-        columns[role] = text
+        if role in order_of:
+            # 宽高写在同一格的那一列：交认表答案的写法（「size」+ 先后）
+            columns["size"], columns["size_order"] = text, order_of[role]
+        else:
+            columns[role] = text
     marked: set[int] = set()
     items = []
     for entry in sh["rows"]:
@@ -323,4 +402,4 @@ def _sheet_answers(sh: dict, by_name: dict):
     return {"sheet": name, "header_row": hr, "columns": columns}, items
 
 
-__all__ = ["PROP", "VERSION", "Marks", "answers"]
+__all__ = ["PROP", "VERSION", "Marks", "answers", "carry", "laid_out", "write_docx"]

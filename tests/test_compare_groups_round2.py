@@ -304,36 +304,6 @@ def _laid_out_copy(path: Path) -> Path:
     return path
 
 
-def test_a_laid_out_copy_of_a_scanned_contract_reads_back(tmp_path) -> None:
-    from bll.rules.contract_diff import read_contract
-
-    doc = read_contract(_laid_out_copy(tmp_path / "copy.xlsx"))
-    assert doc.head["customer"] == "某某客户有限公司"
-    assert doc.head["pickup_method"] == "代办运输"
-    assert doc.requirements == ["精磨四边。", "成品质量符合国标。", "此单价含税含运费。"]
-    assert doc.totals["合计金额"] == pytest.approx(13900.57)
-    assert doc.totals["合计数量"] == 7
-    assert doc.totals["预付定金"] == pytest.approx(5000.0)
-    assert doc.totals["应结算货款"] == pytest.approx(8900.57)
-
-
-def test_a_normal_contract_is_not_touched_by_the_cell_reader(tmp_path, monkeypatch) -> None:
-    """读得出的那几样一格不动：补读只补原来空着的。"""
-    from bll.rules import contract_diff
-
-    doc = contract_diff.ContractDoc(path=str(_laid_out_copy(tmp_path / "c.xlsx")), name="c")
-    doc.head = {"customer": "原来读出的", "pickup_method": "自提"}
-    doc.requirements = ["原来那一行"]
-    doc.totals = {"合计金额": 1.0, "合计面积": 2.0, "合计数量": 3, "预付定金": 4.0, "应结算货款": 5.0}
-    contract_diff._fill_from_cells(doc)
-    assert doc.head["customer"] == "原来读出的" and doc.head["pickup_method"] == "自提"
-    # 原来没读出的订货、交货时间按标签补上（2026-11-01 抬头按几种叫法认，`_HEAD_LABELS`）——补的是空着的，读出的一格不动
-    assert doc.head["order_date"] == "2026 年 10月 15日" and doc.head["delivery_date"] == "2026 年 10月 25日"
-    assert "project_name" not in doc.head, "表上没有的不编"
-    assert doc.requirements == ["原来那一行"]
-    assert doc.totals == {"合计金额": 1.0, "合计面积": 2.0, "合计数量": 3, "预付定金": 4.0, "应结算货款": 5.0}
-
-
 def test_a_scanned_human_contract_is_copied_once_and_reused(tmp_path, monkeypatch) -> None:
     from bll.formats import pdf_excel
     from bll.parsers import pdf_contract
@@ -468,36 +438,6 @@ def test_an_amount_left_over_from_another_unit_price_is_cleared() -> None:
     assert obj["items"][1]["amount"] == "875.65"                          # 单价对得上的照旧
 
 
-def test_piece_rows_are_read_by_position_when_height_and_width_share_a_header_cell(tmp_path) -> None:
-    """照原样抄出来的订货明细：「高度(mm) 宽度W(mm)」挤在一格里，按表头认不出列——按位置读（编号后面六个数）。"""
-    from bll.rules.contract_diff import read_contract
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws["L4"] = "某某玻璃有限责任公司加工承揽合同"
-    ws["A11"] = "编号"
-    ws["S15"] = "加工要求:"
-    ws["T19"] = "1、精磨直边，异形边粗磨。"
-    detail = wb.create_sheet("第2页")
-    detail["A8"], detail["B8"], detail["D8"] = "序号", "编号", "图号"
-    detail["E9"] = "高度(mm) 宽度W(mm)"
-    detail["A12"] = "产品名称：10mm超白钢化"
-    detail.append([])
-    for col, v in zip("ABDEGIKLM", [1, "B-XY-01", "JG-BL-001", 2489, 3183, 1, 7.9225, 80, 633.8]):
-        detail[f"{col}13"] = v
-    detail["A14"] = "小计"
-    detail["I14"], detail["K14"], detail["M14"] = 1, 7.9225, 633.8
-    detail["A15"] = "产品名称：15mm超白钢化"
-    for col, v in zip("ABDEGIKLM", [2, "D-XY-02", "JG-BL-013", 2684, 6588, 1, 17.6822, 170, 3005.97]):
-        detail[f"{col}16"] = v
-    path = tmp_path / "copy.xlsx"
-    wb.save(path)
-    doc = read_contract(path)
-    assert [(p.product, p.glass_no, p.height, p.width, p.qty, p.unit_price) for p in doc.pieces] == [
-        ("10mm超白钢化", "B-XY-01", 2489.0, 3183.0, 1.0, 80.0), ("15mm超白钢化", "D-XY-02", 2684.0, 6588.0, 1.0, 170.0)]
-    assert doc.requirements == ["1、精磨直边，异形边粗磨。"]                        # 条目比标题往右挪了一格
-
-
 def test_rules_one_and_five_carry_the_changed_order_exception() -> None:
     """1A（2026-10-17 用户拍板「放开护栏」）：原文里后来写明改了单的，受影响的格子照改后的说法填、旧底单上的钱填 null。
 
@@ -515,3 +455,7 @@ def test_rules_one_and_five_carry_the_changed_order_exception() -> None:
     guards = [g.text for g in audit.guardrails() if g.feature == "format"]
     assert any("改之前开出去的那份底单" in t for t in guards)
     assert "改之前开出去的那份底单" in ai_form.restate_tail()
+
+
+# 原先这里还有三条测 `contract_diff` 在 column_map 之后按格子补读的（`_fill_from_cells` 补抬头、`_pieces_from_cells` 按位置读
+# 六个数）：2026-12-16 第四笔 B3 真跑 33 份量过，按位置读一次没出力、补抬头 5 份里 4 份补错，用户「删掉，国晶不管」，连用例一起删了。

@@ -25,9 +25,10 @@
 **只摆事实不下结论**：哪一处该写成规则、哪一处是员工自己知道的、哪一处归程序管，交给模型判（`PROGRAM_FACTS` 一并交回）。
 
 **不只认合同（2026-11-01「优化转换规则」：用户要能选改哪一类单据的规则）**：订单、对账单、订货明细也用这一套读——
-逐片本来就按表头认（几种单据同一个读法，2026-12-15 起表头交给模型认、`column_map.read_material`）；抬头按标签认的那一步多认几种叫法
-（客户名称 / 订货日期 / 交货日期…，`_HEAD_LABELS`），日期按 ISO 比；订货明细的加工要求在「备注」那一栏下面
-（`_requirements_under`）；程序写出来的对账单面积、金额、合计是公式、文件里不存算好的值（`_formula_gaps`），
+逐片、抬头（需方、日期、提货方式、加工要求）、合计都经 `column_map` 认（2026-12-15 起模型认表、认行，程序照它取数；
+原先抬头按标签词补读的 `_fill_from_cells` 2026-12-16 第四笔 B3 删了：真跑 33 份出力的 5 份里 4 份补错——没填日子的模板日期、
+合计数量 0、每行备注当加工要求重复——用户「删掉，国晶不管」），日期按 ISO 比；程序写出来的对账单面积、金额、合计是公式、
+文件里不存算好的值（`_formula_gaps`），
 那几格一边没有值时不算不一样、在说明里写一句（另一边是员工用 Excel 存的、有值）。模块名与工具名照旧叫 contract_diff。
 
 另外两样给别处用：`difference_lines` 把一份对照摊成一行一处差异的话（试转回归时比「草稿前 / 草稿后」：多出来的是新冒出来的、
@@ -93,10 +94,7 @@ class ContractDoc:
     formula_gaps: bool = False
     #: 附加计费行（「粘附框共计36.313米」「副框共计8米」这类）：[{name, qty, unit, unit_price, amount}]
     extras: list = field(default_factory=list)
-    #: 逐片是哪一道读出来的：空串 = 认得出的版式；`table` = 认不出版式、按表头认的那一道（`_pieces_from_any_table`）——
-    #: 录进 ERP 那边知识库「单据格式」认得出这份单据时以它为准（`from_contract._from_document`）
-    read_by: str = ""
-    #: 程序替人定了的几样（2026-12-12：认不出版式、按表头读的表里「1600*9000」哪个是宽哪个是高，表头没写、本厂也没定规则）。
+    #: 程序替人定了的几样：按算式认出来的数量、单价（`_fill_by_arithmetic`）；录进 ERP 那一读照书写先后摆的宽高（`guess_size`，2026-12-12）。
     #: 录进 ERP 之前要人逐行核对（`from_contract` 记成 `guessed`，`scan_review.needs_review` 认它）
     guessed: list = field(default_factory=list)
 
@@ -223,19 +221,34 @@ def as_workbook(path: str | Path, name: str = ""):
     if not sheets:
         yield None, (why or f"「{shown}」里没读出字。").replace(f"「{Path(p).name}」", f"「{shown}」")
         return
+    from bll.formats import own_reading
+
     tmp = Path(tempfile.mkdtemp(prefix="erpf_contract_"))
     try:
-        out = any_grid.write_book(sheets, tmp / f"{Path(p).stem or '合同'}.xlsx")
+        out = tmp / f"{Path(p).stem or '合同'}.xlsx"
+        book = any_grid.book_of(sheets)
+        own_reading.carry(p, book)          # 自家出的 Word 大合同记着读法：带过去，读的时候核得上照它读（2026-12-16）
+        book.save(str(out))
         yield str(out), ""
     finally:
         gc.collect()          # 读法里 xlrd 的工作簿攥着文件句柄，不先收掉 Windows 上临时目录删不掉
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def read_contract(path: str | Path, name: str = "") -> ContractDoc:
+def read_contract(path: str | Path, name: str = "", *, all_fees: bool = False, guess_size: bool = False) -> ContractDoc:
     """读一份合同（加工承揽合同、订单、对账单、Word 大合同、别家的模板都行）：.xls / .xlsx / 厂里合同另存成的 PDF（有文字层），
     以及 Word（.docx / .doc / .wps）、RTF、网页表格改名的假 Excel、Excel 2003 XML、CSV（摆成临时工作簿再读，`as_workbook`），
-    压缩包（里面的单据一份一份读，`_read_archive`）。永不抛：读不出在 notes 里说。"""
+    压缩包（里面的单据一份一份读，`_read_archive`）。永不抛：读不出在 notes 里说。
+    `guess_size`（只有录进 ERP 这么读）：宽高写在同一格、表头没说先后、本厂也没定规则的照书写先后摆成前宽后高，
+    记进 `guessed`（录之前人逐行核对，2026-12-12 拍板；12-16 第四笔 B3 从删掉的按表头词补读那一道挪到 `column_map`）。"""
+    if guess_size:
+        from bll.formats import column_map
+
+        with column_map.guessing_size_order() as guess:
+            doc = read_contract(path, name, all_fees=all_fees)
+        if guess["used"] and GUESSED_SIZE_ORDER not in doc.guessed:
+            doc.guessed.append(GUESSED_SIZE_ORDER)
+        return doc
     path = str(path)
     doc = ContractDoc(path=path, name=name or Path(path).name)
     if _is_pdf(path):
@@ -243,7 +256,7 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
         if doc.pieces:
             return doc
         # 不是厂里那种加工承揽合同的 PDF（Word 大合同打成的、别家的模板）：有文字层的页照原样摆成格子再读（零模型）
-        laid = _read_pdf_laid_out(path, ContractDoc(path=path, name=doc.name))
+        laid = _read_pdf_laid_out(path, ContractDoc(path=path, name=doc.name), all_fees=all_fees)
         if laid.pieces or (not doc.ok and laid.ok and _has_content(laid)):
             return laid
         if not doc.ok and not laid.ok and laid.notes:
@@ -252,14 +265,14 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     from bll import archive
 
     if archive.kind_of(path):
-        return _read_archive(path, doc)
+        return _read_archive(path, doc, all_fees=all_fees)
     with as_workbook(path, doc.name) as (book, why):
         if book is None:
             doc.notes.append(why)
             return doc
         doc.path = book
         try:
-            _read_book(doc)
+            _read_book(doc, all_fees=all_fees)
         finally:
             doc.path = path
         if book != path and doc.ok and not _has_content(doc):
@@ -278,7 +291,7 @@ def _has_content(doc: ContractDoc) -> bool:
 _LAID_OUT_PAGES = 20
 
 
-def _read_pdf_laid_out(path: str, doc: ContractDoc) -> ContractDoc:
+def _read_pdf_laid_out(path: str, doc: ContractDoc, *, all_fees: bool = False) -> ContractDoc:
     """PDF 有文字层的页照「照原样排版」那条路摆成格子（`bll/formats/pdf_excel`，`scan_vision` 关着：**零模型**），
     写一份临时工作簿再按 `_read_book` 读。有一页是扫描件（这里不认图）、页数超过 `_LAID_OUT_PAGES` 就不读——
     读一半当整份是一张少了玻璃的单子；扫描件交给录进 ERP 那条路（`bll/erp_api/from_contract._scan_as_doc`，那边认图）。"""
@@ -322,7 +335,7 @@ def _read_pdf_laid_out(path: str, doc: ContractDoc) -> ContractDoc:
         out = tmp / f"{Path(path).stem or '合同'}.xlsx"
         wb.save(str(out))
         doc.path = str(out)
-        _read_book(doc)
+        _read_book(doc, all_fees=all_fees)
     finally:
         doc.path = path
         gc.collect()
@@ -330,7 +343,7 @@ def _read_pdf_laid_out(path: str, doc: ContractDoc) -> ContractDoc:
     return doc
 
 
-def _read_archive(path: str, doc: ContractDoc) -> ContractDoc:
+def _read_archive(path: str, doc: ContractDoc, *, all_fees: bool = False) -> ContractDoc:
     """压缩包：里面的文件一份一份照 `read_contract` 读（零模型）。只有一份读得出逐片明细就是它；几份都读得出不替人挑，
     照实说是哪几份；一份都没有逐片、只有一份读得出合同的，交回那一份（它自己会说没读出逐片明细）。包里再套的包不再往下读。"""
     from bll import archive
@@ -347,7 +360,7 @@ def _read_archive(path: str, doc: ContractDoc) -> ContractDoc:
         if archive.kind_of(member):
             notes.append(f"「{shown}」是压缩包里再套的压缩包，没有再往下读。")
             continue
-        sub = read_contract(member, shown)
+        sub = read_contract(member, shown, all_fees=all_fees)
         if sub.ok:
             readable.append(sub)
         else:
@@ -369,7 +382,7 @@ def _read_archive(path: str, doc: ContractDoc) -> ContractDoc:
     return doc
 
 
-def _read_book(doc: ContractDoc) -> None:
+def _read_book(doc: ContractDoc, *, all_fees: bool = False) -> None:
     """一份 xlrd 打得开的工作簿（`doc.path`）读成合同。读不出在 notes 里说。"""
     path = doc.path
     from bll.formats import column_map
@@ -378,11 +391,14 @@ def _read_book(doc: ContractDoc) -> None:
 
     # 哪一列、哪一行是什么只经 `column_map`（2026-12-15 第三笔：模型认、程序照它取数；同一份表这个进程里只问一次，
     # 下面 `parse_contract` 再读一遍不再花钱）
-    got = column_map.read_material(path, tiers=True)
+    # `all_fees`：附加计费收全（只写了金额的、一个数都没写的也收）——只有规则学习的对照（`diff_files`）这么读，要比得出「只在
+    # 一边有」：2026-12-16 第四笔 B3 删 `_extras_from_cells` 时挪到这里（程序转出来的合同上没价的「副框共计8米」原先靠它补读）。
+    # 录进 ERP 读合同照 11-24 缺省读法（一条新认出来的整笔运费没有数量单价，会拦住现在能录的单）
+    got = column_map.read_material(path, tiers=True, all_fees=all_fees)
     if got.why == column_map.UNREADABLE:
         doc.notes.append(f"「{doc.name}」打不开或读不了（文件损坏、加了密，或者不是表格）。")
         return
-    contract = parse_contract(path)
+    contract = parse_contract(path, all_fees=all_fees)
     doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
     doc.requirements, doc.numbered = _requirements(contract.requirements_text)
     # 每一张写着逐片尺寸的工作表都算（2026-12-07 用户第 10 条：多工作表的单据要读全；原先只留行数最多的那一张）：
@@ -422,38 +438,21 @@ def _read_book(doc: ContractDoc) -> None:
     doc.totals["应结算货款"] = contract.balance_due
     products = [p.product for p in doc.pieces] or [r.product_config for r in contract.price_rows]
     doc.products = list(dict.fromkeys(x for x in products if str(x or "").strip()))
-    _fill_from_cells(doc)
     for key in ("order_date", "delivery_date"):
         if _blank_date(doc.head.get(key)):
             doc.head[key] = ""
     doc.extras = [{"name": str(e.name or "").strip(), "qty": e.qty, "unit": str(e.unit or ""),
-                   "unit_price": e.unit_price, "amount": e.amount} for e in contract.extra_rows if str(e.name or "").strip()]
-    seen = {_extra_key(e["name"]) for e in doc.extras}
-    # 附加计费每一张表都看（合同那张没写、写在明细那张的也收，2026-12-07）；同一个名目只收一次
-    for grid in _grids_of(doc.path):
-        for e in _extras_from_cells(grid):
-            if _extra_key(e["name"]) not in seen:
-                seen.add(_extra_key(e["name"]))
-                doc.extras.append(e)
+                   "unit_price": e.unit_price, "amount": e.amount}
+                  for e in list(contract.extra_rows) + list(contract.unpriced_extras) if str(e.name or "").strip()]
     if _formula_gaps(doc.path):
         doc.formula_gaps = True
         doc.notes.append(f"「{doc.name}」里有公式格没存算好的值，面积、金额、合计这几格一边空着的没比。")
-    if not doc.pieces:
-        # 认得出的几种版式都没读出逐片：先按位置读（照原样排版抄出来的表），再按表头认（别家的模板、Word 大合同，2026-12-12）
-        got = _pieces_from_cells(doc.path)
-        if not got:
-            got = _pieces_from_any_table(doc)
-            doc.read_by = TABLE_READ if got else ""
-        if got:
-            doc.pieces = got
-            doc.notes = [x for x in doc.notes if "没读出逐片明细" not in x]
-            doc.products = list(dict.fromkeys(x for x in [p.product for p in got] + list(doc.products)
-                                              if str(x or "").strip()))
     _fill_by_arithmetic(doc)
     doc.ok = True
 
 
 #: 按算术认出来的数量、单价（`_fill_by_arithmetic`）怎么说（`ContractDoc.guessed`：录之前人逐行核对）
+GUESSED_SIZE_ORDER = "尺寸先后"
 GUESSED_BY_SUM = "按算式认的数"
 
 
@@ -537,9 +536,8 @@ def _sum_all(values) -> float | None:
     return round(total, 6)
 
 
-# ---------------------------------------------------------------- 按格子位置补读（照原样排版抄出来的那种表）
+# ---------------------------------------------------------------- 算式那一道要的格子
 
-_STOP_WORDS = ("公司名称", "开户行", "账号", "账", "行号", "备注", "以下为空白")
 
 
 def _grids_of(path: str) -> list[list[list[str]]]:
@@ -554,221 +552,10 @@ def _grids_of(path: str) -> list[list[list[str]]]:
     return [g[1] for g in grids]
 
 
-def _pieces_from_cells(path: str) -> list[Piece]:
-    """按位置读逐片（照原样抄出来的那种表：「高度(mm) 宽度W(mm)」挤在一格里，按表头认不出列）：表头那一行有「编号」，
-    下面每一行编号那一格有字、右边跟着六个数，就照厂里单据的列序读成 高、宽、数量、面积、单价、金额；
-    「产品名称：」那一行管到下一个为止。凑不齐六个数的行（价档汇总、小计、合计）不算。"""
-    out: list[Piece] = []
-    for grid in _grids_of(path):
-        head = next(((r, c) for r, row in enumerate(grid) for c, x in enumerate(row) if _fold(x) == "编号"), None)
-        if head is None:
-            continue
-        hr, nc = head
-        product = ""
-        for row in grid[hr + 1:]:
-            first = next((str(x).strip() for x in row if str(x).strip()), "")
-            got = re.match(r"^产品名称\s*[：:]\s*(.+)$", first)
-            if got:
-                product = got.group(1).strip()
-                continue
-            no = str(row[nc]).strip() if nc < len(row) else ""
-            if not no or _money(no) is not None and re.fullmatch(r"[\d.,]+", no):
-                continue
-            nums = []
-            for x in row[nc + 1:]:
-                if not _fold(x):
-                    continue
-                v = _money(x)
-                if v is None or not re.fullmatch(r"[¥￥]?[\d,]+(?:\.\d+)?", _fold(x)):
-                    continue
-                nums.append(v)
-            if len(nums) < 6:
-                continue
-            h, w, q, area, price, amount = nums[-6:]
-            out.append(Piece(product=product, glass_no=no, height=h, width=w, qty=q, area=area,
-                             unit_price=price, amount=amount))
-    return out
-
-
-# ---------------------------------------------------------------- 按表头认（认不出版式的那一道，2026-12-12）
-#
-# 用户：「确认一下是否任何模板的合同都能读取，而不是只能读几种」。上面两道（当时的 `piece_table.find_piece_table` 认厂里那几种表头，
-# 2026-12-15 起 Excel 换成模型认表头的 `column_map.read_material`；
-# `_pieces_from_cells` 认照原样排版抄出来的表）都要一列「编号」、高宽分两列；别家的模板、Word 大合同（「序号 | 产品结构配置 |
-# 产品尺寸范围 1600*9000 | 数量 | 单价 | 总价」）一行都读不出。这一道借报价那一份按表头认列的读法（`bll/quote/grid_items.read_table`：
-# 几十种表头叫法、尺寸合在一格、配置往下带、合计小计不算——同一张表怎么读只此一份），只在这里多认价钱那两列。
-
-#: 单价、金额两列的叫法（表头去掉括号单位之后含这几个字；报价那一份不读价，只在合同读法里认）
-_PRICE_HEADS = ("单价", "价格", "含税价", "报价")
-_AMOUNT_HEADS = ("金额", "总价", "合价", "总额", "货款")
-#: 表头上写着平米的「数量」（大合同「数量(M2)」）：是片数还是面积，照这一张表的金额对得上哪一种定
-_M2_HEAD_RE = re.compile(r"㎡|[mM]\s*[2²]|平方|平米")
-#: Word 大合同（`templates/大合同.docx`）那张表：「产品结构配置」+「产品尺寸 范围(mm)」。尺寸那一格 `exports_big_contract`
-#: 照员工那份写成「高*宽」，读回来同样摆（打成 PDF 时「产品尺寸」「范围(mm)」拆在两行，所以两样都只认开头那几个字）
-BIG_CONTRACT_HEADS = ("产品结构配置", "产品尺寸")
-#: 程序替人定的那一样怎么说（`ContractDoc.guessed`）
-GUESSED_SIZE_ORDER = "尺寸先后"
-#: `ContractDoc.read_by`：按表头认的那一道读出来的
-TABLE_READ = "table"
-
-
-def _named_grids(path: str) -> list[tuple[str, list[list[str]]]]:
-    try:
-        from bll.check.table_read import read_grids
-        from bll.formats.sniff import sheet_format
-
-        return [(str(t[0] or ""), t[1]) for t in read_grids(path, fmt=sheet_format(path))]
-    except Exception:  # noqa: BLE001 - 读不出就算了
-        return []
-
-
 def _number(text) -> float | None:
     t = str(text or "").replace(",", "").replace("，", "").replace("¥", "").replace("￥", "").strip()
     got = re.fullmatch(r"-?\d+(?:\.\d+)?", t) or re.match(r"^-?\d+(?:\.\d+)?(?=\s*(?:元|㎡|片|块|件|mm|$))", t)
     return float(got.group(0)) if got else None
-
-
-def _size_flip(table, heads: list[str]) -> tuple[bool, bool]:
-    """(合在一格的「a*b」要不要对调成前高后宽, 是不是程序替人定的)。`read_table` 照「前宽后高」摆（表头写「高×宽」的已经反过来）。
-    表头写了宽高的照表头；Word 大合同那一列照写它的那一份（前高后宽）；别的照本厂「没标宽高的尺寸照书写先后」那条规则
-    （`bll/quote/size_order.written_first`，同报价、转合同那一份）；本厂没定规则就照「前宽后高」、记成程序替人定的。"""
-    c = table.cols.get("size")
-    if c is None or not any(r.from_size_cell for r in table.rows):
-        return False, False
-    head = _fold(heads[c] if c < len(heads) else "")
-    if re.search(r"[宽高]", head):
-        return False, False
-    if head.startswith(BIG_CONTRACT_HEADS[1]) and any(_fold(h).startswith(BIG_CONTRACT_HEADS[0]) for h in heads):
-        return True, False
-    from bll.quote.size_order import written_first
-
-    first = written_first()
-    if first:
-        return first == "height", False
-    return False, True
-
-
-def _pieces_from_any_table(doc: ContractDoc) -> list[Piece]:
-    """按表头认列读逐片（见上面那段）。几张工作表逐行一样的只算一份；读不出回 []。"""
-    from bll.quote import grid_items as gi
-
-    out: list[Piece] = []
-    seen: Counter = Counter()
-    for _sheet, grid in gi.with_headers(_named_grids(doc.path)):
-        table = gi.read_table(grid)
-        if table is None or not table.rows:
-            continue
-        rows = [["" if c is None else str(c).strip() for c in row] for row in grid]
-        width = max(len(r) for r in rows[table.top:table.top + table.span])
-        heads = [" ".join(r[c] for r in rows[table.top:table.top + table.span] if c < len(r) and r[c]) for c in range(width)]
-        roles = [gi.role_of(h) for h in heads]
-
-        def first_col(words, skip=()):
-            return next((c for c, h in enumerate(heads)
-                         if c not in skip and roles[c] in ("", "remark") and any(w in gi.head_word(h) for w in words)), None)
-
-        price_c = first_col(_PRICE_HEADS)
-        amount_c = first_col(_AMOUNT_HEADS, skip=(price_c,))
-        counts = [c for c, r in enumerate(roles) if r == "qty"]
-        m2 = [c for c in counts if _M2_HEAD_RE.search(heads[c])]
-        plain = [c for c in counts if c not in m2]
-        qty_c = plain[0] if plain else None
-        area_c = table.cols.get("area", m2[0] if (m2 and plain) else None)
-        either_c = m2[0] if (m2 and not plain) else None
-        flip, guessed = _size_flip(table, heads)
-
-        def cell(gr, c):
-            return gr.cells[c] if c is not None and c < len(gr.cells) else ""
-
-        got: list[Piece] = []
-        from_row: list = []               # 每一片是哪一行读出来的（跳过的合计行不在里面）
-        as_qty = as_area = 0
-        for gr in table.rows:
-            if gr.width is None and gr.height is None and not gr.config and not gr.no:
-                continue                  # 没写名目的合计行（「| | 12 | 2.3252 | | 348.78」）：没尺寸、没配置、没编号的不是一片
-            w, h = gr.width, gr.height
-            if flip and gr.from_size_cell:
-                w, h = h, w
-            price, amount = _number(cell(gr, price_c)), _number(cell(gr, amount_c))
-            qty = gr.qty if qty_c is None and either_c is None else None
-            if qty_c is not None:
-                v = _number(cell(gr, qty_c))
-                qty = int(v) if v is not None and v == int(v) and v > 0 else None
-            area = _number(cell(gr, area_c)) if area_c is not None else (float(gr.area) if gr.area is not None else None)
-            if either_c is not None:
-                v = _number(cell(gr, either_c))
-                if v is not None and None not in (w, h, price, amount):
-                    tol = max(0.05, abs(amount) * 0.005)
-                    as_qty += abs(float(w) * float(h) / 1e6 * v * price - amount) <= tol
-                    as_area += abs(v * price - amount) <= tol
-            got.append(Piece(product=gr.config, glass_no=gr.no, height=float(h) if h is not None else None,
-                             width=float(w) if w is not None else None, qty=qty, area=area, unit_price=price,
-                             amount=amount))
-            from_row.append(gr)
-        if either_c is not None:
-            # 「数量(M2)」：金额对得上「宽×高×它×单价」的是片数，对得上「它×单价」的是面积；分不出照表头当面积（片数空着、不编）
-            for gr, piece in zip(from_row, got):
-                v = _number(cell(gr, either_c))
-                if as_qty > as_area:
-                    piece.qty = int(v) if v is not None and v == int(v) and v > 0 else None
-                else:
-                    piece.area = v
-        sig = Counter((_fold(p.glass_no), p.height, p.width, p.qty) for p in got)
-        if not got or (seen and not (sig - seen)):
-            continue
-        seen += sig
-        out.extend(got)
-        if guessed and GUESSED_SIZE_ORDER not in doc.guessed:
-            doc.guessed.append(GUESSED_SIZE_ORDER)
-    return out
-
-
-def _money(text: str):
-    got = re.search(r"([\d,]+(?:\.\d+)?)", str(text or "").replace("¥", "").replace("￥", ""))
-    if not got:
-        return None
-    try:
-        return float(got.group(1).replace(",", ""))
-    except ValueError:
-        return None
-
-
-def _right_number(row: list[str], c: int):
-    for cell in row[c + 1:]:
-        if _fold(cell):
-            return _money(cell)
-    return None
-
-
-#: 附加计费行一格的写法：「粘附框共计36.313米」「成品打孔共计36个」（`xls_contract` 认的是单价列写着「45元/米」的那种；
-#: 单价、金额都空着的认不出——程序转出来的合同上多出一行没价的附加计费时正是这样，2026-11-02 真模型跑组10 撞到）
-_EXTRA_RE = re.compile(r"^(?P<name>.+?)共计\s*(?P<qty>[\d,]+(?:\.\d+)?)\s*(?P<unit>米|个|㎡|平方米|片|套|块|根|处)?")
-_EXTRA_PRICE_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*元\s*/\s*(米|个|㎡|平方米|片|套|块|根|处)")
-
-
-def _extras_from_cells(grid: list[list[str]]) -> list[dict]:
-    """合同那一张表上的附加计费行（一行开头那一格是「××共计N米」）。读到「合计」「付款方式」那一行为止。"""
-    out: list[dict] = []
-    for row in grid or []:
-        cells = [str(x).strip() for x in row if str(x).strip()]
-        if not cells:
-            continue
-        first = _fold(cells[0])
-        if first.startswith(("合计", "付款方式", "备注")):
-            break
-        got = _EXTRA_RE.match(first)
-        if not got or first.startswith(("产品名称", "小计")):
-            continue
-        price = amount = None
-        for cell in cells[1:]:
-            hit = _EXTRA_PRICE_RE.search(_fold(cell))
-            if hit:
-                price = _money(hit.group(1))
-            elif re.fullmatch(r"[¥￥]?[\d,]+(?:\.\d+)?", _fold(cell)):
-                amount = _money(cell)
-        out.append({"name": cells[0], "qty": _money(got.group("qty")), "unit": got.group("unit") or "",
-                    "unit_price": price, "amount": amount})
-    return out
 
 
 def _blank_date(value) -> bool:
@@ -780,87 +567,6 @@ def _blank_date(value) -> bool:
 def _extra_key(name: str) -> str:
     """附加计费行按名目对（「共计」前面那一截：粘附框、成品打孔）。"""
     return _fold(re.split(r"共计", str(name or ""), maxsplit=1)[0])
-
-
-#: 抬头那几格的几种叫法（加工承揽合同写「需方」，订单、对账单、订货明细写「客户名称」…）。只补原来没读出的
-_HEAD_LABELS = (("customer", (r"需\s*方", r"客户名称", r"客\s*户", r"购货单位",
-                              # 别家的模板、Word 大合同（2026-12-12）：「定作方：鹏升建设集团有限公司 (以下简称"甲方")」；
-                              # 甲方也可能写的是本厂自己，是本厂的不收（`_party`）。「委托方 / 委托单位」不认：外协单上写的是本厂
-                              # （「委托单位：锦绣前程…」），本厂资料没配的机器上认不出是本厂
-                              r"定\s*作\s*方", r"甲\s*方", r"订货单位", r"订\s*货\s*方", r"购\s*买\s*方", r"买\s*方",
-                              r"采\s*购\s*方")),
-                ("order_date", (r"订货时间", r"订货日期", r"下单日期", r"下单时间", r"订单日期", r"签订日期", r"签订时间")),
-                ("delivery_date", (r"交货时间", r"交货日期", r"交\s*期", r"交货期", r"送货日期")),
-                ("project_name", (r"项目名称", r"工程名称")))
-#: 「(以下简称"甲方")」这一截与落款里的「（盖章）」不是名字
-_ALIAS_TAIL_RE = re.compile(r"\s*[（(]\s*(?:以下简称|下称|简称)[^）)]*[）)]?\s*$")
-_SEAL_TAIL_RE = re.compile(r"\s*[（(]\s*(?:盖章|公章|签字|签章|盖公章|签字盖章)\s*[）)]\s*$")
-#: 抄出来的「合计—(人民币)：RMB  227757.32 元，其中增值税…」（Word 大合同那一行是一整句，不在「金额」那一列）
-_PROSE_TOTAL_RE = re.compile(r"合\s*计[^0-9\n]{0,24}?(?:RMB|人民币|[¥￥])?\s*([\d,]+(?:\.\d+)?)\s*元")
-#: Word 大合同「√方式1：甲方自提…」「√方式2乙方负责送货…」
-_WAY_TICK_RE = re.compile(r"^√\s*方式\s*\d\s*[：:]?(.*)$", re.S)
-
-
-def _own_company(value: str) -> bool:
-    """这个名字是不是本厂自己（本厂资料的厂名包在里面，或者正是简称）。本厂资料读不出就当不是。
-    厂名后半截被章盖住、只认出前面一长截的（2026-12-12 照片实见「锦绣前程玻璃有限责」）也算：前缀至少占厂名六成。"""
-    from bll import company
-
-    got = company.bare(value)
-    if not got:
-        return False
-    names = company.own_marks(("name",))
-    shorts = company.own_marks(("short_name",))
-    return (any(n in got or (n.startswith(got) and len(got) >= max(4, 0.6 * len(n))) for n in names)
-            or got in shorts)
-
-
-def _party(value: str) -> str:
-    """需方那一格的值：去掉「(以下简称…)」「（盖章）」；空的、只剩标点的、另一个标签（「单 位：」）、本厂自己，回空串。"""
-    text = _SEAL_TAIL_RE.sub("", _ALIAS_TAIL_RE.sub("", str(value or ""))).strip()
-    if len(re.sub(r"[\W_]+", "", text)) < 2 or _fold(text).startswith("单") or re.match(r"^[^：:]{1,6}[：:]", text):
-        return ""
-    return "" if _own_company(text) else text
-
-
-def _labelled(grid: list[list[str]], cells: list, labels, accept=None) -> str:
-    """「标签：值」在一格里，或者标签一格、值在右边那一格。没有回空串。`accept`：值收不收（不收接着往下找，交回它整理过的样子）。"""
-    # 标签和冒号中间可以夹一截括号（「甲方（定作方）：」「需方（盖章）：」）
-    pattern = re.compile(r"^(?:" + "|".join(labels) + r")\s*(?:[（(][^）)：:]{0,10}[）)])?\s*[：:]\s*(.*)$")
-    for r, c, t in cells:
-        got = pattern.match(t)
-        if not got:
-            continue
-        value = got.group(1).strip()
-        if not value:
-            row = grid[r]
-            value = next((str(x).strip() for x in row[c + 1:c + 4] if str(x).strip()), "")
-            if re.match(r"^[^：:]{1,6}[：:]", value):       # 右边那一格是另一个标签：这一格本来就空着
-                value = ""
-        if value and accept is not None:
-            value = accept(value)
-        if value:
-            return value
-    return ""
-
-
-def _requirements_under(grid: list[list[str]], cells: list) -> str:
-    """订货明细那一种：加工要求不带「加工要求：」标题，写在表头「备注」那一栏下面（合并成一大块）。
-    取那一栏表头下面的字，到小计 / 合计那一行为止。"""
-    head = next(((r, c) for r, c, t in cells if _fold(t) == "备注"), None)
-    if head is None:
-        return ""
-    hr, hc = head
-    lines: list[str] = []
-    for r in range(hr + 1, len(grid)):
-        row = grid[r]
-        first = _fold(next((x for x in row if str(x).strip()), ""))
-        if first.startswith(("小计", "合计", "注：", "注:")):
-            break
-        text = str(row[hc]).strip() if hc < len(row) else ""
-        if text and _fold(text) not in ("高度(mm)", "宽度w(mm)", "宽度(mm)"):
-            lines.append(text)
-    return "\n".join(lines)
 
 
 def _formula_gaps(path: str) -> bool:
@@ -882,107 +588,6 @@ def _formula_gaps(path: str) -> bool:
     except (OSError, zipfile.BadZipFile, KeyError):
         return False
     return False
-
-
-def _fill_from_cells(doc: ContractDoc) -> None:
-    """员工那份是扫描件、按「照原样排版」抄成 Excel 的（2026-10-16 比对组：组1、组4 的员工合同是扫描件）：
-    字都在，只是一格一格按原件的位置摆——加工要求一行一格、「合 计」两个字和数字差一行、需方连着标签写在一格里，
-    `parse_contract` 认不出这几样。这里只**补原来没读出的那几样**，读出了的一格不动。"""
-    grids = _grids_of(doc.path)
-    if not grids:
-        return
-
-    def cells_of(g):
-        return [(r, c, str(t or "").strip()) for r, row in enumerate(g) for c, t in enumerate(row) if str(t or "").strip()]
-
-    grid = grids[0]
-    cells = cells_of(grid)
-    every = [(g, cells if g is grid else cells_of(g)) for g in grids]
-    # 抬头那几格每一张工作表都找（先找第一张）：合同那张需方空着、明细那张写着「客户名称：」（2026-12-12 比对组组5 烟台国晶）
-    for key, labels in _HEAD_LABELS:
-        if str(doc.head.get(key) or "").strip():
-            continue
-        accept = _party if key == "customer" else None
-        value = next((v for g, gc in every if (v := _labelled(g, gc, labels, accept))), "")
-        if value:
-            doc.head[key] = value
-    if not doc.requirements:
-        # 每一张都找（照原样摆成格子的 PDF 第一张常是封面）
-        under = next((u for g, gc in every if (u := _requirements_under(g, gc))), "")
-        if under:
-            doc.requirements, doc.numbered = _requirements(under)
-    if not str(doc.head.get("pickup_method") or "").strip():
-        everywhere = [t for _g, gc in every for _r, _c, t in gc]
-        ticked = [w for w in ("代办运输", "自提") for t in everywhere
-                  if re.search(w + r"\s*[（(]\s*√\s*[）)]", t)]       # 合同模板上打的就是「√」
-        # Word 大合同：「√方式1：甲方自提，乙方负责装货」「√方式2乙方负责送货…」（2026-12-12）
-        for t in everywhere:
-            way = _WAY_TICK_RE.match(t)
-            if way:
-                ticked.append("自提" if "自提" in way.group(1) else "送货" if "送" in way.group(1) else "")
-        ticked = [w for w in ticked if w]
-        if len(ticked) == 1:
-            doc.head["pickup_method"] = ticked[0]
-    if not doc.requirements:
-        anchor = next(((r, c, t) for r, c, t in cells if re.match(r"^加工要求\s*[：:]?", t)), None)
-        if anchor is not None:
-            ar, ac, at = anchor
-            lines = [re.sub(r"^加工要求\s*[：:]?\s*", "", at)]
-            empty = 0
-            for r in range(ar + 1, len(grid)):
-                row = grid[r]
-                if any(_fold(x).startswith(_STOP_WORDS) for x in row[max(0, ac - 1):]):
-                    break
-                # 照原样抄出来的那几行常常比标题往右挪一两格（组4：「加工要求:」在 X 列、条目在 Y 列）
-                text = next((str(row[c]).strip() for c in range(ac, min(ac + 3, len(row))) if str(row[c]).strip()), "")
-                if text:
-                    lines.append(text)
-                    empty = 0
-                else:
-                    empty += 1
-                    if empty > 6:
-                        break
-            doc.requirements, doc.numbered = _requirements("\n".join(x for x in lines if x))
-    totals = doc.totals
-    if totals.get("合计金额") is None or totals.get("合计面积") is None or totals.get("合计数量") is None:
-        head_row = next((r for r, row in enumerate(grid)
-                         if any(_fold(x).startswith("数量") for x in row) and any("面积" in _fold(x) for x in row)), None)
-        mark = next((r for r, row in enumerate(grid)
-                     if any(_fold(x) == "合计" for x in row)
-                     or ("合" in [_fold(x) for x in row] and "计" in [_fold(x) for x in row])), None)
-        if head_row is not None and mark is not None:
-            head = grid[head_row]
-            cols = {"合计数量": next((c for c, x in enumerate(head) if _fold(x).startswith("数量")), None),
-                    "合计面积": next((c for c, x in enumerate(head) if "面积" in _fold(x)), None),
-                    "合计金额": next((c for c, x in enumerate(head) if _fold(x).startswith("金额")), None)}
-            for r in (mark, mark - 1, mark + 1, mark - 2, mark + 2):
-                if not 0 <= r < len(grid):
-                    continue
-                row = grid[r]
-                got = {k: _money(row[c]) for k, c in cols.items() if c is not None and c < len(row) and _fold(row[c])}
-                if got.get("合计金额") is not None:
-                    for k, v in got.items():
-                        if totals.get(k) is None and v is not None:
-                            totals[k] = int(v) if k == "合计数量" and float(v).is_integer() else v
-                    break
-    if totals.get("合计金额") is None:
-        # 合计写成一整句（Word 大合同「合计—(人民币)：RMB  227757.32 元，其中增值税…」），只认「合计」后面紧跟着、带「元」的那个数
-        # 照原样摆成格子的 PDF 那一句断在几格里（「合计—(人民币)：RMB」|「230945.71 元，其中…」）：一行的字接起来找
-        lines = [" ".join(str(x).strip() for x in row if str(x or "").strip()) for g in grids for row in g]
-        said = next((m for t in lines if (m := _PROSE_TOTAL_RE.search(t))), None)
-        if said is not None:
-            totals["合计金额"] = _money(said.group(1))
-    for key, word in (("预付定金", "预付定金"), ("应结算货款", "应结算货款")):
-        if totals.get(key) is not None:
-            continue
-        for r, c, t in cells:
-            if word not in _fold(t):
-                continue
-            tail = re.split(r"[：:]", t, maxsplit=1)
-            value = _money(tail[1]) if len(tail) > 1 and _fold(tail[1]) else _right_number(grid[r], c)
-            if value is not None:
-                totals[key] = value
-            break
 
 
 def _settings(cfg: dict | None = None) -> dict:
@@ -1257,8 +862,9 @@ def _same_day(x, y) -> bool:
 
 def diff_files(human_path: str | Path, machine_path: str | Path, *, human_name: str = "", machine_name: str = "",
                cfg: dict | None = None, names: tuple[str, str] = NAMES, cap: int | None = None) -> dict:
-    return diff(read_contract(human_path, human_name), read_contract(machine_path, machine_name), cfg,
-                names=names, cap=cap)
+    human = read_contract(human_path, human_name, all_fees=True)
+    machine = read_contract(machine_path, machine_name, all_fees=True)
+    return diff(human, machine, cfg, names=names, cap=cap)
 
 
 def items_of(value) -> list:

@@ -244,3 +244,60 @@ def test_no_property_or_an_unknown_version_asks_the_model(tmp_path):
 
     got, spy = _read(_tampered(path, tmp_path, bump))
     assert spy.calls > 0 and not got.own
+
+
+# ---------------------------------------------------------------- Word 大合同（2026-12-16 第四笔 B3，用户选「大合同也自带读法」）
+
+def _big(tmp_path, monkeypatch, jx_company, mode: str = "乙方送货"):
+    import copy
+
+    from bll import company
+    from bll import exports_big_contract as big
+
+    prof = copy.deepcopy(jx_company)
+    prof["word_court"] = "某某市某县人民法院"
+    monkeypatch.setattr(company, "load_company_config", lambda: copy.deepcopy(prof))
+    data = _data(contract_extras=[], total_amount=2166.0)
+    out, _m, _n = big.render_big_contract(data, {"customer": _CUSTOMER, "delivery_mode": mode, "price_terms": "一口价",
+                                                 "requirements": data["requirements"]}, out_path=tmp_path / "大合同.docx")
+    return out
+
+
+def test_our_word_big_contract_reads_back_without_asking(tmp_path, monkeypatch, jx_company):
+    """尺寸「2000*1000」一格先高后宽照读法读（原先按大合同表头那两个词写死，没定「照书写先后」规则的厂读不出）；
+    需方、提货方式、合计、加工要求都照读法；属性里不放客户名。"""
+    from bll.formats import column_map
+    from bll.rules.contract_diff import read_contract
+
+    out = _big(tmp_path, monkeypatch, jx_company)
+    assert _prop(out) and _CUSTOMER not in _prop(out) and _PROJECT not in _prop(out)
+    spy = _Spy()
+    monkeypatch.setattr(column_map, "ask_model", spy)
+    doc = read_contract(str(out))
+    assert spy.calls == 0, doc.notes
+    assert [(p.product, p.height, p.width, p.qty, p.unit_price) for p in doc.pieces] == [
+        ("8mm超白钢化", 2000, 1000, 2, 150), ("8mm超白钢化", 1500, 1200, 1, 150), ("10mm白玻钢化", 2400, 1500, 3, 120)]
+    assert doc.head["customer"] == _CUSTOMER and doc.head["pickup_method"] == "送货"
+    assert doc.totals["合计金额"] == 2166
+    assert any("精磨四边" in x for x in doc.requirements)
+    assert not doc.guessed
+
+
+def test_a_changed_word_big_contract_asks_the_model(tmp_path, monkeypatch, jx_company):
+    """表头改过（员工改了一格）：读法核不上，照旧问模型。"""
+    from docx import Document
+
+    from bll.formats import column_map
+    from bll.rules.contract_diff import read_contract
+
+    out = _big(tmp_path, monkeypatch, jx_company, mode="甲方自提")
+    d = Document(str(out))
+    cell = next(c for row in d.tables[0].rows for c in row.cells if c.text.strip() == "产品结构配置")
+    cell.paragraphs[0].runs[0].text = "产品配置"
+    for run in cell.paragraphs[0].runs[1:]:
+        run.text = ""
+    d.save(str(out))
+    spy = _Spy()
+    monkeypatch.setattr(column_map, "ask_model", spy)
+    read_contract(str(out))
+    assert spy.calls > 0

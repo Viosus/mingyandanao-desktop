@@ -120,7 +120,7 @@ def _scan_as_doc(path: str, shown: str, *, should_stop=None, partial: bool = Fal
         try:
             out = tmpdir / f"{Path(path).stem}_认字.xlsx"
             wb.save(str(out))
-            doc = read_contract(str(out), shown)
+            doc = read_contract(str(out), shown, guess_size=True)
             fmt = _format_draft(out, shown, **_partial_kw(partial)) if not doc.pieces else None
         finally:
             # 读法里那份 xlrd 工作簿攥着 zip 句柄（互相引用，等垃圾回收才关）：不先收掉，Windows 上那个临时目录删不掉、
@@ -324,7 +324,7 @@ def _from_document(path: str, shown: str, *, should_stop=None, partial: bool = F
             got = _format_draft(book, shown, **_partial_kw(partial)) if book else None
         if got is not None:
             return got[0], got[1], None
-    doc = read_contract(path, shown)
+    doc = read_contract(path, shown, guess_size=True)
     scanned = False
     if not doc.ok or not doc.pieces:
         if is_pdf:

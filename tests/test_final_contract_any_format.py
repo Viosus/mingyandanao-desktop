@@ -1,8 +1,9 @@
 """已制合同什么格式、什么模板都读（2026-12-12）。
 
 用户：「已制合同的读取读不了 word 文档，我怀疑压缩包等等也不能读。以及确认一下是否任何模板的合同都能读取，而不是只能读几种。」
-读法：`bll/rules/contract_diff.read_contract`（零模型：Excel、Word、RTF、网页表格改名的假 Excel、CSV、有文字层的 PDF、压缩包；
-别家的模板按表头认，`_pieces_from_any_table` 借 `bll/quote/grid_items.read_table`）；录进 ERP 那一层
+读法：`bll/rules/contract_diff.read_contract`（Excel、Word、RTF、网页表格改名的假 Excel、CSV、有文字层的 PDF、压缩包；
+哪一列、哪一行是什么经 `column_map` 认，测试里由 `tests/probes_column_map.py` 替模型答，替身粗词认不出的用例自己答；
+自家出的 Word 大合同照自带的读法读，2026-12-16 第四笔 B3）；录进 ERP 那一层
 `bll/erp_api/from_contract.read_final`（图片、只贴着图的 Word 走扫描件那条路；压缩包里几份读得出交给人挑）。
 样本都是用例里现造的，不用客户的真文件。
 """
@@ -21,6 +22,24 @@ _BIG_ROWS = [(1600, 9000, 13, 230), (1605, 5720, 8, 175), (1511, 3570, 4, 175), 
 
 
 # ---------------------------------------------------------------- 造样本
+
+def _columns(monkeypatch, sheet: str, header_row: int, columns: dict) -> None:
+    """替身粗词认不出的表头（没有编号列的别家模板、「尺寸」没说先后、「弧长」）：认表那一问用例照真模型的答法自己答，
+    认行那一问照旧交替身（2026-12-16 第四笔 B3 起这几样不再由 `contract_diff` 自己按表头词补读）。"""
+    from bll.formats import column_map
+    from tests import probes_column_map as probe
+
+    def ask(prompt: str) -> dict:
+        if "不是一片玻璃" in prompt:
+            return probe.answer(prompt)
+        return {"tables": [{"sheet": sheet, "header_row": header_row, "columns": dict(columns)}]}
+
+    monkeypatch.setattr(column_map, "ask_model", ask)
+
+
+_UNLABELLED_COLUMNS = {"glass_no": "编号", "product_config": "配置", "size": "尺寸(mm)", "qty": "数量",
+                       "unit_price": "单价", "amount": "金额"}
+
 
 def _xlsx(path: Path, sheets: dict) -> Path:
     from openpyxl import Workbook
@@ -238,6 +257,7 @@ def test_an_unlabelled_size_follows_the_factory_rule(tmp_path, monkeypatch) -> N
     from bll.quote import size_order
 
     monkeypatch.setattr(size_order, "written_first", lambda: "height")
+    _columns(monkeypatch, "Sheet1", 2, _UNLABELLED_COLUMNS)
     draft, why = draft_from_file(_unlabelled(tmp_path), "没写宽高.xlsx")
     assert why == "" and (draft["items"][0]["height_mm"], draft["items"][0]["width_mm"]) == ("1200", "800")
     assert not draft.get("guessed")
@@ -250,49 +270,24 @@ def test_an_unlabelled_size_without_a_rule_is_guessed_and_reviewed(tmp_path, mon
     from bll.quote import size_order
 
     monkeypatch.setattr(size_order, "written_first", lambda: "")
+    _columns(monkeypatch, "Sheet1", 2, _UNLABELLED_COLUMNS)
     draft, why = draft_from_file(_unlabelled(tmp_path), "没写宽高.xlsx")
     assert why == "" and (draft["items"][0]["width_mm"], draft["items"][0]["height_mm"]) == ("1200", "800")
     assert draft.get("guessed") and scan_review.needs_review(draft)
-
-
-def test_a_square_metre_count_column_is_settled_by_the_amounts(tmp_path) -> None:
-    """表头写「数量(M2)」：金额对得上「宽×高×它×单价」的是块数；对得上「它×单价」的是面积（块数空着、不编）。"""
+    # 只有录进 ERP 那一读先摆再核（2026-12-12 拍板，12-16 用户「录 ERP 照 12-12 先摆再核」）；对照、整理那几读照旧不猜、这一列不读
     from bll.rules.contract_diff import read_contract
 
-    head = ["序号", "产品结构配置", "产品尺寸", "数量(M2)", "单价", "总价"]
-    pieces = _xlsx(tmp_path / "块数.xlsx", {"S": [["定作方：某某公司"], head,
-                                                  [1, "19mm超白钢化", "1000*2000", 3, 100, 600]]})
-    areas = _xlsx(tmp_path / "面积.xlsx", {"S": [["定作方：某某公司"], head,
-                                                 [1, "19mm超白钢化", "1000*2000", 6, 100, 600]]})
-    got = read_contract(pieces).pieces[0]
-    assert got.qty == 3
-    got = read_contract(areas).pieces[0]
-    assert got.qty is None and got.area == 6
-    # 中间夹一行没写名目的合计（不算一片）：后面那几片照样各取自己那一行
-    gapped = _xlsx(tmp_path / "夹着合计.xlsx", {"S": [["定作方：某某公司"], head,
-                                                      [1, "19mm超白钢化", "1000*2000", 3, 100, 600],
-                                                      ["", "", "", 3, "", 600],
-                                                      [2, "19mm超白钢化", "1000*1000", 5, 100, 500]]})
-    assert [p.qty for p in read_contract(gapped).pieces] == [3, 5]
-
-
-def test_the_customer_on_the_detail_sheet_is_found(tmp_path) -> None:
-    """合同那张需方空着、明细那张写着「客户名称：」（比对组组5 那种）：每张都找。"""
-    from bll.rules.contract_diff import read_contract
-
-    contract = [["需方："], ["编号", "高度H（mm）", "宽度W（mm）", "数 量/片", "面积/㎡", "单价 元/㎡", "金  额/元"],
-                ["A-1", 1000, 2000, 1, 2, 100, 200]]
-    detail = [["客户名称：烟台某某玻璃有限公司"]]
-    doc = read_contract(_xlsx(tmp_path / "合同+明细.xlsx", {"合同": contract, "明细": detail}))
-    assert doc.head["customer"] == "烟台某某玻璃有限公司"
+    assert not [p for p in read_contract(_unlabelled(tmp_path)).pieces if p.width is not None]
 
 
 def test_our_own_company_is_never_the_customer(tmp_path, jx_company) -> None:
+    """模型说需方是「甲方：本厂（盖章）」那一格（本厂在别家模板上是甲方）：程序核出是本厂自己，不收、空着问人
+    （`company.is_own_name`，2026-12-16 第四笔 B3 从 `contract_diff` 按标签补读那一道挪来，改核模型的答案）。"""
     from bll.rules.contract_diff import read_contract
 
     rows = [[f"甲方：{jx_company['name']}（盖章）"], ["订货单位：某某门窗有限公司（以下简称“乙方”）"],
             ["编号", "配置", "宽", "高", "数量", "单价", "金额"], ["A1", "6mm白玻", 1000, 2000, 1, 100, 200]]
-    assert read_contract(_xlsx(tmp_path / "x.xlsx", {"S": rows})).head["customer"] == "某某门窗有限公司"
+    assert read_contract(_xlsx(tmp_path / "x.xlsx", {"S": rows})).head["customer"] == ""
 
 
 # ---------------------------------------------------------------- 别的表格格式
@@ -462,13 +457,13 @@ def test_two_ways_to_make_the_sums_work_fill_nothing(tmp_path) -> None:
     assert (got.unit_price, got.amount) == (None, None)
 
 
-def test_arc_length_is_the_width_and_lost_area_price_amount_come_back_by_the_sums(tmp_path) -> None:
+def test_arc_length_is_the_width_and_lost_area_price_amount_come_back_by_the_sums(tmp_path, monkeypatch) -> None:
     """别家弯玻璃合同：「弧长」是宽（弯玻璃的宽 = 外面那一面的弧长）；面积、单价、金额的表头认丢了，照算式认回来。
     按最低计费面积收的那一行（940 × 298 算出 0.28、单据上写 0.30）算不通，空着不编。"""
-    from bll.quote.grid_items import role_of
     from bll.rules.contract_diff import read_contract
 
-    assert role_of("弧长") == "width"
+    _columns(monkeypatch, "S", 2, {"product_config": "产品名称", "radius_mm": "外半径", "width_mm": "弧长",
+                                   "height_mm": "高", "qty": "数量"})
     rows = [["需方：华北幕墙工程有限公司"], ["产品名称", "外半径", "弧长", "高", "数量", "", "", ""],
             ["12超白弯钢化", 400, 298, 5844, 1, 1.74, 3120, 5433.52],
             ["12超白弯钢化", 400, 298, 940, 1, 0.30, 3120, 936]]
@@ -492,12 +487,13 @@ def test_a_product_name_cut_by_a_line_break_is_not_recorded() -> None:
     assert content_problems(doc) == ["第 1、2、3 行产品名称没读全"]
 
 
-def test_our_own_name_half_covered_by_a_stamp_is_still_ours(jx_company) -> None:
-    from bll.rules.contract_diff import _party
+def test_our_own_name_half_covered_by_a_stamp_is_still_ours(jx_company, monkeypatch) -> None:
+    from bll import company
 
+    monkeypatch.setattr(company, "load_company_config", lambda: dict(jx_company))
     name = jx_company["name"]
-    assert _party("华北幕墙工程有限公司") == "华北幕墙工程有限公司" and _party(name) == ""
-    assert _party(name[:-3]) == "", "章盖住了后半截，前面一长截照样认得出是本厂"
+    assert not company.is_own_name("华北幕墙工程有限公司") and company.is_own_name(name)
+    assert company.is_own_name(name[:-3]), "章盖住了后半截，前面一长截照样认得出是本厂"
 
 
 def test_thin_strokes_are_enlarged_before_reading_and_scans_are_left_alone() -> None:
@@ -543,3 +539,8 @@ def test_stray_item_numbers_are_not_requirements() -> None:
 
     lines, _numbered = _requirements("加工要求：\n8 7 6 5 4 3 2 1\n、钢化：打CCC标+代码；\n9\n10、此单价含税。")
     assert lines == ["钢化：打CCC标+代码；", "10、此单价含税。"]
+
+
+# 原先这里还有两条：表头「数量(M2)」按金额猜是块数还是面积（`_pieces_from_any_table`）、合同那张需方空着去明细那张找
+# 「客户名称：」（`_fill_from_cells`，比对组组5 国晶那种）。2026-12-16 第四笔 B3 两道都删了（用户「删掉，国晶不管」）：
+# 哪一列是什么由认表那一问说，算式那一道（`_fill_by_arithmetic`）照旧核。

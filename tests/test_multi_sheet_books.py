@@ -220,7 +220,11 @@ def test_the_contract_reader_takes_every_sheet_with_pieces(tmp_path) -> None:
     assert [(p.glass_no, p.qty) for p in doc.pieces] == [("A-1", 1), ("A-2", 1), ("B-1", 2)]
     assert doc.totals["合计数量"] == 4 and doc.totals["合计面积"] == pytest.approx(5.42)
     names = [e["name"] for e in doc.extras]
-    assert "调弧共计2个" in names and "粘附框共计20米" in names, "附加计费写在第二张上也收"
+    assert "调弧共计2个" in names, "附加计费写在第二张上也收"
+    # 没写价的那一行只有对照那一读收（`diff_files` 收全附加计费）；录进 ERP 照 11-24 缺省读法不收（2026-12-16 第四笔 B3：原先
+    # 靠 `contract_diff._extras_from_cells` 按格子补读，那一道删了）
+    names = [e["name"] for e in contract_diff.read_contract(_contract_book(tmp_path, repeat=False), all_fees=True).extras]
+    assert "调弧共计2个" in names and "粘附框共计20米" in names
 
 
 def test_a_sheet_that_only_repeats_the_pieces_is_not_counted_twice(tmp_path) -> None:

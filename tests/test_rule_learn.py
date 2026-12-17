@@ -341,15 +341,15 @@ def test_extra_charge_rows_are_compared_even_without_a_price(tmp_path, monkeypat
     # （`ai_form._vet_frame_extras`，`tests/test_compare_group10.py` 末节），这里绕过去，只验对照读得出、比得出
     monkeypatch.setattr(ai_form, "_vet_frame_extras", lambda *_a, **_k: None)
     made = _contract(tmp_path, monkeypatch, "转出.xlsx", [dict(frame, qty=30), {"name": "副框", "qty": 8, "unit": "米"}])
-    doc = contract_diff.read_contract(made)
-    # 有价那一行照转出时记着的读法读（2026-12-16 第四笔 A），名目是「共计」前那几个字（同真模型读回时交的）；没价那一行是
-    # `contract_diff` 自己从格子里补读的，照旧整格
-    assert [e["name"] for e in doc.extras] == ["粘附框", "副框共计8米"], doc.extras
+    doc = contract_diff.read_contract(made, all_fees=True)       # 对照（`diff_files`）这么读
+    # 两行都照转出时记着的读法读（2026-12-16 第四笔 A），名目是「共计」前那几个字（同真模型读回时交的）；没价那一行原先是
+    # `contract_diff` 自己从格子里补读的（整格），第四笔 B3 那一道删了、对照改成收全附加计费（`all_fees`）
+    assert [e["name"] for e in doc.extras] == ["粘附框", "副框"], doc.extras
     assert doc.head["delivery_date"] == "", "模板上没填的「年 月 日 （自收到定金之日起）…」是空着，不是一个值"
     result = contract_diff.diff_files(human, made)
     lines = contract_diff.difference_lines(result)
     assert "附加计费「粘附框」的数量：人工 36.313，明言大脑 30" in lines, lines
-    assert "附加计费只在明言大脑那份：副框共计8米（没有单价也没有金额）" in lines, lines
+    assert "附加计费只在明言大脑那份：副框（没有单价也没有金额）" in lines, lines
     assert "抬头「交货时间」：人工「2026-11-15」，明言大脑「（空着）」" in lines, lines
     same = contract_diff.diff_files(human, human)
     assert same["附加计费不一样的"] == "没有"

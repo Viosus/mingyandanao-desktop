@@ -723,7 +723,7 @@ def test_a_document_without_a_customer_or_price_says_what_is_missing(tmp_path, m
     pieces = [SimpleNamespace(product="6mm白玻", glass_no="A-1", width=1000.0, height=2000.0, qty=1.0, area=2.0,
                               unit_price=None, amount=None)]
     doc = SimpleNamespace(ok=True, pieces=pieces, head={}, notes=[], extras=[], totals={}, requirements=[])
-    monkeypatch.setattr(contract_diff, "read_contract", lambda path, shown: doc)
+    monkeypatch.setattr(contract_diff, "read_contract", lambda path, shown, **_kw: doc)
     src = tmp_path / "甲方乙方合同.xlsx"
     src.write_bytes(b"PK")
     draft, why = from_contract.draft_from_file(src, "甲方乙方合同.xlsx")
