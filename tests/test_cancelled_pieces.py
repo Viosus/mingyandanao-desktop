@@ -59,88 +59,129 @@ def _sizes(items) -> list:
             for it in items]
 
 
-# ---------------------------------------------------------------- 认那一句、对到哪几块
+# ---------------------------------------------------------------- 核原话、对到哪几块（2026-12-17 第四笔 B4b：模型交回 not_made）
 
-def test_the_notched_pair_is_found() -> None:
-    found = cp.find(_content(), _figures())
+SAID = "这两块开缺口的，你们不要做了"
+
+
+def _answer(*entries) -> dict:
+    return {"not_made": list(entries)}
+
+
+def _ent(no="", w=None, h=None, qty=None, said=SAID) -> dict:
+    return {"glass_no": no, "width": w, "height": h, "qty": qty, "said": said}
+
+
+def _from(answer, content=None, figures=None, items=None, cfg=None):
+    content = content or _content()
+    figs = _figures() if figures is None else figures
+    return cp.from_answer(answer, content.text, figs, items, cfg)
+
+
+def test_said_in_source_and_number_match() -> None:
+    found = _from(_answer(_ent("FX-40", 926, 3332, 2)))
     assert [(c.no, c.w, c.h, c.qty) for c in found.cancels] == [("FX-40", 926.0, 3332.0, 2)]
     assert found.unresolved == []
     assert found.said() == ["原文里说不做了，没列：FX-40（926×3332，2 片）。"]
 
 
-def test_a_message_split_across_two_lines_still_counts() -> None:
-    chat = "@张浩雨-锦绣前程 不好意思，这两块开缺口的\n你们不要做了，因为这个到时候跟我厂里还有两块一起发广东的"
-    assert [(c.no, c.w) for c in cp.find(_content(chat), _figures()).cancels] == [("FX-40", 926.0)]
+def test_the_said_may_differ_in_whitespace_only() -> None:
+    found = _from(_answer(_ent("FX-40", 926, 3332, 2, said="这两块开缺口的， 你们不要做了")))
+    assert len(found.cancels) == 1
 
 
-def test_a_count_alone_points_at_nothing() -> None:
-    """「我厂里还有两块一起发广东的，我们自己做一下算了」只有块数：说的是客户自己那两块，不认、也不说对不上。"""
-    found = cp.find(_content("我厂里还有两块一起发广东的，我们自己做一下算了。"), _figures())
+def test_size_alone_points_at_the_group_either_way_round() -> None:
+    for w, h in ((926, 3332), (3332, 926)):
+        found = _from(_answer(_ent("", w, h, 2)))
+        assert [(c.no, c.w) for c in found.cancels] == [("FX-40", 926.0)], (w, h)
+
+
+def test_size_within_tolerance_counts() -> None:
+    assert len(_from(_answer(_ent("FX-40", 927, 3331, 2))).cancels) == 1
+    assert _from(_answer(_ent("FX-40", 930, 3332, 2))).cancels == []
+
+
+def test_a_said_not_in_the_source_cancels_nothing() -> None:
+    found = _from(_answer(_ent("FX-40", 926, 3332, 2, said="这两块不要了，我们自己做")))
     assert found.cancels == [] and found.unresolved == []
+    assert found.unsaid == ["这两块不要了，我们自己做"]
+    assert found.said() == ["「这两块不要了，我们自己做」这一句资料里找不到，那几片没去掉。"]
 
 
-def test_not_doing_a_process_is_not_cancelling_the_glass() -> None:
-    for chat in ("这两块开缺口的不用做均质。", "这两块开缺口的，均质不要做了。", "这两块开缺口的不要磨边。",
-                 "开缺口的那两块去掉保护膜。"):
-        found = cp.find(_content(chat), _figures())
-        assert found.cancels == [] and found.unresolved == [], chat
+def test_an_empty_source_cancels_nothing() -> None:
+    found = cp.from_answer(_answer(_ent("FX-40", 926, 3332, 2)), "", _figures())
+    assert found.cancels == [] and len(found.unsaid) == 1
 
 
-def test_an_ambiguous_count_cancels_nothing_and_says_so() -> None:
-    """FX-40 下面两种尺寸都是 2 片，「FX-40 那两块」对不上是哪两块：一块都不去，照实说。"""
-    found = cp.find(_content("FX-40 那两块不要做了。"), _figures())
-    assert found.cancels == []
-    assert found.said() == ["原文说「FX-40 那两块不要做了」，对不上是哪几块，没去掉。"]
-
-
-def test_a_number_alone_cancels_every_size_under_it() -> None:
-    found = cp.find(_content("FX-40 不做了。"), _figures())
+def test_a_number_with_two_sizes_and_no_size_given_is_the_whole_number() -> None:
+    found = _from(_answer(_ent("FX-40")))
     assert sorted(c.w for c in found.cancels) == [439.0, 926.0]
 
 
-def test_a_size_points_at_the_group() -> None:
-    found = cp.find(_content("926 的那两块我们自己做。"), _figures())
-    assert [(c.no, c.w, c.qty) for c in found.cancels] == [("FX-40", 926.0, 2)]
+def test_two_groups_and_nothing_to_choose_with_is_asked() -> None:
+    """FX-40 下面两种尺寸都是 2 片：只给了块数、两种都对得上，拿不准是哪一种，一块都不去。"""
+    found = _from(_answer(_ent("FX-40", qty=2)))
+    assert found.cancels == [] and found.unresolved == [SAID]
+    # 只给了一个尺寸、两种都碰得上（3332 / 3334 都在容差外，这里用宽 439 或 926 各只碰一种）
+    assert [c.w for c in _from(_answer(_ent("FX-40", w=439))).cancels] == [439.0]
 
 
-def test_a_feature_no_piece_has_cancels_nothing() -> None:
-    found = cp.find(_content("带孔的那两块不要了。"), _figures())
-    assert found.cancels == [] and len(found.unresolved) == 1
+def test_the_count_chooses_between_sizes() -> None:
+    figs = _figures()
+    figs[2] = Figure(glass_no="FX-40", qty=3, width=439.0, height=3334.0, shape="矩形", kind="矩形")
+    found = _from(_answer(_ent("FX-40", qty=2)), figures=figs)
+    assert [c.w for c in found.cancels] == [926.0]
+
+
+def test_nothing_matches_is_asked_not_guessed() -> None:
+    found = _from(_answer(_ent("FX-99", 100, 200, 1)))
+    assert found.cancels == [] and found.unresolved == [SAID]
+    # 编号、尺寸都没给
+    assert _from(_answer(_ent())).unresolved == [SAID]
+
+
+def test_junk_answers_find_nothing() -> None:
+    for answer in ({}, {"not_made": None}, {"not_made": "不做了"}, {"not_made": [1, "x", {"said": ""}]}, None):
+        found = _from(answer)
+        assert found.cancels == [] and found.unresolved == [], answer
 
 
 def test_without_a_drawing_the_items_are_the_candidates() -> None:
     items = [{"glass_no": "BL-01", "height_mm": 1500, "width_mm": 900, "qty": 1},
              {"glass_no": "BL-02", "height_mm": 1600, "width_mm": 800, "qty": 1}]
-    found = cp.find(_content("BL-02 这块不做了。", figures=[]), None, items)
+    content = _content("BL-02 这块不做了。", figures=[])
+    found = cp.from_answer(_answer(_ent("BL-02", said="BL-02 这块不做了")), content.text, None, items)
     assert [c.no for c in found.cancels] == ["BL-02"]
     obj = {"items": [dict(i) for i in items]}
     assert cp.drop(obj, found.cancels) == 1 and [i["glass_no"] for i in obj["items"]] == ["BL-01"]
-    # 只有特征、没有图纸可核：对不上，不去
-    assert cp.find(_content("开缺口那块不要了。", figures=[]), None, items).cancels == []
 
 
 def test_two_readings_merge_into_one_list() -> None:
-    a = cp.find(_content(), _figures())
-    b = cp.find(_content("（这一遍没抄到那一句）"), _figures())
+    a = _from(_answer(_ent("FX-40", 926, 3332, 2)))
+    b = _from(_answer(_ent("FX-40", 926, 3332, 2, said="这一遍抄到的别的说法")))
     merged = cp.merge(a, b)
-    assert len(merged.cancels) == 1 and merged.unresolved == []
+    # 另一遍原话没抄成一字不差、说的又正是这一遍认出来的 FX-40：不再说找不到；说的是别的编号的照说
+    assert len(merged.cancels) == 1 and merged.unresolved == [] and merged.unsaid == []
+    other = _from(_answer(_ent("FX-41", 926, 3332, 2, said="这一遍抄到的别的说法")))
+    assert cp.merge(a, other).unsaid == ["这一遍抄到的别的说法"]
+    c = _from(_answer(_ent("FX-40", 926, 3332, 2, said="这两块开缺口的")))
+    assert cp.merge(c, _from(_answer(_ent("FX-99", 1, 1, 1, said="这两块开缺口的")))).unresolved == []
 
 
 def test_switching_it_off_finds_nothing() -> None:
-    assert cp.find(_content(), _figures(), cfg={"enabled": False}).cancels == []
+    assert _from(_answer(_ent("FX-40", 926, 3332, 2)), cfg={"enabled": False}).cancels == []
 
 
 def test_the_template_section_equals_the_code_defaults() -> None:
     raw = yaml.safe_load((ROOT / "config" / "formats.example.yaml").read_text(encoding="utf-8"))["cancelled_pieces"]
-    assert cp.settings(raw) == cp.settings({}) == {k: (list(v) if isinstance(v, list) else v)
-                                                    for k, v in cp.DEFAULTS.items()}
+    assert cp.settings(raw) == cp.settings({}) == dict(cp.DEFAULTS)
     assert set(raw) == set(cp.DEFAULTS)
 
 
 # ---------------------------------------------------------------- 拿掉、补行
 
 def test_drop_takes_out_only_the_cancelled_rows() -> None:
-    found = cp.find(_content(), _figures())
+    found = _from(_answer(_ent("FX-40", 926, 3332, 2)))
     obj = {"items": _items()}
     assert cp.drop(obj, found.cancels) == 1
     assert _sizes(obj["items"]) == _sizes(_items(with_926=False))
@@ -149,7 +190,7 @@ def test_drop_takes_out_only_the_cancelled_rows() -> None:
 def test_restore_does_not_bring_the_cancelled_pair_back() -> None:
     """模型把 FX-40 两种尺寸一起丢了：补行只补 439 那两块（原先只按编号补，926 那两块跟着回来，一共 7 片）。"""
     content = _content()
-    found = cp.find(content, _figures())
+    found = _from(_answer(_ent("FX-40", 926, 3332, 2)), content)
     obj = {"items": _items(with_40=False)}
     said = row_guard.restore_rows(obj, content, skip=found.cancels)
     assert said == ["照原件补上了 1 行逐片：FX-40。"]
@@ -161,25 +202,24 @@ def test_restore_does_not_bring_the_cancelled_pair_back() -> None:
     assert sum(float(i["qty"]) for i in bad["items"]) == 7
 
 
-def test_a_process_note_on_a_number_no_longer_blocks_restoring_it() -> None:
-    """「BL-03 不做均质」说的是工序：原先 `_CANCEL_RE` 认「不做」就当这块不要了、不补；现在照补。"""
+def test_prose_alone_no_longer_stops_a_restore() -> None:
+    """聊天里说不做了的，不再靠程序按词认：没有交进来的 skip 就照补（要挡归模型交回的 not_made）。"""
     rows = [("BL-01", 900, 1500, 1), ("BL-02", 800, 1600, 1), ("BL-03", 700, 1700, 1)]
     table = "玻璃编号|宽度|高度|数量\n" + "\n".join(f"{n}|{w}|{h}|{q}" for n, w, h, q in rows)
-    content = Content(path="料单.png", kind="image", fmt="image", text=table + "\nBL-03 不做均质", ok=True)
-    obj = {"items": [{"glass_no": n, "width_mm": w, "height_mm": h, "qty": q} for n, w, h, q in rows[:2]]}
-    row_guard.restore_rows(obj, content)
-    assert [row_guard.norm_no(i["glass_no"]) for i in obj["items"]] == ["BL-01", "BL-02", "BL-03"]
-    # 真说这块不做了的照旧不补
-    content2 = Content(path="料单.png", kind="image", fmt="image", text=table + "\nBL-03 这块不做了", ok=True)
-    obj2 = {"items": [{"glass_no": n, "width_mm": w, "height_mm": h, "qty": q} for n, w, h, q in rows[:2]]}
-    assert row_guard.restore_rows(obj2, content2) == ["BL-03 原文里说不做了，没列。"]
+    for tail in ("BL-03 不做均质", "BL-03 这块不做了"):
+        content = Content(path="料单.png", kind="image", fmt="image", text=table + "\n" + tail, ok=True)
+        obj = {"items": [{"glass_no": n, "width_mm": w, "height_mm": h, "qty": q} for n, w, h, q in rows[:2]]}
+        row_guard.restore_rows(obj, content)
+        assert [row_guard.norm_no(i["glass_no"]) for i in obj["items"]] == ["BL-01", "BL-02", "BL-03"], tail
 
 
 # ---------------------------------------------------------------- 整条路（假模型）
 
 def _fake_reply(items: list) -> str:
+    not_made = [{"glass_no": "FX-40", "width": 926, "height": 3332, "qty": 2,
+                 "said": "不好意思，这两块开缺口的，你们不要做了"}]
     return json.dumps({"customer": "昆山越翔玻璃有限公司", "project": "西安miumiu", "requirements": "精磨四边。",
-                       "items": items, "extras": [], "texts": []}, ensure_ascii=False)
+                       "items": items, "extras": [], "texts": [], "not_made": not_made}, ensure_ascii=False)
 
 
 def _fill(monkeypatch, items: list):

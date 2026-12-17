@@ -1,80 +1,46 @@
 # -*- coding: utf-8 -*-
-"""客户说某几块玻璃不做了：程序认出是哪几块，交回的逐片里拿掉、补行时不补回（2026-11-24）。
+"""客户说某几块玻璃不做了：模型交回哪几片、原话是哪句，程序核原话在资料里、对得上哪几片才拿掉（2026-11-24 起；2026-12-17 第四笔 B4b 改成模型认）。
 
-由来：用户「比对组3的识别不出正确玻璃片数的问题依然存在」。组3 = 聊天截图 + 西安miumiu 客供 PDF；PDF 第 3 页
+由来（2026-11-24）：用户「比对组3的识别不出正确玻璃片数的问题依然存在」。组3 = 聊天截图 + 西安miumiu 客供 PDF；PDF 第 3 页
 「FX-40:439*3334*15mm=2件」下面紧接一行「926*3332*15mm=2件」（右下角 115×5 的缺口，读图那一步认成 L形），
 聊天里客户说「这两块开缺口的，你们不要做了」，员工合同只列 FX-40 439×2，一共 5 片。存档的 14 次真跑里 2 次出了 7 片：
 模型把 FX-40 两种尺寸一起丢了，`row_guard.restore_rows` 把程序自己整理的图纸清单当原件表、**只按编号**补行，
-连客户说不做的那两块一起补了回去。删不删原先全靠模型照随包规则「不写入合同的玻璃」去删，时而删多、时而不删。
+连客户说不做的那两块一起补了回去。
 
-这一步是确定性的（铁律 1）：
-- **只认散句**：`frame_text.plain_text_lines`（DWG / DXF 那几份与程序整理的图纸清单本来就不在里面），再去掉「|」表格行、
-  「【」开头的标题行。一行按句读（，。；！？）切成小句，一句话要有**取消的说法**——前后紧挨着工序词的不算
-  （「不用做均质」「均质不要做了」「这两块不要磨边」说的是不做那道工序，不是不做这块玻璃）。
-- **指到哪几块**：取消的那一小句与它前面（同一句里）的两小句里找：编号、尺寸数（≥ 100 的数）、块数（「这两块」「2 片」）、
-  特征词（缺口 / 缺角 → 异形里带缺口的那几种；异形；孔；门夹；弯 / 弧；圆；梯形 / 三角）。**一样都没有的不算**——
-  「我厂里还有两块一起发广东的，我们自己做一下算了」只有块数，说的是客户自己那两块，不是这一单的。
-- **对哪几块**：图上读出的那几片（`ai_form._figures_of`），同一编号同一尺寸算一组；没有图纸时拿交回的逐片当候选
-  （只认编号与尺寸，特征没法核）。按编号、尺寸、特征筛：说了块数的，**恰好一组的数量等于块数**，或筛出来的几组加起来正好等于块数，
-  才算；没说块数的，编号或尺寸点到的、或筛出来恰好一组的才算。**对不上一块都不去**（随包规则：对不上是哪几块的，一块都不删）。
+2026-11-24 的做法是程序按一套词认（取消的说法、工序词、特征词、块数）：`cancel_said` / `_paragraphs` / `_asks_in` 与配置里的
+词表。2026-12-17 用户定 B4「两半都交模型」（承 2026-12-15「能让模型判的，就让模型判，语义理解的部分模型绝对比程序优秀，
+只是算数方面要程序」）：聊天里「缺口那两片不做了」这种，由填表那一问多交一样 `not_made`——
+`[{"glass_no", "width", "height", "qty", "said"}]`，`said` 是说这几片不做的那一句原话（一字不改）；某道工序不做（不均质、不磨边）
+不算，那是模型分的，程序不再有一套词。词表、`cancel_said` 等整套删了。
+
+程序只核（铁律 1），`from_answer` 逐项：
+1. `said` 去空白后逐字在资料全文里（`ai_form._said_in_source`，一份判据）；不在就不拿、记进 `unresolved`。
+2. 指到哪几片：候选是图上读出的每一片（`ai_form._figures_of`，同编号同尺寸算一组），没有图纸时拿交回的逐片 / 程序读的逐片；
+   照编号（`row_guard.norm_no` 比）和 / 或宽高（容差 `size_tol_mm`，宽高两个方向都试）筛，块数用来在几组里挑；
+   **恰好对上一组**（或只给了编号、没给尺寸块数时，这个编号下的每一组）才成 `Cancel`；一组都对不上、对上几组拿不准的记进 `unresolved`，
+   一块都不去，照实说、问人。
 - 拿掉（`drop`）：交回的逐片里编号对得上（或那一行没写编号）、长短边差得少的那几行；补行（`row_guard.restore_rows(skip=)`）时跳过。
-  程序直接从 Excel 读的逐片（`sheet_facts`）同样拿掉——客户说不做的，哪种原件读出来的都不印。
+  程序直接从 Excel 读的逐片（`sheet_facts`）同样拿掉。
 
-说出去的话（`said`）只说结果：「原文里说不做了，没列：FX-40（926×3332，2 片）。」，与 row_guard 那一句同一个说法；
-对不上的那一句只说事实（「原文说「…」，对不上是哪几块，没去掉。」）。词表在 `config/formats.yaml` 的 `cancelled_pieces` 段，
+说出去的话（`Found.said`）只说结果：「原文里说不做了，没列：FX-40（926×3332，2 片）。」，对不上的那一句只说事实
+（「原文说「…」，对不上是哪几块，没去掉。」）。开关与容差在 `config/formats.yaml` 的 `cancelled_pieces` 段，
 代码层 `DEFAULTS` 同值（升级上来的机器读不到新增的段）。纯函数，零 Qt、不读库。
 """
 from __future__ import annotations
 
-import re
-import unicodedata
 from dataclasses import dataclass, field
 
-#: 词表与开关的缺省（`config/formats.yaml` 的 `cancelled_pieces` 段逐项同值，测试钉着）
+#: 开关与容差的缺省（`config/formats.yaml` 的 `cancelled_pieces` 段逐项同值，测试钉着）
 DEFAULTS: dict = {
     "enabled": True,
-    # 取消这几块的说法（长的排前面，正则按先后试）
-    "cancel_words": ["不需要做", "不用加工", "不要加工", "不要做", "不用做", "不做了", "先不做", "暂不做", "别做",
-                     "不要了", "不用了", "我们自己做", "我们自己来", "自己做", "取消", "作废", "撤掉", "去掉", "删掉",
-                     "划掉", "不加工", "不做"],
-    # 紧挨着取消说法的工序词：说的是不做那道工序，不是不做这块玻璃
-    "process_words": ["均质", "钢化", "半钢", "磨边", "精磨", "粗磨", "倒角", "彩釉", "烤", "丝印", "喷砂", "打孔", "开孔", "钻孔",
-                      "开夹", "门夹", "夹胶", "中空", "镀膜", "贴膜", "保护膜", "打标", "商标", "标", "包装", "木箱", "装箱",
-                      "运", "送", "安装", "切", "边", "洗", "膜", "胶", "铝条", "氩", "充气", "飞边", "涂黑", "加工"],
-    # 特征词 → 图上那一片要有的特征
-    "notch_words": ["开缺口", "缺口", "缺角", "开口", "切角", "豁口", "挖缺", "凹口"],
-    "irregular_words": ["异形"],
-    "hole_words": ["打孔", "开孔", "带孔", "有孔", "孔"],
-    "clamp_words": ["门夹", "开夹"],
-    "curve_words": ["弯", "弧"],
-    "round_words": ["圆形", "圆的"],
     # 尺寸与图上对得上的容差（毫米）
     "size_tol_mm": 2.0,
 }
 
-#: 小句之间的分隔（句读）与句子之间的分隔（只往同一句里找前面的小句）
-_CLAUSE_SPLIT_RE = re.compile(r"[，,、；;]")
-_SENTENCE_SPLIT_RE = re.compile(r"[。！!？?\n]")
-_PIPE_RE = re.compile(r"[|｜]")
-_COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十]+)\s*(?:块|片|件|张|樘)")
-_THIS_ONE_RE = re.compile(r"(?:这|那)(?:一)?(?:块|片|件|张)")
-_NUM_RE = re.compile(r"(?<![\d.])(\d{3,5}(?:\.\d+)?)(?![\d.])")
-_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-#: 认成「带缺口」的形状（`bll/dwg/shapes`）：L 形、切角矩形，或形状说明里写着缺角 / 切角的
-_NOTCH_KINDS = ("L形", "切角矩形")
-
-
-def _nfkc(text) -> str:
-    return unicodedata.normalize("NFKC", str(text if text is not None else ""))
-
-
-def _compact(text) -> str:
-    return re.sub(r"\s+", "", _nfkc(text))
-
 
 def settings(cfg: dict | None = None) -> dict:
     """`config/formats.yaml` 的 `cancelled_pieces` 段，现读现用；没这一段、写坏的那一格按 `DEFAULTS`。"""
-    out = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    out = dict(DEFAULTS)
     raw = cfg
     if raw is None:
         try:
@@ -87,14 +53,6 @@ def settings(cfg: dict | None = None) -> dict:
         return out
     if isinstance(raw.get("enabled"), bool):
         out["enabled"] = raw.get("enabled")
-    for key in ("cancel_words", "process_words", "notch_words", "irregular_words", "hole_words", "clamp_words",
-                "curve_words", "round_words"):
-        words = raw.get(key)
-        if isinstance(words, (list, tuple)):
-            got = [str(w).strip() for w in words if isinstance(w, (str, int, float)) and not isinstance(w, bool)]
-            got = [w for w in got if w]
-            if got or key not in ("cancel_words",):
-                out[key] = list(dict.fromkeys(got))
     tol = raw.get("size_tol_mm")
     if isinstance(tol, (int, float)) and not isinstance(tol, bool) and 0 <= float(tol) <= 50:
         out["size_tol_mm"] = float(tol)
@@ -129,8 +87,12 @@ class Cancel:
 @dataclass
 class Found:
     cancels: list[Cancel] = field(default_factory=list)
-    #: 认出了「不做了」、却对不上是哪几块的那几句（原话）
+    #: 模型交回了「不做了」、原话在资料里、却对不上是哪几块的那几句（原话）
     unresolved: list[str] = field(default_factory=list)
+    #: 模型交回的「不做了」那句原话资料里找不到（不拿掉，照实说）
+    unsaid: list[str] = field(default_factory=list)
+    #: 那几句原话说的是哪个编号（比编号用的写法）：另一遍认出了这个编号就不再说找不到（`merge`）
+    unsaid_no: dict = field(default_factory=dict)
 
     def said(self) -> list[str]:
         out = []
@@ -138,6 +100,8 @@ class Found:
             out.append("原文里说不做了，没列：" + "、".join(c.label() for c in self.cancels) + "。")
         for s in self.unresolved:
             out.append(f"原文说「{s}」，对不上是哪几块，没去掉。")
+        for s in self.unsaid:
+            out.append(f"「{s}」这一句资料里找不到，那几片没去掉。")
         return out
 
 
@@ -147,120 +111,7 @@ def _fmt(v) -> str:
     return fmt_num(v) if v is not None else "-"
 
 
-# ---------------------------------------------------------------- 认那一句
-
-@dataclass
-class _Ask:
-    """一句「不做了」指到的东西。"""
-
-    text: str
-    nos: list[str] = field(default_factory=list)       # 句子里的原文片段（比编号用的写法在 `_match` 里算）
-    sizes: list[float] = field(default_factory=list)
-    count: int | None = None
-    feats: set = field(default_factory=set)
-
-    def pointed(self) -> bool:
-        return bool(self.nos or self.sizes or self.feats)
-
-
-def _cn_count(token: str) -> int | None:
-    if token.isdigit():
-        return int(token)
-    if token in _CN_DIGITS:
-        return _CN_DIGITS[token]
-    if len(token) == 2 and token[0] == "十" and token[1] in _CN_DIGITS:
-        return 10 + _CN_DIGITS[token[1]]
-    if len(token) == 2 and token[1] == "十" and token[0] in _CN_DIGITS:
-        return _CN_DIGITS[token[0]] * 10
-    return None
-
-
-def _cancel_at(clause: str, prm: dict) -> bool:
-    """这一小句里有没有「不做这块玻璃」的说法：取消的说法前后紧挨着工序词的不算。"""
-    cw = sorted({str(w) for w in prm["cancel_words"] if str(w)}, key=len, reverse=True)
-    pw = sorted({str(w) for w in prm["process_words"] if str(w)}, key=len, reverse=True)
-    if not cw:
-        return False
-    for m in re.finditer("|".join(re.escape(w) for w in cw), clause):
-        after = re.sub(r"^[了的这那个]+", "", clause[m.end():])
-        before = clause[max(0, m.start() - 4):m.start()]
-        before = re.sub(r"[的了个]+$", "", before)
-        if any(after.startswith(w) for w in pw) or any(before.endswith(w) for w in pw):
-            continue
-        return True
-    return False
-
-
-def cancel_said(text, cfg: dict | None = None) -> bool:
-    """这一句里有没有「这块不做了」的说法（工序那一种不算）。`row_guard` 判「原文说这个编号不做了」也用这一份。"""
-    prm = settings(cfg)
-    return any(_cancel_at(_compact(c), prm) for c in _CLAUSE_SPLIT_RE.split(_nfkc(text)) if c.strip())
-
-
-def _paragraphs(lines) -> list[str]:
-    """散句按段接起来：上一行没以句号问号叹号收尾的，与下一行用「，」接（截图抄字常把一条消息断成两行）；
-    「|」表格行、「【」标题行、空行都断开。"""
-    out: list[str] = []
-    cur = ""
-    for line in lines or []:
-        s = str(line or "").strip()
-        if not s or s.startswith("【") or len(_PIPE_RE.findall(s)) >= 2:
-            if cur:
-                out.append(cur)
-            cur = ""
-            continue
-        cur = f"{cur}，{s}" if cur else s
-        if re.search(r"[。！!？?]$", s):
-            out.append(cur)
-            cur = ""
-    if cur:
-        out.append(cur)
-    return out
-
-
-def _feats(text: str, prm: dict) -> set:
-    found = set()
-    for key, feat in (("notch_words", "notch"), ("irregular_words", "irregular"), ("hole_words", "hole"),
-                      ("clamp_words", "clamp"), ("curve_words", "curve"), ("round_words", "round")):
-        words = [str(w) for w in prm.get(key) or [] if str(w)]
-        if any(w in text for w in words):
-            found.add(feat)
-    return found
-
-
-def _asks_in(line: str, prm: dict, known_nos: list[str]) -> list[_Ask]:
-    out: list[_Ask] = []
-    for sentence in _SENTENCE_SPLIT_RE.split(_nfkc(line)):
-        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sentence)]
-        clauses = [c for c in clauses if c]
-        for i, clause in enumerate(clauses):
-            if not _cancel_at(_compact(clause), prm):
-                continue
-            scope = clauses[max(0, i - 2):i + 1]
-            text = "，".join(scope)
-            flat = _compact(text)
-            ask = _Ask(text=text)
-            upper = flat.upper()
-            for raw in known_nos:
-                n = norm_no(raw)
-                if n and re.search(rf"(?<![0-9A-Z]){re.escape(n)}(?![0-9A-Z])", upper):
-                    ask.nos.append(n)
-            ask.nos = list(dict.fromkeys(ask.nos))
-            nums = [float(x) for x in _NUM_RE.findall(flat)]
-            # 编号里的数（FX-40 的 40、BL-503 的 503）不当尺寸
-            no_digits = {float(d) for n in ask.nos for d in re.findall(r"\d+", n)}
-            ask.sizes = [v for v in nums if v >= 100 and v not in no_digits]
-            got = _COUNT_RE.search(flat)
-            if got:
-                ask.count = _cn_count(got.group(1))
-            elif _THIS_ONE_RE.search(flat):
-                ask.count = 1
-            ask.feats = _feats(flat, prm)
-            out.append(ask)
-    return out
-
-
-# ---------------------------------------------------------------- 对哪几块
+# ---------------------------------------------------------------- 候选
 
 @dataclass
 class _Group:
@@ -269,27 +120,6 @@ class _Group:
     w: float | None
     h: float | None
     qty: int | None
-    feats: set
-
-
-def _fig_feats(f) -> set:
-    feats = set()
-    shape = str(getattr(f, "shape", "") or "")
-    kind = str(getattr(f, "kind", "") or "")
-    text = str(getattr(f, "shape_text", "") or "")
-    if shape == "异形":
-        feats.add("irregular")
-        if kind in _NOTCH_KINDS or "缺角" in text or "切角" in text or kind.endswith("边形"):
-            feats.add("notch")
-    if int(getattr(f, "clamps", 0) or 0) > 0:
-        feats.update({"clamp", "notch"})
-    if int(getattr(f, "holes", 0) or 0) > 0:
-        feats.add("hole")
-    if getattr(f, "curved", False) or getattr(f, "radius", None) or "弧" in kind or "拱" in kind or "扇" in kind:
-        feats.add("curve")
-    if "圆" in kind:
-        feats.add("round")
-    return feats
 
 
 def _groups_from_figures(figures) -> list[_Group]:
@@ -302,10 +132,9 @@ def _groups_from_figures(figures) -> list[_Group]:
         if key in groups:
             g = groups[key]
             g.qty = (g.qty or 0) + q if (g.qty is not None and q is not None) else None
-            g.feats |= _fig_feats(f)
             continue
         groups[key] = _Group(no, str(getattr(f, "glass_no", "") or ""), float(w) if w else None,
-                             float(h) if h else None, int(q) if q is not None else None, _fig_feats(f))
+                             float(h) if h else None, int(q) if q is not None else None)
     return list(groups.values())
 
 
@@ -324,82 +153,88 @@ def _groups_from_items(items) -> list[_Group]:
             g = groups[key]
             g.qty = (g.qty or 0) + int(q) if (g.qty is not None and q is not None) else None
             continue
-        groups[key] = _Group(no, raw_no.partition("\n")[0], w, h, int(q) if q is not None else None, set())
+        groups[key] = _Group(no, raw_no.partition("\n")[0], w, h, int(q) if q is not None else None)
     return list(groups.values())
 
 
-def _size_hits(g: _Group, sizes: list[float], tol: float) -> bool:
-    dims = [d for d in (g.w, g.h) if d]
-    return all(any(abs(d - s) <= tol for d in dims) for s in sizes)
+def _size_hit(g: _Group, w, h, tol: float) -> bool:
+    """交回的宽高与这一组对得上：两个都给了就两个方向都试；只给了一个就看这一组任一边。"""
+    if w is not None and h is not None:
+        if g.w is None or g.h is None:
+            return False
+        return ((abs(g.w - w) <= tol and abs(g.h - h) <= tol)
+                or (abs(g.w - h) <= tol and abs(g.h - w) <= tol))
+    one = w if w is not None else h
+    if one is None:
+        return True
+    return any(d is not None and abs(d - one) <= tol for d in (g.w, g.h))
 
 
-def _resolve(ask: _Ask, groups: list[_Group], prm: dict, *, has_feats: bool) -> list[_Group] | None:
-    """这一句指到哪几组；对不上回 None。`has_feats`：候选里有没有特征可核（交回的逐片里没有形状）。"""
-    if ask.feats and not has_feats:
-        if not (ask.nos or ask.sizes):
-            return None
-    tol = float(prm["size_tol_mm"])
-    hit = []
-    for g in groups:
-        if ask.nos and g.no not in ask.nos:
-            continue
-        if ask.sizes and not _size_hits(g, ask.sizes, tol):
-            continue
-        if ask.feats and has_feats and not ask.feats <= g.feats:
-            continue
-        hit.append(g)
-    if not hit:
-        return None
-    if ask.count is not None:
-        exact = [g for g in hit if g.qty == ask.count]
-        if len(exact) == 1:
-            return exact
-        if len(hit) > 1 and all(g.qty is not None for g in hit) and sum(g.qty for g in hit) == ask.count:
-            return hit
-        if len(hit) == 1 and hit[0].qty is None:
-            return hit
-        return None
-    if len(hit) == 1:
-        return hit
-    if ask.nos and all(g.no in ask.nos for g in hit):
-        return hit                     # 「FX-40 不做了」：这个编号下的都不做
-    return None
+def _said_ok(said: str, source_text) -> bool:
+    """原话（去空白）逐字在资料里。资料是空的核不了，当不在（模型凭空交回的不拿）。"""
+    from bll.formats.ai_form import _said_in_source
+
+    return bool(str(source_text or "").strip()) and _said_in_source(said, source_text)
 
 
-def find(content, figures=None, items=None, cfg: dict | None = None) -> Found:
-    """原文里客户说不做了的那几块。`figures`：图上读出的每一片（`ai_form._figures_of`）；没有图纸时拿 `items`（交回的逐片）当候选。"""
+def from_answer(answer, source_text, figures=None, items=None, cfg: dict | None = None) -> Found:
+    """填表那一问交回的 `not_made`（`answer` 是整份 JSON 或那个列表）：核原话在 `source_text` 里、对得上哪几片才算。
+    候选：`figures`（图上读出的每一片）优先，没有才用 `items`（交回的逐片 / 程序读的逐片）。"""
+    from bll.numfmt import parse_num
+
     prm = settings(cfg)
     out = Found()
     if not prm.get("enabled"):
         return out
-    from bll.formats.frame_text import plain_text_lines
-
+    entries = answer.get("not_made") if isinstance(answer, dict) else answer
+    if not isinstance(entries, list):
+        return out
     figures = list(figures or [])
     groups = _groups_from_figures(figures) if figures else _groups_from_items(items)
-    if not groups:
-        return out
-    known = list(dict.fromkeys(g.raw_no for g in groups if g.raw_no))
+    tol = float(prm["size_tol_mm"])
     seen: set = set()
-    for para in _paragraphs(plain_text_lines(content)):
-        for ask in _asks_in(para, prm, known):
-            if not ask.pointed():
+
+    def _bad(said: str) -> None:
+        if said not in out.unresolved:
+            out.unresolved.append(said)
+
+    for ent in entries:
+        if not isinstance(ent, dict):
+            continue
+        said = str(ent.get("said") or "").strip()
+        if not said:
+            continue
+        if not _said_ok(said, source_text):
+            if said not in out.unsaid:
+                out.unsaid.append(said)
+                out.unsaid_no[said] = norm_no(ent.get("glass_no") or "")
+            continue
+        no = norm_no(ent.get("glass_no") or "")
+        w, h = parse_num(ent.get("width")), parse_num(ent.get("height"))
+        q = parse_num(ent.get("qty"))
+        if not no and w is None and h is None:
+            _bad(said)
+            continue
+        hit = [g for g in groups if (not no or g.no == no) and _size_hit(g, w, h, tol)]
+        if len(hit) > 1 and q is not None:
+            by_qty = [g for g in hit if g.qty == int(q)]
+            if by_qty:
+                hit = by_qty
+        whole_number = bool(no) and w is None and h is None and q is None
+        if not hit or (len(hit) > 1 and not whole_number):
+            _bad(said)
+            continue
+        for g in hit:
+            key = (g.no, g.w, g.h)
+            if key in seen:
                 continue
-            picked = _resolve(ask, groups, prm, has_feats=bool(figures))
-            if picked is None:
-                if ask.text not in out.unresolved:
-                    out.unresolved.append(ask.text)
-                continue
-            for g in picked:
-                key = (g.no, g.w, g.h)
-                if key in seen:
-                    continue
-                seen.add(key)
-                out.cancels.append(Cancel(no=g.no, raw_no=g.raw_no, w=g.w, h=g.h, qty=g.qty, said=ask.text))
+            seen.add(key)
+            out.cancels.append(Cancel(no=g.no, raw_no=g.raw_no, w=g.w, h=g.h, qty=g.qty, said=said))
     return out
 
 
 def merge(*founds: Found) -> Found:
-    """两遍抄字各认一回（图片、扫描件两遍抄出来的字可能不一样）：并起来，两遍都按同一份拿掉，比两遍时不多出不一样的行。"""
+    """两遍各认一回（图片、扫描件两遍抄出来的字可能不一样）：并起来，两遍都按同一份拿掉，比两遍时不多出不一样的行。"""
     out = Found()
     seen: set = set()
     for f in founds:
@@ -413,10 +248,17 @@ def merge(*founds: Found) -> Found:
         for s in f.unresolved:
             if s not in out.unresolved:
                 out.unresolved.append(s)
+        for s in f.unsaid:
+            if s not in out.unsaid:
+                out.unsaid.append(s)
+                out.unsaid_no[s] = f.unsaid_no.get(s, "")
     # 一遍认出了是哪几块、另一遍没对上的：以认出来的为准，不再说「对不上」
     if out.cancels:
         said = {c.said for c in out.cancels}
         out.unresolved = [s for s in out.unresolved if s not in said]
+        # 另一遍把原话抄得不一字不差、说的又正是这一遍认出来的那个编号：不再说找不到
+        nos = {c.no for c in out.cancels}
+        out.unsaid = [s for s in out.unsaid if not (out.unsaid_no.get(s) and out.unsaid_no[s] in nos)]
     return out
 
 

@@ -242,7 +242,6 @@ CTX = "委外说明：15厘/3.04透明PVB/15厘双超白双半钢"
      # 膜系号不写进产品名称、只给了号没说几银的写「Low-E」（2026-11-14 用户拍板写死，`sheet_facts._strip_name_extras`）
      "8mm超白弯半钢化+3.04PVB(透明)+8mm超白Low-E弯半钢化(T)+16A黑铝(结)", True),
     ("15超白钢+18Ar暖边(结)+15超白钢", "15mm超白钢化+18Ar暖边(结)+15mm超白钢化", True),
-    ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白弯半钢化+3.04PVB(透明)+15mm超白弯半钢化", False),  # 添了弯
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白钢化+3.04PVB(透明)+15mm超白钢化", False),      # 半钢成了全钢
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "12mm超白半钢化+3.04PVB(透明)+15mm超白半钢化", False),  # 改了厚度
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+15mm超白半钢化", False),                # 丢了一层
@@ -399,3 +398,15 @@ def test_glued_lines_split_and_filler_bits_go() -> None:
     kept = "中空：黑铝，黑色结构胶，充氩气；\n此单价含税含自爆。\n某某原片；精磨四边。"
     assert _tidy_requirements(kept) == kept, "正常的行一个字不动"
     assert _tidy_requirements("") == ""
+
+
+def test_a_bend_added_to_a_flat_row_is_dropped_and_the_rest_kept() -> None:
+    """平板那一种模型添了「弯」：只去掉「弯」、别的照收、说一句（2026-12-17 用户组5「两处都改」②；原先整条不采用）。"""
+    from bll.formats import sheet_facts
+
+    src = "15mm超白(半钢)/3.04PVB/15mm超白(半钢)"
+    rows = [{"product_config": src}]
+    n, said = sheet_facts.apply_config_names(rows, [{"原文": src, "写成": "15mm超白弯半钢化+3.04PVB(透明)+15mm超白弯半钢化"}],
+                                             cfg={}, context=CTX)
+    assert n == 1 and "弯" not in rows[0]["product_config"] and "3.04PVB" in rows[0]["product_config"], rows
+    assert any("弯" in s and "去掉" in s for s in said), said

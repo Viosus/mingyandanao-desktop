@@ -43,6 +43,9 @@ class MaterialLine(BaseModel):
     #: 宽高写在同一格的，那一格里两个数以外写着的字（「3890×3270 R≥4000」里的「R≥4000」）。**不落库**，
     #: 只给报价写进备注、认弯弧半径（2026-12-02 报价收 Word 表格那一条，`quote/grid_items`）
     size_rest: str = ""
+    #: 表上这一行每一格的原文（2026-12-17 第四笔 B4a，`table_rows._line`）。**不落库**，只给填表后补行认「异形 / 孔」那类记号
+    #: （`row_guard.restore_rows`）
+    source_cells: list[str] = Field(default_factory=list)
 
 
 class MaterialSheet(BaseModel):

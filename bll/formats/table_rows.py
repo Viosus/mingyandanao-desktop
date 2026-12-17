@@ -36,6 +36,10 @@
   表分几段、合计之后表头又写一遍的接着读，后一个合计换掉前一个（组5）；合计行给片数、面积、金额；
   附加计费照指的格子读名目、数量、单价、金额，分三档（同 `extra_rows` 文件头的口径，只是不再按字分）：数量、单价都读得出的
   （原先「共计 N 个、单价写元/」那一档）缺省就收；只读得出金额的、金额也没有的两档只在 `all_fees`（导入、重解析、核对框）时收。
+- 模型说「不做了」（`cancelled`：一道线划过去、抄字写着「（划掉）」、写着作废、表上写明不做了）的那一行不当一片玻璃，
+  编号格原文记进 `SheetRead.cancelled`（2026-12-17 第四笔 B4a：原先 `row_guard` 补行那一道按「划掉 / 划去 / 作废……」一串词认；
+  只有一道线穿过字才算划掉，字是红的、蓝的、加粗、底色不同都不算——2026-11-03 拍板，写在问法里）。每一行读成的料单行
+  带着那一行的格子原文（`MaterialLine.source_cells`，只在内存里，补行认记号用）。
 - 数一律由程序从指的那一格读（`numfmt.num_and_unit`：「单价:1175」「300元/个」「预付定金：19000」）；读不出就空着。
 
 线程：问模型会打网，只在后台线程里调（调用方都在后台：导入、核对 worker、整理页、报价 job）。
@@ -71,6 +75,7 @@ KINDS: dict[str, tuple[tuple[str, ...], str]] = {
     "header": ((), ""),
     "end": ((), ""),
     "skip": ((), ""),
+    "cancelled": ((), ""),
     "supplier": (("cell",), "cell"),
     "customer": (("cell",), "cell"),
     "order_date": (("cell",), "cell"),
@@ -113,6 +118,8 @@ ROWS_PROMPT = """下面是一份表格（{name}）里的几张表。每一行开
 - "note"：备注、说明、注（"cell"）；"requirements"：加工要求那一段（"cell"）；"terms"：合同条款（「备注：1.… 2.…」，"cell"）；
 - "unsized"：是一片玻璃，可宽高没写全、写成了字（「约1200」「见图」），或者排在合计下面；
 - "tier"：一档价（「3米以内」这种按尺寸分档、没有宽高的行），可带 "label"：写着这一档的那一格；
+- "cancelled"：这一片不做了——一道线从字上划过去（抄出来的字写着「（划掉）」「（这一行被划掉）」）、写着作废，或者表上写明这一片不做了；
+  字是红色、蓝色、加粗、底色不一样都不算；
 - "header"：表头又写了一遍（下面接着列这张表的玻璃）；"end"：表到这里就完了（「技术要求」、落款，下面不是这张表的）；"skip"：别的，不是一片玻璃；
 - 合同抬头上写明了的（没写的不要猜）："supplier" 供方（写着「供方」「卖方」的那一方）、"customer" 需方、
   "order_date" 订货日期、"delivery_date" 交货日期、"pickup_method" 提货方式（打了勾的那一项）、"project_name" 项目名称，带 "cell"。
@@ -192,6 +199,8 @@ class SheetRead:
     has_price_col: bool = False
     #: 读到表尾时还管着的那一组配置（续表接着用：「产品名称：…」写在上一页最后、下一页接着是那一组的明细）
     last_group: str = ""
+    #: 模型说不做了（划掉、作废、写明不做了）的那几行：(表上第几行 0 起, 那一行编号格原文)；不当一片玻璃、不进 `lines`
+    cancelled: list = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- 列号
@@ -499,7 +508,8 @@ def _line(lay: Layout, r: int, row, config: str, merged_cfg: dict, *, lenient: b
         amount=num("amount"), drawing_no=_cell(row, col_at.get("drawing_no")),
         frame_drawing_no=_cell(row, col_at.get("frame_drawing_no")), remark=_cell(row, col_at.get("remark")),
         radius_mm=radius, config_joined=bool(own) and joined,
-        width_text=raw(width, "width_mm"), height_text=raw(height, "height_mm"), size_rest=rest)
+        width_text=raw(width, "width_mm"), height_text=raw(height, "height_mm"), size_rest=rest,
+        source_cells=[str(c if c is not None else "") for c in row])
 
 
 def _take_total(out: "SheetRead", item: Item, *, replace: bool) -> None:
@@ -617,6 +627,9 @@ def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None, gr
                 ln = _line(lay, r, row, group, {}, lenient=False)
                 out.tiers.append((group, _val(it, "label"), ln.total_area_m2 if ln.total_area_m2 is not None
                                   else ln.piece_area_m2, ln.unit_price, ln.amount))
+            elif it.kind == "cancelled":
+                no = _line(lay, r, row, "", {}, lenient=True).glass_no
+                out.cancelled.append((r, no))
             elif it.kind == "unsized":
                 # 排在合计下面的不跟上面那组的配置（合计把那几组收了口，这一格空着就是没写）
                 ln = _line(lay, r, row, "" if done else group, merged_cfg, lenient=True)

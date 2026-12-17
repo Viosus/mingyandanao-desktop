@@ -387,6 +387,17 @@ def test_a_row_the_model_left_out_that_is_not_a_piece_is_counted(tmp_path):
     assert "表里有 1 行没认出是什么。" in got.ml.warnings
 
 
+def test_a_row_the_model_calls_cancelled_is_not_a_piece_and_is_said(tmp_path):
+    """划掉、作废、写明不做了的行（2026-12-17 第四笔 B4a）：认行说 cancelled，不当一片玻璃，编号进 `SheetRead.cancelled` /
+    `Reading.cancelled`，料单上照实说一句。"""
+    p = _book(tmp_path / "料单.xlsx", [HEAD, ["A-1", 1000, 800, 2, 1.6, 100, 160],
+                                     ["A-2（划掉）", 1200, 900, 1, 1.08, 100, 108], ["A-3", 600, 500, 1, 0.3, 100, 30]])
+    got = _read(p, _Model(1, [{"row": 3, "kind": "cancelled"}]))
+    assert got.ok and [ln.glass_no for ln in _lines(got)] == ["A-1", "A-3"]
+    assert got.reads[0].cancelled == [(2, "A-2（划掉）")] and got.cancelled == ["A-2（划掉）"]
+    assert got.ml.warnings == ["表上 1 片不做了（划掉 / 作废），没收：A-2（划掉）。"]
+
+
 def test_the_header_is_asked_once_and_the_rows_once_per_document(tmp_path, conn):
     """同一种表头认一次、记下来；哪一行是什么每份表都不一样，每份问一次。"""
     model = _Model(4, _CONTRACT_ROWS)

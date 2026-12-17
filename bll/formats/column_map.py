@@ -26,8 +26,9 @@
    「多工作表的单据要读全」）。
 3. **认行**（`bll/formats/table_rows`，每份问一次）：整张表交给模型，模型说哪几行不是一片玻璃、是什么（分组、小计、合计、附加计费、
    定金余款、备注、没写全宽高的玻璃、尺寸档、合同抬头……）、哪一格是什么；程序核它指的格子、照它取数。问不成只读宽高写成数的行，
-   照实说有几行没认出是什么（`warnings`）。
-4. **程序照做**：只认出一列面积的，是单片的还是这一行合计的照算术定（`_settle_area`）；没有表头的单价列照公式认
+   照实说有几行没认出是什么（`warnings`）。模型说「不做了」的行（划掉、作废）不收，编号进 `Reading.cancelled`、`warnings` 照实说一句
+   （2026-12-17 第四笔 B4a；`row_guard.restore_rows` 补行改走这条路，不再按词认表头、合计、划掉）。
+4.**程序照做**：只认出一列面积的，是单片的还是这一行合计的照算术定（`_settle_area`）；没有表头的单价列照公式认
    （`xls_material._price_by_formula`，组12）；逐行一样的工作表只留一张；序号按读出来的先后重排。
 5. **过自检**（`material_problem`）：每一行宽高都有且不小于 20 毫米、数量是正整数；写着面积、单价、金额的行多数对不上「面积 × 单价」
    （`price_fill.amount_agrees`）——这几条不过是列读错了：记得的那一份不过再问一次模型，问来的过了才记下（`_remember`）。
@@ -160,6 +161,8 @@ class Reading:
     own: bool = False
     #: 读成逐片的那几张的表名（接在后面的续表、把同一批玻璃又写了一遍的那张也算）；调用方拿剩下的当普通表格（核对框）
     sheets: list = field(default_factory=list, repr=False)
+    #: 模型说不做了（划掉、作废、写明不做了）的那几行的编号原文（各张表的，去重保序）；这几行没收进料单（2026-12-17 第四笔 B4a）
+    cancelled: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -781,6 +784,7 @@ def _join(head, more) -> None:
     for key, value in more.fields.items():
         head.fields.setdefault(key, value)
     head.unknown += more.unknown
+    head.cancelled.extend(more.cancelled)
 
 
 def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=None, all_fees: bool = False,
@@ -866,7 +870,11 @@ def _read(path: Path, grids, maps: list[dict], *, rows_ask=None, rows_answer=Non
     left = 0 if with_unsized else dropped_pieces(reads)
     if left:
         ml.warnings.append(f"表里有 {left} 片玻璃宽高没写成数，没收进来。")
-    return Reading(ml=ml, problem=problem, seen=seen, reads=reads, doc=doc, sheets=used)
+    cancelled = list(dict.fromkeys(no for sr in reads for _r, no in sr.cancelled if no))
+    if any(sr.cancelled for sr in reads):
+        n = sum(len(sr.cancelled) for sr in reads)
+        ml.warnings.append(f"表上 {n} 片不做了（划掉 / 作废），没收" + (f"：{'、'.join(cancelled)}。" if cancelled else "。"))
+    return Reading(ml=ml, problem=problem, seen=seen, reads=reads, doc=doc, sheets=used, cancelled=cancelled)
 
 
 def _sheet_for_totals(sr):

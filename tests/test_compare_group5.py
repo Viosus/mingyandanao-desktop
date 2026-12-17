@@ -99,8 +99,9 @@ def test_the_config_guard_allows_bend_only_for_curved_rows() -> None:
     assert n == 1 and rows[0]["product_config"] == dst and not rejected
     flat = [{"product_config": src}]
     n, rejected = sheet_facts.apply_config_names(flat, [{"原文": src, "写成": dst}], cfg={})
-    # 不采用模型那一份；印的是程序写好的那一份（补 mm、单字「钢」写「钢化」，2026-10-23）
-    assert n == 0 and flat[0]["product_config"] == "8mm超白半钢化+1.52PVB+8mm超白半钢化" and rejected and "弯" in rejected[0]
+    # 平板那一种不收「弯」：2026-12-17 起只去掉「弯」、别的照收（用户组5「两处都改」②，原先整条不采用、印程序写好的那一份——
+    # 这一条两样印出来一样），说一句去掉了「弯」
+    assert n == 1 and flat[0]["product_config"] == "8mm超白半钢化+1.52PVB+8mm超白半钢化" and rejected and "弯" in rejected[0]
 
 
 def test_the_film_code_may_leave_the_config_when_the_original_has_it() -> None:
@@ -261,11 +262,11 @@ def test_the_wording_pass_rewrites_configs_and_vets_every_requirement_line(monke
     assert not any("120" in x for x in lines)                            # 原件没有的数整行拿掉
     assert res.requirements_changed and not res.asks
     assert any("CCC" in d for d in res.dropped) and any("120" in d for d in res.dropped)
-    # 两次问的都是小上下文：规则只给那一组、原件只给相关的几行
+    # 两次问的规则只给那一组；原件整份给（2026-12-17 起不再按关键词挑行，报价单那几行也在）
     assert "玻璃配置写全称" in asks.prompts[0] and "加工要求规则按此顺序" not in asks.prompts[0]
     assert "加工要求规则按此顺序" in asks.prompts[1] and "需方和项目名称怎么认" not in asks.prompts[1]
     assert CURVED_MARK in asks.prompts[0]
-    assert "报价单" not in asks.prompts[1] and "胶深8mm" in asks.prompts[1]
+    assert "报价单" in asks.prompts[1] and "胶深8mm" in asks.prompts[1]
 
 
 def test_an_odd_shape_in_the_original_turns_the_grinding_line_into_a_question(monkeypatch) -> None:
@@ -305,8 +306,8 @@ def test_the_pass_is_only_for_layouts_with_a_requirements_column() -> None:
     assert wording_pass.enabled_for("contract", {}) and wording_pass.enabled_for("order", {})
     assert not wording_pass.enabled_for("statement", {}) and not wording_pass.enabled_for("detail", {})
     assert not wording_pass.enabled_for("contract", {"wording": {"enabled": False}})
-    conf = wording_pass.settings({"wording": {"source_lines": 5}})
-    assert conf["source_lines"] == 5 and conf["replace_review"] is True
+    conf = wording_pass.settings({"wording": {"replace_review": False}})
+    assert conf["replace_review"] is False and conf["enabled"] is True
 
 
 class _Script:

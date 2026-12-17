@@ -916,6 +916,10 @@ _BODY_REST = (
     '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
     '  "delivery_place": "交货地点 / 送货地点，送到哪儿（「送三水」「送货某某工厂」「山东省烟台市…」这类，照原件抄；'
     '几份文件说法不一致时以聊天记录、临时信息里最后说的为准；只写了自提、看不出送哪儿的填 null）",\n'
+    '  "not_made": [{"glass_no": "原文写的编号，没写就空串", "width": "宽", "height": "高", "qty": "块数",\n'
+    '                "said": "说这几片不做的那一句原话，一字不改照抄"}]'
+    '（原件、聊天、说明里**明说这几片玻璃不做了 / 不要了 / 取消**的，每一种列一项，这几片不要写进 items；'
+    '只是某一道工序不做（不均质、不打孔、不磨边）的不算；没有这样的话就写空数组）,\n'
     '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
     '  "note": "一句话说明这是什么单据"\n'
 )
@@ -1640,7 +1644,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     restored_said: list[str] = []
     cancels = cancelled_pieces.Found()
     if isinstance(obj, dict) and not facts.has_rows and content.text.strip() and not scope:
-        cancels = _find_cancels(content, content_b, obj)
+        cancels = _find_cancels(content, content_b, obj, second[0] if second is not None else None)
         cancelled_pieces.drop(obj, cancels.cancels)
         if second is not None and isinstance(second[0], dict):
             cancelled_pieces.drop(second[0], cancels.cancels)
@@ -1849,8 +1853,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         if content.text.strip() and not scope and not facts.money:
             # 程序从 Excel 读的逐片也照客户说的拿掉（客户说不做的，哪种原件读出来的都不印）；合同原件的钱加得平那条路不动——
             # 那一份的合计、价档取原件，拿掉几片就和原件对不上了
-            program_cancels = _find_cancels(content, content_b, obj)
-            if cancelled_pieces.drop(obj, program_cancels.cancels) or program_cancels.unresolved:
+            program_cancels = _find_cancels(content, content_b, obj, second[0] if second is not None else None)
+            if cancelled_pieces.drop(obj, program_cancels.cancels) or program_cancels.unresolved or program_cancels.unsaid:
                 out.flags.extend(f for f in program_cancels.said() if f not in out.flags)
     # 原文只报了一个价而模型一行都没填：程序填（2026-10-20 电动门第二次真跑）；跑在程序读的行换进来之后
     _fill_flat_unit_price(out, obj, content, facts=facts)
@@ -2148,15 +2152,18 @@ _FRAME_WORD_RE = re.compile(r"粘附框|附框|副框|付框")
 _METER_UNITS = {"", "米", "延米", "m", "M", "延长米"}
 
 
-def _find_cancels(content, content_b, obj):
-    """客户说不做的那几块（`cancelled_pieces`）：图上读出了每一片就拿图上的当候选，没有就拿交回的逐片；
-    两遍抄出来的字各认一回、并起来（两遍都按同一份拿掉，比两遍时不多出不一样的行）。"""
+def _find_cancels(content, content_b, obj, obj_b=None):
+    """客户说不做的那几块（`cancelled_pieces`）：用两遍各自交回的 `not_made`（哪几片、原话），程序核原话在资料里、对得上哪几片；
+    图上读出了每一片就拿图上的当候选，没有就拿交回的逐片；两遍各认一回、并起来（两遍都按同一份拿掉，比两遍时不多出不一样的行）。"""
     from bll.formats import cancelled_pieces
 
     figs = _figures_of(content)
     items = None if figs else (obj.get("items") if isinstance(obj, dict) else None)
-    found = cancelled_pieces.find(content, figs, items)
-    other = cancelled_pieces.find(content_b, figs, items) if content_b is not None else None
+    found = cancelled_pieces.from_answer(obj, str(getattr(content, "text", "") or ""), figs, items)
+    other = None
+    if isinstance(obj_b, dict):
+        text_b = content_b if content_b is not None else content
+        other = cancelled_pieces.from_answer(obj_b, str(getattr(text_b, "text", "") or ""), figs, items)
     return cancelled_pieces.merge(found, other)
 
 

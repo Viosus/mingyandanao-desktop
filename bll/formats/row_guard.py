@@ -9,14 +9,16 @@
 
 三道，后两道是确定性的：
 1. 抄字提示词说明白（`ai_convert.HANDWRITTEN_MARKS`）：字是红的、蓝的照常抄，不是记号；只有一道线穿过字才是划掉。
-2. **两遍抄字对一对「划掉」**（`reconcile_marks`）：一遍说某一行划掉了、另一遍同一行一个「划掉」都没有，这一行的「划掉」不算
+2. **两遍抄字对一对「划掉」**（`reconcile_marks`；只认我们让抄字写的那种括号记号 `CROSSED_MARK_RE`）：一遍说某一行划掉了、另一遍同一行一个「划掉」都没有，这一行的「划掉」不算
    （去掉那几个括号，数照留）。只对「划掉」这一种：它是唯一会让整行消失的记号；三角、圆圈、「改过」照旧（组4 的分组靠它们）。
    只抄了一遍的没得对，照原样。
-3. **填完对着原件的表补行**（`restore_rows`）：原件里抄成「|」隔开的表、程序读出来的表（Excel、文字版 PDF），表头认得出编号、高、宽、
-   数量（`piece_table._map_header_cell` 同一份认法）的，**编号在交回的逐片里一行都没有**的那几行照原件补回——编号、高、宽、数量，
+3. **填完对着原件的表补行**（`restore_rows`）：原件里抄成「|」隔开的表、程序读出来的表（Excel、文字版 PDF），交给认表认行
+   （`column_map.read_grids`：哪一列是编号、宽、高、数量，哪一行是合计、划掉、作废，都由模型认；2026-12-17 第四笔 B4a，原先这里自己按
+   表头词 `piece_table._map_header_cell`、合计词、「划掉 / 划去 / 作废……」词认）认得出编号、高、宽、数量的，**编号在交回的逐片里一行都没有**的那几行照原件补回——编号、高、宽、数量，
    配置与单价（表里有那一列才取，没有就照表里紧挨着它、已经填进来的那一行），面积金额留给程序算。
-   **不补的，说一句**：原件这一行抄着划掉（两遍都这么抄，或者只抄了一遍）；原文别处（聊天、临时信息）说这个编号不做了 / 取消了
-   （「不做了」的说法与 `cancelled_pieces.cancel_said` 同一份：「不做均质」那种说的是工序，不算）。
+   **不补的，说一句**：认行说这一行不做了（划掉、作废、表上写明不做了，`Reading.cancelled`）。聊天、临时信息里说不做了的，
+   原先这里按词认（`cancelled_pieces.cancel_said`）；2026-12-17 第四笔 B4b 删了，改由填表那一问交回「哪几片不做、原话」（`not_made`），
+   程序核过交进来的 `skip` 挡。
    **客户说不做的那几块**（2026-11-24 比对组3，`cancelled_pieces`）：调用方先认出是哪几块（`skip`），同编号下这几种尺寸不补，
    别的尺寸照补——原先只按编号补，模型把 FX-40 两种尺寸一起丢了，客户说不做的 926×3332 ×2 跟着 439 那两块一起补了回来。
    **整个不查的**：交回的编号与表上的编号对上不到一半（模型取的是另一列编号，比不出哪几行缺）；几份委外单分开出单据（`scope`，
@@ -30,15 +32,11 @@ import unicodedata
 
 from bll.formats.glass_no_marks import base_of as _no_base
 
-#: 抄字时写的「划掉」那一类记号（「1727（划掉）」「（这一行被划掉）」「（已删）」）
-DELETE_MARK_RE = re.compile(r"[（(][^（）()]{0,12}(?:划掉|划去|划线|删掉|删除|已删|涂掉|作废)[^（）()]{0,12}[)）]")
-#: 表格里的合计 / 小计行
-_TOTAL_RE = re.compile(r"合计|小计|总计|共计")
+#: 抄字时写的「划掉」记号（「1727（划掉）」「（这一行被划掉）」）。这是我们自己定的抄字写法（`ai_convert.HANDWRITTEN_MARKS`
+#: 让模型把一道线穿过字写成括号里的「划掉」），不是认语义——一行是不是不做了归认行那一问（`table_rows` 的 `cancelled`）
+CROSSED_MARK_RE = re.compile(r"[（(][^（）()]{0,12}划掉[^（）()]{0,12}[)）]")
 _PIPE_RE = re.compile(r"[|｜]")
 _PAREN_RE = re.compile(r"[（(][^（）()]*[)）]")
-_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
-#: 表头最多在前几行里找（同 `piece_table._SCAN_ROWS`）
-_HEADER_ROWS = 12
 #: 交回的编号至少要对上表上这么大一部分，才比得出哪几行缺
 _MIN_OVERLAP = 0.5
 
@@ -82,11 +80,11 @@ def _drop_lonely_marks(lines: list[str], others: list[str]) -> int:
             by_first.setdefault(first, []).append(ln)
     changed = 0
     for i, ln in enumerate(lines):
-        if not DELETE_MARK_RE.search(ln):
+        if not CROSSED_MARK_RE.search(ln):
             continue
         twins = by_key.get(_line_key(ln)) or by_first.get(_first_cell(ln)) or []
-        if len(twins) == 1 and not DELETE_MARK_RE.search(twins[0]):
-            lines[i] = DELETE_MARK_RE.sub("", ln)
+        if len(twins) == 1 and not CROSSED_MARK_RE.search(twins[0]):
+            lines[i] = CROSSED_MARK_RE.sub("", ln)
             changed += 1
     return changed
 
@@ -128,69 +126,40 @@ def _text_tables(lines: list[str]) -> list[list[list[str]]]:
     return tables
 
 
-def _header(rows: list[list]) -> tuple[int, int, dict] | None:
-    """(表头那一行, 编号那一列, 列位)；要认得出编号、高、宽、数量。"""
-    from bll.parsers.piece_table import POSITION_HEADERS, _map_header_cell
-
-    for r, row in enumerate(rows[:_HEADER_ROWS]):
-        texts = [_compact(c) for c in row]
-        if not any(t.endswith("编号") or t in POSITION_HEADERS or t == "标识" for t in texts if t):
-            continue
-        cols: dict[str, int] = {}
-        for c, t in enumerate(texts):
-            if t:
-                _map_header_cell(t, cols, c)
-        no_col = cols.get("mark", cols.get("glass_no", cols.get("glass_no_alt")))
-        if no_col is None or not {"height_mm", "width_mm", "qty"} <= set(cols):
-            continue
-        return r, no_col, cols
-    return None
-
-
-def _first_num(cell) -> float | None:
-    m = _NUM_RE.search(_nfkc(cell).replace(",", ""))
-    return float(m.group(0)) if m else None
-
-
-def _cell(row: list, col) -> str:
-    return str(row[col]).strip() if col is not None and col < len(row) else ""
-
-
-def _source_rows(rows: list[list]) -> tuple[list[dict], set[str]]:
-    """一张表里的逐片行：[{no, raw_no, h, w, q, config, price, cells}]，外加表上所有编号（比对上多少用）。"""
-    head = _header(rows)
-    if head is None:
-        return [], set()
-    r0, no_col, cols = head
-    out, nos = [], set()
-    for row in rows[r0 + 1:]:
-        raw_no = DELETE_MARK_RE.sub("", _cell(row, no_col))
-        if not raw_no or _TOTAL_RE.search("".join(str(c) for c in row[:2])):
-            continue
-        no = norm_no(raw_no)
-        if not (re.search(r"\d", no) and re.search(r"[0-9A-Z]", no)):
-            continue
-        nos.add(no)
-        h, w, q = (_first_num(_cell(row, cols.get(k))) for k in ("height_mm", "width_mm", "qty"))
-        if h is None or w is None or q is None or q <= 0:
-            continue
-        out.append({"no": no, "raw_no": raw_no.strip(), "h": h, "w": w, "q": q,
-                    "config": DELETE_MARK_RE.sub("", _cell(row, cols.get("config"))).strip(),
-                    "price": _first_num(_cell(row, cols.get("unit_price"))) if "unit_price" in cols else None,
-                    "cells": [str(c) for c in row]})
-    return out, nos
-
-
 def _num_or_none(value):
     from bll.numfmt import parse_num
 
     return parse_num(value)
 
 
+def _valid_no(no: str) -> bool:
+    return bool(re.search(r"\d", no) and re.search(r"[0-9A-Z]", no))
+
+
+def _source_rows(ms, sr) -> tuple[list[dict], set[str], list[str]]:
+    """认表认行读出来的一张（`column_map.read_grids` 的一张料单与它的 `SheetRead`）→ (逐片行 [{no, raw_no, h, w, q, config,
+    price, cells}]、表上所有编号（比对上多少用，含不做了的那几行）、不做了的那几行的编号原文)。"""
+    out, nos = [], set()
+    for ln in ms.lines:
+        no = norm_no(ln.glass_no)
+        if not _valid_no(no):
+            continue
+        nos.add(no)
+        if ln.width_mm is None or ln.height_mm is None or ln.qty is None or ln.qty <= 0:
+            continue
+        out.append({"no": no, "raw_no": str(ln.glass_no).strip(), "h": float(ln.height_mm), "w": float(ln.width_mm),
+                    "q": float(ln.qty), "config": str(ln.product_config or "").strip(), "price": ln.unit_price,
+                    "cells": list(ln.source_cells)})
+    cancelled = [str(no).strip() for _r, no in sr.cancelled if _valid_no(norm_no(no))]
+    nos |= {norm_no(no) for no in cancelled}
+    return out, nos, cancelled
+
+
 def restore_rows(obj: dict, content, skip=None) -> list[str]:
     """填表交回的 `obj["items"]` 里缺的原件逐片行照原件补回（就地改，文件头第 3 道）。回要说的那几句。
     `skip`：客户说不做的那几块（`cancelled_pieces.Cancel`），对得上的不补、也不另说（认出来的那一步已经说过）。"""
-    from bll.formats.cancelled_pieces import cancel_said, matches
+    from bll.formats import column_map
+    from bll.formats.cancelled_pieces import matches
     from bll.formats.frame_text import plain_grids, plain_text_lines
 
     items = obj.get("items") if isinstance(obj, dict) else None
@@ -198,32 +167,32 @@ def restore_rows(obj: dict, content, skip=None) -> list[str]:
         return []
     text_lines = plain_text_lines(content)
     tables = _text_tables(text_lines) + plain_grids(content)
+    if not tables:
+        return []
+    # 原件的表交给认表认行读（哪一列是编号、宽、高、数量，哪一行是合计、划掉、作废，都由模型认；2026-12-17 第四笔 B4a），
+    # 原先这里自己按表头词、合计词、划掉词认
+    got = column_map.read_grids("原件", [(f"表{i + 1}", rows) for i, rows in enumerate(tables)], with_unsized=True)
+    # 读出来就行，不要求整张过自检（有一行数量空着、合计对不上都不碍补别的行：可补的只是宽高数量都齐的那几行，同原先）
+    if got.ml is None or len(got.reads) != len(got.ml.sheets):
+        return []
     have = [norm_no(it.get("glass_no")) if isinstance(it, dict) else "" for it in items]
     have_set = {n for n in have if n}
-    best: tuple[float, list[dict]] | None = None
-    for rows in tables:
-        src, nos = _source_rows(rows)
-        if not src or not nos:
+    best: tuple[float, list[dict], list[str]] | None = None
+    for ms, sr in zip(got.ml.sheets, got.reads):
+        src, nos, gone = _source_rows(ms, sr)
+        if not nos or not (src or gone):
             continue
         overlap = len(nos & have_set) / len(nos)
         if best is None or overlap > best[0] or (overlap == best[0] and len(src) > len(best[1])):
-            best = (overlap, src)
+            best = (overlap, src, gone)
     if best is None or best[0] < _MIN_OVERLAP:
         return []
-    src = best[1]
+    src, gone = best[1], best[2]
     missing = [r for r in src if r["no"] not in have_set and not matches(skip, r["raw_no"], r["h"], r["w"])]
-    if not missing:
+    crossed = [no for no in dict.fromkeys(gone) if norm_no(no) not in have_set]
+    if not missing and not crossed:
         return []
-    prose = [_compact(ln) for ln in text_lines if len(_PIPE_RE.findall(ln)) < 2]
-    restored, crossed, cancelled = [], [], []
-    for row in missing:
-        if any(DELETE_MARK_RE.search(c) for c in row["cells"]):
-            crossed.append(row)
-            continue
-        if any(row["no"] in ln.upper() and cancel_said(ln) for ln in prose):
-            cancelled.append(row)
-            continue
-        restored.append(row)
+    restored = missing
     said: list[str] = []
     order = [r["no"] for r in src]
     for row in restored:
@@ -234,9 +203,7 @@ def restore_rows(obj: dict, content, skip=None) -> list[str]:
     if restored:
         said.append(f"照原件补上了 {len(restored)} 行逐片：{'、'.join(dict.fromkeys(r['raw_no'] for r in restored))}。")
     if crossed:
-        said.append(f"{'、'.join(dict.fromkeys(r['raw_no'] for r in crossed))} 原件上那一行是划掉的，没列。")
-    if cancelled:
-        said.append(f"{'、'.join(dict.fromkeys(r['raw_no'] for r in cancelled))} 原文里说不做了，没列。")
+        said.append(f"{'、'.join(crossed)} 原件上那一行划掉了或写明不做了，没列。")
     return said
 
 

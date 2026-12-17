@@ -91,13 +91,29 @@ def test_a_row_crossed_out_in_the_source_is_not_brought_back_but_said() -> None:
     obj = {"items": _items(skip=("S8-19-B02",))}
     said = row_guard.restore_rows(obj, _content(_table(crossed=("S8-19-B02",))))
     assert len(obj["items"]) == 7
-    assert said == ["S8-19-B02 原件上那一行是划掉的，没列。"]
+    # 说法改了（2026-12-17 B4a：认行那一问判的，划掉、作废、写明不做了都在内）；行为没变：不补、说一句
+    assert said == ["S8-19-B02 原件上那一行划掉了或写明不做了，没列。"]
+
+
+def test_a_row_marked_void_in_the_source_is_not_brought_back_either() -> None:
+    """表上写着「作废」的那一行：原先按词认的那一串不全，现在认行那一问判（替身认「作废」）。"""
+    text = _table().replace("S8-19-B02|", "S8-19-B02（作废）|", 1)
+    obj = {"items": _items(skip=("S8-19-B02",))}
+    said = row_guard.restore_rows(obj, _content(text))
+    assert len(obj["items"]) == 7 and said and "没列" in said[0] and "S8-19-B02" in said[0]
 
 
 def test_a_row_the_chat_cancels_is_not_brought_back() -> None:
+    """聊天里说不做了的由填表那一问交回、程序核过再交进来（2026-12-17 B4b，`skip`）；restore_rows 不再自己按词认。"""
+    from bll.formats.cancelled_pieces import Cancel
+
+    text = _table() + "\n客户说S8-19-B02那块不做了"
     obj = {"items": _items(skip=("S8-19-B02",))}
-    said = row_guard.restore_rows(obj, _content(_table() + "\n客户说S8-19-B02那块不做了"))
-    assert len(obj["items"]) == 7 and said == ["S8-19-B02 原文里说不做了，没列。"]
+    assert row_guard.restore_rows(obj, _content(text), skip=[Cancel(no="S8-19-B02", raw_no="S8-19-B02")]) == []
+    assert len(obj["items"]) == 7
+    bare = {"items": _items(skip=("S8-19-B02",))}
+    row_guard.restore_rows(bare, _content(text))
+    assert len(bare["items"]) == 8
 
 
 def test_rows_the_model_changed_are_left_as_they_are() -> None:

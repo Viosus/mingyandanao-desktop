@@ -207,6 +207,8 @@ _FIELD_LEADS = (("供方", "supplier"), ("需方", "customer"), ("客户名称",
                 ("订货时间", "order_date"), ("订货日期", "order_date"), ("签订日期", "order_date"),
                 ("交货时间", "delivery_date"), ("交货日期", "delivery_date"), ("提货方式", "pickup_method"),
                 ("加工要求", "requirements"))
+#: 抄字里写着括号记号「（划掉）」「（这一行被划掉）」（`ai_convert.HANDWRITTEN_MARKS`）或「作废」的行：模型认成不做了
+_CANCELLED_RE = re.compile(r"[（(][^（）()]{0,12}划掉[^（）()]{0,12}[)）]|作废")
 _PROJECT_RE = re.compile(r"项目名称[：:]\s*(\S+)")
 #: 没写全宽高的玻璃那一格不收的样子（原先 `unsized_rows` 那一段的粗样子）
 _NOT_UNSIZED_WORDS = ("合计", "小计", "总计", "共计", "汇总", "总数", "总片数", "运费", "单价", "金额", "定金", "订金", "余款",
@@ -351,6 +353,9 @@ def _rows_answer(prompt: str) -> dict:
                 continue
             w_ok, h_ok = _sized(cells, cols)
             clean = w_ok and h_ok
+            if any(_CANCELLED_RE.search(t) for t in cells.values()):
+                items.append({"sheet": name, "row": r, "kind": "cancelled"})
+                continue
             if first.startswith("技术要求"):
                 items.append({"sheet": name, "row": r, "kind": "end"})
                 done = True

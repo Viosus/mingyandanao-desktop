@@ -51,6 +51,15 @@ ALLOWED_UNREAD = {
 
 #: 墓碑：这些格子 2026-10-04 起不许再出现在模板里（叶子名太常见，上面那道判据管不住它们）。
 GONE = (
+    # 2026-12-17 第四笔 B4b：「不做了」交模型判（填表那一问交回 not_made），按词认的那几张词表没人读了
+    ("cancelled_pieces", "cancel_words"),
+    ("cancelled_pieces", "process_words"),
+    ("cancelled_pieces", "notch_words"),
+    ("cancelled_pieces", "irregular_words"),
+    ("cancelled_pieces", "hole_words"),
+    ("cancelled_pieces", "clamp_words"),
+    ("cancelled_pieces", "curve_words"),
+    ("cancelled_pieces", "round_words"),
     # 2026-12-15 第三笔：Excel 表里哪一行是没写宽高的玻璃交给模型认（`bll/formats/table_rows`），这一整段词表没人读了
     ("check_rules", "unsized_rows"),
     # 2026-11-24 需方昵称那道闸收紧：词表换成只认单位名的 entity_words（老词表里的行业字让昵称漏过去）
@@ -88,6 +97,9 @@ GONE = (
     ("app", "order_no", "lock_timeout_s"),
     # 2026-11-28 像不像玻璃编号收成一份（bll/dwg/glass_no.py，读 pieces 段那几格）：features 段自己那一条没人读了
     ("dwg", "features", "label_pattern"),
+    # 2026-12-17 写法整理不再按关键词挑行、整份原件交给模型（给多少跟填表那一步一样），摘句的行数字数上限没人读了
+    ("formats", "wording", "source_lines"),
+    ("formats", "wording", "source_chars"),
 )
 
 
