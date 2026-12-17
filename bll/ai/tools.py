@@ -1500,6 +1500,7 @@ from bll.ai import assistant_tools as _assistant_tools  # noqa: E402
 from bll.ai import rebate_tools as _rebate_tools  # noqa: E402
 # 读公司 ERP 里的单子、按 ERP 的单汇总返利与出返利审批表（2026-12-14，`bll/ai/erp_tools.py`）
 from bll.ai import erp_tools as _erp_tools  # noqa: E402
+from bll.ai import relay_tools as _relay_tools  # noqa: E402
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
@@ -2145,6 +2146,33 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({k: _erp_tools.PROPS[k] for k in ("customer", "since", "until", "date_type", "order_nos")}),
              _erp_tools.erp_rebate_file, False, needs_ctx=True, needs_db=False, needs_data="erp", asks=False,
              brief=_erp_tools.brief_erp_rebate_file),
+    # ERP 中转库（2026-12-17 用户：「需要能用明言AI读取并调用任何这个库里的信息。」，`bll/ai/relay_tools.py`）：别人把这家厂的 ERP
+    # 同步出来的一份 PostgreSQL 只读副本；只在公司库配置里有 relay 段时摆（`needs_data="relay"`）
+    ToolSpec("relay_tables",
+             "看 ERP 中转库里有哪些表、每张表有哪些列。中转库是这家厂的 ERP 同步出来的只读副本（PostgreSQL 方言），"
+             "表和列都是 ERP 原样的名字。不给参数 = 列所有表（名字、估计行数、大小、列数、表注释）；给 tables = 列这几张表的列"
+             "（列名、类型、列注释）。要查中转库里的东西，先用它看清表和列，再用 relay_query。要看价权限。只读",
+             _p({"tables": {"type": "array", "items": {"type": "string"},
+                            "description": "要看列的表名（不分大小写，可写成 schema.表名）；不给 = 列所有表"}}),
+             _relay_tools.relay_tables, True, needs_ctx=True, needs_db=False, needs_data="relay"),
+    ToolSpec("relay_query",
+             "在 ERP 中转库里跑一条查询（只读副本，PostgreSQL 方言，只能写一条 SELECT 或 WITH ... SELECT）。"
+             "**列名大小写混着、有中文，SQL 里表名和列名一律加双引号**。先用 relay_tables 看表和列；不清楚某一列装的是什么，"
+             "先少取几行看看（LIMIT 5）。结果有行数上限（缺省 200、最多 1000）且总长有限，要合计、计数、分组就在 SQL 里做"
+             "（sum / count / group by），别把大量明细取回来自己算；大表（几百万行）一定要带条件或聚合，查询有时限，超时会被停。"
+             "交回 columns、rows、row_count、truncated（truncated 为真说明还有行没给）。要看价权限。只读",
+             _p({"sql": {"type": "string", "description": "一条 PostgreSQL 的 SELECT 或 WITH 查询；表名列名加双引号"},
+                 "max_rows": {"type": "integer", "description": f"最多给几行，缺省 {_relay_tools.DEFAULT_ROWS}，"
+                              f"最多 {_relay_tools.MAX_ROWS}"}}, ["sql"]),
+             _relay_tools.relay_query, True, needs_ctx=True, needs_db=False, needs_data="relay"),
+    ToolSpec("relay_export",
+             "把 ERP 中转库里的一条查询出成一张 xlsx（表头一行，数字、日期照数字、日期写）放进对话，不登记进库。sql 的写法同 "
+             "relay_query（一条 SELECT 或 WITH，表名列名加双引号），最多出 10 万行，时限比 relay_query 长。title 是文件名。"
+             "要看价权限。只产一份文件，直接执行",
+             _p({"sql": {"type": "string", "description": "一条 PostgreSQL 的 SELECT 或 WITH 查询；表名列名加双引号"},
+                 "title": {"type": "string", "description": "文件名里写什么，可以不给"}}, ["sql"]),
+             _relay_tools.relay_export, False, needs_ctx=True, needs_db=False, needs_data="relay", asks=False,
+             brief=_relay_tools.brief_relay_export),
     # 订单助手（2026-12-09，`bll/order_assist`）：让整理功能填合同预览（同预览上「填写」，只产一份草稿、不登记，不弹卡）；
     # 放进已制合同（同卡上那颗键，存进本单并改成已制合同——写操作，恒弹卡）
     ToolSpec("contract_fill",
@@ -3103,6 +3131,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
             "读公司 ERP 里的单子（ERP 里直接录的也算）：按客户、日期（单据日期 / 交货日期 / 审核日期）或订单号列订单，"
             "读几单的明细（产品、宽高数量、单价、返利平方单价、挂的销售合同），照 ERP 的单汇总返利、出一张返利审批表",
             ("erp_orders", "erp_order_lines", "erp_rebate", "erp_rebate_file")),
+    # 2026-12-17：ERP 中转库（`bll/ai/relay_tools.py`）。只在公司库配置里有 relay 段时摆（`needs_data="relay"`）
+    "relay": ("ERP 中转库",
+              "查这家厂 ERP 同步出来的只读副本：看有哪些表和列、自己写 SELECT 查（合计、分组、明细都行）、把查到的出成一张 xlsx",
+              ("relay_tables", "relay_query", "relay_export")),
     # 2026-12-15：助手（`bll/ai/agent_tools.py`；「创建助手」一开始就开着这一组）
     "agents": ("助手",
                "把他天天做的一件活建成一个助手（问清、看一份样本、写做法、存下）、看 / 改 / 删人建的助手、"

@@ -26,3 +26,17 @@ table_prefix: erpf_          # ERPF 的表在共用库里的前缀；改了要�
 ssl: true                    # RDS 账号带 REQUIRE SSL；阿里云 RDS 的地址照程序里钉住的地区 CA 验证书、核主机名（bll/store/rds_ca.py）
 ssl_ca: ""                   # 可选：本机的 CA 证书文件路径（给了就照它验）；自建库不给就只加密不验
 connect_timeout_s: 8
+
+# ERP 中转库（2026-12-17，bll/erp_relay.py）：别人把这家厂的 ERP 同步出来的一份只读 PostgreSQL 副本，明言AI 经它查。
+# 这一段由服务器按公司下发（没有这一段 = 这家厂没有中转库）；主机只许阿里云 RDS 地址，账号不许是超管一类。
+relay:
+  engine: postgresql             # 只认 postgresql
+  host: "TODO(plant)"            # RDS 外网地址，形如 pgm-xxxxxxxx.pg.rds.aliyuncs.com
+  port: 5432
+  database: "TODO(plant)"
+  user: "TODO(plant)"            # 只读账号
+  password: "TODO(plant)"
+  ssl: true                      # 阿里云 RDS 照钉住的地区 CA 验证书；库拒 SSL 时写 false
+  connect_timeout_s: 10
+  statement_timeout_s: 30        # 一次查询的时限（秒）
+  export_timeout_s: 120          # 出表那一种查询的时限（秒）

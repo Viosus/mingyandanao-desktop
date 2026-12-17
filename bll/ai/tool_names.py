@@ -32,6 +32,8 @@ TOOL_NAME_ZH = {
     # 读公司 ERP（2026-12-14，`bll/ai/erp_tools.py`）
     "erp_orders": "查 ERP 里的订单", "erp_order_lines": "读 ERP 订单明细",
     "erp_rebate": "照 ERP 汇总返利", "erp_rebate_file": "照 ERP 出返利审批表",
+    # ERP 中转库（2026-12-17，`bll/ai/relay_tools.py`）
+    "relay_tables": "查看中转库的表", "relay_query": "查 ERP 中转库", "relay_export": "中转库导出表格",
     "open_form": "打开表单",
     "focus_dict": "定位词典",
     "db_stats": "统计库存量", "query_task_sheets": "查任务单",

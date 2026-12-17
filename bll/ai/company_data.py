@@ -59,6 +59,13 @@ def _has_erp(conn) -> bool:  # noqa: ARG001 - 不看库：看的是这里是不�
     return context.current() is None and bool(configured_url())
 
 
+def _has_relay(conn) -> bool:  # noqa: ARG001 - 不看库：看的是公司库配置里有没有合规的 relay 段
+    """明言AI 查得了 ERP 中转库没有（2026-12-17「ERP 中转库」那一组）。"""
+    from bll import erp_relay
+
+    return erp_relay.configured()
+
+
 def _is_desktop(conn) -> bool:  # noqa: ARG001 - 不看库：看的是这里是不是电脑版
     """电脑版（没绑网页请求上下文）：「提议启用助手」那张卡、订单助手卡只在电脑版有（2026-12-14）。"""
     from bll import context
@@ -72,10 +79,12 @@ KEYS: Dict[str, Tuple[Callable, str]] = {
     "order_package": (_has_rules, "订单包规则"),
     "project": (_has_project, "项目文件夹"),
     "erp": (_has_erp, "ERP 地址"),
+    "relay": (_has_relay, "ERP 中转库"),
     "desktop": (_is_desktop, "电脑版"),
 }
 #: 被拦下时不照「公司库里没有…」说的那几类（不是公司库里的数据）
 _MISSING_SAID: Dict[str, str] = {"erp": "这里读不了 ERP（网页版，或本厂资料里没有 ERP 地址）",
+                                  "relay": "这家厂没有配 ERP 中转库",
                                   "desktop": "网页版没有助手的卡"}
 
 #: 库的短名 → (查过的时刻；None = 上一次有一类没查成、下一轮再查, 有的那几类, 没查成过的那几类)

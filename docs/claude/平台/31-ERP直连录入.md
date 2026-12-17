@@ -7,6 +7,10 @@
 另一半是**读**（2026-12-14）：明言AI「ERP 查询」那一组用同一个本人账号读 ERP 里的订单（按客户、日期范围、订单号）、明细、挂的销售合同，
 照 ERP 的单汇总返利、出一张返利审批表（`bll/erp_api/orders_read.py`、`bll/erp_rebate.py`、`bll/ai/erp_tools.py`，见口径 30）。
 
+还有一路是**中转库**（2026-12-17）：有的厂另有人把 ERP 同步出一份只读 PostgreSQL（中融：派尔 ERP 经别人的同步程序放进阿里云 RDS PostgreSQL，库 `zr_delay`）。
+明言AI「ERP 中转库」那一组（`relay_tables` 看表和列、`relay_query` 模型自己写一条 SELECT 查、`relay_export` 出成 xlsx）读它
+（`bll/erp_relay.py`、`bll/ai/relay_tools.py`，见口径 32）。不用本人 ERP 账号，连接段随公司库配置（db.yaml 的 `relay`）按公司下发；只读，录单不走它。
+
 员工用自己的 ERP 账号（LKD，ASP.NET + ExtJS 5）在电脑版里把「已制合同」里的合同（一份，或几份合成一张）录成 ERP 销售订单：对客户 / 项目 / 产品 / 销售合同、取号建单、录明细、附加计费、工序、审核，录完把 JX 号写回文件夹。代码全在 `bll/erp_api/`（纯 bll）。入口：资源页文件夹「已制合同」右键「录进 ERP…」与文件夹那一行「录进 ERP」、明言AI 的 `erp_push`、订单助手卡（最后一题）。网页版没有直连 ERP。与浏览器扩展那条（28 号）无关，那条已弃用。
 
 ## 文件地图
@@ -43,6 +47,8 @@
 | `bll/erp_api/orders_read.py` | 读 ERP 订单（2026-12-14）：`find_customer`（ERP 客户档案里认，恰好一家才算）、`list_orders`（客户 + 日期范围 / 只日期 / 订单号，本地逐行再核）、`order_lines`、`contract_lines`、`placed_zh`、`date_type_of` |
 | `bll/erp_rebate.py` | 照 ERP 的单汇总返利：`collect`（每行返利单价照销售合同那一行、两边不一样空着点名）、`merged_form`（并成一张）、`export`（不登记）、`to_json` / `said_of` |
 | `bll/ai/erp_tools.py` | 明言AI「ERP 查询」组：`erp_orders`、`erp_order_lines`、`erp_rebate`（只读）、`erp_rebate_file`（出一张返利审批表、不弹卡） |
+| `bll/erp_relay.py` | ERP 中转库（PostgreSQL，pg8000 懒 import）：读 db.yaml 的 `relay` 段（`configured`）、只读事务里跑一条查询（`run_select`）、列表与列（`tables` / `columns`）、说人话的错（`RelayError`） |
+| `bll/ai/relay_tools.py` | 明言AI「ERP 中转库」组：`relay_tables`、`relay_query`（只读）、`relay_export`（出一张 xlsx、不弹卡）；看价与受限账号两道闸、格子转字 |
 | `tools/erp_order_probe.py` | ERP 订单清单只读探查（全 GET、不印值、口令只经环境变量） |
 | `tools/erp_lookup_probe.py` | 按号查单查不查得到老单的只读探查（2026-12-15；挑四段年纪的单照各处原样按号查、查不到试按号 + 日期范围；车间近 30 天清单对比；全 GET、只印单号与几天前，`tests/test_erp_lookup_probe.py`） |
 | `tests/erp_fake.py` | 假 ERP（测试零联网） |
@@ -136,9 +142,20 @@ ERP 接口与字段事实（真 ERP 探出来的）：
     ERP 回话的要点（去标签与脚本、截 300 字，`session._gist`）记进运行记录，交上去的参数一律不记，给人看的那一句不变。
     录成了的那一句开头只此一份 `order_push.PUSHED`，认它用 `pushed`（订单助手据此扔掉点过的那一笔、把 JX 号记进对话，见 24 号）。
 
+32. ERP 中转库（2026-12-17，用户：「需要能用明言AI读取并调用任何这个库里的信息。」，`tests/test_erp_relay_1217.py`）。别退回去：
+    ① **通用的，不替模型决定查什么**：看表和列、模型自己写 SQL、出表三样，不按业务一样样做专门的查询工具；哪张表什么意思不写进程序（模型自己看、要写就写进那家的公司知识）。
+    ② 连接只来自 db.yaml 的 `relay` 段（`erp_relay._settings`；engine 只认 postgresql、host 只许阿里云 RDS 后缀 `db_provision.host_allowed`、
+    root / admin / postgres 一类账号当没配、TODO 占位当没配；代码层缺省 `DEFAULTS` 与 `config/db.example.yaml` 同值）；`needs_data="relay"`（`company_data._has_relay`，不碰网）。
+    ③ 只读三道：库给的是只读账号（真正挡写的那一道）；每次 `SET statement_timeout` + `START TRANSACTION READ ONLY`、跑完 `ROLLBACK`；
+    用户 SQL 去末尾分号、包成 `SELECT * FROM (…) AS _q LIMIT n+1`（一次一条、带写的 CTE 进不了子查询，多取一行判截断）。
+    ④ 三个工具先过看价（`tools.price_allowed` 交回非空就拒）与受限账号（`limits.restricted`，含外协）两道闸，过不了一个请求都不发——中转库里什么都有、没法逐列拦价、没法按人筛单；
+    组归 `GROUP_FEATURES["relay"] = "erp"`。⑤ 给模型的行：缺省 200、最多 1000，一格 300 字、整份约 6 万字，截了标 `truncated`；出表最多 10 万行、时限用 `export_timeout_s`。
+    ⑥ TLS：`ssl: true` 时与公司 MySQL 库同一份判据（`dbapi.rds_ssl_context` 包 `_ssl_for`，地区 CA、核主机名）；`ssl: false` 不加密（中融那台拒 SSL）。
+    ⑦ pg8000.native 把 `:字母` 当参数占位（数组切片 `a[1:n]` 会撞上，报错里说了写法）。Win7 那套钉 `pg8000<1.31`（1.31 起要 Python 3.11），1.30.5 在 3.8 上真连过。
+
 ## 改它要跑的测试
 
-`tests/test_erp_audit_1215.py`、`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_lookup_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
+`tests/test_erp_relay_1217.py`（中转库）、`tests/test_erp_audit_1215.py`、`tests/test_erp_read_1214.py`、`tests/test_erp_api.py`、`test_erp_push_1202.py`、`test_erp_contract_approve.py`、`test_erp_contract_names_1204.py`、`test_erp_push_review_1204.py`、`test_erp_processes.py`、`test_erp_flow_picks_1208.py`、`test_erp_fees.py`、`test_erp_new_product.py`、`test_erp_new_product_layers_1204b.py`、`test_erp_new_layer_1204.py`、`test_erp_new_customer.py`、`test_erp_masterdata.py`、`test_erp_datadict_1204.py`、`test_erp_dict_probe.py`、`test_erp_lookup_probe.py`、`test_erp_customer_info_1208.py`、`test_erp_big_company_1207.py`、`test_erp_qibin_codes_1208.py`、`test_erp_split_1208.py`、`test_erp_split_groups_1212.py`、`test_erp_many_finals_1212.py`、`test_erp_multi_jx_ui_1212.py`、`test_erp_merge_finals_1214.py`、`test_erp_fixes_1213.py`、`test_erp_ask_1213.py`、`test_erp_ask_offscreen_1213.py`、`test_erp_push_ui_offscreen.py`、`test_erp_entry.py`、`test_erp_dead_buttons_offscreen.py`、`test_final_contract_any_format.py`、`test_order_numbers_1212.py`、`test_order_numbers_dialog_1212.py`、`test_web_order_numbers_1212.py`、`test_visible_entry_points_1119.py`、`test_min_rows.py`（录单窗各表起码三行）。弹窗关多了几扇（挑选窗、录哪几份、新建产品、新建这一层、核对明细、地区、订单号），改窗要跑 `tools/win7_dialog_sweep.py`。
 
 ## 已知没做 / 没验过
 
@@ -161,3 +178,9 @@ ERP 接口与字段事实（真 ERP 探出来的）：
   - 删单核对清掉号之后，`forget_numbers` 留下的销售合同号、新建客户在 `save()` 里被丢掉，下次录又建一张合同或说客户已有。
   - 销售合同接着用只认号 + 客户；录的过程中抛的不是 `ErpError`（写库那几步）只说「正在录进 ERP时出错了」、不带 JX 号。
   - 测试用的假 ERP 什么都收、永远回规整的成功：不拦小数数量、超长、空单价，不回错误页 / 空内容 / 跳转。
+- ERP 中转库（2026-12-17）：
+  - 中融那台的连接段**还没放进服务器上中融的 db.yaml**、程序用的只读账号还没建（都等用户点头）；没放之前中融的电脑上这一组不摆。
+  - 那台库拒 SSL，配置只能写 `ssl: false`（明文过公网）；那边开了 SSL 改成 true，PG 的 TLS 握手与地区 CA 没真验过。
+  - 12-17 看到的新鲜度：在制库存、发货摘要、定向补拉在写，产品、订单明细、流转卡停在 12-16 02:00，同步日志停在 12-16 20:00——要请搭它的人确认每天那一轮写不写到这里。
+  - 网页版：bll 是同一份，brain-web 那边的 db.yaml 没有 `relay` 段就不摆；中融网页版没开，ECS 连不连得上那台库（白名单）没查。
+  - 只用真模型问过两句（11 月发货按客户汇总、6+12A+6 双银中空产品出表，都对）；表的意思没写进中融的公司知识，模型自己看列、试几行。

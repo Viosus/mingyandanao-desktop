@@ -132,6 +132,10 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     # 读公司 ERP（2026-12-14，`bll/ai/erp_tools.py`）：since / until 按 date_type 那一种日期
     **{name: {"customer": "客户", "since": "日期从", "until": "日期到", "date_type": "按哪种日期"}
        for name in ("erp_orders", "erp_rebate", "erp_rebate_file")},
+    # ERP 中转库（2026-12-17，`bll/ai/relay_tools.py`）
+    "relay_tables": {"tables": "表名"},
+    "relay_query": {"sql": "查询语句", "max_rows": "最多几行"},
+    "relay_export": {"sql": "查询语句", "title": "文件名"},
     # 录进 ERP 几份一起录（2026-12-14）：合成一张还是各录一张
     "erp_push": {"file_ids": "哪几份", "merge": "合成一张"},
     "inbox_answer": {"answers": "要记的几项", "answers.key": "哪一项", "answers.action": "怎么记",

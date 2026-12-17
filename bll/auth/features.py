@@ -194,6 +194,8 @@ GROUP_FEATURES: dict[str, str] = {
     "project": "orders.projects",
     # 2026-12-14 读 ERP 里的单子、按 ERP 的单出返利审批表（侧栏「ERP」那一项用不了的岗位，AI 也不替他读 ERP）
     "erp": "erp",
+    # 2026-12-17 ERP 中转库：查 ERP 同步出来的只读副本（侧栏「ERP」那一项用不了的岗位，AI 也不替他读中转库）
+    "relay": "erp",
     # 2026-12-15 助手：建、改、删人建的助手，设自己跑（「模式切换」用不了的岗位，AI 也不替他建）
     "agents": "chat.modes",
 }

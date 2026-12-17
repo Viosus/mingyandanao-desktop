@@ -276,6 +276,8 @@ _NO_DB = {"web_search", "screen_read", "todo_list", "todo_add", "todo_update", "
           "brain_customer_create", "brain_customer_update",
           # 2026-12-14 读 ERP（`bll/ai/erp_tools.py`）：读的是 ERP，不开库连接
           "erp_orders", "erp_order_lines", "erp_rebate", "erp_rebate_file",
+          # 2026-12-17 ERP 中转库（`bll/ai/relay_tools.py`）：连的是中转库，不开公司库连接
+          "relay_tables", "relay_query", "relay_export",
           # 2026-12-15 摆选项（`bll/ai/agent_tools.ask_choices`）：只往对话里交几个选项
           "ask_choices"}
 

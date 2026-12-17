@@ -417,6 +417,13 @@ def _ssl_for(cfg: dict, host: str):
     return ctx
 
 
+def rds_ssl_context(host: str):
+    """连阿里云 RDS 用的 TLS 上下文（`_ssl_for` 的薄公开口，2026-12-17 给 ERP 中转库 `bll/erp_relay.py` 连 PostgreSQL 共用，
+    判据只此一份）。主机不是阿里云 RDS 时交回 None（调用方不放行）。"""
+    got = _ssl_for({"ssl": True}, str(host or ""))
+    return got if isinstance(got, ssl.SSLContext) else None
+
+
 def connect_mysql(cfg: dict, *, tables: Sequence[str],
                   verify: Callable[["MySqlConn"], None] | None = None) -> MySqlConn:
     """按 db.yaml 的参数连 MySQL。任何问题都抛 DbUnavailable（中文），不带口令。"""
