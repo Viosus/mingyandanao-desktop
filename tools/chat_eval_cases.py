@@ -528,3 +528,119 @@ def _check_rule_learn(run: Run):
 
 _add(Case("rule_learn", "总结规则（组10）", "rule_learn", _seed_rule_learn, [lambda f: f["开头"]],
           _check_rule_learn, prepare=_prepare_rule_learn, slow=True))
+
+
+# ---- 普通对话：用一句话加工一份 Excel / Word（2026-12-16，另出一份、原件不动、不弹卡）
+
+
+def _seed_edit_file(conn, box, name: str, build) -> dict:
+    """在沙箱里造一份文件、登记进库，当成人刚放进对话的那一份。"""
+    import hashlib
+
+    from bll.sources import importer
+
+    path = Path(box) / name
+    build(path)
+    res = importer.import_file(conn, path, parse=False, order_id=None)
+    fid = int(getattr(res, "file_id", None) or getattr(res, "id", None))
+    return {"file_id": fid, "原件": str(path), "原件哈希": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "context_files": [{"file_id": fid, "name": name, "batch": True}]}
+
+
+def _seed_edit_excel(conn, box):
+    def build(path):
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "料单"
+        ws.append(["编号", "配置", "宽", "高", "数量", "单价", "金额"])
+        for row in (["BL-1", "6+12A+6", 1200, 1500, 2, 100, 200], ["BL-2", "8钢化", 800, 900, 0, 120, 0],
+                    ["BL-3", "6+12A+6", 1000, 1600, 3, 100, 300], ["BL-4", "10钢化", 600, 700, 0, 150, 0],
+                    ["BL-5", "8钢化", 900, 1100, 4, 120, 480]):
+            ws.append(row)
+        wb.save(path)
+
+    return _seed_edit_file(conn, box, "东湖示例料单.xlsx", build)
+
+
+def _product(run: Run) -> str:
+    for f in run.files:
+        if "_加工_" in str(f.get("name") or "") and f.get("path"):
+            return str(f["path"])
+    return ""
+
+
+def _original_kept(run: Run) -> tuple[bool, str]:
+    import hashlib
+
+    now = hashlib.sha256(Path(run.facts["原件"]).read_bytes()).hexdigest()
+    return now == run.facts["原件哈希"], ""
+
+
+def _check_edit_excel(run: Run):
+    yield "用了加工 Excel", bool(run.calls("excel_process")), "、".join(run.names())
+    yield "没弹卡", not run.cards, json.dumps(run.card_items(), ensure_ascii=False)[:200]
+    yield "没改原件", *_original_kept(run)
+    path = _product(run)
+    yield "出了一份加工后的文件", bool(path), json.dumps(run.files, ensure_ascii=False)[:200]
+    if not path:
+        return
+    from openpyxl import load_workbook
+
+    ws = load_workbook(path, data_only=False)["料单"]
+    rows = [[c.value for c in r] for r in ws.iter_rows(min_row=2) if any(c.value not in (None, "") for c in r)]
+    yield "数量是 0 的两行删了", [r[0] for r in rows] == ["BL-1", "BL-3", "BL-5"], str([r[0] for r in rows])
+    prices = {r[0]: r[5] for r in rows}
+    want = {"BL-1": 110, "BL-3": 110, "BL-5": 132}
+    ok = all(isinstance(prices.get(k), (int, float)) and abs(prices[k] - v) < 1e-6 for k, v in want.items())
+    yield "单价加了一成", ok, str(prices)
+    amounts = {r[0]: r[6] for r in rows}
+    want_amt = {"BL-1": 220, "BL-3": 330, "BL-5": 528}
+    ok = all((isinstance(amounts.get(k), (int, float)) and abs(amounts[k] - v) < 1e-6)
+             or (isinstance(amounts.get(k), str) and amounts[k].startswith("=")) for k, v in want_amt.items())
+    yield "金额按新单价重算了（数或公式）", ok, str(amounts)
+
+
+_add(Case("edit_excel", "加工 Excel：删零行、单价加一成、重算金额", "normal", _seed_edit_excel,
+          ["把这份表里数量是 0 的行删掉，单价都加 10%，金额按数量乘单价重新算一下"], _check_edit_excel))
+
+
+def _seed_edit_word(conn, box):
+    def build(path):
+        from docx import Document
+
+        d = Document()
+        d.add_paragraph("加工承揽合同")
+        d.add_paragraph("需方：东湖示例幕墙有限公司")
+        d.add_paragraph("供方：示例玻璃厂")
+        d.add_paragraph("交货日期：2026年12月20日")
+        t = d.add_table(rows=2, cols=3)
+        for j, v in enumerate(["编号", "配置", "数量"]):
+            t.cell(0, j).text = v
+        for j, v in enumerate(["BL-1", "6+12A+6", "2"]):
+            t.cell(1, j).text = v
+        d.add_paragraph("需方签字：东湖示例幕墙有限公司")
+        d.save(path)
+
+    return _seed_edit_file(conn, box, "东湖示例合同.docx", build)
+
+
+def _check_edit_word(run: Run):
+    yield "用了加工 Word", bool(run.calls("word_process")), "、".join(run.names())
+    yield "没弹卡", not run.cards, json.dumps(run.card_items(), ensure_ascii=False)[:200]
+    yield "没改原件", *_original_kept(run)
+    path = _product(run)
+    yield "出了一份加工后的文件", bool(path), json.dumps(run.files, ensure_ascii=False)[:200]
+    if not path:
+        return
+    from docx import Document
+
+    text = "\n".join(p.text for p in Document(path).paragraphs)
+    yield "需方两处都换了", "东湖示例" not in text and text.count("北岸示例门窗厂") >= 2, text[:200]
+    yield "交货日期改了", "2027" in text and "1月15日" in text.replace(" ", "") or "2027-01-15" in text, text[:200]
+    yield "供方没动", "供方：示例玻璃厂" in text, ""
+
+
+_add(Case("edit_word", "加工 Word：换需方、改交期", "normal", _seed_edit_word,
+          ["把这份合同里的需方改成北岸示例门窗厂，交货日期改成 2027 年 1 月 15 日"], _check_edit_word))

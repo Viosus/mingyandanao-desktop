@@ -41,6 +41,7 @@ from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
 from bll.ai import company_data as _company_data
 from bll.ai import core_briefs as _core_briefs
+from bll.ai import edit_tools as _edit_tools
 from bll.ai import file_tools as _file_tools
 from bll.ai import inbox_tools as _inbox_tools
 from bll.ai import kb_guide_tools as _kb_guide_tools
@@ -1645,7 +1646,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "start_row": {"type": "integer", "description": "从第几行接着读（0 起数，缺省 0）"}}, ["file_id"]),
              _excel_read, True),
     ToolSpec("excel_set_cells",
-             "改一份 xlsx 的若干单元格并保存（保存前自动备份原件）。"
+             "改一份 xlsx 原件本身的若干单元格并保存（保存前自动备份原件）。只在用户明说要改原件本身时用；"
+             "要加工一份表（改格、算数、插删行、排序、替换、格式）用 excel_process，另出一份、不弹卡。"
              "用户要改的格子**一次全交上来**（最多几千格，一张确认卡逐格摆原值与新值），别拆成好几批；"
              "单元格地址写 D5 这种格式；值以 = 开头就是写公式。写操作，需用户确认",
              _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）；改完自动回传云端"},
@@ -1657,6 +1659,30 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["file_id", "cells"]),
              _excel_set_cells, False, precheck=_precheck_excel_set_cells,
              brief=_core_briefs.brief_excel_set_cells),
+    # 2026-12-16 用一句话加工一份 Excel / Word（`bll/ai/edit_tools.py` + `bll/docedit/`）：另出一份、原件不动，只产一份文件 → 不弹卡
+    ToolSpec("excel_process", _edit_tools.EXCEL_DESCRIPTION,
+             _p({"file_id": {"type": "integer",
+                             "description": "要加工的那份表的文件编号；不传 = 用户本会话刚放进来的最近那一份"},
+                 "sheet": {"type": "string", "description": "各步缺省在哪张工作表（不填 = 第一张）"},
+                 "ops": {"type": "array", "description": "要做的几步，按顺序",
+                         "items": {"type": "object", "properties": _edit_tools.EXCEL_OP_PROPS, "required": ["op"]}},
+                 "name": {"type": "string", "description": "新文件叫什么（不带后缀）；用户没说就不传"}},
+                ["ops"]),
+             _edit_tools.excel_process, False, needs_ctx=True, asks=False, brief=_edit_tools.brief_excel_process),
+    ToolSpec("word_read", _edit_tools.WORD_READ_DESCRIPTION,
+             _p({"file_id": {"type": "integer",
+                             "description": "Word 的文件编号；不传 = 用户本会话刚放进来的最近那一份"},
+                 "start": {"type": "integer", "description": "从第几块接着读（一段或一张表算一块，从 1 数），缺省 1"},
+                 "max_chars": {"type": "integer", "description": "这次最多读多少字，缺省 6000，最多 40000"}}),
+             _edit_tools.word_read, True, needs_ctx=True),
+    ToolSpec("word_process", _edit_tools.WORD_DESCRIPTION,
+             _p({"file_id": {"type": "integer",
+                             "description": "要加工的那份 Word 的文件编号；不传 = 用户本会话刚放进来的最近那一份"},
+                 "ops": {"type": "array", "description": "要做的几步",
+                         "items": {"type": "object", "properties": _edit_tools.WORD_OP_PROPS, "required": ["op"]}},
+                 "name": {"type": "string", "description": "新文件叫什么（不带后缀）；用户没说就不传"}},
+                ["ops"]),
+             _edit_tools.word_process, False, needs_ctx=True, asks=False, brief=_edit_tools.brief_word_process),
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
@@ -2994,8 +3020,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
               ("check_files", "run_check", "show_check_errors")),
     "files": ("文件转换与表格",
               "转格式（转 Excel / PDF / Word / 文字 / 图片，套合同订单对账单版式，照原样排版、立面图玻璃尺寸统计、图纸清单）、"
+              "用一句话加工一份 Excel 或 Word（改格、算数、插删行列、排序、替换、格式…，另出一份、原件不动）、"
               "按工作表读改 Excel、读图纸文字与图号、库里的文件解析入库、删文件、改单据类型",
-              ("convert_file", "excel_read", "excel_set_cells", "read_drawing_text", "link_drawing_no",
+              ("convert_file", "excel_read", "excel_process", "excel_set_cells", "word_read", "word_process",
+               "read_drawing_text", "link_drawing_no",
                "file_parse", "file_delete", "file_set_kind")),
     "orders": ("订单与出单",
                "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"

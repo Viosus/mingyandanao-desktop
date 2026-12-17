@@ -12,6 +12,8 @@ from __future__ import annotations
 
 TOOL_NAME_ZH = {
     "excel_read": "读 Excel 表格", "excel_set_cells": "改 Excel 单元格",
+    # 2026-12-16 用一句话加工一份 Excel / Word（另出一份，`bll/ai/edit_tools.py`）
+    "excel_process": "加工 Excel", "word_read": "读 Word 段落与表格", "word_process": "加工 Word",
     "read_hint_propose": "记一条读图认知",
     "skill_propose": "提议一条规矩",
     "skill_check": "查一条规则的草稿",

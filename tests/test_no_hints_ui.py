@@ -458,6 +458,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/erp_api/gone.py", "bll/rebate_summary.py", "bll/ai/rebate_tools.py",
     # 2026-11-21 导入扫描件识别的料单草稿：读出几行那一句进导入回执与整理页提示条
     "bll/formats/scan_draft.py",
+    # 2026-12-16 明言AI 加工 Excel / Word：每一步做了什么、哪一步为什么做不了进工具条
+    "bll/docedit/excel_ops.py", "bll/docedit/word_ops.py", "bll/docedit/calc.py", "bll/ai/edit_tools.py",
     # 2026-11-24 客户说不做的那几块：「原文里说不做了，没列：…」随转格式的结果交出去
     "bll/formats/cancelled_pieces.py",
     # 2026-11-24 两框金额对账：「合计金额对不上：…」进核对报告

@@ -185,6 +185,27 @@ TOOL_ARG_ZH: Dict[str, Dict[str, str]] = {
     "agent_trigger_set": {"kind": "怎么跑", "at": "几点", "weekdays": "周几", "customer": "客户",
                           "doc_kind": "单据类型"},
     "ask_choices": {"question": "问的是", "options": "选项"},
+    # 用一句话加工一份 Excel / Word（2026-12-16，`bll/ai/edit_tools.py`）；ops 里每一步的那几格
+    "excel_process": {"file_id": "哪份表", "sheet": "工作表", "ops": "要做的几步", "name": "新文件名",
+                      "ops.op": "做什么", "ops.sheet": "工作表", "ops.cells": "要改的格", "ops.column": "哪一列",
+                      "ops.cell": "哪一格", "ops.expr": "式子", "ops.digits": "留几位小数", "ops.as_formula": "写成公式",
+                      "ops.rows": "哪几行", "ops.at": "插在哪", "ops.count": "插几个", "ops.values": "填的字",
+                      "ops.from_col": "从哪一列填", "ops.rule": "条件", "ops.value": "比的是", "ops.cols": "哪几列",
+                      "ops.by": "按哪几列排", "ops.find": "要换掉的字", "ops.replace": "换成", "ops.whole_cell": "整格相同才换",
+                      "ops.match_case": "分大小写", "ops.range": "哪一块", "ops.bold": "加粗", "ops.italic": "斜体",
+                      "ops.underline": "下划线", "ops.font_size": "字号", "ops.font_name": "字体", "ops.font_color": "字的颜色",
+                      "ops.fill_color": "底色", "ops.align": "左右对齐", "ops.valign": "上下对齐", "ops.wrap": "自动换行",
+                      "ops.border": "边框", "ops.number_format": "数字格式", "ops.width": "列宽", "ops.height": "行高",
+                      "ops.name": "工作表名", "ops.new_name": "新名字", "ops.copy_of": "照哪一张复制", "ops.to": "复制到",
+                      "ops.to_sheet": "复制到哪张表"},
+    "word_process": {"file_id": "哪份文件", "ops": "要做的几步", "name": "新文件名",
+                     "ops.op": "做什么", "ops.find": "要换掉的字", "ops.replace": "换成", "ops.match_case": "分大小写",
+                     "ops.index": "第几段", "ops.text": "改成的字", "ops.after": "在哪之后", "ops.before": "在哪之前",
+                     "ops.style": "样式", "ops.indexes": "哪几段", "ops.bold": "加粗", "ops.italic": "斜体",
+                     "ops.underline": "下划线", "ops.font_size": "字号", "ops.font_name": "字体", "ops.color": "字的颜色",
+                     "ops.align": "对齐", "ops.table": "第几张表", "ops.row": "第几行", "ops.col": "第几格",
+                     "ops.values": "新行的字", "ops.rows": "哪几行"},
+    "word_read": {"file_id": "哪份文件", "start": "从第几块", "max_chars": "最多几个字"},
     "inbox_rule_save": {"kind": "种类", "item": "哪一项", "action": "怎么办", "customers": "哪几家客户",
                         "conds": "条件", "reason": "理由", "name": "名字", "options": "选项", "required": "必填",
                         "when": "什么时候", "hint": "说明", "ref": "哪一条", "also_waive": "同时不算缺",
@@ -318,6 +339,24 @@ def _rule_type_zh(code: str) -> str:
     return TYPES.get(code, "")
 
 
+def _excel_op_zh(code: str) -> str:
+    from bll.docedit.excel_ops import OP_ZH
+
+    return OP_ZH.get(code, "")
+
+
+def _excel_rule_zh(code: str) -> str:
+    from bll.docedit.excel_ops import RULE_ZH
+
+    return RULE_ZH.get(code, "")
+
+
+def _word_op_zh(code: str) -> str:
+    from bll.docedit.word_ops import OP_ZH
+
+    return OP_ZH.get(code, "")
+
+
 def _group_zh(code: str) -> str:
     from bll.ai.tools import TOOL_GROUPS
 
@@ -382,6 +421,14 @@ CODE_ZH: Dict[Tuple[str, str], Callable[[str], str]] = {
     ("kb_folder_edit", "action"): _table({"rename": "改名", "delete": "删除"}),
     ("kb_guide_mark", "status"): _table({"none": "厂里没有", "later": "以后再说", "clear": "清掉记号"}),
     ("agent_save", "groups"): _group_zh,
+    # 加工 Excel / Word 每一步的码（2026-12-16；动作名与条件名的表在 `bll/docedit/`）
+    ("excel_process", "op"): _excel_op_zh,
+    ("excel_process", "rule"): _excel_rule_zh,
+    ("excel_process", "align"): _table({"left": "靠左", "center": "居中", "right": "靠右"}),
+    ("excel_process", "valign"): _table({"top": "靠上", "center": "居中", "bottom": "靠下"}),
+    ("excel_process", "border"): _table({"thin": "细线", "medium": "中线", "thick": "粗线", "none": "不要框线"}),
+    ("word_process", "op"): _word_op_zh,
+    ("word_process", "align"): _table({"left": "靠左", "center": "居中", "right": "靠右", "justify": "两端对齐"}),
     ("agent_trigger_set", "kind"): _table({"daily": "每天", "weekly": "每周", "files": "有新文件进来",
                                            "off": "不再自己跑"}),
 }
