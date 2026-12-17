@@ -19,6 +19,8 @@ from bll.numfmt import size_pair
 _SHEET_RE = re.compile(r"^【工作表 (.*)】$")
 _ROW_RE = re.compile(r"^(\d+) \| ?(.*)$")
 _WS_RE = re.compile(r"[\s　]+")
+#: 宽 / 高表头写着米：「宽度/M」「高(m)」「宽（米）」（认表那一问的 `size_unit`，2026-12-18）
+_METERS_RE = re.compile(r"(?:[/（(]\s*[Mm]\s*[)）]?|[（(/]\s*米\s*[)）]?)$")
 #: 认行那一问每张表的抬头：表头在第几行（续表没有）、各列是什么
 _ROWS_HEAD_RE = re.compile(r"^【工作表 (.*?)】(?:表头在第 (\d+) 行|这张没有表头，各列同「.*?」|这张没有玻璃明细表)（(.*)）$")
 _ZH_ROLE = {"宽×高": "size", "高×宽": "size", "编号": "glass_no", "标识": "mark", "序号": "seq", "宽": "width_mm", "高": "height_mm", "数量": "qty",
@@ -94,6 +96,8 @@ def _columns(cells: list[str]) -> dict:
             continue
         if role == "total_area_m2" and role in cols and ("总" in cell or "合计" in cell):
             cols[role] = cell.strip()     # 「面积」「总面积」都有：认写明了总的那一列
+        if role in ("width_mm", "height_mm", "size") and _METERS_RE.search(_compact(cell)):
+            cols["size_unit"] = "米"
         if role in ("width_mm", "height_mm") and role in cols:
             had = cols[role] if isinstance(cols[role], list) else [cols[role]]
             cols[role] = had + [cell.strip()]     # 「宽1」「宽2」：写成一串

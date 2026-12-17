@@ -10,16 +10,14 @@
 - `PieceRow` / `PieceTable` / `MergedRow` 与 `merge_piece_rows`（按「产品名称 + 单价」并成配置行）：XLS 与打印成 PDF 的同一份合同
   都用（PDF 那一路在 `bll/parsers/pdf_contract.py`）；
 - `_text` / `_num`：知识库「单据格式」那条读法（`format_sheet`）按格读数；
-- **第二步换完删**：PDF、图片、图纸里读出的表还按字认列的那几家（`formats/row_guard`、`dwg/drawing_tables`、
-  `parsers/registry`、`quote/inputs` 的 Word 表）还在 import 的 `_map_header_cell`、`POSITION_HEADERS`（核对框 2026-12-16 第四笔 B1
-  换成 `column_map.read_grids`，半径那两条正则随之删了）。
-  别再往里加词：第二步一并交给模型（同 `column_map`）。
+- 表头词（原先的 `_map_header_cell`、`POSITION_HEADERS`）2026-12-18 第四笔 B6 删了：图纸上的表（B7）、核对框（B1）都换成
+  `column_map.read_grids` 交模型认；只剩 `parsers/registry` 判档（放文件时在界面线程上判、不许问模型）要认「这一行像不像逐片表头」，
+  那几个词挪进了 `registry.py` 自己（私有，别处别借）。
 """
 
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 
 import xlrd
@@ -175,85 +173,3 @@ def _num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
         if _NUMERIC_TEXT_RE.match(text):
             return float(text)
     return None
-
-
-#: 没有「编号」列时当编号的那一列（2026-10-19 比对组组5 客户报价单的「位置」；2026-11-01 比对组组10 下单汇总的「使用部位」，
-#: 员工合同编号列写的正是「一区一层东侧」这些）。表上另有「编号」列时让它。
-#: **光秃秃的「部位」不认**：程序自己出的「玻璃尺寸统计」表头就是「部位」（「栏板玻璃」这种是哪一类，不是用在哪儿），
-#: 而且宽高写「缺数据」的那几行程序读表只收数字、会悄悄丢掉——那张表照旧交给模型
-POSITION_HEADERS = ("位置", "使用部位", "安装部位", "使用位置", "安装位置")
-#: 只写一个「高」「宽」字、后面直接是单位或字母的表头（「高（mm）」「宽(mm)」「高H」，2026-11-01 比对组组10）；
-#: 「高度」「宽度」开头的照旧另认。「宽边」「高差」这类不算
-_HEIGHT_RE = re.compile(r"^高(?:[（(]|[Hh](?![A-Za-z])|$)")
-_WIDTH_RE = re.compile(r"^宽(?:[（(]|[Ww](?![A-Za-z])|$)")
-#: 我们自己出的图纸清单 / 玻璃尺寸表里异形片分了列（「宽1（mm）」「宽2」「高1」…，2026-11-24）：第一个当宽 / 高那一列，
-#: 后面几个记成 `width_mm+<列号>` / `height_mm+<列号>`，读的时候取几格里最大的那一个（= 外接框的宽 / 高，同出表那一边
-#: `features.side_lists`）。不认的话那两份产物再放进核对框、整理框，一片都读不回来
-_NUMBERED_SIDE_RE = re.compile(r"^(宽|高)([1-9]\d?)(?:[（(].*)?$")
-
-
-#: 弯钢半径那一列认这几种表头——括号里的单位、结尾的「mm」「R」去掉之后整格等于其中一个（2026-11-09 复核 sheets-10 / checkui-8）。
-#: 原先「以『半径』开头或结尾」都算，「圆角半径」「倒角半径」「孔半径」「R角半径」被读成弯钢半径，平的淋浴房玻璃转合同时
-#: 编号下写「R50」、配置许写「弯」；表头带单位的「弯钢半径(mm)」又整列不认。
-#: 「半径」开头的（「半径值」「半径大小」「半径(mm)」）照旧认，同改动之前（2026-11-09 第二轮：第一轮收成整格相等，这几种被漏掉了）
-RADIUS_HEADERS = ("半径", "弯钢半径", "弯弧半径", "弯曲半径", "曲率半径")
-#: 表头里带这两样字的是圆角、倒角、R角、转角、孔的半径，不是弯钢半径（「半径（圆角）」也不算）
-_NOT_BENDING_RADIUS_RE = re.compile(r"[角孔]")
-
-
-def _is_radius_header(compact: str) -> bool:
-    name = unicodedata.normalize("NFKC", compact)
-    if _NOT_BENDING_RADIUS_RE.search(name):
-        return False
-    if name.startswith("半径"):
-        return True
-    name = re.sub(r"\([^()]*\)", "", name)                    # 「(mm)」「(R)」（NFKC 之后全角括号已是半角）
-    name = re.sub(r"(?:/?mm|/?毫米)$", "", name, flags=re.IGNORECASE)
-    name = re.sub(r"[Rr]$", "", name)                          # 「半径R」「曲率半径R」
-    return name in RADIUS_HEADERS
-
-
-def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
-    """把一格表头文字归到逻辑列名上（已去空白）。先到先得，不覆盖。"""
-    def put(name: str) -> None:
-        cols.setdefault(name, c)
-
-    if compact == "序号":
-        put("seq")
-    elif compact == "标识":                 # 委外单的「标识」：编号优先取它（2026-10-16 比对组，`table_rows._line`）
-        put("mark")
-    elif compact.endswith("编号"):          # 「编号」/「玻璃编号」
-        put("glass_no")
-    elif compact in POSITION_HEADERS:       # 客户报价单的「位置」（「GS-03/MQ4-04」）就是编号，照原样抄（2026-10-19 比对组组5，
-        put("glass_no_alt")                 # 员工合同编号列写的正是它）；表上另有「编号」列时让它
-    elif compact in ("配置", "玻璃配置", "产品配置"):   # 一行一个配置的表（报价单）；「规格」不算：订货明细上它是压在高度宽度上面的合并表头
-        put("config")
-    elif _is_radius_header(compact):        # 「半径」「弯钢半径」（2026-11-09 武清员工尺寸表）「弯钢半径(mm)」；圆角半径不算
-        put("radius")
-    elif (m := _NUMBERED_SIDE_RE.match(compact)):   # 「宽1（mm）」「高2」：见 `_NUMBERED_SIDE_RE`
-        base = "height_mm" if m.group(1) == "高" else "width_mm"
-        if base in cols:
-            cols.setdefault(f"{base}+{c}", c)
-        else:
-            put(base)
-    elif compact.startswith("高度") or _HEIGHT_RE.match(compact):
-        put("height_mm")
-    elif compact.startswith("宽度") or _WIDTH_RE.match(compact):
-        put("width_mm")
-    elif compact.startswith(("数量", "片数", "块数", "件数")):   # 「数 量/片」「数量（块）」；委外单写「片数」
-        put("qty")
-    elif compact.startswith(("面积", "平方米", "平方数", "平方")):   # 报价单写「平方数/㎡」
-        put("total_area_m2")
-    elif compact.startswith(("客户价", "客户单价")):
-        # 报价单上「合同单价」「客户价格」两列并排：单价取合同单价那一列（2026-10-19 用户拍板 5A），这一列不收
-        return
-    elif compact.startswith(("实际价", "实际单价")):
-        # 下单汇总上「合同价」「实际价」两列并排（2026-11-01 比对组组10）：员工合同的单价是合同价那一列；
-        # 表上没有合同价 / 单价那一列时才用它
-        put("unit_price_alt")
-    elif compact.startswith(("单价", "合同单价", "合同价")):
-        put("unit_price")
-    elif compact.startswith("金额"):
-        put("amount")
-    elif compact.startswith("备注"):
-        put("remark")

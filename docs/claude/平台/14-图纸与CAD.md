@@ -14,7 +14,7 @@
 | `bll/dwg/channels.py`、`libredwg.py`、`oda_install.py` | 通道（oda / com / libredwg 只读）、LibreDWG 修补与属性核查、ODA 应用内下载安装 |
 | `bll/dwg/dxf_reader.py`、`geom.py` | 读 DXF（Model + 全部图纸空间布局）；坐标 / OCS→WCS 判据、`dwg_params`、`new_doc`、`tags_of`、`tag_key` / `tag_core`、`dropped_tch` |
 | `bll/dwg/sheets.py`、`pieces.py`、`glass_no.py` | 切小图（图框块 / 视口 / 画出来的矩形框）、读玻璃（块属性 / 轮廓 / 裸文字 / 窗型表 / 图上表格 / 标题式）、「像不像玻璃编号」唯一判据 |
-| `bll/dwg/features.py`、`dwg_faces.py`、`shapes.py`、`drawing_tables.py` | 轮廓、孔与门夹、形状与半径直径弧长、沿线走出一圈、图上横排表格 |
+| `bll/dwg/features.py`、`dwg_faces.py`、`shapes.py`、`drawing_tables.py` | 轮廓、孔与门夹、形状与半径直径弧长、沿线走出一圈、图上横排表格（`drawing_tables` 2026-12-18 第四笔 B7 起只管几何：按纵向空隙切出像表的块、照横坐标对成列、摆成格子交 `column_map.read_grids`；哪一列是什么、宽高米还是毫米（认表的 `size_unit`）、读到哪里停由认表认行说；`without_model()` 里读不出、不退回按词认） |
 | `bll/dwg/detail_frames.py`、`frame_strips.py` | 加工图插件「一片一张详图」；副框（粘附框）画在哪几条边 |
 | `bll/dwg/pdf_classify.py`、`pdf_vector.py`、`pdf_scale.py`、`pdf_figures.py` | 判档、矢量 PDF→DXF、比例、矢量图纸 PDF 上的每一片玻璃与描出来的尺寸 |
 | `bll/dwg/elevation.py`、`bll/formats/glass_takeoff.py` | 幕墙立面图读数（零模型）与 qwen 语义复核 + 出统计表 |

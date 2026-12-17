@@ -1,13 +1,16 @@
-"""图纸组逐张跑一遍：读图（零模型）→ 和这张图的标准比 → 打一张命中表（2026-11-28）。
+"""图纸组逐张跑一遍：读图 → 和这张图的标准比 → 打一张命中表（2026-11-28）。
 
     python tools/run_drawing_corpus.py               # 有标准的全跑，打命中表
     python tools/run_drawing_corpus.py --only 百泰    # 文件夹名里带这几个字的
     python tools/run_drawing_corpus.py --show 百泰    # 印出程序从这张图读到的（写标准、查问题时对照用）
     python tools/run_drawing_corpus.py --json 结果.json
+    python tools/run_drawing_corpus.py --llm docs/accesskey和apikey/llm.test.zr.yaml   # 图上画的表交真模型认（沙箱、测试 key）
 
 图纸组在 `docs/图纸组/`（不进 git，同比对组）：每张图一个文件夹，`图纸.dxf`（读它，不依赖 CAD 转换器）、原 DWG（有的话）、
 `对照/`（员工照这张图开的合同 / 料单）、`标准.json`。判法与标准怎么写见 `tools/drawing_facts.py` 文件头。
-全程在沙箱里跑（`main._isolate_db_for_selftest`）：数据盘、公司库、云存储一个字节不碰。
+全程在沙箱里跑：数据盘、公司库、云存储一个字节不碰。不给 `--llm` 是零模型（`main._isolate_db_for_selftest`）——2026-12-18 第四笔 B7 起
+图上画的表（编号 / 宽 / 高 / 数量那种横排表）交认表认行、要问模型，零模型时读不出（17-外协海智和附框那张就靠它），照实判；
+给了 `--llm` 走 `measure_doc_fill._sandbox`（同比对组真跑：只读进内存、按锦绣前程的本厂资料与规则）。
 """
 
 from __future__ import annotations
@@ -23,7 +26,12 @@ sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "tools"))
 
 
-def _isolate() -> None:
+def _isolate(llm: str = "") -> None:
+    if llm:
+        import measure_doc_fill as mdf
+
+        mdf._sandbox(source_first=False, llm_path=Path(llm))  # noqa: SLF001 - 同比对组真跑那一份沙箱
+        return
     import main
 
     main._isolate_db_for_selftest()
@@ -47,11 +55,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default="", help="只跑文件夹名里带这几个字的")
     ap.add_argument("--show", default="", help="印出程序从这张图读到的东西")
     ap.add_argument("--json", default="", help="把逐项结果写进这个文件")
+    ap.add_argument("--llm", default="", help="模型配置 yaml（测试 key，只读进内存）：给了才让图上画的表交模型认")
     args = ap.parse_args(argv)
 
     import drawing_facts as df
 
-    _isolate()
+    _isolate(args.llm)
     root = df.corpus_root()
     if args.show:
         for d in sorted(root.iterdir()):

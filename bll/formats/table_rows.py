@@ -28,6 +28,8 @@
   认表那一问说配置分在几列写的（「厚度 | 规格配置」「种类 | 厚度」），照它说的先后连起来（`_joined_config`：前一截是光秃秃的
   数、后一截不是数打头的，数后面补「mm」；已经包含在前面的那一截不重复），这一行记 `config_joined`（2026-12-16 第四笔 B2，
   原先报价 `grid_items` 按「厚度」「种类」两个词拼，核对框读出来的行没配置、报价另照表头补一遍）。
+- 认表那一问说宽高写的是米（`Layout.meters`，`size_unit`）的，宽高读出来乘 1000 换成毫米（保留到 0.1 毫米，面积不动；
+  2026-12-18 第四笔 B7，图纸上画的表「宽度/M」「高度/M」；`SheetRead.meters` 记着换过）。
 - 模型说「没写全宽高的玻璃」的那一行照列读，宽高那一格认带字的数（「约1200」「1200mm」，`numfmt.num_and_unit`），
   还读不成数的那一格原文记在 `width_text` / `height_text`（「1555+1955」，报价挑大的当宽、标「程序推」）；排在合计
   下面的记着（`SheetRead.unsized` 第三格），只有核对框那一读收进料单（`with_unsized`）；宽高写全、排在合计下面（表头没再写一遍）
@@ -143,6 +145,8 @@ class Layout:
     merged: list = field(default_factory=list)
     #: 没有自己的表头时，照的是哪一张的列
     follows: str = ""
+    #: 宽、高写的是米（认表那一问说的 `size_unit`）：读宽高时乘 1000（2026-12-18 第四笔 B7）
+    meters: bool = False
 
     @property
     def body_start(self) -> int:
@@ -197,6 +201,8 @@ class SheetRead:
     #: 认行没问成时，宽高没都写成数、又不是空着的行有几行（没认出是什么）
     unknown: int = 0
     has_price_col: bool = False
+    #: 这一张宽高是从米换成毫米读的（`Layout.meters`；图纸上的表要说「表头写的单位是米」）
+    meters: bool = False
     #: 读到表尾时还管着的那一组配置（续表接着用：「产品名称：…」写在上一页最后、下一页接着是那一组的明细）
     last_group: str = ""
     #: 模型说不做了（划掉、作废、写明不做了）的那几行：(表上第几行 0 起, 那一行编号格原文)；不当一片玻璃、不进 `lines`
@@ -494,6 +500,10 @@ def _line(lay: Layout, r: int, row, config: str, merged_cfg: dict, *, lenient: b
         n, unit = num_and_unit(_cell(row, col_at["radius_mm"]))
         radius = n if n is not None and n > 0 and unit in _SIZE_UNITS else None
     width, height, rest = (None, None, "") if shifted else _sides(row, col_at, lenient=lenient)
+    if lay.meters:
+        # 表头写的是米：宽高换成毫米（保留到 0.1 毫米；面积那几列不动，原来就是平方米）
+        width = round(width * 1000, 1) if width is not None else None
+        height = round(height * 1000, 1) if height is not None else None
 
     def raw(value, base) -> str:
         # 没写全宽高的那一片：宽 / 高没读成数、那一格却写着字的，原文记下（报价挑「1555+1955」里大的那个）
@@ -555,7 +565,7 @@ def _fee(item: Item) -> Fee:
 def read_layout(lay: Layout, items: dict | None, *, shown: int | None = None, group: str = "") -> SheetRead:
     """照列、照行读一张表（见文件头「程序照做」）。`items` 是 `ask_items` 交的（None = 没问成：只读宽高写成数的行）；
     `shown`：交给模型看了前几行（后面的行没认出是什么的照实数）；`group`：开头就管着的配置（续表接上一张的 `last_group`）。"""
-    out = SheetRead(name=lay.name, has_price_col="unit_price" in lay.col_at)
+    out = SheetRead(name=lay.name, has_price_col="unit_price" in lay.col_at, meters=lay.meters)
     merged_cfg = {ci: _merged_top(lay.merged, ci) for ci in config_cols(lay.col_at)}
     group_start, done, ended = 0, False, False
     # 合计之后表头又写了一遍（表分几段、每段各有合计，组5 那份报价单）：后面那一段接着读，下一个合计换掉这一个；合计紧跟着

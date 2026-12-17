@@ -823,3 +823,15 @@
   `first_install.sh` 的 `WITH_LIBREDWG=1` 从此编 0.15（源码包按 sha256 核）。R12（AC1009）照旧读不了。电脑版 Win7 包照旧 0.14.8612
   （检查的改动对它照样生效：误报少了、真丢照拦）。测试 `tests/test_libredwg_channel.py` 末四条、`tests/test_dwg_sheets.py` 末条。
 
+- **2026-12-18 读法第四笔 B7：图上画的表交模型认（「照计划换（Recommended）」，AskUserQuestion）**。问的时候说清了代价：读图只有一个入口
+  （`service.open_drawing_full` → `_read_glass` → `pieces.read_pieces` → `drawing_tables.read_tables`），整理、核对、报价、收件箱、明言AI 读图、车间图纸索引
+  都经它，换了以后每张图上只要画了表就多问模型（同一种表头记下来后第二张起只多问认行）；单位米 / 毫米加进认表那一问（所有表格共用，回放库要重录）。
+  换之前图纸组 46 条全过（`build/colmap_smoke/b7_baseline.txt`）。做法：`drawing_tables` 只管几何（按纵向空隙切出像表的那几块、照横坐标对成列、摆成格子），
+  哪一列是编号 / 宽 / 高 / 数量、宽高是米还是毫米、读到哪里停交 `column_map.read_grids`（认表多一项 `size_unit`）；顺带 B6：判档要的几个表头词挪进
+  `registry` 自己，`piece_table` 的 `POSITION_HEADERS` / `_map_header_cell` 删掉。
+  **做了**：`drawing_tables` 归行（`_ROW_TOL`）→ 按纵距切块（超过常见行距 2.5 倍断开，常见行距取较小一半的中位数，块头块尾不到三格的行剪掉）→
+  只交像表的块（至少两行、三格以上的行占一半以上、列数不超过 30，一张图最多 8 块）→ 全块横坐标间隔超过字高中位数 2.5 倍算新列、摆成格子 →
+  `column_map.read_grids` → 逐片按 `source_cells` 对回原位置成 `TableRow`。认表多一项 `size_unit`（米），`table_rows._line` 乘 1000。B6：`piece_table` 表头词删了，
+  判档那几个挪进 `registry._header_cell`。`tools/run_drawing_corpus.py` 加 `--llm`（不给照旧零模型，靠画的表的那几张读不出、照实判）。
+  核：图纸组 34 张（测试替身答）一张没变；真模型（中融测试 key）读 17-外协海智和附框判「对」；比对组真跑（`20261218_011820-once`）13 组两遍全对、组5 已知，
+  这一轮收进回放库。阈值（2.5 倍、8 块）是照图纸组定的，满是标注的图可能多交一块白问一次（模型会说没表）。**别退回去的**：图上画的表别再按表头词认列、按字认单位。

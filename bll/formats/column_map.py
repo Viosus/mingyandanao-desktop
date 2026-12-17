@@ -42,6 +42,10 @@
 PDF 合同……调用方把格子交进来，同一路认表（记下的 / 问模型）、认行、照做、自检，只是不看单据格式与自带读法、不开文件（合并区由调用方给，
 公式单价那一步跳过）；AI 核对那一问已经说了哪一列是什么的（`maps`），不再问认表。
 
+单位（2026-12-18 第四笔 B7，图纸上画的表）：宽、高写的是米（表头或格子里写着「米」「m」「/M」）的，认表那一问在 `columns` 里说
+`size_unit: "米"`（`SIZE_UNIT_METERS`，跟列名一起记下、`_recall` 照它），`Layout.meters` 带着，`table_rows._line` 读宽高时乘 1000
+（保留到 0.1 毫米，面积不动）；毫米和没写单位的不说。图纸上的表（`bll/dwg/drawing_tables`）几何摆好格子交 `read_grids`，不再按表头词认。
+
 合同（`tiers=True`，`parsers/xls_contract` 用）：表上只有尺寸档、没有一片片的玻璃也算读成；跳过第 0 步。每一张读出来的东西在
 `Reading.reads`（`table_rows.SheetRead`：逐片、附加计费、合计、定金余款、抬头字段、尺寸档），与 `ml.sheets` 一一对应。
 
@@ -79,6 +83,9 @@ ROLES = ("glass_no", "mark", "seq", "width_mm", "height_mm", "size", "qty", "pro
          "total_area_m2", "unit_price", "amount", "drawing_no", "frame_drawing_no", "radius_mm", "remark")
 #: 宽高写在同一格的那一列（`size`）先写的是哪一边：模型照表头说（`columns` 里的 `size_order`，跟列名一起记下来）
 SIZE_ORDERS = {"宽高": "size_wh", "高宽": "size_hw"}
+#: 宽、高写的是米（表头或格子里写着「米」「m」「/M」）：模型在 `columns` 里写 `size_unit`: "米"，跟列名一起记下来，
+#: 程序读宽高时乘 1000（`table_rows.Layout.meters`，保留到 0.1 毫米；2026-12-18 第四笔 B7，图纸上的表「宽度/M」「高度/M」）
+SIZE_UNIT_METERS = "米"
 #: 可以是几列的：「宽1」「宽2」分开写的异形片（几格里取最大的那个 = 外接框）；配置分在几列写的（「厚度 | 规格配置」
 #: 「种类 | 厚度」，2026-12-16 第四笔 B2）照模型说的先后连起来（`table_rows._joined_config`）
 MULTI_ROLES = ("width_mm", "height_mm", "product_config")
@@ -108,7 +115,7 @@ COLUMNS_PROMPT = """下面是一份文件（{name}）里每张表的前几行。
 金额的行）。说出表头在第几行、每一样在哪一列。只输出一个 JSON 对象：
 {{"tables": [{{"sheet": "表名", "header_row": 表头的行号,
   "columns": {{"glass_no": "编号", "mark": "标识", "seq": "序号", "width_mm": "宽", "height_mm": "高",
-              "size": "宽高写在同一格的那一列", "size_order": "宽高 或 高宽", "qty": "数量",
+              "size": "宽高写在同一格的那一列", "size_order": "宽高 或 高宽", "size_unit": "米", "qty": "数量",
               "product_config": "玻璃配置 / 产品名称", "piece_area_m2": "单片面积", "total_area_m2": "这一行的面积合计",
               "unit_price": "单价", "amount": "金额", "drawing_no": "加工图号", "frame_drawing_no": "副框图号",
               "radius_mm": "弯钢半径", "remark": "备注"}}}}]}}
@@ -118,7 +125,8 @@ COLUMNS_PROMPT = """下面是一份文件（{name}）里每张表的前几行。
    "sheet" 照【工作表 …】里的名字一个字不改地抄，连前面的编号（「1-玻璃单」不写成「玻璃单」）。
 2. 表头写着宽的是宽，写着高的是高（括号里的字母不算）；只写「长」没写高的，长就是高。宽、高分成几列写的（「宽1」「宽2」）
    写成一串：["宽1", "宽2"]。宽、高写在同一格里的（那一列写着「1200×800」）写进 "size"，表头说了先写宽的 "size_order"
-   写 "宽高"、先写高的写 "高宽"，没说的不写 "size_order"。
+   写 "宽高"、先写高的写 "高宽"，没说的不写 "size_order"。宽、高（或宽高写在同一格的那一列）写的是米的（表头或格子里写着「米」
+   「m」「/M」）"size_unit" 写 "米"；毫米的、没写单位的不写 "size_unit"。
    玻璃配置分在几列写的（厚度一列、品种一列、工艺一列），照连起来读的先后写成一串：["厚度", "玻璃品种", "工艺"]。
 3. 编号写这一片玻璃编号的那一列；表上没有编号、有「位置」「使用部位」这种写着装在哪儿的列，拿它当编号；这两样都没有的，
    序号那一列就是编号（写进 glass_no，不写 seq）。写着玻璃类别的「部位」（栏板玻璃、窗玻璃）不当编号。表上另有「标识」列的写进 mark。
@@ -342,6 +350,10 @@ def _clean_cols(raw) -> dict:
             if str(v or "").strip() in SIZE_ORDERS:
                 out[k] = str(v).strip()
             continue
+        if k == "size_unit":
+            if str(v or "").strip() == SIZE_UNIT_METERS:
+                out[k] = SIZE_UNIT_METERS
+            continue
         if k not in ROLES:
             continue
         if isinstance(v, (list, tuple)):
@@ -516,7 +528,7 @@ def _locate(grid, cols: dict, preferred: int = 0) -> tuple[int, int, dict[str, i
     from bll.check.ai_review import _header_cells  # noqa: PLC2701 - 两行表头合成一行的同一个办法
 
     keys = [r for r in ("glass_no", "width_mm", "height_mm", "size") if cols.get(r)]
-    named = [r for r in cols if r != "size_order"]
+    named = [r for r in cols if r not in ("size_order", "size_unit")]
     wanted = [w for r in (keys or named) for w in (_compact(n) for n in _names(cols[r])) if w]
     if not wanted:
         return None
@@ -701,7 +713,8 @@ def _layouts(path: Path, grids, maps: list[dict], book: _Book) -> tuple[list[lis
                 header_idx, span, col_at = found
                 col_at, why = _numeric(name, grid, header_idx, span, col_at)
                 if col_at is not None:
-                    lay = Layout(name, grid, header_idx, span, col_at)
+                    lay = Layout(name, grid, header_idx, span, col_at,
+                                 meters=m["columns"].get("size_unit") == SIZE_UNIT_METERS)
                     lay.merged = _merged(book, lay)
                     last = [lay]
                     chains.append(last)
@@ -713,7 +726,7 @@ def _layouts(path: Path, grids, maps: list[dict], book: _Book) -> tuple[list[lis
             head = last[0]
             if (_locate(grid, by_sheet[head.name]["columns"]) is None
                     and any(piece_like(row, head.col_at) for row in grid)):
-                lay = Layout(name, grid, -1, 0, dict(head.col_at), follows=head.name)
+                lay = Layout(name, grid, -1, 0, dict(head.col_at), follows=head.name, meters=head.meters)
                 lay.merged = _merged(book, lay)
                 last.append(lay)
                 continue
@@ -1180,6 +1193,6 @@ def _by_columns(p: Path, grids, tried: list, book: _Book, *, ask, ask_rows, conn
     return _given_up(p, tried, got)
 
 
-__all__ = ["read_grids", "FORM_PREFIX", "ROLES", "MULTI_ROLES", "SIZE_ORDERS", "COLUMNS_PROMPT", "UNREADABLE", "AskFailed", "Reading",
+__all__ = ["read_grids", "FORM_PREFIX", "ROLES", "MULTI_ROLES", "SIZE_ORDERS", "SIZE_UNIT_METERS", "COLUMNS_PROMPT", "UNREADABLE", "AskFailed", "Reading",
            "material_problem", "ask_model", "ask_once", "read_material", "without_model", "dropped_pieces",
            "missing_pieces"]

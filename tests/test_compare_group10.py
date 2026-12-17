@@ -143,10 +143,10 @@ def test_our_own_glass_takeoff_sheet_is_still_left_to_the_model(tmp_path, monkey
     ("宽边", None), ("高差", None), ("高温", None),
 ])
 def test_single_character_height_and_width_headers(head, want) -> None:
-    from bll.parsers.piece_table import _map_header_cell  # noqa: PLC2701
+    from bll.parsers.registry import _header_cell  # noqa: PLC2701 - 判档留着的那份表头词（原在 piece_table，2026-12-18 挪来）
 
     cols: dict = {}
-    _map_header_cell(head, cols, 3)
+    _header_cell(head, cols, 3)
     assert ({v: k for k, v in cols.items()}.get(3) if want else cols.get("height_mm", cols.get("width_mm"))) == want
 
 

@@ -1,38 +1,47 @@
-"""图上画的横排表格：一行表头、下面几行数据（2026-11-28，读图回归网第三步）。
+"""图上画的横排表格：几何摆格子、哪一列是什么交模型认（2026-11-28 读图回归网第三步；2026-12-18 读法第四笔 B7 换成交模型认）。
 
 由来：外协海智和那份图上，唯一一片玻璃的编号、宽、高、数量写在一张表里（AutoCAD 的表格对象 ACAD_TABLE）——
 「编号 | 宽度/M | 高度/M | 数量 | 备注 | 面积/平方」一行表头，下面「MQ3-02 | 2.340 | 3.338 | 1.000 | 黑色铝条 | 7.811」。
 玻璃清单那几路（块属性、轮廓里的编号、窗型图那种「标签 | 值」竖排小表）一路都读不到它：表格对象的字在它自己的块里，
 不在模型空间；就算在，也没有一路认「一行表头 + 数据行」。
 
-判法（全是程序，零模型）：
-- **表头按 Excel 料单那一份认列**（`bll.parsers.piece_table._map_header_cell`：编号 / 宽度 / 高度 / 数量 / 配置 / 备注…），
-  图纸与 Excel 同一份判据；一行里要同时认出「编号」和「宽」「高」里的一样才算玻璃的表——图签、材料表、详图框角那张
-  「序号 | 编号 | 数量 | 备注」小表（武清那几份）都没有宽高，不算；
-- **数据行**：表头下面一行一行往下，按横坐标归到离得最近的那一列表头；编号那一格要像编号（`glass_no.Rules.in_form`，
-  表格那一格再认短代号）；编号那一格空着、不像编号、或者下一行离得比前几行远出一截（表格到头了）就停；
-- **单位照表头写的**：「宽度/M」「高（米）」是米，换成毫米；写了 mm / 毫米或没写单位的照原数；
-- **字的来源**：这一页的 TEXT / MTEXT，加上表格对象（ACAD_TABLE）自己那个块里的字（按插入点挪回来；转了方向的表格不读）。
+原先（11-28）表头按词认（借 `piece_table._map_header_cell`）、单位按表头里的「/M」「（米）」认、数据行按横坐标归到最近的表头列。
+用户 2026-12-15：「能让模型判的，就让模型判，语义理解的部分模型绝对比程序优秀，只是算数方面要程序。」于是这里只剩几何：
+- **字的来源**：这一页的 TEXT / MTEXT，加上表格对象（ACAD_TABLE）自己那个块里的字（按插入点挪回来；转了方向的表格不读）；
+- **归行**：按纵坐标归行（容差 `_ROW_TOL` × 字高），行内按横坐标排；
+- **切块**：相邻两行纵距超过这一块里常见行距（已有行距里较小的那一半的中位数；图名、说明那几行离得远，不能拿它们定行距）的
+  `_GAP_STOP` 倍就断开（块里只有一行时看字高的 `_FIRST_GAP` 倍）；块头块尾不到三格的行（说明、图名、合计）剪掉；
+  **只把像表的块交出去**：至少两行、每行三格以上的行占一半以上、列数不过 `_MAX_COLS`——这是几何判断，不认字；
+- **对列**：一块里全部字的横坐标从左到右连着看，两个相邻的间隔超过字高中位数的 `_COL_GAP` 倍算新一列；每一行的格子摆进它的列，
+  同一格摆了两段字的用空格连上；摆成 `list[list[str]]`，每一行记下原来的横、纵坐标（`TableRow.x / y` 给 `pieces` 认这一行在哪张图框里）；
+- **交模型认**：一张图的几块一起交 `column_map.read_grids`（认表认行、记下同一种表头、单位「米」由认表那一问说，宽高已换成毫米）；
+  读出来的每一片转成 `TableRow`，编号仍过 `rules.in_form`（图纸编号规则，不是认表头）；一块最多 `_MAX_BLOCKS` 张交给模型（行多的先）。
+`column_map.without_model()` 里不问模型：没记过的表头读不出，照实就是读不出（铁律 3），不退回按词认。
+读图的调用方都在后台线程（读图那一路要问模型，会打网）。
 做不到的：表头是两行（上一行「规格」、下一行「宽 | 高」）的、表格画在别的块里（块里套着表）的，现在都不读。
-零 Qt、不读库、不写文件。
+零 Qt、不读库（记下的表头那一份在 `column_map` 里读）、不写文件。
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
+from statistics import median
 
 from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import anchor as _anchor
-from bll.numfmt import parse_num
 
-#: 表头里写着单位是米：「宽度/M」「高度（m）」「宽（米）」——不是「mm」「毫米」
-_METER_RE = re.compile(r"(?:[/（(]\s*[Mm]\s*[)）]?\s*$|[（(/]\s*米\s*[)）]?\s*$)")
-_MM_RE = re.compile(r"(?:mm|MM|毫米)")
 #: 一行里两格算同一行：纵向差不超过字高的这么多倍
 _ROW_TOL = 0.6
-#: 下一行离上一行的距离超过前面行距的这么多倍，表格到头了
+#: 下一行离上一行的距离超过这一块里常见行距的这么多倍，表格到头了
 _GAP_STOP = 2.5
+#: 一块里只有一行、还没有行距可比时：下一行离得超过字高的这么多倍就断开
+_FIRST_GAP = 6.0
+#: 横向相邻两个字的间隔超过字高中位数的这么多倍算新一列
+_COL_GAP = 2.5
+#: 像表的块至少几行、每行至少几格的占多少；列数超过这么多的不是表（满是标注的图）
+_MIN_ROWS, _MIN_CELLS, _TABLE_SHARE, _MAX_COLS = 2, 3, 0.5, 30
+#: 一张图最多交几块给模型认（认表那一问一次最多看几张表）
+_MAX_BLOCKS = 8
 
 
 @dataclass
@@ -110,87 +119,115 @@ def _rows(cells: list) -> list[list[tuple[str, float, float, float]]]:
     return rows
 
 
-def _header_cols(row: list) -> dict[str, int] | None:
-    """一行字当表头认：认出「编号」和宽 / 高里的一样才算玻璃的表；回 {逻辑列名: 这一行里第几格}。"""
-    from bll.parsers.piece_table import _map_header_cell
+def _usual(gaps: list[float]) -> float:
+    """常见行距：已有的行距里较小的那一半的中位数。"""
+    return median(sorted(gaps)[:max(1, (len(gaps) + 1) // 2)])
 
-    cols: dict[str, int] = {}
-    for k, (s, _x, _y, _h) in enumerate(row):
-        _map_header_cell("".join(s.split()), cols, k)
-    alt = cols.pop("glass_no_alt", None)
-    if "glass_no" not in cols and alt is not None:
-        cols["glass_no"] = alt
-    if "glass_no" not in cols or not ({"width_mm", "height_mm"} & set(cols)):
+
+def _blocks(rows: list) -> list[list]:
+    """从上往下的几行 → 几块：相邻两行纵距超过这一块里常见行距的 `_GAP_STOP` 倍就断开。"""
+    out: list[list] = []
+    cur: list = []
+    gaps: list[float] = []
+    prev_y = 0.0
+    for row in rows:
+        y = sum(c[2] for c in row) / len(row)
+        if cur:
+            gap = prev_y - y
+            h = max(c[3] for c in row + cur[-1])
+            limit = _GAP_STOP * _usual(gaps) if gaps else (_FIRST_GAP * h if h > 0 else float("inf"))
+            if gap > limit:
+                out.append(cur)
+                cur, gaps = [], []
+            else:
+                gaps.append(gap)
+        cur.append(row)
+        prev_y = y
+    if cur:
+        out.append(cur)
+    for block in out:                    # 块头块尾不到三格的行（图名、说明、落款）不是表的行
+        while block and len(block[0]) < _MIN_CELLS:
+            block.pop(0)
+        while block and len(block[-1]) < _MIN_CELLS:
+            block.pop()
+    return [b for b in out if b]
+
+
+def _grid_of(block: list) -> tuple[list[list[str]], list[tuple[float, float]]] | None:
+    """一块 → (格子, 每一行的 (横, 纵) 位置)；不像表（`_MIN_ROWS` 行以下、三格以上的行不到一半、列太多）回 None。"""
+    if len(block) < _MIN_ROWS:
         return None
-    return cols
+    if sum(1 for r in block if len(r) >= _MIN_CELLS) < _TABLE_SHARE * len(block):
+        return None
+    heights = [c[3] for r in block for c in r if c[3] > 0]
+    gap = _COL_GAP * (median(heights) if heights else 1.0)
+    xs = sorted(c[1] for r in block for c in r)
+    col_of: dict[float, int] = {}
+    n, last = -1, None
+    for x in xs:
+        if last is None or x - last > gap:
+            n += 1
+        col_of[x] = n
+        last = x
+    if n + 1 > _MAX_COLS:
+        return None
+    grid: list[list[str]] = []
+    where: list[tuple[float, float]] = []
+    for r in block:
+        cells = [""] * (n + 1)
+        for text, x, _y, _h in r:
+            k = col_of[x]
+            cells[k] = f"{cells[k]} {text}" if cells[k] else text
+        grid.append(cells)
+        where.append((r[0][1], sum(c[2] for c in r) / len(r)))
+    return grid, where
 
 
-def _unit(header_text: str) -> float:
-    t = "".join(str(header_text or "").split())
-    if _MM_RE.search(t):
-        return 1.0
-    return 1000.0 if _METER_RE.search(t) else 1.0
+def read_tables(doc, rules, name: str = "") -> list[TableRow]:
+    """一份 ezdxf Drawing 上画着的横排玻璃表 → 每一片一条。**不抛**：读不了的页跳过、模型没问成就是读不出
+    （`column_map.without_model()` 里同）。`name`：这张图的名字（问模型时说的）。"""
+    from bll.formats import column_map
 
-
-def read_tables(doc, rules) -> list[TableRow]:
-    """一份 ezdxf Drawing 上画着的横排玻璃表 → 每一行一条。**不抛**：读不了的页跳过。"""
-    out: list[TableRow] = []
     try:
         layouts = list(doc.layouts)
     except Exception:  # noqa: BLE001
-        return out
+        return []
+    found: list[tuple[str, str, list[list[str]], list[tuple[float, float]]]] = []   # (表名, 页, 格子, 位置)
     for layout in layouts:
         try:
             space = doc.modelspace() if str(layout.name) == "Model" else layout
-            rows = _rows(_cells_of(doc, space))
+            blocks = _blocks(_rows(_cells_of(doc, space)))
         except Exception:  # noqa: BLE001
             continue
-        out.extend(_rows_to_pieces(rows, rules, str(layout.name)))
+        for block in blocks:
+            got = _grid_of(block)
+            if got is not None:
+                found.append((f"{layout.name}-{len(found) + 1}", str(layout.name), got[0], got[1]))
+    if not found:
+        return []
+    if len(found) > _MAX_BLOCKS:
+        keep = sorted(range(len(found)), key=lambda i: -len(found[i][2]))[:_MAX_BLOCKS]
+        found = [found[i] for i in sorted(keep)]
+    reading = column_map.read_grids(f"{name or '图纸'} 图上的表", [(t, g) for t, _sp, g, _w in found], with_unsized=False)
+    if reading.ml is None:
+        return []
+    header = {sheet: rows[0].split("|") for rows, _cols, sheet in reading.seen if rows}
+    origin: dict[tuple, list[tuple[str, str, float, float]]] = {}
+    for table, space, grid, where in found:
+        for row, (x, y) in zip(grid, where):
+            origin.setdefault(tuple(row), []).append((table, space, x, y))
+    out: list[TableRow] = []
+    for sr in reading.reads:
+        for ln in sr.lines:
+            no = str(ln.glass_no or "").strip()
+            at = origin.get(tuple(ln.source_cells or ()))
+            if not no or not at or not rules.in_form(no):
+                continue
+            table, space, x, y = at.pop(0) if len(at) > 1 else at[0]
+            top = next((g for t, _sp, g, _w in found if t == table), [[]])[0]
+            out.append(TableRow(
+                glass_no=no, width=ln.width_mm, height=ln.height_mm, qty=ln.qty,
+                config=str(ln.product_config or "").strip(), note=str(ln.remark or "").strip(),
+                space=space, x=x, y=y,
+                header=[h for h in (header.get(table) or top) if h], meters=sr.meters))
     return out
-
-
-def _rows_to_pieces(rows: list, rules, space: str) -> list[TableRow]:
-    got: list[TableRow] = []
-    for r, head in enumerate(rows):
-        cols = _header_cols(head)
-        if cols is None:
-            continue
-        xs = [c[1] for c in head]
-        names = {k: name for name, k in cols.items()}
-        header = [c[0] for c in head]
-        factor = {name: _unit(head[k][0]) for name, k in cols.items() if name in ("width_mm", "height_mm")}
-
-        def column_of(x: float) -> str | None:
-            k = min(range(len(xs)), key=lambda i: abs(xs[i] - x))
-            near = [abs(xs[i] - xs[k]) for i in range(len(xs)) if i != k]
-            tol = min(near) / 2.0 if near else float("inf")
-            return names.get(k) if abs(xs[k] - x) <= tol else None
-
-        prev_y, step = head[0][2], None
-        for row in rows[r + 1:]:
-            y = sum(c[2] for c in row) / len(row)
-            gap = prev_y - y
-            if step is not None and gap > _GAP_STOP * step:
-                break
-            cells: dict[str, str] = {}
-            for s, x, _y, _h in row:
-                name = column_of(x)
-                if name and name not in cells:
-                    cells[name] = s
-            no = cells.get("glass_no", "").strip()
-            if not no or not rules.in_form(no):
-                break
-            step = gap if step is None else step
-            prev_y = y
-            item = TableRow(glass_no=no, space=space, x=row[0][1], y=y, header=header,
-                            config=cells.get("config", "").strip(), note=cells.get("remark", "").strip())
-            for name, attr in (("width_mm", "width"), ("height_mm", "height")):
-                v = parse_num(cells.get(name))
-                if v is not None and v > 0:
-                    setattr(item, attr, round(v * factor.get(name, 1.0), 2))
-                    item.meters = item.meters or factor.get(name, 1.0) != 1.0
-            q = parse_num(cells.get("qty"))
-            if q is not None and q > 0 and abs(q - round(q)) < 1e-6:
-                item.qty = int(round(q))
-            got.append(item)
-    return got

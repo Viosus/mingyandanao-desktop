@@ -32,6 +32,7 @@ DXF 没有魔数就判 unknown、再由调用方按 `.dxf` 后缀补丁。格式
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 # DWG 版本魔数（AC1032=2018族, AC1027=2013族, AC1024=2010, AC1021=2007, AC1018=2004, AC1015=2000）
@@ -261,7 +262,7 @@ def _titled_document(text: str) -> bool:
 # 认法（五条一起才算，宁可认不出照图纸说，也别把一张图纸认成表）：
 # 1. 第 1 页的字里有「宽」「高」「数」，有「编号」或「位置」这类编号列名（`_piece_list_words`，便宜的一道）；
 # 2. 第 1 页或最后一页写着「合计」；
-# 3. 第 1 页有一行，编号、宽、高、数量各占一格（表头认法就是读 Excel 料单的那一份 `piece_table._map_header_cell`）；
+# 3. 第 1 页有一行，编号、宽、高、数量各占一格（表头认法是本文件里的 `_header_cell`，只给判档用）；
 # 4. 这一行下面至少 `_PIECE_ROWS_MIN` 行宽 / 高 / 数量三列里至少两列写着数，而且这样的行占到第 1 页（除表头外）各行的
 #    `_PIECE_ROWS_SHARE`——第 1 页主要就是这张表。一句「编号、宽高、数量以料单为准」的说明（整句是一格）、
 #    图纸角上一张小明细表（图上别处的标注、图签占了大半行）都过不了；
@@ -307,11 +308,7 @@ def _piece_list_words(compact: str) -> bool:
         return False
     if "编号" in compact:
         return True
-    try:
-        from bll.parsers.piece_table import POSITION_HEADERS
-    except Exception:  # noqa: BLE001 - 认不出就照图纸说
-        return False
-    return any(w in compact for w in POSITION_HEADERS)
+    return any(w in compact for w in _POSITION_HEADERS)
 
 
 def _grab_piece_list(doc, page, textpage, first: str) -> dict | None:
@@ -448,18 +445,102 @@ def _piece_lines(runs: list[dict]) -> list[list[dict]]:
     return lines
 
 
-def _header_role(text: str) -> str:
-    from bll.parsers.piece_table import _map_header_cell  # noqa: PLC2701 - 表头认法只此一份（读 Excel 料单那一份）
+# ---- 判档用的逐片表头词（2026-12-18 第四笔 B6，从 `piece_table` 挪来）
+#
+# 为什么词还留在这儿：判档在界面线程上、放文件的当口跑，**不许问模型**（铁律 12 旁的线程规矩），所以「这一行像不像逐片明细的表头」
+# 只能按字认；真读表（Excel / PDF / 图片 / 图纸 / Word）一律交模型认列（`bll/formats/column_map`）。这几个词只给下面
+# `_header_role` / `_piece_header` / `_piece_list_words` 判「这一页是不是一张打印出来的明细表」用，别处别借，也别再往里加词。
 
+#: 没有「编号」列时当编号的那一列（2026-10-19 比对组组5 客户报价单的「位置」；2026-11-01 比对组组10 下单汇总的「使用部位」，
+#: 员工合同编号列写的正是「一区一层东侧」这些）。表上另有「编号」列时让它。
+#: **光秃秃的「部位」不认**：程序自己出的「玻璃尺寸统计」表头就是「部位」（「栏板玻璃」这种是哪一类，不是用在哪儿），
+#: 而且宽高写「缺数据」的那几行程序读表只收数字、会悄悄丢掉——那张表照旧交给模型
+_POSITION_HEADERS = ("位置", "使用部位", "安装部位", "使用位置", "安装位置")
+#: 只写一个「高」「宽」字、后面直接是单位或字母的表头（「高（mm）」「宽(mm)」「高H」，2026-11-01 比对组组10）；
+#: 「高度」「宽度」开头的照旧另认。「宽边」「高差」这类不算
+_HEIGHT_RE = re.compile(r"^高(?:[（(]|[Hh](?![A-Za-z])|$)")
+_WIDTH_RE = re.compile(r"^宽(?:[（(]|[Ww](?![A-Za-z])|$)")
+#: 我们自己出的图纸清单 / 玻璃尺寸表里异形片分了列（「宽1（mm）」「宽2」「高1」…，2026-11-24）：第一个当宽 / 高那一列，
+#: 后面几个记成 `width_mm+<列号>` / `height_mm+<列号>`，读的时候取几格里最大的那一个（= 外接框的宽 / 高，同出表那一边
+#: `features.side_lists`）。不认的话那两份产物再放进核对框、整理框，一片都读不回来
+_NUMBERED_SIDE_RE = re.compile(r"^(宽|高)([1-9]\d?)(?:[（(].*)?$")
+
+
+#: 弯钢半径那一列认这几种表头——括号里的单位、结尾的「mm」「R」去掉之后整格等于其中一个（2026-11-09 复核 sheets-10 / checkui-8）。
+#: 原先「以『半径』开头或结尾」都算，「圆角半径」「倒角半径」「孔半径」「R角半径」被读成弯钢半径，平的淋浴房玻璃转合同时
+#: 编号下写「R50」、配置许写「弯」；表头带单位的「弯钢半径(mm)」又整列不认。
+#: 「半径」开头的（「半径值」「半径大小」「半径(mm)」）照旧认，同改动之前（2026-11-09 第二轮：第一轮收成整格相等，这几种被漏掉了）
+_RADIUS_HEADERS = ("半径", "弯钢半径", "弯弧半径", "弯曲半径", "曲率半径")
+#: 表头里带这两样字的是圆角、倒角、R角、转角、孔的半径，不是弯钢半径（「半径（圆角）」也不算）
+_NOT_BENDING_RADIUS_RE = re.compile(r"[角孔]")
+
+
+def _is_radius_header(compact: str) -> bool:
+    name = unicodedata.normalize("NFKC", compact)
+    if _NOT_BENDING_RADIUS_RE.search(name):
+        return False
+    if name.startswith("半径"):
+        return True
+    name = re.sub(r"\([^()]*\)", "", name)                    # 「(mm)」「(R)」（NFKC 之后全角括号已是半角）
+    name = re.sub(r"(?:/?mm|/?毫米)$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"[Rr]$", "", name)                          # 「半径R」「曲率半径R」
+    return name in _RADIUS_HEADERS
+
+
+def _header_cell(compact: str, cols: dict[str, int], c: int) -> None:
+    """把一格表头文字归到逻辑列名上（已去空白）。先到先得，不覆盖。"""
+    def put(name: str) -> None:
+        cols.setdefault(name, c)
+
+    if compact == "序号":
+        put("seq")
+    elif compact == "标识":                 # 委外单的「标识」：编号优先取它（2026-10-16 比对组，`table_rows._line`）
+        put("mark")
+    elif compact.endswith("编号"):          # 「编号」/「玻璃编号」
+        put("glass_no")
+    elif compact in _POSITION_HEADERS:       # 客户报价单的「位置」（「GS-03/MQ4-04」）就是编号，照原样抄（2026-10-19 比对组组5，
+        put("glass_no_alt")                 # 员工合同编号列写的正是它）；表上另有「编号」列时让它
+    elif compact in ("配置", "玻璃配置", "产品配置"):   # 一行一个配置的表（报价单）；「规格」不算：订货明细上它是压在高度宽度上面的合并表头
+        put("config")
+    elif _is_radius_header(compact):        # 「半径」「弯钢半径」（2026-11-09 武清员工尺寸表）「弯钢半径(mm)」；圆角半径不算
+        put("radius")
+    elif (m := _NUMBERED_SIDE_RE.match(compact)):   # 「宽1（mm）」「高2」：见 `_NUMBERED_SIDE_RE`
+        base = "height_mm" if m.group(1) == "高" else "width_mm"
+        if base in cols:
+            cols.setdefault(f"{base}+{c}", c)
+        else:
+            put(base)
+    elif compact.startswith("高度") or _HEIGHT_RE.match(compact):
+        put("height_mm")
+    elif compact.startswith("宽度") or _WIDTH_RE.match(compact):
+        put("width_mm")
+    elif compact.startswith(("数量", "片数", "块数", "件数")):   # 「数 量/片」「数量（块）」；委外单写「片数」
+        put("qty")
+    elif compact.startswith(("面积", "平方米", "平方数", "平方")):   # 报价单写「平方数/㎡」
+        put("total_area_m2")
+    elif compact.startswith(("客户价", "客户单价")):
+        # 报价单上「合同单价」「客户价格」两列并排：单价取合同单价那一列（2026-10-19 用户拍板 5A），这一列不收
+        return
+    elif compact.startswith(("实际价", "实际单价")):
+        # 下单汇总上「合同价」「实际价」两列并排（2026-11-01 比对组组10）：员工合同的单价是合同价那一列；
+        # 表上没有合同价 / 单价那一列时才用它
+        put("unit_price_alt")
+    elif compact.startswith(("单价", "合同单价", "合同价")):
+        put("unit_price")
+    elif compact.startswith("金额"):
+        put("amount")
+    elif compact.startswith("备注"):
+        put("remark")
+
+
+def _header_role(text: str) -> str:
     cols: dict[str, int] = {}
-    _map_header_cell(text, cols, 0)
+    _header_cell(text, cols, 0)
     return next(iter(cols), "")
 
 
 def _piece_header(line: list[dict]) -> tuple[dict[str, int], list[float], list[tuple[float, float]]] | None:
     """这一行像不像逐片明细的表头。像就回 (逻辑列名 → 第几格, 每一格的中线 x, 每一格的左右)，不像回 None。"""
-    from bll.parsers.piece_table import _map_header_cell  # noqa: PLC2701 - 同上
-
     cells: list[tuple[str, float, float]] = []
     i = 0
     while i < len(line):
@@ -478,7 +559,7 @@ def _piece_header(line: list[dict]) -> tuple[dict[str, int], list[float], list[t
         i = end + 1
     cols: dict[str, int] = {}
     for k, (text, _l, _r) in enumerate(cells):
-        _map_header_cell(text, cols, k)
+        _header_cell(text, cols, k)
     if not {"width_mm", "height_mm", "qty"} <= set(cols) or not {"glass_no", "glass_no_alt"} & set(cols):
         return None
     return cols, [(l + r) / 2 for _t, l, r in cells], [(l, r) for _t, l, r in cells]
