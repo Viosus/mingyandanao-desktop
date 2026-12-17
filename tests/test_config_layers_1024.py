@@ -175,3 +175,28 @@ def test_an_invented_glass_colour_is_dropped_not_the_whole_rewrite():
     rows = [{"product_config": "8超白+1.52PVB+8"}]
     apply_config_names(rows, [{"原文": "8超白+1.52PVB+8", "写成": "8mm超白+1.52PVB+8mm超白"}], context="", defaults={})
     assert rows[0]["product_config"] == "8mm超白+1.52PVB+8mm超白"
+
+
+def test_an_unsaid_spacer_word_is_dropped_not_the_whole_rewrite():
+    """2026-12-17 比对组组5：模型照「黑色铝条写黑铝」把原件这一种配置没写的「黑铝」写进中空层（黑色铝条只在备注、说明里），
+    闸原先把整个名字退回原件写法，有依据的「弯」和本厂写法跟着丢了。现在只去掉「黑铝」那几个字，别的照收（用户「两处都改」②）。"""
+    from bll.formats.sheet_facts import CURVED_MARK, apply_config_names
+
+    src = "12钢化(超白双银XDTN0080Low-E)+12Ar+12超白钢化中空玻璃"
+    ctx = "中空：黑色结构胶，胶深8mm，充氩气；"
+    rows = [{"product_config": src}]
+    n, said = apply_config_names(rows, [{"原文": src, "写成": "12mm超白双银Low-E钢化+12Ar黑铝(结)+12mm超白钢化"}],
+                                 context=ctx, defaults={})
+    got = rows[0]["product_config"]
+    assert n == 1 and "铝" not in got and got.startswith("12mm超白双银Low-E钢化+12Ar"), (got, said)
+    assert any("黑铝" in s and "去掉" in s for s in said), said
+    # 弯的那一种：「弯」有依据，照留
+    rows = [{"product_config": src, "curved": True}]
+    apply_config_names(rows, [{"原文": src + CURVED_MARK, "写成": "12mm超白双银Low-E弯钢化+12Ar黑铝(结)+12mm超白弯钢化"}],
+                       context=ctx, defaults={})
+    assert "弯" in rows[0]["product_config"] and "铝" not in rows[0]["product_config"], rows[0]["product_config"]
+    # 原件这一种自己写了铝条的，照收
+    src2 = "8+12A黑色铝条+8"
+    rows = [{"product_config": src2}]
+    apply_config_names(rows, [{"原文": src2, "写成": "8mm+12A黑铝+8mm"}], context="", defaults={})
+    assert "黑铝" in rows[0]["product_config"], rows[0]["product_config"]

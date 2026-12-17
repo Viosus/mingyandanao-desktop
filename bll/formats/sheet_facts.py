@@ -1419,6 +1419,28 @@ def _words_for(defaults: dict, config: str) -> list:
     return mine + list(defaults.get("words") or [])
 
 
+#: 间隔条那几种写法（「黑铝」「黑色铝条」「银色铝条」「铝条」）：原件那一种配置没写铝条时整截去掉
+_SPACER_WORD_RE = _re.compile(r"(?:[黑银白灰]色?)?铝条?")
+
+
+def _drop_unsupported_marks(dst: str, src: str, curved: bool) -> tuple[str, list[str]]:
+    """去掉改写里、括号外，原件那一种配置没写的工艺字（铝条 / 黑铝、均质、暖边；不是弯的那一种添的「弯」）。
+    回 (去掉之后的写法, 去掉了哪几截)。原件写了的、弯的那一种的「弯」不动（2026-12-17 组5，用户「两处都改」②）。"""
+    s = _norm_config(src)
+    dropped: list[str] = []
+    out = dst
+    if "铝" not in s:
+        for run in _SPACER_WORD_RE.findall(out):
+            if run:
+                dropped.append(run)
+        out = _SPACER_WORD_RE.sub("", out)
+    for mark in ("均质", "暖边") + (() if curved else ("弯",)):
+        if mark in out and mark not in s:
+            dropped.append(mark)
+            out = out.replace(mark, "")
+    return out, list(dict.fromkeys(dropped))
+
+
 def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, list[str]]:
     """去掉改写里原件、原文里都找不到的括号说明。回 (去掉之后的写法, 去掉了哪几截)。"""
     s, ctx = _norm_config(src), _norm_config(context)
@@ -1548,6 +1570,13 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
                 dst2, dropped = _drop_unsupported_parens(dst, src, context + said_by_default)
                 if dropped and not vet(src, dst2, base, curved):
                     rejected.append(f"玻璃配置「{dst2}」：括号里原件没有的「{'、'.join(dropped)}」去掉了")
+                    dst, why = dst2, ""
+            if why == "改了弯、均质、间隔条这类工艺":
+                # 括号外添了原件那一种配置没写的工艺字（「12Ar黑铝(结)」：模型照「黑色铝条写黑铝」写进了原件没写铝条的那几种，
+                # 2026-12-17 比对组组5）：只去掉那几个字再比一次，有依据的「弯」和本厂写法留着（用户「两处都改」②，原先整条退回原件写法）
+                dst2, dropped = _drop_unsupported_marks(dst, src, curved)
+                if dropped and not vet(src, dst2, base, curved):
+                    rejected.append(f"玻璃配置「{dst2}」：原件这一种没写的「{'、'.join(dropped)}」去掉了")
                     dst, why = dst2, ""
             elif why == "添了原文里没有的玻璃颜色":
                 # 只去掉原件配置里没有的那个颜色再比一次（2026-10-24 订单组1：模型照规则补对了 mm、胶片层、钢化，
