@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import difflib
 import re
-import sys
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
@@ -287,59 +286,21 @@ def _has_content(doc: ContractDoc) -> bool:
                 or any(v is not None for v in doc.totals.values()))
 
 
-#: 照原样摆成格子最多读几页（合同那几页加附着的明细；再长的多半不是一份合同）
-_LAID_OUT_PAGES = 20
-
-
 def _read_pdf_laid_out(path: str, doc: ContractDoc, *, all_fees: bool = False) -> ContractDoc:
-    """PDF 有文字层的页照「照原样排版」那条路摆成格子（`bll/formats/pdf_excel`，`scan_vision` 关着：**零模型**），
-    写一份临时工作簿再按 `_read_book` 读。有一页是扫描件（这里不认图）、页数超过 `_LAID_OUT_PAGES` 就不读——
-    读一半当整份是一张少了玻璃的单子；扫描件交给录进 ERP 那条路（`bll/erp_api/from_contract._scan_as_doc`，那边认图）。"""
-    import gc
-    import shutil
-    import tempfile
+    """PDF 有文字层的页照「照原样排版」那条路摆成临时工作簿（`pdf_contract.laid_out_book`，这一步零模型；导入、重解析读别家的
+    PDF 合同同用这一份，2026-12-17），再按 `_read_book` 读。有一页是扫描件、页数太多的不读；扫描件交给录进 ERP 那条路
+    （`bll/erp_api/from_contract._scan_as_doc`，那边认图）。"""
+    from bll.parsers.pdf_contract import laid_out_book
 
-    from bll.formats import pdf_excel
-    from bll.formats.pdf_rotate import page_count
-
-    total = page_count(path)
-    if total > _LAID_OUT_PAGES:                 # 先数页：长的那种（380 页的任务单）别先摆出 20 页再说不读
-        doc.notes.append(f"「{doc.name}」有 {total} 页，超过 {_LAID_OUT_PAGES} 页，没有读。")
-        return doc
-    try:
-        params = dict(pdf_excel.load_params())
-        params["scan_vision"] = False
-        params["max_pages"] = _LAID_OUT_PAGES
-        pages, total, fail, _stopped = pdf_excel.read_pdf(path, params)
-        if fail or not pages:
-            doc.notes.append(f"「{doc.name}」{(fail or '一页都没有。').rstrip('。')}。")
+    with laid_out_book(path) as (book, why):
+        if book is None:
+            doc.notes.append(why.replace(f"「{Path(path).name}」", f"「{doc.name}」"))
             return doc
-        if int(total or 0) > len(pages):
-            doc.notes.append(f"「{doc.name}」有 {total} 页，超过 {_LAID_OUT_PAGES} 页，没有读。")
-            return doc
-        # 扫描页（没认、整页贴图），以及认过字的扫描页（`vision` 写着模型名）——这里是零模型那一道，都不收
-        scans = [i for i, g in enumerate(pages, start=1)
-                 if getattr(g, "picture_why", "") == "scan" or getattr(g, "vision", "")]
-        if scans:
-            doc.notes.append(f"「{doc.name}」第 {'、'.join(str(i) for i in scans)} 页是扫描件，按字读不出。")
-            return doc
-        wb, _stats = pdf_excel.build_workbook(pages, params)
-    except Exception as exc:  # noqa: BLE001 - 摆不成就说读不出（细节进日志）
-        from bll import errtext
-
-        print(f"[contract_diff] PDF 照原样摆成格子没成 {doc.name}: {exc!r}", file=sys.stderr, flush=True)
-        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}）。")
-        return doc
-    tmp = Path(tempfile.mkdtemp(prefix="erpf_contract_"))
-    try:
-        out = tmp / f"{Path(path).stem or '合同'}.xlsx"
-        wb.save(str(out))
-        doc.path = str(out)
-        _read_book(doc, all_fees=all_fees)
-    finally:
-        doc.path = path
-        gc.collect()
-        shutil.rmtree(tmp, ignore_errors=True)
+        doc.path = book
+        try:
+            _read_book(doc, all_fees=all_fees)
+        finally:
+            doc.path = path
     return doc
 
 

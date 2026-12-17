@@ -80,10 +80,15 @@ def classify(path: Path, *, conn=None, by_model: bool = False, said: list | None
                                   fmt=fmt, said=said)
         return kind, parsed, fmt
     if fmt == "pdf_text":
-        from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
+        from bll.parsers.pdf_contract import is_contract_pdf, is_task_sheet_pdf, parse_contract_pdf, read_other
 
         if is_contract_pdf(path):
             return "contract", parse_contract_pdf(path, all_fees=True), fmt
+        if by_model and not is_task_sheet_pdf(path):
+            # 别家的合同 PDF 照原样摆格子交模型认（同导入，用户 2026-12-17）；批量重解析（`by_model=False`）不问模型、照旧
+            other, _ml = read_other(path, all_fees=True)
+            if other is not None:
+                return "contract", other, fmt
         return "task_sheet", None, fmt
     return "", None, fmt
 

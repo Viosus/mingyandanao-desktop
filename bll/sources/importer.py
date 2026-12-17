@@ -403,12 +403,19 @@ def import_file(
             # 任务单**——库里凭空多一张不存在的任务单，合同一个字段都没进去，
             # 比读不出更糟（2026-09-07 用户报「合同和料单的功能没有正常的运作」时查到）。
             # 判据看单据自己的抬头，不看文件名（文件名不可靠，见 _sniff_xls 文件头）。
-            from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
+            from bll.parsers.pdf_contract import is_contract_pdf, is_task_sheet_pdf, parse_contract_pdf, read_other
 
             if fmt == "pdf_text" and is_contract_pdf(src):
                 return _import_contract(conn, src, fmt, source_id,
                                         contract=parse_contract_pdf(src, all_fees=True),
                                         order_id=order_id, progress=progress)
+            # 自家版式认不出、又不是生产任务单的（别家的合同模板、Word 大合同打的）：照原样摆格子交模型认（用户 2026-12-17
+            # 「自家格式照版式读，别家的交模型」；原先一律当任务单）。认出是合同才照合同入库，不然照旧往下
+            if not is_task_sheet_pdf(src):
+                other, _ml = read_other(src, all_fees=True)
+                if other is not None:
+                    return _import_contract(conn, src, fmt, source_id, contract=other,
+                                            order_id=order_id, progress=progress)
             # 玻璃提料单的 PDF 版在上面已经认过（`_pdf_is_wl_takeoff`），走不到这里
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer, progress=progress)
@@ -856,9 +863,11 @@ def save_contract_pieces(conn, src: Path, fmt: str, order_id, file_id) -> int:
     """
     try:
         if fmt.startswith("pdf"):
-            from bll.parsers.pdf_contract import parse_material_list_pdf
+            from bll.parsers.pdf_contract import parse_material_list_pdf, read_other
 
             ml = parse_material_list_pdf(src)
+            if not any(s.lines for s in ml.sheets):
+                _c, ml = read_other(src)      # 别家的合同 PDF（2026-12-17）：照原样摆格子认出来的逐片
         else:
             from bll.formats import column_map
 

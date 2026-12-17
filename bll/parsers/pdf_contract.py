@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,6 +136,101 @@ def is_contract_pdf(path: str | Path) -> bool:
     if "加工承揽合同" in text:
         return True
     return "合同号" in text and "供方" in text and "需方" in text
+
+
+def is_task_sheet_pdf(path: str | Path) -> bool:
+    """首页写着「生产任务单」+ JX 任务单号（厂里 ERP 出的，照版式读）。读不了当不是。判据同判档（`registry.task_sheet_title`）。"""
+    from bll.parsers.registry import task_sheet_title
+
+    try:
+        with pdfplumber.open(str(path)) as pdf:
+            if not pdf.pages:
+                return False
+            text = re.sub(r"\s+", "", pdf.pages[0].extract_text() or "")
+    except Exception:  # noqa: BLE001 - 读不了就当不是
+        return False
+    return task_sheet_title(text)
+
+
+#: 照原样摆成格子最多读几页（合同那几页加附着的明细；再长的多半不是一份合同）
+LAID_OUT_PAGES = 20
+
+
+@contextmanager
+def laid_out_book(path: str | Path):
+    """文字版 PDF 照「照原样排版」那条路摆成一份临时工作簿（`bll/formats/pdf_excel`，`scan_vision` 关着：这一步**零模型**）：
+    交 (临时 .xlsx 的路径, "") 或 (None, 读不出的那一句)，出了 with 删掉。有一页是扫描件、页数超过 `LAID_OUT_PAGES` 的不摆
+    （读一半当整份是一张少了玻璃的单子）。原在 `contract_diff._read_pdf_laid_out`，2026-12-17 挪来给导入、重解析共用。"""
+    import gc
+    import shutil
+    import sys
+    import tempfile
+
+    from bll.formats import pdf_excel
+    from bll.formats.pdf_rotate import page_count
+
+    name = Path(str(path)).name
+    total = page_count(path)
+    if total > LAID_OUT_PAGES:                 # 先数页：长的那种（380 页的任务单）别先摆出 20 页再说不读
+        yield None, f"「{name}」有 {total} 页，超过 {LAID_OUT_PAGES} 页，没有读。"
+        return
+    try:
+        params = dict(pdf_excel.load_params())
+        params["scan_vision"] = False
+        params["max_pages"] = LAID_OUT_PAGES
+        pages, total, fail, _stopped = pdf_excel.read_pdf(path, params)
+        why = ""
+        if fail or not pages:
+            why = f"「{name}」{(fail or '一页都没有。').rstrip('。')}。"
+        elif int(total or 0) > len(pages):
+            why = f"「{name}」有 {total} 页，超过 {LAID_OUT_PAGES} 页，没有读。"
+        else:
+            # 扫描页（没认、整页贴图），以及认过字的扫描页（`vision` 写着模型名）——这里是零模型那一道，都不收
+            scans = [i for i, g in enumerate(pages, start=1)
+                     if getattr(g, "picture_why", "") == "scan" or getattr(g, "vision", "")]
+            if scans:
+                why = f"「{name}」第 {'、'.join(str(i) for i in scans)} 页是扫描件，按字读不出。"
+        wb = None if why else pdf_excel.build_workbook(pages, params)[0]
+    except Exception as exc:  # noqa: BLE001 - 摆不成就说读不出（细节进日志）
+        from bll import errtext
+
+        print(f"[pdf_contract] PDF 照原样摆成格子没成 {name}: {exc!r}", file=sys.stderr, flush=True)
+        wb, why = None, f"「{name}」读不出来（{errtext.said(exc)}）。"
+    if wb is None:
+        yield None, why
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="erpf_contract_"))
+    try:
+        out = tmp / f"{Path(str(path)).stem or '合同'}.xlsx"
+        wb.save(str(out))
+        yield str(out), ""
+    finally:
+        gc.collect()          # 读法里 xlrd 的工作簿攥着文件句柄，不先收掉 Windows 上临时目录删不掉
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def read_other(path: str | Path, *, all_fees: bool = False) -> tuple[Contract | None, MaterialList | None]:
+    """认不出自家版式的文字版 PDF（别家的合同模板、Word 大合同打的）：照原样摆格子交 `column_map` 认（认表、认行会问模型，
+    只在后台线程里调）。交 (合同 | None, 逐片料单 | None)：读出了价档或供方才算合同（同导入认 Excel 合同的口径，`xls_contract`
+    里模型说不是合同的不认供方）。用户 2026-12-17「自家格式照版式读，别家的交模型」。不抛。"""
+    from bll.formats import column_map
+    from bll.parsers.xls_contract import parse_contract
+
+    try:
+        with laid_out_book(path) as (book, _why):
+            if book is None:
+                return None, None
+            contract = parse_contract(book, all_fees=all_fees)
+            ml = column_map.read_material(book).ml
+    except Exception as exc:  # noqa: BLE001 - 读不出当不是合同（细节进日志）
+        import sys
+
+        print(f"[pdf_contract] 别家的 PDF 读不出 {Path(str(path)).name}: {exc!r}", file=sys.stderr, flush=True)
+        return None, None
+    contract.source_file = str(path)
+    if ml is not None:
+        ml.source_file = str(path)
+    return (contract if (contract.price_rows or contract.supplier) else None), ml
 
 
 def _parse_page(path: str | Path, *, all_fees: bool = False) -> tuple[Contract, list[PieceRow]]:

@@ -238,9 +238,15 @@ def _pdf_page_one_kind_read(p: Path) -> str:
         return ""
 
 
+def task_sheet_title(text: str) -> bool:
+    """第 1 页（已去空白的字）写着「生产任务单」+ JX 任务单号：厂里 ERP 出的生产任务单（照版式读、不问模型，用户 12-16；
+    导入、重解析靠它先分出任务单，`pdf_contract.is_task_sheet_pdf`）。"""
+    return "生产任务单" in text and bool(_TASK_NO_RE.search(text))
+
+
 def _titled_document(text: str) -> bool:
     """第 1 页（已去空白的字）写着生产任务单 / 加工承揽合同的抬头。"""
-    if "生产任务单" in text and _TASK_NO_RE.search(text):
+    if task_sheet_title(text):
         return True
     if "加工承揽合同" in text:
         return True
