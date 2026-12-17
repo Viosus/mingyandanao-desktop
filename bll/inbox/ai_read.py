@@ -1389,6 +1389,8 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     seen: set = set()
     reqs: list[str] = []
     quality: list[str] = []
+    totals: list[int] = []
+    seen_total_quotes: set = set()
     # 图纸上程序整理好的玻璃清单（2026-10-14）：程序照那一段读「尺寸」，模型不再问「产品明细」「尺寸」这两项
     # （它只会把清单逐行抄回来，见 `drawing_items`）；别的项照旧交给模型
     skip_keys: tuple = ()
@@ -1449,6 +1451,9 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         if prog_nos:
             items = [it for it in items if not (isinstance(it, dict) and str(it.get("key") or "") == PRODUCT_KEY
                                                 and norm_no(str(it.get("value") or "")) in prog_nos)]
+        # 合计行上的片数（第四笔 B5）：不当清单里的一项，单拿出来核，收进 `FileFacts.piece_totals`
+        items, got_totals = take_piece_totals(items, cut, seen_total_quotes)
+        totals.extend(got_totals)
         # 每一段只拿它自己那一段原文过闸门：quote 必须逐字在**交给模型的那一段**里
         got, lost = gate(items, cut, specs, own=own, negations=negations)
         for item in got:
@@ -1470,39 +1475,54 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     notes = [n for n in (told, f"只读了前 {covered} 字" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
-                     origin=origin, requirements=reqs[:REQ_PER_FILE], piece_totals=piece_totals(text),
+                     origin=origin, requirements=reqs[:REQ_PER_FILE], piece_totals=totals,
                      quality=quality[:QUALITY_PER_FILE])
 
 
-#: 单据上写着的片数合计（2026-10-19）：「合计 | 9 | 81.9177 | 135164.21」「总计 2 31.44」——那一行第一个**整数**（不带小数点、
-#: 不贴着别的数字）；金额、面积都带小数点，不会被当成片数。有「合计 / 总计 / 共计」的行就只认它们，没有才认「小计」。
-_TOTAL_WORDS = ("合计", "总计", "共计")
-_SUBTOTAL_WORDS = ("小计",)
-_TOTAL_INT = re.compile(r"(?<![0-9.])(\d{1,5})(?![0-9.年月日])")
+#: 单据上写着的片数合计（2026-10-19 起程序按「合计 / 总计 / 共计 / 小计」几个字逐行找；**2026-12-17 读法第四笔 B5 改成模型交回**）：
+#: 用户原则「能让模型判的就让模型判，算数才归程序」——哪一行是合计行、片数是哪个数，是语义，交收件箱那一问的模型
+#: （提示词里的 `piece_total` 条目：数 + 合计那一行原话）；程序只核：原话逐字在原文里、数在原话里、1～`_TOTAL_MAX`。
+#: 旧的 `piece_totals(text)` 与 `_TOTAL_WORDS` / `_SUBTOTAL_WORDS` / `_TOTAL_INT` 已删。
+PIECE_TOTAL_KEY = "piece_total"
 _TOTAL_MAX = 5000
+_TOTAL_QUOTE_MAX = 120
 
 
-def piece_totals(text: str) -> list[int]:
-    """原文里每一行「合计 / 总计 / 共计」上的片数（一张表一个数）。读不出回 []。只给 `_product_evidence` 对数用，
-    判据在那里：读出的片数等于这几个数之和、或等于其中最大的那个（整份的总计常和每页的合计一起印着）就算对上。"""
-    totals: list[int] = []
-    subs: list[int] = []
-    for line in str(text or "").splitlines():
-        s = unicodedata.normalize("NFKC", line).strip()
-        if not s:
+def take_piece_totals(items, source_text: str, seen: set) -> tuple[list, list[int]]:
+    """把模型交回的 `piece_total` 条目从 items 里拿出来核（它不是清单里的一项、不显示）。返回 (剩下的 items, 收下的片数)。
+
+    核三样：quote 逐字在这一段原文里（去空白、NFKC 之后比，同 `gate`）；value 读成 1～`_TOTAL_MAX` 的整数；
+    这个数逐字出现在 quote 里。不过的扔掉、只进运行记录，不说给人。`seen` 装已收过的 quote（去空白后），
+    分段读时几段合起来同一个 quote 只算一次。旧的读后记录里的 `piece_totals` 照旧由 `FileFacts.from_dict` 认。"""
+    if not isinstance(items, list):
+        return items, []
+    rest: list = []
+    got: list[int] = []
+    src = _squash(source_text)
+    for it in items:
+        if not (isinstance(it, dict) and str(it.get("key") or "").strip() == PIECE_TOTAL_KEY):
+            rest.append(it)
             continue
-        hit = next((w for w in _TOTAL_WORDS if w in s), None)
-        bucket = totals if hit else (subs if any(w in s for w in _SUBTOTAL_WORDS) else None)
-        if bucket is None:
+        quote = str(it.get("quote") if it.get("quote") is not None else "").strip()
+        value = unicodedata.normalize("NFKC", str(it.get("value") if it.get("value") is not None else "")).strip()
+        sq = _squash(quote)
+        why = ""
+        if not quote or sq not in src:
+            why = "原话在文件里找不到"
+        elif len(sq) > _TOTAL_QUOTE_MAX:
+            why = "原话太长"
+        elif not value.isdigit() or not 1 <= int(value) <= _TOTAL_MAX:
+            why = "片数不是 1 到 5000 的整数"
+        elif not _num_in_quote(str(int(value)), sq, quote):
+            why = "片数不在原话里"
+        if why:
+            _log.info("合计片数没收：%s（value=%r quote=%r）", why, value, quote[:60])
             continue
-        word = hit or next(w for w in _SUBTOTAL_WORDS if w in s)
-        tail = s.split(word, 1)[1]
-        if "金额" in tail[:4] or "面积" in tail[:4]:
+        if sq in seen:
             continue
-        m = _TOTAL_INT.search(tail)
-        if m and 1 <= int(m.group(1)) <= _TOTAL_MAX:
-            bucket.append(int(m.group(1)))
-    return totals or subs
+        seen.add(sq)
+        got.append(int(value))
+    return rest, got
 
 
 #: 长文件分段读（2026-10-07，用户「整理和 ai 收件箱对于上下文过长问题可能还没有完全解决」）：

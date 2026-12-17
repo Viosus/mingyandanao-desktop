@@ -295,14 +295,41 @@ def test_a_second_size_under_the_same_code_on_the_next_line_keeps_its_code():
     assert not kept
 
 
-def test_piece_totals_are_read_from_the_documents_total_lines():
-    assert ai_read.piece_totals(_ALA_TEXT) == [2]
-    assert ai_read.piece_totals("小计 | 27 | 238.9495 | | 34723.11\n小计 | 10 | 37.8404\n合计 | 37 | 276.7899 | | 38551.40\n"
-                                "合计金额：38551.40  预付定金：15000.00  应付余额：23551.40\n") == [37]
-    assert ai_read.piece_totals("小计 2 31.44 单价: 740.00 金额: 23268.53\n总计 2 31.44 金额: 23268.53 附费: 9100.00\n") == [2]
-    assert ai_read.piece_totals("小计 | 27 |\n小计 | 10 |\n") == [27, 10], "没有合计行才认小计"
-    assert ai_read.piece_totals("合计 93395.15 元\n合计面积 1283.86㎡\n合计 2026年10月\n") == []
-    assert ai_read.piece_totals("") == []
+def _take(items, text):
+    return ai_read.take_piece_totals(items, text, set())
+
+
+def test_piece_totals_come_from_the_model_and_are_checked_by_program():
+    """2026-12-17 读法第四笔 B5：合计行上的片数由模型交回（数 + 原话），程序核原话与数。"""
+    rest, got = _take([{"key": "piece_total", "value": "2", "quote": "合计|||||2|13.8734"},
+                       {"key": "salesman", "value": "张三", "quote": "业务员：张三"}], _ALA_TEXT)
+    assert got == [2] and [r["key"] for r in rest] == ["salesman"], "piece_total 不当清单里的项"
+    # 原话不在原文里：不收
+    assert _take([{"key": "piece_total", "value": "37", "quote": "合计 | 37 | 276.7899"}], _ALA_TEXT)[1] == []
+    # 数不在原话里：不收
+    assert _take([{"key": "piece_total", "value": "9", "quote": "合计|||||2|13.8734"}], _ALA_TEXT)[1] == []
+    # 不是 1 到 5000 的整数：不收
+    for bad in ("0", "5001", "2.5", "两片", ""):
+        assert _take([{"key": "piece_total", "value": bad, "quote": "合计|||||2|13.8734"}], _ALA_TEXT)[1] == [], bad
+    # 同一句原话只算一次（几段交叠）
+    seen: set = set()
+    it = [{"key": "piece_total", "value": "2", "quote": "合计|||||2|13.8734"}]
+    assert ai_read.take_piece_totals(it, _ALA_TEXT, seen)[1] == [2]
+    assert ai_read.take_piece_totals(it, _ALA_TEXT, seen)[1] == []
+
+
+def test_read_one_collects_piece_totals_without_showing_them(tmp_path, model):
+    model([{"key": "piece_total", "value": "2", "quote": "合计|||||2|13.8734"},
+           {"key": "piece_total", "value": "9", "quote": "不在原文里的合计 9"}])
+    conn, oid, fid = _order_with_txt(tmp_path, _ALA_TEXT)
+    from bll.inbox import evidence
+
+    data = evidence.load(conn, oid)
+    f = next(x for x in data.files if int(x["id"]) == fid)
+    facts = ai_read.read_one(conn, data, f, _specs(), inbox_settings())
+    assert facts.ok and facts.piece_totals == [2]
+    assert not any(it.get("key") == "piece_total" for it in facts.items)
+    assert not any("piece_total" in d for d in facts.dropped)
 
 
 def _rows(n, qty="1"):
