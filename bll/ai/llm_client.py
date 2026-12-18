@@ -1225,3 +1225,9 @@ def extract_json_object(text: str) -> dict | None:
             return _lone_object(got)
     candidates = scan_json_objects(cleaned)
     return candidates[0] if candidates else None
+
+
+# 进程一起来就记账（2026-12-18 省模型钱要拿真账对）：每次真发请求记一行到 <data_root>/logs/模型用量记录.log
+from bll.ai import model_usage_log as _model_usage_log  # noqa: E402
+
+add_usage_listener(_model_usage_log.on_usage)

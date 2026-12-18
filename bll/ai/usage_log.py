@@ -95,10 +95,16 @@ def record(*, session_id: int, round_no: int, model: str, profile: str,
             row["用量"] = "平台没报"
         if finish:
             row["结束"] = finish
-        _rotate(path)
-        with open(path, "a", encoding="utf-8-sig", newline="\n") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        append_row(path, row)
         return path
     except Exception as exc:  # noqa: BLE001
         print(f"[usage_log] 记不下来（不影响本次）: {exc!r}", file=sys.stderr, flush=True)
         return None
+
+
+def append_row(path: Path, row: dict) -> None:
+    """往一份 jsonl 日志追加一行（utf-8-sig；超上限先轮转成「.上一份」）。会抛 OSError，调用方自己兜。
+    对话用量与 `model_usage_log`（每次问模型一行）共用这一处。"""
+    _rotate(path)
+    with open(path, "a", encoding="utf-8-sig", newline="\n") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
