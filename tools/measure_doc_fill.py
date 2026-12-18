@@ -1086,18 +1086,21 @@ def main() -> int:
     ap.add_argument("--llm-text-model", default="",
                     help="文本那一段（llm.yaml 的 text.model：填表、复查、写法整理、对话都用它）换哪个模型，base_url 与 key 不动；"
                          "只在 --sandbox 下管用")
+    ap.add_argument("--llm", default="",
+                    help="模型配置 yaml（缺省 <data_root>/config/llm.test.yaml；同 run_compare_groups --llm），只读进内存；"
+                         "只在 --sandbox 下管用")
     ap.add_argument("--any-company", action="store_true",
                     help=f"本厂资料与规则照数据盘上现在登录的这一家的（缺省一律按测试那一家 {TEST_COMPANY} 的算）；"
                          "结果不能和以前的直接比、评测闸门不认；只在 --sandbox 下管用")
     args = ap.parse_args()
     if (args.source_first or args.form_model or args.second_model is not None or args.no_twice or args.any_company
             or args.shared_key or args.no_direct_pdf or args.text_model is not None or args.vision_model
-            or args.llm_text_model) and not args.sandbox:
+            or args.llm_text_model or args.llm) and not args.sandbox:
         print("--source-first / --form-model / --second-model / --no-twice / --shared-key / --no-direct-pdf / --text-model / --vision-model"
-              " / --any-company 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
+              " / --any-company / --llm 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model, any_company=args.any_company, llm_text_model=args.llm_text_model)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model, any_company=args.any_company, llm_text_model=args.llm_text_model, llm_path=args.llm or None)}", flush=True)
     else:
         # 不进沙箱时用的就是数据盘上现在这一家的（评测闸门只认测试那一家的那几行）
         import bll.config as cfg_mod
