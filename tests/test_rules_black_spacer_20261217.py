@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """tools/rules_black_spacer_20261217.patch_snapshot 的离线自检（不连库）。页是现造的：真快照在 docs/比对组（不进 git），
 规则写进公司库、留底刷新以后旧半句就没了。"""
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 

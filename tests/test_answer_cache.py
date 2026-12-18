@@ -7,6 +7,16 @@ from bll.ai import answer_cache
 from bll.formats import ai_convert, column_map
 
 
+@pytest.fixture(autouse=True)
+def _real_model_config(monkeypatch):
+    """当成接的是真模型：缓存的「假模型不读不存」那道闸看 llm 配置的 `mock`。没有 `config/llm.yaml` 的树（发版工作树、
+    Win7 那棵）读到模板的 `mock: true`，缓存整个关着、这几条全红（2026-12-18 发 1.36.0 时照出来）——别靠哪棵树里有真配置。"""
+    from bll import config
+
+    real = config.load_llm_config
+    monkeypatch.setattr(config, "load_llm_config", lambda: {**(real() or {}), "mock": False})
+
+
 def test_roundtrip_kinds_and_key_length():
     key = answer_cache.digest("提示词", "qwen4-max", b"\x00\x01")
     assert len(key) == 40
