@@ -782,8 +782,8 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
                 continue
             if mark == "弯" and curved and mark in b:
                 continue
-            if mark == "结" and mark in b and structural_said(ctx):
-                continue
+            if mark == "结" and mark in b and structural_said(ctx) and _is_spacer(b):
+                continue                # 只许添在认得出的中空层上：「125R(结)」不收（2026-12-18 组10，认不出的那一层程序不猜）
             if mark == "暖边" and mark in b and "暖边" in ctx:
                 continue                # 原件说明里写了暖边条（订单组1「暖边条 Lowe台玻80」），员工写进中空层
             if mark in ("夹胶", "夹层") and mark in a and mark not in b and (d_has_film or extra_films):
@@ -807,8 +807,12 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
                 continue
             if layer in extra_films and inner == "透明":
                 continue                # 多出的那层透明胶片：厂里的规则写的，不是原件上的字
-            if inner.strip() == "结" and structural_said(ctx):
-                continue                # 中空层「(结)」：原件写了结构胶或胶深（2026-11-01 比对组组10 只写了「胶深18mm」）
+            if inner.strip() == "结":
+                # 中空层「(结)」：原件写了结构胶或胶深（2026-11-01 比对组组10 只写了「胶深18mm」）；只许添在认得出的
+                # 中空层上，「125R(结)」不收（2026-12-18 组10）；原文里有个「结」字（「结算面积」）不算说了
+                if structural_said(ctx) and _is_spacer(layer):
+                    continue
+                return "括号里添了原件里没有的「结」"
             for run in _CJK_RUN_RE.findall(inner):
                 if run not in ctx and run not in s_said:
                     return f"括号里添了原件里没有的「{run}」"
@@ -1445,13 +1449,25 @@ def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, lis
     """去掉改写里原件、原文里都找不到的括号说明。回 (去掉之后的写法, 去掉了哪几截)。"""
     s, ctx = _norm_config(src), _norm_config(context)
     dropped: list[str] = []
+    struct = structural_said(ctx)
+
+    def layer_of(m: _re.Match) -> str:
+        """括号所在的那一层：括号前后各取到最近的「+」「/」（括号里自己带的「+」「/」不算，「(LOW-E/双银)」）。"""
+        before, after = dst[:m.start()], dst[m.end():]
+        head = _re.split(r"[+/]", before)[-1]
+        tail = _re.split(r"[+/]", after, maxsplit=1)[0]
+        return head + m.group(0) + tail
 
     def keep(m: _re.Match) -> str:
         inner = m.group(1)
         if _norm_config(inner) in set(_PAREN_RE.findall(s)):
             return m.group(0)
-        if _norm_config(inner).strip() == "结" and not structural_said(ctx):
-            dropped.append(inner)       # 中空层的「(结)」是用结构胶合片：原文里有个「结」字（「结算面积」）不算说了
+        if _norm_config(inner).strip() == "结":
+            # 中空层的「(结)」是用结构胶合片：原文里有个「结」字（「结算面积」）不算说了；认不出的那一层
+            # （「125R」）不是中空层，添了也去掉（2026-12-18 组10）
+            if struct and _is_spacer(layer_of(m)):
+                return m.group(0)
+            dropped.append(inner)
             return ""
         for run in _CJK_RUN_RE.findall(_norm_config(inner)):
             if run not in ctx and run not in s:

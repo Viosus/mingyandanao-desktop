@@ -199,6 +199,22 @@ def test_the_gate_lets_the_model_drop_the_face_mark_and_add_the_sealant_mark() -
     assert sheet_facts._config_safe(src, dst, "含税含运费") != "", "原件一个字没提结构胶或胶深：(结) 不收"  # noqa: SLF001
 
 
+def test_the_sealant_mark_only_goes_on_a_layer_the_program_reads_as_a_spacer() -> None:
+    """2026-12-18 全量真跑：模型在认不出的「125R」后面也写了 (结)，原件写了胶深，闸原先整串放行。
+    「125R」是什么程序不猜（11-01 拍板），(结) 只许添在统一拆层器认得出的中空层上；只去掉那一截，别的照收。"""
+    dst = "12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+125R(结)+12mm超白钢化均质"
+    assert sheet_facts._config_safe(SOAK, dst, GLUE) != ""                                # noqa: SLF001
+    assert sheet_facts._config_safe(SOAK, dst, "结构胶打 18mm") != "", "原件写了结构胶也一样"  # noqa: SLF001
+    rows = [{"product_config": SOAK, "glass_no": "汉威大厦二层西区北侧"}]
+    n, _ = sheet_facts.apply_config_names(rows, [{"原文": SOAK, "写成": dst}], cfg={}, context=f"{SOAK}\n{GLUE}")
+    assert n == 1
+    assert rows[0]["product_config"] == "12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+125R+12mm超白钢化均质"
+    # 括号里自己带「/」「+」的照样整段去核（按括号找、再看它在哪一层，不先按「+」切开）
+    got, dropped = sheet_facts._drop_unsupported_parens(                                  # noqa: SLF001
+        "12mm超白钢化(LOW-E/双银)+12A(结)+12mm超白钢化", "12超白钢化+12A+12超白钢化", GLUE)
+    assert got == "12mm超白钢化+12A(结)+12mm超白钢化" and dropped == ["LOW-E/双银"]
+
+
 # ---------------------------------------------------------------- 均质那一行
 
 GROUP10 = ["19mm超白钢化+15Ar(结)+19mm超白钢化", "12mm超白钢化+15Ar(结)+12mm超白钢化",
