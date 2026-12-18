@@ -301,9 +301,50 @@ def ask_model(prompt: str) -> dict:
     return obj
 
 
+_REAL_ASK = ask_model
+
+
+def _ask_cache_key(prompt: str) -> str:
+    """认表、认行答案缓存的键：实际用的文本模型名 + 提示词全文（`bll/ai/answer_cache`）。"""
+    from bll.ai import answer_cache, llm_client
+
+    try:
+        model = str(((llm_client.load_llm_config() or {}).get("text") or {}).get("model") or "")
+    except Exception:  # noqa: BLE001
+        model = ""
+    return answer_cache.digest(model, prompt)
+
+
+@contextlib.contextmanager
+def _asked_scope():
+    """这一读（这一个线程上）问到的认表、认行回答先放进「待记」，读成了（`_commit_asks`）才记进公司库（照「过了自检才记」）。"""
+    before = getattr(_LOCAL, "pending", None)
+    _LOCAL.pending = []
+    try:
+        yield
+    finally:
+        _LOCAL.pending = before
+
+
+def _commit_asks(reading) -> None:
+    """这一读认成了：把它用到的那几问记进公司库；没认成的不记（下次照样重问）。待记的清空。"""
+    pending = getattr(_LOCAL, "pending", None)
+    if not pending:
+        return
+    todo = list(pending)
+    pending.clear()
+    if not getattr(reading, "ok", False):
+        return
+    from bll.ai import answer_cache
+
+    for key, got in todo:
+        answer_cache.put("ask", key, got)
+
+
 def ask_once(ask, prompt: str) -> dict:
     """同一个问法、同一份提示词这个进程里只问一次（导入先当合同读、再当料单读；整理页、比对工具反复读同一份）。
-    没问成照抛（不记）；答的不是一个对象抛 `AskFailed`。问法认不得（不能当键）就每次都问。"""
+    没问成照抛（不记）；答的不是一个对象抛 `AskFailed`。问法认不得（不能当键）就每次都问。
+    问法是真的 `ask_model` 时进程里没有再看公司库的答案缓存（跨电脑、跨进程；读读成了才记，见 `_commit_asks`）。"""
     try:
         key = (ask, hashlib.sha1(prompt.encode("utf-8")).hexdigest())
         hash(key)
@@ -313,8 +354,24 @@ def ask_once(ask, prompt: str) -> dict:
         with _ASKED_LOCK:
             got = _ASKED.get(key)
         if got is not None:
+            pending = getattr(_LOCAL, "pending", None)
+            if ask is _REAL_ASK and pending is not None:
+                # 进程里已有、先前那一读没认成没记上：这一读认成了照样记
+                one = (_ask_cache_key(prompt), got)
+                if one not in pending:
+                    pending.append(one)
             return got
-    got = ask(prompt)
+    shared = ask is _REAL_ASK
+    cache_key = _ask_cache_key(prompt) if shared else ""
+    if shared:
+        from bll.ai import answer_cache
+
+        got = answer_cache.get("ask", cache_key)
+    else:
+        got = None
+    asked_now = got is None
+    if asked_now:
+        got = ask(prompt)
     if not isinstance(got, dict):
         raise AskFailed("模型这次没有按格式回答。")
     if key is not None:
@@ -322,6 +379,9 @@ def ask_once(ask, prompt: str) -> dict:
             if len(_ASKED) >= _ASKED_MAX:
                 _ASKED.pop(next(iter(_ASKED)))
             _ASKED[key] = got
+    pending = getattr(_LOCAL, "pending", None)
+    if shared and asked_now and pending is not None:
+        pending.append((cache_key, got))
     return got
 
 
@@ -1089,8 +1149,9 @@ def read_material(path, *, ask=None, ask_rows=None, conn=None, fmt: str = "", al
     if not grids:
         return _best(tried) or (Reading(why=UNREADABLE, told=UNREADABLE) if grids is None
                                 else Reading(why="这份表格里没有格子"))
-    return _by_columns(p, grids, tried, _Book(p), ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
-                       with_unsized=with_unsized, model=model, tiers=tiers)
+    with _asked_scope():
+        return _by_columns(p, grids, tried, _Book(p), ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
+                           with_unsized=with_unsized, model=model, tiers=tiers)
 
 
 def read_grids(name, grids, *, maps: list[dict] | None = None, merged: dict | None = None, ask=None, ask_rows=None,
@@ -1106,11 +1167,15 @@ def read_grids(name, grids, *, maps: list[dict] | None = None, merged: dict | No
     book = _Book(p, merged=merged or {})
     if maps is not None:
         asking = model and not getattr(_LOCAL, "off", False)
-        return _read(p, grids, [m for m in maps if isinstance(m, dict) and m.get("sheet") in dict(grids)],
-                     rows_ask=(ask_rows if ask_rows is not None else ask_model) if asking else None,
-                     all_fees=all_fees, with_unsized=with_unsized, tiers=tiers, book=book)
-    return _by_columns(p, grids, [], book, ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
-                       with_unsized=with_unsized, model=model, tiers=tiers)
+        with _asked_scope():
+            got = _read(p, grids, [m for m in maps if isinstance(m, dict) and m.get("sheet") in dict(grids)],
+                        rows_ask=(ask_rows if ask_rows is not None else ask_model) if asking else None,
+                        all_fees=all_fees, with_unsized=with_unsized, tiers=tiers, book=book)
+            _commit_asks(got)
+            return got
+    with _asked_scope():
+        return _by_columns(p, grids, [], book, ask=ask, ask_rows=ask_rows, conn=conn, all_fees=all_fees,
+                           with_unsized=with_unsized, model=model, tiers=tiers)
 
 
 def _heads_only(p: Path, grids, rows_ask) -> Reading:
@@ -1168,6 +1233,7 @@ def _by_columns(p: Path, grids, tried: list, book: _Book, *, ask, ask_rows, conn
         if got.ok:
             if more:
                 _remember(conn, got.seen)
+            _commit_asks(got)
             return got
         tried.append(got)
     if not asking:
@@ -1188,6 +1254,7 @@ def _by_columns(p: Path, grids, tried: list, book: _Book, *, ask, ask_rows, conn
     got.asked = True
     if got.ok:
         _remember(conn, got.seen)
+        _commit_asks(got)
         return got
     tried.append(got)
     return _given_up(p, tried, got)

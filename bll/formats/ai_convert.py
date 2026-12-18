@@ -56,6 +56,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from collections.abc import Callable
@@ -329,6 +330,36 @@ def _strong_for(model: str) -> str:
     return "" if not strong or strong == str(model or "") else strong
 
 
+def _model_in_use(model: str, *, vision: bool, cfg: dict | None) -> str:
+    """这一问实际用的模型名（`model` 空串 = llm.yaml 对应那一段的）：抄字答案缓存的键里要有它。"""
+    if str(model or "").strip():
+        return str(model).strip()
+    try:
+        from bll.ai import llm_client
+
+        conf = cfg if cfg is not None else llm_client.load_llm_config()
+        return str(((conf or {}).get("vision" if vision else "text") or {}).get("model") or "")
+    except Exception:  # noqa: BLE001 - 取不到就当空：键里少一段，照样不会和别的模型混
+        return ""
+
+
+def _cached_transcribe(prompt: str, blobs: list[bytes], model_name: str, ask) -> tuple[dict | None, str, bool]:
+    """抄字那一问先看答案缓存（`bll/ai/answer_cache`，跨功能、跨电脑共用）：提示词 + 实际用的模型 + 每张图 / 整份 PDF 的字节
+    一字不差才命中。没命中就问（`ask()` 交 `_ask_*_x` 的三格），问成了、抄出来的字不空才存；没成、被截断、被停的不存。"""
+    from bll.ai import answer_cache
+
+    icfg = _cfg().get("image") or {}
+    key = answer_cache.digest(prompt, model_name, f"{icfg.get('max_edge', 2560)}/{icfg.get('jpeg_quality', 90)}",
+                              *(hashlib.sha256(b).hexdigest() for b in blobs))
+    hit = answer_cache.get("ocr", key)
+    if hit is not None and str(hit.get("text") or "").strip():
+        return hit, "", False
+    obj, err, transient = ask()
+    if not err and isinstance(obj, dict) and str(obj.get("text") or "").strip():
+        answer_cache.put("ocr", key, {"text": str(obj["text"])})
+    return obj, err, transient
+
+
 def _vision_text(head: str, images: list[bytes], *, cfg: dict | None, progress, should_stop,
                  model: str = "") -> tuple[str, str, bool]:
     """看图逐字抄：交回 (抄出来的字, 没成的原因, 没成是不是一时的)。
@@ -345,8 +376,9 @@ def _vision_text(head: str, images: list[bytes], *, cfg: dict | None, progress, 
         else:
             prompt = head + (f"。这是一份多页文件里的第 {start + 1}～{start + len(batch)} 页，按页顺序抄，"
                              f"每页开头写「【第 N 页】」，N 从 {start + 1} 起。")
-        obj, err, transient = _ask_vision_x(prompt, batch, cfg=cfg, progress=progress,
-                                            should_stop=should_stop, model=model)
+        obj, err, transient = _cached_transcribe(
+            prompt, batch, _model_in_use(model, vision=True, cfg=cfg),
+            lambda: _ask_vision_x(prompt, batch, cfg=cfg, progress=progress, should_stop=should_stop, model=model))
         if err:
             return "", err, transient
         texts.append(_tables_as_rows(str((obj or {}).get("text") or "").strip()))
@@ -418,13 +450,15 @@ def extract_text(content: Content, *, cfg: dict | None = None,
     if content.raw_pdf is not None:
         # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
         # 同一份扫描合同，直发读对合同号，渲染成图那条把年份抄错了一年）
-        obj, err, transient = _ask_text_x(
-            "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
-            "表格写成 HTML 表格（<table><tr><td>…</td></tr></table>）：" + TABLE_AS_HTML + "看不清的字写「？」，"
-            + HANDWRITTEN_MARKS + LIST_NUMBERS +
-            "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
-            "只输出一个 JSON 对象：" + _TEXT_REPLY,
-            cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
+        pdf_prompt = ("请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
+                      "表格写成 HTML 表格（<table><tr><td>…</td></tr></table>）：" + TABLE_AS_HTML + "看不清的字写「？」，"
+                      + HANDWRITTEN_MARKS + LIST_NUMBERS +
+                      "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
+                      "只输出一个 JSON 对象：" + _TEXT_REPLY)
+        obj, err, transient = _cached_transcribe(
+            pdf_prompt, [content.raw_pdf[1]], _model_in_use(_text_model(), vision=False, cfg=cfg),
+            lambda: _ask_text_x(pdf_prompt, cfg=cfg, progress=progress, pdf=content.raw_pdf,
+                                should_stop=should_stop))
         if err == _STOPPED:
             out.note, out.transient = err, True
             return out

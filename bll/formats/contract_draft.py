@@ -314,8 +314,19 @@ def inbox_notes(conn, order_id: int) -> str:
     return str(notes or "")
 
 
-def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, force: bool = False,
-         now: datetime | None = None, layout: str | None = None, opened: bool = False) -> Made:
+def make(conn, order_id: int, *, force: bool = False, **kw) -> Made:
+    """`_make` 的入口。`force`（人点「重新转」「重新填」）= 人明说要重读：这一趟不看模型答案缓存、读完照写
+    （`bll/ai/answer_cache.fresh`）。参数说明在 `_make`。"""
+    if not force:
+        return _make(conn, order_id, force=False, **kw)
+    from bll.ai import answer_cache
+
+    with answer_cache.fresh():
+        return _make(conn, order_id, force=True, **kw)
+
+
+def _make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, force: bool = False,
+          now: datetime | None = None, layout: str | None = None, opened: bool = False) -> Made:
     """给这一单出（或认回）草稿。永不抛：出错一律 `failed` + 中文原因（细节进日志）。
 
     `force=True`（人点「重新转」「重新填」）：不看指纹、不看最近几天、不看人转过没有，照现在的原件重转。

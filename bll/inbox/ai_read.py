@@ -1582,10 +1582,21 @@ def chunk_end(text: str, chunks: list[str]) -> int:
     return end
 
 
-def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
-               include_old: bool = False, should_stop=None, on_file=None,
-               settings: dict | None = None, cfg: dict | None = None,
-               data: evidence.OrderData | None = None) -> ReadReport:
+def read_order(conn: sqlite3.Connection, order_id: int, *, include_old: bool = False, **kw) -> ReadReport:
+    """`_read_order` 的入口。`include_old`（人点「让 AI 读一遍」）= 人明说要重读：这一趟不看模型答案缓存、读完照写
+    （`bll/ai/answer_cache.fresh`）。参数说明在 `_read_order`。"""
+    if not include_old:
+        return _read_order(conn, order_id, include_old=False, **kw)
+    from bll.ai import answer_cache
+
+    with answer_cache.fresh():
+        return _read_order(conn, order_id, include_old=True, **kw)
+
+
+def _read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
+                include_old: bool = False, should_stop=None, on_file=None,
+                settings: dict | None = None, cfg: dict | None = None,
+                data: evidence.OrderData | None = None) -> ReadReport:
     """把这一单还没读过的文件逐份读一遍并存下。`on_file(文件名)` 每读完一份回调一次。
 
     `data`：调用方刚 `evidence.load` 过的那一份（后台那一单已经取过、evaluate 也用过），给了就不再读一遍库；

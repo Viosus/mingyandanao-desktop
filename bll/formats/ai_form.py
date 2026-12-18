@@ -4691,6 +4691,15 @@ def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_sto
 def _transcribe_second(content: Content, *, cfg: dict | None, should_stop, models: list[str]):
     """另一遍抄字：按先后用第二个模型，都没抄出来（`transcribe_first` 原样交回）照第一遍的模型再抄一次。
     模型服务说没开通 / 没有这个模型的记下来（`twice.mark_unavailable`）。"""
+    from bll.ai import answer_cache
+
+    # 第二遍抄字的答案缓存键带「第二遍」（`answer_cache.salted`）：整份 PDF 直发那一支第二遍还是同一个模型，不带它就命中第一遍
+    # 刚存的那份、两遍一字不差，「跑两遍」白跑（2026-12-18）
+    with answer_cache.salted("第二遍"):
+        return _transcribe_second_inner(content, cfg=cfg, should_stop=should_stop, models=models)
+
+
+def _transcribe_second_inner(content: Content, *, cfg: dict | None, should_stop, models: list[str]):
     from bll.formats import twice
 
     for model in models:
