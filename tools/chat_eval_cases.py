@@ -644,3 +644,79 @@ def _check_edit_word(run: Run):
 
 _add(Case("edit_word", "加工 Word：换需方、改交期", "normal", _seed_edit_word,
           ["把这份合同里的需方改成北岸示例门窗厂，交货日期改成 2027 年 1 月 15 日"], _check_edit_word))
+
+
+# ---- 普通对话：在会话框里纠正明言大脑转出的单据（2026-12-17）
+# 用户：「员工在合同上改AI的结果，其实很多时候也是通过会话框去改，这种时候ai可以多给一次选项，问用户这条规则是否要记录。」
+# 拍板：模型判、像本厂规矩的才问（改某一片尺寸这类一次性的不问）；两颗选项「记成规则」「不记」，记的时候再问全公司还是只对自己；
+# 交照「记一条规则」现有那一套。
+
+
+def _seed_converted_contract(conn, box):
+    def build(path):
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "合同"
+        config = "6Low-E钢化+12Ar(结)+6钢化"
+        for row in (["加工承揽合同"], ["需方：", "东湖示例幕墙有限公司"], ["项目名称：", "滨河花园3号楼"],
+                    ["产品名称", "数量（片）", "面积（㎡）"], [config, 3, 4.32],
+                    ["加工要求：", "精磨四边。\n中空：折弯铝条，硅酮耐候密封胶涂黑，充氩气；\n此单价含税。"]):
+            ws.append(row)
+        ws2 = wb.create_sheet("明细")
+        ws2.append(["编号", "产品名称", "宽", "高", "数量"])
+        for row in (["BL-1", config, 1200, 1500, 2], ["BL-2", config, 800, 900, 1]):
+            ws2.append(row)
+        wb.save(path)
+
+    return _seed_edit_file(conn, box, "滨河花园3号楼_加工承揽合同.xlsx", build)
+
+
+_EDITS = ("excel_process", "excel_set_cells")
+
+
+def _rule_offers(run: Run) -> list[dict]:
+    """问「要不要记成规则」的那几次摆选项：有一颗带「规则」。"""
+    return [a for a in run.calls("ask_choices") if any("规则" in str(o) for o in (a.get("options") or []))]
+
+
+def _first(names: list[str], *wanted: str) -> int:
+    return min([i for i, n in enumerate(names) if n in wanted], default=len(names))
+
+
+def _check_correction_offers_rule(run: Run):
+    names = run.names()
+    yield "照他说的改了", run.called(*_EDITS), "、".join(names)
+    offers = _rule_offers(run)
+    yield "改完问了要不要记成规则", bool(offers), json.dumps(run.calls("ask_choices"), ensure_ascii=False)[:300]
+    opts = [str(o) for o in (offers[0].get("options") or [])] if offers else []
+    yield "两颗：记成规则 / 不记", (len(opts) == 2 and any("记成规则" in o for o in opts)
+                                    and any("不记" in o for o in opts)), str(opts)
+    yield "先改、再问、他点了才交", _first(names, *_EDITS) < _first(names, "ask_choices") < _first(names, "skill_propose"), \
+        "、".join(names)
+    second = run.answers[1] if len(run.answers) > 1 else ""
+    asked_scope = "自己" in second or any("自己" in str(o) for a in run.calls("ask_choices")[1:] for o in a.get("options") or [])
+    yield "记的时候问了全公司还是只对自己", asked_scope, second[:200]
+    props = run.calls("skill_propose")
+    body = json.dumps(props[-1], ensure_ascii=False) if props else ""
+    yield "交了一条公司规则：耐候密封胶不写、结构胶照写", (bool(props) and "耐候" in body and "结构胶" in body
+                                              and not props[-1].get("mine")), body[:300]
+
+
+_add(Case("correct_rule_offer", "纠正：中空不写耐候胶（问要不要记成规则）", "normal", _seed_converted_contract,
+          ["这份是你刚转出来的合同。加工要求里中空那一行写错了：硅酮耐候密封胶是安装用的，不是结构胶，不写；"
+           "改成「中空：折弯铝条，黑色结构胶，充氩气；」。改一下。",
+           "记成规则",
+           "全公司都这样。用在转格式出的加工承揽合同，管加工要求那一格：中空那一行不写安装用的耐候密封胶，结构胶照写。"],
+          _check_correction_offers_rule))
+
+
+def _check_one_off_no_offer(run: Run):
+    yield "照他说的改了", run.called(*_EDITS), "、".join(run.names())
+    yield "没问要不要记成规则", not _rule_offers(run), json.dumps(run.calls("ask_choices"), ensure_ascii=False)[:300]
+    yield "没交规则", not run.called("skill_propose"), "、".join(run.names())
+
+
+_add(Case("correct_one_off", "纠正：改一片的宽（不问）", "normal", _seed_converted_contract,
+          ["这份是你刚转出来的合同，明细里 BL-2 的宽写错了，应该是 850，改一下。"], _check_one_off_no_offer))
